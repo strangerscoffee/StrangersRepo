@@ -35,6 +35,7 @@ import { handleRoyalMailSetupChecks } from "./royalMailSetupChecks";
 import { handleRoyalMailSettings } from "./royalMailAppSettings";
 import { dispatchQueue } from "./wholesale/dispatchQueue";
 import { customerParcelDeliveries } from "./wholesale/customerParcels";
+import { resolveScannedHandover } from "./wholesale/carrierDispatch";
 import { listDeliveryAttention } from "./wholesale/deliveryAttention";
 import { listRoyalMailLabels } from "./wholesale/labelLibrary";
 import { handleWholesaleRoyalMail, requireStaffLabelEligibility, resolveWholesaleHandover, ROYAL_MAIL_ORDER_ROUTE } from "./wholesaleRoyalMail";
@@ -77,6 +78,9 @@ interface Order {
   dispatchEmailedAt?: number;
   /** When it was last marked Dispatched (cleared if it's moved back): sorts the Dispatched list newest first. */
   dispatchedAt?: number;
+  dispatchSource?: "royal_mail_scan";
+  /** The latest consumed physical observation survives an explicit order reopening. */
+  lastCarrierDispatchAt?: number;
   /** On the customer's open tab (src/wholesaleTabs.ts), and the cleared tab it went into. Staff/admin only. */
   tab?: { at: number; by: string; auto?: boolean }; tabClearedId?: string;
   /** Admin only to set (src/wholesaleStanding.ts): the day it's due to go out, and the standing order it belongs to. */
@@ -113,7 +117,7 @@ export async function tellCustomerStandingChange(env: Env, ctx: ExecutionContext
 }
 const denied = () => new ApiError(403, "permission_denied", "Only admins can manage wholesale ordering.");
 export function visibleOrder(order: Order & Versioned, admin = false) {
-  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, ...visible } = order;
+  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, ...visible } = order;
   if (admin) return { ...visible, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}) };
   // Customers never see which member of staff took, changed or skipped an order: only whether they did it themselves.
   const { createdBy, createdName, skipped, ...rest } = visible as typeof visible & { createdBy?: string; createdName?: string; skipped?: { customer?: boolean; at?: number } };
@@ -439,7 +443,7 @@ export async function updatePackingLine(env: Env, id: string, body: Record<strin
   return save(env, "order", savedId, { ...data, packedLines: next }, expected);
 }
 
-export async function updateOrderStatus(env: Env, id: string, body: Record<string, any>, actor: string, { allowRelink = false, customerOnly = false, allowSchedule = false, staffHandover = false, notify }: { allowRelink?: boolean; customerOnly?: boolean; allowSchedule?: boolean; staffHandover?: boolean; notify?: { ctx?: ExecutionContext; ordersUrl: string } } = {}): Promise<Order & Versioned> {
+export async function updateOrderStatus(env: Env, id: string, body: Record<string, any>, actor: string, { allowRelink = false, customerOnly = false, allowSchedule = false, staffHandover = false, carrierScan = false, notify }: { allowRelink?: boolean; customerOnly?: boolean; allowSchedule?: boolean; staffHandover?: boolean; carrierScan?: boolean; notify?: { ctx?: ExecutionContext; ordersUrl: string } } = {}): Promise<Order & Versioned> {
   const order = await get<Order>(env, "order", id);
   if (!order || order.deletedAt != null || (customerOnly && order.preview !== false)) throw new ApiError(404, "not_found", "Order not found.");
   if (!STATUSES.includes(body.status)) throw invalid("Choose a listed order status.");
@@ -470,13 +474,14 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     throw new ApiError(409, "royal_mail_handover_review", "Reload the dispatch queue and review this parcel before handover.");
   }
   const suppliedTracking = body.trackingUrl === undefined ? order.trackingUrl || "" : trackingUrl(body.trackingUrl);
-  const handover = body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false &&
+  const handover = carrierScan ? await resolveScannedHandover(env, order) : body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false &&
     customerId && isWholesaleDelivery(order.delivery) ? await resolveWholesaleHandover(env, order, suppliedTracking, staffHandover, body.queueHandover === true) : null;
   const guard = handover?.guard;
   const data: Order = { ...current, ...(schedule || {}), status: body.status, customerId, note, trackingUrl: handover?.trackingUrl ?? suppliedTracking };
   if (data.status === "New" || data.status === "Cancelled") delete data.packedLines;
-  if (data.status === "Dispatched") { if (order.status !== "Dispatched" || !data.dispatchedAt) data.dispatchedAt = Date.now(); }
-  else delete data.dispatchedAt;
+  if (data.status === "Dispatched") { if (order.status !== "Dispatched" || !data.dispatchedAt) data.dispatchedAt = handover?.custodyAt ?? Date.now();
+    if (handover?.custodyAt) { data.dispatchSource = "royal_mail_scan"; data.lastCarrierDispatchAt = handover.custodyAt; }
+  } else { delete data.dispatchedAt; delete data.dispatchSource; }
   for (const key of ["dispatchDate", "standing"] as const) if (data[key] === undefined) delete data[key];
   if (!data.standing) { delete data.standingIssue; delete data.standingRetryAt; }
   const emailKind = firstDispatch ? "dispatch" : firstReady ? "ready" : null;
@@ -491,7 +496,16 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     const write = env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=?
       WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL${guard?.sql ?? ""}`)
       .bind(JSON.stringify(data), at, id, expected, ...(guard?.args ?? []));
-    const writes = outgoing ? await env.DB.batch([dispatchEvent(env, id, expected, outgoing, emailKind!, guard), write]) : [await write.run()];
+    const statements = [];
+    if (outgoing) statements.push(dispatchEvent(env, id, expected, outgoing, emailKind!, guard));
+    // Before versioning the order, pin a legacy single booking to the verified shipping details.
+    // Subsequent downloads can then validate the label after this dispatch changed the order version.
+    if (handover?.legacyFingerprint && guard) statements.push(env.DB.prepare(`UPDATE wholesale_royal_mail_shipments
+      SET shipping_fingerprint=? WHERE order_id=? AND shipping_fingerprint IS NULL AND EXISTS (
+        SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL${guard.sql})`)
+      .bind(handover.legacyFingerprint, id, id, expected, ...guard.args));
+    statements.push(write);
+    const writes = statements.length > 1 ? await env.DB.batch(statements) : [await write.run()];
     if (!writes[writes.length - 1].meta.changes) {
       if (guard && (await get<Order>(env, "order", id))?.version === expected) {
         if (handover?.staffRoyalMail) await requireStaffLabelEligibility(env, order);

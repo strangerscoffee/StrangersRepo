@@ -38,6 +38,8 @@ async function startFixture(carrier) {
         ASSETS: { type: "assets" }, DB: { type: "d1", name: "dispatch-test" }, FILES: { type: "kv", id: "dispatch-test" },
         LIVE: { type: "durable-object", worker: "dispatch-test", exportName: "LiveHub" }, SETUP_CODE: text(SETUP_CODE),
         WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY: text("fixture-booking-key"), WHOLESALE_ROYAL_MAIL_SERVICE_CODE: text("TPS48"),
+        WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID: text("fixture-tracking-client"), WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET: text("fixture-tracking-secret"),
+        WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED: text("yes"),
       },
     },
     dev: { outboundService: { type: "fetcher", handler: carrier } },
@@ -178,22 +180,14 @@ test("Staff and Admin share the destination and queue as an uncertain purchase i
   assert.deepEqual(record.reads.slice(readsBeforeDownload), ["/api/v1/orders/8101", "/api/v1/orders/8101/label"],
     "the recovered provider ID is verified before retrieving its label");
   await staff.reload();
-  const handoverRow = await rowAt(staff, "handover");
+  const trackingRow = await rowAt(staff, "tracking");
   await admin.reload();
-  await rowAt(admin, "handover");
-  assert.equal((await (await api(adminShipping)).json()).orderVersion, 1, "a label download leaves the order awaiting physical handover");
-  await handoverRow.getByRole("button").click();
-  const dispatch = staff.getByRole("dialog", {name: "Confirm dispatch"});
-  const confirm = dispatch.getByRole("button", {name: "Mark dispatched"});
-  await staff.waitForFunction(() => !!document.querySelector("#dispatchDialog [type=submit]:enabled"));
+  await rowAt(admin, "tracking");
+  assert.equal((await (await api(adminShipping)).json()).orderVersion, 1, "downloading the label keeps the order Ready");
+  assert.equal(await trackingRow.getByRole("button").textContent(), "View tracking");
+  await trackingRow.getByRole("button").click();
+  assert.equal(await staff.getByRole("button", {name:"Mark dispatched", exact:true}).count(),0);
   await db.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.status','On hold'),version=version+1 WHERE kind='customer' AND id=?").bind(customerId).run();
-  const attemptedHandover = staff.waitForResponse(response => response.request().method() === "PATCH" && response.url().endsWith("/api/staff-orders/orders/" + id));
-  await confirm.click();
-  const blocked = await attemptedHandover;
-  assert.equal(blocked.request().postDataJSON().queueHandover, true);
-  assert.equal(blocked.status(), 409);
-  assert.equal((await blocked.json()).code, "royal_mail_account_on_hold");
-  assert.equal((await (await api(adminShipping)).json()).orderVersion, 1, "a hold added during review prevents handover");
   await staff.reload();
   assert.doesNotMatch(await (await rowAt(staff, "attention")).innerText(), /£|API key|invoice ID/);
   await admin.reload();
@@ -204,7 +198,7 @@ test("Staff and Admin share the destination and queue as an uncertain purchase i
   assert.match(await adminSheet.innerText(), /Dove Street Café/);
   await adminSheet.getByRole("button", {name: "Back", exact: true}).click();
   await rowAt(admin, "attention");
-  assert.equal(record.purchases.length, 1, "no action during recovery or handover purchases a second label");
+  assert.equal(record.purchases.length, 1, "no action during recovery or tracking review purchases a second label");
 });
 
 test("Admin books a previously blocked pre-postage order directly on a small phone", async t => {

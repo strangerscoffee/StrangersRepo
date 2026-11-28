@@ -2,19 +2,19 @@
 (() => {
   'use strict';
   const stages = new Map([
-    ['all', 'All parcels'], ['weigh', 'Weigh'], ['print', 'Print label'],
-    ['handover', 'Awaiting handover'], ['checking', 'Checking with Royal Mail'], ['attention', 'Needs attention'],
+    ['all', 'All deliveries'], ['pack', 'Pack order'], ['weigh', 'Weigh'], ['print', 'Print label'],
+    ['tracking', 'Awaiting scan'], ['checking', 'Checking with Royal Mail'], ['attention', 'Needs attention'],
   ]);
   const empty = {
-    all: 'No parcels are waiting for dispatch.', weigh: 'No parcels are waiting to be weighed.',
-    print: 'No labels are waiting to be printed.', handover: 'No parcels are waiting for handover.',
+    all: 'No deliveries are waiting for dispatch.', pack: 'No orders are waiting to be packed.', weigh: 'No parcels are waiting to be weighed.',
+    print: 'No labels are waiting to be printed.', tracking: 'No parcels are waiting for a Royal Mail scan.',
     checking: 'No bookings are waiting for confirmation.', attention: 'No parcels need attention.',
   };
   const dates = new Intl.DateTimeFormat('en-GB', {weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
 
   function mount(host, { load, onAction, initialStage = 'all' }) {
     const { el } = window.SC;
-    let stage = stages.has(initialStage) ? initialStage : 'all';
+    let stage = initialStage === 'handover' ? 'tracking' : stages.has(initialStage) ? initialStage : 'all';
     let generation = 0, active = true, loading = false, opening = false;
     let cursor = null, recoveryTimer, counts = null, rows = [];
 
@@ -66,7 +66,7 @@
 
     function scheduleRecoveryCheck() {
       clearTimeout(recoveryTimer);
-      if (!active || !counts?.checking || rows.length > 40 || !host.isConnected) return;
+      if (!active || !(counts?.checking || counts?.tracking) || rows.length > 40 || !host.isConnected) return;
       recoveryTimer = setTimeout(() => {
         if (!active || !host.isConnected) return;
         if (!loading && !opening && !document.hidden && region.getClientRects().length && !document.querySelector('dialog[open], [aria-modal="true"]:not([hidden])')) {

@@ -14,7 +14,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
   // Batch actions on the picked orders: {status, confirm} while asking, {running, done, total} while saving.
   let batch = null;
   const FLOW = ["New", "Preparing", "Ready", "Dispatched"];
-  const movable = (row, to) => row.preview === false && FLOW.includes(row.status) && FLOW.indexOf(row.status) < FLOW.indexOf(to);
+  const movable = (row, to) => row.preview === false && FLOW.includes(row.status) && FLOW.indexOf(row.status) < FLOW.indexOf(to) && !(to === "Dispatched" && canShipRoyalMail(row));
   const wholesaleMenus = ".w-print-menu[open], .w-order-settings[open], .ins-tools[open]";
   document.addEventListener("click", event => {
     for (const menu of document.querySelectorAll(wholesaleMenus)) {
@@ -40,6 +40,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
   const shortId = (id) => id.slice(0, 20);
   const date = (ms) => new Date(ms).toLocaleString("en-GB", { timeZone: "Europe/London", year: "numeric", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
   let tab = "orders", status = wideOrders.matches ? "open" : "all", approval = "all", query = "", data = null, timer, sequence = 0, emailDraft = null, emailHealthToken = 0;
+  let packingSheetRow = null, packingSheetBack = null;
   let orderQueue = "", previewOrder = "", packingOrder = "", hideOrderPreview = false;
   // Orders list newest first by default (the owner's request, 23 Nov 2026), on every screen; the column headings change
   // it. The Dispatched list keeps newest dispatched first unless a heading is tapped (sortChosen).
@@ -121,6 +122,8 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
         });
       }
     }
+    const journey = $("#wAdminPreviewJourney");
+    if (tab === "orders" && journey && wideOrders.matches && !hideOrderPreview && !journey.dataset.mounted) hydrateJourney(packingRow(journey.dataset.id), journey);
     const checklist = $("#wPackChecklist");
     if (tab === "orders" && checklist && !checklist.hasChildNodes()) mountPacking(checklist);
     const stages = $(".w-preview-stages");
@@ -195,7 +198,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       <div class="w-header-actions">${orders ? "" : result}${actions}</div></header><div class="w-panel-tools">${tools}${query.trim() || (tab === "orders" && (!["all","open"].includes(status) || orderQueue || dispatchScope !== "all")) || (tab === "customers" && approval !== "all") ? html`<div class="w-active-filters"><span>Filtered results${orderQueue ? ` · Customer orders: ${orderQueue.endsWith("prepare") ? "to prepare" + (orderQueue.startsWith("due-") ? " today" : "") : "ready to dispatch" + (orderQueue.startsWith("due-") ? " today" : "")}` : ""}${query.trim() ? ` · “${query.trim()}”` : ""}</span><button class="btn sm soft" type="button" data-act="wh-clear">Clear filters</button></div>` : ""}</div><div class="group w-record-list">${contents}</div>${footer}</section>`;
   }
   const merge = (first, next) => [...new Map([...first, ...next].map((row) => [row.id, row])).values()];
-  const packingRow = id => data?.orders.find(order => order.id === id) || (data?.packingSelection?.id === id ? data.packingSelection : null);
+  const packingRow = id => data?.orders?.find(order => order.id === id) || (data?.packingSelection?.id === id ? data.packingSelection : packingSheetRow?.id === id ? packingSheetRow : null);
 
   async function pages(snapshot, kind, requested, filter) {
     const params = new URLSearchParams();
@@ -285,7 +288,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       orders: "Review packing, postage and dispatch.",
       customers: "Manage ordering access, terms and saved delivery locations.",
       tabs: "Review accumulated bags and clear customer tabs.",
-      "royal-mail": shippingView === "attention" ? "Review postage, missed collections and carrier-reported issues." : shippingView === "labels" ? "Find, preview and reprint wholesale shipping labels." : shippingView === "checks" ? "Verify the carrier connection and record dispatch checks." : shippingView === "settings" ? "Manage postage bookings and tracking." : "Prepare labels, review exceptions and confirm handover.",
+      "royal-mail": shippingView === "attention" ? "Review postage, delayed scans and carrier-reported issues." : shippingView === "labels" ? "Find, preview and reprint wholesale shipping labels." : shippingView === "checks" ? "Verify the carrier connection and record dispatch checks." : shippingView === "settings" ? "Manage postage bookings and tracking." : "Pack orders, print postage labels and follow Royal Mail scans.",
       catalogue: "Manage coffees, bag sizes and availability.",
       custom: "Manage coffees reserved for selected wholesale customers.",
       insights: "Review wholesale sales and plan upcoming roasts.",
@@ -351,12 +354,6 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       await list.refresh();
       host.querySelector('[data-issue-key="' + CSS.escape(entry.id + ":" + (entry.box || 0)) + '"]')?.focus({preventScroll:true});
     };
-    if (entry.kind === "collection" && !entry.box && order.status === "Ready") {
-      const view = await api("GET","/api/admin/wholesale/orders/" + encodeURIComponent(entry.id) + "/shipping");
-      if (!active()) return;
-      if (view.orderVersion === order.version && view.shipment?.orderId && view.shipment.labelDownloadedAt && !view.shipment.orderChanged && !view.shipment.reviewRequired)
-        return dispatchOrder(order, bookedTrackingUrl(view.shipment) || "", back, view.shipment);
-    }
     await royalMailShipping(order,back,"Back to delivery issues",entry.box);
   }
   async function openLabelRequest(entry) {
@@ -398,18 +395,8 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       toast("This order has changed. Review its latest queue action.");
       return;
     }
-    if (entry.action === "handover" && order.status === "Ready") {
-      const shipping = await api("GET", `/api/admin/wholesale/orders/${encodeURIComponent(order.id)}/shipping`);
-      if (packingSession !== session || !host.isConnected || host !== dispatchHost) return;
-      const shipment = shipping.shipment;
-      if (shipping.orderVersion === order.version && shipping.multiBox && shipping.readyForHandover) {
-        return dispatchOrder(order, "", back, shipping);
-      }
-      if (shipping.orderVersion === order.version && shipment?.orderId && shipment.labelDownloadedAt > 0 && !shipment.orderChanged && !shipment.reviewRequired && ["labelled", "dispatched"].includes(shipment.state)) {
-        return dispatchOrder(order, bookedTrackingUrl(shipment) || "", back, shipment);
-      }
-      await dispatchQueue.refresh();
-      toast("The shipment has changed. Review its latest queue action.");
+    if (entry.action === "order" && ["New", "Preparing"].includes(order.status)) {
+      openPackingSheet(order, back, "Back to dispatch queue");
       return;
     }
     await royalMailShipping(order, back, "Back to dispatch queue");
@@ -450,8 +437,8 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       ${royalMailNeedsReload ? html`<p class="err" id="wRoyalMailSettingsError" role="alert">${royalMailIssue}</p><button class="btn soft" type="button" data-act="wh-royal-mail-reload" ${royalMailBusy ? raw("disabled") : ""}>Reload settings</button>` : html`<p id="wRoyalMailSettingsError" class="err" role="alert"></p>`}<p class="hint w-rm-feedback" role="status">${royalMailBusy ? "Saving settings…" : royalMailFeedback}</p></section>
       ${setup?.storageReady ? "" : html`<section class="group glass w-rm-card w-rm-storage"><h2>Secure storage needs setup</h2><p>Before credentials can be saved in Admin, configure the site’s existing encryption key, QUICKBOOKS_TOKEN_KEY, once in the deployment settings. Existing server connections remain available.</p></section>`}
       <div class="w-rm-setup-grid"><section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("doc")}</span><h2>Click &amp; Drop</h2><span class="pill ${config.bookingConfigured ? "ok" : "warn"}">${config.bookingConfigured ? "Configured" : "Needs setup"}</span></div><p>${config.bookingConfigured ? "The postage connection and booking service are configured." : "A Click & Drop connection and a booking service are required before new bookings can be enabled."}</p><div class="kv"><span>Booking service</span><strong>${config.serviceCode || "Not set"}</strong></div><p class="hint">${sourceText("booking")} Saved keys are never displayed.</p><button class="btn soft" type="button" data-act="wh-royal-mail-credentials" data-id="booking" ${locked ? raw("disabled") : ""}>${setup?.bookingSource === "admin" ? "Edit Click & Drop" : "Set up Click & Drop"}</button></section>
-      <section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("pulse")}</span><h2>Carrier tracking</h2><span class="pill ${config.trackingConfigured ? "ok" : ""}">${config.trackingConfigured ? "Configured" : "Optional"}</span></div><p>${config.trackingConfigured ? "Refresh a shipment to show its latest Royal Mail scan in Admin and the wholesale orders page." : "Connect Royal Mail tracking to show carrier scans here. Existing tracking links still open on Royal Mail."}</p><p class="hint">${sourceText("tracking")}</p><p class="hint">Tracking is separate from the switch for new postage requests.</p><button class="btn soft" type="button" data-act="wh-royal-mail-credentials" data-id="tracking" ${locked ? raw("disabled") : ""}>${setup?.trackingSource === "admin" ? "Edit tracking" : "Set up tracking"}</button></section></div>
-      <section class="group glass w-rm-card"><h2>From packing to dispatch</h2><ol class="w-rm-steps"><li><b>Pack and review</b><span>Mark a delivery order Ready, open Royal Mail shipping and check its address and packed weight.</span></li><li><b>Check the label</b><span>Download the confirmed label when available. If postage is still pending, finish it in Click &amp; Drop and check the shipment again.</span></li><li><b>Confirm dispatch</b><span>Attach the label and confirm dispatch from the order when the parcel leaves the roastery.</span></li></ol><button class="btn soft" type="button" data-act="wh-tab" data-id="orders">Open orders</button></section>`;
+      <section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("pulse")}</span><h2>Carrier tracking</h2><span class="pill ${config.trackingConfigured ? "ok" : ""}">${config.trackingConfigured ? "Configured" : "Optional"}</span></div><p>${config.trackingConfigured ? "A physical acceptance or delivery scan completes dispatch once Royal Mail has received every box." : "Connect Tracking API v2 to complete dispatch automatically when Royal Mail receives a parcel. Public tracking links are available separately."}</p><p class="hint">${sourceText("tracking")}</p><p class="hint">Tracking is separate from the switch for new postage requests.</p><button class="btn soft" type="button" data-act="wh-royal-mail-credentials" data-id="tracking" ${locked ? raw("disabled") : ""}>${setup?.trackingSource === "admin" ? "Edit tracking" : "Set up tracking"}</button></section></div>
+      <section class="group glass w-rm-card"><h2>From packing to dispatch</h2><ol class="w-rm-steps"><li><b>Pack the coffee</b><span>Check the customer’s instructions and tick each coffee as it goes into the parcel.</span></li><li><b>Label each box</b><span>Check its address, sealed weight and service. Request the label in Click &amp; Drop, then print and attach it.</span></li><li><b>Follow the first scan</b><span>Tracking confirms dispatch after Royal Mail receives every box. Delayed or unavailable scans appear in Delivery issues.</span></li></ol><button class="btn soft" type="button" data-act="wh-tab" data-id="orders">Open orders</button></section>`;
   }
   async function changeRoyalMailSettings(reloadOnly = false) {
     if (royalMailBusy || (!reloadOnly && (!royalMailConfig || royalMailNeedsReload || !royalMailConfig.enabled && !royalMailConfig.bookingConfigured))) return;
@@ -614,9 +601,11 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
   function orderPreview() {
     const row = packingRow(previewOrder) || data.orders[0];
     const active = row && row.id === packingOrder;
+    const guided = row && canShipRoyalMail(row) && FLOW.includes(row.status);
     return html`<section class="group glass w-preview-panel ${active ? "w-is-packing" : ""}" aria-label="${active ? "Order processing" : "Order preview"}"><header><h2>${active ? "Order processing" : "Order preview"}</h2>${row ? pill(row.status) : ""}</header>
       ${row ? html`<div class="w-preview-body"><div><div class="w-order-heading"><h3>${row.business || row.createdName}</h3></div><p class="w-preview-meta">${row.reference ? row.reference + " · " : ""}${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)}</p><p class="w-id">${row.id}</p></div>
-        <div class="w-preview-stages" data-order-stage="${row.status}"></div>
+        ${guided && !active ? html`<section id="wAdminPreviewJourney" data-id="${row.id}" class="w-delivery-journey" aria-label="Delivery journey">${orderJourney(row, null, true)}</section>`
+          : html`<div class="w-preview-stages" data-order-stage="${row.status}" data-id="${row.id}"></div>`}
         <div class="w-preview-destination"><b>${row.delivery}${row.locationSnapshot?.name ? " · " + row.locationSnapshot.name : ""}</b><span>${row.dispatchDate ? day(row.dispatchDate) : "Unscheduled"}</span>${row.delivery === "Delivery" && row.locationSnapshot?.address ? html`<span>${[row.locationSnapshot.address,row.locationSnapshot.postcode].filter(Boolean).join(", ")}</span>` : ""}</div>
         ${row.customerNote ? html`<p class="wp-work-note"><b>Customer note</b>${row.customerNote}</p>` : ""}
         ${active ? html`<div id="wPackChecklist" data-id="${row.id}"></div><div class="w-preview-actions">${printUI ? html`<button class="btn sm soft" type="button" data-act="wh-print-one" data-id="${row.id}">Print list</button>` : ""}<button class="btn sm soft" type="button" data-act="wh-exit-pack">Exit packing</button></div>` : html`
@@ -624,15 +613,15 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
             <h3 class="w-preview-lines-title">Packing list</h3>${(row.lines || []).map(line => html`<div class="kv"><span>${line.title} · ${grindFor(line).label}</span><strong>${line.quantity} × ${line.packLabel}</strong></div>`)}
             <div class="kv"><span>Order total</span><strong>${money(row.totalPence ?? row.pence)}</strong></div>
           </section>
-          <div class="w-preview-actions">${nextStatus(row) ? html`<button class="btn sm" type="button" data-act="wh-pack" data-id="${row.id}">${row.status === "Ready" ? "Process dispatch" : "Pack order"}</button>` : ""}
+          <div class="w-preview-actions">${!guided && nextStatus(row) ? html`<button class="btn sm" type="button" data-act="wh-pack" data-id="${row.id}">${row.status === "Ready" ? "Review collection" : "Pack order"}</button>` : ""}
             <button class="btn sm soft" type="button" data-act="wh-edit-preview" data-id="${row.id}">Open order</button>
-            ${canShipRoyalMail(row) ? html`<button class="btn sm soft" type="button" data-act="wh-preview-shipment" data-id="${row.id}">Royal Mail shipping</button>` : ""}
             ${invoiceUI && row.preview === false ? html`<button class="btn sm soft" type="button" data-act="wh-preview-invoice" data-id="${row.id}">Review invoice</button>` : ""}
           </div>`}</div>` : html`<p class="hint w-preview-body">Select an order to see its packing list and dispatch details.</p>`}
       </section>`;
   }
   function mountStages(node) {
-    const track = packing.stageTrack(node.dataset.orderStage);
+    const row = packingRow(node.dataset.id);
+    const track = row && canShipRoyalMail(row) ? packing.deliveryTrack(row) : packing.stageTrack(node.dataset.orderStage);
     if (track) node.replaceChildren(track);
   }
   function drawOrderPreview() {
@@ -641,6 +630,8 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     pane.hidden = hideOrderPreview;
     pane.closest(".w-order-layout").classList.toggle("w-queue-expanded", hideOrderPreview);
     put(pane, orderPreview());
+    const journey = pane.querySelector("#wAdminPreviewJourney");
+    if (journey && !pane.hidden && wideOrders.matches) hydrateJourney(packingRow(journey.dataset.id), journey);
     const stages = pane.querySelector(".w-preview-stages");
     const checklist = pane.querySelector("#wPackChecklist");
     if (stages) mountStages(stages);
@@ -662,7 +653,9 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       node.replaceChildren(SC.el("p", { class: "hint" }, "This order is outside the current queue."));
       return;
     }
+    const guided = canShipRoyalMail(row);
     const controls = packing.checklist(ticks.view(row), {
+      nextLabel: guided && row.status === "Ready" ? "Prepare Royal Mail label" : undefined,
       busy: quickBusy.has(row.id), saving: ticks.saving(row.id), problem: orderErrors.get(row.id)?.message || "",
       change: (line, packed) => { const latest = packingRow(row.id); if (latest && !orderErrors.has(row.id)) ticks.tick(latest, line, packed); },
       all: lines => { const latest = packingRow(row.id); if (latest && !orderErrors.has(row.id)) ticks.set(latest, lines); },
@@ -676,7 +669,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     });
     const title = $("#wPackSheetTitle");
     if (node.id === "wPackSheet" && title) title.textContent = row.business || "Pack order";
-    node.replaceChildren(controls);
+    node.replaceChildren(...(guided && node.id === "wPackSheet" ? [packing.deliveryTrack(row)] : []), controls);
   }
   function refreshPacking(id) {
     for (const node of document.querySelectorAll("#wPackSheet, #wPackChecklist")) if (node.dataset.id === id) mountPacking(node);
@@ -691,26 +684,31 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       return saved;
     },
     saved: order => {
-      const index = data?.orders.findIndex(item => item.id === order.id) ?? -1;
+      if (packingSheetRow?.id === order.id && packingSheetRow.version <= order.version) packingSheetRow = order;
+      const index = data?.orders?.findIndex(item => item.id === order.id) ?? -1;
       if (index >= 0 && data.orders[index].version <= order.version) data.orders[index] = order;
       if (data?.packingSelection?.id === order.id && data.packingSelection.version <= order.version) data.packingSelection = order;
     },
     failed: (id, error) => { const row = packingRow(id); if (row) orderErrors.set(id, { version: row.version, message: (error.message || "Could not save the ticks.") + " Reload the order to see what was saved." }); },
     redraw: id => refreshPacking(id)
   });
-  function openPackingSheet(row, back) {
+  function openPackingSheet(row, back, backLabel = "Back to order") {
+    packingSheetRow = row; packingSheetBack = back;
     openSheet(html`<div class="w-sheet w-pack-sheet"><h2 id="sheetTitle" tabindex="-1">${row.business || "Pack order"}</h2>
       <p class="w-id">${row.id} · ${row.delivery}${row.dispatchDate ? " · " + day(row.dispatchDate) : ""}</p>
       ${row.customerNote ? html`<p class="wp-work-note"><b>Customer note</b>${row.customerNote}</p>` : ""}
-      <div id="wPackSheet" data-id="${row.id}"></div><div class="w-preview-actions"><button class="btn soft" type="button" data-sheet="back">Back to order</button></div></div>`,
+      <div id="wPackSheet" data-id="${row.id}"></div><div class="w-preview-actions"><button class="btn soft" type="button" data-sheet="back">${backLabel}</button></div></div>`,
       action => { if (action === "back") back(); });
     mountPacking($("#wPackSheet"));
   }
+  const orderActionLabel = (row) => canShipRoyalMail(row)
+    ? ({New:"Open packing list", Preparing:"Continue packing", Ready:"Open delivery"}[row.status] || "View delivery")
+    : "Mark " + nextStatus(row)?.toLowerCase();
   function orderRow(row) {
     const next = nextStatus(row), busy = quickBusy.has(row.id), problem = orderErrors.get(row.id);
     const chosen = picked.has(row.id);
     return html`<div class="w-order-entry ${picking ? "is-picking" : row.id === previewOrder && !hideOrderPreview ? "w-order-selected" : ""}" data-order-entry="${row.id}" aria-busy="${busy}"><button class="item w-order" type="button" data-act="${picking ? "wh-pick" : "wh-order"}" data-id="${row.id}" ${picking ? html`aria-pressed="${chosen}"` : wideOrders.matches ? html`aria-pressed="${row.id === previewOrder && !hideOrderPreview}" aria-controls="wOrderPreview"` : ""} ${busy ? raw("disabled") : ""}><span class="ic ${picking ? chosen ? "ok w-pick-on" : "mut w-pick-off" : row.preview === false ? "acc" : "mut"}">${picking ? chosen ? svg("ok") : html`<span class="w-pick-ring" aria-hidden="true"></span>` : svg("coffee")}</span><span class="tx"><b>${row.business || customer(row.customerId)?.business || row.createdName}</b><span>${shortId(row.id)}… · ${date(row.createdAt)}</span><span>${row.locationSnapshot?.name ? row.locationSnapshot.name + " · " : ""}${row.delivery} · ${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)}</span>${row.dispatchDate || row.standing ? html`<span class="w-dispatch">${row.dispatchDate ? `Dispatch ${day(row.dispatchDate)}` : ""}${row.dispatchDate && row.standing ? " · " : ""}${row.standing ? `Standing order, ${everyText(row.standing.every)}` : ""}</span>` : ""}${row.reference ? html`<span>Reference: ${row.reference}</span>` : ""}${row.customerNote ? html`<span class="w-has-note">Customer comments</span>` : ""}${row.takenFor ? html`<span>Taken by ${row.createdName} (${row.takenFor.source.toLowerCase()})</span>` : ""}${row.tab && !row.tabClearedId ? html`<span class="w-has-note">On tab</span>` : ""}${row.preview === false ? "" : html`<span class="w-test-label">Staff preview · ${row.createdName}</span>`}</span><span class="end"><strong class="num">${money(Number.isSafeInteger(row.totalPence) ? row.totalPence : row.pence)}</strong>${pill(row.status)}<span class="chev">${svg("chev")}</span></span>${compactOrder(row)}</button>
-      ${!picking && (next || problem) ? html`<div class="w-order-actions"><div class="w-order-feedback" data-order-error="${row.id}" role="alert" ${problem ? "" : raw("hidden")}>${problem ? html`<p>${problem.message}</p><button class="btn sm soft" type="button" data-act="wh-refresh-orders" data-id="${row.id}">Reload orders</button>` : ""}</div>${next ? html`<button class="btn sm soft" type="button" data-act="wh-next" data-id="${row.id}" aria-label="Mark ${row.business || "order"} ${next.toLowerCase()}" ${busy || problem ? raw("disabled") : ""}>${busy ? "Saving…" : "Mark " + next.toLowerCase()}</button>` : ""}</div>` : ""}</div>`;
+      ${!picking && (next || problem) ? html`<div class="w-order-actions"><div class="w-order-feedback" data-order-error="${row.id}" role="alert" ${problem ? "" : raw("hidden")}>${problem ? html`<p>${problem.message}</p><button class="btn sm soft" type="button" data-act="wh-refresh-orders" data-id="${row.id}">Reload orders</button>` : ""}</div>${next ? html`<button class="btn sm soft" type="button" data-act="wh-next" data-id="${row.id}" aria-label="${orderActionLabel(row)} · ${row.business || "order"}" ${busy || problem ? raw("disabled") : ""}>${busy ? "Saving…" : orderActionLabel(row)}</button>` : ""}</div>` : ""}</div>`;
   }
   // Who gets an email for each new customer order (sent from orders@staffstrangerscoffee.com).
   async function openOrderEmails() {
@@ -920,7 +918,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     const orderButton = entry.querySelector('[data-act="wh-order"]');
     if (orderButton) orderButton.disabled = busy;
     const button = entry.querySelector('[data-act="wh-next"]');
-    if (button) { button.disabled = busy || !!problem || !next; button.textContent = busy ? "Saving…" : next ? "Mark " + next.toLowerCase() : "Up to date"; }
+    if (button) { button.disabled = busy || !!problem || !next; button.textContent = busy ? "Saving…" : next ? orderActionLabel(row) : "Up to date"; }
     const feedback = entry.querySelector('[data-order-error]');
     if (feedback) {
       feedback.hidden = !problem;
@@ -931,6 +929,23 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     if (quickBusy.has(id) || orderErrors.has(id)) return;
     const row = packingRow(id), next = row && (backTo || nextStatus(row));
     if (!next) return;
+    if (canShipRoyalMail(row) && !backTo) {
+      const back = latest => editOrder(row.id, null, latest || packingRow(row.id));
+      if (next === "Dispatched") {
+        if (!fromChecklist) {
+          await royalMailShipping(row, async () => {
+            closeSheet(); await reload();
+            const action = document.querySelector(`[data-act="wh-next"][data-id="${CSS.escape(row.id)}"]`);
+            if (action) action.focus({preventScroll:true}); else focusOrderList(row.id);
+          }, "Back to orders");
+        } else await royalMailShipping(row, $("#wPackSheet") && packingSheetBack || back);
+        return;
+      }
+      if (!fromChecklist) {
+        openPackingSheet(row, back);
+        return;
+      }
+    }
     if (next === "Dispatched" && !backTo) { dispatchOrder(row); return; }
     const session = packingSession;
     const source = fromChecklist ? document.activeElement : document.querySelector(`[data-act="wh-next"][data-id="${id}"]`);
@@ -941,9 +956,15 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       const result = await api("PATCH", `/api/admin/wholesale/orders/${id}`, { ifVersion: row.version, status: next, customerId: row.customerId, note: row.note || "", ...(fromChecklist && next === "Ready" && !backTo ? { requirePacked: true } : {}) });
       if (session !== packingSession) return;
       if (result.order?.id !== id || result.order.status !== next || result.order.version !== row.version + 1) throw new Error("The status update could not be confirmed. Reload orders to check the latest status.");
+      if (packingSheetRow?.id === id) packingSheetRow = result.order;
       orderErrors.delete(id);
       restoreFocus = wasFocused && (document.activeElement === source || document.activeElement === document.body);
       await reload();
+      if (session === packingSession && fromChecklist && !backTo && next === "Ready" && canShipRoyalMail(row)) {
+        if ($("#wPackSheet")?.dataset.id === id || packingOrder === id && $("#scrim").hidden) {
+          await royalMailShipping(result.order, $("#wPackSheet") && packingSheetBack || (latest => editOrder(id, null, latest)));
+        }
+      }
       if (session === packingSession) toast(backTo ? `${row.business || "Order"} moved back to ${next === "New" ? "Received" : next}.` : `${row.business || "Order"} marked ${next.toLowerCase()}.`);
     } catch (error) {
       if (session !== packingSession) return;
@@ -969,6 +990,49 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     catch { return false; }
   }
   const canShipRoyalMail = (row) => row.preview === false && !!row.customerId && /^(delivery|courier)$/i.test(row.delivery) && row.status !== "Cancelled";
+  function deliveryStep(row, shipping) {
+    const scan = shipping?.scanDispatch, shipment = shipping?.shipment;
+    if (row.status === "New") return {title:"Order received", detail:"Check the packing list and customer instructions before you start.", action:"Open packing list"};
+    if (row.status === "Preparing") return {title:"Pack the coffee", detail:"Tick each coffee as you pack it. Once every line is packed, continue to the label.", action:"Continue packing"};
+    if (row.status === "Dispatched" && !scan) return {title:"Dispatched", detail:"View the delivery and its tracking details.", action:"View delivery"};
+    if (!shipping) return {title:"Ready for dispatch", detail:"Open the delivery to check its label and tracking.", action:"Open delivery"};
+    if (shipping.orderVersion !== row.version && scan?.state !== "dispatched") return {title:"Order updated", detail:"Review the latest order before continuing.", action:"View delivery"};
+    const scanStage = preparation.royalMailScanStage(scan);
+    if (scanStage) return {...scanStage, action:shipping.multiBox ? "View boxes" : ["unavailable", "review", "overdue"].includes(scan.state) ? "Review tracking" : "View tracking"};
+    if (shipping.multiBox) return {title:"Label each box", detail:`${shipping.boxesReadyForHandover || 0} of ${shipping.boxCount} labels downloaded. Review each box’s contents and sealed weight.`, action:"Manage boxes"};
+    if (shipment?.retiredTest) return {title:"Test request archived",detail:"Review the previous request before preparing a replacement label.",action:"Review postage"};
+    if (shipment?.recovery || shipment?.state === "booking" || shipment?.state === "review") return {title:"Postage request pending",detail:"Check the existing request before taking another action.",action:"Check label request"};
+    if (shipment?.state === "failed" || shipment?.orderChanged || shipment?.reviewRequired || shipment?.problem) return {title:"Postage needs attention", detail:"Review the existing shipment and its latest message.",action:"Review postage"};
+    if (shipment?.orderId && ["labelled", "dispatched"].includes(shipment.state)) return {title:"Label ready to print", detail:"Download the label PDF and attach it to the sealed parcel.",action:"Open label"};
+    if (shipment?.orderId) return {title:"Postage recorded", detail:"Check the existing booking for its label.", action:"Check shipment"};
+    if (shipping.bookingEnabled === false || !shipping.enabled || shipping.bookingConfigured === false) return {title:"Royal Mail booking unavailable", detail:"Review shipping settings or record a delivery with another courier.", action:"Review delivery"};
+    return {title:"Prepare a Royal Mail label", detail:"Check the delivery address and sealed parcel weight before requesting postage.",action:"Prepare Royal Mail label"};
+  }
+  function orderJourney(row, shipping, desktop = false) {
+    const step = deliveryStep(row, shipping);
+    const packingStage = ["New", "Preparing"].includes(row.status);
+    return html`<div class="w-journey-heading"><span class="ic acc" aria-hidden="true">${svg(packingStage ? "coffee" : "doc")}</span><span>Delivery journey</span></div>
+      <div data-delivery-track></div><h3>${step.title}</h3><p>${step.detail}</p>
+      <button class="btn" type="button" ${desktop ? html`data-act="${packingStage ? "wh-pack" : "wh-preview-shipment"}" data-id="${row.id}"` : html`data-sheet="${packingStage ? "pack-order" : "royal-mail"}"`}>${step.action}${svg("chev")}</button>`;
+  }
+  async function hydrateJourney(row, host = $("#wAdminJourney")) {
+    if (!host || !row) return;
+    host.dataset.mounted = "";
+    const session = packingSession;
+    const mount = shipping => {
+      const track = packing.deliveryTrack(row, shipping?.scanDispatch, !!shipping?.shipment?.labelDownloadedAt || shipping?.readyForHandover);
+      if (track) host.querySelector("[data-delivery-track]").replaceChildren(track);
+    };
+    mount();
+    if (["Ready", "Dispatched"].includes(row.status)) {
+      try {
+        const shipping = await api("GET", `/api/admin/wholesale/orders/${encodeURIComponent(row.id)}/shipping`);
+        if (session !== packingSession || !host.isConnected) return;
+        put(host, orderJourney(row, shipping, host.id === "wAdminPreviewJourney")); mount(shipping);
+      } catch { /* The Open delivery action retries the current shipping view and shows request errors. */ }
+    }
+    if (host.isConnected) host.dataset.loaded = "";
+  }
   // Labels and physical dispatch are separate: booking never confirms that a box has left the roastery.
   async function royalMailShipping(row, returnToOrder, backLabel = "Back to order", targetBox) {
     if (!canShipRoyalMail(row)) return;
@@ -1010,7 +1074,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       SCWholesaleBoxes.mount(host,{row,shipping,admin:true,recipient:recipientForLabel(),boxNumber:targetBox,
         request:(method,subpath,body)=>api(method,path+subpath,body), pdfUrl:subpath=>path+subpath, current,
         changed:plan=>{if (plan.boxes.length || shipping.multiBox) changed=true;},
-        dispatchOther:()=>{if(current())dispatchOrder(row,"",null,null,true);},
+        dispatchOther:()=>{if(current())dispatchOrder(row,"",() => royalMailShipping(row,returnToOrder,backLabel),true);},
         exit:async()=>{
           try {
             const result=await api("GET",path);
@@ -1050,7 +1114,9 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     };
     function draw(error = "") {
       cleanup();
-      const shipment = shipping?.shipment, recorded = !!shipment && shipment.state !== "failed", stale = needsReload || shipping && shipping.orderVersion !== row.version;
+      const completed = shipping?.scanDispatch?.state === "dispatched";
+      const shipment = shipping?.shipment, recorded = !!shipment && shipment.state !== "failed";
+      const stale = needsReload || shipping && shipping.orderVersion !== row.version && !completed;
       const archived = shipment?.retiredTest === true;
       const safeShipment = !stale && !shipment?.orderChanged && !shipment?.reviewRequired;
       const labelReady = ["labelled", "dispatched"].includes(shipment?.state);
@@ -1076,13 +1142,16 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       const labelProblem = safeShipment && shipment?.state === "created" && shipment.orderId && shipment.problem;
       const resolutionVisible = !reviewing && !stale && !uncertain && (recovery || recoveryOnly || labelProblem || linkOpen || canLink && !canBook && !archived);
       const failureStatus = recoveryOnly ? "Check the earlier postage request" : failed && !unsentLookup ? (shipment.requestedAt ? "Label request rejected" : "Booking needs attention") : "";
-      const status = shipping?.multiBox ? `${shipping.boxesReadyForHandover || 0} of ${shipping.boxCount} boxes ready for handover` : uncertain ? "Check booking status" : recoveryStatus || failureStatus || (labelProblem ? "Label needs attention" : needsLabelReview ? "Label needs review" : reviewing && !recorded ? "Ready to request a label" : unsentLookup ? "Review parcel details" : stateText(shipment));
-      const tone = failureStatus && !recoveryOnly ? "bad" : recoveryOnly || labelProblem || needsLabelReview || ["booking", "review"].includes(shipment?.state) || uncertain ? "warn" : labelReady ? "ok" : "";
+      const scan = !stale || shipping?.scanDispatch?.state === "dispatched" ? preparation.royalMailScanStage(shipping?.scanDispatch) : null;
+      const hasDownloaded = !!shipment?.labelDownloadedAt;
+      const downloadNext = safeShipment && !!shipment?.orderId && labelReady && !hasDownloaded && !completed && !shipping?.multiBox;
+      const status = scan ? scan.title : shipping?.multiBox ? `${shipping.boxesReadyForHandover || 0} of ${shipping.boxCount} labels downloaded` : uncertain ? "Check booking status" : recoveryStatus || failureStatus || (labelProblem ? "Label needs attention" : needsLabelReview ? "Label needs review" : reviewing && !recorded ? "Ready to request a label" : unsentLookup ? "Review parcel details" : stateText(shipment));
+      const tone = scan ? (["review","overdue","unavailable"].includes(shipping.scanDispatch.state) ? "warn" : shipping.scanDispatch.state === "dispatched" ? "ok" : "") : failureStatus && !recoveryOnly ? "bad" : recoveryOnly || labelProblem || needsLabelReview || ["booking", "review"].includes(shipment?.state) || uncertain ? "warn" : labelReady ? "ok" : "";
       openSheet(html`<form id="wRoyalMailForm" class="w-sheet w-editor w-shipping-sheet">${editorHead("Royal Mail shipping")}<div class="w-editor-body"><div class="w-shipping-heading"><h3>${row.business || row.createdName}</h3><p class="w-id" title="${row.id}">${row.reference ? "Reference " + row.reference + " · " : ""}${shortId(row.id)}…</p><p class="hint">Order placed ${carrierDate(row.createdAt)}</p></div>
         ${archived ? html`<p id="wShippingState" class="w-shipping-status" role="status">Test postage request archived</p>` : html`
-        <div id="wShippingState" class="w-shipping-status" role="status"><span class="pill ${tone}">${shipping ? status : "Checking Royal Mail shipping…"}</span><span>${shipping?.multiBox ? "Review and print each box’s label before handover." : uncertain ? "Check the original request before continuing." : recoveryStatus ? "Another postage purchase is blocked while this request is unresolved." : recoveryOnly ? "The outcome of earlier postage is unconfirmed. Check the saved request before continuing." : labelProblem ? "Postage has already been requested for this order." : failed && !unsentLookup ? "Review the parcel and the booking service before requesting postage again." : recorded ? "Confirm dispatch separately when the parcel leaves." : reviewing ? "Check this parcel summary before requesting postage." : "Review the saved address and enter the sealed parcel weight."}</span>${shipment?.requestedAt ? html`<small>Requested ${carrierDate(shipment.requestedAt)}</small>` : ""}${lastCheck ? html`<small>Last checked ${carrierDate(lastCheck)}</small>` : ""}${schedule ? html`<small>${schedule}</small>` : recovery?.status === "needs_admin" ? html`<small>Automatic checks have stopped. Admin review is needed.</small>` : ""}</div>
-        ${shipping && (shipping.enabled === false || shipping.bookingConfigured === false) ? html`<p class="w-shipping-notice">New Royal Mail booking setup is incomplete. Check Wholesale → Royal Mail. You can still add a tracking link and dispatch the order as usual.</p>` : shipping?.bookingEnabled === false ? html`<p class="w-shipping-notice">New Royal Mail bookings are paused in Wholesale → Royal Mail. Existing shipments, label downloads and tracking remain available.</p>` : shipping?.enabled && !canBook && !recorded && row.status !== "Ready" ? html`<p class="w-shipping-notice">Pack the order and mark it Ready before requesting postage.</p>` : ""}
-        ${!stale && !uncertain && !reviewing && !recorded && !linkOpen && (shipping?.multiBox || canBook && row.packs > 1) ? html`<section class="box-group"><div class="w-section-head"><h3>${shipping.multiBox ? "Box plan" : "Shipping in several boxes?"}</h3><button type="button" class="btn soft" data-sheet="shipping-boxes">${shipping.multiBox ? "Manage boxes" : "Pack in multiple boxes"}</button></div>${heavy || shipping.multiBox ? html`<p class="hint">Weigh and label each box separately. Maximum 30 kg per box.</p>` : ""}</section>` : ""}
+        <div class="w-delivery-track" data-shipping-track></div><div id="wShippingState" class="w-shipping-status" role="status"><span class="pill ${tone}">${shipping ? status : "Checking Royal Mail shipping…"}</span><span>${scan ? scan.detail : shipping?.multiBox ? "Review and print a label for each box. Dispatch updates once Royal Mail has received every box." : uncertain ? "Check the original request before continuing." : recoveryStatus ? "Another postage purchase is blocked while this request is unresolved." : recoveryOnly ? "The outcome of earlier postage is unconfirmed. Check the saved request before continuing." : labelProblem ? "Postage has already been requested for this order." : failed && !unsentLookup ? "Review the parcel and the booking service before requesting postage again." : recorded ? (labelReady ? "Print and attach the label. Royal Mail tracking updates dispatch after the first physical scan." : shipment.orderId ? "Finish postage and generate the label in Click & Drop, then check this shipment." : "Check the existing request for its label.") : reviewing ? "Check this parcel summary before requesting postage." : "Review the saved address and enter the sealed parcel weight."}</span>${shipment?.requestedAt ? html`<small>Requested ${carrierDate(shipment.requestedAt)}</small>` : ""}${lastCheck ? html`<small>Last checked ${carrierDate(lastCheck)}</small>` : ""}${schedule ? html`<small>${schedule}</small>` : recovery?.status === "needs_admin" ? html`<small>Automatic checks have stopped. Admin review is needed.</small>` : ""}</div>
+        ${shipping && (shipping.enabled === false || shipping.bookingConfigured === false) ? html`<p class="w-shipping-notice">New Royal Mail booking setup is incomplete. Check Wholesale → Royal Mail. Existing labels and tracking links remain available.</p>` : shipping?.bookingEnabled === false ? html`<p class="w-shipping-notice">New Royal Mail bookings are paused in Wholesale → Royal Mail. Existing shipments, label downloads and tracking remain available.</p>` : shipping?.enabled && !canBook && !recorded && row.status !== "Ready" ? html`<p class="w-shipping-notice">Pack the order and mark it Ready before requesting postage.</p>` : ""}
+        ${!archived && !stale && !uncertain && !reviewing && !linkOpen && (shipping?.multiBox || !recorded && canBook && row.packs > 1) ? html`<section class="box-group"><div class="w-section-head"><h3>${shipping.multiBox ? "Box plan" : "Shipping in several boxes?"}</h3><button type="button" class="btn soft" data-sheet="shipping-boxes">${shipping.multiBox ? "Manage boxes" : "Pack in multiple boxes"}</button></div>${heavy || shipping.multiBox ? html`<p class="hint">Weigh and label each box separately. Maximum 30 kg per box.</p>` : ""}</section>` : ""}
         ${recovery && shipment.requestProblem ? html`<p class="w-shipping-notice" role="status"><strong>Postage request</strong><br>${shipment.requestProblem}</p>` : ""}
         ${checkMessage && checkMessage !== error && (!recovery || checkMessage !== shipment.requestProblem) ? html`<p class="w-shipping-notice" role="status">${recovery ? html`<strong>Latest check</strong><br>` : ""}${checkMessage}</p>` : ""}
         ${!recovery && shipment?.problem && !unsentLookup && !uncertain && shipment.problem !== error && shipment.problem !== checkMessage ? html`<p class="w-shipping-notice" role="status">${shipment.problem}</p>` : ""}
@@ -1107,8 +1176,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
           ${shipment.destination ? html`<section class="w-shipping-review"><h3>${recovery ? "Requested delivery address" : "Booked delivery address"}</h3><p class="w-address">${[shipment.destination.address, shipment.destination.postcode].join("\n")}</p></section>` : ""}
           ${trackingAvailable ? html`<section class="w-shipping-scan" aria-label="Latest Royal Mail scan"><h3>Latest Royal Mail scan</h3><strong>${shipment.carrierStatus || (publicLinkOnly ? "Public tracking link" : shipping?.trackingEnabled === false ? "Carrier scans not connected" : "No carrier scan yet")}</strong><p>${shipment.carrierEventAt ? carrierDate(shipment.carrierEventAt) : publicLinkOnly || shipping?.trackingEnabled === false ? "Use the Royal Mail tracking page for updates." : "Tracking updates appear after Royal Mail scans the parcel."}</p></section>` : ""}
           ${shipment.trackingNumber ? html`<div class="w-shipping-tracking"><span><b>Tracking number</b><code>${shipment.trackingNumber}</code></span>${safeShipment ? html`<button class="btn sm soft" type="button" data-sheet="shipping-copy" aria-label="Copy tracking number">${svg("copy")}Copy</button>` : ""}</div>` : ""}
-          ${safeShipment ? html`<div class="w-shipping-tools">${shipment.orderId && labelReady ? html`<button type="button" class="btn w-shipping-label" data-sheet="shipping-label">${svg("dl")}Download label PDF</button>` : ""}${trackingUrl ? html`<a class="btn soft" href="${trackingUrl}" target="_blank" rel="noopener noreferrer">Track on Royal Mail</a>` : ""}</div>` : ""}
-          ${recoveryStatus ? "" : html`<section class="w-shipping-next"><h3>Next step</h3><b>${stale ? "Return to the latest order" : !safeShipment ? "Review the shipment in Click & Drop" : row.status === "Dispatched" ? "Dispatch is recorded" : labelProblem ? "Correct the label in Click & Drop" : shipment.orderId && !labelReady ? "Finish postage in Click & Drop" : shipment.orderId ? "Print, attach, then dispatch" : "Check the label request"}</b><p>${stale ? "The order has changed. Return to the order to review its latest status before continuing." : !safeShipment ? "Verify the destination and parcel details before using this shipment. Label download and automatic tracking reuse are paused." : row.status === "Dispatched" ? (publicLinkOnly ? "Follow the parcel on Royal Mail Track & Trace." : "Follow the parcel using its tracking number. Refresh tracking to check for a newer carrier scan.") : labelProblem ? "Resolve the reported problem on the existing booking, generate the label and then choose Check shipment here." : shipment.orderId && !labelReady ? "Finish postage and generate the label in Click & Drop, then use Check shipment. This order stays Ready until you confirm dispatch." : shipment.orderId ? "Attach the label to your sealed parcel. Return to the order and confirm dispatch when it leaves the roastery." : "Use Check label request to recover the existing request. A new postage request will not be sent."}</p></section>`}
+          ${safeShipment ? html`<div class="w-shipping-tools">${downloadNext ? html`<button type="button" class="btn soft" data-sheet="shipping-refresh">${refreshText}</button>` : ""}${shipment.orderId && labelReady && !downloadNext ? html`<button type="button" class="btn ${hasDownloaded ? "soft" : ""} w-shipping-label" data-sheet="shipping-label">${svg("dl")}${hasDownloaded ? "Download label again" : "Download label PDF"}</button>` : ""}${trackingUrl ? html`<a class="btn soft" href="${trackingUrl}" target="_blank" rel="noopener noreferrer">Track on Royal Mail</a>` : ""}</div>` : ""}
           ${shipment.orderId ? html`<p class="w-id">Royal Mail order ${shipment.orderId}${shipment.weightGrams ? " · Packed weight " + weight(shipment.weightGrams) : ""}</p>` : ""}
           ${!recoveryStatus && !labelProblem && (!shipment.orderId || !safeShipment || !labelReady) ? html`<section class="w-shipping-recovery"><h3>Find this request in Click &amp; Drop</h3><p>Search using the full order reference below. Compare the recipient, address and parcel weight with this order. Keep the existing request while its outcome is checked.</p><code>${row.id}</code></section>` : ""}
           ${canVerify ? html`<section class="w-shipping-verify"><h3>Verify the existing shipment</h3><p>After checking Click &amp; Drop, enter the tracking number from the matching label.</p>${field("Tracking number on the checked label", html`<input id="wShippingVerifyTracking" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="30">`)}<label class="w-shipping-confirm"><input id="wShippingVerifyConfirmed" type="checkbox"><span>I checked the label recipient, address and parcel weight against this order.</span></label><button type="button" class="btn" data-sheet="shipping-verify">Verify existing shipment</button></section>` : ""}` : recoveryOnly || linkOpen || shipping?.multiBox || heavy && canBook ? "" : reviewing ? html`
@@ -1121,7 +1189,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
               <div class="row w-actions"><button type="button" class="btn soft" data-sheet="shipping-location-cancel">Keep current address</button>
               <button type="button" class="btn" data-sheet="shipping-location-save">Save delivery address</button></div>` :
               html`<p>Address correction for this parcel</p><button type="button" class="btn soft" data-sheet="shipping-location-review">Update saved location for future orders</button>`}
-          </section>` : ""}<p class="hint">Requesting the label sends this parcel to your Royal Mail account. Confirm dispatch from the order after handover.</p>` : shipping ? html`
+          </section>` : ""}<p class="hint">Requesting this label buys postage through your Royal Mail account. Print it and attach it to the parcel.</p>` : shipping ? html`
           <details class="w-shipping-snapshot" ${!draft.city ? raw("open") : ""}><summary>Saved order address</summary><p class="w-address">${[snapshot.contact, snapshot.address, snapshot.postcode].filter(Boolean).join("\n") || "No delivery address recorded"}</p></details>
           ${heavy && !canBook ? html`<p class="hint">${preparation.OVER_LIMIT_STEPS}</p>` : ""}
           <fieldset id="wShippingFields" class="w-shipping-fields" ${!canBook || uncertain || stale || heavy ? raw("disabled") : ""}>
@@ -1137,9 +1205,14 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
           <p class="hint">${estimate ? "Filled in with an estimate: the coffee with a little overfill, its bags and about 500 g of box and packing. Weigh the sealed parcel and change it if needed. " : "Include the box and packaging. "}Coffee alone: ${weight(row.grams)}. Up to 30 kg. Use multiple boxes for heavier orders.</p></fieldset><div id="wBillingIssues"></div><div id="wBillingEditor"></div>` : ""}
         `}
         ${canLink && !resolutionVisible && !reviewing ? html`<button type="button" class="btn sm soft" data-sheet="shipping-link-open">Link existing booking</button>` : ""}
-        </div><footer class="w-editor-footer"><p id="wErr" class="err" role="alert">${error}</p><div class="row w-actions"><button type="button" class="btn soft" data-sheet="shipping-back">${backLabel}</button>${!archived && (recorded || uncertain || !shipping || recoveryOnly && !stale && shipping.enabled) ? html`<button type="button" class="btn soft" data-sheet="shipping-refresh">${refreshText}</button>` : stale ? html`<button type="button" class="btn" data-sheet="shipping-back">Reload latest order</button>` : canBook && !heavy && !locationReview && !linkOpen ? html`<button type="submit" class="btn" ${reviewing && performance.now() < reviewReadyAt ? raw("disabled") : ""}>${reviewing ? "Request Royal Mail label" : "Review label request"}</button>` : ""}</div></footer></form>`, async (action, element) => {
+        ${shipping && !shipping.multiBox && !shipment && !archived && !reviewing && !linkOpen && !uncertain && !stale && row.status === "Ready" ? html`<details class="w-shipping-snapshot"><summary>Other delivery options</summary><p>For a parcel collected by another carrier, record its tracking link.</p><button type="button" class="btn soft" data-sheet="shipping-other">Use another courier</button></details>` : ""}
+        </div><footer class="w-editor-footer"><p id="wErr" class="err" role="alert">${error}</p><div class="row w-actions"><button type="button" class="btn soft" data-sheet="shipping-back">${backLabel}</button>${downloadNext ? html`<button type="button" class="btn" data-sheet="shipping-label">${svg("dl")}Download label PDF</button>` : (uncertain || !archived && (recorded || !shipping || recoveryOnly && !stale && shipping.enabled)) ? html`<button type="button" class="btn soft" data-sheet="shipping-refresh">${refreshText}</button>` : stale ? html`<button type="button" class="btn" data-sheet="shipping-back">Reload latest order</button>` : canBook && !heavy && !locationReview && !linkOpen ? html`<button type="submit" class="btn" ${reviewing && performance.now() < reviewReadyAt ? raw("disabled") : ""}>${reviewing ? "Request Royal Mail label" : "Review label request"}</button>` : ""}</div></footer></form>`, async (action, element) => {
         const form = element.closest("form");
         if (!form || form.dataset.whBusy) return;
+        if (action === "shipping-other" && shipping && !shipping.multiBox && !shipping.shipment && !uncertain && !stale && row.status === "Ready") {
+          cleanup(); dispatchOrder(row, undefined, () => royalMailShipping(row, returnToOrder, backLabel), true);
+          return;
+        }
         if (action === "shipping-back") { await back(); return; }
         if (action === "shipping-boxes") { capture(form); openBoxes(); return; }
         if (action === "shipping-billing-reset") {
@@ -1306,6 +1379,13 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
             if (session !== packingSession || !form.isConnected) return;
             const url = URL.createObjectURL(pdf), link = document.createElement("a");
             link.href = url; link.download = `Royal-Mail-${row.id}.pdf`; link.click(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+            changed = true;
+            try {
+              const current = await api("GET", path);
+              if (session === packingSession && form.isConnected) { receive(current); draw(); }
+            } catch {
+              if (session === packingSession && form.isConnected) draw("The PDF downloaded. Reopen the delivery to see its latest tracking status.");
+            }
           });
           return;
         }
@@ -1368,6 +1448,8 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
         });
       });
       const form = $("#wRoyalMailForm"), controller = new AbortController(), scrim = $("#scrim");
+      const track = form.querySelector("[data-shipping-track]");
+      if (track) track.replaceChildren(packing.deliveryTrack(completed ? {...row, status:"Dispatched"} : row, shipping?.scanDispatch, hasDownloaded || shipping?.readyForHandover));
       if (preflight) {
         const issue=SCWholesaleBoxes.issues(preflight,true);
         if (issue) {issue.tabIndex=-1;form.querySelector("#wBillingIssues")?.append(issue);}
@@ -1412,112 +1494,72 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       if (targetBox && result.multiBox && result.orderVersion === row.version) openBoxes(); else draw();
     } catch (error) { if (session === packingSession && form.isConnected) draw(error.message); }
   }
-  function dispatchOrder(row, restoredTracking, queueBack = null, queueShipment = null, alternateEntry = false) {
+  function dispatchOrder(row, restoredTracking, returnToShipping = null, otherCourier = false) {
     const collection = row.delivery === "Roastery collection", session = packingSession;
     const confirmation = collection ? "Confirm collection" : "Confirm dispatch";
-    let multiHandover = !!queueShipment?.multiBox || alternateEntry, allowAlternate = false, useAlternate = false;
     let cleanup = () => {};
     const back = () => {
       cleanup();
-      if (queueBack) return queueBack();
-      closeSheet();
-      const target = document.querySelector(`[data-act="wh-refresh-orders"][data-id="${row.id}"]`) || document.querySelector(`[data-act="wh-next"][data-id="${row.id}"]:not(:disabled)`) || document.querySelector(`[data-act="wh-order"][data-id="${row.id}"]`);
-      if (target) target.focus({ preventScroll: true }); else focusOrderList(row.id);
+      if (returnToShipping) return returnToShipping();
+      closeSheet(); focusOrderList(row.id);
     };
-    const labelDestination = destination => html`<b>Royal Mail label address</b><span>${[destination.address, destination.postcode].filter(Boolean).join(", ")}</span>`;
-    openSheet(html`<form id="wDispatchOrderForm" class="w-sheet w-editor">${editorHead(collection ? "Confirm collection" : "Dispatch order")}<div class="w-editor-body"><div class="w-order-heading"><h3>${row.business || row.createdName}</h3>${pill(row.status)}</div><p class="w-id">${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} · ${row.id}</p><div class="w-preview-destination" id="wHandoverDestination">${queueShipment?.destination ? labelDestination(queueShipment.destination) : html`<b>${row.delivery}</b>${row.locationSnapshot?.name ? html`<span>${row.locationSnapshot.name}</span>` : ""}${!collection && row.locationSnapshot?.address ? html`<span>${[row.locationSnapshot.address,row.locationSnapshot.postcode].filter(Boolean).join(", ")}</span>` : ""}`}</div>
-      <section id="wAlternateCourier" class="box-group" hidden><h3>Amended box plan</h3><p>Review the original Royal Mail postage. If another courier has collected these boxes, record its tracking link.</p><button type="button" class="btn soft" data-sheet="dispatch-alternate">Use another courier</button></section>
-      <p id="wBoxHandoverSummary" class="hint" role="status" ${multiHandover ? "" : raw("hidden")}>${queueShipment?.multiBox ? `All ${queueShipment.boxCount} labels have been downloaded. Confirm when all boxes have been handed over.` : ""}</p>
-      ${collection ? html`<p class="hint">Only confirm once the customer has collected their order.</p>` : queueBack ? html`<p class="hint">Confirm only when the labelled parcel leaves the roastery.</p>` : field("Tracking link (optional)", html`<input id="wDispatchTracking" type="url" inputmode="url" maxlength="2000" placeholder="https://" autocapitalize="none" spellcheck="false" autocomplete="off" value="${restoredTracking ?? row.trackingUrl ?? ""}">`)}${canShipRoyalMail(row) ? html`<button class="btn soft" type="button" data-sheet="royal-mail">${queueBack ? "View Royal Mail label" : "Request Royal Mail label"}</button><p class="hint">${queueBack ? "The linked Royal Mail shipment and account are checked again when you confirm dispatch." : "Request and print the label, then come back here to mark the order dispatched or keep it Ready until handover. Any linked Royal Mail shipment is checked again when you confirm dispatch."}</p>` : ""}<p class="hint">The customer will be notified where order emails are enabled.</p></div>
-      <footer class="w-editor-footer"><p class="err" id="wErr" role="alert"></p><button class="btn soft" type="button" data-sheet="dispatch-reload" hidden>${queueBack ? "Return to dispatch queue" : "Reload latest order"}</button><div class="row w-actions"><button class="btn soft" type="button" data-sheet="dispatch-cancel">${collection ? "Cancel" : "Keep as Ready"}</button><fieldset id="wDispatchConfirmControls" class="w-delete-confirm-controls"><button class="btn" type="submit">${confirmation}</button></fieldset></div></footer></form>`, async (action, element) => {
+    openSheet(html`<form id="wDispatchOrderForm" class="w-sheet w-editor">${editorHead(collection ? "Confirm collection" : otherCourier ? "Other courier" : "Dispatch order")}
+      <div class="w-editor-body"><div class="w-order-heading"><h3>${row.business || row.createdName}</h3>${pill(row.status)}</div>
+      <p class="w-id">${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} · ${row.id}</p>
+      <div class="w-preview-destination"><b>${row.delivery}</b>${row.locationSnapshot?.name ? html`<span>${row.locationSnapshot.name}</span>` : ""}${!collection && row.locationSnapshot?.address ? html`<span>${[row.locationSnapshot.address,row.locationSnapshot.postcode].filter(Boolean).join(", ")}</span>` : ""}</div>
+      ${collection ? html`<p class="hint">Confirm once the customer has collected their order.</p>` : html`
+        ${field(otherCourier ? "Courier tracking link" : "Tracking link (optional)",html`<input id="wDispatchTracking" type="url" maxlength="2000" inputmode="url" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="https://" value="${restoredTracking ?? row.trackingUrl ?? ""}" ${otherCourier ? raw("required") : ""}>`)}
+        <p class="hint">${otherCourier ? "Enter the other courier’s tracking link after it collects the parcel." : "Confirm when this delivery leaves the roastery."}</p>`}
+      <p class="hint">The customer will be notified where order emails are enabled.</p></div>
+      <footer class="w-editor-footer"><p class="err" id="wErr" role="alert"></p><button class="btn soft" type="button" data-sheet="dispatch-reload" hidden>Reload latest order</button>
+      <div class="row w-actions"><button class="btn soft" type="button" data-sheet="dispatch-cancel">${returnToShipping ? "Back to shipping" : collection ? "Cancel" : "Keep as Ready"}</button>
+      <fieldset id="wDispatchConfirmControls" class="w-delete-confirm-controls" ${otherCourier ? raw("disabled") : ""}><button class="btn" type="submit">${confirmation}</button></fieldset></div></footer></form>`, async (action, element) => {
       const form = element.closest("form");
       if (form.dataset.whBusy) return;
-      if (action === "royal-mail") {
-        const typed = form.querySelector("#wDispatchTracking")?.value;
-        const edited = typed !== (row.trackingUrl || "");
-        cleanup();
-        if (queueBack) { await royalMailShipping(row, queueBack, shippingView === "attention" ? "Back to delivery issues" : "Back to dispatch queue"); return; }
-        await royalMailShipping(row, (latest, tracking) => latest.status === "Ready" ? dispatchOrder(latest, edited ? typed : tracking ?? ((latest.trackingUrl || "") === (row.trackingUrl || "") ? typed : undefined)) : editOrder(latest.id, edited ? { trackingUrl: typed } : tracking === null ? null : { trackingUrl: tracking }, latest), "Back to dispatch"); return;
-      }
-      if (action === "dispatch-alternate" && allowAlternate) {
-        useAlternate = true;
-        form.querySelector("#wAlternateCourier button").hidden = true;
-        const input = form.querySelector("#wDispatchTracking");
-        input.closest("label")?.removeAttribute("hidden");
-        input.required = true; input.value = ""; input.focus();
-        form.querySelector("#wBoxHandoverSummary").textContent = "Enter the other courier’s tracking link. Confirm only after the boxes have left the roastery.";
-        form.querySelector("#wDispatchConfirmControls").disabled = false;
-        return;
-      }
-      if (action === "dispatch-cancel") { back(); return; }
+      if (action === "dispatch-cancel") { await back(); return; }
       if (action === "dispatch-reload") {
-        if (queueBack) { await back(); return; }
-        const typed = form.querySelector("#wDispatchTracking")?.value;
-        await saveForm(form, async () => {
-          await reload();
-          let latest = data.orders.find((order) => order.id === row.id);
-          if (!latest) latest = (await api("GET", "/api/admin/wholesale/orders?q=" + encodeURIComponent(row.id))).orders.find((order) => order.id === row.id);
-          cleanup(); orderErrors.delete(row.id); refreshOrderFeedback(row.id);
-          if (!latest) { closeSheet(); focusOrderList(row.id); toast("This order is no longer available."); return; }
-          const draftTracking = (latest.trackingUrl || "") === (row.trackingUrl || "") ? typed : undefined;
-          if (latest.status === "Ready") dispatchOrder(latest, draftTracking);
-          else editOrder(latest.id, draftTracking === undefined ? null : { trackingUrl: draftTracking }, latest);
-        });
+        const result = await api("GET", "/api/admin/wholesale/orders?q=" + encodeURIComponent(row.id));
+        if (session !== packingSession || !form.isConnected) return;
+        const latest = result.orders?.find(order => order.id === row.id);
+        if (!latest) { await back(); return; }
+        cleanup(); orderErrors.delete(row.id);
+        if (latest.status === "Ready") dispatchOrder(latest, latest.trackingUrl, returnToShipping, otherCourier);
+        else { await reload(); editOrder(latest.id, null, latest); }
         return;
       }
       if (action !== "submit" || form.querySelector("#wDispatchConfirmControls").disabled || quickBusy.has(row.id)) return;
-      const tracking = multiHandover && !useAlternate ? "" : queueBack ? (bookedTrackingUrl(queueShipment) || "") : (form.querySelector("#wDispatchTracking")?.value.trim() || "");
-      if (!validTrackingUrl(tracking)) { form.querySelector("#wErr").textContent = "Use a full HTTP or HTTPS tracking link without a username or password."; form.querySelector("#wDispatchTracking").focus(); return; }
-      if (useAlternate && (!tracking || !validTrackingUrl(tracking) || preparation.isRoyalMailTrackingHost(new URL(tracking).hostname))) {
-        form.querySelector("#wErr").textContent="Enter the tracking link provided by the courier that collected these boxes.";
-        form.querySelector("#wDispatchTracking").focus(); return;
+      const tracking = form.querySelector("#wDispatchTracking")?.value.trim() || "";
+      if (!validTrackingUrl(tracking) || otherCourier && (!tracking || preparation.isRoyalMailTrackingHost(new URL(tracking).hostname))) {
+        form.querySelector("#wErr").textContent = otherCourier ? "Enter the tracking link provided by the other courier." : "Use a full HTTP or HTTPS tracking link without a username or password.";
+        form.querySelector("#wDispatchTracking")?.focus(); return;
       }
-      const button = form.querySelector('button[type="submit"]'); button.textContent = "Saving…";
       quickBusy.add(row.id); refreshOrderFeedback(row.id);
       try {
         await saveForm(form, async () => {
-          const result = await api("PATCH", `/api/admin/wholesale/orders/${row.id}`, { ifVersion: row.version, status: "Dispatched", customerId: row.customerId, note: row.note || "", trackingUrl: tracking, ...((queueBack || multiHandover) && !useAlternate ? { queueHandover: true } : {}) });
-          if (session !== packingSession) return;
-          if (result.order?.id !== row.id || result.order.status !== "Dispatched" || !Number.isSafeInteger(result.order.version) || result.order.version <= row.version) throw new Error("The dispatch could not be confirmed. Reload the latest order to check its status.");
-          orderErrors.delete(row.id); cleanup();
-          if (queueBack) await queueBack(); else { closeSheet(); await reload(); }
-          toast(`${row.business || "Order"} marked dispatched.`);
+          const result = await api("PATCH", `/api/admin/wholesale/orders/${row.id}`, { ifVersion:row.version, status:"Dispatched", customerId:row.customerId, note:row.note || "", trackingUrl:tracking });
+          if (session !== packingSession || !form.isConnected) return;
+          if (result.order?.id !== row.id || result.order.status !== "Dispatched" || !Number.isSafeInteger(result.order.version) || result.order.version <= row.version) throw new Error("The dispatch could not be confirmed. Reload the latest order.");
+          orderErrors.delete(row.id); cleanup(); closeSheet(); await reload();
+          toast(collection ? "Collection confirmed." : "Courier dispatch recorded.");
         });
-        if (form.isConnected) {
-          button.textContent = confirmation;
-          if (form.querySelector("#wErr").textContent) {
-            form.querySelector("#wDispatchConfirmControls").disabled = true; form.querySelector('[data-sheet="dispatch-reload"]').hidden = false;
-            orderErrors.set(row.id, { version: row.version, message: form.querySelector("#wErr").textContent + " Reload orders before updating this order again." });
-          }
+        if (form.isConnected && form.querySelector("#wErr").textContent) {
+          form.querySelector("#wDispatchConfirmControls").disabled = true;
+          form.querySelector('[data-sheet="dispatch-reload"]').hidden = false;
         }
-      } finally {
-        if (session === packingSession) { quickBusy.delete(row.id); refreshOrderFeedback(row.id); }
-        if (!queueBack && session === packingSession && !form.isConnected && $("#scrim").hidden) focusOrderList(row.id);
-      }
+      } finally { if (session === packingSession) { quickBusy.delete(row.id); refreshOrderFeedback(row.id); } }
     });
     const form = $("#wDispatchOrderForm"), controller = new AbortController(), scrim = $("#scrim");
-    if (alternateEntry) form.querySelector("#wDispatchConfirmControls").disabled=true;
-    if (!queueBack && canShipRoyalMail(row)) {
-      // The address on a booked label can differ from the saved delivery location.
+    if (otherCourier) {
       api("GET", `/api/admin/wholesale/orders/${encodeURIComponent(row.id)}/shipping`).then(shipping => {
-        const shipment = shipping.shipment;
-        if (session === packingSession && form.isConnected && shipping.orderVersion === row.version && shipping.multiBox) {
-          multiHandover = true;
-          const hint = form.querySelector("#wBoxHandoverSummary");
-          hint.hidden = false;
-          hint.textContent = shipping.readyForHandover ? `All ${shipping.boxCount} labels have been downloaded. Confirm when all boxes have been handed over.` :
-            `${shipping.boxesReadyForHandover} of ${shipping.boxCount} boxes ready. Review each box before confirming dispatch.`;
-          form.querySelector("#wDispatchTracking")?.closest("label")?.setAttribute("hidden","");
-          form.querySelector("#wDispatchConfirmControls").disabled = !shipping.readyForHandover;
-          form.querySelector("[data-sheet='royal-mail']").textContent = "Review boxes";
-          allowAlternate = shipping.canDispatchWithOtherCourier === true;
-          form.querySelector("#wAlternateCourier").hidden = !allowAlternate;
-          if (allowAlternate && alternateEntry) form.querySelector("[data-sheet='dispatch-alternate']").click();
-        }
-        if (session === packingSession && form.isConnected && shipping.orderVersion === row.version && shipment?.destination && !shipment.retiredTest && !shipment.orderChanged && !shipment.reviewRequired) {
-          put(form.querySelector("#wHandoverDestination"), labelDestination(shipment.destination));
-        }
-      }).catch(() => {}); // Manual handover is still available when there is no verified label.
+        if (session !== packingSession || !form.isConnected) return;
+        const allowed = shipping.orderVersion === row.version && (shipping.multiBox ? shipping.canDispatchWithOtherCourier === true : Object.hasOwn(shipping,"shipment") && !shipping.shipment);
+        form.querySelector("#wDispatchConfirmControls").disabled = !allowed;
+        if (!allowed) form.querySelector("#wErr").textContent = "Review the latest Royal Mail shipment before recording another courier.";
+      }).catch(() => {
+        if (session !== packingSession || !form.isConnected) return;
+        form.querySelector("#wErr").textContent = "Could not check the latest booking. Reload the order to try again.";
+        form.querySelector('[data-sheet="dispatch-reload"]').hidden = false;
+      });
     }
     const observer = new MutationObserver(() => { if (!form.isConnected) cleanup(); });
     cleanup = () => { controller.abort(); observer.disconnect(); };
@@ -1756,10 +1798,11 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     const row = displayed || data.orders.find((row) => row.id === id);
     if (!row || quickBusy.has(id)) return;
     const snapshot = row.customerSnapshot, selectedCustomer = draft && Object.hasOwn(draft, "customerId") ? draft.customerId : row.customerId;
+    const guided = canShipRoyalMail(row) && FLOW.includes(row.status);
     const grinds = row.lines.map(grindFor), choices = [...new Map(grinds.map(grind => [grind.key, grind])).values()];
     openSheet(html`<form class="w-sheet w-order-sheet w-editor"><header class="w-editor-head"><h2 id="sheetTitle" tabindex="-1">Order details</h2><button class="btn soft w-order-back" type="button" data-sheet="close" aria-label="Close order details"><span>${svg("chev")}Back</span>${svg("x")}</button></header><div class="w-editor-body"><div class="w-order-editor-summary"><div class="w-order-heading"><h3>${row.business || row.createdName}</h3>${pill(row.status)}${row.preview === false ? "" : html`<span class="pill">Staff preview</span>`}</div><p class="w-id">${row.id}</p><div class="w-order-editor-actions">
-      ${nextStatus(row) ? html`<button class="btn sm soft w-sheet-pack" type="button" data-sheet="pack-order">${row.status === "Ready" ? "Process dispatch" : "Pack order"}</button>` : ""}
-      ${canShipRoyalMail(row) ? html`<button class="btn sm soft w-sheet-pack" type="button" data-sheet="royal-mail">Royal Mail shipping</button>` : ""}</div></div>
+      ${!guided && nextStatus(row) ? html`<button class="btn sm soft w-sheet-pack" type="button" data-sheet="pack-order">${row.status === "Ready" ? "Review collection" : "Pack order"}</button>` : ""}</div></div>
+      ${guided ? html`<section id="wAdminJourney" class="w-delivery-journey" aria-label="Delivery journey">${orderJourney(row)}</section>` : ""}
       <div class="kvs">${row.locationSnapshot?.name ? html`<div class="kv"><span>Location</span><span>${row.locationSnapshot.name}</span></div>` : ""}<div class="kv"><span>Received</span><span>${date(row.createdAt)}</span></div><div class="kv"><span>Reference</span><span>${row.reference || "None supplied"}</span></div><div class="kv"><span>${row.takenFor ? "Taken by" : "Ordered by"}</span><span>${row.takenFor ? `${row.createdName} (${row.takenFor.source.toLowerCase()})` : row.createdName}</span></div></div>
       ${row.customerNote ? html`<section class="w-order-section w-customer-note" aria-labelledby="wCustomerNoteTitle"><h3 id="wCustomerNoteTitle">Customer comments</h3><p class="w-address">${row.customerNote}</p></section>` : ""}
       <section class="w-order-section" aria-labelledby="wPackingTitle"><div class="w-section-head"><h3 id="wPackingTitle">Packing list</h3>${row.preview === false && ["New", "Preparing"].includes(row.status) ? html`<span class="row">${row.standing ? html`<button class="btn sm soft" type="button" data-sheet="skip-run">Skip this delivery</button>` : ""}<button class="btn sm soft" type="button" data-sheet="edit-lines">Edit bags</button></span>` : ""}</div>${row.amendedAt ? html`<p class="hint w-amended">Bags changed${row.amendedBy ? ` by ${row.amendedBy}${row.amendedByCustomer ? " (the customer)" : ""}` : ""} on ${date(row.amendedAt)}${row.repeatLines ? ", for this delivery only: the next delivery goes back to the usual bags" : ""}. The customer sees the updated order.</p>` : ""}${row.skipped ? html`<p class="hint w-amended">Delivery skipped by ${row.skipped.by}${row.skipped.customer ? " (the customer)" : ""} on ${date(row.skipped.at)}.</p>` : ""}${choices.length > 1 ? html`<div class="w-grind-filters" role="group" aria-label="Filter packing list by grind"><button type="button" data-sheet="grind-filter" data-grind-key="" aria-pressed="true">All grinds</button>${choices.map(grind => html`<button type="button" class="w-grind-tone" style="--w-grind-h:${grind.hue}" data-sheet="grind-filter" data-grind-key="${grind.key}" aria-pressed="false">${svg(grind.icon)}${grind.label}</button>`)}</div><p id="wGrindCount" class="hint" role="status">${row.lines.length} packing lines · Order totals include all lines.</p>` : ""}<div class="group w-packing-list">${row.lines.map((line, index) => { const grind = grinds[index]; return html`<div class="item w-packing-line w-grind-tone w-coffee-tone" style="--w-grind-h:${grind.hue};${coffeeStyle(line, data.products)}" data-grind-line="${grind.key}"><span class="w-pack-quantity"><b>${line.quantity}</b><span>${line.quantity === 1 ? "bag" : "bags"}</span></span><span class="tx"><b class="w-pack-coffee"><span class="w-coffee-swatch" aria-hidden="true"></span>${line.title}${decafLine(line) ? html`<span class="w-decaf-label">Decaf</span>` : ""}</b>${line.recipe ? html`<span class="w-recipe">Made from ${line.recipe}</span>` : ""}<span class="w-pack-size">${line.packLabel}</span><span class="w-grind-details"><span class="w-grind-badge">${svg(grind.icon)}${grind.label}</span>${grind.hint ? html`<span class="w-grind-hint">${grind.hint}</span>` : ""}</span></span><span class="end num">${money(line.price * line.quantity)}</span></div>`; })}</div><div class="kv"><span>${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} total</span><strong>${money(row.pence)}</strong></div>${Number.isSafeInteger(row.deliveryPence) ? html`<div class="kv"><span>${row.delivery === "Delivery" ? "Delivery (including VAT)" : "Roastery collection"}</span><strong>${row.deliveryPence ? money(row.deliveryPence) : "Free"}</strong></div><div class="kv"><span>Order total</span><strong>${money(row.totalPence ?? row.pence + row.deliveryPence)}</strong></div>` : ""}</section>
@@ -1769,7 +1812,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       ${row.preview === false && row.customerId ? html`<section class="w-order-section" aria-labelledby="wTabTitle"><div class="w-section-head"><h3 id="wTabTitle">Customer tab</h3>${row.tabClearedId ? "" : html`<button class="btn sm soft" type="button" data-sheet="tab-toggle">${row.tab ? "Take off tab" : "Put on tab"}</button>`}</div>
         <p class="hint">${row.tabClearedId ? "On a tab that has been cleared." : row.tab ? `On this customer’s tab${row.tab.auto ? " (added automatically)" : row.tab.by ? ` (added by ${row.tab.by})` : ""}.` : "Not on a tab."} Tabs are cleared in Wholesale → Tabs here, or on the staff <a href="${(data.links?.diary || "").replace(/\/$/, "")}/orders#tabs">Wholesale orders page</a>.</p></section>` : ""}
       ${row.preview === false ? scheduleSection(row, draft?.schedule) : ""}
-      <section class="w-order-section w-order-management" aria-labelledby="wManageTitle"><h3 id="wManageTitle">Manage order</h3>${field("Order status", html`<select id="wStatus">${data.statuses.map((value) => html`<option ${value === (draft?.status ?? row.status) ? raw("selected") : ""}>${value}</option>`)}</select>`)}
+      <section class="w-order-section w-order-management" aria-labelledby="wManageTitle"><h3 id="wManageTitle">Manage order</h3>${field("Order status", html`<select id="wStatus">${data.statuses.filter(value => !guided || value !== "Dispatched" || row.status === value).map((value) => html`<option ${value === (draft?.status ?? row.status) ? raw("selected") : ""}>${value}</option>`)}</select>`)}
       ${row.preview === false ? html`<div class="field"><span class="fl">Customer</span><p id="wCustomerName">${selectedCustomer ? customer(selectedCustomer)?.business || snapshot?.business || row.business : "Not linked to a customer"}</p></div>` : field("Customer", html`<select id="wCustomer"><option value="">Not linked to a customer</option>${selectedCustomer && !customer(selectedCustomer) ? html`<option value="${selectedCustomer}" selected>${snapshot?.business || row.business}</option>` : ""}${data.customers.map((value) => html`<option value="${value.id}" ${value.id === selectedCustomer ? raw("selected") : ""}>${value.business}</option>`)}</select>`)}
       ${field("Tracking link (optional)", html`<input id="wTrackingUrl" type="url" inputmode="url" maxlength="2000" placeholder="https://" autocapitalize="none" spellcheck="false" autocomplete="off" value="${draft?.trackingUrl ?? row.trackingUrl ?? ""}">`)}<p class="hint">Add, edit or clear the link. Customers see it on dispatched delivery orders.</p>
       ${field("Internal note", html`<textarea id="wNote" maxlength="1000">${draft?.note ?? row.note}</textarea>`)}</section>${note}<div class="w-order-danger"><button class="btn bad" type="button" data-sheet="delete-order">Delete order</button></div></div><footer class="w-editor-footer">${buttons("Save order")}</footer></form>`, async (action, element) => {
@@ -1838,6 +1881,18 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
         toast(result.order?.nextRunId && !row.nextRunId ? `Order saved. The next standing order run is ready${nextRun?.dispatchDate ? ` for ${day(nextRun.dispatchDate)}` : ""}.` : "Order saved.");
       });
     });
+    if (guided) {
+      hydrateJourney(row);
+      const form = $("#sheet .w-order-sheet"), footer = form.querySelector(".w-editor-footer");
+      const updateFooter = () => {
+        const edits = draftOf(form, row);
+        footer.hidden = edits.status === row.status && edits.note === (row.note || "") && edits.trackingUrl === (row.trackingUrl || "") &&
+          (edits.schedule?.dispatchDate || null) === (row.dispatchDate || null) && (edits.schedule?.every || 0) === (row.standing?.every || 0);
+      };
+      form.addEventListener("input", updateFooter);
+      form.addEventListener("change", updateFooter);
+      updateFooter();
+    }
     $("#sheetTitle").focus({ preventScroll: true });
     $("#sheet").scrollTop = 0;
   }
@@ -2238,7 +2293,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     drawPhotos();
   }
   return {
-    clear() { setupChecks?.unmount(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
+    clear() { packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
     syncNavigation,

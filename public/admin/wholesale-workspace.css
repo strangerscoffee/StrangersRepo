@@ -169,3 +169,21 @@
   .rm-check-run>.btn{grid-column:1;grid-row:auto;justify-self:start;margin-top:5px}
 }
 @media(max-width:360px){.rm-sample-fields{grid-template-columns:minmax(0,1fr)}.rm-check-intro>.ic{display:none}}
+
+.w-delivery-journey {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+  padding: clamp(16px, 3vw, 22px);
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--sunk);
+}
+.w-journey-heading { display: flex; align-items: center; gap: 9px; font-size: 14px; font-weight: 650; }
+.w-journey-heading .ic { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 11px; }
+.w-delivery-journey h3 { margin: 2px 0 -6px; font-size: 21px; letter-spacing: -.025em; line-height: 1.15; }
+.w-delivery-journey p { margin: 0; color: var(--muted); line-height: 1.5; }
+.w-delivery-journey .btn { justify-self: start; min-height: 44px; gap: 8px; }
+.w-delivery-journey .btn .i { width: 15px; height: 15px; }
+.w-order-sheet .w-editor-footer[hidden] { display: none; }
+.w-pack-sheet #wPackSheet { display: grid; gap: 16px; }

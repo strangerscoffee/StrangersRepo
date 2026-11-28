@@ -136,8 +136,32 @@ function royalMailRecoverySchedule(recovery, formatDate) {
   }
   return 'Eligible for an automatic check from ' + formatDate(eligibleAt) + '. The queue runs every five minutes.';
 }
+function royalMailScanStage(scan) {
+  if (!scan || !Number.isSafeInteger(scan.total) || scan.total < 1) return null;
+  const count = scan.confirmed + ' of ' + scan.total + ' boxes scanned';
+  const boxes = scan.total > 1;
+  switch (scan.state) {
+    case 'awaiting': return {title:'Awaiting Royal Mail scan',detail:boxes
+      ? 'Dispatch completes when Royal Mail scans every box.' : 'The order updates to Dispatched when Royal Mail scans the parcel.'};
+    case 'partial': return {title:count,detail:'Dispatch completes when Royal Mail scans the remaining boxes.'};
+    case 'confirming': return {title:boxes ? 'All boxes scanned' : 'Parcel scanned',detail:'Royal Mail has the parcel' + (boxes ? 's' : '') + '. The order is updating.'};
+    case 'dispatched': {
+      if (scan.source !== 'royal_mail_scan') return {title:'Dispatch complete',detail:'Dispatch is recorded on the order.'};
+      const stamp = Number.isSafeInteger(scan.dispatchedAt) && scan.dispatchedAt > 0 ? new Date(scan.dispatchedAt) : null;
+      const time = stamp && Number.isFinite(stamp.getTime()) ? new Intl.DateTimeFormat('en-GB',{
+        timeZone:'Europe/London', day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',
+      }).format(stamp) : '';
+      const subject = boxes ? 'every box' : 'the parcel';
+      return {title:'Dispatch complete',detail:'Royal Mail confirmed receipt of ' + subject + (time ? ' on ' + time + ' (UK time).' : '.')};
+    }
+    case 'unavailable': return {title:'Tracking needs attention',detail:'Automatic scan updates are unavailable. Check the tracking connection and parcel reference.'};
+    case 'overdue': return {title:'First scan overdue',detail:'A label was downloaded over 24 hours ago. Check collection and the parcel tracking.'};
+    case 'review': return {title:'Review parcel details',detail:'The order or booking details need checking before dispatch can complete automatically.'};
+    default: return null;
+  }
+}
 function isRoyalMailTrackingHost(hostname) {
   return typeof hostname === 'string' && /(?:^|\.)(?:royalmail\.(?:com|net)|parcelforce\.com)\.?$/i.test(hostname);
 }
-globalThis.SCWholesalePreparation=Object.freeze({royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
+globalThis.SCWholesalePreparation=Object.freeze({royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
 })();

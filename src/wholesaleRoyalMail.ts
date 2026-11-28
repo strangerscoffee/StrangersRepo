@@ -1,10 +1,12 @@
 import { audit } from "./audit";
+import { refreshRoyalMailParcelScan } from "./wholesale/deliveryAttention";
+import { readRoyalMailDispatchView } from "./wholesale/royalMailDispatchView";
 import { packingBasis, packingView } from "./royalMailBoxContents";
 import { bookingPlanGuard, boxPlanConflict, changeRoyalMailBoxPlan, checkBoxReview, parcelValue, readRoyalMailBoxPlan, royalMailBoxes, shippingAccessGuard, type RoyalMailBoxPlan } from "./royalMailBoxes";
 import { BILLING_REVISION_GUARD, prepareRoyalMailBooking } from "./royalMailBookingDetails";
 import { isWholesaleDelivery } from "../public/wholesale/shipping.js";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
-import { checkRoyalMailParcelService, createRoyalMailOrder, fetchRoyalMailLabel, fetchRoyalMailTracking, findRoyalMailOrder, findRoyalMailOrderById, RoyalMailError, royalMailTrackingNumber, royalMailTrackingV2Number } from "./royalMail";
+import { checkRoyalMailParcelService, createRoyalMailOrder, fetchRoyalMailLabel, findRoyalMailOrder, findRoyalMailOrderById, RoyalMailError, royalMailTrackingNumber, royalMailTrackingV2Number } from "./royalMail";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "./royalMailAppSettings";
 import { bookingAccountScope, bookingConnection, bookingRecovery, checkUnconfirmedBooking, REFERENCE_REFUSAL, REFRESH_INTERVAL } from "./royalMailRecovery";
 import { requireStaffOrders } from "./staffOrdersAccess";
@@ -19,6 +21,10 @@ import type { CustomerLocation } from "./wholesaleCustomers";
 
 interface Order {
   preview?: boolean;
+  dispatchSource?: string;
+  lastCarrierDispatchAt?: number;
+  dispatchedAt?: number;
+  trackingUrl?: string;
   customerId?: string | null;
   deletedAt?: number;
   skipped?: unknown;
@@ -69,6 +75,8 @@ interface HandoverResult {
   trackingUrl: string;
   guard: ShippingGuard;
   staffRoyalMail?: boolean;
+  custodyAt?: number;
+  legacyFingerprint?: string;
   destination?: { address: string; postcode: string };
   deliveryParcels?: Array<{ number: number; count: number; trackingNumber: string | null; trackingUrl: string | null }>;
 }
@@ -171,6 +179,10 @@ async function boxShipments(env: Env, orderId: string) {
   return new Map(results.map(row => [row.order_id, row]));
 }
 
+export function awaitingRoyalMailScan() {
+  return new ApiError(409, "royal_mail_awaiting_scan", "Dispatch completes when Royal Mail scans every parcel in the order.");
+}
+
 function handoverReview() {
   return new ApiError(409, "royal_mail_handover_review", "Review the Royal Mail shipment before dispatching. If you used a different courier, enter its tracking link.");
 }
@@ -186,9 +198,9 @@ export async function requireStaffLabelEligibility(env: Env, order: ShippingOrde
 }
 
 /** Resolve the local label at handover and guard the order and email writes against racing shipment changes. */
-export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, link: string, staff = false, fromQueue = false): Promise<HandoverResult> {
+export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, link: string, staff = false, fromQueue = false, carrierScan = false): Promise<HandoverResult> {
   const plan = await readRoyalMailBoxPlan(env, order.id);
-  if (plan) return resolveBoxHandover(env, order, plan, staff || fromQueue, link);
+  if (plan) return resolveBoxHandover(env, order, plan, staff || fromQueue, link, carrierScan);
   const row = await getShipment(env, order.id);
   const royalMailLink = isRoyalMailLink(link);
   if (fromQueue && (!row?.label_downloaded_at || !row.provider_id || (link && !royalMailLink))) throw handoverReview();
@@ -217,15 +229,17 @@ export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, l
   const guard: ShippingGuard = {
     sql: ` AND EXISTS (SELECT 1 FROM wholesale_royal_mail_shipments WHERE order_id = ? AND operation = ?
       AND provider_id = ? AND tracking_number IS ? AND review_required = 0 AND state IN ('labelled','dispatched')
+      AND weight_grams=? AND destination_address IS ? AND destination_postcode IS ?
       ${fromQueue ? "AND label_downloaded_at IS NOT NULL" : ""})`,
-    args: [order.id, row.operation, row.provider_id, row.tracking_number],
+    args: [order.id, row.operation, row.provider_id, row.tracking_number, row.weight_grams, row.destination_address, row.destination_postcode],
   };
+  if (!carrierScan && royalMailTrackingV2Number(row.tracking_number)) throw awaitingRoyalMailScan();
   const destination = row.requested_at && row.destination_address && row.destination_postcode
     ? { address: row.destination_address, postcode: row.destination_postcode } : undefined;
   return { trackingUrl: canonical || "", guard: combine(guard), destination, staffRoyalMail };
 }
 
-async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMailBoxPlan, staffRoyalMail: boolean, link: string) {
+async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMailBoxPlan, staffRoyalMail: boolean, link: string, carrierScan: boolean) {
   if (!canUseShipment(order)) throw handoverReview();
   const amended = plan.fingerprint !== await shippingFingerprint(order) || plan.packed?.basis !== packingBasis(order);
   if (amended && !staffRoyalMail && link && !isRoyalMailLink(link)) {
@@ -246,14 +260,15 @@ async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMai
   const boxes = royalMailBoxes(order.id, plan);
   const evidence = boxes.map(box => {
     const row = shipments.get(box.reference);
-    if (!row || !row.provider_id || !labelReady(row) || !row.label_downloaded_at || row.review_required ||
+    if (!row || !row.provider_id || !labelReady(row) || (!carrierScan && !row.label_downloaded_at) || row.review_required ||
         row.shipping_fingerprint !== plan.fingerprint || row.weight_grams !== box.weightGrams) throw handoverReview();
-    return { reference: box.reference, operation: row.operation, provider: row.provider_id, tracking: row.tracking_number };
+    return { reference: box.reference, operation: row.operation, provider: row.provider_id, tracking: row.tracking_number, weight: box.weightGrams };
   });
   if (new Set(evidence.map(item => item.provider)).size !== boxes.length) throw handoverReview();
   const first = shipments.get(boxes[0].reference)!;
   const numbers = evidence.flatMap(item => item.tracking ? [item.tracking] : []);
   if (new Set(numbers).size !== numbers.length) throw handoverReview();
+  if (!carrierScan && numbers.some(number => royalMailTrackingV2Number(number))) throw awaitingRoyalMailScan();
   const destination = first.destination_address && first.destination_postcode
     ? {address:first.destination_address, postcode:first.destination_postcode} : undefined;
   const eligibility = staffRoyalMail ? staffLabelEligibilityGuard(order) : {sql:"",args:[]};
@@ -261,8 +276,8 @@ async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMai
     sql: ` AND EXISTS (SELECT 1 FROM wholesale_royal_mail_box_plans WHERE order_id=? AND revision=?)
       AND NOT EXISTS (SELECT 1 FROM json_each(?) e LEFT JOIN wholesale_royal_mail_shipments s
         ON s.order_id=json_extract(e.value,'$.reference') WHERE s.order_id IS NULL OR s.operation<>json_extract(e.value,'$.operation')
-        OR s.provider_id IS NOT json_extract(e.value,'$.provider') OR s.tracking_number IS NOT json_extract(e.value,'$.tracking')
-        OR s.state NOT IN ('labelled','dispatched') OR s.review_required<>0 OR s.label_downloaded_at IS NULL
+        OR s.provider_id IS NOT json_extract(e.value,'$.provider') OR s.tracking_number IS NOT json_extract(e.value,'$.tracking') OR s.weight_grams IS NOT json_extract(e.value,'$.weight')
+        OR s.state NOT IN ('labelled','dispatched') OR s.review_required<>0 ${carrierScan ? "" : "OR s.label_downloaded_at IS NULL"}
         OR s.shipping_fingerprint IS NOT ? OR lower(trim(s.destination_address)) IS NOT lower(trim(?)) OR s.destination_postcode IS NOT ?)` + eligibility.sql,
     args: [order.id, plan.revision, JSON.stringify(evidence), plan.fingerprint, first.destination_address, first.destination_postcode, ...eligibility.args],
   };
@@ -453,7 +468,12 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
     const boxesReadyForHandover = boxes.filter(piece => piece.canDownloadLabel && piece.shipment?.labelDownloadedAt).length;
     const canDispatchWithOtherCourier = !!latestPlan && !staff && actor.role === "admin" && latest.status === "Ready" &&
       !latest.skipped && planChanged && ![...boxRows.values()].some(row => row.state === "booking");
-    const summary = { multiBox:!!latestPlan, boxCount:boxes.length, boxesReadyForHandover, planChanged, canDispatchWithOtherCourier,
+    const scanPieces = latestPlan ? boxes.map(piece => ({
+      id: piece.reference, number: piece.number, shipment: boxRows.get(piece.reference) ?? null,
+      changed: planChanged || !!(piece.shipment?.orderChanged || piece.shipment?.reviewRequired),
+    })) : [{id: orderId, number: 1, shipment, changed: !!(view?.orderChanged || view?.reviewRequired)}];
+    const scanDispatch = await readRoyalMailDispatchView(env, latest, scanPieces, current);
+    const summary = { scanDispatch, multiBox:!!latestPlan, boxCount:boxes.length, boxesReadyForHandover, planChanged, canDispatchWithOtherCourier,
       readyForHandover: boxes.length > 0 && boxesReadyForHandover === boxes.length};
     if (action === "boxes") {
       return json({ ...summary, ...packingView(latest,staff), boxes, planVersion:latestPlan?.revision ?? null,
@@ -620,18 +640,8 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
       let warning: string | undefined;
       if (tracking && number && royalMailTrackingV2Number(number)) {
         try {
-          const [snapshot] = await fetchRoyalMailTracking(tracking, [number]);
-          if (snapshot?.status === "available" && (snapshot.lastEventName || snapshot.statusCategory)) {
-            const since = snapshot.lastEventAt;
-            const time = since && Number.isFinite(Date.parse(since)) ? new Date(since).toISOString() : null;
-            const description = snapshot.lastEventName || snapshot.statusCategory;
-            await env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET carrier_status = ?, carrier_event_at = ?
-              WHERE order_id = ? AND operation = ? AND tracking_number = ?
-              AND (carrier_event_at IS NULL OR (? IS NOT NULL AND carrier_event_at <= ?))`)
-              .bind(description, time, id, existing.operation, number, time, time).run();
-          } else if (snapshot?.status === "not-found") {
-            warning = "Royal Mail does not recognise the tracking number yet. Check again after the first parcel scan.";
-          }
+          const result = await refreshRoyalMailParcelScan(env,id);
+          if (result === "not-found") warning = "Royal Mail does not recognise the tracking number yet. Check again after the first parcel scan.";
         } catch {
           warning = "Royal Mail carrier scans could not be refreshed. Try again shortly.";
         }

@@ -1,6 +1,6 @@
 // The release applies the schema before activating a Worker. Local and legacy environments can initialise it on demand.
 import { ApiError, type Env } from "./http";
-import { DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_ORDERS } from "./wholesale/dispatchQueueCandidates";
+import { DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_ORDERS, LEGACY_DISPATCH_QUEUE_ORDERS } from "./wholesale/dispatchQueueCandidates";
 import { migrateHolidayReminders, migrateLeave } from "./rota/leave/schema";
 import { migrateSickness } from "./rota/sickness";
 import { migrateInvites } from "./wholesaleImport";
@@ -618,7 +618,7 @@ const MIGRATIONS: Migration[] = [
       ON wholesale_royal_mail_shipments(COALESCE(recovery_due_at, updated_at + 60000), order_id)
       WHERE provider_id IS NULL AND state IN ('booking','review') AND recovery_due_at IS NOT 0`).run();
     await env.DB.batch([
-      env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_dispatch_queue_orders ON wholesale_preview(${DISPATCH_QUEUE_KEY}) WHERE ${DISPATCH_QUEUE_ORDERS}`),
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_dispatch_queue_orders ON wholesale_preview(${DISPATCH_QUEUE_KEY}) WHERE ${LEGACY_DISPATCH_QUEUE_ORDERS}`),
       env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_elsewhere_customer ON wholesale_invoiced_elsewhere(customer_id,environment)"),
     ]);
   } },
@@ -716,6 +716,28 @@ const MIGRATIONS: Migration[] = [
         .bind(row.order_id, row.operation, row.requested_at).run();
       break;
     }
+  } },
+  { id: 62, name: "Verified Royal Mail custody for wholesale dispatch", run: async env => {
+    const table = "wholesale_royal_mail_scan_checks";
+    for (const [name, definition] of [["provider_id", "INTEGER"], ["unavailable_at", "INTEGER"]]) {
+      if (!(await columns(env, table)).has(name)) {
+        try { await env.DB.prepare(`ALTER TABLE wholesale_royal_mail_scan_checks ADD COLUMN ${name} ${definition}`).run(); }
+        catch (error) { if (!(await columns(env, table)).has(name)) throw error; }
+      }
+    }
+    await env.DB.batch([
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS wholesale_royal_mail_custody (
+        shipment_id TEXT NOT NULL, booking_operation TEXT NOT NULL, provider_id INTEGER NOT NULL,
+        number TEXT NOT NULL, booking_connection TEXT NOT NULL, event_at INTEGER NOT NULL,
+        event_code TEXT NOT NULL, event_kind TEXT NOT NULL DEFAULT 'physical_scan', observed_at INTEGER NOT NULL,
+        completion_checked_at INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY (shipment_id, booking_operation, provider_id, number, booking_connection)
+      )`),
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_dispatch_queue_guided_orders ON wholesale_preview(${DISPATCH_QUEUE_KEY}) WHERE ${DISPATCH_QUEUE_ORDERS}`),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_custody_retry ON wholesale_royal_mail_custody(completion_checked_at,shipment_id)"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_booking_provider ON wholesale_royal_mail_shipments(provider_id,booking_connection) WHERE provider_id>0"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_tracking_number ON wholesale_royal_mail_shipments(tracking_number) WHERE tracking_number IS NOT NULL"),
+    ]);
   } },
 ];
 

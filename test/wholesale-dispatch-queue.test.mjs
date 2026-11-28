@@ -14,7 +14,7 @@ const base = {status:"Ready",preview:false,business:"Norwich Coffee",delivery:"D
 };
 const binding = value => ({type:"text",value});
 
-test("Staff and Admin dispatch queue share accurate role-limited stages, paging and handover guards", async t => {
+test("Staff and Admin dispatch queue share accurate role-limited packing, label and carrier-scan stages with guarded paging", async t => {
   const bundle = await build({stdin:{resolveDir:root,contents:`
     import { ensureSchema } from "./src/schema";
     import { handleStaffOrders } from "./src/staffOrders";
@@ -34,7 +34,8 @@ test("Staff and Admin dispatch queue share accurate role-limited stages, paging 
     name:"queue-test",compatibilityDate:"2026-10-01",manifest:{modulesRoot:root,mainModule:"index.js",
       modules:{"index.js":{type:"esm",contents:bundle.outputFiles[0].text}}},
     env:{DB:{type:"d1",name:"queue-db"},WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY:binding("test-click-drop"),
-      WHOLESALE_ROYAL_MAIL_SERVICE_CODE:binding("TPS48")},
+      WHOLESALE_ROYAL_MAIL_SERVICE_CODE:binding("TPS48"),WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID:binding("test-client"),
+      WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET:binding("test-secret"),WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED:binding("yes")},
   },dev:{outboundService:{type:"fetcher",handler(){throw new Error("The queue attempted a provider operation.");}}}}]});
   t.after(()=>worker.dispose());
   function req(role="admin",space=role,path="dispatch-queue",method="GET",body) {
@@ -59,23 +60,28 @@ test("Staff and Admin dispatch queue share accurate role-limited stages, paging 
     query("UPDATE wholesale_royal_mail_settings SET enabled=1"),
   ]);
   const seed=(n,changes={})=>query("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,0)",id(n),JSON.stringify({...base,...changes}));
+  const at=Date.now();
+  const account=createHash("sha256").update("test-click-drop").digest("base64");
+  const number=n=>"AB"+String(n).padStart(9,"0")+"GB";
   const shipment=(n,state,provider=null,download=null,due=null,requested=1)=>query(
-    "INSERT INTO wholesale_royal_mail_shipments(order_id,state,operation,order_version,provider_id,weight_grams,updated_at,label_downloaded_at,recovery_due_at,requested_at) VALUES(?,?,?,1,?,1200,1,?,?,?)",
-    id(n),state,"op-"+n,provider,download,due,requested);
+    "INSERT INTO wholesale_royal_mail_shipments(order_id,state,operation,order_version,provider_id,weight_grams,updated_at,label_downloaded_at,recovery_due_at,requested_at,booking_connection,tracking_number) VALUES(?,?,?,1,?,1200,1,?,?,?,?,?)",
+    id(n),state,"op-"+n,provider,download ? at : null,due,requested,account,provider ? number(n) : null);
   await db.batch([
     seed(1),seed(2),seed(3),seed(4),seed(5),seed(6,{customerId:"held"}),seed(7,{locationSnapshot:{address:"UNKNOWN",postcode:"??"}}),
     seed(8),seed(9),seed(10),seed(11,{status:"Dispatched"}),seed(12,{skipped:true}),seed(13,{delivery:"Collection"}),
-    seed(14,{deletedAt:1}),seed(15,{preview:true}),seed(16,{delivery:" courier "}),
+    seed(14,{deletedAt:1}),seed(15,{preview:true}),seed(16,{delivery:" courier "}),seed(18,{status:"New"}),seed(19,{status:"Preparing"}),
     shipment(2,"labelled",2),shipment(3,"labelled",3,123),shipment(4,"review",null,null,Date.now()+1000),
     shipment(5,"review",null,null,0),shipment(8,"created",8),shipment(9,"failed"),shipment(10,"failed",null,null,null,0),
   ]);
   const plan=await query("EXPLAIN QUERY PLAN "+DISPATCH_QUEUE_BATCH,"",100).all();
-  assert.ok(plan.results.some(row=>row.detail.startsWith("SEARCH ") && row.detail.includes("wholesale_dispatch_queue_orders")),JSON.stringify(plan.results));
+  assert.ok(plan.results.some(row=>row.detail.startsWith("SEARCH ") && row.detail.includes("wholesale_dispatch_queue_guided_orders")),JSON.stringify(plan.results));
   assert.ok(plan.results.every(row=>!row.detail.includes("TEMP B-TREE")),JSON.stringify(plan.results));
-  const expected={weigh:3,print:1,handover:1,attention:5,checking:1};
+  const expected={pack:2,weigh:3,print:1,tracking:1,handover:1,attention:5,checking:1};
   const staff=await queue();
   assert.deepEqual(staff.counts,expected);
-  assert.equal(staff.orders.length,11);
+  assert.equal(staff.orders.length,13);
+  assert.deepEqual(staff.orders.filter(order=>order.stage==="pack").map(order=>[order.action,order.actionLabel]),[["order","Start packing"],["order","Continue packing"]]);
+  assert.equal(staff.orders.find(o=>o.id===id(3)).action,"shipping");
   assert.doesNotMatch(JSON.stringify(staff), /Private recipient|98765|10 Dove Street|customerId|TPS48/);
   const admin=await queue("admin");
   assert.deepEqual(admin.counts,expected);
@@ -166,7 +172,7 @@ test("Staff and Admin dispatch queue share accurate role-limited stages, paging 
   assert.equal(attention.orders.some(o=>o.id===id(270)||o.id===id(290)),false);
   assert.equal((await queue("staff","?stage=handover")).orders.some(o=>o.id===id(292)),true);
 
-  // A whole order reaches handover only after every planned box has a downloaded label.
+  // Printed boxes await physical evidence separately.
   const parent = id(707);
   const boxContents = JSON.stringify({ basis: JSON.stringify([98765,0,null,[]]), quantities: [[],[]], goodsPence: [49382, 49383] });
   await db.batch([seed(707), query("INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint,contents) VALUES(?,?,?,?,?)",parent,"plan","[1200,1300]",fingerprint,boxContents)]);
@@ -181,16 +187,25 @@ test("Staff and Admin dispatch queue share accurate role-limited stages, paging 
   await query("UPDATE wholesale_royal_mail_shipments SET state='labelled',provider_id=7072 WHERE order_id=?",parent+"-B2").run();
   assert.match((await nextBoxAction()).reason,/1 of 2 box labels/);
   await query("UPDATE wholesale_royal_mail_shipments SET label_downloaded_at=30 WHERE order_id=?",parent+"-B2").run();
-  const handover=(await queue("staff","?stage=handover")).orders.find(row=>row.id===parent);
-  assert.match(handover.reason,/All 2 box labels/);
+  const savedBoxIds=[parent+"-B1",parent+"-B2"];
+  await db.batch(savedBoxIds.map((box,i)=>query("UPDATE wholesale_royal_mail_shipments SET label_downloaded_at=?,booking_connection=?,tracking_number=? WHERE order_id=?",at,account,number(7071+i),box)));
+  const trackingView=async()=>(await queue("staff","?stage=tracking")).orders.find(row=>row.id===parent);
+  assert.equal((await trackingView()).action,"shipping");
+  await query("INSERT INTO wholesale_royal_mail_custody(shipment_id,booking_operation,provider_id,number,booking_connection,event_at,event_code,observed_at) VALUES(?,?,?,?,?,?,?,?)",savedBoxIds[0],"first",7071,number(7071),account,at,"received",at).run();
+  assert.match((await trackingView()).reason,/1 of 2 boxes/);
   await query("UPDATE wholesale_preview SET version=2,data=json_set(data,'$.pence',87654) WHERE id=?",parent).run();
   assert.match((await queue("admin","?stage=attention")).orders.find(row=>row.id===parent).reason,/order changed/i);
 
-  // A previously loaded handover row loses its authority when payment eligibility, label or delivery changes.
+  // Older clients cannot confirm a Royal Mail parcel manually.
   const confirm=(n,space,extra={})=>req(space,space,"orders/"+id(n),"PATCH",{ifVersion:1,status:"Dispatched",customerId:"account",queueHandover:true,...extra});
   const noDownload=await confirm(2,"admin");
   assert.equal(noDownload.status,409,await noDownload.clone().text());
   assert.equal((await noDownload.json()).code,"royal_mail_handover_review");
+  for (const role of ["staff","admin"]) {
+    const waiting=await confirm(3,role);
+    assert.equal(waiting.status,409);
+    assert.equal((await waiting.json()).code,"royal_mail_awaiting_scan");
+  }
   await query("UPDATE wholesale_preview SET data=json_set(data,'$.status','On hold') WHERE id='account'").run();
   for(const role of ["admin","staff"]) {
     const response=await confirm(3,role);

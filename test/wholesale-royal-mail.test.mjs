@@ -26,9 +26,14 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
   const bundle = await build({ absWorkingDir: root, bundle: true,
     stdin: { resolveDir: root, contents: `
       import app from "./src/index.ts";
+      import { completeScannedRoyalMailOrder } from "./src/wholesale/carrierDispatch.ts";
       import { recoverRoyalMailBookings } from "./src/royalMailRecovery.ts";
       export { LiveHub } from "./src/index.ts";
       export default { ...app, async fetch(request, env, ctx) {
+        const endpoint = new URL(request.url);
+        if (endpoint.hostname === "scans.fixture") {
+          return Response.json(await completeScannedRoyalMailOrder(env, endpoint.pathname.slice(1)));
+        }
         if (new URL(request.url).hostname === "recovery.fixture") {
           await recoverRoyalMailBookings(env);
           return new Response("done");
@@ -43,6 +48,7 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
   const missingLookupReplies = new Map();
   const requests = [];
   const emails = [];
+  let trackingEvent = "Sender despatched item", trackingEventAt;
   const lostReplies = new Set();
   const unlabelled = new Set();
   const labelErrors = new Map();
@@ -82,8 +88,8 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       if (url.host === "api.royalmail.net") {
         const requested = url.searchParams.get("mailPieceId");
         return RuntimeResponse.json({ mailPieces: [{ mailPieceId: requested, status: "200", summary: {
-          statusCategory: "IN_TRANSIT", lastEventName: "Accepted at a Post Office",
-          lastEventDateTime: "2026-11-26T10:00:00Z",
+          statusCategory: "IN_TRANSIT", lastEventName: trackingEvent,
+          lastEventDateTime: new Date(trackingEventAt ?? Date.now() - 60_000).toISOString(),
         } }] });
       }
       assert.equal(url.host, "api.parcel.royalmail.com");
@@ -162,6 +168,14 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
   const amend = (id, jsonPath, value) => db.prepare("UPDATE wholesale_preview SET data=json_set(data,?,?),version=version+1 WHERE kind='order' AND id=?")
     .bind(jsonPath, value, id).run();
   const read = async id => (await (await call(shipPath(id))).json()).shipment;
+  const completeFromScans = async id => (await worker.dispatchFetch("https://scans.fixture/" + id)).json();
+  async function recordCustody(id, oldOperation) {
+    const at = Date.now();
+    return db.prepare(`INSERT INTO wholesale_royal_mail_custody
+      (shipment_id,booking_operation,number,booking_connection,provider_id,event_at,event_code,observed_at)
+      SELECT order_id,coalesce(?,operation),tracking_number,booking_connection,provider_id,?,'EVNAC',?
+      FROM wholesale_royal_mail_shipments WHERE order_id=?`).bind(oldOperation ?? null,at,at,id).run();
+  }
   const create = id => call(shipPath(id), "POST", packageDetails);
   const dispatch = (id, ifVersion, trackingUrl = "") => call(orderPath(id), "PATCH", { ifVersion, status: "Dispatched", customerId, trackingUrl });
   const refresh = id => call(shipPath(id) + "/refresh", "POST", {});
@@ -224,7 +238,7 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     assert.equal(requests.length, before);
   });
 
-  await t.test("a recorded pre-postage reference failure can purchase once across concurrent requests, reprints and handover", async () => {
+  await t.test("a recorded pre-postage reference failure purchases once across concurrent requests, reprints and carrier-confirmed dispatch", async () => {
     const id = orderRef(1);
     await seed(id, { locationSnapshot: { address: "16 Example Lane\nNorwich", postcode: "NR1 5AB" } });
     assert.equal((await call(shipPath(id), "GET", undefined, "https://preview.staffstrangerscoffee.com")).status, 404);
@@ -285,18 +299,30 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       "/api/v1/orders/" + booked.orderId, "/api/v1/orders/" + booked.orderId + "/label",
     ]);
     const before = requests.length;
+    trackingEventAt = Date.now();
     const replies = await Promise.all(Array.from({ length: 5 }, () => refresh(id)));
     assert.ok(replies.every(response => response.status === 200));
     assert.equal(requests.length - before, 2, "one exact booking check and one tracking scan despite simultaneous refreshes");
     const scan = await read(id);
-    assert.equal(scan.carrierStatus, "Accepted at a Post Office");
+    assert.equal(scan.carrierStatus, "Sender despatched item");
     assert.ok(scan.checkedAt > 0);
     await amend(id, "$.note", "Packing checked");
     assert.equal((await read(id)).orderChanged, false);
-    const sent = await dispatch(id, 2);
-    const body = await sent.json();
-    assert.equal(sent.status, 200, JSON.stringify(body));
-    assert.equal(body.order.trackingUrl, booked.trackingUrl);
+    const waiting = await (await call(shipPath(id))).json();
+    assert.equal(waiting.scanDispatch.state, "awaiting", "a displayed carrier description alone is not confirmed custody");
+    const manual = await dispatch(id, 2);
+    assert.equal(manual.status, 409);
+    assert.equal((await manual.json()).code, "royal_mail_awaiting_scan");
+    await recordCustody(id, "earlier-booking");
+    assert.equal((await (await call(shipPath(id))).json()).scanDispatch.confirmed, 0);
+    await recordCustody(id);
+    assert.equal(await completeFromScans(id), true);
+    const dispatched = (await (await call(shipPath(id))).json()).scanDispatch;
+    assert.equal(dispatched.state, "dispatched");
+    assert.equal(dispatched.source, "royal_mail_scan");
+    assert.equal(dispatched.confirmed, 1);
+    const updated = await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(id).first("data");
+    assert.equal(JSON.parse(updated).trackingUrl, booked.trackingUrl);
     assert.equal((await dispatch(id, 2)).status, 409);
     const events = await db.prepare("SELECT payload FROM wholesale_email_outbox WHERE order_id=?").bind(id).all();
     assert.equal(events.results.length, 1);
@@ -310,6 +336,29 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     assert.equal((await call(shipPath(id) + "/label")).status, 200);
     assert.equal((await settings()).enabled, false, "old labels, scans and dispatch work while paused");
     await setBookings(true);
+  });
+
+  await t.test("an authorised parcel refresh uses carrier custody to finish dispatch once", async () => {
+    const id = orderRef(9039), unique = "AP123456789GB";
+    await seed(id);
+    assert.equal((await create(id)).status, 201);
+    records.set(id, {...records.get(id), trackingNumber:unique});
+    await refresh(id);
+    assert.equal((await call(shipPath(id)+"/verify","POST",{ifVersion:1,trackingNumber:unique,confirmed:true})).status,200);
+    await releaseRefresh(id);
+    trackingEvent = "Accepted at a Post Office";
+    trackingEventAt = Date.now();
+    const before = requests.filter(request => request.host === "api.royalmail.net").length;
+    try {
+      const result = await refresh(id);
+      assert.equal(result.status,200);
+      const view = await result.json();
+      assert.equal(view.scanDispatch.state,"dispatched");
+      assert.equal(view.scanDispatch.source,"royal_mail_scan");
+      assert.equal(view.scanDispatch.confirmed,1);
+      assert.equal(view.shipment.labelDownloadedAt,null);
+      assert.equal(requests.filter(request => request.host === "api.royalmail.net").length - before,1);
+    } finally { trackingEvent = "Sender despatched item"; trackingEventAt = undefined; }
   });
 
   await t.test("an archived test stays in order history and a subsequent carrier match becomes visible", async () => {
@@ -865,9 +914,9 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
   });
 
   await t.test("an existing Click & Drop label cannot use an unsubmitted recipient draft", async () => {
-    const id = orderRef(7);
+    const id = orderRef(7), linkedNumber = "AH123456789GB";
     await seed(id, { locationSnapshot: { address: "16 Example Lane, Norwich", postcode: "NR1 5AB" } });
-    records.set(id, { orderIdentifier: 1907, orderReference: id, trackingNumber: number, printedOn: "2026-11-26T09:00:00Z" });
+    records.set(id, { orderIdentifier: 1907, orderReference: id, trackingNumber: linkedNumber, printedOn: "2026-11-26T09:00:00Z" });
     const before = posts();
     const view = await (await call(shipPath(id))).json();
     assert.equal(view.canLinkOrder, true);
@@ -897,9 +946,12 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     const [adopted] = (await (await call(settingsPath + "/labels?search=" + id)).json()).labels;
     assert.equal(adopted.serviceCode, null, "An adopted booking cannot infer the active service code");
     assert.equal(adopted.dateSource, "order");
-    const verify = await call(shipPath(id) + "/verify", "POST", { ifVersion: 1, trackingNumber: number, confirmed: true });
+    const verify = await call(shipPath(id) + "/verify", "POST", { ifVersion: 1, trackingNumber: linkedNumber, confirmed: true });
     assert.equal(verify.status, 200);
-    assert.equal((await dispatch(id, 1)).status, 200);
+    assert.equal((await dispatch(id, 1)).status, 409);
+    assert.equal((await call(shipPath(id) + "/label")).status, 200);
+    await recordCustody(id);
+    assert.equal(await completeFromScans(id), true);
     const event = await db.prepare("SELECT payload FROM wholesale_email_outbox WHERE order_id=?").bind(id).first();
     const email = JSON.parse(event.payload);
     assert.match(email.mail.text, /16 Example Lane, Norwich, NR1 5AB/);
@@ -1195,7 +1247,9 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     assert.equal(await db.prepare("SELECT state FROM wholesale_email_outbox WHERE order_id=?").bind(paid).first(), null);
     assert.equal((await handover(thirdParty, "https://example.test/other-courier")).status, 200);
     await accountStatus("Active");
-    assert.equal((await handover(paid)).status, 200);
+    const waiting = await handover(paid);
+    assert.equal(waiting.status, 409);
+    assert.equal((await waiting.json()).code, "royal_mail_awaiting_scan");
     await accountStatus("On hold");
     assert.equal((await staff(paid, "GET", undefined, "/label")).status, 409);
     assert.equal((await call(shipPath(paid) + "/label")).status, 200);
@@ -1209,7 +1263,7 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       interceptLabel = undefined;
     }
   });
-  await t.test("sealed boxes book independently, allocate one order value, and hand over once every label is downloaded", async () => {
+  await t.test("sealed boxes book independently, allocate one order value, and complete dispatch after every verified scan", async () => {
     const id = orderRef(315), base = shipPath(id), path = base + "/boxes";
     await seed(id, { grams:36_000, pence:38016, deliveryPence:745, totalPence:38784, packs:36,
       lines:[{...order.lines[0], quantity:18, price:1001},
@@ -1265,8 +1319,19 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       assert.equal((await dispatch(id,1)).status,409);
       assert.equal((await call(path+"/1/label")).status,200);
       assert.equal((await (await call(base)).json()).readyForHandover,true);
-      const handed = await dispatch(id,1);
-      assert.equal(handed.status,200,await handed.clone().text());
+      const manual = await dispatch(id,1);
+      assert.equal(manual.status,409);
+      assert.equal((await manual.json()).code,"royal_mail_awaiting_scan");
+      assert.equal((await (await call(path)).json()).scanDispatch.state,"awaiting");
+      await recordCustody(id+"-B1");
+      const partial = (await (await call(path)).json()).scanDispatch;
+      assert.equal(partial.state,"partial");
+      assert.deepEqual(partial.parcels.map(({state}) => state),["received","awaiting"]);
+      assert.equal(await completeFromScans(id),false);
+      await recordCustody(id+"-B2");
+      assert.equal((await (await call(base)).json()).scanDispatch.state,"confirming");
+      assert.equal(await completeFromScans(id),true);
+      assert.equal((await (await call(path)).json()).scanDispatch.state,"dispatched");
       assert.equal(posts(),start+2);
       const payload = await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(id).first();
       assert.equal(JSON.parse(payload.data).status,"Dispatched");

@@ -53,7 +53,6 @@
 .dq .dq-summary p, .dq .dq-state p { color: var(--muted); margin-top: 4px; font-size: .86rem; line-height: 1.4; }
 .dq-badge { color: var(--accent); font-size: .86rem; font-weight: 650; }
 .dq-row[data-stage="attention"] .dq-badge { color: var(--warn); }
-.dq-row[data-stage="handover"] .dq-badge { color: var(--ok); }
 .dq-action { justify-self: end; max-width: 13rem; }
 .dq .dq-message { padding: 18px clamp(14px, 2vw, 22px); border-top: 1px solid var(--line); color: var(--muted); }
 .dq .dq-message.dq-error { color: var(--bad); }

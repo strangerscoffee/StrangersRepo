@@ -200,7 +200,7 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
     const {page}=phone;
     await page.locator(`[data-order-id="${order.id}"]`).click();
     await page.locator("#editNote").fill("Keep this draft while packing");
-    await page.getByRole("button",{name:"Pack order",exact:true}).click();
+    await page.locator("#orderDialog").getByRole("button",{name:"Open packing list",exact:true}).click();
     await page.locator("#mobilePacking").getByRole("heading",{name:"Pack by coffee"}).waitFor();
     assert.equal(await page.locator("#orderEdit").isHidden(),true);
     await page.getByRole("button",{name:"Back to details",exact:true}).click();
@@ -232,19 +232,17 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
     await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).click();
     const preview=page.getByRole("region",{name:"Order preview"});
     if(process.env.SHOT_DIR)await page.screenshot({path:`${process.env.SHOT_DIR}/admin-order-queue-desktop.png`,animations:"disabled"});
-    await preview.getByRole("button",{name:"Pack order",exact:true}).click();
+    await preview.getByRole("button",{name:"Continue packing",exact:true}).click();
     const desk=page.getByRole("region",{name:"Order processing"});
     assert.equal(await desk.getByRole("checkbox").first().isChecked(),true);
     await desk.getByRole("checkbox").nth(1).check();
     await page.waitForFunction(()=>document.querySelector("#wPackChecklist [data-pack-next]:enabled"));
     if(process.env.SHOT_DIR)await page.screenshot({path:`${process.env.SHOT_DIR}/admin-packing-desktop.png`,animations:"disabled"});
     await desk.getByRole("button",{name:"Mark ready"}).click();
-    await desk.getByRole("button",{name:"Review dispatch"}).waitFor();
+    await page.locator("#wRoyalMailForm").waitFor();
     assert.equal((await read()).status,"Ready");
     assert.equal(await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).count(),0,"the ready order leaves the To pack queue but stays in the inspector");
-    await desk.getByRole("button",{name:"Review dispatch"}).click();
-    await page.locator("#wDispatchOrderForm").waitFor();
-    await page.locator("#wDispatchOrderForm").getByRole("button",{name:"Keep as Ready",exact:true}).click();
+    assert.equal(await page.locator("#wRoyalMailForm").getByRole("button",{name:"Confirm dispatch",exact:true}).count(),0);
     assert.equal((await read()).status,"Ready");
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
     assert.deepEqual(admin.errors,[]);
@@ -253,7 +251,8 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
   try{
     const {page}=dispatch,desk=page.locator("#packingDesk");
     await page.locator(`[data-order-id="${order.id}"]`).click();
-    await desk.getByRole("button",{name:"Review dispatch"}).click();
+    await desk.locator("[data-royal-mail]").click();
+    await page.getByRole("button",{name:"Use another courier"}).click();
     await page.locator("#dispatchDialog[open]").waitFor();
     assert.equal((await read()).status,"Ready");
     await page.locator("#deskTracking").fill("https://track.example/pack-desk");
@@ -263,6 +262,35 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
     assert.deepEqual([latest.status,latest.trackingUrl],["Dispatched","https://track.example/pack-desk"]);
     assert.deepEqual(dispatch.errors,[]);
   }finally{await dispatch.context.close();}
+});
+
+test("staff follow a delivery from receipt through checked packing into its Royal Mail parcel",async t=>{
+  const customer=(await call("GET","/api/wholesale/session",undefined,BUYER)).body.customer;
+  const {order}=(await call("POST","/api/wholesale/orders",{
+    requestId:crypto.randomUUID(),delivery:"Delivery",customerVersion:customer.version,reference:"GUIDED-PACK",
+    customerNote:"Please include the brew card.",
+    lines:[{productId:"brazil",pack:"kilo",grind:"beans",quantity:1,price:1800}]
+  },BUYER)).body;
+  const context=await b.newContext({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+  t.after(()=>context.close());
+  const [name,value]=STAFF.split("=");await context.addCookies([{name,value,url:srv.base}]);
+  const page=await context.newPage(),carrierWrites=[];
+  page.on("request",req=>{if(req.method()!=="GET"&&req.url().includes("/shipping"))carrierWrites.push(req.url());});
+  await page.goto(srv.base+"/orders");
+  await page.locator(`[data-quick="${order.id}"]`).click();
+  const packing=page.locator("#mobilePacking");
+  await packing.getByText(/Please include the brew card/).waitFor();
+  await packing.getByRole("button",{name:"Start preparing"}).click();
+  const packed=packing.getByRole("button",{name:"Mark ready"});
+  assert.equal(await packed.isDisabled(),true);
+  await packing.getByRole("checkbox").check();
+  await packed.click();
+  const shipping=page.locator("#shippingDialog[open]");
+  await shipping.getByRole("list",{name:"Delivery journey"}).waitFor();
+  assert.equal(await shipping.getByRole("button",{name:"Mark dispatched"}).count(),0);
+  assert.deepEqual(carrierWrites,[]);
+  const saved=(await call("GET","/api/admin/wholesale/orders?q="+order.id)).body.orders[0];
+  assert.deepEqual([saved.status,saved.packedLines],["Ready",[0]]);
 });
 
 // Ticks show at once even on a slow connection (the owner's report, 26 Nov 2026), "Mark all coffees as bagged" ticks

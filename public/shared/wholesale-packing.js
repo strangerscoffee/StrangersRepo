@@ -110,6 +110,22 @@
       }, index === 0 ? "Received" : stage)));
   }
 
+  function deliveryTrack(order, scanDispatch, labelDownloaded = false) {
+    const stage = { New: 0, Preparing: 1, Ready: 2, Dispatched: 3 }[order.status];
+    if (stage === undefined) return null;
+    const waiting = labelDownloaded || ["partial", "confirming", "dispatched"].includes(scanDispatch?.state);
+    const current = order.status === "Ready" && waiting ? 3 : stage;
+    const complete = order.status === "Dispatched";
+    return el("ol", { class: "wp-stages", "aria-label": complete ? "Delivery journey complete" : "Delivery journey" },
+      ...["Received", "Pack", "Label", "Dispatch"].map((label, index) => {
+        const last = index === 3 && complete;
+        return el("li", {
+          class: last ? "wp-stage-complete" : index < current ? "done" : "",
+          ...(index === current && !complete ? { "aria-current": "step" } : {})
+        }, last ? el("span", { "aria-hidden": "true" }, "✓ ") : null, label);
+      }));
+  }
+
   // Instant ticks (the owner's report, 26 Nov 2026: ticks took seconds to show). A tick shows at once; the ticks wanted
   // for each order are saved in the background as one set, one request at a time, each against the version the last
   // one returned, so quick ticks are merged into the next save instead of waiting for each other. A refused save puts
@@ -150,7 +166,7 @@
   const BACK = { Preparing: "New", Ready: "Preparing", Dispatched: "Ready" };
   const stageName = (status) => status === "New" ? "Received" : status;
 
-  function checklist(order, { change, all, advance, back, refresh, busy = false, saving = false, problem = "" }) {
+  function checklist(order, { change, all, advance, back, refresh, nextLabel, showAdvance = true, busy = false, saving = false, problem = "" }) {
     const checked = new Set(order.packedLines || []);
     const finished = order.status === "Ready" || order.status === "Dispatched";
     const packed = order.lines.reduce((sum, line, i) => sum + (finished || checked.has(i) ? line.quantity : 0), 0);
@@ -173,7 +189,7 @@
       el("div", { class: "wp-check-foot" },
         el("div", { class: "wp-progress" }, el("p", {}, el("b", {}, `${packed} of ${order.packs}`), " bags packed", saving ? el("span", { class: "wp-saving" }, " · Saving…") : null),
           el("progress", { "aria-label": "Bags packed", max: Math.max(order.packs || 0, 1), value: packed })),
-        next ? el("button", { type: "button", class: "btn sm", "data-pack-next": "", disabled: busy || !!problem || (packing && !allPacked), onclick: advance }, busy ? "Saving…" : next) : null),
+        next && showAdvance ? el("button", { type: "button", class: "btn sm", "data-pack-next": "", disabled: busy || !!problem || (packing && !allPacked), onclick: advance }, busy ? "Saving…" : nextLabel || next) : null),
       previous && back ? el("div", { class: "wp-check-back" },
         el("button", { type: "button", class: "btn soft sm", "data-pack-back": "", disabled: busy || !!problem, onclick: () => back(previous) }, `Back to ${stageName(previous)}`),
         el("small", {}, { Preparing: "Started by mistake? Moves it back to Received and clears the ticks.", Ready: "Moves it back to Preparing; the ticks are kept.", Dispatched: "Not gone yet? Moves it back to Ready. The customer has already been emailed." }[order.status])) : null,
@@ -189,5 +205,5 @@
     return true;
   }
 
-  window.SCWholesalePacking = Object.freeze({ totals, summaryBody, sheet, print, printOrders, stageTrack, checklist, packQueue, confirmBack, BACK });
+  window.SCWholesalePacking = Object.freeze({ totals, summaryBody, sheet, print, printOrders, stageTrack, deliveryTrack, checklist, packQueue, confirmBack, BACK });
 })();

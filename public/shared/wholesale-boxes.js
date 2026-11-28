@@ -6,6 +6,7 @@
   const maxBoxes = 50;
   const addressFields = {name:'Addressee', line1:'Address line 1', line2:'Address line 2 (optional)', city:'Town or city', county:'County (optional)', postcode:'UK postcode'};
   const billingSources = {confirmed:'Confirmed billing address',delivery:'Same as delivery address',override:'Billing address for this booking'};
+  const scanTime = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   const grams = amount => Number(amount).toLocaleString('en-GB') + ' g';
   const button = (text, click, primary = false, disabled = false) =>
     el('button',{type:'button',class:primary ? 'btn' : 'btn soft',disabled,onclick:click}, text);
@@ -239,7 +240,10 @@
     function inspect(box) {
       const s=box.shipment;
       const states={booking:'Request sent',review:'Booking unconfirmed',failed:'Booking needs attention',created:'Booked · label pending',labelled:'Label ready',dispatched:'Dispatched'};
-      const label=s?.orderChanged||s?.reviewRequired?'Needs review':s?.labelDownloadedAt?'Label downloaded':states[s?.state] || 'Awaiting label';
+      const scan=plan.scanDispatch?.parcels?.find(parcel=>parcel.number===box.number);
+      const scanLabels={received:'Received by Royal Mail',awaiting:'Awaiting Royal Mail scan',overdue:'First scan overdue',unavailable:'Tracking needs attention',review:'Needs review'};
+      const bookingLabel=s?.orderChanged||s?.reviewRequired?'Needs review':s?.labelDownloadedAt?'Label downloaded':states[s?.state] || 'Awaiting label';
+      const label=scanLabels[scan?.state] || bookingLabel;
       const heading='Box '+box.number+' of '+plan.boxes.length;
       const reviewing=selected===box.number&&!!review;
       const recovering=recovery?.number===box.number;
@@ -248,7 +252,8 @@
       const tracking=(!s?.reviewRequired&&!s?.orderChanged) && SCWholesalePreparation.royalMailTrackingUrl(s?.trackingNumber);
       return el('section',{class:'box-card','data-box-number':box.number,tabindex:'-1','aria-label':heading},
         el('div',{class:'box-card-head'},el('h4',{},heading),el('strong',{},grams(box.weightGrams))),
-        el('p',{class:'box-state'},label),
+        el('p',{class:'box-state'},label,scan?.state==='received' && Number.isSafeInteger(scan.receivedAt)
+          ? el('time',{datetime:new Date(scan.receivedAt).toISOString()},' · '+scanTime.format(scan.receivedAt)+' (UK)') : null),
         Array.isArray(box.contents) ? el('ul',{class:'box-content-list'},packingLines().flatMap((line,j)=>box.contents[j]>0 ?
           [el('li',{},box.contents[j]+' × '+[line.title,line.packLabel,line.grindLabel].filter(Boolean).join(' · '))] : [])) : null,
         s?.destination ? el('p',{class:'hint'},[s.destination.address,s.destination.postcode].filter(Boolean).join(', ')) : null,
@@ -277,11 +282,13 @@
     function draw() {
       if (!live()) return;
       host.setAttribute('aria-busy',String(busy));
+      const scan=SCWholesalePreparation.royalMailScanStage(plan?.scanDispatch);
       host.replaceChildren(...SC.kids(el('div',{class:'box-header'},el('h3',{tabindex:'-1'},'Multiple boxes'),el('p',{},row.business || row.reference || row.id)),
         error ? el('p',{class:'box-check-issues',role:'alert',tabindex:'-1','data-box-error':''},error) : null,
         pendingLabel || note ? el('p',{class:'hint',role:'status'},pendingLabel || note) : null,
         needsRead || !plan ? (busy ? null : button('Reload box plan',()=>run(load),false,busy)) :
           editing ? editor() : el('div',{class:'box-list'},
+            scan ? el('section',{class:'box-group',role:'status'},el('h4',{},scan.title),el('p',{class:'hint'},scan.detail)) : null,
             plan.planChanged ? el('p',{class:'box-check-issues',role:'alert'},'The order changed. Review the existing labels before dispatch.') : null,
             admin && plan.boxes.some(b=>b.canCreate) ? el('div',{class:'box-group'},
               button(addressOpen?'Done editing address':'Edit delivery address for postage',()=>{clearReview();selected=null;addressOpen=!addressOpen;draw();},false,busy),

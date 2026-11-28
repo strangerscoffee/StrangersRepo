@@ -57,6 +57,7 @@
 /* Interactive fulfilment in the two order workspaces. */
 .wp-stages{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:5px;list-style:none;margin:13px 0;padding:0}
 .wp-stages li{padding-top:5px;border-top:3px solid var(--line);font-size:11.5px;color:var(--muted);overflow-wrap:anywhere}
+.wp-stages .wp-stage-complete{color:var(--ok);border-color:var(--ok);font-weight:700}
 .wp-stages .done{border-color:color-mix(in srgb,var(--accent) 36%,var(--line))}
 .wp-stages [aria-current=step]{border-color:var(--accent);color:var(--accent);font-weight:700}
 .wp-checklist{display:grid;gap:10px;min-width:0}
