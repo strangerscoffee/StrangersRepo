@@ -67,7 +67,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       }
       assert.match(await page.locator(`[data-act="wh-order"][data-id="${preview.id}"]`).textContent(), /Staff preview/);
       assert.equal(await page.locator(`[data-act="wh-next"][data-id="${preview.id}"]`).count(), 0, "staff tests cannot be advanced as customer packing work");
-      assert.equal((await quick.textContent()).trim(), "Mark preparing");
+      assert.equal((await quick.textContent()).trim(), "Open packing list");
       await detail.click();
       await page.getByRole("heading", { name: "Packing list", exact: true }).waitFor();
       assert.deepEqual(await page.evaluate(() => ({ scrollTop: document.querySelector("#sheet").scrollTop, focused: document.activeElement.id })), { scrollTop: 0, focused: "sheetTitle" }, "order details open at the heading so packing information is read before status controls");
@@ -79,6 +79,8 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       assert.equal(await page.locator("#wNote").inputValue(), originalNote);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "packing sheet fits the screen");
       await screenshot(page, `packing-${device}-${color}`);
+      assert.equal(await page.getByRole("button",{name:"Save order",exact:true}).isVisible(),false,"the default order view prioritises the delivery action");
+      await page.locator("#wNote").fill(originalNote+" draft");
       const pinned = await page.locator(".w-order-sheet").evaluate(form => {
         const body = form.querySelector(".w-editor-body");
         const controls = [...form.querySelectorAll(".w-editor-head button, .w-editor-footer button")];
@@ -116,27 +118,34 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
 
       const busy = holdNextPatch();
       await quick.click();
+      const checklist = page.locator("#wPackSheet"), advance = checklist.locator("[data-pack-next]");
+      await advance.click();
       const firstPayload = await busy.arrived;
       assert.equal(await quick.isDisabled(), true, "quick action disables while its write is pending");
       assert.equal((await quick.textContent()).trim(), "Saving…");
-      const button = await quick.boundingBox();
+      const button = await advance.boundingBox();
       await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
       await page.mouse.click(button.x + button.width / 2, button.y + button.height / 2);
       assert.equal(patchCount, 1, "repeated taps cannot send duplicate status writes");
       assert.deepEqual(firstPayload, { ifVersion: order.version, customerId: customer.id, status: "Preparing", note: originalNote });
       await screenshot(page, `quick-saving-${device}-${color}`);
       busy.release(); gates.delete(busy);
-      await quick.filter({ hasText: "Mark ready" }).waitFor();
+      await advance.filter({ hasText: "Mark ready" }).waitFor();
       order = await orderFor(order.id);
       assert.equal(order.status, "Preparing"); assert.equal(order.note, originalNote);
 
+      await checklist.getByRole("button",{name:"Mark all coffees as bagged"}).click();
+      await page.waitForFunction(()=>!document.querySelector("#wPackSheet .wp-saving"));
+      order = await orderFor(order.id);
       const conflict = holdNextPatch();
-      await quick.click();
+      await advance.click();
       const stalePayload = await conflict.arrived;
       assert.equal(stalePayload.ifVersion, order.version);
       const otherNote = "Another admin confirmed this order is ready.";
       const changed = (await api("PATCH", `/api/admin/wholesale/orders/${order.id}`, { ifVersion: order.version, customerId: customer.id, status: "Ready", note: otherNote })).body.order;
       conflict.release(); gates.delete(conflict);
+      await checklist.getByRole("alert").waitFor();
+      await page.keyboard.press("Escape");
       const error = page.locator(`[data-order-error="${order.id}"]`);
       await error.waitFor();
       assert.match(await error.textContent(), /changed|reload/i, "a concurrent edit is shown instead of being overwritten");
@@ -156,7 +165,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       await page.locator(`[data-act="wh-refresh-orders"][data-id="${order.id}"]`).click();
       await page.waitForFunction((id) => {
         const button = document.querySelector(`[data-act="wh-next"][data-id="${id}"]`);
-        return button && !button.disabled && button.textContent.trim() === "Mark dispatched";
+        return button && !button.disabled && button.textContent.trim() === "Open delivery";
       }, order.id);
       assert.equal(await quick.isEnabled(), true);
       assert.equal(await quick.evaluate((button) => document.activeElement === button), true, "refresh returns keyboard focus to the available next action");
@@ -178,11 +187,17 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       const dispatchTracking = page.locator("#wDispatchTracking");
       const confirmDispatch = dispatchForm.locator('button[type="submit"]');
       async function openDispatch() {
-        await quick.click(); await dispatchForm.waitFor();
+        await quick.click();
+        await page.locator("#wRoyalMailForm").getByText("Other delivery options",{exact:true}).click();
+        await page.getByRole("button",{name:"Use another courier"}).click();
+        await dispatchForm.waitFor();
         assert.equal((await confirmDispatch.textContent()).trim(), "Confirm dispatch");
       }
       async function assertDispatchCancelled() {
         await dispatchForm.waitFor({ state: "hidden" });
+        await page.getByRole("button",{name:"Back to orders",exact:true}).click();
+        await quick.waitFor();
+        await page.waitForFunction(id=>document.activeElement?.dataset.id===id,order.id);
         assert.equal(await quick.evaluate((button) => document.activeElement === button), true, "cancelling dispatch restores the originating action's keyboard focus");
         assert.equal(patchCount, 2, "opening or cancelling dispatch sends no status write");
       }
@@ -221,7 +236,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       await dispatchForm.locator('[data-sheet="dispatch-reload"]').click();
       await page.waitForFunction((value) => {
         const form = document.querySelector("#wDispatchOrderForm"), input = document.querySelector("#wDispatchTracking"), button = form?.querySelector('button[type="submit"]');
-        return input?.value === value && button && !button.disabled;
+        return input?.value === value && button && !button.matches(":disabled");
       }, latestTracking);
       assert.equal(await dispatchTracking.inputValue(), latestTracking, "explicit reload shows another admin's latest saved link");
       assert.equal(patchCount, 3, "reloading a dispatch conflict cannot submit an order update");
@@ -249,7 +264,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       await page.locator("#wTrackingUrl").fill(editedTracking);
       await page.locator('#sheet button[type="submit"]').click();
       await page.locator("#scrim").waitFor({ state: "hidden" });
-      await quick.filter({ hasText: "Mark dispatched" }).waitFor();
+      await quick.filter({ hasText: "Open delivery" }).waitFor();
       order = await orderFor(order.id);
       assert.equal(order.status, "Ready", "the full status sheet remains available to correct dispatch");
       assert.equal(order.trackingUrl, editedTracking); assert.equal(order.note, latestNote);
@@ -257,7 +272,11 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       assert.equal(await tracking.count(), 0, "a valid stored link is hidden again while an order is Ready");
       await detail.click();
       assert.equal(await page.locator("#wTrackingUrl").inputValue(), editedTracking);
-      await page.locator("#wStatus").selectOption("Dispatched");
+      assert.equal((await page.locator("#wStatus option").allTextContents()).includes("Dispatched"),false,"manual status edits cannot bypass carrier dispatch");
+      await page.getByRole("button",{name:"Close order details"}).click();
+      await openDispatch(); await dispatchTracking.fill(editedTracking); await confirmDispatch.click();
+      await dispatchForm.waitFor({state:"hidden"});
+      await detail.click();
       await page.locator("#wTrackingUrl").fill("");
       await page.locator('#sheet button[type="submit"]').click();
       await page.locator("#scrim").waitFor({ state: "hidden" }); await quick.waitFor({ state: "detached" });

@@ -96,9 +96,12 @@ async function fixture(t, secret = encryptionKey, workerBookingKey = existing.bo
         if (url.host === "api.royalmail.net") {
           requests.push({ method: request.method, carrier: "tracking", clientId: request.headers.get("x-ibm-client-id"),
             clientSecret: request.headers.get("x-ibm-client-secret"), terms: request.headers.get("x-accept-rmg-terms") });
+          const number = url.searchParams.get("mailPieceId");
+          const parcel = [...records.values()].find(order => order.trackingNumber === number);
           return RuntimeResponse.json({ mailPieces: [{
-            mailPieceId: url.searchParams.get("mailPieceId"), status: "200",
-            summary: { lastEventName: "Accepted at a Post Office", lastEventDateTime: "2026-11-26T10:00:00Z" },
+            mailPieceId: number, status: parcel ? "200" : "404",
+            ...(parcel ? { summary: { lastEventCode: "ACCEPTED", statusCategory: "IN_TRANSIT",
+              lastEventName: "Accepted at a Post Office", lastEventDateTime: parcel.printedOn } } : {}),
           }] });
         }
         assert.equal(url.host, "api.parcel.royalmail.com");
@@ -106,9 +109,11 @@ async function fixture(t, secret = encryptionKey, workerBookingKey = existing.bo
         if (request.method === "POST") {
           const { items: [item] } = await request.json();
           requests.push({ method: request.method, carrier: "booking", authorization, postage: item.postageDetails });
+          const orderIdentifier = 900 + records.size;
           const order = {
-            orderIdentifier: 900 + records.size, orderReference: item.orderReference, trackingNumber,
-            printedOn: "2026-11-26T09:00:00Z",
+            orderIdentifier, orderReference: item.orderReference,
+            trackingNumber: `AB${String(orderIdentifier).padStart(9, "0")}GB`,
+            printedOn: new Date().toISOString(),
           };
           records.set(item.orderReference, order);
           return RuntimeResponse.json({ createdOrders: [onCreate?.(order) ?? order], successCount: 1, errorsCount: 0 });

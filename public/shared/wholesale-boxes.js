@@ -6,6 +6,7 @@
   const maxBoxes = 50;
   const addressFields = {name:'Addressee', line1:'Address line 1', line2:'Address line 2 (optional)', city:'Town or city', county:'County (optional)', postcode:'UK postcode'};
   const billingSources = {confirmed:'Confirmed billing address',delivery:'Same as delivery address',override:'Billing address for this booking'};
+  const scanTime = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   const grams = amount => Number(amount).toLocaleString('en-GB') + ' g';
   const button = (text, click, primary = false, disabled = false) =>
     el('button',{type:'button',class:primary ? 'btn' : 'btn soft',disabled,onclick:click}, text);
@@ -36,10 +37,10 @@
     if (!result) return null;
     return el('section',{class:'box-billing-summary','aria-label':'Billing address'},
       el('strong',{},'Billing address'),el('span',{},billingSources[result.billingSource]),
-      admin && addressText(result.billingDraft) ? el('small',{},addressText(result.billingDraft)) : null);
+      admin && result.billingSource!=='delivery' && addressText(result.billingDraft) ? el('small',{},addressText(result.billingDraft)) : null);
   }
 
-  function mount(host,{row,shipping,admin,recipient,request,pdfUrl,current,changed,exit,boxNumber,dispatchOther,denied}) {
+  function mount(host,{row,shipping,admin,recipient,request,pdfUrl,current,changed,exit,onDone,boxNumber,dispatchOther,denied}) {
     let plan = null, weights = [], contents = [], goodsValues = [], editing = false, busy = false, error = '', note = '';
     let selected = null, review = null, posted = null, billing = null, addressOpen = false;
     let needsRead = false, pendingLabel = '', recovery = null, confirmAt = 0;
@@ -48,7 +49,12 @@
     });
     const destination = {...recipient};
     const live = () => host.isConnected && current();
-    const focus = selector => host.querySelector(selector)?.focus({preventScroll:true});
+    const focus = selector => {
+      const target = host.querySelector(selector);
+      if (!target) return;
+      target.focus({preventScroll:true});
+      target.scrollIntoView({block:'nearest',inline:'nearest'});
+    };
     function clearReview() { review = null; posted = null; confirmAt = 0; recovery = null; }
     function checkedPlan(value) {
       if (!value || value.orderVersion !== row.version || !Array.isArray(value.boxes) ||
@@ -92,20 +98,21 @@
       const lines = packingLines();
       const total = el('p',{class:'box-packed-total'});
       const lineLabels = lines.map(line => [line.title,line.packLabel,line.grindLabel].filter(Boolean).join(' · '));
-      const remaining = lines.map(() => el('small',{class:'hint'}));
+      const remaining = lines.map(() => el('strong',{}));
       const updateTotal = () => {
         const sum = weights.reduce((acc,w)=>acc + (Number.isSafeInteger(Number(w)) ? Number(w) : 0),0);
         total.textContent = 'Packed total ' + grams(sum) + ' · Coffee ' + grams(row.grams);
         lines.forEach((line,j) => {
           const left = line.quantity - contents.reduce((n,box)=>n + Number(box[j] || 0),0);
-          remaining[j].textContent = lineLabels[j]+' · '+(left===0?'All packed':left<0?Math.abs(left)+' too many':left+' to pack');
+          remaining[j].textContent = left===0?'All packed':left<0?Math.abs(left)+' too many':left+' to pack';
+          remaining[j].dataset.state = left===0?'complete':left<0?'over':'open';
         });
       };
       updateTotal();
       if (!admin && plan.manualGoodsValuesRequired) return el('p',{class:'box-check-issues',role:'status'},
         'Ask an admin to allocate the goods values and save the box plan. Once saved, you can review each box for postage.');
-      const remove = i => {weights.splice(i,1);contents.splice(i,1);goodsValues.splice(i,1);draw();};
-      return el('section',{class:'box-group','aria-label':'Box weights'},el('h4',{},'Pack and weigh each box'),
+      const remove = i => {weights.splice(i,1);contents.splice(i,1);goodsValues.splice(i,1);draw();focus('[data-box-weight="'+Math.min(i+1,weights.length)+'"]');};
+      return el('section',{class:'box-group box-plan-editor','aria-label':'Box weights'},el('h4',{},'Pack and weigh each box'),
         el('p',{class:'hint'},'Each sealed box can weigh up to 30 kg. Royal Mail books and charges postage separately for each box.'),
         weights.map((w,i) => el('section',{class:'box-card','aria-label':'Packing box '+(i+1)},
           el('div',{class:'box-card-head'},el('h4',{},'Box '+(i+1)),
@@ -120,7 +127,8 @@
           admin && plan.manualGoodsValuesRequired ? el('label',{class:'field'},el('span',{},'Box '+(i+1)+' goods value (£)'),
             el('input',{type:'number',inputmode:'decimal',min:0,step:'.01',value:goodsValues[i],required:true,
               disabled:busy,oninput:event=>{goodsValues[i]=event.target.value;}})) : null)),
-        el('div',{class:'box-allocation-summary'},el('strong',{},'Packing check'),remaining,total),
+        el('section',{class:'box-allocation-summary','aria-label':'Packing check'},el('h4',{},'Packing check'),
+          el('dl',{},lines.map((_,j)=>el('div',{},el('dt',{},lineLabels[j]),el('dd',{},remaining[j])))),total),
         admin && plan.manualGoodsValuesRequired && Number.isSafeInteger(plan.orderGoodsPence) ?
           el('p',{class:'hint'},'Allocate the recorded goods total of £'+(plan.orderGoodsPence/100).toFixed(2)+' across these boxes.') : null,
         el('div',{class:'box-actions'},
@@ -239,23 +247,32 @@
     function inspect(box) {
       const s=box.shipment;
       const states={booking:'Request sent',review:'Booking unconfirmed',failed:'Booking needs attention',created:'Booked · label pending',labelled:'Label ready',dispatched:'Dispatched'};
-      const label=s?.orderChanged||s?.reviewRequired?'Needs review':s?.labelDownloadedAt?'Label downloaded':states[s?.state] || 'Awaiting label';
+      const scan=plan.scanDispatch?.parcels?.find(parcel=>parcel.number===box.number);
+      const scanLabels={received:'Received by Royal Mail',awaiting:'Awaiting Royal Mail scan',overdue:'First scan overdue',unavailable:'Tracking needs attention',review:'Needs review'};
+      const bookingLabel=s?.orderChanged||s?.reviewRequired?'Needs review':s?.labelDownloadedAt?'Label downloaded':states[s?.state] || 'Awaiting label';
+      const label=scanLabels[scan?.state] || bookingLabel;
       const heading='Box '+box.number+' of '+plan.boxes.length;
       const reviewing=selected===box.number&&!!review;
       const recovering=recovery?.number===box.number;
       const buyButton=reviewing&&posted ? button('Request label for box '+box.number,()=>buy(box),true,busy||performance.now()<confirmAt) : null;
       buyButton?.setAttribute('data-buy-box','');
       const tracking=(!s?.reviewRequired&&!s?.orderChanged) && SCWholesalePreparation.royalMailTrackingUrl(s?.trackingNumber);
+      const attention = ['review','overdue','unavailable'].includes(scan?.state) || s?.orderChanged || s?.reviewRequired || ['review','failed'].includes(s?.state);
       return el('section',{class:'box-card','data-box-number':box.number,tabindex:'-1','aria-label':heading},
         el('div',{class:'box-card-head'},el('h4',{},heading),el('strong',{},grams(box.weightGrams))),
-        el('p',{class:'box-state'},label),
+        el('p',{class:'box-state'},el('strong',{'data-tone':attention?'attention':scan?.state==='received'?'received':'normal'},label),
+          scan?.state==='received' && Number.isSafeInteger(scan.receivedAt)
+          ? el('time',{datetime:new Date(scan.receivedAt).toISOString()},scanTime.format(scan.receivedAt)+' (UK)') : null),
         Array.isArray(box.contents) ? el('ul',{class:'box-content-list'},packingLines().flatMap((line,j)=>box.contents[j]>0 ?
           [el('li',{},box.contents[j]+' × '+[line.title,line.packLabel,line.grindLabel].filter(Boolean).join(' · '))] : [])) : null,
         s?.destination ? el('p',{class:'hint'},[s.destination.address,s.destination.postcode].filter(Boolean).join(', ')) : null,
         s?.carrierStatus ? el('p',{},s.carrierStatus) : null,
         s?.requestProblem || s?.problem ? el('p',{class:'hint'},s.requestProblem || s.problem) : null,
         reviewing ? el('div',{class:'box-review',tabindex:'-1','data-box-review':''},el('h4',{},'Review box '+box.number),
-          el('p',{},[plan.bookingService,grams(box.weightGrams),addressText(destination)].filter(Boolean).join(' · ')),
+          el('dl',{class:'box-review-facts'},
+            plan.bookingService ? el('div',{},el('dt',{},'Royal Mail service'),el('dd',{},plan.bookingService)) : null,
+            el('div',{},el('dt',{},'Packed weight'),el('dd',{},grams(box.weightGrams))),
+            addressText(destination) ? el('div',{},el('dt',{},'Destination'),el('dd',{},addressText(destination))) : null),
           posted ? el('p',{class:'hint'},'This requests and charges postage for this box only.') : null,
           preflightSummary(review,admin),issues(review,admin),
           admin && billing && !posted ? addressEditor('Billing address for this booking',billing) : null,
@@ -266,7 +283,7 @@
             button('Cancel review',()=>{selected=null;clearReview();draw();},false,busy))) : null,
         recovering ? recoveryForm(box) : null,
         !reviewing && !recovering ? el('div',{class:'box-actions'},box.canCreate ? button('Review box '+box.number,()=>checkBox(box),true,busy) : null,
-          box.canDownloadLabel ? button('Download label for box '+box.number,()=>run(()=>download(box),'[data-box-number="'+box.number+'"]'),true,busy) : null,
+          box.canDownloadLabel ? button('Download label for box '+box.number,()=>run(()=>download(box),'[data-box-number="'+box.number+'"]'),!s?.labelDownloadedAt,busy) : null,
           s ? button('Check box '+box.number,()=>run(async()=>{
             await request('POST','/boxes/'+box.number+'/refresh',{});await load();
           },'[data-box-number="'+box.number+'"]'),false,busy) : null,
@@ -277,11 +294,15 @@
     function draw() {
       if (!live()) return;
       host.setAttribute('aria-busy',String(busy));
+      const scan=SCWholesalePreparation.royalMailScanStage(plan?.scanDispatch);
+      const canFinish = row.status === 'Ready' && onDone && SCWholesalePreparation.canFinishParcelPreparation(plan);
       host.replaceChildren(...SC.kids(el('div',{class:'box-header'},el('h3',{tabindex:'-1'},'Multiple boxes'),el('p',{},row.business || row.reference || row.id)),
         error ? el('p',{class:'box-check-issues',role:'alert',tabindex:'-1','data-box-error':''},error) : null,
         pendingLabel || note ? el('p',{class:'hint',role:'status'},pendingLabel || note) : null,
         needsRead || !plan ? (busy ? null : button('Reload box plan',()=>run(load),false,busy)) :
           editing ? editor() : el('div',{class:'box-list'},
+            scan ? el('section',{class:'box-group',role:'status'},el('h4',{},scan.title),el('p',{class:'hint'},scan.detail),
+              canFinish ? button('Done',onDone,true,busy) : null) : null,
             plan.planChanged ? el('p',{class:'box-check-issues',role:'alert'},'The order changed. Review the existing labels before dispatch.') : null,
             admin && plan.boxes.some(b=>b.canCreate) ? el('div',{class:'box-group'},
               button(addressOpen?'Done editing address':'Edit delivery address for postage',()=>{clearReview();selected=null;addressOpen=!addressOpen;draw();},false,busy),

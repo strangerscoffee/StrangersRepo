@@ -169,3 +169,58 @@
   .rm-check-run>.btn{grid-column:1;grid-row:auto;justify-self:start;margin-top:5px}
 }
 @media(max-width:360px){.rm-sample-fields{grid-template-columns:minmax(0,1fr)}.rm-check-intro>.ic{display:none}}
+
+.w-delivery-journey, .w-shipping-step {
+  display: grid;
+  gap: 15px;
+  min-width: 0;
+  padding: clamp(15px, 2.4vw, 20px);
+  border: 1px solid var(--line);
+  border-radius: 17px;
+  background: var(--sunk);
+}
+.w-journey-heading { display: flex; align-items: center; gap: 8px; font-size: 14px; font-weight: 650; }
+.w-journey-icon { display: grid; place-items: center; width: 29px; height: 29px; border-radius: 9px; color: var(--accent); background: var(--tint); }
+.w-journey-icon .i { width: 17px; height: 17px; }
+.w-journey-icon-warn { color: var(--warn); background: var(--warn-bg); }
+.w-journey-icon-ok { color: var(--ok); background: var(--ok-bg); }
+.w-journey-instruction, .w-shipping-step .w-shipping-status { display: grid; gap: 6px; }
+.w-journey-instruction h3, .w-shipping-step .w-shipping-status h3 { margin: 0; font-size: clamp(20px, 2.1vw, 23px); letter-spacing: -.025em; line-height: 1.2; text-wrap: pretty; }
+.w-journey-instruction p, .w-shipping-step p { margin: 0; font-size: 15px; color: var(--muted); line-height: 1.45; }
+.w-journey-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.w-journey-actions .btn { min-height: 44px; gap: 8px; }
+.w-journey-actions .btn .i { width: 15px; height: 15px; }
+.w-order-sheet .w-editor-footer[hidden], .w-order-editor-actions:empty { display: none; }
+.w-pack-sheet #wPackSheet { display: grid; gap: 14px; }
+.w-editor-head > .w-pack-back { width: auto; gap: 4px; padding-inline: 12px; }
+.w-pack-back .i { width: 15px; height: 15px; transform: rotate(180deg); }
+.w-shipping-heading { gap: 4px; }
+.w-shipping-heading > h3 { font-size: clamp(19px, 2vw, 22px); letter-spacing: -.025em; line-height: 1.22; }
+.w-shipping-heading > p, .w-shipping-order-ref { color: var(--muted); font-size: 13px; }
+.w-shipping-order-ref > summary { display: list-item; width: fit-content; padding-block: 6px; cursor: pointer; }
+.w-shipping-order-ref p { margin: 2px 0 4px; overflow-wrap: anywhere; }
+.w-shipping-step .w-shipping-status { padding: 0; border: 0; background: none; }
+.w-shipping-status[data-tone="warn"] h3, .w-shipping-status[data-tone="bad"] h3 { color: var(--warn); }
+.w-shipping-status[data-tone="ok"] h3 { color: var(--ok); }
+.w-shipping-step .w-shipping-status small:first-of-type { margin-top: 4px; }
+.w-shipping-fields { row-gap: 9px; }
+.w-shipping-fields legend { margin-bottom: 8px; font-size: 16px; }
+.w-shipping-fields .hint { margin: 0; }
+#wShippingFields > .field { grid-column: 1/-1; max-width: 17rem; }
+.w-shipping-address .w-shipping-snapshot { grid-column: 1/-1; }
+.w-shipping-review h3, .w-shipping-recovery h3, .w-shipping-verify h3 { font-size: 16px; line-height: 1.35; }
+.w-shipping-sheet .w-editor-footer .btn { min-height: 46px; }
+.w-shipping-sheet .w-editor-footer .btn:only-child { grid-column: 1/-1; }
+.w-shipping-sheet .w-shipping-tracking { padding-block: 5px; }
+.w-shipping-tools:empty, #wBillingEditor:empty, #wBillingIssues:empty { display: none; }
+@media (min-width: 480px) {
+  .w-shipping-address > .field:has([name=city]), .w-shipping-address > .field:has([name=county]) { grid-column: auto; }
+}
+@media (max-width: 600px) {
+  .w-order-sheet:has(#wAdminJourney) .w-order-editor-summary { padding: 0; border: 0; background: none; gap: 4px; }
+  .w-order-sheet:has(#wAdminJourney) .w-order-editor-actions { display: none; }
+  .w-journey-actions > .btn { flex: 1 1 auto; }
+  .w-shipping-sheet .w-editor-head, .w-pack-sheet .w-editor-head { min-height: 56px; }
+  .w-shipping-sheet .w-editor-footer .w-actions:has(> :nth-child(2)) { grid-template-columns: minmax(0,.8fr) minmax(0,1.2fr); }
+  .w-shipping-fields > .field:has([name=postcode]) { grid-column: 1/-1; max-width: 17rem; }
+}

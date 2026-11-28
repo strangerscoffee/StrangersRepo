@@ -51,6 +51,7 @@
  const pill=value=>el('span',{class:'pill '+String(value).toLowerCase().replaceAll(' ','-')},value);
  const dialogs=['shippingDialog','dispatchDialog','orderDialog','customerDialog','totalsDialog','tabDialog','newOrderDialog'].map($);
  function openDialog(dialog){
+  dialog.returnValue='';
   dialog.showModal();
   dialog.querySelector('.dialog-body').scrollTop=0;
   const heading=dialog.querySelector('.dialog-head h2');
@@ -73,7 +74,7 @@
   document.documentElement.setAttribute('data-orders-locked','');closeDialogs();
   if(clear){unmountQueue();rows=[];customers=[];customerRequest++;tabs={open:[],cleared:[],threshold:6000};tabSelected=null;$('tabList').replaceChildren();$('clearedList').replaceChildren();$('tabDetail').replaceChildren();selected=null;cursor=null;picked.clear();picking=false;editing=false;batch=null;
    activeOrder=heldOrder=null;mobilePacking=false;deskTotals=null;totalsSequence++;packProblems.clear();shippingSummaries.clear();labelRequests.clear();dispatchReview=null;shippingReview=null;
-   for(const id of ['orderList','orderDetail','orderEdit','orderDialogAction','mobilePacking','packingDesk','deskBagTotals','deskDispatchBody','shippingBody','customerList','customerDetail','customerActions','customerCount','tabCount','totalsBody','newOrderForm','newOrderFoot'])$(id).replaceChildren();draft=null;
+   for(const id of ['orderList','orderDetail','orderEdit','orderDialogAction','mobilePacking','packingDesk','deskBagTotals','deskDispatchBody','shippingBody','shippingPrimary','customerList','customerDetail','customerActions','customerCount','tabCount','totalsBody','newOrderForm','newOrderFoot'])$(id).replaceChildren();draft=null;
    $('signedIn').textContent='';$('signedInInitials').textContent='';$('signedInInitials').removeAttribute('aria-label');
    $('signedInInitials').hidden=true;$('ordersContent').hidden=true;}
  }
@@ -111,21 +112,24 @@
  const dispatchText=(row)=>[row.dispatchDate?'Dispatch '+dispatchDay(row.dispatchDate):'',row.standingEvery?`Standing order, every ${row.standingEvery==='month'?'month':row.standingEvery===1?'week':row.standingEvery+' weeks'}`:''].filter(Boolean).join(' · ');
  function orderRow(row){
   const chosen=picked.has(row.id),next=NEXT[row.status],working=busy.has(row.id);
+  const known=shippingSummaries.get(row.id);
+  const delivery=known?.owner===orderingIdentity&&known.version===row.version&&known.expires>Date.now()?known.result:null;
+  const stage=delivery&&shippingSummaryText(row,delivery)[0];
   const bags=`${row.packs} ${row.packs===1?'bag':'bags'} · ${weight(row.grams)}`;
   const byOrdered=$('orderSort').value.startsWith('ordered'),ordered='Ordered '+new Date(row.createdAt).toLocaleDateString('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short'});
   const deskMeta=[byOrdered?ordered:'',row.locationName===row.business?'':row.locationName,row.delivery==='Roastery collection'?'Collection':row.delivery,row.dispatchDate?dispatchDay(row.dispatchDate):'Unscheduled',row.customerNote||row.note?'Note':''].filter(Boolean).join(' · ');
   const main=el('button',{type:'button',class:'order-row'+(picking?' is-picking':''),'data-order-id':row.id,...(picking?{'aria-pressed':String(chosen)}:wideDesk.matches?{'aria-current':row.id===activeOrder?'true':'false'}:{}),onclick:()=>picking?togglePick(row.id):wideDesk.matches?chooseDeskOrder(row.id):openOrder(row.id)},
    picking?el('span',{class:'pick '+(chosen?'on':'off'),'aria-hidden':'true'},chosen?svg('ok'):null):null,
    el('span',{class:'queue-label'},el('b',{},row.business),el('span',{class:'row-desktop-meta'},deskMeta),el('span',{class:'row-meta'},`${row.locationName===row.business?'':row.locationName+' · '}${row.delivery} · ${bags}`),dispatchText(row)?el('span',{class:'row-meta row-dispatch'},dispatchText(row)):null,!dispatchText(row)||byOrdered?el('span',{class:'row-meta'},date(row.createdAt)):null,row.onTab?el('span',{class:'row-meta row-tab'},'On tab'):null,row.note?el('span',{class:'row-meta row-note'},'Note: '+row.note):null,warning(row.account)),
-   el('span',{class:'row-end'},pill(row.status),el('span',{class:'row-desktop-meta'},bags),picking?null:svg('chev')));
-  return el('div',{class:'order-entry'+(picking?' is-picking':''),'aria-busy':String(working)},main,!picking&&next?el('button',{type:'button',class:'btn soft quick','data-quick':row.id,disabled:working,onclick:()=>quick(row.id)},working?'Saving…':next[1]):null);
+   el('span',{class:'row-end'},pill(row.status),canViewShipping(row)&&row.status==='Ready'?el('small',{class:'row-delivery-stage','data-delivery-order':row.id,hidden:!stage},stage||''):null,el('span',{class:'row-desktop-meta'},bags),picking?null:svg('chev')));
+  return el('div',{class:'order-entry'+(picking?' is-picking':''),'aria-busy':String(working)},main,!picking&&next?el('button',{type:'button',class:'btn soft quick','data-quick':row.id,disabled:working,onclick:()=>quick(row.id)},working?'Saving…':canViewShipping(row)?deliveryAction(row,delivery):next[1]):null);
  }
  // Batch actions: mark every selected order preparing, ready or dispatched, one at a time against the version on
  // screen (the same save as a single order, so dispatch emails and standing orders work as usual). Orders only move
  // forward; ones already there or further on are left alone. Dispatching asks once more (customers are emailed).
  const FLOW=['New','Preparing','Ready','Dispatched'];
  const BATCH=[['Preparing','Mark preparing'],['Ready','Mark ready'],['Dispatched','Mark dispatched']];
- const movable=(row,to)=>FLOW.includes(row.status)&&FLOW.indexOf(row.status)<FLOW.indexOf(to);
+ const movable=(row,to)=>!(to==='Dispatched'&&canViewShipping(row))&&FLOW.includes(row.status)&&FLOW.indexOf(row.status)<FLOW.indexOf(to);
  function batchBar(){
   const bar=$('batchBar');bar.hidden=!picking;if(!picking){bar.replaceChildren();return;}
   const chosen=rows.filter(r=>picked.has(r.id));
@@ -202,7 +206,10 @@
  async function packAdvance(id){
   if(!(await ticks.settle(id)))return;
   const row=findOrder(id);if(!row)return;
-  if(row.status==='Ready')reviewDispatch(row);else saveDeskProgress(row,{status:NEXT[row.status]?.[0]});
+  if(row.status==='Ready'){reviewDispatch(row);return;}
+  const to=NEXT[row.status]?.[0];
+  if(!to)return;
+  if(await saveDeskProgress(row,{status:to})&&to==='Ready'&&canViewShipping(row)&&(mobilePacking&&selected===id||wideDesk.matches&&activeOrder===id))openShipping(id);
  }
  async function packBack(id,to){
   if(!(await ticks.settle(id)))return;
@@ -212,10 +219,11 @@
  function packingControls(row){
   return packing.checklist(ticks.view(row),{
    busy:busy.has(row.id),saving:ticks.saving(row.id),problem:packProblems.get(row.id)||'',
+   showAdvance:!(canViewShipping(row)&&row.status==='Ready'),
    change:(line,packed)=>{const latest=findOrder(row.id);if(latest)ticks.tick(latest,line,packed);},
    all:lines=>{const latest=findOrder(row.id);if(latest)ticks.set(latest,lines);},
    advance:()=>packAdvance(row.id),
-   back:to=>packBack(row.id,to),
+   back:canViewShipping(row)&&row.status==='Dispatched'?null:to=>packBack(row.id,to),
    refresh:async()=>{ticks.forget(row.id);await load();if(findOrder(row.id)){packProblems.delete(row.id);renderPackingProgress(row.id);}}
   });
  }
@@ -223,12 +231,14 @@
   return el('div',{class:mobile?'mobile-pack-body':'desk-panel-body'},
    el('div',{class:'business-title'},el('h3',mobile?{}:{id:'deskBusiness',tabindex:'-1'},row.business),pill(row.status)),
    el('p',{class:'desk-meta'},[row.reference,row.locationName===row.business?'':row.locationName,`${row.packs} ${row.packs===1?'bag':'bags'}`,weight(row.grams)].filter(Boolean).join(' · ')),
-   packing.stageTrack(row.status),warning(row.account,true),
-   el('div',{class:'desk-destination'},el('b',{},row.delivery),el('span',{},dispatchText(row)||'No dispatch date set'),
-    row.delivery==='Delivery'&&(row.address||row.postcode)?el('span',{},[row.address,row.postcode].filter(Boolean).join(', ')):null),
-   shippingSummary(row),
+   canViewShipping(row)?deliveryJourney(row,true):packing.stageTrack(row.status),warning(row.account,true),
+   row.delivery==='Delivery'&&(row.address||row.postcode)?el('details',{class:'packing-destination'},
+    el('summary',{},'Delivery address',dispatchText(row)?el('small',{},dispatchText(row)):null),
+    el('p',{},[row.address,row.postcode].filter(Boolean).join('\n'))):
+    el('div',{class:'desk-destination'},el('b',{},row.delivery),dispatchText(row)?el('span',{},dispatchText(row)):null),
    ...[['Customer comments',row.customerNote],['Delivery notes',row.deliveryNotes],['Internal note',row.note]].filter(([,note])=>note).map(([label,note])=>el('p',{class:'wp-work-note'},el('b',{},label),note)),
-   packingControls(row),
+   canViewShipping(row)&&['Ready','Dispatched'].includes(row.status)?
+    el('details',{class:'delivery-packed'},el('summary',{},'Packed coffees'),packingControls(row)):packingControls(row),
    mobile?null:el('div',{class:'desk-order-actions'},
     el('button',{type:'button',class:'btn sm soft',onclick:()=>openOrder(row.id)},'Open order'),
     el('button',{type:'button',class:'btn sm soft',onclick:()=>printOne(row.id)},svg('doc'),'Print order')));
@@ -242,12 +252,14 @@
   const line=host.contains(focused)?focused.dataset.packLine:undefined;
   const nextFocused=host.contains(focused)&&focused.hasAttribute('data-pack-next');
   const shippingFocused=host.contains(focused)&&focused.hasAttribute('data-royal-mail');
+  const doneFocused=host.contains(focused)&&focused.hasAttribute('data-done-delivery');
   host.replaceChildren(el('header',{class:'panel-head'},el('h2',{},'Active order'),next?el('button',{type:'button',class:'btn soft sm',onclick:()=>{chooseDeskOrder(next.id);$('deskBusiness').focus({preventScroll:true});}},'Next to pack'):null));
   if(row)host.append(packingOrderBody(row));
   else host.append(el('p',{class:'empty'},'Choose an order to start packing.'));
   if(line!==undefined)host.querySelector(`[data-pack-line="${line}"]:enabled`)?.focus({preventScroll:true});
   if(nextFocused)host.querySelector('[data-pack-next]:enabled')?.focus({preventScroll:true});
-  if(shippingFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
+  if(shippingFocused||doneFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
+  if(doneFocused)queueMicrotask(()=>host.querySelector('[data-done-delivery]:not([hidden])')?.focus({preventScroll:true}));
  }
  function drawDeskTotals(){
   if(!wideDesk.matches)return;
@@ -285,13 +297,17 @@
    if(row)$('mobilePacking').replaceChildren(packingOrderBody(row,true));
   }
  }
+ function setOrderBackLabel(){
+  const prepared=$('orderDetail').querySelector('[data-done-delivery]:not([hidden])');
+  $('doneOrder').textContent=mobilePacking?'Back to details':prepared?(view==='dispatch'?'Back to dispatch queue':'Back to orders'):'Done';
+ }
  function setMobilePacking(active){
   mobilePacking=active;
   $('mobilePacking').hidden=!active;
   $('orderDetail').hidden=$('orderEdit').hidden=active;
   $('orderDialogAction').hidden=active;
-  $('orderTitle').textContent=active?'Pack order':'Order details';
-  $('doneOrder').textContent=active?'Back to details':'Done';
+  $('orderTitle').textContent=active&&canViewShipping(findOrder(selected))?'Prepare delivery':active?'Pack order':'Order details';
+  setOrderBackLabel();
   if(active)renderPackingProgress(selected);
   else $('mobilePacking').replaceChildren();
  }
@@ -337,7 +353,7 @@
    }
   }
  }
- // The carrier record is separate from the order. Only explicit dispatch uses the existing order save.
+ // The shipping response is authoritative for postage, tracked parcels and scan-driven dispatch.
  const shippingPath=row=>'orders/'+encodeURIComponent(row.id)+'/shipping';
  const royalMailMaxWeight=30000;
  const isFinancialShippingError=code=>/^royal_mail_(?:account_on_hold|account_overdue|payment_required|payment_review)$/.test(code||'');
@@ -351,9 +367,33 @@
  function canViewShipping(row){
   return /^(?:delivery|courier)$/i.test(row?.delivery||'')&&row.status!=='Cancelled'&&/^WS-[A-F0-9]{32}$/.test(row.id);
  }
- const {royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl:royalMailLink,numberFromRoyalMailLink,isRoyalMailTrackingHost}=SCWholesalePreparation;
- function shippingButton(row){
-  return canViewShipping(row)?el('button',{type:'button',class:'btn sm soft','data-royal-mail':'',onclick:()=>openShipping(row.id)},'Royal Mail'):null;
+ const {royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl:royalMailLink,isRoyalMailTrackingHost}=SCWholesalePreparation;
+ function deliveryAction(row,result){
+  if(row.status==='New')return 'Open packing list';
+  if(row.status==='Preparing')return 'Continue packing';
+  if(row.status==='Dispatched')return 'View tracking';
+  if(!result)return 'Continue delivery';
+  if(shippingOnHold(result)||shippingNeedsReview(result.shipment)||result.scanDispatch?.state==='review')return 'Review delivery';
+  if(result.multiBox)return 'View parcels';
+  if(result.canDownloadLabel)return result.shipment?.labelDownloadedAt?'View tracking':'Open label';
+  return shippingCanCreate(result)?'Prepare Royal Mail label':'Review delivery';
+ }
+ function continueDelivery(row){
+  if(['New','Preparing'].includes(row.status)){
+   if(wideDesk.matches&&view==='orders'&&!$('orderDialog').open){chooseDeskOrder(row.id);$('deskBusiness')?.focus({preventScroll:true});return;}
+   if(!$('orderDialog').open)openOrder(row.id);
+   setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
+  }else openShipping(row.id);
+ }
+ function deliveryJourney(row,packingView=false){
+  const preparing=['New','Preparing'].includes(row.status);
+  const steps=el('div',{'data-delivery-steps':''},packing.deliveryTrack(row));
+  const title=el('h3',{class:'journey-label'},'Delivery journey');
+  if(!preparing)return shippingSummary(row,title,steps);
+  const current=row.status==='New'?'Order received':'Packing in progress';
+  return el('section',{class:packingView?'delivery-journey packing-progress':'delivery-journey','aria-label':'Delivery journey'},
+   title,steps,packingView?null:el('div',{class:'royal-mail-summary-copy'},el('b',{},current),el('span',{},row.status==='New'?'Check the order and customer comments before packing.':'Tick each coffee as you pack it.')),
+   packingView?null:el('button',{type:'button',class:'btn sm',onclick:()=>continueDelivery(row)},deliveryAction(row)));
  }
  const unsentReferenceCheck=shipment=>shipment?.state==='failed'&&shipment.referenceLookupFailure==='before_postage';
  function shippingNeedsReview(shipment){
@@ -377,12 +417,17 @@
  }
  function shippingSummaryText(row,result){
   const shipment=result?.shipment,notice=(!shipment||unsentReferenceCheck(shipment))&&bookingNotice(result);
-  if(result?.multiBox)return ['Multiple boxes',`${result.boxesReadyForHandover} of ${result.boxCount} boxes ready for handover`,result.readyForHandover?'ready':'notice'];
+  const scan=SCWholesalePreparation.royalMailScanStage(result?.scanDispatch);
+  if(row.status==='Dispatched')return ['Dispatch complete',scan?.detail||'Dispatch is recorded on the order.','ready'];
+  if(result?.multiBox){
+   if(scan)return [scan.title,scan.detail,'notice'];
+   return ['Prepare parcel labels',`${result.boxesReadyForHandover} of ${result.boxCount} labels downloaded.`,'notice'];
+  }
   if(shipment?.retiredTest)return ['Test postage request archived','','reference'];
   if(notice)return [...notice,'notice'];
   if(!result?.enabled)return ['Royal Mail unavailable','Use a courier tracking link at dispatch.','notice'];
   if(shipment?.recovery&&!shipment.orderChanged&&!shipment.reviewRequired)return [shipment.requestedAt?'Postage request unconfirmed':'Postage request pending',recoveryMessage(shipment),'warning'];
-  if(shippingNeedsReview(shipment))return ['Royal Mail needs review','Check the shipment before handing over the parcel.','warning'];
+  if(shippingNeedsReview(shipment))return ['Royal Mail needs review','Check the saved booking before continuing.','warning'];
   if(shippingOnHold(result)||unsentReferenceCheck(shipment)&&financialHold(result))return ['Royal Mail label on hold',financialHold(result),'warning'];
   if(bookedLabelProblem(shipment))return ['Label needs attention','Review the existing booking in Click & Drop.','warning'];
   if(shipment?.referenceLookupFailure==='unconfirmed'&&!shippingBlocker(result))return ['Check the earlier postage request','Check the saved request before continuing.','warning'];
@@ -392,12 +437,23 @@
   if(blocker)return ['Label booking unavailable',blocker,'warning'];
   if(shipment?.state==='failed')return ['Booking needs attention','Ask an admin to check the booking.','warning'];
   if(!shipment)return ['No Royal Mail booking','','notice'];
-  if(shipment.state==='created')return ['Royal Mail label pending','Finish the label in Click & Drop before handover.','warning'];
-  const number=royalMailTrackingNumber(shipment.trackingNumber);
-  if(row.status==='Dispatched')return ['Royal Mail shipment',shipment.carrierStatus||number||'Shipment booked','reference'];
-  const ready=['labelled','dispatched'].includes(shipment.state);
-  const heading=shipment.state==='dispatched'?'Dispatched in Click & Drop':ready?'Royal Mail label ready':'Royal Mail shipment booked';
-  return [heading,number?number+(ready?' · Review dispatch after handover':''):'Check the shipment for tracking.',ready?'ready':'reference'];
+  if(shipment.state==='created')return ['Royal Mail label pending','Finish the label in Click & Drop.','warning'];
+  if(scan&&(shipment.labelDownloadedAt||['partial','confirming','dispatched','review'].includes(result.scanDispatch.state)))return [scan.title,scan.detail,'notice'];
+  return ['Royal Mail label ready',shipment.labelDownloadedAt?'Open the existing PDF to reprint.':'Print the PDF and attach it to the parcel.','ready'];
+ }
+ function canLeavePreparedParcel(row,result){
+  return row.status==='Ready'&&result?.orderVersion===row.version&&findOrder(row.id)?.version===row.version&&
+   SCWholesalePreparation.canFinishParcelPreparation(result);
+ }
+ function finishParcelPreparation(){
+  if(!started||!workspaceAccess||document.documentElement.hasAttribute('data-orders-locked'))return;
+  if(editing&&$('orderDialog').open&&!window.confirm('Discard the unsaved order changes and return to the dispatch queue?'))return;
+  for(const dialog of [$('shippingDialog'),$('orderDialog')])if(dialog.open)dialog.close('to-prepare');
+  showView('dispatch',{url:true,fetchData:false});
+  if(dispatchQueue)dispatchQueue.selectStage('work');
+  else showQueue('work');
+  const heading=$('dispatchView').querySelector('h2');
+  if(heading){heading.tabIndex=-1;heading.focus();}
  }
  function writeShippingSummary(card,row,result){
   const [title,detail,tone]=result?.orderVersion===row.version?shippingSummaryText(row,result):
@@ -406,11 +462,24 @@
   const copy=card.querySelector('[data-shipping-summary-copy]');
   copy.replaceChildren(el('b',{},title));
   if(detail)copy.append(el('span',{},detail));
+  const action=card.querySelector('[data-royal-mail]');
+  action.textContent=deliveryAction(row,result);
+  const prepared=canLeavePreparedParcel(row,result);
+  const done=card.querySelector('[data-done-delivery]');
+  done.hidden=!prepared;
+  done.onclick=prepared?finishParcelPreparation:null;
+  action.classList.toggle('soft',prepared);
+  if(selected===row.id&&$('orderDetail').contains(card))setOrderBackLabel();
+  card.querySelector('[data-delivery-steps]').replaceChildren(packing.deliveryTrack(row,result.scanDispatch,!!result.shipment?.labelDownloadedAt||result.multiBox&&result.readyForHandover));
+  const listStage=$('orderList').querySelector(`[data-delivery-order="${CSS.escape(row.id)}"]`);
+  if(listStage){listStage.textContent=title;listStage.hidden=false;}
+  const quick=$('orderList').querySelector(`[data-quick="${CSS.escape(row.id)}"]`);
+  if(quick&&!busy.has(row.id))quick.textContent=action.textContent;
  }
  function rememberShipping(row,result){
   if(result.orderVersion!==row.version)return;
   if(shippingSummaries.size>=32&&!shippingSummaries.has(row.id))shippingSummaries.delete(shippingSummaries.keys().next().value);
-  shippingSummaries.set(row.id,{version:row.version,owner:orderingIdentity,expires:Date.now()+20000,promise:Promise.resolve(result)});
+  shippingSummaries.set(row.id,{version:row.version,owner:orderingIdentity,expires:Date.now()+20000,result,promise:Promise.resolve(result)});
   for(const card of document.querySelectorAll('[data-shipping-summary]')){
    if(card.dataset.shippingSummary===row.id&&Number(card.dataset.orderVersion)===row.version)writeShippingSummary(card,row,result);
   }
@@ -424,30 +493,29 @@
   shippingSummaries.set(row.id,entry);
   return entry;
  }
- function shippingSummary(row){
+ function shippingSummary(row,title,steps){
   if(!canViewShipping(row))return null;
   const checkStatus=['Ready','Dispatched'].includes(row.status);
   const copy=el('div',{class:'royal-mail-summary-copy','data-shipping-summary-copy':'','aria-live':'polite'},
    el('b',{},checkStatus?'Checking Royal Mail…':'Royal Mail shipping'));
-  const card=el('section',{class:'royal-mail-summary','aria-label':'Royal Mail shipping','data-shipping-summary':row.id,'data-order-version':row.version},
-   copy,shippingButton(row));
+  const card=el('section',{class:'delivery-journey','aria-label':'Delivery journey','data-shipping-summary':row.id,'data-order-version':row.version},
+   title,steps,copy,el('div',{class:'delivery-journey-actions'},
+    el('button',{type:'button',class:'btn sm','data-done-delivery':'',hidden:true},'Done'),
+    el('button',{type:'button',class:'btn sm','data-royal-mail':'',onclick:()=>openShipping(row.id)},deliveryAction(row))));
   if(checkStatus){
    const entry=getShippingSummary(row);
    const current=()=>card.isConnected&&orderingIdentity===entry.owner&&shippingSummaries.get(row.id)===entry;
-   void entry.promise.then(result=>{if(current())writeShippingSummary(card,row,result);}).catch(error=>{
+   void entry.promise.then(result=>{if(current()){entry.result=result;writeShippingSummary(card,row,result);}}).catch(error=>{
     if(current()&&!error.quiet)copy.replaceChildren(el('b',{},'Royal Mail status unavailable'),el('span',{},'Open Royal Mail to try again.'));
    });
   }
   return card;
  }
- function openShipping(id){
+ function openShipping(id,changes={}){
   const row=findOrder(id);if(!canViewShipping(row))return;
-  // Already shipping this order from its dispatch step: go to the label there rather than a second window.
-  const embedded=dispatchReview?.row.id===id&&dispatchReview.label&&shippingIsOpen(dispatchReview.label)?dispatchReview.label:null;
-  if(embedded){embedded.body.scrollIntoView({block:'start',behavior:'smooth'});return;}
   const estimate=parcelEstimate(row);
   const review=shippingReview={row,owner:orderingIdentity,result:null,busy:null,error:'',feedback:'',weight:estimate?String(estimate):'',estimated:!!estimate,confirming:false,
-   body:$('shippingBody'),dialog:$('shippingDialog')};
+   changes,body:$('shippingBody'),dialog:$('shippingDialog')};
   renderShipping(review);
   openDialog($('shippingDialog'));
   void readShipping(review);
@@ -463,7 +531,7 @@
   if(!result)return '';
   const notice=(!shipment||unsentReferenceCheck(shipment))&&bookingNotice(result);
   if(notice)return notice[1];
-  if(!result.enabled)return 'Royal Mail is unavailable. You can add any courier’s tracking link when you confirm dispatch.';
+  if(!result.enabled)return 'Royal Mail is unavailable. If another courier is delivering this parcel, record its tracking link.';
   if(shippingOnHold(result))return financialHold(result);
   if(shipment?.referenceLookupFailure==='unconfirmed')return financialHold(result);
   if(!shipment||shipment.state==='failed'){
@@ -476,7 +544,9 @@
   if(bookedLabelProblem(shipment))return 'Resolve the reported problem on the existing booking in Click & Drop, generate the label and then choose Check shipment here.';
   if(shipment.state==='created')return 'An admin can finish the label in Click & Drop. Check the shipment here afterwards.';
   if(!shipment.trackingNumber)return 'Check the shipment for a tracking number.';
-  return row.status==='Ready'?(review.embedded?'Print and attach the label. Mark dispatched below when the parcel leaves, or keep it Ready and come back later.':'Print and attach the label. Confirm dispatch from the order when the parcel leaves.'):'';
+  const stage=SCWholesalePreparation.royalMailScanStage(result.scanDispatch);
+  if(stage&&shipment.labelDownloadedAt)return stage.detail;
+  return row.status==='Ready'?'Print and attach the label. A physical Royal Mail scan confirms dispatch when tracking is available.':'';
  }
  const financialHold=result=>result?.eligibility?.eligible===false?result.eligibility.message||'Ask an admin to check the account.':'';
  const shippingBlocker=result=>!result?.shipment||result.shipment.state==='failed'?financialHold(result)||result?.recipientWarning||'':'';
@@ -504,7 +574,7 @@
  function openShippingBoxes(review){
   if(review.busy||!shippingIsOpen(review))return;
   const host=el('section',{class:'box-desk','aria-label':'Box plan'});
-  review.body.replaceChildren(host);review.boxesHost=host;review.confirming=false;review.preflight=null;
+  $('otherCourier').hidden=true;$('shippingPrimary').replaceChildren();review.body.replaceChildren(host);review.boxesHost=host;review.confirming=false;review.preflight=null;
   const path=shippingPath(review.row);
   SCWholesaleBoxes.mount(host,{row:review.row,shipping:review.result,admin:false,recipient:review.result.recipient,
    request:(method,subpath,body)=>staffJson(method,path+subpath,body,{signal:AbortSignal.timeout(subpath.endsWith('/book')?65000:35000)}),
@@ -512,9 +582,11 @@
    changed:plan=>{
     if(!plan.boxes.length && !review.result.multiBox)return;
     const ready = plan.boxes.filter(box=>box.canDownloadLabel && box.shipment?.labelDownloadedAt).length;
-    review.result={...review.result,multiBox:!!plan.boxes.length,boxCount:plan.boxes.length,boxesReadyForHandover:ready,
+    review.result={...review.result,orderVersion:plan.orderVersion,scanDispatch:plan.scanDispatch,planChanged:plan.planChanged,
+     multiBox:!!plan.boxes.length,boxCount:plan.boxes.length,boxesReadyForHandover:ready,
      readyForHandover:!!plan.boxes.length && ready===plan.boxes.length && !plan.planChanged,canCreate:false};
-    rememberShipping(review.row,review.result);review.onResult?.(review.result);
+    rememberShipping(review.row,review.result);
+    syncShippingDone(review);
    },
    exit:()=>{review.boxesHost=null;return readShipping(review);}
   });
@@ -523,22 +595,24 @@
   const {recipient,bookingService}=review.result;
   const minimum=Math.max(1,review.row.grams);
   const action=(key,label,onclick)=>el('button',{type:'button',class:'btn soft','data-royal-mail-action':key,onclick},label);
-  const submit=(key,label)=>el('button',{type:'submit',class:'btn','data-royal-mail-action':key,disabled:!!review.busy},label);
-  const address=el('p',{class:'royal-mail-address'},[recipient.name,review.row.business?.slice(0,100),recipient.line1,recipient.line2,recipient.city,recipient.county,recipient.postcode].filter(Boolean).join('\n'));
+  const submit=(key,label)=>el('button',{type:'submit',form:'shippingBookingForm',class:'btn','data-royal-mail-action':key,disabled:!!review.busy},label);
+  const company=review.row.business?.slice(0,100);
+  const destination=[recipient.name,company!==recipient.name?company:'',recipient.line1,recipient.line2,recipient.city,recipient.county,recipient.postcode];
+  const address=el('p',{class:'royal-mail-address'},destination.filter(Boolean).join('\n'));
   const input=el('input',{id:'royalMailWeight',type:'number',disabled:!!review.busy,min:minimum,max:royalMailMaxWeight,step:1,inputmode:'numeric',value:review.weight,required:true,'aria-describedby':'royalMailWeightHint'});
   const summary=el('dl',{class:'royal-mail-parcel'},el('div',{},el('dt',{},'Delivery address'),el('dd',{},address)),
    el('div',{},el('dt',{},'Royal Mail service'),el('dd',{},bookingService)),
    review.confirming?el('div',{},el('dt',{},'Packed parcel weight'),el('dd',{},`${Number(review.weight).toLocaleString('en-GB')} g`)):null);
-  return el('form',{class:'royal-mail-booking','aria-labelledby':'royalMailBookingTitle',onsubmit:event=>{
+  return el('form',{id:'shippingBookingForm',class:'royal-mail-booking','aria-labelledby':'royalMailBookingTitle',onsubmit:event=>{
    event.preventDefault();event.stopPropagation();
-   if(review.busy||!shippingIsOpen(review)||(review.embedded&&dispatchReview?.saving))return;
+   if(review.busy||!shippingIsOpen(review))return;
    if(review.confirming){void createShippingLabel(review);return;}
    if(!Number.isSafeInteger(input.valueAsNumber)||!event.currentTarget.reportValidity())return;
    review.weight=input.value;void checkSingleLabel(review);
   }},el('h3',{id:'royalMailBookingTitle',tabindex:'-1'},review.confirming?'Confirm label request':'Prepare a label'),summary,
-  review.confirming?el('p',{class:'hint'},'Requesting this label books postage. Confirm dispatch separately after handover.'):
+  review.confirming?el('p',{class:'booking-confirmation'},'Requesting this label books postage. Print the PDF and attach it to the parcel.'):
    el('label',{class:'field',for:'royalMailWeight'},el('span',{},'Packed parcel weight (grams)'),input,
-    el('small',{id:'royalMailWeightHint'},`${review.estimated?'Filled in with an estimate: the coffee with a little overfill, its bags and about 500 g of box and packing. ':''}Weigh the sealed parcel and change it if needed. The coffee weighs ${weight(review.row.grams)}. One parcel, up to 30 kg. Use multiple boxes for a heavier order.`)),
+    el('small',{id:'royalMailWeightHint'},`${review.estimated?'Filled in with an estimate. ':''}Weigh the sealed parcel, including packaging. Coffee: ${weight(review.row.grams)}. Maximum per box: 30 kg.`)),
   review.preflight?SCWholesaleBoxes.issues(review.preflight,false):null,
   review.confirming?SCWholesaleBoxes.preflightSummary(review.preflight,false):null,
   el('div',{class:'royal-mail-actions'},review.confirming?action('edit','Edit weight',()=>{
@@ -573,16 +647,32 @@
   const status=typeof shipment.carrierStatus==='string'?shipment.carrierStatus:'';
   const eventAt=typeof shipment.carrierEventAt==='string'?Date.parse(shipment.carrierEventAt):NaN;
   const hasScan=!!status&&Number.isFinite(eventAt);
+  if(!hasScan&&result.scanDispatch)return null;
   const message=status||(!royalMailTrackingV2Number(number)?'Follow this reference on Royal Mail Track & Trace.':result.trackingEnabled?'No parcel scan recorded yet.':'See parcel scans on the Royal Mail website.');
   return el('div',{class:'royal-mail-scan'},
    el('span',{class:'royal-mail-label'},hasScan?'Latest carrier scan':'Carrier tracking'),
    el(hasScan?'b':'p',{},message),
    hasScan?el('time',{dateTime:new Date(eventAt).toISOString()},date(eventAt)+' UK time'):null);
  }
+ function syncShippingDone(review){
+  const done=$('doneShipping');
+  const prepared=canLeavePreparedParcel(review.row,review.result);
+  done.classList.toggle('soft',!prepared);
+  done.onclick=prepared?finishParcelPreparation:()=>review.dialog.close();
+ }
+ function pinShippingAction(review){
+  const primary=$('shippingPrimary');
+  const action=review.body.querySelector('[data-royal-mail-action="review"], [data-royal-mail-action="create"], [data-royal-mail-action="label"]:not(.soft)');
+  primary.replaceChildren(...(action?[action]:[]));
+ }
  function renderShipping(review){
   if(review.boxesHost?.isConnected)return;
   const body=review.body,result=review.result,shipment=result?.shipment;
-  if(review.embedded)review.onResult?.(result);
+  if(review.dialog.contains(document.activeElement)&&document.activeElement.dataset.royalMailAction)review.focusedAction=document.activeElement.dataset.royalMailAction;
+  syncShippingDone(review);
+  const other=$('otherCourier');
+  other.hidden=review.row.status!=='Ready'||!result||result.orderVersion!==review.row.version||result.multiBox||!!review.busy||labelRequests.has(review.row.id)||['partial','confirming','dispatched'].includes(result.scanDispatch?.state);
+  other.onclick=()=>{if(shippingIsOpen(review)&&!other.hidden)reviewDispatch(review.row,review.changes,true);};
   const {business,locationName,reference}=review.row;
   const orderMeta=[locationName===business?'':locationName,reference].filter(Boolean).join(' · ');
   const stale=!!result&&(result.orderVersion!==review.row.version||findOrder(review.row.id)?.version!==review.row.version);
@@ -596,7 +686,6 @@
   const labelNeedsReview=shipment?.orderChanged&&!unsentLookup||shipment?.reviewRequired;
   const onHold=shippingOnHold(result)||unsentLookup&&!!financialHold(result);
   const number=labelNeedsReview||onHold?'':royalMailTrackingNumber(shipment?.trackingNumber);
-  if(body.contains(document.activeElement)&&document.activeElement.dataset.royalMailAction)review.focusedAction=document.activeElement.dataset.royalMailAction;
   const tracking=['labelled','dispatched'].includes(shipment?.state)?royalMailLink(number):null,pending=shipment?.state==='booking'||shipment?.state==='review'||shipment?.reviewRequired;
   const stateLabels={booking:'Awaiting carrier confirmation',review:'Carrier confirmation pending',created:'Shipment booked',labelled:'Label ready',dispatched:'Marked dispatched in Royal Mail',failed:'Booking needs attention'};
   const recovery=!stale&&shipment?.recovery;
@@ -608,20 +697,22 @@
   const lookupFailure=shipment?.state==='failed'&&shipment.referenceLookupFailure;
   const recoveryOnly=lookupFailure==='unconfirmed';
   const labelProblem=!labelNeedsReview&&!onHold&&bookedLabelProblem(shipment);
-  const headline=review.busy==='preflight'?'Checking booking details…':result?.multiBox?`Multiple boxes · ${result.boxesReadyForHandover} of ${result.boxCount} ready for handover`:labelNeedsReview?'Label needs review':onHold?'Label on hold':recoveryHeadline||(recoveryOnly?'Check the earlier postage request':labelProblem?'Label needs attention':unsentLookup&&shippingCanCreate(result)?'Ready for a Royal Mail label':shipmentHeadline);
+  const scan=SCWholesalePreparation.royalMailScanStage(result?.scanDispatch);
+  const scanVisible=scan&&(result.multiBox||shipment?.labelDownloadedAt||['partial','confirming','dispatched','review'].includes(result.scanDispatch.state));
+  const headline=review.busy==='preflight'?'Checking booking details…':result?.multiBox?(scanVisible?scan.title:`Multiple boxes · ${result.boxesReadyForHandover} of ${result.boxCount} labels downloaded`):labelNeedsReview?'Label needs review':onHold?'Label on hold':scanVisible?scan.title:recoveryHeadline||(recoveryOnly?'Check the earlier postage request':labelProblem?'Label needs attention':unsentLookup&&shippingCanCreate(result)?'Ready for a Royal Mail label':shipmentHeadline);
   const labelReady=result?.canDownloadLabel??(shipment?.orderId&&!labelNeedsReview&&['labelled','dispatched'].includes(shipment.state));
   const canRefresh=result?.enabled&&shipment&&(shipment.state!=='failed'||recoveryOnly);
   const refreshLabel=recoveryOnly||recovery?'Check label request':pending?'Check request':['labelled','dispatched'].includes(shipment?.state)&&royalMailTrackingV2Number(number)&&result.trackingEnabled?'Refresh tracking':'Check shipment';
   const request=labelRequests.get(review.row.id),needsCheck=!!request&&!review.busy&&!stale;
-  const guidance=stale||needsCheck||labelNeedsReview&&!onHold||recovery&&!onHold?'':shippingGuidance(review);
+  const guidance=stale||needsCheck||labelNeedsReview&&!onHold||recovery&&!onHold?'':scanVisible&&!onHold?scan.detail:shippingGuidance(review);
   const retry=!result&&review.error;
   const recheck=!canRefresh&&review.row.status==='Ready'&&!!shippingBlocker(result);
   const canBook=(!review.busy||review.busy==='preflight')&&!request&&!stale&&!tooHeavyForOneParcel(review.row)&&shippingCanCreate(result);
   body.replaceChildren(el('div',{class:'royal-mail-panel','aria-busy':String(Boolean(review.busy))},
    review.embedded?el('h3',{class:'royal-mail-step'},'Royal Mail label'):el('div',{class:'royal-mail-heading'},el('h3',{},business),orderMeta?el('p',{class:'desk-meta'},orderMeta):null),
-   result?el('div',{class:'royal-mail-carrier'},
-    el('span',{class:'royal-mail-label'},'Shipment'),
-    el('b',{},headline),
+   packing.deliveryTrack(review.row,result?.scanDispatch,!!shipment?.labelDownloadedAt||result?.multiBox&&result.readyForHandover),
+   result&&!canBook?el('div',{class:'royal-mail-carrier'},
+    el('h4',{class:'royal-mail-state'},headline),
     recovery?el('span',{},'Another postage purchase is blocked while this request is unresolved.'):null,
     recovery&&shipment.requestedAt?el('small',{},'Requested '+date(shipment.requestedAt)+' (UK time)'):null,
     recovery&&lastCheck?el('small',{},'Last checked '+date(lastCheck)+' (UK time)'):null,
@@ -648,7 +739,7 @@
     shippingReference(review,review.row.id,true)):null,
    guidance?el('p',{class:'hint',role:'status'},guidance):null,
    review.error?el('p',{class:'edit-error',role:'alert'},review.error):null,
-   review.feedback?el('p',{class:'hint',role:'status'},review.feedback):null,
+   review.feedback?el('p',{class:labelReady&&review.feedback==='Royal Mail label ready.'?'sr-only':'hint',role:'status'},review.feedback):null,
    canBook?shippingBookingForm(review):null,
    !stale && !review.confirming && !review.busy && !needsCheck && (result?.multiBox || !request && review.row.packs>1 && shippingCanCreate(result)) ?
     el('button',{type:'button',class:'btn soft','data-royal-mail-action':'boxes',onclick:()=>openShippingBoxes(review)},result.multiBox?'Manage boxes':'Pack in multiple boxes'):null,
@@ -656,18 +747,22 @@
     stale?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'reload',disabled:!!review.busy,onclick:()=>reloadShippingOrder(review)},'Reload order'):null,
     !stale&&(retry||needsCheck||recheck)?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'retry',disabled:!!review.busy||!!request?.pending,onclick:()=>readShipping(review,needsCheck&&!!shipment)},needsCheck?'Check label request':recheck?'Recheck eligibility':'Try again'):null,
     !stale&&!needsCheck&&canRefresh?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'refresh',disabled:!!review.busy,onclick:()=>readShipping(review,true)},review.busy==='refresh'?'Checking…':refreshLabel):null,
-    !stale&&!needsCheck&&result?.enabled&&labelReady&&!onHold?el('button',{type:'button',class:'btn','data-royal-mail-action':'label',disabled:!!review.busy,onclick:()=>downloadShippingLabel(review)},review.busy==='label'?'Opening label…':'Download label PDF'):null,
+    !stale&&!needsCheck&&result?.enabled&&labelReady&&!onHold?el('button',{type:'button',class:shipment?.labelDownloadedAt?'btn soft':'btn','data-royal-mail-action':'label',disabled:!!review.busy,onclick:()=>downloadShippingLabel(review)},review.busy==='label'?'Opening label…':shipment?.labelDownloadedAt?'Reprint label PDF':'Download label PDF'):null,
     !stale&&tracking?el('a',{class:'btn soft',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track with Royal Mail'):null):null));
+  pinShippingAction(review);
   if(!review.busy&&review.focusedAction&&(document.activeElement===document.body||document.activeElement===review.dialog)){
-   const action=body.querySelector('[data-royal-mail-action="'+review.focusedAction+'"]')||body.querySelector('[data-royal-mail-action="label"]')||body.querySelector('[data-royal-mail-action]');
+   const action=review.focusedAction==='label'&&canLeavePreparedParcel(review.row,result)?$('doneShipping'):
+    review.dialog.querySelector('[data-royal-mail-action="'+review.focusedAction+'"]')||review.dialog.querySelector('[data-royal-mail-action="label"]')||review.dialog.querySelector('[data-royal-mail-action]');
    action?.focus({preventScroll:true});
   }
  }
  function watchBookingRecovery(review){
   clearTimeout(recoveryTimer);
   const attempt=labelRequests.get(review.row.id);
-  if(attempt&&!attempt.pending||review.result?.shipment?.recovery?.status==='checking'){
-   recoveryTimer=setTimeout(()=>{if(shippingIsOpen(review))void readShipping(review,false,true);},attempt?5000:20000);
+  const recovering=attempt&&!attempt.pending||review.result?.shipment?.recovery?.status==='checking';
+  const waiting=review.row.status==='Ready'&&['awaiting','partial','confirming','overdue'].includes(review.result?.scanDispatch?.state);
+  if(recovering||waiting){
+   recoveryTimer=setTimeout(()=>{if(shippingIsOpen(review))void readShipping(review,false,true);},attempt?5000:recovering?20000:45000);
   }
  }
  async function readShipping(review,refresh=false,background=false){
@@ -682,6 +777,18 @@
     labelRequests.delete(review.row.id);
     review.error='';
     if(!result.shipment)review.feedback='No label request was found. Review the parcel before trying again.';
+   }
+   if(result.scanDispatch?.state==='dispatched'&&result.orderVersion!==review.row.version){
+    const list=await staffJson('GET','orders?status=all&q='+encodeURIComponent(review.row.id));
+    if(!shippingIsOpen(review))return;
+    const updated=list.orders?.find(item=>item.id===review.row.id&&item.version===result.orderVersion&&item.status==='Dispatched');
+    if(updated){
+     const index=rows.findIndex(item=>item.id===updated.id);
+     if(index>=0)rows[index]=updated;
+     heldOrder=updated;review.row=updated;
+     if(selected===updated.id)renderDetail(updated);
+     draw();void load();
+    }
    }
    review.result=result;rememberShipping(review.row,result);
   }catch(error){if(shippingIsOpen(review)&&!error.quiet&&!background)review.error=error.message||'Royal Mail couldn’t be reached. Try again.';}
@@ -759,8 +866,13 @@
    document.body.append(link);link.click();link.remove();
    setTimeout(()=>URL.revokeObjectURL(url),30000);
    review.feedback='Label downloaded. Open the PDF to print it.';
+   // Re-read the server's recorded download and current scan state without buying postage or polling the carrier.
+   try{
+    const latest=verifyShippingResult(await staffJson('GET',shippingPath(review.row),undefined,{signal:AbortSignal.timeout(6000)}));
+    if(shippingIsOpen(review)){review.result=latest;rememberShipping(review.row,latest);}
+   }catch(error){if(shippingIsOpen(review)&&!error.quiet)review.feedback+=' Reopen delivery to refresh its tracking status.';}
   }catch(error){if(shippingIsOpen(review))review.error=error.message||'The Royal Mail label couldn’t be opened.';}
-  finally{if(shippingIsOpen(review)){review.busy=null;renderShipping(review);}}
+  finally{if(shippingIsOpen(review)){review.busy=null;renderShipping(review);watchBookingRecovery(review);}}
  }
  function courierTrackingUrl(value){
   const link=value.trim();
@@ -774,153 +886,45 @@
  function isRoyalMailUrl(url){
   return isRoyalMailTrackingHost(url?.hostname);
  }
- function dispatchRoyalMail(review,tracking){
-  const original=numberFromRoyalMailLink(tracking.value);
-  const input=el('input',{type:'text',id:'deskRoyalMailTracking',autocomplete:'off',autocapitalize:'characters',maxlength:'45',value:original||'',placeholder:'e.g. AB123456789GB','aria-describedby':'deskRoyalMailHint'});
-  const hint=el('small',{id:'deskRoyalMailHint',class:'field-hint',role:'status'},original?'Royal Mail tracking will be included with this dispatch.':'Enter a Royal Mail number to add the customer’s tracking link.');
-  const use=el('button',{type:'button',class:'btn soft sm',hidden:true,onclick:()=>sync(true)},'Use Royal Mail link');
-  const issue=el('p',{class:'dispatch-shipping-warning',role:'status',hidden:true});
-  const bookedReference=el('p',{class:'field-hint',hidden:true});
-  const details=el('button',{type:'button',class:'btn soft sm',hidden:true,onclick:()=>{
-   const host=review.label?.body;
-   if(host?.isConnected){host.scrollIntoView({block:'start',behavior:'smooth'});host.querySelector('button,input')?.focus({preventScroll:true});}
-   else openShipping(review.row.id);
-  }},'Review Royal Mail');
-  const retry=el('button',{type:'button',class:'btn soft sm',hidden:true,onclick:()=>review.reloadCarrier()},'Check handover again');
-  const useBooked=el('button',{type:'button',class:'btn soft sm',hidden:true,onclick:()=>{
-   input.value=bookingNumber();numberEdited=false;sync(true);
-  }},'Use booking number');
-  const handover=el('div',{class:'dispatch-shipping-review',hidden:true},issue,el('div',{class:'dispatch-shipping-actions'},details,useBooked,retry));
-  let automaticLink=original?tracking.value:'',trackingEdited=false,numberEdited=false,carrier=null;
-  const bookingOnHold=()=>shippingOnHold(carrier);
-  const manualOnHold=()=>!!financialHold(carrier)&&(isRoyalMailUrl(courierTrackingUrl(tracking.value))||!!royalMailTrackingNumber(input.value));
-  const bookingNumber=()=>!bookingOnHold()&&!shippingNeedsReview(carrier?.shipment)&&['labelled','dispatched'].includes(carrier?.shipment?.state)
-   ?royalMailTrackingNumber(carrier.shipment.trackingNumber):'';
-  const bookingBlocked=()=>carrier?.multiBox&&!carrier.readyForHandover||bookingOnHold()||manualOnHold()||shippingNeedsReview(carrier?.shipment)||carrier?.shipment?.state==='created';
-  function changeGuard(){
-   const currentLink=courierTrackingUrl(tracking.value);
-   const otherCourier=!!currentLink&&!isRoyalMailUrl(currentLink);
-   const wrongNumber=!!bookingNumber()&&isRoyalMailUrl(currentLink)&&numberFromRoyalMailLink(tracking.value)!==bookingNumber();
-   const orderChanged=carrier&&carrier.orderVersion!==review.row.version;
-   const needsReview=shippingNeedsReview(carrier?.shipment),labelPending=carrier?.shipment?.state==='created';
-   const blocked=bookingBlocked();
-   const checkingRequest=labelRequests.has(review.row.id);
-   const queueBlocked=review.queueHandover&&(carrier?.multiBox ? !carrier.readyForHandover : !carrier?.eligibility?.eligible||!carrier?.shipment?.labelDownloadedAt||blocked||!['labelled','dispatched'].includes(carrier?.shipment?.state));
-   const warning=checkingRequest?'Check the outstanding Royal Mail label request before confirming dispatch.':orderChanged?'The order changed while you were reviewing it. Reload the order before confirming.':
-    (bookingOnHold()||manualOnHold())&&!otherCourier?financialHold(carrier):
-    carrier?.multiBox&&!carrier.readyForHandover?`Review all ${carrier.boxCount} boxes before handover. ${carrier.boxesReadyForHandover} ready.`:
-    queueBlocked?(carrier?'Review the Royal Mail label before handover.':review.carrierUnavailable?'The shipment could not be verified. Check again before handover.':'Checking the Royal Mail shipment…'):
-    carrier?.shipment?.retiredTest?(otherCourier?'This dispatch will use the other courier’s link.':'To record a handover with another courier, enter its tracking link.'):
-    blocked&&otherCourier?'This dispatch will use the other courier’s link. The Royal Mail booking still needs attention.':
-    needsReview?'The Royal Mail booking needs review. Check it before handover, or enter the tracking link for a different courier.':
-    labelPending?'The Royal Mail label is pending. Ask an admin to finish it in Click & Drop, or enter the tracking link for a different courier.':
-    wrongNumber?'The tracking link differs from the Royal Mail booking. Use the booking number or a different courier’s tracking link.':'';
-   issue.textContent=warning;issue.hidden=!warning;handover.hidden=!warning;
-   if(warning&&review.shippingError){$('deskDispatchError').hidden=true;review.shippingError=false;}
-   details.hidden=(!blocked&&!queueBlocked)||!carrier||orderChanged||!!carrier.shipment?.retiredTest;
-   retry.hidden=!(review.queueHandover&&review.carrierUnavailable);
-   useBooked.hidden=!wrongNumber||orderChanged;
-   $('confirmDeskDispatch').disabled=review.saving||checkingRequest||!!orderChanged||queueBlocked||carrier?.multiBox&&!carrier.readyForHandover||(blocked&&!otherCourier)||wrongNumber;
-   const bookingAddress=!otherCourier&&!needsReview&&labelDestination(carrier?.shipment);
-   review.destination.textContent=bookingAddress?'Label destination\n'+bookingAddress:review.orderAddress;
-   const number=review.queueHandover&&!orderChanged&&bookingNumber();
-   bookedReference.hidden=!number&&!carrier?.multiBox;
-   bookedReference.textContent=carrier?.multiBox?`Each of the ${carrier.boxCount} boxes has its own tracking. Confirm when all boxes have been handed over.`:number?'Royal Mail tracking number '+number:'';
-   return !$('confirmDeskDispatch').disabled;
-  }
-  function sync(force=false){
-   const number=royalMailTrackingNumber(input.value),link=royalMailLink(number)||'';
-   const blocked=bookingBlocked();
-   if(blocked&&!trackingEdited&&tracking.value===automaticLink)tracking.value=automaticLink='';
-   else if(!blocked&&(force||(!trackingEdited&&(!tracking.value||tracking.value===automaticLink)))){
-    tracking.value=automaticLink=link;trackingEdited=false;
-   }
-   const courier=courierTrackingUrl(tracking.value);
-   input.setCustomValidity(input.value.trim()&&!number&&(!courier||isRoyalMailUrl(courier))?'Enter a valid Royal Mail tracking number.':'');
-   tracking.setCustomValidity(courier===null?'Use a full http or https tracking link without a username or password.':'');
-   use.hidden=blocked||!link||tracking.value===link;
-   const nextHint=carrier?.shipment?.retiredTest?'The archived test has no confirmed Royal Mail tracking.':blocked?'Royal Mail tracking is unavailable until the booking is checked.':
-    use.hidden?(link?'Royal Mail tracking will be included with this dispatch.':'Enter a Royal Mail number to add the customer’s tracking link.')
-    :tracking.value?'The current courier link will be kept unless you use the Royal Mail link.':'Use the Royal Mail link to attach this number.';
-   if(hint.textContent!==nextHint)hint.textContent=nextHint;
-   changeGuard();
-  }
-  review.updateCarrierControls=changeGuard;
-  review.applyCarrier=result=>{
-   if(dispatchReview!==review||!$('dispatchDialog').open||!input.isConnected)return;
-   carrier=result;
-   review.multiBox=!!result.multiBox;
-   if(result.multiBox){tracking.value='';input.value='';}
-   if(input.closest('.dispatch-royal-mail')) input.closest('.dispatch-royal-mail').hidden=!!review.queueHandover || !!result.multiBox;
-   if(tracking.closest('label'))tracking.closest('label').hidden=!!review.queueHandover || !!result.multiBox;
-   if(result.orderVersion===review.row.version&&!numberEdited&&bookingNumber())input.value=bookingNumber();
-   sync();
-  };
-  review.reloadCarrier=()=>{
-   if(review.label&&shippingIsOpen(review.label)){if(!review.label.busy)void readShipping(review.label);return;}
-   const owner=orderingIdentity,request=Symbol();
-   if(review.queueHandover)carrier=null;
-   review.carrierRequest=request;review.carrierUnavailable=false;changeGuard();
-   const checking=original?'Checking the saved Royal Mail link…':'Checking the Royal Mail shipment…';
-   const previous=hint.textContent;
-   hint.textContent=checking;
-   const current=()=>dispatchReview===review&&owner===orderingIdentity&&started&&review.carrierRequest===request&&input.isConnected;
-   void staffJson('GET',shippingPath(review.row),undefined,{signal:AbortSignal.timeout(6000)}).then(verifyShippingResult).then(result=>{
-    if(!current())return;
-    if(hint.textContent===checking)hint.textContent=previous;
-    review.applyCarrier(result);
-   }).catch(error=>{
-    if(!current()||error.quiet)return;
-    if(review.queueHandover){carrier=null;review.carrierUnavailable=true;hint.textContent='';changeGuard();}
-    else if(hint.textContent===checking)hint.textContent='Royal Mail could not be checked. You can enter a courier link.';
-   });
-  };
-  input.addEventListener('input',()=>{numberEdited=true;sync();});
-  tracking.addEventListener('input',()=>{trackingEdited=true;sync();});
-  return el('div',{class:'dispatch-royal-mail-group'},
-   el('div',{class:'dispatch-royal-mail',hidden:review.queueHandover},el('div',{class:'dispatch-royal-mail-field'},el('label',{class:'field'},el('span',{},'Royal Mail tracking number (optional)'),input),hint),use),
-   bookedReference,handover);
- }
- function reviewDispatch(row,changes={},queueHandover=false){
+ function reviewDispatch(row,changes={},otherCourier=false){
   if(busy.has(row.id))return;
+  if(canViewShipping(row)&&!otherCourier){openShipping(row.id,changes);return;}
   const collection=row.delivery==='Roastery collection';
-  const orderAddress=[row.address,row.postcode].filter(Boolean).join(', ')||row.delivery;
-  const destination=el('p',{class:'dispatch-destination'},collection?'Only confirm once the customer has collected the order.':orderAddress);
-  dispatchReview={row,changes,queueHandover,orderAddress,destination,saving:false};
-  const shipHere=!queueHandover&&!collection&&canViewShipping(row);
-  $('deskDispatchTitle').textContent=collection?'Confirm collection':shipHere?'Ship this order':'Confirm dispatch';
-  $('cancelDeskDispatch').textContent=!queueHandover&&!collection&&row.status==='Ready'?'Keep as Ready':'Cancel';
-  $('confirmDeskDispatch').textContent=collection?'Mark collected':'Mark dispatched';
-  $('confirmDeskDispatch').disabled=queueHandover;
-  const tracking=collection?null:el('input',{id:'deskTracking',type:'url',inputmode:'url',maxlength:'500',placeholder:'https://…',value:queueHandover?'':changes.trackingUrl??row.trackingUrl??''});
-  const trackingField=tracking?el('label',{class:'field',hidden:queueHandover},el('span',{},'Tracking link (optional)'),tracking):null;
-  const royalMail=tracking&&canViewShipping(row)?dispatchRoyalMail(dispatchReview,tracking):null;
-  const labelHost=shipHere?el('section',{class:'dispatch-label','aria-label':'Royal Mail label'}):null;
-  $('deskDispatchBody').replaceChildren(el('div',{class:'desk-dispatch-details'},el('h3',{},row.business),el('p',{},`${row.locationName} · ${row.packs} ${row.packs===1?'bag':'bags'} · ${weight(row.grams)}`),
-   destination,labelHost,labelHost?el('h3',{class:'royal-mail-step'},'Dispatch'):null,royalMail,trackingField,
-   el('p',{class:'hint'},collection?'The customer will be notified where order emails are enabled.':'Mark dispatched once the parcel has been handed over. The customer will be notified where order emails are enabled.'),el('p',{id:'deskDispatchError',class:'edit-error',role:'alert',hidden:true})));
-  const review=dispatchReview;
-  openDialog($('dispatchDialog'));
-  if(labelHost){
-   const estimate=parcelEstimate(row);
-   const label=shippingReview={row,owner:orderingIdentity,result:null,busy:null,error:'',feedback:'',weight:estimate?String(estimate):'',estimated:!!estimate,confirming:false,
-    body:labelHost,dialog:$('dispatchDialog'),embedded:true,
-    // The label's state fills in the Royal Mail tracking for the dispatch below as soon as it's known.
-    onResult:result=>{if(result&&dispatchReview===review&&review.applyCarrier)queueMicrotask(()=>review.applyCarrier(result));}};
-   review.label=label;
-   renderShipping(label);
-   void readShipping(label);
-  }else review.reloadCarrier?.();
+  const requireCourierLink=!collection&&canViewShipping(row);
+  const supplied=courierTrackingUrl(changes.trackingUrl??row.trackingUrl??'');
+  const value=supplied&&(!requireCourierLink||!isRoyalMailUrl(supplied))?supplied.href:'';
+  const tracking=collection?null:el('input',{id:'deskTracking',type:'url',inputmode:'url',maxlength:'500',placeholder:'https://…',required:requireCourierLink,value});
+  const confirm=$('confirmDeskDispatch');
+  const review=dispatchReview={row,changes,saving:false,updateCarrierControls:()=>{
+   const link=tracking&&courierTrackingUrl(tracking.value);
+   confirm.disabled=review.saving||(requireCourierLink&&(!link||isRoyalMailUrl(link)));
+   return !confirm.disabled;
+  }};
+  $('deskDispatchTitle').textContent=collection?'Confirm collection':requireCourierLink?'Delivery by another courier':'Confirm dispatch';
+  $('cancelDeskDispatch').textContent='Cancel';
+  confirm.textContent=collection?'Mark collected':'Mark dispatched';
+  tracking?.addEventListener('input',review.updateCarrierControls);
+  $('deskDispatchBody').replaceChildren(el('div',{class:'desk-dispatch-details'},el('h3',{},row.business),
+   el('p',{},[row.address,row.postcode].filter(Boolean).join(', ')||row.delivery),
+   tracking?el('label',{class:'field'},el('span',{},requireCourierLink?'Other courier’s tracking link':'Tracking link (optional)'),tracking):null,
+   el('p',{class:'hint'},collection?'Confirm once the customer has collected the order.':'Confirm once the courier has collected the parcel. The tracking link is included in the customer’s dispatch email when enabled.'),
+   el('p',{id:'deskDispatchError',class:'edit-error',role:'alert',hidden:true})));
+  review.updateCarrierControls();openDialog($('dispatchDialog'));
  }
  const kv=(label,value)=>el('div',{class:'kv'},el('span',{},label),el('span',{},value||'None supplied'));
  function renderDetail(row){
   $('orderDetail').replaceChildren(el('div',{class:'business-title'},el('h3',{},row.business),pill(row.status)),el('p',{class:'detail-id'},row.id),warning(row.account,true),el('div',{class:'details'},kv('Location',row.locationName),kv('Received',date(row.createdAt)),...(dispatchText(row)?[kv('Dispatch',dispatchText(row))]:[]),kv('Reference',row.reference),kv('Delivery preference',row.delivery),...(row.takenSource?[kv('Came in',row.takenSource)]:[]),...(row.changed?[kv('Bags changed',`${row.changed.byCustomer?'By the customer':'By Strangers'}, ${date(row.changed.at)}${row.changed.thisDeliveryOnly?' (this delivery only)':''}`)]:[]),...(row.skipped?[kv('Skipped',`${row.skipped.byCustomer?'By the customer':'By Strangers'}, ${date(row.skipped.at)}`)]:[])),el('h3',{class:'packing-heading'},'Packing list'),el('div',{class:'w-packing-list'},...row.lines.map(line=>{const grind=grindFor(line);return el('div',{class:'item w-packing-line w-grind-tone w-coffee-tone',style:`--w-grind-h:${grind.hue};${coffeeStyle(line)}`},el('span',{class:'w-pack-quantity'},el('b',{},String(line.quantity)),el('span',{},line.quantity===1?'bag':'bags')),el('span',{class:'tx'},el('b',{class:'w-pack-coffee'},el('span',{class:'w-coffee-swatch','aria-hidden':'true'}),line.title,decafLine(line)?el('span',{class:'w-decaf-label'},'Decaf'):null),line.recipe?el('span',{class:'w-recipe'},`Made from ${line.recipe}`):null,el('span',{class:'w-pack-size'},line.packLabel),el('span',{class:'w-grind-details'},el('span',{class:'w-grind-badge'},svg(grind.icon),grind.label),grind.hint?el('span',{class:'w-grind-hint'},grind.hint):null)))})),el('p',{class:'packing-total'},`${row.packs} ${row.packs===1?'bag':'bags'} · ${weight(row.grams)} total`));
   if(row.delivery==='Delivery'&&(row.address||row.postcode))$('orderDetail').append(el('h3',{class:'packing-heading'},'Delivery address'),el('p',{class:'address'},[row.address,row.postcode].filter(Boolean).join('\n')));
-  for(const [label,text]of[['Delivery notes',row.deliveryNotes],['Customer comments',row.customerNote]])if(text)$('orderDetail').append(el('div',{class:'detail-note'},el('b',{},label),text));
+  const instructions=[['Customer comments',row.customerNote],['Delivery notes',row.deliveryNotes]].filter(([,text])=>text);
+  if(instructions.length){
+   const notes=el('div',{class:'order-instructions'},...instructions.map(([label,text])=>el('p',{class:'wp-work-note'},el('b',{},label),text)));
+   $('orderDetail').querySelector('.details').before(notes);
+  }
   if(row.trackingUrl){try{const url=new URL(row.trackingUrl);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)$('orderDetail').append(el('a',{href:url.href,target:'_blank',rel:'noopener noreferrer',class:'tracking'},'Track delivery ↗'))}catch{}}
-  if(canViewShipping(row))$('orderDetail').append(shippingSummary(row));
+  if(canViewShipping(row))$('orderDetail').querySelector('.detail-id').after(deliveryJourney(row));
+  setOrderBackLabel();
   $('orderDialogAction').replaceChildren();
-  if(NEXT[row.status])$('orderDialogAction').append(el('button',{type:'button',class:'btn',onclick:()=>{
+  if(NEXT[row.status]&&!canViewShipping(row))$('orderDialogAction').append(el('button',{type:'button',class:'btn',onclick:()=>{
    setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
   }},row.status==='Ready'?'Process dispatch':'Pack order'));
   if(!editing)renderEdit(row);
@@ -1041,6 +1045,7 @@
  }
  async function quick(id){
   const row=rows.find(r=>r.id===id),next=row&&NEXT[row.status];if(!next||busy.has(id))return;
+  if(canViewShipping(row)){continueDelivery(row);return;}
   if(next[0]==='Dispatched'){reviewDispatch(row);return;}
   busy.add(id);draw();
   try{const order=await patch(row,{status:next[0]});toast(`${order.business}: ${order.status}`);}
@@ -1464,18 +1469,19 @@
    }
   }
   if(!current())return;
-  if(!canViewShipping(row)||row.status!=='Ready'||row.skipped||row.version!==item.version){
+  if(!canViewShipping(row)||!(item.action==='order'?['New','Preparing']:['Ready','Dispatched']).includes(row.status)||row.skipped||row.version!==item.version){
    toast('This parcel changed. Review the updated dispatch queue.');
    void dispatchQueue.refresh();
    return;
   }
-  if(item.action==='handover')reviewDispatch(row,{},true);
+  if(item.action==='order')continueDelivery(row);
   else openShipping(row.id);
  }
- function showQueue(){
+ function showQueue(initialStage='all'){
   if(!started||!workspaceAccess||document.documentElement.hasAttribute('data-orders-locked'))return;
   if(dispatchQueue){void dispatchQueue.refresh();return;}
   dispatchQueue=SCDispatchQueue.mount($('dispatchView'),{
+   initialStage,
    load:async params=>{
     try{return await staffJson('GET','dispatch-queue?'+params);}
     catch(error){
@@ -1604,43 +1610,33 @@
   if(!mobilePacking){$('orderDialog').close();return;}
   setMobilePacking(false);$('orderDialogAction').querySelector('button')?.focus();
  };
- $('orderDialog').addEventListener('close',()=>{if($('orderDialog').open)return;selected=null;editing=false;amend=null;setMobilePacking(false);$('orderEdit').replaceChildren()});
- $('closeShipping').onclick=$('doneShipping').onclick=()=>$('shippingDialog').close();
+ $('orderDialog').addEventListener('close',()=>{if($('orderDialog').open)return;selected=null;editing=false;amend=null;setMobilePacking(false);$('orderEdit').replaceChildren();if($('orderDialog').returnValue!=='to-prepare')refreshQueueAfterDetail();});
+ $('closeShipping').onclick=()=>$('shippingDialog').close();
  $('shippingDialog').addEventListener('close',()=>{
   if($('shippingDialog').open)return;
   clearTimeout(recoveryTimer);
-  const review=shippingReview;
-  shippingReview=null;$('shippingBody').replaceChildren();
-  if(review?.result&&dispatchReview?.row.id===review.row.id&&$('dispatchDialog').open){
-   dispatchReview.carrierRequest=null;
-   if(dispatchReview.queueHandover)dispatchReview.reloadCarrier();
-   else dispatchReview.applyCarrier?.(review.result);
-  }
-  refreshQueueAfterDetail();
+  shippingReview=null;$('shippingBody').replaceChildren();$('shippingPrimary').replaceChildren();
+  if($('shippingDialog').returnValue!=='to-prepare')refreshQueueAfterDetail();
  });
  $('closeDeskDispatch').onclick=$('cancelDeskDispatch').onclick=()=>$('dispatchDialog').close();
  $('dispatchDialog').addEventListener('close',()=>{if(!$('dispatchDialog').open){
-  if(shippingReview&&shippingReview===dispatchReview?.label){clearTimeout(recoveryTimer);shippingReview=null;}
   dispatchReview=null;$('deskDispatchBody').replaceChildren();refreshQueueAfterDetail();
  }});
  $('deskDispatchForm').onsubmit=async event=>{
   event.preventDefault();const review=dispatchReview;if(!review)return;
   const button=$('confirmDeskDispatch'),error=$('deskDispatchError');
-  const report=(message,problem)=>{if(dispatchReview===review){
-   error.textContent=message;error.hidden=false;
-   if(problem?.code==='royal_mail_handover_review'||isFinancialShippingError(problem?.code)){review.shippingError=true;review.reloadCarrier?.();}
-  }};
+  const report=message=>{if(dispatchReview===review){error.textContent=message;error.hidden=false;}};
   const {row,changes}=review;
   if(review.saving||review.updateCarrierControls?.()===false)return;
-  const trackingUrl=review.multiBox?'':$('deskTracking')?.value.trim()||'';
+  const trackingUrl=$('deskTracking')?.value.trim()||'';
   if(courierTrackingUrl(trackingUrl)===null){report('Use a full http or https tracking link without a username or password.');return;}
   if(findOrder(row.id)?.version!==row.version||packProblems.has(row.id)){
    report('Close this review and reload the order before confirming.');return;
   }
   error.hidden=true;review.saving=true;button.disabled=true;
-  const saved=await saveDeskProgress(row,{...changes,status:'Dispatched',trackingUrl,...(review.queueHandover||review.multiBox?{queueHandover:true}:{})},report);
+  const saved=await saveDeskProgress(row,{...changes,status:'Dispatched',trackingUrl},report);
   if(dispatchReview!==review)return;
-  if(saved){$('dispatchDialog').close();if($('orderDialog').open)$('orderDialog').close();}
+  if(saved){$('dispatchDialog').close();if($('shippingDialog').open)$('shippingDialog').close();if($('orderDialog').open)$('orderDialog').close();}
   else{review.saving=false;button.disabled=false;review.updateCarrierControls?.();}
  };
  $('closeCustomer').onclick=$('doneCustomer').onclick=()=>$('customerDialog').close();

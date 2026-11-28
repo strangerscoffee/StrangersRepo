@@ -59,7 +59,7 @@ before(async () => {
     });
   });
   await new Promise((r) => mock.listen(0, "127.0.0.1", r));
-  srv = await startServer({ writeLimit: 2000, vars: { RESEND_API_KEY: "re_test_key", RESEND_API_URL: `http://127.0.0.1:${mock.address().port}/emails` } });
+  srv = await startServer({ scheduled: true, writeLimit: 2000, vars: { RESEND_API_KEY: "re_test_key", RESEND_API_URL: `http://127.0.0.1:${mock.address().port}/emails` } });
   ADMIN = (await call("POST", "/api/auth/setup", { name: "Admin", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
   const credentials = { username: "mail.buyer", password: "mail-buyer-password" };
   await call("POST", "/api/wholesale/auth/register", { ...credentials, business: "Café <Lune> & Co", contact: "Sam Buyer", email: "buyer@lune.example" }, null);
@@ -204,7 +204,7 @@ test("when an order is marked dispatched the customer is told, once: shipped (wi
   assert.equal(await settle(1, 1500), 0);
 });
 
-test("two sealed boxes are handed over once, with their own email links and carrier delivery states", async () => {
+test("carrier scans dispatch two sealed boxes once, with their own email links and delivery states", async () => {
   await customerEmails(true);
   const { order } = await place();
   await settle(1); take();
@@ -216,9 +216,9 @@ test("two sealed boxes are handed over once, with their own email links and carr
   assert.equal(plan.status, 200, plan.text);
   function confirmBox(index) {
     srv.sql(`INSERT INTO wholesale_royal_mail_shipments(order_id,operation,state,order_version,provider_id,weight_grams,updated_at,
-        label_downloaded_at,shipping_fingerprint,tracking_number,carrier_status,carrier_event_at)
+        label_downloaded_at,shipping_fingerprint,tracking_number,carrier_status,carrier_event_at,booking_connection)
       SELECT order_id||'-B${index+1}','operation-${index}','labelled',${ready.version},${8000+index},${weights[index]},1,
-        1,shipping_fingerprint,'${numbers[index]}',NULL,NULL FROM wholesale_royal_mail_box_plans WHERE order_id='${order.id}'`);
+        1,shipping_fingerprint,'${numbers[index]}',NULL,NULL,'fixture' FROM wholesale_royal_mail_box_plans WHERE order_id='${order.id}'`);
   }
   confirmBox(0);
   const original = ready.lines.map(({productId, pack, grind, quantity}) => ({productId,pack,grind,quantity}));
@@ -234,9 +234,18 @@ test("two sealed boxes are handed over once, with their own email links and carr
   assert.equal(before.body.order.deliveryParcels, undefined);
   assert.equal(srv.sql(`SELECT COUNT(*) AS n FROM wholesale_email_outbox WHERE order_id='${order.id}'`)[0].n, 0);
   confirmBox(1);
-  const handover = await call("PATCH", path, dispatchBody);
-  assert.equal(handover.status, 200, handover.text);
-  assert.equal((await call("PATCH", path, dispatchBody)).status, 409);
+  const manual = await call("PATCH", path, dispatchBody);
+  assert.equal(manual.status, 409, manual.text);
+  assert.equal(manual.body.code, "royal_mail_awaiting_scan");
+  const observedAt = Date.now();
+  srv.sql(`INSERT INTO wholesale_royal_mail_custody
+    (shipment_id,booking_operation,provider_id,number,booking_connection,event_at,event_code,observed_at)
+    SELECT order_id,operation,provider_id,tracking_number,booking_connection,${observedAt},'ACCEPTED',${observedAt}
+    FROM wholesale_royal_mail_shipments WHERE order_id IN ('${order.id}-B1','${order.id}-B2')`);
+  const tick = await fetch(srv.base + "/__scheduled?cron=" + encodeURIComponent("*/5 * * * *"));
+  assert.equal(tick.status, 200, await tick.text());
+  const handover = await call("GET", "/api/wholesale/orders/" + order.id, undefined, A);
+  assert.equal(handover.body.order.status, "Dispatched");
   assert.equal(await settle(1), 1);
   const [mail] = take();
   assert.deepEqual(mail.to, ["buyer@lune.example"]);
@@ -316,7 +325,7 @@ test("staff-channel Royal Mail dispatch requires confirmed terms and sends shipp
     assert.doesNotMatch(mail.text, /COLLECTED|READY TO COLLECT/i);
   }
   const restored = await call("PUT", `/api/admin/wholesale/customers/${customer.id}`,
-    { ...customer, ifVersion: approved.body.customer.version, paymentTerms: customer.paymentTerms.id });
+    { ...customer, ifVersion: approved.body.customer.version, paymentTerms: customer.paymentTerms ?? "to-agree" });
   assert.equal(restored.status, 200, restored.text);
   await customerEmails(false);
 });
