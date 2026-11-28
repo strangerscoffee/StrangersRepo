@@ -124,14 +124,71 @@ ul{margin:0;padding:0;list-style:none}
 .cafe-hours{margin:15px 0;font-size:.91rem}
 .cafe-hours strong{display:block;margin-bottom:3px}
 .cafe-copy .button{margin-top:5px}
-.site-footer{background:var(--forest);color:var(--paper);padding:32px 0 18px}
-.footer-inner{display:grid;grid-template-columns:2fr 1fr 1fr;gap:20px;align-items:start}
-.footer-brand img{filter:invert(1);width:98px;height:58px}
-.footer-inner p{margin:12px 0;color:#d4e1d9;font-size:.9rem}
-.footer-inner nav{display:grid;justify-items:start}
-.footer-nav-title{margin:6px 0 3px;color:#c7d9cd;font:700 .76rem/1.3 system-ui,sans-serif;letter-spacing:.11em;text-transform:uppercase}
-.footer-inner a,.footer-inner button{display:inline-flex;align-items:center;min-height:44px;text-decoration:none;font-size:.93rem}
-.footer-note{margin-top:18px;padding-top:14px;border-top:1px solid #487062;color:#d4e1d9;font-size:.8rem}
+.site-footer {
+  background: var(--forest);
+  color: var(--paper);
+  padding: clamp(32px, 4.2vw, 60px) 0 20px;
+}
+.footer-inner, .footer-note { width: min(100% - var(--gap)*2, 1180px); }
+.footer-inner {
+  display: grid;
+  grid-template-columns: minmax(0, 1.95fr) minmax(0, .76fr) minmax(0, .88fr);
+  column-gap: clamp(28px, 4.4vw, 68px);
+  align-items: start;
+}
+.footer-identity {
+  display: grid;
+  grid-template: "photo logo" auto "photo copy" auto / clamp(100px, 13vw, 176px) minmax(0, 1fr);
+  align-content: start;
+  gap: 19px clamp(18px, 2.6vw, 35px);
+}
+.footer-roastery {
+  grid-area: photo;
+  width: 100%;
+  height: 100%;
+  min-height: 188px;
+  object-fit: cover;
+  object-position: 48% 50%;
+  border-radius: 5px;
+}
+.footer-brand { grid-area: logo; align-self: start; justify-self: start; }
+.footer-brand img { filter: invert(1); width: 86px; height: auto; }
+.footer-identity-copy { grid-area: copy; align-self: end; }
+.footer-identity-copy p {
+  margin: 0;
+  color: var(--paper);
+  font: 400 clamp(1.95rem, 3.25vw, 2.75rem)/1.04 var(--serif);
+  letter-spacing: -.018em;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.footer-inner nav { display: grid; justify-items: start; }
+.footer-nav-title {
+  margin: 0 0 10px;
+  color: var(--paper);
+  font: 400 clamp(1.6rem, 2.2vw, 2rem)/1.05 var(--serif);
+}
+.footer-inner a { display: inline-flex; align-items: center; min-height: 44px; text-decoration: none; }
+.footer-inner nav a { color: #dce7dc; font-size: .93rem; }
+.footer-inner a:hover, .footer-inner a:focus-visible, .footer-inner a[aria-current="page"] { color: #fff; }
+.footer-identity-copy a { gap: 10px; margin-top: 6px; font-size: .89rem; font-weight: 650; }
+.footer-identity-copy a::after {
+  content: "";
+  width: 7px;
+  height: 7px;
+  border-block-start: 1.5px solid currentColor;
+  border-inline-end: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+.footer-note { margin-top: clamp(24px, 3.4vw, 44px); padding-top: 16px; border-top: 1px solid #ffffff36; color: #c7d9cd; font-size: .8rem; }
+@media (max-width: 760px) {
+  .footer-inner { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 26px 20px; }
+  .footer-identity { grid-column: 1/-1; grid-template-columns: clamp(88px, 22vw, 130px) minmax(0, 1fr); gap: 8px 20px; }
+  .footer-roastery { min-height: 128px; }
+  .footer-brand img { width: 66px; }
+  .footer-identity-copy p { font-size: 1.9rem; }
+  .footer-identity-copy a { margin-top: 0; }
+}
 
 /* Shared sheets */
 dialog{position:fixed;inset:0;margin:auto;width:min(900px,100% - 32px);max-width:none;padding:0;border:0;border-radius:18px;background:var(--base);color:var(--ink);max-height:min(90dvh,850px);overflow:hidden;box-shadow:0 20px 80px #061d2d3d}
@@ -335,10 +392,6 @@ progress::-moz-progress-bar{background:#416c37}
   dialog[data-view=finder] .panel-body{padding-bottom:0}
   .section-heading{align-items:start;flex-wrap:wrap;margin-bottom:10px}
   .pills button{padding-inline:11px}
-  .footer-inner{grid-template-columns:1fr 1fr}
-  .footer-identity{grid-column:1/-1;display:flex;align-items:center;gap:15px}
-  .footer-identity p{margin:0;max-width:20ch}
-  .footer-nav-title{margin-top:0}
   dialog[open]{inset:auto 0 0;margin:0;width:100%;max-height:92dvh;border-radius:16px 16px 0 0}
   dialog[open][data-view=bag],dialog[open][data-view=checkout]{height:auto;min-height:min(63dvh,450px);--sheet-x:0px;--sheet-y:24px}
   .panel-header{padding-top:9px;padding-bottom:9px}
