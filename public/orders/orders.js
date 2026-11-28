@@ -739,7 +739,7 @@
     shippingReference(review,review.row.id,true)):null,
    guidance?el('p',{class:'hint',role:'status'},guidance):null,
    review.error?el('p',{class:'edit-error',role:'alert'},review.error):null,
-   review.feedback?el('p',{class:'hint',role:'status'},review.feedback):null,
+   review.feedback?el('p',{class:labelReady&&review.feedback==='Royal Mail label ready.'?'sr-only':'hint',role:'status'},review.feedback):null,
    canBook?shippingBookingForm(review):null,
    !stale && !review.confirming && !review.busy && !needsCheck && (result?.multiBox || !request && review.row.packs>1 && shippingCanCreate(result)) ?
     el('button',{type:'button',class:'btn soft','data-royal-mail-action':'boxes',onclick:()=>openShippingBoxes(review)},result.multiBox?'Manage boxes':'Pack in multiple boxes'):null,
@@ -751,7 +751,8 @@
     !stale&&tracking?el('a',{class:'btn soft',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track with Royal Mail'):null):null));
   pinShippingAction(review);
   if(!review.busy&&review.focusedAction&&(document.activeElement===document.body||document.activeElement===review.dialog)){
-   const action=review.dialog.querySelector('[data-royal-mail-action="'+review.focusedAction+'"]')||review.dialog.querySelector('[data-royal-mail-action="label"]')||review.dialog.querySelector('[data-royal-mail-action]');
+   const action=review.focusedAction==='label'&&canLeavePreparedParcel(review.row,result)?$('doneShipping'):
+    review.dialog.querySelector('[data-royal-mail-action="'+review.focusedAction+'"]')||review.dialog.querySelector('[data-royal-mail-action="label"]')||review.dialog.querySelector('[data-royal-mail-action]');
    action?.focus({preventScroll:true});
   }
  }
