@@ -49,7 +49,7 @@ function sharedFields() {
     link('announcement-link', 'Announcement · link', '.notice > a', '/shipping/'),
     ...photo('header-logo', 'Header logo', '.site-header .brand img', 'asset:mark.svg', 'Strangers Coffee Company'),
     ...photo('footer-logo', 'Footer logo', '.footer-brand img', 'asset:mark.svg', 'Strangers Coffee Company'),
-    field('account-label', 'My account link', '.footer-identity-copy a, .mobile-links > a:nth-of-type(5)', 'My account'),
+    field('account-label', 'My account link', '.mobile-links > a:nth-of-type(5)', 'My account'),
     field('menu-label', 'Mobile menu accessible label', '.site-header .menu-button .sr-only', 'Menu'),
     field('footer-name', 'Footer brand line', '.footer-identity-copy p', 'Roasted in Norwich.'),
     field('explore', 'Explore navigation heading', '#footer-explore', 'Explore'),
