@@ -60,26 +60,47 @@
 .wp-stages .wp-stage-complete{color:var(--ok);border-color:var(--ok);font-weight:700}
 .wp-stages .done{border-color:color-mix(in srgb,var(--accent) 36%,var(--line))}
 .wp-stages [aria-current=step]{border-color:var(--accent);color:var(--accent);font-weight:700}
-.wp-checklist{display:grid;gap:10px;min-width:0}
-.wp-check-head,.wp-check-foot{display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:8px}
-.wp-check-head h3,.wp-progress p{margin:0}
-.wp-check-head small,.wp-progress p,.wp-check-product small{font-size:12px;color:var(--muted)}
-.wp-check-lines{display:grid;gap:7px;margin:0;padding:0;list-style:none}
-.wp-check-line{position:relative;display:grid;grid-template-columns:23px minmax(0,1fr) auto;gap:10px;align-items:center;padding:11px 13px;min-height:58px;border-radius:12px;border:1px solid var(--line);background:var(--sunk);overflow-wrap:anywhere}
-.wp-check-line:has(input:checked){background:var(--ok-bg)}
-.wp-check-line:has(input:enabled){cursor:pointer}
-.wp-check-line input{width:20px;height:20px;margin:0;accent-color:var(--accent)}
-.wp-check-line input:checked{accent-color:var(--ok)}
-.wp-check-product{display:grid;gap:2px;min-width:0}
-.wp-check-product .wp-recipe{margin:2px 0 0}
-.wp-check-qty{font-size:20px;letter-spacing:-.025em;font-variant-numeric:tabular-nums;white-space:nowrap}
-.wp-check-foot{margin-top:3px;padding-top:11px;border-top:1px solid var(--line)}
-.wp-progress{flex:1 1 145px}
-.wp-progress b{color:var(--fg)}
-.wp-progress progress{display:block;width:100%;height:6px;appearance:none;border:0;border-radius:8px;overflow:hidden;margin-top:7px;background:var(--line);color:var(--accent)}
-.wp-progress progress::-webkit-progress-bar{background:var(--line)}
-.wp-progress progress::-webkit-progress-value{background:var(--accent)}
-.wp-progress progress::-moz-progress-bar{background:var(--accent)}
+/* Each stop is labelled. A ring marks the current stop and a tick marks a completed one. */
+.wp-delivery-stages { gap: 0; }
+.wp-delivery-stages li { position: relative; display: grid; justify-items: start; gap: .3rem; padding: 0 .2rem 0 0; border: 0; font-size: .76rem; line-height: 1.35; }
+.wp-delivery-stages li::before { content: ""; position: absolute; inset-inline: 0; top: .52rem; height: 2px; background: var(--line); }
+.wp-delivery-stages li:last-child::before { display: none; }
+.wp-delivery-stages .done::before { background: var(--accent); }
+.wp-delivery-stages .wp-step-mark { position: relative; box-sizing: border-box; display: grid; place-items: center; width: 1.14rem; height: 1.14rem; border-radius: 50%; border: 2px solid var(--line); background: var(--surface); font-size: .7rem; line-height: 1; font-weight: 750; }
+.wp-delivery-stages .done .wp-step-mark { color: var(--accent); border-color: var(--accent); }
+.wp-delivery-stages [aria-current=step] .wp-step-mark { border-color: var(--accent); }
+.wp-delivery-stages [aria-current=step] .wp-step-mark::after { content: ""; width: .46rem; height: .46rem; background: var(--accent); border-radius: inherit; }
+.wp-delivery-stages .wp-stage-complete .wp-step-mark { color: var(--ok); border-color: var(--ok); }
+.wp-delivery-stages .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.wp-checklist { display: grid; gap: 10px; min-width: 0; }
+.wp-check-head,.wp-check-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.wp-check-head { justify-content: space-between; }
+.wp-check-head h3,.wp-check-head p { margin: 0; }
+.wp-bag-count,.wp-check-product small,.wp-saving { font-size: .82rem; color: var(--muted); }
+.wp-bag-count { font-variant-numeric: tabular-nums; }
+.wp-bag-count b { color: var(--fg); }
+.wp-bag-progress { display: block; width: 100%; height: 5px; appearance: none; border: 0; border-radius: 8px; overflow: hidden; background: var(--line); color: var(--accent); }
+.wp-bag-progress::-webkit-progress-bar { background: var(--line); }
+.wp-bag-progress::-webkit-progress-value { background: var(--accent); }
+.wp-bag-progress::-moz-progress-bar { background: var(--accent); }
+.wp-check-lines { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+.wp-check-line { position: relative; display: grid; grid-template-columns: 22px minmax(0,1fr) auto; gap: 10px; align-items: center; padding: 11px 12px 11px 15px; min-height: 58px; border: 1px solid var(--line); border-radius: 12px; background: var(--sunk); overflow-wrap: anywhere; }
+.wp-check-line::before { content:""; position:absolute; inset-block:12px; inset-inline-start:4px; width:4px; border-radius:4px; background:var(--w-coffee,var(--line)); }
+.wp-check-line:has(input:checked) { background: color-mix(in srgb, var(--ok-bg) 60%, var(--sunk)); }
+.wp-check-line:has(input:enabled) { cursor: pointer; }
+.wp-check-line:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.wp-check-line input { width: 20px; height: 20px; margin: 0; accent-color: var(--accent); }
+.wp-check-line input:checked { accent-color: var(--ok); }
+.wp-check-product { display: grid; gap: 2px; min-width: 0; line-height: 1.4; }
+.wp-check-product .wp-recipe { margin: 2px 0 0; }
+.wp-check-qty { font-size: .95rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.wp-check-foot { justify-content: flex-end; }
+.wp-check-foot .btn,.wp-check-back .btn { min-height: 44px; }
+.wp-check-all { margin-inline-end: auto; }
+@media (forced-colors:active) {
+  .wp-delivery-stages .done::before,.wp-delivery-stages li::before { background: CanvasText; }
+  .wp-delivery-stages [aria-current=step] .wp-step-mark::after { background: Highlight; forced-color-adjust: none; }
+}
 .wp-pack-problem{display:flex;align-items:center;gap:8px;flex-wrap:wrap;color:var(--bad);font-size:13px}
 .wp-pack-problem p{margin:0;flex:1 1 180px}
 .wp-work-note{margin:10px 0;padding:10px 12px;border:1px solid var(--line);border-inline-start:3px solid var(--warn);border-radius:10px;background:var(--sunk);white-space:pre-wrap;overflow-wrap:anywhere;font-size:13px}
@@ -87,8 +108,5 @@
 @media print {
   .wp-checklist,.wp-stages{display:none!important}
 }
-.wp-check-line{border-inline-start-color:var(--w-coffee,var(--line));border-inline-start-width:3px}
-.wp-check-all{width:100%;min-height:44px;margin:2px 0 8px}
 .wp-check-back{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 .wp-check-back small{flex:1 1 180px;font-size:12px;color:var(--muted)}
-.wp-saving{font-weight:400}

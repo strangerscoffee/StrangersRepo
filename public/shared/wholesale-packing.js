@@ -116,13 +116,15 @@
     const waiting = labelDownloaded || ["partial", "confirming", "dispatched"].includes(scanDispatch?.state);
     const current = order.status === "Ready" && waiting ? 3 : stage;
     const complete = order.status === "Dispatched";
-    return el("ol", { class: "wp-stages", "aria-label": complete ? "Delivery journey complete" : "Delivery journey" },
+    return el("ol", { class: "wp-stages wp-delivery-stages", role: "list", "aria-label": complete ? "Delivery journey complete" : "Delivery journey" },
       ...["Received", "Pack", "Label", "Dispatch"].map((label, index) => {
         const last = index === 3 && complete;
+        const done = last || index < current;
         return el("li", {
           class: last ? "wp-stage-complete" : index < current ? "done" : "",
           ...(index === current && !complete ? { "aria-current": "step" } : {})
-        }, last ? el("span", { "aria-hidden": "true" }, "✓ ") : null, label);
+        }, el("span", {class: "wp-step-mark", "aria-hidden": "true"}, done ? "✓" : null),
+          label, done ? el("span", {class:"sr-only"}, " complete") : null);
       }));
   }
 
@@ -173,10 +175,12 @@
     const allPacked = order.lines.length > 0 && order.lines.every((_, i) => checked.has(i));
     const next = { New: "Start preparing", Preparing: "Mark ready", Ready: order.delivery === "Delivery" ? "Review dispatch" : "Review collection" }[order.status];
     const previous = BACK[order.status], packing = order.status === "Preparing";
+    const canTickAll = packing && all && order.lines.length > 1;
+    const bagCount = order.lines.reduce((sum, line) => sum + line.quantity, 0);
     return el("div", { class: "wp-checklist", "aria-busy": String(busy) },
-      el("div", { class: "wp-check-head" }, el("h3", {}, "Pack by coffee"), el("small", {}, `${order.lines.length} ${order.lines.length === 1 ? "line" : "lines"}`)),
-      packing && all && order.lines.length > 1 ? el("button", { type: "button", class: "btn soft sm wp-check-all", "data-pack-all": "", disabled: busy || !!problem || allPacked,
-        onclick: () => all(order.lines.map((_, i) => i)) }, allPacked ? "All coffees bagged" : "Mark all coffees as bagged") : null,
+      el("div", { class: "wp-check-head" }, el("h3", {}, "Pack by coffee"),
+        el("p", {class:"wp-bag-count"}, el("b", {}, `${packed} of ${bagCount}`), bagCount === 1 ? " bag packed" : " bags packed")),
+      el("progress", {class:"wp-bag-progress", "aria-label":"Bags packed", max:Math.max(bagCount,1), value:packed}),
       el("ul", { class: "wp-check-lines" }, ...order.lines.map((line, i) => {
         const grind = grindFor(line), done = finished || checked.has(i);
         return el("li", {}, el("label", { class: "wp-check-line", style: coffeeStyle(line) },
@@ -184,12 +188,13 @@
             "aria-label": `Pack ${bags(line.quantity)} of ${line.title}, ${line.packLabel}, ${grind.label}`, onchange: event => change(i, event.target.checked) }),
           el("span", { class: "wp-check-product" }, el("b", {}, line.title, decafTag(!!line.decaf)),
             el("small", {}, `${line.packLabel} · ${grind.label}${done ? " · Packed" : ""}`), recipeOf(line)),
-          el("strong", { class: "wp-check-qty" }, "× ", String(line.quantity))));
+          el("strong", { class: "wp-check-qty" }, bags(line.quantity))));
       })),
-      el("div", { class: "wp-check-foot" },
-        el("div", { class: "wp-progress" }, el("p", {}, el("b", {}, `${packed} of ${order.packs}`), " bags packed", saving ? el("span", { class: "wp-saving" }, " · Saving…") : null),
-          el("progress", { "aria-label": "Bags packed", max: Math.max(order.packs || 0, 1), value: packed })),
-        next && showAdvance ? el("button", { type: "button", class: "btn sm", "data-pack-next": "", disabled: busy || !!problem || (packing && !allPacked), onclick: advance }, busy ? "Saving…" : nextLabel || next) : null),
+      saving ? el("span", {class:"wp-saving", role:"status"}, "Saving packing changes…") : null,
+      (canTickAll || next && showAdvance) ? el("div", { class: "wp-check-foot" },
+        canTickAll ? el("button", { type: "button", class: "btn soft sm wp-check-all", "data-pack-all": "", disabled: busy || !!problem || allPacked,
+          onclick: () => all(order.lines.map((_, i) => i)) }, allPacked ? "All coffees bagged" : "Mark all coffees as bagged") : null,
+        next && showAdvance ? el("button", { type: "button", class: "btn sm", "data-pack-next": "", disabled: busy || !!problem || (packing && !allPacked), onclick: advance }, busy ? "Saving…" : nextLabel || next) : null) : null,
       previous && back ? el("div", { class: "wp-check-back" },
         el("button", { type: "button", class: "btn soft sm", "data-pack-back": "", disabled: busy || !!problem, onclick: () => back(previous) }, `Back to ${stageName(previous)}`),
         el("small", {}, { Preparing: "Started by mistake? Moves it back to Received and clears the ticks.", Ready: "Moves it back to Preparing; the ticks are kept.", Dispatched: "Not gone yet? Moves it back to Ready. The customer has already been emailed." }[order.status])) : null,

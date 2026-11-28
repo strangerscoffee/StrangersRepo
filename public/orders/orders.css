@@ -499,16 +499,72 @@ button.cleared-row:hover{background:var(--sunk)}
   .view-tabs button:active { scale: .97; }
 }
 
-/* Keep the delivery action and its place in the journey together on the desk and in the order sheet. */
-.delivery-journey{display:grid;gap:10px;margin:14px 0;padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
-.delivery-journey h3,.delivery-journey p,.delivery-journey .wp-stages{margin:0}
-.delivery-journey h3{font-size:1.05rem}
-.delivery-journey-actions{display:flex;flex-wrap:wrap;gap:8px}
-.delivery-journey-actions [hidden]{display:none}
-.delivery-journey .btn{justify-self:start;min-height:44px}
-.delivery-journey[data-tone="warning"]{border-color:var(--warn)}
-.delivery-journey .royal-mail-summary-copy span{line-height:1.45}
-.delivery-packed{margin-block:14px}
-.delivery-packed summary{cursor:pointer;font-weight:650;padding:10px 0}
-#shippingDialog .wp-stages{margin-block:4px 10px}
-.row-delivery-stage{font-size:.75rem;line-height:1.3;color:var(--muted);white-space:normal}
+/* The fulfilment card pairs the current task with its position in the delivery journey. */
+.delivery-journey {
+  display: grid;
+  gap: 12px;
+  margin: 14px 0;
+  padding: clamp(14px, 2vw, 20px);
+  border: 1px solid var(--line);
+  border-radius: var(--r);
+  background: var(--surface);
+}
+.delivery-journey .journey-label { margin: 0; font-size: 14px; color: var(--muted); }
+.delivery-journey .wp-stages,.delivery-journey p { margin: 0; }
+.delivery-journey .royal-mail-summary-copy { gap: 4px; }
+.delivery-journey .royal-mail-summary-copy b,.royal-mail-state {
+  font-size: clamp(18px, 2vw, 22px);
+  letter-spacing: -.025em;
+  line-height: 1.2;
+}
+.delivery-journey .royal-mail-summary-copy span { max-width: 54ch; font-size: 14px; line-height: 1.45; }
+.delivery-journey-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.delivery-journey-actions [hidden] { display: none; }
+.delivery-journey .btn { justify-self: start; min-height: 44px; }
+.delivery-journey[data-tone="warning"] { border-color: var(--warn); }
+.packing-progress { gap: 7px; margin: 0; padding: 0; border: 0; background: transparent; }
+:is(.desk-panel-body,.mobile-pack-body) .delivery-journey { margin: 0; }
+.delivery-packed { margin-block: 4px; }
+.delivery-packed summary,.packing-destination summary {
+  cursor: pointer;
+  min-height: 44px;
+  align-content: center;
+  padding-block: 10px;
+  font-weight: 650;
+}
+.packing-destination { border-block: 1px solid var(--line); font-size: 14px; }
+.packing-destination small { padding-inline-start: .65em; color: var(--muted); font-weight: 500; }
+.packing-destination p { margin: 0 0 12px; color: var(--muted); white-space: pre-line; }
+.order-instructions { display: grid; gap: 6px; margin: 10px 0 15px; }
+.order-instructions .wp-work-note { margin: 0; }
+#shippingDialog .dialog-body { scroll-padding-block: 14px; }
+#shippingDialog .wp-stages { margin: 0; }
+#shippingDialog .royal-mail-heading h3 { font-size: clamp(19px, 2.5vw, 24px); line-height: 1.2; letter-spacing: -.025em; }
+#shippingDialog .royal-mail-panel { gap: 14px; }
+#shippingDialog .royal-mail-booking { gap: 14px; padding: clamp(14px, 2.5vw, 22px); background: var(--surface); }
+#shippingDialog .royal-mail-booking h3 { font-size: 19px; line-height: 1.25; letter-spacing: -.015em; }
+#shippingDialog .royal-mail-parcel { grid-template-columns: minmax(0, 1.4fr) minmax(0, 1fr); gap: 10px 14px; }
+#shippingDialog .royal-mail-parcel > div:first-child { grid-row: span 2; }
+#shippingDialog .royal-mail-parcel dt { font-size: 12px; }
+#shippingDialog .royal-mail-parcel dd,.royal-mail-carrier .royal-mail-address p { font-size: 14px; line-height: 1.45; }
+#shippingDialog .royal-mail-parcel > div:not(:first-child) dd { font-weight: 650; font-variant-numeric: tabular-nums; }
+#shippingDialog .royal-mail-booking .field { padding-top: 12px; border-top: 1px solid var(--line); }
+#shippingDialog .field small { max-width: 58ch; line-height: 1.45; }
+#shippingDialog .booking-confirmation { margin: 0; padding-block-start: 12px; border-top: 1px solid var(--line); font-size: 14px; line-height: 1.45; }
+#shippingDialog .royal-mail-actions:empty,#shippingPrimary:empty { display: none; }
+#shippingDialog .royal-mail-state { margin: 0 0 4px; }
+#shippingDialog .royal-mail-carrier,#shippingDialog .royal-mail-scan { gap: 6px; padding: 14px; }
+#shippingDialog .hint { margin: 0; font-size: 14px; line-height: 1.45; }
+#otherCourier:not([hidden]) { margin-top: 14px; }
+#shippingDialog .dialog-foot { justify-content: flex-end; }
+#shippingDialog .dialog-foot .btn { min-height: 46px; }
+#shippingDialog .dialog-foot:has(#shippingPrimary:not(:empty)) > #doneShipping { margin-right: auto; }
+.row-delivery-stage { font-size: .75rem; line-height: 1.3; color: var(--muted); white-space: normal; }
+@media (max-width: 560px) {
+  #shippingDialog .dialog-foot { gap: 8px; padding-bottom: max(10px, env(safe-area-inset-bottom, 0px)); }
+  #shippingPrimary { flex: 2; }
+  #shippingPrimary > .btn { width: 100%; }
+  #doneShipping { flex: 1; }
+  .delivery-journey-actions > :only-child,.delivery-journey-actions > [data-done-delivery]:not([hidden]) { flex: 1; }
+  .delivery-journey-actions > [data-done-delivery][hidden]+button { width: 100%; }
+}

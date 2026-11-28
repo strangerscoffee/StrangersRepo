@@ -27,6 +27,7 @@
     const compact = el('label', {class:'dq-compact'}, el('span', {}, 'Stage'), select);
     const list = el('ul', {class:'dq-list','aria-label':'Parcels'});
     const message = el('p', {class:'dq-message',role:'status'});
+    const otherStages = el('div', {class:'dq-empty-actions', hidden:true});
     const more = el('button', {type:'button',class:'btn soft dq-more',onclick:() => request(true)}, 'Show more parcels');
     const stageButtons = new Map();
     for (const [key, label] of stages) {
@@ -37,7 +38,7 @@
       select.append(option);
       stageButtons.set(key, {button,badge,option});
     }
-    region.append(el('header', {class:'dq-head'}, heading, reload), group, compact, list, message, more);
+    region.append(el('header', {class:'dq-head'}, heading, reload), group, compact, list, message, otherStages, more);
     host.replaceChildren(region);
 
     function filters() {
@@ -96,7 +97,7 @@
 
     function renderRows() {
       const focused = list.contains(document.activeElement) && document.activeElement.closest('[data-queue-order]')?.dataset.queueOrder;
-      const elements = rows.map(row => {
+      const elements = rows.map((row, index) => {
         const title = row.business || row.reference || row.id;
         const details = [];
         if (row.reference && row.reference !== title) details.push(row.reference);
@@ -104,8 +105,10 @@
           const day = new Date(row.dispatchDate + 'T12:00:00Z');
           if (Number.isFinite(day.getTime())) details.push('Dispatch ' + dates.format(day));
         }
-        const action = el('button', {type:'button',class:'btn soft dq-action',onclick:() => openRow(row, action)}, row.actionLabel);
-        const summary = el('div', {class:'dq-summary'}, el('h3', {}, title),
+        const titleId = 'dq-title-' + row.id;
+        const actionClass = stage === 'work' && index === 0 ? 'btn dq-action' : 'btn soft dq-action';
+        const action = el('button', {type:'button',class:actionClass,'aria-describedby':titleId,onclick:() => openRow(row, action)}, row.actionLabel);
+        const summary = el('div', {class:'dq-summary'}, el('h3', {id:titleId}, title),
           details.length ? el('p', {class:'dq-meta'}, details.join(' · ')) : null);
         const state = el('div', {class:'dq-state'},
           el('span', {class:'dq-badge'}, row.stageLabel || stages.get(row.stage)),
@@ -123,6 +126,18 @@
       message.hidden = !text;
       message.textContent = text;
       message.classList.toggle('dq-error', error);
+      otherStages.hidden = true;
+    }
+
+    function showEmptyWorkActions() {
+      otherStages.replaceChildren();
+      for (const [key, label] of [['attention','Review delivery issues'], ['tracking','View parcels awaiting a scan']]) {
+        if (counts[key]) otherStages.append(el('button', {type:'button',class:'btn soft',onclick:() => {
+          selectStage(key);
+          (compact.getClientRects().length ? select : stageButtons.get(key).button).focus();
+        }}, label + ' (' + counts[key] + ')'));
+      }
+      otherStages.hidden = !otherStages.childElementCount;
     }
 
     async function request(append = false, quiet = false) {
@@ -163,6 +178,7 @@
         filters();
         renderRows();
         showMessage(rows.length ? '' : empty[stage]);
+        if (!rows.length && stage === 'work') showEmptyWorkActions();
         if (fromMore && (document.activeElement === more || document.activeElement === document.body)) {
           (list.children[previousRows]?.querySelector('button') || reload).focus({preventScroll:true});
         }
