@@ -126,7 +126,6 @@
       const timeout = setTimeout(tidy, 5 * 60 * 1000);
       printed.contentWindow.addEventListener('afterprint', tidy, {once:true});
       signal.addEventListener('abort', tidy, {once:true});
-      printed.contentWindow.focus();
       printed.contentWindow.print();
       frame = null;
     } finally {

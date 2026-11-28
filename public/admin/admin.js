@@ -1143,7 +1143,7 @@
   }, 60000);
 
   // Safari can bring the page back from memory after the session has ended: check, and go to sign-in if so.
-  SC.recheckOnPageshow(() => goSignIn(location.pathname));
+  SC.recheckOnPageshow(() => goSignIn(location.pathname), { quietResume: true });
 
   /* ---------- start ---------- */
   (async () => {
