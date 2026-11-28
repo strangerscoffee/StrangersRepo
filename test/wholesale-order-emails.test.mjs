@@ -325,7 +325,7 @@ test("staff-channel Royal Mail dispatch requires confirmed terms and sends shipp
     assert.doesNotMatch(mail.text, /COLLECTED|READY TO COLLECT/i);
   }
   const restored = await call("PUT", `/api/admin/wholesale/customers/${customer.id}`,
-    { ...customer, ifVersion: approved.body.customer.version, paymentTerms: customer.paymentTerms.id });
+    { ...customer, ifVersion: approved.body.customer.version, paymentTerms: customer.paymentTerms ?? "to-agree" });
   assert.equal(restored.status, 200, restored.text);
   await customerEmails(false);
 });
