@@ -337,9 +337,10 @@ test("packing ticks show at once, all can be ticked together, and an order can g
       assert.deepEqual([(await read()).status,(await read()).packedLines],["Preparing",[0,1,2]],"going back keeps the ticks");
       page.once("dialog",dialog=>{assert.match(dialog.message(),/back to Received\? The ticks/);dialog.accept();});
       await host.getByRole("button",{name:"Back to Received"}).click();
-      await page.waitForFunction(()=>!document.querySelector("[data-pack-back]")||true);
-      for(let i=0;i<50&&(await read()).status!=="New";i++)await new Promise(r=>setTimeout(r,100));
-      assert.equal((await read()).status,"New");
+      await host.getByRole("button",{name:"Start preparing",exact:true}).waitFor({timeout:10000});
+      const reset = await read();
+      assert.deepEqual([reset.status,reset.packedLines ?? []],["New",[]],"returning to Received clears the saved packing ticks");
+      assert.equal(await host.getByRole("progressbar",{name:"Bags packed"}).getAttribute("value"),"0");
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
       assert.deepEqual(errors,[]);
       const again=await read();

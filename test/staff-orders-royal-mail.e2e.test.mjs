@@ -243,6 +243,13 @@ test("dispatch review warns on a held Royal Mail label and accepts another couri
   assert.equal(await confirm.isEnabled(), true);
 });
 
+async function openAdminLabelPreparation(page, orderId) {
+  await page.goto(server.base + "/admin#wholesale/orders");
+  await page.locator(`[data-act="wh-order"][data-id="${orderId}"]`).click();
+  const journey = page.getByRole("region", { name: "Delivery journey", exact: true });
+  await journey.getByRole("button", { name: "Prepare Royal Mail label", exact: true }).click();
+}
+
 // The owner's request, 27 Nov 2026: Admin's Royal Mail shipping also starts on the estimate, which can be changed.
 for (const [name, options] of [["phone", phone], ["ipad", { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true }]]) for (const colorScheme of ["light", "dark"]) {
   test(`Admin Royal Mail shipping starts on an estimated parcel weight (${name}, ${colorScheme})`, async (t) => {
@@ -266,9 +273,7 @@ for (const [name, options] of [["phone", phone], ["ipad", { viewport: { width: 8
       return route.fulfill({ json: eligible() });
     });
     await mockReadyPreflight(page);
-    await page.goto(server.base + "/admin#wholesale");
-    await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).locator("visible=true").first().click();
-    await page.getByRole("button", { name: "Royal Mail shipping" }).locator("visible=true").first().click();
+    await openAdminLabelPreparation(page, order.id);
     const weightBox = page.locator('input[name="weightGrams"]');
     await weightBox.waitFor();
     assert.equal(await weightBox.inputValue(), "1555");
@@ -323,9 +328,7 @@ test("an order over 30 kg offers a box plan in admin and on the staff packing de
   await admin.addCookies([{ name: an, value: av, url: server.base }]);
   const ap = await admin.newPage();
   await ap.route("**/api/admin/wholesale/orders/" + heavy.id + "/shipping**", shipping);
-  await ap.goto(server.base + "/admin#wholesale");
-  await ap.locator(`[data-act="wh-order"][data-id="${heavy.id}"]`).locator("visible=true").first().click();
-  await ap.getByRole("button", { name: "Royal Mail shipping" }).locator("visible=true").first().click();
+  await openAdminLabelPreparation(ap, heavy.id);
   await ap.getByRole("button", { name: "Pack in multiple boxes" }).click();
   await ap.getByLabel("Box 1 packed weight (g)", { exact: true }).waitFor();
   assert.equal(await ap.getByRole("button", { name: "Request Royal Mail label", exact: true }).count(), 0);
