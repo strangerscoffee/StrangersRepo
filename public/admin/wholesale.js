@@ -1418,7 +1418,11 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
             changed = true;
             try {
               const current = await api("GET", path);
-              if (session === packingSession && form.isConnected) { receive(current); draw(); }
+              if (session === packingSession && form.isConnected) {
+                receive(current);
+                draw();
+                if (!hasDownloaded) $('#wRoyalMailForm [data-sheet="parcel-done"]')?.focus({preventScroll:true});
+              }
             } catch {
               if (session === packingSession && form.isConnected) draw("The PDF downloaded. Reopen the delivery to see its latest tracking status.");
             }
