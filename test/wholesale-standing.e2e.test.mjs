@@ -77,13 +77,33 @@ test("Admin: dispatch day, standing order, edit bags, dispatch makes the next ru
   const row = p.locator(`[data-act="wh-order"][data-id="${orderId}"]`);
   await row.locator(".w-dispatch").waitFor(); // the list reloads after saving
   assert.match(await row.innerText(), /Dispatch .* · Standing order, every 2 weeks/);
-  // Mark it dispatched from the order: the next run is made for two weeks on.
-  await row.click(); await p.locator("#wStatus").selectOption("Dispatched");
-  await p.locator('#sheet button[type="submit"]').click();
-  await p.locator(".toast, #toast", { hasText: "next standing order run is ready" }).first().waitFor();
+  // Pack this run and record its delivery with the other courier.
+  await row.click();
+  const details = p.locator("#sheet .w-order-sheet");
+  await details.waitFor();
+  assert.equal((await details.locator("#wStatus option").allTextContents()).includes("Dispatched"), false);
+  await details.getByRole("button", { name: "Open packing list" }).click();
+  const packing = p.locator("#wPackSheet");
+  await packing.getByRole("button", { name: "Start preparing" }).click();
+  await packing.getByRole("button", { name: "Mark all coffees as bagged" }).click();
+  await packing.getByRole("button", { name: "Mark ready" }).click();
+  const shipping = p.locator("#wRoyalMailForm");
+  await shipping.getByText("Other delivery options", { exact: true }).click();
+  await shipping.getByRole("button", { name: "Use another courier" }).click();
+  const dispatch = p.locator("#wDispatchOrderForm");
+  const trackingUrl = "https://tracking.example.org/parcels/standing-run-1";
+  await dispatch.locator("#wDispatchTracking").fill(trackingUrl);
+  await dispatch.getByRole("button", { name: "Confirm dispatch" }).click();
+  await dispatch.waitFor({ state: "detached" });
   const orders = (await call("GET", "/api/admin/wholesale")).body.orders;
-  const next = orders.find((o) => o.previousRunId === orderId);
-  assert.ok(next); assert.equal(next.status, "New"); assert.equal(next.dispatchDate, ukDay(Date.parse(day + "T12:00:00Z") + 14 * 864e5));
+  const sent = orders.find((o) => o.id === orderId);
+  assert.equal(sent.status, "Dispatched");
+  assert.equal(sent.trackingUrl, trackingUrl);
+  const followingRuns = orders.filter((o) => o.previousRunId === orderId);
+  assert.equal(followingRuns.length, 1);
+  const [next] = followingRuns;
+  assert.equal(sent.nextRunId, next.id);
+  assert.equal(next.status, "New"); assert.equal(next.dispatchDate, ukDay(Date.parse(day + "T12:00:00Z") + 14 * 864e5));
   assert.equal(next.packs, 7);
   await p.locator(`[data-act="wh-order"][data-id="${next.id}"]`).click();
   assert.match(await p.locator(".w-schedule").innerText(), /run 2/);
@@ -98,6 +118,7 @@ test("Admin: dispatch day, standing order, edit bags, dispatch makes the next ru
   assert.match(await card.innerText(), /Dispatch day: .*Standing order, every 2 weeks/);
   assert.match(await card.innerText(), /Updated by Strangers on/);
   assert.doesNotMatch(await card.innerText(), /Admin/);
+  assert.equal(await card.locator("[data-order-tracking]").getAttribute("href"), trackingUrl);
   await c.p.locator(`[data-history-order="${next.id}"]`).waitFor();
   await shot(c.p, "customer-phone");
   assert.deepEqual(c.errors, []);
