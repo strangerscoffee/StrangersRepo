@@ -93,6 +93,8 @@ for (const [device, options] of [["desktop packing desk", desktop], ["phone orde
     const { page, dialog } = await staffPage(t, options, async (route) => {
       if (route.request().url().endsWith("/label")) {
         downloads++;
+        state.shipment.labelDownloadedAt=Date.now();
+        state.scanDispatch={state:"awaiting",confirmed:0,total:1,parcels:[{number:1,state:"awaiting",receivedAt:null}]};
         return route.fulfill({ contentType: "application/pdf", body: "%PDF-1.4\n%%EOF\n" });
       }
       if (route.request().method() === "POST") {
@@ -130,14 +132,20 @@ for (const [device, options] of [["desktop packing desk", desktop], ["phone orde
     assert.equal(await dialog.getByRole("button", { name: "Request Royal Mail label" }).count(), 0);
     for (let attempt = 0; attempt < 2; attempt++) {
       const download = page.waitForEvent("download");
-      await label.click();
+      await dialog.getByRole("button",{name:attempt?"Reprint label PDF":"Download label PDF"}).click();
       assert.equal((await download).suggestedFilename(), "Royal-Mail-" + order.id + ".pdf");
       await dialog.getByRole("status").filter({ hasText: "Label downloaded" }).waitFor();
     }
+    const done=dialog.getByRole("button",{name:"Done",exact:true});
+    assert.equal(await done.evaluate(button=>button.classList.contains("soft")),false);
+    await done.click();
+    await page.locator('#dispatchView [data-queue-stage="work"][aria-pressed="true"]').waitFor({state:"attached"});
+    assert.equal(await page.locator("dialog[open]").count(),0);
+    assert.equal(await page.locator(":focus").innerText(),"Dispatch queue");
     assert.equal(downloads, 2);
     assert.equal(posts, 1, "reprinting uses the existing shipment");
     const current = (await call("GET", "/api/staff-orders/orders?status=all&q=" + order.id, undefined, staffCookie)).orders[0];
-    assert.equal(current.status, "Ready", "the order still awaits handover");
+    assert.equal(current.status, "Ready", "the order stays Ready for the carrier scan");
   });
 }
 
@@ -335,10 +343,12 @@ for (const [device, options] of [["desktop", desktop], ["phone", phone]]) {
     page.on("pageerror", error => errors.push(error.message));
     let stage = "weigh", state = eligible(), attemptedDispatch = 0;
     await page.route("**/api/staff-orders/dispatch-queue?**", route => {
+      const filter=new URL(route.request().url()).searchParams.get("stage");
+      const next={id:heavy.id,version:heavy.version,business:"Next delivery",stage:"weigh",action:"shipping",stageLabel:"Weigh",actionLabel:"Review next parcel"};
       const row = {id:order.id,version:order.version,business:order.business,stage,action:"shipping",
         stageLabel:stage==="weigh"?"Weigh":"Awaiting Royal Mail scan",actionLabel:stage==="weigh"?"Weigh parcel":"View tracking"};
-      return route.fulfill({json:{orders:[row],nextCursor:null,
-        counts:{pack:0,weigh:Number(stage==="weigh"),tracking:Number(stage==="tracking"),print:0,checking:0,attention:0}}});
+      return route.fulfill({json:{orders:filter==="work"?[next]:[row,next],nextCursor:null,
+        counts:{pack:0,weigh:1+Number(stage==="weigh"),tracking:Number(stage==="tracking"),print:0,checking:0,attention:0}}});
     });
     await page.route("**/api/staff-orders/orders/" + order.id + "/shipping", route => route.fulfill({json:state}));
     await page.route("**/api/staff-orders/orders/" + order.id, route => { attemptedDispatch++;return route.abort(); });
@@ -361,11 +371,54 @@ for (const [device, options] of [["desktop", desktop], ["phone", phone]]) {
     await shipping.getByText(/22 Verified Street/).waitFor();
     assert.equal(await shipping.getByRole("button",{name:"Mark dispatched"}).count(),0);
     await shipping.getByRole("button",{name:"Done"}).click();
-    await queue.getByRole("button",{name:"View tracking"}).waitFor();
+    await queue.getByRole("button",{name:"Review next parcel"}).waitFor();
+    assert.equal(await queue.locator('[data-queue-stage="work"]').getAttribute("aria-pressed"),"true");
+    assert.equal(await queue.getByRole("button",{name:"View tracking"}).count(),0);
+    assert.equal(attemptedDispatch,0);
+    // Return independently from the Staff order detail, including the desktop packing desk.
+    await page.getByRole("button",{name:"Orders",exact:true}).click();
+    await page.locator('[data-order-id="'+order.id+'"]').click();
+    const detail=page.locator(device==="phone"?"#orderDetail":"#packingDesk");
+    await detail.getByRole("button",{name:"View tracking"}).waitFor();
+    const finish=detail.getByRole("button",{name:"Done",exact:true});
+    if(device==="phone"){
+      await page.locator("#editNote").fill("Unsaved packing note");
+      page.once("dialog",dialog=>dialog.dismiss());
+      await finish.click();
+      assert.equal(await page.locator("#editNote").inputValue(),"Unsaved packing note");
+      assert.ok(await page.locator("#orderDialog").evaluate(dialog=>dialog.open));
+      page.once("dialog",dialog=>dialog.accept());
+    }
+    await finish.focus();await page.keyboard.press("Enter");
+    await queue.getByRole("button",{name:"Review next parcel"}).waitFor();
+    assert.equal(await page.locator("dialog[open]").count(),0);
+    assert.equal(await page.locator(":focus").innerText(),"Dispatch queue");
     assert.equal(attemptedDispatch,0);
     assert.deepEqual(errors, []);
   });
 }
+
+test("staff can finish a split order from the box panel once every parcel is labelled or scanned",async t=>{
+  const pending={...eligible(),multiBox:true,canCreate:false,boxCount:2,boxesReadyForHandover:1,
+    scanDispatch:{state:"preparing",confirmed:1,total:2}};
+  const plan={...pending,planVersion:"split",scanDispatch:{state:"partial",confirmed:1,total:2,
+    parcels:[{number:1,state:"received"},{number:2,state:"awaiting"}]},
+    boxes:[1,2].map(number=>({number,weightGrams:800,canDownloadLabel:true,shipment:{state:"labelled",labelDownloadedAt:100}}))};
+  const {page,dialog}=await staffPage(t,phone,route=>{
+    assert.equal(route.request().method(),"GET");
+    return route.fulfill({json:route.request().url().endsWith("/boxes")?plan:pending});
+  });
+  const done=dialog.getByRole("button",{name:"Done",exact:true});
+  await dialog.getByRole("button",{name:"Manage boxes"}).waitFor();
+  assert.ok(await done.evaluate(button=>button.classList.contains("soft")));
+  await dialog.getByRole("button",{name:"Manage boxes"}).click();
+  await dialog.getByText("1 of 2 boxes scanned",{exact:true}).waitFor();
+  assert.equal(await done.count(),1);
+  assert.equal(await done.evaluate(button=>button.classList.contains("soft")),false);
+  await done.click();
+  await page.locator('#dispatchView [data-queue-stage="work"][aria-pressed="true"]').waitFor({state:"attached"});
+  assert.equal(await page.locator("dialog[open]").count(),0);
+});
 
 async function adminDispatchPage(t, options, task, details) {
   const context = await browser.newContext(options);
@@ -606,10 +659,52 @@ test("Admin opens the booked parcel from the scan queue without a manual dispatc
   await sheet.getByText(/30 New Lane/).waitFor();
   assert.equal(await sheet.getByRole("link",{name:"Track on Royal Mail"}).getAttribute("href"),tracking);
   assert.equal(await sheet.getByRole("button",{name:/Confirm dispatch|Request Royal Mail label/}).count(),0);
-  await sheet.getByRole("button",{name:"Back to dispatch queue"}).click();
-  await action.waitFor();
+  await sheet.getByRole("button",{name:"Done",exact:true}).click();
+  const queue=page.getByRole("region",{name:"Dispatch queue"});
+  await queue.locator('[data-queue-stage="work"][aria-pressed="true"]').waitFor();
+  assert.equal(await action.count(),0);
   assert.deepEqual(writes,[]);
 });
+
+for (const [description,device] of [["phone order",phone],["desktop inspector",desktop]]) {
+  test("Admin finishes preparation from the " + description + " and picks up the next parcel", async t => {
+    const context = await browser.newContext(device);
+    t.after(() => context.close());
+    const [name,value] = adminCookie.split("=");
+    await context.addCookies([{name,value,url:server.base}]);
+    const page = await context.newPage(), writes = [];
+    page.on("request", req => { if (req.url().includes("/api/admin/wholesale/") && req.method() !== "GET") writes.push(req.url()); });
+    const state = labelled(eligible());
+    Object.assign(state.shipment,{labelDownloadedAt:Date.now()});
+    state.scanDispatch = {state:"awaiting",confirmed:0,total:1};
+    await page.route("**/api/admin/wholesale/orders/" + order.id + "/shipping", route => route.fulfill({json:state}));
+    await page.goto(server.base + "/admin#wholesale/orders");
+    await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).click();
+    const journey = page.locator(device === phone ? "#wAdminJourney" : "#wAdminPreviewJourney");
+    const done = journey.getByRole("button",{name:"Done",exact:true});
+    await done.waitFor();
+    assert.ok((await journey.getByRole("button",{name:"View tracking"}).getAttribute("class")).includes("soft"));
+    if (device === phone) {
+      await page.locator("#wNote").fill("Bring tasting cards");
+      await journey.getByRole("button",{name:"View tracking"}).click();
+      const shipping = page.locator("#wRoyalMailForm");
+      page.once("dialog",dialog => dialog.dismiss());
+      await shipping.getByRole("button",{name:"Done",exact:true}).click();
+      await shipping.getByRole("button",{name:"Back to order",exact:true}).click();
+      assert.equal(await page.locator("#wNote").inputValue(),"Bring tasting cards");
+      page.once("dialog",dialog => dialog.dismiss());
+      await done.click();
+      assert.equal(await page.locator("#wNote").inputValue(),"Bring tasting cards");
+      await page.locator("#wNote").fill("");
+    }
+    await done.click();
+    const queue = page.getByRole("region",{name:"Dispatch queue"});
+    await queue.waitFor();
+    await page.waitForFunction(() => document.querySelector('[data-queue-stage="work"]')?.getAttribute("aria-pressed")==="true");
+    assert.match(page.url(), /wholesale\/royal-mail/);
+    assert.deepEqual(writes,[]);
+  });
+}
 
 test("an Admin order retains unsaved edits when reviewing its delivery and offers only the current shipping action", async t => {
   const context=await browser.newContext(phone);

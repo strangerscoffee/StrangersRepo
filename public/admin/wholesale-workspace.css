@@ -183,6 +183,7 @@
 .w-journey-heading .ic { display: grid; place-items: center; width: 32px; height: 32px; border-radius: 11px; }
 .w-delivery-journey h3 { margin: 2px 0 -6px; font-size: 21px; letter-spacing: -.025em; line-height: 1.15; }
 .w-delivery-journey p { margin: 0; color: var(--muted); line-height: 1.5; }
+.w-journey-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .w-delivery-journey .btn { justify-self: start; min-height: 44px; gap: 8px; }
 .w-delivery-journey .btn .i { width: 15px; height: 15px; }
 .w-order-sheet .w-editor-footer[hidden] { display: none; }

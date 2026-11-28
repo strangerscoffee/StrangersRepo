@@ -51,6 +51,7 @@
  const pill=value=>el('span',{class:'pill '+String(value).toLowerCase().replaceAll(' ','-')},value);
  const dialogs=['shippingDialog','dispatchDialog','orderDialog','customerDialog','totalsDialog','tabDialog','newOrderDialog'].map($);
  function openDialog(dialog){
+  dialog.returnValue='';
   dialog.showModal();
   dialog.querySelector('.dialog-body').scrollTop=0;
   const heading=dialog.querySelector('.dialog-head h2');
@@ -249,12 +250,14 @@
   const line=host.contains(focused)?focused.dataset.packLine:undefined;
   const nextFocused=host.contains(focused)&&focused.hasAttribute('data-pack-next');
   const shippingFocused=host.contains(focused)&&focused.hasAttribute('data-royal-mail');
+  const doneFocused=host.contains(focused)&&focused.hasAttribute('data-done-delivery');
   host.replaceChildren(el('header',{class:'panel-head'},el('h2',{},'Active order'),next?el('button',{type:'button',class:'btn soft sm',onclick:()=>{chooseDeskOrder(next.id);$('deskBusiness').focus({preventScroll:true});}},'Next to pack'):null));
   if(row)host.append(packingOrderBody(row));
   else host.append(el('p',{class:'empty'},'Choose an order to start packing.'));
   if(line!==undefined)host.querySelector(`[data-pack-line="${line}"]:enabled`)?.focus({preventScroll:true});
   if(nextFocused)host.querySelector('[data-pack-next]:enabled')?.focus({preventScroll:true});
-  if(shippingFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
+  if(shippingFocused||doneFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
+  if(doneFocused)queueMicrotask(()=>host.querySelector('[data-done-delivery]:not([hidden])')?.focus({preventScroll:true}));
  }
  function drawDeskTotals(){
   if(!wideDesk.matches)return;
@@ -292,13 +295,17 @@
    if(row)$('mobilePacking').replaceChildren(packingOrderBody(row,true));
   }
  }
+ function setOrderBackLabel(){
+  const prepared=$('orderDetail').querySelector('[data-done-delivery]:not([hidden])');
+  $('doneOrder').textContent=mobilePacking?'Back to details':prepared?(view==='dispatch'?'Back to dispatch queue':'Back to orders'):'Done';
+ }
  function setMobilePacking(active){
   mobilePacking=active;
   $('mobilePacking').hidden=!active;
   $('orderDetail').hidden=$('orderEdit').hidden=active;
   $('orderDialogAction').hidden=active;
   $('orderTitle').textContent=active&&canViewShipping(findOrder(selected))?'Prepare delivery':active?'Pack order':'Order details';
-  $('doneOrder').textContent=active?'Back to details':'Done';
+  setOrderBackLabel();
   if(active)renderPackingProgress(selected);
   else $('mobilePacking').replaceChildren();
  }
@@ -432,6 +439,20 @@
   if(scan&&(shipment.labelDownloadedAt||['partial','confirming','dispatched','review'].includes(result.scanDispatch.state)))return [scan.title,scan.detail,'notice'];
   return ['Royal Mail label ready',shipment.labelDownloadedAt?'Open the existing PDF to reprint.':'Print the PDF and attach it to the parcel.','ready'];
  }
+ function canLeavePreparedParcel(row,result){
+  return row.status==='Ready'&&result?.orderVersion===row.version&&findOrder(row.id)?.version===row.version&&
+   SCWholesalePreparation.canFinishParcelPreparation(result);
+ }
+ function finishParcelPreparation(){
+  if(!started||!workspaceAccess||document.documentElement.hasAttribute('data-orders-locked'))return;
+  if(editing&&$('orderDialog').open&&!window.confirm('Discard the unsaved order changes and return to the dispatch queue?'))return;
+  for(const dialog of [$('shippingDialog'),$('orderDialog')])if(dialog.open)dialog.close('to-prepare');
+  showView('dispatch',{url:true,fetchData:false});
+  if(dispatchQueue)dispatchQueue.selectStage('work');
+  else showQueue('work');
+  const heading=$('dispatchView').querySelector('h2');
+  if(heading){heading.tabIndex=-1;heading.focus();}
+ }
  function writeShippingSummary(card,row,result){
   const [title,detail,tone]=result?.orderVersion===row.version?shippingSummaryText(row,result):
    ['Order details changed','Reload the order before dispatch.','warning'];
@@ -441,6 +462,12 @@
   if(detail)copy.append(el('span',{},detail));
   const action=card.querySelector('[data-royal-mail]');
   action.textContent=deliveryAction(row,result);
+  const prepared=canLeavePreparedParcel(row,result);
+  const done=card.querySelector('[data-done-delivery]');
+  done.hidden=!prepared;
+  done.onclick=prepared?finishParcelPreparation:null;
+  action.classList.toggle('soft',prepared);
+  if(selected===row.id&&$('orderDetail').contains(card))setOrderBackLabel();
   card.querySelector('[data-delivery-steps]').replaceChildren(packing.deliveryTrack(row,result.scanDispatch,!!result.shipment?.labelDownloadedAt||result.multiBox&&result.readyForHandover));
   const listStage=$('orderList').querySelector(`[data-delivery-order="${CSS.escape(row.id)}"]`);
   if(listStage){listStage.textContent=title;listStage.hidden=false;}
@@ -470,7 +497,9 @@
   const copy=el('div',{class:'royal-mail-summary-copy','data-shipping-summary-copy':'','aria-live':'polite'},
    el('b',{},checkStatus?'Checking Royal Mail…':'Royal Mail shipping'));
   const card=el('section',{class:'delivery-journey','aria-label':'Delivery journey','data-shipping-summary':row.id,'data-order-version':row.version},
-   title,steps,copy,el('button',{type:'button',class:'btn sm','data-royal-mail':'',onclick:()=>openShipping(row.id)},deliveryAction(row)));
+   title,steps,copy,el('div',{class:'delivery-journey-actions'},
+    el('button',{type:'button',class:'btn sm','data-done-delivery':'',hidden:true},'Done'),
+    el('button',{type:'button',class:'btn sm','data-royal-mail':'',onclick:()=>openShipping(row.id)},deliveryAction(row))));
   if(checkStatus){
    const entry=getShippingSummary(row);
    const current=()=>card.isConnected&&orderingIdentity===entry.owner&&shippingSummaries.get(row.id)===entry;
@@ -551,9 +580,11 @@
    changed:plan=>{
     if(!plan.boxes.length && !review.result.multiBox)return;
     const ready = plan.boxes.filter(box=>box.canDownloadLabel && box.shipment?.labelDownloadedAt).length;
-    review.result={...review.result,scanDispatch:plan.scanDispatch,multiBox:!!plan.boxes.length,boxCount:plan.boxes.length,boxesReadyForHandover:ready,
+    review.result={...review.result,orderVersion:plan.orderVersion,scanDispatch:plan.scanDispatch,planChanged:plan.planChanged,
+     multiBox:!!plan.boxes.length,boxCount:plan.boxes.length,boxesReadyForHandover:ready,
      readyForHandover:!!plan.boxes.length && ready===plan.boxes.length && !plan.planChanged,canCreate:false};
     rememberShipping(review.row,review.result);
+    syncShippingDone(review);
    },
    exit:()=>{review.boxesHost=null;return readShipping(review);}
   });
@@ -619,9 +650,16 @@
    el(hasScan?'b':'p',{},message),
    hasScan?el('time',{dateTime:new Date(eventAt).toISOString()},date(eventAt)+' UK time'):null);
  }
+ function syncShippingDone(review){
+  const done=$('doneShipping');
+  const prepared=canLeavePreparedParcel(review.row,review.result);
+  done.classList.toggle('soft',!prepared);
+  done.onclick=prepared?finishParcelPreparation:()=>review.dialog.close();
+ }
  function renderShipping(review){
   if(review.boxesHost?.isConnected)return;
   const body=review.body,result=review.result,shipment=result?.shipment;
+  syncShippingDone(review);
   const other=$('otherCourier');
   other.hidden=review.row.status!=='Ready'||!result||result.orderVersion!==review.row.version||result.multiBox||!!review.busy||labelRequests.has(review.row.id)||['partial','confirming','dispatched'].includes(result.scanDispatch?.state);
   other.onclick=()=>{if(shippingIsOpen(review)&&!other.hidden)reviewDispatch(review.row,review.changes,true);};
@@ -870,6 +908,7 @@
   for(const [label,text]of[['Delivery notes',row.deliveryNotes],['Customer comments',row.customerNote]])if(text)$('orderDetail').append(el('div',{class:'detail-note'},el('b',{},label),text));
   if(row.trackingUrl){try{const url=new URL(row.trackingUrl);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)$('orderDetail').append(el('a',{href:url.href,target:'_blank',rel:'noopener noreferrer',class:'tracking'},'Track delivery ↗'))}catch{}}
   if(canViewShipping(row))$('orderDetail').querySelector('.detail-id').after(deliveryJourney(row));
+  setOrderBackLabel();
   $('orderDialogAction').replaceChildren();
   if(NEXT[row.status]&&!canViewShipping(row))$('orderDialogAction').append(el('button',{type:'button',class:'btn',onclick:()=>{
    setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
@@ -1424,10 +1463,11 @@
   if(item.action==='order')continueDelivery(row);
   else openShipping(row.id);
  }
- function showQueue(){
+ function showQueue(initialStage='all'){
   if(!started||!workspaceAccess||document.documentElement.hasAttribute('data-orders-locked'))return;
   if(dispatchQueue){void dispatchQueue.refresh();return;}
   dispatchQueue=SCDispatchQueue.mount($('dispatchView'),{
+   initialStage,
    load:async params=>{
     try{return await staffJson('GET','dispatch-queue?'+params);}
     catch(error){
@@ -1556,13 +1596,13 @@
   if(!mobilePacking){$('orderDialog').close();return;}
   setMobilePacking(false);$('orderDialogAction').querySelector('button')?.focus();
  };
- $('orderDialog').addEventListener('close',()=>{if($('orderDialog').open)return;selected=null;editing=false;amend=null;setMobilePacking(false);$('orderEdit').replaceChildren();refreshQueueAfterDetail();});
- $('closeShipping').onclick=$('doneShipping').onclick=()=>$('shippingDialog').close();
+ $('orderDialog').addEventListener('close',()=>{if($('orderDialog').open)return;selected=null;editing=false;amend=null;setMobilePacking(false);$('orderEdit').replaceChildren();if($('orderDialog').returnValue!=='to-prepare')refreshQueueAfterDetail();});
+ $('closeShipping').onclick=()=>$('shippingDialog').close();
  $('shippingDialog').addEventListener('close',()=>{
   if($('shippingDialog').open)return;
   clearTimeout(recoveryTimer);
   shippingReview=null;$('shippingBody').replaceChildren();
-  refreshQueueAfterDetail();
+  if($('shippingDialog').returnValue!=='to-prepare')refreshQueueAfterDetail();
  });
  $('closeDeskDispatch').onclick=$('cancelDeskDispatch').onclick=()=>$('dispatchDialog').close();
  $('dispatchDialog').addEventListener('close',()=>{if(!$('dispatchDialog').open){

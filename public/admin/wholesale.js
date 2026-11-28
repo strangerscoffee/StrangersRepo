@@ -176,6 +176,10 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
   const everyText = (n) => n === "month" ? "every month" : n === 1 ? "every week" : `every ${n} weeks`;
   const scheduleOf = (form) => form.querySelector("#wDispatchDate") ? { dispatchDate: form.querySelector("#wDispatchDate").value || null, every: form.querySelector("#wStanding").checked ? (form.querySelector("#wEvery").value === "month" ? "month" : Number(form.querySelector("#wEvery").value)) : 0 } : undefined;
   const draftOf = (form, row) => ({ status: form.querySelector("#wStatus").value, customerId: row.preview === false ? row.customerId : form.querySelector("#wCustomer").value || null, note: form.querySelector("#wNote").value, trackingUrl: form.querySelector("#wTrackingUrl").value, schedule: scheduleOf(form) });
+  function hasOrderEdits(row, draft) {
+    return draft.status !== row.status || draft.note !== (row.note || "") || draft.trackingUrl !== (row.trackingUrl || "") ||
+      (draft.schedule?.dispatchDate || null) !== (row.dispatchDate || null) || (draft.schedule?.every || 0) !== (row.standing?.every || 0);
+  }
   // "250 g £6.50 · 1 kg £21.50", or "1 kg bags only £21.50" for a coffee sold in one size.
   const sizesText = (p) => p.packs?.length === 1 ? (p.packs[0] === "kilo" ? `1 kg bags only ${money(p.prices.kilo)}` : `250 g bags only ${money(p.prices.quarter)}`) : `250 g ${money(p.prices.quarter)} · 1 kg ${money(p.prices.kilo)}`;
   const field = (label, input) => html`<label class="field"><span class="fl">${label}</span>${input}</label>`;
@@ -336,6 +340,19 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     if (dispatchQueue !== queue || !$("#scrim").hidden) return;
     const target = dispatchHost.querySelector(`[data-queue-order="${CSS.escape(id)}"] button`) || dispatchHost.querySelector("button");
     target?.focus({ preventScroll: true });
+  }
+  async function finishParcelPreparation(hasDraft = false) {
+    if (hasDraft && !confirm("Discard unsaved order edits and return to the dispatch queue?")) return;
+    closeSheet();
+    if (tab !== "royal-mail") await onSectionChange("royal-mail");
+    else if (shippingView !== "queue") await onShippingViewChange("queue");
+    const queue = dispatchQueue;
+    if (!queue) return;
+    await queue.selectStage("work");
+    if (queue === dispatchQueue && $("#scrim").hidden) {
+      const target = dispatchHost.querySelector("[data-queue-order] button") || dispatchHost.querySelector(".dq-refresh");
+      target?.focus({preventScroll:true});
+    }
   }
   async function openDeliveryIssue(entry) {
     const host = attentionHost, session = packingSession, list = attention;
@@ -692,12 +709,12 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     failed: (id, error) => { const row = packingRow(id); if (row) orderErrors.set(id, { version: row.version, message: (error.message || "Could not save the ticks.") + " Reload the order to see what was saved." }); },
     redraw: id => refreshPacking(id)
   });
-  function openPackingSheet(row, back, backLabel = "Back to order") {
+  function openPackingSheet(row, back, backLabel = "Back to order", hasDraft = false) {
     packingSheetRow = row; packingSheetBack = back;
     openSheet(html`<div class="w-sheet w-pack-sheet"><h2 id="sheetTitle" tabindex="-1">${row.business || "Pack order"}</h2>
       <p class="w-id">${row.id} · ${row.delivery}${row.dispatchDate ? " · " + day(row.dispatchDate) : ""}</p>
       ${row.customerNote ? html`<p class="wp-work-note"><b>Customer note</b>${row.customerNote}</p>` : ""}
-      <div id="wPackSheet" data-id="${row.id}"></div><div class="w-preview-actions"><button class="btn soft" type="button" data-sheet="back">${backLabel}</button></div></div>`,
+      <div id="wPackSheet" data-id="${row.id}" ${hasDraft ? raw("data-unsaved-order") : ""}></div><div class="w-preview-actions"><button class="btn soft" type="button" data-sheet="back">${backLabel}</button></div></div>`,
       action => { if (action === "back") back(); });
     mountPacking($("#wPackSheet"));
   }
@@ -1011,9 +1028,11 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
   function orderJourney(row, shipping, desktop = false) {
     const step = deliveryStep(row, shipping);
     const packingStage = ["New", "Preparing"].includes(row.status);
+    const done = row.status === "Ready" && shipping?.orderVersion === row.version && preparation.canFinishParcelPreparation(shipping);
     return html`<div class="w-journey-heading"><span class="ic acc" aria-hidden="true">${svg(packingStage ? "coffee" : "doc")}</span><span>Delivery journey</span></div>
       <div data-delivery-track></div><h3>${step.title}</h3><p>${step.detail}</p>
-      <button class="btn" type="button" ${desktop ? html`data-act="${packingStage ? "wh-pack" : "wh-preview-shipment"}" data-id="${row.id}"` : html`data-sheet="${packingStage ? "pack-order" : "royal-mail"}"`}>${step.action}${svg("chev")}</button>`;
+      <div class="w-journey-actions">${done ? html`<button class="btn" type="button" ${desktop ? html`data-act="wh-parcel-done"` : html`data-sheet="parcel-done"`}>Done</button>` : ""}
+        <button class="btn${done ? " soft" : ""}" type="button" ${desktop ? html`data-act="${packingStage ? "wh-pack" : "wh-preview-shipment"}" data-id="${row.id}"` : html`data-sheet="${packingStage ? "pack-order" : "royal-mail"}"`}>${step.action}${svg("chev")}</button></div>`;
   }
   async function hydrateJourney(row, host = $("#wAdminJourney")) {
     if (!host || !row) return;
@@ -1034,7 +1053,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     if (host.isConnected) host.dataset.loaded = "";
   }
   // Labels and physical dispatch are separate: booking never confirms that a box has left the roastery.
-  async function royalMailShipping(row, returnToOrder, backLabel = "Back to order", targetBox) {
+  async function royalMailShipping(row, returnToOrder, backLabel = "Back to order", targetBox, hasDraft = !!$("#wPackSheet[data-unsaved-order]")) {
     if (!canShipRoyalMail(row)) return;
     const path = `/api/admin/wholesale/orders/${row.id}/shipping`, session = packingSession;
     let shipping = null, uncertain = false, changed = false, needsReload = false, reviewing = false, reviewReadyAt = 0, cleanup = () => {};
@@ -1073,8 +1092,9 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       const current = () => session === packingSession && host.isConnected;
       SCWholesaleBoxes.mount(host,{row,shipping,admin:true,recipient:recipientForLabel(),boxNumber:targetBox,
         request:(method,subpath,body)=>api(method,path+subpath,body), pdfUrl:subpath=>path+subpath, current,
+        onDone:()=>{ if (current()) return finishParcelPreparation(hasDraft); },
         changed:plan=>{if (plan.boxes.length || shipping.multiBox) changed=true;},
-        dispatchOther:()=>{if(current())dispatchOrder(row,"",() => royalMailShipping(row,returnToOrder,backLabel),true);},
+        dispatchOther:()=>{if(current())dispatchOrder(row,"",() => royalMailShipping(row,returnToOrder,backLabel,null,hasDraft),true);},
         exit:async()=>{
           try {
             const result=await api("GET",path);
@@ -1107,7 +1127,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
           catch { warning = "Could not reload this order. Your draft keeps its earlier version; reload orders before saving or dispatching."; }
         }
         if (session !== packingSession || !form.isConnected) return;
-        const tracking = shipping?.orderVersion === latest.version ? bookedTrackingUrl(shipping.shipment) : null;
+        const tracking = shipping?.orderVersion === latest.version && !preparation.canFinishParcelPreparation(shipping) ? bookedTrackingUrl(shipping.shipment) : null;
         cleanup(); returnToOrder(latest, tracking);
         if (warning) toast(warning);
       });
@@ -1144,6 +1164,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       const failureStatus = recoveryOnly ? "Check the earlier postage request" : failed && !unsentLookup ? (shipment.requestedAt ? "Label request rejected" : "Booking needs attention") : "";
       const scan = !stale || shipping?.scanDispatch?.state === "dispatched" ? preparation.royalMailScanStage(shipping?.scanDispatch) : null;
       const hasDownloaded = !!shipment?.labelDownloadedAt;
+      const done = row.status === "Ready" && !stale && !uncertain && preparation.canFinishParcelPreparation(shipping);
       const downloadNext = safeShipment && !!shipment?.orderId && labelReady && !hasDownloaded && !completed && !shipping?.multiBox;
       const status = scan ? scan.title : shipping?.multiBox ? `${shipping.boxesReadyForHandover || 0} of ${shipping.boxCount} labels downloaded` : uncertain ? "Check booking status" : recoveryStatus || failureStatus || (labelProblem ? "Label needs attention" : needsLabelReview ? "Label needs review" : reviewing && !recorded ? "Ready to request a label" : unsentLookup ? "Review parcel details" : stateText(shipment));
       const tone = scan ? (["review","overdue","unavailable"].includes(shipping.scanDispatch.state) ? "warn" : shipping.scanDispatch.state === "dispatched" ? "ok" : "") : failureStatus && !recoveryOnly ? "bad" : recoveryOnly || labelProblem || needsLabelReview || ["booking", "review"].includes(shipment?.state) || uncertain ? "warn" : labelReady ? "ok" : "";
@@ -1176,7 +1197,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
           ${shipment.destination ? html`<section class="w-shipping-review"><h3>${recovery ? "Requested delivery address" : "Booked delivery address"}</h3><p class="w-address">${[shipment.destination.address, shipment.destination.postcode].join("\n")}</p></section>` : ""}
           ${trackingAvailable ? html`<section class="w-shipping-scan" aria-label="Latest Royal Mail scan"><h3>Latest Royal Mail scan</h3><strong>${shipment.carrierStatus || (publicLinkOnly ? "Public tracking link" : shipping?.trackingEnabled === false ? "Carrier scans not connected" : "No carrier scan yet")}</strong><p>${shipment.carrierEventAt ? carrierDate(shipment.carrierEventAt) : publicLinkOnly || shipping?.trackingEnabled === false ? "Use the Royal Mail tracking page for updates." : "Tracking updates appear after Royal Mail scans the parcel."}</p></section>` : ""}
           ${shipment.trackingNumber ? html`<div class="w-shipping-tracking"><span><b>Tracking number</b><code>${shipment.trackingNumber}</code></span>${safeShipment ? html`<button class="btn sm soft" type="button" data-sheet="shipping-copy" aria-label="Copy tracking number">${svg("copy")}Copy</button>` : ""}</div>` : ""}
-          ${safeShipment ? html`<div class="w-shipping-tools">${downloadNext ? html`<button type="button" class="btn soft" data-sheet="shipping-refresh">${refreshText}</button>` : ""}${shipment.orderId && labelReady && !downloadNext ? html`<button type="button" class="btn ${hasDownloaded ? "soft" : ""} w-shipping-label" data-sheet="shipping-label">${svg("dl")}${hasDownloaded ? "Download label again" : "Download label PDF"}</button>` : ""}${trackingUrl ? html`<a class="btn soft" href="${trackingUrl}" target="_blank" rel="noopener noreferrer">Track on Royal Mail</a>` : ""}</div>` : ""}
+          ${safeShipment ? html`<div class="w-shipping-tools">${downloadNext || done ? html`<button type="button" class="btn soft" data-sheet="shipping-refresh">${refreshText}</button>` : ""}${shipment.orderId && labelReady && !downloadNext ? html`<button type="button" class="btn ${hasDownloaded ? "soft" : ""} w-shipping-label" data-sheet="shipping-label">${svg("dl")}${hasDownloaded ? "Download label again" : "Download label PDF"}</button>` : ""}${trackingUrl ? html`<a class="btn soft" href="${trackingUrl}" target="_blank" rel="noopener noreferrer">Track on Royal Mail</a>` : ""}</div>` : ""}
           ${shipment.orderId ? html`<p class="w-id">Royal Mail order ${shipment.orderId}${shipment.weightGrams ? " · Packed weight " + weight(shipment.weightGrams) : ""}</p>` : ""}
           ${!recoveryStatus && !labelProblem && (!shipment.orderId || !safeShipment || !labelReady) ? html`<section class="w-shipping-recovery"><h3>Find this request in Click &amp; Drop</h3><p>Search using the full order reference below. Compare the recipient, address and parcel weight with this order. Keep the existing request while its outcome is checked.</p><code>${row.id}</code></section>` : ""}
           ${canVerify ? html`<section class="w-shipping-verify"><h3>Verify the existing shipment</h3><p>After checking Click &amp; Drop, enter the tracking number from the matching label.</p>${field("Tracking number on the checked label", html`<input id="wShippingVerifyTracking" autocomplete="off" autocapitalize="characters" spellcheck="false" maxlength="30">`)}<label class="w-shipping-confirm"><input id="wShippingVerifyConfirmed" type="checkbox"><span>I checked the label recipient, address and parcel weight against this order.</span></label><button type="button" class="btn" data-sheet="shipping-verify">Verify existing shipment</button></section>` : ""}` : recoveryOnly || linkOpen || shipping?.multiBox || heavy && canBook ? "" : reviewing ? html`
@@ -1206,13 +1227,14 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
         `}
         ${canLink && !resolutionVisible && !reviewing ? html`<button type="button" class="btn sm soft" data-sheet="shipping-link-open">Link existing booking</button>` : ""}
         ${shipping && !shipping.multiBox && !shipment && !archived && !reviewing && !linkOpen && !uncertain && !stale && row.status === "Ready" ? html`<details class="w-shipping-snapshot"><summary>Other delivery options</summary><p>For a parcel collected by another carrier, record its tracking link.</p><button type="button" class="btn soft" data-sheet="shipping-other">Use another courier</button></details>` : ""}
-        </div><footer class="w-editor-footer"><p id="wErr" class="err" role="alert">${error}</p><div class="row w-actions"><button type="button" class="btn soft" data-sheet="shipping-back">${backLabel}</button>${downloadNext ? html`<button type="button" class="btn" data-sheet="shipping-label">${svg("dl")}Download label PDF</button>` : (uncertain || !archived && (recorded || !shipping || recoveryOnly && !stale && shipping.enabled)) ? html`<button type="button" class="btn soft" data-sheet="shipping-refresh">${refreshText}</button>` : stale ? html`<button type="button" class="btn" data-sheet="shipping-back">Reload latest order</button>` : canBook && !heavy && !locationReview && !linkOpen ? html`<button type="submit" class="btn" ${reviewing && performance.now() < reviewReadyAt ? raw("disabled") : ""}>${reviewing ? "Request Royal Mail label" : "Review label request"}</button>` : ""}</div></footer></form>`, async (action, element) => {
+        </div><footer class="w-editor-footer"><p id="wErr" class="err" role="alert">${error}</p><div class="row w-actions"><button type="button" class="btn soft" data-sheet="shipping-back">${backLabel}</button>${done ? html`<button type="button" class="btn" data-sheet="parcel-done">Done</button>` : downloadNext ? html`<button type="button" class="btn" data-sheet="shipping-label">${svg("dl")}Download label PDF</button>` : (uncertain || !archived && (recorded || !shipping || recoveryOnly && !stale && shipping.enabled)) ? html`<button type="button" class="btn soft" data-sheet="shipping-refresh">${refreshText}</button>` : stale ? html`<button type="button" class="btn" data-sheet="shipping-back">Reload latest order</button>` : canBook && !heavy && !locationReview && !linkOpen ? html`<button type="submit" class="btn" ${reviewing && performance.now() < reviewReadyAt ? raw("disabled") : ""}>${reviewing ? "Request Royal Mail label" : "Review label request"}</button>` : ""}</div></footer></form>`, async (action, element) => {
         const form = element.closest("form");
         if (!form || form.dataset.whBusy) return;
         if (action === "shipping-other" && shipping && !shipping.multiBox && !shipping.shipment && !uncertain && !stale && row.status === "Ready") {
-          cleanup(); dispatchOrder(row, undefined, () => royalMailShipping(row, returnToOrder, backLabel), true);
+          cleanup(); dispatchOrder(row, undefined, () => royalMailShipping(row, returnToOrder, backLabel, null, hasDraft), true);
           return;
         }
+        if (action === "parcel-done" && done) { await finishParcelPreparation(hasDraft); return; }
         if (action === "shipping-back") { await back(); return; }
         if (action === "shipping-boxes") { capture(form); openBoxes(); return; }
         if (action === "shipping-billing-reset") {
@@ -1817,19 +1839,22 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       ${field("Tracking link (optional)", html`<input id="wTrackingUrl" type="url" inputmode="url" maxlength="2000" placeholder="https://" autocapitalize="none" spellcheck="false" autocomplete="off" value="${draft?.trackingUrl ?? row.trackingUrl ?? ""}">`)}<p class="hint">Add, edit or clear the link. Customers see it on dispatched delivery orders.</p>
       ${field("Internal note", html`<textarea id="wNote" maxlength="1000">${draft?.note ?? row.note}</textarea>`)}</section>${note}<div class="w-order-danger"><button class="btn bad" type="button" data-sheet="delete-order">Delete order</button></div></div><footer class="w-editor-footer">${buttons("Save order")}</footer></form>`, async (action, element) => {
       const form = element.closest("form");
+      if (action === "parcel-done" && !form.dataset.whBusy) { await finishParcelPreparation(hasOrderEdits(row, draftOf(form, row))); return; }
       if (action === "royal-mail") {
         if (form.dataset.whBusy) return;
         const draft = draftOf(form, row);
+        const hasDraft = hasOrderEdits(row, draft);
         if (draft.status === row.status) delete draft.status;
         if (draft.note === (row.note || "")) delete draft.note;
         if (draft.trackingUrl === (row.trackingUrl || "")) delete draft.trackingUrl;
         if (draft.schedule?.dispatchDate === (row.dispatchDate || null) && draft.schedule?.every === (row.standing?.every || 0)) delete draft.schedule;
-        await royalMailShipping(row, (latest, tracking) => editOrder(row.id, { ...draft, ...(tracking === null || Object.hasOwn(draft, "trackingUrl") ? {} : { trackingUrl: tracking }) }, latest)); return;
+        await royalMailShipping(row, (latest, tracking) => editOrder(row.id, { ...draft, ...(tracking === null || Object.hasOwn(draft, "trackingUrl") ? {} : { trackingUrl: tracking }) }, latest), "Back to order", null, hasDraft); return;
       }
       if (action === "pack-order") {
         const draft = draftOf(form, row);
+        const hasDraft = hasOrderEdits(row, draft);
         if (draft.status === row.status) delete draft.status;
-        openPackingSheet(row, () => editOrder(row.id, draft, packingRow(row.id)));
+        openPackingSheet(row, () => editOrder(row.id, draft, packingRow(row.id)), "Back to order", hasDraft);
         return;
       }
       if (action === "grind-filter") {
@@ -1885,9 +1910,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
       hydrateJourney(row);
       const form = $("#sheet .w-order-sheet"), footer = form.querySelector(".w-editor-footer");
       const updateFooter = () => {
-        const edits = draftOf(form, row);
-        footer.hidden = edits.status === row.status && edits.note === (row.note || "") && edits.trackingUrl === (row.trackingUrl || "") &&
-          (edits.schedule?.dispatchDate || null) === (row.dispatchDate || null) && (edits.schedule?.every || 0) === (row.standing?.every || 0);
+        footer.hidden = !hasOrderEdits(row, draftOf(form, row));
       };
       form.addEventListener("input", updateFooter);
       form.addEventListener("change", updateFooter);
@@ -2337,6 +2360,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
         if (row) await invoiceUI?.openOrder(row, () => { closeSheet(); document.querySelector('[data-act="wh-preview-invoice"]')?.focus({ preventScroll: true }); });
         return;
       }
+      if (name === "wh-parcel-done") { await finishParcelPreparation(); return; }
       if (name === "wh-preview-shipment") {
         const row = packingRow(id);
         if (row) await royalMailShipping(row, (latest, tracking) => editOrder(id, tracking ? { trackingUrl: tracking } : null, latest));

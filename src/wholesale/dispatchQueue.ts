@@ -38,14 +38,14 @@ const readSize = 100;
 function readParams(url: URL) {
   const requested = url.searchParams.get("stage") ?? "all";
   const stage = requested === "handover" ? "tracking" : requested;
-  if (stage !== "all" && !Object.hasOwn(labels, stage)) throw invalid("Choose a dispatch queue stage.");
+  if (stage !== "all" && stage !== "work" && !Object.hasOwn(labels, stage)) throw invalid("Choose a dispatch queue stage.");
   const rawLimit = url.searchParams.get("limit") ?? "40";
   const limit = Number(rawLimit);
   if (!/^\d+$/.test(rawLimit) || limit < 1 || limit > 100) throw invalid("Choose between 1 and 100 parcels.");
   const cursor = url.searchParams.get("cursor");
   let after: { day: string; id: string } | undefined;
   if (cursor !== null) {
-    const match = /^(all|pack|weigh|print|tracking|handover|attention|checking):(\d{4}-\d{2}-\d{2}):(WS-[A-F0-9]{32})$/.exec(cursor);
+    const match = /^(all|work|pack|weigh|print|tracking|handover|attention|checking):(\d{4}-\d{2}-\d{2}):(WS-[A-F0-9]{32})$/.exec(cursor);
     if (!match || (match[1] === "handover" ? "tracking" : match[1]) !== stage) throw invalid("Reload the dispatch queue before loading more parcels.");
     after = { day: match[2], id: match[3] };
   }
@@ -213,7 +213,9 @@ export async function dispatchQueue(req: Request, env: Env, role: Role) {
       const order: Destination = JSON.parse(row.destination);
       const next = await nextAction(row, order, role, booking);
       counts[next.stage]++;
-      if (stage !== "all" && next.stage !== stage) continue;
+      if (stage === "work") {
+        if (!["pack","weigh","print"].includes(next.stage)) continue;
+      } else if (stage !== "all" && next.stage !== stage) continue;
       if (after && (row.sort_day < after.day || row.sort_day === after.day && row.id <= after.id)) continue;
       if (orders.length >= limit) {
         hasMore = true;

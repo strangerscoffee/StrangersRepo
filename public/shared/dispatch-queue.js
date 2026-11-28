@@ -2,11 +2,12 @@
 (() => {
   'use strict';
   const stages = new Map([
-    ['all', 'All deliveries'], ['pack', 'Pack order'], ['weigh', 'Weigh'], ['print', 'Print label'],
+    ['all', 'All deliveries'], ['work', 'To prepare'], ['pack', 'Pack order'], ['weigh', 'Weigh'], ['print', 'Print label'],
     ['tracking', 'Awaiting scan'], ['checking', 'Checking with Royal Mail'], ['attention', 'Needs attention'],
   ]);
+  const parcelStages = [...stages.keys()].filter(key => key !== 'all' && key !== 'work');
   const empty = {
-    all: 'No deliveries are waiting for dispatch.', pack: 'No orders are waiting to be packed.', weigh: 'No parcels are waiting to be weighed.',
+    all: 'No deliveries are waiting for dispatch.', work: 'No deliveries need packing, weighing or label printing.', pack: 'No orders are waiting to be packed.', weigh: 'No parcels are waiting to be weighed.',
     print: 'No labels are waiting to be printed.', tracking: 'No parcels are waiting for a Royal Mail scan.',
     checking: 'No bookings are waiting for confirmation.', attention: 'No parcels need attention.',
   };
@@ -40,9 +41,10 @@
     host.replaceChildren(region);
 
     function filters() {
-      const total = counts && [...stages.keys()].reduce((n,key) => key === 'all' ? n : n + counts[key], 0);
+      const badges = counts && {...counts, all:parcelStages.reduce((sum,key) => sum + counts[key], 0),
+        work:counts.pack + counts.weigh + counts.print};
       for (const [key, {button,badge,option}] of stageButtons) {
-        const count = key === 'all' ? total : counts?.[key];
+        const count = badges?.[key];
         const label = stages.get(key);
         badge.hidden = count == null;
         badge.textContent = count == null ? '' : String(count);
@@ -54,14 +56,15 @@
       select.value = stage;
     }
 
-    function selectStage(key) {
-      if (stage === key || !stages.has(key)) return;
+    function selectStage(key, refreshCurrent = false) {
+      if (!active || !stages.has(key)) return;
+      if (stage === key) return refreshCurrent ? request() : undefined;
       stage = key;
       rows = [];
       cursor = null;
       list.replaceChildren();
       filters();
-      request();
+      return request();
     }
 
     function scheduleRecoveryCheck() {
@@ -144,8 +147,8 @@
         do {
           data = await load(params);
           if (!active || ticket !== generation) return;
-          if (!Array.isArray(data?.orders) || !data.counts || [...stages.keys()].some(key =>
-            key !== 'all' && (!Number.isSafeInteger(data.counts[key]) || data.counts[key] < 0))) {
+          if (!Array.isArray(data?.orders) || !data.counts || parcelStages.some(key =>
+            !Number.isSafeInteger(data.counts[key]) || data.counts[key] < 0)) {
             throw new Error('Could not read the dispatch queue. Refresh to try again.');
           }
           incoming.push(...data.orders);
@@ -188,6 +191,7 @@
     request();
     return {
       get stage() { return stage; },
+      selectStage: key => selectStage(key, true),
       refresh: () => request(),
       destroy() {
         active = false;

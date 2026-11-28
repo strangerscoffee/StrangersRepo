@@ -503,6 +503,8 @@ button.cleared-row:hover{background:var(--sunk)}
 .delivery-journey{display:grid;gap:10px;margin:14px 0;padding:16px;border:1px solid var(--line);border-radius:16px;background:var(--surface)}
 .delivery-journey h3,.delivery-journey p,.delivery-journey .wp-stages{margin:0}
 .delivery-journey h3{font-size:1.05rem}
+.delivery-journey-actions{display:flex;flex-wrap:wrap;gap:8px}
+.delivery-journey-actions [hidden]{display:none}
 .delivery-journey .btn{justify-self:start;min-height:44px}
 .delivery-journey[data-tone="warning"]{border-color:var(--warn)}
 .delivery-journey .royal-mail-summary-copy span{line-height:1.45}

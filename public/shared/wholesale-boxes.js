@@ -40,7 +40,7 @@
       admin && addressText(result.billingDraft) ? el('small',{},addressText(result.billingDraft)) : null);
   }
 
-  function mount(host,{row,shipping,admin,recipient,request,pdfUrl,current,changed,exit,boxNumber,dispatchOther,denied}) {
+  function mount(host,{row,shipping,admin,recipient,request,pdfUrl,current,changed,exit,onDone,boxNumber,dispatchOther,denied}) {
     let plan = null, weights = [], contents = [], goodsValues = [], editing = false, busy = false, error = '', note = '';
     let selected = null, review = null, posted = null, billing = null, addressOpen = false;
     let needsRead = false, pendingLabel = '', recovery = null, confirmAt = 0;
@@ -271,7 +271,7 @@
             button('Cancel review',()=>{selected=null;clearReview();draw();},false,busy))) : null,
         recovering ? recoveryForm(box) : null,
         !reviewing && !recovering ? el('div',{class:'box-actions'},box.canCreate ? button('Review box '+box.number,()=>checkBox(box),true,busy) : null,
-          box.canDownloadLabel ? button('Download label for box '+box.number,()=>run(()=>download(box),'[data-box-number="'+box.number+'"]'),true,busy) : null,
+          box.canDownloadLabel ? button('Download label for box '+box.number,()=>run(()=>download(box),'[data-box-number="'+box.number+'"]'),!s?.labelDownloadedAt,busy) : null,
           s ? button('Check box '+box.number,()=>run(async()=>{
             await request('POST','/boxes/'+box.number+'/refresh',{});await load();
           },'[data-box-number="'+box.number+'"]'),false,busy) : null,
@@ -283,12 +283,14 @@
       if (!live()) return;
       host.setAttribute('aria-busy',String(busy));
       const scan=SCWholesalePreparation.royalMailScanStage(plan?.scanDispatch);
+      const canFinish = row.status === 'Ready' && onDone && SCWholesalePreparation.canFinishParcelPreparation(plan);
       host.replaceChildren(...SC.kids(el('div',{class:'box-header'},el('h3',{tabindex:'-1'},'Multiple boxes'),el('p',{},row.business || row.reference || row.id)),
         error ? el('p',{class:'box-check-issues',role:'alert',tabindex:'-1','data-box-error':''},error) : null,
         pendingLabel || note ? el('p',{class:'hint',role:'status'},pendingLabel || note) : null,
         needsRead || !plan ? (busy ? null : button('Reload box plan',()=>run(load),false,busy)) :
           editing ? editor() : el('div',{class:'box-list'},
-            scan ? el('section',{class:'box-group',role:'status'},el('h4',{},scan.title),el('p',{class:'hint'},scan.detail)) : null,
+            scan ? el('section',{class:'box-group',role:'status'},el('h4',{},scan.title),el('p',{class:'hint'},scan.detail),
+              canFinish ? button('Done',onDone,true,busy) : null) : null,
             plan.planChanged ? el('p',{class:'box-check-issues',role:'alert'},'The order changed. Review the existing labels before dispatch.') : null,
             admin && plan.boxes.some(b=>b.canCreate) ? el('div',{class:'box-group'},
               button(addressOpen?'Done editing address':'Edit delivery address for postage',()=>{clearReview();selected=null;addressOpen=!addressOpen;draw();},false,busy),

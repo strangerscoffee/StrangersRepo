@@ -86,6 +86,16 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
   const admin=await queue("admin");
   assert.deepEqual(admin.counts,expected);
   assert.deepEqual(admin.orders.map(o=>[o.id,o.stage]),staff.orders.map(o=>[o.id,o.stage]));
+  // Returning from a printed label should show only the remaining preparation work, even across pages.
+  const expectedWork=staff.orders.filter(row=>["pack","weigh","print"].includes(row.stage));
+  for (const role of ["staff","admin"]) {
+    const first=await queue(role,"?stage=work&limit=2");
+    assert.match(first.nextCursor,/^work:/);
+    const rest=await queue(role,"?stage=work&cursor="+encodeURIComponent(first.nextCursor));
+    assert.deepEqual([...first.orders,...rest.orders].map(row=>row.id),expectedWork.map(row=>row.id));
+    assert.equal(rest.nextCursor,null);
+    assert.deepEqual(first.counts,expected);
+  }
   assert.equal(admin.orders.find(o=>o.id===id(6)).action,"account");
   assert.equal(staff.orders.find(o=>o.id===id(6)).action,"shipping");
   assert.equal(staff.orders.find(o=>o.id===id(9)).stage,"attention");
