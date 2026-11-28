@@ -47,9 +47,8 @@ function sharedFields() {
   const fields = [
     field('announcement', 'Announcement', '.notice > a', 'Free shipping on orders over £45'),
     link('announcement-link', 'Announcement · link', '.notice > a', '/shipping/'),
-    ...photo('header-logo', 'Header logo', '.site-header .brand img', 'asset:logo.svg', 'Strangers Coffee Company'),
-    ...photo('footer-roastery-photo', 'Footer roastery photo', '.footer-roastery', 'asset:dove-street.webp', 'A fresh batch of coffee at the Dove Street roastery'),
-    ...photo('footer-logo', 'Footer logo', '.footer-brand img', 'asset:logo.svg', 'Strangers Coffee Company'),
+    ...photo('header-logo', 'Header logo', '.site-header .brand img', 'asset:mark.svg', 'Strangers Coffee Company'),
+    ...photo('footer-logo', 'Footer logo', '.footer-brand img', 'asset:mark.svg', 'Strangers Coffee Company'),
     field('account-label', 'My account link', '.footer-identity-copy a, .mobile-links > a:nth-of-type(5)', 'My account'),
     field('menu-label', 'Mobile menu accessible label', '.site-header .menu-button .sr-only', 'Menu'),
     field('footer-name', 'Footer brand line', '.footer-identity-copy p', 'Roasted in Norwich.'),
