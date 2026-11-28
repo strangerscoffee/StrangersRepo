@@ -220,11 +220,11 @@
 
 .account-order-summary {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) max-content 12px;
+  grid-template-columns: minmax(0, 1fr) max-content 30px;
   align-items: center;
-  gap: clamp(8px, 2vw, 20px);
+  gap: 10px clamp(10px, 1.5vw, 20px);
   min-height: 62px;
-  padding: clamp(12px, 2.1vw, 20px);
+  padding: clamp(13px, 1.8vw, 22px);
   border-radius: 11px;
   cursor: pointer;
   list-style: none;
@@ -235,42 +235,61 @@
   display: none;
 }
 
-.account-order-summary:hover,
 .account-order-record[open] > .account-order-summary {
-  background: #eef0e1;
-}
-
-.account-order-record[open] > .account-order-summary {
+  background: #f0f2e6;
   border-end-start-radius: 0;
   border-end-end-radius: 0;
 }
 
-.account-order-summary::after {
+.account-order-summary:hover,
+.account-order-record[open] > .account-order-summary:hover {
+  background: #e9edda;
+}
+
+.account-order-chevron {
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border: 1px solid var(--account-rule);
+  border-radius: 50%;
+  color: var(--forest);
+}
+
+.account-order-chevron::after {
   content: "";
-  justify-self: center;
   width: 7px;
   height: 7px;
-  border-right: 1.5px solid var(--forest);
-  border-bottom: 1.5px solid var(--forest);
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
   transform: translateY(-2px) rotate(45deg);
   transition: transform .2s var(--ease);
 }
 
-.account-order-record[open] > .account-order-summary::after {
+.account-order-record[open] .account-order-chevron::after {
   transform: translateY(2px) rotate(225deg);
 }
 
-.account-order-copy,
-.account-order-price {
+.account-order-copy {
   display: grid;
   gap: 2px;
   overflow-wrap: anywhere;
 }
 
 .account-order-price {
-  text-align: end;
+  display: flex;
+  align-items: center;
+  gap: clamp(10px, 1.5vw, 18px);
+  justify-content: space-between;
   white-space: nowrap;
   overflow-wrap: normal;
+}
+
+.account-order-total {
+  display: grid;
+  padding-inline-start: clamp(10px, 1.5vw, 18px);
+  border-inline-start: 1px solid var(--account-rule);
+  text-align: end;
 }
 
 .account-order-copy strong,
@@ -290,16 +309,35 @@
 
 .account-order-body {
   display: grid;
-  gap: 16px;
-  padding: clamp(12px, 2.4vw, 24px);
+  gap: clamp(12px, 2vw, 23px);
+  padding: clamp(13px, 1.8vw, 22px);
   border-top: 1px solid var(--border);
   animation: account-receipt-in .2s var(--ease) both;
 }
 
+.account-order-details {
+  display: grid;
+  gap: 16px 24px;
+}
+
+.account-order-items,
 .account-order-destination {
-  color: var(--soft);
-  font-size: .87rem;
+  display: grid;
+  align-content: start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.account-order-destination {
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--border);
   overflow-wrap: anywhere;
+}
+
+.account-order-destination p {
+  color: var(--soft);
+  font-size: .83rem;
+  line-height: 1.45;
 }
 
 .account-order-lines {
@@ -312,8 +350,11 @@
   grid-template-columns: 46px minmax(0, 1fr) minmax(0, auto);
   align-items: center;
   gap: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border);
+}
+
+.account-order-lines > li + li {
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
 }
 
 .account-order-lines > li > * {
@@ -347,7 +388,6 @@
 }
 
 .account-order-lines > li > :nth-child(3) {
-  align-self: start;
   justify-self: end;
   font-size: .86rem;
   font-weight: 650;
@@ -561,7 +601,7 @@
 
   .account-tabs button,
   .account-order-summary,
-  .account-order-summary::after {
+  .account-order-chevron::after {
     transition: none;
   }
 }
@@ -809,21 +849,8 @@
 }
 
 .account-order-latest .account-order-copy strong {
-  font: 400 clamp(1.7rem, 3.4vw, 2.65rem)/1.02 var(--serif);
+  font: 400 clamp(1.6rem, 2.6vw, 2.1rem)/1.07 var(--serif);
   letter-spacing: -.015em;
-}
-
-.account-order-record[open] > .account-order-summary {
-  background: var(--base);
-}
-
-.account-order-summary:hover {
-  background: #eef0e1;
-}
-
-.account-order-price:has(.account-order-status) {
-  justify-items: end;
-  gap: 5px;
 }
 
 .account-order-status {
@@ -841,21 +868,22 @@
   text-align: center;
 }
 
-@container (max-width: 27rem) {
+@container (max-width: 34rem) {
   .account-order-summary {
-    grid-template-columns: minmax(0, 1fr) 12px;
-    row-gap: 10px;
+    grid-template-columns: minmax(0, 1fr) 30px;
   }
 
-  .account-order-summary::after {
+  .account-order-chevron {
     grid-area: 1 / 2;
   }
 
-  .account-order-price:has(.account-order-status) {
+  .account-order-price {
     grid-column: 1 / -1;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
+  }
+
+  .account-order-total {
+    padding-inline-start: 0;
+    border-inline-start: 0;
   }
 }
 
@@ -886,19 +914,27 @@
   overflow-wrap: anywhere;
 }
 
+.account-delivery-progress {
+  gap: 15px;
+  border: 1px solid var(--account-rule);
+}
+
 .account-delivery-heading {
   display: flex;
-  align-items: start;
+  align-items: center;
   justify-content: space-between;
   flex-wrap: wrap;
   gap: 6px 12px;
 }
 
 .account-delivery-heading h3,
-.account-reorder-options h3 {
+.account-reorder-options h3,
+.account-order-details h3 {
   font: 725 .97rem/1.3 system-ui, sans-serif;
   color: var(--deep);
 }
+
+.account-order-details h3 { font-size: .85rem; }
 
 .account-delivery-heading p,
 .account-timeline time {
@@ -918,11 +954,16 @@
   align-content: start;
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 2px 8px;
-  min-height: 28px;
-  padding: 0 0 6px 17px;
+  min-height: 29px;
+  padding: 0 0 7px 19px;
   color: var(--soft);
   font-size: .82rem;
   line-height: 1.35;
+}
+
+.account-timeline li:last-child {
+  min-height: 0;
+  padding-block-end: 0;
 }
 
 .account-timeline li:not(:last-child)::before {
@@ -989,24 +1030,86 @@
 .account-order-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 8px;
+  align-items: center;
+  gap: 6px 16px;
+  padding-block-start: 13px;
+  border-block-start: 1px solid var(--border);
 }
 
 .account-order-actions .button,
+.account-order-actions .text-button,
 .account-delivery-progress .button {
   min-height: 44px;
   text-align: center;
   font-size: .85rem;
 }
 
-@media (min-width: 625px) {
+.account-order-actions .text-button {
+  color: var(--forest);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.account-track span {
+  position: relative;
+  width: 12px;
+  height: 12px;
+  margin-inline-start: 6px;
+}
+
+.account-track span::before,
+.account-track span::after {
+  content: "";
+  position: absolute;
+}
+
+.account-track span::before {
+  top: 1px;
+  right: 1px;
+  width: 8px;
+  height: 8px;
+  border-top: 1.5px solid currentColor;
+  border-right: 1.5px solid currentColor;
+}
+
+.account-track span::after {
+  top: 6px;
+  left: 0;
+  width: 12px;
+  border-top: 1.5px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+@container (max-width: 25rem) {
+  .account-order-actions {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 4px 12px;
+  }
+
+  .account-order-actions .button { grid-column: 1 / -1; }
+  .account-order-actions .text-button { justify-self: center; }
+}
+
+@container (min-width: 37rem) {
+  .account-order-details:has(.account-order-destination) {
+    grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+  }
+
+  .account-order-destination {
+    padding-block-start: 0;
+    padding-inline-start: 18px;
+    border-block-start: 0;
+    border-inline-start: 1px solid var(--border);
+  }
+
   .account-timeline {
     grid-auto-flow: column;
     grid-auto-columns: minmax(0, 1fr);
   }
 
   .account-timeline li {
-    padding: 16px 10px 0 0;
+    padding: 19px 6px 0 0;
     grid-template-columns: minmax(0, 1fr);
   }
 
