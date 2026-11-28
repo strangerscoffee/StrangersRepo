@@ -1020,7 +1020,7 @@ window.WholesaleAdmin = function ({ install, api, html, raw, svg, put, head, ope
     const scanStage = preparation.royalMailScanStage(scan);
     if (scanStage) return {...scanStage, action:shipping.multiBox ? "View boxes" : ["unavailable", "review", "overdue"].includes(scan.state) ? "Review tracking" : "View tracking"};
     if (shipping.multiBox) return {title:"Label each box", detail:`${shipping.boxesReadyForHandover || 0} of ${shipping.boxCount} labels downloaded. Review each box’s contents and sealed weight.`, action:"Manage boxes"};
-    if (shipment?.retiredTest) return {title:"Test request archived",detail:"Review the previous request before preparing a replacement label.",action:"Review postage"};
+    if (shipment?.retiredTest) return {title:"Test request archived",detail:"Review the archived request or link an existing booking.",action:"Review postage"};
     if (shipment?.recovery || shipment?.state === "booking" || shipment?.state === "review") return {title:"Postage request pending",detail:"Check the existing request before taking another action.",action:"Check label request"};
     if (shipment?.state === "failed" || shipment?.orderChanged || shipment?.reviewRequired || shipment?.problem) return {title:"Postage needs attention", detail:"Review the existing shipment and its latest message.",action:"Review postage"};
     if (shipment?.orderId && ["labelled", "dispatched"].includes(shipment.state)) return {title:"Label ready to print", detail:"Download the label PDF and attach it to the sealed parcel.",action:"Open label"};
