@@ -104,3 +104,218 @@ test('a delayed private body reuses the successful current proof after a same-us
   assert.equal(count,1,'body readers share the proof just completed instead of issuing another request');
  }finally{await page.evaluate(()=>window.releaseLoaderBody?.()).catch(()=>{});await context.close();}
 });
+
+async function openPersonDraft(page, value) {
+ await page.goto(srv.base + '/admin#people');
+ await page.getByRole('button', { name: 'Add person', exact: true }).click();
+ const name = page.locator('#fName');
+ await name.fill(value);
+ return name;
+}
+
+for (const succeeds of [true, false]) {
+ test(`Admin quietly verifies a foreground reconnect and ${succeeds ? 'resumes the pending action' : 'protects the form when verification fails'}`, { timeout: 45000 }, async () => {
+  const context = await contextFor(), page = await context.newPage();
+  const held = Promise.withResolvers(), started = Promise.withResolvers();
+  let verifiedUser, checks = 0;
+  try {
+   // Record the real form's POST at the network boundary without creating a user.
+   await page.addInitScript(() => {
+    const nativeFetch = window.fetch.bind(window);
+    window.loaderWrites = [];
+    window.fetch = (input, init) => {
+     if (input === '/api/admin/users' && init?.method === 'POST') {
+      const headers = new Headers(init.headers);
+      window.loaderWrites.push({ id: headers.get('x-expected-user-id'), role: headers.get('x-expected-user-role'), name: JSON.parse(init.body).name });
+      return Promise.resolve(Response.json({ message: 'Test submission received' }, { status: 422 }));
+     }
+     return nativeFetch(input, init);
+    };
+   });
+   const name = await openPersonDraft(page, 'Unsubmitted name');
+   await page.route('**/api/auth/me', async route => {
+    if (route.request().headers()['x-sc-session-check'] !== '1') return route.continue();
+    checks++;
+    started.resolve();
+    await held.promise;
+    if (!succeeds) return route.fulfill({ status: 503, json: { code: 'unavailable' } });
+    const response = await route.fetch();
+    verifiedUser = (await response.json()).user;
+    await route.fulfill({ response });
+   });
+   await page.evaluate(() => {
+    dispatchEvent(new Event('online'));
+    // A member of staff can act in the same turn that connectivity returns.
+    document.querySelector('#fName').form.requestSubmit();
+   });
+   await started.promise;
+   assert.equal(await page.locator('#sc-session-shield').isVisible(), false);
+   assert.equal(await name.isVisible(), true);
+   assert.equal(await name.evaluate(field => field === document.activeElement), true);
+   assert.equal(await name.inputValue(), 'Unsubmitted name');
+   assert.deepEqual(await page.evaluate(() => window.loaderWrites), [], 'the action waits for the current proof');
+   held.resolve();
+   if (succeeds) {
+    await page.getByText('Test submission received', { exact: true }).waitFor();
+    assert.deepEqual(await page.evaluate(() => window.loaderWrites), [{ id: verifiedUser.id, role: verifiedUser.role, name: 'Unsubmitted name' }]);
+    assert.equal(await name.evaluate(field => field === document.activeElement), true);
+    assert.equal(await name.inputValue(), 'Unsubmitted name');
+   } else {
+    await page.locator('#sc-session-shield[data-phase="error"] button').waitFor();
+    assert.equal(await name.isVisible(), false);
+    assert.equal(await page.locator('#main').isVisible(), false);
+    assert.deepEqual(await page.evaluate(() => window.loaderWrites), []);
+   }
+   assert.equal(checks, 1);
+  } finally { held.resolve(); await context.close(); }
+ });
+}
+
+test('a warm Admin return immediately conceals private content and shows the sign-in message only if proof is slow', { timeout: 45000 }, async () => {
+ const context = await contextFor(), page = await context.newPage();
+ const held = Promise.withResolvers(), started = Promise.withResolvers();
+ try {
+  await page.goto(srv.base + '/admin#wholesale');
+  await loaded(page);
+  await page.route('**/api/auth/me', async route => {
+   if (route.request().headers()['x-sc-session-check'] !== '1') return route.continue();
+   started.resolve();
+   await held.promise;
+   await route.continue();
+  });
+  const now = Date.now();
+  await page.clock.install({ time: now });
+  await page.clock.pauseAt(now + 1000);
+  const shield = page.locator('#sc-session-shield'), branding = shield.locator('.sc-loading');
+  const concealedOnBlur = await page.evaluate(() => {
+   dispatchEvent(new Event('blur'));
+   return document.querySelector('#sc-session-shield').open && getComputedStyle(document.querySelector('#main')).visibility === 'hidden';
+  });
+  assert.equal(concealedOnBlur, true, 'private work is hidden in the blur event itself');
+  await page.evaluate(() => dispatchEvent(new Event('focus')));
+  assert.equal(await page.locator('#sc-session-shield[data-quiet]').isVisible(), true);
+  assert.equal(await branding.isVisible(), false);
+  await page.clock.runFor(249);
+  await started.promise;
+  assert.equal(await branding.isVisible(), false);
+  assert.equal(await page.locator('#main').isVisible(), false);
+  await page.clock.runFor(1000);
+  assert.equal(await branding.isVisible(), true, 'a slow return gets visible progress while the page stays private');
+  assert.equal(await page.locator('#main').isVisible(), false);
+  held.resolve();
+  await page.clock.resume();
+  await shield.waitFor({ state: 'hidden' });
+  assert.equal(await page.locator('#main').isVisible(), true);
+ } finally { held.resolve(); await context.close(); }
+});
+
+test('an in-flight check and a heartbeat keep an unfocused Admin private until a fast same-user return', { timeout: 45000 }, async () => {
+ const context = await contextFor(), page = await context.newPage();
+ let checks = 0;
+ try {
+  // Install before navigation so the page's real 15-second heartbeat uses this clock.
+  await page.clock.install({ time: Date.now() });
+  const name = await openPersonDraft(page, 'Unfinished private draft');
+  await page.clock.pauseAt(Date.now() + 1000);
+  page.on('request', request => {
+   if (request.headers()['x-sc-session-check'] === '1') checks++;
+  });
+  await page.evaluate(() => {
+   const read = Response.prototype.json;
+   const captured = Promise.withResolvers(), held = Promise.withResolvers();
+   // Deliver the server's previous identity snapshot only after the page loses focus.
+   Response.prototype.json = async function (...args) {
+    if (!this.url.endsWith('/api/auth/me')) return read.apply(this, args);
+    Response.prototype.json = read;
+    const data = await read.apply(this, args);
+    captured.resolve();
+    await held.promise;
+    return data;
+   };
+   window.releaseEarlierIdentity = held.resolve;
+   dispatchEvent(new Event('online'));
+   return captured.promise;
+  });
+  await page.evaluate(() => {
+   const shield = document.querySelector('#sc-session-shield');
+   window.privacyFailures = [];
+   window.adminAway = true;
+   const observe = () => {
+    if (shield.open && getComputedStyle(shield.querySelector('.sc-loading')).visibility === 'visible') window.privacyFailures.push('branding displayed');
+    if (window.adminAway && getComputedStyle(document.querySelector('#fName')).visibility === 'visible') window.privacyFailures.push('private draft displayed while away');
+   };
+   new MutationObserver(observe).observe(shield, { attributes: true });
+   new MutationObserver(observe).observe(document.documentElement, { attributes: true, attributeFilter: ['data-sc-session-locked'] });
+   dispatchEvent(new Event('blur'));
+   observe();
+   window.releaseEarlierIdentity();
+  });
+  await page.clock.runFor(16000);
+  assert.equal(checks, 1, 'the background heartbeat does not request another identity');
+  assert.equal(await name.isVisible(), false);
+  assert.equal(await page.locator('#sc-session-shield[data-quiet]').isVisible(), true);
+  await page.evaluate(() => {
+   const shield = document.querySelector('#sc-session-shield');
+   window.fastReturnComplete = new Promise(resolve => {
+    const observer = new MutationObserver(() => { if (!shield.open) { observer.disconnect(); resolve(); } });
+    observer.observe(shield, { attributes: true });
+   });
+   window.adminAway = false;
+   dispatchEvent(new Event('focus'));
+  });
+  await page.clock.runFor(1);
+  await page.evaluate(() => window.fastReturnComplete);
+  assert.equal(checks, 2, 'returning obtains a fresh proof under the current cookie');
+  assert.deepEqual(await page.evaluate(() => window.privacyFailures), []);
+  assert.equal(await name.isVisible(), true);
+  assert.equal(await name.inputValue(), 'Unfinished private draft');
+ } finally { await context.close(); }
+});
+
+for (const signal of ['storage', 'online']) test(`${signal} during an earlier check discards the previous Admin’s pending save after a switch`, { timeout: 45000 }, async () => {
+ const context = await contextFor(), page = await context.newPage();
+ const held = Promise.withResolvers(), started = Promise.withResolvers(), submitted = [];
+ try {
+  const peer = { username: 'loader.peer.' + signal, name: 'Loader Peer ' + signal, role: 'admin', password: 'temporary-password' };
+  const created = await context.request.post(srv.base + '/api/admin/users', { data: peer });
+  assert.ok(created.ok(), 'second Admin exists in the local fixture');
+  const login = await fetch(srv.base + '/api/auth/change', {
+   method: 'POST', headers: { 'content-type': 'application/json' },
+   body: JSON.stringify({ username: peer.username, password: peer.password, newPassword: 'peer-final-password' })
+  });
+  assert.equal(login.status, 200);
+  const peerSession = login.headers.getSetCookie().find(value => /^sfbb_session=[\w-]/.test(value)).split(';')[0];
+  const name = await openPersonDraft(page, 'Private draft belonging to first Admin');
+  await page.route('**/api/admin/users', async route => {
+   submitted.push(route.request().postData());
+   await route.fulfill({ status: 422, json: { message: 'Unexpected submission' } });
+  });
+  let first = true;
+  await page.route('**/api/auth/me', async route => {
+   if (!first || route.request().headers()['x-sc-session-check'] !== '1') return route.continue();
+   first = false;
+   const stale = await route.fetch();
+   started.resolve();
+   await held.promise;
+   await route.fulfill({ response: stale });
+  });
+  await page.evaluate(() => {
+   dispatchEvent(new Event('online'));
+   document.querySelector('#fName').form.requestSubmit();
+  });
+  await started.promise;
+  const [cookieName, cookieValue] = peerSession.split('=');
+  await context.addCookies([{ name: cookieName, value: cookieValue, url: srv.base }]);
+  if (signal === 'storage') {
+   await page.evaluate(() => dispatchEvent(new StorageEvent('storage', { key: 'sc.session.event', newValue: 'peer signed in' })));
+   assert.equal(await name.isVisible(), false, 'the cross-tab identity signal immediately conceals the previous draft');
+  } else {
+   // A change on another staff origin may produce no local storage event in Admin.
+   await page.evaluate(() => dispatchEvent(new Event('online')));
+  }
+  held.resolve();
+  await page.locator(`#meBtn[aria-label="Signed in as ${peer.name}"]`).waitFor({ state: 'attached' });
+  assert.equal(await name.count(), 0, 'the second Admin cannot inherit the previous form');
+  assert.deepEqual(submitted, [], 'no write was sent under either Admin');
+ } finally { held.resolve(); await context.close(); }
+});

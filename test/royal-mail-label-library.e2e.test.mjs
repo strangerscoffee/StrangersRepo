@@ -95,8 +95,16 @@ test("Admin labels supports desktop search and reprints, then a mobile sheet wit
     t.after(() => context.close());
     await context.addCookies([{ name, value, url: origin }]);
     await context.addInitScript(() => {
-      window.print = () => window.top.dispatchEvent(new CustomEvent("fixture:print-label"));
-      window.addEventListener("fixture:print-label", () => { window.labelPrintDialogOpened = true; });
+      let requestedFocus = false;
+      if (window !== window.top) {
+        const focus = window.focus.bind(window);
+        window.focus = () => { requestedFocus = true; focus(); };
+      }
+      window.print = () => {
+        window.top.labelPrintRequest = {
+          frame: window.frameElement?.title, pages: document.querySelectorAll("canvas").length, requestedFocus,
+        };
+      };
     });
     const page = await context.newPage();
     page.setDefaultTimeout(10000);
@@ -158,7 +166,10 @@ test("Admin labels supports desktop search and reprints, then a mobile sheet wit
   const printResponse = desktop.waitForResponse(r => new URL(r.url()).pathname === shippingPath(historical) && !new URL(r.url()).searchParams.has("preview"));
   await desktop.getByRole("button", { name: "Print label", exact: true }).click();
   assert.equal((await printResponse).status(), 200);
-  await desktop.waitForFunction(() => window.labelPrintDialogOpened === true);
+  await desktop.waitForFunction(() => window.labelPrintRequest);
+  assert.deepEqual(await desktop.evaluate(() => window.labelPrintRequest),
+    { frame: "Print Royal Mail label", pages: 1, requestedFocus: false },
+    "print the rendered label in its own frame while focus stays in Admin");
   assert.equal(await downloadedAt(historical), firstDownload, "reprinting a dispatched label keeps its original download time");
   await desktop.goBack();
   await desktop.getByRole("region", { name: "Dispatch queue" }).waitFor();

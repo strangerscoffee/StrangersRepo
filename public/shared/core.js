@@ -46,7 +46,7 @@
     if (protectedCall && sessionIdentity) {
       if (res.status === 401) invalidateSession(true);
       if (res.status === 409 && (await res.clone().json().catch(() => null))?.code === "session_changed") invalidateSession();
-      if (sessionInvalid || ((sessionLocked || generation !== sessionGeneration) && !(await ensureSession()))) throw sessionError();
+      if (sessionInvalid || ((sessionCheck || sessionLocked || generation !== sessionGeneration) && !(await ensureSession()))) throw sessionError();
     }
     if (/^\/api\/auth\/(?:login|switch|change|setup|recover|logout)$/.test(path) && res.ok) notifyAuthChange();
     if (/^\/api\/wholesale\/auth\/(?:login|change-password|invite|logout)$/.test(path) && res.ok) notifyAuthChange();
@@ -159,6 +159,7 @@
   let sessionCheck = null, sessionCheckedAt = 0, sessionEnabled = false, sessionSignedOut = goSignIn, logoutTask = null, cookieDomain = "";
   const sessionClearers = new Set(), sessionWaiters = new Set();
   let startupTask = null, wakeStartup = null, retryTimer = null, retryAttempt = 0, resumeTimer = null;
+  let quietResume = false, sessionAway = false, indicatorTimer = null;
   let sessionScope = "staff";
   const sessionUrl = () => sessionScope === "wholesale" ? "/api/wholesale/session" : "/api/auth/me";
   const sessionData = raw => sessionScope === "wholesale" ? { ...raw, user: Object.hasOwn(raw || {}, "user") ? raw.user : raw?.me ?? null } : raw;
@@ -179,7 +180,7 @@
       const read = response[method].bind(response);
       Object.defineProperty(response, method, { value: async (...args) => {
         const result = await read(...args);
-        if (sessionInvalid || ((sessionLocked || generation !== sessionGeneration) && !(await ensureSession()))) throw sessionError();
+        if (sessionInvalid || ((sessionCheck || sessionLocked || generation !== sessionGeneration) && !(await ensureSession()))) throw sessionError();
         return result;
       } });
     }
@@ -207,7 +208,7 @@
   function loadingView(message = "Loading…") {
     if (!document.getElementById("sc-loader-style")) {
       const style = el("style", { id: "sc-loader-style" });
-      style.textContent = 'html[data-sc-session-locked] body>:not(#sc-session-shield),html[data-sc-session-locked] body>:not(#sc-session-shield) *{visibility:hidden!important;pointer-events:none!important}#sc-session-shield{box-sizing:border-box;position:fixed;inset:0;z-index:2147483647;margin:0;width:100vw;max-width:none;height:100dvh;max-height:none;border:0;border-radius:0;display:grid;place-content:center;justify-items:center;gap:20px;padding:32px;text-align:center;background:var(--bg,#edf1f6);color:var(--fg,#17212f);font:16px system-ui}#sc-session-shield[hidden],#sc-session-shield button[hidden]{display:none}@media(prefers-color-scheme:dark){#sc-session-shield{background:var(--bg,#05070b);color:var(--fg,#f0f3f8)}}';
+      style.textContent = 'html[data-sc-session-locked] body>:not(#sc-session-shield),html[data-sc-session-locked] body>:not(#sc-session-shield) *{visibility:hidden!important;pointer-events:none!important}#sc-session-shield{box-sizing:border-box;position:fixed;inset:0;z-index:2147483647;margin:0;width:100vw;max-width:none;height:100dvh;max-height:none;border:0;border-radius:0;display:grid;place-content:center;justify-items:center;gap:20px;padding:32px;text-align:center;background:var(--bg,#edf1f6);color:var(--fg,#17212f);font:16px system-ui}#sc-session-shield[data-quiet] .sc-loading{visibility:hidden}#sc-session-shield[hidden],#sc-session-shield button[hidden]{display:none}@media(prefers-color-scheme:dark){#sc-session-shield{background:var(--bg,#05070b);color:var(--fg,#f0f3f8)}}';
       document.head.append(style);
     }
     return el("div", { class: "sc-loading" }, el("span", { class: "sc-loading-logo", role: "img", "aria-label": "Strangers Coffee" }), el("span", { class: "sc-loading-track", "aria-hidden": "true" }), el("p", { "data-loading-message": "" }, message));
@@ -217,7 +218,7 @@
     if (logoutIntent()) return finishLogout();
     return ensureSession({ force: true });
   }
-  function sessionShield(message = "Checking your sign-in…", error = false) {
+  function sessionShield(message = "Checking your sign-in…", error = false, quiet = false) {
     if (!sessionEnabled) return;
     sessionLocked = true; sessionGeneration++;
     document.documentElement.setAttribute("data-sc-session-locked", "");
@@ -228,20 +229,23 @@
       document.body.append(box);
     }
     if (box) {
+      box.toggleAttribute("data-quiet", quiet);
       box.hidden = false; if (!box.open) box.showModal(); box.dataset.phase = error ? "error" : "checking";
       box.setAttribute("aria-busy", String(!error));
       box.querySelector("[data-loading-message]").textContent = message;
       box.querySelector("button").hidden = !error;
     }
   }
+  function waitForVerification() { return new Promise(resolve => sessionWaiters.add(resolve)); }
   function settleSessionWaiters(value) { for (const resolve of sessionWaiters) resolve(value); sessionWaiters.clear(); }
   function scheduleSessionRetry() {
     clearTimeout(retryTimer);
-    if (sessionInvalid || !sessionLocked || document.hidden || navigator.onLine === false || logoutIntent()) return;
+    if (sessionInvalid || !sessionLocked || sessionAway || document.hidden || navigator.onLine === false || logoutIntent()) return;
     retryTimer = setTimeout(() => { retryTimer = null; if (!document.hidden) ensureSession({ force: true }); }, Math.min(1000 * 2 ** retryAttempt++, 15000));
   }
   function unlockSession() {
-    if (sessionInvalid || logoutIntent()) return;
+    if (sessionInvalid || sessionAway || logoutIntent()) return;
+    clearTimeout(indicatorTimer); indicatorTimer = null;
     clearTimeout(retryTimer); retryTimer = null; retryAttempt = 0;
     sessionLocked = false; document.documentElement.removeAttribute("data-sc-session-locked");
     const box = document.getElementById("sc-session-shield"); if (box) { if (box.open) box.close(); box.hidden = true; }
@@ -250,7 +254,7 @@
   function invalidateSession(signedOut = false, navigate = true) {
     if (sessionInvalid) return false;
     sessionShield(signedOut ? "Signed out. Opening sign-in…" : "Your sign-in changed. Reloading…"); sessionInvalid = true;
-    clearTimeout(retryTimer); clearTimeout(resumeTimer); settleSessionWaiters(false); wakeStartup?.();
+    clearTimeout(retryTimer); clearTimeout(resumeTimer); clearTimeout(indicatorTimer); settleSessionWaiters(false); wakeStartup?.();
     for (const dialog of document.querySelectorAll("dialog[open]:not(#sc-session-shield)")) try { dialog.close(); } catch (_) {}
     for (const clear of sessionClearers) try { clear(); } catch (_) {}
     dispatchEvent(new CustomEvent("sc:session-invalid"));
@@ -267,7 +271,7 @@
     sessionShield();
     if (logoutIntent()) { sessionShield("Finishing sign out…"); finishLogout(); return false; }
     // A transient proof failure keeps startup pending. A successful retry resumes this same bootstrap.
-    const verified = new Promise(resolve => sessionWaiters.add(resolve));
+    const verified = waitForVerification();
     ensureSession({ force: true });
     return verified; // The startup reply may predate a switch; no render or queue load before fresh proof.
   }
@@ -307,21 +311,30 @@
   async function ensureSession({ force = false } = {}) {
     if (!sessionEnabled || !sessionIdentity) return !sessionInvalid && !logoutIntent();
     if (sessionInvalid || logoutIntent()) return false;
-    if (!force && !sessionLocked && RealDate.now() - sessionCheckedAt < 15000) return true;
     if (sessionCheck) return sessionCheck;
+    if (sessionAway) return waitForVerification();
+    if (!force && !sessionLocked && RealDate.now() - sessionCheckedAt < 15000) return true;
     clearTimeout(retryTimer); retryTimer = null;
-    if (sessionLocked) sessionShield();
+    if (sessionLocked && document.getElementById("sc-session-shield")?.dataset.phase === "error") sessionShield();
     sessionCheck = (async () => {
       try {
         for (;;) {
           if (sessionInvalid || logoutIntent()) return false;
+          if (sessionAway) return waitForVerification();
           const generation = sessionGeneration;
-          const response = await authRequest(sessionUrl(), { cache: "no-store", headers: { "x-sc-session-check": "1" } });
+          let response, me;
+          try {
+            response = await authRequest(sessionUrl(), { cache: "no-store", headers: { "x-sc-session-check": "1" } });
+            if (response.ok) me = sessionData(await response.json());
+          } catch (error) {
+            if (generation !== sessionGeneration) continue;
+            throw error;
+          }
+          // A switch/focus event during this request makes even an error from the old check obsolete.
+          if (generation !== sessionGeneration) continue;
           if (response.status === 401) { invalidateSession(true); return false; }
           if (!response.ok) throw new Error();
-          const me = sessionData(await response.json()); rememberCookieDomain(me.cookieDomain);
-          // A switch/focus event during this request means its cookie snapshot is already obsolete.
-          if (generation !== sessionGeneration) continue;
+          rememberCookieDomain(me.cookieDomain);
           if (!me.user) { invalidateSession(true); return false; }
           if (me.user.id !== sessionIdentity.id || me.user.role !== sessionIdentity.role) { invalidateSession(); return false; }
           sessionCheckedAt = RealDate.now(); unlockSession(); return !sessionInvalid && !logoutIntent();
@@ -358,26 +371,62 @@
     setLogoutIntent(sessionIdentity?.id || "1"); notifyAuthChange(); return finishLogout();
   }
   // Shield before a browser saves/restores an old page; no private cache is shown until ID and role are verified.
-  function recheckOnPageshow(signedOut) {
+  function recheckOnPageshow(signedOut, options = {}) {
+    quietResume = options.quietResume === true;
     sessionEnabled = true; sessionSignedOut = signedOut || goSignIn; sessionShield();
   }
-  const resumeSession = () => {
+  function pauseSession() {
+    if (!sessionEnabled || sessionInvalid) return;
+    sessionAway = quietResume;
+    if (!sessionIdentity) return;
+    clearTimeout(indicatorTimer); indicatorTimer = null;
+    clearTimeout(resumeTimer);
+    sessionShield(undefined, false, quietResume && sessionCheckedAt > 0 && !logoutIntent());
+  }
+  const resumeSession = (quiet = false) => {
     if (!sessionEnabled || sessionInvalid) return;
     if (!sessionIdentity) { wakeStartup?.(); return; }
     // Invalidate every activation immediately, even if an earlier proof is still in flight.
     // Start the request after a burst of focus/pageshow/visibility events has settled.
-    sessionShield(); clearTimeout(resumeTimer);
-    if (document.hidden) return;
+    const shield = document.getElementById("sc-session-shield");
+    const deferIndicator = quiet && quietResume && sessionCheckedAt > 0 && !logoutIntent() &&
+      (!sessionLocked || shield?.hasAttribute("data-quiet"));
+    sessionShield(undefined, false, deferIndicator); clearTimeout(resumeTimer);
+    if (document.hidden || sessionAway) return;
+    // The modal already conceals the entire page. Only the busy indicator waits for a slow check.
+    if (deferIndicator && indicatorTimer === null) indicatorTimer = setTimeout(() => {
+      indicatorTimer = null; shield?.removeAttribute("data-quiet");
+    }, 250);
     resumeTimer = setTimeout(() => { resumeTimer = null; if (logoutIntent()) finishLogout(); else ensureSession({ force: true }); }, 0);
   };
-  addEventListener("pagehide", () => { if (sessionIdentity) sessionShield(); });
-  addEventListener("blur", () => { if (sessionIdentity) sessionShield(); });
-  addEventListener("focus", () => resumeSession());
-  addEventListener("pageshow", (event) => { if (event.persisted) resumeSession(); });
-  document.addEventListener("visibilitychange", () => { if (!sessionIdentity) return; if (document.hidden) sessionShield(); else resumeSession(); });
-  addEventListener("online", () => resumeSession(true));
-  addEventListener("storage", (event) => { if (event.key === SESSION_EVENT || event.key === LOGOUT_KEY) resumeSession(true); });
-  setInterval(() => { if (sessionIdentity && !document.hidden && !sessionInvalid) { if (logoutIntent()) finishLogout(); else ensureSession({ force: true }); } }, 15000);
+  function activateSession() {
+    if (document.hidden) { pauseSession(); return; }
+    sessionAway = false;
+    resumeSession(true);
+  }
+  function checkVisibleSession() {
+    if (document.hidden || (quietResume && !document.hasFocus())) pauseSession();
+    else activateSession();
+  }
+  addEventListener("pagehide", pauseSession);
+  addEventListener("blur", event => { if (event.target === window) pauseSession(); });
+  addEventListener("focus", event => { if (event.target === window) activateSession(); });
+  addEventListener("pageshow", event => { if (event.persisted) checkVisibleSession(); });
+  document.addEventListener("visibilitychange", checkVisibleSession);
+  addEventListener("online", () => {
+    if (quietResume && sessionIdentity && !sessionInvalid && !logoutIntent()) {
+      if (document.hidden || !document.hasFocus()) { pauseSession(); return; }
+      if (!sessionLocked) {
+        // A reply requested before connectivity returned cannot verify the current cookie.
+        sessionGeneration++;
+        ensureSession({ force: true });
+        return;
+      }
+    }
+    resumeSession();
+  });
+  addEventListener("storage", event => { if (event.key === SESSION_EVENT || event.key === LOGOUT_KEY) resumeSession(); });
+  setInterval(() => { if (sessionIdentity && !document.hidden && !sessionAway && !sessionInvalid) { if (logoutIntent()) finishLogout(); else ensureSession({ force: true }); } }, 15000);
 
   /* ---------- several devices at once ---------- */
 
