@@ -2,7 +2,6 @@
 
 /* ---------- setup (per site) & publishing ---------- */
 let SE=null,setupDirty=false;
-const normT=t=>String(t||"").trim().toLowerCase().replace(/\s+/g," ");
 function setupDraft(){const s=S.settings;return JSON.parse(JSON.stringify({allergenSections:algSectionsOn(s),startDate:s.startDate||"",startAll:false,info:s.info||{},closedDays:s.closedDays,hide:s.hide,proveOff:s.proveOff,units:s.units,opening:s.opening,closing:s.closing,weekly:s.weekly}))}
 function sDirty(){if(!setupDirty){setupDirty=true;$("#setupBar").classList.remove("idle");$("#setupMsg").textContent="Unsaved changes for the "+curSite().name;renderPublish()}}
 function sharedHas(k,t){return !!S.shared&&(S.shared[k]||[]).some(c=>normT(c.t)===normT(t))}
@@ -108,7 +107,6 @@ const cleanList=(l,prev)=>l.map(c=>{
   const from=!was||(was.off&&!c.off)?today():was.from;
   return{id:c.id,t:String(c.t||"").trim(),...(c.off?{off:true}:{}),...(from?{from}:{})};
 }).filter(c=>c.t);
-function storable(s){const o={...s};delete o.fresh;return o}
 async function saveSetup(){
   if(ro()||!SE)return;
   const site=S.site,s=SE;
@@ -233,5 +231,7 @@ $("#pubGo").addEventListener("click",async()=>{
     pubNote=`Published to ${names.join(", ")}.`;renderPublish();toast("Setup published");
   }catch(e){fail(e);pubNote="Publishing stopped part-way. Check each site's setup, then try again.";renderPublish()}
 });
-
-function renderAll(){renderNotifs();refreshPickers();renderSites();renderNav();renderHead();renderAddBtn();renderDay();renderWeek();renderHistory();renderTasks("extras");renderTasks("cleaning");renderTasks("fire");renderAccidents();renderProve();renderTempLog();renderFireLog();renderDeliveries();renderMaint();renderAllergenDocs();renderAllergens();renderPlansList();renderSuppliers();renderContacts();renderStaff();renderOnbList();renderInspList();renderReview();renderSetup();renderInspect()}
+export function clear() {
+  SE=null; setupDirty=false; pubArmed=false; pubNote=""; $("#setupMsg").textContent="";
+}
+export { renderSetup as render, renderPublish, setupDirty as dirty };

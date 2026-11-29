@@ -66,9 +66,35 @@ export async function adminWholesalePage<T>(env: Env, kind: ListKind, query = ne
 
 export async function adminWholesaleStats(env: Env) {
   const [orders, pending, statuses] = await Promise.all([
-    env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN json_extract(data, '$.status') IN ('New', 'Preparing', 'Ready') THEN 1 ELSE 0 END), 0) AS openOrders, COALESCE(SUM(CASE WHEN json_extract(data, '$.status') IN ('New', 'Preparing') THEN 1 ELSE 0 END), 0) AS toPrepare, COALESCE(SUM(CASE WHEN json_extract(data, '$.status') = 'Ready' THEN 1 ELSE 0 END), 0) AS ready, COALESCE(SUM(CASE WHEN json_extract(data, '$.status') IN ('New', 'Preparing') THEN json_extract(data, '$.grams') ELSE 0 END), 0) AS gramsToPrepare FROM wholesale_preview WHERE kind = 'order' AND json_extract(data, '$.preview') = 0 AND json_extract(data, '$.deletedAt') IS NULL").first<{ openOrders: number; gramsToPrepare: number; toPrepare: number; ready: number }>(),
+    env.DB.prepare(`SELECT COALESCE(SUM(orders), 0) AS openOrders,
+      COALESCE(SUM(CASE WHEN status IN ('New','Preparing') THEN orders END), 0) AS toPrepare,
+      COALESCE(SUM(CASE WHEN status='Ready' THEN orders END), 0) AS ready,
+      COALESCE(SUM(CASE WHEN status IN ('New','Preparing') THEN grams END), 0) AS gramsToPrepare
+      FROM reporting_order_totals`).first<{ openOrders: number; gramsToPrepare: number; toPrepare: number; ready: number }>(),
     env.DB.prepare("SELECT COUNT(*) AS n FROM wholesale_accounts WHERE approval_status = 'pending'").first<{ n: number }>(),
     env.DB.prepare("SELECT json_extract(data, '$.status') AS status, COUNT(*) AS n FROM wholesale_preview WHERE kind = 'order' AND json_extract(data, '$.deletedAt') IS NULL GROUP BY json_extract(data, '$.status')").all<{ status: string; n: number }>(),
   ]);
   return { statusCounts: Object.fromEntries(statuses.results.map(row => [row.status, row.n])), openOrders: orders?.openOrders || 0, toPrepare: orders?.toPrepare || 0, ready: orders?.ready || 0, gramsToPrepare: orders?.gramsToPrepare || 0, pendingAccounts: pending?.n || 0 };
+}
+
+export async function adminStandingIssues(env: Env) {
+  const rows = await env.DB.prepare(`SELECT id, json_extract(data,'$.business') AS business, COUNT(*) OVER() AS count
+    FROM wholesale_preview WHERE kind='order' AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL
+      AND json_extract(data,'$.standingIssue') IS NOT NULL AND json_extract(data,'$.status') IN ('Dispatched','Cancelled')
+    ORDER BY updated_at DESC LIMIT 20`).all<{ id: string; business: string; count: number }>();
+  return rows.results;
+}
+
+export async function adminOrderReferences(env: Env, orders: { customerId: string | null; lines: { productId: string }[] }[]) {
+  const customerIds = [...new Set(orders.map(order => order.customerId).filter(Boolean))];
+  const productIds = [...new Set(orders.flatMap(order => (order.lines || []).map(line => line.productId)).filter(Boolean))];
+  // One bind per list keeps a full page within D1's parameter limit.
+  const [customers, colours] = await Promise.all([
+    customerIds.length ? env.DB.prepare(`SELECT id, json_extract(data,'$.business') AS business FROM wholesale_preview
+      WHERE kind='customer' AND id IN (SELECT value FROM json_each(?))`).bind(JSON.stringify(customerIds)).all<{ id: string; business: string }>() : null,
+    productIds.length ? env.DB.prepare(`SELECT id, json_extract(data,'$.product.colours') AS colours, json_extract(data,'$.product.colourStyle') AS colourStyle
+      FROM wholesale_preview WHERE kind='catalogue' AND id IN (SELECT value FROM json_each(?)) AND json_array_length(data,'$.product.colours') > 0`)
+      .bind(JSON.stringify(productIds)).all<{ id: string; colours: string; colourStyle: string | null }>() : null,
+  ]);
+  return { customers: customers?.results || [], productColours: (colours?.results || []).map(row => ({ ...row, colours: JSON.parse(row.colours) })) };
 }

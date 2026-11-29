@@ -15,12 +15,24 @@
 <link rel="icon" type="image/png" href="/icon-192.png">
 <link rel="manifest" href="/manifest.webmanifest">
 <script src="/errors.js"></script>
-<script src="/shared/focus.js" defer></script>
 <link rel="stylesheet" href="/app.css">
 <link rel="stylesheet" href="/theme.css">
 <link rel="stylesheet" href="/ui.css">
 <link rel="stylesheet" href="/shared/staff-navigation.css">
 <style>:root{box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}body{margin:0}img{max-width:100%}[hidden]:not([hidden=until-found i]){display:none!important}</style>
+<script defer src="/shared/core.js" fetchpriority="high"></script>
+<script defer src="/claude-shim.js" fetchpriority="high"></script>
+<script defer src="/shared/focus.js"></script>
+<script defer src="/shared/staff-navigation.js"></script>
+<script defer src="/pinpad.js"></script>
+<script defer src="/diary/core.js"></script>
+<script defer src="/diary/today.js"></script>
+<script defer src="/diary/week.js"></script>
+<script defer src="/diary/records.js"></script>
+<script defer src="/diary/maintenance.js"></script>
+<script defer src="/diary/management.js"></script>
+<script defer src="/diary/shell.js"></script>
+<script defer src="/diary/start.js"></script>
 </head>
 <body class="staff-app">
 <header class="appbar" id="appbar">
@@ -532,21 +544,5 @@
 </main>
 <div class="toast" id="toast" role="status" hidden></div>
 
-<script src="/shared/core.js"></script>
-<script src="/shared/staff-navigation.js"></script>
-<script src="/claude-shim.js"></script>
-<script src="/pinpad.js"></script>
-<script src="/pdf.js"></script>
-<script src="/diary/core.js"></script>
-<script src="/diary/today.js"></script>
-<script src="/diary/week.js"></script>
-<script src="/diary/records.js"></script>
-<script src="/diary/maintenance.js"></script>
-<script src="/diary/management.js"></script>
-<script src="/diary/allergens.js"></script>
-<script src="/diary/reports.js"></script>
-<script src="/diary/shell.js"></script>
-<script src="/diary/setup.js"></script>
-<script src="/diary/start.js"></script>
 </body>
 </html>

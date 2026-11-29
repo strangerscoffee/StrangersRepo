@@ -1,6 +1,6 @@
 import { selectInvoiceView, selectWholesaleSection } from './admin-workspace-helpers.mjs';
 import{test,before,after}from'node:test';import assert from'node:assert/strict';import{createRequire}from'node:module';import{mkdir}from'node:fs/promises';
-import{startServer,SETUP_CODE}from'./harness.mjs';import{seedOverview}from'./admin-overview-fixture.mjs';
+import{startServer,SETUP_CODE}from'./harness.mjs';import{quoted,seedOverview}from'./admin-overview-fixture.mjs';
 const{chromium}=createRequire(import.meta.url)('playwright');let srv,browser,admin;
 before(async()=>{srv=await startServer();const r=await fetch(srv.base+'/api/auth/setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Overview Admin',username:'overview.admin',password:'admin-pass-123',code:SETUP_CODE})});assert.equal(r.status,200);admin=r.headers.getSetCookie().find(s=>/^sfbb_session=[\w-]/.test(s)).split(';')[0];await seedOverview(srv,admin,{history:210});browser=await chromium.launch(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{});});
 after(async()=>{await browser?.close();await srv?.stop();});
@@ -227,4 +227,64 @@ test("Activity search keeps the selected text and an open report through a redra
   assert.deepEqual(await search.evaluate(input=>[input===document.activeElement,input.selectionStart,input.selectionEnd]),[true,1,4]);
   assert.deepEqual(errors,[]);
  } finally { await ctx.close(); }
+});
+
+test("Orders opens the selected queue directly and appends the next cursor without rereading page one", async () => {
+  const {ctx, page} = await open(1440, "light");
+  const reads = [];
+  page.on("request", request => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/admin/wholesale" || url.pathname === "/api/admin/wholesale/orders") reads.push(url);
+  });
+  try {
+    await page.locator("#sideNav [data-go=wholesale]").click();
+    await page.getByRole("heading", {name:"Wholesale orders", exact:true}).waitFor();
+    assert.equal(reads.length, 1);
+    assert.equal(reads[0].pathname, "/api/admin/wholesale/orders");
+    assert.equal(reads[0].searchParams.get("workspace"), "1");
+    assert.equal(reads[0].searchParams.get("status"), "open");
+    await page.locator('[data-act="wh-status"][data-id="Dispatched"]').click();
+    await page.waitForFunction(() => document.querySelectorAll("[data-order-entry]").length === 200);
+    const firstRows = await page.locator("[data-order-entry]").evaluateAll(rows => rows.map(row => row.dataset.orderEntry));
+    await page.getByRole("button", {name:"Load more orders"}).click();
+    await page.waitForFunction(() => document.querySelectorAll("[data-order-entry]").length === 210);
+    assert.equal(reads.length, 3);
+    assert.ok(reads.every(url => url.pathname === "/api/admin/wholesale/orders" && url.searchParams.get("workspace") === "1"));
+    assert.equal(reads[1].searchParams.has("cursor"), false);
+    assert.equal(reads[2].searchParams.get("status"), "Dispatched");
+    assert.ok(reads[2].searchParams.get("cursor"));
+    assert.deepEqual(await page.locator("[data-order-entry]").evaluateAll(rows => rows.slice(0, 200).map(row => row.dataset.orderEntry)), firstRows);
+  } finally { await ctx.close(); }
+});
+
+
+test("A preview order can be linked to a customer outside the loaded queue without loading the full workspace", async () => {
+  const id = "WS-" + "D".repeat(32), customerId = crypto.randomUUID();
+  const [original] = srv.sql(`SELECT data,version,updated_at FROM wholesale_preview WHERE kind='order' AND id=${quoted(id)}`);
+  const business = "Separate preview customer";
+  const record = JSON.stringify({ business, contact: "Jess", email: "jess@example.invalid", status: "Active" });
+  srv.sql(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('customer',${quoted(customerId)},${quoted(record)},1,${Date.now()})`);
+  const {ctx, page} = await open(393, "light");
+  const reads = [];
+  page.on("request", request => {
+    if (request.method() === "GET") reads.push(new URL(request.url()).pathname);
+  });
+  try {
+    await page.locator("#tabBar [data-go=wholesale]").click();
+    await page.locator("#wq").fill(id);
+    const order = page.locator('[data-act="wh-order"][data-id="' + id + '"]');
+    await page.waitForFunction(() => document.querySelectorAll('[data-act="wh-order"]').length === 1);
+    assert.equal(reads.includes("/api/admin/wholesale/customers/names"), false);
+    await order.click();
+    await page.locator("#wCustomer").selectOption({label: business});
+    await page.locator('#sheet button[type="submit"]').click();
+    await page.locator("#scrim").waitFor({state: "hidden"});
+    assert.equal(srv.sql(`SELECT json_extract(data, '$.customerId') AS customerId FROM wholesale_preview WHERE kind='order' AND id=${quoted(id)}`)[0].customerId, customerId);
+    assert.equal(reads.filter(path => path === "/api/admin/wholesale/customers/names").length, 1);
+    assert.equal(reads.includes("/api/admin/wholesale"), false);
+  } finally {
+    await ctx.close();
+    srv.sql(`UPDATE wholesale_preview SET data=${quoted(original.data)},version=${original.version},updated_at=${original.updated_at} WHERE kind='order' AND id=${quoted(id)}`);
+    srv.sql(`DELETE FROM wholesale_preview WHERE kind='customer' AND id=${quoted(customerId)}`);
+  }
 });

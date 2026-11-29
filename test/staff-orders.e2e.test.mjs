@@ -160,3 +160,124 @@ test('an older authorized response cannot restore orders after access is revoked
   await page.waitForTimeout(100);assert.equal(await page.locator('[data-order-id]').count(),0);assert.equal(await page.locator('#ordersContent').isVisible(),false);
  }finally{release?.();await context.close()}
 });
+
+function addFirstQueueOrder(){
+ const id='WS-'+crypto.randomUUID().replaceAll('-','').toUpperCase();
+ srv.sql(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
+   SELECT kind,'${id}',json_set(data,'$.business','First order for the preparation queue'),1,updated_at+100000
+   FROM wholesale_preview WHERE kind='order' AND id='${sourceOrder.id}'`);
+ return {id,remove:()=>srv.sql(`DELETE FROM wholesale_preview WHERE kind='order' AND id='${id}'`)};
+}
+
+test('staff Orders reads the active section only and downloads a parcel feature only when opened', {timeout:60000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
+ const reads=[],assets=[],first=addFirstQueueOrder();
+ page.on('request',request=>{
+  const url=new URL(request.url());
+  if(url.pathname.startsWith('/api/staff-orders/'))reads.push(url);
+  if(/\/(?:shipping|dispatch-queue|wholesale-boxes)\.(?:js|css)$/.test(url.pathname))assets.push(url.pathname);
+ });
+ try{
+  await page.goto(srv.base+'/orders');
+  await page.locator('[data-order-id]').first().waitFor();
+  assert.deepEqual(reads.map(url=>url.pathname),['/api/staff-orders/orders']);
+  assert.equal(reads[0].searchParams.get('view'),'queue');
+  assert.equal(reads[0].searchParams.get('detail'),'first');
+  assert.deepEqual(assets,[]);
+  assert.equal(await page.locator('[data-order-id]').first().getAttribute('data-order-id'),first.id);
+  await page.locator('[data-order-id]').first().click();
+  await page.locator('#editNote').waitFor();
+  assert.equal(reads.length,1,'the first order is immediately available');
+  await page.locator('#doneOrder').click();
+  await page.locator(`[data-order-id="${sourceOrder.id}"]`).click();
+  await page.locator('#editNote').waitFor();
+  assert.deepEqual(reads.slice(1).map(url=>url.pathname),['/api/staff-orders/orders/'+sourceOrder.id]);
+  assert.deepEqual(assets,[]);
+  for(const [view,pathname,ready] of [['customers','customers','#customerList .customer-row'],['tabs','tabs','#tabList[aria-busy=false]'],['dispatch','dispatch-queue','#dispatchView .dq:not([aria-busy])']]){
+   reads.length=0;
+   await page.goto(srv.base+'/orders#'+view);
+   await page.locator(ready).first().waitFor();
+   assert.deepEqual(reads.map(url=>url.pathname),['/api/staff-orders/'+pathname],view);
+  }
+  assert.deepEqual(assets.map(path=>path.split('/').pop()).sort(),['dispatch-queue.css','dispatch-queue.js']);
+ }finally{await context.close();first.remove();}
+});
+
+test('a pending staff order detail cannot open after the signed-in account changes', {timeout:60000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
+ const received=Promise.withResolvers(),release=Promise.withResolvers(),delivered=Promise.withResolvers(),first=addFirstQueueOrder();
+ try{
+  await page.goto(srv.base+'/orders');
+  await page.route('**/api/staff-orders/orders/'+sourceOrder.id,async route=>{
+   const response=await route.fetch(),data=await response.json();
+   received.resolve(data.order.customerNote);
+   await release.promise;await route.fulfill({response});delivered.resolve();
+  });
+  await page.locator(`[data-order-id="${sourceOrder.id}"]`).click();
+  assert.equal(await received.promise,'Use the side entrance.');
+  await page.route('**/orders',route=>route.request().isNavigationRequest()?route.abort('aborted'):route.continue());
+  const [name,value]=ADMIN.split('=');await context.addCookies([{name,value,url:srv.base}]);
+  await page.evaluate(()=>{dispatchEvent(new Event('blur'));dispatchEvent(new Event('focus'));});
+  await page.waitForFunction(()=>document.documentElement.hasAttribute('data-sc-session-locked')&&!document.querySelector('[data-order-id]'));
+  release.resolve();await delivered.promise;
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('#orderDialog').evaluate(dialog=>dialog.open),false);
+  assert.equal(await page.locator('#orderDetail').textContent(),'');
+ }finally{release.resolve();await context.close();first.remove();}
+});
+
+test('a failed dispatch recheck clears the queue and keeps it locked until a granted retry', {timeout:60000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
+ try{
+  await page.goto(srv.base+'/orders#dispatch');
+  const queue=page.getByRole('region',{name:'Dispatch queue'});
+  await queue.waitFor();
+  await page.waitForFunction(()=>!document.documentElement.hasAttribute('data-orders-locked')&&!document.querySelector('#ordersContent').hidden);
+  await page.route('**/api/staff-orders/dispatch-queue?*',route=>route.fulfill({status:503,json:{message:'Unavailable'}}));
+  await page.evaluate(()=>{dispatchEvent(new Event('blur'));dispatchEvent(new Event('focus'));});
+  await page.locator('#accessStatus').filter({hasText:'Dispatch could not be verified'}).waitFor();
+  assert.equal(await page.locator('[data-queue-order]').count(),0);
+  assert.equal(await page.evaluate(()=>document.documentElement.hasAttribute('data-orders-locked')),true);
+  await page.unroute('**/api/staff-orders/dispatch-queue?*');
+  await page.getByRole('button',{name:'Try again'}).click();
+  await queue.waitFor();
+  await page.waitForFunction(()=>!document.documentElement.hasAttribute('data-orders-locked'));
+ }finally{await context.close();}
+});
+
+test('a delayed second order does not displace a newer New order dialog', {timeout:60000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
+ const first=addFirstQueueOrder(),received=Promise.withResolvers(),release=Promise.withResolvers(),delivered=Promise.withResolvers();
+ try{
+  await page.goto(srv.base+'/orders');
+  await page.route('**/api/staff-orders/orders/'+sourceOrder.id,async route=>{
+   const response=await route.fetch();received.resolve();await release.promise;await route.fulfill({response});delivered.resolve();
+  });
+  await page.locator(`[data-order-id="${sourceOrder.id}"]`).click();await received.promise;
+  await page.locator('#newOrder').click();await page.locator('#newOrderDialog[open]').waitFor();
+  release.resolve();await delivered.promise;
+  await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+  assert.equal(await page.locator('#orderDialog').evaluate(dialog=>dialog.open),false);
+  assert.equal(await page.locator('#newOrderDialog').evaluate(dialog=>dialog.open),true);
+ }finally{release.resolve();await context.close();first.remove();}
+});
+
+test('the staff customer directory keeps keyboard focus across its periodic refresh', {timeout:40000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
+ try{
+  await page.goto(srv.base+'/orders#customers');
+  const row=page.locator('#customerList [data-customer-id]').first();
+  await row.focus();
+  const id=await row.getAttribute('data-customer-id'),original=await row.elementHandle();
+  await page.waitForResponse(response=>new URL(response.url()).pathname==='/api/staff-orders/customers');
+  await page.waitForFunction(element=>!element.isConnected,original);
+  assert.equal(await page.evaluate(()=>document.activeElement.dataset.customerId),id);
+  await page.keyboard.press('Enter');
+  await page.locator('#customerDialog[open]').waitFor();
+ }finally{await context.close();}
+});

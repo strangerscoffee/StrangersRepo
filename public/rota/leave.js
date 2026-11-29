@@ -1,5 +1,5 @@
 // Holiday dashboard. Private state lives only in memory and is cleared with the shared session guard.
-window.SCLeave = function createLeaveUI(c) {
+export default function createLeaveUI(c) {
     const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday } = c;
     const storedReviewView = () => { try { return localStorage.getItem('sc.rota.reviewView'); } catch (e) { return null; } };
     let reviewView = (() => { try { return localStorage.getItem('sc.rota.reviewView') === 'calendar' ? 'calendar' : 'list'; } catch (e) { return 'list'; } })();
@@ -28,15 +28,15 @@ window.SCLeave = function createLeaveUI(c) {
         }));
     }
     function clear() { generation++; month = ''; year = ''; yearPicked = false; employee = ''; who = 'all'; earlier = false; }
-    async function dashboard() {
+    async function dashboard(_args, isCurrent) {
         const token = generation;
-        const data = await get('/api/rota/leave/dashboard');
-        if (token !== generation)
-            return [];
         month = month || londonToday().slice(0, 7) + '-01';
         const start = monday(month), last = addDays(start, 55);
-        const calendar = await get(`/api/rota/leave/calendar?from=${start}&to=${last}`);
-        if (token !== generation)
+        const [data, calendar] = await Promise.all([
+            get('/api/rota/leave/dashboard'),
+            get(`/api/rota/leave/calendar?from=${start}&to=${last}`),
+        ]);
+        if (token !== generation || !isCurrent())
             return [];
         const current = data.balances.find(b => b.from <= londonToday() && b.to >= londonToday());
         const b = yearPicked ? data.balances.find(b => b.from === year) || current : current;
@@ -785,4 +785,4 @@ window.SCLeave = function createLeaveUI(c) {
             el('div', { class: 'sfoot' }, ghost('Check new dates', check), save)), { left: cancelLink(), trigger });
     }
     return { dashboard, admin, request, clear, review };
-};
+}

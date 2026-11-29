@@ -26,28 +26,39 @@ export async function holidayStatus(env: Env, today = londonToday(), only?: stri
     const row = rows.results.find((r) => r.user_id === p.id);
     if (!row) continue;
     const b = balance(row, days.results.filter((d) => d.user_id === p.id), today);
-    const left = Math.max(0, b.available), takenOrPlanned = Math.max(0, b.total - b.available);
     const sent = notices.results.filter((n) => n.user_id === p.id && n.year_from === row.from_day);
-    const d = stageDates(row.to_day);
-    const reminders = sent.filter((n) => { try { return !JSON.parse(n.data).passed; } catch { return true; } })
-      .map((n) => ({ stage: n.stage, label: STAGE_TEXT[n.stage as Stage] ?? n.stage, at: n.at, ...(JSON.parse(n.data || "{}") as { left?: number; emailed?: string }) }))
-      .sort((a, b) => a.at - b.at);
-    const next = (["half", "three", "two", "final"] as const).find((s) => d[s] > today);
-    out.push({
-      userId: p.id, name: p.name, year: { from: row.from_day, to: row.to_day }, total: b.total, used: b.used, booked: b.booked, pending: b.pending,
-      reserved: b.bankHolidayReserved, left, takenOrPlanned, deadline: row.to_day, cutoff: cutoffDate(row.to_day, left),
-      risk: riskOf(today, { from: row.from_day, to: row.to_day, total: b.total, takenOrPlanned, left }), reminders,
-      nextReminder: left > 0 && next ? { stage: next, label: STAGE_TEXT[next], on: d[next] } : null, sentStages: new Set(sent.map((n) => n.stage)),
-    });
+    out.push(statusForBalance(p, b, sent, today));
   }
   return out;
 }
 
-/** What a person sees about their own year on Holidays (no other person's data). */
-export async function ownHolidayStatus(env: Env, userId: string) {
-  const s = (await holidayStatus(env, londonToday(), userId))[0];
-  if (!s) return null;
-  const { sentStages, ...rest } = s;
+type ReminderNotice = { stage: string; at: number; data: string };
+
+function statusForBalance(p: { id: string; name: string }, b: ReturnType<typeof balance>, sent: ReminderNotice[], today: string) {
+  const left = Math.max(0, b.available), takenOrPlanned = Math.max(0, b.total - b.available);
+  const d = stageDates(b.to);
+  const reminders = sent.filter((n) => { try { return !JSON.parse(n.data).passed; } catch { return true; } })
+    .map((n) => ({ stage: n.stage, label: STAGE_TEXT[n.stage as Stage] ?? n.stage, at: n.at, ...(JSON.parse(n.data || "{}") as { left?: number; emailed?: string }) }))
+    .sort((a, b) => a.at - b.at);
+  const next = (["half", "three", "two", "final"] as const).find((s) => d[s] > today);
+  return {
+    userId: p.id, name: p.name, year: { from: b.from, to: b.to }, total: b.total, used: b.used, booked: b.booked, pending: b.pending,
+    reserved: b.bankHolidayReserved, left, takenOrPlanned, deadline: b.to, cutoff: cutoffDate(b.to, left),
+    risk: riskOf(today, { from: b.from, to: b.to, total: b.total, takenOrPlanned, left }), reminders,
+    nextReminder: left > 0 && next ? { stage: next, label: STAGE_TEXT[next], on: d[next] } : null, sentStages: new Set(sent.map((n) => n.stage)),
+  };
+}
+
+/** Use the dashboard's own balance. Only the person's name and reminders for this year are still needed. */
+export async function ownHolidayStatus(env: Env, userId: string, current: ReturnType<typeof balance> | undefined, today: string) {
+  if (!current) return null;
+  type NoticeRow = { name: string } & (ReminderNotice | { stage: null; at: null; data: null });
+  const { results } = await env.DB.prepare(`SELECT u.name, n.stage, n.at, n.data FROM users u
+    LEFT JOIN rota_leave_notices n ON n.user_id = u.id AND n.year_from = ?
+    WHERE u.id = ? AND u.active = 1`).bind(current.from, userId).all<NoticeRow>();
+  if (!results.length) return null;
+  const sent = results.filter((row): row is { name: string } & ReminderNotice => row.stage !== null);
+  const { sentStages, ...rest } = statusForBalance({ id: userId, name: results[0].name }, current, sent, today);
   return rest;
 }
 

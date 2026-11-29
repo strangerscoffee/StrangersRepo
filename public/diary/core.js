@@ -329,6 +329,11 @@ async function resolveNames(ids){
 resolveNames.asked=new Set();
 const nameOf=id=>id===S.me?"you":(S.names[id]||(String(id||"").startsWith("web:")?String(id).slice(4):"a team member"));
 
+const fullName=id=>id&&id===S.me?(S.myName||"you"):nameOf(id);
+const algSectionsOn=(s,site)=>{s=s||S.settings;return s.allergenSections!=null?!!s.allergenSections:(site||S.site)==="cafe"};
+const normT=t=>String(t||"").trim().toLowerCase().replace(/\s+/g," ");
+function storable(s){const o={...s};delete o.fresh;return o}
+
 /* ---------- checklist helper ---------- */
 function checklist(box,checks,items,prefix,onToggle){
   const ctx=JSON.stringify([S.site,prefix==="wk"?S.week:S.date,checks.map(c=>[c.id,c.t])]);
@@ -375,12 +380,12 @@ const FORMS={
   cleaning:{panel:"#kFormPanel",add:"Add job",reset:()=>editTask("cleaning",null)},
   fire:{panel:"#fFormPanel",add:"Add check",reset:()=>editTask("fire",null)},
   accidents:{panel:"#aFormPanel",add:"Record an accident",reset:()=>editAccident(null)},
-  allergens:{panel:"#algFormPanel",add:"Add item",reset:()=>{algNewKind="drink";editAlg(null)}},
+  allergens:{panel:"#algFormPanel",add:"Add item",reset:()=>diaryFeatures.allergens.newItem()},
   suppliers:{panel:"#sFormPanel",add:"Add supplier",reset:()=>editSupplier(null)},
   contacts:{panel:"#cFormPanel",add:"Add contact",reset:()=>editContact(null)},
   // Staff and managers fill in their own linked training record; admins manage the team's records.
   staff:{panel:"#tFormPanel",get add(){return S.role!=="admin"?"My training record":"Add person"},reset:()=>editStaff(S.role!=="admin"?myStaff():null)},
-  maintenance:{panel:"#mFormPanel",add:"Report a job",reset:()=>editMaint(null)}};
+  maintenance:{panel:"#mFormPanel",add:"Report a job",reset:()=>diaryFeatures.maintenance.clear()}};
 const formOpen={};
 const diaryScroll=()=>matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth";
 function setForm(tab,open){
@@ -396,9 +401,9 @@ function setForm(tab,open){
 }
 // Things the Add button can start in sections without an add form: one action, or a short menu.
 const ADD_ACTIONS={
-  plans:()=>S.plan?null:["Add",[["New HACCP plan","plans",()=>newPlan("haccp")],["New risk assessment","review",()=>newPlan("risk")]]],
-  onboarding:()=>S.onb||S.role!=="admin"?null:["Add",[["New induction checklist","onboarding",()=>newOnb(true)],["New blank document","doc",()=>newOnb(false)]]],
-  eho:()=>S.insp||!inspSorted().length?null:["Add",[["Add inspection","eho",manualInsp]]]};
+  plans:()=>S.plan?null:["Add",[["New HACCP plan","plans",()=>diaryFeatures.plans?.create("haccp")],["New risk assessment","review",()=>diaryFeatures.plans?.create("risk")]]],
+  onboarding:()=>S.onb||S.role!=="admin"?null:["Add",[["New induction checklist","onboarding",()=>diaryFeatures.onboarding?.create(true)],["New blank document","doc",()=>diaryFeatures.onboarding?.create(false)]]],
+  eho:()=>S.insp||!inspSorted().length?null:["Add",[["Add inspection","eho",()=>diaryFeatures.eho?.create()]]]};
 function renderAddBtn(){
   const b=$("#addBtn");if(!b)return;
   const f=FORMS[S.tab],a=ADD_ACTIONS[S.tab]&&ADD_ACTIONS[S.tab]();

@@ -1,0 +1,66 @@
+/* Day view timeline */
+.timeline{gap:10px!important;overflow:hidden}
+.tl-axis{position:relative;height:18px;margin-left:84px;font-size:12px;color:var(--muted)}
+.tl-axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
+.tl-row{display:grid;grid-template-columns:76px 1fr;gap:8px;align-items:center;min-height:44px}
+.tl-who{display:grid;min-width:0}
+.tl-name{font-weight:650;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.tl-time{font-size:11px;line-height:1.2;color:var(--muted);font-variant-numeric:tabular-nums}
+.tl-track{position:relative;height:44px;background:repeating-linear-gradient(90deg,transparent 0 calc(100%/12 - 1px),var(--line) calc(100%/12 - 1px) calc(100%/12))}
+.tl-add{display:block;width:100%;border:1.5px dashed var(--line);border-radius:12px;background:none;cursor:copy}
+.tl-hit{position:absolute;inset:0;border:0;border-radius:10px;padding:0;background:none;cursor:pointer}
+.tl-hit:hover{background:var(--sunk)}
+.tl-bar{position:absolute;top:2px;bottom:2px;display:flex;align-items:center;padding:0 8px;border-radius:10px;border:0;font:inherit;font-size:13px;font-weight:650;
+  white-space:nowrap;overflow:hidden;text-overflow:ellipsis;cursor:pointer;background:var(--ok-bg);color:var(--ok);box-sizing:border-box}
+.tl-bar.open{background:var(--bad-bg);color:var(--bad);border:1.5px dashed var(--bad)}
+.tl-bar.clash{background:var(--warn-bg);color:var(--warn);border:2px solid var(--warn)}
+.tl-bar.ot{box-shadow:inset 0 0 0 2px var(--ot)}
+.tl-bar.amended{background:color-mix(in srgb,var(--ok-bg) 100%,var(--surface))}
+.tl-bar-label{min-width:0;overflow:hidden;text-overflow:ellipsis}
+@media (max-width:600px){
+  .tl-bar-label{display:none}
+}
+.tl-plan{position:absolute;top:2px;bottom:2px;border:1.5px dashed var(--muted);border-radius:10px;box-sizing:border-box;opacity:.7}
+.tl-bar.ghost{background:repeating-linear-gradient(135deg,var(--bad-bg) 0 6px,transparent 6px 12px);border:1.5px dashed var(--bad);color:var(--bad);cursor:default;opacity:.9}
+.tl-bars{position:relative;height:64px}
+.tl-h{position:absolute;bottom:0;background:color-mix(in srgb,var(--accent) 35%,transparent);border-right:2px solid var(--surface);box-sizing:border-box;display:flex;justify-content:center}
+.tl-h.low{background:color-mix(in srgb,var(--bad) 55%,transparent)}
+.tl-h i{font-style:normal;font-size:11px;font-weight:700;color:var(--fg);margin-top:2px}
+.alert.rp.error{background:color-mix(in srgb,var(--bad-bg) 85%,var(--glass))}
+.alert.rp.error .ic{color:var(--bad)}
+/* Amending a shift on the day: start and finish sliders per person */
+.amrow{display:grid!important;gap:10px;align-items:stretch}
+.amhead{display:flex;align-items:center;gap:10px;min-width:0}
+.amhead .t{display:grid;flex:1;min-width:0}.amhead .t .s{font-size:13px;color:var(--muted)}
+.amsum{font-size:14px;font-weight:650;font-variant-numeric:tabular-nums;color:var(--muted);text-align:right}
+.amsum.up{color:var(--ot)}.amsum.down{color:var(--warn)}
+.amslide{display:grid;grid-template-columns:72px 1fr 52px;gap:10px;align-items:center;font-size:14px;color:var(--muted);font-weight:600}
+.amslide input[type=range]{width:100%;min-width:0;height:32px;accent-color:var(--accent);margin:0}
+.amslide output{font-variant-numeric:tabular-nums;font-weight:700;color:var(--fg);font-size:16px;text-align:right}
+.amfoot{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.amfoot>input[type=text]{flex:1 1 200px;min-height:40px;font-size:16px;min-width:0;box-sizing:border-box}
+.amquick{display:flex;flex-wrap:wrap;gap:6px;flex-basis:100%}
+.amquick .fchip{height:32px;font-size:13px}
+.amfoot .row{margin-left:auto;gap:8px}
+.amendbox .list{overflow:visible}
+/* Before you publish: grouped problems, each with its fix */
+.probs{border-radius:20px;padding:4px 6px 4px 14px;display:grid}
+.probs summary{list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-height:48px;cursor:pointer;font-weight:650;padding-right:8px}
+.probs summary::-webkit-details-marker{display:none}
+.probs summary .chev{margin-left:auto;color:var(--muted);display:inline-flex;transition:transform .2s}
+.probs[open] summary .chev{transform:rotate(90deg)}
+.counts{display:flex;gap:6px;flex-wrap:wrap}
+.cnt{font-size:12.5px;font-weight:700;border-radius:99px;padding:2px 9px}
+.cnt.bad{background:var(--bad-bg);color:var(--bad)}.cnt.warn{background:var(--warn-bg);color:var(--warn)}.cnt.info{background:var(--sunk);color:var(--muted)}
+.pgroups{display:grid;gap:8px;padding:2px 8px 12px 0}
+@media (min-width:900px){.pgroups{grid-template-columns:repeat(2,minmax(0,1fr))}}
+.prob{display:flex;align-items:center;gap:10px;min-height:52px;padding:8px 10px 8px 14px;border-radius:14px;background:var(--surface);border:1px solid var(--line);box-shadow:inset 3px 0 0 var(--sev,var(--muted))}
+.prob.bad{--sev:var(--bad)}.prob.warn{--sev:var(--warn)}.prob.info{--sev:var(--muted)}
+.prob .tx{flex:1;min-width:0;font-size:14.5px;font-weight:550}
+.prob .tx span{display:block;font-size:13px;color:var(--muted);font-weight:500}
+.prob .btn{flex:none}
+/* Publish sheet: email the people on it */
+.pubemail{display:flex;gap:12px;align-items:flex-start;padding:12px 0;cursor:pointer}
+.pubemail input{width:20px;height:20px;margin:2px 0 0;flex:none;accent-color:var(--accent)}
+.pubemail .t{display:grid;gap:2px}
+.pubemail .s{font-size:13.5px;color:var(--muted)}

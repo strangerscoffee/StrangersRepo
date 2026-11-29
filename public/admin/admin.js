@@ -46,7 +46,6 @@
     tune: '<path d="M4 6h9m4 0h3M4 12h3m4 0h9M4 18h9m4 0h3"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>',
     copy: '<rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>',
   };
-  Object.assign(P, window.SCWholesalePreparation?.iconPaths);
   const svg = (k) => raw(`<svg class="i" viewBox="0 0 24 24" aria-hidden="true">${P[k]}</svg>`);
   document.querySelectorAll("[data-icon]").forEach((e) => { e.innerHTML = svg(e.dataset.icon)[RAW]; });
 
@@ -216,13 +215,13 @@
     const sideButton = ([id, title, icon]) => {
       if (id !== "wholesale") return html`<button class="nav" type="button" data-go="${id}" aria-current="${S.page === id ? "page" : "false"}">${svg(icon)}${title}${id === "security" ? badge() : ""}</button>`;
       const current = S.page === "wholesale";
-      if (!wholesale) return html`<button class="nav" type="button" data-go="wholesale" aria-current="${current ? "page" : "false"}">${svg(icon)}${title}</button>`;
+      if (initializedSections.has("wholesale") && !wholesale) return html`<button class="nav" type="button" data-go="wholesale" aria-current="${current ? "page" : "false"}">${svg(icon)}${title}</button>`;
       return html`<div class="nav-wholesale">
         <div class="nav-wholesale-heading ${current ? "is-current" : ""}">
           <button class="nav" type="button" data-go="wholesale" aria-current="${current && !wholesaleExpanded ? "page" : "false"}">${svg(icon)}${title}</button>
           <button class="nav-wholesale-toggle" type="button" data-act="wh-sidebar-toggle" aria-expanded="${wholesaleExpanded}" aria-controls="wholesaleSubnav" aria-label="${wholesaleExpanded ? "Collapse" : "Expand"} Wholesale sections">${svg("chev")}</button>
         </div>
-        <div id="wholesaleSubnav" class="nav-wholesale-subnav" role="group" aria-label="Wholesale sections" ${wholesaleExpanded ? "" : raw("hidden")}>${wholesale?.navigation({ active: current })}</div>
+        <div id="wholesaleSubnav" class="nav-wholesale-subnav" role="group" aria-label="Wholesale sections" ${wholesaleExpanded ? "" : raw("hidden")}>${wholesale?.navigation({ active: current }) || (wholesaleExpanded ? html`<span role="status">Loading sections…</span>` : "")}</div>
       </div>`;
     };
     updateNav($("#sideNav"), html`${NAV_GROUPS.map(([title, items]) => html`<div class="side-group" role="group" aria-label="${title}"><p class="side-label" aria-hidden="true">${title}</p>${items.map(sideButton)}</div>`)}`);
@@ -251,11 +250,11 @@
     consumerTool = "";
   }
   const routeSnapshots = new Map();
-  function routeHash() {
+  function routeHash(wholesaleRoute) {
     if (consumerTool) return "#consumer/" + consumerTool;
     if (S.page !== "wholesale") return "#" + S.page;
-    const section = wholesale?.currentSection() || parseRoute().section || "orders";
-    const view = section === "royal-mail" && wholesale?.currentShippingView();
+    const section = wholesaleRoute?.section || wholesale?.currentSection() || "orders";
+    const view = section === "royal-mail" && (wholesaleRoute?.view || wholesale?.currentShippingView());
     return "#wholesale/" + section + (view && view !== "queue" ? "/" + view : "");
   }
   function saveRoute() {
@@ -270,20 +269,42 @@
     const [page, section, view] = location.hash.slice(1).split("/");
     return { page: PAGE_LABELS.has(page) ? page : "overview", section, view };
   }
+  function startupRoute() {
+    if (new URLSearchParams(location.search).get("quickbooks") === "review") {
+      return { page: "wholesale", section: "invoices", quickbooksReview: true };
+    }
+    return parseRoute();
+  }
+  function preloadRoute({ page, section, view }) {
+    const group = sectionGroups[page];
+    if (group) window.SCAdminAssets.preload(group);
+    const feature = page === "wholesale" && wholesaleFeature(section, view);
+    if (feature) window.SCAdminAssets.preload(feature);
+  }
   async function restoreRoute() {
     if (!S.me) return;
     const { page, section, view } = parseRoute();
     const saved = routeSnapshots.get(history.state?.adminEntry);
     if (saved) {
-      wholesale?.restoreWorkspace(saved.wholesale);
+      if (page !== "wholesale") wholesale?.restoreWorkspace(saved.wholesale);
       Object.assign(S, { open: saved.open, filter: saved.filter, q: saved.q, feed: saved.feed, fq: saved.fq, activityFrom: saved.from, activityTo: saved.to });
-    } else if (page === "wholesale") wholesale?.selectSection(section || "orders");
-    if (page === "wholesale" && section && wholesale?.currentSection() !== section) wholesale?.selectSection(section);
-    if (page === "wholesale" && section === "royal-mail") wholesale?.selectShippingView(view || "queue");
+    }
+    const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", workspace: saved?.wholesale } : undefined;
     closeSheet();
-    await show(page, { fromHistory: true, scroll: saved?.scroll, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined });
+    await show(page, { fromHistory: true, wholesaleRoute, scroll: saved?.scroll, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined });
   }
-  async function show(page, { keepScroll, fromHistory, scroll, focusContent, consumerSection, seoProduct } = {}) {
+  function selectWholesaleRoute(route) {
+    if (route.workspace) wholesale.restoreWorkspace(route.workspace);
+    if (!route.workspace || route.section !== wholesale.currentSection()) wholesale.selectSection(route.section, route.options);
+    if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view);
+    if (route.invoiceQueue) wholesale.openInvoiceQueue(route.invoiceQueue);
+    if (route.roastPlan) wholesale.openRoastPlan?.();
+  }
+  let retryPage;
+  async function show(page, options = {}) {
+    const { keepScroll, fromHistory, scroll, focusContent, consumerSection, seoProduct, wholesaleRoute } = options;
+    const owner = S.me;
+    if (!owner) return false;
     const nextPage = PAGE_LABELS.has(page) ? page : "overview";
     const nextTool = nextPage === "consumer" && ["editor", "products"].includes(consumerSection) ? consumerSection : "";
     if (nextTool && consumerTool === nextTool && $("#consumerToolWorkspace")) return true;
@@ -295,14 +316,14 @@
           if (fromHistory) history.pushState({adminEntry: ++routeEntry}, "", routeHash());
           return false;
         }
+        if (S.me !== owner) return false;
         closeConsumerTool();
       } finally { leavingTool = false; }
     }
     consumerTool = nextTool;
-    if (consumerSection) consumer?.setSection(consumerSection);
     if (nextPage !== S.page) wholesaleExpanded = nextPage === "wholesale";
     S.page = nextPage;
-    const hash = routeHash();
+    const hash = routeHash(wholesaleRoute);
     if (!keepScroll) {
       routeEntry = Math.max(routeEntry, Number(history.state?.adminEntry) || 0);
       const entry = { adminEntry: fromHistory && history.state?.adminEntry ? history.state.adminEntry : ++routeEntry };
@@ -312,10 +333,19 @@
     renderNav();
     document.title = `${PAGE_LABELS.get(S.page)} · Strangers Coffee Admin`;
     const my = ++seq;
+    retryPage = undefined;
     const main = $("#main");
     if (!keepScroll) { main.replaceChildren(SC.skeleton({ label: "Loading " + S.page + "…", rows: 4 })); window.scrollTo(0, 0); }
     main.setAttribute("aria-busy", "true");
     try {
+      if (wholesaleRoute) preloadRoute({ page: nextPage, ...wholesaleRoute });
+      if (!await loadSection(nextPage, () => my === seq && S.me === owner)) return false;
+      if (wholesaleRoute && wholesale) {
+        selectWholesaleRoute(wholesaleRoute);
+        const selectedHash = routeHash();
+        if (location.hash === hash && selectedHash !== hash) history.replaceState(history.state, "", selectedHash);
+      }
+      if (consumerSection) consumer?.setSection(consumerSection);
       const view = nextTool && consumer ? consumer.toolView(nextTool) : await VIEWS[S.page]();
       if (my !== seq) return;
       const openDetails = keepScroll ? [...main.querySelectorAll("details[open][data-preserve-open]")].map(el => el.dataset.preserveOpen) : [];
@@ -335,10 +365,19 @@
       if (scroll != null) window.scrollTo(0, scroll);
       if (focusContent && document.activeElement === document.body) main.focus({ preventScroll: true });
       saveRoute();
+      if (options.quickbooksReview && wholesale?.currentSection() === "invoices") {
+        // The QuickBooks factory reads the callback environment before the query is cleared.
+        const clean = new URL(location.href);
+        for (const key of ["quickbooks", "qbEnvironment", "quickbooksError"]) clean.searchParams.delete(key);
+        history.replaceState(history.state, "", clean);
+        await wholesale.act("wh-invoice-quickbooks");
+      }
     } catch (e) {
-      if (my !== seq) return;
+      if (my !== seq) return false;
+      retryPage = () => show(page, { ...options, fromHistory: true });
       put(main, html`${head("Couldn't load this page", "")}<div class="group glass"><div class="item has-action"><span class="ic warn">${svg("warn")}</span><span class="tx"><span>${e.message}</span></span><span class="end"><button class="btn soft" type="button" data-act="${e.reloadAdmin ? "reload-admin" : "retry-page"}">${e.reloadAdmin ? "Reload Admin" : "Try again"}</button></span></div></div>`);
       if (focusContent && document.activeElement === document.body) main.focus({ preventScroll: true });
+      return false;
     } finally { if (my === seq) main.setAttribute("aria-busy", "false"); }
     return true;
   }
@@ -367,28 +406,61 @@
     try { return factory?.(options); }
     catch (error) { window.SCReportError?.(error.message, error.stack || "", { quiet: true }); }
   };
-  const unavailable = (page) => () => {
+  const unavailable = (page) => {
     throw Object.assign(new Error(PAGE_LABELS.get(page) + " couldn’t start. Reload Admin to try again."), { reloadAdmin: true });
   };
-  const wholesale = install(window.WholesaleAdmin, { install, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange: () => { if (S.me) renderNav(); }, onSectionChange: id => act("wh-tab", id), onShippingViewChange: id => act("wh-royal-mail-view", id) });
-  VIEWS.wholesale = wholesale?.view || unavailable("wholesale");
-  const sickness = install(window.AdminSickness, { api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, links: () => S.links || {} });
-  VIEWS.sickness = sickness?.view || unavailable("sickness");
-  const consumer = install(window.AdminConsumer, { api, html, raw, svg, put, head, openSheet, closeSheet, toast, confirmSheet,
-    openSection(id, seoProduct) {
-      saveRoute();
-      return show("consumer", { consumerSection: id, focusContent: true, seoProduct });
-    },
-  });
-  VIEWS.consumer = consumer?.view || unavailable("consumer");
+  let wholesale, sickness, consumer, overviewUI;
   let cache = {};
-
-  const overviewUI = install(window.AdminOverview, { html, raw, svg, openSheet, getData: () => cache.overview, links: () => S.links });
-  VIEWS.overview = overviewUI ? async () => {
+  const initializedSections = new Set();
+  const sectionGroups = {
+    overview: "overview", wholesale: "wholesale", consumer: "consumer", sickness: "sickness",
+    people: "team", sites: "team", activity: "team", security: "team", data: "team",
+  };
+  const wholesaleSections = new Map([["customers", "wh-customers"], ["invoices", "wh-invoices"], ["insights", "wh-insights"], ["tabs", "wh-tabs"]]);
+  const shippingViews = new Map([["queue", "wh-queue"], ["attention", "wh-attention"], ["checks", "wh-checks"], ["labels", "wh-labels"]]);
+  const wholesaleFeature = (section, view) => section === "royal-mail" ? shippingViews.get(view || "queue") : wholesaleSections.get(section);
+  async function loadSection(page, current) {
+    const group = sectionGroups[page];
+    if (group) await window.SCAdminAssets.load(group);
+    if (!current()) return false;
+    if (initializedSections.has(page)) return true;
+    initializedSections.add(page);
+    if (page === "wholesale") {
+      Object.assign(P, window.SCWholesalePreparation?.iconPaths);
+      wholesale = install(window.WholesaleAdmin, {
+        install, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast,
+        featureForRoute: wholesaleFeature,
+        isActive: () => Boolean(S.me) && S.page === "wholesale",
+        onNavigationChange: () => { if (S.me) renderNav(); },
+        onSectionChange: id => act("wh-tab", id),
+        onShippingViewChange: id => act("wh-royal-mail-view", id),
+      });
+      renderNav();
+    } else if (page === "sickness") {
+      sickness = install(window.AdminSickness, { api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, links: () => S.links || {} });
+    } else if (page === "consumer") {
+      consumer = install(window.AdminConsumer, { api, html, raw, svg, put, head, openSheet, closeSheet, toast, confirmSheet,
+        openSection(id, seoProduct) {
+          saveRoute();
+          return show("consumer", { consumerSection: id, focusContent: true, seoProduct });
+        },
+      });
+    } else if (page === "overview") {
+      overviewUI = install(window.AdminOverview, { html, raw, svg, openSheet, getData: () => cache.overview, links: () => S.links });
+    }
+    return true;
+  }
+  VIEWS.wholesale = () => wholesale ? wholesale.view() : unavailable("wholesale");
+  VIEWS.sickness = () => sickness ? sickness.view() : unavailable("sickness");
+  VIEWS.consumer = () => consumer ? consumer.view() : unavailable("consumer");
+  VIEWS.overview = async () => {
+    if (!overviewUI) unavailable("overview");
+    const owner = S.me;
     const d = await api("GET", "/api/admin/overview");
+    if (S.me !== owner) return;
     cache.overview = d; S.locked = d.stats.people.locked; renderNav();
     return overviewUI.view(d);
-  } : unavailable("overview");
+  };
 
   const workspacePanelHead = (title, description = "", count = "") => html`<header class="team-panel-head"><div><h2>${title}</h2>${description ? html`<p>${description}</p>` : ""}</div>${count ? html`<span class="team-panel-count">${count}</span>` : ""}</header>`;
 
@@ -859,27 +931,36 @@
     catch (e) { toast(e.message); }
   }
 
+  function overviewShortcut(name, id) {
+    if (name === "overview-roast") return { section: "insights", roastPlan: true };
+    if (name !== "overview-wholesale") return;
+    const options = { queue: id, resetStatus: true };
+    if (id === "invoices" || id === "invoice-review") return { section: "invoices", options, invoiceQueue: id === "invoice-review" ? "review" : "overdue" };
+    return { section: "orders", options };
+  }
   async function act(name, id, el) {
     if (name === "overview-site") { overviewUI?.site(id); return; }
-    if (name === "overview-roast") {
+    const shortcut = overviewShortcut(name, id);
+    if (shortcut) {
       saveRoute();
-      wholesale?.selectSection("insights");
-      wholesale?.openRoastPlan?.();
-      await show("wholesale"); return;
-    }
-    if (name === "overview-wholesale") {
-      saveRoute();
-      const invoice = id === "invoices" || id === "invoice-review";
-      wholesale?.selectSection(invoice ? "invoices" : "orders", { queue: id, resetStatus: true });
-      if (invoice) wholesale?.openInvoiceQueue(id === "invoice-review" ? "review" : "overdue");
-      wholesaleExpanded = true; await show("wholesale"); return;
+      await show("wholesale", { wholesaleRoute: shortcut });
+      return;
     }
     if (name.startsWith("sick-")) { await sickness?.act(name, id); return; }
     if (name.startsWith("consumer-")) { await consumer?.act(name, id, el); return; }
     if (name === "wh-sidebar-toggle") {
       wholesaleExpanded = !wholesaleExpanded;
       renderNav();
-      if (wholesaleExpanded) SC.reveal($("#wholesaleSubnav"), { offset: -4 });
+      if (wholesaleExpanded) {
+        const owner = S.me, visit = seq;
+        try {
+          if (!wholesale && !await loadSection("wholesale", () => S.me === owner && visit === seq && wholesaleExpanded)) return;
+          if (!wholesale) unavailable("wholesale");
+          SC.reveal($("#wholesaleSubnav"), { offset: -4 });
+        } catch (error) {
+          if (owner === S.me && visit === seq) { wholesaleExpanded = false; renderNav(); toast(error.message); }
+        }
+      }
       return;
     }
     if (name === "wh-sections") { wholesale?.openNavigation(el, (id) => act("wh-tab", id, el)); return; }
@@ -896,9 +977,8 @@
       const fromPicker = el?.closest("#wSectionsHost,.more-grid") || document.activeElement?.id === "wSection";
       saveRoute();
       const section = name === "wh-pending" ? "customers" : id;
-      if (wholesale && !wholesale.selectSection(section, { pending: name === "wh-pending" })) return;
       wholesaleExpanded = true;
-      await show("wholesale");
+      await show("wholesale", { wholesaleRoute: { section, options: { pending: name === "wh-pending" } } });
       if (fromPicker && S.page === "wholesale" && wholesale?.currentSection() === section && document.activeElement === document.body) {
         (desktopNav.matches ? $(`#sideNav [data-act="wh-tab"][data-id="${CSS.escape(section)}"]`) : $("#wSection"))?.focus({ preventScroll: true });
       }
@@ -913,7 +993,7 @@
       case "go": saveRoute(); show(id); return;
       case "skip-content": $("#main").focus(); return;
       case "reload-admin": location.reload(); return;
-      case "retry-page": await show(S.page); $("#main").focus({ preventScroll: true }); return;
+      case "retry-page": await retryPage?.(); $("#main").focus({ preventScroll: true }); return;
       case "errors": saveRoute(); S.feed = "errors"; show("activity"); return;
       case "dismiss":
         try { await api("POST", "/api/admin/overview/dismiss", { key: id }); reload(); }
@@ -1028,6 +1108,25 @@
   }
 
   /* ---------- events ---------- */
+  // A press can start the transfer before activation. Focus restoration and hover do no work.
+  function preloadControl(event) {
+    if (!S.me || event.defaultPrevented) return;
+    const control = event.target.closest("button");
+    if (!control || control.disabled) return;
+    const { go, act, id } = control.dataset;
+    if (go && go !== S.page && PAGE_LABELS.has(go)) {
+      preloadRoute({ page: go, section: wholesale?.currentSection(), view: wholesale?.currentShippingView() });
+    } else {
+      const target = overviewShortcut(act, id);
+      if (target) preloadRoute({ page: "wholesale", ...target });
+    }
+  }
+  document.addEventListener("pointerdown", event => {
+    if (event.isPrimary && event.button === 0) preloadControl(event);
+  });
+  document.addEventListener("keydown", event => {
+    if (!event.repeat && (event.key === "Enter" || event.key === " ")) preloadControl(event);
+  });
   document.addEventListener("click", (e) => {
     if (e.target.closest("#sheet")) return;
     const g = e.target.closest("[data-go]");
@@ -1078,8 +1177,9 @@
   });
   $("#meBtn").addEventListener("click", accountMenu);
   $("#whoBtn").addEventListener("click", accountMenu);
-  let historyFrame = 0;
+  let historyFrame = 0, checkingStartup = true;
   const routeChanged = () => {
+    if (checkingStartup) { preloadRoute(startupRoute()); return; }
     cancelAnimationFrame(historyFrame);
     historyFrame = requestAnimationFrame(() => restoreRoute().catch(error => toast(error.message)));
   };
@@ -1136,7 +1236,10 @@
      Every 15 seconds while the page is in view, ask whether accounts, the rota or the diary changed elsewhere and,
      if so, redraw the page, unless a sheet is open or something is being typed. */
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
-  SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`, () => !!S.me && S.page !== "consumer" && $("#scrim").hidden && !typing(), () => reload());
+  function watchAdminChanges() {
+    SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
+      () => !!S.me && S.page !== "consumer" && $("#scrim").hidden && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
+  }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {
     if (S.me && S.page === "overview" && !document.hidden && $("#scrim").hidden && !typing() && $("#main").getAttribute("aria-busy") !== "true") reload();
@@ -1148,15 +1251,22 @@
   /* ---------- start ---------- */
   (async () => {
     try {
-      const me = await SC.startSession({ clear: () => {
+      const verifiedSession = SC.startSession({ clear: () => {
+        checkingStartup = false;
         seq++; closeConsumerTool(); sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
-        cache = {}; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.reports = {}; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
+        cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.reports = {}; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();
       } });
+      // Warm the selected public files while the fresh identity proof is pending.
+      preloadRoute(startupRoute());
+      const me = await verifiedSession;
+      checkingStartup = false;
       if (!me) return;
+      if (me.user.role !== "admin") { location.replace(me.links?.diary || "/"); return; }
+      const generation = seq;
       const links = me.links || await api("GET", "/api/rota/links").catch(() => null);
-      if (me.user.role !== "admin") { location.replace((links && links.diary) || "/"); return; }
+      if (generation !== seq) return;
       S.me = me.user;
       if (links) S.links = links;
       S.staffOrdersUrl = new URL("/orders", new URL(S.links.diary, location.href)).href;
@@ -1165,17 +1275,15 @@
       if (sideOrders) sideOrders.href = S.staffOrdersUrl;
       $("#meBtn").textContent = ini(S.me.name); $("#meBtn").setAttribute("aria-label", `Signed in as ${S.me.name}`);
       $("#whoInit").textContent = ini(S.me.name); $("#whoName").textContent = S.me.name;
-      const route = parseRoute(), quickbooksReview = new URLSearchParams(location.search).get("quickbooks") === "review";
-      if (quickbooksReview) { wholesale?.selectSection("invoices"); const clean = new URL(location.href); for (const key of ["quickbooks","qbEnvironment","quickbooksError"]) clean.searchParams.delete(key); history.replaceState(null,"",clean); }
-      else if (route.page === "wholesale") {
-        wholesale?.selectSection(route.section || "orders");
-        if (route.section === "royal-mail") wholesale?.selectShippingView(route.view || "queue");
-      }
+      watchAdminChanges();
+      const route = startupRoute();
+      const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue" } : undefined;
       history.scrollRestoration = "manual";
-      await show(quickbooksReview ? "wholesale" : route.page, { fromHistory: true, consumerSection: route.page === "consumer" ? route.section : undefined });
-      if (quickbooksReview) await wholesale?.act("wh-invoice-quickbooks");
+      await show(route.page, { fromHistory: true, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined });
+      if (!S.me) return;
       refreshBadge();
     } catch (e) {
+      checkingStartup = false;
       window.SCAdminStartupFailed?.(e.message);
       if (!window.SCAdminStartupFailed) {
         put($("#main"), html`<div class="group glass" role="alert"><p>${e.message}</p><button class="btn" type="button" id="reloadAdmin">Reload Admin</button></div>`);

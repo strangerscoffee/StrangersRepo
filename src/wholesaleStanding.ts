@@ -13,7 +13,7 @@ import { publicCustomer, wholesaleCustomer, paymentTermsFor } from "./wholesaleA
 import { customerLocations } from "./wholesaleCustomers";
 import { audit } from "./audit";
 import { autoTabFor } from "./wholesaleTabs";
-import { canOrder, recipeText } from "./wholesaleWhiteLabel";
+import { canOrder, isCustomCoffee, recipeText } from "./wholesaleWhiteLabel";
 import { ApiError, type Env, invalid } from "./http";
 import { INVOICED_SQL } from "./wholesaleInvoices";
 import { notifyNewOrder } from "./email/orders";
@@ -187,6 +187,14 @@ async function changeable(env: Env, id: string, by: Changer) {
   if (!OPEN.includes(order.status)) throw new ApiError(409, "order_closed", order.status === "Dispatched" ? "This delivery has been dispatched, so it can't be changed now." : "This delivery has been cancelled, so it can't be changed now.");
   if (await env.DB.prepare(`SELECT ${INVOICED_SQL} AS yes`).bind(id).first<{ yes: number }>().then((r) => r?.yes)) throw new ApiError(409, "invoiced", by.customerId ? "This delivery has been invoiced, so it can't be changed here. Contact Strangers." : "This order has an invoice, so its bags can't be changed.");
   return order;
+}
+
+/** Products available in this order's Admin bag editor. The write rechecks its order and catalogue revisions. */
+export async function bagOptions(env: Env, id: string) {
+  const order = await changeable(env, id, {});
+  const coffees = await catalogue(env);
+  return coffees.filter(coffee => coffee.active && (!isCustomCoffee(coffee) || coffee.whiteLabel?.includes(order.customerId)))
+    .map(({ id, name, title, grindOptions, packs }) => ({ id, name, title, grindOptions, packs }));
 }
 
 /** Skip one delivery of a standing order: the run is Cancelled (marked who skipped it) and the next run is made. */

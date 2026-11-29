@@ -438,10 +438,11 @@
    * stop asking every few seconds and only check now and then; when it drops (no signal, the phone locked, a
    * deploy), they ask as before until it's back. Listeners get the counters, or {open: true|false}. */
   const liveFns = new Set();
+  let liveEnabled = false;
   let ws = null, wsOpen = false, retries = 0, retryT = null, lastPong = 0;
   const tell = (m) => { for (const f of liveFns) try { f(m); } catch (e) { console.error(e); } };
   function liveConnect() {
-    if (ws || document.hidden || !("WebSocket" in window)) return;
+    if (!liveEnabled || ws || document.hidden || !("WebSocket" in window)) return;
     clearTimeout(retryT);
     try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live"); } catch (e) { ws = null; return; }
     const me = ws;
@@ -471,6 +472,7 @@
   addEventListener("online", () => { retries = 0; liveConnect(); });
   /** Listens for live changes; returns whether the line is open right now. */
   function live(fn) {
+    liveEnabled = true;
     if (fn) liveFns.add(fn);
     liveConnect();
     return { open: () => wsOpen };

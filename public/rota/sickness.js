@@ -2,7 +2,7 @@
 // someone else): off sick for a day or more, or went home early; what was wrong; three yes/no questions; the declaration.
 // A preview shows how the shifts on those days will change. The answers go to the office only (src/rota/sickness.ts);
 // nothing is kept in the browser.
-window.SCSickness = function createSicknessUI(c) {
+export default function createSicknessUI(c) {
   const { el, svgi, btn, api, get, setHead, go, toast, fmt, addDays, monday, londonToday, londonNow, isAdmin, me } = c;
   const ICONS = {
     off: '<path d="M14 14.76V5a2 2 0 0 0-4 0v9.76a4 4 0 1 0 4 0z"/><path d="M12 9v7"/>',
@@ -20,7 +20,7 @@ window.SCSickness = function createSicknessUI(c) {
   const days = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5) + 1;
   const dayText = (d) => d === londonToday() ? "Today" : d === addDays(londonToday(), -1) ? "Yesterday" : d === addDays(londonToday(), 1) ? "Tomorrow" : fmt(d, { weekday: "short", day: "numeric", month: "short" });
   const hours = (n) => `${Math.round(n * 100) / 100} h`;
-  function clear() { f = null; key = null; people = null; asked = ""; }
+  function clear() { f = null; key = null; people = null; asked = ""; box = null; }
 
   function choice(name, value, title, sub, icon) {
     const on = f[name] === value;
@@ -168,13 +168,16 @@ window.SCSickness = function createSicknessUI(c) {
     if (focus) box.querySelector(`[data-sick-focus="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
   }
 
-  async function page(args) {
+  async function page(args, isCurrent) {
     setHead("sick", "Report sickness", "Self-certified sickness form", { back: ["My shifts", "mine"] });
     const want = isAdmin() && args?.[0] ? args[0] : me().id;
     if (!f || f.sent || f.userId !== want) { f = fresh(want); asked = ""; }
     if (isAdmin() && !people) {
-      try { const w = await get("/api/rota/week?start=" + monday(londonToday())); people = [...w.people].filter((p) => p.active !== false).sort((a, b) => a.name.localeCompare(b.name)); }
-      catch { people = null; }
+      try {
+        const w = await get("/api/rota/week?start=" + monday(londonToday()));
+        if (!isCurrent()) return [];
+        people = [...w.people].filter((p) => p.active !== false).sort((a, b) => a.name.localeCompare(b.name));
+      } catch { if (!isCurrent()) return []; people = null; }
       if (people && !people.some((p) => p.id === me().id)) people.unshift({ id: me().id, name: me().name });
     }
     box = el("div", { class: "sick-page" });
@@ -182,8 +185,5 @@ window.SCSickness = function createSicknessUI(c) {
     if (f.kind) preview();
     return box;
   }
-  /** The card on My shifts and Holidays that opens the form. */
-  const link = () => el("a", { href: "#sick", class: "sick-link glass" }, el("span", { class: "sick-link-ic", "aria-hidden": "true" }, svgi(ICONS.off)),
-    el("span", {}, el("b", { text: "Off sick or went home early?" }), el("span", { text: "Fill in the sickness form" })), el("span", { class: "sick-link-go", "aria-hidden": "true", text: "›" }));
-  return { page, link, clear };
-};
+  return { page, clear };
+}

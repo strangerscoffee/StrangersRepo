@@ -73,22 +73,46 @@ function dayProgress(settings: Doc | null, day: Doc | null, date: string) {
 
 /* ---------- overview ---------- */
 
-export async function overview(env: Env, links: { rota: string; diary: string }) {
-  const now = Date.now(), today = londonToday(), week = mondayOf(today), next = addDays(week, 7);
-  const paths = SITES.flatMap((s) => [`${s.prefix}settings/main`, `${s.prefix}days/${today}`]);
-  const [users, thisW, nextW, docs, timeOff, requests, backups, business] = await Promise.all([
-    allUsers(env), rotaWeekSummary(env, week), rotaWeekSummary(env, next), docsByPath(env, paths),
-    env.DB.prepare("SELECT t.from_day, t.to_day, u.name FROM rota_time_off t JOIN users u ON u.id = t.user_id WHERE t.status = 'requested' ORDER BY t.from_day").all<{ from_day: string; to_day: string; name: string }>(),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM rota_requests WHERE (kind = 'claim' AND status = 'open') OR (kind = 'cover' AND status = 'accepted')").first<{ n: number }>(),
-    listBackups(env),
-    dailyBusiness(env, today, next),
-  ]);
-  const active = users.filter((u) => u.active);
-  const diaryToday = SITES.map((s) => ({ id: s.id, name: s.name, ...dayProgress(docs.get(`${s.prefix}settings/main`) ?? null, docs.get(`${s.prefix}days/${today}`) ?? null, today) }));
-
+async function overviewNotices(env: Env, now: number) {
   // Notices an admin has dismissed (DISMISSIBLE): gone for every admin until something new happens.
   const dismissed = new Map(((await env.DB.prepare("SELECT key, at FROM admin_dismissed").all<{ key: string; at: number }>().catch(() => null))?.results || []).map((r) => [r.key, r.at]));
   const since = (key: string) => Math.max(now - 864e5, dismissed.get(key) ?? 0);
+  const [errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors] = await Promise.all([
+    env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(count), 0) AS times FROM errors WHERE last_at > ? AND detail <> ?").bind(since("errors"), FILE_SERVED).first<{ n: number; times: number }>().catch(() => null),
+    env.DB.prepare("SELECT id, text FROM audit_log WHERE kind = 'profile_changed' AND at > ? ORDER BY at DESC LIMIT 5").bind(now - 7 * 864e5).all<{ id: number; text: string }>().catch(() => null),
+    env.DB.prepare("SELECT id, text FROM audit_log WHERE kind = 'clock_off' AND at > ? ORDER BY at DESC LIMIT 5").bind(now - 864e5).all<{ id: number; text: string }>().catch(() => null),
+    env.DB.prepare(`SELECT COUNT(*) OVER() AS n, text AS t FROM audit_log
+      WHERE kind IN ('email_failed','wholesale_email_failed','email_delivery_problem') AND at > ? ORDER BY at DESC,id DESC LIMIT 1`)
+      .bind(since("email_failed")).first<{ n: number; t: string }>().catch(() => null),
+    env.DB.prepare(`SELECT COUNT(*) OVER() AS n, business, reason FROM wholesale_auto_invoices WHERE state = 'held' ORDER BY updated_at DESC LIMIT 1`)
+      .first<{ n: number; business: string; reason: string }>().catch(() => null),
+    env.DB.prepare("SELECT COUNT(*) AS n, MAX(text) AS t FROM audit_log WHERE kind = 'slack_failed' AND at > ?").bind(since("slack_failed")).first<{ n: number; t: string }>().catch(() => null),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM email_delivery_messages WHERE stream='rota' AND accepted_at>?").bind(now - 864e5).first<{ n: number }>().catch(() => null),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM errors WHERE source='server' AND last_at>?").bind(Math.max(now - 3600000, dismissed.get("errors") || 0)).first<{ n: number }>(),
+  ]);
+  return { dismissed, errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors };
+}
+
+export async function overview(env: Env, links: { rota: string; diary: string }) {
+  const now = Date.now(), today = londonToday(), week = mondayOf(today), next = addDays(week, 7);
+  const paths = SITES.flatMap((s) => [`${s.prefix}settings/main`, `${s.prefix}days/${today}`]);
+  const [{ results: users }, thisW, nextW, docs, timeOff, requests, backups, business, notices, quarter, holiday] = await Promise.all([
+    env.DB.prepare(`SELECT id, name, role, active, must_change, locked_until, created_at, last_login_at,
+      COALESCE(email, '') <> '' AS has_email FROM users ORDER BY active DESC, name_key`)
+      .all<Pick<UserRow, "id" | "name" | "role" | "active" | "must_change" | "locked_until" | "created_at" | "last_login_at"> & { has_email: number }>(),
+    rotaWeekSummary(env, week), rotaWeekSummary(env, next), docsByPath(env, paths),
+    env.DB.prepare(`SELECT t.from_day, t.to_day, u.name, COUNT(*) OVER () AS total
+      FROM rota_time_off t JOIN users u ON u.id = t.user_id WHERE t.status = 'requested' ORDER BY t.from_day LIMIT 3`)
+      .all<{ from_day: string; to_day: string; name: string; total: number }>(),
+    env.DB.prepare("SELECT COUNT(*) AS n FROM rota_requests WHERE (kind = 'claim' AND status = 'open') OR (kind = 'cover' AND status = 'accepted')").first<{ n: number }>(),
+    listBackups(env),
+    dailyBusiness(env, today, next), overviewNotices(env, now),
+    quarterAwaiting(env).catch(() => null), holidayStatus(env, today).catch(() => []),
+  ]);
+  const { dismissed, errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = notices;
+  const active = users.filter((u) => u.active);
+  const diaryToday = SITES.map((s) => ({ id: s.id, name: s.name, ...dayProgress(docs.get(`${s.prefix}settings/main`) ?? null, docs.get(`${s.prefix}days/${today}`) ?? null, today) }));
+
   const attention: any[] = [];
   for (const u of active.filter((u) => u.locked_until > now)) {
     const until = new Date(u.locked_until).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
@@ -103,19 +127,19 @@ export async function overview(env: Env, links: { rota: string; diary: string })
     if (errors(w)) bits.push(`${errors(w)} problem${errors(w) === 1 ? "" : "s"}`);
     attention.push({ tone: "warn", icon: "cal", title: `${label} rota isn't published`, detail: bits.join(" · "), action: { label: "Open rota", href: `${links.rota}#week/${w.week}` } });
   }
-  const waiting = timeOff.results.length + (requests?.n ?? 0);
+  const requestedTimeOff = timeOff.results[0]?.total ?? 0;
+  const waiting = requestedTimeOff + (requests?.n ?? 0);
   if (waiting) {
-    const names = timeOff.results.slice(0, 3).map((t) => `${t.name}, ${shortDate(t.from_day)}${t.to_day !== t.from_day ? `–${shortDate(t.to_day)}` : ""}`);
+    const names = timeOff.results.map((t) => `${t.name}, ${shortDate(t.from_day)}${t.to_day !== t.from_day ? `–${shortDate(t.to_day)}` : ""}`);
     attention.push({
       tone: "warn", icon: "clock", title: `${waiting} rota request${waiting === 1 ? "" : "s"} waiting`,
-      detail: [timeOff.results.length ? `Time off: ${names.join("; ")}${timeOff.results.length > 3 ? " and more" : ""}` : "", requests?.n ? `${requests.n} shift swap${requests.n === 1 ? "" : "s"}` : ""].filter(Boolean).join(". "),
+      detail: [requestedTimeOff ? `Time off: ${names.join("; ")}${requestedTimeOff > 3 ? " and more" : ""}` : "", requests?.n ? `${requests.n} shift swap${requests.n === 1 ? "" : "s"}` : ""].filter(Boolean).join(". "),
       action: { label: "Review", href: `${links.rota}#requests` },
     });
   }
   // Holiday: the quarter's extra-hours holiday waiting for approval, and people running out of time to take theirs.
-  const quarter = await quarterAwaiting(env).catch(() => null);
   if (quarter) attention.push({ tone: "warn", icon: "cal", title: `Holiday for extra hours: ${quarter.label} is ready to review`, detail: "Check each person's hours above their minimum contract and approve the holiday they've earned.", action: { label: "Review", href: `${links.rota}#leave-admin` } });
-  const takeBy = (await holidayStatus(env).catch(() => [])).filter((p) => p.risk === "act-now" || p.risk === "at-risk");
+  const takeBy = holiday.filter((p) => p.risk === "act-now" || p.risk === "at-risk");
   if (takeBy.length) attention.push({ tone: "warn", icon: "cal", title: `${takeBy.length} ${takeBy.length === 1 ? "person has" : "people have"} holiday left to take`,
     detail: takeBy.slice(0, 4).map((p) => `${p.name}: ${Math.round(p.left * 100) / 100} days by ${shortDate(p.deadline)}`).join("; ") + (takeBy.length > 4 ? " and more" : ""), action: { label: "Review", href: `${links.rota}#leave-admin` } });
   // A site a member of staff marked closed today (managers plan closures ahead in Setup), so an admin sees it the same day.
@@ -129,32 +153,23 @@ export async function overview(env: Env, links: { rota: string; diary: string })
   for (const s of diaryToday.filter((s) => !s.setUp)) {
     attention.push({ tone: "warn", icon: "house", title: `The ${s.name} isn't set up`, detail: "It needs a diary Setup before it's counted in the diary or can have shifts.", action: { label: "Set up", go: "sites" } });
   }
-  const errs = await env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(count), 0) AS times FROM errors WHERE last_at > ? AND detail <> ?").bind(since("errors"), FILE_SERVED).first<{ n: number; times: number }>().catch(() => null);
   if (errs && errs.n) {
     attention.push({ tone: "warn", icon: "warn", title: `${errs.n} error${errs.n === 1 ? "" : "s"} on the site in the last day`,
       detail: `Seen ${errs.times} time${errs.times === 1 ? "" : "s"} on staff devices or the server. See what and where.`, action: { label: "See errors", act: "errors" }, dismiss: "errors" });
   }
-  // Devices whose own clock is well out (src/index.ts flagClock): the site corrects for it; the device should be fixed.
   // Staff who changed their own profile details (src/profile.ts): who and which fields, never the values.
-  const profiles = await env.DB.prepare("SELECT id, text FROM audit_log WHERE kind = 'profile_changed' AND at > ? ORDER BY at DESC LIMIT 5").bind(now - 7 * 864e5).all<{ id: number; text: string }>().catch(() => null);
   for (const c of (profiles?.results || []).filter((c) => !dismissed.has(`profile:${c.id}`))) attention.push({ dismiss: `profile:${c.id}`, tone: "info", icon: "user", title: c.text.replace(/\.$/, ""), detail: "Their new details are on their profile in People.", action: { label: "See people", go: "people" } });
-  const clocks = await env.DB.prepare("SELECT id, text FROM audit_log WHERE kind = 'clock_off' AND at > ? ORDER BY at DESC LIMIT 5").bind(now - 864e5).all<{ id: number; text: string }>().catch(() => null);
+  // Devices whose clock needs correcting (src/index.ts flagClock).
   for (const c of (clocks?.results || []).filter((c) => !dismissed.has(`clock:${c.id}`))) attention.push({ dismiss: `clock:${c.id}`, tone: "warn", icon: "clock", title: c.text.split(". ")[0], detail: "The site uses the right UK time anyway. On the device: Settings → General → Date & Time → Set Automatically.", action: { label: "See activity", go: "activity" } });
-  const mailFails = await env.DB.prepare(`SELECT COUNT(*) OVER() AS n, text AS t FROM audit_log
-    WHERE kind IN ('email_failed','wholesale_email_failed','email_delivery_problem') AND at > ? ORDER BY at DESC,id DESC LIMIT 1`)
-    .bind(since("email_failed")).first<{ n: number; t: string }>().catch(() => null);
   if (mailFails && mailFails.n) {
     attention.push({ tone: "warn", icon: "warn", title: `${mailFails.n} email ${mailFails.n === 1 ? "problem" : "problems"} in the last day`,
       detail: String(mailFails.t || "").slice(0, 160), action: { label: "See activity", go: "activity" }, dismiss: "email_failed" });
   }
   // Automatic invoices that stopped (src/autoInvoice.ts), e.g. a number already taken by an invoice typed into QuickBooks: say which and why.
-  const heldInvoices = await env.DB.prepare(`SELECT COUNT(*) OVER() AS n, business, reason FROM wholesale_auto_invoices WHERE state = 'held' ORDER BY updated_at DESC LIMIT 1`)
-    .first<{ n: number; business: string; reason: string }>().catch(() => null);
   if (heldInvoices && heldInvoices.n) {
     attention.push({ tone: "warn", icon: "warn", title: heldInvoices.n === 1 ? `${heldInvoices.business}'s invoice needs attention` : `${heldInvoices.n} automatic invoices need attention`,
       detail: String(heldInvoices.reason || "").replace(/^QuickBooks: /, "").slice(0, 220), action: { label: "Open Invoicing", href: "#wholesale/invoices" } });
   }
-  const slackFails = await env.DB.prepare("SELECT COUNT(*) AS n, MAX(text) AS t FROM audit_log WHERE kind = 'slack_failed' AND at > ?").bind(since("slack_failed")).first<{ n: number; t: string }>().catch(() => null);
   if (slackFails && slackFails.n) {
     attention.push({ tone: "warn", icon: "warn", title: `${slackFails.n} new-order Slack post${slackFails.n === 1 ? "" : "s"} didn't send`,
       detail: String(slackFails.t || "").slice(0, 160), action: { label: "See activity", go: "activity" }, dismiss: "slack_failed" });
@@ -166,11 +181,9 @@ export async function overview(env: Env, links: { rota: string; diary: string })
 
   const worked = thisW.shifts.filter((s) => s.userId);
   const round = (n: number) => Math.round(n * 10) / 10;
-  const sentToday = await env.DB.prepare("SELECT COUNT(*) AS n FROM email_delivery_messages WHERE stream='rota' AND accepted_at>?").bind(now - 864e5).first<{ n: number }>().catch(() => null);
   const open = diaryToday.filter((s) => s.setUp && !s.closed);
   const operational = dailyOperations(today, now, thisW, diaryToday, links.rota);
   if (backups[0] && now - backups[0].at > 36 * 3600000) operational.alerts.unshift({ tone: "bad", icon: "db", title: "Nightly backup is overdue", detail: "No completed backup in the last 36 hours.", action: { label: "View backups", act: "go", id: "data" } });
-  const serverErrors = await env.DB.prepare("SELECT COUNT(*) AS n FROM errors WHERE source='server' AND last_at>?").bind(Math.max(now - 3600000, dismissed.get("errors") || 0)).first<{ n: number }>();
   if (serverErrors?.n) operational.alerts.unshift({ tone: "bad", icon: "warn", title: `${serverErrors.n} server error${serverErrors.n === 1 ? "" : "s"} in the last hour`, detail: "Review the affected requests in Activity.", action: { label: "See errors", act: "errors" } });
   return {
     today, week,
@@ -189,7 +202,7 @@ export async function overview(env: Env, links: { rota: string; diary: string })
     }),
     rotaPublished: thisW.published,
     // Rota email setup, provider acceptances in the last day, and staff with an address.
-    emails: { ready: emailReady(env), sentToday: sentToday?.n ?? 0, withAddress: active.filter((u) => u.email).length, active: active.length },
+    emails: { ready: emailReady(env), sentToday: sentToday?.n ?? 0, withAddress: active.filter((u) => u.has_email).length, active: active.length },
   };
 }
 

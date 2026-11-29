@@ -22,21 +22,45 @@ import {handleWholesaleRoyalMail,ROYAL_MAIL_ORDER_ROUTE} from "./wholesaleRoyalM
 import {LIVE_ACCOUNTING_JOIN,UNCONFIRMED_BALANCE_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
 
 const today=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/London",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
-async function paymentFlags(env:Env,customerIds:string[]){
-  const result=new Map<string,{overdue:boolean;review:boolean}>(),ids=[...new Set(customerIds)];
-  for(let start=0;start<ids.length;start+=50){
-    const group=ids.slice(start,start+50);
-    const rows=await env.DB.prepare(`SELECT i.customer_id,
+type PaymentFlags = { overdue: boolean; review: boolean };
+async function paymentFlags(env: Env, customerIds: string[]) {
+  const ids = [...new Set(customerIds)];
+  const result = new Map<string, PaymentFlags>();
+  // One parameter for today leaves room for 99 distinct customers per D1 statement.
+  for (let start = 0; start < ids.length; start += 99) {
+    const group = ids.slice(start, start + 99);
+    const rows = await env.DB.prepare(`SELECT i.customer_id,
       MAX(CASE WHEN ${PAYMENT_DUE_SQL}<? AND ${OUTSTANDING_BALANCE_SQL}>0 THEN 1 ELSE 0 END) AS overdue,
       MAX(CASE WHEN ${UNCONFIRMED_BALANCE_SQL} THEN 1 ELSE 0 END) AS review
       FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
-      WHERE i.customer_id IN (${group.map(()=>'?').join(',')}) GROUP BY i.customer_id`).bind(today(),...group).all<{customer_id:string;overdue:number;review:number}>();
-    for(const row of rows.results)result.set(row.customer_id,{overdue:!!row.overdue,review:!!row.review});
+      WHERE i.customer_id IN (${group.map(() => '?').join(',')}) GROUP BY i.customer_id`)
+      .bind(today(), ...group).all<{ customer_id: string; overdue: number; review: number }>();
+    for (const row of rows.results) result.set(row.customer_id, { overdue: !!row.overdue, review: !!row.review });
   }
   return result;
 }
+
+const REAL_ORDER = "kind='order' AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL";
+// Return only what the queue renders. Selection, packing and printing use the full staff projection.
+const QUEUE_DATA = `json_object(
+  'business',json_extract(data,'$.business'), 'status',json_extract(data,'$.status'),
+  'delivery',json_extract(data,'$.delivery'), 'createdAt',json_extract(data,'$.createdAt'),
+  'locationName',COALESCE(NULLIF(json_extract(data,'$.locationSnapshot.name'),''),'Main location'),
+  'dispatchDate',COALESCE(json_extract(data,'$.dispatchDate'),''),
+  'standingEvery',COALESCE(json_extract(data,'$.standing.every'),0),
+  'onTab',COALESCE(json_extract(data,'$.tab') NOT IN ('',0),0) AND COALESCE(json_extract(data,'$.tabClearedId') IN ('',0),1),
+  'packs',json_extract(data,'$.packs'), 'grams',json_extract(data,'$.grams'),
+  'note',COALESCE(json_extract(data,'$.note'),''), 'hasCustomerNote',COALESCE(json_extract(data,'$.customerNote') != '',0),
+  'customerId',json_extract(data,'$.customerId')
+)`;
+
+async function readStaffOrder(env: Env, id: string) {
+  const row = await env.DB.prepare(`SELECT data,version FROM wholesale_preview WHERE ${REAL_ORDER} AND id=?`)
+    .bind(id).first<{ data: string; version: number }>();
+  return row && { ...JSON.parse(row.data), id, version: row.version };
+}
 /** What the staff orders page sees of an order: fulfilment details, never prices, invoices or who placed it. */
-function staffView(o:any,account?:{overdue:boolean;review:boolean}){
+function staffView(o:any,account?:PaymentFlags){
   return {
     id:o.id,version:o.version,business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
     locationName:o.locationSnapshot?.name||'Main location',
@@ -104,7 +128,14 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   }
   const orderMatch=/^orders\/((?:PREVIEW|WS)-[A-F0-9]{32})$/.exec(route);
   if(orderMatch){
-    if(req.method!=="PATCH")return json({code:"method_not_allowed",message:"Use PATCH to change an order."},405,{Allow:"PATCH"});
+    if (req.method === "GET") {
+      const order = orderMatch[1].startsWith("WS-") ? await readStaffOrder(env, orderMatch[1]) : null;
+      if (!order) throw new ApiError(404, "not_found", "Order not found.");
+      const flags = await paymentFlags(env, order.customerId ? [order.customerId] : []);
+      await requireStaffOrders(env, user);
+      return json({ order: staffView(order, flags.get(order.customerId)) });
+    }
+    if(req.method!=="PATCH")return json({code:"method_not_allowed",message:"Use GET to read or PATCH to change an order."},405,{Allow:"GET, PATCH"});
     const body=object(await readJson(req,8192));
     const updated=await updateOrderStatus(env,orderMatch[1],{ifVersion:body.ifVersion,status:body.status,note:body.note,trackingUrl:body.trackingUrl,requirePacked:body.requirePacked,queueHandover:body.queueHandover},user.name,{customerOnly:true,staffHandover:true,notify:{ctx,ordersUrl:customerOrdersUrl(env,links,req)}});
     await requireStaffOrders(env,user);
@@ -165,10 +196,16 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   const query=new URL(req.url).searchParams,q=(query.get('q')||'').trim(),status=query.get('status')||'open';
   if(q.length>120)throw invalid("Search can be up to 120 characters.");
   if(!['open','all','prepare','New','Preparing','Ready','Dispatched','Cancelled'].includes(status))throw invalid("Choose a listed order status.");
-  const where=["kind='order'","json_extract(data,'$.preview')=0","json_extract(data,'$.deletedAt') IS NULL"],values:(number|string)[]=[];
-  if(status==='open')where.push("json_extract(data,'$.status') IN ('New','Preparing','Ready')");
-  else if(status==='prepare')where.push("json_extract(data,'$.status') IN ('New','Preparing')");
-  else if(status!=='all'){where.push("json_extract(data,'$.status')=?");values.push(status)}
+  const queue = query.get('view') === 'queue';
+  const detail = queue ? query.get('detail') : null;
+  if (detail && detail !== 'first' && !/^WS-[A-F0-9]{32}$/.test(detail)) throw invalid("Choose an order for the packing desk.");
+  const where = [REAL_ORDER], values: (number | string)[] = [];
+  const statuses = status === 'open' ? ['New', 'Preparing', 'Ready'] : status === 'prepare' ? ['New', 'Preparing'] : status === 'all' ? [] : [status];
+  const statusFilter = ' IN (' + statuses.map(() => '?').join(',') + ')';
+  if (statuses.length) {
+    where.push("json_extract(data,'$.status')" + statusFilter);
+    values.push(...statuses);
+  }
   if(q){const pattern='%'+q.replace(/[\\%_]/g,'\\$&')+'%';where.push("(id LIKE ? ESCAPE '\\' OR json_extract(data,'$.business') LIKE ? ESCAPE '\\' OR json_extract(data,'$.reference') LIKE ? ESCAPE '\\')");values.push(pattern,pattern,pattern)}
   const scope=dispatchFilter(query);
   const base=where.join(' AND ')+scope.sql;
@@ -176,15 +213,30 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   // Dispatched orders are always newest dispatched first, on every screen.
   if(status==='Dispatched'&&!(query.get('sort')||'').startsWith('ordered'))query.set('sort','dispatched');
   const sort=orderSort(query);
-  const [rows,total]=await Promise.all([
-    env.DB.prepare(`SELECT id,data,version,${sort.key} AS sort_key FROM wholesale_preview WHERE ${base}${sort.after} ORDER BY sort_key ${sort.direction},id LIMIT 101`).bind(...values,...sort.values).all<{id:string;data:string;version:number;sort_key:string|number}>(),
-    env.DB.prepare(`SELECT COUNT(*) AS n FROM wholesale_preview WHERE ${base}`).bind(...values).first<{n:number}>(),
+  // The default open queues are already counted by the reporting triggers, across all cursor pages.
+  const count = queue && !q && !scope.sql && statuses.length && statuses.every(value => ['New', 'Preparing', 'Ready'].includes(value))
+    ? env.DB.prepare('SELECT COALESCE(SUM(orders),0) AS n FROM reporting_order_totals WHERE status' + statusFilter).bind(...statuses)
+    : env.DB.prepare(`SELECT COUNT(*) AS n FROM wholesale_preview WHERE ${base}`).bind(...values);
+  const [rows, total] = await Promise.all([
+    env.DB.prepare(`SELECT id,version,${queue ? QUEUE_DATA : 'data'} AS payload,${sort.key} AS sort_key
+      FROM wholesale_preview WHERE ${base}${sort.after} ORDER BY sort_key ${sort.direction},id LIMIT 101`)
+      .bind(...values, ...sort.values).all<{ id: string; version: number; payload: string; sort_key: string | number }>(),
+    count.first<{ n: number }>(),
   ]);
-  const records=rows.results.slice(0,100).map(row=>({...row,order:{...JSON.parse(row.data),version:row.version}}));
-  const flags=await paymentFlags(env,records.map(r=>r.order.customerId).filter((id):id is string=>typeof id==='string'&&!!id));
-  const orders=records.map(({id,order:o})=>staffView({...o,id},flags.get(o.customerId)));
-  // Recheck before releasing the response if access was revoked while the list/observations were read.
-  await requireStaffOrders(env,user);
-  const last=records.at(-1);
-  return json({orders,count:total?.n||0,nextCursor:rows.results.length>100&&last?`${last.sort_key}:${last.id}`:null});
+  const records = rows.results.slice(0, 100).map(row => ({ ...row, order: JSON.parse(row.payload) }));
+  const selected = detail && records.length ? records.find(row => row.id === detail) || records[0] : null;
+  const [flags, full] = await Promise.all([
+    paymentFlags(env, records.map(row => row.order.customerId).filter(id => typeof id === 'string' && id)),
+    selected ? readStaffOrder(env, selected.id) : null,
+  ]);
+  const orders = records.map(({ id, version, order }) => {
+    const account = flags.get(order.customerId);
+    if (!queue) return staffView({ ...order, id, version }, account);
+    const { customerId, onTab, hasCustomerNote, ...summary } = order;
+    return { id, version, ...summary, onTab: !!onTab, hasCustomerNote: !!hasCustomerNote, account: account || { overdue: false, review: false } };
+  });
+  await requireStaffOrders(env, user);
+  const last = records.at(-1);
+  return json({ orders, count: total?.n || 0, nextCursor: rows.results.length > 100 && last ? `${last.sort_key}:${last.id}` : null,
+    ...(detail ? { detail: full && full.version === selected?.version ? staffView(full, flags.get(full.customerId)) : null } : {}) });
 }

@@ -350,3 +350,38 @@ test("a two-box order can be weighed in Admin and booked from the staff packing 
   assert.deepEqual([...purchased.values()].map(({ item }) => item.packages[0].weightInGrams), [18500, 18100]);
   assert.equal([...purchased.values()].reduce((sum, { item }) => sum + Math.round(item.total * 100), 0), 64800);
 });
+
+test("a pending shipping sheet leaves a newer account menu alone and can be reopened from the queue", async t => {
+  const { open, adminCookie } = await shippingWorkspace(t, () => {
+    assert.fail("Looking at a parcel must not contact the carrier");
+  });
+  const page = await open("/admin#wholesale/royal-mail", adminCookie, { viewport: { width: 1440, height: 900 } });
+  const release = Promise.withResolvers();
+  const shippingReads = [];
+  page.on("request", request => {
+    if (new URL(request.url()).pathname.endsWith("/" + id + "/shipping")) shippingReads.push(request.method());
+  });
+  await page.route("**/admin/wholesale-shipping.js*", async route => {
+    await release.promise;
+    await route.continue();
+  });
+  try {
+    const parcel = page.locator('[data-queue-order="' + id + '"] button');
+    const pending = page.waitForRequest(request => new URL(request.url()).pathname.endsWith("/admin/wholesale-shipping.js"));
+    await parcel.click();
+    await pending;
+    await page.locator("#whoBtn").click();
+    const closeAccount = page.getByRole("button", { name: "Close account menu" });
+    await closeAccount.waitFor();
+    release.resolve();
+    await page.evaluate(() => SCAdminAssets.load("wh-shipping"));
+    assert.equal(await page.locator("#wRoyalMailForm").count(), 0);
+    assert.ok(await closeAccount.isVisible());
+    assert.deepEqual(shippingReads, []);
+    await closeAccount.click();
+    await parcel.click();
+    await page.locator("#wRoyalMailForm").waitFor();
+    await page.locator('#wRoyalMailForm [data-sheet="shipping-back"]').waitFor();
+    assert.ok(shippingReads.includes("GET"));
+  } finally { release.resolve(); }
+});

@@ -288,6 +288,10 @@ test("claims and covers: employees request for themselves; admins handle cross-p
   assert.ok(offered.includes(open.id), "Alex sees the unassigned opportunity");
   const claim = await rota("POST", "requests", { kind: "claim", shiftId: open.id }, ALEX);
   assert.equal(claim.status, 200, claim.text);
+  for (const [cookie, expected] of [[ALEX, [true, false]], [SAM, [false, true]]]) {
+    const slot = (await rota("GET", "open", undefined, cookie)).body.shifts.find(s => s.id === open.id);
+    assert.deepEqual([slot.asked, slot.takenBySomeone], expected);
+  }
   assert.equal((await rota("POST", "requests", { kind: "claim", shiftId: open.id }, SAM)).body.code, "conflict", "a second claim is refused");
   for (const cookie of [ALEX, MGR]) assert.equal((await rota("PATCH", "requests/" + claim.body.request.id, { action: "approve" }, cookie)).status, 403);
   const ok = await rota("PATCH", "requests/" + claim.body.request.id, { action: "approve" }, ADMIN);
@@ -324,6 +328,27 @@ test("claims and covers: employees request for themselves; admins handle cross-p
   assert.equal((await rota("PATCH", "requests/" + samClaim.body.request.id, { action: "cancel" }, SAM)).body.request.status, "cancelled");
   assert.equal((await rota("POST", "requests", { kind: "cover", shiftId: open.id }, SAM)).status, 403, "only your own shifts");
 });
+test("open shifts respect a person's existing shift, partial leave and legacy full-day leave", async () => {
+  const today = (await rota("GET", "me", undefined, ALEX)).body.today;
+  const future = offset => new Date(Date.parse(today + "T12:00:00Z") + offset * 864e5).toISOString().slice(0, 10);
+  const day = future(30), next = future(31);
+  const slot = async (day, start, end, userId = null) => (await addShift({ site: "office", day, start, end, userId, breakMins: 0 })).shift.id;
+  await slot(day, "08:00", "12:00", ids.Alex);
+  const clash = await slot(day, "11:30", "12:30");
+  const between = await slot(day, "12:00", "13:00");
+  const duringLeave = await slot(day, "12:30", "14:30");
+  const afterLeave = await slot(day, "14:00", "15:00");
+  const nextDay = await slot(next, "10:00", "11:00");
+  srv.sql(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,from_time,to_time) VALUES
+    ('open-partial','${ids.Alex}','${day}','${day}','','approved',1,'13:00','14:00'),
+    ('open-legacy','${ids.Alex}','${next}','${next}','','approved',1,'13:00',NULL)`);
+  for (const week of [day, next]) await rota("POST", "week/publish", { week });
+  const opportunities = [clash, between, duringLeave, afterLeave, nextDay];
+  const visible = async cookie => (await rota("GET", "open", undefined, cookie)).body.shifts.map(s => s.id).filter(id => opportunities.includes(id));
+  assert.deepEqual(await visible(ALEX), [between, afterLeave]);
+  assert.deepEqual(await visible(SAM), opportunities);
+});
+
 async function signInAgain(username) {
   const r = await fetch(srv.base + "/api/auth/login", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ username, password: username + "-own-pass" }) });
   assert.equal(r.status, 200);
@@ -469,6 +494,30 @@ test("opening hours by day: Sundays and Saturdays can differ, and cover is check
   // Back to the same hours every day for the other tests.
   await rota("PUT", "sites/asg", { opensAt: "08:00", closesAt: "12:00", minPeople: 2, dayHours: null }, MGR);
   assert.deepEqual((await rota("GET", "sites", undefined, MGR)).body.sites.find((x) => x.id === "asg").dayHours, {});
+});
+
+test("My shifts keeps published empty weeks and shows the admin's shift companions only on their day and site", async () => {
+  const monday = "2033-01-03", next = "2033-01-10";
+  const order = (userId, site, day, start) => addShift({ site, day, start, end: "18:00", breakMins: 0, userId });
+  await order(ids.Will, "asg", monday, "07:00");
+  await order(ids.Sam, "asg", monday, "08:00");
+  await order(null, "asg", monday, "09:00");
+  await order(ids.Alex, "cafe", monday, "10:00");
+  await order(ids.George, "asg", "2033-01-04", "11:00");
+  for (const week of [monday, next]) assert.equal((await rota("POST", "week/publish", { week })).status, 200);
+
+  const route = `mine?from=${monday}&to=${next}`;
+  const admin = (await rota("GET", route)).body;
+  assert.deepEqual(admin.published, [monday, next]);
+  assert.deepEqual(admin.shifts.map(s => s.userId), [ids.Will]);
+  assert.deepEqual(admin.shifts[0].others.map(s => [s.name, s.open]), [["Sam Okafor", false], ["Open shift", true]]);
+  const sam = (await rota("GET", route, undefined, SAM)).body;
+  assert.deepEqual(sam.published, [monday, next]);
+  assert.deepEqual(sam.shifts.map(s => [s.userId, s.others]), [[ids.Sam, []]]);
+  const noShifts = (await rota("GET", `mine?from=${next}&to=${next}`, undefined, SAM)).body;
+  assert.deepEqual(noShifts.published, [next]);
+  assert.deepEqual(noShifts.weeks, []);
+  assert.deepEqual(noShifts.shifts, []);
 });
 
 test("contracted hours as a range: overtime over the maximum, marked shift by shift", async () => {
@@ -772,7 +821,13 @@ test("the rota host: / is the rota, diary pages go there, diary APIs are refused
     assert.equal((await get("/rota/", c)).headers.get("location"), "/");
     for (const p of ["/admin", "/index.html", "/diary/core.js", "/diary/start.js", "/claude-shim.js"]) assert.equal((await get(p, c)).headers.get("location"), "/", p + " goes to the rota");
     for (const p of ["/theme.css", "/ui.css", "/rota/rota.js", "/rota/sickness.js", "/rota/rota.css", "/pinpad.js", "/shared/core.js"]) assert.equal((await get(p, c)).status, 200, p);
-    assert.match(await (await get("/", c)).text(), /<script src="\/shared\/core.js\?v=\w+"><\/script>\n<script src="\/shared\/staff-navigation.js\?v=\w+"><\/script>\n<script src="\/pinpad.js\?v=\w+"><\/script>\n<script src="\/rota\/leave.js\?v=\w+"><\/script>\n<script src="\/rota\/sickness.js\?v=\w+"><\/script>\n<script src="\/rota\/rota.js\?v=\w+"><\/script>/, "the shared helpers load before the rota's script");
+    const html = await (await get("/", c)).text();
+    const assetPath = value => new URL(value, "http://localhost").pathname.replace(/^\/_releases\/[a-f0-9]{20}\//, "/");
+    const startup = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(match => assetPath(match[1]));
+    assert.deepEqual(startup.slice(-4), ["/shared/core.js", "/shared/staff-navigation.js", "/pinpad.js", "/rota/rota.js"]);
+    const deferred = [...html.matchAll(/<template id="rota-[^"]+-assets"><script type="module" src="([^"]+)"/g)].map(match => assetPath(match[1]));
+    assert.deepEqual(deferred, ["/rota/leave.js", "/rota/sickness.js", "/rota/planner.js"]);
+    assert.ok(deferred.every(path => !startup.includes(path)), "optional features load on their own route");
     const db = await fetch(host.base + "/api/db/get", { method: "POST", headers: { "content-type": "application/json", cookie: c }, body: JSON.stringify({ path: "days/x" }) });
     assert.equal(db.status, 404, "the diary's data API isn't on the rota host");
     assert.equal((await get("/api/rota/links", c).then((x) => x.json())).rota, "/");
