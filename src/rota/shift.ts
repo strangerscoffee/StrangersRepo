@@ -21,7 +21,7 @@ export const effStart = (s: Shift) => s.actualStart ?? s.start;
 export const effEnd = (s: Shift) => s.actualEnd ?? s.end;
 
 /** Marks the hours over each person's maximum as overtime, shift by shift in time order, a week at a time. */
-export function markOvertime(shifts: Shift[], people: Map<string, Person>): Shift[] {
+export function markOvertime(shifts: Shift[], people: ReadonlyMap<string, Pick<Person, "contractMax">>): Shift[] {
   const total = new Map<string, number>();
   for (const s of [...shifts].sort((a, b) => (a.day + effStart(a)).localeCompare(b.day + effStart(b)))) {
     s.overtime = 0;

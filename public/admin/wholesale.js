@@ -179,7 +179,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
   }
   const quickBusy = new Set(), orderErrors = new Map();
   const nextStatus = (row) => row.preview === false ? ({ New: "Preparing", Preparing: "Ready", Ready: "Dispatched" }[row.status] || null) : null;
-  const customer = (id) => data.customers.find((row) => row.id === id);
+  const customer = (id) => data?.customers?.find((row) => row.id === id);
   const isCustomCoffee = (coffee) => coffee.customerOnly === true || !!coffee.whiteLabel?.length;
   const assignedNames = (coffee) => (coffee.whiteLabel || []).map(id => (data.customerNames || data.customers).find(row => row.id === id)?.business).filter(Boolean);
   const accountFor = (id) => data.accounts.find((row) => row.customerId === id);
@@ -219,28 +219,55 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
   const merge = (first, next) => [...new Map([...first, ...next].map((row) => [row.id, row])).values()];
   const packingRow = id => data?.orders?.find(order => order.id === id) || (data?.packingSelection?.id === id ? data.packingSelection : packingSheetRow?.id === id ? packingSheetRow : null);
 
-  async function pages(snapshot, kind, requested, filter) {
+  function orderQuery() {
+    const params = new URLSearchParams({ workspace: "1" });
+    if (orderQueue) params.set("queue", orderQueue);
+    if (query.trim()) params.set("q", query.trim());
+    if (status !== "all") params.set("status", status);
+    if (dispatchScope !== "all") params.set("dispatch", dispatchScope);
+    if (sortChosen) params.set("sort", orderSort);
+    return params;
+  }
+  const fetchOrderPage = params => api("GET", "/api/admin/wholesale/orders?" + params);
+  function appendOrderPage(current, next) {
+    return { ...current, ...next, orders: merge(current.orders, next.orders),
+      customers: merge(current.customers, next.customers), productColours: merge(current.productColours, next.productColours) };
+  }
+  async function orderWorkspace(visit) {
+    const params = orderQuery();
+    let result = await fetchOrderPage(params);
+    // Returning to a saved route or refreshing after a write rebuilds its visible pages from current records.
+    for (let page = 1; page < orderPages && result.nextCursor && visit === sequence && isActive(); page++) {
+      params.set("cursor", result.nextCursor);
+      result = appendOrderPage(result, await fetchOrderPage(params));
+    }
+    const active = $("#wPackSheet")?.dataset.id || packingOrder;
+    if (active && !result.orders.some(row => row.id === active) && visit === sequence && isActive()) {
+      const selected = await fetchOrderPage(new URLSearchParams({ workspace: "1", q: active }));
+      result.packingSelection = selected.orders.find(row => row.id === active);
+      result.customers = merge(result.customers, selected.customers);
+      result.productColours = merge(result.productColours, selected.productColours);
+    }
+    return result;
+  }
+  async function customerWorkspace() {
     const params = new URLSearchParams();
-    if (kind === "orders" && filter.queue) params.set("queue", filter.queue);
-    if (filter.query.trim()) params.set("q", filter.query.trim());
-    if (kind === "orders" && filter.status !== "all") params.set("status", filter.status);
-    if (kind === "orders" && filter.dispatch !== "all") params.set("dispatch", filter.dispatch);
-    // Unchosen, the server's own order applies: newest order first (newest dispatched first for Dispatched).
-    if (kind === "orders" && filter.sortChosen) params.set("sort", filter.sort);
-    if (kind === "customers" && filter.approval !== "all") params.set("approval", filter.approval);
-    let rows = snapshot[kind], accounts = snapshot.accounts, cursor = snapshot[kind === "orders" ? "orderCursor" : "customerCursor"], count = snapshot.counts[kind === "orders" ? "order" : "customer"] || 0;
+    if (query.trim()) params.set("q", query.trim());
+    if (approval !== "all") params.set("approval", approval);
+    const snapshot = await api("GET", "/api/admin/wholesale");
+    let rows = snapshot.customers, accounts = snapshot.accounts, cursor = snapshot.customerCursor, count = snapshot.counts.customer || 0;
     if (params.size) {
-      const first = await api("GET", "/api/admin/wholesale/" + kind + "?" + params);
-      rows = first[kind]; cursor = first.nextCursor; count = first.count;
-      if (first.accounts) accounts = merge(accounts, first.accounts);
+      const first = await api("GET", "/api/admin/wholesale/customers?" + params);
+      rows = first.customers; cursor = first.nextCursor; count = first.count;
+      accounts = merge(accounts, first.accounts);
     }
-    for (let page = 1; page < requested && cursor; page++) {
+    for (let page = 1; page < customerPages && cursor; page++) {
       params.set("cursor", cursor);
-      const next = await api("GET", "/api/admin/wholesale/" + kind + "?" + params);
-      rows = merge(rows, next[kind]); cursor = next.nextCursor; count = next.count;
-      if (next.accounts) accounts = merge(accounts, next.accounts);
+      const next = await api("GET", "/api/admin/wholesale/customers?" + params);
+      rows = merge(rows, next.customers); cursor = next.nextCursor; count = next.count;
+      accounts = merge(accounts, next.accounts);
     }
-    return { rows, accounts, cursor, count };
+    return { ...snapshot, customers: rows, accounts, nextCursor: cursor, matchingCount: count };
   }
   async function saveForm(form, work) {
     if (!form?.isConnected || form.dataset.whBusy) return;
@@ -261,7 +288,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
   }
 
   async function view() {
-    const current = ++sequence, section = tab, settingsGeneration = royalMailGeneration, filter = { query, status, approval, queue: orderQueue, dispatch: dispatchScope, sort: orderSort, sortChosen };
+    const current = ++sequence, section = tab, settingsGeneration = royalMailGeneration;
     const feature = featureForRoute(section, shippingView);
     if (feature && (!await loadFeature(feature) || current !== sequence)) return html``;
     if (section === "invoices" && pendingInvoiceQueue) { invoiceUI?.setFilter(pendingInvoiceQueue); pendingInvoiceQueue = ""; }
@@ -269,31 +296,26 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
     if ((!preparation && ["orders", "customers", "custom", "catalogue"].includes(section)) || (!packing && section === "orders")) {
       return workspace(section, unavailable(sections.find(([id]) => id === section)[1]));
     }
-    const snapshot = section === "royal-mail" ? { stats: data?.stats, accounts: data?.accounts } : await api("GET", "/api/admin/wholesale");
-    if (section === "orders" || section === "customers") {
-      const result = await pages(snapshot, section, section === "orders" ? orderPages : customerPages, filter);
-      snapshot[section] = result.rows; snapshot.accounts = result.accounts;
-      snapshot.nextCursor = result.cursor; snapshot.matchingCount = result.count;
-      const active = section === "orders" && ($("#wPackSheet")?.dataset.id || packingOrder);
-      if (active && !result.rows.some(row => row.id === active)) {
-        const { orders } = await api("GET", "/api/admin/wholesale/orders?q=" + encodeURIComponent(active));
-        snapshot.packingSelection = orders.find(row => row.id === active);
-      }
-    }
+    let snapshot;
+    if (section === "orders") snapshot = await orderWorkspace(current);
+    else if (section === "customers") snapshot = await customerWorkspace();
+    else if (section === "royal-mail") snapshot = { stats: data?.stats, accounts: data?.accounts };
+    else snapshot = await api("GET", "/api/admin/wholesale");
+    if (current !== sequence || !isActive()) return html``;
     if (section === "custom") snapshot.customerNames = (await api("GET", "/api/admin/wholesale/customers/names")).customers;
     if (section === "customers") snapshot.invites = (await api("GET", "/api/admin/wholesale/customers/invites")).invites;
     if (section === "royal-mail" && shippingView === "settings" && !royalMailBusy) {
       try { snapshot.royalMail = checkedRoyalMailConfig(await api("GET", "/api/admin/wholesale/royal-mail")); }
       catch (error) { snapshot.royalMailIssue = error.message; }
     }
-    if (current !== sequence) return html``;
+    if (current !== sequence || !isActive()) return html``;
     data = snapshot;
     if (section === "royal-mail" && shippingView === "settings" && !royalMailBusy && settingsGeneration === royalMailGeneration) {
       if (snapshot.royalMail?.version !== royalMailConfig?.version) royalMailFeedback = "";
       royalMailConfig = snapshot.royalMail || null; royalMailIssue = snapshot.royalMailIssue || ""; royalMailNeedsReload = !!royalMailIssue;
     }
     onNavigationChange();
-    const content = section === "orders" ? html`${printUI ? "" : unavailable("Printing and packing totals")}${orders()}`
+    const content = section === "orders" ? orderContent()
       : section === "customers" ? html`${window.SCCustomerImport ? "" : unavailable("QuickBooks customer import")}${customers()}`
       : section === "invoices" ? (invoiceUI ? await invoiceUI.view() : unavailable("Invoicing"))
       : section === "insights" ? (insightsUI ? await insightsUI.view() : unavailable("Insights"))
@@ -571,12 +593,29 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
   function more(kind) {
     return data.nextCursor ? html`<div class="w-more"><button class="btn soft" type="button" data-act="wh-more" data-id="${kind}">Load more ${kind}</button></div>` : "";
   }
+  const orderContent = () => html`${printUI ? "" : unavailable("Printing and packing totals")}${orders()}`;
+  async function loadMoreOrders() {
+    const previous = data, visit = sequence, params = orderQuery(), filter = params.toString();
+    const cursor = previous.nextCursor;
+    params.set("cursor", cursor);
+    const next = await fetchOrderPage(params);
+    if (!isActive() || tab !== "orders" || visit !== sequence || previous !== data || filter !== orderQuery().toString()) return;
+    data = appendOrderPage(previous, next);
+    orderPages++;
+    const panel = $("#main .w-content");
+    const preview = panel.querySelector("#wOrderPreview");
+    const selected = data.orders.find(row => row.id === previewOrder);
+    put(panel, orderContent());
+    if (preview && selected && previous.orders.some(row => row === selected)) panel.querySelector("#wOrderPreview").replaceWith(preview);
+    onNavigationChange();
+    (panel.querySelector(".w-more button") || panel.querySelector(`[data-act="wh-order"][data-id="${CSS.escape(next.orders[0]?.id || "")}"]`))?.focus({ preventScroll: true });
+  }
   function orders() {
     const rows = data.orders, filtered = !!query.trim() || status !== "all" || !!orderQueue || dispatchScope !== "all";
     if (!packingRow(previewOrder)) { previewOrder = rows[0]?.id || ""; packingOrder = ""; }
     const canPrintShown = rows.length > 0 && rows.length <= 200;
     const counts = data.stats?.statusCounts;
-    const allCount = counts ? Object.values(counts).reduce((sum, n) => sum + n, 0) : data.counts.order;
+    const allCount = counts ? Object.values(counts).reduce((sum, n) => sum + n, 0) : data.count;
     const hasNew = counts ? (counts.New || 0) > 0 : true;
     const hasPreparation = counts ? (counts.New || 0) + (counts.Preparing || 0) > 0 : true;
     const queues = wideOrders.matches ?
@@ -592,7 +631,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
       ${wideOrders.matches ? html`<select class="w-status-select" id="wOrderStatus" aria-label="Order status">${statusChoices.map(value => html`<option value="${value}" ${status === value ? raw("selected") : ""}>${statusLabel(value)}</option>`)}</select>` : ""}
       ${picking ? html`<div class="w-print-bar w-picking" role="region" aria-label="Choose orders"><span class="w-picked-count" aria-live="polite">${picked.size ? `${picked.size} selected` : "Tap orders to select them"}</span><button class="btn sm soft" type="button" data-act="wh-pick-all">Select all shown</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && picked.size ? "" : raw("disabled")}>Bag totals</button><button class="btn sm" type="button" data-act="wh-print-picked" ${printUI && picked.size ? "" : raw("disabled")}>${svg("doc")}Print selected</button><button class="btn sm soft" type="button" data-act="wh-pick-done">Done</button><div class="w-batch" id="wBatch" role="group" aria-label="Change the selected orders">${batchControls()}</div></div>`
         : html`<div class="w-print-bar">${!printUI ? "" : hasNew || rows.length ? html`<details class="w-print-menu"><summary class="btn sm ${rows.length ? "" : "soft"}">${svg("doc")}Print<span aria-hidden="true">⌄</span></summary><div class="w-print-options"><button class="btn sm soft" type="button" data-act="wh-print-shown" ${canPrintShown ? "" : raw("disabled")}>${rows.length > 200 ? "Print up to 200 selected orders" : "Print shown orders"}</button><button class="btn sm soft" type="button" data-act="wh-print-new" ${hasNew ? "" : raw("disabled")}>Print new orders</button><button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select to print</button></div></details>` : html`<button class="btn sm" type="button" disabled>${svg("doc")}Print<span aria-hidden="true">⌄</span></button>`}<button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && hasPreparation ? "" : raw("disabled")}>Bag totals</button></div>`}</div>`;
-    const list = listing("wOrdersTitle", "Order queue", resultCount(rows.length, data.matchingCount, "order"), wideOrders.matches ? html`` : tools,
+    const list = listing("wOrdersTitle", "Order queue", resultCount(rows.length, data.count, "order"), wideOrders.matches ? html`` : tools,
       rows.length ? html`${orderColumns()}${rows.map(orderRow)}` : emptyState(filtered ? "search" : "coffee", filtered ? "No matching orders" : "No orders yet", filtered ? "Try another search or status, or clear your filters to see all orders." : "Customer orders will appear here when they’re placed.", filtered),
       html`${more("orders")}<p class="hint">Coffee subtotals are saved with each order. Delivery and invoicing are managed separately.</p>`, html`<button class="btn sm soft w-expand-queue" type="button" data-act="wh-full-queue" aria-pressed="${hideOrderPreview}">${hideOrderPreview ? "Show preview" : "Full width"}</button><a class="btn sm w-new-order" href="${(data.links?.diary || "").replace(/\/$/, "")}/orders#new"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</a> <details class="w-order-settings"><summary class="btn sm soft" aria-label="Order settings"><span class="w-settings-label">Order settings</span>${svg("chev")}<span class="w-settings-icon" aria-hidden="true">${svg("tune")}</span></summary><div class="w-order-settings-actions"><button class="btn sm soft w-alerts-button" type="button" data-act="wh-announcement"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1zM15.5 8.5a5 5 0 0 1 0 7"/></svg>Announcement</button> <button class="btn sm soft w-alerts-button" type="button" data-act="wh-order-emails"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>Order alerts</button></div></details>`);
     return html`${wideOrders.matches ? html`<div class="w-order-controls glass">${tools}</div>` : ""}<div class="w-order-layout ${picking ? "is-picking" : ""} ${hideOrderPreview ? "w-queue-expanded" : ""}">${list}<div class="w-order-preview" id="wOrderPreview" ${hideOrderPreview ? raw("hidden") : ""}>${orderPreview()}</div></div>`;
@@ -1062,7 +1101,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
   }
   async function hydrateJourney(row, host = $("#wAdminJourney")) {
     if (!host || !row) return;
-    host.dataset.mounted = "";
+    host.dataset.mounted = "true";
     const session = packingSession;
     const mount = shipping => {
       const track = packing.deliveryTrack(row, shipping?.scanDispatch, !!shipping?.shipment?.labelDownloadedAt || shipping?.readyForHandover);
@@ -1373,9 +1412,8 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
   }
   // Change the bags on a customer order until it's dispatched. Kept lines keep the price they were ordered at; added ones
   // take today's catalogue price. `back` reopens the order with what was typed there.
-  function editLines(row, state = null, back = null) {
+  function editLines(row, coffees, state = null, back = null) {
     const lines = state || row.lines.map((line) => ({ ...line }));
-    const coffees = data.products.filter((p) => p.active && (!isCustomCoffee(p) || p.whiteLabel?.includes(row.customerId)));
     const total = lines.reduce((sum, l) => sum + l.quantity, 0), grams = lines.reduce((sum, l) => sum + (l.pack === "kilo" ? 1000 : l.pack === "half" ? 500 : 250) * l.quantity, 0);
     openSheet(html`<form class="w-sheet w-lines-sheet w-editor" novalidate>${editorHead("Edit bags")}<div class="w-editor-body"><p class="hint">${row.business} · ${shortId(row.id)}…</p>
       <div class="w-edit-lines">${lines.length ? lines.map((line, i) => html`<div class="w-edit-line"><span class="w-edit-tx"><b>${line.title}</b><span>${line.packLabel} · ${line.grindLabel}</span></span><input class="w-qty" type="number" inputmode="numeric" min="1" max="999" step="1" value="${line.quantity}" data-line-qty="${i}" aria-label="Bags of ${line.title}, ${line.packLabel}, ${line.grindLabel}"><button class="btn sm soft" type="button" data-sheet="remove-line" data-index="${i}" aria-label="Remove ${line.title} ${line.packLabel} ${line.grindLabel}">Remove</button></div>`) : html`<p class="hint">No bags on this order. Add at least one.</p>`}</div>
@@ -1392,7 +1430,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
       for (const input of form.querySelectorAll("[data-line-qty]")) lines[Number(input.dataset.lineQty)].quantity = Number(input.value);
       const error = form.querySelector("#wErr");
       if (action === "lines-back") { editOrder(row.id, back, row); return; }
-      if (action === "remove-line") { lines.splice(Number(element.dataset.index), 1); editLines(row, lines, back); return; }
+      if (action === "remove-line") { lines.splice(Number(element.dataset.index), 1); editLines(row, coffees, lines, back); return; }
       if (action === "add-line") {
         const [productId, grind] = form.querySelector("#wAddCoffee").value.split("|"), pack = form.querySelector("#wAddPack").value, quantity = Number(form.querySelector("#wAddQty").value);
         const product = coffees.find((p) => p.id === productId), option = product?.grindOptions.find((g) => g.id === grind);
@@ -1402,7 +1440,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
         const same = lines.find((l) => l.productId === productId && l.pack === pack && l.grind === grind);
         if (same) same.quantity += quantity;
         else lines.push({ productId, pack, grind, quantity, title: product.title, packLabel: pack === "kilo" ? "1 kg bag" : "250 g bag", grindLabel: option.label });
-        editLines(row, lines, back); return;
+        editLines(row, coffees, lines, back); return;
       }
       if (action !== "submit") return;
       if (!lines.length) { error.textContent = "Keep at least one coffee on the order, or cancel the order instead."; return; }
@@ -1422,6 +1460,25 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
       <div class="row"><button class="btn soft" type="button" data-sheet="invoice-open">Open invoice</button>
       ${row.customerId ? html`<button class="btn soft" type="button" data-sheet="invoice-account">Billing account</button>` : ""}</div></section>`;
   }
+  async function loadOrderCustomerChoices(select) {
+    const session = packingSession;
+    select.setAttribute("aria-busy", "true");
+    try {
+      const { customers } = await api("GET", "/api/admin/wholesale/customers/names");
+      if (session !== packingSession || !select.isConnected || !isActive()) return;
+      const selected = select.selectedOptions[0], options = [new Option("Not linked to a customer", "")];
+      if (selected?.value && !customers.some(customer => customer.id === selected.value)) options.push(selected.cloneNode(true));
+      for (const customer of customers) options.push(new Option(customer.business, customer.id));
+      select.replaceChildren(...options);
+      select.value = selected?.value || "";
+    } catch {
+      if (session !== packingSession || !select.isConnected || !isActive()) return;
+      const retry = document.createElement("button");
+      retry.type = "button"; retry.className = "btn sm soft"; retry.textContent = "Retry loading all customers";
+      retry.addEventListener("click", () => { retry.remove(); loadOrderCustomerChoices(select); }, { once: true });
+      select.after(retry);
+    } finally { select.removeAttribute("aria-busy"); }
+  }
   function editOrder(id, draft = null, displayed = null) {
     const row = displayed || data.orders.find((row) => row.id === id);
     if (!row || quickBusy.has(id)) return;
@@ -1433,7 +1490,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
       ${guided ? html`<section id="wAdminJourney" class="w-delivery-journey" aria-label="Delivery journey">${orderJourney(row)}</section>` : ""}
       ${row.customerNote ? html`<section class="w-order-section w-customer-note" aria-labelledby="wCustomerNoteTitle"><h3 id="wCustomerNoteTitle">Customer comments</h3><p class="w-address">${row.customerNote}</p></section>` : ""}
       <div class="kvs">${row.locationSnapshot?.name ? html`<div class="kv"><span>Location</span><span>${row.locationSnapshot.name}</span></div>` : ""}<div class="kv"><span>Received</span><span>${date(row.createdAt)}</span></div><div class="kv"><span>Reference</span><span>${row.reference || "None supplied"}</span></div><div class="kv"><span>${row.takenFor ? "Taken by" : "Ordered by"}</span><span>${row.takenFor ? `${row.createdName} (${row.takenFor.source.toLowerCase()})` : row.createdName}</span></div></div>
-      <section class="w-order-section" aria-labelledby="wPackingTitle"><div class="w-section-head"><h3 id="wPackingTitle">Packing list</h3>${row.preview === false && ["New", "Preparing"].includes(row.status) ? html`<span class="row">${row.standing ? html`<button class="btn sm soft" type="button" data-sheet="skip-run">Skip this delivery</button>` : ""}<button class="btn sm soft" type="button" data-sheet="edit-lines">Edit bags</button></span>` : ""}</div>${row.amendedAt ? html`<p class="hint w-amended">Bags changed${row.amendedBy ? ` by ${row.amendedBy}${row.amendedByCustomer ? " (the customer)" : ""}` : ""} on ${date(row.amendedAt)}${row.repeatLines ? ", for this delivery only: the next delivery goes back to the usual bags" : ""}. The customer sees the updated order.</p>` : ""}${row.skipped ? html`<p class="hint w-amended">Delivery skipped by ${row.skipped.by}${row.skipped.customer ? " (the customer)" : ""} on ${date(row.skipped.at)}.</p>` : ""}${choices.length > 1 ? html`<div class="w-grind-filters" role="group" aria-label="Filter packing list by grind"><button type="button" data-sheet="grind-filter" data-grind-key="" aria-pressed="true">All grinds</button>${choices.map(grind => html`<button type="button" class="w-grind-tone" style="--w-grind-h:${grind.hue}" data-sheet="grind-filter" data-grind-key="${grind.key}" aria-pressed="false">${svg(grind.icon)}${grind.label}</button>`)}</div><p id="wGrindCount" class="hint" role="status">${row.lines.length} packing lines · Order totals include all lines.</p>` : ""}<div class="group w-packing-list">${row.lines.map((line, index) => { const grind = grinds[index]; return html`<div class="item w-packing-line w-grind-tone w-coffee-tone" style="--w-grind-h:${grind.hue};${coffeeStyle(line, data.products)}" data-grind-line="${grind.key}"><span class="w-pack-quantity"><b>${line.quantity}</b><span>${line.quantity === 1 ? "bag" : "bags"}</span></span><span class="tx"><b class="w-pack-coffee"><span class="w-coffee-swatch" aria-hidden="true"></span>${line.title}${decafLine(line) ? html`<span class="w-decaf-label">Decaf</span>` : ""}</b>${line.recipe ? html`<span class="w-recipe">Made from ${line.recipe}</span>` : ""}<span class="w-pack-size">${line.packLabel}</span><span class="w-grind-details"><span class="w-grind-badge">${svg(grind.icon)}${grind.label}</span>${grind.hint ? html`<span class="w-grind-hint">${grind.hint}</span>` : ""}</span></span><span class="end num">${money(line.price * line.quantity)}</span></div>`; })}</div><div class="kv"><span>${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} total</span><strong>${money(row.pence)}</strong></div>${Number.isSafeInteger(row.deliveryPence) ? html`<div class="kv"><span>${row.delivery === "Delivery" ? "Delivery (including VAT)" : "Roastery collection"}</span><strong>${row.deliveryPence ? money(row.deliveryPence) : "Free"}</strong></div><div class="kv"><span>Order total</span><strong>${money(row.totalPence ?? row.pence + row.deliveryPence)}</strong></div>` : ""}</section>
+      <section class="w-order-section" aria-labelledby="wPackingTitle"><div class="w-section-head"><h3 id="wPackingTitle">Packing list</h3>${row.preview === false && ["New", "Preparing"].includes(row.status) ? html`<span class="row">${row.standing ? html`<button class="btn sm soft" type="button" data-sheet="skip-run">Skip this delivery</button>` : ""}<button class="btn sm soft" type="button" data-sheet="edit-lines">Edit bags</button></span>` : ""}</div>${row.amendedAt ? html`<p class="hint w-amended">Bags changed${row.amendedBy ? ` by ${row.amendedBy}${row.amendedByCustomer ? " (the customer)" : ""}` : ""} on ${date(row.amendedAt)}${row.repeatLines ? ", for this delivery only: the next delivery goes back to the usual bags" : ""}. The customer sees the updated order.</p>` : ""}${row.skipped ? html`<p class="hint w-amended">Delivery skipped by ${row.skipped.by}${row.skipped.customer ? " (the customer)" : ""} on ${date(row.skipped.at)}.</p>` : ""}${choices.length > 1 ? html`<div class="w-grind-filters" role="group" aria-label="Filter packing list by grind"><button type="button" data-sheet="grind-filter" data-grind-key="" aria-pressed="true">All grinds</button>${choices.map(grind => html`<button type="button" class="w-grind-tone" style="--w-grind-h:${grind.hue}" data-sheet="grind-filter" data-grind-key="${grind.key}" aria-pressed="false">${svg(grind.icon)}${grind.label}</button>`)}</div><p id="wGrindCount" class="hint" role="status">${row.lines.length} packing lines · Order totals include all lines.</p>` : ""}<div class="group w-packing-list">${row.lines.map((line, index) => { const grind = grinds[index]; return html`<div class="item w-packing-line w-grind-tone w-coffee-tone" style="--w-grind-h:${grind.hue};${coffeeStyle(line, data.productColours || data.products)}" data-grind-line="${grind.key}"><span class="w-pack-quantity"><b>${line.quantity}</b><span>${line.quantity === 1 ? "bag" : "bags"}</span></span><span class="tx"><b class="w-pack-coffee"><span class="w-coffee-swatch" aria-hidden="true"></span>${line.title}${decafLine(line) ? html`<span class="w-decaf-label">Decaf</span>` : ""}</b>${line.recipe ? html`<span class="w-recipe">Made from ${line.recipe}</span>` : ""}<span class="w-pack-size">${line.packLabel}</span><span class="w-grind-details"><span class="w-grind-badge">${svg(grind.icon)}${grind.label}</span>${grind.hint ? html`<span class="w-grind-hint">${grind.hint}</span>` : ""}</span></span><span class="end num">${money(line.price * line.quantity)}</span></div>`; })}</div><div class="kv"><span>${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} total</span><strong>${money(row.pence)}</strong></div>${Number.isSafeInteger(row.deliveryPence) ? html`<div class="kv"><span>${row.delivery === "Delivery" ? "Delivery (including VAT)" : "Roastery collection"}</span><strong>${row.deliveryPence ? money(row.deliveryPence) : "Free"}</strong></div><div class="kv"><span>Order total</span><strong>${money(row.totalPence ?? row.pence + row.deliveryPence)}</strong></div>` : ""}</section>
       <section class="w-order-section" aria-labelledby="wDeliveryTitle"><h3 id="wDeliveryTitle">${row.delivery}</h3>${snapshot ? html`<p class="w-address">${[snapshot.contact, snapshot.email, snapshot.phone].filter(Boolean).join(" · ") || "No contact details recorded"}</p>${row.delivery === "Delivery" ? html`<div class="kvs"><div class="kv"><span>Delivery address at checkout</span><span class="w-address">${[snapshot.address, snapshot.postcode].filter(Boolean).join("\n") || "Not recorded"}</span></div><div class="kv"><span>Delivery instructions</span><span class="w-address">${row.deliveryNotes || "None supplied"}</span></div></div>` : ""}` : html`<p class="hint">Staff preview order.</p>`}</section>
       ${row.preview === false ? html`<section class="w-order-section" aria-labelledby="wTermsTitle"><h3 id="wTermsTitle">Payment terms at order</h3><p>${row.paymentTerms?.label || "Not recorded on this order"}</p>${row.paymentTerms?.note ? html`<p class="w-address">${row.paymentTerms.note}</p>` : ""}</section>` : ""}
       ${orderPanel(row)}
@@ -1492,7 +1549,13 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
         confirmOrderDeletion(row, draftOf(form, row));
         return;
       }
-      if (action === "edit-lines") { editLines(row, null, draftOf(form, row)); return; }
+      if (action === "edit-lines") {
+        await saveForm(form, async () => {
+          const { products } = await api("GET", "/api/admin/wholesale/orders/" + encodeURIComponent(row.id) + "/bag-options");
+          if (form.isConnected && isActive()) editLines(row, products, null, draftOf(form, row));
+        });
+        return;
+      }
       if (action === "skip-run") {
         if (!confirm(`Skip this delivery for ${row.business}? Nothing goes out${row.dispatchDate ? ` on ${new Date(row.dispatchDate + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" })}` : ""}, and the next delivery is made with the usual bags.`)) return;
         await saveForm(form, async () => {
@@ -1513,6 +1576,8 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
         toast(result.order?.nextRunId && !row.nextRunId ? `Order saved. The next standing order run is ready${nextRun?.dispatchDate ? ` for ${day(nextRun.dispatchDate)}` : ""}.` : "Order saved.");
       });
     });
+    const customerSelect = $("#sheet #wCustomer");
+    if (customerSelect) loadOrderCustomerChoices(customerSelect);
     if (guided) {
       hydrateJourney(row);
       const form = $("#sheet .w-order-sheet"), footer = form.querySelector(".w-editor-footer");
@@ -1995,7 +2060,18 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
       if (name === "wh-approval" && ["all", "pending"].includes(id)) { clearTimeout(timer); approval = id; customerPages = 1; await reload(); }
       if (name === "wh-pending") { selectSection("customers", { pending: true }); await reload(); }
       if (name === "wh-clear") { clearTimeout(timer); query = ""; orderQueue = ""; status = approval = dispatchScope = "all"; orderPages = customerPages = 1; await reload(); $("#wq")?.focus({ preventScroll: true }); }
-      if (name === "wh-more" && id === tab && data.nextCursor && !loadingMore) { loadingMore = true; const button = $(".w-more button"); if (button) { button.disabled = true; button.setAttribute("aria-busy", "true"); } try { if (id === "orders") orderPages++; else if (id === "customers") customerPages++; await reload(); } finally { loadingMore = false; } }
+      if (name === "wh-more" && id === tab && data.nextCursor && !loadingMore) {
+        loadingMore = true;
+        const button = $(".w-more button");
+        if (button) { button.disabled = true; button.setAttribute("aria-busy", "true"); }
+        try {
+          if (id === "orders") await loadMoreOrders();
+          else if (id === "customers") { customerPages++; await reload(); }
+        } finally {
+          loadingMore = false;
+          if (button?.isConnected) { button.disabled = false; button.removeAttribute("aria-busy"); }
+        }
+      }
       if (name === "wh-next") await advanceOrder(id);
       if (name === "wh-refresh-orders") { orderErrors.delete(id); await reload(); (document.querySelector(`[data-act="wh-next"][data-id="${id}"]`) || document.querySelector(`[data-act="wh-order"][data-id="${id}"]`))?.focus({ preventScroll: true }); }
       if (name === "wh-order") {

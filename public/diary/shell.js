@@ -100,7 +100,8 @@ function hubSub(id){
   return "";
 }
 function navRow(n,onclick){
-  const b=navBadge(n.id),sub=hubSub(n.id)||n.sub;
+  const key=HUB_RECORD[n.id], pending=key&&!diaryLoading.ready.has(key);
+  const b=navBadge(n.id),sub=pending?(diaryOffline||diaryLoading.failed.has(key)?"Details unavailable":"Loading…"):hubSub(n.id)||n.sub;
   return el("button",{class:"lrow",type:"button","data-diary-nav":n.id,onclick},el("span",{class:"tile "+(n.tile||"blue")},svgi(ICON[n.ic])),
     el("span",{class:"t"},el("b",{text:n.t}),sub?el("span",{class:"s",text:sub}):null),b?el("span",{class:"pill "+b.cls,text:b.text}):null,el("span",{class:"chev"},svgi(ICON.chevR)));
 }
@@ -134,19 +135,23 @@ function renderNav(){
     tb.append(el("button",{type:"button",class:"tab"+(cur===t?" on":""),"data-diary-nav":t,"aria-current":cur===t?"page":null,onclick:()=>show(t)},svgi(ICON[ic]),el("span",{text:label}),t==="records"&&recCount?el("span",{class:"n",text:String(recCount)}):null));
   }
   // Records and More pages
-  const rh=$("#recordsHub");rh.replaceChildren(...vis.filter(n=>n.grp==="records").map(n=>navRow(n,()=>show(n.id))));
+  const rh=$("#recordsHub");
+  if(S.tab==="records")rh.replaceChildren(...vis.filter(n=>n.grp==="records").map(n=>navRow(n,()=>show(n.id))));
+  else if(rh.childElementCount)rh.replaceChildren();
   const mh=$("#moreHub");mh.replaceChildren();
-  const mg=vis.filter(n=>n.grp==="manage");
-  if(mg.length){const hist=mg.filter(n=>n.id==="history"||n.id==="inspect"),rest=mg.filter(n=>n.id!=="history"&&n.id!=="inspect");
-    if(hist.length)mh.append(el("div",{class:"list glass"},...hist.map(n=>navRow(n,()=>show(n.id)))));
-    if(rest.length)mh.append(el("div",{class:"label",text:"Management"}),el("div",{class:"list glass"},...rest.map(n=>navRow(n,()=>show(n.id)))));}
-  const ad=vis.filter(n=>n.grp==="admin");
-  if(ad.length)mh.append(el("div",{class:"label",text:"Admin"}),el("div",{class:"list glass"},...ad.map(n=>navRow(n,()=>show(n.id)))));
-  mh.append(el("div",{class:"label",text:"Shortcuts"}),el("div",{class:"list glass"},
-    el("a",{class:"lrow",href:sickUrl},el("span",{class:"tile red"},svgi(ICON.sick)),
-    el("span",{class:"t"},el("b",{text:"Report sickness"}),el("span",{class:"s",text:"Off sick or went home early"})),el("span",{class:"chev"},svgi(ICON.chevR)))));
-  mh.append(el("div",{class:"label",text:"Account"}),el("div",{class:"list glass"},...accountItems().map(([t,ic,tile,fn,danger])=>
-    el("button",{class:"lrow"+(danger?" danger":""),type:"button",onclick:fn},el("span",{class:"tile "+tile},svgi(ICON[ic])),el("span",{class:"t"},el("b",{text:t}),danger&&S.myName?el("span",{class:"s",text:"Signed in as "+S.myName}):null)))));
+  if(S.tab==="more"){
+    const mg=vis.filter(n=>n.grp==="manage");
+    if(mg.length){const hist=mg.filter(n=>n.id==="history"||n.id==="inspect"),rest=mg.filter(n=>n.id!=="history"&&n.id!=="inspect");
+      if(hist.length)mh.append(el("div",{class:"list glass"},...hist.map(n=>navRow(n,()=>show(n.id)))));
+      if(rest.length)mh.append(el("div",{class:"label",text:"Management"}),el("div",{class:"list glass"},...rest.map(n=>navRow(n,()=>show(n.id)))));}
+    const ad=vis.filter(n=>n.grp==="admin");
+    if(ad.length)mh.append(el("div",{class:"label",text:"Admin"}),el("div",{class:"list glass"},...ad.map(n=>navRow(n,()=>show(n.id)))));
+    mh.append(el("div",{class:"label",text:"Shortcuts"}),el("div",{class:"list glass"},
+      el("a",{class:"lrow",href:sickUrl},el("span",{class:"tile red"},svgi(ICON.sick)),
+      el("span",{class:"t"},el("b",{text:"Report sickness"}),el("span",{class:"s",text:"Off sick or went home early"})),el("span",{class:"chev"},svgi(ICON.chevR)))));
+    mh.append(el("div",{class:"label",text:"Account"}),el("div",{class:"list glass"},...accountItems().map(([t,ic,tile,fn,danger])=>
+      el("button",{class:"lrow"+(danger?" danger":""),type:"button",onclick:fn},el("span",{class:"tile "+tile},svgi(ICON[ic])),el("span",{class:"t"},el("b",{text:t}),danger&&S.myName?el("span",{class:"s",text:"Signed in as "+S.myName}):null)))));
+  }
   if(nav&&focused)$("[data-diary-nav="+CSS.escape(focused)+"]",nav)?.focus({preventScroll:true});
 }
 function accountItems(){

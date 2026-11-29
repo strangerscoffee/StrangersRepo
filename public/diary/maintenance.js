@@ -3,10 +3,20 @@
 /* ---------- the team (everyone with an account) ---------- */
 S.team=[];
 let teamLoading=null;
-// Refreshed when the diary opens and whenever Maintenance or Staff training is opened, so new accounts show up.
+// The directory supplies assignees and employee ownership selectors.
+function usesTeamDirectory(tab){
+  return tab==="maintenance"||tab==="staff"||(S.role==="admin"&&(tab==="contacts"||tab==="onboarding"));
+}
 function loadTeam(){
-  if(!S.user||!S.user.team||teamLoading)return teamLoading;
-  teamLoading=S.user.team().then(t=>{teamLoading=null;if(Array.isArray(t)){S.team=t;renderMaint();renderStaff()}},()=>{teamLoading=null});
+  if(!S.user?.team||!S.me||diarySessionEnded||teamLoading)return teamLoading;
+  const user=S.me;
+  teamLoading=S.user.team().then(team=>{
+    if(diarySessionEnded||S.me!==user||!Array.isArray(team))return;
+    S.team=team;
+    if(S.tab==="maintenance")renderMaint();
+    if(S.tab==="staff")renderStaff();
+    for(const id of ["#c_ownerUserId","#ob_ownerUserId"]){const select=$(id);if(select)employeePicker(select)}
+  }).catch(()=>{}).finally(()=>{teamLoading=null});
   return teamLoading;
 }
 const ROLE_NAME={staff:"Staff",manager:"Manager",admin:"Admin"};

@@ -198,7 +198,10 @@ function inspectSections(R){
 }
 const inCls=c=>c&&typeof c==="object"?c:{t:c==null?"":String(c)};
 function renderInspect(){
-  const box=$("#inReport");if(!box||S.tab!=="inspect")return;
+  const box=$("#inReport");if(!box||S.tab!=="inspect"||diarySessionEnded)return;
+  if(!DIARY_DATA.inspect.every(key=>diaryLoading.ready.has(key))){
+    $("#inPdf").disabled=true;box.replaceChildren();$("#inJump").replaceChildren();return;
+  }
   for(const b of document.querySelectorAll("#inChips button")){const on=b.dataset.r===IN.range;b.classList.toggle("on",on);b.setAttribute("aria-checked",String(on))}
   $("#inCustom").hidden=IN.range!=="custom";
   const p=inPeriod();
@@ -264,6 +267,6 @@ export function clear() {
 }
 export function markStale() {
   IN.stale=true;
-  if (S.tab==="inspect") renderInspect();
+  if (S.tab==="inspect") renderDiaryFeature();
 }
 export { inspectForm as init, renderInspect as render };

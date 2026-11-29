@@ -25,3 +25,26 @@ test('draft and finished shifts never produce a live cover alert',()=>{
  const today='2026-07-14',now=Date.parse('2026-07-14T15:30Z'),sites=[{id:'cafe',name:'Cafe',dayHours:{},opensAt:null,closesAt:null}],diaries=[{id:'cafe',name:'Cafe',setUp:true,closed:false,pct:50,status:'Closing checks to do'}];
  const shift={id:'1',site:'cafe',day:today,start:'17:00',end:'20:00',userId:null};const week={sites,shifts:[shift],published:false};assert.equal(dailyOperations(today,now,week,diaries,'/rota/').alerts.length,0);const live=dailyOperations(today,now,{...week,published:true},diaries,'/rota/');assert.equal(live.alerts[0].eyebrow,'Starts in 30 minutes');assert.equal(live.alerts[0].action.href,'/rota/#day/cafe/2026-07-14');assert.equal(dailyOperations(today,now,{...week,published:true,shifts:[{...shift,end:'15:00'}]},diaries,'/rota/').alerts.length,0);
 });
+
+test('Overview counts all pending time off, shows three requests and only counts contact addresses', async () => {
+  const before = (await get('/api/admin/overview')).body;
+  const existing = before.daily.leave.annual + before.daily.leave.other;
+  const days = ['2018-02-01', '2018-02-02', '2018-02-03', '2018-02-04'];
+  const rows = days.map(day => `('sample-${day}', '${fixture.owner}', '${day}', '${day}', 'requested', 0, 'legacy')`);
+  srv.sql(`INSERT INTO rota_time_off (id,user_id,from_day,to_day,status,created_at,kind) VALUES ${rows.join(',')}`);
+  try {
+    srv.sql(`UPDATE users SET email='overview-hidden@example.invalid',phone='private-phone-marker',home_address='private-address-marker'
+      WHERE id='${fixture.owner}'`);
+    const { status, body } = await get('/api/admin/overview');
+    assert.equal(status, 200);
+    const notice = body.attention.find(a => a.title === (existing + days.length + body.daily.shiftRequests) + ' rota requests waiting');
+    assert.ok(notice, 'the title uses the full count');
+    assert.match(notice.detail, /Thu 1 Feb.*Fri 2 Feb.*Sat 3 Feb and more/);
+    assert.doesNotMatch(notice.detail, /Sun 4 Feb/);
+    assert.equal(body.emails.withAddress, before.emails.withAddress + 1);
+    assert.doesNotMatch(JSON.stringify(body), /overview-hidden@example\.invalid|private-phone-marker|private-address-marker/);
+  } finally {
+    srv.sql(`DELETE FROM rota_time_off WHERE id LIKE 'sample-2018-%';
+      UPDATE users SET email=NULL,phone=NULL,home_address=NULL WHERE id='${fixture.owner}'`);
+  }
+});

@@ -1,11 +1,12 @@
 // Rota routes for shift requests (pickups of open shifts and covers) and the open shifts someone could take.
 import { newId } from "../../auth";
 import { invalid, json } from "../../http";
-import { activeUser, getShift, loadCtx, loadShifts, loadTimeOff, publishedWeeks, touchWeek, weekRow } from "../load";
-import { blocking, effectsFor, onTimeOff, overlaps } from "../problems";
+import { activeUser, getShift, loadCtx, touchWeek, weekRow } from "../load";
+import { blocking, effectsFor } from "../problems";
 import { visibleShift } from "../privacy";
 import { describeRequests, visibleRequests } from "../requests";
-import { ReqRow, RotaRequest, Shift } from "../types";
+import { toShift } from "../shift";
+import { ReqRow, RotaRequest, Shift, ShiftRow } from "../types";
 import { addDays, conflict, denied, londonToday, mondayOf, notFound, nowMs, siteName, text } from "../util";
 import { actor, requestDecided } from "../../email/rota";
 
@@ -29,21 +30,26 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
   }
 
   if (route === "open" && m === "GET") {
-    // Open shifts in published weeks, from today, that this person could take.
     const from = londonToday(), to = addDays(from, 41);
-    const [weeks, all, offs, mine] = await Promise.all([
-      publishedWeeks(env, from, to), loadShifts(env, from, to), loadTimeOff(env, from, to),
-      env.DB.prepare("SELECT shift_id, status FROM rota_requests WHERE from_user = ? AND kind = 'claim' AND status IN ('open', 'accepted')").bind(user.id).all<{ shift_id: string; status: string }>(),
-    ]);
-    const pendingAny = await env.DB.prepare("SELECT DISTINCT shift_id FROM rota_requests WHERE kind = 'claim' AND status IN ('open', 'accepted')").all<{ shift_id: string }>();
-    const myShifts = all.filter((s) => s.userId === user.id);
-    const list = all.filter((s) => !s.userId && weeks.has(mondayOf(s.day)))
-      .filter((s) => !myShifts.some((x) => overlaps(x, s)) && !onTimeOff(offs, user.id, s.day, s.start, s.end))
-      .map((s) => ({
-        ...visibleShift(s, user)!, siteName: siteName(s.site),
-        asked: mine.results.some((r) => r.shift_id === s.id),
-        takenBySomeone: !mine.results.some((r) => r.shift_id === s.id) && pendingAny.results.some((r) => r.shift_id === s.id),
-      }));
+    // Each unassigned range can seek by (user_id, day), including older empty-string assignments.
+    // Look up clashes, approved leave and claim ownership only for candidates in published weeks.
+    const rows = await env.DB.prepare(`SELECT s.*,
+      (SELECT MAX(CASE WHEN r.from_user = ?3 THEN 1 ELSE 0 END) FROM rota_requests r
+       WHERE r.shift_id = s.id AND r.kind = 'claim' AND r.status IN ('open', 'accepted')) AS own_claim
+      FROM rota_shifts s JOIN rota_weeks w ON w.week = date(s.day, '-6 days', 'weekday 1')
+      WHERE ((s.user_id IS NULL AND s.day BETWEEN ?1 AND ?2) OR (s.user_id = '' AND s.day BETWEEN ?1 AND ?2))
+        AND w.published_at IS NOT NULL
+        AND NOT EXISTS (SELECT 1 FROM rota_shifts mine WHERE mine.user_id = ?3 AND mine.day = s.day
+          AND mine.start < s.end AND s.start < mine.end)
+        AND NOT EXISTS (SELECT 1 FROM rota_time_off t INDEXED BY rota_time_off_user WHERE t.user_id = ?3 AND t.status = 'approved'
+          AND t.from_day <= s.day AND t.to_day >= s.day
+          AND (COALESCE(t.from_time, '') = '' OR COALESCE(t.to_time, '') = '' OR s.start = '' OR s.end = ''
+            OR (t.from_time < s.end AND t.to_time > s.start)))
+      ORDER BY s.day, s.start, s.site, s.rowid`).bind(from, to, user.id).all<ShiftRow & { own_claim: number | null }>();
+    const list = rows.results.map(row => ({
+      ...visibleShift(toShift(row), user)!, siteName: siteName(row.site),
+      asked: row.own_claim === 1, takenBySomeone: row.own_claim === 0,
+    }));
     return json({ shifts: list });
   }
 

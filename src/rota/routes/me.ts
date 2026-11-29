@@ -3,11 +3,11 @@ import { profileRow, profileView, saveOwnProfile, tellAdmins } from "../../profi
 import { policy } from "../leave/model";
 import { saveRotaPerson } from "../people";
 import { invalid, json } from "../../http";
-import { approvers, loadPeople, loadShifts, publishedWeeks, weekRow } from "../load";
+import { approvers, loadPeople, loadShifts, weekRow } from "../load";
 import { visibleRequests } from "../requests";
 import { visibleShift } from "../privacy";
-import { markOvertime } from "../shift";
-import { ReqRow, RotaRequest, SITE_IDS } from "../types";
+import { markOvertime, toShift } from "../shift";
+import { ReqRow, RotaRequest, Shift, ShiftRow, SITE_IDS } from "../types";
 import { checkPattern, checkSites, checkPrimarySite } from "../validate";
 import { addDays, dateOf, denied, isDay, londonToday, mondayOf, nowMs, parseJson, round2, siteName } from "../util";
 
@@ -23,26 +23,52 @@ export async function meRoutes(r: RotaRequest): Promise<Response | null> {
     const to = q("to") || addDays(from, 27);
     if (!isDay(to) || to < from) throw invalid("Choose real dates.");
     if (dateOf(to).getTime() - dateOf(from).getTime() > 92 * 864e5) throw invalid("Ask for up to three months at a time.");
-    // Whole weeks, so overtime counts from the Monday.
-    const [weeks, wide, people] = await Promise.all([publishedWeeks(env, from, to), loadShifts(env, mondayOf(from), addDays(mondayOf(to), 6)), loadPeople(env)]);
-    markOvertime(wide.filter((s) => s.userId === user.id && weeks.has(mondayOf(s.day))), people);
-    const all = wide.filter((s) => s.day >= from && s.day <= to);
-    const live = all.filter((s) => weeks.has(mondayOf(s.day)));
-    const me = people.get(user.id);
-    const weekTotals = [...new Set(live.filter((s) => s.userId === user.id).map((s) => mondayOf(s.day)))].sort().map((w) => {
-      const mine = wide.filter((s) => s.userId === user.id && mondayOf(s.day) === w);
-      const hours = round2(mine.reduce((h, s) => h + s.hours, 0));
-      return { week: w, hours, overtime: round2(mine.reduce((h, s) => h + (s.overtime || 0), 0)) };
+    // Include a published week even when the person has no shifts. Whole weeks are needed
+    // for overtime when the chosen dates start or end in the middle of a week.
+    const dates = [mondayOf(from), mondayOf(to)];
+    const shiftsQuery = env.DB.prepare(
+      `SELECT w.week, s.*, ${admin ? "u.name" : "NULL"} AS colleague_name
+       FROM rota_weeks w LEFT JOIN rota_shifts s
+         ON s.day BETWEEN w.week AND date(w.week, '+6 days') ${admin ? "" : "AND s.user_id = ?3"}
+       ${admin ? "LEFT JOIN users u ON u.id = s.user_id AND u.active = 1" : ""}
+       WHERE w.week BETWEEN ?1 AND ?2 AND w.published_at IS NOT NULL
+       ORDER BY w.week, s.day, s.start, s.site`,
+    ).bind(...dates, ...(admin ? [] : [user.id]));
+    const [records, contract] = await Promise.all([
+      shiftsQuery.all<{ week: string; colleague_name: string | null } & (ShiftRow | { id: null })>(),
+      env.DB.prepare(`SELECT p.contract_min, p.contract_max FROM rota_people p
+        JOIN users u ON u.id = p.user_id WHERE p.user_id = ? AND u.active = 1`)
+        .bind(user.id).first<{ contract_min: number | null; contract_max: number | null }>(),
+    ]);
+
+    const weeks = new Set<string>(), mine: Shift[] = [];
+    const colleagues = new Map<string, { shift: Shift; name: string | null }[]>();
+    for (const row of records.results) {
+      weeks.add(row.week);
+      if (row.id === null) continue;
+      const shift = toShift(row);
+      if (shift.userId === user.id) mine.push(shift);
+      if (admin) {
+        const key = shift.day + "|" + shift.site;
+        const list = colleagues.get(key) ?? [];
+        list.push({ shift, name: row.colleague_name });
+        colleagues.set(key, list);
+      }
+    }
+    const contractMax = contract?.contract_max ?? null;
+    markOvertime(mine, new Map([[user.id, { contractMax }]]));
+    const visible = mine.filter(s => s.day >= from && s.day <= to);
+    const weekTotals = [...new Set(visible.map(s => mondayOf(s.day)))].map(week => {
+      const shifts = mine.filter(s => mondayOf(s.day) === week);
+      return { week, hours: round2(shifts.reduce((h, s) => h + s.hours, 0)), overtime: round2(shifts.reduce((h, s) => h + (s.overtime || 0), 0)) };
     });
-    const nameOf = (id: string | null) => (id ? people.get(id)?.name || "Someone" : null);
     return json({
-      from, to, today: londonToday(),
-      published: [...weeks].sort(),
-      contractMin: me?.contractMin ?? null, contractMax: me?.contractMax ?? null, weeks: weekTotals,
-      shifts: live.filter((s) => s.userId === user.id).map((s) => ({
+      from, to, today: londonToday(), published: [...weeks],
+      contractMin: contract?.contract_min ?? null, contractMax, weeks: weekTotals,
+      shifts: visible.map(s => ({
         ...s, siteName: siteName(s.site),
-        others: (admin ? live.filter((o) => o.site === s.site && o.day === s.day && o.id !== s.id) : [])
-          .map((o) => ({ name: nameOf(o.userId) || "Open shift", start: o.start, end: o.end, job: o.job, open: !o.userId, actualStart: o.actualStart, actualEnd: o.actualEnd })),
+        others: (colleagues.get(s.day + "|" + s.site) || []).filter(o => o.shift.id !== s.id)
+          .map(({ shift: o, name }) => ({ name: o.userId ? name || "Someone" : "Open shift", start: o.start, end: o.end, job: o.job, open: !o.userId, actualStart: o.actualStart, actualEnd: o.actualEnd })),
       })),
     });
   }

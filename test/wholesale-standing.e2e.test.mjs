@@ -52,7 +52,14 @@ after(async () => { await b?.close(); await srv?.stop(); });
 
 test("Admin: dispatch day, standing order, edit bags, dispatch makes the next run; the customer sees it", async () => {
   const { ctx, p, errors } = await page(ADMIN, { width: 1280, height: 900 });
+  const reads = [];
+  p.on("request", request => {
+    const url = new URL(request.url());
+    if (request.method() === "GET" && url.pathname.startsWith("/api/admin/wholesale")) reads.push(url);
+  });
   await openOrder(p, orderId);
+  assert.equal(reads.filter(url => url.pathname === "/api/admin/wholesale/orders").length, 1);
+  assert.equal(reads.some(url => ["/api/admin/wholesale", "/api/admin/wholesale/customers/names"].includes(url.pathname) || url.pathname.endsWith("/bag-options")), false);
   const day = ukDay(Date.now() + 3 * 864e5);
   await p.locator("#wDispatchDate").fill(day);
   await p.locator("#wStanding").check();
@@ -60,6 +67,8 @@ test("Admin: dispatch day, standing order, edit bags, dispatch makes the next ru
   // Edit bags keeps what was typed on the order.
   await p.locator('#sheet [data-sheet="edit-lines"]').click();
   await p.locator(".w-lines-sheet").waitFor();
+  assert.equal(reads.filter(url => url.pathname === "/api/admin/wholesale/orders/" + orderId + "/bag-options").length, 1);
+  assert.equal(reads.some(url => url.pathname === "/api/admin/wholesale"), false);
   await p.locator("[data-line-qty='0']").fill("4");
   await p.locator("#wAddCoffee").selectOption({ label: await p.locator("#wAddCoffee option").nth(1).textContent() });
   await p.locator("#wAddQty").fill("3");
