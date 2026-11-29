@@ -329,6 +329,11 @@ async function resolveNames(ids){
 resolveNames.asked=new Set();
 const nameOf=id=>id===S.me?"you":(S.names[id]||(String(id||"").startsWith("web:")?String(id).slice(4):"a team member"));
 
+const fullName=id=>id&&id===S.me?(S.myName||"you"):nameOf(id);
+const algSectionsOn=(s,site)=>{s=s||S.settings;return s.allergenSections!=null?!!s.allergenSections:(site||S.site)==="cafe"};
+const normT=t=>String(t||"").trim().toLowerCase().replace(/\s+/g," ");
+function storable(s){const o={...s};delete o.fresh;return o}
+
 /* ---------- checklist helper ---------- */
 function checklist(box,checks,items,prefix,onToggle){
   const ctx=JSON.stringify([S.site,prefix==="wk"?S.week:S.date,checks.map(c=>[c.id,c.t])]);
@@ -375,12 +380,12 @@ const FORMS={
   cleaning:{panel:"#kFormPanel",add:"Add job",reset:()=>editTask("cleaning",null)},
   fire:{panel:"#fFormPanel",add:"Add check",reset:()=>editTask("fire",null)},
   accidents:{panel:"#aFormPanel",add:"Record an accident",reset:()=>editAccident(null)},
-  allergens:{panel:"#algFormPanel",add:"Add item",reset:()=>{algNewKind="drink";editAlg(null)}},
+  allergens:{panel:"#algFormPanel",add:"Add item",reset:()=>diaryFeatures.allergens.newItem()},
   suppliers:{panel:"#sFormPanel",add:"Add supplier",reset:()=>editSupplier(null)},
   contacts:{panel:"#cFormPanel",add:"Add contact",reset:()=>editContact(null)},
   // Staff and managers fill in their own linked training record; admins manage the team's records.
   staff:{panel:"#tFormPanel",get add(){return S.role!=="admin"?"My training record":"Add person"},reset:()=>editStaff(S.role!=="admin"?myStaff():null)},
-  maintenance:{panel:"#mFormPanel",add:"Report a job",reset:()=>editMaint(null)}};
+  maintenance:{panel:"#mFormPanel",add:"Report a job",reset:()=>diaryFeatures.maintenance.clear()}};
 const formOpen={};
 const diaryScroll=()=>matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth";
 function setForm(tab,open){

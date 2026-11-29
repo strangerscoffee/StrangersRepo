@@ -593,12 +593,6 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     }
     invoiceForm({ ...row, billing: existing.billing }, config, back);
   }
-  function orderPanel(row) {
-    if (row.preview !== false) return html``;
-    return html`<section class="w-order-section" aria-labelledby="wiOrderTitle"><h3 id="wiOrderTitle">Invoice</h3><p class="hint">Review VAT, billing details and agreed payment terms.</p>
-      <div class="wi-workflow-actions"><button class="btn soft" type="button" data-sheet="invoice-open">Open invoice</button>
-      ${row.customerId ? html`<button class="btn soft" type="button" data-sheet="invoice-account">Billing account</button>` : ""}</div></section>`;
-  }
   async function openInvoice(id, back, returnToRegister = false) {
     const opened = ++invoiceOpenRequest;
     const route = location.hash, view = workspace.current();
@@ -620,7 +614,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     return workflows.openReminders(invoice, async () => { await openInvoice(id); });
   }
   return {
-    view, orderPanel, openOrder, openSettings, search, setFilter, openBillingAccount: workspace.openAccount,
+    view, openOrder, openSettings, search, setFilter, openBillingAccount: workspace.openAccount,
     workspaceChange: workspace.change, accountsSearch: workspace.searchAccounts,
     state: () => ({ queue, query, listPages, selectedInvoiceId, workspace: workspace.state() }),
     restore(saved) { if (saved) { ({ queue, query, listPages, selectedInvoiceId = "" } = saved); workspace.restore(saved.workspace); } },

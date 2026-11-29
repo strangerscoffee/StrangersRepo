@@ -3,21 +3,71 @@
 /* ---------- tabs ---------- */
 const TABS=["day","week","history","inspect","extras","cleaning","prove","allergens","templog","deliveries","maintenance","fire","firelog","accidents","eho","plans","suppliers","contacts","staff","onboarding","review","setup","records","more"];
 
+// These sections share the current page's verified data. Only public code is retained by the browser.
+const diaryImports = {
+  maintenance: () => import('./maintenance-workspace.js'),
+  inspect: () => import('./reports.js'),
+  allergens: () => import('./allergens.js'),
+  setup: () => import('./setup.js'),
+};
+const diaryFeatures = Object.create(null);
+const diaryFeatureLoads = new Set();
+const diaryFeatureErrors = new Set();
+let diarySessionEnded = false;
+
+function renderDiaryFeature() { if (!diarySessionEnded) diaryFeatures[S.tab]?.render(); }
+function renderInspect() { if (S.tab === "inspect") renderDiaryFeature(); }
+
+async function activateDiaryFeature(tab) {
+  if (!Object.hasOwn(diaryImports, tab) || diarySessionEnded) return;
+  if (!S.role && MANAGER_TABS.has(tab)) return;
+  if (diaryFeatures[tab]) { renderDiaryFeature(); return; }
+  if (diaryFeatureLoads.has(tab)) return;
+  diaryFeatureLoads.add(tab);
+  try {
+    const feature = await diaryImports[tab]();
+    if (diarySessionEnded) return;
+    feature.init?.();
+    if (S.tab === tab) feature.render();
+    diaryFeatures[tab] = feature;
+    diaryFeatureErrors.delete(tab);
+  } catch (error) {
+    diaryFeatureErrors.add(tab);
+    window.SCReportError?.("Couldn't open the diary section " + tab, error.stack || "", {quiet:true});
+  } finally {
+    diaryFeatureLoads.delete(tab);
+    if (!diarySessionEnded && S.tab === tab) updateDiaryLoading();
+  }
+}
+
 // First snapshots, including a legitimate empty result, determine when a section is ready.
 // Refreshes keep their current DOM, drafts and scroll. Nothing here caches employee data.
 const DIARY_DATA={day:["settings","days","extras","cleaning","fire","reviews"],week:["settings","weeks"],history:["days"],templog:["days"],deliveries:["deliveries"],prove:["prove"],extras:["extras"],cleaning:["cleaning"],allergens:["allergens","allergenDocs"],maintenance:["maintenance"],fire:["fire"],firelog:[],accidents:["accidents"],eho:["inspections"],plans:["plans"],suppliers:["suppliers"],contacts:["contacts"],staff:["staff"],onboarding:["onboarding"],review:["reviews","days"],setup:["settings"]};
 let diaryLoading={ready:new Set(),failed:new Set()},diaryLoadingKey="";
 function updateDiaryLoading(){
-  const required=DIARY_DATA[S.tab]||[],pending=required.some(key=>!diaryLoading.ready.has(key)),failed=required.some(key=>diaryLoading.failed.has(key));
+  const required=DIARY_DATA[S.tab]||[];
+  const featurePending=Object.hasOwn(diaryImports,S.tab)&&!diaryFeatures[S.tab];
+  const pending=featurePending||required.some(key=>!diaryLoading.ready.has(key));
+  const failedAsset=diaryFeatureErrors.has(S.tab);
+  const failed=failedAsset||required.some(key=>diaryLoading.failed.has(key));
   const panel=document.querySelector(`[data-panel="${S.tab}"]`);if(!panel)return;
-  const loadingKey=[S.site,S.tab,pending,failed].join("|");if(loadingKey===diaryLoadingKey)return;diaryLoadingKey=loadingKey;
+  const loadingKey=[S.site,S.tab,pending,failed,failedAsset].join("|");if(loadingKey===diaryLoadingKey)return;diaryLoadingKey=loadingKey;
   const wasPending=panel.classList.contains("sc-awaiting-data");
   for(const p of document.querySelectorAll("[data-panel]")){p.classList.toggle("sc-awaiting-data",p===panel&&pending);p.inert=p===panel&&pending;p.setAttribute("aria-busy",String(p===panel&&pending));}
   let loader=$("#diaryLoading");
   if(pending){
     if(!loader){loader=el("div",{id:"diaryLoading"});panel.before(loader)}
-    const key=S.site+S.tab+String(failed);
-    if(loader.dataset.key!==key){loader.dataset.key=key;loader.replaceChildren(failed?el("p",{class:"banner",role:"status",text:"Couldn't load this section. Check your connection and reload, or wait to reconnect."}):SC.skeleton({label:"Loading diary records…"}));}
+    const key=S.site+S.tab+String(failed)+String(failedAsset);
+    if(loader.dataset.key!==key){
+      loader.dataset.key=key;
+      if(failedAsset){
+        loader.replaceChildren(el("div",{class:"banner",role:"alert"},
+          el("p",{text:"This section couldn’t load. Reconnect and reload the diary to try again."}),
+          el("button",{class:"btn sm",type:"button",onclick:()=>{history.replaceState(null,"","#"+S.tab);location.reload()}},"Reload diary")));
+      }else{
+        loader.replaceChildren(failed?el("p",{class:"banner",role:"status",text:"Couldn't load this section. Check your connection and reload, or wait to reconnect."}):SC.skeleton({label:"Loading diary records…"}));
+      }
+    }
     loader.hidden=false;
   }else if(loader){loader.hidden=true;loader.replaceChildren();}
   $("#pageAction").inert=pending;
@@ -40,7 +90,7 @@ function show(tab,opts){
   renderHead();renderNav();renderAddBtn();updateDiaryLoading();
   // Today's reminders follow changes made elsewhere (a cleaning job or fire check added or ticked on its own page).
   if(tab==="day"&&changed&&S.db)renderDay();
-  if(tab==="inspect")renderInspect();
+  void activateDiaryFeature(tab);
   if(tab==="templog")renderTempLog();
   if(tab==="firelog")renderFireLog();
   if(tab==="deliveries"||tab==="prove")needHistory(); // the full lists
@@ -68,16 +118,16 @@ show((()=>{const h=location.hash.slice(1);if(TABS.includes(h))return h;try{const
 /* ---------- site switching & subscriptions ---------- */
 function switchSite(id){
   if(id===S.site)return;
-  if((S.plan&&S.plan.dirty)||(S.insp&&S.insp.dirty)||(S.onb&&S.onb.dirty)||setupDirty){toast("Save or discard your changes before switching site.");return}
+  if((S.plan&&S.plan.dirty)||(S.insp&&S.insp.dirty)||(S.onb&&S.onb.dirty)||diaryFeatures.setup?.dirty){toast("Save or discard your changes before switching site.");return}
   if(S.plan)closePlan();if(S.insp)closeInsp();if(S.onb)closeOnb();
   $("#toast").hidden=true; // an Undo still showing belongs to the site being left
   pendingMaintJob=null;
   S.site=id;S.rota=null;diaryLoading={ready:new Set(),failed:new Set()};updateDiaryLoading();try{localStorage.setItem("sfbb.site",id)}catch(e){}
   Object.assign(S,{days:{},weeks:{},allergens:[],allergenDocs:[],reviews:[],extras:[],cleaning:[],deliveries:[],maintenance:[],fire:[],accidents:[],suppliers:[],contacts:[],plans:[],onboarding:[],inspections:[],staff:[],prove:[],rev:{}});
   S.settings=S.sum[id]&&S.sum[id].ready?S.sum[id].settings:normSettings(null);S.cfg=activeCfg(S.settings);
-  SE=null;setupDirty=false;pubNote="";$("#setupMsg").textContent="";
-  editTask("extras",null);editTask("cleaning",null);editTask("fire",null);editAccident(null);editMaint(null);resetDelivery();editSupplier(null);editContact(null);editStaff(null);editAlg(null);
-  IN.key="";IN.data=null;IN.loading=null;
+  diaryFeatures.setup?.clear();
+  editTask("extras",null);editTask("cleaning",null);editTask("fire",null);editAccident(null);diaryFeatures.maintenance?.clear();resetDelivery();editSupplier(null);editContact(null);editStaff(null);diaryFeatures.allergens?.clear();
+  diaryFeatures.inspect?.clear();
   for(const x of["#problems","#wkNotes","#revNotes"])$(x).value="";
   editStaff(null);
   for(const x of["#pMsg","#algConfirm","#tMsg","#revMsg","#pubMsg","#inMsg"])$(x).textContent="";
@@ -97,7 +147,7 @@ function needHistory(from){
   if(from&&from>=addDays(today(),-RECENT_DAYS))return;
   S.hist=true;subscribeHistory();
 }
-const inspStale=()=>{IN.stale=true;if(S.tab==="inspect")renderInspect()}; // what inspection mode reports on changed
+const inspStale=()=>diaryFeatures.inspect?.markStale(); // what inspection mode reports on changed
 function siteSubs(){
   const site=S.site,mine=()=>site===S.site;
   const state=diaryLoading;
@@ -124,8 +174,8 @@ function subscribeSite(){
   const{site,sub:sub0,list:list0}=siteSubs(),sub=(q,fn,key)=>sub0(S.subs,q,fn,key),list=(...a)=>list0(S.subs,...a);
   sub(D("settings","main",site),x=>{S.settings=normSettings(x.exists?x.data():null);S.cfg=activeCfg(S.settings);fillProve();applyTabs();renderAll()},"settings");
   subscribeHistory();
-  list("allergens","allergens",renderAllergens);
-  list("allergenDocs","allergenDocs",renderAllergenDocs);
+  list("allergens","allergens",()=>{if(S.tab==="allergens")diaryFeatures.allergens?.renderItems()});
+  list("allergenDocs","allergenDocs",()=>{if(S.tab==="allergens")diaryFeatures.allergens?.renderDocuments()});
   S.reviewsLoading=true;
   list("reviews","reviews",()=>{S.reviewsLoading=false;renderReview();renderDay();inspStale()},C("reviews",site).orderBy("date","desc").limit(50));
   // This site's checks, cleaning and jobs are also what Today's reminders, the bell and the site switcher show.
@@ -146,7 +196,7 @@ function subscribeSite(){
 // one live summary of all four (src/summary.ts) rather than each site's lists. This site's own lists, already
 // loaded in full, are used for this site (siteAttention, maintNotifs). Asked again at midnight for the new days.
 function subscribeSummaries(){
-  const upd=()=>{renderSites();renderNav();if(S.tab==="day")renderDay();renderPublish()};
+  const upd=()=>{renderSites();renderNav();if(S.tab==="day")renderDay();if(S.tab==="setup")diaryFeatures.setup?.renderPublish()};
   for(const x of SITES)if(!S.sum[x.id])S.sum[x.id]={settings:normSettings(null),days:{},firstDay:null,extras:[],cleaning:[],fire:[],maintenance:[],ready:false};
   if(S.sumUnsub)try{S.sumUnsub()}catch(e){}
   const t=today();
@@ -169,7 +219,7 @@ function subscribeFireAll(){
   for(const x of SITES)C("fire",x.id).onSnapshot(q=>{S.fireAll[x.id]=q.docs.map(d=>({id:d.id,...d.data()}));if(S.tab==="firelog")renderFireLog();renderNav()},()=>{});
 }
 function subscribeShared(){
-  S.db.doc("config/shared").onSnapshot(s=>{S.shared=s.exists?s.data():null;if(!setupDirty){SE=setupDraft();buildSetup()}renderPublish()},()=>{});
+  S.db.doc("config/shared").onSnapshot(s=>{S.shared=s.exists?s.data():null;if(S.tab==="setup")diaryFeatures.setup?.render()},()=>{});
 }
 
 /* ---------- events ---------- */
@@ -185,18 +235,6 @@ $("#saveProb").addEventListener("click",async()=>{if(await patchDay(S.date,{prob
 $("#wkPrev").addEventListener("click",()=>{S.week=addDays(S.week,-7);renderWeek();renderHead()});
 $("#wkNext").addEventListener("click",()=>{S.week=addDays(S.week,7);renderWeek();renderHead()});
 $("#wkSaveNote").addEventListener("click",async()=>{if(await patchWeek(S.week,{notes:{text:$("#wkNotes").value.trim(),...stamp()}}))toast("Note saved")});
-$("#algSave").addEventListener("click",async()=>{
-  const name=$("#algName").value.trim();if(!name){$("#algConfirm").textContent="Give the item a name first.";return}
-  const contains=[...document.querySelectorAll("#algChecks input:checked")].map(c=>c.value);
-  const body={name,source:$("#algSupplier").value.trim(),contains,notes:$("#algNotes").value.trim(),by:S.me,at:Date.now()};
-  const old=S.editAlg?S.allergens.find(x=>x.id===S.editAlg):null;
-  if(algSectionsOn())body.kind=$("#algKind").dataset.v||"drink";else if(old&&old.kind)body.kind=old.kind;
-  const r=await multiSave("allergens",algPick.get(),body,{editId:S.editAlg,old:S.editAlg?S.allergens.find(x=>x.id===S.editAlg):null});
-  if(r){$("#algConfirm").textContent="";toast(`Saved ${name}${r.where}.${r.warn}`);editAlg(null)}
-});
-$("#algCancel").addEventListener("click",()=>editAlg(null));
-$("#algSearch").addEventListener("input",renderAllergens);
-armDelete($("#algDelete"),"Remove item",async()=>{if(await save(()=>D("allergens",S.editAlg).delete())){editAlg(null);toast("Item removed")}});
 $("#revSave").addEventListener("click",async()=>{
   if(ro())return;
   if(REVIEW_QS.some(([k])=>!(S.rev[k]&&S.rev[k].a))){$("#revMsg").textContent="Answer every question before signing.";return}
@@ -204,12 +242,14 @@ $("#revSave").addEventListener("click",async()=>{
   if(await save(()=>D("reviews",date).set({date,answers:S.rev,notes:$("#revNotes").value.trim(),by:S.me,at:Date.now()}))){S.rev={};$("#revNotes").value="";$("#revMsg").textContent="Review signed and saved."}
 });
 
+function renderAll(){renderNotifs();refreshPickers();renderSites();renderNav();renderHead();renderAddBtn();renderDay();renderWeek();renderHistory();renderTasks("extras");renderTasks("cleaning");renderTasks("fire");renderAccidents();renderProve();renderTempLog();renderFireLog();renderDeliveries();renderPlansList();renderSuppliers();renderContacts();renderStaff();renderOnbList();renderInspList();renderReview();renderDiaryFeature()}
+
 /* ---------- boot ---------- */
 // The shared session guard shields first, then clears the old person's private page before reloading.
 window.addEventListener("sc:session-invalid",()=>{
-  rotaRequest=null;
+  diarySessionEnded=true;rotaRequest=null;
   Object.assign(S,{staff:[],contacts:[],onboarding:[],accidents:[],team:[],days:{},weeks:{},reviews:[],plans:[],inspections:[],sum:{},names:{},plan:null,onb:null,insp:null,rota:null,editStaff:null,myUserId:"",myName:"",role:"",me:null,db:null,canWrite:false});
-  contactPrivacy={};editCon=null;IN.data=null;IN.loading=null;IN.key="";
+  contactPrivacy={};editCon=null;diaryFeatures.inspect?.clear();diaryFeatures.setup?.clear();
   pendingMaintJob=null;
   for(const key of Object.keys(BASE))delete BASE[key];
   closeSheets();
@@ -220,7 +260,7 @@ window.addEventListener("sc:session-invalid",()=>{
   for(const panel of document.querySelectorAll("[data-panel]"))panel.hidden=true;
 });
 for(const x of["#dv_chilled","#dv_frozen","#pReading"])minusIn(x);
-inspectForm();tempLogForm();closureForm();buildAlgChecks();buildTaskForm("extras");buildTaskForm("cleaning");buildTaskForm("fire");fireLogForm();accidentForm();proveForm();delivForm();maintForm();supForm();conForm();staffForm();editStaff(null);
+tempLogForm();closureForm();buildTaskForm("extras");buildTaskForm("cleaning");buildTaskForm("fire");fireLogForm();accidentForm();proveForm();delivForm();supForm();conForm();staffForm();editStaff(null);
 applyTabs();renderAll();
 (async()=>{
   const[db,user,assets]=await Promise.all([window.claude?.use?.("db"),window.claude?.use?.("user"),window.claude?.use?.("assets")]);
@@ -233,7 +273,8 @@ applyTabs();renderAll();
     S.myUserId=me.userId||"";S.myName=me.name||"";S.role=me.role||"staff";S.quickPin=!!me.quickPin;S.quickSwitch=!!me.quickSwitch;renderMe();
     if(me.links?.rota)S.rotaUrl=me.links.rota;
     SCStaffNavigation.watch("diary",{userId:S.myUserId,role:S.role,links:me.links,ordersAccess:me.staffOrders});
-    if(!canTab(S.tab))show("day",{quiet:true});else renderNav();
+    if(!canTab(S.tab))show("day",{quiet:true});
+    else {renderNav();if(MANAGER_TABS.has(S.tab))void activateDiaryFeature(S.tab)}
     loadTeam();
   }
   subscribeSummaries();

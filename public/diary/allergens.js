@@ -1,3 +1,5 @@
+import { algKind, ALG_SECTIONS, algFoodNote, algSummary, CAFE_BAKES, addCafeBakes, allergenPdf } from './allergen-report.js';
+
 // Allergens: menu items and what they contain, and allergen PDFs uploaded before the matrix was made on the device.
 
 /* ---------- allergens ---------- */
@@ -114,3 +116,24 @@ function renderAllergenDocs(){
   });
   resolveNames(ids);
 }
+
+$("#algSave").addEventListener("click",async()=>{
+  const name=$("#algName").value.trim();if(!name){$("#algConfirm").textContent="Give the item a name first.";return}
+  const contains=[...document.querySelectorAll("#algChecks input:checked")].map(c=>c.value);
+  const body={name,source:$("#algSupplier").value.trim(),contains,notes:$("#algNotes").value.trim(),by:S.me,at:Date.now()};
+  const old=S.editAlg?S.allergens.find(x=>x.id===S.editAlg):null;
+  if(algSectionsOn())body.kind=$("#algKind").dataset.v||"drink";else if(old&&old.kind)body.kind=old.kind;
+  const r=await multiSave("allergens",algPick.get(),body,{editId:S.editAlg,old:S.editAlg?S.allergens.find(x=>x.id===S.editAlg):null});
+  if(r){$("#algConfirm").textContent="";toast(`Saved ${name}${r.where}.${r.warn}`);editAlg(null)}
+});
+$("#algCancel").addEventListener("click",()=>editAlg(null));
+$("#algSearch").addEventListener("input",renderAllergens);
+armDelete($("#algDelete"),"Remove item",async()=>{if(await save(()=>D("allergens",S.editAlg).delete())){editAlg(null);toast("Item removed")}});
+
+export function render() {
+  renderAllergenDocs();
+  renderAllergens();
+}
+export function clear() { editAlg(null); }
+export function newItem() { algNewKind="drink"; editAlg(null); }
+export { buildAlgChecks as init, renderAllergenDocs as renderDocuments, renderAllergens as renderItems };

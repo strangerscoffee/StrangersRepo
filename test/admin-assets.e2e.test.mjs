@@ -27,35 +27,78 @@ test('a persistent core failure stops dependants and reports the original failur
  finally{await ctx.close();}
 });
 test('a remembered Admin page after session loss loads its code and returns to sign-in without SC errors',async()=>{
- const ctx=await context(),page=await ctx.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));const r=await fetch(srv.base+'/admin',{headers:{cookie:admin}}),html=await r.text();await ctx.clearCookies();await page.route(srv.base+'/admin',async route=>route.fulfill({contentType:'text/html',body:html}));
- try{await page.goto(srv.base+'/admin');await page.waitForURL(/\/signin/);assert.deepEqual(errors,[]);assert.equal(await page.locator('#sc-error').count(),0);}
+ const ctx=await context(),page=await ctx.newPage(),errors=[],paths=[];page.on('pageerror',e=>errors.push(e.message));const r=await fetch(srv.base+'/admin',{headers:{cookie:admin}}),html=await r.text();await ctx.clearCookies();await page.route(srv.base+'/admin',async route=>route.fulfill({contentType:'text/html',body:html}));
+ page.on('request', request=>paths.push(new URL(request.url()).pathname));
+ try{await page.goto(srv.base+'/admin#sickness');await page.waitForURL(/\/signin/);assert.deepEqual(errors,[]);assert.equal(await page.locator('#sc-error').count(),0);
+  assert.equal(paths.some(path=>path.endsWith('/admin/sickness.js')||path==='/api/rota/sickness'),false,'an expired session never starts the private section');
+ }
  finally{await ctx.close();}
 });
 test('a stylesheet that fails twice stays visible as one real error while core startup completes',async()=>{
  const ctx=await context(),page=await ctx.newPage(),reports=[],errors=[];let attempts=0;page.on('pageerror',e=>errors.push(e.message));
- await page.route('**/admin/sickness.css*',async route=>{attempts++;await route.abort('failed');});await page.route('**/api/errors',async route=>{reports.push(route.request().postDataJSON());await route.fulfill({json:{code:'synthetic'}});});
- try{await page.goto(srv.base+'/admin#wholesale');await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();await page.locator('#sc-error').waitFor();assert.equal(attempts,2);assert.deepEqual(errors,[]);assert.equal(reports.length,1);assert.equal(reports[0].message,"Couldn't load /admin/sickness.css");}
+ await page.route('**/theme.css*',async route=>{attempts++;await route.abort('failed');});await page.route('**/api/errors',async route=>{reports.push(route.request().postDataJSON());await route.fulfill({json:{code:'synthetic'}});});
+ try{await page.goto(srv.base+'/admin#wholesale');await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();await page.locator('#sc-error').waitFor();assert.equal(attempts,2);assert.deepEqual(errors,[]);assert.equal(reports.length,1);assert.equal(reports[0].message,"Couldn't load /theme.css");}
  finally{await ctx.close();}
 });
 
-test('optional assets download together and failure leaves independent Admin sections working',async()=>{
+test('Overview loads its own assets and switching sections loads the requested workspace',async()=>{
+ const ctx=await context({width:1440,height:900}),page=await ctx.newPage(),paths=[];
+ page.on('request',request=>paths.push(new URL(request.url()).pathname));
+ try {
+  await page.goto(srv.base+'/admin');
+  await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();
+  const heavySections=/(?:wholesale[^/]*|consumer[^/]*|royal-mail[^/]*|dispatch-queue|quickbooks)\.(?:js|css)$/;
+  assert.deepEqual(paths.filter(path=>heavySections.test(path)),[],'no Wholesale, Royal Mail or Consumer scripts or styles on Overview');
+  assert.ok(paths.some(path=>path.endsWith('/admin/overview.js')));
+
+  const nav=page.locator('#sideNav');
+  const open = page.getByRole('button', { name: 'Open order queue' });
+  await open.hover();
+  await open.focus();
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+  assert.deepEqual(paths.filter(path => heavySections.test(path)), [], 'hover and restored focus leave other workspaces cold');
+  await page.mouse.down();
+  await page.waitForFunction(() => performance.getEntriesByType('resource').some(entry => new URL(entry.name).pathname.endsWith('/admin/wholesale.js')));
+  assert.equal(await page.evaluate(() => typeof WholesaleAdmin), 'undefined');
+  assert.equal(paths.some(path => path.startsWith('/api/admin/wholesale')), false, 'pressing warms files without opening the order queue');
+  await page.mouse.up();
+  await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();
+  assert.ok(paths.some(path=>path.endsWith('/admin/wholesale.js')));
+  for(const feature of ['consumer','royal-mail-labels','wholesale-invoices','wholesale-boxes','dispatch-queue','wholesale-shipping']){
+   assert.equal(paths.some(path => path.endsWith('/'+feature+'.js') || path.endsWith('/'+feature+'.css')), false, feature+' is deferred on the Orders route');
+  }
+
+  const loaded=paths.filter(path=>path.endsWith('/admin/wholesale.js')).length;
+  await nav.getByRole('button',{name:'Overview',exact:true}).click();
+  await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();
+  await nav.getByRole('button',{name:'Wholesale',exact:true}).click();
+  await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();
+  assert.equal(paths.filter(path=>path.endsWith('/admin/wholesale.js')).length,loaded,'a return visit reuses the loaded section');
+  await nav.getByRole('button', { name: 'Royal Mail', exact: true }).click();
+  await page.locator('#wDispatchQueue .dq').waitFor();
+  for (const extension of ['.js', '.css']) assert.ok(paths.some(path => path.endsWith('/shared/dispatch-queue'+extension)));
+  assert.equal(paths.some(path => /\/(?:wholesale-boxes|wholesale-shipping)\.(?:js|css)$/.test(path)), false, 'the queue loads the shipping sheet only when a parcel is opened');
+ } finally {await ctx.close();}
+});
+
+test('Orders opens before Invoicing downloads, and a missing invoice dependency leaves People working',async()=>{
  const ctx=await context({width:1440,height:900}),page=await ctx.newPage(),errors=[],reports=[];
- let markOverview, releaseInvoices;
- const overviewRequested = new Promise(resolve=>{markOverview=resolve;});
- const invoicesMayFinish = new Promise(resolve=>{releaseInvoices=resolve;});
+ const invoicesMayFinish = Promise.withResolvers();
  page.on('pageerror',error=>errors.push(error.message));
  await page.route('**/admin/wholesale-invoice-workflows.js*', async route=>{
-  await invoicesMayFinish;
+  await invoicesMayFinish.promise;
   await route.abort('failed');
  });
- await page.route('**/admin/overview.js*', async route=>{markOverview();await route.continue();});
  await page.route('**/api/errors',async route=>{reports.push(route.request().postDataJSON());await route.fulfill({json:{code:'synthetic'}});});
  try{
-  await page.goto(srv.base+'/admin#wholesale/orders',{waitUntil:'domcontentloaded'});
-  await Promise.race([overviewRequested, page.waitForTimeout(5000).then(()=>{throw new Error('Overview was blocked behind a pending invoicing download');})]);
-  releaseInvoices();
+  await page.goto(srv.base+'/admin#wholesale/orders');
   await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();
+  const downloads = Promise.all(['wholesale-invoice-workflows.js','wholesale-invoice-workspace.js'].map(file=>
+   page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/admin/'+file))
+  ));
   await page.locator('#sideNav').getByRole('button',{name:'Invoicing',exact:true}).click();
+  await downloads;
+  invoicesMayFinish.resolve();
   await page.locator('#main').getByText('Invoicing couldn’t start.').waitFor();
   await page.locator('#main').getByRole('button',{name:'Reload Admin'}).waitFor();
   await page.locator('#sideNav').getByRole('button',{name:'People',exact:true}).click();
@@ -63,7 +106,7 @@ test('optional assets download together and failure leaves independent Admin sec
   assert.equal(await page.evaluate(()=>typeof WholesaleInvoices),'undefined');
   assert.deepEqual(errors,[]);
   assert.deepEqual(reports.map(report=>report.message),["Couldn't load /admin/wholesale-invoice-workflows.js"]);
- } finally {releaseInvoices();await ctx.close();}
+ } finally {invoicesMayFinish.resolve();await ctx.close();}
 });
 
 test('hiding a report allows the next error to display',async()=>{
@@ -98,23 +141,112 @@ test('an optional script exception is reported once and has inline recovery',asy
  } finally {await ctx.close();}
 });
 
-test('a stalled optional download releases the shell without running the late script',async()=>{
- const ctx=await context(),page=await ctx.newPage();
- let resume, settle;
- const held = new Promise(resolve=>{resume=resolve;});
- const lateResponse = new Promise(resolve=>{settle=resolve;});
+test('finishing a section download after navigation leaves the current page and its data request intact',async()=>{
+ const ctx=await context({width:1440,height:900}),page=await ctx.newPage(),requests=[];
+ const held=Promise.withResolvers();
+ page.on('request',request=>requests.push(new URL(request.url()).pathname));
  await page.route('**/admin/sickness.js*',async route=>{
-  await held;
-  await route.fulfill({contentType:'text/javascript',body:'window.AdminSickness = () => { throw new Error("late optional module executed"); };'}).catch(()=>{}).finally(settle);
+  await held.promise;
+  await route.continue();
+ });
+ try {
+  await page.goto(srv.base+'/admin#overview');
+  await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();
+  const nav=page.locator('#sideNav');
+  const requested=page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/admin/sickness.js'));
+  await nav.getByRole('button',{name:'Sickness',exact:true}).click();
+  await requested;
+  await nav.getByRole('button',{name:'People',exact:true}).click();
+  const people=page.getByRole('heading',{name:'People',exact:true});
+  await people.waitFor();
+  held.resolve();
+  await page.evaluate(()=>SCAdminAssets.load('sickness'));
+  assert.ok(await people.isVisible());
+  assert.equal(new URL(page.url()).hash,'#people');
+  assert.equal(requests.includes('/api/rota/sickness'),false,'a superseded section must not request sickness records');
+  await nav.getByRole('button',{name:'Sickness',exact:true}).click();
+  await page.getByRole('heading',{name:'Sickness',exact:true}).waitFor();
+  assert.ok(requests.includes('/api/rota/sickness'));
+ } finally {held.resolve();await ctx.close();}
+});
+
+test('a stalled direct section download allows navigation and a timed-out script cannot run late',async()=>{
+ const ctx=await context({width:1440,height:900}),page=await ctx.newPage();
+ const held=Promise.withResolvers(), lateResponse=Promise.withResolvers();
+ await page.route('**/admin/sickness.js*',async route=>{
+  await held.promise;
+  await route.fulfill({contentType:'text/javascript',body:'window.AdminSickness = () => { throw new Error("late optional module executed"); };'}).catch(()=>{}).finally(lateResponse.resolve);
  });
  await page.route('**/api/errors',route=>route.fulfill({json:{code:'synthetic'}}));
  try {
-  await page.goto(srv.base+'/admin#people',{waitUntil:'domcontentloaded'});
+  const requested=page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/admin/sickness.js'));
+  await page.goto(srv.base+'/admin#sickness',{waitUntil:'domcontentloaded'});
+  await requested;
+  const nav=page.locator('#sideNav');
+  await nav.getByRole('button',{name:'People',exact:true}).click();
   await page.getByRole('heading',{name:'People',exact:true}).waitFor();
-  resume();
-  await lateResponse;
-  await page.evaluate(()=>{location.hash='sickness';});
+  await nav.getByRole('button',{name:'Sickness',exact:true}).click();
   await page.locator('#main').getByText(/Sickness couldn’t start/).waitFor();
+  held.resolve();
+  await lateResponse.promise;
   assert.equal(await page.evaluate(()=>typeof AdminSickness),'undefined');
- } finally {resume();await ctx.close();}
+  await page.unroute('**/admin/sickness.js*');
+  await page.getByRole('button',{name:'Reload Admin'}).click();
+  await page.getByRole('heading',{name:'Sickness',exact:true}).waitFor();
+ } finally {held.resolve();await ctx.close();}
 });
+
+for (const approved of [true, false]) {
+ test(approved ? 'a pending proof warms the latest route and only the verified route requests data' : 'a rejected QuickBooks return warms public invoice files and never opens a private connection', async () => {
+  const ctx = await context(), page = await ctx.newPage();
+  const proof = Promise.withResolvers(), release = Promise.withResolvers();
+  const requests = [], sockets = [];
+  page.on('request', request => requests.push(new URL(request.url()).pathname));
+  await page.route('**/api/auth/me', async route => {
+   if (route.request().headers()['x-sc-session-check'] !== '1') return route.continue();
+   proof.resolve();
+   await release.promise;
+   if (approved) return route.continue();
+   return route.fulfill({ status: 401, json: { user: null } });
+  });
+  await ctx.routeWebSocket('**/api/live', socket => {
+   sockets.push(socket);
+   if (sockets.length === 1) socket.close();
+  });
+  try {
+   const url = approved ? '/admin#overview' : '/admin?quickbooks=review&qbEnvironment=production';
+   await page.goto(srv.base + url, { waitUntil: 'domcontentloaded' });
+   await proof.promise;
+   const script = approved ? '/admin/overview.js' : '/admin/quickbooks.js';
+   const style = approved ? '/admin/overview.css' : '/admin/wholesale-invoices.css';
+   await page.waitForFunction(paths => paths.every(path => performance.getEntriesByType('resource')
+    .some(entry => new URL(entry.name).pathname.endsWith(path))), [script, style]);
+   if (approved) {
+    await page.evaluate(() => { location.hash = 'sickness'; });
+    await page.waitForFunction(() => performance.getEntriesByType('resource').some(entry => new URL(entry.name).pathname.endsWith('/admin/sickness.js')));
+   }
+   // An online/visible tab can reconnect live updates once it has subscribed.
+   await page.evaluate(() => window.dispatchEvent(new Event('online')));
+   assert.equal(await page.evaluate(() => [window.AdminOverview, window.AdminSickness, window.WholesaleAdmin, window.WholesaleQuickBooks].some(Boolean)), false);
+   assert.equal(await page.locator('#sideNav button').count(), 0);
+   assert.deepEqual(requests.filter(path => path.startsWith('/api/') && path !== '/api/auth/me'), []);
+   assert.equal(sockets.length, 0);
+   if (!approved) await ctx.clearCookies();
+   release.resolve();
+   if (approved) {
+    await page.getByRole('heading', { name: 'Sickness', exact: true }).waitFor();
+    assert.ok(requests.includes('/api/rota/sickness'));
+    assert.equal(requests.includes('/api/admin/overview'), false);
+    assert.equal(await page.evaluate(() => typeof window.AdminOverview), 'undefined');
+    await page.waitForFunction(() => performance.getEntriesByType('resource').some(entry => new URL(entry.name).pathname === '/api/changes'));
+    const deadline = Date.now() + 5000;
+    while (sockets.length < 2 && Date.now() < deadline) await page.waitForTimeout(50);
+    assert.ok(sockets.length >= 2, 'the verified Admin reconnects when the live socket drops');
+   } else {
+    await page.waitForURL(/\/signin/);
+    assert.equal(requests.some(path => path.startsWith('/api/admin/') || path.startsWith('/api/rota/')), false);
+    assert.equal(sockets.length, 0);
+   }
+  } finally { release.resolve(); await ctx.close(); }
+ });
+}

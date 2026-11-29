@@ -98,6 +98,11 @@ test('versioned assets keep the previous release and keep the retail host bounda
     const cookie = setup.headers.getSetCookie().find(value => /^sfbb_session=[\w-]/.test(value)).split(';')[0];
     const admin = await browser.newPage();
     const adminErrors = [];
+    const sicknessAssets = new Set();
+    admin.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (path.endsWith('/admin/sickness.js') || path.endsWith('/admin/sickness.css')) sicknessAssets.add(path);
+    });
     admin.on('pageerror', error => adminErrors.push(String(error)));
     admin.on('response', response => {
       if (response.status() >= 400) adminErrors.push(response.status() + ' ' + new URL(response.url()).pathname);
@@ -109,6 +114,11 @@ test('versioned assets keep the previous release and keep the retail host bounda
     } catch (error) {
       throw new Error('Versioned Admin failed to start at ' + admin.url() + '\n' + adminErrors.join('\n') + '\n' + await admin.locator('body').innerText(), { cause: error });
     }
+    assert.equal(sicknessAssets.size, 0, 'Overview leaves the Sickness script and stylesheet deferred');
+    await admin.getByRole('navigation', { name: 'Admin sections' }).getByRole('button', { name: 'Sickness', exact: true }).click();
+    await admin.locator('#main').getByRole('searchbox', { name: 'Search sickness records' }).waitFor();
+    assert.deepEqual(sicknessAssets, new Set([`/_releases/${current}/admin/sickness.js`, `/_releases/${current}/admin/sickness.css`]));
+    assert.deepEqual(adminErrors, []);
   } finally {
     await browser?.close();
     await server?.stop();

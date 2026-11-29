@@ -1,5 +1,5 @@
 // Holiday dashboard. Private state lives only in memory and is cleared with the shared session guard.
-window.SCLeave = function createLeaveUI(c) {
+export default function createLeaveUI(c) {
     const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday } = c;
     const storedReviewView = () => { try { return localStorage.getItem('sc.rota.reviewView'); } catch (e) { return null; } };
     let reviewView = (() => { try { return localStorage.getItem('sc.rota.reviewView') === 'calendar' ? 'calendar' : 'list'; } catch (e) { return 'list'; } })();
@@ -785,4 +785,4 @@ window.SCLeave = function createLeaveUI(c) {
             el('div', { class: 'sfoot' }, ghost('Check new dates', check), save)), { left: cancelLink(), trigger });
     }
     return { dashboard, admin, request, clear, review };
-};
+}

@@ -185,6 +185,31 @@ test("a stale first identity reply cannot load another employee's saved queue or
   } finally { releaseFirst?.(); releaseProof?.(); await context.close(); }
 });
 
+test("an Admin section still downloading during an account switch cannot fetch or render sickness records", async () => {
+  const { context, page } = await pageAs(admin, "/admin#overview");
+  const held = Promise.withResolvers();
+  let reads = 0;
+  page.on("request", request => { if (new URL(request.url()).pathname === "/api/rota/sickness") reads++; });
+  await page.route("**/admin/sickness.js*", async route => { await held.promise; await route.continue(); });
+  try {
+    await page.locator("#main[aria-busy=false] .admin-overview").waitFor();
+    const requested = page.waitForRequest(request => new URL(request.url()).pathname.endsWith("/admin/sickness.js"));
+    await page.locator("#sideNav").getByRole("button", { name: "Sickness", exact: true }).click();
+    await requested;
+    // Retain the old document to exercise the clearing callback even if the reload cannot complete.
+    await page.route("**/admin", route => route.request().isNavigationRequest() ? route.abort("aborted") : route.continue());
+    await setIdentity(context, bob.cookie);
+    await page.evaluate(() => dispatchEvent(new Event("focus")));
+    await page.waitForFunction(() => document.documentElement.hasAttribute("data-sc-session-locked") && !document.querySelector("#main").textContent.trim());
+    held.resolve();
+    // Await completion of the same pending asset group, including execution of its downloaded code.
+    await page.evaluate(() => SCAdminAssets.load("sickness"));
+    assert.equal(reads, 0);
+    assert.equal(await page.locator("#main").textContent(), "");
+    assert.equal(await page.locator("#sideNav").textContent(), "");
+  } finally { held.resolve(); await context.close(); }
+});
+
 test("a protected JSON body resolving after an identity clear cannot repopulate a former Admin cache", async () => {
   const context = await browser.newContext({ viewport: { width: 1180, height: 820 } });
   context.setDefaultTimeout(30000); context.setDefaultNavigationTimeout(30000);
