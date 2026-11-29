@@ -2,6 +2,7 @@
   "files": [
     "about/index.html",
     "account/index.html",
+    "assets/OFL-DM-Sans.txt",
     "assets/OFL-Instrument-Serif.txt",
     "assets/account-head.js",
     "assets/account-store.js",
@@ -36,6 +37,8 @@
     "assets/decaf-colombia-san-lorenzo-3.webp",
     "assets/decaf-colombia-san-lorenzo-detail.webp",
     "assets/decaf.webp",
+    "assets/dm-sans-latin-ext.woff2",
+    "assets/dm-sans.woff2",
     "assets/dove-street.webp",
     "assets/editor-inventory.js",
     "assets/editor-layout.js",

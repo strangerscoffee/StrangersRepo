@@ -62,6 +62,10 @@ test('clicking the storefront text, nested controls and photo opens the matching
     const directText = panel.locator('[data-direct-kind=text]');
     const shop = canvas.locator('.home-hero-shop');
     const emphasis = title.locator('em');
+    assert.ok(await title.evaluate(async node => {
+      const fonts = await node.ownerDocument.fonts.load('640 40px "DM Sans"', node.textContent);
+      return node.ownerDocument.defaultView.getComputedStyle(node).fontFamily.includes('DM Sans') && fonts.length === 1;
+    }), 'the editable canvas uses the storefront font');
     await emphasis.scrollIntoViewIfNeeded();
     const click = await emphasis.evaluate(element => {
       const doc = element.ownerDocument;
@@ -76,6 +80,10 @@ test('clicking the storefront text, nested controls and photo opens the matching
     });
     await page.mouse.click(click.x,click.y);
     await directText.waitFor();
+    assert.ok(await directText.evaluate(async node => {
+      const fonts = await document.fonts.load('640 40px CeDirectDMSans', node.textContent);
+      return getComputedStyle(node).fontFamily.includes('CeDirectDMSans') && fonts.length === 1;
+    }), 'the inline overlay loads the matching storefront font');
     assert.equal(await fieldValue(directText), original);
     const caret = await directText.evaluate(input => {
       if ('selectionStart' in input) return [input.selectionStart,input.selectionEnd];

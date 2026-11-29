@@ -238,7 +238,7 @@
 }
 
 .support-quick-title {
-  font-family: var(--serif);
+  font-family: var(--retail-font);
   font-size: clamp(1.65rem, 3vw, 2.55rem);
   letter-spacing: -.015em;
   line-height: 1.02;

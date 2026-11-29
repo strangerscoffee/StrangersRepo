@@ -1,11 +1,23 @@
-@font-face{font-family:Instrument;src:url("/consumer-preview/assets/instrument-serif.woff2") format("woff2");font-display:swap}
-@font-face{font-family:Instrument;src:url("/consumer-preview/assets/instrument-serif-italic.woff2") format("woff2");font-style:italic;font-display:swap}
-:root{--paper:#f7f3e9;--base:#fffcf5;--forest:#103d2e;--deep:#112e24;--ink:#1b2c23;--soft:#516057;--border:#d7d7c8;--acid:#e5f679;--spruce:#285544;--gap:clamp(16px,3.2vw,52px);--ease:cubic-bezier(.22,.72,.28,1);--serif:Instrument,Georgia,serif}
+@font-face {
+  font-family: "DM Sans";
+  src: url("/consumer-preview/assets/dm-sans-latin-ext.woff2") format("woff2");
+  font-weight: 400 800;
+  font-display: swap;
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+@font-face {
+  font-family: "DM Sans";
+  src: url("/consumer-preview/assets/dm-sans.woff2") format("woff2");
+  font-weight: 400 800;
+  font-display: swap;
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+:root{--paper:#f7f3e9;--base:#fffcf5;--forest:#103d2e;--deep:#112e24;--ink:#1b2c23;--soft:#516057;--border:#d7d7c8;--acid:#e5f679;--spruce:#285544;--gap:clamp(16px,3.2vw,52px);--ease:cubic-bezier(.22,.72,.28,1);--retail-font:"DM Sans",system-ui,sans-serif}
 *,*::before,*::after{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:1.3rem;background:var(--paper);color:var(--ink);color-scheme:light}
-body{margin:0;font:16px/1.5 system-ui,sans-serif;min-width:0}
+body{margin:0;font:16px/1.5 var(--retail-font);min-width:0}
 body:has(dialog[open]){overflow:hidden}
-button,input,select{font:inherit;color:inherit}
+button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
 button:disabled{cursor:default;opacity:.5}
 a{color:inherit}
@@ -13,7 +25,7 @@ img{display:block;max-width:100%;height:auto}
 [hidden]{display:none!important}
 :focus-visible{outline:3px solid #23704e;outline-offset:4px}
 h1,h2,h3,p{margin:0}
-h1,h2,h3{font-family:var(--serif);font-weight:400;line-height:.97}
+h1,h2,h3{font-weight:630;line-height:1.04;letter-spacing:-.045em}
 .sr-only,.skip:not(:focus){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
 .skip:focus{position:fixed;top:8px;left:8px;padding:12px;background:var(--base);z-index:10}
 .container{width:min(100% - var(--gap)*2,1420px);margin-inline:auto}
@@ -151,7 +163,7 @@ ul{margin:0;padding:0;list-style:none}
 .footer-identity-copy p {
   margin: 0;
   color: var(--paper);
-  font: 400 clamp(2.5rem, 4.4vw, 4.15rem)/1 var(--serif);
+  font: 630 clamp(2.25rem, 4vw, 3.8rem)/1 var(--retail-font);
   letter-spacing: -.022em;
   overflow-wrap: anywhere;
 }
@@ -166,7 +178,7 @@ ul{margin:0;padding:0;list-style:none}
 .footer-nav-title {
   margin: 2px 0 9px;
   color: #c9daca;
-  font: 700 .7rem/1.4 system-ui, sans-serif;
+  font: 700 .7rem/1.4 var(--retail-font);
   letter-spacing: .12em;
   text-transform: uppercase;
 }
@@ -236,7 +248,7 @@ dialog[data-view=finder] .panel-body{scroll-padding-block-end:calc(78px + env(sa
 .detail-media img{width:100%;aspect-ratio:1;object-fit:cover}
 .detail-copy{min-width:0}
 .detail-copy .eyebrow{color:var(--spruce)}
-.detail-notes{font-family:var(--serif);font-size:clamp(1.65rem,3vw,2.18rem);line-height:1.12;margin:8px 0 12px}
+.detail-notes{font-weight:550;font-size:clamp(1.65rem,3vw,2.18rem);line-height:1.12;margin:8px 0 12px}
 .detail-story{font-size:.94rem;color:var(--soft)}
 .detail-story a{white-space:nowrap;text-underline-offset:3px;font-weight:650}
 .detail-origin{font-size:.85rem;color:var(--soft);margin-top:9px}
@@ -539,8 +551,7 @@ progress::-moz-progress-bar{background:#416c37}
 .finder-alternatives h4,
 .finder-alternative h5 {
   margin: 0;
-  font-family: var(--serif);
-  font-weight: 400;
+  font-weight: 630;
 }
 
 .finder-best h4 {

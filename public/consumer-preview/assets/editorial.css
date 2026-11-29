@@ -20,7 +20,7 @@
 
 .editorial-heading h1,
 .editorial-masthead h1 {
-  font-size: clamp(2.75rem, 6.8vw, 7rem);
+  font-size: clamp(2.65rem, 5.5vw, 5rem);
   line-height: .94;
   letter-spacing: -.035em;
   text-wrap: balance;
@@ -353,7 +353,7 @@
 }
 
 .editorial-next a span {
-  font: 400 clamp(1.65rem, 3.5vw, 2.85rem)/1 var(--serif);
+  font: 630 clamp(1.65rem, 3.5vw, 2.85rem)/1 var(--retail-font);
 }
 
 .editorial-next a:hover span {
