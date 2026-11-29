@@ -8,7 +8,7 @@ const editorModule = /\/diary\/(?:plan-editor|inspection-editor|onboarding-edito
 const plans = /\/diary\/plan-editor\.js(?:\?|$)/;
 const inspections = /\/diary\/inspection-editor\.js(?:\?|$)/;
 
-test('Diary starts without secondary forms, loads only the selected editor and recovers a failed direct visit', { timeout: 90000 }, async t => {
+async function fixture(t) {
   const server = await startServer();
   let browser;
   t.after(async () => { await browser?.close(); await server.stop(); });
@@ -19,6 +19,14 @@ test('Diary starts without secondary forms, loads only the selected editor and r
   assert.equal(response.status, 200);
   const cookie = response.headers.getSetCookie().find(v => /^sfbb_session=[\w-]/.test(v)).split(';')[0];
   const [name, value] = cookie.split('=');
+  browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await context.addCookies([{ name, value, url: server.base }]);
+  return { server, cookie, context };
+}
+
+test('Diary starts without secondary forms, loads only the selected editor and recovers a failed direct visit', { timeout: 90000 }, async t => {
+  const { server, cookie, context } = await fixture(t);
   async function seed(path, data) {
     const result = await fetch(server.base + '/api/db/set', {
       method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ path, data }),
@@ -31,9 +39,6 @@ test('Diary starts without secondary forms, loads only the selected editor and r
     sections: [{ heading: 'Equipment', body: 'Check the scales' }], history: [], updatedAt: 1,
   });
 
-  browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
-  await context.addCookies([{ name, value, url: server.base }]);
   const page = await context.newPage(), modules = [], errors = [];
   page.on('request', request => { if (editorModule.test(request.url())) modules.push(new URL(request.url()).pathname.split('/').pop()); });
   page.on('pageerror', error => errors.push(error.message));
@@ -110,5 +115,54 @@ test('Diary starts without secondary forms, loads only the selected editor and r
   await direct.locator('#diaryLoading').getByRole('button', { name: 'Reload diary' }).click();
   await direct.locator('[data-panel="eho"][aria-busy="false"]').waitFor();
   await direct.getByText(/No inspection recorded for the Roastery yet/).waitFor();
+  assert.deepEqual(errors, []);
+});
+
+test('a late create response saves the original site record and leaves the new site editor closed', { timeout: 60000 }, async t => {
+  const { server, cookie, context } = await fixture(t);
+  const errors = [];
+
+  async function savedDoc(path) {
+    const result = await fetch(server.base + '/api/db/get', {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify({ path }),
+    });
+    assert.equal(result.status, 200);
+    return result.json();
+  }
+  for (const [tab, collection, editor] of [['plans', 'plans', '#planEditView'], ['eho', 'inspections', '#ehoEditView']]) {
+    const page = await context.newPage();
+    page.on('pageerror', error => errors.push(error.message));
+    await page.goto(server.base + '/?site=roastery#' + tab);
+    await page.locator('[data-panel="' + tab + '"][aria-busy="false"]').waitFor();
+    const created = Promise.withResolvers(), release = Promise.withResolvers();
+    let path;
+    await page.route('**/api/db/set', async route => {
+      path = route.request().postDataJSON().path;
+      const response = await route.fetch();
+      created.resolve(response.status());
+      await release.promise;
+      await route.fulfill({ response });
+    }, {times: 1});
+    try {
+      if (tab === 'plans') {
+        await page.locator('#addBtn').click();
+        await page.getByRole('menuitem', { name: 'New HACCP plan' }).click();
+      } else await page.locator('#ehoManual').click();
+      assert.equal(await created.promise, 200);
+      assert.ok(path.startsWith(collection + '/'));
+      await page.locator('[data-sitebtn]:visible').click();
+      await page.locator('#siteList [data-site="cafe"]').click();
+      await page.locator('[data-sitebtn]:visible', { hasText: 'Cafe' }).waitFor();
+      await page.locator('[data-panel="' + tab + '"][aria-busy="false"]').waitFor();
+      const arrived = page.waitForResponse(r => new URL(r.url()).pathname === '/api/db/set');
+      release.resolve();
+      await (await arrived).finished();
+      await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await page.locator(editor).isHidden(), true, tab);
+      assert.equal(await page.evaluate(tab => tab === 'plans' ? S.plan : S.insp, tab), null, tab);
+      assert.ok((await savedDoc(path)).exists, 'the original Roastery record was saved');
+      assert.equal((await savedDoc('sites/cafe/' + path)).exists, false, 'no crossed-site write');
+    } finally { release.resolve(); await page.close(); }
+  }
   assert.deepEqual(errors, []);
 });
