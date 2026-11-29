@@ -91,6 +91,9 @@ test('section insertion, duplication, dragging and a mobile-only order survive d
     assert.equal(await widget(canvas,copyId).count(),0);
 
     const source = widget(canvas,second), target = widget(canvas,first);
+    // Both sections must be visible in the canvas. Earlier edits can leave the
+    // first section above the frame, depending on the rendered type and spacing.
+    await target.evaluate(node => node.scrollIntoView({block:'start',behavior:'instant'}));
     await clickBackground(page,source);
     const handle = controls.getByRole('button',{name:'Drag to move',exact:true});
     const handleBox = await handle.boundingBox();
@@ -98,7 +101,7 @@ test('section insertion, duplication, dragging and a mobile-only order survive d
     assert.ok(handleBox && targetBox);
     await page.mouse.move(handleBox.x+handleBox.width/2,handleBox.y+handleBox.height/2);
     await page.mouse.down();
-    await page.mouse.move(targetBox.x+targetBox.width/2,targetBox.y+targetBox.height*.35,{steps:12});
+    await page.mouse.move(targetBox.x+targetBox.width/2,targetBox.y+targetBox.height*.4,{steps:12});
     await page.locator('[data-layout-drop-marker]').waitFor();
     await page.mouse.up();
     const desktopOrder = [second,first,...sharedTail];
