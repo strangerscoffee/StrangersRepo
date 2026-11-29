@@ -32,8 +32,6 @@ body:not([data-page="week"]):not([data-page="mine"]) .wrap.rwrap{max-width:760px
 .rseg{display:inline-flex;max-width:100%}
 .rseg button{min-height:36px}
 .rwrap,.rsheet,#acctMenu{overflow-wrap:anywhere}
-.rwrap .staff-section-tabs .tab:has(.n){padding-block-start:3px}
-.rwrap .staff-section-tabs .tab .n{top:1px;height:14px;line-height:1}
 .rwrap #tabbar:has([data-rota-focus="tab:avail"]) .tab{flex:1 1 auto}
 @media (max-width:380px){
   .rwrap #tabbar{gap:2px;padding-inline:3px}
