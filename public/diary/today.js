@@ -59,7 +59,6 @@ function renderDayInner(){
   needHistory(S.date);
   const d=S.days[S.date]||{},s=S.cfg,st=dayStatus(d,s,S.date),R=ro(),isToday=S.date===today();
   renderOnShift();
-  $("#dayDate").value=S.date;$("#dayDate").max=today();$("#dayNext").disabled=S.date>=today();
   $("#todayBtn").hidden=isToday;
   const ids=[];
   // progress

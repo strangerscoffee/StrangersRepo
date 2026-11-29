@@ -41,11 +41,20 @@ test("a kept copy of a file with yesterday's time doesn't put the diary on yeste
     await serverTimeIs(p, morning);
     // A copy kept since last night, as from before this fix: instant, with last night's time.
     await p.route("**/logo.svg", (route) => route.fulfill({ status: 200, body, headers: { ...headers, "x-now": String(yesterday), "cache-control": "private, max-age=86400" } }));
-    await p.goto(srv.base + "/#day");
-    await p.locator("#openList").waitFor({ state: "attached" });
-    await p.evaluate(() => fetch("/logo.svg").then((r) => r.text()));
-    assert.equal(await p.evaluate(() => SC.londonToday()), "2026-11-11", `${name}: the page's clock stays on the server's time`);
-    assert.equal(await p.locator("#dayDate").inputValue(), "2026-11-11", `${name}: the diary shows today, not yesterday`);
-    await ctx.close();
+    const records = Promise.withResolvers();
+    await p.route("**/api/db/poll", async route => { await records.promise; await route.fallback(); }, { times: 1 });
+    try {
+      await Promise.all([p.waitForRequest("**/api/db/poll"), p.goto(srv.base + "/#day")]);
+      assert.equal(await p.locator('[data-panel="day"]').getAttribute('aria-busy'), "true");
+      await p.evaluate(() => fetch("/logo.svg").then((r) => r.text()));
+      assert.equal(await p.evaluate(() => SC.londonToday()), "2026-11-11", `${name}: the page's clock stays on the server's time`);
+      assert.equal(await p.locator("#dayDate").inputValue(), "2026-11-11", `${name}: the header shows today while records load`);
+      records.resolve();
+      await p.locator('[data-panel="day"][aria-busy="false"]').waitFor();
+      assert.equal(await p.locator("#dayDate").inputValue(), "2026-11-11", `${name}: the open diary still shows today`);
+    } finally {
+      records.resolve();
+      await ctx.close();
+    }
   }
 });

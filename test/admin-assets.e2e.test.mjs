@@ -29,8 +29,16 @@ test('a persistent core failure stops dependants and reports the original failur
 test('a remembered Admin page after session loss loads its code and returns to sign-in without SC errors',async()=>{
  const ctx=await context(),page=await ctx.newPage(),errors=[],paths=[];page.on('pageerror',e=>errors.push(e.message));const r=await fetch(srv.base+'/admin',{headers:{cookie:admin}}),html=await r.text();await ctx.clearCookies();await page.route(srv.base+'/admin',async route=>route.fulfill({contentType:'text/html',body:html}));
  page.on('request', request=>paths.push(new URL(request.url()).pathname));
+ await page.addInitScript(() => {
+  if (location.pathname === '/admin') addEventListener('pagehide', () => {
+   sessionStorage.setItem('sickness-module-at-exit', typeof window.AdminSickness);
+  });
+ });
  try{await page.goto(srv.base+'/admin#sickness');await page.waitForURL(/\/signin/);assert.deepEqual(errors,[]);assert.equal(await page.locator('#sc-error').count(),0);
-  assert.equal(paths.some(path=>path.endsWith('/admin/sickness.js')||path==='/api/rota/sickness'),false,'an expired session never starts the private section');
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('sickness-module-at-exit')), 'undefined',
+   'the public script can preload, but an expired session never executes the sickness module');
+  assert.deepEqual(paths.filter(path => path.startsWith('/api/admin/') || path.startsWith('/api/rota/')), [],
+   'an expired session never requests private workspace data');
  }
  finally{await ctx.close();}
 });

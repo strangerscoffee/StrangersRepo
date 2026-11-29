@@ -147,8 +147,12 @@ function show(tab,opts){
 // The large title, its subtitle and (on phones) a back link to Records or More.
 function renderHead(){
   const t=S.tab,n=navOf(t);
-  const thisWk=S.week===monday(today());
-  const title=t==="records"?"Records":t==="more"?"More":t==="day"?(S.date===today()?"Today":S.date===addDays(today(),-1)?"Yesterday":"Diary"):t==="week"?(thisWk?"This week":"Week"):n?n.t:"";
+  const currentDay=today(),thisWk=S.week===monday(currentDay);
+  if(t==="day"){
+    const dateInput=$("#dayDate");dateInput.value=S.date;dateInput.max=currentDay;
+    $("#dayNext").disabled=S.date>=currentDay;
+  }
+  const title=t==="records"?"Records":t==="more"?"More":t==="day"?(S.date===currentDay?"Today":S.date===addDays(currentDay,-1)?"Yesterday":"Diary"):t==="week"?(thisWk?"This week":"Week"):n?n.t:"";
   const sub=t==="day"?parse(S.date).toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long"}):t==="week"?`${nice(S.week)} – ${nice(addDays(S.week,6))}`:t==="firelog"?"All sites":curSite().name;
   $("#pageTitle").textContent=title;$("#pageSub").textContent=sub;
   const back=n&&n.grp==="records"?["records","Records"]:n&&(n.grp==="manage"||n.grp==="admin")?["more","More"]:null;
