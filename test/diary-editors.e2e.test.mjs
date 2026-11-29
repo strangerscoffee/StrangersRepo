@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import { startServer, SETUP_CODE } from './harness.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const editorModule = /\/diary\/(?:plan-editor|inspection-editor|onboarding-editor|plan-format)\.js(?:\?|$)/;
+const plans = /\/diary\/plan-editor\.js(?:\?|$)/;
+const inspections = /\/diary\/inspection-editor\.js(?:\?|$)/;
+
+test('Diary starts without secondary forms, loads only the selected editor and recovers a failed direct visit', { timeout: 90000 }, async t => {
+  const server = await startServer();
+  let browser;
+  t.after(async () => { await browser?.close(); await server.stop(); });
+  const response = await fetch(server.base + '/api/auth/setup', {
+    method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ name: 'Management Tester', username: 'diary.management', password: 'test-management-password', code: SETUP_CODE }),
+  });
+  assert.equal(response.status, 200);
+  const cookie = response.headers.getSetCookie().find(v => /^sfbb_session=[\w-]/.test(v)).split(';')[0];
+  const [name, value] = cookie.split('=');
+  async function seed(path, data) {
+    const result = await fetch(server.base + '/api/db/set', {
+      method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify({ path, data }),
+    });
+    assert.ok(result.ok, await result.text());
+  }
+  await seed('plans/pack', { type: 'haccp', title: 'Packing safety', scope: 'Packing', steps: [{ step: 'Packing', hazardType: 'Physical' }], notes: '', history: [], updatedAt: 1 });
+  await seed('onboarding/pack', {
+    category: 'Induction', title: 'Packing induction', visibility: 'shared-business', ownerUserId: null,
+    sections: [{ heading: 'Equipment', body: 'Check the scales' }], history: [], updatedAt: 1,
+  });
+
+  browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  await context.addCookies([{ name, value, url: server.base }]);
+  const page = await context.newPage(), modules = [], errors = [];
+  page.on('request', request => { if (editorModule.test(request.url())) modules.push(new URL(request.url()).pathname.split('/').pop()); });
+  page.on('pageerror', error => errors.push(error.message));
+  const ready = tab => page.locator('[data-panel="' + tab + '"][aria-busy="false"]').waitFor();
+  const open = tab => page.evaluate(tab => { location.hash = tab; }, tab);
+
+  await page.goto(server.base + '/#day');
+  await ready('day');
+  assert.deepEqual(modules, []);
+  assert.equal(await page.locator('#sForm input, #tTopics input, #tSites input').count(), 0, 'unused forms have no generated controls');
+  // The accident inputs are static. Its save handler is attached on the first visit.
+  const cdp = await context.newCDPSession(page);
+  async function accidentSaveListeners() {
+    const { result } = await cdp.send('Runtime.evaluate', { expression: 'document.querySelector("#aSave")' });
+    const { listeners } = await cdp.send('DOMDebugger.getEventListeners', { objectId: result.objectId });
+    await cdp.send('Runtime.releaseObject', { objectId: result.objectId });
+    return listeners.filter(listener => listener.type === 'click').length;
+  }
+  assert.equal(await accidentSaveListeners(), 0);
+
+  const release = Promise.withResolvers();
+  await page.route(plans, async route => { await release.promise; await route.continue(); }, { times: 1 });
+  try {
+    const started = page.waitForRequest(request => plans.test(request.url()));
+    await open('plans');
+    await started;
+    await page.locator('[data-panel="plans"][aria-busy="true"]').waitFor({ state: 'attached' });
+    await open('day');
+    await ready('day');
+  } finally { release.resolve(); }
+  await page.waitForFunction(() => performance.getEntriesByType('resource').some(r => /\/diary\/plan-editor\.js(?:\?|$)/.test(r.name)));
+  assert.equal(await page.locator('#pageTitle').textContent(), 'Today');
+  await open('plans');
+  await page.locator('#plList').getByText('Packing safety', { exact: true }).click();
+  await page.locator('#pl_title').fill('Updated packing safety');
+  await page.locator('#plSaveBtn').click();
+  await page.locator('#plSaveState', { hasText: 'Saved' }).waitFor();
+  assert.ok(!modules.includes('onboarding-editor.js') && !modules.includes('inspection-editor.js'), 'Plans loads only its own editor');
+  await open('onboarding');
+  await page.locator('#obList').getByText('Packing induction', { exact: true }).click();
+  await page.locator('#obEditView').waitFor();
+  assert.equal(modules.filter(name => name === 'plan-editor.js').length, 1, 'returning to Plans reuses its code');
+  assert.equal(modules.filter(name => name === 'onboarding-editor.js').length, 1);
+  assert.ok(!modules.includes('inspection-editor.js'));
+  await page.goto(server.base + '/#plans');
+  await page.reload();
+  await page.locator('#plList').getByText('Updated packing safety', { exact: true }).waitFor();
+
+  await open('suppliers');
+  await ready('suppliers');
+  await page.locator('#addBtn').click();
+  await page.locator('#s_name').waitFor();
+  await open('accidents');
+  await ready('accidents');
+  await page.locator('#addBtn').click();
+  await page.locator('#aPlace').waitFor();
+  assert.equal(await accidentSaveListeners(), 1);
+  await open('staff');
+  await ready('staff');
+  await page.locator('#addBtn').click();
+  assert.ok(await page.locator('#tTopics input').count());
+  await open('accidents');
+  await ready('accidents');
+  assert.equal(await accidentSaveListeners(), 1, 'returning to the form does not attach duplicate save actions');
+
+  // A fresh page must recover when its first request for editor code fails.
+  const direct = await context.newPage();
+  direct.on('pageerror', error => errors.push(error.message));
+  await direct.route(inspections, route => route.abort('failed'));
+  await direct.goto(server.base + '/#eho');
+  await direct.locator('#diaryLoading').getByRole('button', { name: 'Reload diary' }).waitFor();
+  assert.ok(await direct.locator('[data-panel="eho"]').evaluate(panel => panel.inert));
+  await direct.unroute(inspections);
+  await direct.locator('#diaryLoading').getByRole('button', { name: 'Reload diary' }).click();
+  await direct.locator('[data-panel="eho"][aria-busy="false"]').waitFor();
+  await direct.getByText(/No inspection recorded for the Roastery yet/).waitFor();
+  assert.deepEqual(errors, []);
+});

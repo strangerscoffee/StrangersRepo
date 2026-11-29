@@ -401,9 +401,9 @@ function setForm(tab,open){
 }
 // Things the Add button can start in sections without an add form: one action, or a short menu.
 const ADD_ACTIONS={
-  plans:()=>S.plan?null:["Add",[["New HACCP plan","plans",()=>newPlan("haccp")],["New risk assessment","review",()=>newPlan("risk")]]],
-  onboarding:()=>S.onb||S.role!=="admin"?null:["Add",[["New induction checklist","onboarding",()=>newOnb(true)],["New blank document","doc",()=>newOnb(false)]]],
-  eho:()=>S.insp||!inspSorted().length?null:["Add",[["Add inspection","eho",manualInsp]]]};
+  plans:()=>S.plan?null:["Add",[["New HACCP plan","plans",()=>diaryFeatures.plans?.create("haccp")],["New risk assessment","review",()=>diaryFeatures.plans?.create("risk")]]],
+  onboarding:()=>S.onb||S.role!=="admin"?null:["Add",[["New induction checklist","onboarding",()=>diaryFeatures.onboarding?.create(true)],["New blank document","doc",()=>diaryFeatures.onboarding?.create(false)]]],
+  eho:()=>S.insp||!inspSorted().length?null:["Add",[["Add inspection","eho",()=>diaryFeatures.eho?.create()]]]};
 function renderAddBtn(){
   const b=$("#addBtn");if(!b)return;
   const f=FORMS[S.tab],a=ADD_ACTIONS[S.tab]&&ADD_ACTIONS[S.tab]();

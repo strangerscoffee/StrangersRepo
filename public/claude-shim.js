@@ -441,11 +441,15 @@
   // diary changes, so an idle page doesn't ask every 5 seconds; it only checks once a minute in case a message was
   // missed. When the line drops, polling goes back to every 5 seconds.
   const LIVE_MS = 60000;
-  const line = window.SC && SC.live ? SC.live((m) => {
-    if (m.open === true) { if (subs.size) refresh(); } // anything missed while it was down
-    else if (m.open === false) { if (subs.size && !inflight) schedule(document.hidden ? HIDDEN_MS : VISIBLE_MS); }
-    else if (typeof m.docs === "number" && m.docs !== seq && subs.size) refresh();
-  }) : null;
+  let line;
+  mePromise.then(() => {
+    if (identityInvalid) return;
+    line = SC.live(m => {
+      if (m.open === true) { if (subs.size) refresh(); }
+      else if (m.open === false) { if (subs.size && !inflight) schedule(document.hidden ? HIDDEN_MS : VISIBLE_MS); }
+      else if (typeof m.docs === "number" && m.docs !== seq && subs.size) refresh();
+    });
+  });
   const idleMs = () => (offline ? 4000 : line && line.open() && !queue.length ? LIVE_MS : document.hidden ? HIDDEN_MS : VISIBLE_MS);
 
   /* ---------- db ---------- */

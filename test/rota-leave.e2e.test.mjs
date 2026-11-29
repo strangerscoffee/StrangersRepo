@@ -309,3 +309,79 @@ test('on a phone, Days and People show who is off with each whole stretch of lea
         } finally { await x.c.close(); }
     }
 });
+
+test('staff Holidays loads the calendar alongside balances and ignores late results after leaving', { timeout: 45000 }, async () => {
+    const member = await user(), { c, page, errors } = await context({ width: 393, height: 852 }, 'light', member.cookie);
+    const firstResult = Promise.withResolvers(), release = Promise.withResolvers();
+    let first = true;
+    await page.route('**/api/rota/leave/dashboard', async route => {
+        if (!first) return route.continue();
+        first = false;
+        const response = await route.fetch();
+        firstResult.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+    });
+    try {
+        const calendar = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rota/leave/calendar');
+        await page.goto(srv.base + '/rota/#leave');
+        await firstResult.promise;
+        assert.equal((await calendar).status(), 200, 'the calendar can finish while the balance request is still awaiting delivery');
+        await page.evaluate(() => { location.hash = 'profile'; });
+        await page.locator('body[data-page="profile"] #page[aria-busy="false"]').waitFor();
+        const delivered = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rota/leave/dashboard');
+        release.resolve();
+        await (await delivered).finished();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await page.locator('#pageTitle').textContent(), 'My profile');
+        assert.equal(await page.locator('#pageAction').getByRole('button', { name: 'Request leave' }).count(), 0);
+        await page.evaluate(() => { location.hash = 'leave'; });
+        await page.locator('.leave-calendar-panel').waitFor();
+        assert.equal(await page.locator('#pageTitle').textContent(), 'Holidays');
+        assert.deepEqual(errors, []);
+    } finally { release.resolve(); await c.close(); }
+});
+
+test('a direct staff Holidays visit loads its assets while the profile is pending and retries only on request', { timeout: 45000 }, async () => {
+    const member = await user(), { c, page } = await context({ width: 393, height: 852 }, 'light', member.cookie);
+    let captured = Promise.withResolvers(), release = Promise.withResolvers();
+    const paths = [];
+    page.on('request', request => paths.push(new URL(request.url()).pathname));
+    await page.route('**/api/rota/me', async route => {
+        const result = await route.fetch();
+        captured.resolve();
+        await release.promise;
+        await route.fulfill({ response: result });
+    });
+    await page.route(/\/rota\/leave\.js(?:\?|$)/, route => route.abort(), { times: 1 });
+    try {
+        const style = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/rota/leave.css'));
+        const failedScript = page.waitForEvent('requestfailed', { predicate: request => new URL(request.url()).pathname.endsWith('/rota/leave.js') });
+        await page.goto(srv.base + '/rota/#leave');
+        await captured.promise;
+        await failedScript;
+        assert.equal((await style).status(), 200);
+        assert.ok(!paths.some(path => path.startsWith('/api/rota/leave/')), 'private leave records wait for the selected route to open');
+        release.resolve();
+        const retry = page.getByRole('button', { name: 'Try again' });
+        await retry.waitFor();
+        assert.equal(paths.filter(path => path.endsWith('/rota/leave.js')).length, 1);
+        await retry.click();
+        await page.locator('.leave-calendar-panel').waitFor();
+        assert.equal(paths.filter(path => path.endsWith('/rota/leave.js')).length, 2);
+        assert.ok(!paths.some(path => /\/rota\/(planner|sickness)\.(js|css)$/.test(path)));
+
+        captured = Promise.withResolvers();
+        release = Promise.withResolvers();
+        paths.length = 0;
+        const script = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/rota/leave.js'));
+        await page.reload();
+        await captured.promise;
+        assert.equal((await script).status(), 200);
+        await page.evaluate(() => { location.hash = 'profile'; });
+        release.resolve();
+        await page.locator('body[data-page="profile"] #page[aria-busy=false]').waitFor();
+        assert.equal(await page.locator('#pageTitle').textContent(), 'My profile');
+        assert.ok(!paths.some(path => path.startsWith('/api/rota/leave/')), 'a superseded startup never opens private holiday data');
+    } finally { release.resolve(); await c.close(); }
+});

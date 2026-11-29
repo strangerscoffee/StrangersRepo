@@ -354,7 +354,7 @@ for (const [device, options] of [["desktop", desktop], ["phone", phone]]) {
         counts:{pack:0,weigh:1+Number(stage==="weigh"),tracking:Number(stage==="tracking"),print:0,checking:0,attention:0}}});
     });
     await page.route("**/api/staff-orders/orders/" + order.id + "/shipping", route => route.fulfill({json:state}));
-    await page.route("**/api/staff-orders/orders/" + order.id, route => { attemptedDispatch++;return route.abort(); });
+    await page.route("**/api/staff-orders/orders/" + order.id, route => { if(route.request().method() !== 'PATCH')return route.continue();attemptedDispatch++;return route.abort(); });
     await page.goto(server.base + "/orders");
     await page.getByRole("button", { name: "Dispatch", exact: true }).click();
     const queue = page.getByRole("region", { name: "Dispatch queue" });
@@ -869,3 +869,44 @@ for (const [name, options] of [["phone", phone], ["ipad", { viewport: { width: 8
     assert.deepEqual(errors, []);
   });
 }
+
+
+test('staff can close Royal Mail during its first download and retry a failed download without requesting postage', async t => {
+  const context = await browser.newContext(phone);
+  t.after(() => context.close());
+  const [name, value] = staffCookie.split('=');
+  await context.addCookies([{ name, value, url: server.base }]);
+  const page = await context.newPage(), release = Promise.withResolvers(), downloading = Promise.withResolvers();
+  let reads = 0, writes = 0, downloads = 0;
+  await page.route('**/api/staff-orders/orders/' + order.id + '/shipping', route => {
+    if (route.request().method() === 'GET') reads++; else writes++;
+    return route.fulfill({ json: eligible() });
+  });
+  await page.route(/\/orders\/shipping\.js(?:[?#].*)?$/, async route => {
+    if (++downloads === 1) {
+      downloading.resolve();
+      await release.promise;
+      return route.abort();
+    }
+    if (downloads === 2) return route.abort();
+    return route.continue();
+  });
+  await page.goto(server.base + '/orders');
+  await page.locator('[data-order-id="' + order.id + '"]').click();
+  const open = page.locator('#orderDialog [data-royal-mail]'), dialog = page.locator('#shippingDialog');
+  await page.locator('#orderDialog [data-shipping-summary-copy]').getByText('Ready for a Royal Mail label', { exact: true }).waitFor();
+  const summaryReads = reads;
+  try {
+    await open.click();
+    await downloading.promise;
+    await dialog.getByRole('button', { name: 'Close Royal Mail' }).click();
+  } finally { release.resolve(); }
+  await page.waitForFunction(() => !document.querySelector('#shippingDialog').open);
+  await page.waitForFunction(() => !document.querySelector('script[src*="/orders/shipping.js"]:not(template script)'));
+  assert.equal(reads, summaryReads, 'a cancelled download must not read the shipment');
+  await open.click();
+  await dialog.getByRole('button', { name: 'Try again' }).click();
+  await dialog.getByRole('spinbutton', { name: 'Packed parcel weight (grams)' }).waitFor();
+  assert.equal(reads, summaryReads + 1);
+  assert.equal(writes, 0);
+});

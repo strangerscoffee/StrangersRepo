@@ -9,11 +9,17 @@ const diaryImports = {
   inspect: () => import('./reports.js'),
   allergens: () => import('./allergens.js'),
   setup: () => import('./setup.js'),
+  plans: () => import('./plan-editor.js'),
+  eho: () => import('./inspection-editor.js'),
+  onboarding: () => import('./onboarding-editor.js'),
 };
 const diaryFeatures = Object.create(null);
+window.addEventListener("beforeunload",event=>{
+  if(S.plan?.dirty||S.insp?.dirty||S.onb?.dirty){event.preventDefault();event.returnValue=""}
+});
 const diaryFeatureLoads = new Set();
 const diaryFeatureErrors = new Set();
-let diarySessionEnded = false;
+let diarySessionEnded = false, diaryRouteGeneration = 0;
 
 function renderDiaryFeature() {
   if (!diarySessionEnded) diaryFeatures[S.tab]?.render();
@@ -56,6 +62,22 @@ const DIARY_DATA = {
 const SECONDARY_RECORDS = new Set(["allergens","allergenDocs","accidents","suppliers","contacts","plans","onboarding","inspections","staff"]);
 const HUB_RECORD = { prove:"prove", deliveries:"deliveries", allergens:"allergens", accidents:"accidents", suppliers:"suppliers", contacts:"contacts", plans:"plans", onboarding:"onboarding", eho:"inspections", staff:"staff" };
 let subscribeRequestedRecords, diaryReady = false, sharedRequested = false, sharedReady = false;
+// A form keeps its handlers and draft after the first visit. All of this code is already
+// available offline; initialising a form only builds its own controls.
+const initializedForms = new Set();
+const sectionForms = {
+  extras: () => buildTaskForm("extras"), cleaning: () => buildTaskForm("cleaning"), fire: () => buildTaskForm("fire"),
+  prove: () => { minusIn("#pReading");proveForm();fillProve() },
+  deliveries: () => { minusIn("#dv_chilled");minusIn("#dv_frozen");delivForm() },
+  templog: tempLogForm, firelog: fireLogForm, setup: closureForm, accidents: accidentForm,
+  suppliers: supForm, contacts: conForm, staff: () => { staffForm();editStaff(null) },
+};
+function ensureSectionForm(tab){
+  const build=sectionForms[tab];
+  if(!build||initializedForms.has(tab))return true;
+  if(!diaryReady||!canTab(tab)||diarySessionEnded)return false;
+  build();initializedForms.add(tab);return true;
+}
 const queuedRenders = new Set();
 function queueDiaryRender(...renders) {
   if (diarySessionEnded) return;
@@ -104,6 +126,7 @@ function show(tab,opts){
   if(!TABS.includes(tab))tab="day";
   if(!canTab(tab)){if(S.role==="staff"&&MANAGER_TABS.has(tab)&&!(opts&&opts.quiet))toast("That section is for managers.");tab="day"}
   const changed=S.tab!==tab;
+  if(changed)diaryRouteGeneration++;
   const focusTitle=changed&&!opts?.quiet&&document.activeElement?.matches("button:focus-visible,a:focus-visible");
   if(tab!=="maintenance")pendingMaintJob=null;
   S.tab=tab;
@@ -111,11 +134,10 @@ function show(tab,opts){
   if(changed)for(const n of[document.querySelector(`[data-panel="${tab}"]`),$("#pagehead")])SC.reveal(n);
   $("#dayCtl").hidden=tab!=="day";$("#weekCtl").hidden=tab!=="week";updFab();
   subscribeRequestedRecords?.();
-  renderHead();renderNav();renderAddBtn();updateDiaryLoading();
-  if(changed){
-    if(tab==="prove")fillProve();
-    renderActiveDiaryPanel();
-  }
+  renderHead();
+  if(diaryReady){renderNav();renderAddBtn()}
+  updateDiaryLoading();
+  if(changed&&diaryReady)renderActiveDiaryPanel();
   void activateDiaryFeature(tab);
   if(changed&&S.myUserId&&usesTeamDirectory(tab))loadTeam();
   if(changed&&!(opts&&opts.keepScroll))window.scrollTo({top:0});
@@ -142,7 +164,8 @@ show((()=>{const h=location.hash.slice(1);if(TABS.includes(h))return h;try{const
 function switchSite(id){
   if(id===S.site)return;
   if((S.plan&&S.plan.dirty)||(S.insp&&S.insp.dirty)||(S.onb&&S.onb.dirty)||diaryFeatures.setup?.dirty){toast("Save or discard your changes before switching site.");return}
-  if(S.plan)closePlan();if(S.insp)closeInsp();if(S.onb)closeOnb();
+  diaryRouteGeneration++;
+  if(S.plan)diaryFeatures.plans?.close();if(S.insp)diaryFeatures.eho?.close();if(S.onb)diaryFeatures.onboarding?.close();
   $("#toast").hidden=true; // an Undo still showing belongs to the site being left
   pendingMaintJob=null;
   subscribeRequestedRecords=undefined;queuedRenders.clear();
@@ -150,13 +173,22 @@ function switchSite(id){
   Object.assign(S,{days:{},weeks:{},allergens:[],allergenDocs:[],reviews:[],extras:[],cleaning:[],deliveries:[],maintenance:[],fire:[],accidents:[],suppliers:[],contacts:[],plans:[],onboarding:[],inspections:[],staff:[],prove:[],rev:{}});
   S.settings=S.sum[id]&&S.sum[id].ready?S.sum[id].settings:normSettings(null);S.cfg=activeCfg(S.settings);
   diaryFeatures.setup?.clear();
-  editTask("extras",null);editTask("cleaning",null);editTask("fire",null);editAccident(null);diaryFeatures.maintenance?.clear();resetDelivery();editSupplier(null);editContact(null);editStaff(null);diaryFeatures.allergens?.clear();
+  for(const tab of initializedForms){
+    if(["extras","cleaning","fire"].includes(tab))editTask(tab,null);
+    else if(tab==="accidents")editAccident(null);
+    else if(tab==="deliveries")resetDelivery();
+    else if(tab==="suppliers")editSupplier(null);
+    else if(tab==="contacts")editContact(null);
+    else if(tab==="staff")editStaff(null);
+    else if(tab==="prove")fillProve();
+  }
+  diaryFeatures.maintenance?.clear();diaryFeatures.allergens?.clear();
   diaryFeatures.inspect?.clear();
   // Drop private list text from hidden panels as well as active editors when a shared device changes site.
   for(const id of ["#tList","#tMatrix","#cList","#obList","#aList","#inReport","#inJump"])$(id)?.replaceChildren();
   for(const x of["#problems","#wkNotes","#revNotes"])$(x).value="";
   for(const x of["#pMsg","#algConfirm","#tMsg","#revMsg","#pubMsg","#inMsg"])$(x).textContent="";
-  fillProve();applyTabs();renderAll();
+  applyTabs();renderAll();
   if(diaryReady){subscribeSite();loadRota()}
   window.scrollTo({top:0});
 }
@@ -229,9 +261,9 @@ function subscribeSite(){
       requested.add(key);
       list(key,key,()=>{
         // Keep the original conflict and permission handling for an editor left open on another tab.
-        if (key==="onboarding" && S.onb) onOnbSnapshot();
-        if (key==="plans" && S.plan) onPlansSnapshot();
-        if (key==="inspections" && S.insp) onInspSnapshot();
+        if (key==="onboarding" && S.onb) diaryFeatures.onboarding?.snapshot();
+        if (key==="plans" && S.plan) diaryFeatures.plans?.snapshot();
+        if (key==="inspections" && S.insp) diaryFeatures.eho?.snapshot();
         if (key==="staff" && S.editStaff && S.tab!=="staff") renderStaff();
         if (key==="contacts" && editCon && S.tab!=="contacts") renderContacts();
         if ((DIARY_DATA[S.tab]||[]).includes(key)) queueDiaryRender(renderActiveDiaryPanel);
@@ -241,7 +273,7 @@ function subscribeSite(){
   subscribeRequestedRecords();
   sub(D("settings","main",site),x=>{
     S.settings=normSettings(x.exists?x.data():null);S.cfg=activeCfg(S.settings);
-    if(S.tab==="prove")fillProve();
+    if(initializedForms.has("prove"))fillProve();
     if(!canTab(S.tab))show("day",{quiet:true});
     subscribeRequestedRecords();
     queueDiaryRender(renderSites,renderNav,renderHead,renderAddBtn,refreshPickers,renderActiveDiaryPanel);
@@ -325,14 +357,17 @@ $("#revSave").addEventListener("click",async()=>{
 });
 
 function renderActiveDiaryPanel(){
-  if(diarySessionEnded)return;
+  if(diarySessionEnded||!ensureSectionForm(S.tab))return;
+  // Today stays covered until its first complete snapshot. Rendering the empty cards
+  // first would build the entire checklist again as soon as the same poll returns.
+  if(S.tab==="day"&&DIARY_DATA.day.some(key=>!diaryLoading.ready.has(key)))return;
   switch(S.tab){
     case "day":return renderDay(); case "week":return renderWeek(); case "history":return renderHistory();
     case "extras":case "cleaning":case "fire":return renderTasks(S.tab);
     case "prove":return renderProve(); case "templog":return renderTempLog();
     case "firelog":return renderFireLog(); case "deliveries":return renderDeliveries(); case "accidents":return renderAccidents();
-    case "plans":return renderPlansList(); case "suppliers":return renderSuppliers(); case "contacts":return renderContacts();
-    case "staff":return renderStaff(); case "onboarding":return renderOnbList(); case "eho":return renderInspList();
+    case "suppliers":return renderSuppliers(); case "contacts":return renderContacts();
+    case "staff":return renderStaff();
     case "review":return renderReview(); default:return renderDiaryFeature();
   }
 }
@@ -356,9 +391,6 @@ window.addEventListener("sc:session-invalid",()=>{
   diaryLoading={ready:new Set(),failed:new Set()};diaryLoadingKey="";$("#diaryLoading")?.remove();
   for(const panel of document.querySelectorAll("[data-panel]"))panel.hidden=true;
 });
-for(const x of["#dv_chilled","#dv_frozen","#pReading"])minusIn(x);
-tempLogForm();closureForm();buildTaskForm("extras");buildTaskForm("cleaning");buildTaskForm("fire");fireLogForm();accidentForm();proveForm();delivForm();supForm();conForm();staffForm();editStaff(null);
-applyTabs();renderAll();
 (async()=>{
   const[db,user,assets]=await Promise.all([window.claude?.use?.("db"),window.claude?.use?.("user"),window.claude?.use?.("assets")]);
   if(diarySessionEnded)return;
@@ -376,7 +408,7 @@ applyTabs();renderAll();
     if(me.links?.rota)S.rotaUrl=me.links.rota;
     SCStaffNavigation.watch("diary",{userId:S.myUserId,role:S.role,links:me.links,ordersAccess:me.staffOrders});
     if(!canTab(S.tab))show("day",{quiet:true});
-    else {renderNav();if(MANAGER_TABS.has(S.tab))void activateDiaryFeature(S.tab)}
+    else if(MANAGER_TABS.has(S.tab))void activateDiaryFeature(S.tab);
     if(usesTeamDirectory(S.tab))loadTeam();
   }
   diaryReady=true;

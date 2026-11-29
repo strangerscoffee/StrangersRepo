@@ -78,11 +78,22 @@ test("page is served with the shim and noindex once signed in", async () => {
   assert.equal(r.status, 200);
   const html = await r.text();
   assert.match(html, /<meta name="robots" content="noindex,nofollow">/);
-  // In this order, each linked by its fingerprint (?v=, kept by the browser for a year: src/index.ts).
-  // The shared helpers first, then the diary's data connection, and the diary's own scripts in dependency order.
-  assert.match(html, /<script src="\/shared\/core.js\?v=\w+"><\/script>\n<script src="\/shared\/staff-navigation.js\?v=\w+"><\/script>\n<script src="\/claude-shim.js\?v=\w+"><\/script>\n<script src="\/pinpad.js\?v=\w+"><\/script>\n<script src="\/diary\/core.js\?v=\w+"><\/script>\n<script src="\/diary\/today.js\?v=\w+"><\/script>\n<script src="\/diary\/week.js\?v=\w+"><\/script>\n<script src="\/diary\/records.js\?v=\w+"><\/script>\n<script src="\/diary\/maintenance.js\?v=\w+"><\/script>\n<script src="\/diary\/management.js\?v=\w+"><\/script>\n<script src="\/diary\/shell.js\?v=\w+"><\/script>\n<script src="\/diary\/start.js\?v=\w+"><\/script>/);
-  const v = html.match(/\/diary\/core.js\?v=(\w+)/)[1];
-  const js = await fetch(`${srv.base}/diary/core.js?v=${v}`, { headers: { cookie: ADMIN } });
+  // Deferred scripts are discoverable in the head and execute in dependency order after DOM parsing.
+  const head = html.slice(0, html.indexOf("</head>"));
+  const deferred = [...head.matchAll(/<script defer src="([^"]+)"/g)].map(match => match[1]);
+  const paths = deferred.map(src => {
+    const pinned = src.match(/^\/_releases\/[a-f0-9]{20}(\/[^?#]+\.js)$/) || src.match(/^(\/[^?#]+\.js)\?v=[a-zA-Z0-9]+$/);
+    assert.ok(pinned, `expected an immutable script URL, got ${src}`);
+    return pinned[1];
+  });
+  assert.deepEqual(paths, [
+    "/shared/core.js", "/claude-shim.js", "/shared/focus.js", "/shared/staff-navigation.js", "/pinpad.js",
+    "/diary/core.js", "/diary/today.js", "/diary/week.js", "/diary/records.js", "/diary/maintenance.js",
+    "/diary/management.js", "/diary/shell.js", "/diary/start.js",
+  ]);
+  const js = await fetch(srv.base + deferred[paths.indexOf("/diary/core.js")], { redirect: "manual" });
+  assert.equal(js.status, 200);
+  assert.match(js.headers.get("content-type"), /javascript/);
   assert.equal(js.headers.get("cache-control"), "private, max-age=31536000, immutable");
   assert.equal(r.headers.get("x-robots-tag"), "noindex, nofollow");
   assert.equal(r.headers.get("cache-control"), "private, no-store");

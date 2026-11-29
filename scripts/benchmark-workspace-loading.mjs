@@ -1,5 +1,5 @@
 // Run with Node 24 and Playwright. Build both local checkouts first (npm run build).
-// node scripts/benchmark-workspace-loading.mjs /path/to/baseline /path/to/candidate [rounds]
+// node scripts/benchmark-workspace-loading.mjs /path/to/baseline /path/to/candidate [rounds] [staff|default]
 // Each Worker uses a disposable local database. Output is JSON Lines, one row per cold or repeat visit.
 import assert from 'node:assert/strict';
 import { join, resolve } from 'node:path';
@@ -7,13 +7,15 @@ import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
-const [before, after, repetitions = '7'] = process.argv.slice(2);
+const [before, after, repetitions = '7', profile = 'default'] = process.argv.slice(2);
 const rounds = Number(repetitions);
 if (!before || !after || !Number.isInteger(rounds) || rounds < 1) {
   throw new Error('Supply the baseline directory, candidate directory and a positive run count.');
 }
+if (!['default', 'staff'].includes(profile)) throw new Error('Choose the default or staff benchmark profile.');
 const totalCustomers = 60, totalOrders = 180, colleagues = 24;
 const targetOrder = 'WS-00000000000000000000000000000001';
+const otherOrder = 'WS-00000000000000000000000000000004';
 const now = Date.now();
 const series = count => 'WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<' + count + ')';
 const quote = value => "'" + String(value).replaceAll("'", "''") + "'";
@@ -21,17 +23,27 @@ const quote = value => "'" + String(value).replaceAll("'", "''") + "'";
 async function fixture(directory) {
   const { startServer, SETUP_CODE } = await import(pathToFileURL(join(resolve(directory), 'test/harness.mjs')));
   const server = await startServer({ writeLimit: 4000 });
-  async function post(path, data, cookie = '') {
-    const res = await fetch(server.base + path, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(data) });
+  async function request(path, data, cookie = '', method = 'POST') {
+    const res = await fetch(server.base + path, { method, headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(data) });
     assert.ok(res.ok, path + ' ' + res.status);
     return { data: await res.json(), cookie: res.headers.getSetCookie().find(line => /^sfbb_session=[\w-]/.test(line))?.split(';')[0] };
   }
   try {
-    const { cookie: admin } = await post('/api/auth/setup', { name: 'Timing owner', username: 'timing.owner', password: 'timing-local-123', code: SETUP_CODE });
-    const { data: { user } } = await post('/api/admin/users', { name: 'Timing staff', username: 'timing.staff', password: 'temporary-timing-123', role: 'staff' }, admin);
-    const { cookie: staff } = await post('/api/auth/change', { username: 'timing.staff', password: 'temporary-timing-123', newPassword: 'changed-timing-123' });
+    const { cookie: admin } = await request('/api/auth/setup', { name: 'Timing owner', username: 'timing.owner', password: 'timing-local-123', code: SETUP_CODE });
+    const { data: { user } } = await request('/api/admin/users', { name: 'Timing staff', username: 'timing.staff', password: 'temporary-timing-123', role: 'staff' }, admin);
+    const { cookie: staff } = await request('/api/auth/change', { username: 'timing.staff', password: 'temporary-timing-123', newPassword: 'changed-timing-123' });
     assert.ok(staff && admin);
-    await post('/api/db/set', { path: 'settings/main', data: { units: [], opening: [{ id: 'o1', t: 'Check the brew scales' }], closing: [], weekly: [], closedDays: [], info: {}, startDate: '2020-01-01', startSet: true } }, admin);
+    if (profile === 'staff') {
+      await request('/api/admin/users/' + user.id + '/orders-access', { enabled: true, ifVersion: 0 }, admin, 'PUT');
+      await request('/api/rota/leave/settings', { enabled: true, yearStart: '04-01', bankHolidayPolicy: 'credit-worked', limits: {}, ifVersion: 0 }, admin, 'PUT');
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+      const year = Number(today.slice(0, 4)) - (today.slice(5) < '04-01' ? 1 : 0);
+      await request('/api/rota/leave/allowances', {
+        userId: user.id, from: year + '-04-01', to: (year + 1) + '-03-31', unit: 'days', entitlement: 28,
+        weekly: [1, 1, 1, 1, 1, 0, 0], changeReason: 'Benchmark leave year', ifVersion: 0
+      }, admin, 'PUT');
+    }
+    await request('/api/db/set', { path: 'settings/main', data: { units: [], opening: [{ id: 'o1', t: 'Check the brew scales' }], closing: [], weekly: [], closedDays: [], info: {}, startDate: '2020-01-01', startSet: true } }, admin);
     // Initialise the wholesale schema before seeding. All records are synthetic.
     assert.ok((await fetch(server.base + '/api/admin/wholesale', { headers: { cookie: admin } })).ok);
     server.sql([
@@ -62,12 +74,20 @@ async function fixture(directory) {
   } catch (error) { await server.stop(); throw error; }
 }
 
-const journeys = [
+const defaultJourneys = [
   { name: 'admin-to-order', path: '/admin', role: 'admin', mobile: true },
   { name: 'desktop-orders', path: '/admin#wholesale/orders', role: 'admin', mobile: false },
   { name: 'diary-today', path: '/#day', role: 'staff', mobile: true },
   { name: 'my-shifts', path: '/rota/#mine', role: 'staff', mobile: true },
 ];
+const staffJourneys = [
+  { name: 'staff-orders', path: '/orders', role: 'staff', mobile: true },
+  { name: 'staff-packing-desk', path: '/orders', role: 'staff', mobile: false },
+  { name: 'staff-customers', path: '/orders#customers', role: 'staff', mobile: true },
+  ...defaultJourneys.filter(journey => journey.role === 'staff'),
+  { name: 'staff-holidays', path: '/rota/#leave', role: 'staff', mobile: true },
+];
+const journeys = profile === 'staff' ? staffJourneys : defaultJourneys;
 async function measure(browser, system, journey) {
   const context = await browser.newContext({
     viewport: journey.mobile ? { width: 393, height: 852 } : { width: 1440, height: 900 },
@@ -80,9 +100,14 @@ async function measure(browser, system, journey) {
     const cdp = await context.newCDPSession(page);
     await cdp.send('Network.enable');
     await cdp.send('Network.emulateNetworkConditions', { offline: false, latency: 70, downloadThroughput: 5e6 / 8, uploadThroughput: 2e6 / 8, connectionType: 'cellular4g' });
-    await page.addInitScript(({ journey, order }) => {
+    await page.addInitScript(({ journey, order, otherOrder }) => {
       const marks = {};
       window.benchmarkMarks = marks;
+      if (journey === 'staff-orders') document.addEventListener('click', event => {
+        const id = event.target.closest?.('#orderList [data-order-id]')?.dataset.orderId;
+        if (id === order) marks.firstTap = Math.round(performance.now());
+        if (id === otherOrder) marks.otherTap = Math.round(performance.now());
+      }, true);
       const observe = () => {
         const record = key => { marks[key] ??= Math.round(performance.now()); };
         const main = document.querySelector('#main[aria-busy="false"]');
@@ -92,9 +117,22 @@ async function measure(browser, system, journey) {
         if (journey === 'diary-today' && document.querySelector('[data-panel="day"][aria-busy="false"]:not([inert])') &&
           document.querySelector('#openList')?.textContent.includes('Check the brew scales')) record('today');
         if (journey === 'my-shifts' && document.querySelector('body[data-page="mine"] #page[aria-busy="false"] .nextshift')) record('shifts');
+        if (journey === 'staff-holidays' && document.querySelector('body[data-page="leave"] #page[aria-busy="false"] .leave-calendar-panel') &&
+            document.querySelector('#leave_year')) record('holidays');
+        const wholesale = document.querySelector('#ordersContent:not([hidden])');
+        if (wholesale && !document.documentElement.hasAttribute('data-orders-locked')) {
+          if (wholesale.querySelector('#orderList[aria-busy="false"] [data-order-id="' + order + '"]')) record('staffQueue');
+          if (journey === 'staff-packing-desk' && wholesale.querySelector('#packingDesk .desk-panel-body')?.textContent.includes('Brazil')) record('packing');
+          if (journey === 'staff-customers' && wholesale.querySelector('#customersView:not([hidden]) #customerList[aria-busy="false"]')?.textContent.includes('Timing Coffee 1')) record('customers');
+          if (journey === 'staff-orders' && document.querySelector('#orderDetail')?.textContent.includes('Brazil')) {
+            const id = document.querySelector('#orderDialog[open] #orderDetail .detail-id')?.textContent;
+            if (id === order) record('staffDetails');
+            if (id === otherOrder) record('otherDetails');
+          }
+        }
       };
       new MutationObserver(observe).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-    }, { journey: journey.name, order: targetOrder });
+    }, { journey: journey.name, order: targetOrder, otherOrder });
     const samples = [];
     for (const visit of ['cold', 'repeat']) {
       // Returning from a blank document reuses public assets but starts a fresh authenticated page.
@@ -108,7 +146,15 @@ async function measure(browser, system, journey) {
         await wait('queue');
         await page.locator('button[data-act="wh-order"][data-id="' + targetOrder + '"]').first().click();
         last = 'details';
-      } else last = { 'desktop-orders': 'queue', 'diary-today': 'today', 'my-shifts': 'shifts' }[journey.name];
+      } else if (journey.name === 'staff-orders') {
+        await wait('staffQueue');
+        await page.locator('#orderList [data-order-id="' + targetOrder + '"]').click();
+        await wait('staffDetails');
+        await page.locator('#doneOrder').click();
+        await page.locator('#orderList [data-order-id="' + otherOrder + '"]').click();
+        last = 'otherDetails';
+      } else last = { 'desktop-orders': 'queue', 'diary-today': 'today', 'my-shifts': 'shifts',
+        'staff-packing-desk': 'packing', 'staff-customers': 'customers', 'staff-holidays': 'holidays' }[journey.name];
       await wait(last);
       const sample = await page.evaluate(last => {
         const marks = window.benchmarkMarks;
@@ -120,6 +166,11 @@ async function measure(browser, system, journey) {
           marks, apiRequests: requests.length, apiBodyBytes: bytes(requests),
           wholesaleBodyBytes: bytes(requests.filter(entry => new URL(entry.name).pathname.startsWith('/api/admin/wholesale'))),
           diaryPollBytes: bytes(requests.filter(entry => new URL(entry.name).pathname === '/api/db/poll')),
+          staffOrdersBodyBytes: bytes(requests.filter(entry => new URL(entry.name).pathname.startsWith('/api/staff-orders/'))),
+          ...(marks.staffQueue === undefined ? {} : { queueBodyBytes: bytes(requests.filter(entry =>
+            entry.responseEnd <= marks.staffQueue + 1 && new URL(entry.name).pathname.startsWith('/api/staff-orders/'))) }),
+          scriptStyleBodyBytes: bytes(performance.getEntriesByType('resource').filter(entry =>
+            entry.responseEnd <= marks[last] + 1 && /\.(?:js|css)$/.test(new URL(entry.name).pathname))),
         };
       }, last);
       samples.push({ visit, ...sample });
@@ -134,9 +185,12 @@ try {
   for (let round = 1; round <= rounds; round++) {
     for (const journey of journeys) {
       for (const i of (round % 2 ? [0, 1] : [1, 0])) {
-        const results = await measure(browser, systems[i], journey);
+        const variant = i ? 'after' : 'before';
+        const results = await measure(browser, systems[i], journey).catch(error => {
+          throw new Error(`Round ${round}, ${variant}, ${journey.name}: ${error.message}`, { cause: error });
+        });
         for (const result of results) {
-          console.log(JSON.stringify({ round, variant: i ? 'after' : 'before', journey: journey.name, ...result }));
+          console.log(JSON.stringify({ round, variant, journey: journey.name, ...result }));
         }
       }
     }

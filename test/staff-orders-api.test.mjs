@@ -18,7 +18,12 @@ before(async()=>{
 });
 after(async()=>{await srv?.stop()});
 test('staff order access is default-deny, admin-granted and versioned; it does not grant Admin',async()=>{
- for(const cookie of [null,STAFF,MANAGER,A.cookie]){const r=await call('GET','/api/staff-orders/orders',undefined,cookie);assert.equal(r.status,cookie===STAFF||cookie===MANAGER?403:401);}
+ for (const cookie of [null, STAFF, MANAGER, A.cookie]) {
+  for (const path of ['/api/staff-orders/orders', '/api/staff-orders/orders?view=queue&detail=first', '/api/staff-orders/orders/' + A.order.id]) {
+   const r = await call('GET', path, undefined, cookie);
+   assert.equal(r.status, cookie === STAFF || cookie === MANAGER ? 403 : 401);
+  }
+ }
  assert.equal((await ok('GET',access())).body.enabled,false);
  for(const cookie of [STAFF,MANAGER]){assert.equal((await call('PUT',access(),{enabled:true,ifVersion:0},cookie)).status,403);assert.equal((await call('GET',access(),undefined,cookie)).status,403)}
  assert.equal((await call('PUT',access(),{enabled:true,ifVersion:0},ADMIN,{Origin:'https://foreign.example'})).status,403);
@@ -48,8 +53,14 @@ test('overdue warnings distinguish manual payments, live partial balances and un
  // A real Live link with a partial observation is due; a missing/review observation is explicitly uncertain.
  srv.sql(`INSERT INTO quickbooks_exports(id,environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,created_at,updated_at) VALUES(7001,'production','test-realm','Test','','5002','staff-request','hash','{}','hash','hash','owner','{}','{}',0,0,'linked',1,1)`);
  rows=(await ok('GET','/api/staff-orders/orders',undefined,STAFF)).body.orders;assert.deepEqual(rows.find(o=>o.id===B.order.id).account,{overdue:false,review:true});
+ const uncertain = (await ok('GET', '/api/staff-orders/orders?view=queue&detail=' + B.order.id, undefined, STAFF)).body;
+ assert.deepEqual(uncertain.orders.find(row => row.id === B.order.id).account, { overdue: false, review: true });
+ assert.deepEqual(uncertain.detail.account, { overdue: false, review: true });
  srv.sql("INSERT INTO quickbooks_observations(export_id,status,outstanding_pence,paid_pence,read_started_at,observed_at) VALUES(7001,'part-paid',2000,10000,1,1)");
  rows=(await ok('GET','/api/staff-orders/orders',undefined,STAFF)).body.orders;assert.deepEqual(rows.find(o=>o.id===B.order.id).account,{overdue:true,review:false});
+ const detail = await ok('GET', '/api/staff-orders/orders/' + B.order.id, undefined, STAFF);
+ assert.deepEqual(detail.body.order.account, { overdue: true, review: false });
+ assert.ok(!detail.text.includes('PRIVATE_INVOICE_ACTOR'));
  srv.sql("UPDATE quickbooks_observations SET status='review',outstanding_pence=NULL,paid_pence=NULL WHERE export_id=7001");
  rows=(await ok('GET','/api/staff-orders/orders',undefined,STAFF)).body.orders;assert.deepEqual(rows.find(o=>o.id===B.order.id).account,{overdue:false,review:true});
  srv.sql("UPDATE quickbooks_observations SET status='paid',outstanding_pence=0,paid_pence=12000,invoice_issue='QuickBooks address differs.' WHERE export_id=7001");
@@ -72,7 +83,7 @@ test('staff paging applies exclusions and literal search before limits, with sta
  const statements=[];
  for(let n=0;n<207;n++){
   const id='WS-PAGING-'+String(n).padStart(4,'0'),preview=n>=205,deletedAt=n===204?1:undefined;
-  const order={...A.order,id,business:n===0?'Literal 50%_ café':'Paged café',reference:'PAGING-TEST',status:'New',preview,deletedAt};
+  const order={...A.order,id,customerId:'paging-customer-'+n,business:n===0?'Literal 50%_ café':'Paged café',reference:'PAGING-TEST',status:'New',preview,deletedAt};
   statements.push(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',${quote(id)},${quote(JSON.stringify(order))},1,12345)`);
  }
  for(let n=0;n<statements.length;n+=40)srv.sql(statements.slice(n,n+40).join(';'));
@@ -82,9 +93,62 @@ test('staff paging applies exclusions and literal search before limits, with sta
  const third=(await ok('GET','/api/staff-orders/orders?q=PAGING-TEST&cursor='+encodeURIComponent(second.nextCursor),undefined,STAFF)).body;
  assert.equal(second.count,204);assert.equal(third.count,204);assert.equal(third.orders.length,4);assert.equal(third.nextCursor,null);
  assert.equal(new Set([...first.orders,...second.orders,...third.orders].map(o=>o.id)).size,204);
+ for (const [cursor, expected] of [[null, first], [first.nextCursor, second], [second.nextCursor, third]]) {
+  const params = new URLSearchParams({ view: 'queue', q: 'PAGING-TEST' });
+  if (cursor) params.set('cursor', cursor);
+  const result = (await ok('GET', '/api/staff-orders/orders?' + params, undefined, STAFF)).body;
+  assert.equal(result.count, 204);
+  assert.equal(result.nextCursor, expected.nextCursor);
+  assert.deepEqual(result.orders.map(order => order.id), expected.orders.map(order => order.id));
+ }
  assert.equal((await ok('GET','/api/staff-orders/orders?q='+encodeURIComponent('50%_'),undefined,STAFF)).body.count,1);
  assert.equal((await ok('GET','/api/staff-orders/orders?q='+encodeURIComponent('50__'),undefined,STAFF)).body.count,0);
  srv.sql("DELETE FROM wholesale_preview WHERE id LIKE 'WS-PAGING-%'");
+});
+
+test('staff queue returns only row fields, with one optional full detail and an indexed selected order lookup', async () => {
+ const path = '/api/staff-orders/orders';
+ srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.tab',json('{"at":1,"by":"PRIVATE_TAB_ACTOR"}')) WHERE kind='order' AND id='${A.order.id}'`);
+ const list = query => ok('GET', path + '?' + query, undefined, STAFF);
+ for (const filter of ['status=open', 'status=prepare', 'status=Ready', 'status=all&sort=ordered', 'status=Dispatched&sort=dispatch', 'dispatch=upcoming', 'q=orders.a']) {
+  const full = (await list(filter)).body;
+  const summary = (await list('view=queue&' + filter)).body;
+  assert.equal(summary.count, full.count, filter);
+  assert.equal(summary.nextCursor, full.nextCursor, filter);
+  assert.deepEqual(summary.orders.map(row => row.id), full.orders.map(row => row.id), filter);
+  assert.equal(summary.detail, undefined);
+  for (const [index, row] of summary.orders.entries()) {
+   const original = full.orders[index];
+   assert.deepEqual(row, Object.fromEntries([
+    ...['id','version','business','status','delivery','createdAt','locationName','dispatchDate','standingEvery','onTab','packs','grams','note','account'].map(field => [field, original[field]]),
+    ['hasCustomerNote', !!original.customerNote]
+   ]));
+  }
+ }
+ const expected = (await list('status=open')).body;
+ assert.ok(expected.orders.find(row => row.id === A.order.id).onTab);
+ for (const selection of ['first', A.order.id, B.order.id, 'WS-' + 'F'.repeat(32)]) {
+  const result = await list('view=queue&detail=' + selection);
+  const selected = expected.orders.find(order => order.id === selection) || expected.orders[0];
+  assert.deepEqual(result.body.detail, selected);
+  assert.deepEqual((await ok('GET', path + '/' + selected.id, undefined, STAFF)).body, { order: selected });
+ }
+ assert.deepEqual((await list('view=queue&detail=first&q=STAFF_PREVIEW_MUST_NOT_LEAK')).body, { orders: [], count: 0, nextCursor: null, detail: null });
+ const preview = (await ok('GET', '/api/admin/wholesale')).body.orders.find(order => order.preview);
+ for (const id of [preview.id, 'WS-' + 'F'.repeat(32)]) assert.equal((await call('GET', path + '/' + id, undefined, STAFF)).status, 404);
+ const deleted = 'WS-' + 'E'.repeat(32);
+ srv.sql(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
+  SELECT 'order','${deleted}',json_set(data,'$.deletedAt',1),1,1 FROM wholesale_preview WHERE kind='order' AND id='${B.order.id}';`);
+ assert.equal((await call('GET', path + '/' + deleted, undefined, STAFF)).status, 404);
+ assert.equal((await list('view=queue&detail=first&q=' + deleted)).body.count, 0);
+ for (const param of ['cursor=bad', 'dispatch=invalid', 'status=invalid', 'detail=invalid']) {
+  assert.equal((await call('GET', path + '?view=queue&' + param, undefined, STAFF)).status, 400);
+ }
+ await grant(false);
+ for (const route of [path + '?view=queue&detail=first', path + '/' + A.order.id]) {
+  assert.equal((await call('GET', route, undefined, STAFF)).status, 403);
+ }
+ await grant(true);
 });
 
 test('access metadata is included only in admin backups and inactive accounts lose all order-page aliases',async()=>{

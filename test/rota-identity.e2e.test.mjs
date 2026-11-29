@@ -41,11 +41,24 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
   const page = await context.newPage();
   const oldResult = Promise.withResolvers(), releaseOld = Promise.withResolvers();
   const proof = Promise.withResolvers(), releaseProof = Promise.withResolvers();
-  const leaks = [];
+  const initialProof = Promise.withResolvers(), releaseInitialProof = Promise.withResolvers();
+  const initialProfile = Promise.withResolvers(), releaseInitialProfile = Promise.withResolvers();
+  const allReads = [], leaks = [];
+  page.on('request', request => allReads.push(new URL(request.url()).pathname));
+  let starting = true, profileGate = { result: initialProfile, release: releaseInitialProfile };
   await page.exposeFunction('recordPrivateShift', () => leaks.push(true));
   let holdingOld = true, holdingProof = false;
   await page.exposeFunction('holdIdentityTestResponse', async (path, data) => {
-    if (path === '/api/rota/mine' && holdingOld) {
+    if (path === '/api/auth/me' && starting) {
+      starting = false;
+      initialProof.resolve();
+      await releaseInitialProof.promise;
+    } else if (path === '/api/rota/me' && profileGate) {
+      const gate = profileGate;
+      profileGate = undefined;
+      gate.result.resolve();
+      await gate.release.promise;
+    } else if (path === '/api/rota/mine' && holdingOld) {
       holdingOld = false;
       oldResult.resolve(data);
       await releaseOld.promise;
@@ -61,7 +74,7 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
     window.fetch = async (...args) => {
       const response = await fetchFromWorker(...args);
       const path = new URL(response.url).pathname;
-      if (response.ok && ['/api/rota/mine', '/api/auth/me'].includes(path)) {
+      if (response.ok && ['/api/rota/mine', '/api/rota/me', '/api/auth/me'].includes(path)) {
         await window.holdIdentityTestResponse(path, await response.clone().json());
         if (path === '/api/rota/mine') window.mineResponseReleased = true;
       }
@@ -69,8 +82,15 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
     };
   });
   try {
-    await page.goto(server.base + '/rota/#mine');
-    assert.deepEqual((await oldResult.promise).shifts.map(s => s.note), [firstNote]);
+    await page.goto(server.base + '/rota/');
+    await initialProof.promise;
+    assert.deepEqual(allReads.filter(path => path.startsWith('/api/rota/')), [], 'private reads wait for identity proof');
+    const opportunities = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rota/open');
+    releaseInitialProof.resolve();
+    await initialProfile.promise;
+    assert.equal((await opportunities).status(), 200);
+    assert.deepEqual((await oldResult.promise).shifts.map(s => s.note), [firstNote], 'the staff default starts both reads while the profile is pending');
+    releaseInitialProfile.resolve();
     await page.evaluate(marker => {
       const panel = document.querySelector('#page');
       new MutationObserver(records => {
@@ -94,7 +114,30 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
     await page.locator('#page .nextshift').getByText(secondNote).waitFor();
     assert.ok(!(await page.locator('#page').textContent()).includes(firstNote));
     assert.deepEqual(leaks, []);
+    for (const path of ['/api/rota/me', '/api/rota/mine', '/api/rota/open']) {
+      assert.equal(allReads.filter(item => item === path).length, 2, 'one ' + path + ' per verified startup');
+    }
+
+    // A restored My Shifts visit can change to another route before the profile returns.
+    const laterProfile = Promise.withResolvers(), releaseLater = Promise.withResolvers();
+    profileGate = { result: laterProfile, release: releaseLater };
+    try {
+      const restored = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rota/mine');
+      await page.goto(server.base + '/rota/');
+      await laterProfile.promise;
+      assert.equal((await restored).status(), 200);
+      await page.evaluate(() => { location.hash = 'profile'; });
+      releaseLater.resolve();
+      await page.locator('body[data-page="profile"] #page[aria-busy=false]').waitFor();
+      assert.ok(!(await page.locator('#page').textContent()).includes(secondNote));
+    } finally { releaseLater.resolve(); }
+    const readsBeforeRestoringProfile = allReads.length;
+    await page.goto(server.base + '/rota/');
+    await page.locator('body[data-page="profile"] #page[aria-busy=false]').waitFor();
+    assert.ok(!allReads.slice(readsBeforeRestoringProfile).some(path => path === '/api/rota/open' || path === '/api/rota/mine'));
   } finally {
+    releaseInitialProof.resolve();
+    releaseInitialProfile.resolve();
     releaseOld.resolve();
     releaseProof.resolve();
     await context.close();

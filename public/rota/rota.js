@@ -150,7 +150,8 @@
     settings: { t: "Rota settings", ic: "setup", site: true, parent: "more" },
   };
   const TABS = () => (mgr() ? ["week", "mine", "leave", "requests", "more"] : siteManager() ? ["mine", "leave", "swaps", "avail", "more"] : ["mine", "leave", "swaps", "avail", "profile"]);
-  const allowed = (p) => PAGES[p] && (!PAGES[p].mgr || mgr()) && (!PAGES[p].site || siteManager());
+  const allowed = (p, role = R.me?.user?.role) => PAGES[p] && (!PAGES[p].mgr || role === "admin") && (!PAGES[p].site || role === "admin" || role === "manager");
+  const effectivePage = (p, role) => allowed(p, role) ? p : role === "admin" ? "week" : "mine";
   const tabOf = (p) => (TABS().includes(p) ? p : PAGES[p]?.parent && TABS().includes(PAGES[p].parent) ? PAGES[p].parent : mgr() ? "more" : p);
 
   function parseHash() {
@@ -217,9 +218,9 @@
   }
 
   let renderSeq = 0, renderKey = "";
-  async function render({ animate = false, preserveOverlay = false, initialProfile } = {}) {
+  async function render({ animate = false, preserveOverlay = false, startup } = {}) {
     let { page, args } = parseHash();
-    if (!allowed(page)) page = mgr() ? "week" : "mine";
+    page = effectivePage(page, R.me?.user?.role);
     const restore = page === R.tab ? rememberFocus($("#main")) : () => {};
     if (page !== R.tab) {
       if (R.tab) window.scrollTo({ top: 0 });
@@ -240,7 +241,7 @@
     }
     box.setAttribute("aria-busy", "true");
     try {
-      const out = await PAGE_RENDER[page](args, () => seq === renderSeq, initialProfile);
+      const out = await PAGE_RENDER[page](args, () => seq === renderSeq, startup);
       if (seq !== renderSeq) return;
       // The way into the sickness form, at the top of My shifts and Holidays.
       box.replaceChildren(...[page === "mine" || page === "leave" ? sicknessLink() : null, out].flat().filter(Boolean));
@@ -526,7 +527,18 @@
 
   /* ---------- my shifts (everyone) ---------- */
 
-  async function renderMine(_args, isCurrent, initialProfile) {
+  function mineDateRange(today) {
+    // Four weeks back to eight ahead, so one request (up to three months) covers it.
+    const lo = addDays(monday(today), -28), hi = addDays(monday(today), 56);
+    const wk = R.mineWeek >= lo && R.mineWeek <= hi ? R.mineWeek : monday(today);
+    // One request covers the chosen week and the next four weeks from today.
+    const from = wk < today ? wk : today, to = addDays(wk, 6) > addDays(today, 27) ? addDays(wk, 6) : addDays(today, 27);
+    return { wk, lo, hi, from, to };
+  }
+  function readMine(from, to) {
+    return Promise.all([get(`/api/rota/mine?from=${from}&to=${to}`), get("/api/rota/open").catch(() => ({ shifts: [] }))]);
+  }
+  async function renderMine(_args, isCurrent, startup) {
     const u = R.me.user;
     const toggle = isAdmin() ? seg([["mine", "Mine"], ["all", "Everyone"]], R.everyone ? "all" : "mine", (v) => { R.everyone = v === "all"; render(); }, "Whose shifts") : null;
     if (R.everyone && isAdmin()) {
@@ -546,13 +558,11 @@
       return [toggle, body];
     }
     const today = londonToday(), now = londonNow();
-    // Four weeks back to eight ahead, so one request (up to three months) covers it.
-    const lo = addDays(monday(today), -28), hi = addDays(monday(today), 56);
-    if (!R.mineWeek || R.mineWeek < lo || R.mineWeek > hi) R.mineWeek = monday(today);
-    const wk = R.mineWeek;
-    // One request covers the chosen week and the next four weeks from today.
-    const from = wk < today ? wk : today, to = addDays(wk, 6) > addDays(today, 27) ? addDays(wk, 6) : addDays(today, 27);
-    const [r, me, open] = await Promise.all([get(`/api/rota/mine?from=${from}&to=${to}`), initialProfile ?? get("/api/rota/me"), get("/api/rota/open").catch(() => ({ shifts: [] }))]);
+    const { wk, lo, hi, from, to } = mineDateRange(today);
+    R.mineWeek = wk;
+    const pending = startup?.mine;
+    const mine = pending && pending.from === from && pending.to === to ? pending.read : readMine(from, to);
+    const [[r, open], me] = await Promise.all([mine, startup?.profile ?? get("/api/rota/me")]);
     if (!isCurrent()) return [];
     R.approvers = me.approvers;
     const ap = approverText(), apWord = ap === "An admin" ? "an admin" : ap;
@@ -1281,8 +1291,8 @@
   }
 
   function featurePage(feature, method) {
-    return async (args, isCurrent) => {
-      const ui = await feature.load();
+    return async (args, isCurrent, startup) => {
+      const ui = await (feature === Leave && startup?.leave ? startup.leave : feature.load());
       if (!isCurrent()) return [];
       return ui[method](args, isCurrent);
     };
@@ -1301,6 +1311,7 @@
   SC.recheckOnPageshow(() => goSignIn());
 
   async function start() {
+    let initialMine, initialLeave;
     try {
       const auth = await SC.startSession({ clear: () => {
         renderSeq++; Leave.clear(); Sick.clear(); Planner.clear();
@@ -1311,7 +1322,23 @@
         $("#pageTitle").textContent = ""; $("#pageSub").textContent = ""; $("#pageAction").replaceChildren();
       } });
       if (!auth) return;
-      const me = await get("/api/rota/me");
+      const session = renderSeq;
+      const profile = get("/api/rota/me");
+      const candidate = location.hash ? parseHash().page : SCStaffNavigation.read("rota", auth.user.id);
+      const initialPage = effectivePage(candidate, auth.user.role);
+      if (initialPage === "mine") {
+        const { from, to } = mineDateRange(londonToday());
+        const read = readMine(from, to);
+        // The route may change while the profile is loading. An abandoned read has no UI to notify.
+        read.catch(() => {});
+        initialMine = { from, to, read };
+      } else if (initialPage === "leave") {
+        // This only loads public code and styles. Keep this attempt for the route's normal retry UI.
+        initialLeave = Leave.load();
+        initialLeave.catch(() => {});
+      }
+      const me = await profile;
+      if (session !== renderSeq || auth.user.id !== me.user.id || auth.user.role !== me.user.role) return;
       R.auth = auth; R.me = me; R.links = me.links; R.approvers = me.approvers;
     } catch (e) {
       $("#page").replaceChildren(el("div", { class: "empty", text: e.message || "Couldn't load the rota." }));
@@ -1351,7 +1378,7 @@
     SC.watchChanges(10000, (c) => `${c.rota}.${c.accounts}`, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); render(); }, true);
     // Typing into a page's form marks it, so a refresh doesn't throw it away.
     $("#page").addEventListener("input", (e) => { if (e.target.matches("input,select,textarea")) e.target.setAttribute("data-dirty", ""); });
-    render({ initialProfile: R.me });
+    render({ startup: { profile: R.me, mine: initialMine, leave: initialLeave } });
     refreshBadge();
   }
   start();

@@ -21,7 +21,7 @@ async function loadRota(){
     const r=await svc.today(site).catch(()=>null);
     if(rotaRequest!==request||site!==S.site)return;
     if(r){S.rota=r;if(r.rotaUrl)S.rotaUrl=r.rotaUrl}
-    if(S.tab==="day")renderDay();else renderOnShift();
+    if(S.tab==="day")renderActiveDiaryPanel();else renderOnShift();
   }finally{if(rotaRequest===request)rotaRequest=null}
 }
 const rotaToday=()=>S.rota&&S.rota.site===S.site&&S.rota.day===today()&&S.date===today()&&S.rota.published?{...S.rota,shifts:S.rota.shifts.filter(x=>S.role==="admin"||x.me||x.open)}:null;

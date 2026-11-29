@@ -152,7 +152,13 @@ export async function leaveRoutes(r: RotaRequest): Promise<Response | null> {
                 n: number;
             }>(),
         ]);
-        return json({ today: londonToday(), userId: uid, takeBy: await ownHolidayStatus(env, uid), enabled: p.settings.enabled, yearStart: p.settings.yearStart, bankHolidayPolicy: p.settings.bankHolidayPolicy, balances: rows.map(row => balance(row, days)), absences: await leaveViews(env, absences.results), legacyCount: legacy?.n ?? 0, types: Object.entries(LEAVE_TYPES).filter(([k]) => k !== "legacy" && (r.admin || canRequest(k))).map(([id, label]) => ({ id, label })) });
+        const today = londonToday();
+        const balances = rows.map(row => balance(row, days, today));
+        const [takeBy, history] = await Promise.all([
+            ownHolidayStatus(env, uid, balances.find(b => b.from <= today && today <= b.to), today),
+            leaveViews(env, absences.results),
+        ]);
+        return json({ today, userId: uid, takeBy, enabled: p.settings.enabled, yearStart: p.settings.yearStart, bankHolidayPolicy: p.settings.bankHolidayPolicy, balances, absences: history, legacyCount: legacy?.n ?? 0, types: Object.entries(LEAVE_TYPES).filter(([k]) => k !== "legacy" && (r.admin || canRequest(k))).map(([id, label]) => ({ id, label })) });
     }
     // Recording an absence for someone (the owner's request, 25 Nov 2026): who else is off on or around the dates being
     // chosen, the same as Review absence shows. Admins only; the person's own bookings are left out.
@@ -164,16 +170,18 @@ export async function leaveRoutes(r: RotaRequest): Promise<Response | null> {
         return json({ teamOff: await teamOff(env, { user_id: uid, from_day: from, to_day: to }) });
     }
     if (route === "leave/calendar" && m === "GET") {
-        const { from, to } = range(q("from"), q("to"), 93), { settings } = await policy(env);
-        const sites = await employeeSites(env, user.id);
-        // Shown whether or not requests are switched on, so imported and admin-recorded leave is visible from the start.
-        const rows = (await env.DB.prepare("SELECT u.name,t.user_id,t.from_day,t.to_day,t.kind FROM rota_time_off t JOIN users u ON u.id=t.user_id WHERE t.kind IN ('annual','unpaid') AND t.status='approved' AND u.active=1 AND t.from_day<=? AND t.to_day>=? ORDER BY t.from_day,u.name_key").bind(to, from).all<{
-            name: string;
-            user_id: string;
-            from_day: string;
-            to_day: string;
-            kind: "annual" | "unpaid";
-        }>()).results;
+        const { from, to } = range(q("from"), q("to"), 93);
+        const [{ settings }, sites, bookings] = await Promise.all([
+            policy(env), employeeSites(env, user.id),
+            env.DB.prepare("SELECT u.name,t.user_id,t.from_day,t.to_day,t.kind FROM rota_time_off t JOIN users u ON u.id=t.user_id WHERE t.kind IN ('annual','unpaid') AND t.status='approved' AND u.active=1 AND t.from_day<=? AND t.to_day>=? ORDER BY t.from_day,u.name_key").bind(to, from).all<{
+                name: string;
+                user_id: string;
+                from_day: string;
+                to_day: string;
+                kind: "annual" | "unpaid";
+            }>(),
+        ]);
+        const rows = bookings.results;
         // Explicit, narrow exception to employee privacy (the owner's decision, 17 Nov 2026): names, dates and whether it's
         // holiday or unpaid leave, for approved annual and unpaid leave only. Never reasons, times, sickness or other absence.
         return json({ from, to, enabled: settings.enabled, holidays: rows.flatMap(t => dates(t.from_day < from ? from : t.from_day, t.to_day > to ? to : t.to_day).map(day => ({ name: t.name, day, mine: t.user_id === user.id, kind: t.kind }))),

@@ -1,3 +1,4 @@
+import { PL_COLS, PL_META, PL_NAME, rowsKey, RISK_L, RISK_S, RISK_BANDS, riskBand, riskKeyEl, riskOf } from './plan-format.js';
 import { longNow, pdfDate, pdfHeader, pdfTable, allergenItems, ALG_SECTIONS, algKind, algFoodNote, algSummary,
   ALG_COLS, algRows, ALG_KEY } from './allergen-report.js';
 

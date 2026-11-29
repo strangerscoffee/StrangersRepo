@@ -28,15 +28,15 @@ export default function createLeaveUI(c) {
         }));
     }
     function clear() { generation++; month = ''; year = ''; yearPicked = false; employee = ''; who = 'all'; earlier = false; }
-    async function dashboard() {
+    async function dashboard(_args, isCurrent) {
         const token = generation;
-        const data = await get('/api/rota/leave/dashboard');
-        if (token !== generation)
-            return [];
         month = month || londonToday().slice(0, 7) + '-01';
         const start = monday(month), last = addDays(start, 55);
-        const calendar = await get(`/api/rota/leave/calendar?from=${start}&to=${last}`);
-        if (token !== generation)
+        const [data, calendar] = await Promise.all([
+            get('/api/rota/leave/dashboard'),
+            get(`/api/rota/leave/calendar?from=${start}&to=${last}`),
+        ]);
+        if (token !== generation || !isCurrent())
             return [];
         const current = data.balances.find(b => b.from <= londonToday() && b.to >= londonToday());
         const b = yearPicked ? data.balances.find(b => b.from === year) || current : current;
