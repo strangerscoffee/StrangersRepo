@@ -27,12 +27,14 @@
 }
 
 .home-hero-copy h1 {
-  font-size: clamp(3.45rem, 7.3vw, 7.15rem);
-  letter-spacing: -.018em;
-  max-width: 8ch;
+  font-size: clamp(3rem, 4.2vw, 4.45rem);
+  font-weight: 640;
+  letter-spacing: -.061em;
+  line-height: 1;
 }
 
 .home-hero-copy em {
+  display: block;
   font-style: normal;
   color: #deefb2;
 }
@@ -91,7 +93,7 @@
 }
 
 .home-section-head h2 {
-  font-size: clamp(2.55rem, 4.45vw, 4.7rem);
+  font-size: clamp(2.25rem, 4vw, 3.85rem);
 }
 
 .home-section-head p {
@@ -147,7 +149,7 @@
 
 .home-coffee-copy h3 {
   margin: 7px 0;
-  font-size: clamp(1.6rem, 2.7vw, 2.7rem);
+  font-size: clamp(1.45rem, 2.4vw, 2.35rem);
   line-height: 1.04;
 }
 
@@ -200,7 +202,7 @@
 }
 
 .home-roastery h2 {
-  font-size: clamp(2.65rem, 4vw, 4.5rem);
+  font-size: clamp(2.25rem, 4vw, 3.85rem);
 }
 
 .home-roastery h2 + p {
@@ -259,7 +261,9 @@
   }
 
   .home-hero-copy h1 {
-    font-size: clamp(2.95rem, 12.6vw, 5.45rem);
+    max-width: 14ch;
+    font-size: clamp(2rem, 9.1vw, 3.65rem);
+    letter-spacing: -.057em;
   }
 
   .home-hero-copy > p:not(.eyebrow) {

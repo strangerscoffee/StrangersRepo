@@ -58,7 +58,7 @@ html[data-consumer-canvas] [data-consumer-selected]{outline:3px solid #05765a!im
 .consumer-retail-card {display:grid;align-content:start;height:100%;overflow:hidden;border:1px solid var(--border);border-radius:.85rem;background:var(--base);color:var(--ink);text-decoration:none}
 .consumer-widget .consumer-retail-card img {display:block;width:100%;height:auto;aspect-ratio:58/41;object-fit:cover;border-radius:0}
 .consumer-retail-card > div {display:grid;gap:.42rem;padding:clamp(.85rem,2vw,1.4rem);overflow-wrap:anywhere}
-.consumer-retail-card h3 {margin:0;font:normal clamp(1.55rem,2.4vw,2.15rem)/1.06 var(--serif);color:var(--ink)}
+.consumer-retail-card h3 {margin:0;font:630 clamp(1.55rem,2.4vw,2.15rem)/1.06 var(--retail-font);color:var(--ink)}
 .consumer-retail-card p {margin:0;color:var(--soft);line-height:1.4}
 .consumer-retail-card small {font-weight:650;color:var(--ink)}
 .consumer-retail-card:hover h3,.consumer-retail-card:focus-visible h3 {text-decoration:underline;text-underline-offset:.12em}

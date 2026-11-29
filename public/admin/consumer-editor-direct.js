@@ -399,8 +399,11 @@ export function mountDirectEditor(host) {
         const intrinsicLine = parseFloat(style.lineHeight) || parseFloat(style.fontSize) * 1.2;
         const lineHeight = Math.max(fontSize * .8, intrinsicLine * sy);
         const inputWidth = clamp(bxVisible - axVisible, Math.min(100,right - left),right - left);
+        const fontFamily = style.fontFamily
+          .replace(/"DM Sans"|\bDM Sans\b/g,'CeDirectDMSans')
+          .replace(/\bInstrument\b/g,'CeDirectInstrument');
         Object.assign(inlineInput.style,{
-          width:inputWidth+'px', fontFamily:style.fontFamily.replace(/\bInstrument\b/g,'CeDirectInstrument'), fontStyle:style.fontStyle,
+          width:inputWidth+'px', fontFamily, fontStyle:style.fontStyle,
           fontWeight:style.fontWeight, fontSize:fontSize+'px', lineHeight:lineHeight+'px',
           letterSpacing:((parseFloat(style.letterSpacing) || 0)*sx)+'px', wordSpacing:((parseFloat(style.wordSpacing) || 0)*sx)+'px',
           textAlign:style.textAlign, textTransform:style.textTransform, direction:style.direction,
