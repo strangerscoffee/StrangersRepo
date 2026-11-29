@@ -1316,7 +1316,11 @@
   if(!started)return;
   const orderDialog=$('orderDialog');
   const current=++sequence,wasOpen=orderDialog.open,wasSelected=selected;
-  if(reverify){lock();$('accessStatus').hidden=false;$('accessStatus').replaceChildren(SC.skeleton({label:'Checking access…'}));}
+  if(reverify)lock();
+  if(document.documentElement.hasAttribute('data-orders-locked')){
+   $('accessStatus').hidden=false;
+   $('accessStatus').replaceChildren(SC.skeleton({label:'Checking access…'}));
+  }
   if(view!=='orders'){
    if(!await SC.ensureSession({force:reverify})||current!==sequence)return false;
    const loaded=view==='dispatch'?await showQueue():view==='tabs'?await loadTabs():await loadCustomers();
