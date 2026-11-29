@@ -54,6 +54,44 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
 
+test("the Records notification badge leaves every tab label centered", async () => {
+  for (const [width, colorScheme] of [[320, "light"], [393, "dark"]]) {
+    const { ctx, page } = await device(ALEX, {
+      ...devices["iPhone 15 Pro"], viewport: { width, height: 852 }, colorScheme, reducedMotion: "reduce",
+    });
+    const records = Promise.withResolvers();
+    try {
+      await page.route("**/api/db/poll", async route => {
+        await records.promise;
+        await route.continue();
+      });
+      await page.goto(srv.base + "/?site=roastery#day");
+      const tab = page.locator('#tabbar [data-diary-nav="records"]');
+      const badge = tab.locator("> .n");
+      await tab.waitFor();
+      assert.equal(await badge.count(), 0);
+      const labelPositions = () => page.locator("#tabbar .tab").evaluateAll(buttons => buttons.map(button => {
+        const frame = button.getBoundingClientRect();
+        const label = button.querySelector("span:not(.n)").getBoundingClientRect();
+        return { height: frame.height, labelCenter: label.top + label.height / 2 - frame.top };
+      }));
+      const before = await labelPositions();
+      records.resolve();
+      await badge.waitFor();
+      const after = await labelPositions();
+      assert.deepEqual(after, before, `a badge does not change the tab height or label position at ${width}px`);
+      assert.ok(after.every(({height, labelCenter}) => Math.abs(labelCenter - height / 2) < 1));
+      const label = await tab.locator("> span:not(.n)").boundingBox();
+      const count = await badge.boundingBox();
+      assert.ok(count.y + count.height <= label.y || count.x >= label.x + label.width,
+        `the badge clears the label at ${width}px`);
+    } finally {
+      records.resolve();
+      await ctx.close();
+    }
+  }
+});
+
 test("staff: a job assigned to them and their reported job done show by the bell and on Today; seen on one device, cleared on the next", async t => {
   const a = await device(ALEX, { ...devices["iPhone 15 Pro"] });
   t.after(() => a.ctx.close());

@@ -89,15 +89,16 @@
 .staff-section-tabs .tab.on { background: var(--tint); }
 .staff-section-tabs .tab svg { display: none; }
 .staff-section-tabs .tab .n {
-  top: 2px;
+  box-sizing: border-box;
+  top: 1px;
   left: auto;
   right: 2px;
   min-width: 16px;
-  height: 16px;
+  height: 13px;
   padding-inline: 3px;
   font-size: 10px;
+  line-height: 1;
 }
-.staff-section-tabs .tab:has(.n) { padding-top: 12px; }
 .staff-section-tabs:empty { display: none; }
 .staff-app .staff-bell-mobile { display: inline-grid; }
 .staff-app .staff-bell-wide { display: none; }
