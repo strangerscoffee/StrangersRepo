@@ -38,8 +38,8 @@ function trackingLink(order) {
 function orderTimeline(order, status) {
   const collection = order.method === 'collection';
   const stages = [
-    ['placed', 'Order confirmed'], ['preparing', 'Preparing your coffee'],
-    ['ready', collection ? 'Ready to collect' : 'Packed at the roastery'],
+    ['placed', 'Confirmed'], ['preparing', 'Preparing'],
+    ['ready', collection ? 'Ready to collect' : 'Packed'],
     ...(collection ? [] : [['dispatched', 'Dispatched']]),
     ['completed', collection ? 'Collected' : 'Delivered'],
   ];
@@ -57,7 +57,7 @@ function orderTimeline(order, status) {
   return `<section class="account-delivery-progress" aria-label="Order progress">
     <div class="account-delivery-heading">
       <div><h3>${collection ? 'Collection progress' : 'Delivery progress'}</h3>${order.deliveryService ? `<p>${html(order.deliveryService)}</p>` : ''}</div>
-      ${tracking ? `<a class="button outline" href="${tracking}" target="_blank" rel="noopener noreferrer" aria-label="Track parcel with Royal Mail (opens in a new tab)">Track parcel</a>` : ''}
+      ${tracking ? `<a class="button account-track" href="${tracking}" target="_blank" rel="noopener noreferrer" aria-label="Track parcel with Royal Mail (opens in a new tab)">Track parcel <span aria-hidden="true"></span></a>` : ''}
     </div>
     <ol class="account-timeline">
       ${steps.map(([id, label], index) => `<li${index <= active ? ' data-reached' : ''}${id === status ? ' aria-current="step"' : ''}>
@@ -94,6 +94,7 @@ export function orderMarkup(order, { latest, open }) {
   const statusLabel = method === 'collection' && status === 'ready' ? 'Ready to collect' : statusLabels[status];
   const contactAddress = method === 'delivery' && order.contact?.address
     ? [order.contact.address, order.contact.town, order.contact.postcode].filter(Boolean) : [];
+  const destination = cafe ? [cafe.name, cafe.address].filter(Boolean) : contactAddress;
   const { available, unavailable } = reorderOptions(lines);
   return `<li class="account-order">
     <details class="account-order-record${latest ? ' account-order-latest' : ''}" data-order-reference="${html(reference)}"${open ? ' open' : ''}>
@@ -103,26 +104,37 @@ export function orderMarkup(order, { latest, open }) {
           <strong>Order ${html(reference)}</strong>
           <small>${dateMarkup(createdAt)} · ${label}${isTestOrder(order) ? ' · Test order' : ''}</small>
         </span>
-        <span class="account-order-price"><span class="account-order-status" data-status="${status}">${statusLabel}</span><strong>${money(pricing.total)}</strong></span>
+        <span class="account-order-price">
+          <span class="account-order-status" data-status="${status}">${statusLabel}</span>
+          <span class="account-order-total"><small>Total</small><strong>${money(pricing.total)}</strong></span>
+        </span>
+        <span class="account-order-chevron" aria-hidden="true"></span>
       </summary>
       <div class="account-order-body">
-        ${cafe ? `<p class="account-order-destination">Collection at ${html(cafe.name)}<br>${html(cafe.address)}</p>` : ''}
-        ${contactAddress.length ? `<p class="account-order-destination">Delivery address · ${contactAddress.map(html).join(', ')}</p>` : ''}
-        <ul class="account-order-lines">${lines.map(line => `<li>
-          <img src="${html(orderImagePath(line.product.image) || fallbackImage)}" data-product-image="${html(line.id)}" alt="" width="48" height="48" loading="lazy">
-          <div><strong>${html(line.product.name)}</strong><small>${html(lineVariantLabel(line))} · Qty ${html(line.qty)}</small></div>
-          <span>${money(line.unitPrice * line.qty)}</span>
-        </li>`).join('')}</ul>
         ${orderTimeline(order, status)}
+        <div class="account-order-details">
+          <section class="account-order-items">
+            <h3>Order items</h3>
+            <ul class="account-order-lines">${lines.map(line => `<li>
+              <img src="${html(orderImagePath(line.product.image) || fallbackImage)}" data-product-image="${html(line.id)}" alt="" width="48" height="48" loading="lazy">
+              <div><strong>${html(line.product.name)}</strong><small>${html(lineVariantLabel(line))} · Qty ${html(line.qty)}</small></div>
+              <span>${money(line.unitPrice * line.qty)}</span>
+            </li>`).join('')}</ul>
+          </section>
+          ${destination.length ? `<section class="account-order-destination">
+            <h3>${cafe ? 'Collection point' : 'Delivery address'}</h3>
+            <p>${destination.map(html).join('<br>')}</p>
+          </section>` : ''}
+        </div>
         ${unavailable.length ? `<div class="account-reorder-options">
           <h3>Some items are unavailable</h3>
           <ul>${unavailable.map(({ line, similar }) => `<li><span>${html(line.product.name)} · ${html(lineVariantLabel(line))}</span>
             ${similar ? `<button type="button" class="text-button" data-product="${html(similar.id)}">Try ${html(similar.name)}</button>` : '<a class="text-button" href="/coffee/">Browse coffees</a>'}</li>`).join('')}</ul>
         </div>` : ''}
         <div class="account-order-actions">
-          <button type="button" class="button outline" data-account-receipt="${html(reference)}" aria-label="Download receipt ${html(reference)}">Download receipt</button>
-          ${available ? `<button type="button" class="button" data-account-reorder="${html(reference)}" aria-label="Add ${unavailable.length ? 'available ' : ''}coffees from ${html(reference)} to cart">${unavailable.length ? 'Reorder available items' : 'Order again'}</button>` : ''}
-          ${orderReference.test(reference) ? `<a class="button outline" href="/contact/?order=${encodeURIComponent(reference)}" aria-label="Get order help for ${html(reference)}">Get order help</a>` : ''}
+          ${available ? `<button type="button" class="button outline" data-account-reorder="${html(reference)}" aria-label="Add ${unavailable.length ? 'available ' : ''}coffees from ${html(reference)} to cart">${unavailable.length ? 'Reorder available items' : 'Order again'}</button>` : ''}
+          <button type="button" class="text-button" data-account-receipt="${html(reference)}" aria-label="Download receipt ${html(reference)}">Download receipt</button>
+          ${orderReference.test(reference) ? `<a class="text-button" href="/contact/?order=${encodeURIComponent(reference)}" aria-label="Get order help for ${html(reference)}">Get order help</a>` : ''}
         </div>
         <p class="account-notice" role="status"></p>
       </div>

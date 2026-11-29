@@ -52,7 +52,7 @@ test('native layout and artwork can be undone without replacing storefront contr
     assert.equal(actual.hidden,true); assert.equal(actual.photoHidden,true);
     assert.equal(actual.picks[0].field,'hero-title'); assert.equal(actual.survived,true);
     assert.equal(actual.restoredTitle,actual.expectedTitle);
-    assert.equal(actual.artwork,'/consumer-preview/assets/logo.svg');
+    assert.equal(actual.artwork,'/consumer-preview/assets/mark.svg','undo restores the default storefront pentagon');
   } finally {await page.close();}
 });
 
