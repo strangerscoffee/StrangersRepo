@@ -254,7 +254,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   // Match encoded paths too so they cannot fall through to the general Assets binding.
   let assetPath = p;
   try { assetPath = decodeURIComponent(p); } catch { /* An invalid path cannot name an asset. */ }
-  if (/^\/(?:consumer-preview|consumer-auth|consumer-social|consumer-media|consumer-product-media|signin-with-chatgpt|signout-with-chatgpt|api\/(?:account|retail))(?:\/|$)/.test(assetPath) ||
+  if (/^\/(?:consumer-preview|consumer-auth|consumer-social|consumer-media|consumer-product-media|signin-with-chatgpt|signout-with-chatgpt|account\/receipts|api\/(?:account|retail))(?:\/|$)/.test(assetPath) ||
       /^\/_releases\/[a-f0-9]{20}\/consumer-preview(?:\/|$)/.test(assetPath)) {
     return new Response("Not found", { status: 404 });
   }

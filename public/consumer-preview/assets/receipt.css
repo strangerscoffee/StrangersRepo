@@ -19,8 +19,21 @@ body {
   -webkit-text-size-adjust: 100%;
 }
 
+.receipt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px 12px;
+  max-width: 640px;
+  margin: 0 auto 14px;
+}
+
+.receipt-actions .button { padding-inline: 16px; }
+.receipt-notice p { margin-bottom: 18px; }
+.receipt-refresh { color: var(--soft); text-align: center; }
+
 h1, p, dl, dd { margin: 0; }
-.receipt {
+.receipt-document {
   --inset: clamp(18px, 5vw, 36px);
   max-width: 640px;
   margin-inline: auto;
@@ -205,7 +218,8 @@ tbody td.amount { font-weight: 670; }
 @page { size: A4; margin: 16mm; }
 @media print {
   body { padding: 0; background: white; font-size: 11pt; }
-  .receipt { max-width: none; border: 0; border-radius: 0; background: white; }
+  .receipt-actions, .receipt-refresh { display: none; }
+  .receipt-document { max-width: none; border: 0; border-radius: 0; background: white; }
   .receipt-header,
   .receipt-paper { padding-inline: 0; }
   .receipt-header {

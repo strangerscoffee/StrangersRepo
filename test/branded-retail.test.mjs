@@ -425,6 +425,75 @@ describe("first-party retail authentication through the actual local Worker", ()
     assert.equal(serviceCalls.at(-1).headers.get("authorization"), null);
   });
 
+  test("only the order owner can open or download a hosted receipt", async () => {
+    const reference = "SC-FF11B211";
+    const path = `/account/receipts/${reference}/`;
+    const cookie = `${retailCookie}=${retailToken}`;
+    const strangerToken = Buffer.alloc(32, 42).toString("base64url");
+    const order = {
+      reference, createdAt: "2026-11-28T13:00:00Z", method: "delivery", paymentMode: "test",
+      deliveryService: "royal-mail-tracked-48", contact: { name: "Private Shopper", address: "Private address" },
+      lines: [{ product: { name: "House & guest <blend>" }, size: "1kg", grind: "Whole bean", qty: 1, unitPrice: 5000 }],
+      pricing: { subtotal: 5000, shipping: 0, total: 5000 },
+    };
+    responder = record => {
+      assert.equal(record.path, "/consumer-orders-service/orders/" + reference);
+      assert.equal(record.method, "POST");
+      assert.equal(record.body, "{}", "a hosted receipt can only be obtained by its owner, without guest claims");
+      if (record.headers.get("authorization") === "Bearer " + retailToken) return RuntimeResponse.json({ order });
+      return RuntimeResponse.json({ error: "not_found", message: "Upstream only" }, { status: 404 });
+    };
+    const initialCalls = serviceCalls.length;
+    for (const route of [path, path + "pdf"]) {
+      for (const absent of [undefined, staffCookies]) {
+        const response = await runtime.dispatchFetch(brandedOrigin + route, { headers: absent ? { cookie: absent } : {} });
+        assert.equal(response.status, 401);
+        assert.match(await response.text(), /Sign in to view your receipt/);
+      }
+      assert.equal((await runtime.dispatchFetch(brandedOrigin + route, { method: "POST", headers: { cookie } })).status, 405);
+      for (const host of [wholesaleHost, "staffstrangerscoffee.com", hosts.ADMIN_HOST]) {
+        assert.equal((await runtime.dispatchFetch("https://" + host + route, { headers: { cookie } })).status, 404);
+      }
+    }
+    assert.equal(serviceCalls.length, initialCalls, "no lookup for unauthorized hosts, methods or cookies");
+    for (const route of [path, path + "pdf"]) {
+      const response = await runtime.dispatchFetch(brandedOrigin + route + "?token=guest-claim", {
+        headers: { cookie: `${retailCookie}=${strangerToken}`, authorization: "Bearer " + retailToken },
+      });
+      assert.equal(response.status, 404);
+      assert.equal(response.headers.get("content-disposition"), null);
+      assert.doesNotMatch(await response.text(), /Private Shopper|House &amp; guest|Upstream only/);
+    }
+    const page = await runtime.dispatchFetch(brandedOrigin + path, { headers: { cookie } });
+    assert.equal(page.status, 200);
+    assert.match(page.headers.get("content-type"), /text\/html/);
+    const markup = await page.text();
+    assert.match(markup, /Strangers Coffee Company/);
+    assert.ok(markup.includes(`href="${path}pdf"`));
+    assert.match(markup, /House &amp; guest &lt;blend&gt;/);
+    assert.match(markup, /No payment was taken for this test order/);
+    assert.match(markup, /Royal Mail Tracked 48/);
+    assert.doesNotMatch(markup, /Private Shopper|Private address|royal-mail-tracked-48/);
+    const pdf = await runtime.dispatchFetch(brandedOrigin + path + "pdf", { headers: { cookie } });
+    assert.equal(pdf.status, 200);
+    assert.equal(pdf.headers.get("content-type"), "application/pdf");
+    assert.equal(pdf.headers.get("content-disposition"), `attachment; filename="strangers-receipt-${reference}.pdf"`);
+    const bytes = Buffer.from(await pdf.arrayBuffer());
+    assert.match(bytes.toString("latin1"), /^%PDF-[\d.]+[\s\S]*%%EOF\s*$/);
+    for (const response of [page, pdf]) {
+      assert.match(response.headers.get("cache-control"), /private.*no-store/);
+      assert.equal(response.headers.get("referrer-policy"), "no-referrer");
+      assert.match(response.headers.get("x-robots-tag"), /noindex/);
+      assert.deepEqual(response.headers.getSetCookie(), []);
+    }
+
+    const head = await runtime.dispatchFetch(brandedOrigin + path + "pdf", { method: "HEAD", headers: { cookie } });
+    assert.equal(head.headers.get("content-disposition"), pdf.headers.get("content-disposition"));
+    assert.equal((await head.arrayBuffer()).byteLength, 0);
+    responder = () => RuntimeResponse.json({ order: { ...order, reference: "SC-AABBCCDD" } });
+    assert.equal((await runtime.dispatchFetch(brandedOrigin + path, { headers: { cookie } })).status, 503);
+  });
+
   test("the public service key persists and exposes no private signing material", async () => {
     const first = await runtime.dispatchFetch(brandedOrigin + "/consumer-auth/service-key");
     const second = await runtime.dispatchFetch(brandedOrigin + "/consumer-auth/service-key");
