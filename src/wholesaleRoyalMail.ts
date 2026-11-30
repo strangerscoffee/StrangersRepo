@@ -8,6 +8,8 @@ import { isWholesaleDelivery } from "../public/wholesale/shipping.js";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
 import { checkRoyalMailParcelService, createRoyalMailOrder, fetchRoyalMailLabel, findRoyalMailOrder, findRoyalMailOrderById, RoyalMailError, royalMailTrackingNumber, royalMailTrackingV2Number } from "./royalMail";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "./royalMailAppSettings";
+import { serviceForCustomer } from "./royalMailServices";
+import type { Customer } from "./wholesaleAccounts";
 import { bookingAccountScope, bookingConnection, bookingRecovery, checkUnconfirmedBooking, REFERENCE_REFUSAL, REFRESH_INTERVAL } from "./royalMailRecovery";
 import { requireStaffOrders } from "./staffOrdersAccess";
 import { canLinkRoyalMailOrder, linkRoyalMailOrder } from "./royalMailLinkOrder";
@@ -379,7 +381,12 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
   const planChanged = !!plan && (plan.fingerprint !== await shippingFingerprint(order) || plan.packed?.basis !== packingBasis(order));
   if (box && planChanged && action !== "refresh" && (action || req.method !== "GET")) throw boxPlanConflict();
   const policy = await readRoyalMailPolicy(env);
-  const connections = await loadRoyalMailConnections(env, policy);
+  // A business can have its own Royal Mail service (Admin → Customers, src/royalMailServices.ts); read it afresh with
+  // the settings, so a label review shows, and a booking sends, the service the business is set to now.
+  const forOrder = async (loaded: Awaited<ReturnType<typeof loadRoyalMailConnections>>, current: ShippingOrder) => ({
+    ...loaded, booking: serviceForCustomer(loaded.booking, current.customerId ? await get<Customer>(env, "customer", current.customerId) : null),
+  });
+  const connections = await forOrder(await loadRoyalMailConnections(env, policy), order);
   const { booking: settings, tracking } = connections;
   if (action === "boxes" && req.method === "PUT") {
     if ((!staff && actor.role !== "admin") || !canUseShipment(order) || order.status !== "Ready") throw boxPlanConflict();
@@ -442,7 +449,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
       get<Order>(env, "order", orderId), getShipment(env, id), readRoyalMailPolicy(env), readRoyalMailBoxPlan(env,orderId),
     ]);
     if (!eligibleOrder(latest)) throw new ApiError(404, "not_found", "This order is no longer available.");
-    const current = latestPolicy.version === policy.version ? connections : await loadRoyalMailConnections(env, latestPolicy);
+    const current = await forOrder(latestPolicy.version === policy.version ? connections : await loadRoyalMailConnections(env, latestPolicy), latest);
     const eligibility = staff ? await staffLabelEligibility(env, latest) : null;
     const recipient = savedRoyalMailRecipient(latest);
     const latestFingerprint = latestPlan ? await shippingFingerprint(latest) : undefined;

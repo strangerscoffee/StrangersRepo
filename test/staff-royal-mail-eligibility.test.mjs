@@ -92,7 +92,16 @@ test("staff label finance policy uses the saved order, current account and autho
   await run("UPDATE wholesale_invoices SET paid=1 WHERE seq=?", historical);
   await terms("before-dispatch");
   await outcome("royal_mail_payment_required");
-  for (const flag of ["noInvoice", "hidePrices"]) {
+  // Never invoice (the owner's decision, 30 Nov 2026): no invoice will ever confirm payment, so staff can label
+  // whatever the terms; being on hold still stops them.
+  await customer(account, "Active", { noInvoice: true });
+  for (const term of ["before-dispatch", "custom", "to-agree", null, "net-30"]) {
+    await terms(term);
+    await outcome(null);
+  }
+  await customer(account, "On hold", { noInvoice: true });
+  await outcome("royal_mail_account_on_hold");
+  for (const flag of ["hidePrices"]) {
     await customer(account, "Active", { [flag]: true });
     await terms("before-dispatch");
     await outcome("royal_mail_payment_required");

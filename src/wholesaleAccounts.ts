@@ -22,6 +22,8 @@ export interface Customer {
   noInvoice?: boolean;
   // Admin-only: delivery is always free for this business.
   freeDelivery?: boolean;
+  /** Admin-only: the Royal Mail service for this business's labels instead of the usual one (src/royalMailServices.ts). */
+  royalMailService?: string;
   /** Admin-only: new orders go on this business's tab automatically (src/wholesaleTabs.ts). Never in publicCustomer. */
   autoTab?: boolean;
   /** Admin-only: the customer's name in QuickBooks, set when imported from QuickBooks (src/wholesaleImport.ts). */
