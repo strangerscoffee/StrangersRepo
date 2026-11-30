@@ -4,7 +4,7 @@
   const kinds = {all:'All issues', booking:'Booking needs review', collection:'Collection cutoff passed',
     no_scan:'No first scan', exception:'Carrier exception'};
   const date = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',dateStyle:'medium',timeStyle:'short'});
-  function mount(host,{load,open}) {
+  function mount(host,{load,open,openSettings}) {
     const {el} = window.SC;
     let controller, cursor = null, disposed = false, busy = false;
     const keys = new Set();
@@ -12,10 +12,13 @@
     const reload = el('button',{type:'button',class:'btn soft sm'},'Refresh');
     const feedback = el('p',{class:'hint',role:'status'});
     const setup = el('p',{class:'hint',hidden:true});
+    const rejection = el('p',{class:'w-shipping-notice',role:'status',hidden:true},el('strong',{},'Automatic scans paused.'),
+      ' Royal Mail rejected the Tracking API credentials. Check the approved production Tracking V2 client ID and secret in Shipping settings, then run carrier checks. Postage booking, labels and public tracking links remain available.');
+    const settings = el('button',{type:'button',class:'btn soft',hidden:true,onclick:openSettings},'Open Shipping settings');
     const list = el('ul',{class:'rm-issues-list','aria-label':'Delivery issues'});
     const more = el('button',{type:'button',class:'btn soft sm',hidden:true},'Show more');
     host.replaceChildren(el('section',{class:'group glass w-rm-card rm-delivery-issues'},el('div',{class:'w-rm-card-head'},el('h2',{},'Delivery issues'),reload),
-      el('div',{class:'rm-issues-filter'},filter),setup,feedback,list,more));
+      rejection,settings,el('div',{class:'rm-issues-filter'},filter),setup,feedback,list,more));
     function row(entry) {
       const key = entry.id + ':' + (entry.box || 0);
       const attrs = {'data-issue-key':key,class:'btn soft sm'};
@@ -50,7 +53,10 @@
         const page = await load(p,request.signal);
         if (disposed || request!==controller) return;
         const notes = [];
-        if (!page.trackingEnabled) notes.push('Carrier scan alerts require a connected Tracking API.');
+        const trackingRejected = Number.isSafeInteger(page.trackingRejectedAt) && page.trackingRejectedAt > 0;
+        rejection.hidden = !trackingRejected;
+        settings.hidden = !trackingRejected || typeof openSettings !== 'function';
+        if (!page.trackingEnabled && !trackingRejected) notes.push('Carrier scan alerts require a connected Tracking API.');
         if (!page.cutoff) notes.push('Confirm the collection cutoff in Setup checks to see missed collections.');
         setup.textContent=notes.join(' '); setup.hidden=!notes.length;
         for (const item of page.orders) {

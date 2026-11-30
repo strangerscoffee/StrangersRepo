@@ -2,6 +2,7 @@ import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
 import { keyBytes, seal, unseal } from "./quickbooks/crypto";
 import { type RoyalMailTrackingCredentials, validRoyalMailCredential, validRoyalMailService } from "./royalMail";
+import { readRoyalMailTrackingRejection, royalMailScanScope } from "./royalMailScanScope";
 import { object, text, version } from "./wholesaleStore";
 
 interface RoyalMailPolicy {
@@ -115,10 +116,11 @@ function savedCredential(value: unknown, previous: string | null | undefined, la
   return candidate;
 }
 
-function settingsView(policy: RoyalMailPolicy, connections: Awaited<ReturnType<typeof loadRoyalMailConnections>>) {
+async function settingsView(env: Env, policy: RoyalMailPolicy, connections: Awaited<ReturnType<typeof loadRoyalMailConnections>>) {
+  const trackingRejectedAt = await readRoyalMailTrackingRejection(env, await royalMailScanScope(connections));
   return json({
     enabled: policy.enabled === 1, version: policy.version, bookingConfigured: connections.bookingConfigured,
-    trackingConfigured: !!connections.tracking, serviceCode: connections.booking.serviceCode,
+    trackingConfigured: !!connections.tracking, trackingRejectedAt, serviceCode: connections.booking.serviceCode,
     credentialSetup: connections.credentialSetup,
   });
 }
@@ -129,7 +131,7 @@ export async function handleRoyalMailSettings(req: Request, env: Env, actor: str
   }
   const policy = await readRoyalMailPolicy(env);
   const current = await loadRoyalMailConnections(env, policy);
-  if (req.method === "GET") return settingsView(policy, current);
+  if (req.method === "GET") return settingsView(env, policy, current);
   const body = object(await readJson(req, credentials ? 4096 : 1024));
   const expected = version(body.ifVersion);
   const conflict = () => new ApiError(409, "conflict", "Royal Mail setup changed on another device. Reload it before saving.");
@@ -140,12 +142,12 @@ export async function handleRoyalMailSettings(req: Request, env: Env, actor: str
     if (body.enabled && !current.bookingConfigured) {
       throw new ApiError(409, "royal_mail_not_configured", "Configure the Click & Drop key and service before turning on bookings.");
     }
-    if (policy.enabled === Number(body.enabled)) return settingsView(policy, current);
+    if (policy.enabled === Number(body.enabled)) return settingsView(env, policy, current);
     const saved = await env.DB.prepare(`UPDATE wholesale_royal_mail_settings SET enabled = ?, version = version + 1, updated_at = ?
       WHERE id = 1 AND version = ? RETURNING enabled,version`).bind(Number(body.enabled), Date.now(), expected).first<Pick<RoyalMailPolicy, "enabled" | "version">>();
     if (!saved) throw conflict();
     await audit(env, "wholesale_royal_mail", actor, `New Royal Mail bookings turned ${saved.enabled ? "on" : "off"}.`);
-    return settingsView({ ...policy, ...saved }, current);
+    return settingsView(env, { ...policy, ...saved }, current);
   }
 
   const hostKey = hostingKey(env);
@@ -182,5 +184,5 @@ export async function handleRoyalMailSettings(req: Request, env: Env, actor: str
     .bind(JSON.stringify({ generation, data }), Date.now(), expected).first<RoyalMailPolicy>();
   if (!saved) throw conflict();
   await audit(env, "wholesale_royal_mail", actor, kind === "booking" ? "Royal Mail Click & Drop credentials saved." : "Royal Mail tracking credentials saved.");
-  return settingsView(saved, await loadRoyalMailConnections(env, saved));
+  return settingsView(env, saved, await loadRoyalMailConnections(env, saved));
 }

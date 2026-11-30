@@ -2,7 +2,7 @@ import type { Env } from "../http";
 import { royalMailTrackingV2Number } from "../royalMail";
 import type { loadRoyalMailConnections } from "../royalMailAppSettings";
 import { bookingConnection } from "../royalMailRecovery";
-import { royalMailScanScope } from "../royalMailScanScope";
+import { readRoyalMailTrackingRejection, royalMailScanScope } from "../royalMailScanScope";
 import { ambiguousRoyalMailBooking, royalMailCustodyJoin, royalMailCustodyTime } from "../royalMailScanState";
 
 type ScanParcelState = "preparing" | "review" | "received" | "unavailable" | "overdue" | "awaiting";
@@ -47,6 +47,7 @@ export async function readRoyalMailDispatchView(env: Env, order: ViewOrder, piec
   const booked = new Set(pieces.flatMap(({id,shipment}) => shipment?.provider_id && ["labelled","dispatched"].includes(shipment.state) ? [id] : []));
   const [scope,account] = booked.size ? await Promise.all([royalMailScanScope(connections),
     connections.booking.key ? bookingConnection(connections.booking.key) : null]) : [null,null];
+  const tracking = !!scope && await readRoyalMailTrackingRejection(env, scope) === null;
   const evidence = new Map<string,EvidenceRow>();
   if (booked.size) {
     const { results } = await env.DB.prepare(`SELECT s.order_id id,s.operation,s.provider_id provider,s.tracking_number number,
@@ -71,7 +72,7 @@ export async function readRoyalMailDispatchView(env: Env, order: ViewOrder, piec
       providerId: same ? row.provider : null, bookingConnection: shipment?.booking_connection ?? null,
       trackingNumber: shipment?.tracking_number ?? null, labelDownloadedAt: shipment?.label_downloaded_at ?? null,
       receivedAt, ambiguous: !!row?.ambiguous, unavailableSince: row?.unavailable,
-    },account,!!scope);
+    },account,tracking);
     return { number, state, receivedAt: state === "received" ? receivedAt : null };
   });
   const confirmed = parcels.filter(piece => piece.state === "received").length;

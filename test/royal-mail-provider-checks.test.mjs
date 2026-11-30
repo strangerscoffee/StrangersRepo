@@ -22,14 +22,15 @@ function harness(t, overrides = {}) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   db.exec(`CREATE TABLE wholesale_preview (kind TEXT, id TEXT, data TEXT, version INTEGER);
+    CREATE TABLE wholesale_royal_mail_tracking_access (connection_scope TEXT PRIMARY KEY, checked_at INTEGER, rejected INTEGER);
     CREATE TABLE wholesale_royal_mail_box_plans (order_id TEXT PRIMARY KEY, weights TEXT, shipping_fingerprint TEXT, contents TEXT);
     CREATE TABLE wholesale_royal_mail_shipments (order_id TEXT, state TEXT, booking_connection TEXT, provider_id INTEGER, tracking_number TEXT,
       review_required INTEGER, destination_postcode TEXT, weight_grams INTEGER, order_version INTEGER, shipping_fingerprint TEXT, updated_at INTEGER,
       label_downloaded_at INTEGER, booking_account_scope TEXT);`);
   const env = { DB: { prepare(sql) {
-    assert.match(sql, /^SELECT /);
+    assert.match(sql, /^(SELECT |INSERT INTO wholesale_royal_mail_tracking_access)/);
     return { bind(...args) {
-      return { all: async () => ({ results: db.prepare(sql).all(...args) }) };
+      return { all: async () => ({ results: db.prepare(sql).all(...args) }), run: async () => db.prepare(sql).run(...args) };
     } };
   } } };
   const connections = {
@@ -71,7 +72,8 @@ function harness(t, overrides = {}) {
     assert.equal(db.prepare("SELECT count(*) AS count FROM wholesale_royal_mail_shipments WHERE label_downloaded_at IS NOT NULL").get().count, 0);
     return Object.fromEntries(rows.map(row => [row.id, row]));
   }
-  return { state, insert, run };
+  const trackingRejected = () => db.prepare("SELECT rejected FROM wholesale_royal_mail_tracking_access").get()?.rejected;
+  return { state, insert, run, trackingRejected };
 }
 
 test("a single unnamed account can check scoped service, validated existing PDF and linked real scan, using only GETs", async t => {
@@ -174,4 +176,22 @@ test("a matching 200 tracking record with no event confirms access while explain
   const rows = await run(null);
   assert.equal(rows.tracking.status, "passed");
   assert.match(rows.tracking.detail, /has not returned any scan details/);
+});
+
+test("an admin can clear a tracking access rejection with a read-only carrier check", async t => {
+  const { state, insert, run, trackingRejected } = harness(t);
+  insert();
+  state.trackingResponse = () => new Response("private diagnostics", { status: 403 });
+  const denied = await run(null);
+  assert.equal(denied.tracking.status, "attention");
+  assert.match(denied.tracking.detail, /approved for production Tracking V2/);
+  assert.equal(denied.labelPdf.status, "passed");
+  assert.equal(trackingRejected(), 1);
+
+  state.trackingResponse = () => Response.json({
+    httpCode: "404", mailPieces: [{ mailPieceId: tracking, status: "404" }],
+  }, { status: 404 });
+  const noScan = await run(null);
+  assert.equal(noScan.tracking.status, "unverified");
+  assert.equal(trackingRejected(), 0, "a valid parcel-not-found response still confirms credential access");
 });

@@ -6,10 +6,11 @@ import { bookingConnection } from "../royalMailRecovery";
 import { royalMailCollectionCutoff } from "../royalMailSetupChecks";
 import { fetchRoyalMailTracking } from "../royalMail";
 import { ambiguousRoyalMailBooking, royalMailCustodyJoin, royalMailCustodyTime, royalMailPhysicalScan, royalMailScanState } from "../royalMailScanState";
-import { royalMailScanScope } from "../royalMailScanScope";
+import { isRoyalMailTrackingRejection, readRoyalMailTrackingRejection, recordRoyalMailTrackingAccess, royalMailScanScope } from "../royalMailScanScope";
 import { completeScannedRoyalMailOrder, retryScannedRoyalMailOrders } from "./carrierDispatch";
 
 const DAY = 86_400_000;
+const TRACKING_ACCESS_RETRY = 6 * 3600_000;
 const clock = new Intl.DateTimeFormat("en-GB", { timeZone:"Europe/London", hour:"2-digit", minute:"2-digit", hourCycle:"h23" });
 const kinds = ["booking","collection","no_scan","exception"] as const;
 type Kind = typeof kinds[number];
@@ -44,6 +45,7 @@ const scanProblem = `CASE
         WHEN inputs.scope IS NULL OR s.booking_connection IS NOT inputs.account THEN 'connection'
         WHEN coalesce(${supportedNumber},0)=0 THEN 'number'
         WHEN ${ambiguousRoyalMailBooking("s")} THEN 'duplicate'
+        WHEN inputs.tracking_rejected_at IS NOT NULL THEN 'tracking_access'
         WHEN c.unavailable_at IS NOT NULL THEN 'outage' END`;
 const bookingStart = "coalesce(nullif(s.requested_at,0),s.label_downloaded_at)";
 const monitorStart = `CASE WHEN ${status}='Ready' THEN max(coalesce(${bookingStart},0),coalesce(s.label_downloaded_at,0)) ELSE ${handover} END`;
@@ -77,10 +79,11 @@ export async function listDeliveryAttention(req: Request, env: Env) {
   const connections = await loadRoyalMailConnections(env, policy);
   const [cutoff, scope, account] = await Promise.all([royalMailCollectionCutoff(env,policy,connections), royalMailScanScope(connections),
     connections.booking.key ? bookingConnection(connections.booking.key) : null]);
+  const trackingRejectedAt = await readRoyalMailTrackingRejection(env, scope);
   const now = Date.now();
   const due = cutoff && elapsedCutoff(cutoff,now);
   // Keyset by immutable parcel reference. SQL filters before limiting, across both original and box bookings.
-  const results = await env.DB.prepare(`WITH inputs AS (SELECT ? scope, ? account), issues AS (
+  const results = await env.DB.prepare(`WITH inputs AS (SELECT ? scope, ? account, ? tracking_rejected_at), issues AS (
     SELECT s.order_id shipment_id,o.id,o.version,json_extract(o.data,'$.business') business,
       s.state,s.review_required,s.problem,s.request_problem,s.tracking_number,s.carrier_status,coalesce(c.unavailable_at,c.checked_at) scan_checked,
       s.checked_at booking_checked,${status} order_status, ${scanProblem} scan_problem,
@@ -104,7 +107,7 @@ export async function listDeliveryAttention(req: Request, env: Env) {
     SELECT *,CASE kind WHEN 'booking' THEN coalesce(nullif(requested_at,0),updated_at)
       WHEN 'collection' THEN label_downloaded_at WHEN 'exception' THEN coalesce(unixepoch(event_at)*1000,scan_checked)
       ELSE coalesce(handover,label_downloaded_at) END at, CASE WHEN kind='booking' THEN booking_checked ELSE scan_checked END checked FROM issues WHERE kind IS NOT NULL AND (?='all' OR kind=?) ORDER BY shipment_id LIMIT ?`)
-    .bind(scope,account,DECLINED_POSTAGE,cutoff || "",due ? due.day : "",due ? due.at : 0,now-DAY,ukDay(now),DAY,scope,after ? after[2] : "",kind,kind,+limit+1).all<Issue>();
+    .bind(scope,account,trackingRejectedAt,DECLINED_POSTAGE,cutoff || "",due ? due.day : "",due ? due.at : 0,now-DAY,ukDay(now),DAY,scope,after ? after[2] : "",kind,kind,+limit+1).all<Issue>();
   const page = results.results.slice(0,+limit);
   const orders = page.map(row => {
     const box = row.shipment_id === row.id ? null : Number(row.shipment_id.slice(37));
@@ -118,6 +121,7 @@ export async function listDeliveryAttention(req: Request, env: Env) {
         row.scan_problem === "connection" ? "Automatic scans need an active Tracking API connection for this booking." :
         row.scan_problem === "number" ? "This label has no reference supported by the Tracking API. Review the booking." :
         row.scan_problem === "duplicate" ? "This booking shares a Royal Mail order or tracking number with another parcel. Review the references." :
+        row.scan_problem === "tracking_access" ? "Royal Mail rejected the Tracking API connection. Check the tracking credentials in Shipping settings." :
         row.scan_problem === "outage" ? "The latest tracking check was unavailable. The system will retry automatically." :
         "The label was downloaded at least 24 hours ago. Royal Mail has yet to confirm a physical scan.",
       exception: row.carrier_status || "Royal Mail reported a delivery exception.",
@@ -127,7 +131,8 @@ export async function listDeliveryAttention(req: Request, env: Env) {
         globalThis.SCWholesalePreparation.royalMailTrackingUrl(row.tracking_number) : null,
       actionLabel: row.kind === "collection" || row.kind === "no_scan" && row.order_status==="Ready" ? "Review scan" : row.kind === "booking" ? "Review booking" : "Track parcel" };
   });
-  return json({orders,trackingEnabled:!!scope,cutoff,nextCursor:results.results.length>+limit ? kind + ":" + page[page.length-1].shipment_id : null});
+  return json({orders,trackingEnabled:!!scope && trackingRejectedAt === null,trackingRejectedAt,cutoff,
+    nextCursor:results.results.length>+limit ? kind + ":" + page[page.length-1].shipment_id : null});
 }
 
 interface PollCandidate {
@@ -145,7 +150,7 @@ export function refreshRoyalMailParcelScan(env: Env, shipmentId: string) {
   return pollScans(env,Date.now(),shipmentId);
 }
 
-async function pollScans(env: Env, now: number, shipmentId?: string): Promise<"checked" | "not-found" | null> {
+async function pollScans(env: Env, now: number, shipmentId?: string): Promise<"checked" | "not-found" | "tracking-rejected" | null> {
   const filter = shipmentId === undefined ? "" : "AND s.order_id=?";
   const selected = shipmentId === undefined ? [] : [shipmentId];
   const since = shipmentId === undefined ? now - 90*DAY : 1;
@@ -156,6 +161,10 @@ async function pollScans(env: Env, now: number, shipmentId?: string): Promise<"c
   const connections = await loadRoyalMailConnections(env,policy);
   const scope = await royalMailScanScope(connections);
   if (!scope || !connections.tracking || !connections.booking.key) return null;
+  const rejectedAt = await readRoyalMailTrackingRejection(env, scope);
+  if (rejectedAt !== null && (shipmentId !== undefined || now < rejectedAt + TRACKING_ACCESS_RETRY)) {
+    return shipmentId === undefined ? null : "tracking-rejected";
+  }
   const account = await bookingConnection(connections.booking.key);
   const {results: candidates} = await env.DB.prepare(`SELECT s.order_id shipment_id,s.operation booking_operation,s.tracking_number number,
       s.provider_id,coalesce(${bookingStart},CASE WHEN ${status}='Dispatched' THEN ${handover} END) started_at
@@ -180,9 +189,16 @@ async function pollScans(env: Env, now: number, shipmentId?: string): Promise<"c
   let snapshots;
   try { snapshots = await fetchRoyalMailTracking(connections.tracking, claimed.map(c=>c.number)); }
   catch (error) {
+    if (isRoyalMailTrackingRejection(error)) {
+      await recordRoyalMailTrackingAccess(env, scope, now, true);
+      // The connection-wide pause covers these parcels. Release their retry time so a verified connection can resume promptly.
+      await env.DB.prepare("UPDATE wholesale_royal_mail_scan_checks SET next_at=? WHERE lease=?").bind(now,lease).run();
+      return shipmentId === undefined ? null : "tracking-rejected";
+    }
     await env.DB.prepare("UPDATE wholesale_royal_mail_scan_checks SET unavailable_at=? WHERE lease=?").bind(now,lease).run();
     throw error;
   }
+  await recordRoyalMailTrackingAccess(env, scope, now, false);
   const byNumber = new Map(snapshots.map(s=>[s.trackingNumber,s]));
   const writes: D1PreparedStatement[] = [];
   const parents = new Set<string>();
