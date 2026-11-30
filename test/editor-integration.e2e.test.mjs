@@ -262,7 +262,7 @@ test("published buyer-flow wording preserves finder choices, checkout identity, 
         return new Promise(finish => {
           respond = async () => {
             await route.fulfill({json:{order:{reference:"SC-ABCDEF12",method:"delivery",createdAt:"2026-11-25T10:00:00Z",
-              status:"placed",lines:[{id:"bom-jesus",size:"250g",grind:"Filter / Medium",qty:1,unitPrice:1050}],
+              status:"placed",paymentMode:"test",paymentStatus:"test",lines:[{id:"bom-jesus",size:"250g",grind:"Filter / Medium",qty:1,unitPrice:1050}],
               pricing:{subtotal:1050,shipping:300,total:1350}}}});
             finish();
           };
