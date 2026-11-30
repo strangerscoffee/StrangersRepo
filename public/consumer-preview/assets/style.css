@@ -12,9 +12,17 @@
   font-display: swap;
   unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
 }
-:root{--paper:#f7f3e9;--base:#fffcf5;--forest:#103d2e;--deep:#112e24;--ink:#1b2c23;--soft:#516057;--border:#d7d7c8;--acid:#e5f679;--spruce:#285544;--gap:clamp(16px,3.2vw,52px);--ease:cubic-bezier(.22,.72,.28,1);--retail-font:"DM Sans",system-ui,sans-serif}
+:root{--paper:#f7f3e9;--base:#fffcf5;--forest:#103d2e;--deep:#112e24;--ink:#1b2c23;--soft:#516057;--border:#d7d7c8;--acid:#e5f679;--spruce:#285544;--ease:cubic-bezier(.22,.72,.28,1);--retail-font:"DM Sans",system-ui,sans-serif}
+:root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --side-inset: max(var(--safe-left), var(--safe-right));
+  --gap: max(clamp(16px, 3.2vw, 52px), var(--side-inset));
+}
 *,*::before,*::after{box-sizing:border-box}
-html{scroll-behavior:smooth;scroll-padding-top:1.3rem;background:var(--paper);color:var(--ink);color-scheme:light}
+html{scroll-behavior:smooth;scroll-padding-block:max(1.3rem,var(--safe-top)) var(--safe-bottom);background:var(--paper);color:var(--ink);color-scheme:light}
 body{margin:0;font:16px/1.5 var(--retail-font);min-width:0}
 body:has(dialog[open]){overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}
@@ -27,12 +35,16 @@ img{display:block;max-width:100%;height:auto}
 h1,h2,h3,p{margin:0}
 h1,h2,h3{font-weight:630;line-height:1.04;letter-spacing:-.045em}
 .sr-only,.skip:not(:focus){position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
-.skip:focus{position:fixed;top:8px;left:8px;padding:12px;background:var(--base);z-index:10}
+.skip:focus{position:fixed;top:calc(8px + var(--safe-top));left:calc(8px + var(--safe-left));padding:12px;background:var(--base);z-index:10}
 .container{width:min(100% - var(--gap)*2,1420px);margin-inline:auto}
 .notice a{text-decoration:none}
 .notice a:hover{text-decoration:underline;text-underline-offset:3px}
 .notice a:focus-visible{outline-color:var(--acid)}
-.notice{display:flex;justify-content:center;align-items:center;gap:.65rem;text-align:center;padding:7px 10px;background:var(--forest);color:#f9f4e8;font-size:.79rem;font-weight:550}
+.notice{display:flex;justify-content:center;align-items:center;gap:.65rem;text-align:center;padding:calc(7px + var(--safe-top)) max(10px,var(--side-inset)) 7px;background:var(--forest);color:#f9f4e8;font-size:.79rem;font-weight:550}
+@media (pointer: coarse) {
+  /* Safari can sample the solid top edge. The header bounds the sticky banner. */
+  .storefront-header > .notice { position: sticky; top: 0; z-index: 3; }
+}
 .site-header{position:relative;z-index:2}
 .nav-inner{min-height:82px;display:grid;grid-template-columns:1fr auto 1fr;align-items:center;gap:1rem}
 .brand{display:inline-flex;align-items:center;justify-self:start;flex:none}
@@ -139,7 +151,7 @@ ul{margin:0;padding:0;list-style:none}
 .cafe-copy .button{margin-top:5px}
 .site-footer {
   width: min(100% - var(--gap) * 2, 1192px);
-  margin: 0 auto clamp(14px, 2.5vw, 36px);
+  margin: 0 auto max(clamp(14px, 2.5vw, 36px), var(--safe-bottom));
   padding: clamp(26px, 4.2vw, 56px);
   border-radius: 20px;
   background: var(--forest);
@@ -218,12 +230,12 @@ ul{margin:0;padding:0;list-style:none}
 }
 
 /* Shared sheets */
-dialog{position:fixed;inset:0;margin:auto;width:min(900px,100% - 32px);max-width:none;padding:0;border:0;border-radius:18px;background:var(--base);color:var(--ink);max-height:min(90dvh,850px);overflow:hidden;box-shadow:0 20px 80px #061d2d3d}
+dialog{position:fixed;inset:var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);margin:auto;width:min(900px,100% - 32px);max-width:calc(100% - 2 * var(--side-inset));padding:0;border:0;border-radius:18px;background:var(--base);color:var(--ink);max-height:min(90dvh,850px,100dvh - var(--safe-top) - var(--safe-bottom));overflow:hidden;box-shadow:0 20px 80px #061d2d3d}
 dialog[open]{display:flex;animation:sheet-in .3s var(--ease) both}
 dialog[open].is-closing{animation:sheet-out .19s var(--ease) both}
 dialog::backdrop{background:#0d2418a3;animation:fade-in .22s ease both}
 dialog.is-closing::backdrop{animation:fade-out .18s ease both}
-dialog[data-view=bag],dialog[data-view=checkout]{inset:0 0 0 auto;margin:0;width:min(100%,490px);height:100dvh;max-height:none;border-radius:18px 0 0 18px;--sheet-x:40px;--sheet-y:0px}
+dialog[data-view=bag],dialog[data-view=checkout]{inset:0 0 0 auto;margin:0;width:min(100%,490px);max-width:none;height:100dvh;max-height:none;padding:var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);border-radius:18px 0 0 18px;--sheet-x:40px;--sheet-y:0px}
 dialog[data-view=receipt]{width:min(100% - 32px,650px)}
 dialog[data-view=finder]{width:min(100% - 36px,940px);background:var(--base);border:1px solid #ffffff2e;border-radius:23px}
 dialog[data-view=finder] .panel-header{background:var(--deep);color:var(--base);border-bottom-color:#e5f67926;padding:10px clamp(16px,3.2vw,28px)}
@@ -364,7 +376,7 @@ progress::-moz-progress-bar{background:#416c37}
     display: block;
     position: absolute;
     inset: 100% 0 auto;
-    max-block-size: calc(100dvh - 100px);
+    max-block-size: calc(100dvh - 100px - var(--safe-top) - var(--safe-bottom));
     overflow-y: auto;
     overscroll-behavior: contain;
     background: var(--paper);
@@ -481,13 +493,13 @@ progress::-moz-progress-bar{background:#416c37}
   .finder-actions{position:sticky;bottom:0;z-index:3;padding:10px var(--finder-padding) calc(10px + env(safe-area-inset-bottom,0px));margin:14px calc(0px - var(--finder-padding)) 0;border-top:1px solid #d6dccb;background:var(--finder-paper)}
 }
 @media(max-width:550px){
-  dialog[open][data-view=finder]{width:100%;max-height:94dvh;border:0;border-radius:20px 20px 0 0;--sheet-y:24px}
+  dialog[open][data-view=finder]{max-height:min(94dvh,100dvh - var(--safe-top));border:0;border-radius:20px 20px 0 0;--sheet-y:24px}
   dialog[data-view=finder] .panel-header{padding:8px var(--finder-padding,16px)}
   dialog[data-view=finder] .panel-body{padding-bottom:0}
   .section-heading{align-items:start;flex-wrap:wrap;margin-bottom:10px}
   .pills button{padding-inline:11px}
-  dialog[open]{inset:auto 0 0;margin:0;width:100%;max-height:92dvh;border-radius:16px 16px 0 0}
-  dialog[open][data-view=bag],dialog[open][data-view=checkout]{height:auto;min-height:min(63dvh,450px);--sheet-x:0px;--sheet-y:24px}
+  dialog[open]{inset:auto 0 0;margin:0;width:100%;max-width:none;max-height:min(92dvh,100dvh - var(--safe-top));padding-inline:var(--safe-left) var(--safe-right);border-radius:16px 16px 0 0}
+  dialog[open][data-view=bag],dialog[open][data-view=checkout]{height:auto;min-height:min(63dvh,450px);padding-block:0;--sheet-x:0px;--sheet-y:24px}
   .panel-header{padding-top:9px;padding-bottom:9px}
   .panel-body{padding-bottom:env(safe-area-inset-bottom)}
   .product-detail{grid-template-columns:1fr}
