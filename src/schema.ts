@@ -739,6 +739,16 @@ const MIGRATIONS: Migration[] = [
       env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_tracking_number ON wholesale_royal_mail_shipments(tracking_number) WHERE tracking_number IS NOT NULL"),
     ]);
   } },
+  // The balance of each QuickBooks invoice matched to an order by hand (wholesale_invoiced_elsewhere), read like the
+  // website's own invoices (src/quickbooks/matchedObservations.ts), so a paid or not-yet-due one doesn't need review.
+  { id: 63, name: "Balances of QuickBooks invoices matched by hand", run: async env => {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS quickbooks_matched_observations (
+      environment TEXT NOT NULL, realm_id TEXT NOT NULL, remote_id TEXT NOT NULL,
+      status TEXT NOT NULL, outstanding_pence INTEGER, due_date TEXT, sync_token TEXT NOT NULL DEFAULT '',
+      read_started_at INTEGER NOT NULL, observed_at INTEGER NOT NULL,
+      PRIMARY KEY (environment, realm_id, remote_id)
+    )`).run();
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

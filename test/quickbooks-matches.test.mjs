@@ -78,7 +78,7 @@ async function call(method, path, body, cookie = ADMIN) {
 async function ok(method, path, body, cookie = ADMIN) { const r = await call(method, path, body, cookie); assert.ok(r.status >= 200 && r.status < 300, `${method} ${path}: ${r.status} ${r.text}`); return r; }
 before(async () => {
   provider = await startQuickBooksProvider();
-  srv = await startServer({ writeLimit: 4000, vars: ({ base }) => ({ ...quickBooksVars(provider.origin), QUICKBOOKS_REDIRECT_URI: base + root + "/quickbooks/callback" }) });
+  srv = await startServer({ writeLimit: 4000, scheduled: true, vars: ({ base }) => ({ ...quickBooksVars(provider.origin), QUICKBOOKS_REDIRECT_URI: base + root + "/quickbooks/callback" }) });
   ADMIN = (await ok("POST", "/api/auth/setup", { name: "Owner", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
   await ok("POST", "/api/admin/users", { name: "Pat", username: "pat", role: "staff", password: "temporary-password" });
   STAFF = (await ok("POST", "/api/auth/change", { username: "pat", password: "temporary-password", newPassword: "pat-password-1" }, null)).cookie;
@@ -212,4 +212,24 @@ test("the Live order pages and confirmations use the same pairing, with all-or-n
   assert.deepEqual([switched.status, switched.body.code], [409, "quickbooks_match_changed"], switched.text);
   assert.equal(srv.sql("SELECT count(*) AS n FROM wholesale_invoiced_elsewhere")[0].n, 200);
   assert.ok(provider.state.calls.slice(before).every(c => c.method === "GET"), "matching only reads from QuickBooks");
+});
+
+test("a matched invoice's balance is read from QuickBooks, so it can show paid or overdue (30 Nov 2026)", async () => {
+  // Runs after the Live test above: QuickBooks Live is connected as company 1234567890.
+  const remote = provider.state.invoices.production, realm = "1234567890";
+  srv.sql("DELETE FROM wholesale_invoiced_elsewhere"); srv.sql("DELETE FROM quickbooks_events");
+  remote.set("1201", { ...remote.get("1201"), TotalAmt: 22.01, Balance: 22.01, DueDate: "2000-01-01", SyncToken: "3" });
+  srv.sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
+    VALUES ('WS-${"E".repeat(32)}','c-1','production','${realm}','1201','1201','2026-11-20',2201,2201,'Owner',${Date.now()})`);
+  srv.sql("UPDATE quickbooks_reconciliation SET updated_at=0,retry_at=0,lease_until=0");
+  const cron = () => fetch(srv.base + "/__scheduled?cron=" + encodeURIComponent("*/5 * * * *")).then(r => assert.equal(r.status, 200));
+  const seen = () => srv.sql(`SELECT status,outstanding_pence,due_date FROM quickbooks_matched_observations WHERE remote_id='1201'`)[0];
+  for (let n = 0; n < 8 && !seen(); n++) { await cron(); await new Promise(r => setTimeout(r, 50)); }
+  assert.deepEqual({ ...seen() }, { status: "unpaid", outstanding_pence: 2201, due_date: "2000-01-01" }, "a new match is read without waiting for the daily sweep");
+  provider.state.pay("production", "1201", 0);
+  srv.sql(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES('cdc:test-paid','production','${realm}','Invoice','1201','refresh',${Date.now()},${Date.now()})`);
+  for (let n = 0; n < 8 && seen().status !== "paid"; n++) { await cron(); await new Promise(r => setTimeout(r, 50)); }
+  assert.deepEqual({ ...seen() }, { status: "paid", outstanding_pence: 0, due_date: "2000-01-01" });
+  assert.ok(provider.state.calls.filter(c => c.path.includes("/invoice/1201")).every(c => c.method === "GET"), "only read, never changed");
 });

@@ -68,6 +68,24 @@ export function labelEligibilityQuery(ordersSql: string) {
       ) AS review
     FROM customers JOIN wholesale_invoices i ON i.customer_id=customers.customer_id CROSS JOIN clock
     ${LIVE_ACCOUNTING_JOIN}
+    UNION ALL
+    -- QuickBooks invoices matched to orders by hand, with the balance last read from QuickBooks
+    -- (src/quickbooks/matchedObservations.ts). Unread, unclear or company-changed ones still need review.
+    SELECT NULL,x.customer_id,x.environment,x.realm_id,x.remote_id,
+      m.due_date AS due, CASE WHEN m.status IN ('unpaid','part-paid') THEN m.outstanding_pence ELSE 0 END AS outstanding,
+      m.status IS 'voided' AS voided,
+      COALESCE(m.read_started_at,0)<clock.fresh_since AS stale,
+      COALESCE(m.status IN ('paid','settled') AND m.outstanding_pence=0,0) AS settled,
+      (m.status IS NULL OR m.status NOT IN ('paid','settled','voided','unpaid','part-paid')
+        OR typeof(m.outstanding_pence)<>'integer'
+        OR (m.status IN ('unpaid','part-paid') AND m.outstanding_pence<=0)
+        OR NOT EXISTS (SELECT 1 FROM quickbooks_connections c
+          WHERE c.environment=x.environment AND c.realm_id=x.realm_id AND c.status='connected')) AS review
+    FROM customers JOIN wholesale_invoiced_elsewhere x ON x.customer_id=customers.customer_id AND x.environment='production'
+    CROSS JOIN clock
+    LEFT JOIN quickbooks_matched_observations m ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
+    WHERE NOT EXISTS (SELECT 1 FROM quickbooks_exports own WHERE own.environment=x.environment AND own.realm_id=x.realm_id
+      AND own.remote_id=x.remote_id AND own.state='linked')
   ),
   balances AS (
     SELECT *, COALESCE(date(due,'+0 days')=due,0) AS known_due FROM invoices
@@ -102,7 +120,7 @@ export function labelEligibilityQuery(ordersSql: string) {
   SELECT input.order_id,CASE
     WHEN json_extract(c.data,'$.status')='On hold' THEN 'royal_mail_account_on_hold'
     WHEN json_extract(c.data,'$.status') IS NOT 'Active' OR w.id IS NULL THEN 'royal_mail_payment_review'
-    WHEN af.overdue THEN 'royal_mail_account_overdue'
+    -- Overdue accounts no longer stop staff labels (the owner's decision, 30 Nov 2026): staff still see the warning.
     WHEN af.needs_review OR of.voided OR of.invoice_count>1 OR ua.customer_id IS NOT NULL OR EXISTS(
       SELECT 1 FROM wholesale_invoice_coverage co JOIN wholesale_invoices i ON i.seq=co.invoice_id
       WHERE co.order_id=input.order_id AND i.customer_id<>input.customer_id

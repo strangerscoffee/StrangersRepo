@@ -88,7 +88,7 @@ test("staff label finance policy uses the saved order, current account and autho
   await outcome("royal_mail_account_on_hold");
   await customer(account);
   const historical = await invoice(1, ["WS-222"], { due: "2000-01-01" });
-  await outcome("royal_mail_account_overdue");
+  await outcome(null); // overdue no longer stops staff labels (30 Nov 2026)
   await run("UPDATE wholesale_invoices SET paid=1 WHERE seq=?", historical);
   await terms("before-dispatch");
   await outcome("royal_mail_payment_required");
@@ -133,7 +133,7 @@ test("staff label finance policy uses the saved order, current account and autho
   await liveCompany("connected");
   await outcome("royal_mail_payment_review");
   await observe(live, "part-paid", 4321, "2000-01-01");
-  await outcome("royal_mail_account_overdue");
+  await outcome("royal_mail_payment_required"); // overdue no longer stops staff labels; this order still awaits payment
   await observe(live, "part-paid", 4321, "2099-01-01");
   await outcome("royal_mail_payment_required");
   await observe(live, "paid", 0, null, now - 25 * 60 * 60 * 1000);
@@ -183,4 +183,31 @@ test("staff label finance policy uses the saved order, current account and autho
   await observe(live, "paid", 0, null, now + 50, 1);
   await terms("before-dispatch");
   await outcome(null);
+
+  // A QuickBooks invoice matched by hand (not one the website made): its balance, once read, decides like the
+  // website's own; unread or unclear still needs review, and overdue no longer stops staff (30 Nov 2026).
+  await run("DELETE FROM wholesale_invoiced_elsewhere");
+  await terms("net-30");
+  const matched = (status, outstanding, due, read = Date.now()) => run(`INSERT OR REPLACE INTO quickbooks_matched_observations
+    (environment,realm_id,remote_id,status,outstanding_pence,due_date,read_started_at,observed_at) VALUES('production','realm-1','external-1',?,?,?,?,?)`,
+    status, outstanding, due, read, read);
+  await linkElsewhere("WS-777");
+  await outcome("royal_mail_payment_review");
+  await matched("unpaid", 9876, "2099-01-01");
+  await outcome(null);
+  await matched("unpaid", 9876, "2000-01-01");
+  await outcome(null);
+  await matched("review", null, null);
+  await outcome("royal_mail_payment_review");
+  await matched("paid", 0, null);
+  await outcome(null);
+  // The order itself matched: a paid QuickBooks invoice pays a before-dispatch order; an unpaid one doesn't.
+  await run("DELETE FROM wholesale_invoiced_elsewhere");
+  await linkElsewhere(orderId);
+  await terms("before-dispatch");
+  await outcome(null);
+  await matched("unpaid", 9876, "2099-01-01");
+  await outcome("royal_mail_payment_required");
+  await matched("paid", 0, null, now - 25 * 60 * 60 * 1000);
+  await outcome("royal_mail_payment_review");
 });

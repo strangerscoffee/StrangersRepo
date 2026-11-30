@@ -4,6 +4,7 @@ import {decimalPence,isVoided,type Environment,type TransactionStatus} from './p
 import {connection,configuration,ProviderError,resourceReader,type Connection} from './connection';
 import {processExport} from './ledger';
 import {refreshObservation} from './observations';
+import {observeMatched} from './matchedObservations';
 import {settings} from './settings';
 import type {ExportOperation} from './operationTypes';
 import {confirmPaymentVoid,paymentInvoiceIds,rememberPaymentInvoices} from './paymentLinks';
@@ -13,8 +14,10 @@ export const machineRequest=(env:Env)=>new Request(env.QUICKBOOKS_REDIRECT_URI||
 async function enqueueInvoices(env:Env,mode:Environment,realm:string,prefix:string,ids?:string[]){
   const filtered=ids?.filter(id=>/^\d{1,32}$/.test(id));
   const result=await env.DB.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
-    SELECT ?||':'||e.remote_id,e.environment,e.realm_id,'Invoice',e.remote_id,'refresh',?,? FROM quickbooks_exports e
-    WHERE e.environment=? AND e.realm_id=? AND e.state='linked'
+    SELECT ?||':'||e.remote_id,e.environment,e.realm_id,'Invoice',e.remote_id,'refresh',?,? FROM (
+      SELECT environment,realm_id,remote_id FROM quickbooks_exports WHERE state='linked'
+      UNION SELECT environment,realm_id,remote_id FROM wholesale_invoiced_elsewhere) e
+    WHERE e.environment=? AND e.realm_id=?
       ${filtered?'AND e.remote_id IN (SELECT value FROM json_each(?))':''}
       AND NOT EXISTS(SELECT 1 FROM quickbooks_events q WHERE q.environment=e.environment AND q.realm_id=e.realm_id
         AND q.entity='Invoice' AND q.entity_id=e.remote_id AND q.state='queued' AND q.retry_at<=?)
@@ -59,6 +62,12 @@ export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:s
       const company=await connection(env,row.environment);if(company.status!=='connected'||company.realm_id!==row.realm_id){await completeEvent(env,row,owner,'paused','The original company connection needs review.');continue;}
       if(row.entity==='Invoice'){
         const linked=await env.DB.prepare("SELECT * FROM quickbooks_exports WHERE environment=? AND realm_id=? AND remote_id=? AND state='linked'").bind(row.environment,row.realm_id,row.entity_id).first<ExportOperation>();if(linked)await refreshObservation(req,env,linked);
+        else if(await env.DB.prepare('SELECT 1 FROM wholesale_invoiced_elsewhere WHERE environment=? AND realm_id=? AND remote_id=?').bind(row.environment,row.realm_id,row.entity_id).first()){
+          // An invoice raised by hand in QuickBooks and matched to an order: only its balance is kept.
+          const resources=await resourceReader(req,env,company),startedAt=Date.now();let remote:any=null;
+          try{remote=(await resources.read('/invoice/'+row.entity_id+'?minorversion=75')).Invoice;}catch(error){if(!(error instanceof ProviderError&&error.providerStatus===404))throw error;}
+          await resources.check();await observeMatched(env,{environment:row.environment,realmId:row.realm_id},row.entity_id,remote,startedAt);
+        }
       }else if(row.entity==='Payment'){
         const ids=await paymentEventInvoices(req,env,company,row);
         // Unknown allocations still need the existing company-wide balance recheck.
@@ -118,6 +127,11 @@ async function pollChanges(req:Request,env:Env){
   }catch(error){lastError=error instanceof ApiError?error.message:'QuickBooks change reconciliation needs review.';retryAt=error instanceof ProviderError?Math.max(Date.now()+60000,error.retryAt):Date.now()+300000;}
   try{
     if(fullAt<Date.now()-86400000){await enqueueInvoices(env,row.environment,row.realm_id,'sweep:'+row.environment+':'+row.realm_id+':'+Math.floor(Date.now()/86400000));fullAt=Date.now();}
+    // Invoices matched by hand that haven't been read yet (new matches, and those made before their balances were kept).
+    const unseen=(await env.DB.prepare(`SELECT DISTINCT x.remote_id FROM wholesale_invoiced_elsewhere x LEFT JOIN quickbooks_matched_observations m
+      ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
+      WHERE x.environment=? AND x.realm_id=? AND m.remote_id IS NULL LIMIT 100`).bind(row.environment,row.realm_id).all<{remote_id:string}>()).results.map(r=>r.remote_id);
+    if(unseen.length)await enqueueInvoices(env,row.environment,row.realm_id,'matched:'+row.environment+':'+row.realm_id+':'+Math.floor(Date.now()/60000),unseen);
     await env.DB.prepare('UPDATE quickbooks_reconciliation SET checkpoint=?,updated_at=?,last_full_at=?,last_error=?,retry_at=?,lease_owner=NULL,lease_until=0 WHERE environment=? AND realm_id=? AND lease_owner=?').bind(checkpoint,Date.now(),fullAt,lastError,retryAt,row.environment,row.realm_id,owner).run();
   }catch(error){await env.DB.prepare('UPDATE quickbooks_reconciliation SET lease_owner=NULL,lease_until=0 WHERE environment=? AND realm_id=? AND lease_owner=?').bind(row.environment,row.realm_id,owner).run();throw error;}
   return true;

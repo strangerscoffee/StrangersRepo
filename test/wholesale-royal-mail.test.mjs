@@ -1160,11 +1160,13 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       (seq,invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by,paid)
       VALUES (6501,'PRIVATE-6501',?,?,'staff-label-due',?,1,'Private',0)`)
       .bind(billed, customerId, JSON.stringify({ dueDate: "2020-01-01", totals: { grossPence: 1234 } })).run();
+    // An overdue account no longer stops staff labels (the owner's decision, 30 Nov 2026); staff still see the warning.
     const overdue = await (await staff(paid)).json();
-    assert.equal(overdue.canCreate, false);
-    assert.equal(overdue.eligibility.code, "royal_mail_account_overdue");
+    assert.equal(overdue.canCreate, true);
+    assert.deepEqual(overdue.eligibility, { eligible: true });
     assert.doesNotMatch(JSON.stringify(overdue), /PRIVATE-6501|1234/);
-    assert.equal((await (await staff(paid, "POST", payload)).json()).code, "royal_mail_account_overdue");
+    const flagged = (await (await call("/api/staff-orders/orders?status=Ready", "GET", undefined, diary, staffCookie)).json()).orders.find(o => o.id === paid);
+    assert.deepEqual(flagged?.account, { overdue: true, review: false });
     assert.equal(requests.length, initialRequests, "refused operations make no carrier requests");
     const historic = orderRef(109);
     await seed(historic);
