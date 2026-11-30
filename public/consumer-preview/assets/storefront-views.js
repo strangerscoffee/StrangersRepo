@@ -1,15 +1,28 @@
 import { productPath } from './product-paths.js';
 import { escapeHtml as html } from './html.js';
-import { money, FREE_SHIPPING } from './store.js';
-import { lineOptions, orderTotals } from './checkout.js';
+import { money } from './store.js';
+import { fulfilmentEstimate, lineOptions, methodChoice, orderTotals, shippingProgress, sizeNames } from './checkout.js';
 
-export function shelfProducts(shown, known) {
-  return shown.map(product => `<article class="product" data-catalogue-id="${html(product.id)}">
+export function shelfProducts(shown, known, filters = new URLSearchParams()) {
+  const query = filters.size ? `?${filters}` : '';
+  return shown.map(product => {
+    const [bag, price] = Object.entries(product.prices).sort(([, a], [, b]) => a - b)[0] ?? [];
+    const origin = [product.country, product.process || product.profile].filter(Boolean).join(' · ');
+    const unavailable = product.available === false;
+    return `<article class="product" data-catalogue-id="${html(product.id)}">
       <div class="product-image"><img src="${html(product.image)}" width="580" height="410" alt="" loading="lazy">
-      ${!known || product.available === false ? '' : `<button class="product-quick-view" type="button" data-product="${html(product.id)}" aria-label="Quick view ${html(product.name)}">Quick view</button>`}</div>
-      <div class="product-info"><p class="origin">${html(product.country)} · ${html(product.profile)}</p><h3>${html(product.name)}</h3><p class="notes">${html(product.shortCopy)}</p>
-      <div class="product-actions"><span>${product.available === false ? 'Unavailable' : `From ${money(Math.min(...Object.values(product.prices)))}`}</span><a class="button outline product-open" href="${productPath(product)}" aria-label="View ${html(product.name)}"><span class="product-open-full">View coffee</span><span class="product-open-short">View</span></a></div></div>
-    </article>`).join('');
+      ${unavailable ? '<span class="product-stock-badge">Unavailable</span>' : known
+        ? `<button class="product-quick-view" type="button" data-product="${html(product.id)}" aria-label="Quick view ${html(product.name)}">Quick view</button>` : ''}</div>
+      <div class="product-info">
+        ${origin ? `<p class="origin">${html(origin)}</p>` : ''}<h3>${html(product.name)}</h3>
+        ${product.shortCopy ? `<p class="notes">${html(product.shortCopy)}</p>` : ''}
+        <div class="product-actions">
+          ${unavailable || !bag ? '' : `<span class="product-from"><span>From ${money(price)}</span><span class="product-bag-size"> · ${html(sizeNames[bag] ?? bag)}</span></span>`}
+          <a class="product-open" href="${html(productPath(product) + query)}" aria-label="View ${html(product.name)}">View coffee<span aria-hidden="true"></span></a>
+        </div>
+      </div>
+    </article>`;
+  }).join('');
 }
 
 export function quantityMarkup(qty, label, key) {
@@ -19,27 +32,32 @@ export function quantityMarkup(qty, label, key) {
     <output aria-live="polite">${qty}</output><button type="button" data-qty="1"${line} aria-label="Increase quantity for ${html(label)}" ${qty === 99 ? 'disabled' : ''}>+</button></div>`;
 }
 
-export function cartView(store, retailCheckout, message) {
+export function cartView(store, retailCheckout, message, method = 'delivery') {
   const cart = store.cart();
   const notice = [message, store.notice].filter(Boolean).map(text => `<p role="status" class="checkout-note">${html(text)}</p>`).join('');
   if (!cart.length) {
     return `<div class="empty-bag"><h3>Your cart is empty.</h3>${notice}<p>Start with one of the coffees on the shelf.</p>
       <div class="drawer-actions"><button type="button" class="button" data-keep-shopping>Browse coffee</button></div></div>`;
   }
-  const totals = store.totals('delivery');
-  const { subtotal, shipping } = totals;
-  const remaining = Math.max(0, FREE_SHIPPING - subtotal);
-  const progress = shipping
-    ? remaining ? `Spend over ${money(remaining)} more for free UK delivery.` : 'Add another coffee for free UK delivery.'
-    : 'You’ve unlocked free UK delivery.';
+  const totals = store.totals(method);
+  const { shipping } = store.totals('delivery');
+  const checkoutPath = '/checkout/?fulfilment=' + method;
   return `<div class="drawer-content">
     ${notice}
-    <div class="shipping-progress" aria-live="polite"><span>${progress}</span><progress aria-label="Progress towards free UK delivery" max="${FREE_SHIPPING + 1}" value="${Math.min(subtotal, FREE_SHIPPING + 1)}"></progress></div>
     <ul>${cart.map(line => `<li class="cart-line" data-catalogue-id="${html(line.id)}"><img src="${html(line.product.image)}" alt="" width="64" height="64">
-      <div><h3>${html(line.product.name)}</h3><p>${html(lineOptions(line))}</p>
-      <div class="cart-controls">${quantityMarkup(line.qty, [line.product.name, lineOptions(line)].join(', '), line.key)}<button type="button" class="remove" data-remove="${html(line.key)}"><span data-cart-remove-label>Remove</span><span class="sr-only"> ${html(line.product.name)}, ${html(lineOptions(line))}</span></button><span class="line-price">${money(line.unitPrice * line.qty)}</span></div></div></li>`).join('')}</ul>
-    <div aria-live="polite">${orderTotals(totals, 'delivery')}</div>
-    <div class="drawer-actions">${retailCheckout ? '<button class="button" type="button" data-checkout data-return-checkout>Resume checkout</button>' : '<a class="button" href="/checkout/" data-checkout>Checkout</a>'}
+      <div><div class="cart-line-head"><div><h3>${html(line.product.name)}</h3><p>${html(lineOptions(line))}</p></div><strong class="line-price">${money(line.unitPrice * line.qty)}</strong></div>
+      <div class="cart-controls">${quantityMarkup(line.qty, [line.product.name, lineOptions(line)].join(', '), line.key)}<button type="button" class="remove" data-remove="${html(line.key)}"><span data-cart-remove-label>Remove</span><span class="sr-only"> ${html(line.product.name)}, ${html(lineOptions(line))}</span></button></div></div></li>`).join('')}</ul>
+    <section class="cart-summary" aria-label="Order summary">
+      <fieldset class="fulfilment-options">
+        <legend>Fulfilment method</legend>
+        ${methodChoice('delivery', method, 'cart-method', shipping)}
+        ${methodChoice('collection', method, 'cart-method', shipping)}
+      </fieldset>
+      <p class="fulfilment-estimate">${fulfilmentEstimate(method)}</p>
+      <div aria-live="polite">${orderTotals(totals, method)}</div>
+      ${method === 'delivery' ? shippingProgress(totals) : ''}
+    </section>
+    <div class="drawer-actions">${retailCheckout ? '<button class="button" type="button" data-checkout data-return-checkout>Resume checkout</button>' : `<a class="button" href="${checkoutPath}" data-checkout>Checkout</a>`}
       <button class="button outline" type="button" data-keep-shopping>Keep shopping</button></div>
   </div>`;
 }

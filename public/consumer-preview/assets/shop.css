@@ -61,12 +61,172 @@
   text-decoration-color: currentColor;
 }
 
+.shop-fulfilment {
+  display: flex;
+  flex-wrap: wrap;
+  column-gap: 20px;
+  padding-block: 4px;
+  border-bottom: 1px solid var(--border);
+}
+
+.shop-fulfilment a {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 44px;
+  color: var(--forest);
+  font-size: .86rem;
+  text-decoration-color: #829987;
+  text-underline-offset: 3px;
+}
+
 .coffee-shelf[data-full-catalogue] {
-  padding-block: clamp(28px, 4.6vw, 64px) clamp(32px, 5vw, 70px);
+  padding-block: clamp(24px, 4vw, 52px) clamp(30px, 5vw, 70px);
+}
+
+.coffee-shelf .shelf-heading {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(220px, 360px);
+  align-items: end;
+  gap: 14px 26px;
+  margin-bottom: 18px;
+}
+
+.coffee-shelf .shelf-heading #shelf-title {
+  font-size: clamp(1.9rem, 4.1vw, 3.55rem);
+  line-height: 1.03;
+  letter-spacing: -.05em;
+}
+
+.coffee-shelf .shelf-heading .search {
+  width: 100%;
+  border-radius: 12px;
+  min-height: 46px;
+}
+
+.coffee-shelf .shelf-tools {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 5px 16px;
+  margin: 0;
+  padding-block: 10px;
+  border: 0;
+  border-block: 1px solid var(--border);
+  border-radius: 0;
+  background: none;
+}
+
+.coffee-shelf .shelf-tools .pills {
+  display: flex;
+  gap: 6px;
+}
+
+.shelf-stock {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 44px;
+  color: var(--deep);
+  font-size: .88rem;
+  font-weight: 650;
+}
+
+.shelf-stock input {
+  width: 17px;
+  height: 17px;
+  margin: 0;
+  accent-color: var(--forest);
+}
+
+.shelf-results {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  min-height: 49px;
+}
+
+.shelf-results .text-button {
+  font-size: .82rem;
+  color: var(--forest);
+}
+
+.coffee-shelf .product {
+  border-color: var(--border);
+  border-radius: 16px;
 }
 
 .coffee-shelf[data-full-catalogue] .product-image {
-  aspect-ratio: 1.21;
+  aspect-ratio: 1.46;
+}
+
+.coffee-shelf .product-info {
+  gap: 6px;
+  padding: 14px 15px 9px;
+}
+
+.coffee-shelf .product-info h3 {
+  font-size: clamp(1.16rem, 2.6vw, 1.62rem);
+  letter-spacing: -.04em;
+  text-wrap: initial;
+}
+
+.coffee-shelf .product-info .origin {
+  text-transform: none;
+  letter-spacing: 0;
+  font-weight: 550;
+  font-size: .8rem;
+}
+
+.product-stock-badge {
+  position: absolute;
+  inset: 8px auto auto 8px;
+  padding: 3px 7px;
+  background: var(--base);
+  color: #694a32;
+  border-radius: 99px;
+  font-size: .72rem;
+  font-weight: 750;
+}
+
+.product-bag-size {
+  color: var(--soft);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.coffee-shelf .product-open {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  color: var(--forest);
+  font-size: .88rem;
+  text-underline-offset: 3px;
+  text-decoration: none;
+}
+
+.coffee-shelf .product-open:hover {
+  text-decoration: underline;
+}
+
+.coffee-shelf .product-open span {
+  width: 7px;
+  height: 7px;
+  border-top: 1.5px solid currentColor;
+  border-right: 1.5px solid currentColor;
+  transform: rotate(45deg);
+}
+
+.coffee-shelf .empty-shelf {
+  background: #e9eddf;
+  border: 0;
+  padding: clamp(24px, 5vw, 48px) 16px;
+}
+
+.coffee-shelf .empty-shelf h3 {
+  font-size: 1.35rem;
 }
 
 .shelf-count {
@@ -224,5 +384,64 @@
 
   .shop-gift .button {
     padding-inline: 12px;
+  }
+}
+
+@media (max-width: 710px) {
+  .coffee-shelf .shelf-heading {
+    grid-template-columns: minmax(0, 1fr);
+    margin-bottom: 14px;
+  }
+
+  .coffee-shelf .shelf-tools {
+    row-gap: 0;
+    padding-block: 8px 3px;
+  }
+
+  .coffee-shelf .shelf-tools .pills button {
+    padding-inline: clamp(7px, 2vw, 11px);
+    font-size: .78rem;
+  }
+
+  .coffee-shelf .product-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .coffee-shelf .product {
+    display: grid;
+    grid-template-columns: minmax(100px, 34%) minmax(0, 1fr);
+    min-height: 128px;
+    border-radius: 14px;
+  }
+
+  .coffee-shelf[data-full-catalogue] .product-image {
+    aspect-ratio: auto;
+  }
+
+  .coffee-shelf .product-image img {
+    position: absolute;
+    inset: 0;
+  }
+
+  .coffee-shelf .product-info {
+    gap: 4px;
+    padding: 10px 10px 5px 11px;
+  }
+
+  .coffee-shelf .product-info h3 {
+    font-size: 1.05rem;
+  }
+
+  .coffee-shelf .product-info .origin {
+    font-size: .73rem;
+  }
+
+  .coffee-shelf .product-open {
+    font-size: .79rem;
+  }
+
+  .coffee-shelf .product-quick-view {
+    inset: auto 4px 4px auto;
+    max-width: calc(100% - 8px);
   }
 }

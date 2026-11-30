@@ -3,7 +3,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   const endpoint = "/api/admin/consumer";
   const previewUrl = "https://preview.staffstrangerscoffee.com/";
   const tabs = [
-    ["overview", "Overview"], ["orders", "Orders"], ["customers", "Customers"], ["products", "Products"], ["support", "Support"], ["editor", "Site editor"],
+    ["overview", "Overview"], ["orders", "Orders"], ["customers", "Customers"], ["products", "Products"], ["collection", "Collection"], ["support", "Support"], ["editor", "Site editor"],
   ];
   const statuses = [
     ["placed", "Placed", "acc"],
@@ -20,10 +20,12 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   ]);
   const currency = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" });
   const dateTime = new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" });
+  const collectionDay = new Intl.DateTimeFormat("en-GB", { dateStyle: "long", timeZone: "Europe/London" });
   const money = pence => Number.isFinite(pence) ? currency.format(pence / 100) : "—";
   const date = value => value && Number.isFinite(new Date(value).getTime()) ? dateTime.format(new Date(value)) : "—";
   const method = value => ({ delivery: "Delivery", collection: "Collection" })[value] || "—";
   const endpointFor = (area, id) => `${endpoint}/${area}/${encodeURIComponent(id)}`;
+  const collections = window.AdminConsumerCollection({ api, html, raw, put, endpoint: endpoint + "/collection" });
 
   let data, section = "overview", orderFilter = "to-pack", message = "", updating = false, generation = 0;
   let queue = { orders: [], count: 0, nextCursor: null, summary: {} }, selectedReference = "", queueVersion = 0, searchTimer;
@@ -185,6 +187,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     </section>`;
     if (section === "overview") return overview();
     if (section === "orders") return html`<div id="consumerResults">${orders()}</div>`;
+    if (section === "collection") return collections.view();
     const [title, note, label, placeholder] = listOptions[section];
     return html`<section class="group glass consumer-card" aria-label="${title}">
       ${heading(title, note)}
@@ -209,6 +212,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   async function load() {
     const result = await api("GET", endpoint);
     if (result.connected && section === "orders") result.orderQueue = await api("GET", queuePath());
+    if (result.connected && section === "collection") await collections.load();
     if (result.connected && section === "support") {
       const search = supportQuery();
       result.support = supportPage(await api("GET", supportPath(search)), search);
@@ -381,6 +385,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     }
     if (id === "orders") await loadOrders();
     if (id === "support") await loadSupport();
+    if (id === "collection") await collections.load();
   }
 
   function syncOrderFilters() {
@@ -479,18 +484,23 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     const allPacked = order.lines.length > 0 && checked.size === order.lines.length;
     const tracking = trackingDrafts.get(order.reference) ?? order.tracking?.number ?? "";
     const error = orderErrors.get(order.reference);
+    const pickup = order.method === "collection" ? order.collection ?? order.cafe : null;
+    const pickupDate = pickup?.date && new Date(pickup.date + "T12:00:00Z");
+    const pickupWindow = pickupDate && Number.isFinite(pickupDate.getTime())
+      ? [collectionDay.format(pickupDate), pickup.opens && pickup.closes ? pickup.opens + "–" + pickup.closes : ""].filter(Boolean).join(" · ") : "";
     return html`<header class="consumer-detail-head">
         <button id="consumerOrderBack" class="btn soft consumer-order-back" type="button" data-act="consumer-order-back">${svg("chev")}<span>Preview orders</span></button>
         <div class="consumer-detail-title"><div><h3 id="consumerDetailTitle" tabindex="-1">${order.reference}</h3><p>${method(order.method)} · ${date(order.createdAt)}</p></div>${orderBadge(order.status)}</div>
       </header>
-      <dl class="consumer-detail-summary"><div><dt>Customer</dt><dd>${order.contact?.name || "Not recorded"}</dd></div><div><dt>Fulfilment</dt><dd>${order.method === "collection" ? order.cafe?.name || "Collection" : order.deliveryService || "Royal Mail Tracked 48"}</dd></div><div><dt>Total</dt><dd>${money(order.total)}</dd></div><div><dt>Payment</dt><dd>${paymentBadge(order)}</dd></div></dl>
-      <div class="consumer-detail-body">${order.contact ? html`<section class="consumer-contact"><h4>Saved customer details</h4><p>${[order.contact.email, order.contact.phone].filter(Boolean).join(" · ") || "No contact details recorded"}</p>${order.method === "delivery" ? html`<p>${[order.contact.address, order.contact.town, order.contact.postcode].filter(Boolean).join(", ")}</p>` : html`<p>${order.cafe?.address || ""}</p>`}</section>` : html`<p class="hint">Customer details were not recorded on this older preview order.</p>`}
+      <dl class="consumer-detail-summary"><div><dt>Customer</dt><dd>${order.contact?.name || "Not recorded"}</dd></div><div><dt>Fulfilment</dt><dd>${order.method === "collection" ? pickup?.name || "Collection" : order.deliveryService || "Royal Mail Tracked 48"}</dd></div><div><dt>Total</dt><dd>${money(order.total)}</dd></div><div><dt>Payment</dt><dd>${paymentBadge(order)}</dd></div></dl>
+      <div class="consumer-detail-body">${pickup ? html`<section class="consumer-collection"><h4>Collection details</h4><p>${pickup.address || ""}</p>${pickupWindow ? html`<p>${pickupWindow}</p>` : ""}</section>` : ""}
+      ${order.contact ? html`<section class="consumer-contact"><h4>Saved customer details</h4><p>${[order.contact.email, order.contact.phone].filter(Boolean).join(" · ") || "No contact details recorded"}</p>${order.method === "delivery" ? html`<p>${[order.contact.address, order.contact.town, order.contact.postcode].filter(Boolean).join(", ")}</p>` : ""}</section>` : html`<p class="hint">Customer details were not recorded on this older preview order.</p>`}
       <section><div class="consumer-packing-heading"><h4>Pack order</h4><span id="consumerPackedCount" role="status">${checked.size} of ${order.lines.length} lines${saving ? " · Saving…" : ""}</span></div>
         ${order.lines.length ? html`<progress class="consumer-pack-progress" max="${order.lines.length}" value="${checked.size}" aria-label="Packing progress"></progress>` : ""}
         <div class="consumer-packing-lines">${order.lines.map((line, index) => html`<label class="consumer-packing-line"><input id="consumerPack-${index}" type="checkbox" data-consumer-packed-line="${index}" data-reference="${order.reference}" ${checked.has(index) ? raw("checked") : ""} ${!canPack || busy ? raw("disabled") : ""}><span><b>${line.product?.name || line.name || "Coffee"}</b><small>${line.size} · ${line.grind}</small>${packedComponents(line)}</span><strong>× ${line.qty}</strong></label>`)}</div>
         ${canPack ? html`<div class="row consumer-detail-actions">${order.status === "placed" ? html`<button class="btn soft" type="button" data-act="consumer-status" data-id="preparing" ${busy || saving ? raw("disabled") : ""}>Start preparing</button>` : ""}<button class="btn" type="button" data-act="consumer-status" data-id="ready" ${!allPacked || busy || saving ? raw("disabled") : ""}>Mark packed</button></div>` : ""}</section>
       ${order.method === "delivery" && ["ready", "dispatched", "completed"].includes(order.status) ? html`<form id="consumerDispatchForm" data-reference="${order.reference}"><h4>${order.status === "ready" ? "Dispatch" : "Tracking details"}</h4><label class="field"><span class="fl">Royal Mail tracking number</span><input id="consumerTrackingNumber" name="tracking" maxlength="30" placeholder="e.g. AB123456789GB" autocomplete="off" spellcheck="false" value="${tracking}" ${busy ? raw("disabled") : ""} required></label><button class="btn" type="submit" ${busy || saving ? raw("disabled") : ""}>${order.status === "ready" ? "Save and dispatch" : "Save tracking"}</button>${order.tracking?.url ? html`<a class="btn soft" href="${order.tracking.url}" target="_blank" rel="noopener noreferrer">Track parcel</a>` : ""}</form>` : ""}
-      ${order.status === "ready" && order.method === "collection" ? html`<section class="consumer-collection"><h4>Collection</h4><p>Ready to collect from ${order.cafe?.name || "the selected café"}.</p><button class="btn" type="button" data-act="consumer-status" data-id="completed" ${busy ? raw("disabled") : ""}>Mark collected</button></section>` : ""}
+      ${order.status === "ready" && order.method === "collection" ? html`<section class="consumer-collection"><h4>Collection</h4><p>Ready to collect from ${pickup?.name || "the selected café"}.</p><button class="btn" type="button" data-act="consumer-status" data-id="completed" ${busy ? raw("disabled") : ""}>Mark collected</button></section>` : ""}
       ${order.status === "dispatched" ? html`<div><button class="btn soft" type="button" data-act="consumer-status" data-id="completed" ${busy ? raw("disabled") : ""}>Mark delivered</button></div>` : ""}
       ${error ? html`<div class="consumer-order-problem" role="alert"><p>${error}</p>${blockedOrders.has(order.reference) ? html`<button class="btn soft" type="button" data-act="consumer-order-reload" data-id="${order.reference}" ${orderReloads.get(order.reference)?.generation === generation ? raw("disabled") : ""}>Reload latest order</button>` : ""}</div>` : ""}
       ${order.timeline?.length ? html`<section><h4>Order timeline</h4><ol class="consumer-timeline">${order.timeline.map(event => html`<li><b>${statusById.get(event.status)?.label || event.status}</b><span>${date(event.at)}</span></li>`)}</ol></section>` : ""}
@@ -691,6 +701,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       if (host.isConnected) return mountConsumerEditor(host, {api, confirmSheet, toast, seoProduct});
     },
     clear() {
+      collections.clear();
       generation++;
       data = null;
       section = "overview";

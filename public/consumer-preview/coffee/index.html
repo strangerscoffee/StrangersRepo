@@ -65,10 +65,15 @@
     <a href="#gifts">Gifts &amp; accessories</a>
     <a href="#shop-faq-title">FAQs</a>
   </nav>
-</section>  <section class="section container coffee-shelf" id="coffee" data-full-catalogue aria-labelledby="shelf-title">
+  <div class="shop-fulfilment">
+    <a href="/shipping/"><strong>Royal Mail Tracked 48</strong> from £3</a>
+    <a href="/location/"><strong>Free Norwich collection</strong></a>
+  </div>
+</section>
+  <section class="section container coffee-shelf" id="coffee" data-full-catalogue aria-labelledby="shelf-title">
     <div class="section-heading shelf-heading">
-      <h2 id="shelf-title" tabindex="-1">Explore our coffee</h2>
-      <p id="shelf-status" class="shelf-count" role="status"></p>
+      <h2 id="shelf-title" tabindex="-1">Find your coffee</h2>
+      <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.7" cy="10.7" r="5.8"/><path d="m15 15 4.5 4.5"/></svg><span class="sr-only">Search coffees</span><input id="search" type="search" placeholder="Coffee, origin or tasting notes" autocomplete="off"></label>
     </div>
     <div class="shelf-tools">
       <div class="pills" id="filters" role="group" aria-label="Filter by taste">
@@ -77,16 +82,11 @@
         <button type="button" data-filter="Fruity" aria-pressed="false">Fruity</button>
         <button type="button" data-filter="Decaf" aria-pressed="false">Decaf</button>
       </div>
-      <label class="search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="10.7" cy="10.7" r="5.8"/><path d="m15 15 4.5 4.5"/></svg><span class="sr-only">Search coffees</span><input id="search" type="search" placeholder="Search"></label>
-      <label class="shelf-taste">
-        <span class="sr-only">Filter by taste</span>
-        <select id="shelf-taste">
-          <option value="All">All tastes</option>
-          <option value="Chocolatey">Chocolatey</option>
-          <option value="Fruity">Fruity</option>
-          <option value="Decaf">Decaf</option>
-        </select>
-      </label>
+      <label class="shelf-stock"><input id="shelf-stock" type="checkbox"> In stock only</label>
+    </div>
+    <div class="shelf-results">
+      <p id="shelf-status" class="shelf-count" role="status"></p>
+      <button class="text-button" type="button" data-shelf-clear data-reset hidden>Clear filters</button>
     </div>
     <div class="product-grid" id="products"></div>
     <noscript><p>Enable JavaScript to try the catalogue and demo checkout.</p></noscript>
@@ -136,7 +136,7 @@
       <section class="shop-questions article-copy" aria-labelledby="shop-faq-title">
         <h2 id="shop-faq-title">FAQs</h2>
         <div class="shop-faqs">
-          <details><summary>How often are you roasting?</summary><p>Our coffee is freshly roasted and dispatched five days a week, from Monday to Friday. We aim to send all orders placed before 6am on the same working day, excluding Bank Holidays, so your coffee arrives as fresh as possible.</p></details><details><summary>How long does shipping take?</summary><p>Choose between Royal Mail Tracked 24 and Royal Mail Tracked 48 delivery at checkout. Tracked 24 typically arrives within 1–2 working days, while Tracked 48 usually arrives within 2–3 working days. Please allow a little extra time during particularly busy periods.</p></details><details><summary>Do you offer free shipping?</summary><p>Yes! We offer complimentary Royal Mail Tracked 48 delivery on all UK orders over £45, so you can enjoy your coffee with reliable, fully tracked shipping at no extra cost.</p></details><details><summary>What type of coffee do you use?</summary><p>We source exceptional coffee from around the world, selecting only 100% Arabica beans that achieve an SCA quality score of 80 points or higher.</p></details>
+          <details><summary>How often are you roasting?</summary><p>Our coffee is freshly roasted and dispatched five days a week, from Monday to Friday. We aim to send all orders placed before 6am on the same working day, excluding Bank Holidays, so your coffee arrives as fresh as possible.</p></details><details><summary>How long does shipping take?</summary><p>Royal Mail Tracked 48 usually arrives within 2–3 working days after dispatch. Delivery starts at £3 and the price is shown in your cart before you enter your details. You can also choose free Norwich collection.</p></details><details><summary>Do you offer free shipping?</summary><p>Yes! We offer complimentary Royal Mail Tracked 48 delivery on all UK orders over £45, so you can enjoy your coffee with reliable, fully tracked shipping at no extra cost.</p></details><details><summary>What type of coffee do you use?</summary><p>We source exceptional coffee from around the world, selecting only 100% Arabica beans that achieve an SCA quality score of 80 points or higher.</p></details>
         </div>
         <div class="shop-related">
           <a href="/shipping/">Shipping &amp; returns</a><a href="/contact/">Contact</a>

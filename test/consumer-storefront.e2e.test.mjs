@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { products } from '../public/consumer-preview/assets/products.js';
+import { readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
 import { startServer } from './harness.mjs';
@@ -97,6 +98,39 @@ test('the mobile menu puts shopping first and keeps the finder and page links ac
   } finally { await context.close(); }
 });
 
+test('cart shipping at £45 and the chosen collection method carry through to checkout', async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 740 }, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    await context.addInitScript(key => {
+      localStorage.setItem(key, JSON.stringify(['bom-jesus', 'rocko'].map(id => ({ id, size: '250g', grind: 'Whole bean', qty: 2 }))));
+    }, cartKey);
+    const page = await context.newPage();
+    await page.goto(server.base + '/coffee/');
+    await page.getByRole('button', { name: /^Cart\b/ }).click();
+    const cart = page.getByRole('dialog', { name: 'Your cart' });
+    await cart.waitFor();
+    assert.equal(await cart.locator('.grand-total dd').textContent(), '£48.50');
+    assert.match(await cart.locator('.shipping-progress').textContent(), /£0\.01 to free UK delivery/);
+
+    await cart.locator('[name="cart-method"][value="collection"]').check();
+    assert.equal(await cart.locator('.grand-total dd').textContent(), '£45.00');
+    assert.equal(await cart.locator('.shipping-progress').count(), 0);
+    await cart.getByRole('link', { name: 'Checkout', exact: true }).click();
+    const checkout = page.locator('#retail-checkout');
+    const collection = checkout.locator('[name="method"][value="collection"]');
+    await collection.waitFor();
+    assert.equal(await collection.isChecked(), true);
+    assert.equal(await checkout.getByLabel('Street address').isVisible(), false);
+
+    await checkout.locator('[name="method"][value="delivery"]').check();
+    assert.equal(await checkout.locator('[data-fulfilment-rate="delivery"]').textContent(), '£3.50');
+    assert.match(await checkout.locator('.fulfilment-estimate').textContent(), /2–3 working days from dispatch/);
+    assert.equal(await checkout.locator('.grand-total dd').textContent(), '£48.50');
+    assert.equal(await checkout.getByLabel('Street address').isVisible(), true);
+  } finally { await context.close(); }
+});
+
 test('retail stock loads only when needed and cart edits preserve changes from a stale view', { timeout: 60000 }, async () => {
   const context = await browser.newContext();
   try {
@@ -137,6 +171,70 @@ test('retail stock loads only when needed and cart edits preserve changes from a
   } finally {
     await context.close();
   }
+});
+
+test('the mobile coffee catalogue prices the cheapest bag and restores search and stock filters after viewing coffee', { timeout: 60000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 700 }, hasTouch: true });
+  try {
+    const coffee = id => products.find(product => product.id === id);
+    const rows = [
+      { ...coffee('rocko'), notes: ['Café', 'Blueberry'], prices: { '250g': 1200, '500g': 1100, '1kg': 3000 }, available: true },
+      { ...coffee('anserma'), available: false },
+      { ...coffee('bom-jesus'), available: true },
+    ];
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products: rows } }));
+    // In this browser fixture the catalogue is stubbed, so serve the same document
+    // the Worker normally resolves after its server-side catalogue check.
+    const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+    await context.route('**/coffee/p/ethiopia-rocko-mountain-natural/**', route => route.fulfill({
+      contentType: 'text/html; charset=utf-8',
+      body: template,
+    }));
+    const page = await context.newPage();
+    await page.goto(server.base + '/coffee/');
+    const shelf = page.locator('#coffee');
+    const status = shelf.locator('#shelf-status');
+    const search = shelf.getByRole('searchbox', { name: 'Search coffees' });
+    const stock = shelf.getByRole('checkbox', { name: 'In stock only' });
+    const fruity = shelf.getByRole('button', { name: 'Fruity', exact: true });
+    const rocko = shelf.locator('[data-catalogue-id="rocko"]');
+    await status.getByText('3 coffees').waitFor();
+    assert.match(await rocko.locator('.product-from').textContent(), /From £11\.00 · 500 g/);
+
+    await fruity.click();
+    assert.equal(await status.textContent(), '2 coffees');
+    await shelf.getByText('Unavailable', { exact: true }).waitFor();
+    await stock.check();
+    await search.fill('blueberry cafe');
+    assert.equal(await status.textContent(), '1 coffee');
+    await rocko.getByRole('link').click();
+    const product = page.locator('[data-retail-product]');
+    const form = product.locator('#retail-product-options');
+    await form.waitFor();
+    await form.locator('input[name="size"][value="500g"]').check();
+    await form.getByLabel('Grind').selectOption('Filter / Medium');
+    assert.equal(await form.locator('[data-product-total]').textContent(), '£11.00');
+    assert.equal(await form.locator('[data-product-selection]').textContent(), '500 g · Filter / Medium');
+    await form.getByRole('button', { name: 'Add to cart' }).click();
+    const cart = page.getByRole('dialog', { name: 'Your cart' });
+    await cart.getByText('500 g · Filter / Medium', { exact: true }).waitFor();
+    await cart.getByRole('button', { name: 'Close', exact: true }).click();
+
+    await product.getByRole('link', { name: 'Back to results' }).click();
+    await rocko.waitFor();
+    assert.equal(await search.inputValue(), 'blueberry cafe');
+    assert.equal(await fruity.getAttribute('aria-pressed'), 'true');
+    assert.equal(await stock.isChecked(), true);
+    assert.equal(await status.textContent(), '1 coffee');
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+
+    await search.fill('this coffee is outside the range');
+    await shelf.getByRole('heading', { name: 'No matching coffees' }).waitFor();
+    await shelf.getByRole('button', { name: 'Clear filters' }).click();
+    assert.equal(await search.inputValue(), '');
+    assert.equal(await stock.isChecked(), false);
+    assert.equal(await status.textContent(), '3 coffees');
+  } finally { await context.close(); }
 });
 
 test('retail account conceals private details while verifying a restored page and clears the old draft on an auth change', { timeout: 60000 }, async () => {
@@ -301,10 +399,11 @@ test('signed receipt conceals private information on lifecycle restore and remov
   const context = await browser.newContext();
   let release;
   try {
-    let authorized = true, hold = false, started;
+    let authorized = true, guestAuthorized = true, hold = false, started;
     const held = new Promise(resolve => { release = resolve; });
     const arrived = new Promise(resolve => { started = resolve; });
-    const claim = 'c'.repeat(43), tracking = [];
+    const claim = 'c'.repeat(42) + 'A', tracking = [];
+    const pdfRequests = [];
     await context.route('**/api/account', async route => {
       if (hold) { started(); await held; }
       return route.fulfill({ json: aliceCheckout });
@@ -314,14 +413,26 @@ test('signed receipt conceals private information on lifecycle restore and remov
       const binding = route.request().headers()['x-retail-profile-session'];
       const { token } = route.request().postDataJSON();
       tracking.push({ binding, token });
-      if (binding === 'guest' && token === claim) return route.fulfill({ json: { order: { ...checkoutOrder, contact: null } } });
+      if (guestAuthorized && binding === 'guest' && token === claim) return route.fulfill({ json: { order: { ...checkoutOrder, contact: null } } });
       if (binding === aliceCheckout.profileSession && authorized) return route.fulfill({ json: { order: checkoutOrder } });
       return route.fulfill({ status: 404, json: {} });
+    });
+    await context.route('**/api/retail/orders/*/pdf', route => {
+      pdfRequests.push({
+        url: route.request().url(),
+        method: route.request().method(),
+        body: route.request().postDataJSON(),
+      });
+      return route.fulfill({ contentType: 'application/pdf', body: '%PDF-1.4\n%%EOF\n' });
     });
     const page = await context.newPage();
     const url = server.base + '/checkout/?order=' + checkoutOrder.reference;
     await page.goto(url);
     await page.getByText('1 Alice Street').waitFor();
+    assert.equal(await page.getByRole('link', { name: 'View receipt', exact: true }).getAttribute('href'),
+      '/account/receipts/' + checkoutOrder.reference + '/');
+    assert.equal(await page.getByRole('link', { name: 'Get order help', exact: true }).getAttribute('href'),
+      '/contact/?order=' + checkoutOrder.reference);
     hold = true;
     await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
     await arrived;
@@ -339,6 +450,35 @@ test('signed receipt conceals private information on lifecycle restore and remov
     await guestPage.getByRole('heading', { name: 'Order ' + checkoutOrder.reference }).waitFor();
     assert.deepEqual(tracking.at(-1), { binding: 'guest', token: claim });
     assert.equal(await guestPage.getByText('1 Alice Street').count(), 0);
+    await guestPage.getByRole('link', { name: 'View receipt', exact: true }).click();
+    await guestPage.getByRole('heading', { name: 'Order receipt', exact: true }).waitFor();
+    assert.equal(new URL(guestPage.url()).searchParams.get('receipt'), '1');
+    assert.equal(new URL(guestPage.url()).hash, '#' + claim);
+    assert.deepEqual(tracking.at(-1), { binding: 'guest', token: claim });
+    assert.equal(await guestPage.getByText('1 Alice Street').count(), 0);
+    const [download] = await Promise.all([
+      guestPage.waitForEvent('download'),
+      guestPage.getByRole('button', { name: 'Download PDF' }).click(),
+    ]);
+    assert.equal(download.suggestedFilename(), 'strangers-receipt-' + checkoutOrder.reference + '.pdf');
+    assert.deepEqual(pdfRequests, [{
+      url: server.base + '/api/retail/orders/' + checkoutOrder.reference + '/pdf',
+      method: 'POST', body: { token: claim },
+    }]);
+    guestAuthorized = false;
+    await guestPage.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pagehide', { persisted: true })));
+    assert.equal(await guestPage.locator('.retail-guest-receipt').count(), 0);
+    await guestPage.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+    await guestPage.getByText('This private order link is invalid or has expired.').waitFor();
+    guestAuthorized = true;
+    await guestPage.getByRole('button', { name: 'Try again', exact: true }).click();
+    await guestPage.getByRole('heading', { name: 'Order receipt', exact: true }).waitFor();
+    await guestPage.getByRole('link', { name: 'Back to order', exact: true }).click();
+    await guestPage.getByRole('heading', { name: 'Order ' + checkoutOrder.reference }).waitFor();
+    await guestPage.getByRole('link', { name: 'Get order help', exact: true }).click();
+    await guestPage.locator('#contact-form fieldset:not(:disabled)').waitFor();
+    assert.equal(await guestPage.getByLabel('Subject', { exact: true }).inputValue(), 'Help with order ' + checkoutOrder.reference);
+    assert.equal(new URL(guestPage.url()).hash, '');
     const invalidPage = await context.newPage();
     await invalidPage.goto(url + '#' + 'd'.repeat(43));
     await invalidPage.getByRole('heading', { name: 'Order unavailable' }).waitFor();

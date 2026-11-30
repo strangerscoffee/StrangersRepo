@@ -70,11 +70,34 @@ export function placeRetailOrder(currentAttempt, expectedSession) {
   return orderRequest('', { ...currentAttempt.payload, idempotencyKey: currentAttempt.key }, expectedSession);
 }
 
-export function loadRetailOrder(reference, token, expectedSession) {
-  return orderRequest('/' + encodeURIComponent(reference), token ? { token } : {}, token ? 'guest' : expectedSession);
+export async function loadRetailOrder(reference, token, expectedSession) {
+  const result = await orderRequest('/' + encodeURIComponent(reference), token ? { token } : {}, token ? 'guest' : expectedSession);
+  if (result.order.reference !== reference) throw new Error('We couldn’t load this order right now. Try again.');
+  return result;
 }
 
 export function trackingPath(reference, token) {
   const hash = token && orderTokenPattern.test(token) ? '#' + token : '';
   return '/checkout/?' + new URLSearchParams({ order: reference }) + hash;
+}
+
+export function guestReceiptPath(reference, token) {
+  if (!orderReferencePattern.test(reference) || !orderTokenPattern.test(token)) return '';
+  return '/checkout/?' + new URLSearchParams({ order: reference, receipt: '1' }) + '#' + token;
+}
+
+export async function downloadGuestReceipt(reference, token) {
+  const response = await fetch('/api/retail/orders/' + encodeURIComponent(reference) + '/pdf', {
+    method: 'POST',
+    credentials: 'omit',
+    cache: 'no-store',
+    redirect: 'error',
+    headers: { Accept: 'application/pdf', 'Content-Type': 'application/json' },
+    body: JSON.stringify({ token }),
+    signal: AbortSignal.timeout(15_000),
+  });
+  if (!response.ok || response.headers.get('content-type') !== 'application/pdf') {
+    throw new Error(response.status === 404 ? 'This order link is no longer available.' : 'Your PDF couldn’t be downloaded. Try again.');
+  }
+  return response.blob();
 }

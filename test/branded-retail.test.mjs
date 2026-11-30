@@ -494,6 +494,51 @@ describe("first-party retail authentication through the actual local Worker", ()
     assert.equal((await runtime.dispatchFetch(brandedOrigin + path, { headers: { cookie } })).status, 503);
   });
 
+  test("guest PDF downloads require the private claim and do not forward account credentials", async () => {
+    const reference = "SC-FF11B211";
+    const path = `/api/retail/orders/${reference}/pdf`;
+    const token = Buffer.alloc(32, 91).toString("base64url");
+    const badToken = Buffer.alloc(32, 71).toString("base64url");
+    const hostHeaders = {
+      origin: brandedOrigin, "content-type": "application/json",
+      cookie: `${retailCookie}=${retailToken}`, authorization: "Bearer " + retailToken,
+    };
+    const request = (body, headers = hostHeaders, target = path) => runtime.dispatchFetch(brandedOrigin + target, {
+      method: "POST", headers, body: JSON.stringify(body),
+    });
+    const initialCalls = serviceCalls.length;
+    assert.equal((await runtime.dispatchFetch(brandedOrigin + path)).status, 405);
+    assert.equal((await request({}, hostHeaders)).status, 404);
+    assert.equal((await request({ token: "invalid" })).status, 404);
+    assert.equal((await request({ token }, { ...hostHeaders, origin: "https://example.test" })).status, 403);
+    assert.equal((await request({ token }, hostHeaders, path + "?receipt=1")).status, 404);
+    assert.equal(serviceCalls.length, initialCalls);
+    responder = record => {
+      assert.equal(record.path, "/consumer-orders-service/orders/" + reference);
+      assert.equal(record.method, "POST");
+      assert.equal(record.headers.get("authorization"), null);
+      assert.equal(record.headers.get("cookie"), null);
+      if (JSON.parse(record.body).token !== token) return RuntimeResponse.json({}, { status: 404 });
+      return RuntimeResponse.json({ order: {
+        reference, createdAt: "2026-11-28T13:00:00Z", method: "collection", paymentMode: "test", contact: null,
+        lines: [{ product: { name: "House Blend" }, size: "250g", grind: "Whole bean", qty: 1, unitPrice: 1050 }],
+        pricing: { subtotal: 1050, shipping: 0, total: 1050 },
+      } });
+    };
+    const expired = await request({ token: badToken });
+    assert.equal(expired.status, 404);
+    assert.equal(expired.headers.get("content-disposition"), null);
+    const pdf = await request({ token });
+    assert.equal(pdf.status, 200);
+    assert.equal(pdf.headers.get("content-type"), "application/pdf");
+    assert.match(pdf.headers.get("cache-control"), /private.*no-store/);
+    assert.equal(pdf.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(pdf.headers.get("content-disposition"), `attachment; filename="strangers-receipt-${reference}.pdf"`);
+    const bytes = Buffer.from(await pdf.arrayBuffer());
+    assert.match(bytes.toString("latin1"), /^%PDF-[\d.]+[\s\S]*%%EOF\s*$/);
+    assert.doesNotMatch(bytes.toString("latin1"), new RegExp(token));
+  });
+
   test("the public service key persists and exposes no private signing material", async () => {
     const first = await runtime.dispatchFetch(brandedOrigin + "/consumer-auth/service-key");
     const second = await runtime.dispatchFetch(brandedOrigin + "/consumer-auth/service-key");

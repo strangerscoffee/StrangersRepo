@@ -77,10 +77,12 @@ function orderUpdate(input: Record<string, unknown>): string {
 export async function handleConsumerAdmin(req: Request, env: Env, route: string): Promise<Response> {
   const editor = route === "editor" || route.startsWith("editor/");
   const products = route === "products";
+  const collection = route === "collection";
+  const cafe = /^collection\/[a-z0-9-]{1,40}$/.test(route);
   const product = /^products\/[a-z0-9][a-z0-9-]{0,99}$/.test(route);
   const upload = route === "product-photos" && req.method === "POST";
   const photo = /^product-photos\/([a-f0-9]{64})$/.exec(route)?.[1];
-  if (editor || products || product || upload || photo) {
+  if (editor || products || product || upload || photo || collection || cafe) {
     const url = new URL(req.url);
     if (env.ADMIN_HOST && url.hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Consumer admin page not found.");
     if (req.method !== "GET" && req.method !== "HEAD" && req.headers.get("origin") !== url.origin) {
@@ -95,22 +97,23 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
     return handleConsumerEditorAdmin(req, env, route.slice("editor".length) || "/");
   }
   const queue = route === "orders";
-  const reading = (route === "" || queue || route === "support" || products) && req.method === "GET";
+  const reading = (route === "" || queue || route === "support" || products || collection) && req.method === "GET";
   const order = /^orders\/(SC-[A-F0-9]{8})$/.exec(route);
   const editingProduct = products && req.method === "POST" || product && (req.method === "PATCH" || req.method === "DELETE");
   const updatingSettings = route === "settings" && req.method === "PUT";
+  const updatingCollection = cafe && req.method === "PUT";
   const support = /^support\/HELP-[A-F0-9]{8}$/.test(route);
   const patching = (order || support) && req.method === "PATCH";
-  if (!reading && !updatingSettings && !patching && !editingProduct && !upload) {
+  if (!reading && !updatingSettings && !updatingCollection && !patching && !editingProduct && !upload) {
     throw new ApiError(404, "not_found", "Consumer preview action not found.");
   }
 
   let body: string | undefined;
   if (!reading) {
-    if ((editingProduct || upload) && !/^application\/json(?:\s*;|$)/i.test(req.headers.get("content-type") || "")) {
-      throw new ApiError(415, "unsupported_media_type", "Send product changes as JSON.");
+    if ((editingProduct || upload || updatingCollection) && !/^application\/json(?:\s*;|$)/i.test(req.headers.get("content-type") || "")) {
+      throw new ApiError(415, "unsupported_media_type", updatingCollection ? "Send collection changes as JSON." : "Send product changes as JSON.");
     }
-    const limit = upload ? PRODUCT_UPLOAD_LIMIT : editingProduct ? 32 * 1024 : order ? 8192 : 2048;
+    const limit = upload ? PRODUCT_UPLOAD_LIMIT : editingProduct || updatingCollection ? 32 * 1024 : order ? 8192 : 2048;
     const input = await readJson(req, limit);
     if (!input || typeof input !== "object" || Array.isArray(input)) {
       throw new ApiError(400, "invalid_argument", "Check the Consumer preview change and try again.");
@@ -123,6 +126,8 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
       body = productPhotoUpload(input);
     } else if (editingProduct) {
       // The separate consumer service validates the product schema, price variants and revision together.
+      body = JSON.stringify(input);
+    } else if (updatingCollection) {
       body = JSON.stringify(input);
     } else if (updatingSettings && typeof input.acceptOrders === "boolean") {
       body = JSON.stringify({ acceptOrders: input.acceptOrders });

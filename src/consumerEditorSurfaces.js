@@ -3,7 +3,8 @@
 import { storefrontProducts } from "../public/consumer-preview/assets/availability.js";
 import { highlightsMarkup } from "../public/consumer-preview/assets/home.js";
 import { authField, authModes, modeLabels, ordersMarkup } from "../public/consumer-preview/assets/account.js";
-import { detailsStage, emptyCheckoutMarkup, priceAction, processingMarkup, receiptMarkup, reviewStage, summary } from "../public/consumer-preview/assets/checkout.js";
+import { detailsStage, emptyCheckoutMarkup, priceAction, processingMarkup, reviewStage, summary } from "../public/consumer-preview/assets/checkout.js";
+import { receiptMarkup } from "../public/consumer-preview/assets/order-confirmation.js";
 import { finderMarkup } from "../public/consumer-preview/assets/finder.js";
 import { productPageView } from "../public/consumer-preview/assets/product-page.js";
 import { cafes, products } from "../public/consumer-preview/assets/products.js";

@@ -180,3 +180,26 @@
   #consumerToolWorkspace .consumer-open-storefront{grid-row:1;grid-column:2;min-height:44px;min-width:44px;justify-content:center;padding:8px}
   #consumerToolWorkspace .consumer-open-storefront span{display:none}
 }
+
+.consumer-collection-layout { display:grid; grid-template-columns:minmax(0,1.2fr) minmax(0,1fr); align-items:start; gap:16px; }
+.consumer-collection-form fieldset { display:grid; gap:12px; padding:0; margin:0; min-inline-size:0; border:0; }
+.consumer-collection-form .consumer-collection-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+.consumer-collection-form :is(input[type="date"],input[type="time"]) { display:block; width:100%; min-width:0; }
+.consumer-collection-check { display:flex; align-items:flex-start; gap:9px; min-height:44px; padding:8px 0; }
+.consumer-collection-check input { margin:3px 0 0; width:17px; height:17px; flex:0 0 17px; accent-color:var(--accent); }
+.consumer-collection-check :is(strong,small) { display:block; }
+.consumer-collection-check small { margin-top:3px; color:var(--muted); }
+.consumer-collection-availability { padding:11px 12px; border:1px solid var(--line); border-radius:12px; }
+.consumer-collection-nav { display:flex; gap:12px; border-bottom:1px solid var(--line); }
+.consumer-collection-nav button { min-height:44px; padding:0 4px; border:0; border-bottom:2px solid transparent; background:none; color:var(--muted); font:inherit; font-weight:650; }
+.consumer-collection-nav button[aria-pressed="true"] { border-color:var(--accent); color:var(--fg); }
+.consumer-collection-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.consumer-collection-status:empty { display:none; }
+.consumer-collection-error { color:var(--bad); }
+.consumer-collection-preview small { display:block; margin:4px 0 12px; color:var(--muted); }
+.consumer-collection-preview .consumer-detail-summary { display:grid; gap:9px; grid-template-columns:minmax(0,1fr); }
+.consumer-collection-exceptions :is(summary,li) { min-height:44px; }
+.consumer-collection-exceptions summary { align-content:center; font-weight:650; }
+.consumer-collection-exceptions ul { display:grid; gap:4px; padding:0; margin:0; list-style:none; }
+.consumer-collection-exceptions li { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:4px 8px; }
+@media (max-width:680px) { .consumer-collection-layout { grid-template-columns:minmax(0,1fr); } }

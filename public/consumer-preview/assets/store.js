@@ -109,10 +109,7 @@ export function createStore(products, storage = browserStorage()) {
     for (const { id, size, grind, qty } of purchased) {
       if (!validQuantity(qty)) continue;
       const line = lines.get(JSON.stringify([id, size, grind]));
-      if (!line) {
-        removed = true;
-        continue;
-      }
+      if (!line) continue;
       if (line.qty > qty) line.qty -= qty;
       else lines.delete(line.key);
     }
