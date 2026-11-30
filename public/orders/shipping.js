@@ -60,7 +60,7 @@ window.SCStaffShipping = function ({
  function openShippingBoxes(review){
   if(review.busy||!shippingIsOpen(review))return;
   const host=el('section',{class:'box-desk','aria-label':'Box plan'});
-  $('otherCourier').hidden=true;$('shippingPrimary').replaceChildren();review.body.replaceChildren(host);review.boxesHost=host;review.confirming=false;review.preflight=null;
+  $('otherCourier').hidden=true;$('localDelivery').hidden=true;$('shippingPrimary').replaceChildren();review.body.replaceChildren(host);review.boxesHost=host;review.confirming=false;review.preflight=null;
   const path=shippingPath(review.row);
   SCWholesaleBoxes.mount(host,{row:review.row,shipping:review.result,admin:false,recipient:review.result.recipient,
    request:(method,subpath,body)=>staffJson(method,path+subpath,body,{signal:AbortSignal.timeout(subpath.endsWith('/book')?65000:35000)}),
@@ -159,6 +159,9 @@ window.SCStaffShipping = function ({
   const other=$('otherCourier');
   other.hidden=review.row.status!=='Ready'||!result||result.orderVersion!==review.row.version||result.multiBox||!!review.busy||labelRequests.has(review.row.id)||['partial','confirming','dispatched'].includes(result.scanDispatch?.state);
   other.onclick=()=>{if(shippingIsOpen(review)&&!other.hidden)reviewDispatch(review.row,review.changes,true);};
+  const local=$('localDelivery');
+  local.hidden=other.hidden||!!shipment&&shipment.state!=='failed';
+  local.onclick=()=>{if(shippingIsOpen(review)&&!local.hidden)reviewDispatch(review.row,review.changes,'local');};
   const {business,locationName,reference}=review.row;
   const orderMeta=[locationName===business?'':locationName,reference].filter(Boolean).join(' · ');
   const stale=!!result&&(result.orderVersion!==review.row.version||findOrder(review.row.id)?.version!==review.row.version);

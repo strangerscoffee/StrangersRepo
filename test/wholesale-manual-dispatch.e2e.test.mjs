@@ -82,3 +82,54 @@ for (const [name, viewport, extra, colorScheme] of screens) {
     await ctx.close();
   });
 }
+
+// "Local delivery (no tracking)" (the owner's request, 30 Nov 2026): delivered by us or a local courier, nothing to
+// enter; the order is dispatched with no tracking link and invoicing follows as usual. Admin and the staff orders page.
+for (const [name, viewport, extra, colorScheme] of [screens[0], screens[1], screens[2]]) {
+  test(`Admin records a local delivery with no tracking (${name}, ${colorScheme})`, async () => {
+    const id = await readyOrder();
+    const ctx = await b.newContext({ viewport, colorScheme, ...extra });
+    const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
+    const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
+    await p.goto(srv.base + "/admin#wholesale");
+    await p.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
+    await p.locator("#sheet .w-order-sheet #wAdminJourney button").first().click();
+    const shipping = p.locator("#wRoyalMailForm");
+    await shipping.getByText("Other delivery options", { exact: true }).click();
+    await shipping.getByRole("button", { name: "Local delivery (no tracking)" }).click();
+    const dispatch = p.locator("#wDispatchOrderForm");
+    await dispatch.waitFor();
+    assert.match(await p.locator("#sheetTitle").innerText(), /Local delivery/);
+    assert.equal(await dispatch.locator("#wDispatchTracking").count(), 0, "nothing to enter");
+    await dispatch.getByRole("button", { name: "Confirm dispatch" }).click();
+    await dispatch.waitFor({ state: "detached" });
+    const saved = (await call("GET", "/api/admin/wholesale/orders?q=" + id)).body.orders.find((o) => o.id === id);
+    assert.equal(saved.status, "Dispatched");
+    assert.ok(!saved.trackingUrl);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  });
+  test(`Staff orders page records a local delivery with no tracking (${name}, ${colorScheme})`, async () => {
+    const id = await readyOrder();
+    const ctx = await b.newContext({ viewport, colorScheme, ...extra });
+    const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
+    const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
+    await p.goto(srv.base + "/orders");
+    await p.locator(`[data-order-id="${id}"]`).click();
+    await p.locator(extra.isMobile ? "#orderDialog" : "#packingDesk").locator("[data-royal-mail]").click();
+    await p.getByRole("dialog", { name: "Royal Mail" }).getByRole("button", { name: "Local delivery (no tracking)" }).click();
+    const dispatch = p.getByRole("dialog", { name: "Local delivery" });
+    assert.equal(await dispatch.locator("#deskTracking").count(), 0, "nothing to enter");
+    const confirm = dispatch.getByRole("button", { name: "Mark dispatched" });
+    assert.equal(await confirm.isEnabled(), true);
+    const box = await confirm.boundingBox();
+    assert.ok(box && box.x >= 0 && box.x + box.width <= viewport.width);
+    await confirm.click();
+    await dispatch.waitFor({ state: "hidden" });
+    const saved = (await call("GET", "/api/admin/wholesale/orders?q=" + id)).body.orders.find((o) => o.id === id);
+    assert.equal(saved.status, "Dispatched");
+    assert.ok(!saved.trackingUrl);
+    assert.deepEqual(errors, []);
+    await ctx.close();
+  });
+}
