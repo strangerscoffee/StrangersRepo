@@ -99,6 +99,13 @@
       const total = el('p',{class:'box-packed-total'});
       const lineLabels = lines.map(line => [line.title,line.packLabel,line.grindLabel].filter(Boolean).join(' · '));
       const remaining = lines.map(() => el('strong',{}));
+      const leftOf = j => lines[j].quantity - contents.reduce((n,box)=>n + Number(box[j] || 0),0);
+      const restButtons = [];
+      // Puts every bag not yet in a box into box i, so the last box needs no counting.
+      const addRest = i => {
+        lines.forEach((_,j) => { const left = leftOf(j); if (left>0) contents[i][j] = String(Number(contents[i][j] || 0) + left); });
+        draw(); focus('[data-box-weight="'+(i+1)+'"]');
+      };
       const updateTotal = () => {
         const sum = weights.reduce((acc,w)=>acc + (Number.isSafeInteger(Number(w)) ? Number(w) : 0),0);
         total.textContent = 'Packed total ' + grams(sum) + ' · Coffee ' + grams(row.grams);
@@ -107,12 +114,13 @@
           remaining[j].textContent = left===0?'All packed':left<0?Math.abs(left)+' too many':left+' to pack';
           remaining[j].dataset.state = left===0?'complete':left<0?'over':'open';
         });
+        const open = lines.some((_,j)=>leftOf(j)>0);
+        restButtons.forEach(b => { b.disabled = busy || !open; });
       };
-      updateTotal();
       if (!admin && plan.manualGoodsValuesRequired) return el('p',{class:'box-check-issues',role:'status'},
         'Ask an admin to allocate the goods values and save the box plan. Once saved, you can review each box for postage.');
       const remove = i => {weights.splice(i,1);contents.splice(i,1);goodsValues.splice(i,1);draw();focus('[data-box-weight="'+Math.min(i+1,weights.length)+'"]');};
-      return el('section',{class:'box-group box-plan-editor','aria-label':'Box weights'},el('h4',{},'Pack and weigh each box'),
+      const editorView = el('section',{class:'box-group box-plan-editor','aria-label':'Box weights'},el('h4',{},'Pack and weigh each box'),
         el('p',{class:'hint'},'Each sealed box can weigh up to 30 kg. Royal Mail books and charges postage separately for each box.'),
         weights.map((w,i) => el('section',{class:'box-card','aria-label':'Packing box '+(i+1)},
           el('div',{class:'box-card-head'},el('h4',{},'Box '+(i+1)),
@@ -121,6 +129,8 @@
             el('input',{type:'number',inputmode:'numeric',step:1,min:0,max:line.quantity,value:contents[i][j],
               'data-box-allocation':(i+1)+':'+j,'aria-label':'Box '+(i+1)+' · '+lineLabels[j]+' quantity',
               disabled:busy,oninput:event=>{contents[i][j]=event.target.value;updateTotal();}}))),
+          restButtons[i] = el('button',{type:'button',class:'btn soft box-add-rest','data-box-rest':i+1,
+            'aria-label':'Put the remaining bags in box '+(i+1),onclick:()=>addRest(i)},'Put the remaining bags in this box'),
           el('label',{class:'field'},el('span',{},'Box '+(i+1)+' packed weight (g)'),
             el('input',{type:'number',inputmode:'numeric',step:1,min:1,max:maxWeight,value:w,required:true,
               'data-box-weight':i+1,disabled:busy,oninput:event=>{weights[i]=event.target.value;updateTotal();}})),
@@ -135,6 +145,8 @@
           weights.length<maxBoxes ? button('Add box',()=>{weights.push('');contents.push(lines.map(()=>'0'));goodsValues.push('');draw();focus('[data-box-weight="'+weights.length+'"]');},false,busy) : null,
           button('Save box plan',savePlan,true,busy),
           plan.boxes.length ? button('Cancel edits',()=>{resetEdits();editing=false;draw();},false,busy) : null));
+      updateTotal();
+      return editorView;
     }
     function savePlan() {
       const inputs = host.querySelectorAll('input[type=number]');

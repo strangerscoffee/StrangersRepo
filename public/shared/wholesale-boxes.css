@@ -39,7 +39,8 @@
 .box-allocation-summary [data-state=over] { color: var(--warn); }
 .box-allocation-summary .box-packed-total { margin-top: .3rem; font-size: .85rem; font-variant-numeric: tabular-nums; }
 .box-content-list { display: grid; gap: .2rem; font-size: .92rem; }
-.box-actions .btn,.box-address-editor input,.box-line-qty input,.box-card input[type=number] { min-height: 44px; }
+.box-add-rest{justify-self:start;align-self:flex-start}
+.box-actions .btn,.box-add-rest,.box-address-editor input,.box-line-qty input,.box-card input[type=number] { min-height: 44px; }
 .box-desk :is(button,a,input):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 @media(max-width:450px) {
   .box-line-qty input,.box-address-editor input,.box-card input[type=number] { font-size: 16px; }

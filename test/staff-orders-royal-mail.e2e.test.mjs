@@ -321,6 +321,15 @@ test("an order over 30 kg offers a box plan in admin and on the staff packing de
   await dialog.getByRole("button", { name: "Pack in multiple boxes" }).click();
   await dialog.getByLabel("Box 1 packed weight (g)", { exact: true }).waitFor();
   assert.equal(await dialog.getByRole("button", { name: "Review label request" }).count(), 0);
+  // "Put the remaining bags in this box" fills a box with every bag not yet in another box, then switches off.
+  const first = dialog.locator('[data-box-allocation="1:0"]');
+  const total = Number(await first.getAttribute("max"));
+  await first.fill(String(total - 1));
+  await dialog.getByRole("button", { name: "Put the remaining bags in box 2" }).click();
+  assert.equal(await dialog.locator('[data-box-allocation="2:0"]').inputValue(), "1");
+  assert.equal(await dialog.locator('[data-box-allocation="1:0"]').inputValue(), String(total - 1));
+  assert.equal(await dialog.getByRole("button", { name: "Put the remaining bags in box 1" }).isDisabled(), true);
+  assert.equal(await page.evaluate(() => document.activeElement?.dataset.boxWeight), "2");
 
   const admin = await browser.newContext({ viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
   t.after(() => admin.close());
