@@ -555,7 +555,7 @@ button.cleared-row:hover{background:var(--sunk)}
 #shippingDialog .royal-mail-state { margin: 0 0 4px; }
 #shippingDialog .royal-mail-carrier,#shippingDialog .royal-mail-scan { gap: 6px; padding: 14px; }
 #shippingDialog .hint { margin: 0; font-size: 14px; line-height: 1.45; }
-#otherCourier:not([hidden]) { margin-top: 8px; padding-inline: 0; background: none; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
+#otherCourier:not([hidden]), #localDelivery:not([hidden]) { display: block; margin-top: 8px; padding-inline: 0; background: none; color: var(--muted); text-decoration: underline; text-underline-offset: 3px; }
 #shippingDialog .dialog-foot { justify-content: flex-end; }
 #shippingDialog .dialog-foot .btn { min-height: 46px; }
 #shippingDialog .dialog-foot:has(#shippingPrimary:not(:empty)) > #doneShipping { margin-right: auto; }

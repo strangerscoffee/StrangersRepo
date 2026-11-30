@@ -602,7 +602,7 @@
    }
    shippingPanel.open(review);
   }
-  $('otherCourier').hidden=true;
+  $('otherCourier').hidden=true;$('localDelivery').hidden=true;
   $('shippingPrimary').replaceChildren();
   const done=$('doneShipping');
   done.classList.add('soft');done.onclick=()=>dialog.close();
@@ -632,24 +632,26 @@
   if(busy.has(row.id))return;
   if(canViewShipping(row)&&!otherCourier){openShipping(row.id,changes);return;}
   const collection=row.delivery==='Roastery collection';
-  const requireCourierLink=!collection&&canViewShipping(row);
+  // otherCourier 'local': "Local delivery (no tracking)" (the owner's request, 30 Nov 2026): no link to enter.
+  const local=otherCourier==='local'&&!collection;
+  const requireCourierLink=!collection&&!local&&canViewShipping(row);
   const supplied=courierTrackingUrl(changes.trackingUrl??row.trackingUrl??'');
   const value=supplied&&(!requireCourierLink||!isRoyalMailUrl(supplied))?supplied.href:'';
-  const tracking=collection?null:el('input',{id:'deskTracking',type:'url',inputmode:'url',maxlength:'500',placeholder:'https://…',required:requireCourierLink,value});
+  const tracking=collection||local?null:el('input',{id:'deskTracking',type:'url',inputmode:'url',maxlength:'500',placeholder:'https://…',required:requireCourierLink,value});
   const confirm=$('confirmDeskDispatch');
   const review=dispatchReview={row,changes,saving:false,updateCarrierControls:()=>{
    const link=tracking&&courierTrackingUrl(tracking.value);
    confirm.disabled=review.saving||(requireCourierLink&&(!link||isRoyalMailUrl(link)));
    return !confirm.disabled;
   }};
-  $('deskDispatchTitle').textContent=collection?'Confirm collection':requireCourierLink?'Delivery by another courier':'Confirm dispatch';
+  $('deskDispatchTitle').textContent=collection?'Confirm collection':local?'Local delivery':requireCourierLink?'Delivery by another courier':'Confirm dispatch';
   $('cancelDeskDispatch').textContent='Cancel';
   confirm.textContent=collection?'Mark collected':'Mark dispatched';
   tracking?.addEventListener('input',review.updateCarrierControls);
   $('deskDispatchBody').replaceChildren(el('div',{class:'desk-dispatch-details'},el('h3',{},row.business),
    el('p',{},[row.address,row.postcode].filter(Boolean).join(', ')||row.delivery),
    tracking?el('label',{class:'field'},el('span',{},requireCourierLink?'Other courier’s tracking link':'Tracking link (optional)'),tracking):null,
-   el('p',{class:'hint'},collection?'Confirm once the customer has collected the order.':'Confirm once the courier has collected the parcel. The tracking link is included in the customer’s dispatch email when enabled.'),
+   el('p',{class:'hint'},collection?'Confirm once the customer has collected the order.':local?'Confirm once the order has been delivered or has left with the driver. There’s no tracking link: the customer’s shipped email goes without one.':'Confirm once the courier has collected the parcel. The tracking link is included in the customer’s dispatch email when enabled.'),
    el('p',{id:'deskDispatchError',class:'edit-error',role:'alert',hidden:true})));
   review.updateCarrierControls();openDialog($('dispatchDialog'));
  }
