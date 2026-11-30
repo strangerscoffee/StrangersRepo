@@ -15,6 +15,11 @@ export const WIDGET_TYPES = Object.freeze({
 export const ASSETS = Object.freeze(assetFiles);
 export const COFFEE_CHOICES = products.filter(p => !p.category).map(({id, name}) => ({id,name}));
 const externalGiftCards = new Set(['online-gift-card', 'in-store-gift-card']);
+// Saved designs can still contain copy from the retired greeting and sidebar.
+const retiredAccountFields = new Set([
+  'text-598be641325f', 'account-saved-title', 'account-saved-address-title',
+  'account-help-title', 'text-3febee9465f6', 'text-a36f65d6b2d1',
+]);
 const productIdPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
 export const TEMPLATES = {
   collection: { label: 'Coffee collection', widgets: [
@@ -577,6 +582,7 @@ export function validateDocument(raw) {
       out.fields={};
       for (const [id,value] of Object.entries(fields)) {
         const f=definitions.get(id);
+        if (!f && key === 'account' && retiredAccountFields.has(id)) continue;
         if (!f) invalid('Unknown content field on '+def.label+'.');
         out.fields[id]=f.kind==='image'?imageValue(value):f.kind==='link'?safeLink(value,pages):textValue(value,f.kind==='alt'?500:16000,f.label);
       }
