@@ -1,8 +1,10 @@
 import { audit } from "./audit";
 import { HELD_FAILED_SHIPMENT } from "./royalMailBookingState";
 import type { Env } from "./http";
-import { findRoyalMailOrder, findRoyalMailOrderById, findSubmittedRoyalMailOrder, RoyalMailError, RoyalMailManualLookupError, type RoyalMailOrder } from "./royalMail";
+import { findRoyalMailOrder, findRoyalMailOrderById, findSubmittedRoyalMailOrder, RoyalMailError, RoyalMailManualLookupError,
+  type RoyalMailBookingParcel, type RoyalMailOrder } from "./royalMail";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "./royalMailAppSettings";
+import { repairConsignmentMirrors, syncConsignmentStatement } from "./royalMailConsignment";
 
 export const REFRESH_INTERVAL = 30_000;
 const BOOKING_GRACE = 60_000;
@@ -13,7 +15,26 @@ export const REFERENCE_REFUSAL = "Royal Mail rejected the order-reference lookup
 const UNCONFIRMED = "provider_id IS NULL AND state IN ('booking','review')";
 const DUE_AT = "COALESCE(recovery_due_at, updated_at + 60000)";
 
-interface PendingBooking {
+interface StoredParcel {
+  destination_address?: string | null;
+  destination_postcode?: string | null;
+  weight_grams?: number;
+  package_weights?: string | null;
+}
+
+export function bookedParcel(row: StoredParcel, shippingAccountName?: string): RoyalMailBookingParcel {
+  let weights: unknown;
+  try { weights = row.package_weights ? JSON.parse(row.package_weights) : [row.weight_grams]; }
+  catch { weights = []; }
+  return {
+    address: row.destination_address ?? null,
+    postcode: row.destination_postcode ?? null,
+    weights: Array.isArray(weights) && weights.every(weight => Number.isSafeInteger(weight) && weight > 0) ? weights : [],
+    shippingAccountName,
+  };
+}
+
+interface PendingBooking extends StoredParcel {
   review_required: number;
   tracking_number: string | null;
   label_downloaded_at: number | null;
@@ -90,7 +111,8 @@ export async function checkUnconfirmedBooking(env: Env, id: string, operation: s
   const claimed = await env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET refresh_after = ?,
     recovery_attempts = recovery_attempts + ?, recovery_due_at = CASE WHEN ? THEN ? ELSE recovery_due_at END
     WHERE ${claimable}${automatic ? " AND recovery_attempts < ?" : ""}
-    RETURNING state, order_id, operation, requested_at, booking_connection, candidate_provider_id, updated_at, recovery_attempts, recovery_due_at, review_required, tracking_number, label_downloaded_at, carrier_status, carrier_event_at, booking_account_scope, label_order_created_at`)
+    RETURNING state, order_id, operation, requested_at, booking_connection, candidate_provider_id, updated_at, recovery_attempts, recovery_due_at, review_required, tracking_number, label_downloaded_at, carrier_status, carrier_event_at, booking_account_scope, label_order_created_at,
+      destination_address, destination_postcode, weight_grams, package_weights`)
     .bind(lease, Number(automatic), Number(automatic), lease, ...args, ...(automatic ? [MAX_ATTEMPTS] : [])).first<PendingBooking>();
   if (!claimed) {
     // A final lookup can be interrupted after it claimed its last attempt. Escalate when that lease expires.
@@ -123,35 +145,57 @@ export async function checkUnconfirmedBooking(env: Env, id: string, operation: s
   let warning: string | undefined;
   const connection = key ? await bookingConnection(key) : null;
   const sameConnection = connection !== null && claimed.booking_connection === connection;
+  const changedConnection = claimed.booking_connection !== null && !sameConnection;
+  const parcel = bookedParcel(claimed);
   if (!key) {
     warning = "Restore the Click & Drop connection to check the original booking.";
-  } else if (claimed.candidate_provider_id !== null && (!sameConnection || !claimed.requested_at) ||
-      claimed.booking_connection && !sameConnection && claimed.requested_at !== null && claimed.requested_at > 0) {
-    warning = "Check the original booking in the Click & Drop account that received the postage request.";
+  } else if (changedConnection || claimed.candidate_provider_id !== null && (!sameConnection || !claimed.requested_at)) {
+    warning = "Check the original booking in the Click & Drop account that received the request. Admin can link it after confirming the replacement connection.";
   } else {
     try {
       if (claimed.candidate_provider_id !== null) {
-        carrier = await findRoyalMailOrderById(key, claimed.candidate_provider_id, id);
+        carrier = await findRoyalMailOrderById(key, claimed.candidate_provider_id, id, fetch, parcel);
         if (!carrier) warning = "Royal Mail has not yet confirmed this booking. Check the existing order in Click & Drop.";
       } else if (!held && sameConnection && claimed.requested_at !== null && claimed.requested_at > 0) {
-        carrier = await findSubmittedRoyalMailOrder(key, id, claimed.requested_at, claimed.label_order_created_at);
+        carrier = await findSubmittedRoyalMailOrder(key, id, claimed.requested_at, claimed.label_order_created_at, fetch, parcel);
       } else {
         carrier = await findRoyalMailOrder(key, id);
       }
     } catch (error) { warning = recoveryWarning(error); }
   }
   const checkedAt = Date.now();
+  // Without a numeric identifier from the original POST, an exact reference alone
+  // may be another booking from before this request. Carrier timestamps may have
+  // whole-second precision, so compare against the first moment of that second.
+  const created = carrier?.bookingEvidence?.createdAt ?? null;
+  const sent = claimed.requested_at ?? 0;
+  const sentSecond = Math.floor(sent / 1000) * 1000;
+  const olderBooking = claimed.candidate_provider_id === null && created !== null && created < sentSecond;
+  const mismatched = !!carrier && (carrier.bookingEvidence?.parcel === "mismatched" || olderBooking);
+  if (mismatched) {
+    carrier = null;
+    warning = "Click & Drop found a booking that does not match this postage request. Check its date, address and packed weight in Click & Drop.";
+  }
   if (carrier && key) {
-    // A match on a different account, an old unpinned connection or an unsubmitted draft needs an admin.
-    const needsReview = held || !claimed.requested_at || !sameConnection;
+    // A candidate from this POST has independent identity evidence. Otherwise
+    // require matching parcel details and a creation time close to the send.
+    const matchesSend = claimed.candidate_provider_id !== null ||
+      carrier.bookingEvidence?.parcel === "matched" && created !== null &&
+      created >= sent && created <= Math.min(checkedAt, sent + BOOKING_GRACE);
+    const needsReview = held || !sent || !sameConnection || !matchesSend;
+    if (needsReview) warning = "Click & Drop found the order reference. Verify its address, packed weight and label in Admin before using it.";
     const idCollision = `EXISTS (SELECT 1 FROM wholesale_royal_mail_shipments other WHERE other.order_id<>?
       AND (other.provider_id=? OR other.candidate_provider_id=?) AND (other.booking_connection IS NULL OR other.booking_connection=?))`;
     const identity = [id, carrier.orderId, carrier.orderId, connection];
-    const recorded = await env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET state = ?, provider_id = ?, candidate_provider_id = NULL, tracking_number = ?,
+    const record = env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET state = ?, provider_id = ?, candidate_provider_id = NULL, tracking_number = ?,
       review_required = MAX(review_required, ?), checked_at = ?, updated_at = ?, recovery_due_at = NULL, problem = ?,
       package_numbers = COALESCE(?, package_numbers)
       WHERE ${owned} AND NOT ${idCollision}`).bind(carrier.providerState, carrier.orderId, carrier.trackingNumber, Number(needsReview),
-        checkedAt, checkedAt, carrier.labelProblem ?? null, carrier.packageNumbers ? JSON.stringify(carrier.packageNumbers) : null, ...owner, ...identity).run();
+        checkedAt, checkedAt, carrier.labelProblem ?? (needsReview ? warning : null),
+        carrier.packageNumbers ? JSON.stringify(carrier.packageNumbers) : null, ...owner, ...identity);
+    const [recorded] = carrier.packageNumbers
+      ? await env.DB.batch([record, syncConsignmentStatement(env, id.slice(0,35))])
+      : [await record.run()];
     if (!recorded.meta.changes) {
       const collision = "This Royal Mail order number is already recorded against another wholesale order. Check both bookings before using a label.";
       const blocked = await env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET state='review', checked_at=?, updated_at=?,
@@ -161,14 +205,16 @@ export async function checkUnconfirmedBooking(env: Env, id: string, operation: s
     await audit(env, "wholesale_royal_mail", null, `Royal Mail booking recovered for ${id}.${needsReview ? " Verify the existing label in Click & Drop." : ""}`);
   } else if (held) {
     // A different key or a missing carrier result cannot prove that this older order was never submitted.
-    await env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET checked_at = ? WHERE ${owned}`).bind(checkedAt, ...owner).run();
+    await env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET checked_at = ?,
+      refresh_after = CASE WHEN ? THEN NULL ELSE refresh_after END WHERE ${owned}`).bind(checkedAt, Number(changedConnection), ...owner).run();
     warning ??= "Royal Mail did not find the original booking. The earlier postage request remains unconfirmed.";
   } else {
-    const exhausted = !key || claimed.recovery_attempts >= MAX_ATTEMPTS || claimed.recovery_due_at === 0;
+    const exhausted = mismatched || changedConnection || !key || claimed.recovery_attempts >= MAX_ATTEMPTS || claimed.recovery_due_at === 0;
     const pending = automatic ? checkedAt + (RETRY_DELAYS[claimed.recovery_attempts - 1] ?? 0) : claimed.recovery_due_at ?? claimed.updated_at + BOOKING_GRACE;
     warning ??= "Click & Drop has not returned a matching booking yet. The postage request remains unconfirmed.";
     const result = await env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET state = 'review', checked_at = ?, updated_at = ?,
-      recovery_due_at = ?, problem = ? WHERE ${owned}`).bind(checkedAt, checkedAt, exhausted ? 0 : pending, warning, ...owner).run();
+      recovery_due_at = ?, problem = ?, refresh_after = CASE WHEN ? THEN NULL ELSE refresh_after END WHERE ${owned}`)
+      .bind(checkedAt, checkedAt, exhausted ? 0 : pending, warning, Number(changedConnection), ...owner).run();
     if (result.meta.changes && exhausted && claimed.recovery_due_at !== 0) {
       await audit(env, "wholesale_royal_mail", null, `Royal Mail booking for ${id} needs Admin review in Click & Drop.`);
     }
@@ -178,6 +224,7 @@ export async function checkUnconfirmedBooking(env: Env, id: string, operation: s
 
 export async function recoverRoyalMailBookings(env: Env) {
   const now = Date.now();
+  await repairConsignmentMirrors(env);
   // The partial due-date index keeps completed shipments out of the scheduled scan.
   const { results } = await env.DB.prepare(`SELECT order_id, operation FROM wholesale_royal_mail_shipments
     WHERE ${UNCONFIRMED} AND recovery_due_at IS NOT 0 AND ${DUE_AT} <= ?

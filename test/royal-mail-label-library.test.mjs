@@ -133,6 +133,47 @@ test('generated label archive pages genuine shipments, keeps historical holds an
   assert.equal(waiting.requests[0].id,parent+"-B3");
   assert.equal(waiting.requests[0].parentId,parent);
   assert.equal(waiting.requests[0].boxNumber,3);
+
+  // Parcelforce keeps a combined label on the parent and carrier scan evidence on each box.
+  const combined = id(81), pending = id(83);
+  const weights = "[1400,1500]";
+  const numbers = ["AB001234567GB","AB001234568GB"];
+  const combinedPlan = orderId => db.prepare("INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint,contents) VALUES(?,?,?,?,?)")
+    .bind(orderId,"combined",weights,fingerprint,JSON.stringify({basis: JSON.stringify([5004,0,null,[]])}));
+  await db.batch([
+    insert(81,{pence:5004,reference:"Combined order"}), combinedPlan(combined),
+    insert(82,{reference:"Combined order"}), ship(82,{requested:2050}),
+    insert(83,{pence:5004,reference:"Combined order"}), combinedPlan(pending),
+    insert(84,{reference:"Combined order"}), ship(84,{state:"review",provider:null,requested:2050}),
+    db.prepare(`INSERT INTO wholesale_royal_mail_shipments
+      (order_id,state,operation,order_version,provider_id,weight_grams,updated_at,requested_at,shipping_fingerprint,package_weights,package_numbers,tracking_number)
+      VALUES(?,'labelled','combined',1,900,2900,2100,2100,?,?,?,?)`)
+      .bind(combined+"-C2",fingerprint,weights,JSON.stringify(numbers),numbers[0]),
+    db.prepare(`INSERT INTO wholesale_royal_mail_shipments
+      (order_id,state,operation,order_version,provider_id,weight_grams,updated_at,requested_at,shipping_fingerprint,package_weights)
+      VALUES(?,'review','new-combined',1,null,2900,2100,2100,?,?)`).bind(pending+"-C2",fingerprint,weights),
+    ...numbers.map((tracking,n) => db.prepare(`INSERT INTO wholesale_royal_mail_shipments
+      (order_id,state,operation,order_version,provider_id,weight_grams,updated_at,requested_at,shipping_fingerprint,consignment_of,tracking_number)
+      VALUES(?,'labelled','combined',1,900,?,2100,2100,?,?,?)`)
+      .bind(combined+"-B"+(n+1),1400+n*100,fingerprint,combined+"-C2",tracking)),
+  ]);
+  const combinedSearch = "?search="+encodeURIComponent("Combined order");
+  const consignmentPage = await archive(combinedSearch+"&limit=1");
+  assert.equal(consignmentPage.total,2,"Only the combined PDF and the standalone label appear.");
+  assert.equal(consignmentPage.outstandingCount,2);
+  const [label] = consignmentPage.labels;
+  assert.deepEqual([label.id,label.parentId,label.boxNumber,label.boxCount,label.isConsignment,label.canPreview],
+    [combined+"-C2",combined,undefined,2,true,true]);
+  assert.deepEqual((await archive(combinedSearch+"&cursor="+encodeURIComponent(consignmentPage.nextCursor))).labels.map(row=>row.id),[id(82)]);
+  assert.deepEqual((await archive("?search="+numbers[1])).labels.map(row=>row.id),[combined+"-C2"],"Any package number identifies the combined label.");
+  const consignmentRequests = await archive(combinedSearch+"&view=requests&limit=1");
+  const [firstRequest] = consignmentRequests.requests;
+  assert.deepEqual([firstRequest.id,firstRequest.parentId,firstRequest.boxNumber,firstRequest.boxCount,firstRequest.isConsignment],
+    [pending+"-C2",pending,undefined,2,true]);
+  assert.deepEqual((await archive(combinedSearch+"&view=requests&cursor="+encodeURIComponent(consignmentRequests.nextCursor))).requests.map(row=>row.id),[id(84)]);
+  await db.prepare("UPDATE wholesale_royal_mail_shipments SET package_weights='[1500,1400]' WHERE order_id=?").bind(combined+"-C2").run();
+  assert.equal((await archive("?search="+combined+"-C2")).labels[0].canPreview,false,"A changed box allocation holds the combined PDF for review.");
+
   await db.prepare("UPDATE wholesale_royal_mail_shipments SET weight_grams=2800 WHERE order_id=?").bind(parent+"-B2").run();
   assert.equal((await archive("?search="+parent+"-B2")).labels[0].canPreview,false);
   await db.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.pence',5400),version=2 WHERE id=?").bind(parent).run();

@@ -192,6 +192,42 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
   assert.equal(calls.length,paused+2);
   assert.equal((await read()).trackingRejectedAt,null);
   assert.equal((await data('/checks')).trackingRejectedAt,null);
+
+  const pendingConsignment = id(30) + '-C2';
+  const issueOrder = n => db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,?)")
+    .bind(id(n),JSON.stringify({business:'Fixture',customerId:'customer',status:'Ready',delivery:'Delivery',preview:false}),now);
+  const unconfirmed = (reference, parentReference = null) => db.prepare(`INSERT INTO wholesale_royal_mail_shipments
+    (order_id,state,operation,order_version,weight_grams,updated_at,requested_at,consignment_of)
+    VALUES(?,'review','unconfirmed-booking',1,1400,?,?,?)`).bind(reference,now,now,parentReference);
+  await db.batch([issueOrder(30),issueOrder(31),unconfirmed(pendingConsignment),
+    unconfirmed(id(30)+'-B1',pendingConsignment),unconfirmed(id(30)+'-B2',pendingConsignment),unconfirmed(id(31))]);
+  const issuePage = await data('/attention?kind=booking&limit=1&cursor='+encodeURIComponent('booking:'+id(29)));
+  assert.deepEqual(issuePage.orders.map(({id,box,isConsignment,boxCount})=>[id,box,isConsignment,boxCount]),[[id(30),null,true,2]]);
+  assert.equal(issuePage.nextCursor,'booking:'+pendingConsignment);
+  const nextIssue = await data('/attention?kind=booking&limit=1&cursor='+encodeURIComponent(issuePage.nextCursor));
+  assert.deepEqual(nextIssue.orders.map(row=>row.id),[id(31)]);
+
+  const parent = id(25);
+  const weights = Array(21).fill(1400);
+  const tracked = weights.map((_,i)=>num(250+i));
+  const consignment = parent+'-C'+weights.length;
+  const planFingerprint = 'consignment-fixture';
+  await db.batch([
+    db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,?)")
+      .bind(parent,JSON.stringify({business:'Example roastery',customerId:'customer',status:'Ready',delivery:'Delivery',preview:false}),now),
+    db.prepare('INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint) VALUES(?,?,?,?)')
+      .bind(parent,'consignment-plan',JSON.stringify(weights),planFingerprint),
+    ...tracked.map((tracking,i)=>db.prepare(`INSERT INTO wholesale_royal_mail_shipments(order_id,state,operation,order_version,provider_id,
+      weight_grams,updated_at,requested_at,booking_connection,tracking_number,label_downloaded_at,shipping_fingerprint,consignment_of)
+      VALUES(?,'labelled','consignment-booking',1,2500,1400,?,?,?,?,?,?,?)`)
+      .bind(parent+'-B'+(i+1),now,now,connection,tracking,now,planFingerprint,consignment)),
+  ]);
+  const beforeConsignment = calls.length;
+  assert.equal(await data('/single?id='+consignment),'not-found');
+  const batches = calls.slice(beforeConsignment);
+  assert.deepEqual(batches.map(items=>items.length),[20,1]);
+  assert.deepEqual(batches.flat().sort(),tracked.slice().sort(),'a manual consignment refresh checks every box without querying unrelated shipments');
+  assert.equal(await data('/single?id='+consignment),null,'the scheduled retry lease also applies to boxes from a manual consignment refresh');
 });
 
 test('physical delivery, sender advice and delivery attempts have independent meanings',()=>{

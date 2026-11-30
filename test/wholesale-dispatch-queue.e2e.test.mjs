@@ -97,7 +97,7 @@ async function shippingWorkspace(t, carrier) {
 }
 
 test("Staff and Admin share the destination and queue as an uncertain purchase is recovered and its label downloaded", async t => {
-  const record = { purchases: [], reads: [] };
+  const record = { purchases: [], reads: [], acceptedOrder: null };
   const { origin, api, db, open, customerId, adminCookie, staffCookie } = await shippingWorkspace(t, async req => {
     const url = new URL(req.url);
     assert.equal(url.hostname, "api.parcel.royalmail.com", "only the carrier fixture is reachable");
@@ -105,6 +105,11 @@ test("Staff and Admin share the destination and queue as an uncertain purchase i
       const { items: [item] } = await req.json();
       assert.deepEqual(record.reads, [], "new staff bookings do not depend on a carrier search");
       record.purchases.push(item);
+      record.acceptedOrder = {
+        orderReference: id, orderIdentifier: 8101, trackingNumber: tracking,
+        createdOn: new Date().toISOString(), printedOn: new Date().toISOString(),
+        recipient: item.recipient, packages: item.packages,
+      };
       // Royal Mail accepted the purchase, but the response never reached Strangers.
       return new WorkerResponse("temporary gateway error", { status: 502 });
     }
@@ -116,9 +121,7 @@ test("Staff and Admin share the destination and queue as an uncertain purchase i
     }
     if (url.pathname === "/api/v1/orders/8101") assert.equal(record.purchases.length, 1);
     else assert.equal(decodeURIComponent(url.pathname), '/api/v1/orders/"' + id + '"');
-    return WorkerResponse.json(record.purchases.length ? [{
-      orderReference: id, orderIdentifier: 8101, trackingNumber: tracking, printedOn: "2026-11-26T10:00:00Z",
-    }] : []);
+    return WorkerResponse.json(record.acceptedOrder ? [record.acceptedOrder] : []);
   });
   const staff = await open("/orders#dispatch", staffCookie, { viewport: {width: 375, height: 812}, hasTouch: true, isMobile: true });
   const admin = await open("/admin#wholesale/royal-mail", adminCookie, { viewport: {width: 1280, height: 800} });

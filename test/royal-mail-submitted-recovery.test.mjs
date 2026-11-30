@@ -39,7 +39,7 @@ function fixture(direct, list, numeric, orderDate = placed) {
     assert.equal(url.search, '');
     return numeric(url.pathname.split('/').at(-1).split(';').map(Number));
   }
-  return { calls, run: () => findSubmittedRoyalMailOrder(key, ref, sent, orderDate, fetcher) };
+  return { calls, run: parcel => findSubmittedRoyalMailOrder(key, ref, sent, orderDate, fetcher, parcel) };
 }
 
 test('an exact direct result is reused; access errors or a contradictory direct reply cannot broaden the search', async () => {
@@ -95,6 +95,18 @@ test('incomplete or conflicting scoped results never establish a booking', async
   }
   const missing = fixture(refusal, () => Response.json({orders: []}), () => Response.json([]));
   assert.equal(await missing.run(), null);
+});
+
+test('a numeric lookup cannot replace the creation time of an earlier same-reference list match', async () => {
+  const parcel = { address: '10 Example Lane, Norwich', postcode: 'NR1 2AB', weights: [550] };
+  const createdOn = '2026-11-22T10:00:00Z';
+  const result = fixture(refusal, () => Response.json({orders: [{...label, createdOn}]}),
+    () => Response.json([{...label, createdOn: '2026-11-22T12:07:00Z'}]));
+  await assert.rejects(result.run(parcel), { code: 'royal_mail_invalid_response' });
+  const incomplete = fixture(refusal, () => Response.json({orders: [item(103, null, { createdOn })]}),
+    () => Response.json([label]));
+  const verified = await incomplete.run(parcel);
+  assert.deepEqual(verified.bookingEvidence, { parcel: 'incomplete', createdAt: Date.parse(createdOn) });
 });
 
 test('use bounded separate date ranges for an old order, compare all matching identities and retain an incomplete hold', async () => {

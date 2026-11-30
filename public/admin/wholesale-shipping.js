@@ -34,6 +34,12 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
     }
     const bookingBody = () => ({ifVersion:row.version, recipient:recipientForLabel(), weightGrams:Number(draft.weightGrams),
       bookingVersion:shipping.bookingVersion, bookingService:shipping.bookingService, ...(billing ? {billing:{...billing}} : {})});
+    function dispatchManually(multiple) {
+      cleanup();
+      const tracking = multiple ? "" : bookedTrackingUrl(shipping.shipment) || row.trackingUrl || "";
+      return dispatchOrder(row, tracking, () => royalMailShipping(row, returnToOrder, backLabel, null, hasDraft),
+        false, multiple ? "boxes" : true);
+    }
     function openBoxes() {
       cleanup();
       openSheet(html`<section class="w-sheet w-editor">${editorHead("Royal Mail shipping")}<div id="wRoyalMailBoxes" class="w-editor-body box-desk"></div></section>`);
@@ -44,6 +50,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
         onDone:()=>{ if (current()) return finishParcelPreparation(hasDraft); },
         changed:plan=>{if (plan.boxes.length || shipping.multiBox) changed=true;},
         dispatchOther:()=>{if(current())dispatchOrder(row,"",() => royalMailShipping(row,returnToOrder,backLabel,null,hasDraft),true);},
+        dispatchManual:()=>{if(current())return dispatchManually(true);},
         exit:async()=>{
           try {
             const result=await api("GET",path);
@@ -107,6 +114,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
       const recoveryOnly = lookupFailure === "unconfirmed";
       const canBook = shipping?.canCreate && !recorded && !recoveryOnly && !shipment?.orderId && !shipment?.reviewRequired;
       const canLink = !stale && !uncertain && shipping?.canLinkOrder === true && typeof shipping.linkOperation === "string" && !!shipping.linkOperation;
+      const replacementConnection = shipment?.replacementConnectionRequired === true;
       const unsentLookup = lookupFailure === "before_postage";
       const labelProblem = safeShipment && shipment?.state === "created" && shipment.orderId && shipment.problem;
       const resolutionVisible = !reviewing && !stale && !uncertain && (recovery || recoveryOnly || labelProblem || linkOpen || canLink && !canBook && !archived);
@@ -119,7 +127,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
       // or postage bought outside the website): an admin can mark it dispatched by hand (the owner's request, 30 Nov 2026).
       const waitingScan = ["unavailable", "overdue", "awaiting"].includes(shipping?.scanDispatch?.state);
       const canManual = !!shipping && !archived && !reviewing && !linkOpen && !uncertain && !stale && !completed && row.status === "Ready" &&
-        (!shipment && !shipping.multiBox || waitingScan && (shipping.multiBox || labelReady && safeShipment));
+        (shipping.multiBox ? preparation.canManuallyDispatchBoxes(shipping) : !shipment || waitingScan && labelReady && safeShipment);
       const status = scan ? scan.title : shipping?.multiBox ? `${shipping.boxesReadyForHandover || 0} of ${shipping.boxCount} labels downloaded` : uncertain ? "Check booking status" : recoveryStatus || failureStatus || (labelProblem ? "Label needs attention" : needsLabelReview ? "Label needs review" : reviewing && !recorded ? "Ready to request a label" : unsentLookup ? "Review parcel details" : stateText(shipment));
       const tone = scan ? (["review","overdue","unavailable"].includes(shipping.scanDispatch.state) ? "warn" : shipping.scanDispatch.state === "dispatched" ? "ok" : "") : failureStatus && !recoveryOnly ? "bad" : recoveryOnly || labelProblem || needsLabelReview || ["booking", "review"].includes(shipment?.state) || uncertain ? "warn" : labelReady ? "ok" : "";
       openSheet(html`<form id="wRoyalMailForm" class="w-sheet w-editor w-shipping-sheet">${editorHead("Royal Mail shipping")}<div class="w-editor-body"><div class="w-shipping-heading"><h3>${row.business || row.createdName}</h3><details class="w-shipping-order-ref"><summary>Order details</summary><p class="w-id">${row.id}</p>${row.reference ? html`<p>Reference ${row.reference}</p>` : ""}<p>Order placed ${carrierDate(row.createdAt)}</p></details></div>
@@ -138,6 +146,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
           ${canLink && linkOpen ? html`<div class="w-recovery-entry"><h3>Link an existing booking</h3><p>${recovery || recoveryOnly ? "Compare the recipient, postcode and parcel weight before entering the matching Royal Mail order number." : "Use this if postage was already bought in Click & Drop. Enter the numeric Royal Mail order number from the matching booking. Submitting it reserves this wholesale order for linking and blocks another postage purchase."}</p>
             ${field("Royal Mail order number", html`<input id="wCarrierOrderNumber" value="${linkNumber}" inputmode="numeric" autocomplete="off" autocapitalize="off" spellcheck="false" maxlength="20" aria-describedby="wCarrierNumberHint">`)}
             <p id="wCarrierNumberHint" class="hint">Enter the digits from the order details. Tracking numbers and WS references belong to different fields.</p>
+            ${replacementConnection ? html`<p class="hint">In Click &amp; Drop, compare the recipient, delivery address and packed weight with the saved request.</p><label class="w-shipping-confirm"><input id="wReplacementConnection" type="checkbox"><span>I verified that the replacement key opens the original Click &amp; Drop account and that the parcel details and any named shipping account match.</span></label>` : ""}
             <div class="w-recovery-actions"><button type="button" class="btn soft" data-sheet="shipping-link-confirm">Check and link booking</button><button type="button" class="btn sm soft" data-sheet="shipping-link-cancel">Cancel</button></div>
             <p id="wLinkError" class="err" role="alert">${linkError}</p></div>` : ""}
         </section>` : ""}
@@ -183,7 +192,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
         `}
         ${canLink && !resolutionVisible && !reviewing ? html`<button type="button" class="btn sm soft" data-sheet="shipping-link-open">Link existing booking</button>` : ""}
         ${shipping && !shipping.multiBox && !shipment && !archived && !reviewing && !linkOpen && !uncertain && !stale && row.status === "Ready" ? html`<details class="w-shipping-snapshot"><summary>Other delivery options</summary><p>For a parcel collected by another carrier, record its tracking link.</p><button type="button" class="btn soft" data-sheet="shipping-other">Use another courier</button><p>Delivered by us or a local courier with no tracking? Mark it dispatched with nothing else to enter.</p><button type="button" class="btn soft" data-sheet="shipping-local">Local delivery (no tracking)</button><p>If postage was bought in Click &amp; Drop and the parcel has already gone, record its tracking link and mark it dispatched.</p><button type="button" class="btn soft" data-sheet="shipping-manual">Mark dispatched without a scan</button></details>` : ""}
-        ${canManual && shipment ? html`<details class="w-shipping-snapshot"><summary>Parcel gone but no Royal Mail scan?</summary><p>Dispatch normally waits for Royal Mail’s first scan. If the parcel has left the Roastery and the scan isn’t coming through, mark it dispatched by hand. The customer is emailed and invoicing follows as usual.</p><button type="button" class="btn soft" data-sheet="shipping-manual">Mark dispatched without a scan</button></details>` : ""}
+        ${canManual && (shipment || shipping.multiBox) ? html`<details class="w-shipping-snapshot"><summary>${shipping.multiBox ? "All boxes gone but scans are incomplete?" : "Parcel gone but no Royal Mail scan?"}</summary><p>${shipping.multiBox ? "Confirm only after every box has left the Roastery. The customer’s email uses each box’s saved tracking link." : "If the parcel has left the Roastery and the scan isn’t coming through, mark it dispatched by hand."} Invoicing follows as usual.</p><button type="button" class="btn soft" data-sheet="shipping-manual">Mark dispatched without a scan</button></details>` : ""}
         </div><footer class="w-editor-footer"><p id="wErr" class="err" role="alert">${error}</p><div class="row w-actions"><button type="button" class="btn soft" data-sheet="shipping-back">${backLabel}</button>${done ? html`<button type="button" class="btn" data-sheet="parcel-done">Done</button>` : downloadNext ? html`<button type="button" class="btn" data-sheet="shipping-label">${svg("dl")}Download label PDF</button>` : (uncertain || !archived && (recorded || !shipping || recoveryOnly && !stale && shipping.enabled)) ? html`<button type="button" class="btn soft" data-sheet="shipping-refresh">${refreshText}</button>` : stale ? html`<button type="button" class="btn" data-sheet="shipping-back">Reload latest order</button>` : canBook && !heavy && !locationReview && !linkOpen ? html`<button type="submit" class="btn" ${reviewing && performance.now() < reviewReadyAt ? raw("disabled") : ""}>${reviewing ? "Request Royal Mail label" : "Review label request"}</button>` : ""}</div></footer></form>`, async (action, element) => {
         const form = element.closest("form");
         if (!form || form.dataset.whBusy) return;
@@ -196,7 +205,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
           return;
         }
         if (action === "shipping-manual" && canManual) {
-          cleanup(); dispatchOrder(row, shipping.multiBox ? "" : trackingUrl || row.trackingUrl || "", () => royalMailShipping(row, returnToOrder, backLabel, null, hasDraft), false, true);
+          dispatchManually(shipping.multiBox);
           return;
         }
         if (action === "parcel-done" && done) { await finishParcelPreparation(hasDraft); return; }
@@ -267,10 +276,15 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
           if (!/^[1-9][0-9]{0,15}$/.test(orderNumber) || !Number.isSafeInteger(Number(orderNumber))) {
             errorBox.textContent = "Enter the positive numeric order number shown in Click & Drop."; input.focus(); return;
           }
+          const replacement = form.querySelector("#wReplacementConnection");
+          if (replacement && !replacement.checked) {
+            errorBox.textContent = "Confirm that the replacement connection opens the original Click & Drop account and the parcel details match."; replacement.focus(); return;
+          }
           await saveForm(form, async () => {
             errorBox.textContent = "";
             try {
-              const result = await api("POST", path + "/link-order", { ifVersion: shipping.orderVersion, bookingVersion: shipping.bookingVersion, operation: shipping.linkOperation, orderNumber });
+              const result = await api("POST", path + "/link-order", { ifVersion: shipping.orderVersion, bookingVersion: shipping.bookingVersion,
+                operation: shipping.linkOperation, orderNumber, ...(replacement ? {confirmReplacementConnection:true} : {}) });
               if (session !== getPackingSession() || !form.isConnected) return;
               if (result?.orderVersion !== row.version || Number(result.shipment?.orderId) !== Number(orderNumber) || !result.shipment?.reviewRequired) throw new Error("The match could not be confirmed. Reopen the order to check the linked shipment.");
               receive(result); changed = true; draw(); toast("Existing Royal Mail booking linked. Check its details before using the label.");

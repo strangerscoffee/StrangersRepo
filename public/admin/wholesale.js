@@ -411,9 +411,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
       closeSheet();
       if (!active()) return;
       await list.refresh();
-      host.querySelector('[data-issue-key="' + CSS.escape(entry.id + ":" + (entry.box || 0)) + '"]')?.focus({preventScroll:true});
+      host.querySelector('[data-issue-key="' + CSS.escape(window.SCRoyalMailAttention.keyFor(entry)) + '"]')?.focus({preventScroll:true});
     };
-    await royalMailShipping(order,back,"Back to delivery issues",entry.box);
+    await royalMailShipping(order,back,"Back to delivery issues",entry.isConsignment ? "all" : entry.box);
   }
   async function openLabelRequest(entry) {
     const host = labelsHost, session = packingSession, library = labelsLibrary;
@@ -435,7 +435,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
         const button = host.querySelector(`[data-request-id="${CSS.escape(entry.id)}"]`);
         (button || host.querySelector('.lp-outstanding:not([hidden]) summary') || host.querySelector('input[type=search]'))?.focus({preventScroll:true});
       }
-    }, "Back to labels", entry.boxNumber);
+    }, "Back to labels", entry.isConsignment ? "all" : entry.boxNumber);
   }
 
   async function openDispatchTask(entry) {
@@ -1164,12 +1164,13 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
     }
     return shippingSheet(row, returnToOrder, backLabel, targetBox, hasDraft);
   }
-  // `manual`: "Mark dispatched without a scan" (the owner's request, 30 Nov 2026), for a Royal Mail parcel that has gone
-  // but whose scan can't confirm it (tracking unavailable, or postage bought outside the website). Admin only.
+  // Admin can confirm dispatch without a scan. For "boxes", use the verified parcel records on the server
+  // instead of accepting one tracking link for the whole order.
   // `local`: "Local delivery (no tracking)" (the owner's request, 30 Nov 2026), for our own or a local courier's
   // delivery with no tracking link: nothing to enter, the shipped email goes without a link and invoicing follows.
   function dispatchOrder(row, restoredTracking, returnToShipping = null, otherCourier = false, manual = false, local = false) {
     const collection = row.delivery === "Roastery collection", session = packingSession;
+    const manualBoxes = manual === "boxes";
     const confirmation = collection ? "Confirm collection" : manual ? "Mark dispatched" : "Confirm dispatch";
     let cleanup = () => {};
     const back = () => {
@@ -1181,7 +1182,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
       <div class="w-editor-body"><div class="w-order-heading"><h3>${row.business || row.createdName}</h3>${pill(row.status)}</div>
       <p class="w-id">${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} · ${row.id}</p>
       <div class="w-preview-destination"><b>${row.delivery}</b>${row.locationSnapshot?.name ? html`<span>${row.locationSnapshot.name}</span>` : ""}${!collection && row.locationSnapshot?.address ? html`<span>${[row.locationSnapshot.address,row.locationSnapshot.postcode].filter(Boolean).join(", ")}</span>` : ""}</div>
-      ${collection ? html`<p class="hint">Confirm once the customer has collected their order.</p>` : local ? html`<p class="hint">Confirm once the order has been delivered or has left with the driver. There’s no tracking link: the customer’s shipped email goes without one.</p>` : html`
+      ${collection ? html`<p class="hint">Confirm once the customer has collected their order.</p>` : local ? html`<p class="hint">Confirm once the order has been delivered or has left with the driver. There’s no tracking link: the customer’s shipped email goes without one.</p>` : manualBoxes ? html`
+        <p class="hint">Confirm after every box has left the Roastery. The customer’s dispatch email uses the tracking links saved for each box.</p>
+        <label class="w-shipping-confirm"><input type="checkbox" id="wManualConfirm"> I’ve checked every box has left the Roastery</label>` : html`
         ${field(otherCourier ? "Courier tracking link" : "Tracking link (optional)",html`<input id="wDispatchTracking" type="url" maxlength="2000" inputmode="url" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="https://" value="${restoredTracking ?? row.trackingUrl ?? ""}" ${otherCourier ? raw("required") : ""}>`)}
         <p class="hint">${otherCourier ? "Enter the other courier’s tracking link after it collects the parcel." : manual ? "Use this only when the parcel has left the Roastery and Royal Mail’s scan can’t confirm it. The tracking link goes in the customer’s email." : "Confirm when this delivery leaves the roastery."}</p>
         ${manual ? html`<label class="w-shipping-confirm"><input type="checkbox" id="wManualConfirm"> I’ve checked this parcel has left the Roastery</label>` : ""}`}
@@ -1203,9 +1206,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
         return;
       }
       if (action !== "submit" || form.querySelector("#wDispatchConfirmControls").disabled || quickBusy.has(row.id)) return;
-      const tracking = local ? "" : form.querySelector("#wDispatchTracking")?.value.trim() || "";
+      const tracking = local || manualBoxes ? "" : form.querySelector("#wDispatchTracking")?.value.trim() || "";
       if (manual && !form.querySelector("#wManualConfirm")?.checked) {
-        form.querySelector("#wErr").textContent = "Tick to confirm the parcel has left the Roastery.";
+        form.querySelector("#wErr").textContent = manualBoxes ? "Tick to confirm every box has left the Roastery." : "Tick to confirm the parcel has left the Roastery.";
         form.querySelector("#wManualConfirm")?.focus(); return;
       }
       if (!validTrackingUrl(tracking) || otherCourier && (!tracking || preparation.isRoyalMailTrackingHost(new URL(tracking).hostname))) {

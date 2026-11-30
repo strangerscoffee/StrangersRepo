@@ -42,8 +42,13 @@ async function fixture(pdf, calls) {
       const match = /^\/api\/v1\/orders\/(\d+)(\/label)?$/.exec(url.pathname);
       assert.ok(match, "unexpected carrier path " + url.pathname);
       const providerId = Number(match[1]), index = providerId - 8000;
-      assert.ok(Number.isSafeInteger(index) && index >= 0 && (index < 105 || index === 161 || index === 162), "unexpected saved booking");
+      assert.ok(Number.isSafeInteger(index) && index >= 0 && (index < 105 || index === 161 || index === 162 || index === 163), "unexpected saved booking");
       if (match[2]) return new WorkerResponse(pdf, { headers: { "Content-Type": "application/pdf" } });
+      if (index === 163) return WorkerResponse.json([{
+        orderReference: reference(163) + "-C2", orderIdentifier: providerId,
+        packages: [164,165].map((piece, i) => ({packageNumber: i + 1, trackingNumber: tracking(piece)})),
+        printedOn: "2026-11-24T08:30:00Z",
+      }]);
       return WorkerResponse.json([{ orderReference: index > 160 ? reference(160) + "-B" + (index - 160) : reference(index), orderIdentifier: providerId,
         trackingNumber: tracking(index), printedOn: "2026-11-24T08:30:00Z" }]);
     } } },
@@ -274,6 +279,51 @@ test("Admin labels supports desktop search and reprints, then a mobile sheet wit
   assert.equal((await downloadBox).suggestedFilename(),"Royal-Mail-"+group+"-B2.pdf");
   assert.ok(await downloadedAt(group+"-B2"));
   assert.equal(await downloadedAt(group+"-B1"),null,"the sibling label stays ready to print");
+
+  await dialog.getByRole("button",{name:"Close label preview"}).click();
+  const combined = reference(163), pendingCombined = reference(164);
+  const combinedBusiness = "Combined fixture café";
+  const combinedFingerprint = createHash("sha256").update(JSON.stringify([customerId,null,combinedBusiness,"Delivery",null,null,null,2000,[]])).digest("base64");
+  const parcellated = id => [
+    db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,?)")
+      .bind(id,JSON.stringify({customerId,business:combinedBusiness,delivery:"Delivery",status:"Ready",preview:false,
+        reference:id === combined ? "PRINT-CONSIGNMENT" : "PENDING-CONSIGNMENT",grams:2000,pence:7200,packs:2,lines:[],createdAt:now}),now),
+    db.prepare("INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint,contents) VALUES(?,?,?,?,?)")
+      .bind(id,"combined","[1250,1250]",combinedFingerprint,boxContents),
+  ];
+  const connection = createHash("sha256").update("fixture-key").digest("base64");
+  await db.batch([
+    ...parcellated(combined), ...parcellated(pendingCombined),
+    db.prepare(`INSERT INTO wholesale_royal_mail_shipments
+      (order_id,state,operation,order_version,provider_id,tracking_number,weight_grams,requested_at,updated_at,shipping_fingerprint,booking_connection,package_weights,package_numbers)
+      VALUES(?,'labelled','combined-label',1,8163,?,2500,?,?,?,?,'[1250,1250]',?)`)
+      .bind(combined+"-C2",tracking(164),now,now,combinedFingerprint,connection,JSON.stringify([tracking(164),tracking(165)])),
+    db.prepare(`INSERT INTO wholesale_royal_mail_shipments
+      (order_id,state,operation,order_version,weight_grams,requested_at,updated_at,shipping_fingerprint,package_weights)
+      VALUES(?,'review','pending-consignment',1,2500,?,?,?,'[1250,1250]')`)
+      .bind(pendingCombined+"-C2",now,now,combinedFingerprint),
+  ]);
+  await phone.getByRole("searchbox").fill(tracking(165));
+  const combinedRow = phone.locator('.lp-row[data-preview="'+combined+'-C2"]');
+  await combinedRow.getByText(/Consignment · 2 boxes/).waitFor();
+  const combinedUrl = "/api/admin/wholesale/orders/"+combined+"/shipping/boxes/all/label";
+  const previewCombined = phone.waitForResponse(r=>new URL(r.url()).pathname===combinedUrl && new URL(r.url()).searchParams.get("preview")==="1");
+  await combinedRow.click();
+  assert.equal((await previewCombined).status(),200);
+  await waitForLabel(phone,"dialog.lp-sheet");
+  assert.equal(await downloadedAt(combined+"-C2"),null);
+  const downloadCombined = phone.waitForEvent("download");
+  await dialog.getByRole("button",{name:"Download PDF"}).click();
+  assert.equal((await downloadCombined).suggestedFilename(),"Royal-Mail-"+combined+"-C2.pdf");
+  assert.ok(await downloadedAt(combined+"-C2"));
+  await dialog.getByRole("button",{name:"Close label preview"}).click();
+  await phone.getByRole("searchbox").fill("PENDING-CONSIGNMENT");
+  const combinedRequest = phone.locator('[data-request-id="'+pendingCombined+'-C2"]');
+  await combinedRequest.getByText(/Consignment · 2 boxes/).waitFor();
+  await combinedRequest.click();
+  const combinedCard = phone.locator('.box-card[data-box-number="all"]');
+  await combinedCard.getByText("All 2 boxes · one Parcelforce consignment",{exact:true}).waitFor();
+  assert.equal(await combinedCard.evaluate(card=>card===document.activeElement),true,"The pending request opens its own consignment card.");
   assert.ok(carrier.every(c => c.method === "GET"), "no reprint, download, or preview made a postage purchase");
   assert.deepEqual(errors, []);
 });
