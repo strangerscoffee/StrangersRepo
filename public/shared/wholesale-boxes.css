@@ -37,6 +37,7 @@
 .box-allocation-summary dl>div { grid-template-columns: minmax(0,1fr) auto; font-size: .86rem; }
 .box-allocation-summary [data-state=complete] { color: var(--ok); }
 .box-allocation-summary [data-state=over] { color: var(--warn); }
+.box-weight-note{display:block;margin-top:.35rem}.box-weight-note[data-state=over]{color:var(--warn);font-weight:600}
 .box-allocation-summary .box-packed-total { margin-top: .3rem; font-size: .85rem; font-variant-numeric: tabular-nums; }
 .box-content-list { display: grid; gap: .2rem; font-size: .92rem; }
 .box-add-rest{justify-self:start;align-self:flex-start}

@@ -330,6 +330,24 @@ test("an order over 30 kg offers a box plan in admin and on the staff packing de
   assert.equal(await dialog.locator('[data-box-allocation="1:0"]').inputValue(), String(total - 1));
   assert.equal(await dialog.getByRole("button", { name: "Put the remaining bags in box 1" }).isDisabled(), true);
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.boxWeight), "2");
+  // Each box's weight fills in from its bags (coffee, 15 g overfill, 40 g per empty 1 kg bag, 500 g box) until typed over.
+  const weight = n => dialog.locator('[data-box-weight="' + n + '"]');
+  assert.equal(await weight(2).inputValue(), "1555");
+  assert.equal(await weight(1).inputValue(), String((total - 1) * 1055 + 500));
+  assert.match(await dialog.locator('[data-box-weight-note="1"]').innerText(), /Over 30 kg/);
+  await first.fill(String(total - 3));
+  assert.equal(await weight(1).inputValue(), String((total - 3) * 1055 + 500));
+  await dialog.locator('[data-box-allocation="2:0"]').fill("3");
+  assert.equal(await weight(2).inputValue(), String(3 * 1055 + 500));
+  await weight(2).fill("3700");
+  await dialog.locator('[data-box-allocation="2:0"]').fill("3");
+  assert.equal(await weight(2).inputValue(), "3700");
+  assert.match(await dialog.locator('[data-box-weight-note="2"]').innerText(), /Estimate 3,665 g/);
+  await weight(2).fill("");
+  await weight(2).blur();
+  assert.equal(await weight(2).inputValue(), "3665");
+  await dialog.locator('[data-box-weight="1"]').scrollIntoViewIfNeeded();
+  await page.screenshot({ path: `${process.env.SHOT_DIR || "/tmp"}/royal-mail-box-estimates-desktop.png` });
 
   const admin = await browser.newContext({ viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true, colorScheme: "dark" });
   t.after(() => admin.close());
@@ -341,6 +359,9 @@ test("an order over 30 kg offers a box plan in admin and on the staff packing de
   await ap.getByRole("button", { name: "Pack in multiple boxes" }).click();
   await ap.getByLabel("Box 1 packed weight (g)", { exact: true }).waitFor();
   assert.equal(await ap.getByRole("button", { name: "Request Royal Mail label", exact: true }).count(), 0);
+  await ap.locator('[data-box-allocation="1:0"]').fill("20");
+  await ap.getByRole("button", { name: "Put the remaining bags in box 2" }).click();
+  assert.equal(await ap.locator('[data-box-weight="1"]').inputValue(), String(20 * 1055 + 500));
   await ap.screenshot({ path: `${process.env.SHOT_DIR || "/tmp"}/royal-mail-over-30kg-ipad-dark.png` });
 });
 

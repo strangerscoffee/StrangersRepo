@@ -79,6 +79,17 @@ const PARCEL_LIMIT_GRAMS=30000;
 const tooHeavyForOneParcel=row=>packedEstimate(row)>PARCEL_LIMIT_GRAMS;
 const OVER_LIMIT_STEPS='This order needs several boxes. When it is ready to ship and bookings are enabled, use Pack in multiple boxes to assign the bags and enter each sealed weight. Each box can weigh up to 30 kg.';
 function parcelEstimate(row){return Math.min(PARCEL_LIMIT_GRAMS,packedEstimate(row));}
+// One box of a multi-box order, by the same figures: its bags (coffee, overfill, empty bag) plus a box and packing.
+// counts[j] is how many of lines[j] are in the box. Not capped, so a box over 30 kg shows as too heavy.
+function boxEstimate(lines,counts){
+  let bags=0,grams=0;
+  (Array.isArray(lines)?lines:[]).forEach((l,j)=>{
+    const qty=Number(counts?.[j]),each=Number(l?.grams);
+    if(!Number.isSafeInteger(qty)||qty<=0||!(each>0))return;
+    bags+=qty;grams+=qty*(each+OVERFILL_GRAMS+(BAG_GRAMS[l.pack]??(each>=1000?BAG_GRAMS.kilo:BAG_GRAMS.quarter)));
+  });
+  return bags?Math.round(grams+BOX_GRAMS):0;
+}
 function packedEstimate(row){
   const lines=Array.isArray(row?.lines)?row.lines:[];
   const coffee=lines.reduce((sum,l)=>sum+(Number(l.grams)||0)*(Number(l.quantity)||0),0)||Number(row?.grams)||0;
@@ -169,5 +180,5 @@ function royalMailScanStage(scan) {
 function isRoyalMailTrackingHost(hostname) {
   return typeof hostname === 'string' && /(?:^|\.)(?:royalmail\.(?:com|net)|parcelforce\.com)\.?$/i.test(hostname);
 }
-globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
+globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
 })();
