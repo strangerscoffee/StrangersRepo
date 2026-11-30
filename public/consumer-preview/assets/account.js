@@ -1,5 +1,5 @@
 import { orderImagePath } from './account-store.js';
-import { grindLabel, sizeNames } from './checkout.js';
+import { lineOptions } from './checkout.js';
 import { escapeHtml as html } from './html.js';
 import { availability, products } from './products.js';
 import { money } from './store.js';
@@ -79,10 +79,6 @@ function hasVariant(product, line) {
   return product && product.available !== false && Object.hasOwn(product.prices, line.size) && product.grinds.includes(line.grind);
 }
 
-function lineVariantLabel(line) {
-  return [sizeNames[line.size] ?? line.size, grindLabel(line.grind)].filter(Boolean).join(' · ');
-}
-
 function reorderOptions(lines) {
   const unavailable = lines.filter(line => !hasVariant(currentProduct(line.id), line));
   return {
@@ -139,7 +135,7 @@ function orderMarkup(order, { latest, open, activityOpen }) {
             <h4>Items</h4>
             <ul class="account-order-lines">${lines.map(line => `<li>
               <img src="${html(orderImagePath(line.product.image) || fallbackImage)}" data-product-image="${html(line.id)}" alt="" width="48" height="48" loading="lazy">
-              <div><strong>${html(line.product.name)}</strong><small>${html(lineVariantLabel(line))} · Qty ${html(line.qty)}</small></div>
+              <div><strong>${html(line.product.name)}</strong><small>${html(lineOptions(line))} · Qty ${html(line.qty)}</small></div>
               <span>${money(line.unitPrice * line.qty)}</span>
             </li>`).join('')}</ul>
           </section>
@@ -151,7 +147,7 @@ function orderMarkup(order, { latest, open, activityOpen }) {
         ${orderActivity(order, status, activityOpen)}
         ${unavailable.length ? `<div class="account-reorder-options">
           <h4>Some items are unavailable</h4>
-          <ul>${unavailable.map(({ line, similar }) => `<li><span>${html(line.product.name)} · ${html(lineVariantLabel(line))}</span>
+          <ul>${unavailable.map(({ line, similar }) => `<li><span>${html(line.product.name)} · ${html(lineOptions(line))}</span>
             ${similar ? `<button type="button" class="text-button" data-product="${html(similar.id)}">Try ${html(similar.name)}</button>` : '<a class="text-button" href="/coffee/">Browse coffees</a>'}</li>`).join('')}</ul>
         </div>` : ''}
         <div class="account-order-actions">
@@ -179,31 +175,6 @@ export function ordersMarkup(orders, previous = new Map()) {
       <ul class="account-order-list">${history.map(order => orderMarkup(order, { latest: false, ...previous.get(order.reference) })).join('')}</ul>
     </section>` : ''}
   </div>`;
-}
-
-function downloadReceipt(order) {
-  const { reference, createdAt, method, lines, pricing } = order;
-  if (!orderReference.test(reference)) return;
-  const shippingLabel = method === 'collection' ? 'Collection' : deliveryServiceLabel(order.deliveryService) || 'Delivery';
-  const content = `<!doctype html><html lang="en-GB"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Strangers Coffee receipt ${html(reference)}</title>
-    <style>body{font:16px/1.5 system-ui,sans-serif;color:#17372c;max-width:44rem;margin:3rem auto;padding:0 1.2rem}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.6rem .25rem;border-bottom:1px solid #cbd4c1}th:last-child,td:last-child{text-align:right}dt,dd{display:inline;margin:0 .5rem 0 0}dd:after{content:'';display:block}</style>
-    <main><h1>Strangers Coffee</h1><h2>${isTestOrder(order) ? 'Test order receipt' : 'Order receipt'} ${html(reference)}</h2>
-    <p>${dateMarkup(createdAt)} · ${method === 'collection' ? 'Collection' : 'UK delivery'}</p>
-    ${isTestOrder(order) ? '<p>No payment was taken for this test order.</p>' : ''}
-    <table><thead><tr><th scope="col">Coffee</th><th scope="col">Bags</th><th scope="col">Amount</th></tr></thead><tbody>
-    ${lines.map(line => `<tr><td>${html(line.product.name)}<br>${html(lineVariantLabel(line))}</td><td>${html(line.qty)}</td><td>${money(line.unitPrice * line.qty)}</td></tr>`).join('')}</tbody></table>
-    <dl><div><dt>Subtotal</dt><dd>${money(pricing.subtotal)}</dd></div>
-    <div><dt>${html(shippingLabel)}</dt><dd>${money(pricing.shipping)}</dd></div>
-    <div><dt><strong>Total</strong></dt><dd><strong>${money(pricing.total)}</strong></dd></div></dl></main></html>`;
-  const href = URL.createObjectURL(new Blob([content], { type: 'text/html;charset=utf-8' }));
-  const link = document.createElement('a');
-  link.href = href;
-  link.download = `strangers-receipt-${reference}.html`;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  setTimeout(() => URL.revokeObjectURL(href), 1500);
 }
 
 async function accountRequest(options = {}) {
@@ -363,6 +334,19 @@ export function setupAccount(root, reorder) {
   let saving = false;
   let authPending = false;
   let authMode = null;
+  let receiptDownload;
+  let receiptPreparation;
+
+  function prepareReceipts() {
+    receiptPreparation ??= import('./receipt.js')
+      .then(module => module.prepareReceiptDownload())
+      .then(download => { receiptDownload = download; })
+      .catch(error => {
+        receiptPreparation = null;
+        throw error;
+      });
+    return receiptPreparation;
+  }
 
   function setAuthLinks(modes) {
     authLinks.replaceChildren(...modes.map(mode => {
@@ -517,6 +501,7 @@ export function setupAccount(root, reorder) {
     access.hidden = true;
     dashboard.hidden = false;
     session.hidden = false;
+    if (currentOrders.length) void prepareReceipts().catch(() => {});
   }
 
   async function refreshOrders() {
@@ -662,13 +647,35 @@ export function setupAccount(root, reorder) {
     image.src = current && image.getAttribute('src') !== current ? current : fallbackImage;
   }, true);
 
-  orderHistory.addEventListener('click', event => {
+  orderHistory.addEventListener('click', async event => {
     const button = event.target.closest('[data-account-reorder], [data-account-receipt]');
     if (!button || !accountVisible) return;
     const receipt = button.dataset.accountReceipt;
     const order = currentOrders.find(record => record.reference === (receipt ?? button.dataset.accountReorder));
     if (!order) return;
-    if (receipt) return downloadReceipt(order);
+    if (receipt) {
+      const sequence = loadSequence;
+      const notice = button.closest('.account-order-body').querySelector('.account-notice');
+      button.disabled = true;
+      try {
+        if (!receiptDownload) {
+          notice.textContent = 'Preparing your receipt…';
+          await prepareReceipts();
+        }
+        if (!accountVisible || sequence !== loadSequence) return;
+        notice.textContent = '';
+        receiptDownload(order, {
+          date: dateMarkup(order.createdAt),
+          test: isTestOrder(order),
+          shippingLabel: order.method === 'collection' ? 'Collection' : deliveryServiceLabel(order.deliveryService) || 'Delivery',
+        });
+      } catch {
+        if (accountVisible && sequence === loadSequence) notice.textContent = 'Your receipt couldn’t be downloaded. Try again.';
+      } finally {
+        button.disabled = false;
+      }
+      return;
+    }
     const lines = order.lines.filter(line => hasVariant(currentProduct(line.id), line));
     const added = reorder({ ...order, lines }, button);
     button.closest('.account-order-body').querySelector('.account-notice').textContent =
