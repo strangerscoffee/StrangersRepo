@@ -14,6 +14,45 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await server?.stop(); });
 
+test('the mobile menu puts shopping first and keeps the finder and page links accessible', async () => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 330 }, hasTouch: true, reducedMotion: 'reduce' });
+  try {
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    const page = await context.newPage();
+    await page.goto(server.base + '/');
+    const toggle = page.getByRole('button', { name: 'Menu', exact: true });
+    const menu = page.getByRole('navigation', { name: 'Mobile navigation' });
+    await toggle.press('Enter');
+    assert.deepEqual(await menu.locator('a, button').allTextContents(), [
+      'Online shop', 'Find my coffee', 'Locations', 'Brew guides', 'About', 'My account',
+    ]);
+    await page.keyboard.press('Tab');
+    assert.equal(await menu.getByRole('link', { name: 'Online shop' }).evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press('Tab');
+    const finder = menu.getByRole('button', { name: 'Find my coffee' });
+    assert.equal(await finder.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Find my coffee' });
+    await dialog.waitFor();
+    await menu.waitFor({ state: 'hidden' });
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+    assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
+
+    await toggle.click();
+    const account = menu.getByRole('link', { name: 'My account' });
+    await account.scrollIntoViewIfNeeded();
+    assert.ok(await account.evaluate(node => node.getBoundingClientRect().bottom <= innerHeight));
+    await menu.getByRole('link', { name: 'Brew guides' }).click();
+    await page.waitForURL('**/brewguides/');
+    await toggle.click();
+    assert.equal(await menu.getByRole('link', { name: 'Brew guides' }).getAttribute('aria-current'), 'page');
+    await page.keyboard.press('Escape');
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(await toggle.evaluate(node => node === document.activeElement), true);
+  } finally { await context.close(); }
+});
+
 test('retail stock loads only when needed and cart edits preserve changes from a stale view', { timeout: 60000 }, async () => {
   const context = await browser.newContext();
   try {

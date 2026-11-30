@@ -22,7 +22,7 @@
 <header class="site-header">
   <div class="container nav-inner">
     <a class="brand" href="/" aria-label="Strangers Coffee home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop">Online shop</a><a href="/location/" data-menu-link="locations">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
@@ -37,7 +37,14 @@
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
-    <div class="container mobile-links"><a href="/coffee/">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a><a href="/account/">My account</a><button class="text-button" type="button" data-find>Find my coffee</button></div>
+    <div class="container mobile-links">
+      <a href="/coffee/" data-menu-link="shop">Online shop</a>
+      <button class="text-button" type="button" data-find>Find my coffee</button>
+      <a href="/location/" data-menu-link="locations">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides">Brew guides</a>
+      <a href="/about/" data-menu-link="about">About</a>
+      <a href="/account/" data-menu-link="account">My account</a>
+    </div>
   </nav>
 </header>
 <main id="main" class="container retail-checkout-page">

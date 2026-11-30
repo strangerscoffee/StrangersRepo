@@ -354,18 +354,85 @@ progress::-moz-progress-bar{background:#416c37}
   .site-header .brand img{height:32px;max-width:80px}
   .desktop-nav{display:none}
   .menu-button{display:inline-grid;place-items:center;width:44px;padding:0}
+  .menu-button[aria-expanded=true]{background:#e6ebd9}
   .menu-icon{width:18px;height:12px;position:relative}
   .menu-icon::before,.menu-icon::after{content:"";position:absolute;width:100%;left:0;height:1.5px;background:currentColor;transition:transform .22s var(--ease),top .22s var(--ease)}
   .menu-icon::before{top:2px}.menu-icon::after{top:9px}
   .menu-button[aria-expanded=true] .menu-icon::before{top:5px;transform:rotate(45deg)}
   .menu-button[aria-expanded=true] .menu-icon::after{top:5px;transform:rotate(-45deg)}
-  .mobile-menu{display:block;overflow:hidden;background:var(--paper);position:absolute;inset:100% 0 auto;border-bottom:1px solid var(--border);box-shadow:0 8px 23px #132d241a;animation:nav-in .25s var(--ease) both}
+  .mobile-menu {
+    display: block;
+    position: absolute;
+    inset: 100% 0 auto;
+    max-block-size: calc(100dvh - 100px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--paper);
+    border-bottom: 1px solid var(--border);
+    box-shadow: 0 12px 24px #132d2424;
+    animation: nav-in .25s var(--ease) both;
+  }
   .mobile-menu.is-closing{animation:nav-out .19s var(--ease) both}
   @keyframes nav-in{from{opacity:0;transform:translateY(-8px)}}
   @keyframes nav-out{to{opacity:0;transform:translateY(-8px)}}
-  .mobile-links{display:grid;padding-block:5px 13px}
-  .mobile-links > *{display:flex;align-items:center;justify-content:flex-start;min-height:46px;text-decoration:none;font-weight:660;border-bottom:1px solid var(--border)}
-  .mobile-links > :last-child{border-bottom:0}
+  .mobile-links {
+    display: grid;
+    max-width: 38rem;
+    padding-block: 12px 13px;
+  }
+  .mobile-links > :is(a, button) {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 14px;
+    min-height: 46px;
+    padding: 8px 13px;
+    font-size: 1rem;
+    font-weight: 630;
+    line-height: 1.3;
+    overflow-wrap: anywhere;
+    text-align: start;
+    text-decoration: none;
+  }
+  .mobile-links > :is(a, button)::after {
+    content: "";
+    flex: none;
+    inline-size: 7px;
+    block-size: 7px;
+    margin-inline-end: 3px;
+    border-block-start: 1.5px solid currentColor;
+    border-inline-end: 1.5px solid currentColor;
+    transform: rotate(45deg);
+    opacity: .72;
+  }
+  .mobile-links > [data-menu-link="shop"] {
+    min-height: 52px;
+    margin-block-end: 7px;
+    border-radius: 12px;
+    background: var(--forest);
+    color: var(--base);
+    font-size: 1.08rem;
+    font-weight: 700;
+  }
+  .mobile-links > [data-menu-link="shop"]:hover{background:var(--spruce)}
+  .mobile-links > [data-find] {
+    margin-block-end: 9px;
+    border-radius: 12px;
+    background: #e6ebd9;
+    color: var(--forest);
+    font-weight: 680;
+  }
+  .mobile-links > [data-find]:hover{background:#dce5c9}
+  .mobile-links > a + a{border-top:1px solid var(--border)}
+  .mobile-links > [data-menu-link="account"] {
+    color: var(--soft);
+    font-size: .91rem;
+  }
+  .mobile-links > a[aria-current="page"],
+  .mobile-links > a:hover:not([data-menu-link="shop"]) {
+    text-decoration: underline;
+    text-underline-offset: .24em;
+  }
 }
 @media(max-width:710px){
   .hero{grid-template-columns:1fr}
