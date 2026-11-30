@@ -105,7 +105,7 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
     deliveryNotes: location.deliveryNotes, paymentTerms: paymentTermsFor(customer), locationId: location.id, locationSnapshot: { ...location },
   };
   // A new run starts clean: no emails sent yet, not on a (possibly cleared) tab, no changes, no tracking or notes.
-  const now = Date.now(), { nextRunId, amendedAt, amendedBy, amendedByCustomer, originalLines, repeatLines, packedLines, skipped, trackingUrl, note, dispatchEmailedAt, dispatchedAt, dispatchSource, lastCarrierDispatchAt, standingIssue, standingRetryAt, tab, tabClearedId, freeDelivery, ...base } = strip(saved);
+  const now = Date.now(), { nextRunId, amendedAt, amendedBy, amendedByCustomer, originalLines, repeatLines, packedLines, skipped, trackingUrl, note, dispatchEmailedAt, dispatchedAt, dispatchSource, manualDispatch, lastCarrierDispatchAt, standingIssue, standingRetryAt, tab, tabClearedId, freeDelivery, ...base } = strip(saved);
   const free = !!customer.freeDelivery && saved.delivery === "Delivery";
   const next = {
     ...base, ...fresh, status: "New", note: "", trackingUrl: "", createdAt: now, date: ukDay(now), requestKey: `standing:${id}`, lines,

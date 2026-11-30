@@ -79,6 +79,7 @@ interface Order {
   /** When it was last marked Dispatched (cleared if it's moved back): sorts the Dispatched list newest first. */
   dispatchedAt?: number;
   dispatchSource?: "royal_mail_scan";
+  manualDispatch?: { by: string; at: number };
   /** The latest consumed physical observation survives an explicit order reopening. */
   lastCarrierDispatchAt?: number;
   /** On the customer's open tab (src/wholesaleTabs.ts), and the cleared tab it went into. Staff/admin only. */
@@ -443,7 +444,7 @@ export async function updatePackingLine(env: Env, id: string, body: Record<strin
   return save(env, "order", savedId, { ...data, packedLines: next }, expected);
 }
 
-export async function updateOrderStatus(env: Env, id: string, body: Record<string, any>, actor: string, { allowRelink = false, customerOnly = false, allowSchedule = false, staffHandover = false, carrierScan = false, notify }: { allowRelink?: boolean; customerOnly?: boolean; allowSchedule?: boolean; staffHandover?: boolean; carrierScan?: boolean; notify?: { ctx?: ExecutionContext; ordersUrl: string } } = {}): Promise<Order & Versioned> {
+export async function updateOrderStatus(env: Env, id: string, body: Record<string, any>, actor: string, { allowRelink = false, customerOnly = false, allowSchedule = false, staffHandover = false, carrierScan = false, allowManualHandover = false, notify }: { allowRelink?: boolean; customerOnly?: boolean; allowSchedule?: boolean; staffHandover?: boolean; carrierScan?: boolean; allowManualHandover?: boolean; notify?: { ctx?: ExecutionContext; ordersUrl: string } } = {}): Promise<Order & Versioned> {
   const order = await get<Order>(env, "order", id);
   if (!order || order.deletedAt != null || (customerOnly && order.preview !== false)) throw new ApiError(404, "not_found", "Order not found.");
   if (!STATUSES.includes(body.status)) throw invalid("Choose a listed order status.");
@@ -473,15 +474,21 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
       order.preview !== false || !customerId || !isWholesaleDelivery(order.delivery))) {
     throw new ApiError(409, "royal_mail_handover_review", "Reload the dispatch queue and review this parcel before handover.");
   }
+  const manualHandover = body.manualHandover === true;
+  if (manualHandover && (!allowManualHandover || order.status !== "Ready" || body.status !== "Dispatched" || order.preview !== false ||
+      !customerId || !isWholesaleDelivery(order.delivery) || body.queueHandover === true)) {
+    throw new ApiError(409, "royal_mail_handover_review", "Only a Ready delivery order can be marked dispatched without a Royal Mail scan.");
+  }
   const suppliedTracking = body.trackingUrl === undefined ? order.trackingUrl || "" : trackingUrl(body.trackingUrl);
   const handover = carrierScan ? await resolveScannedHandover(env, order) : body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false &&
-    customerId && isWholesaleDelivery(order.delivery) ? await resolveWholesaleHandover(env, order, suppliedTracking, staffHandover, body.queueHandover === true) : null;
+    customerId && isWholesaleDelivery(order.delivery) ? await resolveWholesaleHandover(env, order, suppliedTracking, staffHandover, body.queueHandover === true, false, manualHandover) : null;
   const guard = handover?.guard;
   const data: Order = { ...current, ...(schedule || {}), status: body.status, customerId, note, trackingUrl: handover?.trackingUrl ?? suppliedTracking };
   if (data.status === "New" || data.status === "Cancelled") delete data.packedLines;
   if (data.status === "Dispatched") { if (order.status !== "Dispatched" || !data.dispatchedAt) data.dispatchedAt = handover?.custodyAt ?? Date.now();
     if (handover?.custodyAt) { data.dispatchSource = "royal_mail_scan"; data.lastCarrierDispatchAt = handover.custodyAt; }
-  } else { delete data.dispatchedAt; delete data.dispatchSource; }
+    if (manualHandover) { delete data.dispatchSource; data.manualDispatch = { by: actor, at: Date.now() }; }
+  } else { delete data.dispatchedAt; delete data.dispatchSource; delete data.manualDispatch; }
   for (const key of ["dispatchDate", "standing"] as const) if (data[key] === undefined) delete data[key];
   if (!data.standing) { delete data.standingIssue; delete data.standingRetryAt; }
   const emailKind = firstDispatch ? "dispatch" : firstReady ? "ready" : null;
@@ -517,7 +524,7 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     updated = { ...data, id, version: expected + 1, updatedAt: at };
   } else updated = await save(env, "order", id, data, expected);
   await audit(env, order.preview === false ? "wholesale_order_status" : "wholesale_preview_status", actor,
-    `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}.${emailQueued ? " Customer email queued." : ""}`);
+    `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}${manualHandover ? " without a Royal Mail scan" : ""}.${emailQueued ? " Customer email queued." : ""}`);
   if ((body.status === "Dispatched" || emailQueued && emailKind === "ready") && notify) {
     const key = (body.status === "Dispatched" ? "dispatch:" : "ready:") + id;
     const delivery = wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key }, () => deliverDispatchEmails(env, key)).catch(() => {});
@@ -689,7 +696,7 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     return json({ order: visibleOrder(saved as Order & Versioned, true) });
   }
   if (orderMatch && req.method === "PATCH") {
-    const updated = await updateOrderStatus(env, orderMatch[1], body, user.name, { allowRelink: true, allowSchedule: true, notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) } });
+    const updated = await updateOrderStatus(env, orderMatch[1], body, user.name, { allowRelink: true, allowSchedule: true, allowManualHandover: true, notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) } });
     return json({ order: visibleOrder(updated, true) });
   }
   throw new ApiError(404, "not_found", "Unknown wholesale management route.");

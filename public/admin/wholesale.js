@@ -1155,22 +1155,25 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
     }
     return shippingSheet(row, returnToOrder, backLabel, targetBox, hasDraft);
   }
-  function dispatchOrder(row, restoredTracking, returnToShipping = null, otherCourier = false) {
+  // `manual`: "Mark dispatched without a scan" (the owner's request, 30 Nov 2026), for a Royal Mail parcel that has gone
+  // but whose scan can't confirm it (tracking unavailable, or postage bought outside the website). Admin only.
+  function dispatchOrder(row, restoredTracking, returnToShipping = null, otherCourier = false, manual = false) {
     const collection = row.delivery === "Roastery collection", session = packingSession;
-    const confirmation = collection ? "Confirm collection" : "Confirm dispatch";
+    const confirmation = collection ? "Confirm collection" : manual ? "Mark dispatched" : "Confirm dispatch";
     let cleanup = () => {};
     const back = () => {
       cleanup();
       if (returnToShipping) return returnToShipping();
       closeSheet(); focusOrderList(row.id);
     };
-    openSheet(html`<form id="wDispatchOrderForm" class="w-sheet w-editor">${editorHead(collection ? "Confirm collection" : otherCourier ? "Other courier" : "Dispatch order")}
+    openSheet(html`<form id="wDispatchOrderForm" class="w-sheet w-editor">${editorHead(collection ? "Confirm collection" : otherCourier ? "Other courier" : manual ? "Dispatched without a scan" : "Dispatch order")}
       <div class="w-editor-body"><div class="w-order-heading"><h3>${row.business || row.createdName}</h3>${pill(row.status)}</div>
       <p class="w-id">${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} · ${row.id}</p>
       <div class="w-preview-destination"><b>${row.delivery}</b>${row.locationSnapshot?.name ? html`<span>${row.locationSnapshot.name}</span>` : ""}${!collection && row.locationSnapshot?.address ? html`<span>${[row.locationSnapshot.address,row.locationSnapshot.postcode].filter(Boolean).join(", ")}</span>` : ""}</div>
       ${collection ? html`<p class="hint">Confirm once the customer has collected their order.</p>` : html`
         ${field(otherCourier ? "Courier tracking link" : "Tracking link (optional)",html`<input id="wDispatchTracking" type="url" maxlength="2000" inputmode="url" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="https://" value="${restoredTracking ?? row.trackingUrl ?? ""}" ${otherCourier ? raw("required") : ""}>`)}
-        <p class="hint">${otherCourier ? "Enter the other courier’s tracking link after it collects the parcel." : "Confirm when this delivery leaves the roastery."}</p>`}
+        <p class="hint">${otherCourier ? "Enter the other courier’s tracking link after it collects the parcel." : manual ? "Use this only when the parcel has left the Roastery and Royal Mail’s scan can’t confirm it. The tracking link goes in the customer’s email." : "Confirm when this delivery leaves the roastery."}</p>
+        ${manual ? html`<label class="w-shipping-confirm"><input type="checkbox" id="wManualConfirm"> I’ve checked this parcel has left the Roastery</label>` : ""}`}
       <p class="hint">The customer will be notified where order emails are enabled.</p></div>
       <footer class="w-editor-footer"><p class="err" id="wErr" role="alert"></p><button class="btn soft" type="button" data-sheet="dispatch-reload" hidden>Reload latest order</button>
       <div class="row w-actions"><button class="btn soft" type="button" data-sheet="dispatch-cancel">${returnToShipping ? "Back to shipping" : collection ? "Cancel" : "Keep as Ready"}</button>
@@ -1184,12 +1187,16 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
         const latest = result.orders?.find(order => order.id === row.id);
         if (!latest) { await back(); return; }
         cleanup(); orderErrors.delete(row.id);
-        if (latest.status === "Ready") dispatchOrder(latest, latest.trackingUrl, returnToShipping, otherCourier);
+        if (latest.status === "Ready") dispatchOrder(latest, latest.trackingUrl, returnToShipping, otherCourier, manual);
         else { await reload(); editOrder(latest.id, null, latest); }
         return;
       }
       if (action !== "submit" || form.querySelector("#wDispatchConfirmControls").disabled || quickBusy.has(row.id)) return;
       const tracking = form.querySelector("#wDispatchTracking")?.value.trim() || "";
+      if (manual && !form.querySelector("#wManualConfirm")?.checked) {
+        form.querySelector("#wErr").textContent = "Tick to confirm the parcel has left the Roastery.";
+        form.querySelector("#wManualConfirm")?.focus(); return;
+      }
       if (!validTrackingUrl(tracking) || otherCourier && (!tracking || preparation.isRoyalMailTrackingHost(new URL(tracking).hostname))) {
         form.querySelector("#wErr").textContent = otherCourier ? "Enter the tracking link provided by the other courier." : "Use a full HTTP or HTTPS tracking link without a username or password.";
         form.querySelector("#wDispatchTracking")?.focus(); return;
@@ -1197,11 +1204,11 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
       quickBusy.add(row.id); refreshOrderFeedback(row.id);
       try {
         await saveForm(form, async () => {
-          const result = await api("PATCH", `/api/admin/wholesale/orders/${row.id}`, { ifVersion:row.version, status:"Dispatched", customerId:row.customerId, note:row.note || "", trackingUrl:tracking });
+          const result = await api("PATCH", `/api/admin/wholesale/orders/${row.id}`, { ifVersion:row.version, status:"Dispatched", customerId:row.customerId, note:row.note || "", trackingUrl:tracking, ...(manual ? { manualHandover:true } : {}) });
           if (session !== packingSession || !form.isConnected) return;
           if (result.order?.id !== row.id || result.order.status !== "Dispatched" || !Number.isSafeInteger(result.order.version) || result.order.version <= row.version) throw new Error("The dispatch could not be confirmed. Reload the latest order.");
           orderErrors.delete(row.id); cleanup(); closeSheet(); await reload();
-          toast(collection ? "Collection confirmed." : "Courier dispatch recorded.");
+          toast(collection ? "Collection confirmed." : manual ? "Marked dispatched." : "Courier dispatch recorded.");
         });
         if (form.isConnected && form.querySelector("#wErr").textContent) {
           form.querySelector("#wDispatchConfirmControls").disabled = true;
