@@ -16,6 +16,15 @@ test('My shifts defers rota features, retries failed assets and ignores late nav
   });
   assert.ok(response.ok);
   const cookie = response.headers.getSetCookie().find(line => /^sfbb_session=[\w-]/.test(line)).split(';')[0];
+  const day = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
+  async function seed(path, body) {
+    const result = await fetch(server.base + path, {
+      method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(body),
+    });
+    assert.ok(result.ok, await result.text());
+  }
+  await seed('/api/rota/shifts', { day, site: 'office', start: '08:00', end: '12:00', breakMins: 0 });
+  await seed('/api/rota/week/publish', { week: day });
   const context = await browser.newContext({ viewport: { width: 393, height: 852 } });
   const [name, value] = cookie.split('=');
   await context.addCookies([{ name, value, url: server.base }]);
@@ -24,9 +33,24 @@ test('My shifts defers rota features, retries failed assets and ignores late nav
   const ready = section => page.locator('body[data-page="' + section + '"] #page[aria-busy="false"]').waitFor();
   const open = hash => page.evaluate(hash => { location.hash = hash; }, hash);
 
-  await page.goto(server.base + '/rota/#mine');
-  await ready('mine');
-  await page.locator('.sick-link').waitFor();
+  const openRequested = Promise.withResolvers(), resumeOpen = Promise.withResolvers();
+  await page.route('**/api/rota/open', async route => {
+    const response = await route.fetch();
+    openRequested.resolve(response.status());
+    await resumeOpen.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  try {
+    await page.goto(server.base + '/rota/#mine', { waitUntil: 'domcontentloaded' });
+    assert.equal(await openRequested.promise, 200);
+    await ready('mine');
+    await page.locator('.sick-link').waitFor();
+    await page.getByText('Checking open shifts…').waitFor();
+    resumeOpen.resolve();
+    await page.getByText('Open shift you could take').waitFor();
+    await page.getByRole('button', { name: 'Take it' }).waitFor();
+    assert.equal(await page.getByText('Checking open shifts…').count(), 0);
+  } finally { resumeOpen.resolve(); }
   assert.equal(requests.filter(path => path === '/api/rota/me').length, 1);
   assert.deepEqual(requests.filter(path => /\/rota\/(leave|sickness|planner)\.(js|css)$/.test(path)), []);
 
@@ -81,8 +105,26 @@ test('My shifts defers rota features, retries failed assets and ignores late nav
 
   await page.goto('about:blank');
   requests.length = 0;
-  await page.goto(server.base + '/rota/#week');
-  await ready('week');
+  const plannerRequested = Promise.withResolvers(), resumePlanner = Promise.withResolvers();
+  await page.route(/\/rota\/planner\.js(?:\?|$)/, async route => {
+    plannerRequested.resolve();
+    await resumePlanner.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    const week = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rota/week');
+    await page.goto(server.base + '/rota/#week/2026-11-27', { waitUntil: 'domcontentloaded' });
+    await plannerRequested.promise;
+    const result = await week;
+    assert.equal(result.status(), 200);
+    assert.equal(new URL(result.url()).searchParams.get('start'), '2026-11-23');
+    assert.equal(await page.locator('#page').getAttribute('aria-busy'), 'true');
+    resumePlanner.resolve();
+    await ready('week');
+    assert.match(await page.locator('#pageTitle').textContent(), /Week of 23 November/);
+  } finally { resumePlanner.resolve(); }
+  assert.ok(!requests.includes('/api/rota/me'));
+  assert.equal(requests.filter(path => path === '/api/rota/week').length, 1);
   assert.ok(requests.some(path => path.endsWith('/rota/planner.js')));
   assert.ok(requests.some(path => path.endsWith('/rota/planner.css')));
   assert.ok(!requests.some(path => /\/rota\/(leave|sickness)\.(js|css)$/.test(path)));

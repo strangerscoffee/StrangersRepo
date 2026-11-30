@@ -1,5 +1,5 @@
 import{test,before,after}from'node:test';import assert from'node:assert/strict';import{createRequire}from'node:module';import{fileURLToPath}from'node:url';
-import{startServer,SETUP_CODE}from'./harness.mjs';import{seedOverview}from'./admin-overview-fixture.mjs';
+import{startServer,SETUP_CODE}from'./harness.mjs';import{quoted,seedOverview}from'./admin-overview-fixture.mjs';
 const {build}=createRequire(import.meta.url)('esbuild');const built=await build({entryPoints:[fileURLToPath(new URL('../src/adminOverview.ts',import.meta.url))],bundle:true,write:false,format:'esm',platform:'neutral',target:'es2022',logLevel:'silent'});const{dailySiteStatus,dailyOperations}=await import('data:text/javascript;base64,'+Buffer.from(built.outputFiles[0].text).toString('base64'));
 let srv,admin,fixture;
 before(async()=>{srv=await startServer();const r=await fetch(srv.base+'/api/auth/setup',{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({name:'Overview Admin',username:'overview.admin',password:'admin-pass-123',code:SETUP_CODE})});assert.equal(r.status,200);admin=r.headers.getSetCookie().find(s=>/^sfbb_session=[\w-]/.test(s)).split(';')[0];fixture=await seedOverview(srv,admin,{history:210});});
@@ -24,6 +24,9 @@ test('deadlines use London weekday hours including DST and never invent missing 
 test('draft and finished shifts never produce a live cover alert',()=>{
  const today='2026-07-14',now=Date.parse('2026-07-14T15:30Z'),sites=[{id:'cafe',name:'Cafe',dayHours:{},opensAt:null,closesAt:null}],diaries=[{id:'cafe',name:'Cafe',setUp:true,closed:false,pct:50,status:'Closing checks to do'}];
  const shift={id:'1',site:'cafe',day:today,start:'17:00',end:'20:00',userId:null};const week={sites,shifts:[shift],published:false};assert.equal(dailyOperations(today,now,week,diaries,'/rota/').alerts.length,0);const live=dailyOperations(today,now,{...week,published:true},diaries,'/rota/');assert.equal(live.alerts[0].eyebrow,'Starts in 30 minutes');assert.equal(live.alerts[0].action.href,'/rota/#day/cafe/2026-07-14');assert.equal(dailyOperations(today,now,{...week,published:true,shifts:[{...shift,end:'15:00'}]},diaries,'/rota/').alerts.length,0);
+ const multiple=dailyOperations(today,now,{...week,published:true,shifts:[shift,{...shift,id:'2',start:'16:00'},{...shift,id:'3',start:'16:00',end:'19:00'}]},diaries,'/rota/');
+ assert.equal(multiple.alerts[0].eyebrow,'Shift in progress');
+ assert.equal(multiple.alerts[0].detail,'Today, 16:00–20:00 · 3 unassigned shifts today');
 });
 
 test('Overview counts all pending time off, shows three requests and only counts contact addresses', async () => {
@@ -33,10 +36,14 @@ test('Overview counts all pending time off, shows three requests and only counts
   const rows = days.map(day => `('sample-${day}', '${fixture.owner}', '${day}', '${day}', 'requested', 0, 'legacy')`);
   srv.sql(`INSERT INTO rota_time_off (id,user_id,from_day,to_day,status,created_at,kind) VALUES ${rows.join(',')}`);
   try {
+    const shifts = [['claim', 'open'], ['claim', 'approved'], ['cover', 'open'], ['cover', 'accepted']];
+    const requests = shifts.map(([kind, status], index) => `('overview-request-${index}', ${quoted(kind)}, 'overview-open', ${quoted(fixture.owner)}, ${quoted(status)}, 0)`);
+    srv.sql(`INSERT INTO rota_requests (id,kind,shift_id,from_user,status,created_at) VALUES ${requests.join(',')}`);
     srv.sql(`UPDATE users SET email='overview-hidden@example.invalid',phone='private-phone-marker',home_address='private-address-marker'
       WHERE id='${fixture.owner}'`);
     const { status, body } = await get('/api/admin/overview');
     assert.equal(status, 200);
+    assert.equal(body.daily.shiftRequests, before.daily.shiftRequests + 2, 'only open claims and accepted covers need review');
     const notice = body.attention.find(a => a.title === (existing + days.length + body.daily.shiftRequests) + ' rota requests waiting');
     assert.ok(notice, 'the title uses the full count');
     assert.match(notice.detail, /Thu 1 Feb.*Fri 2 Feb.*Sat 3 Feb and more/);
@@ -45,6 +52,38 @@ test('Overview counts all pending time off, shows three requests and only counts
     assert.doesNotMatch(JSON.stringify(body), /overview-hidden@example\.invalid|private-phone-marker|private-address-marker/);
   } finally {
     srv.sql(`DELETE FROM rota_time_off WHERE id LIKE 'sample-2018-%';
+      DELETE FROM rota_requests WHERE id LIKE 'overview-request-%';
       UPDATE users SET email=NULL,phone=NULL,home_address=NULL WHERE id='${fixture.owner}'`);
+  }
+});
+
+test('Overview keeps the latest five profile and clock events when dismissing notices', async () => {
+  const kinds = [['profile_changed', 'profile'], ['clock_off', 'clock']];
+  const now = Date.now();
+  const rows = kinds.flatMap(([kind]) => Array.from({ length: 6 }, (_, index) =>
+    `(${now - index * 1000}, ${quoted(kind)}, ${quoted(`Overview sample ${kind} ${index}. More details.`)})`));
+  srv.sql(`INSERT INTO audit_log (at,kind,text) VALUES ${rows.join(',')}`);
+  const notices = (body, prefix) => body.attention.filter(a => a.dismiss?.startsWith(prefix + ':'));
+  try {
+    const initial = await get('/api/admin/overview');
+    assert.equal(initial.status, 200);
+    for (const [kind, prefix] of kinds) {
+      const recent = notices(initial.body, prefix);
+      assert.equal(recent.length, 5);
+      assert.match(recent[0].title, new RegExp(`Overview sample ${kind} 0`));
+      const dismissed = await fetch(srv.base + '/api/admin/overview/dismiss', {
+        method: 'POST', headers: { cookie: admin, 'content-type': 'application/json' }, body: JSON.stringify({ key: recent[0].dismiss }),
+      });
+      assert.equal(dismissed.status, 200);
+    }
+    const after = await get('/api/admin/overview');
+    assert.equal(after.status, 200);
+    for (const [, prefix] of kinds) {
+      assert.deepEqual(notices(after.body, prefix), notices(initial.body, prefix).slice(1));
+    }
+  } finally {
+    srv.sql(`DELETE FROM admin_dismissed WHERE key IN (SELECT 'profile:' || id FROM audit_log WHERE text LIKE 'Overview sample profile_changed %')
+      OR key IN (SELECT 'clock:' || id FROM audit_log WHERE text LIKE 'Overview sample clock_off %');
+      DELETE FROM audit_log WHERE text LIKE 'Overview sample %'`);
   }
 });

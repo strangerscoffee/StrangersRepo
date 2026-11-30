@@ -1,7 +1,6 @@
 // Native Admin → Wholesale view. Uses the admin shell, escaped templates and shared D1 wholesale APIs.
-window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange = () => {}, onSectionChange = () => {}, onShippingViewChange = () => {} }) {
+window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrders, orderListPath, navigationPath, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange = () => {}, onSectionChange = () => {}, onShippingViewChange = () => {} }) {
   const $ = (selector) => document.querySelector(selector);
-  const wideOrders = matchMedia("(min-width:1340px)");
   const packing = window.SCWholesalePacking, preparation = window.SCWholesalePreparation;
   const featureOptions = { api, html, raw, svg, put, openSheet, closeSheet, reload, toast };
   const printUI = install(window.WholesalePrint, featureOptions);
@@ -229,22 +228,22 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
     if (sortChosen) params.set("sort", orderSort);
     return params;
   }
-  const fetchOrderPage = params => api("GET", "/api/admin/wholesale/orders?" + params);
+  const fetchOrderPage = params => api("GET", orderListPath(params));
   function appendOrderPage(current, next) {
     return { ...current, ...next, orders: merge(current.orders, next.orders),
       customers: merge(current.customers, next.customers), productColours: merge(current.productColours, next.productColours) };
   }
-  async function orderWorkspace(visit) {
+  async function orderWorkspace(visit, read) {
     const params = orderQuery();
-    let result = await fetchOrderPage(params);
+    let result = await read(orderListPath(params));
     // Returning to a saved route or refreshing after a write rebuilds its visible pages from current records.
     for (let page = 1; page < orderPages && result.nextCursor && visit === sequence && isActive(); page++) {
       params.set("cursor", result.nextCursor);
-      result = appendOrderPage(result, await fetchOrderPage(params));
+      result = appendOrderPage(result, await read(orderListPath(params)));
     }
     const active = $("#wPackSheet")?.dataset.id || packingOrder;
     if (active && !result.orders.some(row => row.id === active) && visit === sequence && isActive()) {
-      const selected = await fetchOrderPage(new URLSearchParams({ workspace: "1", q: active }));
+      const selected = await read(orderListPath(new URLSearchParams({ workspace: "1", q: active })));
       result.packingSelection = selected.orders.find(row => row.id === active);
       result.customers = merge(result.customers, selected.customers);
       result.productColours = merge(result.productColours, selected.productColours);
@@ -288,8 +287,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
     }
   }
 
-  async function view() {
+  async function view(read) {
     const current = ++sequence, section = tab, settingsGeneration = royalMailGeneration;
+    const dedicated = ["invoices", "insights", "tabs"].includes(section);
     const feature = featureForRoute(section, shippingView);
     if (feature && (!await loadFeature(feature) || current !== sequence)) return html``;
     if (section === "invoices" && pendingInvoiceQueue) { invoiceUI?.setFilter(pendingInvoiceQueue); pendingInvoiceQueue = ""; }
@@ -297,8 +297,18 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
     if ((!preparation && ["orders", "customers", "custom", "catalogue"].includes(section)) || (!packing && section === "orders")) {
       return workspace(section, unavailable(sections.find(([id]) => id === section)[1]));
     }
+    if (dedicated) {
+      const sectionUI = section === "invoices" ? invoiceUI : section === "insights" ? insightsUI : tabsUI;
+      const navigation = read(navigationPath).catch(() => null);
+      const [meta, content] = await Promise.all([navigation, sectionUI ? sectionUI.view(read) : unavailable(sections.find(([id]) => id === section)[1])]);
+      if (current !== sequence || !isActive()) return html``;
+      const count = meta?.pendingAccounts;
+      data = { stats: { pendingAccounts: Number.isSafeInteger(count) && count >= 0 ? count : pendingReviews() } };
+      onNavigationChange();
+      return workspace(section, content);
+    }
     let snapshot;
-    if (section === "orders") snapshot = await orderWorkspace(current);
+    if (section === "orders") snapshot = await orderWorkspace(current, read);
     else if (section === "customers") snapshot = await customerWorkspace();
     else if (section === "royal-mail") snapshot = { stats: data?.stats, accounts: data?.accounts };
     else snapshot = await api("GET", "/api/admin/wholesale");
@@ -318,9 +328,6 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, api, htm
     onNavigationChange();
     const content = section === "orders" ? orderContent()
       : section === "customers" ? html`${window.SCCustomerImport ? "" : unavailable("QuickBooks customer import")}${customers()}`
-      : section === "invoices" ? (invoiceUI ? await invoiceUI.view() : unavailable("Invoicing"))
-      : section === "insights" ? (insightsUI ? await insightsUI.view() : unavailable("Insights"))
-      : section === "tabs" ? (tabsUI ? await tabsUI.view() : unavailable("Customer tabs"))
       : section === "royal-mail" ? shippingPanel()
       : catalogue();
     if (current !== sequence) return html``;

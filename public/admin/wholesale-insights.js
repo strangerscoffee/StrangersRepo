@@ -29,17 +29,17 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   let customer = null, workspace = "roast", generation = 0;
   const roastExpanded = new Set();
   // Switching period or £/kg redraws from what's loaded; anything older than a minute, or changed here, loads afresh.
-  async function load(force) {
+  async function load(force, read = path => api("GET", path)) {
     if (force || !data || loadedFor !== customer || Date.now() - loadedAt > 60000) {
       const running = ++generation, requested = customer;
       try {
-        const result = await api("GET", root + (requested ? "?customer=" + encodeURIComponent(requested) : ""));
+        const result = await read(root + (requested ? "?customer=" + encodeURIComponent(requested) : ""));
         if (running !== generation) return null;
         data = result;
       } catch (error) {
         if (!requested) throw error;
         if (running !== generation) return null;
-        const result = await api("GET", root);
+        const result = await read(root);
         if (running !== generation) return null;
         customer = null; data = result; toast(error.message);
       }
@@ -270,8 +270,8 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
 
   /* ---------- the page ---------- */
-  async function view() {
-    if (!await load()) return html``;
+  async function view(read) {
+    if (!await load(false, read)) return html``;
     const s = data.sources, cut = slice();
     const sourceText = [s.siteOrders ? `${n(s.siteOrders)} site ${s.siteOrders === 1 ? "order" : "orders"} since ${longDay(s.firstSiteOrder)}` : "no site orders yet", s.historyRows ? `QuickBooks history ${longDay(s.historyFirst)} to ${longDay(s.historyUntil && s.historyUntil <= s.historyLast ? s.historyUntil : s.historyLast)}` : "no QuickBooks history imported"].join(" · ");
     const empty = !data.weekly.length && !data.roast.rows.length;

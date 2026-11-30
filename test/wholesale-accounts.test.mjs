@@ -34,12 +34,19 @@ test("wholesale registration: pending accounts cannot access until an admin appr
     assert.equal((await call("GET", "/api/wholesale/catalogue", undefined, null)).status, 401);
   }
   const before = (await call("GET", "/api/admin/wholesale")).body;
+  const navigation = await call("GET", "/api/admin/wholesale/navigation");
+  assert.equal(navigation.status, 200);
+  assert.deepEqual(navigation.body, { pendingAccounts: before.stats.pendingAccounts });
+  assert.equal(navigation.body.pendingAccounts, 2);
+  assert.equal((await call("GET", "/api/admin/wholesale/navigation", undefined, null)).status, 401);
   accountA = await approve("buyer.a"); await approve("buyer.b");
+  assert.deepEqual((await call("GET", "/api/admin/wholesale/navigation")).body, { pendingAccounts: 0 });
   const stale = before.accounts.find((row) => row.username === "buyer.a");
   assert.equal((await call("PUT", `/api/admin/wholesale/customers/${accountA.customerId}/account`, { username: "buyer.a", ifVersion: stale.version, active: false })).status, 409);
   A = (await call("POST", "/api/wholesale/auth/login", registration("buyer.a"), null)).cookie;
   B = (await call("POST", "/api/wholesale/auth/login", registration("buyer.b"), null)).cookie;
   assert.ok(A.startsWith("sf_wholesale_session=")); assert.ok(B);
+  assert.equal((await call("GET", "/api/admin/wholesale/navigation", undefined, A)).status, 401);
   const session = (await call("GET", "/api/wholesale/session", undefined, A)).body;
   customerA = session.customer; customerB = (await call("GET", "/api/wholesale/session", undefined, B)).body.customer;
   assert.equal(customerA.status, "Active"); assert.equal(session.me.role, "wholesale");

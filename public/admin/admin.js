@@ -191,6 +191,7 @@
   const PAGE_LABELS = new Map([...NAV_GROUPS.flatMap(([, items]) => items), TABS.at(-1)].map(([id, title]) => [id, title]));
   const desktopNav = matchMedia("(min-width:1024px)");
   const splitPeople = matchMedia("(min-width:1150px)");
+  const wideWholesaleOrders = matchMedia("(min-width:1340px)");
   let wholesaleExpanded = false;
   const navMarkup = new WeakMap();
   function updateNav(root, content) {
@@ -243,7 +244,7 @@
     } catch (e) { /* keep the last count */ }
   }
 
-  let seq = 0, routeEntry = 0, consumerTool = "", toolSession, leavingTool;
+  let seq = 0, routeEntry = 0, consumerTool = "", toolSession, leavingTool, pageRequest;
   function closeConsumerTool() {
     toolSession?.destroy();
     toolSession = undefined;
@@ -302,7 +303,7 @@
   }
   let retryPage;
   async function show(page, options = {}) {
-    const { keepScroll, fromHistory, scroll, focusContent, consumerSection, seoProduct, wholesaleRoute } = options;
+    const { keepScroll, fromHistory, scroll, focusContent, consumerSection, seoProduct, wholesaleRoute, initial } = options;
     const owner = S.me;
     if (!owner) return false;
     const nextPage = PAGE_LABELS.has(page) ? page : "overview";
@@ -333,21 +334,62 @@
     renderNav();
     document.title = `${PAGE_LABELS.get(S.page)} · Strangers Coffee Admin`;
     const my = ++seq;
+    const current = () => my === seq && S.me === owner;
+    pageRequest?.abort();
+    const controller = pageRequest = new AbortController();
+    const reads = new Map(), warmed = new Set();
+    let consumptionProof;
+    const request = path => {
+      if (!reads.has(path)) {
+        const pending = (async () => {
+          if (!current()) throw new Error("This page changed before it was loaded.");
+          const result = await api("GET", path, undefined, controller.signal);
+          if (!current()) throw new Error("This page changed before it was loaded.");
+          return result;
+        })();
+        // There may be an asset failure or a newer navigation before the view consumes this request.
+        pending.catch(() => {});
+        reads.set(path, pending);
+      }
+      return reads.get(path);
+    };
+    const warm = path => { warmed.add(path); request(path); };
+    const read = async path => {
+      // A role may have changed while the public module was loading. Consumers run after their assets.
+      if (warmed.has(path) && !(await (consumptionProof ??= SC.ensureSession({ force: true, afterPending: true })))) {
+        throw new Error("Couldn't verify your sign-in. Try again.");
+      }
+      if (!current()) throw new Error("This page changed before it was loaded.");
+      return request(path);
+    };
     retryPage = undefined;
     const main = $("#main");
     if (!keepScroll) { main.replaceChildren(SC.skeleton({ label: "Loading " + S.page + "…", rows: 4 })); window.scrollTo(0, 0); }
     main.setAttribute("aria-busy", "true");
     try {
+      // show() is entered only after a verified session. Route-specific work reuses this render's GETs.
+      const primary = pageReadPaths[nextPage];
+      if (primary && !initializedSections.has(nextPage) && !(nextPage === "people" && S.local && cache.peopleData)) warm(primary);
+      if (initial && nextPage === "wholesale") {
+        const section = wholesaleRoute.section;
+        if (section === "orders") {
+          const params = new URLSearchParams({ workspace: "1" });
+          if (wideWholesaleOrders.matches) params.set("status", "open");
+          warm(orderListPath(params));
+        } else if (Object.hasOwn(initialWholesaleReads, section)) {
+          for (const path of initialWholesaleReads[section]) warm(path);
+        }
+      }
       if (wholesaleRoute) preloadRoute({ page: nextPage, ...wholesaleRoute });
-      if (!await loadSection(nextPage, () => my === seq && S.me === owner)) return false;
+      if (!await loadSection(nextPage, current)) return false;
       if (wholesaleRoute && wholesale) {
         selectWholesaleRoute(wholesaleRoute);
         const selectedHash = routeHash();
         if (location.hash === hash && selectedHash !== hash) history.replaceState(history.state, "", selectedHash);
       }
       if (consumerSection) consumer?.setSection(consumerSection);
-      const view = nextTool && consumer ? consumer.toolView(nextTool) : await VIEWS[S.page]();
-      if (my !== seq) return;
+      const view = nextTool && consumer ? consumer.toolView(nextTool) : await VIEWS[nextPage](read);
+      if (!current()) return;
       const openDetails = keepScroll ? [...main.querySelectorAll("details[open][data-preserve-open]")].map(el => el.dataset.preserveOpen) : [];
       put(main, view);
       for (const id of openDetails) {
@@ -378,7 +420,11 @@
       put(main, html`${head("Couldn't load this page", "")}<div class="group glass"><div class="item has-action"><span class="ic warn">${svg("warn")}</span><span class="tx"><span>${e.message}</span></span><span class="end"><button class="btn soft" type="button" data-act="${e.reloadAdmin ? "reload-admin" : "retry-page"}">${e.reloadAdmin ? "Reload Admin" : "Try again"}</button></span></div></div>`);
       if (focusContent && document.activeElement === document.body) main.focus({ preventScroll: true });
       return false;
-    } finally { if (my === seq) main.setAttribute("aria-busy", "false"); }
+    } finally {
+      controller.abort();
+      if (pageRequest === controller) pageRequest = undefined;
+      if (current()) main.setAttribute("aria-busy", "false");
+    }
     return true;
   }
   async function reload() {
@@ -416,6 +462,18 @@
     overview: "overview", wholesale: "wholesale", consumer: "consumer", sickness: "sickness",
     people: "team", sites: "team", activity: "team", security: "team", data: "team",
   };
+  const pageReadPaths = {
+    overview: "/api/admin/overview", people: "/api/admin/people", sites: "/api/admin/sites",
+    security: "/api/admin/security", data: "/api/admin/backups",
+  };
+  const wholesaleRoot = "/api/admin/wholesale";
+  const wholesaleNavigation = wholesaleRoot + "/navigation";
+  const initialWholesaleReads = {
+    tabs: [wholesaleNavigation, wholesaleRoot + "/tabs"],
+    insights: [wholesaleNavigation, wholesaleRoot + "/insights"],
+    invoices: [wholesaleNavigation, wholesaleRoot + "/invoice-settings", wholesaleRoot + "/invoicing/today", wholesaleRoot + "/auto-invoicing"],
+  };
+  const orderListPath = params => wholesaleRoot + "/orders?" + params;
   const wholesaleSections = new Map([["customers", "wh-customers"], ["invoices", "wh-invoices"], ["insights", "wh-insights"], ["tabs", "wh-tabs"]]);
   const shippingViews = new Map([["queue", "wh-queue"], ["attention", "wh-attention"], ["checks", "wh-checks"], ["labels", "wh-labels"]]);
   const wholesaleFeature = (section, view) => section === "royal-mail" ? shippingViews.get(view || "queue") : wholesaleSections.get(section);
@@ -429,7 +487,7 @@
       Object.assign(P, window.SCWholesalePreparation?.iconPaths);
       wholesale = install(window.WholesaleAdmin, {
         install, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast,
-        featureForRoute: wholesaleFeature,
+        featureForRoute: wholesaleFeature, wideOrders: wideWholesaleOrders, orderListPath, navigationPath: wholesaleNavigation,
         isActive: () => Boolean(S.me) && S.page === "wholesale",
         onNavigationChange: () => { if (S.me) renderNav(); },
         onSectionChange: id => act("wh-tab", id),
@@ -450,13 +508,13 @@
     }
     return true;
   }
-  VIEWS.wholesale = () => wholesale ? wholesale.view() : unavailable("wholesale");
+  VIEWS.wholesale = read => wholesale ? wholesale.view(read) : unavailable("wholesale");
   VIEWS.sickness = () => sickness ? sickness.view() : unavailable("sickness");
   VIEWS.consumer = () => consumer ? consumer.view() : unavailable("consumer");
-  VIEWS.overview = async () => {
+  VIEWS.overview = async read => {
     if (!overviewUI) unavailable("overview");
     const owner = S.me;
-    const d = await api("GET", "/api/admin/overview");
+    const d = await read(pageReadPaths.overview);
     if (S.me !== owner) return;
     cache.overview = d; S.locked = d.stats.people.locked; renderNav();
     return overviewUI.view(d);
@@ -464,9 +522,9 @@
 
   const workspacePanelHead = (title, description = "", count = "") => html`<header class="team-panel-head"><div><h2>${title}</h2>${description ? html`<p>${description}</p>` : ""}</div>${count ? html`<span class="team-panel-count">${count}</span>` : ""}</header>`;
 
-  VIEWS.people = async () => {
+  VIEWS.people = async read => {
     // Searching, filtering and opening a row reuse what's loaded; anything else (a save, a page visit) loads afresh.
-    const d = S.local && cache.peopleData ? cache.peopleData : await api("GET", "/api/admin/people");
+    const d = S.local && cache.peopleData ? cache.peopleData : await read(pageReadPaths.people);
     S.local = false;
     cache.peopleData = d;
     cache.people = d.people;
@@ -568,8 +626,8 @@
       </div>`;
   }
 
-  VIEWS.sites = async () => {
-    const d = await api("GET", "/api/admin/sites");
+  VIEWS.sites = async read => {
+    const d = await read(pageReadPaths.sites);
     cache.sites = d.sites;
     const diarySetup = id => {
       const target = new URL(S.links.diary, location.origin);
@@ -656,8 +714,8 @@
       <p class="hint">${S.feed === "errors" ? "Errors from staff devices (a page that crashed, or a file that didn't load) and from the server. The same error on the same page is counted, not repeated, and keeps the same code (E-…), which is also what staff see on the screen when it happens: search for it here. Open Report and screenshot or copy it to get it fixed. Kept 30 days." : "Diary entries show each record's latest change. Account changes are kept for about a year."}</p>`;
   };
 
-  VIEWS.security = async () => {
-    const d = await api("GET", "/api/admin/security");
+  VIEWS.security = async read => {
+    const d = await read(pageReadPaths.security);
     S.locked = d.locked.length; renderNav();
     return html`
       ${head("Security", "Review sign-ins and manage account access.")}
@@ -687,8 +745,8 @@
       </section></div></div>`;
   };
 
-  VIEWS.data = async () => {
-    const d = await api("GET", "/api/admin/backups");
+  VIEWS.data = async read => {
+    const d = await read(pageReadPaths.data);
     const mon = new Date(monday(londonToday()) + "T00:00:00Z");
     const weeks = Array.from({ length: 8 }, (_, i) => { const w = new Date(mon); w.setUTCDate(w.getUTCDate() - 7 * i); return w.toISOString().slice(0, 10); });
     const today = dayKey(Date.now());
@@ -1253,7 +1311,7 @@
     try {
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
-        seq++; closeConsumerTool(); sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
+        seq++; pageRequest?.abort(); closeConsumerTool(); sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.reports = {}; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();
@@ -1279,9 +1337,8 @@
       const route = startupRoute();
       const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue" } : undefined;
       history.scrollRestoration = "manual";
-      await show(route.page, { fromHistory: true, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined });
-      if (!S.me) return;
-      refreshBadge();
+      const shown = await show(route.page, { fromHistory: true, initial: true, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined });
+      if (S.me && (!shown || !["overview", "security"].includes(S.page))) refreshBadge();
     } catch (e) {
       checkingStartup = false;
       window.SCAdminStartupFailed?.(e.message);

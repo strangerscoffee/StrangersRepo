@@ -18,8 +18,8 @@ window.WholesaleTabs = function ({ api, html, raw, svg, put, openSheet, closeShe
   const lineText = (o) => (o.lines || []).map((l) => `${l.bags} × ${l.title} ${l.size} ${l.grind}${l.decaf ? " decaf" : ""}`).join(", ");
   const bar = (t) => { const pct = Math.min(100, Math.round(t.grams / data.threshold * 100)); return html`<span class="w-tab-bar ${t.ready ? "ready" : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="${data.threshold / 1000}" aria-valuenow="${t.grams / 1000}" aria-label="${weight(t.grams)} of ${weight(data.threshold)}"><span style="width:${pct}%"></span></span>`; };
 
-  async function view() {
-    try { data = await api("GET", "/api/admin/wholesale/tabs"); }
+  async function view(read) {
+    try { data = await read("/api/admin/wholesale/tabs"); }
     catch (error) { return html`<section class="w-tabs-workspace w-list-panel glass" aria-label="Customer tabs"><p class="err" role="alert">Tabs could not be loaded: ${error.message}</p></section>`; }
     const open = [...data.open].sort((a, b) => Number(b.ready) - Number(a.ready)), ready = open.filter((t) => t.ready).length;
     return html`<section class="w-tabs-workspace w-list-panel glass" aria-label="Customer tabs">

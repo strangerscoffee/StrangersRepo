@@ -38,8 +38,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
     </div>`;
   }
 
-  async function todayView() {
-    const { summary, issues, overdue, dispatched } = await api("GET", root + "/today");
+  async function todayView(read) {
+    const { summary, issues, overdue, dispatched } = await read(root + "/today");
     const { reviewCount = 0, overdueCount = 0, overduePence = 0, outstandingPence = 0 } = summary || {};
     return html`${heading("Today", "Billing and collections", action("Create batch", "batch", "", true))}
       ${stats([["Needs review", reviewCount], ["Outstanding", money(outstandingPence)], ["Overdue", money(overduePence), countLabel(overdueCount, "invoice")]])}

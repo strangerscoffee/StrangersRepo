@@ -18,6 +18,20 @@ const staged = join(root, '._releases-build');
 const releaseLimit = 16;
 const historyLimit = 32;
 const retained = new Set();
+const retainedContent = new Set();
+// These standalone startup helpers don't import modules or resolve URLs relative to their own script.
+const independentScripts = new Set([
+  'pinpad.js', 'shared/core.js', 'shared/focus.js', 'shared/passkeys.js', 'shared/staff-navigation.js',
+]);
+const staffStylesheet = /^(?:(?:app|theme|ui)|(?:admin|diary|orders|rota|shared|wholesale)\/[-\w]+)\.css$/;
+
+function isIndependent(path, body) {
+  if (independentScripts.has(path)) return !/\b(?:import|export|currentScript)\b/.test(body);
+  // Keep stylesheets with imports or relative resource URLs alongside the release they were built with.
+  return staffStylesheet.test(path) &&
+    !/@import\b|\b(?:image-set|src)\s*\(|\burl\s*\((?!\s*["']?(?:\/(?!\/)|data:))/i.test(body);
+}
+
 await rm(staged, { recursive: true, force: true });
 await mkdir(staged);
 
@@ -33,6 +47,7 @@ async function release(source) {
   for (const [path, body] of assets) hash.update(path + '\0' + body + '\0');
   const id = hash.digest('hex').slice(0, 20);
   if (retained.has(id)) return { id };
+  const byContent = {};
   for (const [path, body] of assets) {
     const file = join(staged, id, path);
     await mkdir(dirname(file), { recursive: true });
@@ -40,9 +55,20 @@ async function release(source) {
     const content = path.endsWith('.js') ? body.replace(/(\b(?:from\s+|import\s*\(\s*|import\s+))(['"])\/([-\w/]+\.js)(?=['"?])/g,
       (match, prefix, quote, asset) => assets.has(asset) ? prefix + quote + '/_releases/' + id + '/' + asset : match) : body;
     await writeFile(file, content);
+    if (isIndependent(path, body)) {
+      const contentId = createHash('sha256').update('strangers-independent-asset-v1\0' + path + '\0' + body).digest('hex').slice(0, 20);
+      byContent['/' + path] = contentId;
+      // Older pages may request a stylesheet or helper they first saw before this deploy.
+      if (!retainedContent.has(contentId)) {
+        const stableFile = join(staged, contentId, path);
+        await mkdir(dirname(stableFile), { recursive: true });
+        await writeFile(stableFile, body);
+        retainedContent.add(contentId);
+      }
+    }
   }
   retained.add(id);
-  return { id, files: [...assets.keys()].map(path => '/' + path) };
+  return { id, files: [...assets.keys()].map(path => '/' + path), byContent };
 }
 
 async function archivedRelease(commit) {
@@ -82,7 +108,9 @@ try {
       if (retained.size >= releaseLimit) break;
     }
   }
-  await writeFile(join(staged, 'manifest.json'), JSON.stringify({ source, current: current.id, files: current.files, previous, retained: [...retained] }));
+  await writeFile(join(staged, 'manifest.json'), JSON.stringify({
+    source, current: current.id, files: current.files, byContent: current.byContent, previous, retained: [...retained],
+  }));
   await rm(output, { recursive: true, force: true });
   await rename(staged, output);
   console.log('Browser assets', current.id, 'retained releases', retained.size);

@@ -14,7 +14,7 @@ function loadTeam(){
     if(diarySessionEnded||S.me!==user||!Array.isArray(team))return;
     S.team=team;
     if(S.tab==="maintenance")renderMaint();
-    if(S.tab==="staff")renderStaff();
+    if(S.tab==="staff")diaryFeatures.staff?.render();
     for(const id of ["#c_ownerUserId","#ob_ownerUserId"]){const select=$(id);if(select)employeePicker(select)}
   }).catch(()=>{}).finally(()=>{teamLoading=null});
   return teamLoading;

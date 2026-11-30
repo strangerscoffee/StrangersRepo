@@ -80,6 +80,26 @@ test('loader batches one activation burst but a later focus invalidates an in-fl
   assert.equal(count,2,'a later activation cannot accept the older response');
  }finally{release?.();await context.close();}
 });
+test('a view can require a fresh compact proof after an earlier proof already in flight', {timeout:45000}, async()=>{
+ const context=await contextFor(),page=await context.newPage();
+ const held=Promise.withResolvers(),first=Promise.withResolvers();
+ let checks=0;
+ try{
+  await page.goto(srv.base+'/admin#wholesale');await loaded(page);
+  await page.route('**/api/auth/me',async route=>{
+   if(route.request().headers()['x-sc-session-check']!=='1')return route.continue();
+   if(++checks!==1)return route.continue();
+   const response=await route.fetch();first.resolve();await held.promise;await route.fulfill({response});
+  });
+  await page.evaluate(()=>{window.earlierProof=SC.ensureSession({force:true});});
+  await first.promise;
+  await page.evaluate(()=>{window.viewProof=SC.ensureSession({force:true,afterPending:true});});
+  assert.equal(checks,1,'ordinary concurrent checks remain coalesced while the first is active');
+  held.resolve();
+  assert.deepEqual(await page.evaluate(()=>Promise.all([window.earlierProof,window.viewProof])),[true,true]);
+  assert.equal(checks,2,'the view proof does not reuse a request started before the new boundary');
+ }finally{held.resolve();await context.close();}
+});
 test('a delayed private body reuses the successful current proof after a same-user activation',{timeout:45000},async()=>{
  const context=await contextFor(),page=await context.newPage();let count=0;
  await page.addInitScript(()=>{

@@ -1,7 +1,7 @@
 // The diary's core, loaded first of public/diary/*.js: constants, helpers (with those from /shared/core.js), the
 // state S, sites and per-site paths, rules, writes, saving to several sites, names, list rows, forms, section cards
-// and icons. The diary's scripts are classic scripts, so their top-level names share one global scope, in the order
-// public/index.html loads them. The page talks to its data only through window.claude (claude-shim.js).
+// and icons. Startup scripts share the page's global scope. The feature modules loaded by start.js use the same
+// in-memory state and only talk to data through window.claude (claude-shim.js).
 
 const ALLERGENS=["Celery","Cereals with gluten","Crustaceans","Eggs","Fish","Lupin","Milk","Molluscs","Mustard","Tree nuts","Peanuts","Sesame","Soya","Sulphites"];
 const DEFAULT_SETTINGS={
@@ -379,19 +379,19 @@ const FORMS={
   extras:{panel:"#xFormPanel",add:"Add check",reset:()=>editTask("extras",null)},
   cleaning:{panel:"#kFormPanel",add:"Add job",reset:()=>editTask("cleaning",null)},
   fire:{panel:"#fFormPanel",add:"Add check",reset:()=>editTask("fire",null)},
-  accidents:{panel:"#aFormPanel",add:"Record an accident",reset:()=>editAccident(null)},
+  accidents:{panel:"#aFormPanel",add:"Record an accident",reset:()=>diaryFeatures.accidents.clear()},
   allergens:{panel:"#algFormPanel",add:"Add item",reset:()=>diaryFeatures.allergens.newItem()},
-  suppliers:{panel:"#sFormPanel",add:"Add supplier",reset:()=>editSupplier(null)},
-  contacts:{panel:"#cFormPanel",add:"Add contact",reset:()=>editContact(null)},
+  suppliers:{panel:"#sFormPanel",add:"Add supplier",reset:()=>diaryFeatures.suppliers.clear()},
+  contacts:{panel:"#cFormPanel",add:"Add contact",reset:()=>diaryFeatures.contacts.clear()},
   // Staff and managers fill in their own linked training record; admins manage the team's records.
-  staff:{panel:"#tFormPanel",get add(){return S.role!=="admin"?"My training record":"Add person"},reset:()=>editStaff(S.role!=="admin"?myStaff():null)},
+  staff:{panel:"#tFormPanel",get add(){return S.role!=="admin"?"My training record":"Add person"},reset:()=>diaryFeatures.staff.add()},
   maintenance:{panel:"#mFormPanel",add:"Report a job",reset:()=>diaryFeatures.maintenance.clear()}};
 const formOpen={};
 const diaryScroll=()=>matchMedia("(prefers-reduced-motion: reduce)").matches?"auto":"smooth";
 function setForm(tab,open){
   const f=FORMS[tab],p=$(f.panel);formOpen[tab]=!!open;p.hidden=ro()||(MANAGER_DATA.has(tab)&&mro())||!open;
   if(!p._x){p._x=el("button",{class:"closex",type:"button",onclick:()=>{f.reset();setForm(tab,false);const add=$("#addBtn");if(!add.hidden)add.focus({preventScroll:true})}},"Cancel");p.prepend(p._x)}
-  if(tab==="staff"&&S.role!=="admin"&&$("#tMine"))renderStaff();
+  if(tab==="staff"&&S.role!=="admin"&&$("#tMine"))diaryFeatures.staff?.render();
   if(open&&!p.hidden){
     p.scrollIntoView({behavior:diaryScroll(),block:"start"});
     const first=[...p.querySelectorAll("input:not([type=hidden]),textarea,select")].find(i=>!i.disabled&&i.getClientRects().length);
@@ -443,7 +443,7 @@ function secCard(card,key,done,mark,title,sub,later){
   const h=card.querySelector(".sec");
   h.replaceChildren(mark,el("span",{class:"t"},el("b",{text:title}),el("span",{class:"s",text:sub||""})),el("span",{class:"chev"},svgi(ICON.chevD)));
   h.setAttribute("aria-expanded",String(open));card.classList.toggle("shut",!open);
-  h.onclick=()=>{secOpen[k]=!open;key==="weekly"||key==="wknotes"?renderWeek():renderDay()};
+  h.onclick=()=>{secOpen[k]=!open;key==="weekly"||key==="wknotes"?diaryFeatures.week?.render():renderDay()};
 }
 function openSec(card,key){secOpen[key+":"+(key==="weekly"||key==="wknotes"?S.week:S.date)]=true}
 // Ticks for a list of checks, with "Tick all" (recorded as allDone, the "All checks completed" confirmation).
@@ -495,3 +495,96 @@ const ICON={
   check:'<path d="M5 12.5l4.5 4.5L19 7.5"/>',warn:'<path d="M12 4l9 16H3z"/><path d="M12 10v4M12 17h.01"/>',dot:'',
   pen:'<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13.5 6.5l4 4"/>',lock:'<rect x="5" y="11" width="14" height="10" rx="2.5"/><path d="M8 11V8a4 4 0 018 0v3"/>',
 };
+
+/* ---------- Helpers also used by the on-demand diary sections ---------- */
+// The first day the diary counts at this site (Setup → Diary starts on). Earlier days are never shown as missed.
+const diaryStart=(s)=>(s||S.settings).startDate||"";
+// Only a start date someone chose in Setup (startSet) hides the days before it altogether; one filled in
+// automatically when Setup was first saved only stops empty earlier days counting as missed.
+const hardStart=(s)=>{s=s||S.settings;return s.startSet?s.startDate||"":""};
+
+// Logs change one entry at a time on the server (list operations, docs/runtime-api.md), so two devices ticking
+// the same task, or a change sent later from offline, both keep their entries.
+const logAdd=(...items)=>({$op:"prepend",items,key:"at",order:"desc",max:30});
+const logDrop=(...ats)=>({$op:"remove",key:"at",values:ats});
+async function completeTask(kind,t,site,note){
+  const entry={at:Date.now(),by:S.me,note:note||""};
+  const before={lastAt:t.lastAt||null,lastBy:t.lastBy||null,lastSet:!!t.lastSet};
+  if(await save(()=>D(kind,t.id,site).update({lastAt:{$op:"max",value:entry.at},lastBy:entry.by,lastSet:false,log:logAdd(entry)})))
+    toast(`${t.name}: done${site!==S.site?" at "+siteOf(site).name:""}`,["Undo",()=>save(()=>D(kind,t.id,site).update({...before,log:logDrop(entry.at)}))]);
+}
+
+
+const tlReading=(d,u)=>d&&d.temps&&d.temps[u.id]&&d.temps[u.id].am||null;
+
+const DLV_TEMP={chilled:{label:"Chilled food",ok:5,max:8,ph:"e.g. 3.4"},frozen:{label:"Frozen food",ok:-18,max:-15,ph:"e.g. -19"}};
+function dlvTempState(kind,v){
+  if(v==null||v===""||isNaN(v))return null;const r=DLV_TEMP[kind];v=Number(v);
+  return v<=r.ok?{cls:"ok",text:`${v}°C · good`}:v<=r.max?{cls:"warn",text:`${v}°C · OK, ideally ${r.ok}°C`}:{cls:"bad",text:`${v}°C · too warm, reject`};
+}
+
+// Small document helpers also used by Today, navigation and edit-conflict handling.
+const clone=x=>{const c=JSON.parse(JSON.stringify(x||{}));delete c.id;return c};
+function reviewState(d){
+  if(!d.reviewDate)return{cls:"",text:"No review date",overdue:false};
+  const left=Math.round((parse(d.reviewDate)-parse(today()))/864e5);
+  if(left<0)return{cls:"bad",text:"Review overdue",overdue:true};
+  if(left<=14)return{cls:"warn",text:"Review due "+short(d.reviewDate),overdue:false};
+  return{cls:"ok",text:"Review "+short(d.reviewDate),overdue:false};
+}
+function grow(ta){ta.style.height="auto";ta.style.height=ta.scrollHeight+2+"px"}
+const longDate=s=>s?parse(s).toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long",year:"numeric"}):"";
+const inspSorted=()=>[...S.inspections].sort((a,b)=>(b.inspectionDate||"").localeCompare(a.inspectionDate||"")||(b.createdAt||0)-(a.createdAt||0));
+function renderBody(text){
+  const frag=document.createDocumentFragment();
+  const lines=String(text||"").split("\n");let list=null,kind=null,para=[];
+  const flushP=()=>{if(para.length){frag.append(el("p",{text:para.join(" ")}));para=[]}};
+  const flushL=()=>{if(list){frag.append(list);list=null;kind=null}};
+  for(const raw of lines){
+    const l=raw.trim();let m;
+    if(!l){flushP();flushL();continue}
+    if((m=l.match(/^\[( |x|X)\]\s*(.*)$/))){
+      flushP();if(kind!=="check"){flushL();list=el("ul",{class:"check"});kind="check"}
+      list.append(el("li",{},el("span",{class:"box","aria-hidden":"true",text:m[1].trim()?"✓":""}),el("span",{text:m[2]})));continue;
+    }
+    if((m=l.match(/^[-•*]\s+(.*)$/))){flushP();if(kind!=="ul"){flushL();list=el("ul");kind="ul"}list.append(el("li",{text:m[1]}));continue}
+    if((m=l.match(/^\d+[.)]\s+(.*)$/))){flushP();if(kind!=="ol"){flushL();list=el("ol");kind="ol"}list.append(el("li",{text:m[1]}));continue}
+    flushL();para.push(l);
+  }
+  flushP();flushL();
+  return frag;
+}
+
+function reviewPeriod(){
+  const last=S.reviews[0];
+  const start=last?last.date:(S.settings.startDate||Object.keys(S.days).sort()[0]||today());
+  return{start,due:addDays(start,28)};
+}
+
+const siteTopics=()=>TOPICS.filter(([k])=>!S.settings.trainingOff.includes(k));
+
+// Ownership uses the account's stable id. Display names and legacy personId values never grant access.
+const employeeAdmin=()=>S.role==="admin";
+const ownsEmployeeRecord=p=>!!S.myUserId&&p?.ownerUserId===S.myUserId;
+function employeePicker(select,value=select.value){
+  const people=employeeAdmin()?(S.team||[]).filter(p=>p.userId):[];
+  select.replaceChildren(el("option",{value:""},"Unreviewed / not linked — admins only"),...people.map(p=>el("option",{value:p.userId},p.name+(p.active===false?" (switched off)":""))));
+  if(value&&!people.some(p=>p.userId===value))select.append(el("option",{value},"Linked employee account"));
+  select.value=value||"";
+}
+const privateRecordEditable=d=>!mro()&&(employeeAdmin()||d?.visibility==="shared-business"||d?.visibility==="employee"&&ownsEmployeeRecord(d));
+const privacyLabel=d=>d?.visibility==="shared-business"?"Shared business information":d?.visibility==="employee"?"Private employee record":"Admin review needed";
+function recordPrivacyFields(prefix,data,onChange=()=>{}){
+  const visibility=el("select",{id:prefix+"_visibility"},el("option",{value:""},"Unreviewed — admins only"),el("option",{value:"shared-business"},"Shared business information"),el("option",{value:"employee"},"Private employee record"));
+  visibility.value=data.visibility||"";
+  const owner=el("select",{id:prefix+"_ownerUserId"});employeePicker(owner,data.ownerUserId);
+  const ownerField=el("div",{class:"field",hidden:visibility.value!=="employee"},el("label",{class:"label",for:owner.id,text:"Employee account"}),owner);
+  visibility.addEventListener("change",()=>{data.visibility=visibility.value;if(visibility.value==="shared-business")data.ownerUserId=null;else data.ownerUserId=owner.value||null;ownerField.hidden=visibility.value!=="employee";onChange()});
+  owner.addEventListener("change",()=>{data.ownerUserId=owner.value||null;onChange()});
+  return el("section",{class:"panel"},el("h3",{text:"Who can see this"}),el("div",{class:"fields"},el("div",{class:"field"},el("label",{class:"label",for:visibility.id,text:"Visibility"}),visibility),ownerField),el("p",{class:"note",text:"Shared business information is visible to the team. Private employee records are visible only to the chosen employee and admins. Review the content before sharing."}));
+}
+function validateRecordPrivacy(data){
+  if(!["shared-business","employee"].includes(data.visibility))return "Choose shared business information or a private employee record.";
+  if(data.visibility==="employee"&&!data.ownerUserId)return "Choose the employee account for this private record.";
+  return "";
+}

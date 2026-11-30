@@ -146,15 +146,15 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       <span class="chev">${svg("chev")}</span>
     </button>`;
   }
-  async function view() {
+  async function view(read) {
     const started = ++generation;
     const active = workspace.current(), collections = active === "collections";
-    const configFetch = api("GET", root + "/invoice-settings");
+    const configFetch = read(root + "/invoice-settings");
     if (active !== "invoices" && !collections) {
       const [config, content, automatic] = await Promise.all([
         configFetch,
-        active === "accounts" ? workspace.accountsView() : active === "reconciliation" ? workspace.reconciliationView() : workspace.todayView(),
-        active === "today" ? api("GET", root + "/auto-invoicing").catch(() => null) : null,
+        active === "accounts" ? workspace.accountsView() : active === "reconciliation" ? workspace.reconciliationView() : workspace.todayView(read),
+        active === "today" ? read(root + "/auto-invoicing").catch(() => null) : null,
       ]);
       if (started !== generation) return html``;
       configCache = config; autoCache = automatic;
@@ -164,11 +164,11 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       </section>`;
     }
     const filter = collections ? (queue === "soon" ? "soon" : "overdue") : (queue === "review" ? "review" : "all");
-    const [config, first] = await Promise.all([configFetch, api("GET", listUrl(filter))]);
+    const [config, first] = await Promise.all([configFetch, read(listUrl(filter))]);
     if (started !== generation) return html``;
     configCache = config; invoices = first.invoices; cursor = first.nextCursor; count = first.count;
     for (let page = 1; page < listPages && cursor; page++) {
-      const next = await api("GET", listUrl(filter, cursor));
+      const next = await read(listUrl(filter, cursor));
       if (started !== generation) return html``;
       invoices = [...new Map([...invoices, ...next.invoices].map((invoice) => [invoice.id, invoice])).values()]; cursor = next.nextCursor; count = next.count;
     }

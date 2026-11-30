@@ -218,11 +218,13 @@ test("staff journey on the real page", async () => {
 
   // Sign off the week.
   await openSection(page, "week");
+  const week = await page.evaluate(() => S.week);
   await page.locator("#wkFoot button", { hasText: "Tick all" }).click();
   await page.locator("#wkSignFab", { hasText: "Sign off week as Sam" }).click();
   await page.locator("#wkSignCard", { hasText: "By Sam Patel" }).waitFor();
-  const weeks = await api("query", { path: "sites/cafe/weeks" });
-  assert.equal(weeks.docs[0].data.signed.name, "Sam Patel");
+  await assert.doesNotReject(waitFor(async () =>
+    (await api("get", { path: `sites/cafe/weeks/${week}` })).data?.signed?.name === "Sam Patel"),
+    "week sign-off saved to the selected week");
 
   // Mark a cleaning job done.
   await openSection(page, "cleaning");

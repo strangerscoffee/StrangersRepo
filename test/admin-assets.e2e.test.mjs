@@ -117,6 +117,125 @@ test('Orders opens before Invoicing downloads, and a missing invoice dependency 
  } finally {invoicesMayFinish.resolve();await ctx.close();}
 });
 
+test('verified Invoicing opens with one set of dedicated reads while its code loads', { timeout: 30000 }, async () => {
+ const ctx = await context({ width: 1440, height: 900 }), page = await ctx.newPage();
+ const proof = Promise.withResolvers(), allowProof = Promise.withResolvers();
+ const code = Promise.withResolvers(), allowCode = Promise.withResolvers();
+ const root = '/api/admin/wholesale';
+ const dedicated = ['/navigation', '/invoice-settings', '/invoicing/today', '/auto-invoicing'].map(path => root + path);
+ const requests = [], privateReads = Promise.withResolvers();
+ let proofs = 0;
+ page.on('request', request => {
+  const path = new URL(request.url()).pathname;
+  if (!path.startsWith(root)) return;
+  requests.push({ path, role: request.headers()['x-expected-user-role'] });
+  if (dedicated.every(path => requests.some(request => request.path === path))) privateReads.resolve();
+ });
+ await page.route('**/api/auth/me', async route => {
+  if (route.request().headers()['x-sc-session-check'] === '1') {
+   proofs++;
+   proof.resolve();
+   await allowProof.promise;
+  }
+  await route.continue();
+ });
+ await page.route('**/admin/wholesale-invoices.js*', async route => {
+  code.resolve();
+  await allowCode.promise;
+  await route.continue();
+ });
+ await page.route('**/api/admin/wholesale/navigation', route => route.fulfill({ json: { pendingAccounts: 2 } }));
+ try {
+  await page.goto(srv.base + '/admin#wholesale/invoices', { waitUntil: 'domcontentloaded' });
+  await Promise.all([proof.promise, code.promise]);
+  assert.deepEqual(requests, [], 'private reads wait for fresh identity verification');
+  allowProof.resolve();
+  await privateReads.promise;
+  assert.equal(await page.evaluate(() => typeof WholesaleInvoices), 'undefined');
+  allowCode.resolve();
+  await page.getByRole('heading', { name: 'Invoicing', exact: true }).waitFor();
+  await page.getByRole('button', { name: '2 accounts await review', exact: true }).waitFor();
+  assert.deepEqual(requests.map(request => request.path).sort(), [...dedicated].sort());
+  assert.equal(proofs, 2, 'one fresh check protects all four reads after the public assets load');
+  assert.ok(requests.every(request => request.role === 'admin'), 'read requests are bound to the verified Admin role');
+ } finally {
+  allowProof.resolve();
+  allowCode.resolve();
+  await ctx.close();
+ }
+});
+
+test('a revoked session cannot reveal prepared Invoicing after its asset finishes', { timeout: 30000 }, async () => {
+ const ctx = await context({ width: 1440, height: 900 }), page = await ctx.newPage();
+ const code = Promise.withResolvers(), allowCode = Promise.withResolvers();
+ let revoked = false;
+ await page.addInitScript(() => {
+  if (location.pathname !== '/admin') return;
+  new MutationObserver(() => {
+   if (document.querySelector('.wi-workspace')) sessionStorage.setItem('invoice-rendered', 'yes');
+  }).observe(document, { childList: true, subtree: true });
+ });
+ await page.route('**/api/auth/me', route => {
+  if (revoked && route.request().headers()['x-sc-session-check'] === '1') {
+   return route.fulfill({ json: { user: null } });
+  }
+  return route.continue();
+ });
+ await page.route('**/admin/wholesale-invoices.js*', async route => {
+  code.resolve();
+  await allowCode.promise;
+  await route.continue().catch(() => {});
+ });
+ try {
+  const prepared = page.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/wholesale/invoicing/today' && response.ok());
+  await page.goto(srv.base + '/admin#wholesale/invoices', { waitUntil: 'domcontentloaded' });
+  const [, response] = await Promise.all([code.promise, prepared]);
+  await response.finished();
+  revoked = true;
+  allowCode.resolve();
+  await page.waitForURL(/\/signin/);
+  assert.equal(await page.evaluate(() => sessionStorage.getItem('invoice-rendered')), null);
+ } finally {
+  allowCode.resolve();
+  await ctx.close();
+ }
+});
+
+test('leaving Overview while its first read is pending keeps the newer page', { timeout: 30000 }, async () => {
+ const ctx = await context({ width: 1440, height: 900 }), page = await ctx.newPage();
+ const code = Promise.withResolvers(), allowCode = Promise.withResolvers();
+ const data = Promise.withResolvers(), allowData = Promise.withResolvers();
+ const errors = [];
+ page.on('pageerror', error => errors.push(error.message));
+ await page.route('**/admin/overview.js*', async route => {
+  code.resolve();
+  await allowCode.promise;
+  await route.continue().catch(() => {});
+ });
+ await page.route('**/api/admin/overview', async route => {
+  data.resolve();
+  await allowData.promise;
+  await route.continue().catch(() => {});
+ });
+ try {
+  await page.goto(srv.base + '/admin#overview', { waitUntil: 'domcontentloaded' });
+  await Promise.all([code.promise, data.promise]);
+  await page.locator('#sideNav').getByRole('button', { name: 'People', exact: true }).click();
+  const people = page.getByRole('heading', { name: 'People', exact: true });
+  await people.waitFor();
+  allowCode.resolve();
+  allowData.resolve();
+  await page.evaluate(() => SCAdminAssets.load('overview'));
+  assert.equal(new URL(page.url()).hash, '#people');
+  assert.equal(await people.isVisible(), true);
+  assert.deepEqual(errors, []);
+ } finally {
+  allowCode.resolve();
+  allowData.resolve();
+  await ctx.close();
+ }
+});
+
 test('hiding a report allows the next error to display',async()=>{
  const ctx=await context(),page=await ctx.newPage();
  await page.route('**/api/errors',route=>route.fulfill({json:{code:'synthetic'}}));

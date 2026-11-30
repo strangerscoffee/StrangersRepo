@@ -20,36 +20,35 @@ import {requireStaffOrders} from "./staffOrdersAccess";
 import {dispatchQueue} from "./wholesale/dispatchQueue";
 import {handleWholesaleRoyalMail,ROYAL_MAIL_ORDER_ROUTE} from "./wholesaleRoyalMail";
 import {LIVE_ACCOUNTING_JOIN,UNCONFIRMED_BALANCE_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
+import {londonToday} from "./rota/util";
 
-const today=()=>new Intl.DateTimeFormat("en-CA",{timeZone:"Europe/London",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date());
 type PaymentFlags = { overdue: boolean; review: boolean };
 async function paymentFlags(env: Env, customerIds: string[]) {
   const ids = [...new Set(customerIds)];
   const result = new Map<string, PaymentFlags>();
-  // One parameter for today leaves room for 99 distinct customers per D1 statement.
-  for (let start = 0; start < ids.length; start += 99) {
-    const group = ids.slice(start, start + 99);
-    const rows = await env.DB.prepare(`SELECT i.customer_id,
+  if (!ids.length) return result;
+  // A single bound array covers a whole queue page within D1's parameter limit.
+  const customerSet = JSON.stringify(ids), day = londonToday();
+  const groups = await env.DB.batch<{ customer_id: string; overdue: number; review: number }>([
+    env.DB.prepare(`SELECT i.customer_id,
       MAX(CASE WHEN ${PAYMENT_DUE_SQL}<? AND ${OUTSTANDING_BALANCE_SQL}>0 THEN 1 ELSE 0 END) AS overdue,
       MAX(CASE WHEN ${UNCONFIRMED_BALANCE_SQL} THEN 1 ELSE 0 END) AS review
       FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
-      WHERE i.customer_id IN (${group.map(() => '?').join(',')}) GROUP BY i.customer_id`)
-      .bind(today(), ...group).all<{ customer_id: string; overdue: number; review: number }>();
-    for (const row of rows.results) result.set(row.customer_id, { overdue: !!row.overdue, review: !!row.review });
+      WHERE i.customer_id IN (SELECT value FROM json_each(?)) GROUP BY i.customer_id`).bind(day, customerSet),
     // QuickBooks invoices matched to orders by hand, with their last read balance (src/quickbooks/matchedObservations.ts).
-    const matched = await env.DB.prepare(`SELECT x.customer_id,
+    env.DB.prepare(`SELECT x.customer_id,
       MAX(CASE WHEN m.status IN ('unpaid','part-paid') AND m.outstanding_pence>0 AND m.due_date<? THEN 1 ELSE 0 END) AS overdue,
       MAX(CASE WHEN m.status IS NULL OR m.status NOT IN ('paid','settled','voided','unpaid','part-paid') THEN 1 ELSE 0 END) AS review
       FROM wholesale_invoiced_elsewhere x LEFT JOIN quickbooks_matched_observations m
         ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
-      WHERE x.environment='production' AND x.customer_id IN (${group.map(() => '?').join(',')})
+      WHERE x.environment='production' AND x.customer_id IN (SELECT value FROM json_each(?))
         AND NOT EXISTS (SELECT 1 FROM quickbooks_exports own WHERE own.environment=x.environment AND own.realm_id=x.realm_id
           AND own.remote_id=x.remote_id AND own.state='linked')
-      GROUP BY x.customer_id`).bind(today(), ...group).all<{ customer_id: string; overdue: number; review: number }>();
-    for (const row of matched.results) {
-      const had = result.get(row.customer_id) ?? { overdue: false, review: false };
-      result.set(row.customer_id, { overdue: had.overdue || !!row.overdue, review: had.review || !!row.review });
-    }
+      GROUP BY x.customer_id`).bind(day, customerSet),
+  ]);
+  for (const group of groups) for (const row of group.results) {
+    const had = result.get(row.customer_id);
+    result.set(row.customer_id, { overdue: !!had?.overdue || !!row.overdue, review: !!had?.review || !!row.review });
   }
   return result;
 }
@@ -123,7 +122,7 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     // Competes atomically with the original INSERT. Never cancels an existing
     // order: a saved order wins and is recovered; otherwise a tombstone prevents
     // any delayed original request from arriving after the user starts again.
-    const marker={preview:false,customerId:body.customerId,createdBy:user.id,createdName:user.name,takenFor:{source:"Other",at},unplacedAttempt:true,requestKey:"closed-attempt:"+user.id,status:"Cancelled",deletedAt:at,deletedBy:user.name,createdAt:at,date:today(),lines:[],pence:0,grams:0,packs:0};
+    const marker={preview:false,customerId:body.customerId,createdBy:user.id,createdName:user.name,takenFor:{source:"Other",at},unplacedAttempt:true,requestKey:"closed-attempt:"+user.id,status:"Cancelled",deletedAt:at,deletedBy:user.name,createdAt:at,date:londonToday(),lines:[],pence:0,grams:0,packs:0};
     const inserted=await env.DB.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,?) ON CONFLICT(kind,id) DO NOTHING").bind(id,JSON.stringify(marker),at).run();
     const order=await get<Record<string,any>>(env,"order",id);
     if(!order||order.createdBy!==user.id||!order.takenFor||order.preview!==false)throw new ApiError(404,"not_found","This request belongs to another account.");

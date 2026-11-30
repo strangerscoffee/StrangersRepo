@@ -301,10 +301,10 @@ export default function createPlanner({
     return [el("div", { class: "split" }, el("div", { class: "stack" }, siteGrid(d, false), legend), peoplePanel(d))];
   }
 
-  async function renderWeek([day], isCurrent) {
+  async function renderWeek([day], isCurrent, loaded) {
     // #week/<date> (from the admin section) opens that week; the address then goes back to #week.
     if (/^\d{4}-\d{2}-\d{2}$/.test(day || "")) { R.week = monday(day); try { history.replaceState(null, "", "#week"); } catch (e) { /* ignore */ } }
-    const d = await loadWeek(R.week, true, isCurrent);
+    const d = await loadWeek(R.week, true, isCurrent, loaded);
     if (!isCurrent()) return [];
     R.weekData = d;
     if (R.focusWeek !== d.week) { R.focusPerson = null; R.probsOpen = undefined; R.focusWeek = d.week; }

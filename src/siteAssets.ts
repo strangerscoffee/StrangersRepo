@@ -1,21 +1,21 @@
 interface AssetEnv { ASSETS: Fetcher }
 
-/*
- * Fingerprinted files. Each page's scripts and stylesheets are linked as /diary/core.js?v=<the file's own hash> (from its
- * ETag), and a file asked for with ?v= is kept by the browser for a year: opening a page again costs no requests for
- * them at all, and a changed file has a new address, so a deploy reaches everyone straight away. Hashes are looked up
- * once per Worker instance (a deploy starts new ones).
- */
+// Existing pages retain their release's module graph. Independent files keep their URL across unrelated deploys.
+// Local builds without a release manifest use the asset binding's ETag as a fingerprint.
 const fingerprints = new Map<string, string>();
-type ReleaseAssets = { source: string; current: string; files: string[] };
-const releases = new WeakMap<Fetcher, { id: string; source: string; files: Set<string> } | null>();
+type ReleaseAssets = { source: string; current: string; files: string[]; byContent?: Record<string, string> };
+type PublishedAssets = { id: string; source: string; files: Set<string>; byContent: Map<string, string> };
+const releases = new WeakMap<Fetcher, PublishedAssets | null>();
 async function currentRelease(env: AssetEnv, url: URL) {
   const cached = releases.get(env.ASSETS);
   if (cached !== undefined) return cached;
   const manifest = await env.ASSETS.fetch(new Request(new URL("/_releases/manifest.json", url)));
   const release = manifest.ok ? await manifest.json<ReleaseAssets>() : null;
   if (!release) await manifest.body?.cancel();
-  const result = release ? { id: release.current, source: release.source, files: new Set(release.files) } : null;
+  const result = release ? {
+    id: release.current, source: release.source, files: new Set(release.files),
+    byContent: new Map(Object.entries(release.byContent ?? {})),
+  } : null;
   releases.set(env.ASSETS, result);
   return result;
 }
@@ -39,7 +39,9 @@ export function withFingerprints(res: Response, env: AssetEnv, url: URL, aliases
       const published = await release;
       // Keep the standalone reporter on its own URL with a fresh fingerprint.
       if (v !== "/errors.js" && published?.files.has(v)) {
-        e.setAttribute(attr, "/_releases/" + published.id + v);
+        const contentId = published.byContent.get(v);
+        const id = contentId && /^[a-f0-9]{20}$/.test(contentId) ? contentId : published.id;
+        e.setAttribute(attr, "/_releases/" + id + v);
         return;
       }
       const tag = await fingerprint(env, url, aliases?.get(v) ?? v);

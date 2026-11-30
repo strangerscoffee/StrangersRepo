@@ -187,8 +187,11 @@ export async function handleWholesaleAuth(req: Request, env: Env, route: string,
   throw new ApiError(404, "not_found", "Unknown wholesale sign-in route.");
 }
 
-export async function wholesaleAccounts(env: Env) {
-  const result = await env.DB.prepare("SELECT id, customer_id AS customerId, username, active, approval_status AS approvalStatus, must_change AS mustChange, version, last_login_at AS lastLoginAt FROM wholesale_accounts ORDER BY username").all<{ id: string; customerId: string; username: string; active: number; approvalStatus: string; mustChange: number; version: number; lastLoginAt: number | null }>();
+export async function wholesaleAccounts(env: Env, customerIds?: readonly string[]) {
+  if (customerIds?.length === 0) return [];
+  const filter = customerIds ? " WHERE customer_id IN (SELECT value FROM json_each(?))" : "";
+  const query = env.DB.prepare("SELECT id, customer_id AS customerId, username, active, approval_status AS approvalStatus, must_change AS mustChange, version, last_login_at AS lastLoginAt FROM wholesale_accounts" + filter + " ORDER BY username");
+  const result = await (customerIds ? query.bind(JSON.stringify(customerIds)) : query).all<{ id: string; customerId: string; username: string; active: number; approvalStatus: string; mustChange: number; version: number; lastLoginAt: number | null }>();
   return result.results.map((row) => ({ ...row, active: !!row.active, mustChange: !!row.mustChange }));
 }
 export async function manageWholesaleAccount(req: Request, env: Env, customerId: string, reset: boolean, by: string): Promise<Response> {
@@ -225,5 +228,6 @@ export async function manageWholesaleAccount(req: Request, env: Env, customerId:
   }
   if (existing) await env.DB.prepare("DELETE FROM wholesale_sessions WHERE account_id = ? AND session_ver <= ?").bind(existing.id, existing.session_ver).run();
   await audit(env, "wholesale_account", by, `${by} ${creating ? "created" : reset ? "reset the password for" : "updated"} wholesale sign-in ${username}.`);
-  return json({ account: (await wholesaleAccounts(env)).find((row) => row.customerId === customerId), ...(password ? { temporaryPassword: password } : {}) }, creating ? 201 : 200);
+  const [account] = await wholesaleAccounts(env, [customerId]);
+  return json({ account, ...(password ? { temporaryPassword: password } : {}) }, creating ? 201 : 200);
 }

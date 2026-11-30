@@ -8,7 +8,7 @@ import { catalogueRetrievedAt } from "./wholesale/catalogue.js";
 import { staffSessionForWrite, type User } from "./auth";
 import { object, text, version, decode, get, save, type Row, type Versioned } from "./wholesaleStore";
 import { catalogue, handleCatalogueAdmin, serveCatalogueImage, packsOf, catalogueRevisions, CATALOGUE_REVISIONS_MATCH_SQL } from "./wholesaleCatalogue";
-import { adminOrderReferences, adminStandingIssues, adminWholesalePage, adminWholesaleStats } from "./wholesaleAdminLists";
+import { adminOrderReferences, adminStandingIssues, adminWholesalePage, adminWholesaleStats, pendingWholesaleAccounts } from "./wholesaleAdminLists";
 import { packingTotals } from "./wholesalePacking";
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
@@ -543,6 +543,7 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
 export async function handleWholesaleAdmin(req: Request, env: Env, route: string, user: User, links: Links, ctx?:ExecutionContext): Promise<Response> {
   const quickbooks = await handleQuickBooks(req, env, route, user, ctx); if (quickbooks) return quickbooks;
   if (user.role !== "admin") throw denied();
+  if (route === "navigation" && req.method === "GET") return json({ pendingAccounts: await pendingWholesaleAccounts(env) });
   if (route === "dispatch-queue") return dispatchQueue(req, env, "admin");
   if (route === "royal-mail/attention") return listDeliveryAttention(req, env);
   if (route === "royal-mail/labels") return listRoyalMailLabels(req, env);
@@ -573,13 +574,14 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   const insightsResponse = await handleInsights(req, env, route, user.name);
   if (insightsResponse) return insightsResponse;
   if (route === "" && req.method === "GET") {
-    const [standingIssues, orderPage, customerPage, products, counts, stats] = await Promise.all([
+    const [standingIssues, orderPage, customerPage, products, counts, stats, accounts] = await Promise.all([
       adminStandingIssues(env),
       adminWholesalePage<Order>(env, "order"), adminWholesalePage<Customer>(env, "customer"), catalogue(env, true),
       env.DB.prepare("SELECT kind, COUNT(*) AS n FROM wholesale_preview WHERE kind <> 'order' OR json_extract(data, '$.deletedAt') IS NULL GROUP BY kind").all<{ kind: string; n: number }>(),
       adminWholesaleStats(env),
+      wholesaleAccounts(env),
     ]);
-    return json({ standingIssues, minimumOrderGrams: standardMinimum(env), orders: orderPage.records.map((order) => visibleOrder(order, true)), customers: customerPage.records.map(locationDefaults), orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts: await wholesaleAccounts(env), products, paymentTermChoices: PAYMENT_TERMS, royalMailServiceChoices: ROYAL_MAIL_CUSTOMER_SERVICES, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
+    return json({ standingIssues, minimumOrderGrams: standardMinimum(env), orders: orderPage.records.map((order) => visibleOrder(order, true)), customers: customerPage.records.map(locationDefaults), orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts, products, paymentTermChoices: PAYMENT_TERMS, royalMailServiceChoices: ROYAL_MAIL_CUSTOMER_SERVICES, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
   }
   // Orders to print (packing sheets and bag totals): customer orders by status, or the orders an admin picked.
   if (route === "orders/print" && req.method === "GET") {
@@ -608,8 +610,8 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
         standingIssues, statuses: STATUSES, links: { diary: links.diary, preview: links.preview || "/wholesale/" } });
     }
     const page = await adminWholesalePage<Customer>(env, "customer", query);
-    const ids = new Set(page.records.map((customer) => customer.id));
-    return json({ customers: page.records.map(locationDefaults), accounts: (await wholesaleAccounts(env)).filter((account) => ids.has(account.customerId)), nextCursor: page.nextCursor, count: page.count });
+    const accounts = await wholesaleAccounts(env, page.records.map((customer) => customer.id));
+    return json({ customers: page.records.map(locationDefaults), accounts, nextCursor: page.nextCursor, count: page.count });
   }
   const catalogueResponse = await handleCatalogueAdmin(req, env, route, user.name);
   if (catalogueResponse) return catalogueResponse;
