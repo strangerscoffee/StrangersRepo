@@ -168,12 +168,14 @@ function addFirstQueueOrder(){
    FROM wholesale_preview WHERE kind='order' AND id='${sourceOrder.id}'`);
  return {id,remove:()=>srv.sql(`DELETE FROM wholesale_preview WHERE kind='order' AND id='${id}'`)};
 }
+const packingScript=url=>url.pathname.endsWith('/wholesale-packing.js');
+const dispatchScript=url=>url.pathname.endsWith('/dispatch-queue.js');
 
 test('staff Orders reads the active section only and downloads a parcel feature only when opened', {timeout:60000}, async()=>{
  await setAccess(true);
  const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
  const reads=[],assets=[],packingAssets=[],first=addFirstQueueOrder();
- const packingHeld=Promise.withResolvers(),releasePacking=Promise.withResolvers();
+ const releasePacking=Promise.withResolvers();
  page.on('request',request=>{
   const url=new URL(request.url());
   if(url.pathname.startsWith('/api/staff-orders/'))reads.push(url);
@@ -189,13 +191,14 @@ test('staff Orders reads the active section only and downloads a parcel feature 
   assert.deepEqual(assets,[]);
   assert.deepEqual(packingAssets,[],'the narrow queue does not need packing assets');
   assert.equal(await page.locator('[data-order-id]').first().getAttribute('data-order-id'),first.id);
-  await page.route('**/wholesale-packing.js',async route=>{
-   packingHeld.resolve();
+  await page.route(packingScript,async route=>{
    await releasePacking.promise;
    await route.continue();
   });
-  await page.locator('[data-order-id]').first().click();
-  await packingHeld.promise;
+  await Promise.all([
+   page.waitForRequest(request=>packingScript(new URL(request.url())),{timeout:10000}),
+   page.locator('[data-order-id]').first().click(),
+  ]);
   await page.locator('#editNote').waitFor();
   assert.equal(reads.length,1,'the first order is available while the packing feature is still downloading');
   releasePacking.resolve();
@@ -255,11 +258,14 @@ test('the desktop packing selection keeps focus while the packing asset finishes
  const context=await contextFor(STAFF,{width:1440,height:900},'light'),page=await context.newPage();
  const releasePacking=Promise.withResolvers(),first=addFirstQueueOrder();
  try{
-  await page.route('**/wholesale-packing.js',async route=>{
+  await page.route(packingScript,async route=>{
    await releasePacking.promise;
    await route.continue();
   });
-  await page.goto(srv.base+'/orders',{waitUntil:'domcontentloaded'});
+  await Promise.all([
+   page.waitForRequest(request=>packingScript(new URL(request.url())),{timeout:10000}),
+   page.goto(srv.base+'/orders',{waitUntil:'domcontentloaded'}),
+  ]);
   const next=page.getByRole('button',{name:'Next to pack'});
   const previous=await page.locator('#deskBusiness').textContent();
   await next.press('Enter');
@@ -274,18 +280,19 @@ test('the desktop packing selection keeps focus while the packing asset finishes
 test('Dispatch waits to check access until its prefetched public assets finish loading', {timeout:60000}, async()=>{
  await setAccess(true);
  const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
- const assetHeld=Promise.withResolvers(),resume=Promise.withResolvers();
+ const resume=Promise.withResolvers();
  const reads=[];
  const isDispatch=entry=>new URL(entry.url()).pathname==='/api/staff-orders/dispatch-queue';
  try{
-  await page.route('**/dispatch-queue.js',async route=>{
-   assetHeld.resolve();
+  await page.route(dispatchScript,async route=>{
    await resume.promise;
    await route.continue();
   });
   page.on('request',request=>{if(isDispatch(request))reads.push(request);});
-  await page.goto(srv.base+'/orders#dispatch',{waitUntil:'domcontentloaded'});
-  await assetHeld.promise;
+  await Promise.all([
+   page.waitForRequest(request=>dispatchScript(new URL(request.url())),{timeout:10000}),
+   page.goto(srv.base+'/orders#dispatch',{waitUntil:'domcontentloaded'}),
+  ]);
   await page.waitForFunction(()=>document.documentElement.hasAttribute('data-orders-locked')&&
    !document.documentElement.hasAttribute('data-sc-session-locked'));
   assert.equal(reads.length,0,'session proof does not start a speculative private read');
