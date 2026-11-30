@@ -196,11 +196,11 @@ export function getServerAccount() {
 const passwordMin = 12;
 export const authModes = {
   login: {
-    heading: 'Sign in to My account',
-    copy: 'Use your email and password to view orders and saved details.',
+    heading: 'Sign in',
+    copy: 'View your orders, receipts and saved details.',
     fields: ['email', 'password'],
     submit: 'Sign in',
-    links: ['register', 'forgot'],
+    links: ['forgot', 'register'],
   },
   register: {
     heading: 'Create your account',
@@ -357,6 +357,9 @@ export function setupAccount(root, reorder) {
     dashboardStatus.textContent = '';
     controls.forEach(control => { control.disabled = true; });
     updateSavedAddress({});
+    accessTitle.textContent = 'My account';
+    accessCopy.textContent = '';
+    accessStatus.textContent = 'Loading your account…';
     access.hidden = false;
     authPanel.hidden = true;
     retry.hidden = true;
@@ -522,7 +525,6 @@ export function setupAccount(root, reorder) {
     } catch (error) {
       if (sequence !== loadSequence) return;
       showAccess();
-      accessTitle.textContent = 'Your Strangers account';
       accessStatus.textContent = error.message;
       retry.hidden = false;
     }
@@ -562,7 +564,6 @@ export function setupAccount(root, reorder) {
 
   retry.addEventListener('click', () => {
     showAccess();
-    accessStatus.textContent = 'Loading your account…';
     void refreshOrders();
   });
 
