@@ -34,7 +34,9 @@ test('Diary fetches public code alongside sign-in proof and opens private connec
       page.on('request', req => {
         const path = new URL(req.url()).pathname;
         if (freshProof(req)) freshProofs.push(req);
-        if (path.startsWith('/api/') && path !== '/api/auth/me') privateReads.push(path);
+        // The sign-in page, once reached, makes its own reads (the quick-switch list); only the diary's count.
+        let from = ''; try { from = new URL(req.frame().url()).pathname; } catch {}
+        if (path.startsWith('/api/') && path !== '/api/auth/me' && !from.startsWith('/signin')) privateReads.push(path);
       });
       await context.routeWebSocket('**/api/live', ws => { sockets.push(ws); ws.connectToServer(); });
       await page.route(diaryCore, async route => { await releaseCode.promise; await route.continue(); });
