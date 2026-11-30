@@ -27,8 +27,11 @@ export function royalMailCustodyJoin(shipment: string, custody: string) {
 
 // Carrier order IDs are unique within one Click & Drop account. A tracking number
 // shared by two parcels cannot identify which one Royal Mail scanned.
+// A consignment's booking row and its boxes' rows (consignment_of) share one booking and the first box's number:
+// they are one booking, not a duplicate.
 export function ambiguousRoyalMailBooking(shipment: string) {
-  const other = `duplicate.order_id<>${shipment}.order_id AND duplicate.provider_id>0`;
+  const other = `duplicate.order_id<>${shipment}.order_id AND duplicate.provider_id>0
+    AND coalesce(duplicate.consignment_of,duplicate.order_id)<>coalesce(${shipment}.consignment_of,${shipment}.order_id)`;
   return `(EXISTS(SELECT 1 FROM wholesale_royal_mail_shipments duplicate WHERE ${other}
       AND duplicate.tracking_number=${shipment}.tracking_number)
     OR EXISTS(SELECT 1 FROM wholesale_royal_mail_shipments duplicate WHERE ${other}

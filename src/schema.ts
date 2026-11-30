@@ -754,6 +754,18 @@ const MIGRATIONS: Migration[] = [
       connection_scope TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, rejected INTEGER NOT NULL CHECK(rejected IN (0, 1))
     )`).run();
   } },
+  // A multi-box order booked as one Parcelforce consignment (the owner's request, 30 Nov 2026; src/royalMailConsignment.ts):
+  // the booking row `WS-…-C<n>` keeps each box's weight and package tracking number, and each box's row (`WS-…-B<k>`)
+  // copies the booking with `consignment_of` naming it.
+  { id: 65, name: "Royal Mail consignments for multi-box orders", run: async env => {
+    const table = "wholesale_royal_mail_shipments";
+    for (const column of ["consignment_of", "package_weights", "package_numbers"]) {
+      if ((await columns(env, table)).has(column)) continue;
+      try { await env.DB.prepare(`ALTER TABLE wholesale_royal_mail_shipments ADD COLUMN ${column} TEXT`).run(); }
+      catch (error) { if (!(await columns(env, table)).has(column)) throw error; }
+    }
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_consignment ON wholesale_royal_mail_shipments(consignment_of) WHERE consignment_of IS NOT NULL").run();
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

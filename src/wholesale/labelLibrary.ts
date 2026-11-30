@@ -29,7 +29,7 @@ function boxDetails(row: {parentId:string;boxNumber:number;boxCount:number|null}
   return row.boxCount ? {parentId:row.parentId,boxNumber:row.boxNumber,boxCount:row.boxCount} : {};
 }
 const orders = `FROM wholesale_royal_mail_shipments s INDEXED BY wholesale_royal_mail_label_history
-  ${shipmentOrderJoin} WHERE ${generated} AND ${belongsToOrder} AND ${eligibleOrder}`;
+  ${shipmentOrderJoin} WHERE ${generated} AND ${belongsToOrder} AND ${eligibleOrder} AND s.consignment_of IS NULL`;
 const outstanding = `FROM wholesale_royal_mail_shipments s ${shipmentOrderJoin}
   WHERE (s.state IN ('booking','review','created') OR ${HELD_FAILED_SHIPMENT})
     AND NOT ${RETIRED_POSTAGE_TEST} AND ${belongsToOrder} AND ${eligibleOrder}`;

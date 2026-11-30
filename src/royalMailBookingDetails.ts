@@ -16,7 +16,7 @@ function addressDraft(raw: unknown): Record<string, unknown> {
 }
 
 export async function prepareRoyalMailBooking(env: Env, order: BookingOrder, settings: BookingSettings,
-  money: BookingMoney, reference: string, body: Record<string, unknown>, minimumWeight: number, staff: boolean) {
+  money: BookingMoney, reference: string, body: Record<string, unknown>, minimumWeight: number, staff: boolean, packages?: number[]) {
   const confirmed = order.customerId ? await billingAddressFor(env, order.customerId) : null;
   const billingRevision = confirmed?.id ?? 0;
   if (body.billingRevision !== undefined && body.billingRevision !== billingRevision) {
@@ -31,7 +31,8 @@ export async function prepareRoyalMailBooking(env: Env, order: BookingOrder, set
   const billing = billingSource === "delivery" ? destination : royalMailAddressReview(billingDraft, "billing");
   const issues = [...destination.issues, ...(billingSource === "delivery" ? [] : billing.issues)];
   const weight = body.weightGrams;
-  if (typeof weight !== "number" || !Number.isInteger(weight) || !Number.isSafeInteger(minimumWeight) || weight < Math.max(1, minimumWeight) || weight > 30_000) {
+  if (typeof weight !== "number" || !Number.isInteger(weight) || !Number.isSafeInteger(minimumWeight) || weight < Math.max(1, minimumWeight) ||
+      weight > 30_000 * (packages?.length ?? 1)) {
     issues.push({ field: "parcel.weightGrams", message: "Enter the packed weight in grams. It must cover the coffee in this parcel and be at most 30 kg." });
   }
   function contact(address: typeof destination.address, deliveryUpdates: boolean) {
@@ -42,7 +43,7 @@ export async function prepareRoyalMailBooking(env: Env, order: BookingOrder, set
   const date = new Date(order.createdAt);
   const input: RoyalMailOrderInput = { reference, orderDate: Number.isFinite(date.getTime()) ? date.toISOString() : "",
     recipient: contact(destination.address, true), billing: contact(billing.address, billingSource === "delivery"),
-    parcel: { weightInGrams: typeof weight === "number" ? weight : 0, format: "parcel" }, ...money, ...settings };
+    parcel: { weightInGrams: typeof weight === "number" ? weight : 0, format: "parcel" }, ...(packages ? { packages } : {}), ...money, ...settings };
   if (!issues.length) {
     try { royalMailOrderBody(input); }
     catch (error) {

@@ -61,7 +61,8 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     { key: "royalMailBoxPlans", sql: "SELECT order_id,revision,weights,contents,shipping_fingerprint FROM wholesale_royal_mail_box_plans ORDER BY order_id" },
     { key: "royalMailShipments", sql: `SELECT order_id,state,operation,retired_operation,order_version,provider_id,tracking_number,carrier_status,
       carrier_event_at,weight_grams,updated_at,shipping_fingerprint,review_required,problem,request_problem,requested_at,checked_at,
-      refresh_after,destination_address,destination_postcode,recovery_attempts,recovery_due_at,label_downloaded_at,service_code,label_order_created_at
+      refresh_after,destination_address,destination_postcode,recovery_attempts,recovery_due_at,label_downloaded_at,service_code,label_order_created_at,
+      consignment_of,package_weights,package_numbers
       FROM wholesale_royal_mail_shipments ORDER BY order_id` },
     { key: "royalMailCustody", sql: `SELECT shipment_id,booking_operation,provider_id,number,event_at,event_code,event_kind,observed_at
       FROM wholesale_royal_mail_custody ORDER BY shipment_id,observed_at` },

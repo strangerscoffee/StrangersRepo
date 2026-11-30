@@ -148,9 +148,10 @@ export async function checkUnconfirmedBooking(env: Env, id: string, operation: s
       AND (other.provider_id=? OR other.candidate_provider_id=?) AND (other.booking_connection IS NULL OR other.booking_connection=?))`;
     const identity = [id, carrier.orderId, carrier.orderId, connection];
     const recorded = await env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET state = ?, provider_id = ?, candidate_provider_id = NULL, tracking_number = ?,
-      review_required = MAX(review_required, ?), checked_at = ?, updated_at = ?, recovery_due_at = NULL, problem = ?
+      review_required = MAX(review_required, ?), checked_at = ?, updated_at = ?, recovery_due_at = NULL, problem = ?,
+      package_numbers = COALESCE(?, package_numbers)
       WHERE ${owned} AND NOT ${idCollision}`).bind(carrier.providerState, carrier.orderId, carrier.trackingNumber, Number(needsReview),
-        checkedAt, checkedAt, carrier.labelProblem ?? null, ...owner, ...identity).run();
+        checkedAt, checkedAt, carrier.labelProblem ?? null, carrier.packageNumbers ? JSON.stringify(carrier.packageNumbers) : null, ...owner, ...identity).run();
     if (!recorded.meta.changes) {
       const collision = "This Royal Mail order number is already recorded against another wholesale order. Check both bookings before using a label.";
       const blocked = await env.DB.prepare(`UPDATE wholesale_royal_mail_shipments SET state='review', checked_at=?, updated_at=?,

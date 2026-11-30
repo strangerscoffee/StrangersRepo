@@ -79,6 +79,8 @@ export interface RoyalMailOrderInput {
     weightInGrams: number;
     format: "parcel" | "smallParcel" | "mediumParcel";
   };
+  /** Several boxes as one Parcelforce consignment: each box's sealed weight. The reference must end -C<count>. */
+  packages?: number[];
   serviceCode: string;
   serviceRegisterCode?: string;
   shippingAccountName?: string;
@@ -92,6 +94,8 @@ export interface RoyalMailOrder {
   orderId: number;
   reference: string;
   trackingNumber: string | null;
+  /** A consignment's package tracking numbers, in box order, once Click & Drop has given them all. */
+  packageNumbers?: string[];
   providerState: "created" | "labelled" | "dispatched";
   labelProblem?: string;
 }
@@ -122,6 +126,13 @@ function unconfirmedReceipt(message: string, status?: number, candidateId?: numb
 function orderReference(reference: string): string {
   if (typeof reference !== "string" || !REFERENCE.test(reference)) invalidShipment("Use a valid Royal Mail order reference.");
   return reference;
+}
+
+/** How many packages a booking with this reference has: a consignment's reference ends -C<count> (2 to 50 boxes),
+ * so every lookup knows how many packages to expect without being told. Everything else is one parcel. */
+export function consignmentPackages(reference: string): number {
+  const count = /-C([1-9][0-9]?)$/.exec(reference)?.[1];
+  return count && Number(count) >= 2 && Number(count) <= 50 ? Number(count) : 1;
 }
 
 function addressPart(value: string | undefined, limit: number, required = false): string | undefined {
@@ -184,9 +195,15 @@ export function royalMailOrderBody(input: RoyalMailOrderInput) {
   const orderRef = orderReference(reference);
   if (!dateValue(orderDate)) invalidShipment("Use a valid Royal Mail order date.");
   const { format, weightInGrams } = parcel;
-  if (!["parcel", "smallParcel", "mediumParcel"].includes(format) ||
-      !Number.isSafeInteger(weightInGrams) || weightInGrams < 1 || weightInGrams > 30000) {
+  if (!["parcel", "smallParcel", "mediumParcel"].includes(format) || !Number.isSafeInteger(weightInGrams) || weightInGrams < 1 ||
+      weightInGrams > 30000 * consignmentPackages(orderRef)) {
     invalidShipment("Choose a parcel format and enter its packed weight in grams.");
+  }
+  const expected = consignmentPackages(orderRef);
+  const weights = input.packages ?? [weightInGrams];
+  if (weights.length !== expected || !weights.every(grams => Number.isSafeInteger(grams) && grams >= 1 && grams <= 30000) ||
+      (expected > 1 && (format !== "parcel" || weightInGrams !== weights.reduce((sum, grams) => sum + grams, 0)))) {
+    invalidShipment("Enter each sealed box's weight for the consignment.");
   }
   if (!validRoyalMailService(serviceCode, serviceRegisterCode, shippingAccountName)) {
     invalidShipment("Choose a Royal Mail service configured for this account.");
@@ -206,7 +223,7 @@ export function royalMailOrderBody(input: RoyalMailOrderInput) {
     isRecipientABusiness: true,
     recipient: carrierContact(recipient),
     billing: carrierContact(input.billing ?? recipient, true),
-    packages: [{ weightInGrams, packageFormatIdentifier: format }],
+    packages: weights.map(grams => ({ weightInGrams: grams, packageFormatIdentifier: format })),
     currencyCode: "GBP",
     subtotal: subtotalPence / 100,
     shippingCostCharged: shippingPence / 100,
@@ -841,6 +858,8 @@ function publicOrder(value: unknown, reference: string, posting = false): RoyalM
     throw posting ? unconfirmedReceipt("Click & Drop's postage receipt did not identify the submitted order and its booking number.") : invalidResponse();
   }
   const packages = Array.isArray(item.packages) ? item.packages : [];
+  const expected = consignmentPackages(reference);
+  if (expected > 1) return consignmentOrder(item, packages, reference, expected, posting);
   if (item.packages != null && !Array.isArray(item.packages) || packages.length > 1 || (packages.length === 1 && !record(packages[0]))) {
     throw posting ? unconfirmedReceipt("Click & Drop's postage receipt did not identify one parcel.") : invalidResponse();
   }
@@ -858,6 +877,31 @@ function publicOrder(value: unknown, reference: string, posting = false): RoyalM
     orderId: item.orderIdentifier,
     reference,
     trackingNumber: orderTracking ?? packageTracking,
+    providerState,
+    ...(labelProblem ? { labelProblem } : {}),
+  };
+}
+
+// A Parcelforce consignment (reference -C<n>): exactly n packages, each with its own tracking number once labelled.
+// The consignment number itself (…_CON) isn't a parcel number, so the first box's number stands for the booking.
+function consignmentOrder(item: Record<string, unknown>, packages: unknown[], reference: string, expected: number, posting: boolean): RoyalMailOrder {
+  const fail = (message: string) => posting ? unconfirmedReceipt(message) : invalidResponse();
+  if (!Array.isArray(item.packages) || packages.length !== expected || !packages.every(entry => record(entry))) {
+    throw fail("Click & Drop's postage receipt did not list every box in the consignment.");
+  }
+  const numbers = packages.map(entry => royalMailTrackingNumber(record(entry)!.trackingNumber));
+  const known = numbers.filter((number): number is string => !!number);
+  if (known.length && (known.length !== expected || new Set(known).size !== expected)) {
+    throw fail("Click & Drop's postage receipt did not give a separate tracking number for each box.");
+  }
+  const labelled = isRoyalMailEventTime(item.printedOn) || isRoyalMailEventTime(item.manifestedOn) || (posting && inlineLabel(item.label));
+  const providerState = isRoyalMailEventTime(item.shippedOn) ? "dispatched" : labelled && known.length ? "labelled" : "created";
+  const labelProblem = posting && providerState === "created" ? labelGenerationProblem(item.labelErrors) : undefined;
+  return {
+    orderId: item.orderIdentifier as number,
+    reference,
+    trackingNumber: known[0] ?? null,
+    ...(known.length ? { packageNumbers: known } : {}),
     providerState,
     ...(labelProblem ? { labelProblem } : {}),
   };
@@ -977,11 +1021,16 @@ export async function createRoyalMailOrder(key: string, input: RoyalMailOrderInp
   if (confirmed.trackingNumber && accepted.trackingNumber && confirmed.trackingNumber !== accepted.trackingNumber) {
     throw unconfirmedReceipt("Click & Drop returned different tracking details for the booking number.");
   }
-  const trackingNumber = confirmed.trackingNumber ?? accepted.trackingNumber;
-  if (confirmed.providerState === "dispatched" || (confirmed.providerState === "labelled" && accepted.providerState !== "dispatched")) {
-    return { ...confirmed, trackingNumber };
+  if (confirmed.packageNumbers && accepted.packageNumbers && confirmed.packageNumbers.join() !== accepted.packageNumbers.join()) {
+    throw unconfirmedReceipt("Click & Drop returned different box tracking details for the booking number.");
   }
-  return { ...accepted, trackingNumber };
+  const trackingNumber = confirmed.trackingNumber ?? accepted.trackingNumber;
+  const packageNumbers = confirmed.packageNumbers ?? accepted.packageNumbers;
+  const numbers = packageNumbers ? { packageNumbers } : {};
+  if (confirmed.providerState === "dispatched" || (confirmed.providerState === "labelled" && accepted.providerState !== "dispatched")) {
+    return { ...confirmed, trackingNumber, ...numbers };
+  }
+  return { ...accepted, trackingNumber, ...numbers };
 }
 
 async function readOrderReference(key: string, reference: string, fetcher: typeof fetch, validateIdentity = false): Promise<RoyalMailOrder | null> {
