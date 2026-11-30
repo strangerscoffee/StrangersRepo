@@ -1233,6 +1233,31 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     assert.equal(label.headers.get("cache-control"), "no-store");
     assert.equal(await label.text(), pdf);
     assert.equal(posts(), beforePosts + 1, "repeat booking and label download do not buy again");
+
+    // A business set to its own Royal Mail service (Admin → Customers): staff see it and book it; a review of the
+    // usual service is refused once the business changes, and the usual service comes back when it's cleared.
+    const ownService = orderRef(331);
+    await seed(ownService, { ...net30, locationSnapshot: { contact: "Shipping contact", address: "18 Example Lane\nNorwich", postcode: "NR1 5AB" } });
+    const usual = await (await staff(ownService)).json();
+    assert.equal(usual.bookingService, "TPS48");
+    const setService = service => db.prepare("UPDATE wholesale_preview SET data=" + (service ? "json_set(data,'$.royalMailService',?)" : "json_remove(data,'$.royalMailService')") +
+      " WHERE kind='customer' AND id=?").bind(...(service ? [service, customerId] : [customerId])).run();
+    await setService("TPN24");
+    const own = await (await staff(ownService)).json();
+    assert.equal(own.bookingService, "TPN24");
+    assert.equal(own.canCreate, true);
+    const ownPayload = { ifVersion: own.orderVersion, bookingVersion: own.bookingVersion, weightGrams: 2140 };
+    const beforeOwn = posts();
+    assert.equal((await (await staff(ownService, "POST", { ...ownPayload, bookingService: "TPS48" })).json()).code, "royal_mail_booking_policy_changed");
+    assert.equal(posts(), beforeOwn);
+    let ownSent;
+    interceptCreate = async (reference, item) => { if (reference === ownService) ownSent = item; };
+    try { assert.equal((await staff(ownService, "POST", { ...ownPayload, bookingService: "TPN24" })).status, 201); }
+    finally { interceptCreate = undefined; }
+    assert.equal(ownSent.postageDetails.serviceCode, "TPN24");
+    await setService(null);
+    assert.equal((await (await call(shipPath(paid))).json()).bookingService, "TPS48");
+
     await accountStatus("On hold");
     const heldShipment = await (await staff(paid)).json();
     assert.equal(heldShipment.canDownloadLabel, false);

@@ -70,6 +70,13 @@ async function authenticator(t, viewport) {
   return { context, page, cdp, authenticatorId, credentials };
 }
 
+async function openSignIn(page, next) {
+  const url = new URL("/signin", base);
+  if (next) url.searchParams.set("next", next);
+  await page.goto(url.toString(), { waitUntil: "commit" });
+  await page.locator("#passkeySignIn").waitFor();
+}
+
 async function browserPassword(page, username, password, next) {
   await page.locator("#username").fill(username);
   await page.locator("#password").fill(password);
@@ -131,7 +138,7 @@ async function passkeySignIn(page, next, expectedRole) {
 
 test("staff enrolls a discoverable passkey, falls back after cancellation, and removes it", { timeout: 90000 }, async (t) => {
   const { context, page, cdp, authenticatorId, credentials } = await authenticator(t, { width: 393, height: 852 });
-  await page.goto(base + "/signin");
+  await openSignIn(page);
   await browserPassword(page, "staffer", STAFF_PASSWORD, "/");
   const { id } = await enroll(page, "staff", STAFF_PASSWORD, "Personal device");
   const enrolled = await credentials();
@@ -151,7 +158,7 @@ test("staff enrolls a discoverable passkey, falls back after cancellation, and r
   await page.waitForURL((url) => url.pathname === "/");
   await browserSignOut(page, "staff");
   await context.clearCookies({ name: "sfbb_device" });
-  await page.goto(base + "/signin");
+  await openSignIn(page);
 
   // Stop the virtual device satisfying presence so the browser's pending request can be cancelled.
   await cdp.send("WebAuthn.setAutomaticPresenceSimulation", { authenticatorId, enabled: false });
@@ -197,14 +204,14 @@ test("staff enrolls a discoverable passkey, falls back after cancellation, and r
   await call("/api/auth/change", {
     method: "POST", body: { username: "staffer", password: TEMP_PASSWORD, newPassword: "staff-new-password-1" },
   });
-  await page.goto(base + "/signin");
+  await openSignIn(page);
   const reset = await browserResponse(page, "login/verify", () => page.locator("#passkeySignIn").click());
   assert.equal(reset.status(), 401, "password reset permanently removes the previous passkey");
 });
 
 test("an administrator signs back into Admin and their passkey follows their current role", { timeout: 90000 }, async (t) => {
   const { context, page } = await authenticator(t, { width: 1440, height: 900 });
-  await page.goto(base + "/signin?next=/admin");
+  await openSignIn(page, "/admin");
   await browserPassword(page, "administrator", ADMIN_PASSWORD, "/admin");
   await enroll(page, "admin", ADMIN_PASSWORD, "Admin device");
   await page.locator("#passkeysBack").click();
@@ -219,12 +226,12 @@ test("an administrator signs back into Admin and their passkey follows their cur
 
   await browserSignOut(page, "admin");
   await call(`/api/admin/users/${adminId}`, { method: "PATCH", cookie: ownerCookie, body: { role: "staff" } });
-  await page.goto(base + "/signin");
+  await openSignIn(page);
   assert.equal((await passkeySignIn(page, "/", "staff")).id, adminId);
   assert.equal((await page.request.get("/api/admin/users")).status(), 403);
   await call(`/api/admin/users/${adminId}`, { method: "PATCH", cookie: ownerCookie, body: { active: false } });
   await call(`/api/admin/users/${adminId}`, { method: "PATCH", cookie: ownerCookie, body: { active: true } });
-  await page.goto(base + "/signin");
+  await openSignIn(page);
   const disabled = await browserResponse(page, "login/verify", () => page.locator("#passkeySignIn").click());
   assert.equal(disabled.status(), 401, "re-enabling an account does not bring back its credentials");
 });

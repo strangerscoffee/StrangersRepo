@@ -180,11 +180,17 @@ test("Admin: Every month, Never invoice and Free delivery (the owner's request, 
   await p.goto(srv.base + "/admin#wholesale/customers");
   await p.locator(`[data-act="wh-customer"][data-id="${customerId}"]`).click();
   await p.locator("#wNoInvoice").check(); await p.locator("#wFreeDelivery").check();
+  // Their own Royal Mail service, from the choice sheet like payment terms.
+  await p.locator('[data-sheet="customer-choice"][data-choice="wRoyalMailService"]').click();
+  await p.locator('[data-sheet="customer-choice-apply"][data-value="TPS48"]').click();
+  await p.locator("#wRoyalMailServiceValue", { hasText: "TPS48" }).waitFor();
+  assert.equal(await p.locator("#wNoInvoice").isChecked(), true, "choosing a service keeps the other changes");
+  await p.screenshot({ path: `${process.env.SHOT_DIR || "/tmp"}/customer-royal-mail-service.png`, fullPage: false });
   await p.locator('#wCustomerForm button[type="submit"]').first().click();
   await p.locator("#wCustomerForm").waitFor({ state: "detached" });
   const customer = (await call("GET", "/api/admin/wholesale")).body.customers.find((c) => c.id === customerId);
-  assert.equal(customer.noInvoice, true); assert.equal(customer.freeDelivery, true);
-  await p.locator(`[data-act="wh-customer"][data-id="${customerId}"]`, { hasText: "Never invoiced · Free delivery" }).waitFor(); // after the list reloads
+  assert.equal(customer.noInvoice, true); assert.equal(customer.freeDelivery, true); assert.equal(customer.royalMailService, "TPS48");
+  await p.locator(`[data-act="wh-customer"][data-id="${customerId}"]`, { hasText: "Never invoiced · Free delivery · Royal Mail TPS48" }).waitFor(); // after the list reloads
   assert.deepEqual(errors, []);
   await ctx.close();
 });

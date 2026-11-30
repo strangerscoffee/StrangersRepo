@@ -121,6 +121,8 @@ export function labelEligibilityQuery(ordersSql: string) {
     WHEN json_extract(c.data,'$.status')='On hold' THEN 'royal_mail_account_on_hold'
     WHEN json_extract(c.data,'$.status') IS NOT 'Active' OR w.id IS NULL THEN 'royal_mail_payment_review'
     -- Overdue accounts no longer stop staff labels (the owner's decision, 30 Nov 2026): staff still see the warning.
+    -- Never invoice (the owner's decision, 30 Nov 2026): no invoice will ever confirm payment, so staff can label them.
+    WHEN json_extract(c.data,'$.noInvoice')=1 THEN NULL
     WHEN af.needs_review OR of.voided OR of.invoice_count>1 OR ua.customer_id IS NOT NULL OR EXISTS(
       SELECT 1 FROM wholesale_invoice_coverage co JOIN wholesale_invoices i ON i.seq=co.invoice_id
       WHERE co.order_id=input.order_id AND i.customer_id<>input.customer_id

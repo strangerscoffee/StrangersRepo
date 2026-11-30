@@ -1,3 +1,4 @@
+import { ROYAL_MAIL_CUSTOMER_SERVICES, isCustomerRoyalMailService } from "./royalMailServices";
 import { handleQuickBooks } from "./quickbooks/index";
 // Wholesale beta: real customer orders and isolated staff test orders. Payments and fulfilment are managed by the team.
 import { validGrindId } from "../public/wholesale/grinds.js";
@@ -578,7 +579,7 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
       env.DB.prepare("SELECT kind, COUNT(*) AS n FROM wholesale_preview WHERE kind <> 'order' OR json_extract(data, '$.deletedAt') IS NULL GROUP BY kind").all<{ kind: string; n: number }>(),
       adminWholesaleStats(env),
     ]);
-    return json({ standingIssues, minimumOrderGrams: standardMinimum(env), orders: orderPage.records.map((order) => visibleOrder(order, true)), customers: customerPage.records.map(locationDefaults), orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts: await wholesaleAccounts(env), products, paymentTermChoices: PAYMENT_TERMS, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
+    return json({ standingIssues, minimumOrderGrams: standardMinimum(env), orders: orderPage.records.map((order) => visibleOrder(order, true)), customers: customerPage.records.map(locationDefaults), orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts: await wholesaleAccounts(env), products, paymentTermChoices: PAYMENT_TERMS, royalMailServiceChoices: ROYAL_MAIL_CUSTOMER_SERVICES, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
   }
   // Orders to print (packing sheets and bag totals): customer orders by status, or the orders an admin picked.
   if (route === "orders/print" && req.method === "GET") {
@@ -667,6 +668,10 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     if (body.noInvoice ?? oldCustomer?.noInvoice) data.noInvoice = true;
     if (body.freeDelivery !== undefined && typeof body.freeDelivery !== "boolean") throw invalid("Choose whether this business gets free delivery.");
     if (body.freeDelivery ?? oldCustomer?.freeDelivery) data.freeDelivery = true;
+    // "" = the usual service from Royal Mail settings; a save that leaves it out keeps it.
+    const royalMailService = body.royalMailService === undefined ? oldCustomer?.royalMailService : body.royalMailService;
+    if (royalMailService !== undefined && royalMailService !== "" && !isCustomerRoyalMailService(royalMailService)) throw invalid("Choose a listed Royal Mail service.");
+    if (royalMailService) data.royalMailService = royalMailService;
     if (oldCustomer?.quickbooksName) data.quickbooksName = oldCustomer.quickbooksName;
     data.paymentNote = body.paymentNote === undefined ? oldCustomer?.paymentNote || "" : text(body.paymentNote, "payment instructions", 500);
     if (paymentTerms === "custom" && !data.paymentNote.trim()) throw invalid("Add the agreed custom payment terms in payment instructions.");

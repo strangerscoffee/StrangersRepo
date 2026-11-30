@@ -83,3 +83,29 @@ test("Free delivery is admin-only and makes delivered orders, changed bags and s
   assert.equal(third.dispatchDate, addMonths(late(1), 2));
   assert.equal(third.deliveryPence, 744); assert.equal(third.freeDelivery, undefined);
 });
+
+test("a business's Royal Mail service is admin-only, a listed one, kept by saves that leave it out and clearable", async () => {
+  const admin = async () => (await call("GET", "/api/admin/wholesale")).body;
+  const data = await admin();
+  assert.deepEqual(data.royalMailServiceChoices.map((s) => s.code), ["TPS48", "TPN24"]);
+  let row = data.customers.find((c) => c.id === customerId);
+  const put = (extra) => call("PUT", `/api/admin/wholesale/customers/${customerId}`, { ...fields, ifVersion: row.version, ...extra });
+  assert.equal((await put({ royalMailService: "NDB" })).status, 400);
+  assert.equal((await put({ royalMailService: 48 })).status, 400);
+  const set = await put({ royalMailService: "TPS48" });
+  assert.equal(set.status, 200, set.text);
+  row = set.body.customer;
+  assert.equal(row.royalMailService, "TPS48");
+  const kept = await put({});
+  assert.equal(kept.body.customer.royalMailService, "TPS48", "a save that leaves it out keeps it");
+  row = kept.body.customer;
+  const session = (await call("GET", "/api/wholesale/session", undefined, A)).body;
+  assert.doesNotMatch(JSON.stringify(session), /royalMailService|TPS48/, "customers never see it");
+  const ownSave = await call("PUT", "/api/wholesale/account", { ifVersion: session.customer.version, contact: "Sam", royalMailService: "" }, A);
+  assert.equal(ownSave.status, 200, ownSave.text);
+  assert.equal(srv.sql(`SELECT json_extract(data,'$.royalMailService') s FROM wholesale_preview WHERE kind='customer' AND id='${customerId}'`)[0].s, "TPS48");
+  row = (await admin()).customers.find((c) => c.id === customerId);
+  const cleared = await put({ royalMailService: "" });
+  assert.equal(cleared.status, 200);
+  assert.equal(Object.hasOwn(cleared.body.customer, "royalMailService"), false);
+});

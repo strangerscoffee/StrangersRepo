@@ -31,12 +31,12 @@ test('Diary fetches public code alongside sign-in proof and opens private connec
       const page = await context.newPage(), privateReads = [], freshProofs = [], sockets = [];
       const releaseCode = Promise.withResolvers(), releaseProof = Promise.withResolvers();
       const freshProof = req => new URL(req.url()).pathname === '/api/auth/me' && req.headers()['x-sc-session-check'] === '1';
+      const signInPicker = req => new URL(req.url()).pathname === '/api/auth/people' &&
+        req.method() === 'GET' && new URL(req.frame().url()).pathname === '/signin';
       page.on('request', req => {
         const path = new URL(req.url()).pathname;
         if (freshProof(req)) freshProofs.push(req);
-        // The sign-in page, once reached, makes its own reads (the quick-switch list); only the diary's count.
-        let from = ''; try { from = new URL(req.frame().url()).pathname; } catch {}
-        if (path.startsWith('/api/') && path !== '/api/auth/me' && !from.startsWith('/signin')) privateReads.push(path);
+        if (path.startsWith('/api/') && path !== '/api/auth/me' && !signInPicker(req)) privateReads.push(path);
       });
       await context.routeWebSocket('**/api/live', ws => { sockets.push(ws); ws.connectToServer(); });
       await page.route(diaryCore, async route => { await releaseCode.promise; await route.continue(); });
@@ -59,15 +59,18 @@ test('Diary fetches public code alongside sign-in proof and opens private connec
         assert.equal(await page.getByText('Check the bench', { exact: true }).count(), 0);
         assert.deepEqual(privateReads, []);
         assert.equal(sockets.length, 0, 'no live connection while the fresh proof is held');
-        if (!approved) await context.clearCookies();
-        releaseProof.resolve();
         if (approved) {
+          releaseProof.resolve();
           await page.locator('#openList').getByText('Check the bench', { exact: true }).waitFor();
           await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
           assert.ok(privateReads.includes('/api/db/poll'));
           assert.ok(sockets.length > 0, 'live updates start for the verified person');
         } else {
+          await context.clearCookies();
+          const picker = page.waitForResponse(response => signInPicker(response.request()));
+          releaseProof.resolve();
           await page.waitForURL(/\/signin/);
+          assert.deepEqual(await (await picker).json(), { people: [] }, 'an untrusted sign-in device gets no staff list');
           assert.deepEqual(privateReads, []);
           assert.equal(sockets.length, 0);
         }
