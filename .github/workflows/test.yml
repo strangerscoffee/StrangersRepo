@@ -13,9 +13,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  test:
+  # The tests are split across four machines that run at once (Node's --test-shard, by test file), so a run takes
+  # about a quarter of the time. Each machine runs its quarter of the API tests and of the browser tests.
+  shard:
+    name: shard ${{ matrix.shard }} of 4
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -24,8 +31,10 @@ jobs:
           cache: npm
       - run: npm ci
       # On failure, the failing test's message is also posted as an annotation on the check, so it can be read
-      # without opening the full log.
+      # without opening the full log. NODE_OPTIONS picks this machine's share of the test files.
       - name: Typecheck and API tests
+        env:
+          NODE_OPTIONS: --test-shard=${{ matrix.shard }}/4
         run: |
           set -o pipefail
           npm test 2>&1 | tee test.log || { node .github/annotate.mjs "API tests failed" test.log; exit 1; }
@@ -37,6 +46,20 @@ jobs:
           npm install --no-save playwright@1.63.0
           timeout 180 npx playwright install --with-deps chromium || { echo "::warning::Couldn't install system packages; using the runner's own"; npx playwright install chromium; }
       - name: Site test in a browser
+        env:
+          NODE_OPTIONS: --test-shard=${{ matrix.shard }}/4
         run: |
           set -o pipefail
           npm run test:e2e 2>&1 | tee e2e.log || { node .github/annotate.mjs "Browser test failed" e2e.log; exit 1; }
+
+  # The single "test" check that main's "Tests must pass" rule and auto-merge wait for: it passes only when
+  # every shard passed.
+  test:
+    needs: shard
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    steps:
+      - name: Every shard passed
+        run: |
+          if [ "${{ needs.shard.result }}" != "success" ]; then echo "::error::A test shard did not pass (${{ needs.shard.result }})"; exit 1; fi

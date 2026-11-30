@@ -649,6 +649,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
         try {
           const result = await refreshRoyalMailParcelScan(env,id);
           if (result === "not-found") warning = "Royal Mail does not recognise the tracking number yet. Check again after the first parcel scan.";
+          if (result === "tracking-rejected") warning = "Royal Mail rejected the Tracking API connection. An admin can review it in Royal Mail Shipping settings. Public tracking is still available.";
         } catch {
           warning = "Royal Mail carrier scans could not be refreshed. Try again shortly.";
         }

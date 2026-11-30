@@ -30,13 +30,7 @@ export function applyStaticConsumerFields(html: HTMLRewriter, scope: string, pag
   for (const field of PAGES[scope].fields) {
     if (!Object.hasOwn(page.fields ?? {}, field.id)) continue;
     const value = page.fields![field.id];
-    // The shared desktop/mobile inventory uses :is. Expand that known selector for streaming
-    // HTMLRewriter, which understands the inventory's other simple child and position selectors.
-    const parents = ":is(.desktop-nav,.mobile-links)";
-    const selector = field.selector.includes(parents)
-      ? [".desktop-nav",".mobile-links"].map(parent => field.selector.replace(parents,parent)).join(", ")
-      : field.selector;
-    html.on(selector, { element(e) {
+    html.on(field.selector, { element(e) {
       if (field.kind === "text") {
         if (field.inline) e.setInnerContent(inlineMarkup(formattedText(field.inline, value)), {html:true});
         else e.setInnerContent(value);
