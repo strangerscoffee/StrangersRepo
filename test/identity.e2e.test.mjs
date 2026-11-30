@@ -138,7 +138,7 @@ test("new private saves stay in the form when offline and never enter localStora
   const draft = "Unsent confidential training draft";
   try {
     await page.waitForFunction((id) => typeof S !== "undefined" && S.myUserId === id && S.staff.length > 0, alice.id);
-    await page.evaluate(() => { editStaff(S.staff[0]); setForm("staff", true); });
+    await page.locator("#tMineGo").click();
     await page.locator("#tNotes").fill(draft);
     await context.setOffline(true);
     const error = await page.evaluate(async (draft) => {
@@ -278,7 +278,7 @@ test("successful logout clears private state synchronously and performs one sign
   let cleared;
   try {
     await page.waitForFunction((id) => typeof S !== "undefined" && S.myUserId === id && S.staff.length > 0, alice.id);
-    await page.evaluate(() => { editStaff(S.staff[0]); setForm("staff", true); });
+    await page.locator("#tMineGo").click();
     await page.locator("#tNotes").fill("Private draft before logout");
     await page.exposeFunction("captureLogoutClear", (state) => { cleared = state; });
     await page.evaluate(() => addEventListener("sc:session-invalid", () => window.captureLogoutClear({
