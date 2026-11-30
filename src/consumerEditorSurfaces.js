@@ -2,7 +2,7 @@
 // and receipts exist solely for this request and never call a shopper or fulfilment service.
 import { storefrontProducts } from "../public/consumer-preview/assets/availability.js";
 import { highlightsMarkup } from "../public/consumer-preview/assets/home.js";
-import { authField, authModes, modeLabels, orderMarkup } from "../public/consumer-preview/assets/account.js";
+import { authField, authModes, modeLabels, ordersMarkup } from "../public/consumer-preview/assets/account.js";
 import { detailsStage, emptyCheckoutMarkup, priceAction, processingMarkup, receiptMarkup, reviewStage, summary } from "../public/consumer-preview/assets/checkout.js";
 import { finderMarkup } from "../public/consumer-preview/assets/finder.js";
 import { productPageView } from "../public/consumer-preview/assets/product-page.js";
@@ -54,12 +54,7 @@ function accountSurface(rewriter, state) {
       attribute(rewriter, '[data-account-tab="orders"]', "aria-pressed", "false");
       attribute(rewriter, '[data-account-tab="details"]', "aria-pressed", "true");
     } else {
-      contents(rewriter, "#account-order-history", '<ul class="account-order-list">' +
-        orderMarkup(sampleOrder(sampleCart()), { latest: true, open: true }) + '</ul>', true);
-      attribute(rewriter, "#account-saved-address", "hidden", null);
-      contents(rewriter, "#account-saved-address", [sampleContact.address, sampleContact.town, sampleContact.postcode].join("\n"));
-      attribute(rewriter, "#account-no-address", "hidden", "");
-      contents(rewriter, "#account-edit-address", "Edit address");
+      contents(rewriter, "#account-order-history", ordersMarkup([sampleOrder(sampleCart())]), true);
     }
     return;
   }

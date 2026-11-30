@@ -13,6 +13,10 @@ const orderReference = /^SC-[A-F0-9]{8}$/;
 const statusLabels = {
   placed: 'Confirmed', preparing: 'Preparing', ready: 'Ready', dispatched: 'On its way', completed: 'Completed', cancelled: 'Cancelled',
 };
+const deliveryServices = {
+  'royal-mail-tracked-24': 'Royal Mail Tracked 24',
+  'royal-mail-tracked-48': 'Royal Mail Tracked 48',
+};
 const currentProduct = id => products.find(product => product.id === id);
 
 function dateMarkup(value) {
@@ -29,42 +33,46 @@ function isTestOrder(order) {
   return order.paymentMode === 'test' || order.paymentStatus === 'test' || order.preview === true;
 }
 
-function trackingLink(order) {
+function deliveryServiceLabel(service) {
+  if (typeof service !== 'string') return '';
+  const label = service.trim();
+  if (Object.hasOwn(deliveryServices, label)) return deliveryServices[label];
+  return /^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(label) ? '' : label;
+}
+
+function trackingLink(order, status) {
   const { carrier, number } = order.tracking ?? {};
-  if (order.method !== 'delivery' || carrier !== 'royal-mail' || typeof number !== 'string' || !/^[A-Z0-9]{8,30}$/i.test(number)) return '';
+  if (!['dispatched', 'completed'].includes(status) || order.method !== 'delivery' || carrier !== 'royal-mail' || typeof number !== 'string' || !/^[A-Z0-9]{8,30}$/i.test(number)) return '';
   return `https://www.royalmail.com/track-your-item#/tracking-results/${number.toUpperCase()}`;
 }
 
-function orderTimeline(order, status) {
+function fulfilmentLabel(status, collection) {
+  if (status === 'ready') return collection ? 'Ready to collect' : 'Packed';
+  if (status === 'completed') return collection ? 'Collected' : 'Delivered';
+  return statusLabels[status];
+}
+
+function orderActivity(order, status, open) {
   const collection = order.method === 'collection';
-  const stages = [
-    ['placed', 'Confirmed'], ['preparing', 'Preparing'],
-    ['ready', collection ? 'Ready to collect' : 'Packed'],
-    ...(collection ? [] : [['dispatched', 'Dispatched']]),
-    ['completed', collection ? 'Collected' : 'Delivered'],
-  ];
   const times = new Map([['placed', order.createdAt]]);
-  if (order.tracking?.shippedAt) times.set('dispatched', order.tracking.shippedAt);
+  if (!collection && order.tracking?.shippedAt) times.set('dispatched', order.tracking.shippedAt);
   if (Array.isArray(order.timeline)) {
     for (const event of order.timeline) {
       if (event?.at && Object.hasOwn(statusLabels, event.status)) times.set(event.status, event.at);
     }
   }
-  const cancelled = status === 'cancelled';
-  const steps = cancelled ? [...stages.filter(([id]) => times.has(id)), ['cancelled', 'Cancelled']] : stages;
-  const active = steps.findIndex(([id]) => id === status);
-  const tracking = trackingLink(order);
-  return `<section class="account-delivery-progress" aria-label="Order progress">
-    <div class="account-delivery-heading">
-      <div><h3>${collection ? 'Collection progress' : 'Delivery progress'}</h3>${order.deliveryService ? `<p>${html(order.deliveryService)}</p>` : ''}</div>
-      ${tracking ? `<a class="button account-track" href="${tracking}" target="_blank" rel="noopener noreferrer" aria-label="Track parcel with Royal Mail (opens in a new tab)">Track parcel <span aria-hidden="true"></span></a>` : ''}
-    </div>
+  const events = [...times].map(([id, date]) => ({ id, date, timestamp: Date.parse(date) }))
+    .filter(event => Number.isFinite(event.timestamp))
+    .sort((a, b) => b.timestamp - a.timestamp);
+  if (!events.length) return '';
+  return `<details class="account-order-activity"${open ? ' open' : ''}>
+    <summary>Order activity <span class="account-order-chevron" aria-hidden="true"></span></summary>
     <ol class="account-timeline">
-      ${steps.map(([id, label], index) => `<li${index <= active ? ' data-reached' : ''}${id === status ? ' aria-current="step"' : ''}>
-        <strong>${label}</strong>${index <= active ? dateMarkup(times.get(id)) : ''}
+      ${events.map(({ id, date }) => `<li${id === status ? ' aria-current="step"' : ''}>
+        <strong>${id === 'dispatched' ? 'Dispatched' : fulfilmentLabel(id, collection)}</strong>${dateMarkup(date)}
       </li>`).join('')}
     </ol>
-  </section>`;
+  </details>`;
 }
 
 function hasVariant(product, line) {
@@ -87,34 +95,48 @@ function reorderOptions(lines) {
   };
 }
 
-export function orderMarkup(order, { latest, open }) {
+function orderMarkup(order, { latest, open, activityOpen }) {
   const { reference, createdAt, method, cafe, pricing, lines } = order;
-  const label = method === 'collection' ? 'Collection' : 'UK delivery';
+  const collection = method === 'collection';
+  const label = collection ? 'Collection' : 'UK delivery';
   const status = orderStatus(order);
-  const statusLabel = method === 'collection' && status === 'ready' ? 'Ready to collect' : statusLabels[status];
+  const statusLabel = fulfilmentLabel(status, collection);
+  const heading = status === 'cancelled' || status === 'placed' ? `Order ${statusLabel.toLowerCase()}` : statusLabel;
   const contactAddress = method === 'delivery' && order.contact?.address
     ? [order.contact.address, order.contact.town, order.contact.postcode].filter(Boolean) : [];
-  const destination = cafe ? [cafe.name, cafe.address].filter(Boolean) : contactAddress;
+  const destination = collection ? [cafe?.name, cafe?.address].filter(Boolean) : contactAddress;
   const { available, unavailable } = reorderOptions(lines);
-  return `<li class="account-order">
-    <details class="account-order-record${latest ? ' account-order-latest' : ''}" data-order-reference="${html(reference)}"${open ? ' open' : ''}>
+  const testOrder = isTestOrder(order);
+  const tracking = trackingLink(order, status);
+  const orderHelp = orderReference.test(reference) ? `/contact/?order=${encodeURIComponent(reference)}` : '';
+  const service = status === 'cancelled' ? '' : collection ? cafe?.name : deliveryServiceLabel(order.deliveryService);
+  const orderCopy = `<span class="account-order-copy"><strong>${html(reference)}</strong>
+    <small>${dateMarkup(createdAt)} · ${label}${testOrder ? ' · Test order' : ''}</small></span>`;
+  const trackLabel = status === 'completed' ? 'View tracking' : 'Track parcel';
+  const track = tracking ? `<a class="button${status === 'completed' ? ' outline' : ''} account-track" href="${tracking}" target="_blank" rel="noopener noreferrer" aria-label="${trackLabel} with Royal Mail (opens in a new tab)">${trackLabel} <span aria-hidden="true"></span></a>` : '';
+  const help = orderHelp ? `<a class="button outline" href="${orderHelp}">Get order help</a>` : '';
+  const primary = status === 'cancelled' ? help : status === 'dispatched' ? track : '';
+  const testNote = testOrder ? '<p>No payment was taken for this test order.</p>' : '';
+  const latestSummary = `<div class="account-featured-status" data-status="${status}">
+      <div><h4>${heading}</h4>${service ? `<p>${html(service)}</p>` : ''}${testNote}</div>
+      ${primary}
+    </div>
+    <div class="account-featured-meta">${orderCopy}<span class="account-order-total"><small>Order total</small><strong>${money(pricing.total)}</strong></span></div>`;
+  return `<li class="account-order${latest ? ' account-order-latest' : ''}">
+    ${latest ? latestSummary : ''}
+    <details class="account-order-record" data-order-reference="${html(reference)}"${open ? ' open' : ''}>
       <summary class="account-order-summary">
-        <span class="account-order-copy">
-          ${latest ? '<small class="account-eyebrow">Latest order</small>' : ''}
-          <strong>Order ${html(reference)}</strong>
-          <small>${dateMarkup(createdAt)} · ${label}${isTestOrder(order) ? ' · Test order' : ''}</small>
-        </span>
-        <span class="account-order-price">
+        ${latest ? '<span>Order details</span>' : `${orderCopy}<span class="account-order-price">
           <span class="account-order-status" data-status="${status}">${statusLabel}</span>
-          <span class="account-order-total"><small>Total</small><strong>${money(pricing.total)}</strong></span>
-        </span>
+          <strong>${money(pricing.total)}</strong>
+        </span>`}
         <span class="account-order-chevron" aria-hidden="true"></span>
       </summary>
       <div class="account-order-body">
-        ${orderTimeline(order, status)}
+        ${!latest && (primary || testNote || service) ? `<div class="account-order-context"><div>${service ? `<p>${html(service)}</p>` : ''}${testNote}</div>${primary}</div>` : ''}
         <div class="account-order-details">
           <section class="account-order-items">
-            <h3>Order items</h3>
+            <h4>Items</h4>
             <ul class="account-order-lines">${lines.map(line => `<li>
               <img src="${html(orderImagePath(line.product.image) || fallbackImage)}" data-product-image="${html(line.id)}" alt="" width="48" height="48" loading="lazy">
               <div><strong>${html(line.product.name)}</strong><small>${html(lineVariantLabel(line))} · Qty ${html(line.qty)}</small></div>
@@ -122,19 +144,21 @@ export function orderMarkup(order, { latest, open }) {
             </li>`).join('')}</ul>
           </section>
           ${destination.length ? `<section class="account-order-destination">
-            <h3>${cafe ? 'Collection point' : 'Delivery address'}</h3>
+            <h4>${collection ? 'Collection point' : 'Delivery address for this order'}</h4>
             <p>${destination.map(html).join('<br>')}</p>
           </section>` : ''}
         </div>
+        ${orderActivity(order, status, activityOpen)}
         ${unavailable.length ? `<div class="account-reorder-options">
-          <h3>Some items are unavailable</h3>
+          <h4>Some items are unavailable</h4>
           <ul>${unavailable.map(({ line, similar }) => `<li><span>${html(line.product.name)} · ${html(lineVariantLabel(line))}</span>
             ${similar ? `<button type="button" class="text-button" data-product="${html(similar.id)}">Try ${html(similar.name)}</button>` : '<a class="text-button" href="/coffee/">Browse coffees</a>'}</li>`).join('')}</ul>
         </div>` : ''}
         <div class="account-order-actions">
-          ${available ? `<button type="button" class="button outline" data-account-reorder="${html(reference)}" aria-label="Add ${unavailable.length ? 'available ' : ''}coffees from ${html(reference)} to cart">${unavailable.length ? 'Reorder available items' : 'Order again'}</button>` : ''}
-          <button type="button" class="text-button" data-account-receipt="${html(reference)}" aria-label="Download receipt ${html(reference)}">Download receipt</button>
-          ${orderReference.test(reference) ? `<a class="text-button" href="/contact/?order=${encodeURIComponent(reference)}" aria-label="Get order help for ${html(reference)}">Get order help</a>` : ''}
+          ${available ? `<button type="button" class="button outline" data-account-reorder="${html(reference)}" aria-label="${unavailable.length ? 'Reorder available items' : 'Order again'} from ${html(reference)}">${unavailable.length ? 'Reorder available items' : 'Order again'}</button>` : ''}
+          ${orderHelp ? `<button type="button" class="text-button" data-account-receipt="${html(reference)}" aria-label="Download receipt ${html(reference)}">Download receipt</button>` : ''}
+          ${status === 'completed' ? track : ''}
+          ${orderHelp && status !== 'cancelled' ? `<a class="text-button" href="${orderHelp}" aria-label="Get order help for ${html(reference)}">Get order help</a>` : ''}
         </div>
         <p class="account-notice" role="status"></p>
       </div>
@@ -142,10 +166,25 @@ export function orderMarkup(order, { latest, open }) {
   </li>`;
 }
 
+export function ordersMarkup(orders, previous = new Map()) {
+  if (!orders.length) return '<div class="account-empty"><h3>No orders yet</h3><p>Your coffee orders will appear here after checkout.</p><a href="/coffee/" class="button">Shop coffee</a></div>';
+  const [latest, ...history] = orders;
+  return `<div class="account-orders-grid">
+    <section aria-labelledby="account-latest-heading">
+      <h3 id="account-latest-heading">Latest order</h3>
+      <ul class="account-order-list">${orderMarkup(latest, { latest: true, ...previous.get(latest.reference) })}</ul>
+    </section>
+    ${history.length ? `<section aria-labelledby="account-history-heading">
+      <h3 id="account-history-heading">Order history</h3>
+      <ul class="account-order-list">${history.map(order => orderMarkup(order, { latest: false, ...previous.get(order.reference) })).join('')}</ul>
+    </section>` : ''}
+  </div>`;
+}
+
 function downloadReceipt(order) {
   const { reference, createdAt, method, lines, pricing } = order;
   if (!orderReference.test(reference)) return;
-  const shippingLabel = method === 'collection' ? 'Collection' : order.deliveryService || 'Delivery';
+  const shippingLabel = method === 'collection' ? 'Collection' : deliveryServiceLabel(order.deliveryService) || 'Delivery';
   const content = `<!doctype html><html lang="en-GB"><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Strangers Coffee receipt ${html(reference)}</title>
     <style>body{font:16px/1.5 system-ui,sans-serif;color:#17372c;max-width:44rem;margin:3rem auto;padding:0 1.2rem}table{width:100%;border-collapse:collapse}th,td{text-align:left;padding:.6rem .25rem;border-bottom:1px solid #cbd4c1}th:last-child,td:last-child{text-align:right}dt,dd{display:inline;margin:0 .5rem 0 0}dd:after{content:'';display:block}</style>
@@ -306,9 +345,6 @@ export function setupAccount(root, reorder) {
   const cafeField = root.querySelector('#account-cafe-field');
   const details = root.querySelector('#account-details');
   const overview = root.querySelector('#account-overview');
-  const savedAddress = root.querySelector('#account-saved-address');
-  const noAddress = root.querySelector('#account-no-address');
-  const editAddress = root.querySelector('#account-edit-address');
   const tabs = [...root.querySelectorAll('[data-account-tab]')];
   const url = new URL(window.location.href);
   const requestedMode = url.searchParams.get('mode');
@@ -356,7 +392,6 @@ export function setupAccount(root, reorder) {
     saveStatus.textContent = '';
     dashboardStatus.textContent = '';
     controls.forEach(control => { control.disabled = true; });
-    updateSavedAddress({});
     accessTitle.textContent = 'My account';
     accessCopy.textContent = '';
     accessStatus.textContent = 'Loading your account…';
@@ -461,14 +496,6 @@ export function setupAccount(root, reorder) {
     if (!form.elements.method.value) form.elements.method.value = 'delivery';
     if (!form.elements.cafe.value) form.elements.cafe.selectedIndex = 0;
     syncCafeField();
-    updateSavedAddress(profile);
-  }
-
-  function updateSavedAddress(profile) {
-    savedAddress.textContent = [profile.address, profile.town, profile.postcode].filter(Boolean).join('\n');
-    savedAddress.hidden = !savedAddress.textContent;
-    noAddress.hidden = !savedAddress.hidden;
-    editAddress.textContent = savedAddress.hidden ? 'Add address' : 'Edit address';
   }
 
   function updateGreeting(name) {
@@ -484,13 +511,8 @@ export function setupAccount(root, reorder) {
     updateGreeting(name);
     dashboardStatus.textContent = '';
     const previous = new Map([...orderHistory.querySelectorAll('[data-order-reference]')]
-      .map(record => [record.dataset.orderReference, record.open]));
-    orderHistory.innerHTML = currentOrders.length
-      ? `<ul class="account-order-list">${currentOrders.map((order, index) => orderMarkup(order, {
-        latest: index === 0,
-        open: previous.get(order.reference) ?? (index === 0),
-      })).join('')}</ul>`
-      : '<div class="account-empty"><h3>No orders yet</h3><p>Your coffee orders will appear here after checkout.</p><a href="/coffee/" class="button">Shop coffee</a></div>';
+      .map(record => [record.dataset.orderReference, { open: record.open, activityOpen: record.querySelector('.account-order-activity')?.open }]));
+    orderHistory.innerHTML = ordersMarkup(currentOrders, previous);
     controls.forEach(control => { control.disabled = saving; });
     access.hidden = true;
     dashboard.hidden = false;
@@ -551,10 +573,6 @@ export function setupAccount(root, reorder) {
   for (const button of tabs) {
     button.addEventListener('click', () => openTab(button.dataset.accountTab));
   }
-  editAddress.addEventListener('click', () => {
-    openTab('details');
-    form.elements.address.focus();
-  });
   window.addEventListener('popstate', () => {
     syncTab();
     resumeAccount();
