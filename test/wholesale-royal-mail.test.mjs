@@ -1456,4 +1456,34 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     assert.equal(posts()-start,book.status===201?1:0);
   });
 
+  await t.test("an admin can mark a labelled Royal Mail parcel dispatched without a scan; staff and other orders can't", async () => {
+    const id = orderRef(431);
+    await seed(id);
+    assert.equal((await create(id)).status, 201);
+    assert.equal((await call(shipPath(id) + "/label")).status, 200);
+    const booked = await read(id);
+    const manual = (body = {}) => call(orderPath(id), "PATCH", { ifVersion: 1, status: "Dispatched", customerId, trackingUrl: "", manualHandover: true, ...body });
+    const waiting = await dispatch(id, 1);
+    assert.equal((await waiting.json()).code, "royal_mail_awaiting_scan", "without the flag dispatch still waits for the scan");
+    assert.equal((await manual({ status: "Preparing" })).status, 409, "only a Ready to Dispatched change");
+    const wrongNumber = await manual({ trackingUrl: "https://www.royalmail.com/track-your-item#/tracking-results/ZZ987654321GB" });
+    assert.equal((await wrongNumber.json()).code, "royal_mail_handover_review", "another parcel's tracking is still refused");
+    const done = await manual();
+    assert.equal(done.status, 200, await done.clone().text());
+    const saved = JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(id).first("data"));
+    assert.equal(saved.status, "Dispatched");
+    assert.equal(saved.trackingUrl, booked.trackingUrl);
+    assert.ok(saved.manualDispatch?.at > 0 && saved.manualDispatch.by);
+    assert.equal(saved.dispatchSource, undefined);
+    assert.ok(await db.prepare("SELECT 1 FROM wholesale_email_outbox WHERE order_id=?").bind(id).first(), "the customer's shipped email is queued");
+    assert.ok(await db.prepare("SELECT 1 FROM audit_log WHERE instr(text,?)>0").bind(`${id} as Dispatched without a Royal Mail scan`).first());
+    // Postage bought in Click & Drop with no booking on the website: the Royal Mail link is accepted by hand.
+    const outside = orderRef(432);
+    await seed(outside);
+    const link = "https://www.royalmail.com/track-your-item#/tracking-results/PK123456789GB";
+    const recorded = await call(orderPath(outside), "PATCH", { ifVersion: 1, status: "Dispatched", customerId, trackingUrl: link, manualHandover: true });
+    assert.equal(recorded.status, 200, await recorded.clone().text());
+    assert.equal(JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(outside).first("data")).trackingUrl, link);
+  });
+
 });
