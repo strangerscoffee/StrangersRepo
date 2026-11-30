@@ -562,7 +562,8 @@ test("setup checks record carrier evidence and dated Admin confirmations without
   const request = async (method, data, status = 200) => expectJson(await write(await get(), method, data), status);
   const confirm = (id, evidence, status) => request("PUT", { id, evidence, confirmed: true }, status);
   const initial = await get();
-  assert.deepEqual(initial, { version: 0, scope: initial.scope, serviceCode: existing.booking.serviceCode, serviceRegisterCode: null, automated: null, manual: {} });
+  assert.deepEqual(initial, { version: 0, scope: initial.scope, serviceCode: existing.booking.serviceCode, serviceRegisterCode: null,
+    automated: null, manual: {}, trackingRejectedAt: null });
   assert.match(initial.scope, /^[a-f0-9]{64}$/);
   const secretsInDb = await db.prepare("SELECT scope_key FROM wholesale_royal_mail_setup_checks").first();
   assert.ok(!JSON.stringify(initial).includes(secretsInDb.scope_key));
