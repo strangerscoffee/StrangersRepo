@@ -287,7 +287,7 @@
 
 .account-order-summary {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto 26px;
+  grid-template-columns: minmax(0, 1fr) max-content 26px;
   align-items: center;
   gap: 10px;
   min-height: 52px;
@@ -351,11 +351,15 @@ details[open] > summary > .account-order-chevron::after {
 .account-order-price {
   display: grid;
   gap: 2px;
+}
+
+.account-order-copy {
   overflow-wrap: anywhere;
 }
 
 .account-order-price {
   justify-items: end;
+  white-space: nowrap;
 }
 
 .account-order-copy strong,
@@ -768,8 +772,9 @@ details[open] > summary > .account-order-chevron::after {
 
 .account-order-status::before {
   content: "";
-  flex: 0 0 6px;
-  aspect-ratio: 1;
+  flex: none;
+  inline-size: 6px;
+  block-size: 6px;
   border-radius: 50%;
   background: #457e57;
 }
