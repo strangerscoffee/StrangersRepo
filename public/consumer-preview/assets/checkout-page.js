@@ -33,11 +33,12 @@ function sameSelection(first, second) {
     second.some(other => line.id === other.id && line.size === other.size && line.grind === other.grind && line.qty === other.qty && line.expectedUnitPrice === other.unitPrice));
 }
 
-function focusHeading(root) {
+function focusHeading(root, { pageTop = false } = {}) {
   const heading = root.querySelector('[data-checkout-focus], .retail-checkout-message h2, #retail-receipt-title');
   if (!heading) return;
   heading.focus({ preventScroll: true });
-  if (heading.getBoundingClientRect().top < 0) heading.scrollIntoView({ block: 'nearest' });
+  if (pageTop) window.scrollTo({ top: 0, behavior: 'instant' });
+  else if (heading.getBoundingClientRect().top < 0) heading.scrollIntoView({ block: 'nearest' });
 }
 
 export function setupRetailCheckout(root, { cafes, store, cartChanged, getServerAccount, availability, refreshCatalogue, onMethodChange = () => {} }) {
@@ -229,7 +230,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     const selectCafe = payload.method === 'collection' ? cafeById.get(payload.cafe) : null;
     root.innerHTML = reviewStage({ contact: payload.contact, method: payload.method, cafe: selectCafe, collection });
     paintSummary(lines, pricing, 'review');
-    focusHeading(root);
+    focusHeading(root, { pageTop: true });
   }
 
   function renderRecovery(message = 'Try again to confirm the same test order. You won’t create a duplicate from this attempt.', signIn = false) {
@@ -259,7 +260,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
         guest: !receiptIdentity,
       });
     }
-    if (focus) focusHeading(root);
+    if (focus) focusHeading(root, { pageTop: confirmed });
   }
 
   function renderTrackingFailure(message) {
@@ -443,7 +444,10 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
       collectForm(form);
       form.elements.name.focus({ preventScroll: true });
     }
-    if (control.hasAttribute('data-checkout-edit')) renderDetails(true);
+    if (control.hasAttribute('data-checkout-edit')) {
+      renderDetails();
+      focusHeading(root, { pageTop: true });
+    }
     if (control.hasAttribute('data-checkout-recheck')) void verifySession();
     if (control.hasAttribute('data-checkout-reset-attempt') && pendingOrderAttempt()?.identity === 'account') {
       clearOrderAttempt();

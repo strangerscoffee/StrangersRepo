@@ -524,15 +524,15 @@ fieldset.retail-checkout-card,
     display: flex;
     align-items: center;
     gap: 7px;
+    white-space: nowrap;
   }
 
-  .retail-checkout-summary-mobile strong span {
+  .retail-checkout-summary-mobile svg {
     display: block;
-    font-size: 1.1rem;
-    line-height: 1;
+    flex: none;
   }
 
-  .retail-checkout-summary-mobile[aria-expanded="true"] strong span {
+  .retail-checkout-summary-mobile[aria-expanded="true"] svg {
     transform: rotate(180deg);
   }
 
@@ -624,8 +624,23 @@ fieldset.retail-checkout-card,
   }
 }
 
-.retail-collection-date { margin-block: 3px 14px; max-width: 18rem; }
-.retail-collection-date input { min-width: 0; width: 100%; }
+.retail-collection-date {
+  grid-template-columns: minmax(0, 1fr);
+  margin-block: 3px 14px;
+  max-inline-size: 18rem;
+}
+.retail-collection-date input {
+  /* iOS Safari's native date appearance can exceed the available width. */
+  -webkit-appearance: none;
+  appearance: none;
+  display: block;
+  inline-size: 100%;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  text-align: left;
+}
+.retail-collection-date input::-webkit-date-and-time-value { text-align: left; }
+.retail-collection-date input::-webkit-datetime-edit { padding: 0; }
 .retail-collection-locations { display: grid; gap: 8px; min-inline-size: 0; margin: 0; padding: 0; border: 0; }
 .retail-collection-locations legend { margin-bottom: 7px; padding-inline: 0; }
 .retail-collection-location { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 4px 10px; min-height: 58px; padding: 10px; border: 1px solid var(--border); border-radius: 11px; }
@@ -644,7 +659,7 @@ fieldset.retail-checkout-card,
 .retail-collection-summary small { margin-top: 2px; color: var(--soft); }
 .retail-collection-summary a { justify-self: start; min-height: 44px; display: inline-flex; align-items: center; gap: 4px; }
 @media (max-width: 460px) {
-  .retail-collection-date { max-width: none; }
+  .retail-collection-date { max-inline-size: none; }
   .retail-collection-location { grid-template-columns: auto minmax(0, 1fr); }
   .retail-collection-hours { grid-column: 2; text-align: left; }
   .retail-collection-summary { grid-template-columns: minmax(0, 1fr); }

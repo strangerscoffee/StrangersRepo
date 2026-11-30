@@ -131,6 +131,83 @@ test('cart shipping at £45 and the chosen collection method carry through to ch
   } finally { await context.close(); }
 });
 
+test('mobile checkout keeps the collection date, order summary and review inside the safe area', async () => {
+  const context = await browser.newContext({
+    viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce',
+  });
+  try {
+    const today = '2026-12-01';
+    const collectionDate = '2026-12-02';
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    await context.route('**/api/retail/collection*', route => route.fulfill({ json: {
+      today, date: new URL(route.request().url()).searchParams.get('date') || today,
+      cafes: [{ id: 'dove-street', status: 'open', opens: '09:00', closes: '16:00', version: 1 }],
+    } }));
+    await context.addInitScript(key => {
+      localStorage.setItem(key, JSON.stringify([{ id: 'house-blend', size: '250g', grind: 'Whole bean', qty: 1 }]));
+    }, cartKey);
+
+    const page = await context.newPage();
+    const cdp = await context.newCDPSession(page);
+    await cdp.send('Emulation.setSafeAreaInsetsOverride', {
+      insets: { top: 59, topMax: 59, bottom: 34, bottomMax: 34, left: 0, right: 0 },
+    });
+    await page.goto(server.base + '/checkout/?fulfilment=collection');
+    const date = page.getByLabel('Collection date');
+    await date.waitFor();
+    assert.equal(await date.getAttribute('type'), 'date');
+    assert.equal(await date.evaluate(node => {
+      const control = node.getBoundingClientRect();
+      const card = node.closest('fieldset').getBoundingClientRect();
+      return control.left > card.left && control.right < card.right && getComputedStyle(node).appearance === 'none';
+    }), true);
+    await date.fill(collectionDate);
+    await page.getByText(/^Wednesday, 2 December 2026/).waitFor();
+
+    const summary = page.getByRole('button', { name: /^Order summary/ });
+    assert.equal(await summary.locator('svg').getAttribute('aria-hidden'), 'true');
+    assert.equal(await summary.evaluate(node => {
+      const price = document.createRange();
+      price.selectNode(node.querySelector('strong').firstChild);
+      const amount = price.getBoundingClientRect();
+      const arrow = node.querySelector('svg').getBoundingClientRect();
+      return Math.abs(amount.top + amount.height / 2 - arrow.top - arrow.height / 2) < 1;
+    }), true);
+    await summary.click();
+    assert.equal(await summary.getAttribute('aria-expanded'), 'true');
+    await page.locator('#retail-checkout-summary-body').waitFor();
+
+    await page.getByRole('button', { name: 'Fill sample details' }).click();
+    const partiallyScrolled = () => page.evaluate(() => scrollTo({ top: 90, behavior: 'instant' }));
+    await partiallyScrolled();
+    assert.equal(await page.evaluate(() => scrollY), 90);
+    await page.getByRole('button', { name: 'Review order' }).evaluate(button => button.click());
+    const review = page.getByRole('heading', { name: 'Review your order' });
+    await review.waitFor();
+    assert.equal(await review.evaluate(node => node === document.activeElement && scrollY === 0), true);
+    assert.ok(await page.locator('.notice a').evaluate(node => node.getBoundingClientRect().top >= 59));
+    assert.equal(await summary.getAttribute('aria-expanded'), 'true');
+    await page.getByText(/^Wednesday, 2 December 2026/).waitFor();
+
+    await partiallyScrolled();
+    await page.getByRole('button', { name: 'Edit details' }).evaluate(button => button.click());
+    const details = page.getByRole('heading', { name: 'Delivery and contact' });
+    await details.waitFor();
+    assert.equal(await details.evaluate(node => node === document.activeElement && scrollY === 0), true);
+    assert.equal(await date.inputValue(), collectionDate);
+
+    await context.route('**/api/retail/orders', route => route.fulfill({ json: {
+      order: { ...checkoutOrder, method: 'collection', cafe: 'dove-street', collectionDate },
+    } }));
+    await page.getByRole('button', { name: 'Review order' }).click();
+    await partiallyScrolled();
+    await page.getByRole('button', { name: 'Place test order' }).evaluate(button => button.click());
+    const confirmation = page.locator('[data-order-confirmed]');
+    await confirmation.waitFor();
+    assert.equal(await confirmation.evaluate(node => node === document.activeElement && scrollY === 0), true);
+  } finally { await context.close(); }
+});
+
 test('retail stock loads only when needed and cart edits preserve changes from a stale view', { timeout: 60000 }, async () => {
   const context = await browser.newContext();
   try {
