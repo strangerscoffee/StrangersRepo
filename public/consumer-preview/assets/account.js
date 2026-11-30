@@ -1,4 +1,4 @@
-import { orderImagePath } from './account-store.js';
+import { authChangeKey, orderImagePath, receiptPath, receiptRoute } from './account-store.js';
 import { lineOptions } from './checkout.js';
 import { escapeHtml as html } from './html.js';
 import { availability, products } from './products.js';
@@ -6,7 +6,7 @@ import { money } from './store.js';
 
 const dateFormat = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'Europe/London' });
 const profileFields = ['name', 'phone', 'address', 'town', 'postcode', 'method', 'cafe'];
-export const authChangeKey = 'strangers-retail.account-changed';
+export { authChangeKey };
 const fallbackImage = '/consumer-preview/assets/mark.svg';
 const orderReference = /^SC-[A-F0-9]{8}$/;
 
@@ -29,11 +29,11 @@ function orderStatus(order) {
   return Object.hasOwn(statusLabels, order.status) ? order.status : 'placed';
 }
 
-function isTestOrder(order) {
+export function isTestOrder(order) {
   return order.paymentMode === 'test' || order.paymentStatus === 'test' || order.preview === true;
 }
 
-function deliveryServiceLabel(service) {
+export function deliveryServiceLabel(service) {
   if (typeof service !== 'string') return '';
   const label = service.trim();
   if (Object.hasOwn(deliveryServices, label)) return deliveryServices[label];
@@ -152,7 +152,7 @@ function orderMarkup(order, { latest, open, activityOpen }) {
         </div>` : ''}
         <div class="account-order-actions">
           ${available ? `<button type="button" class="button outline" data-account-reorder="${html(reference)}" aria-label="${unavailable.length ? 'Reorder available items' : 'Order again'} from ${html(reference)}">${unavailable.length ? 'Reorder available items' : 'Order again'}</button>` : ''}
-          ${orderHelp ? `<button type="button" class="text-button" data-account-receipt="${html(reference)}" aria-label="Download receipt ${html(reference)}">Download receipt</button>` : ''}
+          ${orderHelp ? `<a class="text-button" href="${receiptPath(reference)}" aria-label="View receipt ${html(reference)}">View receipt</a>` : ''}
           ${status === 'completed' ? track : ''}
           ${orderHelp && status !== 'cancelled' ? `<a class="text-button" href="${orderHelp}" aria-label="Get order help for ${html(reference)}">Get order help</a>` : ''}
         </div>
@@ -320,7 +320,9 @@ export function setupAccount(root, reorder) {
   const url = new URL(window.location.href);
   const requestedMode = url.searchParams.get('mode');
   const requestedReturn = url.searchParams.get('return_to');
-  const returnPath = ['/coffee/', '/checkout/'].includes(requestedReturn) ? requestedReturn : '/account/';
+  const receiptReturn = receiptRoute.exec(requestedReturn ?? '');
+  const allowedReturn = ['/coffee/', '/checkout/'].includes(requestedReturn) || (receiptReturn && !receiptReturn[2]);
+  const returnPath = allowedReturn ? requestedReturn : '/account/';
   let token;
   if (requestedMode === 'setup' || requestedMode === 'reset') {
     token = window.takeStrangersAccountLink?.() ?? new URLSearchParams(url.hash.slice(1)).get('token');
@@ -334,19 +336,6 @@ export function setupAccount(root, reorder) {
   let saving = false;
   let authPending = false;
   let authMode = null;
-  let receiptDownload;
-  let receiptPreparation;
-
-  function prepareReceipts() {
-    receiptPreparation ??= import('./receipt.js')
-      .then(module => module.prepareReceiptDownload())
-      .then(download => { receiptDownload = download; })
-      .catch(error => {
-        receiptPreparation = null;
-        throw error;
-      });
-    return receiptPreparation;
-  }
 
   function setAuthLinks(modes) {
     authLinks.replaceChildren(...modes.map(mode => {
@@ -501,7 +490,6 @@ export function setupAccount(root, reorder) {
     access.hidden = true;
     dashboard.hidden = false;
     session.hidden = false;
-    if (currentOrders.length) void prepareReceipts().catch(() => {});
   }
 
   async function refreshOrders() {
@@ -647,35 +635,11 @@ export function setupAccount(root, reorder) {
     image.src = current && image.getAttribute('src') !== current ? current : fallbackImage;
   }, true);
 
-  orderHistory.addEventListener('click', async event => {
-    const button = event.target.closest('[data-account-reorder], [data-account-receipt]');
+  orderHistory.addEventListener('click', event => {
+    const button = event.target.closest('[data-account-reorder]');
     if (!button || !accountVisible) return;
-    const receipt = button.dataset.accountReceipt;
-    const order = currentOrders.find(record => record.reference === (receipt ?? button.dataset.accountReorder));
+    const order = currentOrders.find(record => record.reference === button.dataset.accountReorder);
     if (!order) return;
-    if (receipt) {
-      const sequence = loadSequence;
-      const notice = button.closest('.account-order-body').querySelector('.account-notice');
-      button.disabled = true;
-      try {
-        if (!receiptDownload) {
-          notice.textContent = 'Preparing your receipt…';
-          await prepareReceipts();
-        }
-        if (!accountVisible || sequence !== loadSequence) return;
-        notice.textContent = '';
-        receiptDownload(order, {
-          date: dateMarkup(order.createdAt),
-          test: isTestOrder(order),
-          shippingLabel: order.method === 'collection' ? 'Collection' : deliveryServiceLabel(order.deliveryService) || 'Delivery',
-        });
-      } catch {
-        if (accountVisible && sequence === loadSequence) notice.textContent = 'Your receipt couldn’t be downloaded. Try again.';
-      } finally {
-        button.disabled = false;
-      }
-      return;
-    }
     const lines = order.lines.filter(line => hasVariant(currentProduct(line.id), line));
     const added = reorder({ ...order, lines }, button);
     button.closest('.account-order-body').querySelector('.account-notice').textContent =

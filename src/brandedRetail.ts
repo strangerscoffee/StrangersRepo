@@ -12,6 +12,8 @@ import { resolvePageSeo } from "../public/consumer-preview/assets/editor-seo.js"
 import { readPublishedConsumerEditor, readPublishedConsumerMedia } from "./consumerEditorClient";
 import { PAGES as EDITOR_PAGES, cataloguePageForKey, customPageForKey, pageForPath, type ConsumerEditorPage } from "../public/consumer-preview/assets/editor-model.js";
 import { productFromPath, productPath, type ProductRoute } from "../public/consumer-preview/assets/product-paths.js";
+import { consumerReceiptFromOrder, receiptPath, receiptRoute, renderConsumerReceipt, renderReceiptNotice } from "./consumerReceipt.js";
+import { consumerReceiptPdf } from "./consumerReceiptPdf";
 
 export const BRANDED_RETAIL_ORIGIN = "https://preview.staffstrangerscoffee.com";
 const ACCOUNT_ORIGIN = "https://strangers-coffee-retail-demo.magicloom512.chatgpt.site";
@@ -187,6 +189,70 @@ async function accountApi(req: Request, path: string): Promise<Response> {
   return json(result.data, result.status);
 }
 
+async function receiptPage(req: Request, env: Env, url: URL, reference: string, pdf: boolean): Promise<Response> {
+  if (req.method !== "GET" && req.method !== "HEAD") return methodNotAllowed("GET, HEAD");
+  const head = req.method === "HEAD";
+  const pagePath = receiptPath(reference);
+  const headers = new Headers({
+    "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow",
+  });
+  const html = (content: string, status = 200) => {
+    headers.set("content-type", "text/html; charset=utf-8");
+    const response = new Response(head ? null : content, { status, headers });
+    return head ? response : withFingerprints(response, env, url);
+  };
+  const signIn = () => html(renderReceiptNotice("Sign in to view your receipt", "Open this receipt using the account that placed the order.", {
+    href: "/account/?" + new URLSearchParams({ mode: "login", return_to: pagePath }), label: "Sign in",
+  }), 401);
+  const missing = () => html(renderReceiptNotice("Receipt unavailable", "Open an order from your account to view its receipt.", {
+    href: "/account/#orders", label: "Back to orders",
+  }), 404);
+  const retry = (status = 503) => html(renderReceiptNotice("Receipt temporarily unavailable", "Please try again shortly.", {
+    href: pagePath, label: "Try again",
+  }), status);
+
+  const session = cookie(req, SESSION_COOKIE);
+  if (!proof(session)) return signIn();
+  let result;
+  try {
+    const response = await retailServiceRequest(env, "/consumer-orders-service/orders/" + reference, {
+      method: "POST", body: "{}", client: req.headers.get("cf-connecting-ip"), session,
+    });
+    result = await serviceResult(response, 128 * 1024);
+  } catch {
+    return retry();
+  }
+  if (result?.status === 401) return signIn();
+  if (result?.status === 404) return missing();
+  if (result?.status === 429) {
+    if (result.retryAfter && /^\d{1,6}$/.test(result.retryAfter)) headers.set("retry-after", result.retryAfter);
+    return retry(429);
+  }
+  if (result?.status !== 200) return retry();
+  const receipt = consumerReceiptFromOrder(result.data.order, reference);
+  if (!receipt) return retry();
+  if (!pdf) return html(renderConsumerReceipt(receipt));
+
+  let bytes: Uint8Array | null = null;
+  if (!head) {
+    let logo: string | undefined;
+    try {
+      const asset = await env.ASSETS.fetch(new Request(new URL("/consumer-preview/assets/mark.svg", url)));
+      if (asset.ok && asset.headers.get("content-type")?.startsWith("image/svg+xml")) {
+        logo = decode(await readBytes(asset, 16 * 1024, "The receipt logo was too large."));
+      } else await asset.body?.cancel();
+    } catch { /* A missing logo does not prevent the receipt from being downloaded. */ }
+    try {
+      bytes = consumerReceiptPdf(receipt, logo);
+    } catch {
+      return retry();
+    }
+  }
+  headers.set("content-type", "application/pdf");
+  headers.set("content-disposition", `attachment; filename="strangers-receipt-${reference}.pdf"`);
+  return new Response(bytes ? new Uint8Array(bytes).buffer : null, { headers });
+}
+
 async function availability(): Promise<Response> {
   const result = await accountService("/consumer-bridge/availability");
   if (!result || result.status !== 200 || !Array.isArray(result.data.unavailable)) return unavailable();
@@ -332,6 +398,8 @@ export async function handleBrandedRetail(req: Request, env: Env, url: URL, ctx?
 
   const mediaId = /^\/consumer-media\/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/.exec(path)?.[1];
   if (mediaId) return reading ? readPublishedConsumerMedia(env, mediaId, req.method) : methodNotAllowed("GET, HEAD");
+  const receipt = receiptRoute.exec(path);
+  if (receipt) return receiptPage(req, env, url, receipt[1], receipt[2] === "pdf");
   if (path === "/api/account" || path === "/api/account/orders") return accountApi(req, path);
   const order = ORDER_ROUTE.exec(path);
   if (order) return retailWriteApi(req, env,
