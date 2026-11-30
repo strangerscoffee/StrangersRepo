@@ -198,9 +198,12 @@ export async function requireStaffLabelEligibility(env: Env, order: ShippingOrde
 }
 
 /** Resolve the local label at handover and guard the order and email writes against racing shipment changes. */
-export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, link: string, staff = false, fromQueue = false, carrierScan = false): Promise<HandoverResult> {
+// `manual`: an admin confirming by hand that a Royal Mail parcel has gone (Admin → "Mark dispatched without a scan",
+// the owner's request, 30 Nov 2026) when tracking scans can't confirm it. Every booking check still applies; only the
+// wait for Royal Mail's first scan is skipped.
+export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, link: string, staff = false, fromQueue = false, carrierScan = false, manual = false): Promise<HandoverResult> {
   const plan = await readRoyalMailBoxPlan(env, order.id);
-  if (plan) return resolveBoxHandover(env, order, plan, staff || fromQueue, link, carrierScan);
+  if (plan) return resolveBoxHandover(env, order, plan, staff || fromQueue, link, carrierScan, manual);
   const row = await getShipment(env, order.id);
   const royalMailLink = isRoyalMailLink(link);
   if (fromQueue && (!row?.label_downloaded_at || !row.provider_id || (link && !royalMailLink))) throw handoverReview();
@@ -233,13 +236,13 @@ export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, l
       ${fromQueue ? "AND label_downloaded_at IS NOT NULL" : ""})`,
     args: [order.id, row.operation, row.provider_id, row.tracking_number, row.weight_grams, row.destination_address, row.destination_postcode],
   };
-  if (!carrierScan && royalMailTrackingV2Number(row.tracking_number)) throw awaitingRoyalMailScan();
+  if (!carrierScan && !manual && royalMailTrackingV2Number(row.tracking_number)) throw awaitingRoyalMailScan();
   const destination = row.requested_at && row.destination_address && row.destination_postcode
     ? { address: row.destination_address, postcode: row.destination_postcode } : undefined;
   return { trackingUrl: canonical || "", guard: combine(guard), destination, staffRoyalMail };
 }
 
-async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMailBoxPlan, staffRoyalMail: boolean, link: string, carrierScan: boolean) {
+async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMailBoxPlan, staffRoyalMail: boolean, link: string, carrierScan: boolean, manual = false) {
   if (!canUseShipment(order)) throw handoverReview();
   const amended = plan.fingerprint !== await shippingFingerprint(order) || plan.packed?.basis !== packingBasis(order);
   if (amended && !staffRoyalMail && link && !isRoyalMailLink(link)) {
@@ -268,7 +271,7 @@ async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMai
   const first = shipments.get(boxes[0].reference)!;
   const numbers = evidence.flatMap(item => item.tracking ? [item.tracking] : []);
   if (new Set(numbers).size !== numbers.length) throw handoverReview();
-  if (!carrierScan && numbers.some(number => royalMailTrackingV2Number(number))) throw awaitingRoyalMailScan();
+  if (!carrierScan && !manual && numbers.some(number => royalMailTrackingV2Number(number))) throw awaitingRoyalMailScan();
   const destination = first.destination_address && first.destination_postcode
     ? {address:first.destination_address, postcode:first.destination_postcode} : undefined;
   const eligibility = staffRoyalMail ? staffLabelEligibilityGuard(order) : {sql:"",args:[]};
