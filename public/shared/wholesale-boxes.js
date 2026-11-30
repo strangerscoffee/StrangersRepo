@@ -40,7 +40,7 @@
       admin && result.billingSource!=='delivery' && addressText(result.billingDraft) ? el('small',{},addressText(result.billingDraft)) : null);
   }
 
-  function mount(host,{row,shipping,admin,recipient,request,pdfUrl,current,changed,exit,onDone,boxNumber,dispatchOther,denied}) {
+  function mount(host,{row,shipping,admin,recipient,request,pdfUrl,current,changed,exit,onDone,boxNumber,dispatchOther,dispatchManual,denied}) {
     let plan = null, weights = [], typed = [], contents = [], goodsValues = [], editing = false, busy = false, error = '', note = '';
     let selected = null, review = null, posted = null, billing = null, addressOpen = false;
     let needsRead = false, pendingLabel = '', recovery = null, confirmAt = 0;
@@ -248,41 +248,62 @@
     function openRecovery(box) {
       clearReview();selected=null;
       run(async()=>{
-        const detail=await request('GET','/boxes/'+box.number);
+        const detail=await request('GET',boxPath(box));
         if (!detail || detail.orderVersion !== row.version) throw new Error('The order changed. Reopen it before reviewing postage.');
-        if (detail.canLinkOrder && typeof detail.linkOperation==='string') recovery={number:box.number,mode:'link',operation:detail.linkOperation};
+        if (detail.canLinkOrder && typeof detail.linkOperation==='string') recovery={number:box.number,mode:'link',
+          operation:detail.linkOperation,replacement:detail.shipment?.replacementConnectionRequired === true};
         else if (detail.shipment?.orderId && detail.shipment.reviewRequired && !detail.shipment.orderChanged) recovery={number:box.number,mode:'verify'};
-        else throw new Error('This box has no booking available to link or verify. Check its current status.');
+        else throw new Error('There is no booking available to link or verify. Check its current status.');
       },'[data-box-recovery]','Checking the saved booking…');
     }
     function recoveryForm(box) {
       const link=recovery.mode==='link';
-      const number=el('input',{type:'text',inputmode:link?'numeric':'text',maxlength:link?16:40,autocomplete:'off',disabled:busy});
+      const item=box.all?'this consignment':'box '+box.number;
+      const numbers=Array.from({length:!link && box.all ? plan.boxes.length : 1},()=>el('input',{
+        type:'text',inputmode:link?'numeric':'text',maxlength:link?16:40,autocomplete:'off',disabled:busy,
+      }));
       const checked=el('input',{type:'checkbox',disabled:busy});
+      const replacement=link && recovery.replacement ? el('input',{type:'checkbox',disabled:busy}) : null;
       const submit=()=>{
-        const value=number.value.trim();
-        const valid=link ? /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value)) : !!SCWholesalePreparation.royalMailTrackingNumber(value);
-        if (!valid || !checked.checked) {
-          error=valid?'Confirm you checked the reference, recipient and weight for this box.':'Check the number entered for this box.';
-          const alert=host.querySelector('[data-box-recovery-error]');alert.textContent=error;
-          if(valid)checked.focus();else number.focus();return;
+        const orderNumber=numbers[0].value.trim();
+        const trackingNumbers=link?[]:numbers.map(field=>SCWholesalePreparation.royalMailTrackingNumber(field.value.trim()));
+        const valid=link ? /^[1-9][0-9]{0,15}$/.test(orderNumber) && Number.isSafeInteger(Number(orderNumber)) :
+          trackingNumbers.every(Boolean) && new Set(trackingNumbers).size === trackingNumbers.length;
+        let invalidInput;
+        if (!valid) {
+          error=box.all && !link ? 'Enter a different valid tracking number for every box.' : 'Check the number entered for '+item+'.';
+          invalidInput=numbers[trackingNumbers.findIndex(number=>!number)] ?? numbers[0];
+        } else if (!checked.checked) {
+          error='Confirm you checked the reference, recipient and packed weight for '+item+'.';
+          invalidInput=checked;
+        } else if (replacement && !replacement.checked) {
+          error='Confirm that the replacement connection opens the original Click & Drop account and the parcel details match.';
+          invalidInput=replacement;
         }
-        const input = link ? {operation:recovery.operation,orderNumber:value,bookingVersion:plan.bookingVersion} :
-          {trackingNumber:SCWholesalePreparation.royalMailTrackingNumber(value),confirmed:true};
+        if (invalidInput) {
+          host.querySelector('[data-box-recovery-error]').textContent=error;
+          invalidInput.focus();
+          return;
+        }
+        const input = link ? {operation:recovery.operation,orderNumber,bookingVersion:plan.bookingVersion,
+          ...(replacement ? {confirmReplacementConnection:true} : {})} :
+          box.all ? {trackingNumbers,confirmed:true,bookingVersion:plan.bookingVersion} : {trackingNumber:trackingNumbers[0],confirmed:true};
         run(async()=>{
           needsRead=true;
-          try {await request('POST','/boxes/'+box.number+(link?'/link-order':'/verify'),{...input,ifVersion:row.version,planVersion:plan.planVersion});}
+          try {await request('POST',boxPath(box)+(link?'/link-order':'/verify'),{...input,ifVersion:row.version,planVersion:plan.planVersion});}
           finally {recovery=null;await load();}
         },'[data-box-number="'+box.number+'"]');
       };
       return el('section',{class:'box-review',tabindex:'-1','data-box-recovery':''},
-        el('h4',{},link?'Link an existing booking':'Verify the existing label'),
-        el('p',{},'Compare the reference, recipient and packed weight for this box in Click & Drop.'),el('code',{},box.reference),
+        el('h4',{},link?'Link an existing booking':box.all?'Verify the consignment labels':'Verify the existing label'),
+        el('p',{},box.all?'Compare the reference, recipient and packed weight of each box in Click & Drop.':'Compare the reference, recipient and packed weight for this box in Click & Drop.'),el('code',{},box.reference),
         el('a',{class:'btn soft',href:'https://business.parcel.royalmail.com/',target:'_blank',rel:'noopener noreferrer'},'Open Click & Drop'),
-        el('label',{class:'field'},el('span',{},link?'Royal Mail order number':'Tracking number on the checked label'),number),
-        el('label',{},checked,' I checked that this booking belongs to box '+box.number+'.'),
+        numbers.map((input,i)=>el('label',{class:'field'},el('span',{},link?'Royal Mail order number':box.all?'Tracking number on box '+(i+1):'Tracking number on the checked label'),input)),
+        el('label',{},checked,' I checked that this booking belongs to '+item+'.'),
+        replacement ? el('p',{class:'hint'},'In Click & Drop, compare the recipient, delivery address and '+(box.all?'packed weight of each box':'packed weight')+' with the saved request.') : null,
+        replacement ? el('label',{},replacement,' I verified that the replacement key opens the original Click & Drop account and that the parcel details and any named shipping account match.') : null,
         el('p',{class:'err',role:'alert','data-box-recovery-error':''}),
-        el('div',{class:'box-actions'},button(link?'Check and link booking':'Verify label',submit,true,busy),
+        el('div',{class:'box-actions'},button(link?'Check and link booking':box.all?'Verify labels':'Verify label',submit,true,busy),
           button('Cancel',()=>{recovery=null;draw();},false,busy)));
     }
     function inspect(box) {
@@ -331,8 +352,10 @@
           s && !box.inConsignment ? button(box.all?'Check the consignment':'Check box '+box.number,()=>run(async()=>{
             await request('POST',boxPath(box)+'/refresh',{});await load();
           },'[data-box-number="'+box.number+'"]'),false,busy) : null,
-          admin && !box.all && !box.inConsignment && !plan.planChanged && !s?.orderChanged && (!s?.orderId || s.reviewRequired) ?
-            button(s?.orderId?'Verify label for box '+box.number:'Link existing booking for box '+box.number,()=>openRecovery(box),false,busy) : null,
+          admin && !box.inConsignment && !plan.planChanged && !s?.orderChanged &&
+          (box.canLinkOrder || s?.orderId && s.reviewRequired) ?
+            button(box.canLinkOrder ? (box.all?'Link an existing consignment':'Link existing booking for box '+box.number) :
+              (box.all?'Verify the consignment labels':'Verify label for box '+box.number),()=>openRecovery(box),false,busy) : null,
           tracking ? el('a',{class:'btn soft',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track box '+box.number) : null) : null);
     }
     function draw() {
@@ -340,6 +363,7 @@
       host.setAttribute('aria-busy',String(busy));
       const scan=SCWholesalePreparation.royalMailScanStage(plan?.scanDispatch);
       const canFinish = row.status === 'Ready' && onDone && SCWholesalePreparation.canFinishParcelPreparation(plan);
+      const canManual = admin && row.status === 'Ready' && dispatchManual && SCWholesalePreparation.canManuallyDispatchBoxes(plan);
       host.replaceChildren(...SC.kids(el('div',{class:'box-header'},el('h3',{tabindex:'-1'},'Multiple boxes'),el('p',{},row.business || row.reference || row.id)),
         error ? el('p',{class:'box-check-issues',role:'alert',tabindex:'-1','data-box-error':''},error) : null,
         pendingLabel || note ? el('p',{class:'hint',role:'status'},pendingLabel || note) : null,
@@ -347,8 +371,11 @@
           editing ? editor() : el('div',{class:'box-list'},
             scan ? el('section',{class:'box-group',role:'status'},el('h4',{},scan.title),el('p',{class:'hint'},scan.detail),
               canFinish ? button('Done',onDone,true,busy) : null) : null,
+            canManual ? el('details',{class:'box-group'},el('summary',{},'All boxes gone but scans are incomplete?'),
+              el('p',{class:'hint'},'Confirm after every box has left the Roastery. The dispatch email uses the tracking links saved for each box.'),
+              button('Mark dispatched without a scan',dispatchManual,false,busy)) : null,
             plan.planChanged ? el('p',{class:'box-check-issues',role:'alert'},'The order changed. Review the existing labels before dispatch.') : null,
-            admin && plan.boxes.some(b=>b.canCreate) ? el('div',{class:'box-group'},
+            admin && (plan.consignment?.canCreate || plan.boxes.some(b=>b.canCreate)) ? el('div',{class:'box-group'},
               button(addressOpen?'Done editing address':'Edit delivery address for postage',()=>{clearReview();selected=null;addressOpen=!addressOpen;draw();},false,busy),
               addressOpen ? addressEditor('Delivery address',destination) : null) : null,
             admin && plan.canDispatchWithOtherCourier && dispatchOther ? el('section',{class:'box-group'},
@@ -365,7 +392,8 @@
             !plan.boxes.length ? el('p',{class:'hint'},'A box plan cannot be added to this order.') : null),
         button('Back to shipping',()=>{if(!busy)void exit();},false,busy)));
     }
-    void run(load,boxNumber ? '[data-box-number="'+Number(boxNumber)+'"]' : 'h3');
+    const targetBox = boxNumber === 'all' ? 'all' : Number(boxNumber);
+    void run(load,targetBox ? '[data-box-number="'+targetBox+'"]' : 'h3');
   }
   window.SCWholesaleBoxes=Object.freeze({mount,checkReview,preflightSummary,issues,addressEditor});
 })();

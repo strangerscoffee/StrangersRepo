@@ -185,6 +185,22 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
   // Printed boxes await physical evidence separately.
   const parent = id(707);
   const boxContents = JSON.stringify({ basis: JSON.stringify([98765,0,null,[]]), quantities: [[],[]], goodsPence: [49382, 49383] });
+  // Before carrier tracking numbers arrive, the combined booking exists without any child rows.
+  const whole = id(706), consignment = whole + "-C2";
+  await db.batch([
+    seed(706),
+    query("INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint,contents) VALUES(?,?,?,?,?)",whole,"plan","[1200,1300]",fingerprint,boxContents),
+    query(`INSERT INTO wholesale_royal_mail_shipments
+       (order_id,state,operation,order_version,weight_grams,updated_at,requested_at,shipping_fingerprint,package_weights)
+       VALUES(?,'review','combined-booking',1,2500,1,10,?,'[1200,1300]')`,consignment,fingerprint),
+  ]);
+  const queueRow = role => queue(role,"?stage=checking").then(view=>view.orders.find(row=>row.id===whole));
+  assert.equal((await queueRow("admin")).actionLabel,"Check consignment");
+  assert.equal((await queueRow("staff")).actionLabel,"Check consignment");
+  assert.equal((await queue("admin","?stage=weigh")).orders.some(row=>row.id===whole),false);
+  await query("UPDATE wholesale_royal_mail_shipments SET state='created',provider_id=7060 WHERE order_id=?",consignment).run();
+  assert.match((await queue("admin","?stage=attention")).orders.find(row=>row.id===whole).reason,/booked the consignment/);
+
   await db.batch([seed(707), query("INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint,contents) VALUES(?,?,?,?,?)",parent,"plan","[1200,1300]",fingerprint,boxContents)]);
   const nextBoxAction = async () => (await queue("admin","?limit=100&stage=print")).orders.find(row => row.id === parent);
   await query(`INSERT INTO wholesale_royal_mail_shipments

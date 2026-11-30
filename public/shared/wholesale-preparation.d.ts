@@ -2,7 +2,15 @@
 export {};
 declare global {
   var SCWholesalePreparation: Readonly<{
-    canFinishParcelPreparation(shipping: { scanDispatch?: { state: string; total: number }; planChanged?: boolean; eligibility?: { eligible: boolean } | null } | null): boolean;
+    canFinishParcelPreparation(shipping: {
+      scanDispatch?: { state: string; total: number };
+      planChanged?: boolean;
+      eligibility?: { eligible: boolean } | null;
+      multiBox?: boolean;
+      readyForHandover?: boolean;
+      shipment?: { labelDownloadedAt?: number | null; state?: string; reviewRequired?: boolean; orderChanged?: boolean } | null;
+    } | null): boolean;
+    canManuallyDispatchBoxes(shipping: { scanDispatch?: { state: string }; planChanged?: boolean; readyForHandover?: boolean } | null): boolean;
     royalMailScanStage(scan: { state: string; total: number; confirmed: number; source?: string } | null): { title: string; detail: string } | null;
     royalMailRecoverySchedule(recovery: { status: string; nextCheckAt?: number | null; lastCheckedAt?: number | null } | null, formatDate: (time: number) => string): string;
     royalMailTrackingNumber(value: unknown): string | null;

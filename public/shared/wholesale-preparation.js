@@ -147,11 +147,19 @@ function royalMailRecoverySchedule(recovery, formatDate) {
   }
   return 'Eligible for an automatic check from ' + formatDate(eligibleAt) + '. The queue runs every five minutes.';
 }
-// A waiting or partially scanned consignment has finished preparation for every box.
+// Finishing preparation closes the packing desk. It does not record a handover.
 function canFinishParcelPreparation(shipping) {
   const scan = shipping?.scanDispatch;
-  return !!scan && scan.total > 0 && !shipping.planChanged && shipping.eligibility?.eligible !== false &&
-    ['awaiting', 'partial', 'confirming'].includes(scan.state);
+  if (!scan || !Number.isSafeInteger(scan.total) || scan.total < 1 || shipping.planChanged || shipping.eligibility?.eligible === false) return false;
+  if (['awaiting', 'partial', 'confirming'].includes(scan.state)) return true;
+  if (!['unavailable', 'overdue'].includes(scan.state)) return false;
+  if (shipping.multiBox) return shipping.readyForHandover === true;
+  const label = shipping.shipment;
+  return !!(label?.labelDownloadedAt && ['labelled', 'dispatched'].includes(label.state) && !label.reviewRequired && !label.orderChanged);
+}
+function canManuallyDispatchBoxes(shipping) {
+  return shipping?.readyForHandover === true && !shipping.planChanged &&
+    ['awaiting', 'partial', 'overdue', 'unavailable'].includes(shipping.scanDispatch?.state);
 }
 function royalMailScanStage(scan) {
   if (!scan || !Number.isSafeInteger(scan.total) || scan.total < 1) return null;
@@ -180,5 +188,5 @@ function royalMailScanStage(scan) {
 function isRoyalMailTrackingHost(hostname) {
   return typeof hostname === 'string' && /(?:^|\.)(?:royalmail\.(?:com|net)|parcelforce\.com)\.?$/i.test(hostname);
 }
-globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
+globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,canManuallyDispatchBoxes,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
 })();

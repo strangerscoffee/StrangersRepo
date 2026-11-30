@@ -127,6 +127,35 @@ test('recognises an inline OBA label without returning it in the order DTO', asy
   })), expected);
 });
 
+test('pins a confirmed consignment while its numbered box tracking is incomplete', async () => {
+  const request = { ...input, reference: 'WS-' + 'A'.repeat(32) + '-C2', serviceCode: 'NDA',
+    parcel: { ...input.parcel, format: 'parcel' }, packages: [4000, 3500] };
+  const order = { orderIdentifier: 892, orderReference: request.reference, printedOn: '2026-11-26T14:00:00Z',
+    trackingNumber: 'AB123456789GB_CON' };
+  const first = { packageNumber: 1, trackingNumber: 'AB123456789GB' };
+  const second = { packageNumber: '02', trackingNumber: 'ZZ123456789GB' };
+  const receipt = packages => async () => Response.json({ successCount: 1, errorsCount: 0, createdOrders: [{ ...order, packages }] });
+  for (const packages of [undefined, [first], [first, { packageNumber: 2 }], [first, { trackingNumber: second.trackingNumber }]]) {
+    const booked = await createRoyalMailOrder(key, request, receipt(packages));
+    assert.equal(booked.orderId, order.orderIdentifier);
+    assert.equal(booked.providerState, 'created');
+    assert.equal(booked.trackingNumber, null);
+    assert.equal(booked.packageNumbers, undefined);
+    assert.match(booked.labelProblem, /tracking number for every numbered box/);
+  }
+  const labelled = await createRoyalMailOrder(key, request, receipt([second, first]));
+  assert.deepEqual(labelled, { orderId: 892, reference: request.reference, trackingNumber: first.trackingNumber,
+    providerState: 'labelled', packageNumbers: [first.trackingNumber, second.trackingNumber] });
+  for (const invalid of [{ ...second, packageNumber: 1 }, { ...second, trackingNumber: first.trackingNumber }, { ...second, packageNumber: 3 }]) {
+    await assert.rejects(createRoyalMailOrder(key, request, receipt([first, invalid])), error => {
+      assert.ok(error instanceof RoyalMailError);
+      assert.equal(error.uncertain, true);
+      assert.equal(error.candidateId, order.orderIdentifier);
+      return true;
+    });
+  }
+});
+
 test('an accepted order keeps its ID and safe label guidance when document generation fails', async () => {
   const labelErrors = [{code:'MissingEmailAddress',message:'The recipient email address is required for this service: private@example.test.'},
     {code:'CustomerPrivateName',message:'Private customer and tracking details must stay private.'}];
@@ -282,15 +311,15 @@ test('an unconfirmed purchase identifies the failed stage without echoing carrie
   }
 });
 
-test('a pinned booking verifies both identifiers with one numeric GET', async () => {
-  const lookup = async (result, status=200) => {
+test('a pinned booking verifies both identifiers with one complete numeric GET', async () => {
+  const lookup = async (result, status=200, headers) => {
     let count=0;
     try {
       return await findRoyalMailOrderById(key,892,input.reference,async (url,init)=>{
         count++;
         assert.equal(init.method,'GET'); assert.equal(init.body,undefined);
         assert.equal(url,origin+'/orders/892');
-        return Response.json(result,{status});
+        return Response.json(result,{status, headers});
       });
     } finally { assert.equal(count,1); }
   };
@@ -298,11 +327,15 @@ test('a pinned booking verifies both identifiers with one numeric GET', async ()
   assert.equal(await lookup([]),null);
   assert.equal(await lookup({message:'Order not found'},404),null);
   await assert.rejects(lookup({message:'Order not found'},400),outcome('royal_mail_rejected',false,400));
+  await assert.rejects(lookup([providerOrder],206),outcome('royal_mail_invalid_response',false));
+  await assert.rejects(lookup([providerOrder],200,{'content-range':'bytes 0-99/120'}),outcome('royal_mail_invalid_response',false));
   for (const entry of [{...providerOrder,orderIdentifier:893},{...providerOrder,orderReference:'other-order-identifier'}]) {
     await assert.rejects(lookup([entry]),outcome('royal_mail_order_mismatch',false));
   }
   for (const value of [[{orderIdentifier:892}], [{orderIdentifier:892,orderReference:''}], [{orderReference:input.reference}],
-      [providerOrder,providerOrder], {}, [{...providerOrder,packages:{}}], [{...providerOrder,createdOn:'bad date'}]]) {
+      [providerOrder,providerOrder], {}, [{...providerOrder,packages:{}}], [{...providerOrder,createdOn:'bad date'}],
+      [{...providerOrder,orderId:893}], [{...providerOrder,channelOrderReference:'WRONG-ORDER'}],
+      [{...providerOrder,packages:[{orderIdentifier:893}]}]]) {
     await assert.rejects(lookup(value),outcome('royal_mail_invalid_response',false));
   }
   for (const id of [0, -1, '892', 2.1, Number.MAX_SAFE_INTEGER + 1]) {
@@ -857,7 +890,14 @@ test('only an identified carrier error or a single correlated refusal unlocks a 
     ]) {
       await assert.rejects(createRoyalMailOrder(key, input, async () => new Response(body, {status})), outcome("royal_mail_invalid_response", true));
     }
-    for (const body of [{code:"18"}, {fields:[{fieldName:"recipient.address.postcode"}]}, {message:"Invalid parcel format"}]) {
+    for (const body of [{code:"18"}, {code:93415}, {code:"ValidationError"}, {code:"BadRequest"},
+      {fields:[{fieldName:"recipient.address.postcode"}]},
+      {title:"One or more validation errors occurred.", errors:{"items[0].orderReference":["Reference has been associated with an order"]}},
+      {errorCode:93415, message:"This order reference is in use"},
+    ]) {
+      await assert.rejects(createRoyalMailOrder(key, input, async () => Response.json(body, {status})), error => error.uncertain === true);
+    }
+    for (const body of [{code:"InvalidPostcode"}, {message:"Invalid parcel format"}]) {
       await assert.rejects(createRoyalMailOrder(key, input, async () => Response.json(body, {status})), outcome("royal_mail_rejected", false, status));
     }
   }

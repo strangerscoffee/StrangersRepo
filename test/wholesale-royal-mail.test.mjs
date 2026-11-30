@@ -38,6 +38,23 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
           await recoverRoyalMailBookings(env);
           return new Response("done");
         }
+        const serviceRaceCustomer = request.headers.get("x-fixture-service-race");
+        if (serviceRaceCustomer) {
+          const db = env.DB;
+          const fixtureDb = { batch: db.batch.bind(db), prepare(sql) {
+            const statement = db.prepare(sql);
+            if (!sql.startsWith("UPDATE wholesale_royal_mail_shipments SET requested_at=")) return statement;
+            return { bind(...values) {
+              const send = statement.bind(...values);
+              return { async run() {
+                await db.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.royalMailService','TPN24'),version=version+1 WHERE kind='customer' AND id=?")
+                  .bind(serviceRaceCustomer).run();
+                return send.run();
+              } };
+            } };
+          } };
+          return app.fetch(request, { ...env, DB: fixtureDb }, ctx);
+        }
         return app.fetch(request, env, ctx);
       } };
     ` },
@@ -142,8 +159,8 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
   }] });
   t.after(() => worker.dispose());
   let cookie;
-  const call = (path, method = "GET", body, origin = host, session = cookie) => worker.dispatchFetch(origin + path, {
-    method, headers: { origin, "content-type": "application/json", ...(session ? { cookie: session } : {}) },
+  const call = (path, method = "GET", body, origin = host, session = cookie, fixtureHeaders = {}) => worker.dispatchFetch(origin + path, {
+    method, headers: { origin, "content-type": "application/json", ...(session ? { cookie: session } : {}), ...fixtureHeaders },
     ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
   const setup = await call("/api/auth/setup", "POST", { code: setupCode, name: "Test Admin", username: "ship.admin", password: "Local test password 2026!" });
@@ -382,7 +399,7 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     assert.ok(candidate.recovery);
   });
 
-  await t.test("historical reference failures are read-only across a changed connection and concurrent attempts", async () => {
+  await t.test("historical reference failures remain held until Admin confirms a changed connection", async () => {
     const id = orderRef(106);
     await seed(id);
     await historicalFailure(id);
@@ -396,11 +413,12 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       ifVersion: 1, bookingVersion: (await settings()).version,
     });
     assert.equal(diagnostic.status, 200);
-    assert.equal((await diagnostic.json()).outcome, "missing");
+    assert.equal((await diagnostic.json()).outcome, "inconclusive");
+    assert.equal(requests.length, seen, "the diagnostic cannot query a different carrier account");
     const refreshStart = requests.length;
     const results = await Promise.all([refresh(id), refresh(id)]);
     assert.ok(results.every(reply => reply.status === 200));
-    assert.equal(requests.length - refreshStart, 1, "a single read-only reconciliation lease");
+    assert.equal(requests.length, refreshStart, "neither refresh queries a different carrier account");
     assert.equal((await read(id)).referenceLookupFailure, "unconfirmed");
     assert.equal((await dispatch(id, 1)).status, 409);
     assert.equal((await call(shipPath(id) + "/label")).status, 409);
@@ -408,21 +426,25 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     const original = { operation: "old-operation", requested_at: null, booking_connection: "previous-connection" };
     assert.deepEqual(await marker(), original);
 
-    missingLookupReplies.set(id, [{ orderReference: orderRef(107), code: "OrderNotFound" }]);
-    await releaseRefresh(id);
-    assert.equal((await refresh(id)).status, 200);
-    assert.equal((await read(id)).referenceLookupFailure, "unconfirmed");
-    assert.deepEqual(await marker(), original);
-
     records.set(id, { orderIdentifier: 8801, orderReference: id, trackingNumber: number, printedOn: "2026-11-28T12:00:00Z" });
     await releaseRefresh(id);
     assert.equal((await refresh(id)).status, 200);
+    assert.equal((await read(id)).orderId, null);
+    assert.deepEqual(await marker(), original);
+    await releaseRefresh(id);
+    const view = await (await call(shipPath(id))).json();
+    assert.equal(view.shipment.replacementConnectionRequired, true);
+    assert.equal((await call(shipPath(id) + "/link-order", "POST", { ifVersion: view.orderVersion, bookingVersion: view.bookingVersion,
+      operation: view.linkOperation, orderNumber: 8801, confirmReplacementConnection: true })).status, 200);
     const found = await read(id);
     assert.equal(found.orderId, 8801);
     assert.equal(found.reviewRequired, true);
     assert.equal((await call(shipPath(id) + "/label")).status, 409);
     assert.equal((await create(id)).status, 200);
-    assert.deepEqual(await marker(), original);
+    const linked = await marker();
+    assert.equal(linked.operation, original.operation);
+    assert.equal(linked.requested_at, null);
+    assert.notEqual(linked.booking_connection, original.booking_connection);
     assert.equal(posts(), before);
   });
 
@@ -729,6 +751,57 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     }
   });
 
+  await t.test("a numeric HTTP refusal does not clear the purchase reservation", async () => {
+    const id = orderRef(304), before = posts();
+    await seed(id);
+    interceptCreate = reference => {
+      assert.equal(reference, id);
+      return RuntimeResponse.json({ errorCode: 4001 }, { status: 400 });
+    };
+    try {
+      assert.equal((await create(id)).status, 202);
+      assert.equal((await read(id)).state, "review");
+      assert.equal((await create(id)).status, 202);
+      assert.equal(posts() - before, 1);
+    } finally {
+      interceptCreate = undefined;
+    }
+  });
+
+  await t.test("recovery rejects a stale same-reference order and checks available parcel evidence", async () => {
+    const id = orderRef(305), before = posts();
+    await seed(id);
+    lostReplies.add(id);
+    assert.equal((await create(id)).status, 202);
+    const carrier = records.get(id);
+    const firstCheck = await read(id);
+    const createdOn = new Date(firstCheck.requestedAt).toISOString();
+    const recipient = { address: { addressLine1: "18 Example Lane", city: "Norwich", postcode: "NR1 5AB", countryCode: "GBR" } };
+    const packages = [{ weightInGrams: 2140 }];
+    for (const conflict of [
+      { createdOn: new Date(firstCheck.requestedAt - 60_000).toISOString() },
+      { recipient: { address: { ...recipient.address, postcode: "NR1 1AA" } } },
+      { packages: [{ weightInGrams: 2130 }] },
+    ]) {
+      records.set(id, { ...carrier, createdOn, recipient, packages, ...conflict });
+      await releaseRefresh(id);
+      assert.equal((await refresh(id)).status, 200);
+      const shipment = await read(id);
+      assert.equal(shipment.state, "review");
+      assert.equal(shipment.orderId, null);
+      assert.equal(shipment.recovery.status, "needs_admin");
+      assert.equal((await call(shipPath(id) + "/label")).status, 409);
+      assert.equal((await create(id)).status, 202);
+    }
+    records.set(id, { ...carrier, createdOn, recipient, packages });
+    await releaseRefresh(id);
+    assert.equal((await refresh(id)).status, 200);
+    const matching = await read(id);
+    assert.equal(matching.orderId, carrier.orderIdentifier);
+    assert.equal(matching.reviewRequired, false);
+    assert.equal(posts() - before, 1);
+  });
+
   await t.test("lost replies reconcile without a second create and pre-send reservations can recover", async () => {
     const id = orderRef(5);
     await seed(id);
@@ -801,13 +874,17 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     const recovered = await read(id);
     assert.equal(recovered.state, "labelled");
     assert.equal(recovered.recovery, null);
-    assert.equal(recovered.reviewRequired, false);
-    assert.equal(await (await call(shipPath(id) + "/label")).text(), pdf);
+    assert.equal(recovered.reviewRequired, true, "the standard lookup cannot verify the original parcel details");
+    assert.equal(recovered.trackingUrl, null);
+    assert.equal((await call(shipPath(id) + "/label")).status, 409);
     assert.equal(posts() - before, 1, "there was only the original purchase");
     const { results: events } = await db.prepare("SELECT text FROM audit_log WHERE kind='wholesale_royal_mail' AND text LIKE ? ORDER BY at").bind("%" + id + "%").all();
     assert.deepEqual(events.map(event => event.text), [
-      `Royal Mail booking for ${id} needs Admin review in Click & Drop.`, `Royal Mail booking recovered for ${id}.`,
+      `Royal Mail booking for ${id} needs Admin review in Click & Drop.`, `Royal Mail booking recovered for ${id}. Verify the existing label in Click & Drop.`,
     ]);
+    const verified = await call(shipPath(id) + "/verify", "POST", { ifVersion: 1, trackingNumber: number, confirmed: true });
+    assert.equal(verified.status, 200);
+    assert.equal(await (await call(shipPath(id) + "/label")).text(), pdf);
     await setBookings(true);
   });
 
@@ -835,6 +912,7 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       assert.equal(stored.orderId, carrier.orderIdentifier);
       assert.equal(stored.state, "labelled");
       assert.equal(stored.recovery, null);
+      assert.equal(stored.reviewRequired, true, "a numeric match alone cannot verify a historic parcel");
       assert.equal((await create(id)).status, 200);
       assert.ok(requests.slice(start).some(row => row.path === "/api/v1/orders/" + carrier.orderIdentifier));
       assert.ok(requests.slice(start).every(row => row.method === "GET"), "confirmation and retries never repurchase a submitted order");
@@ -958,7 +1036,7 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     assert.doesNotMatch(email.mail.text, /18 Example Lane/);
   });
 
-  await t.test("only proven-unsent orders can link on a changed connection and reporting external postage fences purchases", async () => {
+  await t.test("only proven-unsent orders can link without confirming a changed connection and reporting external postage fences purchases", async () => {
     const id = orderRef(201);
     await seed(id);
     await historicalFailure(id, 0);
@@ -1007,6 +1085,56 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       assert.equal(requests.length, oldStart);
     }
     assert.equal(posts(), before);
+  });
+
+  await t.test("an Admin can link an exact existing booking on an explicitly verified replacement connection", async () => {
+    const id = orderRef(306), orderIdentifier = 9305, originalConnection = "original-click-drop-connection";
+    await seed(id);
+    const at = Date.now();
+    await db.prepare(`INSERT INTO wholesale_royal_mail_shipments
+      (order_id,state,operation,order_version,weight_grams,requested_at,updated_at,booking_connection,candidate_provider_id,
+       destination_address,destination_postcode)
+      VALUES (?,'review','submitted',1,2140,?,?,?,?,?,?)`)
+      .bind(id, at, at, originalConnection, orderIdentifier, "18 Example Lane, Norwich", "NR1 5AB").run();
+    const view = await (await call(shipPath(id))).json();
+    assert.equal(view.canLinkOrder, true);
+    assert.equal(view.shipment.replacementConnectionRequired, true);
+    assert.equal(view.canCreate, false);
+    const body = { ifVersion: view.orderVersion, bookingVersion: view.bookingVersion, operation: view.linkOperation, orderNumber: orderIdentifier };
+    const link = body => call(shipPath(id) + "/link-order", "POST", body);
+    const start = requests.length;
+    const unconfirmed = await link(body);
+    assert.equal(unconfirmed.status, 409);
+    assert.equal((await unconfirmed.json()).code, "royal_mail_connection_changed");
+    assert.equal((await link({ ...body, orderNumber: orderIdentifier + 1, confirmReplacementConnection: true })).status, 409);
+    assert.equal((await refresh(id)).status, 200);
+    assert.equal(requests.length, start);
+    assert.equal((await read(id)).recovery.status, "needs_admin");
+    await releaseRefresh(id);
+
+    const carrier = { orderIdentifier, orderReference: id, trackingNumber: number, printedOn: "2026-11-26T09:00:00Z" };
+    records.set(id, { ...carrier, recipient: { address: { postcode: "NR1 1AA" } } });
+    const conflict = await link({ ...body, confirmReplacementConnection: true });
+    assert.equal(conflict.status, 409);
+    assert.match((await conflict.json()).message, /differ from the saved parcel/i);
+    assert.equal((await read(id)).orderId, null);
+
+    records.set(id, carrier);
+    assert.equal((await link({ ...body, confirmReplacementConnection: true })).status, 200);
+    const linked = await read(id);
+    assert.equal(linked.orderId, orderIdentifier);
+    assert.equal(linked.replacementConnectionRequired, undefined);
+    assert.equal(linked.reviewRequired, true);
+    assert.equal(linked.trackingUrl, null);
+    assert.equal((await call(shipPath(id) + "/label")).status, 409);
+    assert.equal((await create(id)).status, 200);
+    assert.deepEqual(requests.slice(start).map(r => [r.method, r.path]), [
+      ["GET", "/api/v1/orders/9305"], ["GET", "/api/v1/orders/9305"],
+    ]);
+    const saved = await db.prepare("SELECT booking_connection FROM wholesale_royal_mail_shipments WHERE order_id=?").bind(id).first();
+    assert.equal(saved.booking_connection, Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode("fixture-click-drop"))).toString("base64"));
+    assert.equal((await call(shipPath(id) + "/verify", "POST", { ifVersion: 1, trackingNumber: number, confirmed: true })).status, 200);
+    assert.equal(await (await call(shipPath(id) + "/label")).text(), pdf);
   });
 
   await t.test("admin parcel corrections and selectively saved future locations have separate lifetimes", async () => {
@@ -1484,6 +1612,55 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     const recorded = await call(orderPath(outside), "PATCH", { ifVersion: 1, status: "Dispatched", customerId, trackingUrl: link, manualHandover: true });
     assert.equal(recorded.status, 200, await recorded.clone().text());
     assert.equal(JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(outside).first("data")).trackingUrl, link);
+  });
+
+  await t.test("saved delivery reviews recognise post towns and multiword counties on the chosen location", async () => {
+    const examples = [
+      ["25 Example Street, Durham", "DH1 3UP", "Durham", undefined],
+      ["25 Example Street, Chester le Street, County Durham", "DH3 3LE", "Chester le Street", "County Durham"],
+      ["25 Example Street, Newcastle upon Tyne, Tyne and Wear", "NE1 8QH", "Newcastle upon Tyne", "Tyne and Wear"],
+      ["25 Example Street, Bath, Bath and North East Somerset", "BA1 1LT", "Bath", "Bath and North East Somerset"],
+    ];
+    for (const [index, [address, postcode, city, county]] of examples.entries()) {
+      const id = orderRef(450 + index);
+      await seed(id, {
+        locationSnapshot: { address, postcode, contact: "Selected site contact" },
+        customerSnapshot: { address: "40 Example Road, Norwich", postcode: "NR2 1DE" },
+      });
+      const view = await (await call(shipPath(id))).json();
+      assert.deepEqual(view.recipient, { name: "Selected site contact", line1: "25 Example Street", line2: "", city, postcode,
+        ...(county ? { county } : {}) });
+    }
+  });
+
+  await t.test("a concurrent business service edit blocks the send marker and leaves postage retryable", async () => {
+    const id = orderRef(455);
+    await seed(id);
+    const before = posts();
+    const review = await (await call(shipPath(id))).json();
+    assert.equal(review.bookingService, "TPS48");
+    const stale = await call(shipPath(id), "POST", { ...packageDetails,
+      bookingVersion: review.bookingVersion, bookingService: review.bookingService },
+      host, cookie, { "x-fixture-service-race": customerId });
+    assert.equal(stale.status, 409, await stale.clone().text());
+    assert.equal((await stale.json()).code, "royal_mail_booking_policy_changed");
+    assert.equal(posts(), before);
+    const shipment = await db.prepare("SELECT state,requested_at,provider_id FROM wholesale_royal_mail_shipments WHERE order_id=?").bind(id).first();
+    assert.deepEqual(shipment, { state: "failed", requested_at: 0, provider_id: null });
+    const fresh = await (await call(shipPath(id))).json();
+    assert.equal(fresh.bookingService, "TPN24");
+    assert.equal(fresh.canCreate, true);
+    interceptCreate = (_reference, item) => assert.equal(item.postageDetails.serviceCode, "TPN24");
+    try {
+      const sent = await call(shipPath(id), "POST", { ...packageDetails,
+        bookingVersion: fresh.bookingVersion, bookingService: fresh.bookingService });
+      assert.equal(sent.status, 201, await sent.clone().text());
+      assert.equal(posts(), before + 1);
+    } finally {
+      interceptCreate = undefined;
+      await db.prepare("UPDATE wholesale_preview SET data=json_remove(data,'$.royalMailService'),version=version+1 WHERE kind='customer' AND id=?")
+        .bind(customerId).run();
+    }
   });
 
 });

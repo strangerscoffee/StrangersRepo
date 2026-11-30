@@ -26,8 +26,12 @@ export function royalMailPostcode(value: unknown, billing = false) {
 }
 
 const embeddedPostcode = /\b(?:GIR\s*0AA|[A-Z]{1,2}[0-9][0-9A-Z]?\s*[0-9][A-Z]{2})\b/i;
-const countyLine = /(?:shire$|^(?:(?:East|West|North|South) )?(?:Norfolk|Suffolk|Essex|Kent|Surrey|Sussex|Somerset|Dorset|Devon|Cornwall|Cumbria|Rutland|Middlesex|Durham|Hampshire|Isle of Wight|West Midlands|Greater London|Greater Manchester|Merseyside|Glamorgan|Gwent|Powys|Clwyd|Gwynedd|Dyfed|Antrim|Down|Armagh|Tyrone|Fermanagh|Londonderry)$)/i;
+const countyLine = /(?:shire$|^(?:(?:East|West|North|South) )?(?:Norfolk|Suffolk|Essex|Kent|Surrey|Sussex|Somerset|Dorset|Devon|Cornwall|Cumbria|Rutland|Middlesex|(?:(?:County|Co\.?) )?Durham|Hampshire|Isle of Wight|West Midlands|Greater London|Greater Manchester|Merseyside|Northumberland|Humberside|Tyne (?:and|&) Wear|Bath (?:and|&) North East Somerset|North East Somerset|Glamorgan|Gwent|Powys|Clwyd|Gwynedd|Dyfed|Antrim|Down|Armagh|Tyrone|Fermanagh|Londonderry)$)/i;
+const countyAndPostTown = /^(?:Durham|Antrim|Armagh|Londonderry)$/i;
 const streetLine = /\s(?:road|street|lane|close|drive|avenue|way|terrace|court|place|crescent)$/i;
+const postTown = (line: string) => /^[\p{L}][\p{L} .’'-]+$/u.test(line) &&
+  (!countyLine.test(line) || countyAndPostTown.test(line)) &&
+  (!streetLine.test(line) || /^Chester[ -]le[ -]Street$/i.test(line));
 
 // Shipping review and carrier creation use these same input boundaries.
 export function royalMailAddressReview(recipient: Record<string, unknown>, scope: "recipient" | "billing") {
@@ -84,9 +88,13 @@ export function royalMailRecipientDraft(order: OrderDestination, billing = false
   removeCountry();
   // A second or conflicting postcode in the free text needs a human to choose the destination.
   if (parts.some(line => embeddedPostcode.test(line))) postcode = "";
-  const county = countyLine.test(parts.at(-1) || "") ? parts.pop()! : "";
+  const last = parts.at(-1) || "";
+  // A name shared by a county and post town can stand on its own as the town.
+  // Keep it as the county when the address also supplies a preceding town.
+  const county = countyLine.test(last) && (!countyAndPostTown.test(last) ||
+    parts.length > 2 && postTown(parts.at(-2) || "")) ? parts.pop()! : "";
   const town = parts.at(-1) || "";
-  const city = parts.length > 1 && /^[\p{L}][\p{L} .’'-]+$/u.test(town) && !countyLine.test(town) && !streetLine.test(town) ? parts.pop()! : "";
+  const city = parts.length > 1 && postTown(town) ? parts.pop()! : "";
   return { name, line1: parts.shift() || "", line2: parts.join(", "), city, postcode, ...(county ? { county } : {}) };
 }
 

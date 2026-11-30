@@ -17,6 +17,7 @@ const tracking = "AB123456789GB";
 const sample = { postcode: "nr12ab", weightGrams: 1520 };
 const order = { preview: false, status: "Ready", delivery: "Delivery", customerId: "private-customer", business: "Private business" };
 const pdf = "%PDF-1.7\nFixture label\n%%EOF\n";
+const packageNumbers = [tracking, "AB123456790GB"];
 
 function harness(t, overrides = {}) {
   const db = new DatabaseSync(":memory:");
@@ -26,7 +27,7 @@ function harness(t, overrides = {}) {
     CREATE TABLE wholesale_royal_mail_box_plans (order_id TEXT PRIMARY KEY, weights TEXT, shipping_fingerprint TEXT, contents TEXT);
     CREATE TABLE wholesale_royal_mail_shipments (order_id TEXT, state TEXT, booking_connection TEXT, provider_id INTEGER, tracking_number TEXT,
       review_required INTEGER, destination_postcode TEXT, weight_grams INTEGER, order_version INTEGER, shipping_fingerprint TEXT, updated_at INTEGER,
-      label_downloaded_at INTEGER, booking_account_scope TEXT, consignment_of TEXT);`);
+      label_downloaded_at INTEGER, booking_account_scope TEXT, consignment_of TEXT, package_weights TEXT, package_numbers TEXT);`);
   const env = { DB: { prepare(sql) {
     assert.match(sql, /^(SELECT |INSERT INTO wholesale_royal_mail_tracking_access)/);
     return { bind(...args) {
@@ -47,6 +48,21 @@ function harness(t, overrides = {}) {
       destination_postcode,weight_grams,order_version,shipping_fingerprint,updated_at,label_downloaded_at,booking_account_scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(orderId, "labelled", scope, 123, number, review, "NR2 2AB", 2820, 1, null, 100, null, accountTag);
   }
+  async function insertConsignment() {
+    const fingerprint = Buffer.from(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([
+      order.customerId, null, order.business, order.delivery, null, null, null, null, [],
+    ])))).toString("base64");
+    const reference = orderId + "-C2";
+    db.prepare("INSERT INTO wholesale_preview VALUES ('order',?,?,1)").run(orderId, JSON.stringify(order));
+    db.prepare("INSERT INTO wholesale_royal_mail_box_plans VALUES (?,?,?,?)")
+      .run(orderId, "[18000,22000]", fingerprint, JSON.stringify({basis: "[null,0,null,[]]"}));
+    db.prepare(`INSERT INTO wholesale_royal_mail_shipments (order_id,state,booking_connection,provider_id,tracking_number,review_required,
+      destination_postcode,weight_grams,order_version,shipping_fingerprint,updated_at,package_weights,package_numbers)
+      VALUES (?,'labelled',?,123,?,0,'NR2 2AB',40000,1,?,100,'[18000,22000]',?)`)
+      .run(reference, connection, tracking, fingerprint, JSON.stringify(packageNumbers));
+    state.providerReference = reference;
+    state.providerPackages = packageNumbers.map((trackingNumber, i) => ({packageNumber: i + 1, trackingNumber}));
+  }
   async function fetcher(input, init) {
     state.methods.push(init.method);
     assert.equal(init.method, "GET");
@@ -64,6 +80,7 @@ function harness(t, overrides = {}) {
     if (url.pathname.endsWith("/123/label")) return state.pdfResponse?.() ?? new Response(pdf, { headers: { "content-type": "application/pdf" } });
     assert.equal(url.pathname, "/api/v1/orders/123");
     return Response.json([{ orderIdentifier: state.providerId, orderReference: state.providerReference ?? orderId, trackingNumber: state.providerTracking,
+      ...(state.providerPackages ? { packages: state.providerPackages } : {}),
       ...(state.providerState === "labelled" ? { printedOn: "2026-11-27T15:20:22Z" } : {}) }]);
   }
   async function run(parcel) {
@@ -74,7 +91,7 @@ function harness(t, overrides = {}) {
     return Object.fromEntries(rows.map(row => [row.id, row]));
   }
   const trackingRejected = () => db.prepare("SELECT rejected FROM wholesale_royal_mail_tracking_access").get()?.rejected;
-  return { state, insert, run, trackingRejected };
+  return { state, insert, insertConsignment, run, trackingRejected };
 }
 
 test("a single unnamed account can check scoped service, validated existing PDF and linked real scan, using only GETs", async t => {
@@ -88,6 +105,22 @@ test("a single unnamed account can check scoped service, validated existing PDF 
   });
   assert.match(rows.service.detail, /NDB · 2,820 g parcel · NR2 district/);
   assert.equal(state.paths.length, 5);
+});
+
+test("a combined label verifies all boxes and contributes an actual parcel weight to the service check", async t => {
+  const { state, insertConsignment, run } = harness(t);
+  await insertConsignment();
+  const checks = await run(null);
+  assert.equal(checks.labelPdf.status, "passed");
+  assert.equal(checks.tracking.status, "passed");
+  assert.equal(checks.service.status, "passed");
+  assert.equal(state.paths.find(url => url.pathname.endsWith("/services")).searchParams.get("packageWeight"), "18000");
+  state.paths.length = 0;
+  state.providerPackages[1].trackingNumber = "AB123456799GB";
+  const changed = await run(null);
+  assert.equal(changed.labelPdf.status, "unverified");
+  assert.equal(changed.tracking.status, "unverified");
+  assert.equal(state.paths.some(url => url.pathname.endsWith("/label") || url.pathname.endsWith("/summary")), false);
 });
 
 test("multiple accounts require exactly one matching name, allowing an explicit sample without any shipment", async t => {

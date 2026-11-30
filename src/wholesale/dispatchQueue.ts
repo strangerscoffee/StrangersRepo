@@ -25,6 +25,7 @@ type Candidate = {
   state: string | null; requested_at: number | null; provider_id: number | null; review_required: number | null; label_downloaded_at: number | null;
   held_failed: number | null; has_problem: number | null; retired_test: number;
   single_scan: string | null; box_stages: string | null; plan_fingerprint: string | null; packing_basis: string | null;
+  consignment_stage: "archived" | "review" | "checking" | "pending_label" | "labelled" | null;
   recovery_due_at: number | null; order_version: number | null; shipping_fingerprint: string | null;
 };
 
@@ -80,6 +81,15 @@ function candidates(env: Env, after: string, clock: (string | number)[], scope: 
       s.state,s.requested_at,s.provider_id,s.review_required,s.label_downloaded_at,s.recovery_due_at,s.order_version,s.shipping_fingerprint,
       ${HELD_FAILED_SHIPMENT} AS held_failed, ${RETIRED_POSTAGE_TEST} AS retired_test,
       length(s.problem)>0 AS has_problem, p.shipping_fingerprint AS plan_fingerprint,json_extract(p.contents,'$.basis') AS packing_basis,
+      CASE WHEN p.order_id IS NOT NULL THEN (
+        SELECT CASE WHEN ${RETIRED_POSTAGE_TEST} THEN 'archived'
+          WHEN review_required=1 OR recovery_due_at=0 OR ${HELD_FAILED_SHIPMENT} THEN 'review'
+          WHEN state IN ('booking','review') THEN 'checking'
+          WHEN state='created' THEN 'pending_label'
+          WHEN state IN ('labelled','dispatched') AND provider_id>0 THEN 'labelled'
+          WHEN state<>'failed' OR requested_at>0 THEN 'review' END
+        FROM wholesale_royal_mail_shipments WHERE order_id=b.id||'-C'||json_array_length(p.weights) AND consignment_of IS NULL
+      ) END AS consignment_stage,
       CASE WHEN s.provider_id>0 AND p.order_id IS NULL THEN ${parcelEvidence("s")} END AS single_scan,
       CASE WHEN p.order_id IS NOT NULL THEN (
         SELECT json_group_array(json_object('stage',CASE
@@ -152,6 +162,13 @@ async function nextAction(
     const stages = boxes.map(box => box.stage);
     const total = stages.length;
     if (total < 2 || row.packing_basis !== packingBasis(order) || await shippingFingerprint(order) !== row.plan_fingerprint) return attention("The order changed. Review its box weights and delivery details.");
+    if (row.consignment_stage === "review") return attention("The consignment needs review before dispatch.", "shipping", "Review consignment");
+    if (row.consignment_stage === "checking") return {stage:"checking",action:"shipping",actionLabel:"Check consignment",
+      reason:"Royal Mail has an unconfirmed postage request for this consignment."};
+    if (row.consignment_stage === "pending_label") return attention("Royal Mail booked the consignment. Complete or check its labels in Click & Drop.", "shipping", "Review consignment");
+    if (row.consignment_stage === "labelled" && stages.some(stage => stage !== "label")) {
+      return attention("The consignment is booked. Check that every box has its label and tracking number.", "shipping", "Review consignment");
+    }
     if (stages.includes("attention")) return attention("A box needs review before dispatch.", "shipping", "Review boxes");
     if (stages.includes("checking")) return {stage:"checking",action:"shipping",actionLabel:"Check box booking",reason:"Royal Mail has an unconfirmed postage request for this order."};
     if (stages.includes("weigh")) {
@@ -210,7 +227,7 @@ export async function dispatchQueue(req: Request, env: Env, role: Role) {
   for (;;) {
     const { results } = await candidates(env, sliceEnd, clock, scope);
     for (const row of results) {
-      if (row.retired_test && !row.box_stages) continue;
+      if (row.retired_test && !row.box_stages || row.consignment_stage === "archived") continue;
       const order: Destination = JSON.parse(row.destination);
       const next = await nextAction(row, order, role, booking);
       counts[next.stage]++;

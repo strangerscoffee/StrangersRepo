@@ -4,6 +4,7 @@
   const kinds = {all:'All issues', booking:'Booking needs review', collection:'Collection cutoff passed',
     no_scan:'No first scan', exception:'Carrier exception'};
   const date = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',dateStyle:'medium',timeStyle:'short'});
+  const keyFor = entry => entry.id + ':' + (entry.isConsignment ? 'C' + entry.boxCount : entry.box || 0);
   function mount(host,{load,open,openSettings}) {
     const {el} = window.SC;
     let controller, cursor = null, disposed = false, busy = false;
@@ -20,7 +21,7 @@
     host.replaceChildren(el('section',{class:'group glass w-rm-card rm-delivery-issues'},el('div',{class:'w-rm-card-head'},el('h2',{},'Delivery issues'),reload),
       rejection,settings,el('div',{class:'rm-issues-filter'},filter),setup,feedback,list,more));
     function row(entry) {
-      const key = entry.id + ':' + (entry.box || 0);
+      const key = keyFor(entry);
       const attrs = {'data-issue-key':key,class:'btn soft sm'};
       const href = entry.trackingUrl;
       let action;
@@ -35,7 +36,8 @@
           finally { action.disabled=false; }
         }},entry.actionLabel);
       }
-      return el('li',{},el('div',{},el('strong',{},entry.business),el('small',{class:'hint rm-issue-ref'},entry.id + (entry.box ? ' · Box ' + entry.box : ''))),
+      const parcel = entry.isConsignment ? ' · Consignment · ' + entry.boxCount + ' boxes' : entry.box ? ' · Box ' + entry.box : '';
+      return el('li',{},el('div',{},el('strong',{},entry.business),el('small',{class:'hint rm-issue-ref'},entry.id + parcel)),
         el('p',{class:'rm-issue-kind'},kinds[entry.kind]),el('p',{},entry.evidence),
         el('small',{class:'hint'},(entry.kind==='collection' ? 'Label downloaded ' : entry.kind==='no_scan' ? 'Handed over ' : entry.kind==='booking' ? 'Postage request ' : '') + date.format(entry.at) + ' (UK)'),
         ...(entry.checkedAt ? [el('small',{class:'hint'},(entry.kind==='booking' ? 'Booking checked ' : 'Tracking checked ') + date.format(entry.checkedAt) + ' (UK)')] : []),
@@ -60,7 +62,7 @@
         if (!page.cutoff) notes.push('Confirm the collection cutoff in Setup checks to see missed collections.');
         setup.textContent=notes.join(' '); setup.hidden=!notes.length;
         for (const item of page.orders) {
-          const key=item.id + ':' + (item.box || 0);
+          const key=keyFor(item);
           if (!keys.has(key)) { list.append(row(item)); keys.add(key); }
         }
         cursor=page.nextCursor;
@@ -80,5 +82,5 @@
     void read();
     return { refresh:()=>read(), destroy(){ disposed=true; controller?.abort(); } };
   }
-  window.SCRoyalMailAttention=Object.freeze({mount});
+  window.SCRoyalMailAttention=Object.freeze({mount,keyFor});
 })();

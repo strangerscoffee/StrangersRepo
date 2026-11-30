@@ -28,18 +28,21 @@
 
   function validLabelId(row) {
     if (!row || typeof row.id !== 'string') return false;
+    if (row.isConsignment === true) return /^WS-[A-F0-9]{32}$/.test(row.parentId) && row.boxNumber == null &&
+      Number.isInteger(row.boxCount) && row.boxCount >= 2 && row.boxCount <= 50 && row.id === row.parentId + '-C' + row.boxCount;
     if (row.boxNumber == null) return /^WS-[A-F0-9]{32}$/i.test(row.id) && row.parentId == null;
     return /^WS-[A-F0-9]{32}$/.test(row.parentId) && Number.isInteger(row.boxNumber) && row.boxNumber >= 1 &&
       Number.isInteger(row.boxCount) && row.boxNumber <= row.boxCount && row.boxCount <= 50 &&
       row.id === row.parentId + '-B' + row.boxNumber;
   }
   function boxCaption(row) {
+    if (row.isConsignment) return 'Consignment · ' + row.boxCount + ' boxes';
     return row.boxNumber ? 'Box ' + row.boxNumber + ' of ' + row.boxCount : '';
   }
 
   async function labelFile(row, preview, signal) {
     const path = '/api/admin/wholesale/orders/' + encodeURIComponent(row.parentId || row.id) + '/shipping/' +
-      (row.boxNumber ? 'boxes/' + row.boxNumber + '/' : '') + 'label';
+      (row.isConsignment ? 'boxes/all/' : row.boxNumber ? 'boxes/' + row.boxNumber + '/' : '') + 'label';
     const response = await fetch(path + (preview ? '?preview=1' : ''), {signal, cache:'no-store', credentials:'same-origin'});
     if (!response.ok) {
       const problem = await response.json().catch(() => ({}));
@@ -311,7 +314,7 @@
       const actions = el('footer',{class:'lp-preview-actions'});
       const actionStatus = el('p',{class:'lp-action-status',role:'status',hidden:true});
       const pages = el('div',{class:'lp-pages',hidden:true});
-      const metadata = el('div',{class:'lp-preview-meta'},el('div',{},el('span',{},'Tracking number'),el('strong',{},row.trackingNumber||'Unavailable')));
+      const metadata = el('div',{class:'lp-preview-meta'},el('div',{},el('span',{},row.isConsignment ? 'First box tracking' : 'Tracking number'),el('strong',{},row.trackingNumber||'Unavailable')));
       const title = el('header',{class:'lp-detail-head'},
         el('div',{class:'lp-detail-eyebrow'},icon('file'),'Label preview'),
         el('div',{class:'lp-title-line'},el('h3',{},row.business || 'Wholesale order'),badge(row)),

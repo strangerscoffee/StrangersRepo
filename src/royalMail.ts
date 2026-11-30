@@ -98,6 +98,18 @@ export interface RoyalMailOrder {
   packageNumbers?: string[];
   providerState: "created" | "labelled" | "dispatched";
   labelProblem?: string;
+  /** Present only when a lookup is given the original parcel details to check. */
+  bookingEvidence?: {
+    parcel: "matched" | "incomplete" | "mismatched";
+    createdAt: number | null;
+  };
+}
+
+export interface RoyalMailBookingParcel {
+  address: string | null;
+  postcode: string | null;
+  weights: readonly number[];
+  shippingAccountName?: string;
 }
 
 export function validRoyalMailCredential(value: unknown): value is string {
@@ -302,6 +314,16 @@ function safeCode(value: unknown): string {
   return /^(?:\d{1,8}|BadRequest|ValidationError|ValidationFailed|Invalid(?:Postcode|ServiceCode|ServiceRegisterCode|ParcelWeight))$/.test(code) ? code : "";
 }
 
+// A printable diagnostic code or field path does not by itself prove that
+// Click & Drop refused the purchase. Numeric codes are also used for unrelated
+// errors and may arrive in a partial or ambiguous response.
+function identifiesParcelValidation(error: Record<string, unknown>, serviceCode?: string) {
+  const reason = carrierReason(error, serviceCode);
+  if (reason && !/^one or more validation errors occurred\b/i.test(reason)) return true;
+  return [error.errorCode, error.code].some(code => typeof code === "string" &&
+    /^Invalid(?:Postcode|ServiceCode|ServiceRegisterCode|ParcelWeight)$/.test(code));
+}
+
 function recognisedReason(message: string, configuredService?: string): string {
   if (message.length > 4096) return "";
   const service = /^service code ([A-Z0-9]{1,10}) is not valid for (.+)$/i.exec(message);
@@ -310,6 +332,7 @@ function recognisedReason(message: string, configuredService?: string): string {
   }
   if (/^service (?:is )?not available on .+$/i.test(message)) return "Service not available on …";
   if (/^weight too high for .+$/i.test(message)) return "Weight too high for …";
+  if (/^invalid shipping account name:\s+\S/i.test(message)) return "Invalid shipping account name.";
   if (/^one or more validation errors occurred\.?$/i.test(message) ||
       /^invalid (?:service register code|service code|shipping account name|postcode|parcel weight|parcel format)\.?$/i.test(message) ||
       /^(?:(?:recipient|delivery|sender) )?(?:phone number|telephone number|email address|postcode|post code|service code|service register code|shipping account name|parcel weight|parcel format) (?:is (?:required|missing|invalid|not valid|not available)|must be (?:provided|specified|valid))\.?$/i.test(message)) {
@@ -441,7 +464,7 @@ function exactRejection(result: Record<string, unknown>, reference: string | und
       conflictingPurchaseEvidence(failureMetadata, reference)) return null;
   const entries = refusalEntries(errors, reference);
   if (!bothCounts && (!submitted || !containsSubmittedOrder(echo, submitted) ||
-      !entries?.some(entry => diagnosticFields(entry).some(safeFieldPath) && diagnosticText(entry).length > 0))) return null;
+      !entries?.some(entry => diagnosticFields(entry).some(safeFieldPath) && identifiesParcelValidation(entry)))) return null;
   return entries && [failureMetadata, ...entries];
 }
 
@@ -494,13 +517,14 @@ function bookingRejection(errors: unknown[], status: number, serviceCode?: strin
     const paidOrLabelled = /\b(?:label|postage|payment|charge)\b/.test(issue) &&
       /\b(?:generated|issued|printed|purchased|bought|paid|charged|debited|taken|captured)\b/.test(issue);
     if (paidOrLabelled || messagesIndicateSuccess(error) || /\bduplicat(?:e|ed)\b|\b(?:order|booking|shipment) (?:was |is |has been |successfully )*(?:created|booked|accepted)\b/.test(issue) ||
-        /\b(?:not unique|must be unique|already in use|already exists?|(?:already|previously) (?:been )?(?:created|used|submitted|processed|booked|taken|registered|assigned|received))\b/.test(issue)) {
+        /\b(?:not unique|must be unique|already in use|already exists?|(?:already|previously) (?:been )?(?:created|used|submitted|processed|booked|taken|registered|assigned|received))\b/.test(issue) ||
+        /\breference\b[^.!?]{0,80}\b(?:in use|associated with|assigned to|linked to|belongs to)\b/.test(issue)) {
       return new RoyalMailError("royal_mail_rejected", "Royal Mail may already have this booking. Checking the original order reference.", status, true);
     }
     if (/\b(?:uncertain|ambiguous|pending|processing|time[ -]?out|timed out|disconnect\w*|gateway|unknown (?:outcome|status)|outcome unknown|unable to confirm|(?:may|might) have|failed to generate (?:the )?label|label generation failed)\b/.test(issue)) return invalidResponse(true);
     const reason = carrierReason(error, serviceCode);
     if (reason) reasons.add(reason);
-    if (trustedCode || reason || fields.some(safeFieldPath) || /\binvalid (?:shipping account name|service code|service register code|postcode|parcel format|parcel weight)\b/.test(issue)) confirmed = true;
+    if (identifiesParcelValidation(error, serviceCode)) confirmed = true;
     addBookingGuidance(guidance, fields, message);
   }
   if (!confirmed) return invalidResponse(true);
@@ -765,9 +789,11 @@ async function clickDrop(
       : "Royal Mail did not confirm this request.";
     throw new RoyalMailError("royal_mail_unavailable", message, undefined, posting);
   }
-  if (posting && (response.headers.has("content-range") || (response.ok && response.status !== 200))) {
+  if (response.headers.has("content-range") || (response.ok && response.status !== 200)) {
     void response.body?.cancel().catch(() => {});
-    throw unconfirmedReceipt("Click & Drop did not return a completed postage booking receipt (HTTP " + response.status + ").", response.status);
+    throw posting
+      ? unconfirmedReceipt("Click & Drop did not return a completed postage booking receipt (HTTP " + response.status + ").", response.status)
+      : invalidResponse();
   }
   if (!response.ok) {
     if (posting && (response.status === 400 || response.status === 422)) {
@@ -782,10 +808,6 @@ async function clickDrop(
     throw responseError(response.status, posting, label);
   }
 
-  if (listing && (response.status !== 200 || response.headers.has("content-range"))) {
-    void response.body?.cancel().catch(() => {});
-    throw invalidResponse();
-  }
   return readProviderResponse(response, label, posting, listing);
 }
 
@@ -882,26 +904,44 @@ function publicOrder(value: unknown, reference: string, posting = false): RoyalM
   };
 }
 
-// A Parcelforce consignment (reference -C<n>): exactly n packages, each with its own tracking number once labelled.
-// The consignment number itself (…_CON) isn't a parcel number, so the first box's number stands for the booking.
+// Click & Drop can expose packages before all the box numbers and tracking identifiers are available.
+// Keep the confirmed booking pinned while waiting, and bind a ready label to the numbered boxes.
+function carrierPackageNumber(value: unknown, count: number): number | null {
+  const number = typeof value === "string" && /^\d{1,2}$/.test(value) ? Number(value) : value;
+  return typeof number === "number" && Number.isInteger(number) && number >= 1 && number <= count ? number : null;
+}
+
 function consignmentOrder(item: Record<string, unknown>, packages: unknown[], reference: string, expected: number, posting: boolean): RoyalMailOrder {
-  const fail = (message: string) => posting ? unconfirmedReceipt(message) : invalidResponse();
-  if (!Array.isArray(item.packages) || packages.length !== expected || !packages.every(entry => record(entry))) {
-    throw fail("Click & Drop's postage receipt did not list every box in the consignment.");
+  const orderId = item.orderIdentifier as number;
+  const fail = (message: string) => posting ? unconfirmedReceipt(message, undefined, orderId) : invalidResponse();
+  if (item.packages != null && !Array.isArray(item.packages) || packages.length > expected) {
+    throw fail("Click & Drop returned unexpected packages for the consignment.");
   }
-  const numbers = packages.map(entry => royalMailTrackingNumber(record(entry)!.trackingNumber));
-  const known = numbers.filter((number): number is string => !!number);
-  if (known.length && (known.length !== expected || new Set(known).size !== expected)) {
-    throw fail("Click & Drop's postage receipt did not give a separate tracking number for each box.");
+  const byBox = new Map<number, string | null>(), seen = new Set<string>();
+  for (const entry of packages) {
+    const parcel = record(entry);
+    if (!parcel) throw fail("Click & Drop returned unreadable package details.");
+    const tracking = royalMailTrackingNumber(parcel.trackingNumber);
+    if (tracking && seen.has(tracking)) throw fail("Click & Drop returned the same tracking number for more than one box.");
+    if (tracking) seen.add(tracking);
+    if (parcel.packageNumber == null) continue;
+    const box = carrierPackageNumber(parcel.packageNumber, expected);
+    if (!box || byBox.has(box)) {
+      throw fail("Click & Drop returned conflicting box numbers for the consignment.");
+    }
+    byBox.set(box, tracking);
   }
+  const numbers = Array.from({ length: expected }, (_, index) => byBox.get(index + 1) ?? null);
+  const complete = numbers.every((number): number is string => number !== null);
   const labelled = isRoyalMailEventTime(item.printedOn) || isRoyalMailEventTime(item.manifestedOn) || (posting && inlineLabel(item.label));
-  const providerState = isRoyalMailEventTime(item.shippedOn) ? "dispatched" : labelled && known.length ? "labelled" : "created";
-  const labelProblem = posting && providerState === "created" ? labelGenerationProblem(item.labelErrors) : undefined;
+  const providerState = complete && isRoyalMailEventTime(item.shippedOn) ? "dispatched" : complete && labelled ? "labelled" : "created";
+  const labelProblem = providerState === "created" && (posting ? labelGenerationProblem(item.labelErrors) : undefined) ||
+    (!complete ? "Click & Drop has confirmed the booking. Check the consignment after it provides a tracking number for every numbered box." : undefined);
   return {
-    orderId: item.orderIdentifier as number,
+    orderId,
     reference,
-    trackingNumber: known[0] ?? null,
-    ...(known.length ? { packageNumbers: known } : {}),
+    trackingNumber: complete ? numbers[0] : null,
+    ...(complete ? { packageNumbers: numbers } : {}),
     providerState,
     ...(labelProblem ? { labelProblem } : {}),
   };
@@ -1033,13 +1073,57 @@ export async function createRoyalMailOrder(key: string, input: RoyalMailOrderInp
   return { ...accepted, trackingNumber, ...numbers };
 }
 
-async function readOrderReference(key: string, reference: string, fetcher: typeof fetch, validateIdentity = false): Promise<RoyalMailOrder | null> {
+function matchBookingParcel(item: Record<string, unknown>, parcel: RoyalMailBookingParcel): NonNullable<RoyalMailOrder["bookingEvidence"]>["parcel"] {
+  const address = record(record(item.recipient)?.address);
+  const street = (value: string) => value.toLowerCase().trim().replace(/\s*,\s*/g, ", ").replace(/\s+/g, " ");
+  const postcode = (value: string) => value.toUpperCase().replace(/\s+/g, "");
+  if (address?.countryCode != null && address.countryCode !== "GBR") return "mismatched";
+  const suppliedPostcode = typeof address?.postcode === "string" ? postcode(address.postcode) : "";
+  if (suppliedPostcode && parcel.postcode && suppliedPostcode !== postcode(parcel.postcode)) return "mismatched";
+  const parts = [address?.addressLine1, address?.addressLine2, address?.addressLine3, address?.city, address?.county];
+  const fullAddress = typeof parts[0] === "string" && !!parts[0].trim() && typeof parts[3] === "string" && !!parts[3].trim() &&
+    parts.every(part => part == null || typeof part === "string");
+  if (fullAddress && parcel.address && street(parts.filter(Boolean).join(", ")) !== street(parcel.address)) return "mismatched";
+
+  const carrierPackages = Array.isArray(item.packages) ? item.packages.map(record) : [];
+  // Click & Drop can publish a subset of consignment boxes before the rest
+  // have tracking details. Extra boxes contradict the saved parcel plan.
+  if (parcel.weights.length && carrierPackages.length > parcel.weights.length) return "mismatched";
+  const weights = [...parcel.weights];
+  const numbered = carrierPackages.some(box => box?.packageNumber != null);
+  let completeWeights = carrierPackages.length > 0 && carrierPackages.length === weights.length;
+  for (let index = 0; index < carrierPackages.length; index++) {
+    const box = carrierPackages[index], number = numbered ? carrierPackageNumber(box?.packageNumber, weights.length) : index + 1;
+    // A consignment's array is not an identifier. Unnumbered carrier data cannot
+    // confirm which saved box each weight belongs to.
+    if (weights.length > 1 && !numbered || number === null || !weights[number - 1] || typeof box?.weightInGrams !== "number" ||
+        !Number.isSafeInteger(box.weightInGrams) || box.weightInGrams <= 0) {
+      completeWeights = false;
+      continue;
+    }
+    if (box.weightInGrams !== weights[number - 1]) return "mismatched";
+    weights[number - 1] = 0;
+  }
+  const account = record(item.postageDetails)?.shippingAccountName;
+  if (parcel.shippingAccountName && account != null && account !== parcel.shippingAccountName) return "mismatched";
+  return parcel.address && parcel.postcode && suppliedPostcode && fullAddress && completeWeights ? "matched" : "incomplete";
+}
+
+function lookedUpOrder(item: Record<string, unknown>, reference: string, parcel?: RoyalMailBookingParcel): RoyalMailOrder {
+  const order = publicOrder(item, reference);
+  if (!parcel) return order;
+  return {
+    ...order,
+    bookingEvidence: { parcel: matchBookingParcel(item, parcel), createdAt: dateValue(item.createdOn) ? Date.parse(item.createdOn) : null },
+  };
+}
+
+async function readOrderReference(key: string, reference: string, fetcher: typeof fetch, parcel?: RoyalMailBookingParcel): Promise<RoyalMailOrder | null> {
   const path = "/orders/" + encodeURIComponent('"' + reference + '"');
   const result = await clickDrop(key, path, { missingOkay: true, reference }, fetcher);
   if (result === MISSING_ORDER || (Array.isArray(result) && result.length === 0)) return null;
   if (!Array.isArray(result) || result.length !== 1) throw invalidResponse();
-  if (validateIdentity) listedOrder(result[0], true);
-  return publicOrder(result[0], reference);
+  return lookedUpOrder(listedOrder(result[0], true).row, reference, parcel);
 }
 
 /** The provider accepts a quoted, encoded order reference. Ambiguous matches are unsafe. */
@@ -1085,10 +1169,11 @@ function recoveryWindows(submittedAt: number, orderDate: number | null, now: num
 }
 
 /** Only identifies an already submitted parcel. A negative result cannot release a purchase. */
-export async function findSubmittedRoyalMailOrder(key: string, reference: string, submittedAt: number, orderDate: number | null, fetcher = fetch) {
+export async function findSubmittedRoyalMailOrder(key: string, reference: string, submittedAt: number, orderDate: number | null, fetcher = fetch,
+  parcel?: RoyalMailBookingParcel) {
   const expected = orderReference(reference), started = Date.now();
   try {
-    const direct = await readOrderReference(key, expected, fetcher, true);
+    const direct = await readOrderReference(key, expected, fetcher, parcel);
     if (direct) return direct;
   } catch (error) {
     if (!(error instanceof RoyalMailLookupSelectorError)) throw error;
@@ -1100,17 +1185,21 @@ export async function findSubmittedRoyalMailOrder(key: string, reference: string
   // Only a numeric lookup which returns this exact wholesale reference can succeed.
   let found: RoyalMailOrder | null = null;
   for (const window of recoveryWindows(submittedAt, orderDate, started)) {
-    const current = await findInOrderList(key, expected, started, null, false, fetcher, window);
+    const current = await findInOrderList(key, expected, started, null, false, fetcher, window, parcel);
     if (!current) continue;
     if (found && (found.orderId !== current.orderId || found.trackingNumber && current.trackingNumber &&
-        found.trackingNumber !== current.trackingNumber)) throw invalidResponse();
+        found.trackingNumber !== current.trackingNumber || found.packageNumbers && current.packageNumbers &&
+        found.packageNumbers.join() !== current.packageNumbers.join() ||
+        found.bookingEvidence && current.bookingEvidence && (found.bookingEvidence.createdAt !== current.bookingEvidence.createdAt ||
+          found.bookingEvidence.parcel !== current.bookingEvidence.parcel))) throw invalidResponse();
     found = current;
   }
   return found;
 }
 
 /** Read an already pinned booking by its numeric identifier. Never scan the account or create an order. */
-export async function findRoyalMailOrderById(key: string, orderId: number, reference: string, fetcher = fetch): Promise<RoyalMailOrder | null> {
+export async function findRoyalMailOrderById(key: string, orderId: number, reference: string, fetcher = fetch,
+  parcel?: RoyalMailBookingParcel): Promise<RoyalMailOrder | null> {
   if (!Number.isSafeInteger(orderId) || orderId <= 0) invalidShipment("Use a valid Royal Mail order identifier.");
   const expected = orderReference(reference);
   const result = await clickDrop(key, "/orders/" + orderId, { missingOkay: true }, fetcher);
@@ -1125,7 +1214,7 @@ export async function findRoyalMailOrderById(key: string, orderId: number, refer
   if (item.orderIdentifier !== orderId || item.orderReference !== expected ||
       (item.createdOn !== undefined && !isRoyalMailEventTime(item.createdOn)) ||
       (item.packages != null && !Array.isArray(item.packages))) throw invalidResponse();
-  return publicOrder(item, expected);
+  return lookedUpOrder(listedOrder(item, true).row, expected, parcel);
 }
 
 const listMetadataFields = new Set(["requestId", "correlationId", "timestamp", "generatedAt", "apiVersion", "version"]);
@@ -1195,7 +1284,8 @@ function listedOrder(value: unknown, identityOnly = false) {
 
 // Only an exhausted, coherent list can establish absence. Whenever identity or
 // pagination evidence conflicts, keep both automatic and manual purchases blocked.
-async function findInOrderList(key: string, reference: string, started: number, oldBefore: number | null, firstBooking: boolean, fetcher: typeof fetch, window?: OrderWindow): Promise<RoyalMailOrder | null> {
+async function findInOrderList(key: string, reference: string, started: number, oldBefore: number | null, firstBooking: boolean, fetcher: typeof fetch,
+  window?: OrderWindow, parcel?: RoyalMailBookingParcel): Promise<RoyalMailOrder | null> {
   const query = new URLSearchParams({ pageSize: String(LIST_PAGE_SIZE) });
   if (window) {
     query.set("startDateTime", new Date(window.from).toISOString());
@@ -1210,7 +1300,7 @@ async function findInOrderList(key: string, reference: string, started: number, 
   function consider(item: ReturnType<typeof listedOrder>) {
     if (!sameReference(item.ref, reference, true)) return;
     if (item.ref !== reference || match) throw invalidResponse();
-    match = publicOrder(item.row, reference);
+    match = lookedUpOrder(item.row, reference, parcel);
   }
   function limited(reason: keyof typeof manualLookupReasons): never {
     // A staff-entered or imported order might already have been hand booked. Requiring
@@ -1266,7 +1356,7 @@ async function findInOrderList(key: string, reference: string, started: number, 
     const next = page.continuationToken;
     if (next == null || next === "") {
       if (page.hasMore === true || total !== null && identifiers.size < total) limited("pagination");
-      if (window) return corroborateListedOrder(match, anonymous, reference, read);
+      if (window) return corroborateListedOrder(match, anonymous, reference, read, parcel);
       if (!firstBooking) {
         if (!match && anonymous.size) incompleteList(match, "unreferenced");
         return match;
@@ -1300,7 +1390,7 @@ async function findInOrderList(key: string, reference: string, started: number, 
 
 // The list may omit an orderReference even when the numeric read supplies it.
 async function corroborateListedOrder(listed: RoyalMailOrder | null, anonymous: Map<number, string>, reference: string,
-  read: (path: string, byId: boolean) => Promise<unknown>): Promise<RoyalMailOrder | null> {
+  read: (path: string, byId: boolean) => Promise<unknown>, parcel?: RoyalMailBookingParcel): Promise<RoyalMailOrder | null> {
   const ids = [...anonymous.keys()];
   if (listed) ids.unshift(listed.orderId);
   if (ids.length > ORDER_ID_BATCH_SIZE * MAX_ORDER_ID_BATCHES) throw new RoyalMailManualLookupError("capacity");
@@ -1319,8 +1409,17 @@ async function corroborateListedOrder(listed: RoyalMailOrder | null, anonymous: 
         continue;
       }
       if (verified || listed && listed.orderId !== item.id) throw invalidResponse();
-      verified = publicOrder(item.row, reference);
-      if (listed?.trackingNumber && verified.trackingNumber && listed.trackingNumber !== verified.trackingNumber) throw invalidResponse();
+      verified = lookedUpOrder(item.row, reference, parcel);
+      if (listed?.trackingNumber && verified.trackingNumber && listed.trackingNumber !== verified.trackingNumber ||
+          listed?.packageNumbers && verified.packageNumbers && listed.packageNumbers.join() !== verified.packageNumbers.join()) throw invalidResponse();
+      const anonymousDate = anonymous.get(item.id);
+      const projectedAt = listed?.bookingEvidence?.createdAt ?? (dateValue(anonymousDate) ? Date.parse(anonymousDate) : null);
+      const exact = verified.bookingEvidence;
+      if (exact && projectedAt !== null && exact.createdAt !== null && projectedAt !== exact.createdAt) throw invalidResponse();
+      if (exact && (projectedAt !== null || listed?.bookingEvidence?.parcel === "mismatched")) {
+        verified.bookingEvidence = { createdAt: exact.createdAt ?? projectedAt,
+          parcel: listed?.bookingEvidence?.parcel === "mismatched" ? "mismatched" : exact.parcel };
+      }
     }
   }
   if (!verified && unresolved) throw new RoyalMailManualLookupError("unreferenced");

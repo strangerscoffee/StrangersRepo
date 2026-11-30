@@ -1,4 +1,4 @@
-import { belongsToOrder, matchesPlannedBox, shipmentOrderJoin } from "./royalMailShipmentOrder";
+import { belongsToOrder, matchesShippingPlan, shipmentOrderJoin, wholeConsignmentSql, WHOLESALE_SHIPMENT_REFERENCE } from "./royalMailShipmentOrder";
 import { packingBasis } from "./royalMailBoxContents";
 import type { Env } from "./http";
 import {
@@ -26,8 +26,10 @@ type Connections = Awaited<ReturnType<typeof loadRoyalMailConnections>>;
 type Parcel = { postcode: string; weightGrams: number };
 type Shipment = {
   order_id: string; provider_id: number; tracking_number: string | null; destination_postcode: string | null;
-  weight_grams: number; packing_basis: string | null; order_version: number; shipping_fingerprint: string | null; data: string; version: number;
+  sample_weight: number; packing_basis: string | null; order_version: number; shipping_fingerprint: string | null; data: string; version: number;
+  is_consignment: number; package_numbers: string | null;
 };
+const shipmentReference = new RegExp(`^${WHOLESALE_SHIPMENT_REFERENCE}$`);
 
 function check(id: CheckId, status: ProviderCheck["status"], detail: string): ProviderCheck {
   return { id, title: titles[id], status, detail };
@@ -58,9 +60,11 @@ function validatedParcel(postcode: unknown, grams: number): Parcel | null {
 
 async function sampleShipment(env: Env, key: string, accountName: string, singleAccount: boolean): Promise<Shipment | null> {
   const { results } = await env.DB.prepare(`SELECT s.order_id, s.provider_id, s.tracking_number, s.destination_postcode,
-    s.weight_grams, json_extract(p.contents,'$.basis') AS packing_basis, s.order_version, s.shipping_fingerprint, o.data, o.version
+    CASE WHEN ${wholeConsignmentSql} THEN json_extract(s.package_weights,'$[0]') ELSE s.weight_grams END AS sample_weight,
+    ${wholeConsignmentSql} AS is_consignment,s.package_numbers,
+    json_extract(p.contents,'$.basis') AS packing_basis, s.order_version, s.shipping_fingerprint, o.data, o.version
     FROM wholesale_royal_mail_shipments s ${shipmentOrderJoin}
-    WHERE ${belongsToOrder} AND ${matchesPlannedBox} AND s.consignment_of IS NULL AND s.booking_connection = ? AND s.provider_id > 0 AND s.review_required = 0 AND s.state IN ('labelled', 'dispatched')
+    WHERE ${belongsToOrder} AND ${matchesShippingPlan} AND s.consignment_of IS NULL AND s.booking_connection = ? AND s.provider_id > 0 AND s.review_required = 0 AND s.state IN ('labelled', 'dispatched')
       AND (s.booking_account_scope = ? OR (? = 1 AND s.booking_account_scope IS NULL))
       AND json_type(o.data, '$.preview') = 'false' AND json_extract(o.data, '$.deletedAt') IS NULL
       AND json_extract(o.data, '$.status') IN ('Ready', 'Dispatched')
@@ -68,7 +72,7 @@ async function sampleShipment(env: Env, key: string, accountName: string, single
     ORDER BY s.tracking_number IS NULL, s.updated_at DESC, s.order_id LIMIT 12`).bind(await bookingConnection(key), await bookingAccountScope(key, accountName), Number(singleAccount)).all<Shipment>();
   let fallback: Shipment | null = null;
   for (const row of results) {
-    if (!/^WS-[A-F0-9]{32}(?:-B(?:[1-9]|[1-4]\d|50))?$/.test(row.order_id) || !Number.isSafeInteger(row.provider_id)) continue;
+    if (!shipmentReference.test(row.order_id) || !Number.isSafeInteger(row.provider_id)) continue;
     const order = { ...JSON.parse(row.data), version: row.version };
     if ((row.order_id.length > 35 && row.packing_basis !== packingBasis(order)) || await royalMailOrderChanged(row, order)) continue;
     if (royalMailTrackingV2Number(row.tracking_number)) return row;
@@ -125,7 +129,8 @@ async function shipmentChecks(env: Env, key: string, row: Shipment, connections:
     return [check("labelPdf", failure.status, detail), credentials ? check("tracking", "unverified", detail) : tracking];
   }
   if (!carrier || carrier.providerState === "created" ||
-      row.tracking_number && row.tracking_number !== carrier.trackingNumber) {
+      row.tracking_number && row.tracking_number !== carrier.trackingNumber ||
+      row.is_consignment && (!carrier.packageNumbers || JSON.stringify(carrier.packageNumbers) !== row.package_numbers)) {
     const detail = "Click & Drop could not confirm the same labelled shipment. Review the existing shipment and run the check again.";
     return [check("labelPdf", "unverified", detail), credentials ? check("tracking", "unverified", detail) : tracking];
   }
@@ -171,7 +176,7 @@ export async function runRoyalMailProviderChecks(env: Env, connections: Connecti
     label = check("labelPdf", "unverified", "A confirmed wholesale label booked under this exact shipping account is needed to test PDF access.");
     if (tracking) track = check("tracking", "unverified", "A tracked wholesale shipment booked under this exact shipping account is needed to test Tracking API access.");
   }
-  const parcel = sample ? validatedParcel(sample.postcode, sample.weightGrams) : shipment && validatedParcel(shipment.destination_postcode, shipment.weight_grams);
+  const parcel = sample ? validatedParcel(sample.postcode, sample.weightGrams) : shipment && validatedParcel(shipment.destination_postcode, shipment.sample_weight);
   if (booking.serviceCode && !parcel) service = check("service", "unverified", "Enter a Great Britain postcode and packed weight to check the saved service for a parcel.");
   const [serviceCheck, shipmentResult] = await Promise.all([
     booking.serviceCode && parcel ? parcelService(key, name, booking.serviceCode, parcel, fetcher) : service,

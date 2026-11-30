@@ -83,6 +83,164 @@ for (const [name, viewport, extra, colorScheme] of screens) {
   });
 }
 
+test("Admin can finish preparation and confirm dispatch for downloaded boxes when scans are unavailable", async () => {
+  const id = await readyOrder();
+  const orderPath = "/api/admin/wholesale/orders/" + id;
+  const { body } = await call("GET", "/api/admin/wholesale/orders?q=" + id);
+  const order = body.orders.find(row => row.id === id);
+  const context = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const [name, value] = ADMIN.split("=");
+    await context.addCookies([{ name, value, url: srv.base }]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    let downloaded = false;
+    let confirmation;
+    await page.route("**" + orderPath + "/shipping", route => route.fulfill({
+      json: {
+        enabled: true, bookingEnabled: true, bookingConfigured: true, multiBox: true,
+        boxCount: 2, boxesReadyForHandover: downloaded ? 2 : 1, readyForHandover: downloaded,
+        shipment: null, trackingEnabled: false, orderVersion: order.version,
+        scanDispatch: { state: downloaded ? "unavailable" : "preparing", total: 2, confirmed: 0, parcels: [] },
+      },
+    }));
+    await page.route("**" + orderPath, async route => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      confirmation = route.request().postDataJSON();
+      await route.fulfill({ json: { order: { ...order, status: "Dispatched", version: order.version + 1 } } });
+    });
+
+    await page.goto(srv.base + "/admin#wholesale");
+    await page.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
+    const openShipping = () => page.locator("#sheet .w-order-sheet #wAdminJourney button").first().click();
+    await openShipping();
+    const shipping = page.locator("#wRoyalMailForm");
+    const manual = shipping.getByRole("button", { name: "Mark dispatched without a scan" });
+    await shipping.getByRole("heading", { name: "1 of 2 labels downloaded" }).waitFor();
+    assert.equal(await shipping.getByRole("button", { name: "Done", exact: true }).count(), 0);
+    assert.equal(await manual.count(), 0);
+    await shipping.getByRole("button", { name: "Back to order" }).click();
+
+    downloaded = true;
+    await openShipping();
+    await shipping.getByRole("heading", { name: "Tracking needs attention" }).waitFor();
+    await shipping.getByRole("button", { name: "Done", exact: true }).waitFor();
+    await shipping.getByText("All boxes gone but scans are incomplete?", { exact: true }).click();
+    await manual.click();
+    const dispatch = page.locator("#wDispatchOrderForm");
+    const submit = dispatch.getByRole("button", { name: "Mark dispatched" });
+    await submit.waitFor();
+    assert.equal(await dispatch.locator("#wDispatchTracking").count(), 0);
+    await submit.click();
+    assert.match(await dispatch.locator("#wErr").innerText(), /confirm every box/);
+    assert.equal(confirmation, undefined);
+    await dispatch.getByRole("checkbox", { name: /every box has left/ }).check();
+    await submit.click();
+    await dispatch.waitFor({ state: "detached" });
+    assert.equal(confirmation.manualHandover, true);
+    assert.equal(confirmation.trackingUrl, "", "the server uses each box’s recorded tracking");
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test("Admin can correct a consignment address, relink it, and verify all its tracking numbers", async () => {
+  const id = await readyOrder();
+  const shippingPath = "/api/admin/wholesale/orders/" + id + "/shipping";
+  const { body } = await call("GET", "/api/admin/wholesale/orders?q=" + id);
+  const order = body.orders.find(row => row.id === id);
+  const context = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  try {
+    const [name, value] = ADMIN.split("=");
+    await context.addCookies([{ name, value, url: srv.base }]);
+    const page = await context.newPage();
+    const errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    const reference = id + "-C2";
+    const configured = {
+      enabled: true, bookingEnabled: true, bookingConfigured: true, multiBox: true, boxCount: 2,
+      orderVersion: order.version, bookingVersion: 4, planVersion: "reviewed-plan", bookingService: "NDA",
+      recipient: { name: "Test Cafe", line1: "1 Market Place", city: "Norwich", postcode: "NR2 1AA" },
+    };
+    const saved = { state: "labelled", orderId: 990, reviewRequired: true };
+    const pending = { state: "review", replacementConnectionRequired: true };
+    let phase = "review";
+    let postcodeForBooking;
+    let submittedLink;
+    let submittedVerification;
+    await page.route("**" + shippingPath, route => route.fulfill({ json: { ...configured, shipment: null } }));
+    await page.route("**" + shippingPath + "/boxes", route => route.fulfill({ json: {
+      ...configured,
+      boxes: [1, 2].map(number => ({ number, weightGrams: 3500, canCreate: false })),
+      consignment: { reference, boxCount: 2, weightGrams: 7000, canCreate: phase === "review",
+        canLinkOrder: phase === "relink", shipment: phase === "review" ? null : phase === "relink" ? pending : saved },
+    } }));
+    await page.route("**" + shippingPath + "/boxes/all/preflight", async route => {
+      postcodeForBooking = route.request().postDataJSON().recipient.postcode;
+      await route.fulfill({ json: { ready: true, issues: [], billingRevision: 0, billingSource: "delivery" } });
+    });
+    await page.route("**" + shippingPath + "/boxes/all", route => route.fulfill({ json: {
+      ...configured, canLinkOrder: phase === "relink", linkOperation: "saved-attempt", shipment: phase === "relink" ? pending : saved,
+    } }));
+    await page.route("**" + shippingPath + "/boxes/all/link-order", async route => {
+      submittedLink = route.request().postDataJSON();
+      phase = "verify";
+      await route.fulfill({ json: { ...configured, shipment: saved } });
+    });
+    await page.route("**" + shippingPath + "/boxes/all/verify", async route => {
+      submittedVerification = route.request().postDataJSON();
+      saved.reviewRequired = false;
+      await route.fulfill({ json: { ...configured, shipment: saved } });
+    });
+
+    await page.goto(srv.base + "/admin#wholesale");
+    await page.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
+    await page.locator("#sheet .w-order-sheet #wAdminJourney button").first().click();
+    const openBoxes = () => page.locator("#wRoyalMailForm").getByRole("button", { name: "Manage boxes" }).click();
+    await openBoxes();
+    const desk = page.locator("#wRoyalMailBoxes");
+    await desk.getByRole("button", { name: "Edit delivery address for postage" }).click();
+    await desk.getByLabel("UK postcode").fill("NR1 5AB");
+    await desk.getByRole("button", { name: "Done editing address" }).click();
+    await desk.getByRole("button", { name: "Review all 2 boxes" }).click();
+    await desk.getByRole("heading", { name: "Review all 2 boxes" }).waitFor();
+    assert.equal(postcodeForBooking, "NR1 5AB");
+
+    phase = "relink";
+    await desk.getByRole("button", { name: "Back to shipping" }).click();
+    await openBoxes();
+    await desk.getByRole("button", { name: "Link an existing consignment" }).click();
+    await desk.getByLabel("Royal Mail order number").fill("990");
+    await desk.getByRole("checkbox", { name: /booking belongs to this consignment/ }).check();
+    const link = desk.getByRole("button", { name: "Check and link booking" });
+    await link.click();
+    assert.match(await desk.locator("[data-box-recovery-error]").innerText(), /replacement connection/);
+    assert.equal(submittedLink, undefined);
+    await desk.getByRole("checkbox", { name: /replacement key/ }).check();
+    await link.click();
+    await desk.getByRole("button", { name: "Verify the consignment labels" }).click();
+    assert.deepEqual(submittedLink, { operation: "saved-attempt", orderNumber: "990", bookingVersion: 4,
+      confirmReplacementConnection: true, ifVersion: order.version, planVersion: "reviewed-plan" });
+    await desk.getByLabel("Tracking number on box 1").fill("PK006165419GB");
+    await desk.getByLabel("Tracking number on box 2").fill("PK006165419GB");
+    const submit = desk.getByRole("button", { name: "Verify labels", exact: true });
+    await desk.getByRole("checkbox", { name: /booking belongs to this consignment/ }).check();
+    await submit.click();
+    assert.match(await desk.locator("[data-box-recovery-error]").innerText(), /different valid tracking number/);
+    assert.equal(submittedVerification, undefined);
+    await desk.getByLabel("Tracking number on box 2").fill("PK006165420GB");
+    await submit.click();
+    await desk.getByRole("button", { name: "Check the consignment" }).waitFor();
+    assert.deepEqual(submittedVerification, { trackingNumbers: ["PK006165419GB", "PK006165420GB"],
+      confirmed: true, bookingVersion: 4, ifVersion: order.version, planVersion: "reviewed-plan" });
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
 // "Local delivery (no tracking)" (the owner's request, 30 Nov 2026): delivered by us or a local courier, nothing to
 // enter; the order is dispatched with no tracking link and invoicing follows as usual. Admin and the staff orders page.
 for (const [name, viewport, extra, colorScheme] of [screens[0], screens[1], screens[2]]) {

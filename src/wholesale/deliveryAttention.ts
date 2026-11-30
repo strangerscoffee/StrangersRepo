@@ -4,15 +4,18 @@ import { loadRoyalMailConnections, readRoyalMailPolicy } from "../royalMailAppSe
 import { DECLINED_POSTAGE, HELD_FAILED_SHIPMENT, RETIRED_POSTAGE_TEST } from "../royalMailBookingState";
 import { bookingConnection } from "../royalMailRecovery";
 import { royalMailCollectionCutoff } from "../royalMailSetupChecks";
-import { fetchRoyalMailTracking } from "../royalMail";
+import { consignmentPackages, fetchRoyalMailTracking } from "../royalMail";
 import { ambiguousRoyalMailBooking, royalMailCustodyJoin, royalMailCustodyTime, royalMailPhysicalScan, royalMailScanState } from "../royalMailScanState";
 import { isRoyalMailTrackingRejection, readRoyalMailTrackingRejection, recordRoyalMailTrackingAccess, royalMailScanScope } from "../royalMailScanScope";
+import { WHOLESALE_SHIPMENT_REFERENCE } from "../royalMailShipmentOrder";
 import { completeScannedRoyalMailOrder, retryScannedRoyalMailOrders } from "./carrierDispatch";
 
 const DAY = 86_400_000;
+const SCAN_BATCH_LIMIT = 20;
 const TRACKING_ACCESS_RETRY = 6 * 3600_000;
 const clock = new Intl.DateTimeFormat("en-GB", { timeZone:"Europe/London", hour:"2-digit", minute:"2-digit", hourCycle:"h23" });
 const kinds = ["booking","collection","no_scan","exception"] as const;
+const cursorPattern = new RegExp(`^(all|${kinds.join("|")}):(${WHOLESALE_SHIPMENT_REFERENCE})$`);
 type Kind = typeof kinds[number];
 const parent = "substr(s.order_id,1,35)";
 const joinOrder = `JOIN wholesale_preview o ON o.kind='order' AND o.id=${parent}`;
@@ -73,7 +76,7 @@ export async function listDeliveryAttention(req: Request, env: Env) {
   if (kind !== "all" && !kinds.includes(kind as Kind)) throw invalid("Choose a delivery issue.");
   if (!/^\d{1,2}$/.test(limit) || +limit < 1 || +limit > 80) throw invalid("Choose between 1 and 80 deliveries.");
   const cursor = params.get("cursor");
-  const after = cursor && /^(all|booking|collection|no_scan|exception):(WS-[A-F0-9]{32}(?:-B[1-9]\d?)?)$/.exec(cursor);
+  const after = cursor && cursorPattern.exec(cursor);
   if (cursor !== null && (!after || after[1] !== kind)) throw invalid("Reload the delivery issues before loading more.");
   const policy = await readRoyalMailPolicy(env);
   const connections = await loadRoyalMailConnections(env, policy);
@@ -89,9 +92,9 @@ export async function listDeliveryAttention(req: Request, env: Env) {
       s.checked_at booking_checked,${status} order_status, ${scanProblem} scan_problem,
       ${dispatchDay} dispatch_day,s.requested_at,s.updated_at,s.label_downloaded_at,${handover} handover,c.event_at,
       CASE
-      WHEN s.state='review' OR (s.state='booking' AND s.requested_at>0) OR ${HELD_FAILED_SHIPMENT.replace(/\bprovider_id\b/g,"s.provider_id")}
+      WHEN s.consignment_of IS NULL AND (s.state='review' OR (s.state='booking' AND s.requested_at>0) OR ${HELD_FAILED_SHIPMENT.replace(/\bprovider_id\b/g,"s.provider_id")}
         OR (s.state='failed' AND ${status}='Ready' AND instr(s.problem,?)=1)
-        OR s.review_required=1 OR (s.state='created' AND coalesce(s.problem,'')<>'') THEN 'booking'
+        OR s.review_required=1 OR (s.state='created' AND coalesce(s.problem,'')<>'')) THEN 'booking'
       WHEN ${confirmed} AND ${monitored} AND c.outcome='exception'
         AND (s.carrier_event_at IS NULL OR s.carrier_event_at<=c.event_at) THEN 'exception'
       WHEN ${confirmed} AND ${ready} AND e.shipment_id IS NULL AND s.label_downloaded_at>0 AND (${scanProblem}) IS NOT NULL THEN 'no_scan'
@@ -110,7 +113,9 @@ export async function listDeliveryAttention(req: Request, env: Env) {
     .bind(scope,account,trackingRejectedAt,DECLINED_POSTAGE,cutoff || "",due ? due.day : "",due ? due.at : 0,now-DAY,ukDay(now),DAY,scope,after ? after[2] : "",kind,kind,+limit+1).all<Issue>();
   const page = results.results.slice(0,+limit);
   const orders = page.map(row => {
-    const box = row.shipment_id === row.id ? null : Number(row.shipment_id.slice(37));
+    const piece = row.shipment_id.slice(row.id.length);
+    const box = piece.startsWith("-B") ? Number(piece.slice(2)) : null;
+    const consignment = piece.startsWith("-C") ? {isConsignment: true, boxCount: Number(piece.slice(2))} : {};
     const evidence: Record<Kind,string> = {
       booking: row.state==="failed" && row.problem?.startsWith(DECLINED_POSTAGE) ? row.problem.slice(DECLINED_POSTAGE.length) || "Royal Mail declined the postage request. Review the parcel details." :
         row.review_required ? "The saved shipment needs verification." : row.state === "created" ?
@@ -126,7 +131,7 @@ export async function listDeliveryAttention(req: Request, env: Env) {
         "The label was downloaded at least 24 hours ago. Royal Mail has yet to confirm a physical scan.",
       exception: row.carrier_status || "Royal Mail reported a delivery exception.",
     };
-    return { id:row.id, version:row.version, business:row.business, box, kind:row.kind, at:row.at,
+    return { id:row.id, version:row.version, business:row.business, box, ...consignment, kind:row.kind, at:row.at,
       evidence:evidence[row.kind], checkedAt:row.checked, trackingUrl:["exception","no_scan"].includes(row.kind) ?
         globalThis.SCWholesalePreparation.royalMailTrackingUrl(row.tracking_number) : null,
       actionLabel: row.kind === "collection" || row.kind === "no_scan" && row.order_status==="Ready" ? "Review scan" : row.kind === "booking" ? "Review booking" : "Track parcel" };
@@ -146,12 +151,23 @@ export async function refreshDeliveryScans(env: Env, now = Date.now()) {
   finally { await retryScannedRoyalMailOrders(env); }
 }
 
-export function refreshRoyalMailParcelScan(env: Env, shipmentId: string) {
-  return pollScans(env,Date.now(),shipmentId);
+type ScanResult = "checked" | "not-found" | "tracking-rejected" | null;
+
+export async function refreshRoyalMailParcelScan(env: Env, shipmentId: string): Promise<ScanResult> {
+  const now = Date.now();
+  const batches = Math.ceil(consignmentPackages(shipmentId) / SCAN_BATCH_LIMIT);
+  let combined: ScanResult = null;
+  for (let batch = 0; batch < batches; batch++) {
+    const result = await pollScans(env, now, shipmentId);
+    if (result === "tracking-rejected") return result;
+    if (result === null) break;
+    if (combined !== "not-found") combined = result;
+  }
+  return combined;
 }
 
-async function pollScans(env: Env, now: number, shipmentId?: string): Promise<"checked" | "not-found" | "tracking-rejected" | null> {
-  const filter = shipmentId === undefined ? "" : "AND s.order_id=?";
+async function pollScans(env: Env, now: number, shipmentId?: string): Promise<ScanResult> {
+  const filter = shipmentId === undefined ? "" : consignmentPackages(shipmentId) > 1 ? "AND s.consignment_of=?" : "AND s.order_id=?";
   const selected = shipmentId === undefined ? [] : [shipmentId];
   const since = shipmentId === undefined ? now - 90*DAY : 1;
   const possible = await env.DB.prepare(`SELECT 1 FROM wholesale_royal_mail_shipments s ${joinOrder} WHERE ${confirmed}
@@ -172,7 +188,7 @@ async function pollScans(env: Env, now: number, shipmentId?: string): Promise<"c
     WHERE ${confirmed} AND s.booking_connection=? AND ${supportedNumber} AND ${unambiguous} AND ${realDelivery}
       AND ${monitored} AND ${monitorStart} BETWEEN ? AND ? AND coalesce(c.next_at,0)<=? ${filter}
       AND ((${status}='Ready' AND e.shipment_id IS NULL) OR (${status}='Dispatched' AND (coalesce(c.outcome,'')<>'delivered' OR s.carrier_event_at>coalesce(c.event_at,''))))
-    ORDER BY coalesce(c.next_at,0),s.order_id LIMIT 20`).bind(scope,account,since,now,now,...selected).all<PollCandidate>();
+    ORDER BY coalesce(c.next_at,0),s.order_id LIMIT ${SCAN_BATCH_LIMIT}`).bind(scope,account,since,now,now,...selected).all<PollCandidate>();
   if (!candidates.length) return null;
   const lease = crypto.randomUUID();
   const claims = await env.DB.batch(candidates.map(c => env.DB.prepare(`INSERT INTO wholesale_royal_mail_scan_checks
@@ -252,5 +268,5 @@ async function pollScans(env: Env, now: number, shipmentId?: string): Promise<"c
   }
   if (writes.length) await env.DB.batch(writes);
   for (const id of parents) await completeScannedRoyalMailOrder(env,id);
-  return shipmentId && snapshots[0]?.status === "not-found" ? "not-found" : "checked";
+  return shipmentId && snapshots.some(snapshot => snapshot.status === "not-found") ? "not-found" : "checked";
 }
