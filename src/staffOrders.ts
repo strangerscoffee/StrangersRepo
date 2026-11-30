@@ -36,6 +36,20 @@ async function paymentFlags(env: Env, customerIds: string[]) {
       WHERE i.customer_id IN (${group.map(() => '?').join(',')}) GROUP BY i.customer_id`)
       .bind(today(), ...group).all<{ customer_id: string; overdue: number; review: number }>();
     for (const row of rows.results) result.set(row.customer_id, { overdue: !!row.overdue, review: !!row.review });
+    // QuickBooks invoices matched to orders by hand, with their last read balance (src/quickbooks/matchedObservations.ts).
+    const matched = await env.DB.prepare(`SELECT x.customer_id,
+      MAX(CASE WHEN m.status IN ('unpaid','part-paid') AND m.outstanding_pence>0 AND m.due_date<? THEN 1 ELSE 0 END) AS overdue,
+      MAX(CASE WHEN m.status IS NULL OR m.status NOT IN ('paid','settled','voided','unpaid','part-paid') THEN 1 ELSE 0 END) AS review
+      FROM wholesale_invoiced_elsewhere x LEFT JOIN quickbooks_matched_observations m
+        ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
+      WHERE x.environment='production' AND x.customer_id IN (${group.map(() => '?').join(',')})
+        AND NOT EXISTS (SELECT 1 FROM quickbooks_exports own WHERE own.environment=x.environment AND own.realm_id=x.realm_id
+          AND own.remote_id=x.remote_id AND own.state='linked')
+      GROUP BY x.customer_id`).bind(today(), ...group).all<{ customer_id: string; overdue: number; review: number }>();
+    for (const row of matched.results) {
+      const had = result.get(row.customer_id) ?? { overdue: false, review: false };
+      result.set(row.customer_id, { overdue: had.overdue || !!row.overdue, review: had.review || !!row.review });
+    }
   }
   return result;
 }
