@@ -197,7 +197,7 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     const id = orderRef(8);
     await seed(id);
     assert.deepEqual(await settings(), {
-      enabled: false, version: 0, bookingConfigured: true, trackingConfigured: true, serviceCode: "TPS48",
+      enabled: false, version: 0, bookingConfigured: true, trackingConfigured: true, trackingRejectedAt: null, serviceCode: "TPS48",
       credentialSetup: { storageReady: false, bookingSource: "worker", trackingSource: "worker", bookingReadable: true,
         trackingReadable: true, serviceRegisterCode: null, shippingAccountName: null },
     });
