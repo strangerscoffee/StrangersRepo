@@ -77,8 +77,10 @@ window.WholesaleRoyalMailChecks = function ({ api, html, raw, svg, put, openShee
     const verified = accountChecks.filter(id => run?.checks.some(check => check.id === id && check.status === "passed")).length;
     const rows = Object.entries(providerTitles).map(([id, title]) => {
       const row = run?.checks.find(item => item.id === id);
-      const [label, tone] = states[row?.status] || ["Not checked", ""];
-      return html`<li><div class="rm-check-description"><h3>${row?.title || title}</h3>${row?.detail ? html`<p>${row.detail}</p>` : ""}</div>${pill(label, tone)}</li>`;
+      const rejected = id === "tracking" && Number.isSafeInteger(state.trackingRejectedAt) && state.trackingRejectedAt > 0;
+      const [label, tone] = states[rejected ? "attention" : row?.status] || ["Not checked", ""];
+      const detail = rejected ? "Automatic scans are paused. Check the approved production Tracking V2 credentials in Shipping settings and run carrier checks again." : row?.detail;
+      return html`<li><div class="rm-check-description"><h3>${row?.title || title}</h3>${detail ? html`<p>${detail}</p>` : ""}</div>${pill(label, tone)}</li>`;
     });
     put(host, html`
       <div class="rm-check-column"><section class="group glass w-rm-card rm-check-panel" aria-labelledby="rmCarrierChecks">

@@ -196,10 +196,11 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       async function assertDispatchCancelled() {
         await dispatchForm.waitFor({ state: "hidden" });
         await page.getByRole("button",{name:"Back to orders",exact:true}).click();
-        await quick.waitFor();
-        // The order's row also carries its id; wait for the quick action itself, which takes focus once the list redraws.
-        await page.waitForFunction(id=>document.activeElement?.dataset.id===id&&document.activeElement.dataset.act==="wh-next",order.id,{timeout:5000}).catch(()=>{});
-        assert.equal(await quick.evaluate((button) => document.activeElement === button), true, "cancelling dispatch restores the originating action's keyboard focus");
+        await page.waitForFunction((id) => {
+          const main = document.querySelector("#main");
+          const action = main.querySelector(`[data-act="wh-next"][data-id="${CSS.escape(id)}"]`);
+          return main.getAttribute("aria-busy") === "false" && action === document.activeElement;
+        }, order.id);
         assert.equal(patchCount, 2, "opening or cancelling dispatch sends no status write");
       }
       await openDispatch();

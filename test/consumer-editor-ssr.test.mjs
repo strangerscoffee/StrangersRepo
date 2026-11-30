@@ -20,7 +20,10 @@ test('the initial retail HTML includes published policy edits, native photos and
       }},
       home:{fields:{'hero-title':'Seasonal coffee roasted in Norwich.',[field('home','image','#top > .home-hero-image > img')]:'asset:roastery.webp'},
         mobile:{sectionStyles:{hero:{stack:'image-first',crop:'square'}}}},
-      shared:{fields:{'header-shop':'Shop beans'}},
+      shared:{fields:{
+        'header-shop':'Shop beans','header-shop-link':'/coffee/#products','header-about':'Our people',
+        'header-guides':'How to brew','account-label':'Your account',
+      }},
       'custom:coffee-club':{title:'Coffee & company',inNavigation:true,sections:['w-photo','w-story'],widgets:[
         {id:'w-story',type:'text',heading:'Roast <notes>',body:'Pick a morning delivery.',label:'Visit us',href:'/location/'},
         {id:'w-photo',type:'image',image:'asset:roastery.webp',alt:'Our roasting room'},
@@ -40,7 +43,9 @@ test('the initial retail HTML includes published policy edits, native photos and
     const shipping = await read('/shipping/');
     assert.match(shipping,/<h1[^>]*>Delivery from our roastery<\/h1>/);
     assert.match(shipping,/<(?:div|nav) class="support-quick-links"[^>]*>\s*<a[^>]*href="\/contact\/"/);
-    assert.match(shipping,/<a[^>]*href="\/coffee\/"[^>]*>Shop beans<\/a>/);
+    assert.equal((shipping.match(/<a href="\/coffee\/#products" data-menu-link="shop">Shop beans<\/a>/g) || []).length, 2);
+    const mobile = shipping.match(/<nav id="mobile-menu"[^>]*>([\s\S]*?)<\/nav>/)[1];
+    assert.match(mobile, /data-menu-link="guides">How to brew<\/a>[\s\S]*data-menu-link="about">Our people<\/a>[\s\S]*data-menu-link="account">Your account<\/a>/);
     const home = await read('/');
     assert.match(home, /<style id="consumer-section-styles">@media \(max-width: 760px\)/);
     assert.match(home, /<section [^>]*id="top"[^>]*data-consumer-layout-id="hero"/);
