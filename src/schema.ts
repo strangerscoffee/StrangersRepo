@@ -749,6 +749,11 @@ const MIGRATIONS: Migration[] = [
       PRIMARY KEY (environment, realm_id, remote_id)
     )`).run();
   } },
+  { id: 64, name: "Royal Mail Tracking API access status", run: async env => {
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS wholesale_royal_mail_tracking_access (
+      connection_scope TEXT PRIMARY KEY, checked_at INTEGER NOT NULL, rejected INTEGER NOT NULL CHECK(rejected IN (0, 1))
+    )`).run();
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

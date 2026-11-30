@@ -6,7 +6,7 @@ import { packingBasis, type PackingOrder } from "../royalMailBoxContents";
 import { savedRoyalMailRecipient } from "../royalMailDestination";
 import { shippingFingerprint } from "../wholesaleRoyalMail";
 import { bookingConnection } from "../royalMailRecovery";
-import { royalMailScanScope } from "../royalMailScanScope";
+import { readRoyalMailTrackingRejection, royalMailScanScope } from "../royalMailScanScope";
 import { ambiguousRoyalMailBooking } from "../royalMailScanState";
 import { joinRoyalMailDispatchEvidence, parcelScanStage } from "./royalMailDispatchView";
 import { DISPATCH_QUEUE_BATCH } from "./dispatchQueueCandidates";
@@ -197,7 +197,8 @@ export async function dispatchQueue(req: Request, env: Env, role: Role) {
   const policy = await readRoyalMailPolicy(env);
   const connections = await loadRoyalMailConnections(env, policy);
   const [account, scope] = await Promise.all([connections.booking.key ? bookingConnection(connections.booking.key) : null, royalMailScanScope(connections)]);
-  const booking = { account, tracking: !!scope, now: Date.now(), configured: connections.bookingConfigured, enabled: policy.enabled === 1, hasKey: !!connections.booking.key };
+  const tracking = !!scope && await readRoyalMailTrackingRejection(env, scope) === null;
+  const booking = { account, tracking, now: Date.now(), configured: connections.bookingConfigured, enabled: policy.enabled === 1, hasKey: !!connections.booking.key };
   const clock = labelEligibilityClock();
   const counts: Record<Stage, number> = { pack: 0, weigh: 0, print: 0, tracking: 0, attention: 0, checking: 0 };
   const orders = [];

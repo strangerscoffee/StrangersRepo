@@ -20,17 +20,18 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
       if (u.pathname==='/schema') await applySchema(env);
       else if(u.pathname==='/single') return Response.json(await refreshRoyalMailParcelScan(env,u.searchParams.get('id')));
       else if(u.pathname==='/tick') await refreshDeliveryScans(env,Number(u.searchParams.get('time')));
-      else return await handleWholesaleAdmin(req,env,'royal-mail/'+u.pathname.slice(1),{id:'local',name:'Fixture',role:req.headers.get('role')},{});
+      else return await handleWholesaleAdmin(req,env,u.pathname==='/settings'?'royal-mail':'royal-mail/'+u.pathname.slice(1),{id:'local',name:'Fixture',role:req.headers.get('role')},{});
       return new Response('ok');
     }catch(e){if(e.status)return errorResponse(e);throw e;}}};
   `},format:'esm',platform:'browser',target:'es2022',bundle:true,write:false,external:['cloudflare:*']});
   const calls=[];
   const responses=new Map();
-  let outage=false, beforeReply;
+  let carrierError, beforeReply;
   const text=value=>({type:'text',value});
   const runtime=new Miniflare({host:'127.0.0.1',port:0,cf:false,telemetry:{enabled:false},workers:[{config:{
     name:'attention',compatibilityDate:'2026-10-01',manifest:{modulesRoot:root,mainModule:'index.js',modules:{'index.js':{type:'esm',contents:bundle.outputFiles[0].text}}},
-    env:{DB:{type:'d1',name:'delivery-issues'},WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY:text('fixture-key'),WHOLESALE_ROYAL_MAIL_SERVICE_CODE:text('NDA'),
+    env:{DB:{type:'d1',name:'delivery-issues'},QUICKBOOKS_TOKEN_KEY:text(Buffer.alloc(32,32).toString('base64')),
+      WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY:text('fixture-key'),WHOLESALE_ROYAL_MAIL_SERVICE_CODE:text('NDA'),
       WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID:text('fixture-id'),WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET:text('fixture-secret'),WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED:text('yes')}
   },dev:{outboundService:{type:'fetcher',handler:async req=>{
     const url=new URL(req.url);
@@ -38,7 +39,7 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
     const refs=url.searchParams.get('mailPieceId').split(',');
     calls.push(refs);
     if(beforeReply) await beforeReply();
-    if (outage) return new CarrierResponse('Unavailable',{status:503});
+    if (carrierError) return new CarrierResponse('Fixture carrier response',{status:carrierError});
     return CarrierResponse.json({mailPieces:refs.map(n=>({mailPieceId:n,...(responses.get(n)||{status:'404'})}))});
   }}}}]});
   t.after(()=>runtime.dispose());
@@ -86,12 +87,12 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
   const eventTime=new Date(now-1800_000).toISOString();
   responses.set(num(4),{status:'200',summary:{statusCategory:'EXCEPTION',lastEventName:'Delivery attempted',lastEventDateTime:eventTime}});
   responses.set(num(8),{status:'200',summary:{statusCategory:'DELIVERED',lastEventName:'Delivered',lastEventDateTime:eventTime}});
-  outage=true;
+  carrierError=503;
   assert.ok((await call('/tick?time='+now)).status>=500);
   const unavailable=(await read()).orders.filter(r=>r.kind==='no_scan');
   assert.deepEqual(unavailable.map(r=>r.id),[id(2),id(7)],'only printed Ready labels surface an unavailable scan');
   for(const issue of unavailable) assert.match(issue.evidence,/unavailable.*retry/);
-  outage=false;calls.length=0;
+  carrierError=undefined;calls.length=0;
   const firstPoll=now+31*60_000;
   for (const res of await Promise.all([call('/tick?time='+firstPoll),call('/tick?time='+firstPoll)])) assert.equal(res.status,200,await res.text());
   assert.equal(calls.length,1,'concurrent ticks share one carrier read');assert.deepEqual(calls[0].sort(),[2,3,4,5,7,8].map(num));
@@ -161,6 +162,36 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
   assert.equal(await data('/single?id='+id(24)),null);
   assert.deepEqual(calls.slice(count),[[num(24)]],'manual checks reuse the scheduler lease and only read the requested parcel');
 
+  const rejectedAt=tick+3*3600_000;
+  carrierError=401;
+  assert.equal((await call('/tick?time='+rejectedAt)).status,200,'a carrier credential rejection is an operational state');
+  const blocked=await read();
+  assert.equal(blocked.trackingRejectedAt,rejectedAt);
+  assert.equal(blocked.trackingEnabled,false);
+  assert.equal((await data('/checks')).trackingRejectedAt,rejectedAt);
+  const settings=await data('/settings');
+  assert.equal(settings.trackingRejectedAt,rejectedAt);
+  assert.equal(settings.bookingConfigured,true);
+  assert.doesNotMatch(JSON.stringify(settings),/fixture-key|fixture-id|fixture-secret|connection_scope/);
+  const paused=calls.length;
+  assert.equal(await data('/single?id='+id(24)),'tracking-rejected');
+  assert.equal((await call('/tick?time='+(rejectedAt+3600_000))).status,200);
+  assert.equal(calls.length,paused,'parcel refreshes and scheduled checks avoid the rejected credentials');
+  carrierError=403;
+  const recheckedAt=rejectedAt+6*3600_000;
+  assert.equal((await call('/tick?time='+recheckedAt)).status,200);
+  assert.equal(calls.length,paused+1,'the scheduler rechecks in case carrier access has been restored');
+  assert.equal((await data('/settings')).trackingRejectedAt,recheckedAt);
+
+  const updated=await call('/credentials','PUT',{ifVersion:settings.version,kind:'tracking',
+    clientId:'updated-id',clientSecret:'updated-secret',acceptTerms:true});
+  assert.equal(updated.status,200,await updated.clone().text());
+  assert.equal((await updated.json()).trackingRejectedAt,null,'a replacement pair is independent of the rejected connection');
+  carrierError=undefined;
+  assert.equal((await call('/tick?time='+(recheckedAt+60_000))).status,200);
+  assert.equal(calls.length,paused+2);
+  assert.equal((await read()).trackingRejectedAt,null);
+  assert.equal((await data('/checks')).trackingRejectedAt,null);
 });
 
 test('physical delivery, sender advice and delivery attempts have independent meanings',()=>{

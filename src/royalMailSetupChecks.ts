@@ -4,6 +4,7 @@ import { ukDay } from "./insightsMath";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "./royalMailAppSettings";
 import { royalMailPostcode } from "./royalMailDestination";
 import { runRoyalMailProviderChecks } from "./royalMailProviderChecks";
+import { readRoyalMailTrackingRejection, royalMailScanScope } from "./royalMailScanScope";
 import { object, version } from "./wholesaleStore";
 
 type Connections = Awaited<ReturnType<typeof loadRoyalMailConnections>>;
@@ -136,9 +137,9 @@ function manualEvidence(id: string, raw: unknown, connections: Connections): Evi
   }
 }
 
-function checklistView(checklist: Checklist) {
+async function checklistView(env: Env, checklist: Checklist, scanScope: string | null) {
   if (checklist.manual.manifest && ukDay(checklist.manual.manifest.confirmedAt) !== ukDay(Date.now())) delete checklist.manual.manifest;
-  return json(checklist);
+  return json({ ...checklist, trackingRejectedAt: await readRoyalMailTrackingRejection(env, scanScope) });
 }
 
 export async function handleRoyalMailSetupChecks(req: Request, env: Env, actor: string) {
@@ -149,7 +150,7 @@ export async function handleRoyalMailSetupChecks(req: Request, env: Env, actor: 
   ]);
   if (!stored) throw new ApiError(503, "setup_checks_unavailable", "Royal Mail setup checks are unavailable.");
   const connections = await loadRoyalMailConnections(env, policy);
-  const scope = await connectionScope(stored.scope_key, policy, connections);
+  const [scope, scanScope] = await Promise.all([connectionScope(stored.scope_key, policy, connections), royalMailScanScope(connections)]);
   const current = stored.scope === scope;
   const checklist: Checklist = { version: stored.version, scope,
     serviceCode: connections.booking.serviceCode,
@@ -157,7 +158,7 @@ export async function handleRoyalMailSetupChecks(req: Request, env: Env, actor: 
     automated: current && stored.automated ? JSON.parse(stored.automated) : null,
     manual: current ? JSON.parse(stored.manual) : {},
   };
-  if (req.method === "GET") return checklistView(checklist);
+  if (req.method === "GET") return checklistView(env, checklist, scanScope);
   const body = object(await readJson(req, 2048));
   if (version(body.ifVersion) !== checklist.version || body.scope !== scope) throw conflict();
   let event: string;
@@ -200,5 +201,5 @@ export async function handleRoyalMailSetupChecks(req: Request, env: Env, actor: 
   if (!update.meta.changes) throw conflict();
   checklist.version++;
   await audit(env, "wholesale_royal_mail", actor, event);
-  return checklistView(checklist);
+  return checklistView(env, checklist, scanScope);
 }
