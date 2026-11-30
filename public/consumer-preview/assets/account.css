@@ -28,6 +28,14 @@
   color: var(--base);
 }
 
+.account-page:has(> .account-access:not([hidden])) > .account-hero {
+  display: none;
+}
+
+.account-page:has(> .account-access:not([hidden])) {
+  padding-block: clamp(16px, 4vw, 58px) clamp(52px, 8vw, 112px);
+}
+
 .account-title-block h1 {
   font-size: clamp(2.15rem, 5vw, 3.75rem);
   letter-spacing: -.035em;
@@ -74,28 +82,35 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: 14px clamp(24px, 5vw, 72px);
-  padding: clamp(20px, 4vw, 44px);
+  gap: 24px;
+  width: min(100%, 28rem);
+  justify-self: center;
+  padding: clamp(22px, 5vw, 36px);
   border: 1px solid var(--account-rule);
-  border-radius: 13px;
+  border-radius: 18px;
   background: var(--base);
 }
 
-.account-access h2 {
+.account-access h1 {
   color: var(--deep);
-  font-size: clamp(1.75rem, 3.4vw, 2.35rem);
-  line-height: 1.02;
-  letter-spacing: -.025em;
+  font-size: clamp(1.95rem, 4vw, 2.55rem);
+  line-height: 1.1;
+  letter-spacing: -.035em;
+  overflow-wrap: anywhere;
 }
 
-.account-access h2:focus {
+.account-access h1:focus {
   outline: none;
 }
 
 .account-access p {
-  max-width: 45ch;
-  margin-top: 8px;
   color: var(--soft);
+  font-size: .95rem;
+  overflow-wrap: anywhere;
+}
+
+.account-access p:not(:empty) {
+  margin-top: 8px;
 }
 
 .account-access-actions {
@@ -116,13 +131,6 @@
 
 .account-profile-card input[readonly] {
   background-color: var(--paper);
-}
-
-@media (min-width: 760px) {
-  .account-access {
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: center;
-  }
 }
 
 .account-layout {
@@ -606,28 +614,21 @@
   }
 }
 
-.account-access {
-  align-items: start;
-}
-
-.account-access [role="status"]:empty {
-  margin: 0;
-}
-
 .account-access #account-retry {
   margin-top: 15px;
 }
 
 .account-auth,
-.account-auth form,
 .account-auth fieldset {
   display: grid;
   min-width: 0;
-  gap: 13px;
+  gap: 16px;
 }
 
 .account-auth form > .button {
-  justify-self: start;
+  width: 100%;
+  min-height: 48px;
+  margin-top: 20px;
 }
 
 .account-auth label {
@@ -637,7 +638,13 @@
 .account-auth-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 2px 18px;
+  justify-content: space-between;
+  gap: 0 14px;
+}
+
+.account-auth form:not([hidden]) + .account-auth-links {
+  padding-top: 5px;
+  border-top: 1px solid var(--border);
 }
 
 .account-auth-links a,
@@ -698,19 +705,6 @@
 
 .account-password-field button:focus-visible {
   outline-offset: -3px;
-}
-
-@media (min-width: 760px) {
-  .account-access {
-    grid-template-columns: minmax(0, .86fr) minmax(0, 1fr);
-    align-items: start;
-  }
-}
-
-@media (max-width: 390px) {
-  .account-auth form > .button {
-    justify-self: stretch;
-  }
 }
 
 .account-hero:has(.account-avatar:not([hidden])) {

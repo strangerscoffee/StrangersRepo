@@ -240,7 +240,7 @@ PAGES.shop.fields.push(
   field('product-action', 'Coffee card · product button', '#products .product-open-full', 'View coffee', 'text', 'catalogue'),
   field('product-action-short', 'Coffee card · compact product button', '#products .product-open-short', 'View', 'text', 'catalogue'),
 );
-PAGES.account.fields.push(field('account-heading', 'Signed-out page title', '#account-page:has(#account-session[hidden]) #account-title', 'My account', 'text', 'hero'));
+PAGES.account.fields.push(field('account-heading', 'Account loading and retry title', '#account-access:has(#account-auth[hidden]) #account-access-title', 'My account', 'text', 'access'));
 PAGES.checkout.fields.push(
   field('checkout-heading', 'Checkout page title', '.retail-checkout-page:has(#retail-checkout-form,.retail-review-card,.retail-checkout-processing,[data-checkout-empty]) #retail-checkout-heading', 'Checkout', 'text', 'heading'),
   field('confirmation-heading', 'Confirmation page title', '.retail-checkout-page:has([data-order-confirmed]) #retail-checkout-heading', 'Order confirmation', 'text', 'heading'),
