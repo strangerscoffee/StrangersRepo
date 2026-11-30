@@ -2,6 +2,7 @@ import { ApiError, type Env, invalid } from "./http";
 import type { User } from "./auth";
 import { HELD_FAILED_SHIPMENT, HELD_ROYAL_MAIL_OPERATION } from "./royalMailBookingState";
 import { version } from "./wholesaleStore";
+import { consignmentReference } from "./royalMailConsignment";
 import { packContents, type PackedContents, type PackingOrder } from "./royalMailBoxContents";
 
 export interface RoyalMailBoxPlan {
@@ -20,6 +21,8 @@ export interface RoyalMailBox {
   goodsPence: number;
   beforeGrams: number;
   totalGrams: number;
+  /** Set on the whole plan booked as one consignment: each box's weight, in order. */
+  weights?: number[];
 }
 
 const MAX_BOXES = 50;
@@ -54,6 +57,15 @@ export function royalMailBoxes(id: string, plan: RoyalMailBoxPlan): RoyalMailBox
     beforeGrams += weightGrams;
     return box;
   });
+}
+
+/** Every box in the plan as one Parcelforce consignment (src/royalMailConsignment.ts): booked under `WS-…-C<boxes>`
+ * with the plan's total weight and goods value, and each box's weight as a package. */
+export function consignmentBox(id: string, plan: RoyalMailBoxPlan): RoyalMailBox {
+  const totalGrams = plan.weights.reduce((sum, grams) => sum + grams, 0);
+  return { number: 0, reference: consignmentReference(id, plan.weights.length), weightGrams: totalGrams, count: plan.weights.length,
+    planVersion: plan.revision, contents: [], goodsPence: (plan.packed?.goodsPence ?? []).reduce((sum, pence) => sum + pence, 0),
+    beforeGrams: 0, totalGrams, weights: [...plan.weights] };
 }
 
 // Allocate only order-level shipping charges and tax. Goods values come from the bags packed in each box.
@@ -99,9 +111,9 @@ export async function changeRoyalMailBoxPlan(env: Env, order: PackingOrder & {id
   const packed = weights.length ? packContents(order, weights, body.contents, body.goodsPence, staff) : null;
   const revision = crypto.randomUUID();
   const access = shippingAccessGuard(actor, staff);
-  const children = order.id + "-B*";
+  const children = order.id + "-B*", consignments = order.id + "-C*";
   const guarded = `NOT EXISTS (SELECT 1 FROM wholesale_royal_mail_shipments
-    WHERE (order_id=? OR order_id GLOB ?) AND ${HELD_ROYAL_MAIL_OPERATION})`;
+    WHERE (order_id=? OR order_id GLOB ? OR order_id GLOB ?) AND ${HELD_ROYAL_MAIL_OPERATION})`;
   // A snapshot read alone cannot decide whether a concurrent purchase has committed.
   // Claim the plan and clear obsolete, definitively refused drafts in the same transaction.
   const statements = [
@@ -111,10 +123,10 @@ export async function changeRoyalMailBoxPlan(env: Env, order: PackingOrder & {id
       AND (? IS NULL OR EXISTS (SELECT 1 FROM wholesale_royal_mail_box_plans WHERE order_id=? AND revision=?))
       ${access.sql}${staffGuard.sql}
       ON CONFLICT(order_id) DO UPDATE SET revision=excluded.revision,weights=excluded.weights,shipping_fingerprint=excluded.shipping_fingerprint,contents=excluded.contents
-      WHERE revision=?`).bind(order.id,revision,JSON.stringify(weights),fingerprint,packed ? JSON.stringify(packed) : null,order.id,children,order.id,order.version,
+      WHERE revision=?`).bind(order.id,revision,JSON.stringify(weights),fingerprint,packed ? JSON.stringify(packed) : null,order.id,children,consignments,order.id,order.version,
         body.planVersion,order.id,body.planVersion,...access.args,...staffGuard.args,body.planVersion),
-    env.DB.prepare(`DELETE FROM wholesale_royal_mail_shipments WHERE order_id GLOB ? AND state='failed' AND NOT ${HELD_FAILED_SHIPMENT}
-      AND EXISTS (SELECT 1 FROM wholesale_royal_mail_box_plans WHERE order_id=? AND revision=?)`).bind(children,order.id,revision),
+    env.DB.prepare(`DELETE FROM wholesale_royal_mail_shipments WHERE (order_id GLOB ? OR order_id GLOB ?) AND state='failed' AND NOT ${HELD_FAILED_SHIPMENT}
+      AND EXISTS (SELECT 1 FROM wholesale_royal_mail_box_plans WHERE order_id=? AND revision=?)`).bind(children,consignments,order.id,revision),
   ];
   if (!weights.length) statements.push(env.DB.prepare("DELETE FROM wholesale_royal_mail_box_plans WHERE order_id=? AND revision=?").bind(order.id,revision));
   const [claimed] = await env.DB.batch(statements);

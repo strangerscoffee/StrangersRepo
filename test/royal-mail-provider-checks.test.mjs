@@ -26,7 +26,7 @@ function harness(t, overrides = {}) {
     CREATE TABLE wholesale_royal_mail_box_plans (order_id TEXT PRIMARY KEY, weights TEXT, shipping_fingerprint TEXT, contents TEXT);
     CREATE TABLE wholesale_royal_mail_shipments (order_id TEXT, state TEXT, booking_connection TEXT, provider_id INTEGER, tracking_number TEXT,
       review_required INTEGER, destination_postcode TEXT, weight_grams INTEGER, order_version INTEGER, shipping_fingerprint TEXT, updated_at INTEGER,
-      label_downloaded_at INTEGER, booking_account_scope TEXT);`);
+      label_downloaded_at INTEGER, booking_account_scope TEXT, consignment_of TEXT);`);
   const env = { DB: { prepare(sql) {
     assert.match(sql, /^(SELECT |INSERT INTO wholesale_royal_mail_tracking_access)/);
     return { bind(...args) {
@@ -43,7 +43,8 @@ function harness(t, overrides = {}) {
   };
   function insert({ orderRecord = order, scope = connection, number = tracking, changed = false, review = 0, accountTag = null } = {}) {
     db.prepare("INSERT INTO wholesale_preview VALUES ('order',?,?,?)").run(orderId, JSON.stringify(orderRecord), changed ? 2 : 1);
-    db.prepare("INSERT INTO wholesale_royal_mail_shipments VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    db.prepare(`INSERT INTO wholesale_royal_mail_shipments (order_id,state,booking_connection,provider_id,tracking_number,review_required,
+      destination_postcode,weight_grams,order_version,shipping_fingerprint,updated_at,label_downloaded_at,booking_account_scope) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
       .run(orderId, "labelled", scope, 123, number, review, "NR2 2AB", 2820, 1, null, 100, null, accountTag);
   }
   async function fetcher(input, init) {

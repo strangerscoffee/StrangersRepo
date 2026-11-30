@@ -60,7 +60,7 @@ async function sampleShipment(env: Env, key: string, accountName: string, single
   const { results } = await env.DB.prepare(`SELECT s.order_id, s.provider_id, s.tracking_number, s.destination_postcode,
     s.weight_grams, json_extract(p.contents,'$.basis') AS packing_basis, s.order_version, s.shipping_fingerprint, o.data, o.version
     FROM wholesale_royal_mail_shipments s ${shipmentOrderJoin}
-    WHERE ${belongsToOrder} AND ${matchesPlannedBox} AND s.booking_connection = ? AND s.provider_id > 0 AND s.review_required = 0 AND s.state IN ('labelled', 'dispatched')
+    WHERE ${belongsToOrder} AND ${matchesPlannedBox} AND s.consignment_of IS NULL AND s.booking_connection = ? AND s.provider_id > 0 AND s.review_required = 0 AND s.state IN ('labelled', 'dispatched')
       AND (s.booking_account_scope = ? OR (? = 1 AND s.booking_account_scope IS NULL))
       AND json_type(o.data, '$.preview') = 'false' AND json_extract(o.data, '$.deletedAt') IS NULL
       AND json_extract(o.data, '$.status') IN ('Ready', 'Dispatched')

@@ -143,7 +143,8 @@
         'Ask an admin to allocate the goods values and save the box plan. Once saved, you can review each box for postage.');
       const remove = i => {weights.splice(i,1);typed.splice(i,1);contents.splice(i,1);goodsValues.splice(i,1);draw();focus('[data-box-weight="'+Math.min(i+1,weights.length)+'"]');};
       const editorView = el('section',{class:'box-group box-plan-editor','aria-label':'Box weights'},el('h4',{},'Pack and weigh each box'),
-        el('p',{class:'hint'},'Each sealed box can weigh up to 30 kg. Royal Mail books and charges postage separately for each box.'),
+        el('p',{class:'hint'},plan.bookAsConsignment ? 'Each sealed box can weigh up to 30 kg. Parcelforce books all the boxes as one consignment, with a label and tracking number for each box.'
+          : 'Each sealed box can weigh up to 30 kg. Royal Mail books and charges postage separately for each box.'),
         weights.map((w,i) => el('section',{class:'box-card','aria-label':'Packing box '+(i+1)},
           el('div',{class:'box-card-head'},el('h4',{},'Box '+(i+1)),
             weights.length>2 ? button('Remove box '+(i+1),()=>remove(i),false,busy) : null),
@@ -194,9 +195,11 @@
       run(async () => {
         needsRead = true;
         await request('PUT','/boxes',{ifVersion:row.version,planVersion:plan.planVersion,weights:weights.map(Number),contents:quantities,...(money ? {goodsPence:money} : {})});
-        await load();note='Box plan saved. Review each box before requesting its label.';
+        await load();note=plan.consignment?'Box plan saved. Review all the boxes together before requesting their labels.':'Box plan saved. Review each box before requesting its label.';
       },'[data-box-number="1"]');
     }
+    // The whole plan booked as one Parcelforce consignment goes to boxes/all; a box booked on its own to boxes/<n>.
+    const boxPath = box => '/boxes/' + (box.all ? 'all' : box.number);
     function bookingBody(box) {
       return {ifVersion:row.version,planVersion:plan.planVersion,bookingVersion:plan.bookingVersion,bookingService:plan.bookingService,
         weightGrams:box.weightGrams,...(admin?{recipient:{...destination}}:{}),...(admin && billing ? {billing:{...billing}}: {})};
@@ -205,7 +208,7 @@
       selected=box.number; clearReview();addressOpen=false;
       const body=bookingBody(box);
       run(async()=>{
-        review=checkReview(await request('POST','/boxes/'+box.number+'/preflight',body));
+        review=checkReview(await request('POST',boxPath(box)+'/preflight',body));
         if (review.ready) {
           posted={...body,billingRevision:review.billingRevision};
           confirmAt=performance.now()+440;
@@ -221,12 +224,12 @@
       const payload=posted;clearReview();selected=null;
       run(async()=>{
         needsRead=true;
-        try { await request('POST','/boxes/'+box.number+'/book',payload); }
+        try { await request('POST',boxPath(box)+'/book',payload); }
         finally { await load(); }
       },'[data-box-number="'+box.number+'"]');
     }
     async function download(box) {
-      const response=await fetch(pdfUrl('/boxes/'+box.number+'/label'),{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
+      const response=await fetch(pdfUrl(boxPath(box)+'/label'),{cache:'no-store',redirect:'error',signal:AbortSignal.timeout(30000)});
       if (!response.ok) {
         const issue=await response.json().catch(()=>({}));
         if (live() && response.status===403 && issue.code!=='account_on_hold') denied?.();
@@ -238,9 +241,9 @@
       }
       if (!live()) return;
       const url=URL.createObjectURL(pdf);
-      const link=el('a',{href:url,download:'Royal-Mail-'+row.id+'-Box-'+box.number+'.pdf'});
+      const link=el('a',{href:url,download:'Royal-Mail-'+row.id+(box.all?'-All-boxes':'-Box-'+box.number)+'.pdf'});
       document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),30000);
-      await load();note='Label downloaded for box '+box.number+'.';
+      await load();note=box.all?'Labels downloaded for all '+box.count+' boxes.':'Label downloaded for box '+box.number+'.';
     }
     function openRecovery(box) {
       clearReview();selected=null;
@@ -285,19 +288,21 @@
     function inspect(box) {
       const s=box.shipment;
       const states={booking:'Request sent',review:'Booking unconfirmed',failed:'Booking needs attention',created:'Booked · label pending',labelled:'Label ready',dispatched:'Dispatched'};
-      const scan=plan.scanDispatch?.parcels?.find(parcel=>parcel.number===box.number);
+      const scan=box.all?null:plan.scanDispatch?.parcels?.find(parcel=>parcel.number===box.number);
       const scanLabels={received:'Received by Royal Mail',awaiting:'Awaiting Royal Mail scan',overdue:'First scan overdue',unavailable:'Tracking needs attention',review:'Needs review'};
       const bookingLabel=s?.orderChanged||s?.reviewRequired?'Needs review':s?.labelDownloadedAt?'Label downloaded':states[s?.state] || 'Awaiting label';
       const label=scanLabels[scan?.state] || bookingLabel;
-      const heading='Box '+box.number+' of '+plan.boxes.length;
+      const heading=box.all?'All '+box.count+' boxes · one Parcelforce consignment':'Box '+box.number+' of '+plan.boxes.length;
+      const what=box.all?'all '+box.count+' boxes':'box '+box.number;
       const reviewing=selected===box.number&&!!review;
       const recovering=recovery?.number===box.number;
-      const buyButton=reviewing&&posted ? button('Request label for box '+box.number,()=>buy(box),true,busy||performance.now()<confirmAt) : null;
+      const buyButton=reviewing&&posted ? button(box.all?'Request labels for all '+box.count+' boxes':'Request label for box '+box.number,()=>buy(box),true,busy||performance.now()<confirmAt) : null;
       buyButton?.setAttribute('data-buy-box','');
-      const tracking=(!s?.reviewRequired&&!s?.orderChanged) && SCWholesalePreparation.royalMailTrackingUrl(s?.trackingNumber);
+      const tracking=!box.all && (!s?.reviewRequired&&!s?.orderChanged) && SCWholesalePreparation.royalMailTrackingUrl(s?.trackingNumber);
       const attention = ['review','overdue','unavailable'].includes(scan?.state) || s?.orderChanged || s?.reviewRequired || ['review','failed'].includes(s?.state);
       return el('section',{class:'box-card','data-box-number':box.number,tabindex:'-1','aria-label':heading},
         el('div',{class:'box-card-head'},el('h4',{},heading),el('strong',{},grams(box.weightGrams))),
+        box.inConsignment ? el('p',{class:'hint'},'Booked in the consignment with the other boxes.') : null,
         el('p',{class:'box-state'},el('strong',{'data-tone':attention?'attention':scan?.state==='received'?'received':'normal'},label),
           scan?.state==='received' && Number.isSafeInteger(scan.receivedAt)
           ? el('time',{datetime:new Date(scan.receivedAt).toISOString()},scanTime.format(scan.receivedAt)+' (UK)') : null),
@@ -306,26 +311,27 @@
         s?.destination ? el('p',{class:'hint'},[s.destination.address,s.destination.postcode].filter(Boolean).join(', ')) : null,
         s?.carrierStatus ? el('p',{},s.carrierStatus) : null,
         s?.requestProblem || s?.problem ? el('p',{class:'hint'},s.requestProblem || s.problem) : null,
-        reviewing ? el('div',{class:'box-review',tabindex:'-1','data-box-review':''},el('h4',{},'Review box '+box.number),
+        reviewing ? el('div',{class:'box-review',tabindex:'-1','data-box-review':''},el('h4',{},'Review '+what),
           el('dl',{class:'box-review-facts'},
             plan.bookingService ? el('div',{},el('dt',{},'Royal Mail service'),el('dd',{},plan.bookingService)) : null,
-            el('div',{},el('dt',{},'Packed weight'),el('dd',{},grams(box.weightGrams))),
+            el('div',{},el('dt',{},'Packed weight'),el('dd',{},box.all ? box.weights.map(grams).join(' + ')+' = '+grams(box.weightGrams) : grams(box.weightGrams))),
             addressText(destination) ? el('div',{},el('dt',{},'Destination'),el('dd',{},addressText(destination))) : null),
-          posted ? el('p',{class:'hint'},'This requests and charges postage for this box only.') : null,
+          posted ? el('p',{class:'hint'},box.all ? 'This requests one Parcelforce consignment for all '+box.count+' boxes, with a label and tracking number for each box.'
+            : 'This requests and charges postage for this box only.') : null,
           preflightSummary(review,admin),issues(review,admin),
           admin && billing && !posted ? addressEditor('Billing address for this booking',billing) : null,
           admin && (!billing || posted) ? button('Edit billing address',()=>{billing={...(review.billingDraft || destination)};posted=null;draw();focus('[data-address-field]');},false,busy) : null,
           el('div',{class:'box-actions'},posted ? buyButton :
-            button('Recheck box '+box.number,()=>checkBox(box),true,busy),
+            button('Recheck '+what,()=>checkBox(box),true,busy),
             admin && billing ? button('Use saved billing details',()=>{billing=null;checkBox(box);},false,busy) : null,
             button('Cancel review',()=>{selected=null;clearReview();draw();},false,busy))) : null,
         recovering ? recoveryForm(box) : null,
-        !reviewing && !recovering ? el('div',{class:'box-actions'},box.canCreate ? button('Review box '+box.number,()=>checkBox(box),true,busy) : null,
-          box.canDownloadLabel ? button('Download label for box '+box.number,()=>run(()=>download(box),'[data-box-number="'+box.number+'"]'),!s?.labelDownloadedAt,busy) : null,
-          s ? button('Check box '+box.number,()=>run(async()=>{
-            await request('POST','/boxes/'+box.number+'/refresh',{});await load();
+        !reviewing && !recovering ? el('div',{class:'box-actions'},box.canCreate ? button(box.all?'Review all '+box.count+' boxes':'Review box '+box.number,()=>checkBox(box),true,busy) : null,
+          box.canDownloadLabel ? button(box.all?'Download labels for all '+box.count+' boxes':'Download label for box '+box.number,()=>run(()=>download(box),'[data-box-number="'+box.number+'"]'),!s?.labelDownloadedAt,busy) : null,
+          s && !box.inConsignment ? button(box.all?'Check the consignment':'Check box '+box.number,()=>run(async()=>{
+            await request('POST',boxPath(box)+'/refresh',{});await load();
           },'[data-box-number="'+box.number+'"]'),false,busy) : null,
-          admin && !plan.planChanged && !s?.orderChanged && (!s?.orderId || s.reviewRequired) ?
+          admin && !box.all && !box.inConsignment && !plan.planChanged && !s?.orderChanged && (!s?.orderId || s.reviewRequired) ?
             button(s?.orderId?'Verify label for box '+box.number:'Link existing booking for box '+box.number,()=>openRecovery(box),false,busy) : null,
           tracking ? el('a',{class:'btn soft',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track box '+box.number) : null) : null);
     }
@@ -348,6 +354,8 @@
             admin && plan.canDispatchWithOtherCourier && dispatchOther ? el('section',{class:'box-group'},
               el('h4',{},'Dispatch with a different courier'),el('p',{class:'hint'},'If these amended boxes went with another courier, review any existing Royal Mail postage and record the actual handover using that courier’s tracking link.'),
               button('Record another courier’s handover',dispatchOther,false,busy)) : null,
+            plan.consignment ? inspect({...plan.consignment, all:true, number:'all', count:plan.consignment.boxCount,
+              weights:plan.boxes.map(b=>b.weightGrams)}) : null,
             plan.boxes.map(inspect),
             plan.canChangePlan && plan.boxes.length ? el('div',{class:'box-actions'},
               button('Edit box weights',()=>{clearReview();editing=true;draw();},false,busy),

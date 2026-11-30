@@ -940,3 +940,54 @@ test('staff can close Royal Mail during its first download and retry a failed do
   assert.equal(reads, summaryReads + 1);
   assert.equal(writes, 0);
 });
+
+// Parcelforce books a box plan as one consignment (the owner's request, 30 Nov 2026): one review and one request for
+// every box, then one download of all the labels; the boxes themselves offer no booking or label of their own.
+for (const [device, options] of [["phone", { ...phone, colorScheme: "light" }], ["iPad", { viewport: { width: 820, height: 1180 }, isMobile: true, hasTouch: true, colorScheme: "dark" }]]) {
+  test("staff book every box as one Parcelforce consignment on " + device, async t => {
+    const base = { ...eligible(), multiBox: true, canCreate: false, boxCount: 2, boxesReadyForHandover: 0, bookingService: "NDA",
+      scanDispatch: { state: "preparing", confirmed: 0, total: 2, parcels: [{ number: 1, state: "preparing" }, { number: 2, state: "preparing" }] } };
+    const box = (number, shipment) => ({ number, weightGrams: number === 1 ? 18800 : 19800, contents: [], canCreate: false, canDownloadLabel: false,
+      shipment, ...(shipment ? { inConsignment: true } : {}) });
+    let booked = false, requests = 0, downloads = 0;
+    const plan = () => ({ ...base, planVersion: "plan-1", canChangePlan: !booked, bookAsConsignment: true,
+      boxes: [1, 2].map(n => box(n, booked ? { state: "labelled", orderId: 701, trackingNumber: "PK00000701" + n + "GB" } : null)),
+      consignment: { reference: order.id + "-C2", boxCount: 2, weightGrams: 38600, canCreate: !booked, canDownloadLabel: booked,
+        shipment: booked ? { state: "labelled", orderId: 701, weightGrams: 38600 } : null } });
+    const { page, dialog } = await staffPage(t, options, async route => {
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith("/boxes/all/preflight")) return route.fulfill({ json: { ready: true, issues: [], billingSource: "delivery", billingRevision: 0 } });
+      if (url.pathname.endsWith("/boxes/all/book")) {
+        const body = route.request().postDataJSON();
+        assert.equal(body.weightGrams, 38600);
+        assert.equal(body.planVersion, "plan-1");
+        requests++; booked = true;
+        return route.fulfill({ status: 201, json: plan() });
+      }
+      if (url.pathname.endsWith("/boxes/all/label")) { downloads++; return route.fulfill({ body: "%PDF-1.7\n%%EOF\n", headers: { "content-type": "application/pdf" } }); }
+      if (url.pathname.endsWith("/boxes")) return route.fulfill({ json: plan() });
+      assert.ok(!/\/boxes\/[0-9]/.test(url.pathname), "no box is booked or labelled on its own");
+      return route.fulfill({ json: base });
+    });
+    await dialog.getByRole("button", { name: "Manage boxes" }).click();
+    const all = dialog.getByRole("region", { name: "All 2 boxes · one Parcelforce consignment" });
+    await all.waitFor();
+    assert.equal(await dialog.getByRole("button", { name: /^Review box/ }).count(), 0);
+    await all.getByRole("button", { name: "Review all 2 boxes" }).click();
+    await all.getByText("18,800 g + 19,800 g = 38,600 g").waitFor();
+    await all.getByText(/one Parcelforce consignment for all 2 boxes/).waitFor();
+    const request = all.getByRole("button", { name: "Request labels for all 2 boxes" });
+    await page.waitForFunction(el => !el.disabled, await request.elementHandle());
+    await request.click();
+    const download = all.getByRole("button", { name: "Download labels for all 2 boxes" });
+    await download.waitFor();
+    assert.equal(requests, 1);
+    assert.equal(await dialog.getByText("Booked in the consignment with the other boxes.").count(), 2);
+    assert.equal(await dialog.getByRole("button", { name: /^(Download label for|Check) box/ }).count(), 0);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await page.screenshot({ path: `${process.env.SHOT_DIR || "/tmp"}/royal-mail-consignment-${device}.png`, fullPage: true });
+    const [file] = await Promise.all([page.waitForEvent("download"), download.click()]);
+    assert.match(file.suggestedFilename(), /All-boxes\.pdf$/);
+    assert.equal(downloads, 1);
+  });
+}
