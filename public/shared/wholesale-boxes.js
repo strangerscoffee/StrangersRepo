@@ -41,7 +41,7 @@
   }
 
   function mount(host,{row,shipping,admin,recipient,request,pdfUrl,current,changed,exit,onDone,boxNumber,dispatchOther,denied}) {
-    let plan = null, weights = [], contents = [], goodsValues = [], editing = false, busy = false, error = '', note = '';
+    let plan = null, weights = [], typed = [], contents = [], goodsValues = [], editing = false, busy = false, error = '', note = '';
     let selected = null, review = null, posted = null, billing = null, addressOpen = false;
     let needsRead = false, pendingLabel = '', recovery = null, confirmAt = 0;
     host.addEventListener('keydown', event => {
@@ -72,6 +72,14 @@
         Array(Math.max(2,Math.min(maxBoxes,Math.ceil(row.grams/maxWeight)))).fill('');
       contents = weights.map((_,i) => lines.map((line,j)=>String(plan.boxes[i]?.contents?.[j] ?? 0)));
       goodsValues = weights.map((_,i) => Number.isSafeInteger(plan.boxes[i]?.goodsPence) ? (plan.boxes[i].goodsPence/100).toFixed(2) : '');
+      // A saved plan keeps its weighed figures; a new plan is filled in from the bags in each box.
+      typed = weights.map(w => w !== '');
+    }
+    // Estimated sealed weight of box i from its bags (the owner's packing figures), or '' while it's empty.
+    const estimateFor = i => SCWholesalePreparation.boxEstimate(packingLines(), contents[i]);
+    // Boxes nobody has typed a weight for follow their bags.
+    function fillEstimates() {
+      weights.forEach((_,i) => { if (!typed[i]) { const e = estimateFor(i); weights[i] = e ? String(e) : ''; } });
     }
     async function load() {
       plan = checkedPlan(await request('GET','/boxes'));
@@ -104,7 +112,20 @@
       // Puts every bag not yet in a box into box i, so the last box needs no counting.
       const addRest = i => {
         lines.forEach((_,j) => { const left = leftOf(j); if (left>0) contents[i][j] = String(Number(contents[i][j] || 0) + left); });
-        draw(); focus('[data-box-weight="'+(i+1)+'"]');
+        fillEstimates(); draw(); focus('[data-box-weight="'+(i+1)+'"]');
+      };
+      const weightInputs = [], weightNotes = [];
+      const updateNotes = () => weightNotes.forEach((note,i) => {
+        const e = estimateFor(i), shown = Number(weights[i]);
+        note.textContent = !e ? 'Fills in once bags are in this box.' :
+          (typed[i] && shown !== e ? 'Estimate ' + grams(e) + '. ' : 'Estimated from its bags. ') +
+          (e > maxWeight ? 'Over 30 kg: move some bags to another box.' : 'Weigh the sealed box and change it if it differs.');
+        note.dataset.state = e > maxWeight ? 'over' : 'normal';
+      });
+      const allocationChanged = () => {
+        fillEstimates();
+        weightInputs.forEach((input,i) => { if (!typed[i] && input.value !== weights[i]) input.value = weights[i]; });
+        updateTotal();
       };
       const updateTotal = () => {
         const sum = weights.reduce((acc,w)=>acc + (Number.isSafeInteger(Number(w)) ? Number(w) : 0),0);
@@ -116,10 +137,11 @@
         });
         const open = lines.some((_,j)=>leftOf(j)>0);
         restButtons.forEach(b => { b.disabled = busy || !open; });
+        updateNotes();
       };
       if (!admin && plan.manualGoodsValuesRequired) return el('p',{class:'box-check-issues',role:'status'},
         'Ask an admin to allocate the goods values and save the box plan. Once saved, you can review each box for postage.');
-      const remove = i => {weights.splice(i,1);contents.splice(i,1);goodsValues.splice(i,1);draw();focus('[data-box-weight="'+Math.min(i+1,weights.length)+'"]');};
+      const remove = i => {weights.splice(i,1);typed.splice(i,1);contents.splice(i,1);goodsValues.splice(i,1);draw();focus('[data-box-weight="'+Math.min(i+1,weights.length)+'"]');};
       const editorView = el('section',{class:'box-group box-plan-editor','aria-label':'Box weights'},el('h4',{},'Pack and weigh each box'),
         el('p',{class:'hint'},'Each sealed box can weigh up to 30 kg. Royal Mail books and charges postage separately for each box.'),
         weights.map((w,i) => el('section',{class:'box-card','aria-label':'Packing box '+(i+1)},
@@ -128,12 +150,16 @@
           lines.map((line,j)=>el('label',{class:'box-line-qty'},el('span',{},lineLabels[j]),
             el('input',{type:'number',inputmode:'numeric',step:1,min:0,max:line.quantity,value:contents[i][j],
               'data-box-allocation':(i+1)+':'+j,'aria-label':'Box '+(i+1)+' · '+lineLabels[j]+' quantity',
-              disabled:busy,oninput:event=>{contents[i][j]=event.target.value;updateTotal();}}))),
+              disabled:busy,oninput:event=>{contents[i][j]=event.target.value;allocationChanged();}}))),
           restButtons[i] = el('button',{type:'button',class:'btn soft box-add-rest','data-box-rest':i+1,
             'aria-label':'Put the remaining bags in box '+(i+1),onclick:()=>addRest(i)},'Put the remaining bags in this box'),
-          el('label',{class:'field'},el('span',{},'Box '+(i+1)+' packed weight (g)'),
-            el('input',{type:'number',inputmode:'numeric',step:1,min:1,max:maxWeight,value:w,required:true,
-              'data-box-weight':i+1,disabled:busy,oninput:event=>{weights[i]=event.target.value;updateTotal();}})),
+          el('div',{class:'box-weight'},el('label',{class:'field'},el('span',{},'Box '+(i+1)+' packed weight (g)'),
+            weightInputs[i] = el('input',{type:'number',inputmode:'numeric',step:1,min:1,max:maxWeight,value:w,required:true,
+              'data-box-weight':i+1,'aria-describedby':'box-weight-note-'+(i+1),disabled:busy,
+              // Typing a weight keeps it; clearing the box goes back to the estimate.
+              oninput:event=>{weights[i]=event.target.value;typed[i]=event.target.value.trim()!=='';updateTotal();},
+              onchange:event=>{if(!typed[i]){fillEstimates();event.target.value=weights[i];updateTotal();}}})),
+            weightNotes[i] = el('small',{class:'hint box-weight-note',id:'box-weight-note-'+(i+1),'data-box-weight-note':i+1})),
           admin && plan.manualGoodsValuesRequired ? el('label',{class:'field'},el('span',{},'Box '+(i+1)+' goods value (£)'),
             el('input',{type:'number',inputmode:'decimal',min:0,step:'.01',value:goodsValues[i],required:true,
               disabled:busy,oninput:event=>{goodsValues[i]=event.target.value;}})) : null)),
@@ -142,7 +168,7 @@
         admin && plan.manualGoodsValuesRequired && Number.isSafeInteger(plan.orderGoodsPence) ?
           el('p',{class:'hint'},'Allocate the recorded goods total of £'+(plan.orderGoodsPence/100).toFixed(2)+' across these boxes.') : null,
         el('div',{class:'box-actions'},
-          weights.length<maxBoxes ? button('Add box',()=>{weights.push('');contents.push(lines.map(()=>'0'));goodsValues.push('');draw();focus('[data-box-weight="'+weights.length+'"]');},false,busy) : null,
+          weights.length<maxBoxes ? button('Add box',()=>{weights.push('');typed.push(false);contents.push(lines.map(()=>'0'));goodsValues.push('');draw();focus('[data-box-weight="'+weights.length+'"]');},false,busy) : null,
           button('Save box plan',savePlan,true,busy),
           plan.boxes.length ? button('Cancel edits',()=>{resetEdits();editing=false;draw();},false,busy) : null));
       updateTotal();
