@@ -140,12 +140,12 @@ cartFields.push(...captions(bag,[
   ['resume-checkout','Resume checkout button','.drawer-actions [data-return-checkout]','Resume checkout'],
   ['remove','Remove item button','[data-cart-remove-label]','Remove'],
   ['subtotal','Subtotal label','.totals > div:first-child dt','Subtotal'],
-  ['shipping','Delivery charge label','.totals > div:nth-child(2) dt','Royal Mail Tracked 48'],
+  ['shipping','Delivery charge label','.totals[data-fulfilment="delivery"] > div:nth-child(2) dt','Royal Mail Tracked 48'],
   ['total','Grand total label','.grand-total dt','Total'],
 ]));
 
 checkoutFields.push(...captions('#retail-checkout ',[
-  ['fulfilment-legend','Fulfilment question','#retail-checkout-form > fieldset:first-child legend','How would you like your coffee?'],
+  ['fulfilment-legend','Fulfilment question','#retail-checkout-form > fieldset:first-child legend','Fulfilment method'],
   ['details-legend','Contact section heading','#retail-checkout-form > fieldset:nth-child(2) legend','Contact details'],
   ['address-legend','Delivery address section heading','#retail-checkout-delivery legend','Delivery address'],
   ['collection-legend','Collection section heading','#retail-checkout-collection legend','Collection location'],
@@ -158,7 +158,7 @@ checkoutFields.push(...captions('#retail-checkout ',[
   ['street-label','Street address label','label[for="retail-checkout-address"]','Street address'],
   ['town-label','Town or city label','label[for="retail-checkout-town"]','Town or city'],
   ['postcode-label','Postcode label','label[for="retail-checkout-postcode"]','UK postcode'],
-  ['cafe-label','Café selection label','label[for="retail-checkout-cafe"]','Choose a café'],
+  ['cafe-label','Café selection label','#retail-checkout-cafe legend','Choose a café'],
   ['sample-action','Sample details button','[data-checkout-sample]','Fill sample details'],
   ['back-to-cart','Back to cart button','.retail-checkout-cart[data-bag]','Back to cart'],
   ['review-action','Review order button','button[form="retail-checkout-form"]','Review order'],
@@ -170,13 +170,13 @@ checkoutFields.push(...captions('#retail-checkout ',[
   ['contact-summary','Review and receipt · contact details heading','[data-contact-heading]','Contact details'],
   ['processing-heading','Processing screen heading','.retail-checkout-processing h2','Preparing your receipt'],
   ['confirmed-heading','Confirmation screen heading','[data-order-confirmed]','Your test order is confirmed.'],
-  ['updates-heading','Receipt · timeline heading','[data-updates-heading]','Order updates'],
-  ['receipt-delivery','Receipt · delivery heading','[data-receipt-method="delivery"]','Delivery service'],
+  ['updates-heading','Receipt · timeline heading','[data-updates-heading]','Delivery progress'],
+  ['receipt-delivery','Receipt · delivery heading','[data-receipt-method="delivery"]','Delivery address'],
   ['receipt-collection','Receipt · collection heading','[data-receipt-method="collection"]','Collection location'],
   ['refresh-action','Receipt · refresh button','[data-checkout-refresh]','Refresh order status'],
-  ['tracking-copy','Receipt · copy link button','[data-copy-tracking]','Copy tracking link'],
-  ['account-action','Receipt · view account link','.retail-checkout-receipt-actions a[href="/account/#orders"]','View My account'],
-  ['continue-shopping','Receipt · continue shopping link','.retail-checkout-receipt-actions a[href="/coffee/"]','Continue shopping'],
+  ['tracking-copy','Receipt · copy link button','[data-copy-tracking]','Copy private order link'],
+  ['account-action','Receipt · view account link','.retail-confirmation-footer a[href="/account/#orders"]','View My account'],
+  ['continue-shopping','Receipt · continue shopping link','.retail-confirmation-footer a[href="/coffee/"]','Continue shopping'],
   ['empty-action','Empty checkout · shop link','.retail-checkout-message > a[href="/coffee/"]','Shop coffee'],
   ['subtotal','Order summary subtotal label','.totals > div:first-child dt','Subtotal'],
   ...['Details','Review','Confirmation'].map((name,i)=>['step-'+name.toLowerCase(),'Checkout progress · '+name,'.retail-checkout-progress li:nth-child('+(i+1)+') [data-step-caption]',name]),
@@ -184,7 +184,7 @@ checkoutFields.push(...captions('#retail-checkout ',[
 checkoutFields.push(field('total','Order total label','#retail-checkout .grand-total dt, #retail-checkout .retail-checkout-action-total > small','Total'));
 for (const [method, label, help, estimate] of [
   ['delivery','UK delivery','Royal Mail Tracked 48','Estimated delivery 2–3 working days from dispatch'],
-  ['collection','Collect in Norwich','Free café collection','Collect from your chosen location once it’s ready'],
+  ['collection','Collect in Norwich','Café collection','Collect from your chosen location once it’s ready'],
 ]) {
   const option = '#retail-checkout-form input[name="method"][value="'+method+'"] + span';
   checkoutFields.push(field(method+'-option',method+' · fulfilment option',option+' > strong',label),

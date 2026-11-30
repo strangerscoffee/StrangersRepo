@@ -40,7 +40,7 @@ export function deliveryServiceLabel(service) {
   return /^[a-z0-9]+(?:-[a-z0-9]+)+$/i.test(label) ? '' : label;
 }
 
-function trackingLink(order, status) {
+export function trackingLink(order, status) {
   const { carrier, number } = order.tracking ?? {};
   if (!['dispatched', 'completed'].includes(status) || order.method !== 'delivery' || carrier !== 'royal-mail' || typeof number !== 'string' || !/^[A-Z0-9]{8,30}$/i.test(number)) return '';
   return `https://www.royalmail.com/track-your-item#/tracking-results/${number.toUpperCase()}`;

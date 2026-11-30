@@ -22,6 +22,7 @@ const MAX_SESSION_SECONDS = 4 * 60 * 60;
 const PROOF = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
 const AUTH_ROUTE = /^\/consumer-auth\/(register|setup|login|forgot|reset|logout)$/;
 const ORDER_ROUTE = /^\/api\/retail\/orders(?:\/(SC-[A-F0-9]{8}))?$/;
+const GUEST_PDF_ROUTE = /^\/api\/retail\/orders\/(SC-[A-F0-9]{8})\/pdf$/;
 const ASSET = /^(?:\/_releases\/[0-9a-f]{20})?\/consumer-preview\/assets\/[a-z0-9][a-z0-9_.-]{0,110}\.(?:css|js|svg|webp|woff2|txt)$/i;
 const PAGES = new Set([
   "/", "/coffee/", "/checkout/", "/account/", "/location/", "/about/", "/brewguides/", "/contact/",
@@ -233,6 +234,12 @@ async function receiptPage(req: Request, env: Env, url: URL, reference: string, 
   if (!receipt) return retry();
   if (!pdf) return html(renderConsumerReceipt(receipt));
 
+  return receiptPdfResponse(env, url, receipt, headers, head).catch(() => retry());
+}
+
+async function receiptPdfResponse(
+  env: Env, url: URL, receipt: NonNullable<ReturnType<typeof consumerReceiptFromOrder>>, headers: Headers, head = false,
+): Promise<Response> {
   let bytes: Uint8Array | null = null;
   if (!head) {
     let logo: string | undefined;
@@ -242,15 +249,49 @@ async function receiptPage(req: Request, env: Env, url: URL, reference: string, 
         logo = decode(await readBytes(asset, 16 * 1024, "The receipt logo was too large."));
       } else await asset.body?.cancel();
     } catch { /* A missing logo does not prevent the receipt from being downloaded. */ }
-    try {
-      bytes = consumerReceiptPdf(receipt, logo);
-    } catch {
-      return retry();
-    }
+    bytes = consumerReceiptPdf(receipt, logo);
   }
   headers.set("content-type", "application/pdf");
-  headers.set("content-disposition", `attachment; filename="strangers-receipt-${reference}.pdf"`);
+  headers.set("content-disposition", `attachment; filename="strangers-receipt-${receipt.reference}.pdf"`);
   return new Response(bytes ? new Uint8Array(bytes).buffer : null, { headers });
+}
+
+async function guestReceiptPdf(req: Request, env: Env, url: URL, reference: string): Promise<Response> {
+  if (req.method !== "POST") return methodNotAllowed("POST");
+  const headers = new Headers({
+    "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-robots-tag": "noindex, nofollow",
+  });
+  const missing = () => json({ error: "order_not_found" }, 404, headers);
+  const retry = (status = 503) => json({ error: "receipt_unavailable" }, status, headers);
+  if (req.headers.get("origin") !== BRANDED_RETAIL_ORIGIN) return json({ error: "bad_origin" }, 403, headers);
+  if (!/^application\/json(?:\s*;|$)/i.test(req.headers.get("content-type") || "")) {
+    return json({ error: "unsupported_media_type" }, 415, headers);
+  }
+  if (url.search) return missing();
+  const bytes = await readBytes(req, 1024, "The receipt request was too large.");
+  let token: unknown;
+  try {
+    token = JSON.parse(decode(bytes))?.token;
+  } catch {
+    return missing();
+  }
+  if (!proof(token)) return missing();
+  try {
+    const response = await retailServiceRequest(env, "/consumer-orders-service/orders/" + reference, {
+      method: "POST", body: JSON.stringify({ token }), client: req.headers.get("cf-connecting-ip"),
+    });
+    const result = await serviceResult(response, 128 * 1024);
+    if (result?.status === 404) return missing();
+    if (result?.status === 429) {
+      if (result.retryAfter && /^\d{1,6}$/.test(result.retryAfter)) headers.set("retry-after", result.retryAfter);
+      return retry(429);
+    }
+    if (result?.status !== 200) return retry();
+    const receipt = consumerReceiptFromOrder(result.data.order, reference);
+    return receipt ? await receiptPdfResponse(env, url, receipt, headers) : retry();
+  } catch {
+    return retry();
+  }
 }
 
 async function availability(): Promise<Response> {
@@ -259,6 +300,22 @@ async function availability(): Promise<Response> {
   const unavailableIds = result.data.unavailable.filter((id): id is string =>
     typeof id === "string" && /^[a-z0-9][a-z0-9-]{0,99}$/.test(id)).slice(0, 100);
   return json({ unavailable: unavailableIds });
+}
+
+async function retailCollection(env: Env, url: URL): Promise<Response> {
+  const date = url.searchParams.get("date");
+  if (date !== null && !/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+    return json({ error: "invalid_collection_date", message: "Choose a valid collection date." }, 400);
+  }
+  try {
+    const query = date === null ? "" : "?" + new URLSearchParams({ date });
+    const response = await retailServiceRequest(env, "/consumer-bridge/collection" + query, { method: "GET" });
+    const result = await serviceResult(response, 4096);
+    if (result?.status === 200 || result?.status === 400) return json(result.data, result.status);
+  } catch {
+    // Display a retry action in checkout when the signed service cannot supply current opening hours.
+  }
+  return json({ error: "collection_unavailable", message: "Collection hours are temporarily unavailable. Please try again." }, 503);
 }
 
 async function retailWriteApi(req: Request, env: Env, path: string, maxBytes: number): Promise<Response> {
@@ -401,11 +458,14 @@ export async function handleBrandedRetail(req: Request, env: Env, url: URL, ctx?
   const receipt = receiptRoute.exec(path);
   if (receipt) return receiptPage(req, env, url, receipt[1], receipt[2] === "pdf");
   if (path === "/api/account" || path === "/api/account/orders") return accountApi(req, path);
+  const guestPdf = GUEST_PDF_ROUTE.exec(path)?.[1];
+  if (guestPdf) return guestReceiptPdf(req, env, url, guestPdf);
   const order = ORDER_ROUTE.exec(path);
   if (order) return retailWriteApi(req, env,
     "/consumer-orders-service/orders" + (order[1] ? "/" + order[1] : ""), order[1] ? 2048 : 24 * 1024);
   if (path === "/api/retail/support") return retailWriteApi(req, env, "/consumer-support-service/message", 12 * 1024);
   if (path === "/api/retail/products") return req.method === "GET" ? retailCatalogueResponse(env) : methodNotAllowed("GET");
+  if (path === "/api/retail/collection") return req.method === "GET" ? retailCollection(env, url) : methodNotAllowed("GET");
   const productPhoto = /^\/consumer-product-media\/([a-f0-9]{64})$/.exec(path)?.[1];
   if (productPhoto) return reading ? retailProductPhoto(env, productPhoto, false, req.method) : methodNotAllowed("GET, HEAD");
   if (path === "/signin") return reading ? redirect("/account/") : methodNotAllowed("GET, HEAD");

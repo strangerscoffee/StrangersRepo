@@ -5,7 +5,8 @@ import { getServerAccount, setupAccount } from './account.js';
 import { escapeHtml as html } from './html.js';
 import { availableTastingFlight, finderMarkup, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
 import { createStore, money, CART_KEY } from './store.js';
-import { grindLabel, sizeNames } from './checkout.js';
+import { fulfilmentMethod, grindLabel, sizeNames } from './checkout.js';
+import { coffeeFilterParams, coffeeSearchLength, matchingCoffees, readCoffeeFilters } from './coffee-filters.js';
 
 const store = createStore(products);
 const retailCheckout = document.querySelector('#retail-checkout');
@@ -21,9 +22,12 @@ const closeButton = document.querySelector('#close-dialog');
 const siteMenu = document.querySelector('#mobile-menu');
 const menuButton = document.querySelector('#menu-button');
 const search = document.querySelector('#search');
-const tasteFilter = document.querySelector('#shelf-taste');
+const stockFilter = document.querySelector('#shelf-stock');
+const tasteFilters = [...document.querySelectorAll('[data-filter]')];
+const clearFilters = document.querySelector('[data-shelf-clear]');
 const shortCafeNames = { pottergate: 'Pottergate', 'dove-street': 'Dove Street', 'all-saints-green': 'All Saints Green' };
-let filter = 'All';
+let filters;
+let shelfUrlTimer;
 let activeCafe = 'pottergate';
 let returnFocus;
 let menuCloseSequence = 0;
@@ -31,6 +35,7 @@ let dialogCloseSequence = 0;
 let productQty = 1;
 const finder = { brew: '', taste: '', caffeine: 'regular' };
 let refreshCheckoutCart;
+let cartMethod = 'delivery';
 let renderProductPage;
 let stockNotice;
 
@@ -42,24 +47,46 @@ function bagCount() {
 }
 
 function renderShelf() {
-  tasteFilter.value = filter;
-  const query = search.value.trim().toLocaleLowerCase('en-GB');
-  const coffees = document.querySelector('[data-full-catalogue]') ? products.filter(product => !product.category)
-    : products.filter(product => Number.isInteger(product.shelfOrder)).sort((a, b) => a.shelfOrder - b.shelfOrder);
-  const shown = coffees.filter(product =>
-    (filter === 'All' || product.profile === filter) &&
-    [product.name, product.country, product.region, ...product.notes].join(' ').toLocaleLowerCase('en-GB').includes(query),
-  );
-  document.querySelectorAll('[data-filter]').forEach(button => {
-    button.setAttribute('aria-pressed', String(button.dataset.filter === filter));
-  });
-  const grid = shelf;
+  for (const button of tasteFilters) button.setAttribute('aria-pressed', String(button.dataset.filter === filters.taste));
+  if (!availability.known) return;
+  const shown = matchingCoffees(products.filter(product => !product.category), filters);
+  const selectedFilters = coffeeFilterParams(filters);
+  clearFilters.hidden = !shown.length || !selectedFilters.size;
   if (!shown.length) {
-    grid.replaceChildren(document.querySelector('#empty-shelf').content.cloneNode(true));
+    shelf.replaceChildren(document.querySelector('#empty-shelf').content.cloneNode(true));
   } else {
-    grid.innerHTML = shelfProducts(shown, availability.known);
+    shelf.innerHTML = shelfProducts(shown, true, selectedFilters);
   }
   document.querySelector('#shelf-status').textContent = `${shown.length} ${shown.length === 1 ? 'coffee' : 'coffees'}`;
+}
+
+function saveShelfFilters() {
+  clearTimeout(shelfUrlTimer);
+  const url = new URL(location.href);
+  const selected = coffeeFilterParams(filters);
+  for (const key of ['taste', 'q', 'inStock']) {
+    if (selected.has(key)) url.searchParams.set(key, selected.get(key));
+    else url.searchParams.delete(key);
+  }
+  if (url.href !== location.href) history.replaceState(history.state, '', url);
+}
+
+function updateShelfFilters(changes) {
+  filters = { ...filters, ...changes };
+  renderShelf();
+  if (changes.query === undefined || !changes.query) saveShelfFilters();
+  else {
+    clearTimeout(shelfUrlTimer);
+    shelfUrlTimer = setTimeout(saveShelfFilters, 300);
+  }
+}
+
+function restoreShelfFilters() {
+  clearTimeout(shelfUrlTimer);
+  filters = readCoffeeFilters(new URLSearchParams(location.search));
+  search.value = filters.query;
+  stockFilter.checked = filters.inStock;
+  renderShelf();
 }
 
 function renderCafes() {
@@ -247,12 +274,12 @@ function showBag(opener, message) {
   }
   store.refresh();
   bagCount();
-  showPanel('bag', 'Your cart', cartView(store, Boolean(retailCheckout), message), opener);
+  showPanel('bag', 'Your cart', cartView(store, Boolean(retailCheckout), message, cartMethod), opener);
 }
 
 function updateBag(focusSelector) {
   const offset = body.scrollTop;
-  body.innerHTML = cartView(store, Boolean(retailCheckout));
+  body.innerHTML = cartView(store, Boolean(retailCheckout), undefined, cartMethod);
   body.scrollTop = offset;
   if (focusSelector === undefined) return;
   const nextFocus = (focusSelector && body.querySelector(focusSelector + ':not(:disabled)')) ?? body.querySelector('[data-checkout],[data-keep-shopping]') ?? closeButton;
@@ -299,11 +326,16 @@ dialog.addEventListener('click', event => { if (backdropPress && event.target ==
 document.addEventListener('keydown', event => {
   if (event.key === 'Escape' && !siteMenu.inert) menuOpen(false, true);
 });
-search?.addEventListener('input', renderShelf);
-tasteFilter?.addEventListener('change', () => {
-  filter = tasteFilter.value;
-  renderShelf();
-});
+if (shelf) {
+  search.maxLength = coffeeSearchLength;
+  restoreShelfFilters();
+  search.addEventListener('input', () => updateShelfFilters({ query: search.value }));
+  stockFilter.addEventListener('change', () => updateShelfFilters({ inStock: stockFilter.checked }));
+  shelf.addEventListener('click', event => {
+    if (event.target.closest('.product-open')) saveShelfFilters();
+  });
+  window.addEventListener('popstate', restoreShelfFilters);
+}
 
 document.addEventListener('click', event => {
   const control = event.target.closest('button,a');
@@ -311,13 +343,12 @@ document.addEventListener('click', event => {
   const action = control.dataset;
   if (action.find !== undefined) showFinder(control);
   else if (action.bag !== undefined) showBag(control);
-  else if (action.filter !== undefined) {
-    filter = action.filter;
-    renderShelf();
-  } else if (action.reset !== undefined) {
-    filter = 'All';
+  else if (shelf && action.filter !== undefined) {
+    updateShelfFilters({ taste: action.filter });
+  } else if (shelf && action.reset !== undefined) {
     search.value = '';
-    renderShelf();
+    stockFilter.checked = false;
+    updateShelfFilters({ taste: 'All', query: '', inStock: false });
     search.focus();
   } else if (action.cafe) {
     activeCafe = action.cafe;
@@ -360,6 +391,14 @@ document.addEventListener('click', event => {
 });
 
 body.addEventListener('change', event => {
+  if (event.target.name === 'cart-method') {
+    const selected = fulfilmentMethod(event.target.value);
+    if (!selected) return;
+    cartMethod = selected;
+    refreshCheckoutCart?.(selected);
+    updateBag('input[name="cart-method"]:checked');
+    return;
+  }
   const form = event.target.form;
   if (form?.id === 'product-form') updateProductPrice(form);
   if (form?.id === 'finder-form') updateFinderAnswers(form, finder);
@@ -437,7 +476,11 @@ const accountPage = document.querySelector('#account-page');
 const refreshAccount = accountPage ? setupAccount(accountPage, reorderAccountOrder) : null;
 if (retailCheckout) {
   void import('./checkout-page.js').then(({ setupRetailCheckout }) => {
-    refreshCheckoutCart = setupRetailCheckout(retailCheckout, { cafes, store, cartChanged: bagCount, getServerAccount, availability, refreshCatalogue: () => checkStock(true) });
+    refreshCheckoutCart = setupRetailCheckout(retailCheckout, {
+      cafes, store, cartChanged: bagCount, getServerAccount, availability,
+      onMethodChange(method) { cartMethod = method; },
+      refreshCatalogue: () => checkStock(true),
+    });
   }).catch(() => {
     retailCheckout.innerHTML = '<p role="alert">Checkout couldn’t load. <a href="/checkout/">Try again</a>.</p>';
   });
@@ -449,7 +492,8 @@ function syncCart() {
     const focused = document.activeElement;
     const { line, qty, remove } = focused.dataset;
     const target = line ? `[data-line="${CSS.escape(line)}"][data-qty="${qty}"]`
-      : remove ? `[data-remove="${CSS.escape(remove)}"]` : null;
+      : remove ? `[data-remove="${CSS.escape(remove)}"]`
+      : focused.name === 'cart-method' ? 'input[name="cart-method"]:checked' : null;
     updateBag(body.contains(focused) ? target : undefined);
   }
 }

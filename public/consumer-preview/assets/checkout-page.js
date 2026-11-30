@@ -1,7 +1,10 @@
 import { authChangeKey } from './account.js';
-import { clearOrderAttempt, loadRetailOrder, orderReferencePattern, orderTokenPattern, pendingOrderAttempt, placeRetailOrder, prepareOrderAttempt, trackingPath } from './beta-orders.js';
-import { detailsStage, emptyCheckoutMarkup, priceAction, processingMarkup, progress, receiptMarkup, reviewStage, summary } from './checkout.js';
+import { clearOrderAttempt, downloadGuestReceipt, guestReceiptPath, loadRetailOrder, orderReferencePattern, orderTokenPattern, pendingOrderAttempt, placeRetailOrder, prepareOrderAttempt, trackingPath } from './beta-orders.js';
+import { detailsStage, emptyCheckoutMarkup, fulfilmentEstimate, fulfilmentMethod, priceAction, processingMarkup, progress, reviewStage, summary } from './checkout.js';
 import { escapeHtml as html } from './html.js';
+import { guestReceiptMarkup, receiptMarkup } from './order-confirmation.js';
+import { money } from './store.js';
+import { createCollectionAvailability, paintCollectionPicker } from './collection.js';
 
 const draftKey = 'strangers-coffee-retail.checkout-return.v1';
 const contactFields = ['name', 'email', 'phone', 'address', 'town', 'postcode'];
@@ -37,7 +40,7 @@ function focusHeading(root) {
   if (heading.getBoundingClientRect().top < 0) heading.scrollIntoView({ block: 'nearest' });
 }
 
-export function setupRetailCheckout(root, { cafes, store, cartChanged, getServerAccount, availability, refreshCatalogue }) {
+export function setupRetailCheckout(root, { cafes, store, cartChanged, getServerAccount, availability, refreshCatalogue, onMethodChange = () => {} }) {
   root.addEventListener('error', event => {
     const image = event.target;
     if (image.matches('img') && image.getAttribute('src') !== '/consumer-preview/assets/mark.svg') image.src = '/consumer-preview/assets/mark.svg';
@@ -50,8 +53,13 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
   const resumed = returnDraft;
   const contact = Object.fromEntries(contactFields.map(name => [name, String(resumed?.contact?.[name] ?? '')]));
   const dirty = new Set(contactFields.filter(name => contact[name]));
-  let method = resumed?.method === 'collection' ? 'collection' : 'delivery';
+  const requestedMethod = fulfilmentMethod(new URLSearchParams(location.search).get('fulfilment'));
+  let method = fulfilmentMethod(resumed?.method) || requestedMethod || 'delivery';
+  if (requestedMethod && !resumed) dirty.add('method');
   let cafe = cafeById.has(resumed?.cafe) ? resumed.cafe : defaultCafe;
+  let collectionDate = resumed?.collectionDate ?? '';
+  let collectionSlot = null;
+  const collectionAvailability = createCollectionAvailability(updateDetails);
   let auth = document.body.hasAttribute('data-retail-signed-in') || previous && previous.identity !== 'guest' ? 'loading' : 'guest';
   let accountIdentity;
   let receiptIdentity;
@@ -73,13 +81,17 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     if (!form) return;
     for (const name of contactFields) contact[name] = form.elements[name].value.trim();
     method = form.elements.method.value;
-    cafe = form.elements.cafe.value;
+    cafe = form.elements.cafe.value || cafe;
+    collectionDate = form.elements.collectionDate.value;
   }
 
   function paintSummary(lines, pricing, kind, unready = false) {
     const slot = root.querySelector('[data-checkout-summary]');
     if (!slot) return;
-    slot.innerHTML = summary(lines, pricing, method, priceAction(kind, pricing, unready));
+    slot.innerHTML = summary(lines, pricing, method, priceAction(kind, pricing, unready), {
+      showEstimate: kind !== 'details',
+      showProgress: kind === 'details',
+    });
     const toggle = slot.querySelector('[data-toggle-summary]');
     if (summaryOpen) {
       toggle.setAttribute('aria-expanded', 'true');
@@ -123,10 +135,11 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     const collection = root.querySelector('#retail-checkout-collection');
     address.hidden = address.disabled = collect;
     collection.hidden = collection.disabled = !collect;
-    const collectionAddress = root.querySelector('[data-collection-address]');
-    collectionAddress.textContent = cafeById.get(cafe)?.address ?? '';
-    collectionAddress.id = 'retail-collection-address';
-    form.elements.cafe.setAttribute('aria-describedby', collectionAddress.id);
+    collectionSlot = null;
+    if (!collect) return;
+    const schedule = collectionAvailability.load(collectionDate);
+    if (!collectionDate && schedule.date) form.elements.collectionDate.value = collectionDate = schedule.date;
+    collectionSlot = paintCollectionPicker(form, cafeById.get(cafe), schedule);
   }
 
   function updateDetails() {
@@ -143,10 +156,18 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     }
     collectForm(form);
     updateFulfilment(form);
+    const estimate = form.querySelector('.fulfilment-estimate');
+    if (estimate.dataset.method !== method) {
+      estimate.dataset.method = method;
+      estimate.textContent = fulfilmentEstimate(method);
+    }
+    const deliveryCharge = store.totals('delivery').shipping;
+    form.querySelector('[data-fulfilment-rate="delivery"]').textContent = deliveryCharge ? money(deliveryCharge) : 'Free';
+    onMethodChange(method);
     const unavailable = lines.some(line => line.product.available === false);
     const notice = root.querySelector('[data-cart-message]');
     notice.hidden = !unavailable;
-    paintSummary(lines, store.totals(method), 'details', !availability.known || unavailable);
+    paintSummary(lines, store.totals(method), 'details', !availability.known || unavailable || method === 'collection' && !collectionSlot);
   }
 
   function renderDetails(focus = false, failure = '') {
@@ -159,7 +180,9 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
       if (focus) focusHeading(root);
       return;
     }
-    root.innerHTML = detailsStage({ cafes, method, cafe, contact, signedIn: auth !== 'guest' }, failure || store.notice);
+    root.innerHTML = detailsStage({
+      cafes, method, cafe, collectionDate, contact, signedIn: auth !== 'guest', deliveryCharge: store.totals('delivery').shipping,
+    }, failure || store.notice);
     updateProfileHint();
     updateDetails();
     if (focus) focusHeading(root);
@@ -171,6 +194,23 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     reviewed = null;
     method = 'delivery';
     cafe = defaultCafe;
+    collectionDate = '';
+  }
+
+  function refreshCart(requested) {
+    const selected = fulfilmentMethod(requested);
+    if (selected && method !== selected && (phase === 'details' || phase === 'review')) {
+      method = selected;
+      dirty.add('method');
+      reviewed = null;
+      const form = formNow();
+      if (!form) {
+        renderDetails();
+        return;
+      }
+      form.elements.method.value = selected;
+    }
+    updateDetails();
   }
 
   function renderSessionGate(message) {
@@ -185,9 +225,9 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
 
   function renderReview() {
     phase = 'review';
-    const { payload, lines, pricing } = reviewed;
+    const { payload, lines, pricing, collection } = reviewed;
     const selectCafe = payload.method === 'collection' ? cafeById.get(payload.cafe) : null;
-    root.innerHTML = reviewStage({ contact: payload.contact, method: payload.method, cafe: selectCafe });
+    root.innerHTML = reviewStage({ contact: payload.contact, method: payload.method, cafe: selectCafe, collection });
     paintSummary(lines, pricing, 'review');
     focusHeading(root);
   }
@@ -205,9 +245,20 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
 
   function renderReceipt(confirmed, focus = false) {
     phase = 'receipt';
-    header.textContent = confirmed ? 'Order confirmation' : 'Track your order';
-    const link = new URL(trackingPath(receipt.reference, trackingToken), window.location.origin).href;
-    root.innerHTML = receiptMarkup(receipt, { confirmed, trackingLink: link, guest: Boolean(trackingToken) });
+    const orderPath = trackingPath(receipt.reference, trackingToken);
+    const guestReceiptLink = guestReceiptPath(receipt.reference, trackingToken);
+    if (requestedReceipt && guestReceiptLink) {
+      header.textContent = 'Your receipt';
+      root.innerHTML = guestReceiptMarkup(receipt, orderPath);
+    } else {
+      header.textContent = confirmed ? 'Order confirmation' : 'Track your order';
+      root.innerHTML = receiptMarkup(receipt, {
+        confirmed,
+        trackingLink: trackingToken ? new URL(orderPath, window.location.origin).href : '',
+        guestReceiptLink,
+        guest: !receiptIdentity,
+      });
+    }
     if (focus) focusHeading(root);
   }
 
@@ -216,9 +267,12 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     phase = 'tracking';
     root.hidden = false;
     header.textContent = 'Track your order';
+    const reference = receiptReference || requestedOrder;
+    const guest = trackingToken || requestedToken;
+    const help = guest && reference ? '/contact/?' + new URLSearchParams({ order: reference }) : '';
     root.innerHTML = `<div class="retail-checkout-message"><h2 tabindex="-1">Order unavailable</h2><p>${html(message)}</p>
       <div class="retail-checkout-receipt-actions"><button type="button" class="button" data-retry-retail-tracking>Try again</button>
-      <a class="button outline" href="/account/#orders">My account</a></div></div>`;
+      ${help ? `<a class="button outline" href="${html(help)}">Get order help</a>` : '<a class="button outline" href="/account/#orders">My account</a>'}</div></div>`;
     focusHeading(root);
   }
 
@@ -237,11 +291,12 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
       receiptIdentity = identity?.email;
       trackingToken = token;
       renderReceipt(false, !refreshing);
-      if (refreshing) root.querySelector('[data-track-feedback]').textContent = 'Order status refreshed.';
+      const feedback = root.querySelector('[data-track-feedback]');
+      if (refreshing && feedback) feedback.textContent = 'Order status refreshed.';
     } catch (error) {
       if (!current()) return;
       renderTrackingFailure([401, 403, 404, 409].includes(error.status)
-        ? 'We couldn’t open this order. Check your tracking link or open it from My account.'
+        ? token ? 'This private order link is invalid or has expired.' : 'We couldn’t open this order. Check your order link or open it from My account.'
         : 'We couldn’t load this order right now. Try again.');
     }
   }
@@ -302,6 +357,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
       }
       if ([400, 409, 422].includes(error.status) && error.code !== 'idempotency_conflict') {
         clearOrderAttempt();
+        if (['collection_changed', 'invalid_collection_date'].includes(error.code)) collectionAvailability.reset();
         await refreshCatalogue();
         store.refresh();
         cartChanged();
@@ -318,7 +374,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
   root.addEventListener('change', event => {
     if (phase !== 'details' || !event.target.form) return;
     dirty.add(event.target.name);
-    if (['method', 'cafe'].includes(event.target.name)) updateDetails();
+    if (['method', 'cafe', 'collectionDate'].includes(event.target.name)) updateDetails();
   });
   root.addEventListener('input', event => {
     if (phase === 'details' && event.target.form) dirty.add(event.target.name);
@@ -330,6 +386,10 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     event.preventDefault();
     if (auth !== 'ready' && auth !== 'guest') return;
     collectForm(form);
+    if (method === 'collection') {
+      updateFulfilment(form);
+      if (!collectionSlot || !collectionDate) return;
+    }
     for (const name of contactFields) form.elements[name].value = contact[name];
     if (!form.reportValidity()) return;
     if (method === 'delivery') {
@@ -346,9 +406,11 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
       lines,
       identity: auth === 'guest' ? 'guest' : accountIdentity,
       pricing: store.totals(method),
+      collection: collectionSlot ? { ...collectionSlot, date: collectionDate } : null,
       payload: {
         method,
         cafe: method === 'collection' ? cafe : null,
+        ...(method === 'collection' && { collectionDate, collectionVersion: collectionSlot.version }),
         deliveryService: method === 'delivery' ? 'royal-mail-tracked-48' : null,
         contact: { ...contact, ...(method === 'collection' ? { address: '', town: '', postcode: '' } : {}) },
         lines: lineSelections(lines),
@@ -366,7 +428,11 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     }
     if (control.hasAttribute('data-checkout-signin')) {
       collectForm(formNow());
-      saveReturnDraft({ contact, method, cafe });
+      saveReturnDraft({ contact, method, cafe, collectionDate });
+    }
+    if (control.hasAttribute('data-retry-collection')) {
+      collectionAvailability.reset();
+      updateDetails();
     }
     if (control.hasAttribute('data-checkout-sample')) {
       const form = formNow();
@@ -412,13 +478,38 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     if (control.hasAttribute('data-copy-tracking')) {
       const fallback = root.querySelector('[data-tracking-fallback]');
       const input = fallback.querySelector('input');
+      const feedback = root.querySelector('[data-tracking-copied]');
       try {
         await navigator.clipboard.writeText(input.value);
-        root.querySelector('[data-tracking-copied]').textContent = 'Tracking link copied.';
+        feedback.textContent = 'Private order link copied.';
       } catch {
         fallback.hidden = false;
         input.focus();
         input.select();
+      }
+    }
+    if (control.hasAttribute('data-download-guest-receipt') && receiptReference && trackingToken) {
+      const feedback = root.querySelector('[data-guest-pdf-feedback]');
+      const reference = receiptReference;
+      control.disabled = true;
+      feedback.hidden = false;
+      feedback.textContent = 'Preparing your PDF…';
+      try {
+        const pdf = await downloadGuestReceipt(reference, trackingToken);
+        if (!control.isConnected || root.hidden) return;
+        const url = URL.createObjectURL(pdf);
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = 'strangers-receipt-' + reference + '.pdf';
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 30_000);
+        feedback.hidden = true;
+      } catch (error) {
+        feedback.textContent = error.name === 'Error' ? error.message : 'Your PDF couldn’t be downloaded. Try again.';
+      } finally {
+        control.disabled = false;
       }
     }
   });
@@ -427,6 +518,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
   const requestedOrder = url.searchParams.get('order');
   const token = url.hash.slice(1);
   const requestedToken = orderTokenPattern.test(token) ? token : '';
+  const requestedReceipt = url.searchParams.get('receipt') === '1';
 
   function suspendSession() {
     if (auth === 'guest') return;
@@ -491,9 +583,9 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     if (phase !== 'details' || changed) renderDetails(false, changed ? 'Your account changed. Review your new checkout details.' : '');
     const profile = { ...account.profile, email };
     const form = formNow();
-    if (form && (!resumed || changed) && !dirty.has('method') && !dirty.has('cafe')) {
-      form.elements.method.value = method = profile.method === 'collection' ? 'collection' : 'delivery';
-      form.elements.cafe.value = cafe = cafeById.has(profile.cafe) ? profile.cafe : defaultCafe;
+    if (form && (!resumed || changed)) {
+      if (!dirty.has('method')) form.elements.method.value = method = profile.method === 'collection' ? 'collection' : 'delivery';
+      if (!dirty.has('cafe')) form.elements.cafe.value = cafe = cafeById.has(profile.cafe) ? profile.cafe : defaultCafe;
     }
     rememberContact(profile);
     updateDetails();
@@ -507,7 +599,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
   if (requestedOrder && !orderReferencePattern.test(requestedOrder)) {
     header.textContent = 'Track your order';
     root.innerHTML = '<div class="retail-checkout-message"><h2 tabindex="-1">Invalid tracking link</h2><p>Check the link or open your order from My account.</p><a class="button" href="/account/#orders">My account</a></div>';
-    return updateDetails;
+    return refreshCart;
   }
 
   if (requestedOrder && requestedToken) {
@@ -527,8 +619,19 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     root.innerHTML = '<p role="status">Checking your checkout session…</p>';
     void verifySession();
   }
-  window.addEventListener('pagehide', suspendSession);
-  window.addEventListener('pageshow', event => { if (event.persisted) resumeSession(); });
+  window.addEventListener('pagehide', () => {
+    if (auth === 'guest' && trackingToken && receiptReference) {
+      root.hidden = true;
+      root.replaceChildren();
+      receipt = null;
+      ++trackingSequence;
+    } else suspendSession();
+  });
+  window.addEventListener('pageshow', event => {
+    if (!event.persisted) return;
+    if (auth === 'guest' && trackingToken && receiptReference) void loadReceipt(receiptReference, trackingToken);
+    else resumeSession();
+  });
   window.addEventListener('blur', suspendSession);
   window.addEventListener('focus', resumeSession);
   window.addEventListener('popstate', resumeSession);
@@ -541,5 +644,5 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, getServer
     if (document.hidden) suspendSession();
     else resumeSession();
   });
-  return updateDetails;
+  return refreshCart;
 }
