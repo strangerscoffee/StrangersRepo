@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { readFile } from 'node:fs/promises';
 import { products } from '../public/consumer-preview/assets/products.js';
 import { createRequire } from 'node:module';
 import { after, before, test } from 'node:test';
@@ -264,6 +265,60 @@ const checkoutOrder = {
   lines: [],
   pricing: { subtotal: 1050, shipping: 300, total: 1350 },
 };
+
+test('account receipt preparation can only download an order from the current session', { timeout: 60000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 320, height: 680 } });
+  const cssStarted = Promise.withResolvers();
+  const resumeCss = Promise.withResolvers();
+  try {
+    const line = { id: 'house-blend', size: '250g', grind: 'Whole bean', qty: 2, unitPrice: 525, product: { name: 'House & guest <blend>' } };
+    const order = { ...checkoutOrder, createdAt: '2026-11-28T13:00:00Z', deliveryService: 'royal-mail-tracked-48', lines: [line] };
+    let active = { ...aliceCheckout, orders: [order] };
+    await context.route('**/api/account', route => route.fulfill({ json: active }));
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    await context.route('**/receipt.css', async route => {
+      cssStarted.resolve();
+      await resumeCss.promise;
+      await route.continue();
+    });
+    const page = await context.newPage();
+    const downloads = [];
+    page.on('download', file => downloads.push(file.suggestedFilename()));
+    await page.goto(server.base + '/account/');
+    await cssStarted.promise;
+    await page.getByText('Order details', { exact: true }).click();
+    await page.getByRole('button', { name: 'Download receipt ' + order.reference }).click();
+    await page.getByText('Preparing your receipt…').waitFor();
+
+    const nextOrder = { ...order, reference: 'SC-FEDCBA98', paymentMode: 'test' };
+    active = { identity: { email: 'bob@example.test' }, profileSession: 'b'.repeat(64), profile: { name: 'Bob' }, orders: [nextOrder] };
+    await page.evaluate(() => window.dispatchEvent(new StorageEvent('storage', { key: 'strangers-retail.account-changed' })));
+    await page.getByRole('heading', { name: 'Welcome back, Bob.' }).waitFor();
+    await page.getByText('Order details', { exact: true }).click();
+    const download = page.waitForEvent('download');
+    await page.getByRole('button', { name: 'Download receipt ' + nextOrder.reference }).click();
+    resumeCss.resolve();
+    const file = await download;
+    assert.deepEqual(downloads, ['strangers-receipt-SC-FEDCBA98.html']);
+
+    const contents = await readFile(await file.path(), 'utf8');
+    assert.ok(!contents.includes(order.reference) && !contents.includes('alice@example.test'));
+    const receipt = await context.newPage();
+    await context.setOffline(true);
+    await receipt.setContent(contents);
+    await receipt.evaluate(() => document.fonts.ready);
+    assert.equal(await receipt.getByRole('heading', { level: 1 }).textContent(), 'Order receipt');
+    assert.equal(await receipt.locator('.brand img').evaluate(image => image.src.startsWith('data:image/svg+xml;') && image.naturalWidth > 0), true);
+    assert.equal(await receipt.locator('tbody th strong').textContent(), line.product.name);
+    assert.equal(await receipt.getByText('Royal Mail Tracked 48', { exact: true }).count(), 1);
+    assert.equal(await receipt.locator('.total dd').textContent(), '£13.50');
+    assert.equal(await receipt.locator('.test-note').textContent(), 'No payment was taken for this test order.');
+    assert.equal(await receipt.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+  } finally {
+    resumeCss.resolve();
+    await context.close();
+  }
+});
 
 test('signed receipt conceals private information on lifecycle restore and removes it when access is lost', { timeout: 60000 }, async () => {
   const context = await browser.newContext();
