@@ -49,7 +49,7 @@ function sharedFields() {
     link('announcement-link', 'Announcement · link', '.notice > a', '/shipping/'),
     ...photo('header-logo', 'Header logo', '.site-header .brand img', 'asset:mark.svg', 'Strangers Coffee Company'),
     ...photo('footer-logo', 'Footer logo', '.footer-brand img', 'asset:mark.svg', 'Strangers Coffee Company'),
-    field('account-label', 'My account link', '.mobile-links > a:nth-of-type(5)', 'My account'),
+    field('account-label', 'My account link', '.mobile-links > a[data-menu-link="account"]', 'My account'),
     field('menu-label', 'Mobile menu accessible label', '.site-header .menu-button .sr-only', 'Menu'),
     field('footer-name', 'Footer brand line', '.footer-identity-copy p', 'Roasted in Norwich.'),
     field('explore', 'Explore navigation heading', '#footer-explore', 'Explore'),
@@ -57,15 +57,16 @@ function sharedFields() {
     field('bag-label', 'Cart button', '.site-header .bag-label', 'Cart'),
     field('find-label', 'Coffee finder button', '.site-header [data-find]', 'Find my coffee'),
   ];
-  // Position selectors remain stable if an editor changes a link's destination.
+  // The desktop and mobile headers share editor fields even when their link order differs.
   const groups = [
-    ['header', '.site-header :is(.desktop-nav,.mobile-links)', [['shop','Online shop','/coffee/'],['locations','Locations','/location/'],['about','About','/about/'],['guides','Brew guides','/brewguides/']]],
+    ['header', '.site-header', [['shop','Online shop','/coffee/'],['locations','Locations','/location/'],['about','About','/about/'],['guides','Brew guides','/brewguides/']]],
     ['explore', '.site-footer nav[aria-labelledby="footer-explore"]', [['shop','Online shop','/coffee/'],['locations','Locations','/location/'],['about','About','/about/'],['guides','Brew guides','/brewguides/']]],
     ['care', '.site-footer nav[aria-labelledby="footer-care"]', [['contact','Contact','/contact/'],['shipping','Shipping & returns','/shipping/'],['privacy','Privacy policy','/privacy-policy/'],['terms','Terms & conditions','/terms-conditions/']]],
   ];
   for (const [area, parent, items] of groups) {
     items.forEach(([key, label, url], index) => {
-      const selector = parent + ' > a:nth-of-type(' + (index + 1) + ')';
+      const selector = area === 'header' ? parent + ' a[data-menu-link="' + key + '"]'
+        : parent + ' > a:nth-of-type(' + (index + 1) + ')';
       fields.push(field(area + '-' + key, area + ' · ' + label, selector, label),
         link(area + '-' + key + '-link', area + ' · ' + label + ' destination', selector, url));
     });

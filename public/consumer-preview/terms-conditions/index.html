@@ -2,7 +2,8 @@
 <html lang="en-GB">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#103d2e" media="(pointer: coarse)">
 <meta name="theme-color" content="#f7f3e9">
 <meta name="robots" content="noindex, nofollow">
 <title>Terms &amp; conditions | Strangers Coffee</title>
@@ -18,11 +19,12 @@
 </head>
 <body>
 <a class="skip" href="#main">Skip to content</a>
+<div class="storefront-header">
 <div class="notice"><a href="/shipping/">Free shipping on orders over £45</a></div>
 <header class="site-header">
   <div class="container nav-inner">
     <a class="brand" href="/" aria-label="Strangers Coffee home"><img src="/consumer-preview/assets/mark.svg" width="53" height="51" alt="Strangers Coffee Company"></a>
-    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
+    <nav class="desktop-nav" aria-label="Main navigation"><a href="/coffee/" data-menu-link="shop">Online shop</a><a href="/location/" data-menu-link="locations">Locations</a><a href="/about/" data-menu-link="about">About</a><a href="/brewguides/" data-menu-link="guides">Brew guides</a><button class="text-button" type="button" data-find>Find my coffee</button></nav>
     <div class="header-actions">
       <a class="account-link" href="/account/" aria-label="My account">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="7.5" r="3.5"/><path d="M5 21v-1.4a7 7 0 0 1 14 0V21"/></svg>
@@ -37,9 +39,17 @@
     </div>
   </div>
   <nav id="mobile-menu" class="mobile-menu" aria-label="Mobile navigation" inert hidden>
-    <div class="container mobile-links"><a href="/coffee/">Online shop</a><a href="/location/">Locations</a><a href="/about/">About</a><a href="/brewguides/">Brew guides</a><a href="/account/">My account</a><button class="text-button" type="button" data-find>Find my coffee</button></div>
+    <div class="container mobile-links">
+      <a href="/coffee/" data-menu-link="shop">Online shop</a>
+      <button class="text-button" type="button" data-find>Find my coffee</button>
+      <a href="/location/" data-menu-link="locations">Locations</a>
+      <a href="/brewguides/" data-menu-link="guides">Brew guides</a>
+      <a href="/about/" data-menu-link="about">About</a>
+      <a href="/account/" data-menu-link="account">My account</a>
+    </div>
   </nav>
 </header>
+</div>
 <main id="main">
 <div class="container support-page support-policy support-policy--terms-conditions">
     <header class="support-heading support-policy-heading">
