@@ -440,6 +440,57 @@ const checkoutOrder = {
   pricing: { subtotal: 1050, shipping: 300, total: 1350 },
 };
 
+test('order history keeps status badges and prices on one line on narrow phones', async () => {
+  const context = await browser.newContext({
+    viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true, reducedMotion: 'reduce',
+  });
+  try {
+    const baseOrder = { ...checkoutOrder, createdAt: '2026-11-28T13:00:00Z', paymentMode: 'test',
+      pricing: { subtotal: 5000, shipping: 0, total: 5000 } };
+    const orders = [baseOrder,
+      { ...baseOrder, reference: 'SC-00000001', status: 'cancelled' },
+      { ...baseOrder, reference: 'SC-00000002', status: 'dispatched', tracking: { carrier: 'royal-mail', number: 'AB123456789GB' } },
+      { ...baseOrder, reference: 'SC-00000003', status: 'ready', method: 'collection' },
+    ];
+    await context.route('**/api/account', route => route.fulfill({ json: { ...aliceCheckout, orders } }));
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    const page = await context.newPage();
+    await page.goto(server.base + '/account/');
+    const history = page.getByRole('region', { name: 'Order history' });
+    await history.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+
+    for (const width of [320, 393]) {
+      await page.setViewportSize({ width, height: 740 });
+      for (const label of ['Cancelled', 'On its way', 'Ready to collect']) {
+        const badge = history.getByText(label, { exact: true });
+        assert.deepEqual(await badge.evaluate(node => {
+          const row = node.closest('summary');
+          const copy = row.querySelector('.account-order-copy').getBoundingClientRect();
+          const chevron = row.querySelector('.account-order-chevron').getBoundingClientRect();
+          const badge = node.getBoundingClientRect();
+          const lines = document.createRange();
+          lines.selectNodeContents(node);
+          return {
+            lineCount: lines.getClientRects().length,
+            textWrap: getComputedStyle(node).whiteSpace,
+            fits: copy.right <= badge.left && badge.right <= chevron.left && document.documentElement.scrollWidth <= innerWidth,
+          };
+        }), { lineCount: 1, textWrap: 'nowrap', fits: true });
+      }
+    }
+
+    const dispatched = history.locator('[data-order-reference="SC-00000002"]');
+    const summary = dispatched.locator('summary').first();
+    assert.match(await summary.textContent(), /28 Nov 2026 · UK delivery · Test order/);
+    assert.match(await summary.textContent(), /£50\.00/);
+    await summary.press('Enter');
+    const tracking = dispatched.getByRole('link', { name: /^Track parcel/ });
+    await tracking.waitFor();
+    assert.equal(await tracking.getAttribute('href'), 'https://www.royalmail.com/track-your-item#/tracking-results/AB123456789GB');
+  } finally { await context.close(); }
+});
+
 test('a hosted receipt opens from account history and restores the receipt link after sign-in', { timeout: 60000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 393, height: 785 } });
   try {
