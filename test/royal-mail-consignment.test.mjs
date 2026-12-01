@@ -24,14 +24,23 @@ test("Parcelforce books a box plan as one consignment and dispatches once every 
     stdin: { resolveDir: root, contents: `
       import app from "./src/index.ts";
       import { completeScannedRoyalMailOrder } from "./src/wholesale/carrierDispatch.ts";
-      import { refreshDeliveryScans } from "./src/wholesale/deliveryAttention.ts";
+      import { refreshRoyalMailPublicTracking } from "./src/wholesale/publicTrackingMonitor.ts";
       import { recoverRoyalMailBookings } from "./src/royalMailRecovery.ts";
       export { LiveHub } from "./src/index.ts";
       export default { ...app, async fetch(request, env, ctx) {
         const endpoint = new URL(request.url);
+        env = { ...env, ROYAL_MAIL_BROWSER: {} };
         if (endpoint.hostname === "scans.fixture") {
           if (endpoint.pathname === "/recover") { await recoverRoyalMailBookings(env); return Response.json(true); }
-          if (endpoint.pathname === "/poll") { await refreshDeliveryScans(env); return Response.json(true); }
+          if (endpoint.pathname === "/poll") {
+            const checked = [];
+            const at = Number(endpoint.searchParams.get("at"));
+            await refreshRoyalMailPublicTracking(env, at, async (_, number) => {
+              checked.push(number);
+              return {kind: "observed", status: "awaiting"};
+            }, at, async () => {});
+            return Response.json(checked);
+          }
           return Response.json(await completeScannedRoyalMailOrder(env, endpoint.pathname.slice(1)));
         }
         return app.fetch(request, env, ctx);
@@ -44,7 +53,6 @@ test("Parcelforce books a box plan as one consignment and dispatches once every 
   let downloadedLabels = 0;
   let beforePdf;
   let carrierReads = 0;
-  const trackedNumbers = [];
   let nextProviderId = 700;
   const worker = new Miniflare({ host: "127.0.0.1", port: 0, telemetry: { enabled: false }, cf: false, workers: [{
     config: {
@@ -61,19 +69,12 @@ test("Parcelforce books a box plan as one consignment and dispatches once every 
         COOKIE_DOMAIN: binding("staffstrangerscoffee.com"), RESEND_API_KEY: binding("fixture-email"),
         WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY: binding("fixture-click-drop"),
         WHOLESALE_ROYAL_MAIL_SERVICE_CODE: binding("NDA"),
-        WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID: binding("fixture-tracking-id"),
-        WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET: binding("fixture-tracking-secret"),
-        WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED: binding("yes"),
+        WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: binding("yes"),
       },
     },
     dev: { outboundService: { type: "fetcher", handler: async request => {
       const url = new URL(request.url);
       if (url.host === "api.resend.com") return RuntimeResponse.json({ id: "email" });
-      if (url.host === "api.royalmail.net") {
-        const numbers = url.searchParams.get("mailPieceId").split(",");
-        trackedNumbers.push(...numbers);
-        return RuntimeResponse.json({ mailPieces: numbers.map(mailPieceId => ({ status: "404", mailPieceId })) });
-      }
       assert.equal(url.host, "api.parcel.royalmail.com");
       if (request.method === "POST") {
         const { items: [item] } = await request.json();
@@ -358,9 +359,21 @@ test("Parcelforce books a box plan as one consignment and dispatches once every 
     assert.deepEqual(children.map(box => [box.state, box.consignment_of, box.review_required]),
       [["labelled", parent, 0], ["labelled", parent, 0]]);
     assert.notEqual(children[0].operation, "unsent-box", "replace a definitively unsent reservation with the purchased box");
-    await runJob("poll");
-    assert.ok(records.get(parent).packages.every(parcel => trackedNumbers.includes(parcel.trackingNumber)),
-      "tracking runs for both recovered boxes without a visit to the shipping screen");
+    const expected = records.get(parent).packages.map(parcel => parcel.trackingNumber);
+    const poll = async at => {
+      const reply = await worker.dispatchFetch("https://scans.fixture/poll?at=" + at);
+      assert.equal(reply.status, 200, await reply.clone().text());
+      return reply.json();
+    };
+    const at = Date.now();
+    const initial = await poll(at);
+    assert.ok(expected.every(number => !initial.includes(number)), "undownloaded labels do not enter the public tracker");
+    assert.equal((await call(boxes + "/all/label")).status, 200);
+    const checked = new Set();
+    for (let tick = 1; tick <= 4 && expected.some(number => !checked.has(number)); tick++) {
+      for (const number of await poll(at + tick * 15 * 60_000)) checked.add(number);
+    }
+    assert.ok(expected.every(number => checked.has(number)), "the scheduled monitor checks each recovered box by its own label");
 
     // A parent saved by an older Worker may already have some missing mirrors.
     await db.prepare("DELETE FROM wholesale_royal_mail_shipments WHERE order_id=?").bind(pending + "-B2").run();

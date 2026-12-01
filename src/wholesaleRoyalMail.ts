@@ -1,12 +1,12 @@
 import { audit } from "./audit";
-import { refreshRoyalMailParcelScan } from "./wholesale/deliveryAttention";
-import { readRoyalMailDispatchView } from "./wholesale/royalMailDispatchView";
+import { requestPublicTrackingCheck } from "./wholesale/publicTrackingMonitor";
+import { publicTrackingEnabled, readRoyalMailDispatchView } from "./wholesale/royalMailDispatchView";
 import { packingBasis, packingView } from "./royalMailBoxContents";
 import { bookingPlanGuard, boxPlanConflict, changeRoyalMailBoxPlan, checkBoxReview, consignmentBox, parcelValue, readRoyalMailBoxPlan, royalMailBoxes, shippingAccessGuard, type RoyalMailBoxPlan } from "./royalMailBoxes";
 import { BILLING_REVISION_GUARD, prepareRoyalMailBooking } from "./royalMailBookingDetails";
 import { isWholesaleDelivery } from "../public/wholesale/shipping.js";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
-import { checkRoyalMailParcelService, createRoyalMailOrder, fetchRoyalMailLabel, findRoyalMailOrder, findRoyalMailOrderById, RoyalMailError, royalMailTrackingNumber, royalMailTrackingV2Number } from "./royalMail";
+import { checkRoyalMailParcelService, createRoyalMailOrder, fetchRoyalMailLabel, findRoyalMailOrder, findRoyalMailOrderById, RoyalMailError, royalMailTrackingNumber } from "./royalMail";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "./royalMailAppSettings";
 import { isCustomerRoyalMailService, ROYAL_MAIL_CUSTOMER_SERVICES, serviceForCustomer } from "./royalMailServices";
 import { boxBookingModeGuard, consignmentReference, consignmentService, readRoyalMailBoxBooking, settingsForBoxBooking, syncConsignment, syncConsignmentStatement } from "./royalMailConsignment";
@@ -91,7 +91,7 @@ const BOOKING_ALLOWED = "EXISTS (SELECT 1 FROM wholesale_royal_mail_settings WHE
 const CUSTOMER_SERVICE_CODES = ROYAL_MAIL_CUSTOMER_SERVICES.map(service => service.code);
 const CUSTOMER_SERVICE_GUARD = ` AND (SELECT CASE WHEN json_extract(data,'$.royalMailService') IN (${CUSTOMER_SERVICE_CODES.map(() => "?").join(",")})
   THEN json_extract(data,'$.royalMailService') END FROM wholesale_preview WHERE kind='customer' AND id=?) IS ?`;
-export const ROYAL_MAIL_ORDER_ROUTE = /^orders\/(WS-[A-F0-9]{32})\/shipping(?:\/(label|refresh|verify|location|preflight|service-check|reference-check|link-order|boxes(?:\/(?:[1-9][0-9]?|all)(?:\/(?:book|refresh|label|verify|link-order|preflight|service-check))?)?))?$/;
+export const ROYAL_MAIL_ORDER_ROUTE = /^orders\/(WS-[A-F0-9]{32})\/shipping(?:\/(label|refresh|refresh-tracking|verify|location|preflight|service-check|reference-check|link-order|boxes(?:\/(?:[1-9][0-9]?|all)(?:\/(?:book|refresh|refresh-tracking|label|verify|link-order|preflight|service-check))?)?))?$/;
 
 function checkedPackedWeight(value: unknown, coffeeGrams: number) {
   if (typeof value !== "number" || !Number.isInteger(value) || !Number.isSafeInteger(coffeeGrams) || value < Math.max(1, coffeeGrams) || value > 30_000) {
@@ -259,7 +259,7 @@ export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, l
       ${fromQueue ? "AND label_downloaded_at IS NOT NULL" : ""})`,
     args: [order.id, row.operation, row.provider_id, row.tracking_number, row.weight_grams, row.destination_address, row.destination_postcode],
   };
-  if (!carrierScan && !manual && royalMailTrackingV2Number(row.tracking_number)) throw awaitingRoyalMailScan();
+  if (!carrierScan && !manual && royalMailTrackingNumber(row.tracking_number)) throw awaitingRoyalMailScan();
   const destination = row.requested_at && row.destination_address && row.destination_postcode
     ? { address: row.destination_address, postcode: row.destination_postcode } : undefined;
   return { trackingUrl: canonical || "", guard: combine(guard), destination, staffRoyalMail };
@@ -318,7 +318,7 @@ async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMai
         plan.fingerprint,first.destination_address,first.destination_postcode],
     };
   }
-  if (!carrierScan && !manual && numbers.some(number => royalMailTrackingV2Number(number))) throw awaitingRoyalMailScan();
+  if (!carrierScan && !manual && numbers.some(number => royalMailTrackingNumber(number))) throw awaitingRoyalMailScan();
   const destination = first.destination_address && first.destination_postcode
     ? {address:first.destination_address, postcode:first.destination_postcode} : undefined;
   const eligibility = staffRoyalMail ? staffLabelEligibilityGuard(order) : {sql:"",args:[]};
@@ -435,7 +435,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
     if (staff || actor.role !== "admin") throw new ApiError(403, "permission_denied", "Only Admin can change a saved delivery location.");
     return royalMailAddressBook(req, env, order, actor.name);
   }
-  if (plan && !box && action !== "boxes" && req.method !== "GET") throw boxPlanConflict();
+  if (plan && !box && action !== "boxes" && action !== "refresh-tracking" && req.method !== "GET") throw boxPlanConflict();
   const planChanged = !!plan && (plan.fingerprint !== await shippingFingerprint(order) || plan.packed?.basis !== packingBasis(order));
   if (box && planChanged && action !== "refresh" && (action || req.method !== "GET")) throw boxPlanConflict();
   const policy = await readRoyalMailPolicy(env);
@@ -450,7 +450,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
   };
   const globalConnections = await loadRoyalMailConnections(env, policy);
   const connections = await forOrder(globalConnections, order, !!plan);
-  const { booking: settings, tracking } = connections;
+  const { booking: settings } = connections;
   const customerServiceArgs = [...CUSTOMER_SERVICE_CODES, order.customerId ?? null, connections.customerService];
   const checkCustomerService = async () => {
     if (!await env.DB.prepare("SELECT 1 WHERE 1" + CUSTOMER_SERVICE_GUARD).bind(...customerServiceArgs).first()) {
@@ -569,7 +569,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
     })) : [{id: orderId, number: 1, shipment, changed: !!(view?.orderChanged || view?.reviewRequired)}];
     const scanDispatch = await readRoyalMailDispatchView(env, latest, scanPieces, current,
       latest.preview === false && !latest.skipped && (!staff || eligibility?.eligible === true));
-    const summary = { scanDispatch, multiBox:!!latestPlan, boxCount:boxes.length, boxesReadyForHandover, planChanged, canDispatchWithOtherCourier,
+    const summary = { scanDispatch, trackingEnabled: !!current.booking.key && publicTrackingEnabled(env), multiBox:!!latestPlan, boxCount:boxes.length, boxesReadyForHandover, planChanged, canDispatchWithOtherCourier,
       readyForHandover: boxes.length > 0 && boxesReadyForHandover === boxes.length};
     let consignment = null;
     if (whole && (consignmentMode || consignmentRow)) {
@@ -601,7 +601,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
       bookingConfigured: current.bookingConfigured,
       canCreate: canBook && (!latestPlan || !!box && !planChanged && (box.weights ? consignmentReady : independentReady)) &&
         canRequestRoyalMailPostage(shipment),
-      orderVersion: latest.version, shipment: view, trackingEnabled: !!current.tracking,
+      orderVersion: latest.version, shipment: view,
       ...(canLink ? { canLinkOrder: true, linkOperation: shipment?.operation ?? "new" } : {}),
       recipient, bookingService: current.booking.serviceCode, bookingVersion: latestPolicy.version,
       ...(!staff && !recipient ? { recipientDraft: royalMailRecipientDraft(latest) } : {}),
@@ -621,6 +621,17 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
   if (!action && req.method === "GET") return getView();
   if (req.method !== (action === "label" ? "GET" : "POST")) {
     throw new ApiError(405, "method_not_allowed", "This shipping action is unavailable.");
+  }
+  if (action === "refresh-tracking") {
+    if (planChanged) throw boxPlanConflict();
+    if (staff && order.status === "Ready") await checkStaffLabel(order);
+    const result = await requestPublicTrackingCheck(env, id);
+    const message = {
+      scheduled: "Parcel tracking is scheduled for the next eligible check.",
+      unavailable: "Automatic parcel tracking is unavailable.",
+      ineligible: "This booking has no parcel due for a tracking check.",
+    };
+    return getView(200, message[result]);
   }
   if (!settings.key) throw new ApiError(503, "royal_mail_not_configured", "Configure a valid Royal Mail Click & Drop key.");
 
@@ -822,20 +833,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
         return getView(200, "Royal Mail could not confirm the saved shipment. Check the original order in Click & Drop.");
       }
       if (allBoxes) await syncConsignment(env, orderId);
-      const numbers = allBoxes ? carrier.packageNumbers ?? [] : [carrier.trackingNumber];
-      let warning: string | undefined;
-      if (tracking && numbers.some(royalMailTrackingV2Number)) {
-        try {
-          const result = await refreshRoyalMailParcelScan(env,id);
-          if (result === "not-found") warning = allBoxes
-            ? "Royal Mail does not recognise every box's tracking number yet. Check again after collection."
-            : "Royal Mail does not recognise the tracking number yet. Check again after the first parcel scan.";
-          if (result === "tracking-rejected") warning = "Royal Mail rejected the Tracking API connection. An admin can review it in Royal Mail Shipping settings. Public tracking is still available.";
-        } catch {
-          warning = "Royal Mail carrier scans could not be refreshed. Try again shortly.";
-        }
-      }
-      return getView(200, warning);
+      return getView();
     } catch {
       throw new ApiError(503, "royal_mail_unavailable", "Royal Mail did not return an update. Try again shortly.");
     }

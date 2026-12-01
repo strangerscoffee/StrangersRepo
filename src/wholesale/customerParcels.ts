@@ -3,7 +3,6 @@ import type { Env } from "../http";
 import { readRoyalMailPolicy, loadRoyalMailConnections } from "../royalMailAppSettings";
 import { packingBasis } from "../royalMailBoxContents";
 import { bookingConnection } from "../royalMailRecovery";
-import { royalMailScanScope } from "../royalMailScanScope";
 import { ambiguousRoyalMailBooking, royalMailCustodyJoin, royalMailCustodyTime, royalMailDeliveredFields,
   royalMailParcelStage, royalMailScanState, type RoyalMailDeliveryEvidence } from "../royalMailScanState";
 import { currentRoyalMailConsignment } from "../royalMailShipmentOrder";
@@ -32,7 +31,8 @@ function customerStage(row: Row, now: number): ParcelStatus {
   if (stage) return stage;
   const manual = royalMailScanState(row.carrier_status);
   if (row.dispatched_by_scan) return "in_transit";
-  if (manual === "awaiting" || row.scan_status === "awaiting" && !row.carrier_status) return "awaiting_scan";
+  if (manual === "awaiting" || row.public_status === "awaiting" && !!row.label_printed && !!row.public_observed && !!row.public_checked &&
+      row.public_observed >= row.label_printed && row.public_observed <= row.public_checked && row.public_checked <= now && !row.carrier_status) return "awaiting_scan";
   return row.carrier_status ? "unknown" : "handed_over";
 }
 
@@ -57,12 +57,11 @@ async function readDispatchedParcels(env: Env, requested: OrderRef[], owner?: { 
 
   const policy = await readRoyalMailPolicy(env);
   const connections = await loadRoyalMailConnections(env, policy);
-  const [account, scope] = await Promise.all([connections.booking.key ? bookingConnection(connections.booking.key) : null,
-    royalMailScanScope(connections)]);
+  const account = connections.booking.key ? await bookingConnection(connections.booking.key) : null;
   const usePublic = !!account && publicTrackingEnabled(env);
   const publicJoin = usePublic ? `LEFT JOIN wholesale_royal_mail_public_tracking page ON active.account IS NOT NULL AND ${royalMailCustodyJoin("s", "page")}` : "";
   const now = Date.now();
-  const { results } = await env.DB.prepare(`WITH active(account,scope) AS (SELECT ?,? FROM wholesale_royal_mail_settings WHERE id=1 AND version=?)
+  const { results } = await env.DB.prepare(`WITH active(account) AS (SELECT ? FROM wholesale_royal_mail_settings WHERE id=1 AND version=?)
     SELECT o.id AS order_id, coalesce(plan.shipping_fingerprint,s.shipping_fingerprint) fingerprint,
     CASE WHEN plan.order_id IS NOT NULL AND s.provider_id IS NOT NULL THEN json_array(lower(trim(s.destination_address)),s.destination_postcode) END destination,
     json_extract(plan.contents,'$.basis') packing_basis, ((coalesce(json_extract(o.data,'$.dispatchSource'),'')<>'royal_mail_scan' AND s.label_downloaded_at IS NOT NULL)
@@ -70,7 +69,7 @@ async function readDispatchedParcels(env: Env, requested: OrderRef[], owner?: { 
         SELECT 1 FROM wholesale_royal_mail_custody c WHERE ${royalMailCustodyJoin("s","c")} AND ${royalMailCustodyTime("s","c")}))) shared_handover,
     coalesce(box.key+1,1) box_number, coalesce(json_array_length(plan.weights),1) box_count,
     ${owner ? "NULL" : "CASE WHEN coalesce(box.key,0)=0 THEN o.data END"} order_data, s.provider_id, s.tracking_number,
-    ${royalMailDeliveredFields("s","sc",usePublic ? "page" : undefined)},
+    ${royalMailDeliveredFields("s",usePublic ? "page" : undefined)},
     json_extract(o.data,'$.dispatchSource')='royal_mail_scan' AS dispatched_by_scan
     FROM json_each(?) requested JOIN wholesale_preview o ON o.kind='order' AND o.id=requested.key AND o.version=requested.value
     LEFT JOIN wholesale_royal_mail_box_plans plan ON plan.order_id=o.id LEFT JOIN json_each(plan.weights) box
@@ -79,8 +78,6 @@ async function readDispatchedParcels(env: Env, requested: OrderRef[], owner?: { 
       AND (plan.order_id IS NULL OR (s.weight_grams=box.value AND s.shipping_fingerprint=plan.shipping_fingerprint))
       AND ${currentRoyalMailConsignment} AND NOT ${ambiguousRoyalMailBooking("s")}
     LEFT JOIN active ON s.booking_connection=active.account
-    LEFT JOIN wholesale_royal_mail_scan_checks sc ON sc.shipment_id=s.order_id AND sc.booking_operation=s.operation
-      AND sc.number=s.tracking_number AND sc.provider_id=s.provider_id AND sc.connection_scope=active.scope AND sc.checked_at>0
     ${publicJoin}
     WHERE ${owner ? "json_extract(o.data,'$.customerId')=? AND" : "coalesce(json_extract(o.data,'$.customerId'),'')<>'' AND"}
       json_extract(o.data,'$.status')='Dispatched' AND json_type(o.data,'$.preview')='false'
@@ -88,7 +85,7 @@ async function readDispatchedParcels(env: Env, requested: OrderRef[], owner?: { 
       AND lower(trim(json_extract(o.data,'$.delivery'))) IN ('delivery','courier')
       AND ((plan.order_id IS NOT NULL AND json_array_length(plan.weights) BETWEEN 2 AND 50 AND coalesce(json_extract(o.data,'$.trackingUrl'),'')='')
         OR (plan.order_id IS NULL AND json_extract(o.data,'$.trackingUrl')='https://www.royalmail.com/track-your-item#/tracking-results/'||s.tracking_number))
-    ORDER BY o.id, box.key`).bind(account, scope, policy.version, JSON.stringify(versions), ...(owner ? [owner.id] : [])).all<Row>();
+    ORDER BY o.id, box.key`).bind(account, policy.version, JSON.stringify(versions), ...(owner ? [owner.id] : [])).all<Row>();
 
   const fingerprints = new Map<string, string>();
   const destinations = new Map<string, string>();

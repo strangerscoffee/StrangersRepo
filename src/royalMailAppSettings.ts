@@ -1,15 +1,13 @@
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
 import { keyBytes, seal, unseal } from "./quickbooks/crypto";
-import { type RoyalMailTrackingCredentials, validRoyalMailCredential, validRoyalMailService } from "./royalMail";
-import { readRoyalMailTrackingRejection, royalMailScanScope } from "./royalMailScanScope";
+import { validRoyalMailCredential, validRoyalMailService } from "./royalMail";
 import { object, text, version } from "./wholesaleStore";
 
 interface RoyalMailPolicy {
   enabled: number;
   version: number;
   booking_config: string | null;
-  tracking_config: string | null;
 }
 
 interface BookingOptions {
@@ -19,13 +17,12 @@ interface BookingOptions {
   shippingAccountName?: string;
 }
 type BookingCredentials = BookingOptions & { key: string; serviceCode: string };
-type ConnectionKind = "booking" | "tracking";
 const PURPOSE = "strangers/wholesale/royal-mail/credentials/v1";
 const emptyBooking: BookingOptions = { key: null, serviceCode: null };
 
 export async function readRoyalMailPolicy(env: Env): Promise<RoyalMailPolicy> {
-  return await env.DB.prepare("SELECT enabled, version, booking_config, tracking_config FROM wholesale_royal_mail_settings WHERE id = 1").first<RoyalMailPolicy>()
-    ?? { enabled: 0, version: 0, booking_config: null, tracking_config: null };
+  return await env.DB.prepare("SELECT enabled, version, booking_config FROM wholesale_royal_mail_settings WHERE id = 1").first<RoyalMailPolicy>()
+    ?? { enabled: 0, version: 0, booking_config: null };
 }
 
 function hostingKey(env: Env) {
@@ -53,11 +50,6 @@ function workerBooking(env: Env): BookingOptions {
   };
 }
 
-function validatedTracking(clientId: unknown, clientSecret: unknown, acceptTerms: boolean): RoyalMailTrackingCredentials | null {
-  return validRoyalMailCredential(clientId) && validRoyalMailCredential(clientSecret) && acceptTerms
-    ? { clientId, clientSecret, acceptTerms: true } : null;
-}
-
 function validBooking(value: unknown): value is BookingCredentials {
   if (!value || typeof value !== "object" || Array.isArray(value)) return false;
   const { key, serviceCode, serviceRegisterCode, shippingAccountName } = value as Partial<BookingOptions>;
@@ -65,19 +57,13 @@ function validBooking(value: unknown): value is BookingCredentials {
     validRoyalMailService(serviceCode, serviceRegisterCode, shippingAccountName);
 }
 
-function validTracking(value: unknown): value is RoyalMailTrackingCredentials {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
-  const { clientId, clientSecret, acceptTerms } = value as Partial<RoyalMailTrackingCredentials>;
-  return !!validatedTracking(clientId, clientSecret, acceptTerms === true);
-}
-
-async function openBundle<T>(encrypted: string | null, key: string | null, kind: ConnectionKind, validate: (value: unknown) => value is T): Promise<T | null> {
+async function openBooking(encrypted: string | null, key: string | null): Promise<BookingCredentials | null> {
   if (!encrypted || !key) return null;
   try {
     const { generation, data } = JSON.parse(encrypted);
     if (typeof generation !== "string" || !/^[a-f0-9-]{36}$/.test(generation) || typeof data !== "string") return null;
-    const value = await unseal<unknown>(data, key, kind, generation, PURPOSE);
-    return validate(value) ? value : null;
+    const value = await unseal<unknown>(data, key, "booking", generation, PURPOSE);
+    return validBooking(value) ? value : null;
   } catch {
     return null;
   }
@@ -86,24 +72,16 @@ async function openBundle<T>(encrypted: string | null, key: string | null, kind:
 export async function loadRoyalMailConnections(env: Env, policy: RoyalMailPolicy) {
   const hostKey = hostingKey(env);
   const hasBookingOverride = policy.booking_config !== null;
-  const hasTrackingOverride = policy.tracking_config !== null;
-  const key = hostKey && (hasBookingOverride || hasTrackingOverride) ? await credentialKey(hostKey) : null;
-  const [savedBooking, savedTracking] = await Promise.all([
-    openBundle(policy.booking_config, key, "booking", validBooking),
-    openBundle(policy.tracking_config, key, "tracking", validTracking),
-  ]);
+  const key = hostKey && hasBookingOverride ? await credentialKey(hostKey) : null;
+  const savedBooking = await openBooking(policy.booking_config, key);
   const booking = hasBookingOverride ? savedBooking ?? emptyBooking : workerBooking(env);
-  const tracking = hasTrackingOverride ? savedTracking : validatedTracking(env.WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID?.trim(),
-    env.WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET?.trim(), env.WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED === "yes");
   return {
-    booking, tracking,
+    booking,
     bookingConfigured: !!booking.key && !!booking.serviceCode,
     credentialSetup: {
       storageReady: !!hostKey,
       bookingSource: hasBookingOverride ? "admin" : booking.key || booking.serviceCode ? "worker" : null,
-      trackingSource: hasTrackingOverride ? "admin" : tracking ? "worker" : null,
       bookingReadable: !hasBookingOverride || !!savedBooking,
-      trackingReadable: !hasTrackingOverride || !!savedTracking,
       serviceRegisterCode: booking.serviceRegisterCode ?? null,
       shippingAccountName: booking.shippingAccountName ?? null,
     },
@@ -116,11 +94,11 @@ function savedCredential(value: unknown, previous: string | null | undefined, la
   return candidate;
 }
 
-async function settingsView(env: Env, policy: RoyalMailPolicy, connections: Awaited<ReturnType<typeof loadRoyalMailConnections>>) {
-  const trackingRejectedAt = await readRoyalMailTrackingRejection(env, await royalMailScanScope(connections));
+function settingsView(env: Env, policy: RoyalMailPolicy, connections: Awaited<ReturnType<typeof loadRoyalMailConnections>>) {
   return json({
     enabled: policy.enabled === 1, version: policy.version, bookingConfigured: connections.bookingConfigured,
-    trackingConfigured: !!connections.tracking, trackingRejectedAt, serviceCode: connections.booking.serviceCode,
+    publicTrackingEnabled: env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && !!env.ROYAL_MAIL_BROWSER,
+    serviceCode: connections.booking.serviceCode,
     credentialSetup: connections.credentialSetup,
   });
 }
@@ -150,39 +128,24 @@ export async function handleRoyalMailSettings(req: Request, env: Env, actor: str
     return settingsView(env, { ...policy, ...saved }, current);
   }
 
+  if (body.kind !== "booking") throw invalid("Only Click & Drop booking credentials can be saved.");
   const hostKey = hostingKey(env);
   if (!hostKey) throw new ApiError(409, "royal_mail_encryption_required", "Set up the site's existing encryption key before saving Royal Mail credentials.");
-  const kind = body.kind;
-  let values: BookingCredentials | RoyalMailTrackingCredentials;
-  if (kind === "booking") {
-    const previous = current.credentialSetup.bookingSource === "admin" ? current.booking.key : null;
-    const key = savedCredential(body.key, previous, "Click & Drop key");
-    const serviceCode = text(body.serviceCode, "booking service code", 10);
-    const serviceRegisterCode = text(body.serviceRegisterCode, "service register code", 2) || undefined;
-    const shippingAccountName = text(body.shippingAccountName, "shipping account name", 50) || undefined;
-    if (!validRoyalMailService(serviceCode, serviceRegisterCode, shippingAccountName)) {
-      throw invalid("Check the Royal Mail booking service, optional service register code and account name.");
-    }
-    values = { key, serviceCode, serviceRegisterCode, shippingAccountName };
-  } else if (kind === "tracking") {
-    if (body.acceptTerms !== true) throw invalid("Confirm acceptance of the Royal Mail Tracking API terms.");
-    const previous = current.credentialSetup.trackingSource === "admin" ? current.tracking : null;
-    const clientId = savedCredential(body.clientId, previous?.clientId, "Tracking client ID");
-    values = {
-      clientId,
-      clientSecret: savedCredential(body.clientSecret, previous?.clientId === clientId ? previous.clientSecret : null, "Tracking client secret"),
-      acceptTerms: true,
-    };
-  } else {
-    throw invalid("Choose Click & Drop or Carrier tracking.");
+  const previous = current.credentialSetup.bookingSource === "admin" ? current.booking.key : null;
+  const key = savedCredential(body.key, previous, "Click & Drop key");
+  const serviceCode = text(body.serviceCode, "booking service code", 10);
+  const serviceRegisterCode = text(body.serviceRegisterCode, "service register code", 2) || undefined;
+  const shippingAccountName = text(body.shippingAccountName, "shipping account name", 50) || undefined;
+  if (!validRoyalMailService(serviceCode, serviceRegisterCode, shippingAccountName)) {
+    throw invalid("Check the Royal Mail booking service, optional service register code and account name.");
   }
+  const values: BookingCredentials = { key, serviceCode, serviceRegisterCode, shippingAccountName };
   const generation = crypto.randomUUID();
-  const data = await seal(values, await credentialKey(hostKey), kind, generation, PURPOSE);
-  const column = kind === "booking" ? "booking_config" : "tracking_config";
-  const saved = await env.DB.prepare(`UPDATE wholesale_royal_mail_settings SET ${column} = ?, version = version + 1, updated_at = ?
-    WHERE id = 1 AND version = ? RETURNING enabled, version, booking_config, tracking_config`)
+  const data = await seal(values, await credentialKey(hostKey), "booking", generation, PURPOSE);
+  const saved = await env.DB.prepare(`UPDATE wholesale_royal_mail_settings SET booking_config = ?, version = version + 1, updated_at = ?
+    WHERE id = 1 AND version = ? RETURNING enabled, version, booking_config`)
     .bind(JSON.stringify({ generation, data }), Date.now(), expected).first<RoyalMailPolicy>();
   if (!saved) throw conflict();
-  await audit(env, "wholesale_royal_mail", actor, kind === "booking" ? "Royal Mail Click & Drop credentials saved." : "Royal Mail tracking credentials saved.");
+  await audit(env, "wholesale_royal_mail", actor, "Royal Mail Click & Drop credentials saved.");
   return settingsView(env, saved, await loadRoyalMailConnections(env, saved));
 }

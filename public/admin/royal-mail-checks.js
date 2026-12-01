@@ -10,7 +10,7 @@ window.WholesaleRoyalMailChecks = function ({ api, html, raw, svg, put, openShee
     manifest: { title: "End-of-day handover", detail: "Reconcile printed labels with the parcels that actually left. Check any boxes still on the bench, complete the carrier’s required paperwork and retain proof of handover.", href: "https://help.parcel.royalmail.com/hc/en-gb/articles/115001509134-How-to-manifest-your-orders-end-of-day", link: "Manifest and end-of-day guidance", fields: ["site", "owner", "proof"] },
   };
   const operationalIds = Object.keys(checks).filter(id => id !== "manifest");
-  const providerTitles = { authentication: "Click & Drop access", shippingAccount: "Shipping account", service: "Service for the parcel", labelPdf: "Existing label PDF", tracking: "Carrier tracking" };
+  const providerTitles = { authentication: "Click & Drop access", shippingAccount: "Shipping account", service: "Service for the parcel", labelPdf: "Existing label PDF" };
   const states = { passed: ["Verified", "ok"], attention: ["Needs attention", "warn"], unverified: ["Unverified", ""] };
   const fields = {
     requirement: { label: "Register on this contract", options: { configured: "Matches the configured register", notRequired: "Carrier confirmed no register is required" } },
@@ -69,6 +69,7 @@ window.WholesaleRoyalMailChecks = function ({ api, html, raw, svg, put, openShee
       put(host, html`<section class="group glass w-rm-card"><h2>Setup checks</h2>${issue ? html`<p class="err" role="alert">${issue}</p><button class="btn soft" type="button" data-check-action="reload">Reload checks</button>` : html`<p role="status">Loading saved checks…</p>`}</section>`);
       return;
     }
+    const previousComparison = host.querySelector("[data-rm-collection]");
     const previousBox = host.querySelector("[data-rm-parcel-check]");
     const limits = current("parcelLimits")?.evidence;
     const boxContext = JSON.stringify([state.scope, limits]);
@@ -77,15 +78,14 @@ window.WholesaleRoyalMailChecks = function ({ api, html, raw, svg, put, openShee
     const verified = accountChecks.filter(id => run?.checks.some(check => check.id === id && check.status === "passed")).length;
     const rows = Object.entries(providerTitles).map(([id, title]) => {
       const row = run?.checks.find(item => item.id === id);
-      const rejected = id === "tracking" && Number.isSafeInteger(state.trackingRejectedAt) && state.trackingRejectedAt > 0;
-      const [label, tone] = states[rejected ? "attention" : row?.status] || ["Not checked", ""];
-      const detail = rejected ? "Automatic scans are paused. Check the approved production Tracking V2 credentials in Shipping settings and run carrier checks again." : row?.detail;
+      const [label, tone] = states[row?.status] || ["Not checked", ""];
+      const detail = row?.detail;
       return html`<li><div class="rm-check-description"><h3>${row?.title || title}</h3>${detail ? html`<p>${detail}</p>` : ""}</div>${pill(label, tone)}</li>`;
     });
     put(host, html`
       <div class="rm-check-column"><section class="group glass w-rm-card rm-check-panel" aria-labelledby="rmCarrierChecks">
-        <div class="rm-check-intro"><span class="ic acc" aria-hidden="true">${svg("pulse")}</span><div><h2 id="rmCarrierChecks">Carrier checks</h2><p>Test the connection, service, label access and tracking using read-only carrier requests.</p></div></div>
-        <form class="rm-check-run" aria-label="Run carrier checks" novalidate>
+        <div class="rm-check-intro"><span class="ic acc" aria-hidden="true">${svg("pulse")}</span><div><h2 id="rmCarrierChecks">Carrier checks</h2><p>Check the Click &amp; Drop connection, booking service and label access.</p></div></div>
+        <form class="rm-check-run" data-carrier-check aria-label="Run carrier checks" novalidate>
           <label class="rm-sample-toggle"><input type="checkbox" name="useSample" ${pending || needsReload ? raw("disabled") : ""} ${sample ? raw("checked") : ""}>Use a sample parcel</label>
           <div class="rm-sample-fields" ${sample ? "" : raw("hidden")}>
             <label class="field"><span class="fl">Postcode</span><input name="postcode" autocomplete="off" maxlength="10" ${pending || needsReload ? raw("disabled") : ""} autocapitalize="characters" placeholder="e.g. NR2 1DE" value="${sample?.postcode || ""}"></label>
@@ -107,7 +107,25 @@ window.WholesaleRoyalMailChecks = function ({ api, html, raw, svg, put, openShee
       <section class="group glass w-rm-card rm-check-panel" aria-labelledby="rmDailyChecks">
         <div class="rm-check-intro"><span class="ic acc" aria-hidden="true">${svg("cal")}</span><div><h2 id="rmDailyChecks">Today’s handover</h2><p>On dispatch days, record the evidence after the parcels leave. A new check opens each UK day.</p></div></div>
         <ul class="rm-check-list">${operationalRow("manifest")}</ul>
-      </section><div class="group glass w-rm-card" data-rm-parcel-check></div></div>`);
+      </section><details class="group glass w-rm-card" data-rm-collection><summary>Five-day tracking comparison</summary>
+        <div data-rm-comparison-content></div></details><div class="group glass w-rm-card" data-rm-parcel-check></div></div>`);
+    const comparison = host.querySelector("[data-rm-collection]");
+    if (previousComparison && previousComparison.dataset.scope === state.scope) comparison.replaceWith(previousComparison);
+    else {
+      comparison.dataset.scope = state.scope;
+      comparison.addEventListener("toggle", async () => {
+        if (!comparison.open || comparison.dataset.loaded) return;
+        comparison.dataset.loaded = "true";
+        const content = comparison.querySelector("[data-rm-comparison-content]");
+        try {
+          const { mountTrackingReconciliation } = await import("/admin/royal-mail-reconciliation.js");
+          if (comparison.isConnected) mountTrackingReconciliation(content, { api, html, put });
+        } catch {
+          delete comparison.dataset.loaded;
+          content.textContent = "Close and reopen the comparison to try again.";
+        }
+      });
+    }
     const parcel = host.querySelector("[data-rm-parcel-check]");
     if (previousBox?.dataset.context === boxContext && previousBox.childElementCount) {
       parcel.replaceWith(previousBox);
@@ -229,7 +247,7 @@ window.WholesaleRoyalMailChecks = function ({ api, html, raw, svg, put, openShee
     if (sample && event.target.closest(".rm-check-run") && (name === "postcode" || name === "weightGrams")) sample[name] = value;
   }
   async function submit(event) {
-    if (!event.target.matches(".rm-check-run")) return;
+    if (!event.target.matches("[data-carrier-check]")) return;
     event.preventDefault();
     if (pending || needsReload) return;
     if (sample) {

@@ -94,15 +94,8 @@ async function fixture(t, secret = encryptionKey, workerBookingKey = existing.bo
       dev: { outboundService: { type: "fetcher", handler: async request => {
         const url = new URL(request.url);
         if (url.host === "api.royalmail.net") {
-          requests.push({ method: request.method, carrier: "tracking", clientId: request.headers.get("x-ibm-client-id"),
-            clientSecret: request.headers.get("x-ibm-client-secret"), terms: request.headers.get("x-accept-rmg-terms") });
-          const number = url.searchParams.get("mailPieceId");
-          const parcel = [...records.values()].find(order => order.trackingNumber === number);
-          return RuntimeResponse.json({ mailPieces: [{
-            mailPieceId: number, status: parcel ? "200" : "404",
-            ...(parcel ? { summary: { lastEventCode: "ACCEPTED", statusCategory: "IN_TRANSIT",
-              lastEventName: "Accepted at a Post Office", lastEventDateTime: parcel.printedOn } } : {}),
-          }] });
+          requests.push({ carrier: "tracking" });
+          assert.fail("Legacy Tracking API must never be contacted");
         }
         assert.equal(url.host, "api.parcel.royalmail.com");
         const authorization = request.headers.get("authorization");
@@ -178,7 +171,7 @@ async function fixture(t, secret = encryptionKey, workerBookingKey = existing.bo
   return { call, db, interceptLookup, interceptCreate, policy, requests, save, seedOrder, sessionCookie, settings };
 }
 
-test("Royal Mail credential settings protect booking and tracking secrets", async t => {
+test("Royal Mail credential settings protect booking secrets and retire tracking credentials", async t => {
   const { call, db, policy, requests, save, seedOrder, sessionCookie, settings } = await fixture(t);
 
   await t.test("admin-only writes guard origin, identity and the unchanged Worker setup", async () => {
@@ -189,10 +182,11 @@ test("Royal Mail credential settings protect booking and tracking secrets", asyn
     assert.equal(state.enabled, false);
     assert.equal(state.serviceCode, existing.booking.serviceCode);
     assert.equal(state.bookingConfigured, true);
-    assert.equal(state.trackingConfigured, true);
+    assert.equal(state.publicTrackingEnabled, false);
+    assert.equal("trackingConfigured" in state, false);
     assert.equal(state.credentialSetup.storageReady, true);
     assert.equal(state.credentialSetup.bookingSource, "worker");
-    assert.equal(state.credentialSetup.trackingSource, "worker");
+    assert.equal("trackingSource" in state.credentialSetup, false);
     const attempt = { ifVersion: state.version, ...savedBooking };
     assert.equal((await call(credentialsPath, "PUT", attempt, { cookie: "" })).status, 401);
     assert.equal((await call(credentialsPath, "PUT", attempt, { headers: { origin: "https://other.example.test" } })).status, 403);
@@ -211,7 +205,7 @@ test("Royal Mail credential settings protect booking and tracking secrets", asyn
     assert.equal((await settings()).version, state.version);
   });
 
-  await t.test("configured Worker values still book and track without an Admin override", async () => {
+  await t.test("configured Worker values still book while obsolete tracking credentials stay unused", async () => {
     const state = await settings();
     assert.equal((await expectJson(await call(settingsPath, "PUT", { ifVersion: state.version, enabled: true }))).enabled, true);
     const { path } = await seedOrder(1);
@@ -221,27 +215,23 @@ test("Royal Mail credential settings protect booking and tracking secrets", asyn
     const scan = requests.find(request => request.carrier === "tracking");
     assert.equal(posted.authorization, "Bearer " + existing.booking.key);
     assert.equal(posted.postage.serviceCode, existing.booking.serviceCode);
-    assert.deepEqual(scan, { carrier: "tracking", method: "GET", ...existing.tracking, terms: "yes" });
+    assert.equal(scan, undefined);
   });
 
-  await t.test("saved settings stay private and drive the real booking, lookup and tracking paths", async () => {
+  await t.test("saved settings stay private and drive booking and lookup only", async () => {
     assert.equal((await save({ ...savedTracking, acceptTerms: false }, 400)).code, "invalid_argument");
     const booking = await save(savedBooking);
     assert.equal(booking.enabled, true);
     assert.equal(booking.serviceCode, savedBooking.serviceCode);
     assert.deepEqual(booking.credentialSetup, {
-      storageReady: true, bookingSource: "admin", trackingSource: "worker",
-      bookingReadable: true, trackingReadable: true, serviceRegisterCode: "02", shippingAccountName: "Fixture account",
+      storageReady: true, bookingSource: "admin",
+      bookingReadable: true, serviceRegisterCode: "02", shippingAccountName: "Fixture account",
     });
-    const tracking = await save(savedTracking);
-    assert.equal(tracking.enabled, true);
-    assert.equal(tracking.credentialSetup.trackingSource, "admin");
-    assert.equal(tracking.version, booking.version + 1);
-    assert.equal((await save({ ...savedTracking, clientId: "fixture-new-client-id", clientSecret: "" }, 400)).code, "invalid_argument");
-    assert.equal((await settings()).version, tracking.version);
+    assert.equal((await save(savedTracking, 400)).code, "invalid_argument");
+    assert.equal((await settings()).version, booking.version);
     const row = await policy();
-    assert.ok(row.booking_config && row.tracking_config);
-    assert.notEqual(row.booking_config, row.tracking_config);
+    assert.ok(row.booking_config);
+    assert.equal(row.tracking_config, null);
     assertNoCredentials(row);
     const sealed = JSON.parse(row.booking_config);
     await assert.rejects(unseal(sealed.data, encryptionKey, "booking", sealed.generation, purpose));
@@ -251,7 +241,6 @@ test("Royal Mail credential settings protect booking and tracking secrets", asyn
     const retained = await save({ ...savedBooking, key: "", serviceCode: "TPS48" });
     assert.equal(retained.serviceCode, "TPS48");
     assert.equal(retained.credentialSetup.bookingSource, "admin");
-    assert.equal((await save({ kind: "tracking", clientId: "", clientSecret: "", acceptTerms: true })).trackingConfigured, true);
     const start = requests.length;
     const { id, path } = await seedOrder(2);
     await expectJson(await call(path, "POST", packageDetails), 201);
@@ -260,7 +249,7 @@ test("Royal Mail credential settings protect booking and tracking secrets", asyn
     const shipment = await db.prepare("SELECT booking_account_scope FROM wholesale_royal_mail_shipments WHERE order_id = ?").bind(id).first();
     assert.equal(shipment.booking_account_scope, expectedScope, "confirmed create binds setup evidence to the chosen billing account");
     const view = await expectJson(await call(path + "/refresh", "POST", {}));
-    assert.equal(view.shipment.carrierStatus, "Accepted at a Post Office");
+    assert.equal(view.shipment.carrierStatus, null);
     const fresh = requests.slice(start);
     assert.ok(fresh.filter(r => r.carrier === "booking").every(r => r.authorization === "Bearer " + savedBooking.key));
     assert.deepEqual(fresh.filter(r => r.carrier === "booking").map(r => [r.method, r.path]),
@@ -268,10 +257,7 @@ test("Royal Mail credential settings protect booking and tracking secrets", asyn
     assert.deepEqual(fresh.find(r => r.carrier === "booking" && r.method === "POST")?.postage, {
       serviceCode: "TPS48", serviceRegisterCode: "02", shippingAccountName: "Fixture account",
     });
-    const track = fresh.find(r => r.carrier === "tracking");
-    assert.equal(track?.clientId, savedTracking.clientId);
-    assert.equal(track?.clientSecret, savedTracking.clientSecret);
-    assert.equal(track?.terms, "yes");
+    assert.equal(fresh.some(r => r.carrier === "tracking"), false);
   });
 
   await t.test("concurrent edits compare and update the same setup version atomically", async () => {
@@ -323,7 +309,6 @@ test("Royal Mail credential settings protect booking and tracking secrets", asyn
     assert.equal(damaged.credentialSetup.bookingSource, "admin");
     assert.equal(damaged.credentialSetup.bookingReadable, false);
     assert.equal(damaged.bookingConfigured, false);
-    assert.equal(damaged.trackingConfigured, true);
     assert.equal((await save({ ...savedBooking, key: "" }, 400)).code, "invalid_argument");
     const { path } = await seedOrder(3);
     const start = requests.length;
@@ -332,23 +317,22 @@ test("Royal Mail credential settings protect booking and tracking secrets", asyn
     assert.equal((await save(savedBooking)).bookingConfigured, true);
     await db.prepare("UPDATE wholesale_royal_mail_settings SET tracking_config = ? WHERE id = 1").bind(row.booking_config).run();
     const crossKind = await settings();
-    assert.equal(crossKind.credentialSetup.trackingSource, "admin");
-    assert.equal(crossKind.credentialSetup.trackingReadable, false);
-    assert.equal(crossKind.trackingConfigured, false);
+    assert.equal("trackingSource" in crossKind.credentialSetup, false);
     assert.equal(crossKind.bookingConfigured, true);
     const next = await seedOrder(4);
     await expectJson(await call(next.path, "POST", packageDetails), 201);
     const refresh = requests.length;
     await expectJson(await call(next.path + "/refresh", "POST", {}));
     assert.deepEqual(requests.slice(refresh).map(r => r.carrier), ["booking"]);
-    assert.equal((await save(savedTracking)).trackingConfigured, true);
+    assert.equal((await save(savedTracking, 400)).code, "invalid_argument");
+    assert.equal((await policy()).tracking_config, row.booking_config, "retired encrypted data is never used or rewritten");
   });
 
   await t.test("credential changes appear in the audit trail and backups exclude even encrypted credentials", async () => {
     const audit = (await db.prepare("SELECT * FROM audit_log").all()).results;
     const events = audit.filter(row => row.kind === "wholesale_royal_mail").map(row => row.text);
     assert.ok(events.includes("Royal Mail Click & Drop credentials saved."));
-    assert.ok(events.includes("Royal Mail tracking credentials saved."));
+    assert.equal(events.includes("Royal Mail tracking credentials saved."), false);
     assertNoCredentials(audit);
     const { backup } = await expectJson(await call("/api/admin/backups", "POST", {}));
     const downloaded = await expectJson(await call("/api/admin/backups/" + backup.id));
@@ -548,7 +532,7 @@ test("a missing encryption key prevents saves and never activates Worker credent
   assert.equal(blocked.credentialSetup.bookingSource, "admin");
   assert.equal(blocked.credentialSetup.bookingReadable, false);
   assert.equal(blocked.bookingConfigured, false);
-  assert.equal(blocked.trackingConfigured, true);
+  assert.equal(blocked.publicTrackingEnabled, false);
   const { path } = await seedOrder(5);
   assert.ok([409, 503].includes((await call(path, "POST", packageDetails)).status));
   assert.equal(requests.length, 0);
@@ -563,7 +547,7 @@ test("setup checks record carrier evidence and dated Admin confirmations without
   const confirm = (id, evidence, status) => request("PUT", { id, evidence, confirmed: true }, status);
   const initial = await get();
   assert.deepEqual(initial, { version: 0, scope: initial.scope, serviceCode: existing.booking.serviceCode, serviceRegisterCode: null,
-    automated: null, manual: {}, trackingRejectedAt: null });
+    automated: null, manual: {} });
   assert.match(initial.scope, /^[a-f0-9]{64}$/);
   const secretsInDb = await db.prepare("SELECT scope_key FROM wholesale_royal_mail_setup_checks").first();
   assert.ok(!JSON.stringify(initial).includes(secretsInDb.scope_key));
@@ -661,6 +645,18 @@ test("setup checks record carrier evidence and dated Admin confirmations without
       assert.ok(!encoded.includes("Example Coffee Bar"));
     }
     assert.ok(trail.some(e => e.text.includes("confirmed in Royal Mail setup")));
+  });
+
+  await t.test("a previous tracking access result is omitted while current booking checks and collection settings are preserved", async () => {
+    const before = await get();
+    const legacyResult = { id: "tracking", title: "Tracking API", status: "attention", detail: "Legacy credentials rejected" };
+    await db.prepare("UPDATE wholesale_royal_mail_setup_checks SET automated=json_insert(automated,'$.checks[#]',json(?)) WHERE id=1")
+      .bind(JSON.stringify(legacyResult)).run();
+    const count = requests.length;
+    const after = await get();
+    assert.deepEqual(after, before);
+    assert.ok(after.manual.collection);
+    assert.equal(requests.length, count);
   });
 
   await t.test("a Worker credential change invalidates evidence even when the saved settings version stays the same", async () => {

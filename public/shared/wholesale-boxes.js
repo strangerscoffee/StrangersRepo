@@ -312,7 +312,7 @@
       const scan=box.all?null:plan.scanDispatch?.parcels?.find(parcel=>parcel.number===box.number);
       const scanLabels={received:'Received by Royal Mail',awaiting:'Awaiting Royal Mail scan',overdue:'First scan overdue',unavailable:'Tracking needs attention',review:'Needs review'};
       const bookingLabel=s?.orderChanged||s?.reviewRequired?'Needs review':s?.labelDownloadedAt?'Label downloaded':states[s?.state] || 'Awaiting label';
-      const label=scanLabels[scan?.state] || bookingLabel;
+      const label=scan?.issue==='delivery_review'?'Delivered · Review dispatch':scan?.issue==='exception'?'Delivery needs attention':scan?.delivered?'Delivered':scanLabels[scan?.state] || bookingLabel;
       const heading=box.all?'All '+box.count+' boxes · one Parcelforce consignment':'Box '+box.number+' of '+plan.boxes.length;
       const what=box.all?'all '+box.count+' boxes':'box '+box.number;
       const reviewing=selected===box.number&&!!review;
@@ -320,7 +320,7 @@
       const buyButton=reviewing&&posted ? button(box.all?'Request labels for all '+box.count+' boxes':'Request label for box '+box.number,()=>buy(box),true,busy||performance.now()<confirmAt) : null;
       buyButton?.setAttribute('data-buy-box','');
       const tracking=!box.all && (!s?.reviewRequired&&!s?.orderChanged) && SCWholesalePreparation.royalMailTrackingUrl(s?.trackingNumber);
-      const attention = ['review','overdue','unavailable'].includes(scan?.state) || s?.orderChanged || s?.reviewRequired || ['review','failed'].includes(s?.state);
+      const attention = !!scan?.issue || ['review','overdue','unavailable'].includes(scan?.state) || s?.orderChanged || s?.reviewRequired || ['review','failed'].includes(s?.state);
       return el('section',{class:'box-card','data-box-number':box.number,tabindex:'-1','aria-label':heading},
         el('div',{class:'box-card-head'},el('h4',{},heading),el('strong',{},grams(box.weightGrams))),
         box.inConsignment ? el('p',{class:'hint'},'Booked in the consignment with the other boxes.') : null,
@@ -330,7 +330,6 @@
         Array.isArray(box.contents) ? el('ul',{class:'box-content-list'},packingLines().flatMap((line,j)=>box.contents[j]>0 ?
           [el('li',{},box.contents[j]+' × '+[line.title,line.packLabel,line.grindLabel].filter(Boolean).join(' · '))] : [])) : null,
         s?.destination ? el('p',{class:'hint'},[s.destination.address,s.destination.postcode].filter(Boolean).join(', ')) : null,
-        s?.carrierStatus ? el('p',{},s.carrierStatus) : null,
         s?.requestProblem || s?.problem ? el('p',{class:'hint'},s.requestProblem || s.problem) : null,
         reviewing ? el('div',{class:'box-review',tabindex:'-1','data-box-review':''},el('h4',{},'Review '+what),
           el('dl',{class:'box-review-facts'},
@@ -356,6 +355,9 @@
           (box.canLinkOrder || s?.orderId && s.reviewRequired) ?
             button(box.canLinkOrder ? (box.all?'Link an existing consignment':'Link existing booking for box '+box.number) :
               (box.all?'Verify the consignment labels':'Verify label for box '+box.number),()=>openRecovery(box),false,busy) : null,
+          tracking && s?.labelDownloadedAt && plan.trackingEnabled && !plan.planChanged ? button('Refresh tracking for box '+box.number,()=>run(async()=>{
+            const result=await request('POST',boxPath(box)+'/refresh-tracking',{}); await load(); note=result.trackingWarning || '';
+          },'[data-box-number="'+box.number+'"]'),false,busy) : null,
           tracking ? el('a',{class:'btn soft',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track box '+box.number) : null) : null);
     }
     function draw() {
@@ -371,7 +373,7 @@
           editing ? editor() : el('div',{class:'box-list'},
             scan ? el('section',{class:'box-group',role:'status'},el('h4',{},scan.title),el('p',{class:'hint'},scan.detail),
               canFinish ? button('Done',onDone,true,busy) : null) : null,
-            canManual ? el('details',{class:'box-group'},el('summary',{},'All boxes gone but scans are incomplete?'),
+            canManual ? el('details',{class:'box-group',...(plan.scanDispatch?.parcels?.some(parcel=>parcel.issue==='delivery_review') ? {open:true} : {})},el('summary',{},'All boxes gone but scans are incomplete?'),
               el('p',{class:'hint'},'Confirm after every box has left the Roastery. The dispatch email uses the tracking links saved for each box.'),
               button('Mark dispatched without a scan',dispatchManual,false,busy)) : null,
             plan.planChanged ? el('p',{class:'box-check-issues',role:'alert'},'The order changed. Review the existing labels before dispatch.') : null,

@@ -28,9 +28,16 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       import app from "./src/index.ts";
       import { completeScannedRoyalMailOrder } from "./src/wholesale/carrierDispatch.ts";
       import { recoverRoyalMailBookings } from "./src/royalMailRecovery.ts";
+      import { refreshRoyalMailPublicTracking } from "./src/wholesale/publicTrackingMonitor.ts";
       export { LiveHub } from "./src/index.ts";
       export default { ...app, async fetch(request, env, ctx) {
         const endpoint = new URL(request.url);
+        env = { ...env, ROYAL_MAIL_BROWSER: {} };
+        if (endpoint.hostname === "track.fixture") {
+          await refreshRoyalMailPublicTracking(env, undefined, async (_, number) => number === endpoint.pathname.slice(1)
+            ? {kind:"observed", status:"in-transit", royalMailHasParcel:true} : {kind:"observed", status:"awaiting"}, undefined, async () => {});
+          return Response.json(true);
+        }
         if (endpoint.hostname === "scans.fixture") {
           return Response.json(await completeScannedRoyalMailOrder(env, endpoint.pathname.slice(1)));
         }
@@ -65,7 +72,6 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
   const missingLookupReplies = new Map();
   const requests = [];
   const emails = [];
-  let trackingEvent = "Sender despatched item", trackingEventAt;
   const lostReplies = new Set();
   const unlabelled = new Set();
   const labelErrors = new Map();
@@ -90,6 +96,8 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
         COOKIE_DOMAIN: binding("staffstrangerscoffee.com"), RESEND_API_KEY: binding("fixture-email"),
         WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY: binding("fixture-click-drop"),
         WHOLESALE_ROYAL_MAIL_SERVICE_CODE: binding("TPS48"),
+        WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: binding("yes"),
+        // Legacy bindings may remain on an upgraded Worker. They must never result in a Tracking V2 request.
         WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID: binding("fixture-tracking-id"),
         WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET: binding("fixture-tracking-secret"),
         WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED: binding("yes"),
@@ -101,13 +109,6 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       if (url.host === "api.resend.com") {
         emails.push(await request.json());
         return RuntimeResponse.json({ id: "email-" + emails.length });
-      }
-      if (url.host === "api.royalmail.net") {
-        const requested = url.searchParams.get("mailPieceId");
-        return RuntimeResponse.json({ mailPieces: [{ mailPieceId: requested, status: "200", summary: {
-          statusCategory: "IN_TRANSIT", lastEventName: trackingEvent,
-          lastEventDateTime: new Date(trackingEventAt ?? Date.now() - 60_000).toISOString(),
-        } }] });
       }
       assert.equal(url.host, "api.parcel.royalmail.com");
       assert.equal(request.headers.get("authorization"), "Bearer fixture-click-drop");
@@ -214,9 +215,9 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     const id = orderRef(8);
     await seed(id);
     assert.deepEqual(await settings(), {
-      enabled: false, version: 0, bookingConfigured: true, trackingConfigured: true, trackingRejectedAt: null, serviceCode: "TPS48",
-      credentialSetup: { storageReady: false, bookingSource: "worker", trackingSource: "worker", bookingReadable: true,
-        trackingReadable: true, serviceRegisterCode: null, shippingAccountName: null },
+      enabled: false, version: 0, bookingConfigured: true, publicTrackingEnabled: true, serviceCode: "TPS48",
+      credentialSetup: { storageReady: false, bookingSource: "worker", bookingReadable: true,
+        serviceRegisterCode: null, shippingAccountName: null },
     });
     const view = await (await call(shipPath(id))).json();
     assert.equal(view.bookingEnabled, false);
@@ -316,17 +317,16 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
       "/api/v1/orders/" + booked.orderId, "/api/v1/orders/" + booked.orderId + "/label",
     ]);
     const before = requests.length;
-    trackingEventAt = Date.now();
     const replies = await Promise.all(Array.from({ length: 5 }, () => refresh(id)));
     assert.ok(replies.every(response => response.status === 200));
-    assert.equal(requests.length - before, 2, "one exact booking check and one tracking scan despite simultaneous refreshes");
+    assert.equal(requests.length - before, 1, "concurrent requests perform one booking lookup");
     const scan = await read(id);
-    assert.equal(scan.carrierStatus, "Sender despatched item");
+    assert.ok(!scan.carrierStatus, "a booking lookup does not produce a tracking event");
     assert.ok(scan.checkedAt > 0);
     await amend(id, "$.note", "Packing checked");
     assert.equal((await read(id)).orderChanged, false);
     const waiting = await (await call(shipPath(id))).json();
-    assert.equal(waiting.scanDispatch.state, "awaiting", "a displayed carrier description alone is not confirmed custody");
+    assert.equal(waiting.scanDispatch.state, "awaiting", "a verified booking alone is not confirmed custody");
     const manual = await dispatch(id, 2);
     assert.equal(manual.status, 409);
     assert.equal((await manual.json()).code, "royal_mail_awaiting_scan");
@@ -363,19 +363,24 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     await refresh(id);
     assert.equal((await call(shipPath(id)+"/verify","POST",{ifVersion:1,trackingNumber:unique,confirmed:true})).status,200);
     await releaseRefresh(id);
-    trackingEvent = "Accepted at a Post Office";
-    trackingEventAt = Date.now();
-    const before = requests.filter(request => request.host === "api.royalmail.net").length;
-    try {
-      const result = await refresh(id);
-      assert.equal(result.status,200);
-      const view = await result.json();
-      assert.equal(view.scanDispatch.state,"dispatched");
-      assert.equal(view.scanDispatch.source,"royal_mail_scan");
-      assert.equal(view.scanDispatch.confirmed,1);
-      assert.equal(view.shipment.labelDownloadedAt,null);
-      assert.equal(requests.filter(request => request.host === "api.royalmail.net").length - before,1);
-    } finally { trackingEvent = "Sender despatched item"; trackingEventAt = undefined; }
+    const beforeDownload = await call(shipPath(id)+"/refresh-tracking", "POST", {});
+    assert.equal(beforeDownload.status, 200);
+    assert.equal((await beforeDownload.json()).scanDispatch.confirmed, 0);
+    assert.equal((await call(shipPath(id)+"/label")).status, 200);
+    const requestCount = requests.length;
+    const queued = await call(shipPath(id)+"/refresh-tracking", "POST", {});
+    assert.equal(queued.status, 200);
+    assert.equal((await queued.json()).scanDispatch.confirmed, 0, "requesting a check cannot dispatch");
+    assert.equal(requests.length, requestCount, "tracking refresh requires no external API lookup");
+    const tick = await worker.dispatchFetch("https://track.fixture/" + unique);
+    assert.equal(tick.status, 200, await tick.clone().text());
+    const completed = await (await call(shipPath(id))).json();
+    assert.equal(completed.scanDispatch.state, "dispatched");
+    assert.equal(completed.scanDispatch.source, "royal_mail_scan");
+    assert.equal(completed.scanDispatch.confirmed, 1);
+    assert.ok(completed.shipment.labelDownloadedAt);
+    assert.ok(requests.every(request => request.host !== "api.royalmail.net"));
+
   });
 
   await t.test("an archived test stays in order history and a subsequent carrier match becomes visible", async () => {
@@ -491,7 +496,9 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     assert.equal((await call(shipPath(id) + "/verify", "POST", { ifVersion: 1, trackingNumber: parcel, confirmed: true })).status, 200);
     assert.equal((await dispatch(id, 1, "https://www.parcelforce.com/track-trace?trackNumber=wrong")).status, 409);
     assert.equal((await dispatch(id, 1, "https://www.parcelforce.com/track-trace?trackNumber=" + parcel + "&next=https://example.test")).status, 409);
-    const result = await dispatch(id, 1, "http://www.parcelforce.com/portal/pw/track?trackNumber=" + parcel);
+    const link = "http://www.parcelforce.com/portal/pw/track?trackNumber=" + parcel;
+    assert.equal((await dispatch(id, 1, link)).status, 409, "a public-tracking reference also waits for custody");
+    const result = await call(orderPath(id), "PATCH", { ifVersion: 1, status: "Dispatched", customerId, trackingUrl: link, manualHandover: true });
     assert.equal((await result.json()).order.trackingUrl, expectedLink);
     const email = await db.prepare("SELECT payload FROM wholesale_email_outbox WHERE order_id=?").bind(id).first();
     assert.ok(JSON.parse(email.payload).mail.text.includes(expectedLink));

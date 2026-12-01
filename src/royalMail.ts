@@ -2,7 +2,6 @@ import "../public/shared/wholesale-preparation.js";
 import { ApiError, readBytes } from "./http";
 
 const CLICK_DROP = "https://api.parcel.royalmail.com/api/v1";
-const TRACKING_V2 = "https://api.royalmail.net/mailpieces/v2";
 const TIMEOUT_MS = 12000;
 const JSON_LIMIT = 128 * 1024;
 const LIST_LIMIT = 512 * 1024;
@@ -19,7 +18,7 @@ const PDF_LIMIT = 4 * 1024 * 1024;
 const MISSING_ORDER = Symbol("missing-order");
 const REFERENCE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$/;
 const UK_POSTCODE = /^(?:GIR0AA|[A-Z]{1,2}\d[\dA-Z]?\d[A-Z]{2})$/;
-export const { royalMailTrackingNumber, royalMailTrackingV2Number } = globalThis.SCWholesalePreparation;
+export const { royalMailTrackingNumber, royalMailBarcode } = globalThis.SCWholesalePreparation;
 const PROVIDER_DATE = /^(20\d{2}-\d{2}-\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/i;
 
 type RoyalMailCode =
@@ -889,7 +888,7 @@ function publicOrder(value: unknown, reference: string, posting = false): RoyalM
   const orderTracking = royalMailTrackingNumber(item.trackingNumber);
   const packageTracking = royalMailTrackingNumber(packageItem?.trackingNumber);
   if (orderTracking && packageTracking && orderTracking !== packageTracking &&
-      (orderTracking.length === packageTracking.length || !royalMailTrackingV2Number(orderTracking) || !royalMailTrackingV2Number(packageTracking))) {
+      (orderTracking.length === packageTracking.length || !royalMailBarcode(orderTracking) || !royalMailBarcode(packageTracking))) {
     throw posting ? unconfirmedReceipt("Click & Drop's postage receipt contained conflicting tracking numbers.") : invalidResponse();
   }
   const labelled = isRoyalMailEventTime(item.printedOn) || isRoyalMailEventTime(item.manifestedOn) || (posting && inlineLabel(item.label));
@@ -1431,95 +1430,6 @@ export async function fetchRoyalMailLabel(key: string, orderId: number, fetcher 
   if (!Number.isSafeInteger(orderId) || orderId <= 0) invalidShipment("Use a valid Royal Mail order identifier.");
   const path = "/orders/" + orderId + "/label?documentType=postageLabel&includeReturnsLabel=false&includeCN=false";
   return await clickDrop(key, path, { label: true }, fetcher) as Uint8Array;
-}
-
-export interface RoyalMailTrackingCredentials {
-  clientId: string;
-  clientSecret: string;
-  acceptTerms: true;
-}
-
-export interface RoyalMailTrackingSummary {
-  trackingNumber: string;
-  status: "available" | "not-found";
-  statusCategory: string | null;
-  lastEventCode: string | null;
-  lastEventName: string | null;
-  lastEventAt: string | null;
-}
-
-function trackingText(value: unknown, maxLength: number): string | null {
-  return typeof value === "string" && value.length <= maxLength && !/[\u0000-\u001f\u007f]/.test(value)
-    ? value.trim() || null : null;
-}
-
-function trackingSummary(value: unknown): RoyalMailTrackingSummary {
-  const item = record(value);
-  const trackingNumber = royalMailTrackingV2Number(item?.mailPieceId);
-  if (!trackingNumber || (item?.status !== "200" && item?.status !== "404")) throw invalidResponse();
-  const summary = item.status === "200" ? record(item.summary) : null;
-  const eventAt = summary?.lastEventDateTime;
-  return {
-    trackingNumber,
-    status: item.status === "200" ? "available" : "not-found",
-    statusCategory: trackingText(summary?.statusCategory, 80),
-    lastEventCode: trackingText(summary?.lastEventCode, 20),
-    lastEventName: trackingText(summary?.lastEventName, 120),
-    lastEventAt: dateValue(eventAt) ? new Date(eventAt).toISOString() : null,
-  };
-}
-
-/** Tracking V2 is separately provisioned. The caller must use approved credentials and terms. */
-export async function fetchRoyalMailTracking(
-  { clientId, clientSecret, acceptTerms }: RoyalMailTrackingCredentials, trackingNumbers: readonly string[], fetcher = fetch,
-): Promise<RoyalMailTrackingSummary[]> {
-  if (!validRoyalMailCredential(clientId) || !validRoyalMailCredential(clientSecret) || acceptTerms !== true) {
-    throw new RoyalMailError("royal_mail_configuration", "Configure approved Royal Mail Tracking API credentials.");
-  }
-  if (!Array.isArray(trackingNumbers) || trackingNumbers.length < 1 || trackingNumbers.length > 30) {
-    invalidShipment("Check the Royal Mail tracking references.");
-  }
-  const numbers = new Set<string>();
-  for (const reference of trackingNumbers) {
-    const number = royalMailTrackingV2Number(reference);
-    if (!number) invalidShipment("Check the Royal Mail tracking references.");
-    numbers.add(number);
-  }
-  const query = new URLSearchParams({ mailPieceId: [...numbers].join(",") });
-  const headers = new Headers({
-    "X-IBM-Client-Id": clientId,
-    "X-IBM-Client-Secret": clientSecret,
-    "X-Accept-RMG-Terms": "yes",
-    Accept: "application/json",
-  });
-  let response: Response;
-  try {
-    response = await fetcher(TRACKING_V2 + "/summary?" + query, {
-      method: "GET", headers, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS),
-    });
-  } catch {
-    throw new RoyalMailError("royal_mail_unavailable", "Royal Mail Tracking is temporarily unavailable.");
-  }
-  const noScans = response.status === 404;
-  if (!response.ok && !noScans) {
-    void response.body?.cancel().catch(() => {});
-    if (response.status === 401 || response.status === 403) {
-      throw new RoyalMailError("royal_mail_auth", "Royal Mail did not accept the Tracking API credentials.", response.status);
-    }
-    throw responseError(response.status, false);
-  }
-  const data = record(await readProviderResponse(response));
-  if (noScans && data?.httpCode !== "404") throw invalidResponse();
-  const pieces = data?.mailPieces;
-  if (!Array.isArray(pieces) || pieces.length !== numbers.size) throw invalidResponse();
-  const results = new Map<string, RoyalMailTrackingSummary>();
-  for (const piece of pieces) {
-    const summary = trackingSummary(piece);
-    if (!numbers.has(summary.trackingNumber) || results.has(summary.trackingNumber) ||
-        (noScans && summary.status !== "not-found")) throw invalidResponse();
-    results.set(summary.trackingNumber, summary);
-  }
-  return [...numbers].map(number => results.get(number)!);
 }
 
 /** Names must match exactly when passed to Click & Drop for booking. */

@@ -34,8 +34,7 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
     name:"queue-test",compatibilityDate:"2026-10-01",manifest:{modulesRoot:root,mainModule:"index.js",
       modules:{"index.js":{type:"esm",contents:bundle.outputFiles[0].text}}},
     env:{DB:{type:"d1",name:"queue-db"},WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY:binding("test-click-drop"),
-      WHOLESALE_ROYAL_MAIL_SERVICE_CODE:binding("TPS48"),WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID:binding("test-client"),
-      WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET:binding("test-secret"),WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED:binding("yes")},
+      WHOLESALE_ROYAL_MAIL_SERVICE_CODE:binding("TPS48"),WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING:binding("yes"),ROYAL_MAIL_BROWSER:binding("fixture")},
   },dev:{outboundService:{type:"fetcher",handler(){throw new Error("The queue attempted a provider operation.");}}}}]});
   t.after(()=>worker.dispose());
   function req(role="admin",space=role,path="dispatch-queue",method="GET",body) {
@@ -219,6 +218,57 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
   assert.equal((await trackingView()).action,"shipping");
   await query("INSERT INTO wholesale_royal_mail_custody(shipment_id,booking_operation,provider_id,number,booking_connection,event_at,event_code,observed_at) VALUES(?,?,?,?,?,?,?,?)",savedBoxIds[0],"first",7071,number(7071),account,at,"received",at).run();
   assert.match((await trackingView()).reason,/1 of 2 boxes/);
+  // A first sighting of Delivered is a review task for the identified box. Reads never record a handover.
+  await query(`INSERT INTO wholesale_royal_mail_public_tracking
+    (shipment_id,booking_operation,provider_id,number,booking_connection,next_at,status,last_result,status_since_at,observed_at,checked_at)
+    SELECT order_id,operation,provider_id,tracking_number,booking_connection,0,'delivered','observed',?,?,? FROM wholesale_royal_mail_shipments
+    WHERE order_id=?`,at,at,at,savedBoxIds[1]).run();
+  const issueRow=async()=> {
+    const res=await req("admin","admin","royal-mail/attention?kind=delivery_review");
+    assert.equal(res.status,200,await res.clone().text());
+    return (await res.json()).orders.find(row=>row.id===parent);
+  };
+  for (const role of ["staff","admin"]) {
+    const task=(await queue(role,"?stage=attention&limit=100")).orders.find(row=>row.id===parent);
+    assert.match(task.reason,/box 2 of 2 as delivered.*acceptance scan is missing/);
+    assert.equal(task.action,"shipping");
+    const res=await req(role,role,"orders/"+parent+"/shipping");
+    assert.equal(res.status,200,await res.clone().text());
+    const {scanDispatch}=await res.json();
+    assert.deepEqual(scanDispatch.parcels.map(p=>p.issue ?? null),[null,"delivery_review"]);
+    assert.deepEqual(scanDispatch.deliveryProgress,{delivered:1,total:2});
+    assert.equal(scanDispatch.confirmed,1);
+  }
+  assert.equal((await issueRow()).box,2);
+  const stored=()=>query("SELECT json_extract(data,'$.status') status FROM wholesale_preview WHERE kind='order' AND id=?",parent).first("status");
+  assert.equal(await stored(),"Ready");
+  await query("UPDATE wholesale_royal_mail_public_tracking SET status='exception' WHERE shipment_id=?",savedBoxIds[1]).run();
+  assert.equal(await issueRow(),undefined);
+  assert.match((await queue("staff","?stage=attention&limit=100")).orders.find(row=>row.id===parent).reason,/delivery issue for box 2 of 2/);
+  await query("UPDATE wholesale_royal_mail_public_tracking SET status='delivered',booking_operation='retired' WHERE shipment_id=?",savedBoxIds[1]).run();
+  assert.equal(await issueRow(),undefined);
+  assert.match((await trackingView()).reason,/1 of 2 boxes/);
+  const exception=async()=>{
+    const res=await req("admin","admin","royal-mail/attention?kind=exception");
+    assert.equal(res.status,200,await res.clone().text());
+    return (await res.json()).orders.find(row=>row.id===parent);
+  };
+  const historicalTime=at-1000;
+  await query("UPDATE wholesale_royal_mail_shipments SET carrier_status='Returned to sender',carrier_event_at=? WHERE order_id=?",
+    new Date(historicalTime).toISOString(),savedBoxIds[1]).run();
+  const historical=await exception();
+  assert.equal(historical.evidence,"Returned to sender");
+  assert.equal(historical.at,historicalTime);
+  assert.equal(historical.box,2);
+  await query("UPDATE wholesale_royal_mail_shipments SET carrier_status='In transit' WHERE order_id=?",savedBoxIds[1]).run();
+  await query(`UPDATE wholesale_royal_mail_public_tracking SET status='exception',
+    booking_operation=(SELECT operation FROM wholesale_royal_mail_shipments WHERE order_id=shipment_id) WHERE shipment_id=?`,savedBoxIds[1]).run();
+  const recent=await exception();
+  assert.match(recent.evidence,/tracking page reports a delivery issue/);
+  assert.equal(recent.at,at);
+  assert.equal(recent.checkedAt,at);
+  await query("UPDATE wholesale_royal_mail_public_tracking SET status='delivered' WHERE shipment_id=?",savedBoxIds[1]).run();
+  assert.equal(await exception(),undefined);
   await query("UPDATE wholesale_preview SET version=2,data=json_set(data,'$.pence',87654) WHERE id=?",parent).run();
   assert.match((await queue("admin","?stage=attention")).orders.find(row=>row.id===parent).reason,/order changed/i);
 

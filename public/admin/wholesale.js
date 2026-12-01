@@ -121,7 +121,6 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         attention = window.SCRoyalMailAttention.mount(issuesHost, {
           load: (params,signal) => api("GET","/api/admin/wholesale/royal-mail/attention?" + params,undefined,signal),
           open: openDeliveryIssue,
-          openSettings: () => onShippingViewChange("settings"),
         });
       }
     }
@@ -478,12 +477,11 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
 
   function checkedRoyalMailConfig(value) {
     if (!value || typeof value.enabled !== "boolean" || !Number.isSafeInteger(value.version) || value.version < 0 ||
-      typeof value.bookingConfigured !== "boolean" || typeof value.trackingConfigured !== "boolean" ||
-      (value.trackingRejectedAt != null && (!Number.isSafeInteger(value.trackingRejectedAt) || value.trackingRejectedAt <= 0)) ||
+      typeof value.bookingConfigured !== "boolean" || typeof value.publicTrackingEnabled !== "boolean" ||
       !(value.serviceCode === null || typeof value.serviceCode === "string")) throw new Error("Royal Mail settings could not be confirmed. Reload settings before changing them.");
     const setup = value.credentialSetup;
-    if (setup && (typeof setup.storageReady !== "boolean" || typeof setup.bookingReadable !== "boolean" || typeof setup.trackingReadable !== "boolean" ||
-      !["admin", "worker", null].includes(setup.bookingSource) || !["admin", "worker", null].includes(setup.trackingSource) ||
+    if (setup && (typeof setup.storageReady !== "boolean" || typeof setup.bookingReadable !== "boolean" ||
+      !["admin", "worker", null].includes(setup.bookingSource) ||
       !(setup.serviceRegisterCode === null || typeof setup.serviceRegisterCode === "string") || !(setup.shippingAccountName === null || typeof setup.shippingAccountName === "string"))) throw new Error("Royal Mail credential setup could not be confirmed. Reload settings before changing it.");
     return value;
   }
@@ -501,20 +499,16 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const config = royalMailConfig;
     if (!config) return html`<section class="group glass w-rm-card"><h2>Royal Mail setup</h2><p id="wRoyalMailSettingsError" class="err" role="alert">${royalMailIssue || "Royal Mail settings are unavailable."}</p><button class="btn soft" type="button" data-act="wh-royal-mail-reload" ${royalMailBusy ? raw("disabled") : ""}>Reload settings</button></section>`;
     const available = config.enabled && config.bookingConfigured, setup = config.credentialSetup;
-    const trackingRejected = config.trackingRejectedAt > 0;
-    const sourceText = (kind) => setup?.[kind + "Source"] === "admin" ? setup[kind + "Readable"] ? "Credentials saved in Admin." : "Saved Admin credentials need to be replaced." : setup?.[kind + "Source"] === "worker" ? "Using the existing server connection. Save credentials here to manage this connection in Admin." : "Add this connection securely in Admin.";
+    const bookingSource = setup?.bookingSource === "admin" ? setup.bookingReadable ? "Credentials saved in Admin." : "Saved Admin credentials need to be replaced." : setup?.bookingSource === "worker" ? "Using the existing server connection. Save credentials here to manage this connection in Admin." : "Add this connection securely in Admin.";
     const locked = royalMailBusy || royalMailNeedsReload || !setup?.storageReady;
     return html`<section class="group glass w-rm-card w-rm-booking"><div class="w-rm-switch-row"><span class="ic acc" aria-hidden="true">${svg("tune")}</span><div><h2 id="wRoyalMailBookingsTitle">New Royal Mail bookings</h2><p id="wRoyalMailBookingsHint">${available ? "Ready delivery orders can request new Royal Mail postage." : config.enabled ? "Complete the connection setup before requesting new postage." : "New postage requests are paused."}</p></div>
       <button class="wi-switch w-rm-switch" type="button" role="switch" aria-checked="${String(config.enabled)}" aria-labelledby="wRoyalMailBookingsTitle" aria-describedby="wRoyalMailBookingsHint" data-act="wh-royal-mail-toggle" ${royalMailBusy || royalMailNeedsReload || (!config.enabled && !config.bookingConfigured) ? raw("disabled") : ""}><span class="wi-switch-track" aria-hidden="true"><span class="wi-switch-thumb"></span></span><span class="w-rm-switch-state">${config.enabled ? "On" : "Off"}</span></button></div>
       <p class="w-rm-preserved">Existing shipments, label downloads and tracking stay available when new bookings are off.</p>
       ${royalMailNeedsReload ? html`<p class="err" id="wRoyalMailSettingsError" role="alert">${royalMailIssue}</p><button class="btn soft" type="button" data-act="wh-royal-mail-reload" ${royalMailBusy ? raw("disabled") : ""}>Reload settings</button>` : html`<p id="wRoyalMailSettingsError" class="err" role="alert"></p>`}<p class="hint w-rm-feedback" role="status">${royalMailBusy ? "Saving settings…" : royalMailFeedback}</p></section>
       ${setup?.storageReady ? "" : html`<section class="group glass w-rm-card w-rm-storage"><h2>Secure storage needs setup</h2><p>Before credentials can be saved in Admin, configure the site’s existing encryption key, QUICKBOOKS_TOKEN_KEY, once in the deployment settings. Existing server connections remain available.</p></section>`}
-      <div class="w-rm-setup-grid"><section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("doc")}</span><h2>Click &amp; Drop</h2><span class="pill ${config.bookingConfigured ? "ok" : "warn"}">${config.bookingConfigured ? "Configured" : "Needs setup"}</span></div><p>${config.bookingConfigured ? "The postage connection and booking service are configured." : "A Click & Drop connection and a booking service are required before new bookings can be enabled."}</p><div class="kv"><span>Booking service</span><strong>${config.serviceCode || "Not set"}</strong></div><p class="hint">${sourceText("booking")} Saved keys are never displayed.</p><button class="btn soft" type="button" data-act="wh-royal-mail-credentials" data-id="booking" ${locked ? raw("disabled") : ""}>${setup?.bookingSource === "admin" ? "Edit Click & Drop" : "Set up Click & Drop"}</button></section>
-      <section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("pulse")}</span><h2>Carrier tracking</h2><span class="pill ${trackingRejected ? "warn" : config.trackingConfigured ? "ok" : ""}">${trackingRejected ? "Action needed" : config.trackingConfigured ? "Configured" : "Optional"}</span></div>
-        ${trackingRejected ? html`<p class="w-shipping-notice" role="status"><strong>Automatic scans paused.</strong> Royal Mail rejected the Tracking API credentials. Check that the client ID and secret are approved for production Tracking V2, save any changes, then run carrier checks. Postage booking, labels and public tracking links remain available.</p>` : html`<p>${config.trackingConfigured ? "A physical acceptance or delivery scan completes dispatch once Royal Mail has received every box." : "Connect Tracking API v2 to complete dispatch automatically when Royal Mail receives a parcel. Public tracking links are available separately."}</p>`}
-        <p class="hint">${sourceText("tracking")}</p><p class="hint">Tracking is separate from the switch for new postage requests.</p>
-        <div class="row w-actions"><button class="btn soft" type="button" data-act="wh-royal-mail-credentials" data-id="tracking" ${locked ? raw("disabled") : ""}>${setup?.trackingSource === "admin" ? "Edit tracking" : "Set up tracking"}</button>
-          ${config.trackingConfigured || trackingRejected ? html`<button class="btn soft" type="button" data-act="wh-royal-mail-view" data-id="checks" ${royalMailBusy ? raw("disabled") : ""}>Open Setup checks</button>` : ""}</div>
+      <div class="w-rm-setup-grid"><section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("doc")}</span><h2>Click &amp; Drop</h2><span class="pill ${config.bookingConfigured ? "ok" : "warn"}">${config.bookingConfigured ? "Configured" : "Needs setup"}</span></div><p>${config.bookingConfigured ? "The postage connection and booking service are configured." : "A Click & Drop connection and a booking service are required before new bookings can be enabled."}</p><div class="kv"><span>Booking service</span><strong>${config.serviceCode || "Not set"}</strong></div><p class="hint">${bookingSource} Saved keys are never displayed.</p><button class="btn soft" type="button" data-act="wh-royal-mail-credentials" data-id="booking" ${locked ? raw("disabled") : ""}>${setup?.bookingSource === "admin" ? "Edit Click & Drop" : "Set up Click & Drop"}</button></section>
+      <section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("pulse")}</span><h2>Strangers parcel tracking</h2><span class="pill ${config.publicTrackingEnabled ? "ok" : ""}">${config.publicTrackingEnabled ? "Enabled" : "Off"}</span></div>
+        <p>${config.publicTrackingEnabled ? "Strangers checks Royal Mail’s public tracking page for each labelled parcel. Dispatch completes when tracking confirms Royal Mail has received every box." : "Scheduled parcel checks are switched off. Open the tracking link on a label to see Royal Mail’s latest update."}</p>
       </section></div>
       <section class="group glass w-rm-card"><h2>From packing to dispatch</h2><ol class="w-rm-steps"><li><b>Pack the coffee</b><span>Check the customer’s instructions and tick each coffee as it goes into the parcel.</span></li><li><b>Label each box</b><span>Check its address, sealed weight and service. Request the label in Click &amp; Drop, then print and attach it.</span></li><li><b>Follow the first scan</b><span>Tracking confirms dispatch after Royal Mail receives every box. Delayed or unavailable scans appear in Delivery issues.</span></li></ol><button class="btn soft" type="button" data-act="wh-tab" data-id="orders">Open orders</button></section>`;
   }
@@ -542,14 +536,13 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     }
   }
   async function openRoyalMailCredentials(kind) {
-    if (!["booking", "tracking"].includes(kind) || royalMailBusy || royalMailNeedsReload || !royalMailConfig?.credentialSetup?.storageReady) return;
+    if (kind !== "booking" || royalMailBusy || royalMailNeedsReload || !royalMailConfig?.credentialSetup?.storageReady) return;
     const origin = $("#wRoyalMailSettings"), session = packingSession;
     await changeRoyalMailSettings(true);
     if (session !== packingSession || !origin?.isConnected || royalMailNeedsReload || !royalMailConfig?.credentialSetup?.storageReady) return;
-    const reviewed = royalMailConfig, setup = reviewed.credentialSetup, booking = kind === "booking";
-    const trackingRejected = !booking && reviewed.trackingRejectedAt > 0;
-    const keeping = setup[kind + "Source"] === "admin" && setup[kind + "Readable"];
-    const title = booking ? "Click & Drop credentials" : "Royal Mail tracking credentials";
+    const reviewed = royalMailConfig, setup = reviewed.credentialSetup;
+    const keeping = setup.bookingSource === "admin" && setup.bookingReadable;
+    const title = "Click & Drop credentials";
     let cleanup = () => {};
     const back = () => {
       const form = $("#wRoyalMailCredentials"); if (!form || form.dataset.whBusy) return;
@@ -558,11 +551,11 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const secret = (name, label) => field(label, html`<input type="password" name="${name}" maxlength="512" autocomplete="new-password" autocapitalize="none" spellcheck="false" placeholder="${keeping ? "Saved · leave blank to keep" : "Enter credential"}" ${keeping ? "" : raw("required")}>`);
     openSheet(html`<form id="wRoyalMailCredentials" class="w-sheet w-editor w-rm-credentials" method="post" autocomplete="off"><header class="w-editor-head"><h2 id="sheetTitle" tabindex="-1">${title}</h2><button class="btn soft" type="button" data-sheet="rm-credentials-back" aria-label="Close credentials">${svg("x")}</button></header><div class="w-editor-body">
       <p class="hint">${keeping ? "Credentials are saved securely. Leave a password field blank to keep its saved value." : "Enter the Royal Mail credentials once to save this connection securely in Admin."} Keys are never displayed after saving.</p>
-      ${trackingRejected ? html`<p class="w-shipping-notice">Royal Mail rejected the current credentials. Check that they are approved for production Tracking V2, save any changes, then run carrier checks in Setup checks.</p>` : setup[kind + "Source"] === "admin" && !setup[kind + "Readable"] ? html`<p class="w-shipping-notice">The saved credentials cannot be read. Enter replacement credentials before saving.</p>` : ""}
-      <fieldset id="wRoyalMailCredentialFields" class="w-rm-credential-fields">${booking ? html`${secret("key", "Click & Drop API key")}
+      ${setup.bookingSource === "admin" && !setup.bookingReadable ? html`<p class="w-shipping-notice">The saved credentials cannot be read. Enter replacement credentials before saving.</p>` : ""}
+      <fieldset id="wRoyalMailCredentialFields" class="w-rm-credential-fields">${secret("key", "Click & Drop API key")}
         ${field("Booking service code", html`<input name="serviceCode" value="${reviewed.serviceCode || ""}" maxlength="10" autocomplete="off" autocapitalize="characters" spellcheck="false" required>`)}
         ${field("Service register code (optional)", html`<input name="serviceRegisterCode" value="${setup.serviceRegisterCode || ""}" maxlength="2" inputmode="numeric" autocomplete="off">`)}
-        ${field("Shipping account name", html`<input name="shippingAccountName" value="${setup.shippingAccountName || ""}" maxlength="50" autocomplete="off">`)}<p class="hint">Find the service and register under Click &amp; Drop → Settings → Shipping services. Copy the account name from Settings → Shipping carriers. It is required if you have multiple shipping accounts.</p>` : html`${secret("clientId", "Tracking API client ID")}${secret("clientSecret", "Tracking API client secret")}<label class="w-shipping-confirm"><input type="checkbox" name="acceptTerms" required><span>I am authorised to use these credentials and accept Royal Mail’s Tracking API terms.</span></label><p class="hint">Use the approved production credentials Royal Mail issued for Tracking V2. If you change the client ID, enter its new secret too.</p>`}</fieldset>
+        ${field("Shipping account name", html`<input name="shippingAccountName" value="${setup.shippingAccountName || ""}" maxlength="50" autocomplete="off">`)}<p class="hint">Find the service and register under Click &amp; Drop → Settings → Shipping services. Copy the account name from Settings → Shipping carriers. It is required if you have multiple shipping accounts.</p></fieldset>
       <p class="hint">Saving credentials keeps the new bookings switch ${reviewed.enabled ? "on" : "off"}. It does not request postage or contact Royal Mail.</p></div><footer class="w-editor-footer"><p id="wErr" class="err" role="alert"></p><button class="btn soft" type="button" data-sheet="rm-credentials-reload" hidden>Reload saved setup</button><div class="row w-actions"><button class="btn soft" type="button" data-sheet="rm-credentials-back">Cancel</button><button class="btn" type="submit">Save credentials</button></div></footer></form>`, async (action, element) => {
       const form = element.closest("form"); if (!form || form.dataset.whBusy) return;
       if (action === "rm-credentials-back") { back(); return; }
@@ -577,12 +570,13 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         form.querySelector("#wRoyalMailCredentialFields").disabled = true;
         try {
           const read = name => form.elements.namedItem(name).value.trim();
-          const result = checkedRoyalMailConfig(await api("PUT", "/api/admin/wholesale/royal-mail/credentials", booking
-            ? { ifVersion: reviewed.version, kind, key: read("key"), serviceCode: read("serviceCode").toUpperCase(), serviceRegisterCode: read("serviceRegisterCode"), shippingAccountName: read("shippingAccountName") }
-            : { ifVersion: reviewed.version, kind, clientId: read("clientId"), clientSecret: read("clientSecret"), acceptTerms: form.elements.namedItem("acceptTerms").checked }));
+          const result = checkedRoyalMailConfig(await api("PUT", "/api/admin/wholesale/royal-mail/credentials", {
+            ifVersion: reviewed.version, kind, key: read("key"), serviceCode: read("serviceCode").toUpperCase(),
+            serviceRegisterCode: read("serviceRegisterCode"), shippingAccountName: read("shippingAccountName"),
+          }));
           if (session !== packingSession || !form.isConnected) return;
-          if (result.version <= reviewed.version || result.enabled !== reviewed.enabled || result.credentialSetup?.[kind + "Source"] !== "admin" || !result.credentialSetup[kind + "Readable"]) throw new Error("The saved credentials could not be confirmed. Reload saved setup before trying again.");
-          royalMailConfig = result; royalMailNeedsReload = false; royalMailIssue = ""; royalMailFeedback = booking ? "Click & Drop credentials saved securely." : "Tracking credentials saved. Run carrier checks in Setup checks to verify the connection.";
+          if (result.version <= reviewed.version || result.enabled !== reviewed.enabled || result.credentialSetup?.bookingSource !== "admin" || !result.credentialSetup.bookingReadable) throw new Error("The saved credentials could not be confirmed. Reload saved setup before trying again.");
+          royalMailConfig = result; royalMailNeedsReload = false; royalMailIssue = ""; royalMailFeedback = "Click & Drop credentials saved securely.";
           cleanup(); closeSheet(); toast(royalMailFeedback);
         } catch (error) {
           if (session === packingSession && form.isConnected && ![400, 422].includes(error.status)) {
@@ -1097,7 +1091,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     if (!shipping) return {title:"Ready for dispatch", detail:"Open the delivery to check its label and tracking.", action:"Open delivery"};
     if (shipping.orderVersion !== row.version && scan?.state !== "dispatched") return {title:"Order updated", detail:"Review the latest order before continuing.", action:"View delivery"};
     const scanStage = preparation.royalMailScanStage(scan);
-    if (scanStage) return {...scanStage, action:shipping.multiBox ? "View boxes" : ["unavailable", "review", "overdue"].includes(scan.state) ? "Review tracking" : "View tracking"};
+    if (scanStage) return {...scanStage, action:scan.parcels?.some(parcel => parcel.issue) ? "Review dispatch" : shipping.multiBox ? "View boxes" : ["unavailable", "review", "overdue"].includes(scan.state) ? "Review tracking" : "View tracking"};
     if (shipping.multiBox) return {title:"Label each box", detail:`${shipping.boxesReadyForHandover || 0} of ${shipping.boxCount} labels downloaded. Review each box’s contents and sealed weight.`, action:"Manage boxes"};
     if (shipment?.retiredTest) return {title:"Test request archived",detail:"Review the archived request or link an existing booking.",action:"Review postage"};
     if (shipment?.recovery || shipment?.state === "booking" || shipment?.state === "review") return {title:"Postage request pending",detail:"Check the existing request before taking another action.",action:"Check label request"};
@@ -1112,7 +1106,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const packingStage = ["New", "Preparing"].includes(row.status);
     const done = row.status === "Ready" && shipping?.orderVersion === row.version && preparation.canFinishParcelPreparation(shipping);
     const scanState = shipping?.scanDispatch?.state;
-    const needsReview = ["unavailable", "review", "overdue"].includes(scanState) || (!scanState && (shipping?.shipment?.problem || shipping?.shipment?.reviewRequired));
+    const needsReview = shipping?.scanDispatch?.parcels?.some(parcel => parcel.issue) || ["unavailable", "review", "overdue"].includes(scanState) || (!scanState && (shipping?.shipment?.problem || shipping?.shipment?.reviewRequired));
     const mark = needsReview ? "warn" : scanState === "dispatched" || row.status === "Dispatched" ? "ok" : done ? "clock" : packingStage ? "coffee" : "doc";
     return html`<div class="w-journey-heading"><span class="w-journey-icon w-journey-icon-${mark}">${svg(mark)}</span><span>Delivery journey</span></div>
       <div data-delivery-track></div><div class="w-journey-instruction"><h3>${step.title}</h3><p>${step.detail}</p></div>

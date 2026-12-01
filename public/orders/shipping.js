@@ -8,7 +8,7 @@ window.SCStaffShipping = function ({
  date, weight, lock, message
 }) {
  const {el}=SC, packing=SCWholesalePacking;
- const {tooHeavyForOneParcel,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl:royalMailLink}=SCWholesalePreparation;
+ const {tooHeavyForOneParcel,royalMailTrackingNumber,royalMailTrackingUrl:royalMailLink}=SCWholesalePreparation;
  const royalMailMaxWeight=30000;
  let recoveryTimer;
  function labelDestination(shipment){
@@ -127,19 +127,6 @@ window.SCStaffShipping = function ({
    orderReference?el('span',{class:'royal-mail-label'},label):el('label',{for:id},label),
    el('div',{class:'royal-mail-reference-row'},field,copy),feedback);
  }
- function shippingScan(result,number){
-  const shipment=result?.shipment;
-  if(!shipment?.orderId||!['labelled','dispatched'].includes(shipment.state)||!number)return null;
-  const status=typeof shipment.carrierStatus==='string'?shipment.carrierStatus:'';
-  const eventAt=typeof shipment.carrierEventAt==='string'?Date.parse(shipment.carrierEventAt):NaN;
-  const hasScan=!!status&&Number.isFinite(eventAt);
-  if(!hasScan&&result.scanDispatch)return null;
-  const message=status||(!royalMailTrackingV2Number(number)?'Follow this reference on Royal Mail Track & Trace.':result.trackingEnabled?'No parcel scan recorded yet.':'See parcel scans on the Royal Mail website.');
-  return el('div',{class:'royal-mail-scan'},
-   el('span',{class:'royal-mail-label'},hasScan?'Latest carrier scan':'Carrier tracking'),
-   el(hasScan?'b':'p',{},message),
-   hasScan?el('time',{dateTime:new Date(eventAt).toISOString()},date(eventAt)+' UK time'):null);
- }
  function syncShippingDone(review){
   const done=$('doneShipping');
   const prepared=canLeavePreparedParcel(review.row,review.result);
@@ -180,7 +167,7 @@ window.SCStaffShipping = function ({
   const recovery=!stale&&shipment?.recovery;
   const recoveryHeadline=recovery?(shipment.requestedAt?'Postage request unconfirmed':'Postage request pending'):'';
   const lastCheck=shipment?.checkedAt||recovery?.lastCheckedAt;
-  const checkMessage=result?.trackingWarning||(recovery&&shipment.problem);
+  const checkMessage=recovery&&shipment.problem;
   const shipmentHeadline=shipment&&!unsentLookup?(Object.hasOwn(stateLabels,shipment.state)?stateLabels[shipment.state]:'Shipment linked'):
    result?(bookingNotice(result)?.[0]||'No Royal Mail shipment'):'Shipment';
   const lookupFailure=shipment?.state==='failed'&&shipment.referenceLookupFailure;
@@ -191,7 +178,7 @@ window.SCStaffShipping = function ({
   const headline=review.busy==='preflight'?'Checking booking details…':result?.multiBox?(scanVisible?scan.title:`Multiple boxes · ${result.boxesReadyForHandover} of ${result.boxCount} labels downloaded`):labelNeedsReview?'Label needs review':onHold?'Label on hold':scanVisible?scan.title:recoveryHeadline||(recoveryOnly?'Check the earlier postage request':labelProblem?'Label needs attention':unsentLookup&&shippingCanCreate(result)?'Ready for a Royal Mail label':shipmentHeadline);
   const labelReady=result?.canDownloadLabel??(shipment?.orderId&&!labelNeedsReview&&['labelled','dispatched'].includes(shipment.state));
   const canRefresh=result?.enabled&&shipment&&(shipment.state!=='failed'||recoveryOnly);
-  const refreshLabel=recoveryOnly||recovery?'Check label request':pending?'Check request':['labelled','dispatched'].includes(shipment?.state)&&royalMailTrackingV2Number(number)&&result.trackingEnabled?'Refresh tracking':'Check shipment';
+  const refreshLabel=recoveryOnly||recovery?'Check label request':pending?'Check request':'Check shipment';
   const request=labelRequests.get(review.row.id),needsCheck=!!request&&!review.busy&&!stale;
   const guidance=stale||needsCheck||labelNeedsReview&&!onHold||recovery&&!onHold?'':scanVisible&&!onHold?scan.detail:shippingGuidance(review);
   const publicTracking=stale?[]:SCWholesalePreparation.publicTrackingLines(result?.scanDispatch, date);
@@ -212,7 +199,6 @@ window.SCStaffShipping = function ({
     Number.isSafeInteger(shipment?.weightGrams)&&shipment.weightGrams>0?el('span',{},'Parcel weight '+weight(shipment.weightGrams)):null,
     labelDestination(shipment)?el('div',{class:'royal-mail-address'},el('b',{},recovery?'Requested delivery address':'Label destination'),el('p',{},labelDestination(shipment))):null,
     number?shippingReference(review,number):null):null,
-   shippingScan(result,number),
    publicTracking.length?el('section',{class:'royal-mail-carrier'},el('h4',{},'Royal Mail tracking page'),
     ...publicTracking.map(line=>el('p',{},line))):null,
    stale?el('p',{class:'edit-error',role:'status'},'The order changed while you were reviewing it. Reload the order before continuing.'):null,
@@ -238,6 +224,7 @@ window.SCStaffShipping = function ({
    stale||retry||needsCheck||recheck||canRefresh||labelReady&&result?.enabled||tracking?el('div',{class:'royal-mail-actions'},
     stale?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'reload',disabled:!!review.busy,onclick:()=>reloadShippingOrder(review)},'Reload order'):null,
     !stale&&(retry||needsCheck||recheck)?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'retry',disabled:!!review.busy||!!request?.pending,onclick:()=>readShipping(review,needsCheck&&!!shipment)},needsCheck?'Check label request':recheck?'Recheck eligibility':'Try again'):null,
+    !stale&&!needsCheck&&canRefresh&&result.trackingEnabled&&shipment?.labelDownloadedAt&&number&&['labelled','dispatched'].includes(shipment.state)?el('button',{type:'button',class:'btn soft',disabled:!!review.busy,onclick:()=>readShipping(review,'tracking')},'Refresh tracking'):null,
     !stale&&!needsCheck&&canRefresh?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'refresh',disabled:!!review.busy,onclick:()=>readShipping(review,true)},review.busy==='refresh'?'Checking…':refreshLabel):null,
     !stale&&!needsCheck&&result?.enabled&&labelReady&&!onHold?el('button',{type:'button',class:shipment?.labelDownloadedAt?'btn soft':'btn','data-royal-mail-action':'label',disabled:!!review.busy,onclick:()=>downloadShippingLabel(review)},review.busy==='label'?'Opening label…':shipment?.labelDownloadedAt?'Reprint label PDF':'Download label PDF'):null,
     !stale&&tracking?el('a',{class:'btn soft',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track with Royal Mail'):null):null));
@@ -263,8 +250,9 @@ window.SCStaffShipping = function ({
   review.busy=refresh?'refresh':'load';
   if(!background){review.error='';review.feedback='';renderShipping(review);}
   try{
-   const result=verifyShippingResult(await staffJson(refresh?'POST':'GET',shippingPath(review.row)+(refresh?'/refresh':''),refresh?{}:undefined,{signal:AbortSignal.timeout(refresh ? 35000 : 15000)}));
+   const result=verifyShippingResult(await staffJson(refresh?'POST':'GET',shippingPath(review.row)+(refresh==='tracking'?'/refresh-tracking':refresh?'/refresh':''),refresh?{}:undefined,{signal:AbortSignal.timeout(refresh ? 35000 : 15000)}));
    if(!shippingIsOpen(review))return;
+   if(refresh==='tracking')review.feedback=result.trackingWarning || '';
    if(request&&!request.pending&&labelRequests.get(review.row.id)===request){
     labelRequests.delete(review.row.id);
     review.error='';

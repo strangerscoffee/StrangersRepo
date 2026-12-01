@@ -464,6 +464,7 @@
  function deliveryAction(row,result){
   if(row.status==='New')return 'Open packing list';
   if(row.status==='Preparing')return 'Continue packing';
+  if(result?.scanDispatch?.parcels?.some(parcel=>parcel.issue))return 'Review delivery';
   if(row.status==='Dispatched')return 'View tracking';
   if(!result)return 'Continue delivery';
   if(shippingOnHold(result)||shippingNeedsReview(result.shipment)||result.scanDispatch?.state==='review')return 'Review delivery';
@@ -523,6 +524,7 @@
  function shippingSummaryText(row,result){
   const shipment=result?.shipment,notice=(!shipment||unsentReferenceCheck(shipment))&&bookingNotice(result);
   const scan=SCWholesalePreparation.royalMailScanStage(result?.scanDispatch);
+  if(scan&&result.scanDispatch.parcels?.some(parcel=>parcel.issue))return [scan.title,scan.detail,'warning'];
   if(row.status==='Dispatched')return scan&&result.scanDispatch.state==='dispatched'?[scan.title,scan.detail,'ready']:
    ['Dispatch complete','Dispatch is recorded on the order.','ready'];
   if(result?.multiBox){

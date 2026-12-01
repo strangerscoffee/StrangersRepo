@@ -9,7 +9,7 @@ import { loadSchemaModule } from "../scripts/migrate-d1.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const bundle = await build({
   stdin: { resolveDir: root, contents: `
-    export { refreshRoyalMailPublicTracking } from "./src/wholesale/publicTrackingMonitor";
+    export { refreshRoyalMailPublicTracking, requestPublicTrackingCheck } from "./src/wholesale/publicTrackingMonitor";
     export { readRoyalMailDispatchView } from "./src/wholesale/royalMailDispatchView";
     export { shippingFingerprint } from "./src/wholesaleRoyalMail";
     export { packingBasis } from "./src/royalMailBoxContents";
@@ -20,7 +20,7 @@ const bundle = await build({
   ` },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { refreshRoyalMailPublicTracking, readRoyalMailDispatchView, shippingFingerprint, packingBasis, dispatchQueue, handleWholesaleAdmin, handleStaffOrders,
+const { refreshRoyalMailPublicTracking, requestPublicTrackingCheck, readRoyalMailDispatchView, shippingFingerprint, packingBasis, dispatchQueue, handleWholesaleAdmin, handleStaffOrders,
   customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 const { applySchema } = await loadSchemaModule();
@@ -48,7 +48,8 @@ async function setup(t, bookedAt = now - hour) {
     ROYAL_MAIL_BROWSER: { quickAction() { throw Error("Unexpected browser access from fixture"); } },
   };
   const sql = (query, ...values) => db.prepare(query).bind(...values);
-  const check = (observer, at = now, scheduledAt = at) => refreshRoyalMailPublicTracking(env, at, observer, scheduledAt);
+  const waits = [];
+  const check = (observer, at = now, scheduledAt = at) => refreshRoyalMailPublicTracking(env, at, observer, scheduledAt, async ms => { waits.push(ms); });
   const observation = n => sql("SELECT * FROM wholesale_royal_mail_public_tracking WHERE shipment_id=?", orderId(n)).first();
   async function order(n, overrides = {}, shipment = {}) {
     const data = { preview: false, customerId: "fixture", business: "Private Café", delivery: "Delivery",
@@ -66,7 +67,7 @@ async function setup(t, bookedAt = now - hour) {
         reference, state, provider, tracking, weight, bookedAt, bookedAt, bookedAt, fingerprint, booking, review),
     ]);
   }
-  return { db, env, sql, check, observation, order };
+  return { db, env, sql, check, observation, order, waits };
 }
 
 test("customer delivery status covers single parcels and every current box across list and detail reads", async t => {
@@ -166,8 +167,8 @@ test("only a current, unambiguous, real parcel on the active booking account get
     { status: "delivered", result: "observed", checkedAt: row.checked_at, observedAt: row.observed_at });
   assert.deepEqual(admin.deliveryProgress, { delivered: 1, total: 1 });
   const headline = globalThis.SCWholesalePreparation.royalMailScanStage(admin);
-  assert.equal(headline.title, "Delivered");
-  assert.match(headline.detail, /Dispatch is still pending/);
+  assert.equal(headline.title, "Review dispatch");
+  assert.match(headline.detail, /delivered.*acceptance scan is missing/i);
   assert.equal(admin.confirmed, 0, "a display status alone cannot confirm carrier custody");
   for (const restricted of [await view("different-account", true), await view(bookingKey, false),
     await view(bookingKey, true, { ...env, WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: "no" })]) {
@@ -232,8 +233,9 @@ test("a rate limit pauses other parcels and an unavailable read preserves the la
   await check(read({ kind: "observed", status: "delivered" }), paused - 1);
   assert.deepEqual(calls, [number(1), number(1)], "a different parcel honours the shared pause");
   const resumed = Math.max(paused, rateLimited.next_at) + hour;
-  await check(read({ kind: "unavailable" }), resumed);
-  assert.ok(calls.includes(number(2)));
+  await check(read({ kind: "observed", status: "awaiting" }), resumed);
+  assert.deepEqual(calls.slice(2), [number(2)], "only one recovery probe runs");
+  await check(read({ kind: "unavailable" }), resumed + 15 * 60_000);
   const unavailable = await observation(1);
   assert.equal(unavailable.last_result, "unavailable");
   assert.equal(unavailable.status, "in-transit");
@@ -241,7 +243,7 @@ test("a rate limit pauses other parcels and an unavailable read preserves the la
 });
 
 test("a challenged multi-box lookup honours the carrier wait, then checks each current box independently", async t => {
-  const { db, sql, order, check } = await setup(t);
+  const { db, env, sql, order, check } = await setup(t);
   const parent = orderId(1);
   const booking = parent + "-C2";
   await order(1, {}, { reference: booking, weight: 2000 });
@@ -255,6 +257,8 @@ test("a challenged multi-box lookup honours the carrier wait, then checks each c
       VALUES(?,'labelled','fixture-booking',1,1,?,1000,?,?,?,?,?,?)`,
       parent + "-B" + (i+1), tracking, now-hour, now-hour, now-hour, fingerprint, account, booking)),
   ]);
+  for (const ref of [parent, booking, parent+"-B1"]) assert.equal(await requestPublicTrackingCheck(env, ref), "scheduled");
+  assert.equal(await requestPublicTrackingCheck(env, parent+"-B3"), "ineligible");
   const calls = [];
   await check(async (_browser, ref) => { calls.push(ref); return { kind: "blocked", retryAfterMs: 48 * hour }; });
   assert.deepEqual(calls, [number(1)], "a challenge also stops the remainder of this collection");
@@ -264,12 +268,14 @@ test("a challenged multi-box lookup honours the carrier wait, then checks each c
   await check(observe, retryAt - 1);
   assert.equal(calls.length, 1);
   await check(observe, retryAt);
+  assert.equal(calls.length, 2, "one successful probe precedes normal capacity");
+  await check(observe, retryAt + 15 * 60_000);
   assert.deepEqual(calls.slice(1).sort(), numbers);
   const rows = await sql("SELECT shipment_id,status FROM wholesale_royal_mail_public_tracking ORDER BY shipment_id").all();
   assert.deepEqual(rows.results.map(row => [row.shipment_id, row.status]), [[parent+"-B1","delivered"],[parent+"-B2","delivered"]]);
 });
 
-test("three unreadable pages pause checks for six hours and stale fingerprints do not spend a lookup", async t => {
+test("the same unreadable result on three distinct parcels triggers one recovery probe; stale fingerprints cost no lookup", async t => {
   const { order, sql, check, observation } = await setup(t);
   await order(1, {}, { fingerprint: "older-order" });
   for (const n of [2,3,4,5,6]) await order(n);
@@ -278,7 +284,7 @@ test("three unreadable pages pause checks for six hours and stale fingerprints d
   await check(unreadable);
   assert.deepEqual(seen, [number(2),number(3),number(4)]);
   const paused = await sql("SELECT pause_until FROM wholesale_royal_mail_public_monitor WHERE id=1").first("pause_until");
-  assert.equal(paused, now + 6 * hour);
+  assert.equal(paused, now + hour / 2);
   await check(unreadable, paused-1);
   assert.equal(seen.length, 3);
 
@@ -286,7 +292,7 @@ test("three unreadable pages pause checks for six hours and stale fingerprints d
     seen.push(ref);
     return ref === number(5) ? { kind: "observed", status: "in-transit" } : { kind: "unavailable" };
   }, paused);
-  assert.equal(seen.length, 6);
+  assert.equal(seen.length, 4);
   assert.equal((await observation(5)).status, "in-transit");
   await order(7);
   await check(unreadable, paused + hour);
@@ -456,7 +462,7 @@ test("a past custody receipt for a reused tracking number cannot dispatch a new 
 });
 
 test("busy tracking checks six sequential parcels per five-minute slot and revisits pending handovers earlier", async t => {
-  const { env, sql, check, order, observation } = await setup(t);
+  const { env, sql, check, order, observation, waits } = await setup(t);
   env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE = "busy";
   const minute = 60_000;
   for (let n = 1; n <= 8; n++) {
@@ -474,6 +480,7 @@ test("busy tracking checks six sequential parcels per five-minute slot and revis
   // An early-arriving second invocation must not be skipped because the prior slot ran a second late.
   await check(read, now + 1000, now);
   assert.deepEqual(seen, [1,2,3,4,5,6].map(number));
+  assert.deepEqual(waits, Array(5).fill(10_000), "rapid browser responses still respect the quick-action burst limit");
   assert.equal((await observation(1)).next_at, now + 1000 + 30 * minute);
   assert.equal((await observation(6)).next_at, now + 1000 + 2 * hour);
   await check(read, now + 5 * minute - 1);
@@ -511,8 +518,8 @@ test("a successful check resets the unreadable streak and three consecutive fail
   for (const n of [4,5,6]) await order(n);
   await check(read, now + 10 * minute);
   assert.deepEqual(seen, [1,2,3,4,5].map(number));
-  assert.deepEqual(await control(), { unreadable_count: 0, pause_until: now + 10 * minute + 6 * hour });
-  await check(read, now + hour);
+  assert.deepEqual(await control(), { unreadable_count: 3, pause_until: now + 40 * minute });
+  await check(read, now + 40 * minute - 1);
   assert.equal(seen.length, 5);
 });
 
@@ -563,4 +570,147 @@ test("staff and admin order badges receive confirmed box counts while the workfl
   assert.deepEqual(detail.order.deliveryProgress, { delivered: 1, total: 1 });
   assert.deepEqual(queue.detail.deliveryProgress, { delivered: 1, total: 2 });
   assert.equal(JSON.stringify(queue.orders).includes(number(1)), false);
+});
+
+
+test("an interrupted parcel claim expires at the next slot while a stale worker cannot publish its result", async t => {
+  const { env, order, check, sql, observation } = await setup(t);
+  await order(1);
+  env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE = "busy";
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const slow = check(async () => { entered.resolve(); await release.promise; return gotIt; });
+  try {
+    await Promise.race([entered.promise, slow.then(() => { throw Error("Expected a claim"); })]);
+    const claimed = await observation(1);
+    assert.ok(claimed.lease_until > now && claimed.lease_until < now + 5 * 60_000);
+    assert.ok(claimed.next_at <= now, "a claim alone does not charge the parcel a completed poll");
+    let recovered = 0;
+    const read = async () => { recovered++; return { kind: "observed", status: "awaiting" }; };
+    await check(read, now + 5 * 60_000 - 1);
+    assert.equal(recovered, 0);
+    await check(read, now + 5 * 60_000);
+    assert.equal(recovered, 1);
+  } finally {
+    release.resolve();
+    await slow;
+  }
+  assert.equal((await observation(1)).status, "awaiting");
+  assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_custody").first("count(*)"), 0);
+});
+
+test("one unreadable parcel backs off independently and mismatches cannot open a shared outage", async t => {
+  const { order, observation, check, sql } = await setup(t);
+  const control = () => sql("SELECT pause_reason,unreadable_count FROM wholesale_royal_mail_public_monitor WHERE id=1").first();
+  await order(1);
+  const failure = async () => ({kind: "unavailable", reason: "status-unreadable"});
+  await check(failure);
+  let previous = await observation(1);
+  for (let n = 2; n <= 4; n++) {
+    await check(failure, previous.next_at);
+    const updated = await observation(1);
+    assert.equal(updated.consecutive_failures, n);
+    assert.ok(updated.next_at - updated.checked_at > previous.next_at - previous.checked_at);
+    assert.deepEqual(await control(), {pause_reason: null, unreadable_count: 1});
+    previous = updated;
+  }
+  for (const n of [2,3,4]) await order(n);
+  await check(async () => ({kind: "unavailable", reason: "reference-mismatch"}), previous.checked_at + 15 * 60_000);
+  assert.deepEqual(await control(), {pause_reason: null, unreadable_count: 1});
+  assert.equal((await observation(2)).failure_source, "parcel");
+});
+
+test("browser restrictions get a distinct retry window, honour long waits, and recover with one metered probe", async t => {
+  const { order, observation, check, sql } = await setup(t);
+  for (const n of [1,2,3,4]) await order(n);
+  const control = () => sql("SELECT pause_reason,pause_until,lookup_count,matched_count,browser_ms_total,metered_count FROM wholesale_royal_mail_public_monitor WHERE id=1").first();
+  let calls = 0;
+  const read = result => async () => { calls++; return result; };
+  await check(read({kind:"rate-limited", source:"browser", retryAfterMs:60_000, browserMs:1500}));
+  assert.equal(calls, 1);
+  const first = await control();
+  assert.equal(first.pause_until, now + 15 * 60_000, "short Cloudflare countdown waits for the next scheduled slot");
+  assert.equal(first.pause_reason, "browser-rate-limited");
+  const longWait = 80 * hour;
+  await check(read({kind:"rate-limited", source:"browser", retryAfterMs:longWait}), first.pause_until);
+  assert.equal(calls, 2);
+  const next = first.pause_until + longWait;
+  assert.equal((await control()).pause_until, next);
+  await check(read({kind:"observed", status:"awaiting"}), next-1);
+  assert.equal(calls, 2);
+  await check(read({kind:"observed", status:"awaiting", browserMs:900}), next);
+  assert.equal(calls, 3);
+  assert.deepEqual(await control(), {pause_reason:null,pause_until:next+15*60_000,lookup_count:3,matched_count:1,browser_ms_total:2400,metered_count:2});
+  assert.equal((await observation(1)).failure_source, "browser");
+});
+
+test("status first-seen time moves only when a matched stage changes", async t => {
+  const { check, order, observation, sql } = await setup(t);
+  await order(1);
+  const read = status => async () => ({kind:"observed", status});
+  await check(read("awaiting"));
+  let row = await observation(1);
+  assert.equal(row.status_since_at, now);
+  await check(read("awaiting"), row.next_at);
+  row = await observation(1);
+  assert.equal(row.status_since_at, now);
+  assert.ok(row.observed_at > row.status_since_at);
+  const lastSuccess = row.observed_at;
+  await check(async () => ({kind:"unavailable", reason:"reference-mismatch"}), row.next_at);
+  row = await observation(1);
+  assert.equal(row.status_since_at, now);
+  assert.equal(row.observed_at, lastSuccess);
+  const changed = row.next_at;
+  await check(read("out-for-delivery"), changed);
+  row = await observation(1);
+  assert.equal(row.status_since_at, changed);
+  assert.equal(row.consecutive_failures, 0);
+  await check(read("awaiting"), row.next_at);
+  row = await observation(1);
+  assert.equal(row.status, "out-for-delivery", "a stale pre-advice cannot reverse a later stage");
+  assert.equal(row.observed_at, changed);
+  assert.equal(row.status_since_at, changed);
+  assert.equal(row.expecting_at, now);
+  await order(2);
+  let at = row.next_at;
+  await check(read("in-transit"), at);
+  at = (await observation(2)).next_at;
+  await check(read("awaiting"), at);
+  assert.equal((await observation(2)).expecting_at, null);
+  at = (await observation(2)).next_at;
+  await check(async () => ({ kind:"observed", status:"delivered", laterCustody:true }), at);
+  assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_custody WHERE shipment_id=?", orderId(2)).first("count(*)"), 0);
+});
+
+test("a late callback leaves due work unclaimed for the next full slot", async t => {
+  const { check, order, observation } = await setup(t);
+  await order(1);
+  const read = async () => { throw Error("Late callback started a lookup"); };
+  await check(read, now + 15 * 60_000 - 10_000, now);
+  assert.equal(await observation(1), null);
+});
+
+
+test("a manual request queues an eligible booking within the normal budget and respects individual backoff", async t => {
+  const { check, env, order, observation, sql } = await setup(t);
+  await order(1);
+  await order(2, {}, { fingerprint: "stale-order" });
+  await order(3, {}, { booking: "unrelated-connection" });
+  assert.equal(await requestPublicTrackingCheck(env, orderId(2)), "ineligible");
+  assert.equal(await requestPublicTrackingCheck(env, orderId(3)), "ineligible");
+  assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "scheduled");
+  assert.equal(await observation(1), null, "a request never reads the carrier directly");
+  await check(async () => ({kind:"observed",status:"awaiting"}));
+  assert.equal((await observation(1)).next_at, now + 2 * hour);
+  assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "scheduled");
+  assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "scheduled");
+  assert.equal((await observation(1)).next_at, now + hour / 2, "repeat clicks preserve a minimum interval");
+  await check(async () => ({kind:"unavailable",reason:"reference-mismatch"}), now + hour / 2);
+  const failed = await observation(1);
+  assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "scheduled");
+  assert.equal((await observation(1)).next_at, failed.next_at);
+  await check(async () => ({kind:"observed",status:"delivered"}), failed.next_at);
+  assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "ineligible");
+  env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING = "no";
+  assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "unavailable");
+  assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_custody").first("count(*)"),0);
 });
