@@ -781,6 +781,19 @@ const MIGRATIONS: Migration[] = [
       env.DB.prepare("INSERT OR IGNORE INTO wholesale_royal_mail_public_monitor(id) VALUES(1)"),
     ]);
   } },
+  { id: 67, name: "Royal Mail public tracking evidence and retry state", run: async env => {
+    for (const [table, column, definition] of [
+      ["wholesale_royal_mail_public_tracking", "expecting_at", "INTEGER"],
+      ["wholesale_royal_mail_public_tracking", "unavailable_reason",
+        "TEXT CHECK(unavailable_reason IN ('different-page','reference-mismatch','status-unreadable','page-unavailable'))"],
+      ["wholesale_royal_mail_public_monitor", "unreadable_count", "INTEGER NOT NULL DEFAULT 0"],
+    ]) {
+      if ((await columns(env, table)).has(column)) continue;
+      try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run(); }
+      catch (error) { if (!(await columns(env, table)).has(column)) throw error; }
+    }
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_custody_number ON wholesale_royal_mail_custody(number)").run();
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

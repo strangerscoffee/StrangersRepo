@@ -177,7 +177,7 @@ function royalMailScanStage(scan) {
         timeZone:'Europe/London', day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit',
       }).format(stamp) : '';
       const subject = boxes ? 'every box' : 'the parcel';
-      return {title:'Dispatch complete',detail:'Royal Mail confirmed receipt of ' + subject + (time ? ' on ' + time + ' (UK time).' : '.')};
+      return {title:'Dispatch complete',detail:'Royal Mail confirmed receipt of ' + subject + '.' + (time ? ' Dispatch recorded for ' + time + ' (UK time).' : '')};
     }
     case 'unavailable': return {title:'Tracking needs attention',detail:'Automatic scan updates are unavailable. Check the tracking connection and parcel reference.'};
     case 'overdue': return {title:'First scan overdue',detail:'A label was downloaded over 24 hours ago. Check collection and the parcel tracking.'};
@@ -197,8 +197,10 @@ function publicTrackingLines(scan, formatDate) {
       lines.push(prefix + text[page.status] + ' · Seen ' + formatDate(page.observedAt));
     }
     if (page.result !== 'observed') {
-      const reason = page.result === 'blocked' || page.result === 'rate-limited'
-        ? 'Royal Mail paused automated access' : 'Tracking page unavailable';
+      const failures = { 'different-page': 'Royal Mail opened a different page', 'reference-mismatch': 'The parcel reference could not be matched',
+        'status-unreadable': 'No verifiable parcel status was shown', 'page-unavailable': 'Tracking page unavailable' };
+      const reason = page.result === 'blocked' || page.result === 'rate-limited' ? 'Royal Mail paused automated access'
+        : Object.hasOwn(failures, page.reason) ? failures[page.reason] : 'Tracking page unavailable';
       lines.push(prefix + reason + ' · Checked ' + formatDate(page.checkedAt));
     }
     return lines;

@@ -73,10 +73,16 @@ test("rota tables from before day-by-day hours, amended shifts and contract rang
 test("migrations run once each, in order, and are recorded; the list indexes are used", async () => {
   await post("/api/auth/login", { username: "nobody", password: "x" }); // any API call sets the schema up
   const done = srv.sql("SELECT id, name FROM schema_migrations ORDER BY id");
-  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 66 }, (_, index) => index + 1));
-  assert.deepEqual(srv.sql("SELECT id, lease, lease_until, pause_until FROM wholesale_royal_mail_public_monitor"),
-    [{id: 1, lease: null, lease_until: 0, pause_until: 0}]);
+  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 67 }, (_, index) => index + 1));
+  assert.deepEqual(srv.sql("SELECT id, lease, lease_until, pause_until, unreadable_count FROM wholesale_royal_mail_public_monitor"),
+    [{id: 1, lease: null, lease_until: 0, pause_until: 0, unreadable_count: 0}]);
   assert.deepEqual(srv.sql("SELECT shipment_id FROM wholesale_royal_mail_public_tracking"), []);
+  assert.deepEqual(srv.sql("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='expecting_at'"),
+    [{ type: "INTEGER", dflt_value: null }], "legacy statuses do not imply that pre-advice was observed");
+  assert.deepEqual(srv.sql("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='unavailable_reason'"),
+    [{ type: "TEXT", dflt_value: null }]);
+  const custodyLookup = srv.sql("EXPLAIN QUERY PLAN SELECT shipment_id FROM wholesale_royal_mail_custody WHERE number='test'");
+  assert.match(custodyLookup[0].detail, /USING INDEX wholesale_royal_mail_custody_number/);
   assert.deepEqual(srv.sql("SELECT enabled, version, booking_config, tracking_config FROM wholesale_royal_mail_settings"),
     [{ enabled: 0, version: 0, booking_config: null, tracking_config: null }]);
   assert.deepEqual(srv.sql("SELECT connection_scope, checked_at, rejected FROM wholesale_royal_mail_tracking_access"), [],

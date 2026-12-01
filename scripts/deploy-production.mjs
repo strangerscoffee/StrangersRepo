@@ -23,6 +23,9 @@ if (managedSchema) {
 if (process.env.STRANGERS_ENABLE_PUBLIC_TRACKING === '1') {
   config.browser = { binding: 'ROYAL_MAIL_BROWSER' };
   config.vars.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING = 'yes';
+  if (process.env.STRANGERS_PUBLIC_TRACKING_PROFILE === 'busy') {
+    config.vars.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE = 'busy';
+  }
 }
 
 if (queueEnabled) {
