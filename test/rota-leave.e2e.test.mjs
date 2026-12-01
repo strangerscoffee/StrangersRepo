@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
-import { startServer, SETUP_CODE } from './harness.mjs';
+import { serverTimeIs, startServer, SETUP_CODE } from './harness.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 let srv, browser, ADMIN, today, yearFrom, yearTo, holiday, bankDay, index = 0;
 const cookieOf = r => (r.headers.getSetCookie().find(c => /^sfbb_session=[\w-]/.test(c)) || '').split(';')[0];
@@ -279,11 +279,14 @@ test('an admin can edit a blackout from Holiday management', { timeout: 60000 },
     assert.deepEqual([b.from, b.to, b.version], [day, addDays(day, 2), 2]);
 });
 test('on a phone, Days and People show who is off with each whole stretch of leave; the choice is remembered', { timeout: 60000 }, async () => {
-    const a = await user(), start = addDays(today, 2);
+    const a = await user(), calendarToday = (await api('GET', 'rota/me')).today, start = addDays(calendarToday, 2);
+    const calendarClock = Date.parse(calendarToday + 'T12:00:00Z');
     await api('POST', 'rota/leave/requests', { userId: a.id, kind: 'unpaid', from: start, to: addDays(start, 2), reason: 'PRIVATE STRETCH REASON', approved: true, requestKey: crypto.randomUUID() });
     for (const [viewport, scheme] of [[{ width: 393, height: 852 }, 'dark'], [{ width: 320, height: 740 }, 'light']]) {
         const x = await context(viewport, scheme, ADMIN);
         try {
+            await x.page.clock.setFixedTime(calendarClock);
+            await serverTimeIs(x.page, calendarClock);
             await x.page.goto(srv.base + '/rota/#leave');
             const days = x.page.locator('.leave-list-panel');
             await days.waitFor();
@@ -342,27 +345,36 @@ test('staff Holidays loads the calendar alongside balances and ignores late resu
     } finally { release.resolve(); await c.close(); }
 });
 
-test('a direct staff Holidays visit loads its assets while the profile is pending and retries only on request', { timeout: 45000 }, async () => {
+test('a direct staff Holidays visit loads its data alongside its assets after verification', { timeout: 45000 }, async () => {
     const member = await user(), { c, page } = await context({ width: 393, height: 852 }, 'light', member.cookie);
     let captured = Promise.withResolvers(), release = Promise.withResolvers();
+    const assetStarted = Promise.withResolvers(), abortAsset = Promise.withResolvers();
     const paths = [];
     page.on('request', request => paths.push(new URL(request.url()).pathname));
-    await page.route('**/api/rota/me', async route => {
+    await page.route('**/api/auth/me', async route => {
         const result = await route.fetch();
         captured.resolve();
         await release.promise;
         await route.fulfill({ response: result });
     });
-    await page.route(/\/rota\/leave\.js(?:\?|$)/, route => route.abort(), { times: 1 });
+    await page.route(/\/rota\/leave\.js(?:\?|$)/, async route => {
+        assetStarted.resolve();
+        await abortAsset.promise;
+        await route.abort();
+    }, { times: 1 });
     try {
         const style = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/rota/leave.css'));
-        const failedScript = page.waitForEvent('requestfailed', { predicate: request => new URL(request.url()).pathname.endsWith('/rota/leave.js') });
-        await page.goto(srv.base + '/rota/#leave');
+        const balance = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rota/leave/dashboard');
+        const calendar = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rota/leave/calendar');
+        await page.goto(srv.base + '/rota/#leave', { waitUntil: 'domcontentloaded' });
         await captured.promise;
-        await failedScript;
-        assert.equal((await style).status(), 200);
-        assert.ok(!paths.some(path => path.startsWith('/api/rota/leave/')), 'private leave records wait for the selected route to open');
+        const isLeaveRequest = path => path.startsWith('/api/rota/leave/') || /\/rota\/leave\.(js|css)$/.test(path);
+        assert.ok(!paths.some(isLeaveRequest), 'the route waits for session verification');
         release.resolve();
+        await assetStarted.promise;
+        for (const response of await Promise.all([style, balance, calendar])) assert.equal(response.status(), 200);
+        assert.equal(await page.locator('#page').getAttribute('aria-busy'), 'true');
+        abortAsset.resolve();
         const retry = page.getByRole('button', { name: 'Try again' });
         await retry.waitFor();
         assert.equal(paths.filter(path => path.endsWith('/rota/leave.js')).length, 1);
@@ -370,18 +382,18 @@ test('a direct staff Holidays visit loads its assets while the profile is pendin
         await page.locator('.leave-calendar-panel').waitFor();
         assert.equal(paths.filter(path => path.endsWith('/rota/leave.js')).length, 2);
         assert.ok(!paths.some(path => /\/rota\/(planner|sickness)\.(js|css)$/.test(path)));
+        assert.ok(!paths.includes('/api/rota/me'));
 
         captured = Promise.withResolvers();
         release = Promise.withResolvers();
         paths.length = 0;
-        const script = page.waitForResponse(response => new URL(response.url()).pathname.endsWith('/rota/leave.js'));
         await page.reload();
         await captured.promise;
-        assert.equal((await script).status(), 200);
         await page.evaluate(() => { location.hash = 'profile'; });
         release.resolve();
         await page.locator('body[data-page="profile"] #page[aria-busy=false]').waitFor();
         assert.equal(await page.locator('#pageTitle').textContent(), 'My profile');
-        assert.ok(!paths.some(path => path.startsWith('/api/rota/leave/')), 'a superseded startup never opens private holiday data');
-    } finally { release.resolve(); await c.close(); }
+        assert.ok(!paths.some(isLeaveRequest), 'a superseded startup skips holiday assets and data');
+        assert.ok(!paths.includes('/api/rota/me'));
+    } finally { abortAsset.resolve(); release.resolve(); await c.close(); }
 });

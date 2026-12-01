@@ -48,10 +48,13 @@ test('Today reads its working set and ignores a deferred contact response after 
   await seed('sites/cafe/suppliers/flour', { name: 'Cafe flour supplier', at: 1 });
   await seed('sites/cafe/suppliers/milk', { name: 'Cafe milk supplier', at: 2 });
 
-  const page = await openPage(), queries = [], errors = [];
+  const page = await openPage(), queries = [], errors = [], sections = [];
   page.on('pageerror', error => errors.push(error.message));
   page.on('request', request => {
-    if (new URL(request.url()).pathname === '/api/db/poll') queries.push(...request.postDataJSON().queries);
+    const { pathname } = new URL(request.url());
+    if (pathname === '/api/db/poll') queries.push(...request.postDataJSON().queries);
+    const feature = pathname.match(/\/diary\/(week|logs|management)\.js$/);
+    if (feature) sections.push(feature[1]);
   });
   await page.goto(server.base + '/#day');
   await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
@@ -61,12 +64,18 @@ test('Today reads its working set and ignores a deferred contact response after 
   for (const path of ['config/shared', 'weeks', 'proveit', 'deliveries', 'contacts', 'onboarding', 'accidents', 'allergens', 'allergenDocs', 'suppliers', 'staff', 'plans', 'inspections']) assert.ok(!paths.has(path), path + ' should wait for its screen');
   assert.equal(paths.size, 8, 'one cross-site summary and seven site-specific data sources');
   assert.equal(await page.locator('#weekDays > *').count(), 0, 'the hidden week grid stays unrendered');
+  assert.deepEqual(sections, [], 'Today leaves Week, secondary logs and management code for the first visit');
   await page.locator('#dayAlerts').getByText('Roastery overdue clean', { exact: false }).first().waitFor();
   await page.locator('#snav [data-diary-nav="cleaning"] .pill', { hasText: '1' }).waitFor({ state: 'attached' });
 
   // Keep the Roastery result in flight while staff switch to the Cafe on the same contacts screen.
-  const release = Promise.withResolvers();
+  const release = Promise.withResolvers(), moduleStarted = Promise.withResolvers();
   let held = false;
+  await page.route('**/diary/management.js*', async route => {
+    moduleStarted.resolve();
+    await release.promise;
+    await route.continue();
+  });
   await page.route('**/api/db/poll', async route => {
     if (!held && route.request().postDataJSON().queries.some(query => query.path === 'contacts')) {
       held = true;
@@ -78,7 +87,7 @@ test('Today reads its working set and ignores a deferred contact response after 
   try {
     const request = page.waitForRequest(r => new URL(r.url()).pathname === '/api/db/poll' && r.postDataJSON().queries.some(q => q.path === 'contacts'));
     await page.evaluate(() => { location.hash = 'contacts'; });
-    await request;
+    await Promise.all([request, moduleStarted.promise]);
     await page.locator('[data-panel="contacts"][aria-busy="true"]').waitFor({ state: 'attached' });
     await page.locator('[data-sitebtn]:visible').click();
     await page.locator('#siteList [data-site="cafe"]').click();
@@ -103,6 +112,28 @@ test('Today reads its working set and ignores a deferred contact response after 
   await page.getByText('Cafe milk supplier', { exact: true }).waitFor();
   await page.locator('#tabbar [data-diary-nav="week"]').click();
   await page.locator('#weekDays > *').first().waitFor();
+  assert.deepEqual(sections, ['management', 'week'], 'each activated group is fetched once');
+  await page.locator('#weekDays button:not([disabled])').last().click();
+  await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
+  await page.context().setOffline(true);
+  await page.locator('#tabbar [data-diary-nav="more"]').click();
+  await page.locator('#moreHub [data-diary-nav="history"]').click();
+  await page.locator('[data-panel="history"][aria-busy="false"] #strip button').first().waitFor();
+  await page.locator('#tabbar [data-diary-nav="records"]').click();
+  await page.locator('#recordsHub [data-diary-nav="cleaning"]').click();
+  await page.locator('[data-panel="cleaning"][aria-busy="false"]').waitFor();
+  await page.locator('#addBtn').click();
+  await page.locator('#kForm input').first().fill('Keep this cleaning draft');
+  await page.locator('#tabbar [data-diary-nav="day"]').click();
+  await page.locator('#tabbar [data-diary-nav="records"]').click();
+  await page.locator('#recordsHub [data-diary-nav="cleaning"]').click();
+  assert.equal(await page.locator('#kForm input').first().inputValue(), 'Keep this cleaning draft');
+  assert.deepEqual(sections, ['management', 'week'], 'History and Cleaning open offline with the verified Today data');
+  await page.context().setOffline(false);
+  await page.locator('#tabbar [data-diary-nav="records"]').click();
+  await page.locator('#recordsHub [data-diary-nav="prove"]').click();
+  await page.locator('[data-panel="prove"][aria-busy="false"]').waitFor();
+  assert.deepEqual(sections, ['management', 'week', 'logs']);
   assert.equal(await page.locator('#snav [data-diary-nav="cleaning"] .pill').count(), 0, 'the other site has no overdue clean');
   assert.deepEqual(errors, []);
 });

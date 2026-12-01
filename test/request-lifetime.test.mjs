@@ -17,9 +17,30 @@ async function load(entry){
 const schema=await load('../src/schema.ts'), auth=await load('../src/auth.ts');
 const deferred=()=>{let resolve,reject;const promise=new Promise((a,b)=>{resolve=a;reject=b});return{promise,resolve,reject}};
 async function promptly(work){let timer;try{return await Promise.race([work,new Promise((_,reject)=>{timer=setTimeout(()=>reject(new Error('A new request is still waiting on an ended request')),500)})])}finally{clearTimeout(timer)}}
-function database({firstSchema,firstKey,key='a'.repeat(64)}={}){
- const calls={batch:0,insertKey:0};
- const db={batch(){calls.batch++;return calls.batch===1&&firstSchema?firstSchema.promise:Promise.resolve([])},prepare(sql){return{bind(){return this},run(){if(sql.includes("INSERT OR IGNORE INTO secrets")){calls.insertKey++;if(calls.insertKey===1&&firstKey)return firstKey.promise}return Promise.resolve({success:true,meta:{changes:0}})},all(){return Promise.resolve({results:schema.MIGRATION_LIST().map(({id})=>({id}))})},first(){return Promise.resolve({v:key})}}}};
+function database({firstSchema,firstKeyRead,firstKeyInsert,key='a'.repeat(64),hasKey=true}={}){
+ const calls={batch:0,readKey:0,insertKey:0};
+ let stored=hasKey?{v:key}:null;
+ const db={
+  batch(){calls.batch++;return calls.batch===1&&firstSchema?firstSchema.promise:Promise.resolve([])},
+  prepare(sql){return{
+   bind(){return this},
+   async run(){
+    if(sql.includes('INSERT OR IGNORE INTO secrets')){
+     calls.insertKey++;
+     if(calls.insertKey===1&&firstKeyInsert)await firstKeyInsert.promise;
+     stored??={v:key};
+    }
+    return {success:true,meta:{changes:0}};
+   },
+   all(){return Promise.resolve({results:schema.MIGRATION_LIST().map(({id})=>({id}))})},
+   first(){
+    if(sql.startsWith('SELECT COUNT(*) AS applied FROM schema_migrations'))return Promise.resolve({applied:0});
+    assert.match(sql,/SELECT v FROM secrets/);
+    calls.readKey++;
+    return calls.readKey===1&&firstKeyRead?firstKeyRead.promise:Promise.resolve(stored);
+   },
+  }},
+ };
  return{env:{DB:db},calls};
 }
 test('an abandoned schema request cannot poison later requests or clear their completed readiness',async()=>{
@@ -39,20 +60,31 @@ test('a failed schema request can retry without caching the failure',async()=>{
  await promptly(schema.ensureSchema(env));await promptly(schema.ensureSchema(env));assert.equal(calls.batch,2);
 });
 test('a token request can recover while an earlier key lookup belongs to an ended request',async()=>{
- const abandoned=deferred(),{env,calls}=database({firstKey:abandoned});
+ const abandoned=deferred(),{env,calls}=database({firstKeyRead:abandoned});
+ const first=auth.signToken(env,'test.',{user:'example'}).catch(e=>e);
+ let token;
+ try{token=await promptly(auth.signToken(env,'test.',{user:'example'}));assert.equal(calls.readKey,2)}
+ finally{abandoned.reject(new Error('The original request ended'));await first}
+ assert.deepEqual(await promptly(auth.readToken(env,'test.',token)),{user:'example'});
+ assert.equal(calls.readKey,2,'only the resolved signing key is cached');
+ assert.equal(calls.insertKey,0,'a persisted key requires no write');
+});
+test('a second request can initialise a missing signing key when the first insert is interrupted',async()=>{
+ const abandoned=deferred(),{env,calls}=database({hasKey:false,firstKeyInsert:abandoned});
  const first=auth.signToken(env,'test.',{user:'example'}).catch(e=>e);
  let token;
  try{token=await promptly(auth.signToken(env,'test.',{user:'example'}));assert.equal(calls.insertKey,2)}
  finally{abandoned.reject(new Error('The original request ended'));await first}
  assert.deepEqual(await promptly(auth.readToken(env,'test.',token)),{user:'example'});
- assert.equal(calls.insertKey,2,'only the resolved signing key is cached');
+ assert.equal(calls.readKey,3,'the successful request reads the persisted key after creation');
 });
 test('resolved signing keys remain scoped to their database and preserve token verification',async()=>{
  const a=database({key:'b'.repeat(64)}),b=database({key:'c'.repeat(64)});
  const token=await auth.signToken(a.env,'test.',{user:'example'});
  assert.deepEqual(await auth.readToken(a.env,'test.',token),{user:'example'});
  assert.equal(await auth.readToken(b.env,'test.',token),null,'a different database must not reuse another signing key');
- assert.equal(a.calls.insertKey,1);assert.equal(b.calls.insertKey,1);
+ assert.equal(a.calls.readKey,1);assert.equal(b.calls.readKey,1);
+ assert.equal(a.calls.insertKey,0);assert.equal(b.calls.insertKey,0);
 });
 
 function sqliteBinding(t, beforeStatement=()=>{}) {

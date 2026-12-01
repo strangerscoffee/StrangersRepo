@@ -23,8 +23,11 @@ for(const [device,viewport] of [['phone',{width:393,height:852}],['ipad',{width:
  test(`motion loading Admin ${device} ${color}: first data, stale navigation and runtime reduced motion`,{timeout:60000},async()=>{
   const {context,page,errors}=await screen(viewport,color);let first,old;
   try{first=await held(page,'/api/admin/overview');await page.goto(srv.base+'/admin/');await first.arrived;await scaffold(page,'#main',`admin-${device}-${color}`);assert.equal(await page.locator('#main').getAttribute('aria-busy'),'true');first.release();await page.locator('#main[aria-busy="false"]').waitFor();
-   old=await held(page,'/api/admin/people');await page.locator('button[data-go="people"]:visible').first().click();await old.arrived;await scaffold(page,'#main',`people-${device}-${color}`);await page.locator('button[data-go="activity"]:visible').first().click();await page.locator('#main[aria-busy="false"]').waitFor();assert.match(await page.locator('#main h1').textContent(),/Activity/);const oldResponse=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/admin/people');old.release();await oldResponse;
-   assert.match(await page.locator('#main h1').textContent(),/Activity/,'late previous page cannot replace current view');
+   old=await held(page,'/api/admin/people');await page.locator('button[data-go="people"]:visible').first().click();await old.arrived;await scaffold(page,'#main',`people-${device}-${color}`);
+   const cancelled=page.waitForEvent('requestfailed',{predicate:request=>new URL(request.url()).pathname==='/api/admin/people',timeout:10000});
+   await page.locator('button[data-go="activity"]:visible').first().click();await page.locator('#main[aria-busy="false"]').waitFor();
+   old.release();assert.match((await cancelled).failure().errorText,/abort/i);
+   assert.match(await page.locator('#main h1').textContent(),/Activity/,'the abandoned request leaves the current view in place');
    await page.evaluate(()=>SC.reveal(document.querySelector('#main')));await page.emulateMedia({reducedMotion:'reduce'});await page.waitForFunction(()=>!document.querySelector('#main').getAnimations().some(a=>a.id==='sc-reveal'));
    assert.deepEqual(errors,[]);
   }finally{first?.release();old?.release();await context.close();}

@@ -6,7 +6,7 @@
 // Private views are cleared or hidden when the session can't be verified.
 (()=>{
  'use strict';
- const {el,svgi}=SC,{grindFor,decafLine,iconPaths,coffeeStyle,parcelEstimate,tooHeavyForOneParcel}=SCWholesalePreparation,packing=SCWholesalePacking;
+ const {el,svgi}=SC,{grindFor,decafLine,iconPaths,coffeeStyle,parcelEstimate,tooHeavyForOneParcel}=SCWholesalePreparation;
  const $=id=>document.getElementById(id);
  // The HTML contains the release-pinned feature URLs. Keep styles at their declared cascade position.
  const featureAssets=new Map();
@@ -62,6 +62,7 @@
  let view='orders',baseView='orders',pendingViewRoute=false,staffLinks,staffName='',workspaceAccess=false,customers=[],customersMore=false,customerRequest=0,picking=false,busy=new Set(),editing=false;
  let ordersKey='',detailAction=0,queueGeneration=0,queueReads=0,queueStage='all';
  let dispatchQueue=null,queueAction=0;
+ let packing,ticks;
  const findOrder=id=>rows.find(row=>row.id===id)||(heldOrder?.id===id?heldOrder:null);
  let tabs={open:[],cleared:[],threshold:6000},tabSelected=null,tabConfirm=false;
  const picked=new Set();
@@ -217,7 +218,7 @@
     if(index>=0)rows[index]=order;else heldOrder=order;
     row=order;
    }
-   if(current())action(row);
+   if(current())return action(row);
   }catch(error){if(current()&&!error.quiet)toast(error.message||'Order details could not be loaded. Open the order to try again.');}
  }
  function chooseDeskOrder(id){
@@ -231,22 +232,38 @@
   });
  }
  // Ticks show at once and save in the background (packQueue in public/shared/wholesale-packing.js).
- const ticks=packing.packQueue({
-  get:id=>findOrder(id),
-  send:async(order,lines)=>{
-   const owner=orderingIdentity;
-   const {order:saved}=await staffJson('PATCH','orders/'+encodeURIComponent(order.id)+'/packing',{ifVersion:order.version,packedLines:lines});
-   if(owner!==orderingIdentity||!started)throw Object.assign(new Error('The signed-in account changed.'),{quiet:true});
-   return saved;
-  },
-  saved:order=>{
-   const index=rows.findIndex(item=>item.id===order.id);
-   if(index>=0&&rows[index].version<=order.version)rows[index]=order;
-   if(heldOrder?.id===order.id&&heldOrder.version<=order.version)heldOrder=order;
-  },
-  failed:(id,error)=>packProblems.set(id,(error.message||'Could not save the ticks.')+' Reload the order to see what was saved.'),
-  redraw:id=>{if(!started)return;renderPackingProgress(id);if(!ticks.saving(id))loadDeskTotals();}
- });
+ async function preparePacking(){
+  if(packing)return;
+  await ensureAssets('packing');
+  if(packing)return;
+  packing=SCWholesalePacking;
+  ticks=packing.packQueue({
+   get:id=>findOrder(id),
+   send:async(order,lines)=>{
+    const owner=orderingIdentity;
+    const {order:saved}=await staffJson('PATCH','orders/'+encodeURIComponent(order.id)+'/packing',{ifVersion:order.version,packedLines:lines});
+    if(owner!==orderingIdentity||!started)throw Object.assign(new Error('The signed-in account changed.'),{quiet:true});
+    return saved;
+   },
+   saved:order=>{
+    const index=rows.findIndex(item=>item.id===order.id);
+    if(index>=0&&rows[index].version<=order.version)rows[index]=order;
+    if(heldOrder?.id===order.id&&heldOrder.version<=order.version)heldOrder=order;
+   },
+   failed:(id,error)=>packProblems.set(id,(error.message||'Could not save the ticks.')+' Reload the order to see what was saved.'),
+   redraw:id=>{if(!started)return;renderPackingProgress(id);if(!ticks.saving(id))loadDeskTotals();}
+  });
+ }
+ function warmPacking(){if(!packing)void preparePacking().catch(()=>{});}
+ function pendingPacking(redraw){
+  const loading=SC.skeleton({label:'Loading packing list…'});
+  preparePacking().then(()=>{
+   if(loading.isConnected&&!document.documentElement.hasAttribute('data-orders-locked'))redraw();
+  },()=>{
+   if(loading.isConnected)loading.replaceWith(el('button',{type:'button',class:'btn soft',onclick:redraw},'Retry packing list'));
+  });
+  return loading;
+ }
  async function packAdvance(id){
   if(!(await ticks.settle(id)))return;
   const row=findOrder(id);if(!row)return;
@@ -294,13 +311,17 @@
   const next=advance.find(item=>rows.indexOf(item)>rows.indexOf(row))||advance[0];
   const focused=document.activeElement;
   const line=host.contains(focused)?focused.dataset.packLine:undefined;
+  const headingFocused=host.contains(focused)&&focused.id==='deskBusiness';
   const nextFocused=host.contains(focused)&&focused.hasAttribute('data-pack-next');
   const shippingFocused=host.contains(focused)&&focused.hasAttribute('data-royal-mail');
   const doneFocused=host.contains(focused)&&focused.hasAttribute('data-done-delivery');
   host.replaceChildren(el('header',{class:'panel-head'},el('h2',{},'Active order'),next?el('button',{type:'button',class:'btn soft sm',onclick:async()=>{await chooseDeskOrder(next.id);$('deskBusiness')?.focus({preventScroll:true});}},'Next to pack'):null));
-  if(Array.isArray(row?.lines))host.append(packingOrderBody(row));
-  else if(row)host.append(el('button',{type:'button',class:'btn soft sm',onclick:()=>chooseDeskOrder(row.id)},'Load order details'));
+  if(Array.isArray(row?.lines)&&packing)host.append(packingOrderBody(row));
+  else if(row)host.append(el('div',{class:'desk-panel-body'},
+   el('div',{class:'business-title'},el('h3',{id:'deskBusiness',tabindex:'-1'},row.business),pill(row.status)),
+   Array.isArray(row.lines)?pendingPacking(drawDesk):el('button',{type:'button',class:'btn soft sm',onclick:()=>chooseDeskOrder(row.id)},'Load order details')));
   else host.append(el('p',{class:'empty'},'Choose an order to start packing.'));
+  if(headingFocused)$('deskBusiness')?.focus({preventScroll:true});
   if(line!==undefined)host.querySelector(`[data-pack-line="${line}"]:enabled`)?.focus({preventScroll:true});
   if(nextFocused)host.querySelector('[data-pack-next]:enabled')?.focus({preventScroll:true});
   if(shippingFocused||doneFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
@@ -339,7 +360,7 @@
   if(id===activeOrder)drawDesk();
   if(id===selected&&mobilePacking){
    const row=findOrder(id);
-   if(row)$('mobilePacking').replaceChildren(packingOrderBody(row,true));
+   if(row)$('mobilePacking').replaceChildren(packing?packingOrderBody(row,true):pendingPacking(()=>renderPackingProgress(id)));
   }
  }
  function setOrderBackLabel(){
@@ -424,20 +445,36 @@
  }
  function continueDelivery(row){
   if(['New','Preparing'].includes(row.status)){
-   if(wideDesk.matches&&view==='orders'&&!$('orderDialog').open){chooseDeskOrder(row.id);$('deskBusiness')?.focus({preventScroll:true});return;}
-   if(!$('orderDialog').open)openOrder(row.id);
-   setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
+   if(wideDesk.matches&&view==='orders'&&!$('orderDialog').open)return chooseDeskOrder(row.id).then(()=>{
+    if(activeOrder===row.id)$('deskBusiness')?.focus({preventScroll:true});
+   });
+   if(!$('orderDialog').open)return openOrder(row.id,{prepare:true});
+   showMobilePacking();
   }else openShipping(row.id);
  }
  function deliveryJourney(row,packingView=false){
   const preparing=['New','Preparing'].includes(row.status);
-  const steps=el('div',{'data-delivery-steps':''},packing.deliveryTrack(row));
+  const steps=el('div',{'data-delivery-steps':''});
+  if(packing)drawDeliverySteps(steps,row);
+  else{
+   // Details already authorized by the server stay usable while the packing feature downloads.
+   const owner=orderingIdentity;
+   preparePacking().then(()=>{
+    if(steps.isConnected&&$('orderDialog').open&&orderingIdentity===owner&&!document.documentElement.hasAttribute('data-orders-locked')){
+     drawDeliverySteps(steps,row,shippingSummaries.get(row.id)?.result);
+    }
+   },()=>{});
+  }
   const title=el('h3',{class:'journey-label'},'Delivery journey');
   if(!preparing)return shippingSummary(row,title,steps);
   const current=row.status==='New'?'Order received':'Packing in progress';
   return el('section',{class:packingView?'delivery-journey packing-progress':'delivery-journey','aria-label':'Delivery journey'},
    title,steps,packingView?null:el('div',{class:'royal-mail-summary-copy'},el('b',{},current),el('span',{},row.status==='New'?'Check the order and customer comments before packing.':'Tick each coffee as you pack it.')),
    packingView?null:el('button',{type:'button',class:'btn sm',onclick:()=>continueDelivery(row)},deliveryAction(row)));
+ }
+ function drawDeliverySteps(steps,row,result){
+  const shipment=result?.orderVersion===row.version?result:null;
+  steps.replaceChildren(packing.deliveryTrack(row,shipment?.scanDispatch,!!shipment?.shipment?.labelDownloadedAt||shipment?.multiBox&&shipment.readyForHandover));
  }
  const unsentReferenceCheck=shipment=>shipment?.state==='failed'&&shipment.referenceLookupFailure==='before_postage';
  function shippingNeedsReview(shipment){
@@ -511,7 +548,7 @@
   done.onclick=prepared?finishParcelPreparation:null;
   action.classList.toggle('soft',prepared);
   if(selected===row.id&&$('orderDetail').contains(card))setOrderBackLabel();
-  card.querySelector('[data-delivery-steps]').replaceChildren(packing.deliveryTrack(row,result.scanDispatch,!!result.shipment?.labelDownloadedAt||result.multiBox&&result.readyForHandover));
+  if(packing)drawDeliverySteps(card.querySelector('[data-delivery-steps]'),row,result);
   const listStage=$('orderList').querySelector(`[data-delivery-order="${CSS.escape(row.id)}"]`);
   if(listStage){listStage.textContent=title;listStage.hidden=false;}
   const quick=$('orderList').querySelector(`[data-quick="${CSS.escape(row.id)}"]`);
@@ -586,7 +623,7 @@
    if(!canStart())return;
    review.body.replaceChildren(SC.skeleton({label:'Loading Royal Mail…',rows:3}));
    try{
-    await ensureAssets('shipping');
+    await Promise.all([ensureAssets('shipping'),preparePacking()]);
     if(!canStart())return;
     shippingPanel??=window.SCStaffShipping({
      $,staffJson,shippingPath,verifyShippingResult,canViewShipping,shippingIsOpen,currentReview:()=>shippingReview,
@@ -668,9 +705,7 @@
   if(canViewShipping(row))$('orderDetail').querySelector('.detail-id').after(deliveryJourney(row));
   setOrderBackLabel();
   $('orderDialogAction').replaceChildren();
-  if(NEXT[row.status]&&!canViewShipping(row))$('orderDialogAction').append(el('button',{type:'button',class:'btn',onclick:()=>{
-   setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
-  }},row.status==='Ready'?'Process dispatch':'Pack order'));
+  if(NEXT[row.status]&&!canViewShipping(row))$('orderDialogAction').append(el('button',{type:'button',class:'btn',onclick:showMobilePacking},row.status==='Ready'?'Process dispatch':'Pack order'));
   if(!editing)renderEdit(row);
   if(mobilePacking)renderPackingProgress(row.id);
  }
@@ -761,7 +796,16 @@
   try{const {order}=await staffJson('POST','orders/'+encodeURIComponent(row.id)+'/skip',{ifVersion:row.version});editing=false;$('orderDialog').close();toast(`${order.business}: delivery skipped`);await load();}
   catch(e){if(e.quiet)return;const box=$('skipError');if(box){box.textContent=e.code==='conflict'?'Someone else changed this order. Close it and open it again.':e.message;box.hidden=false;}button.disabled=false;button.textContent='Skip this delivery';}
  }
- function openOrder(id){return withOrder(id,row=>{selected=id;editing=false;setMobilePacking(false);renderDetail(row);openDialog($('orderDialog'));});}
+ function showMobilePacking(){
+  setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
+ }
+ function openOrder(id,{prepare=false}={}){
+  warmPacking();
+  return withOrder(id,row=>{
+   selected=id;editing=false;setMobilePacking(false);renderDetail(row);openDialog($('orderDialog'));
+   if(prepare&&['New','Preparing'].includes(row.status))showMobilePacking();
+  });
+ }
  async function patch(row,changes){
   const owner=orderingIdentity,expectedStatus=changes.status||row.status;
   const response=await fetch('/api/staff-orders/orders/'+encodeURIComponent(row.id),{method:'PATCH',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify({ifVersion:row.version,status:row.status,...changes})});
@@ -808,7 +852,13 @@
   return data;
  }
  async function printScope(scope,options){
-  try{const {orders,printedAt}=await fetchPrint(scope);if(!orders.length){toast(scope.ids?'Those orders are no longer available.':`No ${scope.label.toLowerCase()} to print.`);return;}packing.printOrders(orders,scope.label,printedAt,options);}
+  const owner=orderingIdentity,request=detailAction;
+  try{
+   const [{orders,printedAt}]=await Promise.all([fetchPrint(scope),preparePacking()]);
+   if(owner!==orderingIdentity||request!==detailAction||document.documentElement.hasAttribute('data-orders-locked'))return;
+   if(!orders.length){toast(scope.ids?'Those orders are no longer available.':`No ${scope.label.toLowerCase()} to print.`);return;}
+   packing.printOrders(orders,scope.label,printedAt,options);
+  }
   catch(e){if(!e.quiet)toast(e.message);}
  }
  function printOne(id){const row=findOrder(id);if(row)printScope({ids:[id],label:row.business});}
@@ -829,7 +879,7 @@
    body.setAttribute('aria-busy','true');
    body.replaceChildren(SC.skeleton({label:'Loading bag totals…',rows:2}));
    try{
-    const {orders}=await fetchPrint(scope);
+    const [{orders}]=await Promise.all([fetchPrint(scope),preparePacking()]);
     if(!active())return;
     body.replaceChildren(packing.summaryBody(orders,scope.label));
     SC.reveal(body);
@@ -1224,7 +1274,7 @@
    void dispatchQueue.refresh();
    return;
   }
-  if(item.action==='order')continueDelivery(row);
+  if(item.action==='order')await continueDelivery(row);
   else openShipping(row.id);
  }
  function revealWorkspace(){
@@ -1314,10 +1364,10 @@
   showView(routeView());saveNavigation();
   openFromLink();
  }
- async function load({more=false,reverify=false}={}){
+ async function load({more=false,reverify=false,resumed=false,reopenOrder=null}={}){
   if(!started)return;
   const orderDialog=$('orderDialog');
-  const current=++sequence,wasOpen=orderDialog.open,wasSelected=selected;
+  const current=++sequence,wasOpen=orderDialog.open||!!reopenOrder,wasSelected=reopenOrder||selected;
   if(reverify)lock();
   if(document.documentElement.hasAttribute('data-orders-locked')){
    $('accessStatus').hidden=false;
@@ -1339,6 +1389,7 @@
   $('refresh').disabled=true;$('refresh').setAttribute('aria-busy','true');$('loadMore').disabled=true;
   try{
    if(!(await SC.ensureSession({force:reverify}))||current!==sequence)return false;
+   if(wideDesk.matches)warmPacking();
    const query=new URLSearchParams({view:'queue',status,dispatch,sort});
    // Include one immediately usable order on a newly opened queue. Polls and extra pages keep the thin rows.
    if(!more){
@@ -1363,10 +1414,10 @@
     if(heldOrder?.id===id)heldOrder=result.order?.id===id&&(OPEN_STATUSES.includes(result.order.status)||wasOpen&&wasSelected===id)?result.order:null;
    }
    rows=more&&!changed?[...new Map([...rows,...page].map(row=>[row.id,row])).values()]:page;cursor=data.nextCursor;total=data.count;
-   revealWorkspace();draw();if(changed||reverify)SC.reveal($('orderList'));
+   revealWorkspace();draw();if(changed||reverify||resumed)SC.reveal($('orderList'));
    if(wideDesk.matches&&activeOrder&&!Array.isArray(findOrder(activeOrder)?.lines)&&!wasOpen)void chooseDeskOrder(activeOrder);
    loadDeskTotals();
-   if(wasOpen&&wasSelected&&(reverify||orderDialog.open&&selected===wasSelected)){
+   if(wasOpen&&wasSelected&&(reverify||resumed||orderDialog.open&&selected===wasSelected)){
     const row=findOrder(wasSelected);
     if(row){await withOrder(row.id,detail=>{selected=detail.id;renderDetail(detail);if(!orderDialog.open)openDialog(orderDialog);});}
     else{orderDialog.close();selected=null;}
@@ -1385,7 +1436,14 @@
  $('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>load(),250)};
  $('customerSearch').oninput=()=>{clearTimeout(customerTimer);customerTimer=setTimeout(loadCustomers,250)};
  $('refreshCustomers').onclick=loadCustomers;
- for(const button of $('viewTabs').querySelectorAll('button'))button.onclick=()=>showView(button.dataset.view,{url:true});
+ for(const event of ['pointerdown','focusin'])$('orderList').addEventListener(event,({target})=>{
+  if(!picking&&target.closest('[data-order-id]'))warmPacking();
+ });
+ function warmDispatch(){void ensureAssets('dispatch').catch(()=>{});}
+ for(const button of $('viewTabs').querySelectorAll('button')){
+  button.onclick=()=>showView(button.dataset.view,{url:true});
+  if(button.dataset.view==='dispatch')for(const event of ['pointerdown','focus'])button.addEventListener(event,warmDispatch);
+ }
  addEventListener('hashchange',followViewRoute);
  $('closeOrder').onclick=()=>$('orderDialog').close();
  $('doneOrder').onclick=()=>{
@@ -1430,14 +1488,35 @@
  $('newOrderForm').addEventListener('submit',e=>e.preventDefault());
  // Printing moves focus to the print dialog: that isn't leaving the page, so it doesn't lock it.
  let printing=false;addEventListener('beforeprint',()=>{printing=true});addEventListener('afterprint',()=>{setTimeout(()=>{printing=false},500)});
- addEventListener('blur',()=>{if(printing)return;sequence++;lock();});addEventListener('pagehide',()=>{sequence++;lock();});
- addEventListener('focus',()=>{if(started&&!printing)load({reverify:true})});
- document.addEventListener('visibilitychange',()=>{if(document.hidden){sequence++;lock()}else if(started)load({reverify:true})});
- addEventListener('pageshow',event=>{if(event.persisted&&started)load({reverify:true})});addEventListener('online',()=>load({reverify:true}));
+ let workspaceAway=false,resumeTimer=null,resumeRead=null,resumeOrder=null;
+ function concealWorkspace(){
+  clearTimeout(resumeTimer);resumeTimer=null;
+  clearTimeout(searchTimer);clearTimeout(customerTimer);
+  sequence++;lock();
+ }
+ function pauseWorkspace(){workspaceAway=true;resumeOrder=null;concealWorkspace();}
+ function resumeWorkspace(){
+  if(!started||document.hidden)return;
+  if($('orderDialog').open)resumeOrder=selected;
+  workspaceAway=false;concealWorkspace();
+  // Each event hides immediately. The resulting read shares the core session check for this activation burst.
+  resumeTimer=setTimeout(async()=>{
+   resumeTimer=null;
+   const reopenOrder=resumeOrder;resumeOrder=null;
+   const reading=load({resumed:true,reopenOrder});resumeRead=reading;
+   try{await reading;}finally{if(resumeRead===reading)resumeRead=null;}
+  },0);
+ }
+ addEventListener('blur',()=>{if(!printing)pauseWorkspace();});addEventListener('pagehide',pauseWorkspace);
+ addEventListener('focus',()=>{if(!printing)resumeWorkspace();});
+ document.addEventListener('visibilitychange',()=>{if(document.hidden)pauseWorkspace();else resumeWorkspace();});
+ addEventListener('pageshow',event=>{if(event.persisted)resumeWorkspace();});
+ addEventListener('online',()=>{if(!workspaceAway)resumeWorkspace();});
  SC.recheckOnPageshow();
  (async()=>{
+  if(location.hash==='#dispatch')warmDispatch();
   const me=await SC.startSession({clear:()=>{
-   sequence++;started=false;orderingIdentity=null;staffName='';workspaceAccess=false;clearInterval(timer);
+   sequence++;started=false;orderingIdentity=null;staffName='';workspaceAccess=false;clearInterval(timer);clearTimeout(resumeTimer);
    SCStaffNavigation.clear();lock(true);
   }});
   if(!me)return;
@@ -1447,6 +1526,6 @@
   restoreNavigation();started=true;lock();const granted=await load();
   if(!started)return;
   if(granted){try{if(savedAttempts().length)newOrder(null);else await openFromLink();}catch{newOrder(null);}}
-  timer=setInterval(()=>{if(started&&!document.hidden&&!editing&&!busy.size&&!$('dispatchDialog').open&&!$('shippingDialog').open)load()},15000);
+  timer=setInterval(()=>{if(started&&!workspaceAway&&!resumeTimer&&!resumeRead&&!document.hidden&&!editing&&!busy.size&&!$('dispatchDialog').open&&!$('shippingDialog').open)load()},15000);
  })();
 })();

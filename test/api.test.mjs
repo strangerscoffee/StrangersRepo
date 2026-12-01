@@ -88,8 +88,7 @@ test("page is served with the shim and noindex once signed in", async () => {
   });
   assert.deepEqual(paths, [
     "/shared/core.js", "/claude-shim.js", "/shared/focus.js", "/shared/staff-navigation.js", "/pinpad.js",
-    "/diary/core.js", "/diary/today.js", "/diary/week.js", "/diary/records.js", "/diary/maintenance.js",
-    "/diary/management.js", "/diary/shell.js", "/diary/start.js",
+    "/diary/core.js", "/diary/today.js", "/diary/records.js", "/diary/maintenance.js", "/diary/shell.js", "/diary/start.js",
   ]);
   const js = await fetch(srv.base + deferred[paths.indexOf("/diary/core.js")], { redirect: "manual" });
   assert.equal(js.status, 200);

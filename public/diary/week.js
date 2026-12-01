@@ -1,5 +1,4 @@
-// This week, and the last 4 weeks (history).
-
+// This week. The history calendar uses Today’s already loaded snapshots in records.js.
 /* ---------- week ---------- */
 function renderWeek(){
   needHistory(S.week);
@@ -40,35 +39,4 @@ function renderWeek(){
   resolveNames([w.by,w.signed&&w.signed.by,w.notes&&w.notes.by]);
 }
 
-/* ---------- history ---------- */
-// The first day the diary counts at this site (Setup → Diary starts on). Earlier days are never shown as missed.
-const diaryStart=(s)=>(s||S.settings).startDate||"";
-// Only a start date someone chose in Setup (startSet) hides the days before it altogether; one filled in
-// automatically when Setup was first saved only stops empty earlier days counting as missed.
-const hardStart=(s)=>{s=s||S.settings;return s.startSet?s.startDate||"":""};
-function renderHistory(){
-  const grid=$("#strip");grid.replaceChildren();
-  const end=today(),first=addDays(end,-27),start=monday(first);
-  let complete=0,trading=0,missed=0,hot=0;const exc=[];
-  for(const h of["M","T","W","T","F","S","S"])grid.append(el("span",{class:"h",text:h}));
-  for(let date=start;date<=addDays(monday(end),6);date=addDays(date,1)){
-    const dd=parse(date);
-    if(date<first||date>end){grid.append(el("span",{class:"cd out",text:String(dd.getDate())}));continue}
-    if(diaryStart()&&date<diaryStart()&&(hardStart()||!S.days[date])){grid.append(el("span",{class:"cd out",title:"Before the diary started",text:String(dd.getDate())}));continue}
-    const d=S.days[date],st=dayStatus(d,null,date),shut=!!closure(d)||isClosed(date)&&!st.any;
-    if(closure(d))exc.push([date,"Closed: "+closure(d).reason,""]);
-    if(!shut){trading++;if(st.complete)complete++;else if(date<end&&!st.any)missed++}
-    const cls=shut?"closed":st.complete||(d&&d.signed)?"ok":st.any?"part":date<end?"bad":"";
-    grid.append(el("button",{class:"cd "+cls+(date===end?" today":"")+(st.issue?" hot":""),type:"button",title:nice(date),"aria-label":nice(date),
-      "aria-current":date===end?"date":null,"aria-describedby":cls?`history-${cls}`:null,onclick:()=>goDay(date)},String(dd.getDate())));
-    if(d&&d.temps)for(const u of S.settings.units){const r=d.temps[u.id]&&d.temps[u.id].am;if(r&&tempState(u.kind,r.v)==="bad"){hot++;exc.push([date,`${u.name} read ${r.v}°C`,"bad"])}}
-    if(date<end&&!st.complete&&!shut)exc.push([date,st.any?"Diary not completed":"No diary entry",st.any?"warn":"bad"]);
-    if(d&&d.problems&&d.problems.text)exc.push([date,d.problems.text,""]);
-  }
-  const stat=(n,l,c)=>el("div",{class:"stat glass"},el("b",{class:c||"",text:n}),el("span",{text:l}));
-  $("#histStats").replaceChildren(stat(`${complete}/${trading}`,"days complete",complete>=trading-2?"ok":"warn"),stat(String(missed),"days missed",missed?"bad":"ok"),stat(String(hot),"readings out of range",hot?"bad":"ok"));
-  const box=$("#excList");box.replaceChildren();
-  if(!exc.length)box.append(el("div",{class:"empty",text:"Nothing to report in the last 4 weeks."}));
-  for(const[date,w,c]of exc.reverse())box.append(el("button",{class:"lrow",type:"button",onclick:()=>goDay(date)},
-    el("span",{class:"sdot "+c}),el("span",{class:"t"},el("b",{text:w}),el("span",{class:"s",text:nice(date)})),el("span",{class:"chev"},svgi(ICON.chevR))));
-}
+export const week={render:renderWeek};

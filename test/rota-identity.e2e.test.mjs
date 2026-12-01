@@ -134,7 +134,7 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
     const readsBeforeRestoringProfile = allReads.length;
     await page.goto(server.base + '/rota/');
     await page.locator('body[data-page="profile"] #page[aria-busy=false]').waitFor();
-    assert.ok(!allReads.slice(readsBeforeRestoringProfile).some(path => path === '/api/rota/open' || path === '/api/rota/mine'));
+    assert.ok(!allReads.slice(readsBeforeRestoringProfile).some(path => ['/api/rota/me', '/api/rota/open', '/api/rota/mine'].includes(path)));
   } finally {
     releaseInitialProof.resolve();
     releaseInitialProfile.resolve();
@@ -142,4 +142,62 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
     releaseProof.resolve();
     await context.close();
   }
+});
+
+test('cold Week discards prefetched team data when the admin role changes during asset loading', { timeout: 60000 }, async t => {
+  const server = await startServer();
+  let browser;
+  t.after(async () => { await browser?.close(); await server.stop(); });
+  const cookieOf = response => response.headers.getSetCookie().find(value => /^sfbb_session=[\w-]/.test(value)).split(';')[0];
+  async function write(method, path, body, cookie = '') {
+    const response = await fetch(server.base + path, { method, headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+    if (!response.ok) assert.fail(path + ' status ' + response.status + ': ' + await response.text());
+    return response;
+  }
+  const marker = 'Private Planner Colleague';
+  const owner = cookieOf(await write('POST', '/api/auth/setup', { code: SETUP_CODE, name: marker, username: 'rota.owner', password: 'owner-test-password' }));
+  const account = await write('POST', '/api/admin/users', { name: 'Rota Admin', username: 'rota.admin', role: 'admin', password: 'temporary-test-password' }, owner);
+  const { user } = await account.json();
+  const cookie = cookieOf(await write('POST', '/api/auth/change', { username: 'rota.admin', password: 'temporary-test-password', newPassword: 'second-admin-password' }));
+
+  browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  const context = await browser.newContext();
+  await context.addCookies([{ name: 'sfbb_session', value: cookie.split('=')[1], url: server.base }]);
+  const page = await context.newPage();
+  const moduleStarted = Promise.withResolvers(), release = Promise.withResolvers(), leaks = [];
+  // The new proof must detect the update even when the live socket never delivers a notification.
+  await page.routeWebSocket('**/api/live', socket => socket.onMessage(() => {}));
+  await page.route(/\/rota\/planner\.js(?:\?|$)/, async route => {
+    moduleStarted.resolve();
+    await release.promise;
+    await route.continue();
+  });
+  await page.exposeFunction('recordTeamMarker', () => leaks.push(true));
+  try {
+    const week = page.waitForResponse(response => new URL(response.url()).pathname === '/api/rota/week');
+    await page.goto(server.base + '/rota/#week', { waitUntil: 'domcontentloaded' });
+    await moduleStarted.promise;
+    const result = await week;
+    assert.equal(result.status(), 200);
+    assert.ok((await result.json()).people.some(person => person.name === marker));
+    await page.evaluate(marker => {
+      new MutationObserver(records => {
+        if (records.some(record => [...record.addedNodes].some(node => node.textContent.includes(marker)))) window.recordTeamMarker();
+      }).observe(document.querySelector('#page'), { childList: true, subtree: true });
+    }, marker);
+    await write('PATCH', '/api/admin/users/' + user.id, { role: 'staff' }, owner);
+    const proof = Promise.withResolvers();
+    await page.route('**/api/auth/me', async route => {
+      const response = await route.fetch();
+      proof.resolve({ data: await response.json(), compact: route.request().headers()['x-sc-session-check'] });
+      await route.fulfill({ response });
+    }, { times: 1 });
+    release.resolve();
+    const verified = await proof.promise;
+    assert.equal(verified.compact, '1');
+    assert.equal(verified.data.user.role, 'staff');
+    await page.locator('body[data-page="mine"] #page[aria-busy="false"]').waitFor();
+    assert.ok(!(await page.locator('#page').textContent()).includes(marker));
+    assert.deepEqual(leaks, []);
+  } finally { release.resolve(); await context.close(); }
 });

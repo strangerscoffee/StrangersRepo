@@ -64,17 +64,22 @@ export async function adminWholesalePage<T>(env: Env, kind: ListKind, query = ne
   return { records, nextCursor: result.results.length > PAGE_SIZE && last ? `${last.sort_key}:${last.id}` : null, count: total?.n || 0 };
 }
 
+export async function pendingWholesaleAccounts(env: Env): Promise<number> {
+  const row = await env.DB.prepare("SELECT COUNT(*) AS n FROM wholesale_accounts WHERE approval_status = 'pending'").first<{ n: number }>();
+  return row?.n || 0;
+}
+
 export async function adminWholesaleStats(env: Env) {
-  const [orders, pending, statuses] = await Promise.all([
+  const [orders, pendingAccounts, statuses] = await Promise.all([
     env.DB.prepare(`SELECT COALESCE(SUM(orders), 0) AS openOrders,
       COALESCE(SUM(CASE WHEN status IN ('New','Preparing') THEN orders END), 0) AS toPrepare,
       COALESCE(SUM(CASE WHEN status='Ready' THEN orders END), 0) AS ready,
       COALESCE(SUM(CASE WHEN status IN ('New','Preparing') THEN grams END), 0) AS gramsToPrepare
       FROM reporting_order_totals`).first<{ openOrders: number; gramsToPrepare: number; toPrepare: number; ready: number }>(),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM wholesale_accounts WHERE approval_status = 'pending'").first<{ n: number }>(),
+    pendingWholesaleAccounts(env),
     env.DB.prepare("SELECT json_extract(data, '$.status') AS status, COUNT(*) AS n FROM wholesale_preview WHERE kind = 'order' AND json_extract(data, '$.deletedAt') IS NULL GROUP BY json_extract(data, '$.status')").all<{ status: string; n: number }>(),
   ]);
-  return { statusCounts: Object.fromEntries(statuses.results.map(row => [row.status, row.n])), openOrders: orders?.openOrders || 0, toPrepare: orders?.toPrepare || 0, ready: orders?.ready || 0, gramsToPrepare: orders?.gramsToPrepare || 0, pendingAccounts: pending?.n || 0 };
+  return { statusCounts: Object.fromEntries(statuses.results.map(row => [row.status, row.n])), openOrders: orders?.openOrders || 0, toPrepare: orders?.toPrepare || 0, ready: orders?.ready || 0, gramsToPrepare: orders?.gramsToPrepare || 0, pendingAccounts };
 }
 
 export async function adminStandingIssues(env: Env) {

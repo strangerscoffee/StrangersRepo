@@ -3,7 +3,7 @@ export default function createLeaveUI(c) {
     const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday } = c;
     const storedReviewView = () => { try { return localStorage.getItem('sc.rota.reviewView'); } catch (e) { return null; } };
     let reviewView = (() => { try { return localStorage.getItem('sc.rota.reviewView') === 'calendar' ? 'calendar' : 'list'; } catch (e) { return 'list'; } })();
-    let month = '', year = '', yearPicked = false, employee = '', generation = 0, view = '', who = 'all', earlier = false;
+    let year = '', yearPicked = false, employee = '', generation = 0, view = '', who = 'all', earlier = false;
     const TYPE = { annual: 'Annual leave', sick: 'Sick leave', unpaid: 'Unpaid leave', unauthorised: 'Unauthorised absence', legacy: 'Unclassified time off' };
     const STAT = { requested: 'Pending', approved: 'Approved', declined: 'Declined', cancelled: 'Cancelled' };
     const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -27,17 +27,8 @@ export default function createLeaveUI(c) {
             await onGo(why.value.trim(), msg);
         }));
     }
-    function clear() { generation++; month = ''; year = ''; yearPicked = false; employee = ''; who = 'all'; earlier = false; }
-    async function dashboard(_args, isCurrent) {
-        const token = generation;
-        month = month || londonToday().slice(0, 7) + '-01';
-        const start = monday(month), last = addDays(start, 55);
-        const [data, calendar] = await Promise.all([
-            get('/api/rota/leave/dashboard'),
-            get(`/api/rota/leave/calendar?from=${start}&to=${last}`),
-        ]);
-        if (token !== generation || !isCurrent())
-            return [];
+    function clear() { generation++; year = ''; yearPicked = false; employee = ''; who = 'all'; earlier = false; }
+    function dashboard(_args, _isCurrent, [data, calendar]) {
         const current = data.balances.find(b => b.from <= londonToday() && b.to >= londonToday());
         const b = yearPicked ? data.balances.find(b => b.from === year) || current : current;
         year = b?.from || '';
@@ -97,7 +88,7 @@ export default function createLeaveUI(c) {
             t.reminders.length ? el('div', { class: 'leave-reminders' }, ...t.reminders.map(r => el('span', { class: 'leave-tag',
                 text: [r.label, new Date(r.at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', timeZone: 'Europe/London' }), reminderEmailStatus[r.emailed]].filter(Boolean).join(' · ') }))) : null);
     }
-    function changeMonth(delta) { const d = new Date(month + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + delta); month = d.toISOString().slice(0, 7) + '-01'; render({ animate: true }); }
+    function changeMonth(delta) { const d = new Date(R.leaveMonth + 'T12:00:00Z'); d.setUTCMonth(d.getUTCMonth() + delta); R.leaveMonth = d.toISOString().slice(0, 7) + '-01'; render({ animate: true }); }
     const KIND_WORD = { annual: 'holiday', unpaid: 'unpaid leave' };
     const BLACKOUT_REASONS = ['Christmas', 'New Year', 'Bank holiday', 'Peak trading', 'Stocktake', 'Staff training', 'Short-staffed'];
     // Days (who's off, day by day) and People (each stretch of leave once) suit a phone; Month is the grid. The choice is
@@ -129,8 +120,8 @@ export default function createLeaveUI(c) {
     const kindPill = r => el('span', { class: 'leave-pill ' + (r.kind === 'unpaid' ? 'unpaid' : 'holiday'), text: r.kind === 'unpaid' ? 'Unpaid' : 'Holiday' });
     const ruleTags = rules => [...(rules?.blackouts || []).map(t => el('span', { class: 'leave-tag blackout', text: t })), rules?.full ? el('span', { class: 'leave-tag full', text: rules.full.limit === 0 ? 'No holiday' : `Full · ${rules.full.off} off, limit ${rules.full.limit}` }) : null];
     function calendarView(data) {
-        const mode = viewMode(), today = londonToday(), thisMonth = month.slice(0, 7) === today.slice(0, 7);
-        const nav = el('div', { class: 'row' }, ghost('‹', () => { earlier = false; changeMonth(-1); }, { 'aria-label': 'Previous month' }), ghost('Today', () => { earlier = false; month = today.slice(0, 7) + '-01'; render(); }), ghost('›', () => { earlier = false; changeMonth(1); }, { 'aria-label': 'Next month' }));
+        const mode = viewMode(), today = londonToday(), month = R.leaveMonth, thisMonth = month.slice(0, 7) === today.slice(0, 7);
+        const nav = el('div', { class: 'row' }, ghost('‹', () => { earlier = false; changeMonth(-1); }, { 'aria-label': 'Previous month' }), ghost('Today', () => { earlier = false; R.leaveMonth = today.slice(0, 7) + '-01'; render(); }), ghost('›', () => { earlier = false; changeMonth(1); }, { 'aria-label': 'Next month' }));
         const switcher = el('div', { class: 'seg leave-views', role: 'group', 'aria-label': 'How to show leave' }, ...VIEWS.map(([v, t]) => el('button', { type: 'button', 'aria-pressed': String(v === mode), text: t, 'data-rota-focus': 'leave-view:' + v, onclick: () => setView(v) })));
         const heading = el('div', { class: 'leave-calendar-head' }, el('div', {}, el('h2', { text: mode === 'month' ? fmt(month, { month: 'long', year: 'numeric' }) : "Who's off" }), mode === 'month' ? null : el('span', { class: 's', text: fmt(month, { month: 'long', year: 'numeric' }) })), nav);
         if (mode === 'month')
@@ -197,6 +188,7 @@ export default function createLeaveUI(c) {
     }
     const dayHolidays = (data, d) => data.holidays.filter(h => h.day === d);
     function monthGrid(data, heading, switcher) {
+        const month = R.leaveMonth;
         const grid = el('div', { class: 'leave-calendar', role: 'group', 'aria-label': 'Holiday calendar' });
         DAYS.forEach(d => grid.append(el('div', { class: 'leave-weekday', text: d.slice(0, 3), 'aria-hidden': 'true' })));
         for (let i = 0; i < 42; i++) {

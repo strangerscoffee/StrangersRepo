@@ -1,32 +1,6 @@
 // Management sections: suppliers, HACCP plans & risk assessments, EHO inspections, onboarding, contacts, staff
 // training and the 4-weekly review.
 
-// Ownership uses the account's stable id. Display names and legacy personId values never grant access.
-const employeeAdmin=()=>S.role==="admin";
-const ownsEmployeeRecord=p=>!!S.myUserId&&p?.ownerUserId===S.myUserId;
-function employeePicker(select,value=select.value){
-  const people=employeeAdmin()?(S.team||[]).filter(p=>p.userId):[];
-  select.replaceChildren(el("option",{value:""},"Unreviewed / not linked — admins only"),...people.map(p=>el("option",{value:p.userId},p.name+(p.active===false?" (switched off)":""))));
-  if(value&&!people.some(p=>p.userId===value))select.append(el("option",{value},"Linked employee account"));
-  select.value=value||"";
-}
-const privateRecordEditable=d=>!mro()&&(employeeAdmin()||d?.visibility==="shared-business"||d?.visibility==="employee"&&ownsEmployeeRecord(d));
-const privacyLabel=d=>d?.visibility==="shared-business"?"Shared business information":d?.visibility==="employee"?"Private employee record":"Admin review needed";
-function recordPrivacyFields(prefix,data,onChange=()=>{}){
-  const visibility=el("select",{id:prefix+"_visibility"},el("option",{value:""},"Unreviewed — admins only"),el("option",{value:"shared-business"},"Shared business information"),el("option",{value:"employee"},"Private employee record"));
-  visibility.value=data.visibility||"";
-  const owner=el("select",{id:prefix+"_ownerUserId"});employeePicker(owner,data.ownerUserId);
-  const ownerField=el("div",{class:"field",hidden:visibility.value!=="employee"},el("label",{class:"label",for:owner.id,text:"Employee account"}),owner);
-  visibility.addEventListener("change",()=>{data.visibility=visibility.value;if(visibility.value==="shared-business")data.ownerUserId=null;else data.ownerUserId=owner.value||null;ownerField.hidden=visibility.value!=="employee";onChange()});
-  owner.addEventListener("change",()=>{data.ownerUserId=owner.value||null;onChange()});
-  return el("section",{class:"panel"},el("h3",{text:"Who can see this"}),el("div",{class:"fields"},el("div",{class:"field"},el("label",{class:"label",for:visibility.id,text:"Visibility"}),visibility),ownerField),el("p",{class:"note",text:"Shared business information is visible to the team. Private employee records are visible only to the chosen employee and admins. Review the content before sharing."}));
-}
-function validateRecordPrivacy(data){
-  if(!["shared-business","employee"].includes(data.visibility))return "Choose shared business information or a private employee record.";
-  if(data.visibility==="employee"&&!data.ownerUserId)return "Choose the employee account for this private record.";
-  return "";
-}
-
 /* ---------- suppliers ---------- */
 const SUP_FIELDS=[["name","Supplier name","text","e.g. Green Valley Dairy"],["supplies","What they supply","text","e.g. Milk, cream, butter"],["contact","Contact name","text",""],["phone","Phone","tel",""],["email","Email","email",""],["address","Address","text",""],["rating","Food hygiene rating","text","e.g. 5 (checked Oct 2026)"],["notes","Notes","text","e.g. Delivers Tue & Fri, order by 2pm"]];
 let editSup=null;
@@ -63,38 +37,6 @@ function renderSuppliers(){
     details:[xfacts([["Contact",s.contact],["Phone",s.phone?telLink(s.phone):""],["Email",s.email?el("a",{href:"mailto:"+s.email,text:s.email}):""],["Address",s.address],["Hygiene rating",s.rating],["Notes",s.notes]]),
       mro()?null:el("div",{class:"row"},el("button",{class:"btn ghost sm",type:"button",onclick:()=>editSupplier(s)},"Edit supplier"))]}));
   $("#sFormPanel").hidden=mro()||!formOpen.suppliers;
-}
-
-// Small document helpers also used by Today, navigation and edit-conflict handling.
-const clone=x=>{const c=JSON.parse(JSON.stringify(x||{}));delete c.id;return c};
-function reviewState(d){
-  if(!d.reviewDate)return{cls:"",text:"No review date",overdue:false};
-  const left=Math.round((parse(d.reviewDate)-parse(today()))/864e5);
-  if(left<0)return{cls:"bad",text:"Review overdue",overdue:true};
-  if(left<=14)return{cls:"warn",text:"Review due "+short(d.reviewDate),overdue:false};
-  return{cls:"ok",text:"Review "+short(d.reviewDate),overdue:false};
-}
-function grow(ta){ta.style.height="auto";ta.style.height=ta.scrollHeight+2+"px"}
-const longDate=s=>s?parse(s).toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long",year:"numeric"}):"";
-const inspSorted=()=>[...S.inspections].sort((a,b)=>(b.inspectionDate||"").localeCompare(a.inspectionDate||"")||(b.createdAt||0)-(a.createdAt||0));
-function renderBody(text){
-  const frag=document.createDocumentFragment();
-  const lines=String(text||"").split("\n");let list=null,kind=null,para=[];
-  const flushP=()=>{if(para.length){frag.append(el("p",{text:para.join(" ")}));para=[]}};
-  const flushL=()=>{if(list){frag.append(list);list=null;kind=null}};
-  for(const raw of lines){
-    const l=raw.trim();let m;
-    if(!l){flushP();flushL();continue}
-    if((m=l.match(/^\[( |x|X)\]\s*(.*)$/))){
-      flushP();if(kind!=="check"){flushL();list=el("ul",{class:"check"});kind="check"}
-      list.append(el("li",{},el("span",{class:"box","aria-hidden":"true",text:m[1].trim()?"✓":""}),el("span",{text:m[2]})));continue;
-    }
-    if((m=l.match(/^[-•*]\s+(.*)$/))){flushP();if(kind!=="ul"){flushL();list=el("ul");kind="ul"}list.append(el("li",{text:m[1]}));continue}
-    if((m=l.match(/^\d+[.)]\s+(.*)$/))){flushP();if(kind!=="ol"){flushL();list=el("ol");kind="ol"}list.append(el("li",{text:m[1]}));continue}
-    flushL();para.push(l);
-  }
-  flushP();flushL();
-  return frag;
 }
 
 /* ---------- contacts ---------- */
@@ -177,7 +119,7 @@ function renderContacts(){
 /* ---------- staff training ---------- */
 // The training topics this site uses: Setup's trainingOff lists the ones it doesn't need.
 // Dates already recorded for a switched-off topic are kept, just not shown or counted.
-const siteTopics=()=>TOPICS.filter(([k])=>!S.settings.trainingOff.includes(k));
+
 // Staff and managers fill in their own account-linked record; admins manage all records.
 const isMine=ownsEmployeeRecord;
 const myStaff=()=>S.staff.find(isMine)||null;
@@ -363,11 +305,6 @@ function renderStaff(){
 }
 
 /* ---------- review ---------- */
-function reviewPeriod(){
-  const last=S.reviews[0];
-  const start=last?last.date:(S.settings.startDate||Object.keys(S.days).sort()[0]||today());
-  return{start,due:addDays(start,28)};
-}
 function renderReview(){
   const{start,due}=reviewPeriod();const t=today();
   if(S.tab==="review")needHistory(start); // the counts below go back to the last review
@@ -464,3 +401,16 @@ function renderAccidents(){
   }
   $("#aFormPanel").hidden=R||!formOpen.accidents;
 }
+
+export const suppliers={init:supForm,render:renderSuppliers,clear:()=>editSupplier(null)};
+export const contacts={
+  init:conForm,render:renderContacts,clear:()=>editContact(null),
+  get editing(){return Boolean(editCon)},
+  discard(){contactPrivacy={};editCon=null},
+};
+export const staff={
+  init:()=>{staffForm();editStaff(null)},render:renderStaff,clear:()=>editStaff(null),
+  add:()=>editStaff(S.role!=="admin"?myStaff():null),
+};
+export const review={render:renderReview};
+export const accidents={init:accidentForm,render:renderAccidents,clear:()=>editAccident(null)};

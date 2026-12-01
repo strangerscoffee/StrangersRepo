@@ -113,9 +113,14 @@ const sessionKeys = new WeakMap<Env["DB"], CryptoKey>();
 async function sessionKey(env: Env): Promise<CryptoKey> {
   const cached = sessionKeys.get(env.DB);
   if (cached) return cached;
-  await env.DB.prepare("INSERT OR IGNORE INTO secrets (k, v) VALUES ('session_key', ?)").bind(newId(32)).run();
-  const row = await env.DB.prepare("SELECT v FROM secrets WHERE k = 'session_key'").first<{ v: string }>();
-  const key = await crypto.subtle.importKey("raw", enc.encode(row!.v), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+  const read = env.DB.prepare("SELECT v FROM secrets WHERE k = 'session_key'");
+  let row = await read.first<{ v: string }>();
+  if (!row) {
+    await env.DB.prepare("INSERT OR IGNORE INTO secrets (k, v) VALUES ('session_key', ?)").bind(newId(32)).run();
+    row = await read.first<{ v: string }>();
+    if (!row) throw new Error("Could not load the persisted session key.");
+  }
+  const key = await crypto.subtle.importKey("raw", enc.encode(row.v), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
   sessionKeys.set(env.DB, key);
   return key;
 }
@@ -425,19 +430,25 @@ export async function handleAuth(req: Request, env: Env, route: string, session:
   const current = session?.user ?? null;
 
   if (route === "me" && req.method === "GET") {
+    const domain = cookieDomain(req, env);
     // Fresh identity proof needs no setup, PIN-device or notification queries. Never renew cookies here.
     if (req.headers.get("x-sc-session-check") === "1") return json({
       user: current ? { id: current.id, role: current.role } : null,
-      ...(cookieDomain(req, env) ? { cookieDomain: cookieDomain(req, env) } : {}),
+      ...(domain ? { cookieDomain: domain } : {}),
     });
-    const quick = current ? await env.DB.prepare("SELECT u.quick_hash IS NOT NULL AS has,u.notif_seen,COALESCE(a.enabled,0) AS staff_orders FROM users u LEFT JOIN staff_order_access a ON a.user_id=u.id WHERE u.id=?").bind(current.id).first<{ has: number; notif_seen: number; staff_orders: number }>() : null;
+    const [quick, setupNeeded, quickSwitch] = await Promise.all([
+      current ? env.DB.prepare("SELECT u.quick_hash IS NOT NULL AS has,u.notif_seen,COALESCE(a.enabled,0) AS staff_orders FROM users u LEFT JOIN staff_order_access a ON a.user_id=u.id WHERE u.id=?")
+        .bind(current.id).first<{ has: number; notif_seen: number; staff_orders: number }>() : null,
+      current ? false : userCount(env).then(count => count === 0),
+      trustedDevice(req, env),
+    ]);
     return json({
       user: current ? { ...publicUser(current), quickPin: !!quick?.has, notifSeen: quick?.notif_seen ?? 0 } : null,
       ...(current ? { links: appLinks(new URL(req.url), env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST), capabilities: {staffOrders: current.role==="admin"||quick?.staff_orders===1} } : {}),
-      setupNeeded: (await userCount(env)) === 0,
+      setupNeeded,
       passkeysAvailable,
-      quickSwitch: await trustedDevice(req, env), // this device can switch person with a quick PIN
-      ...(cookieDomain(req, env) ? { cookieDomain: cookieDomain(req, env) } : {}), // non-secret pending sign-out across apps
+      quickSwitch, // this device can switch person with a quick PIN
+      ...(domain ? { cookieDomain: domain } : {}), // non-secret pending sign-out across apps
     }); // Reads must never restore a previous identity through a delayed Set-Cookie response.
   }
 

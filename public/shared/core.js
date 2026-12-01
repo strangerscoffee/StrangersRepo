@@ -308,10 +308,14 @@
     return me && await ensureSession() ? me : null; // Never release cached bootstrap metadata after a switch or failed logout.
   }
   function sessionHeaders() { return sessionIdentity ? (sessionScope === "wholesale" ? { "x-expected-ordering-id": sessionIdentity.id, "x-expected-ordering-role": sessionIdentity.role } : { "x-expected-user-id": sessionIdentity.id, "x-expected-user-role": sessionIdentity.role }) : {}; }
-  async function ensureSession({ force = false } = {}) {
+  async function ensureSession({ force = false, afterPending = false } = {}) {
     if (!sessionEnabled || !sessionIdentity) return !sessionInvalid && !logoutIntent();
     if (sessionInvalid || logoutIntent()) return false;
-    if (sessionCheck) return sessionCheck;
+    if (sessionCheck) {
+      if (!afterPending) return sessionCheck;
+      // A view consuming an early private reply needs a proof begun at this boundary.
+      return await sessionCheck && ensureSession({ force: true });
+    }
     if (sessionAway) return waitForVerification();
     if (!force && !sessionLocked && RealDate.now() - sessionCheckedAt < 15000) return true;
     clearTimeout(retryTimer); retryTimer = null;

@@ -93,14 +93,14 @@
   /* ---------- talking to the Worker ---------- */
 
   const R = {
-    me: null, auth: null, links: { rota: "/rota/", diary: "/" }, approvers: [], tab: "", week: monday(londonToday()),
+    auth: null, links: { rota: "/rota/", diary: "/" }, approvers: [], tab: "", week: monday(londonToday()), leaveMonth: "",
     view: (() => { try { return localStorage.getItem("rota.view") || "site"; } catch (e) { return "site"; } })(),
     pday: dow(londonToday()), weekData: null, everyone: false, offline: false, badge: 0,
   };
   // Employee planning and private records are for admins; site operations are a separate capability.
-  const isAdmin = () => R.me?.user?.role === "admin";
+  const isAdmin = () => R.auth?.user.role === "admin";
   const mgr = isAdmin;
-  const siteManager = () => isAdmin() || R.me?.user?.role === "manager";
+  const siteManager = () => isAdmin() || R.auth?.user.role === "manager";
 
   function setOffline(v) {
     if (R.offline === v) return;
@@ -115,17 +115,25 @@
     try {
       res = await fetch(url, { method, headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined });
     } catch (e) {
-      setOffline(true);
+      if (!optionalDependency) setOffline(true);
       throw Object.assign(new Error("Couldn't reach the rota. Check your connection."), { code: "unavailable" });
     }
     if (res.status === 401) { goSignIn(); throw new Error("Signed out."); }
     if (res.status >= 502 && res.status <= 504 && !optionalDependency) { setOffline(true); throw Object.assign(new Error("The rota didn't respond. Try again."), { code: "unavailable" }); }
-    setOffline(false);
+    if (!optionalDependency) setOffline(false);
     const data = await res.json().catch(() => ({}));
     if (!res.ok) throw Object.assign(new Error(data.message || "Something went wrong."), data, { code: data.code, status: res.status });
     return data;
   }
   const get = (u) => api("GET", u);
+  async function readRotaProfile() {
+    const user = R.auth?.user;
+    const profile = await get("/api/rota/me");
+    if (!user || R.auth?.user !== user || profile.user?.id !== user.id || profile.user.role !== user.role) {
+      throw new Error("The signed-in account changed. Reload to continue.");
+    }
+    return profile;
+  }
   async function act(fn, okMsg) {
     try { const r = await fn(); if (okMsg) toast(typeof okMsg === "function" ? okMsg(r) : okMsg); return r; }
     catch (e) { toast(e.message || "Something went wrong."); return null; }
@@ -150,7 +158,7 @@
     settings: { t: "Rota settings", ic: "setup", site: true, parent: "more" },
   };
   const TABS = () => (mgr() ? ["week", "mine", "leave", "requests", "more"] : siteManager() ? ["mine", "leave", "swaps", "avail", "more"] : ["mine", "leave", "swaps", "avail", "profile"]);
-  const allowed = (p, role = R.me?.user?.role) => PAGES[p] && (!PAGES[p].mgr || role === "admin") && (!PAGES[p].site || role === "admin" || role === "manager");
+  const allowed = (p, role = R.auth?.user.role) => PAGES[p] && (!PAGES[p].mgr || role === "admin") && (!PAGES[p].site || role === "admin" || role === "manager");
   const effectivePage = (p, role) => allowed(p, role) ? p : role === "admin" ? "week" : "mine";
   const tabOf = (p) => (TABS().includes(p) ? p : PAGES[p]?.parent && TABS().includes(PAGES[p].parent) ? PAGES[p].parent : mgr() ? "more" : p);
 
@@ -218,9 +226,10 @@
   }
 
   let renderSeq = 0, renderKey = "";
-  async function render({ animate = false, preserveOverlay = false, startup } = {}) {
+  async function render({ animate = false, preserveOverlay = false } = {}) {
+    if (!R.auth) return;
     let { page, args } = parseHash();
-    page = effectivePage(page, R.me?.user?.role);
+    page = effectivePage(page, R.auth.user.role);
     const restore = page === R.tab ? rememberFocus($("#main")) : () => {};
     if (page !== R.tab) {
       if (R.tab) window.scrollTo({ top: 0 });
@@ -241,7 +250,7 @@
     }
     box.setAttribute("aria-busy", "true");
     try {
-      const out = await PAGE_RENDER[page](args, () => seq === renderSeq, startup);
+      const out = await PAGE_RENDER[page](args, () => seq === renderSeq);
       if (seq !== renderSeq) return;
       // The way into the sickness form, at the top of My shifts and Holidays.
       box.replaceChildren(...[page === "mine" || page === "leave" ? sicknessLink() : null, out].flat().filter(Boolean));
@@ -411,7 +420,7 @@
     const a = R.auth || {};
     return [
       ...(a.quickSwitch ? [["Switch person", "staff", openPeopleSheet]] : []),
-      ...(R.me?.user?.role !== "admin" ? [[a.user?.quickPin ? "Change quick PIN" : "Set a quick PIN", "key", setQuickPin]] : []),
+      ...(a.user?.role !== "admin" ? [[a.user?.quickPin ? "Change quick PIN" : "Set a quick PIN", "key", setQuickPin]] : []),
       ["Change password", "key", () => { location.href = "/signin#change"; }],
       ["Passkeys", "key", () => {
         const target = new URL("/signin", new URL(R.links.diary, location.origin));
@@ -447,7 +456,7 @@
     box.replaceChildren(loading);
     note.replaceChildren("Not listed? ", el("a", { href: "#", onclick: (e) => { e.preventDefault(); signOut(); } }, "Sign in with your password"), ".");
     if (activeOverlay !== overlay) showOverlay(overlay);
-    const current = () => activeOverlay === overlay && box.contains(loading) && R.me;
+    const current = () => activeOverlay === overlay && box.contains(loading) && R.auth;
     let people;
     try {
       const response = await fetch("/api/auth/people");
@@ -460,7 +469,7 @@
       return;
     }
     if (!current()) return;
-    const me = R.me.user.name;
+    const me = R.auth.user.name;
     box.replaceChildren(...people.map((p) => el("button", { class: "lrow" + (p.name === me ? " on" : ""), type: "button", onclick: () => {
       closeSheets(); if (p.name === me) return;
       PinPad.open({ title: `Hi ${first(p.name)}`, sub: "Enter your quick PIN", onPin: async (pin, signal) => {
@@ -478,7 +487,7 @@
   }
 
   function openAcctMenu(anchor) {
-    const m = $("#acctMenu"), u = R.me.user;
+    const m = $("#acctMenu"), u = R.auth.user;
     m.replaceChildren(el("div", { class: "who" }, el("b", { text: u.name }), el("span", { class: "s", text: ROLE[u.role] || "" })),
       ...accountItems().map(([t, ic, fn, danger]) => el("button", { class: "m" + (danger ? " danger" : ""), type: "button", role: "menuitem", onclick: () => { closeSheets(); fn(); } }, svgi(ICON[ic]), el("span", { text: t }))));
     positionAccountMenu(anchor);
@@ -487,10 +496,12 @@
   }
 
   let weekRequest = 0;
-  async function loadWeek(week, force, isCurrent = () => true) {
+  const readWeek = (week) => get("/api/rota/week?start=" + week);
+  const planningWeek = (day) => /^\d{4}-\d{2}-\d{2}$/.test(day || "") ? monday(day) : R.week;
+  async function loadWeek(week, force, isCurrent = () => true, loaded) {
     if (!force && R.weekData && R.weekData.week === week && Date.now() - R.weekData._at < 15000) return R.weekData;
     const request = ++weekRequest;
-    const d = await get("/api/rota/week?start=" + week);
+    const d = loaded?.week === week ? loaded : await readWeek(week);
     d._at = Date.now();
     if (isCurrent() && request === weekRequest) {
       rememberHues(d.people);
@@ -535,11 +546,8 @@
     const from = wk < today ? wk : today, to = addDays(wk, 6) > addDays(today, 27) ? addDays(wk, 6) : addDays(today, 27);
     return { wk, lo, hi, from, to };
   }
-  function readMine(from, to) {
-    return Promise.all([get(`/api/rota/mine?from=${from}&to=${to}`), get("/api/rota/open").catch(() => ({ shifts: [] }))]);
-  }
-  async function renderMine(_args, isCurrent, startup) {
-    const u = R.me.user;
+  async function renderMine(_args, isCurrent) {
+    const u = R.auth.user;
     const toggle = isAdmin() ? seg([["mine", "Mine"], ["all", "Everyone"]], R.everyone ? "all" : "mine", (v) => { R.everyone = v === "all"; render(); }, "Whose shifts") : null;
     if (R.everyone && isAdmin()) {
       const planner = await Planner.load();
@@ -560,9 +568,8 @@
     const today = londonToday(), now = londonNow();
     const { wk, lo, hi, from, to } = mineDateRange(today);
     R.mineWeek = wk;
-    const pending = startup?.mine;
-    const mine = pending && pending.from === from && pending.to === to ? pending.read : readMine(from, to);
-    const [[r, open], me] = await Promise.all([mine, startup?.profile ?? get("/api/rota/me")]);
+    const openings = api("GET", "/api/rota/open", undefined, { optionalDependency: true }).catch(() => null);
+    const [r, me] = await Promise.all([get(`/api/rota/mine?from=${from}&to=${to}`), readRotaProfile()]);
     if (!isCurrent()) return [];
     R.approvers = me.approvers;
     const ap = approverText(), apWord = ap === "An admin" ? "an admin" : ap;
@@ -600,7 +607,7 @@
         el("p", { class: "note", text: (anyAhead ? "You're not on the published weeks ahead. New shifts appear here as soon as an admin adds you." : "Your shifts appear here as soon as an admin publishes the week.") + (last ? ` Your last shift was ${shortM(last.day)} at ${last.siteName}.` : "") }),
         el("div", { class: "msteps" },
           step("avail", "acc", "Check when you can work", patText ? `Admins plan around it. ${patText}.` : "Admins plan around it.", "Check", () => go("avail")),
-          step("plane", "ok", "Need time off?", "Ask now so it's in before they plan.", "Ask", askTimeOff))));
+          step("plane", "ok", "Need time off?", "Ask now so it's in before they plan.", "Ask", event => askTimeOff(event, me.holidayManagement)))));
     }
     left.push(el("div", { class: "label mlabel" }, el("span", { text: wk === monday(today) ? "Your week" : `Week of ${fmt(wk, { day: "numeric", month: "long" })}` }),
       el("span", { text: weekOut ? plural(inWeek.length, "shift") : "not published yet" })));
@@ -643,17 +650,26 @@
       range ? el("div", { class: "scale" }, el("span", { text: "0" }), r.contractMin != null && r.contractMin !== r.contractMax ? el("span", { text: `${hrs(r.contractMin)}h min` }) : null, el("span", { text: `${hrs(r.contractMax ?? r.contractMin)}h max` })) : null));
 
     const asked = me.requests.filter((q) => q.kind === "cover" && q.status === "open" && q.fromUser !== u.id && (!q.toUser || q.toUser === u.id) && q.shift && q.shift.day >= today);
-    const takeable = (open.shifts || []).filter((s) => !s.asked && !s.takenBySomeone).slice(0, 3);
-    const needs = [
-      ...asked.slice(0, 3).map((q) => el("div", { class: "lrow nrow" }, el("span", { class: "ic warn" }, svgi(ICON.hand)),
+    const coverRows = asked.slice(0, 3).map((q) => el("div", { class: "lrow nrow" }, el("span", { class: "ic warn" }, svgi(ICON.hand)),
         el("span", { class: "t" }, el("b", { text: `${first(q.fromName)} asked ${q.toUser ? "you" : "anyone"} to cover` }), el("span", { class: "s", text: `${shortM(q.shift.day)} · ${q.shift.start}–${q.shift.end} · ${q.shift.siteName}` })),
-        btn("Cover it", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "accept" }), `Thanks. ${ap} approves it before it's yours.`)) render(); }, "btn sm"))),
-      ...takeable.map((s) => el("div", { class: "lrow nrow" }, el("span", { class: "ic acc" }, svgi(ICON.swap)),
+        btn("Cover it", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "accept" }), `Thanks. ${ap} approves it before it's yours.`)) render(); }, "btn sm")));
+    const needs = el("div", { class: "list glass", hidden: !coverRows.length }, ...coverRows);
+    const seeAll = el("a", { href: "#swaps", class: "lk", text: "See all", hidden: !coverRows.length });
+    const status = el("p", { class: "note", role: "status", text: "Checking open shifts…" });
+    const emptyNeeds = el("section", { class: "panel" }, status);
+    right.push(el("div", { class: "label mlabel" }, el("span", { text: "Needs you" }), seeAll), needs, emptyNeeds);
+    void openings.then(open => {
+      if (!isCurrent()) return;
+      const takeable = (Array.isArray(open?.shifts) ? open.shifts : []).filter((s) => !s.asked && !s.takenBySomeone).slice(0, 3);
+      needs.append(...takeable.map((s) => el("div", { class: "lrow nrow" }, el("span", { class: "ic acc" }, svgi(ICON.swap)),
         el("span", { class: "t" }, el("b", { text: "Open shift you could take" }), el("span", { class: "s", text: `${shortM(s.day)} · ${s.start}–${s.end} · ${s.siteName}` })),
-        btn("Take it", async () => { if (await act(() => api("POST", "/api/rota/requests", { kind: "claim", shiftId: s.id }), `Asked. ${ap} approves it before it's yours.`)) render(); }, "btn sm soft"))),
-    ];
-    right.push(el("div", { class: "label mlabel" }, el("span", { text: "Needs you" }), needs.length ? el("a", { href: "#swaps", class: "lk", text: "See all" }) : null));
-    right.push(needs.length ? el("div", { class: "list glass" }, ...needs) : el("section", { class: "panel" }, el("p", { class: "note", text: "Nothing needs you right now." })));
+        btn("Take it", async () => { if (await act(() => api("POST", "/api/rota/requests", { kind: "claim", shiftId: s.id }), `Asked. ${ap} approves it before it's yours.`)) render(); }, "btn sm soft"))));
+      const hasNeeds = needs.childElementCount > 0;
+      needs.hidden = !hasNeeds;
+      seeAll.hidden = Boolean(open) && !hasNeeds;
+      if (open && hasNeeds) emptyNeeds.remove();
+      else status.textContent = open ? "Nothing needs you right now." : "Couldn't check open shifts.";
+    });
 
     const recent = Date.now() - 14 * 864e5;
     const reqs = [
@@ -738,10 +754,11 @@
   };
 
 
-  async function renderSwaps() {
-    const u = R.me.user;
+  async function renderSwaps(_args, isCurrent) {
+    const u = R.auth.user;
     const today = londonToday();
-    const [open, me, mine] = await Promise.all([get("/api/rota/open"), get("/api/rota/me"), get(`/api/rota/mine?from=${monday(today)}&to=${addDays(today, 41)}`)]);
+    const [open, me, mine] = await Promise.all([get("/api/rota/open"), readRotaProfile(), get(`/api/rota/mine?from=${monday(today)}&to=${addDays(today, 41)}`)]);
+    if (!isCurrent()) return [];
     R.approvers = me.approvers;
     setHead("swaps", "Open shifts", "Open shifts you can pick up. To change one of your shifts, ask an admin.", mgr() ? {} : {});
     const weekHours = (day) => r2(mine.shifts.filter((s) => monday(s.day) === monday(day)).reduce((a, s) => a + s.hours, 0));
@@ -855,7 +872,7 @@
   /* ---------- when I can work (everyone) ---------- */
 
   async function renderAvail([uid], isCurrent) {
-    const me = await get("/api/rota/me");
+    const me = await readRotaProfile();
     if (!isCurrent()) return [];
     R.approvers = me.approvers;
     const other = uid && uid !== me.user.id && isAdmin();
@@ -887,7 +904,7 @@
       return [label("Each week"), rowsRO,
         label("Sites"), el("section", { class: "panel" }, el("p", { text: siteText })),
         el("p", { class: "note", text: "Only an admin can change which days and sites you work. Ask them if something here is wrong." }),
-        label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", askTimeOff)), ...emailSettings(me)];
+        label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement))), ...emailSettings(me)];
     }
 
     const rows = el("div", { class: "list glass" });
@@ -948,7 +965,7 @@
     }
     return [label("Each week"), rows, el("p", { class: "note", text: "Switch off days you can't work. Tap a day's time to give a from or until time." }),
       label("Primary site"), el("section", { class: "panel" }, primaryBox), label("Can also work at"), el("section", { class: "panel" }, siteBox, siteNote),
-      label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", askTimeOff)), ...emailSettings(me)];
+      label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement))), ...emailSettings(me)];
   }
 
   // Rota emails: the address an admin set, and which emails this person gets (theirs to choose).
@@ -1011,9 +1028,9 @@
     }) : [el("div", { class: "empty", text: "No time off booked." })]));
   }
 
-  function askTimeOff(event) {
+  function askTimeOff(event, holidayManagement) {
     const trigger = event.currentTarget;
-    if (R.me?.holidayManagement) return leaveAction(trigger, ui => ui.request(undefined, undefined, trigger));
+    if (holidayManagement) return leaveAction(trigger, ui => ui.request(undefined, undefined, trigger));
     const t = londonToday();
     const from = el("input", { type: "date", id: "t_from", value: addDays(t, 14), min: t });
     const to = el("input", { type: "date", id: "t_to", value: addDays(t, 14), min: t });
@@ -1083,7 +1100,7 @@
         row("My profile", "Your contact details and start date", "profile", "blue", () => go("profile"))),
       label("Account"),
       el("div", { class: "list glass" }, ...accountItems().map(([t, ic, fn, danger]) => el("button", { class: "lrow" + (danger ? " danger" : ""), type: "button", onclick: fn },
-        el("span", { class: "tile " + (danger ? "red" : "grey") }, svgi(ICON[ic])), el("span", { class: "t" }, el("b", { text: t }), danger ? el("span", { class: "s", text: "Signed in as " + R.me.user.name }) : null))))];
+        el("span", { class: "tile " + (danger ? "red" : "grey") }, svgi(ICON[ic])), el("span", { class: "t" }, el("b", { text: t }), danger ? el("span", { class: "s", text: "Signed in as " + R.auth.user.name }) : null))))];
   }
 
   // Hours: a week (against contracts) or a calendar month for payroll (src/rota/payroll.ts), with CSVs.
@@ -1263,6 +1280,7 @@
     }
     return {
       load: () => pending ??= load(),
+      ready: () => Boolean(view),
       clear: () => view?.clear(),
     };
   }
@@ -1271,7 +1289,7 @@
     el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday,
   }));
   const Sick = rotaFeature('sickness', create => create({
-    el, svgi, btn, api, get, setHead, go, toast, fmt, addDays, monday, londonToday, londonNow, isAdmin, me: () => R.me.user,
+    el, svgi, btn, api, get, setHead, go, toast, fmt, addDays, monday, londonToday, londonNow, isAdmin, me: () => R.auth.user,
   }));
   const Planner = rotaFeature('planner', create => create({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
@@ -1290,17 +1308,30 @@
     } catch (error) { if (seq === renderSeq) toast(error.message); }
   }
 
-  function featurePage(feature, method) {
-    return async (args, isCurrent, startup) => {
-      const ui = await (feature === Leave && startup?.leave ? startup.leave : feature.load());
-      if (!isCurrent()) return [];
-      return ui[method](args, isCurrent);
+  function featurePage(feature, method, read) {
+    return async (args, isCurrent) => {
+      const owner = R.auth;
+      const prefetched = read && !feature.ready();
+      const [ui, data] = await Promise.all([feature.load(), read?.(args)]);
+      if (!isCurrent() || R.auth !== owner) return [];
+      // A role or session can change while the public feature is still downloading.
+      if (prefetched && !(await SC.ensureSession({ force: true, afterPending: true }))) {
+        throw new Error("Couldn't verify your sign-in. Try again.");
+      }
+      if (!isCurrent() || R.auth !== owner) return [];
+      return ui[method](args, isCurrent, data);
     };
   }
 
+  function readHolidays() {
+    R.leaveMonth ||= londonToday().slice(0, 7) + '-01';
+    const from = monday(R.leaveMonth), to = addDays(from, 55);
+    return Promise.all([get('/api/rota/leave/dashboard'), get('/api/rota/leave/calendar?from=' + from + '&to=' + to)]);
+  }
+
   const PAGE_RENDER = {
-    sick: featurePage(Sick, 'page'), leave: featurePage(Leave, 'dashboard'), "leave-admin": featurePage(Leave, 'admin'),
-    week: featurePage(Planner, 'week'), day: featurePage(Planner, 'day'),
+    sick: featurePage(Sick, 'page'), leave: featurePage(Leave, 'dashboard', readHolidays), "leave-admin": featurePage(Leave, 'admin'),
+    week: featurePage(Planner, 'week', async ([day]) => readWeek(planningWeek(day))), day: featurePage(Planner, 'day'),
     mine: renderMine, swaps: renderSwaps, avail: renderAvail, profile: renderProfile,
     requests: renderRequests, more: renderMore, hours: renderHours, settings: renderSettings,
   };
@@ -1311,40 +1342,22 @@
   SC.recheckOnPageshow(() => goSignIn());
 
   async function start() {
-    let initialMine, initialLeave;
     try {
       const auth = await SC.startSession({ clear: () => {
         renderSeq++; Leave.clear(); Sick.clear(); Planner.clear();
-        R.me = null; R.auth = null; R.weekData = null; R.approvers = []; R.everyone = false;
+        R.auth = null; R.weekData = null; R.leaveMonth = ""; R.approvers = []; R.everyone = false;
         for (const key of Object.keys(HUE.id)) delete HUE.id[key]; for (const key of Object.keys(HUE.name)) delete HUE.name[key];
         closeSheets(); for (const id of ["#page", "#sheet", "#peopleList", "#acctMenu", "#snav", "#tabbar", "#avatarBtn"]) $(id)?.replaceChildren();
         SCStaffNavigation.clear();
         $("#pageTitle").textContent = ""; $("#pageSub").textContent = ""; $("#pageAction").replaceChildren();
       } });
       if (!auth) return;
-      const session = renderSeq;
-      const profile = get("/api/rota/me");
-      const candidate = location.hash ? parseHash().page : SCStaffNavigation.read("rota", auth.user.id);
-      const initialPage = effectivePage(candidate, auth.user.role);
-      if (initialPage === "mine") {
-        const { from, to } = mineDateRange(londonToday());
-        const read = readMine(from, to);
-        // The route may change while the profile is loading. An abandoned read has no UI to notify.
-        read.catch(() => {});
-        initialMine = { from, to, read };
-      } else if (initialPage === "leave") {
-        // This only loads public code and styles. Keep this attempt for the route's normal retry UI.
-        initialLeave = Leave.load();
-        initialLeave.catch(() => {});
-      }
-      const me = await profile;
-      if (session !== renderSeq || auth.user.id !== me.user.id || auth.user.role !== me.user.role) return;
-      R.auth = auth; R.me = me; R.links = me.links; R.approvers = me.approvers;
+      R.auth = auth; R.links = auth.links || R.links;
     } catch (e) {
       $("#page").replaceChildren(el("div", { class: "empty", text: e.message || "Couldn't load the rota." }));
       return;
     }
-    const u = R.me.user;
+    const u = R.auth.user;
     $("#avatarBtn").textContent = initials(u.name);
     SCStaffNavigation.watch("rota", { userId: R.auth.user.id, role: R.auth.user.role, links: R.links, ordersAccess: R.auth.capabilities?.staffOrders === true });
     const lastPage = SCStaffNavigation.read("rota", R.auth.user.id);
@@ -1378,7 +1391,7 @@
     SC.watchChanges(10000, (c) => `${c.rota}.${c.accounts}`, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); render(); }, true);
     // Typing into a page's form marks it, so a refresh doesn't throw it away.
     $("#page").addEventListener("input", (e) => { if (e.target.matches("input,select,textarea")) e.target.setAttribute("data-dirty", ""); });
-    render({ startup: { profile: R.me, mine: initialMine, leave: initialLeave } });
+    render();
     refreshBadge();
   }
   start();

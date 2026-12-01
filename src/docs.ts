@@ -278,7 +278,12 @@ export async function poll(env: Env, body: { since?: number; queries?: PollQuery
     ? env.DB.prepare("SELECT doc_id, data, seq, deleted, employee_privacy_version FROM docs WHERE collection = ? AND seq > ? ORDER BY seq LIMIT ?").bind(q.path, q.ver, MAX_DELTA + 1)
     : queryStatement(env, q.path, q.spec!, user));
   if (paths.length) stmts.push(env.DB.prepare("SELECT path, data, seq, employee_privacy_version FROM docs WHERE deleted = 0 AND path IN (SELECT value FROM json_each(?))").bind(JSON.stringify(paths)));
-  const out = stmts.length ? await env.DB.batch(stmts) : [];
+  async function readSummaries() {
+    const summaries: [string, { ver: number; summary: Awaited<ReturnType<typeof siteSummary>> }][] = [];
+    for (const { q, v } of changed) if (q.kind === "sum") summaries.push([q.key, { ver: v, summary: await siteSummary(env, q.sum!) }]);
+    return summaries;
+  }
+  const [out, summaries] = await Promise.all([stmts.length ? env.DB.batch(stmts) : [], readSummaries()]);
   const byPath = new Map<string, { data: Record<string, unknown>; verified: boolean }>();
   if (paths.length) for (const r of out[out.length - 1].results as { path: string; data: string; seq: number; employee_privacy_version: number | null }[])
     byPath.set(r.path, { data: JSON.parse(r.data), verified: r.employee_privacy_version === r.seq });
@@ -298,7 +303,7 @@ export async function poll(env: Env, body: { since?: number; queries?: PollQuery
     const visible = !user || canReadEmployeeDoc(user, collection, record?.data, record?.verified);
     results[q.key] = visible ? { ver: v, exists: !!record, data: record && employeeData(collection, record.data, record.verified), docVer: v } : { ver: 0, exists: false, docVer: 0 };
   }
-  for (const { q, v } of changed) if (q.kind === "sum") results[q.key] = { ver: v, summary: await siteSummary(env, q.sum!) };
+  for (const [key, summary] of summaries) results[key] = summary;
   return { seq, results };
 }
 

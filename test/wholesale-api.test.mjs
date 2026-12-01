@@ -85,7 +85,7 @@ test("wholesale: catalogue, ordering pages and every management route require th
   const data = (await call("GET", "/api/wholesale/catalogue", undefined, STAFF)).body;
   assert.equal(data.products.length, 14); assert.equal(data.products[0].prices.quarter, 500); assert.equal(data.preview, true); assert.equal(data.stage, "beta");
   for (const cookie of [STAFF, MANAGER]) for (const [method, path, body] of [
-    ["GET", "/api/admin/wholesale"], ["POST", "/api/admin/wholesale/customers", {}],
+    ["GET", "/api/admin/wholesale"], ["GET", "/api/admin/wholesale/navigation"], ["POST", "/api/admin/wholesale/customers", {}],
     ["PUT", "/api/admin/wholesale/catalogue/brazil", {}], ["PATCH", "/api/admin/wholesale/orders/PREVIEW-" + "A".repeat(32), {}],
     ["PUT", "/api/admin/wholesale/customers/" + crypto.randomUUID(), {}],
   ]) {

@@ -60,7 +60,11 @@ test("the admin rota redraws by itself when another admin device adds a shift", 
 test("two people saving the same supplier: different changes both keep; the same change is stopped, not lost", async () => {
   const a = await device(MGR), b = await device(ADMIN);
   const open = async (d) => {
-    await d.page.evaluate(() => editSupplier(S.suppliers.find((x) => x.name === "Easters")));
+    const supplier = d.page.locator("#sList .xrow", { hasText: "Easters" });
+    await supplier.waitFor();
+    const edit = supplier.getByRole("button", { name: "Edit supplier" });
+    if (!await edit.isVisible()) await supplier.locator(".xmain").click();
+    await edit.click();
     await d.page.locator("#s_phone").waitFor({ state: "visible" });
   };
   for (const d of [a, b]) {

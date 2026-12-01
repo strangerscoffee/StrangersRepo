@@ -168,15 +168,19 @@ function addFirstQueueOrder(){
    FROM wholesale_preview WHERE kind='order' AND id='${sourceOrder.id}'`);
  return {id,remove:()=>srv.sql(`DELETE FROM wholesale_preview WHERE kind='order' AND id='${id}'`)};
 }
+const packingScript=url=>url.pathname.endsWith('/wholesale-packing.js');
+const dispatchScript=url=>url.pathname.endsWith('/dispatch-queue.js');
 
 test('staff Orders reads the active section only and downloads a parcel feature only when opened', {timeout:60000}, async()=>{
  await setAccess(true);
  const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
- const reads=[],assets=[],first=addFirstQueueOrder();
+ const reads=[],assets=[],packingAssets=[],first=addFirstQueueOrder();
+ const releasePacking=Promise.withResolvers();
  page.on('request',request=>{
   const url=new URL(request.url());
   if(url.pathname.startsWith('/api/staff-orders/'))reads.push(url);
   if(/\/(?:shipping|dispatch-queue|wholesale-boxes)\.(?:js|css)$/.test(url.pathname))assets.push(url.pathname);
+  if(/\/wholesale-packing\.(?:js|css)$/.test(url.pathname))packingAssets.push(url.pathname.split('/').pop());
  });
  try{
   await page.goto(srv.base+'/orders');
@@ -185,10 +189,21 @@ test('staff Orders reads the active section only and downloads a parcel feature 
   assert.equal(reads[0].searchParams.get('view'),'queue');
   assert.equal(reads[0].searchParams.get('detail'),'first');
   assert.deepEqual(assets,[]);
+  assert.deepEqual(packingAssets,[],'the narrow queue does not need packing assets');
   assert.equal(await page.locator('[data-order-id]').first().getAttribute('data-order-id'),first.id);
-  await page.locator('[data-order-id]').first().click();
+  await page.route(packingScript,async route=>{
+   await releasePacking.promise;
+   await route.continue();
+  });
+  await Promise.all([
+   page.waitForRequest(request=>packingScript(new URL(request.url())),{timeout:10000}),
+   page.locator('[data-order-id]').first().click(),
+  ]);
   await page.locator('#editNote').waitFor();
-  assert.equal(reads.length,1,'the first order is immediately available');
+  assert.equal(reads.length,1,'the first order is available while the packing feature is still downloading');
+  releasePacking.resolve();
+  await page.locator('#orderDetail [data-delivery-steps] ol').waitFor();
+  assert.deepEqual(packingAssets.sort(),['wholesale-packing.css','wholesale-packing.js']);
   await page.locator('#doneOrder').click();
   await page.locator(`[data-order-id="${sourceOrder.id}"]`).click();
   await page.locator('#editNote').waitFor();
@@ -201,7 +216,94 @@ test('staff Orders reads the active section only and downloads a parcel feature 
    assert.deepEqual(reads.map(url=>url.pathname),['/api/staff-orders/'+pathname],view);
   }
   assert.deepEqual(assets.map(path=>path.split('/').pop()).sort(),['dispatch-queue.css','dispatch-queue.js']);
- }finally{await context.close();first.remove();}
+ }finally{releasePacking.resolve();await context.close();first.remove();}
+});
+
+test('a staff Wholesale activation burst hides immediately and loads the queue once after proof', {timeout:60000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
+ const checked=Promise.withResolvers(),resume=Promise.withResolvers();
+ let checks=0,reads=0;
+ try{
+  await page.goto(srv.base+'/orders');
+  await page.locator('[data-order-id]').first().waitFor();
+  await page.route('**/api/auth/me',async route=>{
+   if(route.request().headers()['x-sc-session-check']!=='1')return route.continue();
+   checks++;
+   checked.resolve();
+   await resume.promise;
+   await route.continue();
+  });
+  page.on('request',request=>{if(new URL(request.url()).pathname==='/api/staff-orders/orders')reads++;});
+  const concealed=await page.evaluate(()=>{
+   dispatchEvent(new Event('blur'));
+   dispatchEvent(new Event('focus'));
+   document.dispatchEvent(new Event('visibilitychange'));
+   dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true}));
+   dispatchEvent(new Event('online'));
+   return document.documentElement.hasAttribute('data-orders-locked')&&getComputedStyle(document.querySelector('#ordersContent')).visibility==='hidden';
+  });
+  assert.equal(concealed,true);
+  await checked.promise;
+  assert.equal(reads,0,'private queue waits for the new proof');
+  resume.resolve();
+  await page.locator('[data-order-id]').first().waitFor();
+  assert.equal(checks,1);
+  assert.equal(reads,1);
+ }finally{resume.resolve();await context.close();}
+});
+
+test('the desktop packing selection keeps focus while the packing asset finishes loading', {timeout:60000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:1440,height:900},'light'),page=await context.newPage();
+ const releasePacking=Promise.withResolvers(),first=addFirstQueueOrder();
+ try{
+  await page.route(packingScript,async route=>{
+   await releasePacking.promise;
+   await route.continue();
+  });
+  await Promise.all([
+   page.waitForRequest(request=>packingScript(new URL(request.url())),{timeout:10000}),
+   page.goto(srv.base+'/orders',{waitUntil:'domcontentloaded'}),
+  ]);
+  const next=page.getByRole('button',{name:'Next to pack'});
+  const previous=await page.locator('#deskBusiness').textContent();
+  await next.press('Enter');
+  await page.waitForFunction(previous=>document.activeElement?.id==='deskBusiness'&&document.activeElement.textContent!==previous,previous);
+  const selected=await page.locator('#deskBusiness').textContent();
+  releasePacking.resolve();
+  await page.locator('#packingDesk .wp-stages').waitFor();
+  assert.equal(await page.evaluate(()=>document.activeElement?.id==='deskBusiness'&&document.activeElement.textContent),selected);
+ }finally{releasePacking.resolve();await context.close();first.remove();}
+});
+
+test('Dispatch waits to check access until its prefetched public assets finish loading', {timeout:60000}, async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:393,height:852},'light'),page=await context.newPage();
+ const resume=Promise.withResolvers();
+ const reads=[];
+ const isDispatch=entry=>new URL(entry.url()).pathname==='/api/staff-orders/dispatch-queue';
+ try{
+  await page.route(dispatchScript,async route=>{
+   await resume.promise;
+   await route.continue();
+  });
+  page.on('request',request=>{if(isDispatch(request))reads.push(request);});
+  await Promise.all([
+   page.waitForRequest(request=>dispatchScript(new URL(request.url())),{timeout:10000}),
+   page.goto(srv.base+'/orders#dispatch',{waitUntil:'domcontentloaded'}),
+  ]);
+  await page.waitForFunction(()=>document.documentElement.hasAttribute('data-orders-locked')&&
+   !document.documentElement.hasAttribute('data-sc-session-locked'));
+  assert.equal(reads.length,0,'session proof does not start a speculative private read');
+  await setAccess(false);
+  resume.resolve();
+  await page.getByText('You no longer have access to wholesale orders.').waitFor();
+  assert.equal(reads.length,1,'only the current access is checked');
+  assert.equal(reads[0].headers()['x-expected-user-id'],staffId);
+  assert.equal(reads[0].headers()['x-expected-user-role'],'staff');
+  assert.equal(await page.locator('[data-queue-order]').count(),0);
+ }finally{resume.resolve();await context.close();}
 });
 
 test('a pending staff order detail cannot open after the signed-in account changes', {timeout:60000}, async()=>{

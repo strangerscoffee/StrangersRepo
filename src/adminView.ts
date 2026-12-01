@@ -73,22 +73,40 @@ function dayProgress(settings: Doc | null, day: Doc | null, date: string) {
 
 /* ---------- overview ---------- */
 
-async function overviewNotices(env: Env, now: number) {
+function recentOverviewAudit(env: Env, kind: string, prefix: string, since: number) {
+  const latest = "SELECT id, text, at FROM audit_log WHERE kind = ? AND at > ? ORDER BY at DESC LIMIT 5";
+  type OverviewAuditRow = { id: number; text: string };
+  // Keep the same latest-five window even when some entries have been dismissed.
+  return env.DB.prepare(`SELECT recent.id, recent.text FROM (${latest}) recent
+    WHERE NOT EXISTS (SELECT 1 FROM admin_dismissed WHERE key = ? || recent.id) ORDER BY recent.at DESC`)
+    .bind(kind, since, prefix).all<OverviewAuditRow>()
+    .catch(() => env.DB.prepare(latest).bind(kind, since).all<OverviewAuditRow>().catch(() => null));
+}
+
+async function overviewNotices(env: Env, now: number, today: string) {
   // Notices an admin has dismissed (DISMISSIBLE): gone for every admin until something new happens.
-  const dismissed = new Map(((await env.DB.prepare("SELECT key, at FROM admin_dismissed").all<{ key: string; at: number }>().catch(() => null))?.results || []).map((r) => [r.key, r.at]));
-  const since = (key: string) => Math.max(now - 864e5, dismissed.get(key) ?? 0);
-  const [errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors] = await Promise.all([
-    env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(count), 0) AS times FROM errors WHERE last_at > ? AND detail <> ?").bind(since("errors"), FILE_SERVED).first<{ n: number; times: number }>().catch(() => null),
-    env.DB.prepare("SELECT id, text FROM audit_log WHERE kind = 'profile_changed' AND at > ? ORDER BY at DESC LIMIT 5").bind(now - 7 * 864e5).all<{ id: number; text: string }>().catch(() => null),
-    env.DB.prepare("SELECT id, text FROM audit_log WHERE kind = 'clock_off' AND at > ? ORDER BY at DESC LIMIT 5").bind(now - 864e5).all<{ id: number; text: string }>().catch(() => null),
-    env.DB.prepare(`SELECT COUNT(*) OVER() AS n, text AS t FROM audit_log
-      WHERE kind IN ('email_failed','wholesale_email_failed','email_delivery_problem') AND at > ? ORDER BY at DESC,id DESC LIMIT 1`)
-      .bind(since("email_failed")).first<{ n: number; t: string }>().catch(() => null),
+  const keys = ["errors", "email_failed", "slack_failed", ...SITES.map(s => `closed:${s.id}:${today}`)];
+  const activity = Promise.all([
+    recentOverviewAudit(env, "profile_changed", "profile:", now - 7 * 864e5),
+    recentOverviewAudit(env, "clock_off", "clock:", now - 864e5),
     env.DB.prepare(`SELECT COUNT(*) OVER() AS n, business, reason FROM wholesale_auto_invoices WHERE state = 'held' ORDER BY updated_at DESC LIMIT 1`)
       .first<{ n: number; business: string; reason: string }>().catch(() => null),
-    env.DB.prepare("SELECT COUNT(*) AS n, MAX(text) AS t FROM audit_log WHERE kind = 'slack_failed' AND at > ?").bind(since("slack_failed")).first<{ n: number; t: string }>().catch(() => null),
     env.DB.prepare("SELECT COUNT(*) AS n FROM email_delivery_messages WHERE stream='rota' AND accepted_at>?").bind(now - 864e5).first<{ n: number }>().catch(() => null),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM errors WHERE source='server' AND last_at>?").bind(Math.max(now - 3600000, dismissed.get("errors") || 0)).first<{ n: number }>(),
+  ]);
+  const dismissals = await env.DB.prepare("SELECT key, at FROM admin_dismissed WHERE key IN (SELECT value FROM json_each(?))")
+    .bind(JSON.stringify(keys)).all<{ key: string; at: number }>().catch(() => null);
+  const dismissed = new Map((dismissals?.results || []).map((r) => [r.key, r.at]));
+  const since = (key: string) => Math.max(now - 864e5, dismissed.get(key) ?? 0);
+  const [[profiles, clocks, heldInvoices, sentToday], [errs, mailFails, slackFails, serverErrors]] = await Promise.all([
+    activity,
+    Promise.all([
+      env.DB.prepare("SELECT COUNT(*) AS n, COALESCE(SUM(count), 0) AS times FROM errors WHERE last_at > ? AND detail <> ?").bind(since("errors"), FILE_SERVED).first<{ n: number; times: number }>().catch(() => null),
+      env.DB.prepare(`SELECT COUNT(*) OVER() AS n, text AS t FROM audit_log
+        WHERE kind IN ('email_failed','wholesale_email_failed','email_delivery_problem') AND at > ? ORDER BY at DESC,id DESC LIMIT 1`)
+        .bind(since("email_failed")).first<{ n: number; t: string }>().catch(() => null),
+      env.DB.prepare("SELECT COUNT(*) AS n, MAX(text) AS t FROM audit_log WHERE kind = 'slack_failed' AND at > ?").bind(since("slack_failed")).first<{ n: number; t: string }>().catch(() => null),
+      env.DB.prepare("SELECT COUNT(*) AS n FROM errors WHERE source='server' AND last_at>?").bind(Math.max(now - 3600000, dismissed.get("errors") || 0)).first<{ n: number }>(),
+    ]),
   ]);
   return { dismissed, errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors };
 }
@@ -96,17 +114,18 @@ async function overviewNotices(env: Env, now: number) {
 export async function overview(env: Env, links: { rota: string; diary: string }) {
   const now = Date.now(), today = londonToday(), week = mondayOf(today), next = addDays(week, 7);
   const paths = SITES.flatMap((s) => [`${s.prefix}settings/main`, `${s.prefix}days/${today}`]);
-  const [{ results: users }, thisW, nextW, docs, timeOff, requests, backups, business, notices, quarter, holiday] = await Promise.all([
+  const [{ results: users }, thisW, nextW, docs, timeOff, backups, business, notices, quarter, holiday] = await Promise.all([
     env.DB.prepare(`SELECT id, name, role, active, must_change, locked_until, created_at, last_login_at,
       COALESCE(email, '') <> '' AS has_email FROM users ORDER BY active DESC, name_key`)
       .all<Pick<UserRow, "id" | "name" | "role" | "active" | "must_change" | "locked_until" | "created_at" | "last_login_at"> & { has_email: number }>(),
     rotaWeekSummary(env, week), rotaWeekSummary(env, next), docsByPath(env, paths),
-    env.DB.prepare(`SELECT t.from_day, t.to_day, u.name, COUNT(*) OVER () AS total
+    env.DB.prepare(`SELECT t.from_day, t.to_day, u.name, (
+      SELECT COUNT(*) FROM rota_time_off pending JOIN users requester ON requester.id = pending.user_id WHERE pending.status = 'requested'
+    ) AS total
       FROM rota_time_off t JOIN users u ON u.id = t.user_id WHERE t.status = 'requested' ORDER BY t.from_day LIMIT 3`)
       .all<{ from_day: string; to_day: string; name: string; total: number }>(),
-    env.DB.prepare("SELECT COUNT(*) AS n FROM rota_requests WHERE (kind = 'claim' AND status = 'open') OR (kind = 'cover' AND status = 'accepted')").first<{ n: number }>(),
     listBackups(env),
-    dailyBusiness(env, today, next), overviewNotices(env, now),
+    dailyBusiness(env, today, next), overviewNotices(env, now, today),
     quarterAwaiting(env).catch(() => null), holidayStatus(env, today).catch(() => []),
   ]);
   const { dismissed, errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = notices;
@@ -128,12 +147,13 @@ export async function overview(env: Env, links: { rota: string; diary: string })
     attention.push({ tone: "warn", icon: "cal", title: `${label} rota isn't published`, detail: bits.join(" · "), action: { label: "Open rota", href: `${links.rota}#week/${w.week}` } });
   }
   const requestedTimeOff = timeOff.results[0]?.total ?? 0;
-  const waiting = requestedTimeOff + (requests?.n ?? 0);
+  const { shiftRequests } = business;
+  const waiting = requestedTimeOff + shiftRequests;
   if (waiting) {
     const names = timeOff.results.map((t) => `${t.name}, ${shortDate(t.from_day)}${t.to_day !== t.from_day ? `–${shortDate(t.to_day)}` : ""}`);
     attention.push({
       tone: "warn", icon: "clock", title: `${waiting} rota request${waiting === 1 ? "" : "s"} waiting`,
-      detail: [requestedTimeOff ? `Time off: ${names.join("; ")}${requestedTimeOff > 3 ? " and more" : ""}` : "", requests?.n ? `${requests.n} shift swap${requests.n === 1 ? "" : "s"}` : ""].filter(Boolean).join(". "),
+      detail: [requestedTimeOff ? `Time off: ${names.join("; ")}${requestedTimeOff > 3 ? " and more" : ""}` : "", shiftRequests ? `${shiftRequests} shift swap${shiftRequests === 1 ? "" : "s"}` : ""].filter(Boolean).join(". "),
       action: { label: "Review", href: `${links.rota}#requests` },
     });
   }
@@ -158,9 +178,9 @@ export async function overview(env: Env, links: { rota: string; diary: string })
       detail: `Seen ${errs.times} time${errs.times === 1 ? "" : "s"} on staff devices or the server. See what and where.`, action: { label: "See errors", act: "errors" }, dismiss: "errors" });
   }
   // Staff who changed their own profile details (src/profile.ts): who and which fields, never the values.
-  for (const c of (profiles?.results || []).filter((c) => !dismissed.has(`profile:${c.id}`))) attention.push({ dismiss: `profile:${c.id}`, tone: "info", icon: "user", title: c.text.replace(/\.$/, ""), detail: "Their new details are on their profile in People.", action: { label: "See people", go: "people" } });
+  for (const c of profiles?.results || []) attention.push({ dismiss: `profile:${c.id}`, tone: "info", icon: "user", title: c.text.replace(/\.$/, ""), detail: "Their new details are on their profile in People.", action: { label: "See people", go: "people" } });
   // Devices whose clock needs correcting (src/index.ts flagClock).
-  for (const c of (clocks?.results || []).filter((c) => !dismissed.has(`clock:${c.id}`))) attention.push({ dismiss: `clock:${c.id}`, tone: "warn", icon: "clock", title: c.text.split(". ")[0], detail: "The site uses the right UK time anyway. On the device: Settings → General → Date & Time → Set Automatically.", action: { label: "See activity", go: "activity" } });
+  for (const c of clocks?.results || []) attention.push({ dismiss: `clock:${c.id}`, tone: "warn", icon: "clock", title: c.text.split(". ")[0], detail: "The site uses the right UK time anyway. On the device: Settings → General → Date & Time → Set Automatically.", action: { label: "See activity", go: "activity" } });
   if (mailFails && mailFails.n) {
     attention.push({ tone: "warn", icon: "warn", title: `${mailFails.n} email ${mailFails.n === 1 ? "problem" : "problems"} in the last day`,
       detail: String(mailFails.t || "").slice(0, 160), action: { label: "See activity", go: "activity" }, dismiss: "email_failed" });
@@ -187,7 +207,7 @@ export async function overview(env: Env, links: { rota: string; diary: string })
   if (serverErrors?.n) operational.alerts.unshift({ tone: "bad", icon: "warn", title: `${serverErrors.n} server error${serverErrors.n === 1 ? "" : "s"} in the last hour`, detail: "Review the affected requests in Activity.", action: { label: "See errors", act: "errors" } });
   return {
     today, week,
-    daily: { asOf: now, ...business, ...operational, shiftRequests: requests?.n || 0, nextWeek: { week: next, published: nextW.published, shifts: nextW.shifts.length, open: openShifts(nextW), problems: errors(nextW) }, thisWeekPublished: thisW.published },
+    daily: { asOf: now, ...business, ...operational, nextWeek: { week: next, published: nextW.published, shifts: nextW.shifts.length, open: openShifts(nextW), problems: errors(nextW) }, thisWeekPublished: thisW.published },
     attention,
     stats: {
       diary: { done: open.filter((s) => s.pct === 100).length, open: open.length },

@@ -4,7 +4,14 @@
 const TABS=["day","week","history","inspect","extras","cleaning","prove","allergens","templog","deliveries","maintenance","fire","firelog","accidents","eho","plans","suppliers","contacts","staff","onboarding","review","setup","records","more"];
 
 // These sections share the current page's verified data. Only public code is retained by the browser.
+const loadWeek = () => import('./week.js');
+const loadLogs = () => import('./logs.js');
+const loadManagement = () => import('./management.js');
 const diaryImports = {
+  week: loadWeek,
+  firelog: loadLogs, prove: loadLogs, deliveries: loadLogs,
+  suppliers: loadManagement, contacts: loadManagement, staff: loadManagement,
+  accidents: loadManagement, review: loadManagement,
   maintenance: () => import('./maintenance-workspace.js'),
   inspect: () => import('./reports.js'),
   allergens: () => import('./allergens.js'),
@@ -27,14 +34,14 @@ function renderDiaryFeature() {
 function renderInspect() { if (S.tab === "inspect") renderDiaryFeature(); }
 
 async function activateDiaryFeature(tab) {
-  if (!Object.hasOwn(diaryImports, tab) || diarySessionEnded) return;
-  if (!S.role && MANAGER_TABS.has(tab)) return;
+  if (!Object.hasOwn(diaryImports, tab) || !diaryReady || diarySessionEnded || !canTab(tab)) return;
   if (diaryFeatures[tab]) { renderDiaryFeature(); return; }
   if (diaryFeatureLoads.has(tab)) return;
   diaryFeatureLoads.add(tab);
   try {
-    const feature = await diaryImports[tab]();
-    if (diarySessionEnded) return;
+    const module = await diaryImports[tab]();
+    if (diarySessionEnded || !canTab(tab)) return;
+    const feature = module[tab] ?? module;
     feature.init?.();
     diaryFeatures[tab] = feature;
     if (S.tab === tab) renderDiaryFeature();
@@ -62,15 +69,11 @@ const DIARY_DATA = {
 const SECONDARY_RECORDS = new Set(["allergens","allergenDocs","accidents","suppliers","contacts","plans","onboarding","inspections","staff"]);
 const HUB_RECORD = { prove:"prove", deliveries:"deliveries", allergens:"allergens", accidents:"accidents", suppliers:"suppliers", contacts:"contacts", plans:"plans", onboarding:"onboarding", eho:"inspections", staff:"staff" };
 let subscribeRequestedRecords, diaryReady = false, sharedRequested = false, sharedReady = false;
-// A form keeps its handlers and draft after the first visit. All of this code is already
-// available offline; initialising a form only builds its own controls.
+// Keep the forms backed by Today's first snapshots usable without another network request.
 const initializedForms = new Set();
 const sectionForms = {
   extras: () => buildTaskForm("extras"), cleaning: () => buildTaskForm("cleaning"), fire: () => buildTaskForm("fire"),
-  prove: () => { minusIn("#pReading");proveForm();fillProve() },
-  deliveries: () => { minusIn("#dv_chilled");minusIn("#dv_frozen");delivForm() },
-  templog: tempLogForm, firelog: fireLogForm, setup: closureForm, accidents: accidentForm,
-  suppliers: supForm, contacts: conForm, staff: () => { staffForm();editStaff(null) },
+  templog: tempLogForm, setup: closureForm,
 };
 function ensureSectionForm(tab){
   const build=sectionForms[tab];
@@ -137,7 +140,7 @@ function show(tab,opts){
   renderHead();
   if(diaryReady){renderNav();renderAddBtn()}
   updateDiaryLoading();
-  if(changed&&diaryReady)renderActiveDiaryPanel();
+  if(changed&&diaryReady&&!diaryFeatures[tab])renderActiveDiaryPanel();
   void activateDiaryFeature(tab);
   if(changed&&S.myUserId&&usesTeamDirectory(tab))loadTeam();
   if(changed&&!(opts&&opts.keepScroll))window.scrollTo({top:0});
@@ -177,15 +180,9 @@ function switchSite(id){
   Object.assign(S,{days:{},weeks:{},allergens:[],allergenDocs:[],reviews:[],extras:[],cleaning:[],deliveries:[],maintenance:[],fire:[],accidents:[],suppliers:[],contacts:[],plans:[],onboarding:[],inspections:[],staff:[],prove:[],rev:{}});
   S.settings=S.sum[id]&&S.sum[id].ready?S.sum[id].settings:normSettings(null);S.cfg=activeCfg(S.settings);
   diaryFeatures.setup?.clear();
-  for(const tab of initializedForms){
-    if(["extras","cleaning","fire"].includes(tab))editTask(tab,null);
-    else if(tab==="accidents")editAccident(null);
-    else if(tab==="deliveries")resetDelivery();
-    else if(tab==="suppliers")editSupplier(null);
-    else if(tab==="contacts")editContact(null);
-    else if(tab==="staff")editStaff(null);
-    else if(tab==="prove")fillProve();
-  }
+  for(const tab of ["extras","cleaning","fire"])if(initializedForms.has(tab))editTask(tab,null);
+  for(const tab of ["accidents","deliveries","suppliers","contacts","staff"])diaryFeatures[tab]?.clear();
+  diaryFeatures.prove?.refreshFields();
   diaryFeatures.maintenance?.clear();diaryFeatures.allergens?.clear();
   diaryFeatures.inspect?.clear();
   // Drop private list text from hidden panels as well as active editors when a shared device changes site.
@@ -268,8 +265,8 @@ function subscribeSite(){
         if (key==="onboarding" && S.onb) diaryFeatures.onboarding?.snapshot();
         if (key==="plans" && S.plan) diaryFeatures.plans?.snapshot();
         if (key==="inspections" && S.insp) diaryFeatures.eho?.snapshot();
-        if (key==="staff" && S.editStaff && S.tab!=="staff") renderStaff();
-        if (key==="contacts" && editCon && S.tab!=="contacts") renderContacts();
+        if (key==="staff" && S.editStaff && S.tab!=="staff") diaryFeatures.staff?.render();
+        if (key==="contacts" && diaryFeatures.contacts?.editing && S.tab!=="contacts") diaryFeatures.contacts.render();
         if ((DIARY_DATA[S.tab]||[]).includes(key)) queueDiaryRender(renderActiveDiaryPanel);
       });
     }
@@ -277,7 +274,7 @@ function subscribeSite(){
   subscribeRequestedRecords();
   sub(D("settings","main",site),x=>{
     S.settings=normSettings(x.exists?x.data():null);S.cfg=activeCfg(S.settings);
-    if(initializedForms.has("prove"))fillProve();
+    diaryFeatures.prove?.refreshFields();
     if(!canTab(S.tab))show("day",{quiet:true});
     subscribeRequestedRecords();
     queueDiaryRender(renderSites,renderNav,renderHead,renderAddBtn,refreshPickers,renderActiveDiaryPanel);
@@ -322,7 +319,7 @@ function subscribeMaintAll(){
 function subscribeFireAll(){
   if(S.fireAll||S.role!=="admin"||!S.db)return;
   S.fireAll={};
-  for(const x of SITES)C("fire",x.id).onSnapshot(q=>{S.fireAll[x.id]=q.docs.map(d=>({id:d.id,...d.data()}));if(S.tab==="firelog")renderFireLog();renderNav()},()=>{});
+  for(const x of SITES)C("fire",x.id).onSnapshot(q=>{S.fireAll[x.id]=q.docs.map(d=>({id:d.id,...d.data()}));if(S.tab==="firelog")renderDiaryFeature();renderNav()},()=>{});
 }
 function subscribeShared(){
   if(sharedReady)diaryLoading.ready.add("shared");
@@ -350,8 +347,8 @@ $("#todayBtn").addEventListener("click",()=>{S.date=today();renderDay();renderHe
 $("#dayPrev").addEventListener("click",()=>{S.date=addDays(S.date,-1);renderDay();renderHead()});
 $("#dayNext").addEventListener("click",()=>{if(S.date<today()){S.date=addDays(S.date,1);renderDay();renderHead()}});
 $("#saveProb").addEventListener("click",async()=>{if(await patchDay(S.date,{problems:{text:$("#problems").value.trim(),...stamp()}}))toast("Note saved")});
-$("#wkPrev").addEventListener("click",()=>{S.week=addDays(S.week,-7);renderWeek();renderHead()});
-$("#wkNext").addEventListener("click",()=>{S.week=addDays(S.week,7);renderWeek();renderHead()});
+$("#wkPrev").addEventListener("click",()=>{S.week=addDays(S.week,-7);diaryFeatures.week?.render();renderHead()});
+$("#wkNext").addEventListener("click",()=>{S.week=addDays(S.week,7);diaryFeatures.week?.render();renderHead()});
 $("#wkSaveNote").addEventListener("click",async()=>{if(await patchWeek(S.week,{notes:{text:$("#wkNotes").value.trim(),...stamp()}}))toast("Note saved")});
 $("#revSave").addEventListener("click",async()=>{
   if(ro())return;
@@ -366,13 +363,10 @@ function renderActiveDiaryPanel(){
   // first would build the entire checklist again as soon as the same poll returns.
   if(S.tab==="day"&&DIARY_DATA.day.some(key=>!diaryLoading.ready.has(key)))return;
   switch(S.tab){
-    case "day":return renderDay(); case "week":return renderWeek(); case "history":return renderHistory();
+    case "day":return renderDay(); case "history":return renderHistory();
     case "extras":case "cleaning":case "fire":return renderTasks(S.tab);
-    case "prove":return renderProve(); case "templog":return renderTempLog();
-    case "firelog":return renderFireLog(); case "deliveries":return renderDeliveries(); case "accidents":return renderAccidents();
-    case "suppliers":return renderSuppliers(); case "contacts":return renderContacts();
-    case "staff":return renderStaff();
-    case "review":return renderReview(); default:return renderDiaryFeature();
+    case "templog":return renderTempLog();
+    default:return renderDiaryFeature();
   }
 }
 function renderAll(){
@@ -385,7 +379,7 @@ function renderAll(){
 window.addEventListener("sc:session-invalid",()=>{
   diarySessionEnded=true;diaryReady=false;subscribeRequestedRecords=undefined;queuedRenders.clear();rotaRequest=null;
   Object.assign(S,{staff:[],contacts:[],onboarding:[],accidents:[],team:[],days:{},weeks:{},reviews:[],plans:[],inspections:[],sum:{},names:{},plan:null,onb:null,insp:null,rota:null,editStaff:null,myUserId:"",myName:"",role:"",me:null,db:null,canWrite:false});
-  contactPrivacy={};editCon=null;diaryFeatures.inspect?.clear();diaryFeatures.setup?.clear();
+  diaryFeatures.contacts?.discard();diaryFeatures.inspect?.clear();diaryFeatures.setup?.clear();
   pendingMaintJob=null;
   for(const key of Object.keys(BASE))delete BASE[key];
   closeSheets();
@@ -412,12 +406,12 @@ window.addEventListener("sc:session-invalid",()=>{
     if(me.links?.rota)S.rotaUrl=me.links.rota;
     SCStaffNavigation.watch("diary",{userId:S.myUserId,role:S.role,links:me.links,ordersAccess:me.staffOrders});
     if(!canTab(S.tab))show("day",{quiet:true});
-    else if(MANAGER_TABS.has(S.tab))void activateDiaryFeature(S.tab);
     if(usesTeamDirectory(S.tab))loadTeam();
   }
   diaryReady=true;
   subscribeSummaries();
   subscribeSite();
   renderAll();
+  void activateDiaryFeature(S.tab);
   loadRota();
 })();
