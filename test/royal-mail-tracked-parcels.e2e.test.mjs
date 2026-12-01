@@ -61,10 +61,10 @@ async function seed(db) {
   const minutesAgo = n => now - n * 60_000;
   const orders = [
     { id: splitOrder, business: "Alder Yard Café", minutes: 2120, boxes: [
-      { number: firstBox, checks: [[135, "awaiting"], [65, "in-transit"], [8, "unavailable"]] },
-      { number: secondBox, checks: [[134, "awaiting"], [62, "in-transit"]] },
+      { number: firstBox, checks: [[150, "rate-limited"], [135, "awaiting"], [65, "in-transit"], [8, "rate-limited", "browser"]] },
+      { number: secondBox, checks: [[16, "rate-limited"]] },
     ] },
-    { id: "WS-2A9B46F3DE014575B20F68741F093C8A", business: "North Quay Kitchen", minutes: 1480,
+    { id: "WS-2A9B46F3DE014575B20F68741F093C8A", business: "North Quay Kitchen", minutes: 3000,
       boxes: [{ number: "PK741520915GB", checks: [[42, "delivered"]] }] },
   ];
   const insert = db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES(?,?,?,1,?)");
@@ -91,20 +91,23 @@ async function seed(db) {
       statements.push(db.prepare(`INSERT INTO wholesale_royal_mail_public_tracking
         (shipment_id,booking_operation,provider_id,number,booking_connection,next_at) VALUES(?,?,?,?,?,?)`)
         .bind(shipment, operation, provider, box.number, account, now));
-      for (const [minutes, status] of box.checks) {
+      for (const [minutes, status, source] of box.checks) {
         const timestamp = minutesAgo(minutes);
         statements.push(db.prepare("UPDATE wholesale_royal_mail_public_tracking SET lease='fixture-check' WHERE shipment_id=?").bind(shipment));
-        if (status === "unavailable") {
-          statements.push(db.prepare(`UPDATE wholesale_royal_mail_public_tracking SET checked_at=?,last_result='unavailable',
-            unavailable_reason='page-unavailable',lease=NULL WHERE shipment_id=?`).bind(timestamp, shipment));
+        if (status === "rate-limited") {
+          statements.push(db.prepare(`UPDATE wholesale_royal_mail_public_tracking SET checked_at=?,last_result='rate-limited',
+            failure_source=?,next_at=?,lease=NULL WHERE shipment_id=?`).bind(timestamp, source ?? null, minutesAgo(-30), shipment));
         } else {
           statements.push(db.prepare(`UPDATE wholesale_royal_mail_public_tracking SET checked_at=?,last_result='observed',
-            status=?,observed_at=?,status_since_at=?,unavailable_reason=NULL,lease=NULL WHERE shipment_id=?`)
+            status=?,observed_at=?,status_since_at=?,failure_source=NULL,lease=NULL WHERE shipment_id=?`)
             .bind(timestamp, status, timestamp, timestamp, shipment));
         }
       }
     }
   }
+  statements.push(db.prepare(`INSERT INTO wholesale_royal_mail_public_monitor(id,pause_until,pause_reason)
+    VALUES(1,?,'browser-rate-limited') ON CONFLICT(id) DO UPDATE SET
+    pause_until=excluded.pause_until,pause_reason=excluded.pause_reason`).bind(minutesAgo(-45)));
   await db.batch(statements);
 }
 
@@ -120,11 +123,11 @@ test("Admin follows a parcel from settings, reads the exact box's checks and rev
   await seed(db);
   const list = await fetch(origin + api, { headers: { cookie } });
   assert.equal(list.status, 200, await list.clone().text());
-  const { parcels } = await list.json();
+  const { parcels, monitor } = await list.json();
   assert.equal(parcels.length, 3);
   const first = parcels.find(p => p.trackingNumber === firstBox);
   assert.equal(first.shipmentId, splitOrder + "-B1");
-  assert.equal(first.lastResult, "unavailable");
+  assert.equal(first.lastResult, "rate-limited");
   assert.ok(first.checkedAt > first.observedAt);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   t.after(() => browser.close());
@@ -148,9 +151,16 @@ test("Admin follows a parcel from settings, reads the exact box's checks and rev
   await box.getByText("Alder Yard Café", { exact: true }).waitFor();
   assert.match(await box.innerText(), /Box 1 of 2/i);
   assert.ok((await box.innerText()).includes(splitOrder));
-  assert.match(await row(desktop, secondBox).innerText(), /Box 2 of 2/i);
+  const unknownBox = row(desktop, secondBox);
+  assert.match(await unknownBox.innerText(), /Box 2 of 2/i);
+  await unknownBox.getByText("Tracking unconfirmed", { exact: true }).waitFor();
+  await unknownBox.getByText("Tracking check rate limited", { exact: true }).waitFor();
+  await desktop.getByText("Automatic tracking paused", { exact: true }).waitFor();
+  await desktop.getByText(/Cloudflare Browser Run limited the check rate/).waitFor();
+  await box.getByText("Eligible for retry from", { exact: true }).waitFor();
+  assert.equal(first.nextCheckAt, monitor.pauseUntil);
   const checkedTimes = await box.locator(".rt-metadata time").evaluateAll(times => times.map(time => time.dateTime));
-  assert.deepEqual(checkedTimes, [first.checkedAt, first.observedAt].map(stamp => new Date(stamp).toISOString()));
+  assert.deepEqual(checkedTimes, [first.checkedAt, first.observedAt, first.nextCheckAt].map(stamp => new Date(stamp).toISOString()));
   await desktop.getByText("North Quay Kitchen", { exact: true }).waitFor();
   await desktop.getByText("Delivered", { exact: true }).waitFor();
   await screenshot(desktop, "desktop");
@@ -170,15 +180,20 @@ test("Admin follows a parcel from settings, reads the exact box's checks and rev
   assert.equal(response.status(), 200);
   assert.equal(new URL(response.url()).searchParams.get("bookingToken"), first.bookingToken);
   const { checks } = await response.json();
-  assert.deepEqual(checks.map(check => check.lastResult), ["unavailable", "observed", "observed"]);
-  assert.deepEqual(checks.map(check => check.status), [null, "in-transit", "awaiting"]);
+  assert.deepEqual(checks.map(check => check.lastResult), ["rate-limited", "observed", "observed", "rate-limited"]);
+  assert.deepEqual(checks.map(check => check.status), [null, "in-transit", "awaiting", null]);
   const log = phoneBox.getByRole("list", { name: "Recorded checks" });
-  await log.getByText("Tracking page unavailable", { exact: true }).waitFor();
+  await log.getByText("Cloudflare Browser Run rate limit", { exact: true }).waitFor();
+  await log.getByText("Tracking check rate limited", { exact: true }).waitFor();
   await log.getByText("In transit", { exact: true }).waitFor();
   assert.equal(await row(phone, secondBox).locator("details[open]").count(), 0);
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await phoneBox.evaluate(node => node.scrollIntoView({ block: "center" }));
   await screenshot(phone, "mobile-history");
+  await db.prepare(`UPDATE wholesale_royal_mail_public_monitor SET pause_until=? WHERE id=1`).bind(Date.now() - 1000).run();
+  await phone.getByRole("button", { name: "Reload saved tracking results" }).click();
+  await phoneBox.getByText("Eligible for retry from", { exact: true }).waitFor();
+  assert.equal(await phone.getByText("Automatic tracking paused", { exact: true }).count(), 0);
   await phone.getByLabel("Order or tracking number").fill("PK000000001GB");
   await phone.getByRole("button", { name: "Search", exact: true }).click();
   await phone.locator("#wTrackedParcels").getByRole("status").filter({ hasText: /No.*parcels/i }).waitFor();

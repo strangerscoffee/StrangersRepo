@@ -151,6 +151,7 @@ test("the admin parcel list pages the active account's live physical labels and 
   assert.deepEqual([...a.parcels,...b.parcels,...c.parcels].map(x=>x.shipmentId),[orderId(10)+"-B2",orderId(10)+"-B1",orderId(2)]);
   assert.equal(c.nextCursor,null);
   assert.equal(b.parcels[0].checkedAt,null); assert.equal(b.parcels[0].lastResult,null); assert.equal(b.parcels[0].status,null);
+  assert.equal(b.parcels[0].nextCheckAt,null, "the previous booking cannot supply the current box's next check");
   assert.equal(b.parcels[0].boxNumber,1); assert.equal(b.parcels[0].boxCount,2);
   const pkg = c.parcels[0];
   assert.equal(pkg.customerName,"North Square Coffee"); assert.equal(pkg.trackingNumber,ref(2)); assert.equal(pkg.orderId,orderId(2));
@@ -161,9 +162,71 @@ test("the admin parcel list pages the active account's live physical labels and 
   await assert.rejects(read({q:"North Square"}),{status:400}); await assert.rejects(read({q:ref(2),cursor:a.nextCursor}),{status:400});
   assert.doesNotMatch(JSON.stringify(c),/Private street|Private name|Private postcode|customer-fixture|booking_connection|test-admin-id/);
   const disconnected = {...env,WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY:undefined};
-  assert.deepEqual(await (await trackingRead(disconnected)).json(),{connected:false,parcels:[],nextCursor:null});
+  assert.deepEqual(await (await trackingRead(disconnected)).json(),{connected:false,parcels:[],nextCursor:null,
+    monitor:{enabled:false,pauseUntil:null,pauseReason:null}});
   assert.equal(await sql("SELECT count(*) n FROM wholesale_royal_mail_custody").first("n"),0);
   assert.equal(await sql("SELECT count(*) n FROM wholesale_royal_mail_tracking_checks_history").first("n"),0);
+});
+
+test("the parcel list shows real tracking pauses and each current box's earliest eligible retry",async t => {
+  const {env,sql,order} = await fixture(t);
+  const now = Date.now(), checked = now-hourly, single = orderId(80), combined = orderId(90);
+  const enabled = {...env,WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING:"yes",ROYAL_MAIL_BROWSER:{quickAction() {
+    assert.fail("Reading the tracking schedule must not contact Royal Mail");
+  }}};
+  await order(80);
+  await order(85);
+  await order(90,{box:true});
+  await order(100);
+  const add = (shipment,provider,next,status,result,source,reason,returnCompleted=null) => sql(`INSERT INTO wholesale_royal_mail_public_tracking
+    (shipment_id,booking_operation,booking_connection,provider_id,number,next_at,status,last_result,failure_source,unavailable_reason,
+    checked_at,observed_at,return_delivered_at) VALUES(?,'op',?,?,?,?,?,?,?,?,?,?,?)`,
+    shipment,account,provider,ref(provider),next,status,result,source,reason,checked,checked-1000,returnCompleted).run();
+  const pieceDue = now+hourly;
+  await add(single,80,checked,"in-transit","rate-limited","browser",null);
+  await add(combined+"-B1",91,pieceDue,"in-transit","unavailable","parcel","status-unreadable");
+  await add(combined+"-B2",92,pieceDue,"delivered","observed",null,null);
+  await add(orderId(85),85,pieceDue,"exception","observed",null,null,checked);
+
+  const read = async (params={},usedEnv=enabled) => (await trackingRead(usedEnv,params)).json();
+  const newMonitor = {enabled:true,pauseUntil:null,pauseReason:null};
+  assert.deepEqual((await read()).monitor,newMonitor);
+  await sql("UPDATE wholesale_royal_mail_public_monitor SET lease_until=?,pause_until=? WHERE id=1",pieceDue,pieceDue).run();
+  const reserved = await read();
+  assert.deepEqual(reserved.monitor,newMonitor,"a normal cron reservation is not a restriction");
+  const late = reserved.parcels.find(p=>p.shipmentId===single);
+  assert.equal(late.nextCheckAt,checked,"a due parcel can still be waiting its turn");
+  assert.equal(late.failureSource,"browser");
+  assert.equal(late.failureReason,"browser");
+  assert.equal(reserved.parcels.find(p=>p.shipmentId===orderId(85)).nextCheckAt,null,"a finished return is terminal");
+  assert.equal(reserved.parcels.find(p=>p.shipmentId===orderId(100)).nextCheckAt,null,"a new label has no saved check schedule");
+
+  const interval = 15 * 60_000, nextSlot = Math.floor(now / interval) * interval + interval;
+  await sql("UPDATE wholesale_royal_mail_public_monitor SET pause_until=?,pause_reason='carrier-rate-limited' WHERE id=1",nextSlot).run();
+  assert.deepEqual((await read()).monitor,newMonitor,"a stale reason does not turn the usual interval into a restriction");
+
+  const pauseUntil = now+2*hourly;
+  await sql("UPDATE wholesale_royal_mail_public_monitor SET pause_until=?,pause_reason='carrier-rate-limited' WHERE id=1",pauseUntil).run();
+  const first = await read({q:combined,limit:1});
+  const second = await read({q:combined,limit:1,cursor:first.nextCursor});
+  const [delivered,retry] = [...first.parcels,...second.parcels];
+  assert.deepEqual([delivered.shipmentId,retry.shipmentId],[combined+"-B2",combined+"-B1"]);
+  assert.deepEqual(first.monitor,{enabled:true,pauseUntil,pauseReason:"carrier-rate-limited"});
+  assert.deepEqual(second.monitor,first.monitor);
+  assert.equal(delivered.nextCheckAt,null);
+  assert.equal(retry.nextCheckAt,pauseUntil);
+  assert.equal(retry.failureSource,"parcel");
+  assert.equal(retry.failureReason,"status-unreadable");
+
+  const leaseUntil = now+3*hourly;
+  await sql("UPDATE wholesale_royal_mail_public_tracking SET lease='fixture',lease_until=? WHERE shipment_id=?",leaseUntil,combined+"-B1").run();
+  assert.equal((await read({q:ref(91)})).parcels[0].nextCheckAt,leaseUntil);
+  const off = await read({},env);
+  assert.deepEqual(off.monitor,{enabled:false,pauseUntil:null,pauseReason:null});
+  assert.ok(off.parcels.every(row=>row.nextCheckAt===null));
+
+  await sql("UPDATE wholesale_royal_mail_public_monitor SET pause_until=? WHERE id=1",now-1).run();
+  assert.deepEqual((await read()).monitor,newMonitor,"an expired restriction is not shown");
 });
 
 test("past checks require the current booking and customer; failed attempts have no status and pre-upgrade baselines have no invented customer",async t => {
