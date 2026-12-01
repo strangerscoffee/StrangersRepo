@@ -9,7 +9,7 @@ const { observeRoyalMailPublicPage } = await import('data:text/javascript;base64
 const number = 'ZZ123456789GB';
 const url = 'https://www.royalmail.com/track-your-item#/tracking-results/' + number;
 const node = (props = {}) => ({ text: '', attributes: [], width: 68, height: 18, top: 0, left: 0, ...props });
-function observe({ numberOnPage = number, status = "We've got it", edit = () => {}, meta = {}, ref = number, verify = [], frames = [] } = {}) {
+function observe({ numberOnPage = number, status = "We've got it", heading = null, edit = () => {}, meta = {}, ref = number, verify = [], frames = [] } = {}) {
   return observeRoyalMailPublicPage({
     async quickAction(action, opts) {
       assert.equal(action, 'scrape');
@@ -21,15 +21,18 @@ function observe({ numberOnPage = number, status = "We've got it", edit = () => 
       assert.ok(opts.waitForSelector.visible);
       assert.ok(opts.waitForSelector.timeout >= 8000);
       assert.match(opts.waitForSelector.selector, /:has\(.+tracking-number-label.+:not\(:empty\)\).*status-icon-img\[alt\]/);
-      const [identifier, current, challenge, frame] = opts.elements;
+      assert.match(opts.waitForSelector.selector, /h2\.status-description/);
+      const [identifier, current, challenge, frame, currentHeading] = opts.elements;
       assert.match(identifier.selector, /\.tracking-information .*\.tracking-number-label \+ :is\(span, div, p\)$/);
       assert.ok(current.selector.includes('.tracking-information:has(.tracking-details .tracking-detail > .tracking-number-label + :is(span, div, p))'));
       assert.ok(current.selector.endsWith(' .status-icon img.status-icon-img'));
+      assert.match(currentHeading.selector, /^#rml_track_and_trace \.tracking-information:has\(.+tracking-number-label.+\).*h2\.status-description/);
       const result = [
         { ...identifier, results: [node({ text: numberOnPage })] },
-        { ...current, results: [node({ attributes: [{ name: 'alt', value: status }] })] },
+        { ...current, results: status === null ? [] : [node({ attributes: [{ name: 'alt', value: status }] })] },
         { ...challenge, results: verify },
         { ...frame, results: frames },
+        { ...currentHeading, results: heading === null ? [] : [node({ text: heading })] },
       ];
       edit(result);
       return Response.json({ success: true, result, meta: { status: 200, title: 'Track your Item | Royal Mail', finalUrl: opts.url, ...meta } });
@@ -63,6 +66,30 @@ test('confirms carrier possession only for the exact current “We’ve got it�
   for (const status of ["We've not got it", "When we've got it", "We've got it — example", 'got it']) {
     assert.deepEqual(await observe({ status }), { kind: 'unavailable', source: 'parcel', reason: 'status-unreadable' });
   }
+});
+
+test('reads the matching Parcelforce result heading when the carrier omits its status icon', async () => {
+  const ref = 'PK000000001GB';
+  const page = { ref, numberOnPage: ref, status: null };
+  assert.deepEqual(await observe({ ...page, heading: 'We’ve got it' }),
+    { kind: 'observed', status: 'in-transit', royalMailHasParcel: true });
+  assert.deepEqual(await observe({ ...page, status: '', heading: 'Delivered' }),
+    { kind: 'observed', status: 'delivered', laterCustody: true });
+  assert.deepEqual(await observe({ ...page, status: "We've got it", heading: 'We’ve got it' }),
+    { kind: 'observed', status: 'in-transit', royalMailHasParcel: true });
+  assert.deepEqual(await observe({ ...page, numberOnPage: 'PK000000002GB', heading: 'Delivered' }),
+    { kind: 'unavailable', reason: 'reference-mismatch' });
+  assert.deepEqual(await observe({ ...page, heading: 'Delivered', meta: { status: 429 } }),
+    { kind: 'rate-limited', source: 'carrier' });
+  for (const status of ['In Transit', 'Delivered', 'Tracking status pending']) {
+    assert.equal((await observe({ ...page, status, heading: 'We’ve got it' })).kind, 'unavailable');
+  }
+  assert.equal((await observe({ ...page, status: 'Delivered', heading: 'Returned to sender' })).kind, 'unavailable');
+  for (const edit of [r => { r[4].results[0].width = 0; }, r => { r[4].results.push(node({ text: 'Delivered' })); },
+    r => { r[4].selector = '.tracking-history h2'; }]) {
+    assert.equal((await observe({ ...page, heading: 'We’ve got it', edit })).kind, 'unavailable');
+  }
+  assert.equal((await observe({ ...page, heading: 'Not delivered' })).kind, 'unavailable');
 });
 
 test('refuses wrong, hidden, ambiguous, or missing parcel evidence and unfamiliar categories', async () => {

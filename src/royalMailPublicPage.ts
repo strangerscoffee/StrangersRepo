@@ -19,10 +19,15 @@ const tracker = "https://www.royalmail.com/track-your-item";
 const result = "#rml_track_and_trace .tracking-information";
 const referenceField = ".tracking-details .tracking-detail > .tracking-number-label + :is(span, div, p)";
 const reference = result + " " + referenceField;
-const currentStatus = result + ":has(" + referenceField + ") .status-icon img.status-icon-img";
-// The reference card and icon load asynchronously. Wait for both fields in the
-// same card, then check the actual reference and current status in the response.
-const readyStatus = result + ":has(" + referenceField + ":not(:empty)) .status-icon img.status-icon-img[alt]:not([alt=''])";
+const statusIcon = ".status-icon img.status-icon-img";
+const statusHeading = ":is(h2.status-description, .status-description > h2)";
+const matchingCard = result + ":has(" + referenceField + ")";
+const currentStatus = matchingCard + " " + statusIcon;
+const currentHeading = matchingCard + " " + statusHeading;
+// The public result may render the current status heading without a matching icon.
+// Keep both selectors inside the card that renders the tracking reference.
+const readyStatus = result + ":has(" + referenceField + ":not(:empty)) :is(" +
+  statusIcon + "[alt]:not([alt='']), " + statusHeading + ":not(:empty))";
 const postcodeCheck = "#rml_track_and_trace .postcode-verification-form label";
 const gateFrame = "iframe[title*='challenge' i], iframe[title*='captcha' i], iframe[title*='consent' i]";
 const viewport = { width: 1280, height: 900 };
@@ -58,8 +63,24 @@ function visible(nodes: Element[]) {
   return nodes.filter(node => node.width > 0 && node.height > 0);
 }
 
-// Read the reference rendered beside "Tracking number" and the accessible name of the
-// current status icon. History, progress illustrations and general page copy are unrelated.
+type MatchedStatus = Extract<PublicTrackingObservation, { kind: "observed" }>;
+
+function statusLabel(text: string) {
+  return text.trim().toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ");
+}
+
+function observedStatus(label: string): MatchedStatus | undefined {
+  if (label === "we've got it") return { kind: "observed", status: "in-transit", royalMailHasParcel: true };
+  if (royalMailScanState(label) === "returned") return { kind: "observed", status: "exception", returnedToSender: true };
+  const status = categories.get(label);
+  if (!status) return;
+  // A later status can corroborate custody after pre-advice. A generic in-transit icon cannot.
+  if (label === "ready for delivery" || label === "delivered") return { kind: "observed", status, laterCustody: true };
+  return { kind: "observed", status };
+}
+
+// Read the current status and reference from the result card. History, progress
+// illustrations and general page copy are unrelated.
 export async function observeRoyalMailPublicPage(browser: RoyalMailPageBrowser, trackingNumber: string): Promise<PublicTrackingObservation> {
   const preparation = globalThis.SCWholesalePreparation;
   if (!trackingNumber || preparation.royalMailTrackingNumber(trackingNumber) !== trackingNumber) {
@@ -68,7 +89,7 @@ export async function observeRoyalMailPublicPage(browser: RoyalMailPageBrowser, 
   const url = preparation.royalMailTrackingUrl(trackingNumber)!;
   try {
     const response = await browser.quickAction("scrape", {
-      url, elements: [reference, currentStatus, postcodeCheck, gateFrame].map(selector => ({ selector })),
+      url, elements: [reference, currentStatus, postcodeCheck, gateFrame, currentHeading].map(selector => ({ selector })),
       gotoOptions: { waitUntil: "domcontentloaded", timeout: 20000 },
       waitForSelector: { selector: readyStatus, visible: true, timeout: 10000 },
       actionTimeout: 10000, bestAttempt: true, viewport, cacheTTL: 0,
@@ -124,21 +145,19 @@ async function parsePublicPage(response: Response, trackingNumber: string, url: 
   if (references.length !== 1 || preparation.royalMailTrackingNumber(references[0].text) !== trackingNumber) {
     return { kind: "unavailable", reason: "reference-mismatch" };
   }
-  if (statuses.length !== 1) return { kind: "unavailable", reason: "status-unreadable" };
-  const alt = statuses[0].attributes.filter(attr => attr.name === "alt");
-  if (alt.length !== 1) return { kind: "unavailable", reason: "status-unreadable" };
-  const label = alt[0].value.trim().toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, " ");
-  if (label === "we've got it") {
-    return { kind: "observed", status: "in-transit", royalMailHasParcel: true };
+  const headings = visible(nodes(currentHeading));
+  const alt = statuses[0]?.attributes.filter(attr => attr.name === "alt") ?? [];
+  const unreadable = { kind: "unavailable", reason: "status-unreadable" } as const;
+  if (statuses.length > 1 || headings.length > 1 || alt.length > 1) return unreadable;
+  const iconLabel = statusLabel(alt[0]?.value ?? "");
+  const headingLabel = statusLabel(headings[0]?.text ?? "");
+  const icon = observedStatus(iconLabel);
+  const heading = observedStatus(headingLabel);
+  if (icon && heading && (icon.status !== heading.status || icon.royalMailHasParcel !== heading.royalMailHasParcel ||
+    icon.returnedToSender !== heading.returnedToSender || icon.laterCustody !== heading.laterCustody)) {
+    return { ...unreadable, source: "parcel" };
   }
-  if (royalMailScanState(label) === "returned") {
-    return { kind: "observed", status: "exception", returnedToSender: true };
-  }
-  const status = categories.get(label);
-  if (!status) return label ? { kind: "unavailable", source: "parcel", reason: "status-unreadable" } :
-    { kind: "unavailable", reason: "status-unreadable" };
-  // These current states can corroborate a missed acceptance when this booking
-  // was previously seen in pre-advice. A generic in-transit icon cannot do so.
-  if (label === "ready for delivery" || label === "delivered") return { kind: "observed", status, laterCustody: true };
-  return { kind: "observed", status };
+  if (icon) return icon;
+  if (!iconLabel && heading) return heading;
+  return iconLabel || headingLabel ? { ...unreadable, source: "parcel" } : unreadable;
 }
