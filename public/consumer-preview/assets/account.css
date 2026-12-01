@@ -985,43 +985,81 @@ details[open] > summary > .account-order-chevron::after {
 }
 
 .account-login-espresso {
+  --espresso-sage: #e8eddc;
   position: relative;
-  display: grid;
-  place-items: center;
   width: min(100%, 16rem);
   aspect-ratio: 5 / 3;
   border-radius: 14px;
-  background: #e8eddc;
+  background: var(--espresso-sage);
+  color: var(--forest);
 }
 
-.account-login-espresso .espresso-machine {
+.espresso-machine {
   display: block;
-  width: 82%;
+  width: 100%;
   height: auto;
 }
 
-.espresso-display,.espresso-flow,.espresso-steam,.espresso-coffee{opacity:0}
-.espresso-flow,.espresso-coffee{transform-box:fill-box;transform-origin:50% 0}
-.espresso-lever{transform-origin:172px 87px}
-.espresso-needle{transform-origin:97px 128px}
-.espresso-check{position:absolute;inset:auto 10% 13% auto;display:grid;place-items:center;width:2.25rem;aspect-ratio:1;border-radius:50%;background:var(--forest);color:#e0edbf;opacity:0;transform:scale(.82)}
-.espresso-check svg{width:1.21rem;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
-#account-auth-form[data-login-phase="brew"] .espresso-lever{animation:espresso-press .86s cubic-bezier(.52,.09,.32,1) both}
-#account-auth-form[data-login-phase="brew"] .espresso-display{animation:espresso-light .86s ease both}
-#account-auth-form[data-login-phase="brew"] .espresso-needle{animation:espresso-pressure .86s cubic-bezier(.22,.72,.28,1) both}
-#account-auth-form[data-login-phase="brew"] .espresso-flow{animation:espresso-pour .86s ease-in-out both}
-#account-auth-form[data-login-phase="brew"] .espresso-steam{animation:espresso-steam .86s ease both}
-#account-auth-form[data-login-phase="brew"] .espresso-coffee{animation:espresso-fill .86s ease both}
-#account-auth-form[data-login-phase="success"] .espresso-coffee{opacity:1}
-#account-auth-form[data-login-phase="success"] .espresso-check{opacity:1;transform:scale(1);animation:espresso-confirm .24s cubic-bezier(.22,.72,.28,1) both}
+.espresso-flow {
+  opacity: 0;
+  transform-box: fill-box;
+  transform-origin: center top;
+}
 
-@keyframes espresso-press{0%,8%,100%{transform:rotate(0)}27%,70%{transform:rotate(-8deg)}}
-@keyframes espresso-light{0%,12%,95%,100%{opacity:0}25%,77%{opacity:1}}
-@keyframes espresso-pressure{0%,100%{transform:rotate(0)}30%,70%{transform:rotate(65deg)}}
-@keyframes espresso-pour{0%,20%,100%{opacity:0;transform:scaleY(0)}30%,71%{opacity:1;transform:scaleY(1)}84%{opacity:0;transform:scaleY(.18)}}
-@keyframes espresso-steam{0%,63%,100%{opacity:0;transform:translateY(2px)}88%{opacity:.8;transform:translateY(-3px)}}
-@keyframes espresso-fill{0%,38%{opacity:0;transform:scaleX(.55)}79%,100%{opacity:1;transform:scaleX(1)}}
-@keyframes espresso-confirm{from{opacity:0;transform:scale(.82)}to{opacity:1;transform:scale(1)}}
+#account-auth-form[data-login-phase="brew"] .espresso-lever {
+  animation: espresso-paddle 860ms both;
+}
+
+#account-auth-form[data-login-phase="brew"] .espresso-flow {
+  animation: espresso-pour 860ms both;
+}
+
+@keyframes espresso-paddle {
+  0%, 12% { transform: translateX(0); }
+  12% { animation-timing-function: cubic-bezier(.52, .09, .32, 1); }
+  40%, 67% { transform: translateX(-3px); }
+  67% { animation-timing-function: cubic-bezier(.19, .73, .35, 1); }
+  100% { transform: translateX(0); }
+}
+
+@keyframes espresso-pour {
+  0%, 28% { opacity: 0; transform: scaleY(0); }
+  29% { opacity: 1; }
+  47%, 74% { opacity: 1; transform: scaleY(1); }
+  88%, 100% { opacity: 0; transform: scaleY(1); }
+}
+
+.espresso-check {
+  position: absolute;
+  inset: auto 10% 13% auto;
+  display: grid;
+  place-items: center;
+  width: 2.25rem;
+  aspect-ratio: 1;
+  border-radius: 50%;
+  background: var(--forest);
+  color: #e0edbf;
+  opacity: 0;
+}
+
+.espresso-check svg {
+  width: 1.21rem;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.7;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+#account-auth-form[data-login-phase="success"] .espresso-check {
+  opacity: 1;
+  animation: espresso-confirm .24s cubic-bezier(.22, .72, .28, 1) both;
+}
+
+@keyframes espresso-confirm {
+  from { opacity: 0; transform: scale(.82); }
+  to { opacity: 1; transform: scale(1); }
+}
 
 @media (prefers-reduced-motion: reduce) {
   .account-login-espresso * { animation: none !important; }
