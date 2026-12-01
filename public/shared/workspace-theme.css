@@ -1,0 +1,736 @@
+/* Shared workspace styles for Admin, Kitchen Diary, Rota, Staff Wholesale and Staff Login. */
+
+@font-face {
+  font-family: "DM Sans";
+  src: url("/shared/dm-sans.woff2") format("woff2");
+  font-style: normal;
+  font-weight: 100 1000;
+  font-display: swap;
+}
+
+@media screen {
+  :root[data-sc-staff] {
+    --display: "DM Sans", system-ui, sans-serif;
+    --body: var(--display);
+    --workspace-radius-control: 12px;
+    --workspace-radius-menu: 16px;
+    --workspace-radius-panel: 20px;
+    --workspace-radius-dialog: 24px;
+    --workspace-radius-pill: 999px;
+    --r: var(--workspace-radius-control);
+    --r-lg: var(--workspace-radius-panel);
+    --workspace-highlight: #433881;
+    --workspace-highlight-image:
+      radial-gradient(ellipse at 115% -30%, #6c5aaf 0, transparent 63%),
+      linear-gradient(115deg, #332866, #514092);
+  }
+
+  :root[data-sc-staff] :is(.pagehead h1, .ov-heading h1, .staff-orders-wrap h1) {
+    font-weight: 720;
+    letter-spacing: -.045em;
+  }
+
+  /* Fall back to the original workspace palette on browsers without light-dark(). */
+  @supports (color: light-dark(#fff, #000)) {
+    :root[data-sc-staff] {
+      color-scheme: light dark;
+      --bg: light-dark(#f4f3f8, #22212b);
+      --surface: light-dark(#fdfcfe, #2b2935);
+      --sunk: light-dark(#efedf5, #343142);
+      --line: light-dark(#e4e0ec, #504a62);
+      --fg: light-dark(#242331, #f8f6fc);
+      --muted: light-dark(#5e5a6f, #beb9cd);
+      --accent: light-dark(#514394, #d1c7ff);
+      --accent-ink: light-dark(#fff, #252033);
+      --tint: light-dark(#ebe6fb, #40375c);
+      --glass: var(--surface);
+      --glass-thick: var(--surface);
+      --glass-edge: var(--line);
+      --glass-hi: inset 0 1px 0 rgba(255, 255, 255, .08);
+      --lift: 0 2px 6px rgba(36, 35, 49, .045);
+      --float: 0 12px 36px rgba(24, 21, 36, .2);
+      --blur: none;
+      --ambient: none;
+      --focus-ink: light-dark(#6855b6, #c7baff);
+      --workspace-action: light-dark(#292635, #e6defd);
+      --workspace-action-ink: light-dark(#fff, #252033);
+    }
+
+    :root[data-sc-staff][data-theme="dark"] { color-scheme: dark; }
+    :root[data-sc-staff][data-theme="light"] { color-scheme: light; }
+
+    :root[data-sc-staff] :is(.ov-heading > .btn, #sectionNewOrder, #newOrder, form#signin > .btn[type="submit"]) {
+      background-color: var(--workspace-action);
+      color: var(--workspace-action-ink);
+    }
+
+    :root[data-sc-staff] :is(.ov-heading > .btn, #sectionNewOrder, #newOrder, form#signin > .btn[type="submit"]):not(:disabled):hover {
+      background-color: color-mix(in srgb, var(--workspace-action) 86%, var(--accent));
+    }
+
+    :root[data-sc-staff] .sidebar {
+      background-color: light-dark(#f9f8fc, #201f29);
+    }
+
+    :root[data-sc-staff] .snav a.on {
+      background: var(--tint);
+      color: var(--accent);
+    }
+  }
+
+  /* Staff progress and Admin's handover link represent priority work. */
+  :root[data-sc-staff] :is(#daySteps:has(.step.now), #ov-staff-handovers) {
+    --focus-ink: #fff;
+    --fg: #fff;
+    --muted: #f1ecff;
+    --accent: #fff;
+    --accent-ink: #332866;
+    --ok: #bcf5d5;
+    --ok-bg: #334c54;
+    --sunk: #ffffff37;
+    --tint: #ffffff24;
+    --line: #ffffff40;
+    background-color: var(--workspace-highlight);
+    background-image: var(--workspace-highlight-image);
+    color: var(--fg);
+  }
+
+  :root[data-sc-staff] #ov-staff-handovers:focus-visible { outline-offset: -4px; }
+  :root[data-sc-staff] #ov-staff-handovers:hover { background-color: #514492; }
+  :root[data-sc-staff] #daySteps:has(.step.now) .step { border-radius: var(--workspace-radius-control); }
+
+  @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
+    :root[data-sc-staff] { --workspace-highlight-image: none; }
+  }
+
+  @media (prefers-contrast: more) {
+    @supports (color: color-mix(in srgb, white, black)) {
+      :root[data-sc-staff] {
+        --line: color-mix(in srgb, var(--fg) 42%, var(--surface));
+        --muted: color-mix(in srgb, var(--fg) 90%, var(--surface));
+      }
+    }
+  }
+
+  @media (forced-colors: active) {
+    :root[data-sc-staff] { --focus-ink: Highlight; }
+    :root[data-sc-staff] :is(#daySteps:has(.step.now), #ov-staff-handovers) { --focus-ink: Highlight; }
+  }
+
+  /* Shared controls and overlays */
+  /* Shared corner radii apply to controls and their visible containers. Rows,
+     switches, selection marks and circular icon targets retain their function. */
+  :root[data-sc-staff] :where(
+    button,
+    input[type="button"],
+    input[type="reset"],
+    [role="button"],
+    [role="tab"],
+    [role="menuitem"],
+    [role="menuitemcheckbox"],
+    [role="menuitemradio"],
+    details > summary
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] :where(
+    input:is([type="text"], [type="search"], [type="tel"], [type="url"], [type="email"],
+      [type="password"], [type="number"], [type="date"], [type="time"], [type="week"],
+      [type="month"], [type="datetime-local"], [type="file"]),
+    input:not([type]),
+    textarea,
+    select
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] input[type="file"]::file-selector-button {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  /* A filled action is a pill. Rows and compound controls get their shape below
+     or with their workspace, so a full-width selection does not become a pill. */
+  :root[data-sc-staff] :where(
+    .btn,
+    button:is(.primary, .secondary, .addbtn, .fab, .fchip, .chip-button),
+    input[type="submit"],
+    .staff-workspaces-wide > a,
+    .sitebtn,
+    #dayDate,
+    .pill,
+    .chip,
+    .toast
+  ) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  :root[data-sc-staff] :where(
+    .avatar,
+    .iconbtn,
+    .icon-btn,
+    .bellbtn,
+    .sheet-close,
+    .pp-key,
+    button.me
+  ) {
+    border-radius: 50%;
+  }
+
+  :root[data-sc-staff] :where(button[role="switch"]) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  :root[data-sc-staff] :where(
+    .menu:not([role="menubar"]),
+    [popover],
+    [role="menu"],
+    [role="listbox"],
+    .staff-workspaces,
+    .staff-section-tabs,
+    .seg
+  ) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] :where(
+    [role="menu"] :is(button, a, [role="menuitem"]),
+    [popover] :is(button, a)[role="option"],
+    .staff-section-tabs .tab,
+    .staff-workspaces-dock > a
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] :where(.seg > :is(a, button)) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  :root[data-sc-staff] :where(
+    section.panel,
+    .staff-app .appbar,
+    .staff-workspaces-dock,
+    .sc-sk-card
+  ) {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  :root[data-sc-staff] :where(
+    dialog:not(#sc-session-shield),
+    [role="dialog"]:not(#sc-session-shield),
+    [role="alertdialog"],
+    .pp-sheet
+  ) {
+    border-radius: var(--workspace-radius-dialog);
+  }
+
+  /* Sign-in has standalone inline styles and does not use the app nav. */
+  :root[data-sc-staff] body:has(#signinLoading) :where(.person) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] body:has(#signinLoading) :where(.pw .show, .linkbtn, #passkeysStatus, .err) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* The standalone error reporter assigns its fallback styles inline. */
+  :root[data-sc-staff] #sc-error {
+    border-radius: var(--workspace-radius-dialog) !important;
+  }
+
+  :root[data-sc-staff] #sc-error button {
+    border-radius: var(--workspace-radius-pill) !important;
+  }
+
+  /* Admin */
+
+  /* Admin-only additions for surfaces outside the shared control and dialog rules. */
+
+  /* Sidebar, compact navigation, and grouped rows. */
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .nav, .nav-wholesale-heading, .nav-wholesale-toggle, .nav-wholesale-child,
+    .nav-wholesale-review, .who, #tabBar button, .skip-link, .link,
+    .item:is(a, button, summary), .ov-row, .ov-system > summary, .site > summary,
+    .activity-event, .activity-event .errdetail summary, .sk-scale summary,
+    .w-order-entry .w-order, .consumer-queue-order, .lp .lp-row
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .tabbar, .more-link,
+    .group:not(.activity-day > .group, .system-protections > .group, .w-record-list, .w-packing-list),
+    .panel, .card, .stat:not(.w-stats > .stat), .site, .ov-surface, .ov-metric,
+    .team-panel, .team-toolbar, .person-summary, .person-workspace,
+    .sk-scale, .sk-score, .sk-review
+  ) {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .me, .av, .icononly, .btn.dismiss, .account-sheet-header button,
+    .w-section-close, .w-customer-header .w-customer-close, .wi-close, .qb-icon, .lp-x,
+    .pill, .badge, .toast, .sk-band, .sk-chip, .w-wl-tag
+  ) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  /* Menus fit a panel radius outside and a smaller control radius inside. */
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .menu, .admin-filters, .w-order-settings-actions, .w-print-options,
+    .w-section-group > .group, .w-customer-choice-body .group,
+    .person-account-actions > .row, .ins-tools > .ins-actions, .consumer-queue-filters
+  ) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .menu > a, .menu > button, .w-order-settings-actions > .btn,
+    .ins-tools summary:not(.btn), .consumer-queue-filters button
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .seg, .seg button, .qb-modes, .qb-modes .btn, .w-rm-nav, .w-rm-nav button
+  ) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .search, .export-dates input, .inline :is(input, select), .arow .times input,
+    .field :is(input:not([type="checkbox"], [type="radio"], [type="range"], [type="color"]), select, textarea),
+    .w-sheet textarea, .w-pack-quantity, .wi-picker, .lp-search, .lp .lp-filter select,
+    .rt-search-actions input, .ce-direct-input, .ce-layout-scope select, .ce-canvas-picker select,
+    .consumer-page-form input:not([type="checkbox"]), .cp-card textarea
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* The search shell, not its unframed text input, owns the curve. */
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(.search, .lp-search) > input {
+    border-radius: 0;
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    #wCoffeeForm input[type="file"], .ce-field input[type="file"], .cp-card input[type="file"]
+  )::file-selector-button {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  /* Separate the major Wholesale desks from inset summaries and grouped controls. */
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .w-list-panel, .w-order-controls, .w-preview-panel, .w-customer-card,
+    .w-rm-card, .w-tab-card, .w-stats, .ins-section, .ins-move,
+    .iw-panel, .iw-period, .lp-card, .rt-parcel, .consumer-stat
+  ) {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .w-order-editor-summary, .w-location-list, .w-wl-list, .w-active-filters,
+    .w-ann-preview, .w-delivery-journey, .w-tab-items, .w-tab-summary, .w-tabs-empty,
+    .iw-account-list, .wi-form-section, .wi-choice .group, .wi-rate-list,
+    .wi-document-meta, .wi-document-totals > section, .wi-linked-balance,
+    .wi-table-wrap, .wi-totals, .qb-environment, .qb-link-group,
+    .lp-stage, .rm-check-run, .consumer-packing-lines
+  ) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .callout, .secret, .errdetail pre, .checks label, .sk-details, .sk-flag,
+    .w-order-feedback, .w-shipping-status, .w-shipping-scan, .w-shipping-next,
+    .w-shipping-review, .w-shipping-recovery, .w-shipping-verify, .w-shipping-notice,
+    .w-shipping-snapshot, .w-rm-preserved, .w-preview-destination,
+    .w-email-record, .w-email-code, .w-email-messages article, .w-photo-confirm,
+    .w-shipping-sheet #wErr:not(:empty), .w-rm-credentials #wErr:not(:empty),
+    .w-shipping-step, .w-customer-choice-trigger, .w-location-remove,
+    .ins-note, .ins-preview, .ins-week-summary > div,
+    .wi-auto-item, .wi-check, .wi-reasons, .wi-draft-banner, .wi-workflow-note,
+    .wi-reminder-message, .iw-batch-check, .rt-monitor, .lp-outstanding,
+    .lp-page-step, .lp-retry, .rm-check-context, .consumer-message,
+    .consumer-order-problem, .consumer-collection-availability
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    #wSection, #orderAccessControls
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* Consumer preview editor, workspace menus and inspector. */
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .consumer-card, .consumer-desk > .group, .ce-canvas, .ce-inspector, .cp-card
+  ) {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .consumer-page-form, .ce-direct-panel, .ce-layout-inspector, .ce-layers,
+    .ce-review-group, .ce-coffees, .ce-stock, .ce-meta, .ce-seo-search-card,
+    .ce-seo-social-card, .cp-form-actions
+  ) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    .ce-direct-button, .ce-photo-grid :is(button, figure), .ce-direct-photo-grid button,
+    .ce-layer-list li, .ce-layer-list button, .ce-message, .ce-seo-notice,
+    .ce-swatch-photo, .cp-preview, .cp-overrides
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* Overlay containers retain their existing positioning, height, and scrolling. */
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(
+    #scrim > #sheet, .lp-sheet
+  ) {
+    border-radius: var(--workspace-radius-dialog);
+  }
+
+  @media (max-width: 699px) {
+    :root[data-sc-staff] body:has(> .app #sideNav) #scrim > #sheet:not(
+      :has(> .w-order-sheet, > .wi-register-document, > .w-section-list)
+    ) {
+      border-radius: var(--workspace-radius-dialog) var(--workspace-radius-dialog) 0 0;
+    }
+  }
+
+  @media (max-width: 819px) {
+    :root[data-sc-staff] body:has(> .app #sideNav) .lp-sheet[open] {
+      border-radius: var(--workspace-radius-dialog) var(--workspace-radius-dialog) 0 0;
+    }
+  }
+
+  /* Kitchen Diary */
+
+  /* Keep the Diary's print forms and document grids in their original layout. */
+
+  /* Site, recording-person and notification sheets float clear of every edge. */
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(#siteSheet, #peopleSheet, #notifSheet, .pp-sheet) {
+    border-radius: var(--workspace-radius-dialog);
+  }
+
+  /* The account and contextual New actions use the same anchored menu. */
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(#acctMenu, .sheet .list, .staff-section-tabs, .staff-workspaces-wide) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(
+    #acctMenu [role="menuitem"], .sheet .lrow, #notifList .nic, .mebox, .sbell,
+    .snav a, .staff-workspaces a, .staff-section-tabs .tab
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* Today, Week, history, and the Records and Management surfaces. */
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(
+    section.panel, .list, .scard, .steps, .days, .cal, .stat, .alert,
+    .alertmore, .pdfcard, .empty.glass, .savebar, .staff-workspaces-dock
+  ) {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(
+    .tf, .tlunit, .advice, .closeday, .banner, .result, .sumlist, .drop,
+    .riskkey, .sec-edit, .iss-edit, .scores > div, .ratingbadge, .algsum-box,
+    [data-panel="setup"] .preview
+  ) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(
+    .lrow:is(button, a), .xmain, .onshift-toggle, .wday, .cd, .back, .closex,
+    .linkbtn, .plan-card .open, .scard .checks label, .tf input, .signin .minus,
+    .methods.pri button, .search input, .tile, .doc-table .cell, .doc-table select,
+    .doc-table input[type="date"], .doc-table .rowact button, .chk-row .grip,
+    .chk-row.dragging, .adup summary, .closeday summary
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* Attach disclosure buttons to the same shape as the card they open. */
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) .scard > button.sec {
+    border-radius: var(--workspace-radius-panel) var(--workspace-radius-panel) 0 0;
+  }
+
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) .scard.shut:not(:has(> .tchips:not(:empty))) > button.sec {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  /* Inset the focus ring where a clipping card or scrollable menu contains it. */
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(
+    .scard > button.sec, .list .lrow:is(a, button), .list .xmain, #acctMenu [role="menuitem"]
+  ):focus-visible {
+    outline-offset: -3px;
+  }
+
+  /* Buttons and status chips share a pill shape. Round icon targets keep their circles. */
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(
+    .sitebtn, #dayDate, .backtoday, .btn, .fab, .addbtn, .fchip, .ag, .agn,
+    .chip, .pill, .methods:not(.pri) button, .seg, .seg button, .alg label,
+    .toc button, .drop .pick, .ehohead, .toast button, .conn
+  ) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(.iconbtn, .bellbtn, .avatar, .sheet-close, .pp-key, .call) {
+    border-radius: 50%;
+  }
+
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) .toast {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  /* The shift card's plain internal list shares the surrounding card's shape. */
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) .onshift .list {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* Rota */
+
+  /* Planner, rota cards and scrollable tables share one outer shape. */
+  :root[data-sc-staff] body:has(> main.rwrap) :is(
+    .rwrap .list, .rwrap .panel, .gridcard, .rgrid:not(.sgrid, .pgrid), .people,
+    .mweek, .nextshift, .sick-link, .sick-step, .sick-done, .probs, .leave-daycard,
+    .leave-person-card
+  ) {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  /* Shift details, copy/publish, absences, requests, and the person switcher. */
+  :root[data-sc-staff] body:has(> main.rwrap) .rsheet {
+    border-radius: var(--workspace-radius-dialog);
+  }
+
+  :root[data-sc-staff] body:has(> main.rwrap) #acctMenu,
+  :root[data-sc-staff] body:has(> main.rwrap) :is(
+    .rsheet .list, .rseg, .days, .leave-views, .leave-calendar-scroll, .sick-shifts, .sick-yn
+  ) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] body:has(> main.rwrap) #acctMenu > [role="menuitem"] {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* List actions, day pickers, shift blocks, and report-sickness options. */
+  :root[data-sc-staff] body:has(> main.rwrap) :is(
+    .snav a, .shc, .blk, .gadd, .pr, .rwrap button.lrow, .rwrap a.lrow, .rsheet .lrow,
+    .wday, .leave-day, .leave-strip-day, .tcal-day, .sick-choice,
+    .probs > summary, .dayhours > summary, .leave-accruals > summary, .ny-week > summary
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* The cell supplies straight grid dividers. Its inset action has rounded corners. */
+  :root[data-sc-staff] .rgrid > button.offcell {
+    position: relative;
+    isolation: isolate;
+    border-radius: 0;
+    background: transparent;
+  }
+
+  :root[data-sc-staff] .rgrid > button.offcell::before {
+    position: absolute;
+    z-index: -1;
+    inset: 3px;
+    border: 1px solid var(--line);
+    border-radius: var(--workspace-radius-control);
+    background: var(--workspace-offcell-fill, var(--surface));
+    pointer-events: none;
+    content: "";
+  }
+
+  :root[data-sc-staff] .rgrid > button.offcell.hol {
+    --workspace-offcell-fill: repeating-linear-gradient(135deg, var(--sunk) 0 6px, var(--surface) 6px 12px);
+  }
+
+  :root[data-sc-staff] .rgrid > button.offcell.cant {
+    --workspace-offcell-fill: var(--sunk);
+  }
+
+  :root[data-sc-staff] .rgrid > button.offcell:is(:hover, :focus-visible)::before {
+    border-color: var(--focus-ink);
+  }
+
+  /* The timeline bars keep their exact start and finish positions. */
+  :root[data-sc-staff] .timeline :is(.tl-add, .tl-hit, .tl-plan, .tl-bar) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] body:has(> main.rwrap) :is(
+    .rseg > button, .hbtn, .tchip, .wstatus, .fchip, .primary-site,
+    .leave-views > button, .leave-chip, .sick-yn > button,
+    .sick-chip, .sick-submit, .rsheet .shead > .linkbtn,
+    .spill, .pci, .otag, .chgtag, .cnt, .leave-pill, .leave-today, .leave-risk
+  ) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  /* Inset content and filters across availability, leave, payroll and sickness. */
+  :root[data-sc-staff] body:has(> main.rwrap) :is(
+    .quote, .prob, .mstep, .ic, .avail > span, .sick-link-ic, .sick-choice-ic,
+    .sick-warn, .sick-note, .sick-err, .leave-summary > div, .leave-notice,
+    .tcal-detail, .ny-person
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] body:has(> main.rwrap) :is(
+    .leave-person, .leave-tag, .mtable .sickdates > li
+  ) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  :root[data-sc-staff] body:has(> main.rwrap) :is(
+    .sfields, .avtimes, .amwhy, .amfoot, .setf, .dhrow, .chours, .sick-field,
+    .ny-days, .leave-notice, .leave-weekly-fields, .leave-allowance
+  ) :is(input:not([type="checkbox"], [type="radio"], [type="range"]), select, textarea) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* Staff Wholesale */
+
+  /* Staff Wholesale chrome, search/filter bars, workspace panels and status surfaces. */
+  :root[data-sc-staff] .staff-wholesale :is(
+    .top, .access-status, .desk-toolbar, .work-panel, .order-list, .toast
+  ) {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  :root[data-sc-staff] .staff-wholesale .work-panel > .order-list {
+    border-radius: 0 0 var(--workspace-radius-panel) var(--workspace-radius-panel);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(
+    .filters, .print-bar.picking, .batch-bar, .account-banner, .tab-summary, .tab-items,
+    .tab-card, .customer-list .customer-row, .no-customer, .no-line, .desk-destination,
+    .delivery-journey, .royal-mail-carrier, .royal-mail-scan
+  ) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(.no-card, .royal-mail-booking) {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(
+    .filters > button, .order-row:where(:not(.customer-row)), .tab-order.pickable,
+    .no-customer-icon, .customer-icon, .no-address, .detail-note, .edit-error,
+    .search input, .no-customer-search > input, .royal-mail-reference-row input,
+    .field :is(input, select, textarea):where(:not([type="checkbox"], [type="radio"]))
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(
+    .btn, .pill, .refresh, .close, .staff-orders-initials, #signedIn,
+    .access-status > a, .tab-progress, .tab-progress > span
+  ) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(#signedIn, .access-status > a) {
+    display: inline-flex;
+    align-items: center;
+    min-block-size: 44px;
+    padding-inline: 12px;
+    background-color: var(--sunk);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(#signedIn, .access-status > a):hover {
+    background-color: var(--tint);
+  }
+
+  /* Disclosure rows keep their native summaries and keyboard behavior. */
+  :root[data-sc-staff] .staff-wholesale :is(.packing-destination, .delivery-packed) {
+    border: 1px solid var(--line);
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(.packing-destination, .delivery-packed) > summary {
+    padding-inline: 12px;
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(.packing-destination, .delivery-packed) > summary:hover {
+    background: var(--sunk);
+  }
+
+  :root[data-sc-staff] .staff-wholesale .packing-destination > p {
+    padding-inline: 12px;
+  }
+
+  :root[data-sc-staff] .staff-wholesale .delivery-packed > :not(summary) {
+    margin: 0 12px 12px;
+  }
+
+  /* Order, carrier, tab, customer, bag totals and account overlays. */
+  :root[data-sc-staff] .staff-wholesale :is(
+    #orderDialog, #dispatchDialog, #shippingDialog, #tabDialog, #customerDialog,
+    #newOrderDialog, #totalsDialog, dialog.staff-account-people
+  ) {
+    border-radius: var(--workspace-radius-dialog);
+  }
+
+  :root[data-sc-staff] .staff-wholesale dialog.staff-account-popover {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(#staffAccountMenu [role="menuitem"], .staff-account-people-list button) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] .staff-wholesale .staff-account-people :is(header, .staff-account-people-note) button {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(#otherCourier, #localDelivery):not([hidden]) {
+    padding-inline: 14px;
+    border-radius: var(--workspace-radius-pill);
+    background-color: var(--sunk);
+    text-decoration: none;
+  }
+
+  :root[data-sc-staff] .staff-wholesale :is(#otherCourier, #localDelivery):not([hidden], :disabled):hover {
+    background-color: var(--tint);
+  }
+
+  /* Dispatch, collection, weighing and packing modules also mount in Admin. */
+  :root[data-sc-staff] :is(.dq, .ch-panel) {
+    border-radius: var(--workspace-radius-panel);
+  }
+
+  :root[data-sc-staff] .ch-review[open] {
+    border-radius: var(--workspace-radius-dialog);
+  }
+
+  :root[data-sc-staff] :is(
+    .ch-toolbar, .ch-receipt, .box-card, .box-group, .box-billing-summary, .box-review,
+    .box-check-issues, .box-allocation-summary, .wp-tile, .w-packing-list > .w-packing-line
+  ) {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] :is(
+    .dq-compact select, .ch-order, .ch-message, .ch-review-orders > li, .ch-verification,
+    .box-line-qty input, .box-address-editor input, .box-card input[type="number"],
+    .wp-check-line, .wp-work-note, .w-packing-line .w-pack-quantity,
+    .w-colour-inputs input, .w-coffee-swatch-lg
+  ) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  :root[data-sc-staff] :is(
+    .dq-stages button, .dq-refresh, .dq-action, .dq-more, .dq-empty-actions button,
+    .dq-count, .ch-panel .btn, .ch-review .btn, .box-state strong, .wp-tag, .wp-bag-progress,
+    .w-grind-filters button, .w-packing-line .tx :is(.w-grind-badge, .w-decaf-label)
+  ) {
+    border-radius: var(--workspace-radius-pill);
+  }
+
+}

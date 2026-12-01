@@ -26,6 +26,15 @@ test('Admin HTML, APIs, snapshots, uploaded images and non-code files keep authe
  assert.equal(photo.status,200);assert.match(photo.headers.get('cache-control'),/private.*no-store/);
  for(const file of await readdir(new URL('../public/admin/',import.meta.url)))if(/\.(js|css)$/.test(file)){assert.equal(isPublicCode('admin','/admin/'+file),true);assert.equal(isPublicCode('rota','/admin/'+file),false);assert.equal(isPublicCode('preview','/admin/'+file),false);}
 });
+test('the workspace font loads without a session only on staff hosts',async()=>{
+ const path='/shared/dm-sans.woff2';
+ for(const app of ['admin','diary','rota'])assert.equal(isPublicCode(app,path),true,app);
+ for(const app of ['preview','retail'])assert.equal(isPublicCode(app,path),false,app);
+ const font=await fetch(srv.base+path,{redirect:'manual'});
+ assert.equal(font.status,200);
+ assert.match(font.headers.get('content-type'),/font\/woff2/);
+ assert.deepEqual(Buffer.from(await font.arrayBuffer()),await readFile(new URL('../public'+path,import.meta.url)));
+});
 test('Admin code remains available when the account database is temporarily unavailable',async()=>{
  srv.sql('ALTER TABLE users RENAME TO synthetic_unavailable_users');
  try{for(const path of ['/shared/core.js','/shared/focus.js','/admin/boot.js','/admin/admin.js','/admin/sickness.css','/shared/wholesale-packing.css']){const response=await fetch(srv.base+path,{headers:{cookie:admin},redirect:'manual'});assert.equal(response.status,200,path);assert.match(response.headers.get('content-type'),path.endsWith('.js')?/javascript/:/text\/css/);}}
