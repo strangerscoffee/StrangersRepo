@@ -56,6 +56,8 @@ test("expected immutable identity and role reject stale reads and writes before 
     ["/api/db/update", { path: "staff/alice-private", patch: { notes: "stale edit" }, ifVersion: -1 }],
     ["/api/admin/people", undefined],
     ["/api/rota/me", undefined],
+    ["/api/auth/people", undefined],
+    ["/api/auth/switch", { id: alice.id, pin: "0000" }],
   ]) {
     const result = await request(path, { method: body ? "POST" : "GET", body, cookie: bob.cookie, expected });
     assert.equal(result.status, 409, path);

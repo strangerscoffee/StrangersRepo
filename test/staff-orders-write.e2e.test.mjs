@@ -211,7 +211,31 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
   try{
     const {page}=staff,desk=page.locator("#packingDesk"),totals=page.locator("#deskBagTotals");
     await page.locator(`[data-order-id="${order.id}"]`).click();
+    const checkActionRow = async next => {
+      const buttons = ["Open order", "Print order", next].map(name => desk.getByRole("button", { name, exact: true }));
+      await buttons[2].waitFor();
+      for (const width of [1240, 1920]) {
+        await page.setViewportSize({ width, height: 1080 });
+        const [open, print, advance] = await Promise.all(buttons.map(button => button.boundingBox()));
+        assert.ok(open && print && advance, `all packing actions are visible at ${width}px`);
+        const bounds = await desk.boundingBox();
+        assert.ok(open.x >= bounds.x && advance.x + advance.width <= bounds.x + bounds.width, "packing actions fit the active order panel");
+        assert.ok(open.x + open.width < print.x && print.x + print.width < advance.x, "packing actions have space between them");
+        const centres = [open, print, advance].map(box => box.y + box.height / 2);
+        assert.ok(Math.max(...centres) - Math.min(...centres) <= 1, `${next} shares the order action row at ${width}px`);
+      }
+    };
+    await checkActionRow("Start preparing");
+    if(process.env.SHOT_DIR)await desk.screenshot({path:`${process.env.SHOT_DIR}/wholesale-packing-action-row.png`,animations:"disabled"});
+    await desk.getByRole("button", { name: "Open order", exact: true }).click();
+    await page.locator("#orderDialog[open] .detail-id").waitFor();
+    assert.equal(await page.locator("#orderDetail .detail-id").innerText(), order.id);
+    await page.locator("#closeOrder").click();
+    await page.evaluate(() => { window.print = () => { window.__printed = document.querySelector("#wPrintArea .wp-order")?.textContent; }; });
+    await desk.getByRole("button", { name: "Print order", exact: true }).click();
+    await page.waitForFunction(id => window.__printed?.includes(id), order.id);
     await desk.getByRole("button",{name:"Start preparing"}).click();
+    await checkActionRow("Mark ready");
     await desk.getByRole("checkbox").first().waitFor();
     assert.equal(await desk.getByRole("button",{name:"Mark ready"}).isDisabled(),true);
     await desk.getByRole("checkbox").first().check();

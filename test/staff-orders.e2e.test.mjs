@@ -22,7 +22,7 @@ before(async()=>{
  browser=await chromium.launch(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{});
 });
 after(async()=>{await browser?.close();await srv?.stop()});
-async function contextFor(cookie,viewport,colorScheme){const context=await browser.newContext({viewport,colorScheme});const[name,value]=cookie.split('=');await context.addCookies([{name,value,url:srv.base}]);return context}
+async function contextFor(cookie,viewport,colorScheme,hasTouch=false){const context=await browser.newContext({viewport,colorScheme,hasTouch});const[name,value]=cookie.split('=');await context.addCookies([{name,value,url:srv.base}]);return context}
 for(const[screen,viewport]of[['phone',{width:393,height:852}],['iPad',{width:1180,height:820}],['desktop',{width:1440,height:900}]])for(const colour of['light','dark']){
  test(`staff orders ${screen} ${colour}: read-only preparation, overdue warning, escaped details and revocation`,{timeout:60000},async()=>{
   await setAccess(true);const context=await contextFor(STAFF,viewport,colour),page=await context.newPage(),errors=[],writes=[];page.on('pageerror',e=>errors.push(e.message));page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/staff-orders/')&&r.method()!=='GET')writes.push(r.method())});
@@ -48,6 +48,95 @@ for(const[screen,viewport]of[['phone',{width:393,height:852}],['iPad',{width:118
 }
 const workspaces=page=>page.getByRole('navigation',{name:'Staff workspaces',exact:true});
 const workspace=(page,name)=>workspaces(page).getByRole('link',{name,exact:true});
+
+async function trustOwner(context) {
+ const response=await context.request.post(srv.base+'/api/auth/login',{
+  data:{username:'owner',password:'staff-orders-owner'},
+ });
+ assert.ok(response.ok());
+}
+
+for(const [role,viewport] of [['admin',{width:320,height:650}],['staff',{width:1440,height:900}]]) {
+ test(`Wholesale account menu opens from the initials and name as ${role}`,{timeout:60000},async()=>{
+  await setAccess(true);
+  const touch=role==='admin';
+  const context=await contextFor(touch?ADMIN:STAFF,viewport,'dark',touch);
+  try {
+   if(touch)await trustOwner(context);
+   const page=await context.newPage();
+   await page.goto(srv.base+'/orders');
+   const name=role==='admin'?'Staff Orders Owner':'Orders Team Member';
+   const menu=page.getByRole('menu',{name:'Account',exact:true});
+   const actions=role==='admin'?['Switch person','Change password','Passkeys','Admin','Sign out']
+     :['Set a quick PIN','Change password','Passkeys','Sign out'];
+   for(const id of ['signedInInitials','signedIn']) {
+    const trigger=page.getByRole('button',{name:new RegExp(name)}).and(page.locator('#'+id));
+    if(touch)await trigger.tap();else await trigger.press('Enter');
+    await menu.waitFor();
+    assert.equal(await trigger.getAttribute('aria-expanded'),'true');
+    assert.deepEqual(await menu.getByRole('menuitem').allTextContents(),actions);
+    assert.ok(await menu.getByText(name,{exact:true}).isVisible());
+    assert.ok(await menu.evaluate(node=>{
+     const b=node.getBoundingClientRect();
+     return b.top>=0 && b.left>=0 && b.right<=innerWidth+1 && b.bottom<=innerHeight+1;
+    }));
+    if(process.env.STAFF_ORDERS_SCREENSHOT_DIR && !touch && id==='signedInInitials'){
+     await mkdir(process.env.STAFF_ORDERS_SCREENSHOT_DIR,{recursive:true});
+     await page.screenshot({path:`${process.env.STAFF_ORDERS_SCREENSHOT_DIR}/wholesale-staff-account-menu.png`,animations:'disabled'});
+    }
+    await page.keyboard.press('Escape');
+    await menu.waitFor({state:'hidden'});
+    assert.equal(await trigger.getAttribute('aria-expanded'),'false');
+    if(!touch)assert.ok(await trigger.evaluate(node=>node===document.activeElement));
+   }
+   if(!touch){
+    const initials=page.locator('#signedInInitials');
+    for(const [key,next] of [['Tab',page.locator('#viewTabs [data-view="orders"]')],['Shift+Tab',page.locator('.staff-workspaces-wide [data-workspace="orders"]')]]){
+     await initials.press('ArrowDown');
+     await menu.waitFor();
+     await page.keyboard.press(key);
+     await menu.waitFor({state:'hidden'});
+     assert.ok(await next.evaluate(node=>node===document.activeElement),key+' moves beyond the menu trigger');
+    }
+   }
+   await page.locator('#signedInInitials').click();
+   await menu.waitFor();
+   await page.evaluate(()=>dispatchEvent(new Event('blur')));
+   await menu.waitFor({state:'hidden'});
+   assert.equal(await page.locator('#signedIn').isVisible(),false);
+   await page.evaluate(()=>dispatchEvent(new Event('focus')));
+   await page.locator('#signedInInitials').click();
+   await menu.getByRole('menuitem',{name:'Change password',exact:true}).click();
+   await page.waitForURL(url=>url.pathname==='/signin'&&url.hash==='#change');
+  } finally { await context.close(); }
+ });
+}
+
+test('switching from the Wholesale account menu to a colleague without order access clears private orders',{timeout:60000},async()=>{
+ const name='Diary Only Colleague';
+ await call('POST','/api/admin/users',{name,username:'diary.colleague',role:'staff',password:'temporary-password'});
+ const login=await call('POST','/api/auth/change',{username:'diary.colleague',password:'temporary-password',newPassword:'diary-only-password'},null);
+ await call('POST','/api/auth/pin',{pin:'4826'},login.cookie);
+ const context=await contextFor(ADMIN,{width:393,height:852},'dark');
+ try {
+  await trustOwner(context);
+  const page=await context.newPage();
+  await page.goto(srv.base+'/orders');
+  await page.locator('[data-order-id]').first().waitFor();
+  await page.locator('#signedInInitials').click();
+  await page.getByRole('menuitem',{name:'Switch person'}).click();
+  await page.getByRole('dialog',{name:'Switch person'}).getByRole('button',{name}).click();
+  const pad=page.locator('.pp-sheet[open]');
+  for(const digit of '4826')await pad.getByRole('button',{name:digit,exact:true}).click();
+  await page.waitForURL(url=>url.pathname==='/',{timeout:15000});
+  await page.getByRole('button',{name:'Account',exact:true}).click();
+  const menu=page.getByRole('menu',{name:'Account',exact:true});
+  await menu.getByText(name,{exact:true}).waitFor();
+  assert.equal(await menu.getByRole('menuitem',{name:'Admin',exact:true}).count(),0);
+  assert.equal(await page.locator('[data-order-id]').count(),0);
+  assert.equal(await page.evaluate(async()=>(await fetch('/api/staff-orders/orders')).status),403);
+ } finally { await context.close(); }
+});
 
 test('Staff workspace navigation keeps keyboard focus when it moves between the dock and header',{timeout:60000},async()=>{
  await setAccess(true);

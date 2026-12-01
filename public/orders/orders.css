@@ -30,6 +30,9 @@ a { color: var(--accent); text-decoration: none; }
   margin-bottom: 12px;
 }
 .staff-orders-initials {
+  border: 0;
+  padding: 0;
+  cursor: pointer;
   display: grid;
   justify-self: end;
   grid-column: 3;
@@ -134,9 +137,10 @@ button.order-row:hover { background: var(--sunk); }
 .more { display: flex; margin: 12px auto; }
 .hint { color: var(--muted); font-size: 13px; margin: 12px 0 0; }
 .empty { padding: 24px var(--panel-padding, 20px); color: var(--muted); font-size: 14px; }
-.footer { display: flex; justify-content: space-between; gap: 16px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); margin-top: 28px; padding-top: 15px; }
+.footer { display: flex; align-items: center; justify-content: space-between; gap: 16px; color: var(--muted); font-size: 12px; border-top: 1px solid var(--line); margin-top: 28px; padding-top: 15px; }
 .footer>span { min-width: 0; overflow-wrap: anywhere; }
-#signedIn { text-align: end; }
+#signedIn { padding: 0; border: 0; background: transparent; font: inherit; color: inherit; text-align: end; cursor: pointer; min-height: 44px; }
+#signedIn:hover { text-decoration: underline; }
 
 dialog { --dialog-width: 760px; --dialog-gap: 48px; width: min(var(--dialog-width), calc(100vw - 32px)); max-width: calc(100% - 16px - 2 * max(env(safe-area-inset-left, 0px), env(safe-area-inset-right, 0px))); max-height: calc(100dvh - var(--dialog-gap) - 2 * max(env(safe-area-inset-top, 0px), env(safe-area-inset-bottom, 0px))); border: 1px solid var(--glass-edge); border-radius: var(--r-lg); background: var(--glass-thick); box-shadow: var(--float); -webkit-backdrop-filter: var(--blur); backdrop-filter: var(--blur); color: var(--fg); padding: 0; }
 dialog[open] { display: flex; flex-direction: column; }
@@ -383,7 +387,9 @@ button.cleared-row:hover{background:var(--sunk)}
 .desk-panel-body { padding: var(--panel-padding); gap: 10px; }
 .desk-panel-body .wp-check-line { padding-block: 9px; }
 .desk-totals-empty { display: grid; gap: 8px; font-size: 13px; }
-.desk-order-actions { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 2px; }
+.desk-order-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.wp-check-foot:has(> .desk-order-actions) { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.wp-check-foot:has(> .desk-order-actions) > .wp-check-all { grid-column: 1 / -1; justify-self: start; }
 .desk-total-line { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
 .desk-bag-summary { display: grid; gap: 8px; }
 .desk-total { font-size: 14px; color: var(--muted); }

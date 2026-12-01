@@ -168,7 +168,7 @@
   const BACK = { Preparing: "New", Ready: "Preparing", Dispatched: "Ready" };
   const stageName = (status) => status === "New" ? "Received" : status;
 
-  function checklist(order, { change, all, advance, back, refresh, nextLabel, showAdvance = true, busy = false, saving = false, problem = "" }) {
+  function checklist(order, { change, all, advance, back, refresh, nextLabel, orderActions, showAdvance = true, busy = false, saving = false, problem = "" }) {
     const checked = new Set(order.packedLines || []);
     const finished = order.status === "Ready" || order.status === "Dispatched";
     const packed = order.lines.reduce((sum, line, i) => sum + (finished || checked.has(i) ? line.quantity : 0), 0);
@@ -191,9 +191,10 @@
           el("strong", { class: "wp-check-qty" }, bags(line.quantity))));
       })),
       saving ? el("span", {class:"wp-saving", role:"status"}, "Saving packing changes…") : null,
-      (canTickAll || next && showAdvance) ? el("div", { class: "wp-check-foot" },
+      (canTickAll || orderActions || next && showAdvance) ? el("div", { class: "wp-check-foot" },
         canTickAll ? el("button", { type: "button", class: "btn soft sm wp-check-all", "data-pack-all": "", disabled: busy || !!problem || allPacked,
           onclick: () => all(order.lines.map((_, i) => i)) }, allPacked ? "All coffees bagged" : "Mark all coffees as bagged") : null,
+        orderActions,
         next && showAdvance ? el("button", { type: "button", class: "btn sm", "data-pack-next": "", disabled: busy || !!problem || (packing && !allPacked), onclick: advance }, busy ? "Saving…" : nextLabel || next) : null) : null,
       previous && back ? el("div", { class: "wp-check-back" },
         el("button", { type: "button", class: "btn soft sm", "data-pack-back": "", disabled: busy || !!problem, onclick: () => back(previous) }, `Back to ${stageName(previous)}`),
