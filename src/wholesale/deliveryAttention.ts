@@ -44,6 +44,9 @@ const handedToRoyalMail = `(${currentParcel} AND ((s.order_id=o.id AND json_extr
 const ready = `(${status}='Ready' AND ${currentParcel} AND (coalesce(json_extract(o.data,'$.trackingUrl'),'')=''
   OR json_extract(o.data,'$.trackingUrl')='https://www.royalmail.com/track-your-item#/tracking-results/'||s.tracking_number))`;
 const monitored = `(${ready} OR (${status}='Dispatched' AND ${handedToRoyalMail}))`;
+// Public-page observations and API scans must refer to the same live order and parcel.
+export const monitoredRoyalMailOrders = `wholesale_royal_mail_shipments s ${joinOrder}`;
+export const eligibleRoyalMailParcel = `${confirmed} AND ${realDelivery} AND ${monitored} AND ${unambiguous}`;
 const scanProblem = `CASE
         WHEN inputs.scope IS NULL OR s.booking_connection IS NOT inputs.account THEN 'connection'
         WHEN coalesce(${supportedNumber},0)=0 THEN 'number'
@@ -184,9 +187,8 @@ async function pollScans(env: Env, now: number, shipmentId?: string): Promise<Sc
   const account = await bookingConnection(connections.booking.key);
   const {results: candidates} = await env.DB.prepare(`SELECT s.order_id shipment_id,s.operation booking_operation,s.tracking_number number,
       s.provider_id,coalesce(${bookingStart},CASE WHEN ${status}='Dispatched' THEN ${handover} END) started_at
-    FROM wholesale_royal_mail_shipments s ${joinOrder} ${joinChecks} ${joinCustody}
-    WHERE ${confirmed} AND s.booking_connection=? AND ${supportedNumber} AND ${unambiguous} AND ${realDelivery}
-      AND ${monitored} AND ${monitorStart} BETWEEN ? AND ? AND coalesce(c.next_at,0)<=? ${filter}
+    FROM ${monitoredRoyalMailOrders} ${joinChecks} ${joinCustody}
+    WHERE s.booking_connection=? AND ${supportedNumber} AND ${eligibleRoyalMailParcel} AND ${monitorStart} BETWEEN ? AND ? AND coalesce(c.next_at,0)<=? ${filter}
       AND ((${status}='Ready' AND e.shipment_id IS NULL) OR (${status}='Dispatched' AND (coalesce(c.outcome,'')<>'delivered' OR s.carrier_event_at>coalesce(c.event_at,''))))
     ORDER BY coalesce(c.next_at,0),s.order_id LIMIT ${SCAN_BATCH_LIMIT}`).bind(scope,account,since,now,now,...selected).all<PollCandidate>();
   if (!candidates.length) return null;

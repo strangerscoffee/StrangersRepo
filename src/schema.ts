@@ -766,6 +766,21 @@ const MIGRATIONS: Migration[] = [
     }
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_consignment ON wholesale_royal_mail_shipments(consignment_of) WHERE consignment_of IS NOT NULL").run();
   } },
+  { id: 66, name: "Public Royal Mail tracking observations", run: async env => {
+    await env.DB.batch([
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS wholesale_royal_mail_public_tracking (
+        shipment_id TEXT PRIMARY KEY, booking_operation TEXT NOT NULL, booking_connection TEXT NOT NULL,
+        provider_id INTEGER NOT NULL, number TEXT NOT NULL, lease TEXT, next_at INTEGER NOT NULL,
+        checked_at INTEGER, last_result TEXT CHECK(last_result IN ('observed','unavailable','blocked','rate-limited')),
+        status TEXT CHECK(status IN ('awaiting','in-transit','out-for-delivery','delivered','exception')), observed_at INTEGER
+      )`),
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS wholesale_royal_mail_public_monitor (
+        id INTEGER PRIMARY KEY CHECK(id=1), lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+        pause_until INTEGER NOT NULL DEFAULT 0
+      )`),
+      env.DB.prepare("INSERT OR IGNORE INTO wholesale_royal_mail_public_monitor(id) VALUES(1)"),
+    ]);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

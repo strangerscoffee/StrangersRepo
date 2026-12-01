@@ -20,6 +20,11 @@ if (managedSchema) {
   config.vars.SCHEMA_DEPLOY_ONLY = '1';
 }
 
+if (process.env.STRANGERS_ENABLE_PUBLIC_TRACKING === '1') {
+  config.browser = { binding: 'ROYAL_MAIL_BROWSER' };
+  config.vars.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING = 'yes';
+}
+
 if (queueEnabled) {
   const producers = [
     { binding: 'DISPATCH_EMAIL_QUEUE', queue: 'strangers-dispatch-email' },

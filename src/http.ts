@@ -1,3 +1,4 @@
+import type { RoyalMailPageBrowser } from "./royalMailPublicPage";
 import type { IntegrationSignal } from "./integrationSignals";
 
 export interface Env {
@@ -37,6 +38,8 @@ export interface Env {
   WHOLESALE_ROYAL_MAIL_SERVICE_CODE?: string;
   WHOLESALE_ROYAL_MAIL_SERVICE_REGISTER_CODE?: string;
   WHOLESALE_ROYAL_MAIL_SHIPPING_ACCOUNT?: string;
+  WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING?: string;
+  ROYAL_MAIL_BROWSER?: RoyalMailPageBrowser;
   WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID?: string;
   WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET?: string;
   WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED?: string;

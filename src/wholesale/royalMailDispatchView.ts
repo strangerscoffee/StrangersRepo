@@ -40,20 +40,27 @@ type RequestedPiece = { id: string; number: number; shipment: ViewShipment | nul
 type EvidenceRow = {
   id: string; operation: string; provider: number; connection: string | null; number: string | null; verified: number;
   received: number | null; unavailable: number | null; ambiguous: number;
+  public_status?: string | null; public_result?: string | null; public_checked?: number | null; public_observed?: number | null;
 };
 
 export async function readRoyalMailDispatchView(env: Env, order: ViewOrder, pieces: RequestedPiece[],
-  connections: Awaited<ReturnType<typeof loadRoyalMailConnections>>) {
+  connections: Awaited<ReturnType<typeof loadRoyalMailConnections>>, allowPublicTracking = false) {
   const booked = new Set(pieces.flatMap(({id,shipment}) => shipment?.provider_id && ["labelled","dispatched"].includes(shipment.state) ? [id] : []));
   const [scope,account] = booked.size ? await Promise.all([royalMailScanScope(connections),
     connections.booking.key ? bookingConnection(connections.booking.key) : null]) : [null,null];
   const tracking = !!scope && await readRoyalMailTrackingRejection(env, scope) === null;
   const evidence = new Map<string,EvidenceRow>();
   if (booked.size) {
+    const publicTracking = allowPublicTracking && env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && !!account;
+    const publicFields = publicTracking ? `, p.status public_status, p.last_result public_result,
+      p.checked_at public_checked, p.observed_at public_observed` : "";
+    const publicJoin = publicTracking ? `LEFT JOIN wholesale_royal_mail_public_tracking p
+      ON p.shipment_id=s.order_id AND p.booking_operation=s.operation AND p.number=s.tracking_number
+      AND p.provider_id=s.provider_id AND p.booking_connection=s.booking_connection` : "";
     const { results } = await env.DB.prepare(`SELECT s.order_id id,s.operation,s.provider_id provider,s.tracking_number number,
       s.booking_connection connection,(s.review_required=0 AND s.state IN ('labelled','dispatched')) verified,
-      e.event_at received,c.unavailable_at unavailable,${ambiguousRoyalMailBooking("s")} ambiguous
-      FROM wholesale_royal_mail_shipments s ${joinRoyalMailDispatchEvidence("s","e","c")}
+      e.event_at received,c.unavailable_at unavailable,${ambiguousRoyalMailBooking("s")} ambiguous${publicFields}
+      FROM wholesale_royal_mail_shipments s ${joinRoyalMailDispatchEvidence("s","e","c")} ${publicJoin}
       WHERE s.order_id IN (SELECT value FROM json_each(?))`).bind(scope,JSON.stringify([...booked])).all<EvidenceRow>();
     for (const row of results) evidence.set(row.id,row);
   }
@@ -73,7 +80,14 @@ export async function readRoyalMailDispatchView(env: Env, order: ViewOrder, piec
       trackingNumber: shipment?.tracking_number ?? null, labelDownloadedAt: shipment?.label_downloaded_at ?? null,
       receivedAt, ambiguous: !!row?.ambiguous, unavailableSince: row?.unavailable,
     },account,tracking);
-    return { number, state, receivedAt: state === "received" ? receivedAt : null };
+    const currentDelivery = order.status === "Ready" || order.status === "Dispatched" && (pieces.length > 1
+      ? !order.trackingUrl
+      : !!row?.number && order.trackingUrl === globalThis.SCWholesalePreparation.royalMailTrackingUrl(row.number));
+    const publicTracking = currentDelivery && same && account && row.connection === account &&
+      state !== "review" && row.public_checked && row.public_result
+      ? { status: row.public_status ?? null, observedAt: row.public_observed ?? null, checkedAt: row.public_checked, result: row.public_result }
+      : null;
+    return { number, state, receivedAt: state === "received" ? receivedAt : null, ...(publicTracking && { publicTracking }) };
   });
   const confirmed = parcels.filter(piece => piece.state === "received").length;
   const has = (state: ScanParcelState) => parcels.some(piece => piece.state === state);

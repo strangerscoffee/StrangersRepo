@@ -185,8 +185,27 @@ function royalMailScanStage(scan) {
     default: return null;
   }
 }
+function publicTrackingLines(scan, formatDate) {
+  const text = { awaiting: 'Royal Mail is expecting the parcel', 'in-transit': 'In transit',
+    'out-for-delivery': 'Ready for delivery', delivered: 'Delivered', exception: 'Delivery needs attention' };
+  return (scan?.parcels || []).flatMap(parcel => {
+    const page = parcel.publicTracking;
+    if (!page || !Number.isSafeInteger(page.checkedAt)) return [];
+    const prefix = scan.total > 1 ? 'Box ' + parcel.number + ' · ' : '';
+    const lines = [];
+    if (Object.hasOwn(text, page.status) && Number.isSafeInteger(page.observedAt)) {
+      lines.push(prefix + text[page.status] + ' · Seen ' + formatDate(page.observedAt));
+    }
+    if (page.result !== 'observed') {
+      const reason = page.result === 'blocked' || page.result === 'rate-limited'
+        ? 'Royal Mail paused automated access' : 'Tracking page unavailable';
+      lines.push(prefix + reason + ' · Checked ' + formatDate(page.checkedAt));
+    }
+    return lines;
+  });
+}
 function isRoyalMailTrackingHost(hostname) {
   return typeof hostname === 'string' && /(?:^|\.)(?:royalmail\.(?:com|net)|parcelforce\.com)\.?$/i.test(hostname);
 }
-globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,canManuallyDispatchBoxes,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
+globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,canManuallyDispatchBoxes,publicTrackingLines,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
 })();
