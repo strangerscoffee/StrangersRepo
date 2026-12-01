@@ -13,6 +13,16 @@
   let active, listening = false;
   let focusedWorkspace;
 
+  document.addEventListener("click", event => {
+    const link = event.target.closest?.("a[data-staff-skip]");
+    if (!link || event.defaultPrevented || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const main = document.getElementById(link.hash.slice(1));
+    if (!main) return;
+    event.preventDefault();
+    main.focus({ preventScroll: true });
+    main.scrollIntoView({ block: "start" });
+  });
+
   document.addEventListener("focusin", event => {
     focusedWorkspace = event.target.closest?.(workspaceLink);
   });

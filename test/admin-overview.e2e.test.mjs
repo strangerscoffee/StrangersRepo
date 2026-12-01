@@ -17,6 +17,8 @@ for(const width of[320,393,820,1440])for(const scheme of['light','dark'])test(`d
 test('overview order queues open full real-customer results, support clearing, and Ready is independent',async()=>{
  const{ctx,page,errors}=await open(1180,'light');try{
   await page.locator('[data-act="overview-wholesale"][data-id="prepare"]').click();await page.locator('.w-active-filters').waitFor();assert.match(await page.locator('.w-active-filters').innerText(),/Customer orders: to prepare/);assert.equal(await page.locator('.w-order').count(),2);
+  assert.equal(await page.locator('.w-queue-controls [data-id="prepare"]').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('.w-filters [aria-pressed="true"]').count(),0);
   await page.locator('.w-active-filters [data-act="wh-clear"]').click();await page.locator('.w-active-filters').waitFor({state:'detached'});assert.equal(await page.locator('.w-order').count(),200,'full list retains paging');
   await page.locator('[data-go="overview"]:visible').first().click();await page.locator('.admin-overview').waitFor();await page.locator('[data-act="overview-wholesale"][data-id="ready"]').click();await page.locator('.w-active-filters').waitFor();assert.match(await page.locator('.w-active-filters').innerText(),/ready to dispatch/);assert.equal(await page.locator('.w-order').count(),1);
   await page.locator('[data-go="overview"]:visible').first().click();await page.locator('.admin-overview').waitFor();await page.locator('.admin-overview [data-act="wh-pending"]').click();await page.locator('#wq').waitFor();assert.equal(await page.locator('.w-customer').count(),1);assert.match(await page.locator('.w-active-filters').innerText(),/Filtered results/);assert.deepEqual(errors,[]);
@@ -92,6 +94,7 @@ test("Admin desktop shows a live order alongside the queue and can open its exis
  try {
   await page.locator('.ov-work [data-id="prepare"]').click();
   await page.locator('[data-act="wh-order"]').first().waitFor();
+  assert.equal(await page.locator('#wOrderStatus').inputValue(),'');
   const second=page.locator('[data-act="wh-order"]').nth(1);
   const id=await second.getAttribute("data-id");
   await second.click();

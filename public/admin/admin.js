@@ -208,9 +208,17 @@
   function renderNav() {
     if (!S.me) return;
     const today = londonToday();
-    $("#workspaceSection").textContent = PAGE_LABELS.get(S.page);
-    $("#workspaceDate").dateTime = today;
-    $("#workspaceDate").textContent = isoShort(today);
+    const pageTitle = PAGE_LABELS.get(S.page);
+    $("#workspaceSection").textContent = pageTitle;
+    const mobileTitle = $("#mobileWorkspaceSection");
+    if (mobileTitle) {
+      mobileTitle.textContent = pageTitle;
+      mobileTitle.hidden = S.page === "overview";
+    }
+    const workspaceDate = $("#workspaceDate");
+    workspaceDate.hidden = S.page === "overview";
+    workspaceDate.dateTime = today;
+    workspaceDate.textContent = isoShort(today);
     $("#workspaceContext").hidden = false;
     const badge = (limit = Infinity) => S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > limit ? limit + "+" : S.locked}</span>` : "";
     const sideButton = ([id, title, icon]) => {
@@ -228,7 +236,7 @@
     updateNav($("#sideNav"), html`${NAV_GROUPS.map(([title, items]) => html`<div class="side-group" role="group" aria-label="${title}"><p class="side-label" aria-hidden="true">${title}</p>${items.map(sideButton)}</div>`)}`);
     const tab = TABS.some(([id]) => id === S.page) ? S.page : "more";
     updateNav($("#tabBar"), html`${TABS.map(([id, title, icon]) => html`
-      <button type="button" data-go="${id}" aria-current="${tab === id ? "page" : "false"}">
+      <button type="button" data-go="${id}" aria-current="${tab === id ? (S.page === id ? "page" : "location") : "false"}">
         ${svg(icon)}<span class="tab-label">${id === "wholesale" ? html`Whole<wbr>sale` : title}</span>${id === "more" ? badge(99) : ""}
       </button>`)}`);
     wholesale?.syncNavigation(desktopNav.matches, S.page === "wholesale");
@@ -785,13 +793,16 @@
   };
 
   VIEWS.more = async () => html`
-    ${head("More", "Team, retail preview and system")}
-    <div class="more-grid" role="group" aria-label="Admin shortcuts">
-      ${[["consumer", "bag"], ["sites", "house"], ["sickness", "heart"], ["security", "shield"], ["data", "db"]].map(([id, icon]) => html`
-        <button class="glass more-link" type="button" data-go="${id}">${svg(icon)}<span>${PAGE_LABELS.get(id)}</span>${id === "security" && S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > 99 ? "99+" : S.locked}</span>` : ""}</button>`)}
-      ${[["invoices", "Invoicing", "doc"], ["royal-mail", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]].map(([id, title, icon]) => html`
-        <button class="glass more-link" type="button" data-act="wh-tab" data-id="${id}">${svg(icon)}<span>${title}</span></button>`)}
-    </div>
+    ${head("More", "")}
+    ${NAV_GROUPS.map(([title, items], index) => html`<section class="more-section" aria-labelledby="moreGroup${index}">
+      <h2 class="label" id="moreGroup${index}">${title}</h2>
+      <div class="more-grid">
+        ${items.filter(([id]) => !TABS.some(([tab]) => tab === id)).map(([id, name, icon]) => html`
+          <button class="glass more-link" type="button" data-go="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span>${id === "security" && S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > 99 ? "99+" : S.locked}</span>` : ""}</button>`)}
+        ${title === "Work" ? [["invoices", "Invoicing", "doc"], ["royal-mail", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]].map(([id, name, icon]) => html`
+          <button class="glass more-link" type="button" data-act="wh-tab" data-id="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span></button>`) : ""}
+      </div>
+    </section>`)}
     <section class="more-section" aria-labelledby="moreStaff">
       <h2 class="label" id="moreStaff">Staff workspaces</h2>
       <div class="group glass">

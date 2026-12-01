@@ -1,5 +1,7 @@
 <!doctype html><html lang="en-GB" data-sc-staff><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><title>Strangers Coffee · Wholesale orders</title>
+<meta name="theme-color" content="#f4f3f8" media="(prefers-color-scheme: light)">
+<meta name="theme-color" content="#22212b" media="(prefers-color-scheme: dark)">
 <link rel="preload" href="/logo.svg" as="image" type="image/svg+xml" crossorigin="anonymous"><link rel="icon" type="image/png" href="/icon-192.png">
 <script src="/errors.js"></script>
 <script src="/shared/focus.js" defer></script><link rel="stylesheet" href="/theme.css"><link rel="stylesheet" href="/shared/wholesale-preparation.css">
@@ -11,25 +13,27 @@
 <link rel="stylesheet" href="/orders/orders.css"><link rel="stylesheet" href="/shared/staff-navigation.css">
 <style>html[data-orders-locked] :is(#ordersContent,#signedInInitials,#signedIn,dialog:not(#sc-session-shield)){visibility:hidden!important;pointer-events:none!important}</style>
 <link rel="stylesheet" href="/shared/workspace-theme.css">
-</head><body class="staff-app staff-wholesale"><div class="wrap staff-orders-wrap">
+</head><body class="staff-app staff-wholesale"><a class="staff-skip-link" href="#staffMain" data-staff-skip>Skip to content</a><div class="wrap staff-orders-wrap">
 <header class="top glass">
   <div class="staff-brand"><span class="brandmark" aria-hidden="true"></span><span>Strangers Wholesale</span></div>
   <nav class="staff-workspaces staff-workspaces-wide" data-staff-workspaces aria-label="Staff workspaces" hidden></nav>
   <button id="signedInInitials" class="staff-orders-initials" type="button" aria-haspopup="menu" aria-expanded="false" hidden></button>
 </header>
 <nav class="staff-workspaces staff-workspaces-dock" data-staff-workspaces aria-label="Staff workspaces" hidden></nav>
-<main>
+<main id="staffMain" tabindex="-1">
 <div id="accessStatus" role="status" class="access-status">Checking access…</div>
 <div id="ordersContent" hidden>
   <header class="heading" id="workspaceHeading">
-    <h1 id="workspaceTitle">Wholesale orders</h1>
+    <div class="workspace-heading-main">
+      <h1 id="workspaceTitle">Wholesale orders</h1>
+      <button type="button" class="btn" id="sectionNewOrder" data-new-order hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
+    </div>
     <nav id="viewTabs" class="filters view-tabs" aria-label="Wholesale sections">
       <button type="button" data-view="orders" aria-controls="ordersView" aria-pressed="true">Orders</button>
       <button type="button" data-view="dispatch" aria-controls="dispatchView" aria-pressed="false">Dispatch</button>
       <button type="button" data-view="tabs" aria-controls="tabsView" aria-pressed="false">Tabs</button>
       <button type="button" data-view="customers" aria-controls="customersView" aria-pressed="false">Customers</button>
     </nav>
-    <button type="button" class="btn" id="sectionNewOrder" data-new-order hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
   </header>
   <div id="ordersView">
     <div class="desk-toolbar glass">
@@ -39,14 +43,18 @@
           <input id="search" type="search" maxlength="120" placeholder="Search orders" aria-label="Search wholesale orders by business or reference">
         </label>
         <div class="scope-controls">
-          <select id="orderStatus" class="dispatch-scope compact-status" aria-label="Order status"></select>
-          <select id="orderDispatchScope" class="dispatch-scope" aria-label="Dispatch date">
-            <option value="all">All dates</option><option value="today">Due today</option><option value="upcoming">Upcoming</option>
-          </select>
-          <select id="orderSort" class="dispatch-scope order-sort" aria-label="Sort orders">
-            <option value="usual">Usual order</option><option value="ordered" selected>Newest orders first</option><option value="ordered-asc">Oldest orders first</option>
-          </select>
-          <button class="refresh" id="refresh" aria-label="Refresh orders" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M18 17a7 7 0 0 1-12 1l-2-3"/></svg></button>
+          <div class="scope-filters">
+            <select id="orderStatus" class="dispatch-scope compact-status" aria-label="Order status"></select>
+            <select id="orderDispatchScope" class="dispatch-scope" aria-label="Dispatch date">
+              <option value="all">All dates</option><option value="today">Due today</option><option value="upcoming">Upcoming</option>
+            </select>
+          </div>
+          <div class="scope-sort-controls">
+            <select id="orderSort" class="dispatch-scope order-sort" aria-label="Sort orders">
+              <option value="usual">Usual order</option><option value="ordered" selected>Newest orders first</option><option value="ordered-asc">Oldest orders first</option>
+            </select>
+            <button class="refresh" id="refresh" aria-label="Refresh orders" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M18 17a7 7 0 0 1-12 1l-2-3"/></svg></button>
+          </div>
         </div>
         <button type="button" class="btn" id="newOrder" data-new-order><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
       </div>

@@ -39,7 +39,21 @@ dialog.staff-account-people { width: min(400px, calc(100vw - 24px)); max-height:
 .staff-account-people header { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .staff-account-people h2 { margin: 0; font-size: 20px; }
 .staff-account-people button { border: 0; border-radius: 10px; padding: 8px 12px; min-height: 44px; font: inherit; color: var(--accent); background: var(--tint); cursor: pointer; }
-.staff-account-people-list { display: grid; gap: 5px; margin-block: 14px; }
-.staff-account-people-list button { width: 100%; text-align: start; color: var(--fg); }
+.staff-account-people-list { display: grid; gap: 6px; margin-block: 14px; }
+.staff-account-people-list button {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 2px 10px;
+  width: 100%;
+  overflow-wrap: anywhere;
+  text-align: start;
+  color: var(--fg);
+  background: var(--sunk);
+}
+.staff-account-people-list button:has(> small) { background: var(--tint); }
+.staff-account-people-list button > small { color: var(--muted); font-size: .8125rem; }
 .staff-account-people-note { color: var(--muted); }
+.staff-account-people-note button { margin-inline-start: 4px; }
 @media print { .staff-account-popover, .staff-account-people, .pp-sheet { display: none !important; } }

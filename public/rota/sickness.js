@@ -127,10 +127,10 @@ export default function createSicknessUI(c) {
       isAdmin() && people ? el("label", { class: "sick-field sick-who" }, el("span", { text: "Who is this for?" }),
         el("select", { "data-sick-focus": "person", onchange: (e) => { f.userId = e.target.value; paint(); preview(); } }, ...people.map((p) => el("option", { value: p.id, selected: p.id === f.userId, text: p.id === me().id ? `${p.name} (me)` : p.name })))) : null,
 
-      el("section", { class: "sick-step glass" }, el("h2", {}, el("span", { class: "sick-n", text: "1" }), "What happened?"),
+      el("section", { class: "sick-step glass" }, el("h2", { text: "What happened?" }),
         el("div", { class: "sick-choices" }, choice("kind", "off", "I'm off sick", "A whole day or more", "off"), choice("kind", "early", "I went home early", "Part-way through a shift", "early"))),
 
-      f.kind ? el("section", { class: "sick-step glass" }, el("h2", {}, el("span", { class: "sick-n", text: "2" }), "When?"),
+      f.kind ? el("section", { class: "sick-step glass" }, el("h2", { text: "When?" }),
         f.kind === "off"
           ? [el("div", { class: "sick-chips" },
               chip("Just today", f.from === londonToday() && f.to === londonToday(), () => { f.from = f.to = londonToday(); paint(); preview(); }),
@@ -145,17 +145,17 @@ export default function createSicknessUI(c) {
               el("label", { class: "sick-field" }, el("span", { text: "Time you left" }), el("input", { type: "time", value: f.leftAt, step: 300, onchange: (e) => { f.leftAt = e.target.value; preview(); } })))],
         el("div", { class: "sick-shift-preview", role: "status" }, shiftsCard())) : null,
 
-      f.kind ? el("section", { class: "sick-step glass" }, el("h2", {}, el("span", { class: "sick-n", text: "3" }), "What was wrong?"),
+      f.kind ? el("section", { class: "sick-step glass" }, el("h2", { text: "What was wrong?" }),
         el("div", { class: "sick-chips", role: "group", "aria-label": "What was wrong" }, ...CATEGORIES.map((cat) => chip(cat, f.category === cat, () => { f.category = cat; paint(); }))),
         el("label", { class: "sick-field" }, el("span", { text: "Tell us a little more" }),
           el("textarea", { rows: 3, maxlength: 1000, placeholder: "For example: temperature and a bad cough", oninput: (e) => { f.details = e.target.value; } }, f.details))) : null,
 
-      f.kind ? el("section", { class: "sick-step glass" }, el("h2", {}, el("span", { class: "sick-n", text: "4" }), "Three quick questions"),
+      f.kind ? el("section", { class: "sick-step glass" }, el("h2", { text: "Additional details" }),
         ...QUESTIONS.map(([k, q]) => yesNo(k, q)),
         f.vomiting ? el("p", { class: "sick-warn", text: "Food safety: don't come back to work until you've had no sickness or diarrhoea for 48 hours." }) : null,
         f.workAccident ? el("p", { class: "sick-note", text: "Please also record what happened in the Accident book in the diary." }) : null) : null,
 
-      f.kind ? el("section", { class: "sick-step glass" }, el("h2", {}, el("span", { class: "sick-n", text: "5" }), "Declaration"),
+      f.kind ? el("section", { class: "sick-step glass" }, el("h2", { text: "Declaration" }),
         el("label", { class: "sick-declare" }, el("input", { type: "checkbox", "data-sick-focus": "declaration", checked: f.declared, onchange: (e) => { f.declared = e.target.checked; } }),
           el("span", { text: `I confirm I was unfit for work because of the sickness above, and what I've said is true. Signed: ${me().name}, ${fmt(londonToday(), { day: "numeric", month: "long", year: "numeric" })}.` }))) : null,
 

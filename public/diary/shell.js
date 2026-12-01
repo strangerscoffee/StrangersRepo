@@ -123,8 +123,6 @@ function renderNav(){
   // Report sickness is a shortcut into the form for the person signed in.
   const sickUrl=String(S.rotaUrl||"/rota/").replace(/#.*$/,"")+"#sick";
   sn.append(el("div",{class:"h",text:"Shortcuts"}),el("a",{href:sickUrl},svgi(ICON.sick),el("span",{text:"Report sickness"})));
-  const fade=()=>sn.classList.toggle("more",sn.scrollHeight-sn.scrollTop-sn.clientHeight>4);
-  sn.onscroll=fade;requestAnimationFrame(fade);
   // tab bar
   const grpOf=t=>t==="records"||(navOf(t)||{}).grp==="records"?"records":t==="more"||(navOf(t)||{}).grp==="manage"||(navOf(t)||{}).grp==="admin"?"more":t;
   const cur=grpOf(S.tab);

@@ -172,8 +172,12 @@
     const before = document.activeElement;
     const key = before?.dataset.rotaFocus;
     if (!key || !root.contains(before)) return () => {};
+    const period = before.closest(".period-nav");
     return () => {
-      if (document.activeElement === document.body) root.querySelector(`[data-rota-focus="${CSS.escape(key)}"]`)?.focus({ preventScroll: true });
+      if (document.activeElement !== document.body) return;
+      const same = root.querySelector(`[data-rota-focus="${CSS.escape(key)}"]:not(:disabled)`);
+      const fallback = period && root.querySelector(".period-nav .iconbtn:not(:disabled)");
+      (same || fallback)?.focus({ preventScroll: true });
     };
   }
 
@@ -252,14 +256,13 @@
     try {
       const out = await PAGE_RENDER[page](args, () => seq === renderSeq);
       if (seq !== renderSeq) return;
-      // The way into the sickness form, at the top of My shifts and Holidays.
-      box.replaceChildren(...[page === "mine" || page === "leave" ? sicknessLink() : null, out].flat().filter(Boolean));
+      box.replaceChildren(...[out].flat().filter(Boolean));
       if (changed || animate) SC.reveal(box);
       restore();
     } catch (e) {
       if (seq !== renderSeq) return;
-      box.replaceChildren(el("div", { class: "empty", role: "alert" }, e.message || "Couldn't load this page.",
-        btn("Try again", () => render(), "btn ghost sm")));
+      box.replaceChildren(el("div", { class: "empty load-error", role: "alert" },
+        el("p", { text: e.message || "Couldn't load this page." }), btn("Try again", () => render(), "btn ghost sm")));
     } finally { if (seq === renderSeq) box.setAttribute("aria-busy", "false"); }
   }
   const rerender = () => render();
@@ -309,7 +312,7 @@
       type: "button", class: "wday" + (i === idx ? " today" : "") + (marks[i] ? " " + marks[i] : ""), "aria-pressed": String(i === idx),
       "data-rota-focus": "day:" + d,
       "aria-label": longD(d) + (marks[i] === "bad" ? ", has problems" : marks[i] === "part" ? ", has warnings" : ""), onclick: () => onpick(i),
-    }, fmt(d, { weekday: "narrow" }), el("b", { text: fmt(d, { day: "numeric" }) }), el("span", { class: "d" }))));
+    }, fmt(d, { weekday: "short" }), el("b", { text: fmt(d, { day: "numeric" }) }), el("span", { class: "d", "aria-hidden": "true" }))));
     return box;
   }
 
@@ -529,11 +532,17 @@
     const e = addDays(w, 6), sm = fmt(w, { month: "short" }) === fmt(e, { month: "short" });
     return sm ? `${fmt(w, { day: "numeric" })}–${fmt(e, { day: "numeric", month: "short" })}` : `${fmt(w, { day: "numeric", month: "short" })}–${fmt(e, { day: "numeric", month: "short" })}`;
   };
+  function periodNav(unit, date, prev, next, reset, resetLabel) {
+    const arrow = (direction, action, icon) => el("button", { type: "button", class: "iconbtn",
+      "aria-label": `${direction} ${unit}`, "data-rota-focus": `${unit}:${direction}`, disabled: !action, onclick: action }, svgi(icon));
+    return el("div", { class: "period-nav", role: "group", "aria-label": `${unit === "week" ? "Week" : "Month"} navigation` },
+      el("div", { class: "period-step" }, arrow("Previous", prev, ICON.chevL), date ? el("span", { class: "period-date", text: date }) : null, arrow("Next", next, ICON.chevR)),
+      reset ? el("button", { type: "button", class: "btn ghost period-reset", "data-rota-focus": `${unit}:reset`, onclick: reset }, resetLabel) : null);
+  }
   function weekNav(cur, set, { min, max } = {}) {
     const thisWeek = monday(londonToday());
-    return [el("button", { type: "button", class: "iconbtn", "aria-label": "Previous week", disabled: min && cur <= min, onclick: () => set(addDays(cur, -7)) }, svgi(ICON.chevL)),
-      cur === thisWeek ? el("span", { class: "wk", text: weekRange(cur) }) : el("button", { type: "button", class: "btn ghost sm wk", onclick: () => set(thisWeek), "aria-label": `Showing ${weekRange(cur)}. Back to this week` }, "This week"),
-      el("button", { type: "button", class: "iconbtn", "aria-label": "Next week", disabled: max && cur >= max, onclick: () => set(addDays(cur, 7)) }, svgi(ICON.chevR))];
+    return [periodNav("week", weekRange(cur), min && cur <= min ? null : () => set(addDays(cur, -7)),
+      max && cur >= max ? null : () => set(addDays(cur, 7)), cur === thisWeek ? null : () => set(thisWeek), "This week")];
   }
 
   /* ---------- my shifts (everyone) ---------- */
@@ -554,16 +563,15 @@
       if (!isCurrent()) return [];
       const d = await loadWeek(R.everyoneWeek || (R.everyoneWeek = monday(londonToday())), true, isCurrent);
       if (!isCurrent()) return [];
-      setHead("mine", "My shifts", `${weekLabel(d.week)} · ${d.published ? "published" : mgr() ? "draft (staff can't see it yet)" : "not published yet"}`, {
-        actions: [el("button", { type: "button", class: "iconbtn", "aria-label": "Previous week", onclick: () => { R.everyoneWeek = addDays(d.week, -7); render(); } }, svgi(ICON.chevL)),
-          el("button", { type: "button", class: "iconbtn", "aria-label": "Next week", onclick: () => { R.everyoneWeek = addDays(d.week, 7); render(); } }, svgi(ICON.chevR))],
+      setHead("mine", "My shifts", d.published ? "Published rota" : "Draft rota · visible to admins", {
+        actions: weekNav(d.week, (w) => { R.everyoneWeek = w; render(); }),
       });
-      if (!d.shifts.length) return [toggle, empty(d.published ? "No shifts this week." : "This week's rota hasn't been published yet.")];
+      if (!d.shifts.length) return [toggle, empty(d.published ? "No shifts this week." : "This week's rota hasn't been published yet."), sicknessLink()];
       if (R.pday > 6) R.pday = 0;
       const body = el("div", { class: "stack" });
       const draw = () => body.replaceChildren(...(wide.matches ? [planner.siteGrid(d, true)] : planner.phoneDay(d, true, () => draw())));
       draw();
-      return [toggle, body];
+      return [toggle, body, sicknessLink()];
     }
     const today = londonToday(), now = londonNow();
     const { wk, lo, hi, from, to } = mineDateRange(today);
@@ -611,25 +619,36 @@
     }
     left.push(el("div", { class: "label mlabel" }, el("span", { text: wk === monday(today) ? "Your week" : `Week of ${fmt(wk, { day: "numeric", month: "long" })}` }),
       el("span", { text: weekOut ? plural(inWeek.length, "shift") : "not published yet" })));
-    left.push(el("div", { class: "glass mweek", role: "list", "aria-label": "Your week" }, ...days.map((day) => {
+    const dayCards = days.map((day) => {
       const here = inWeek.filter((s) => s.day === day);
       const hol = holidayOn(day);
-      let blks;
-      if (!weekOut) blks = [el("div", { class: "blk draft", text: "Not out yet" })];
-      else if (here.length) blks = here.map((s) => {
+      const blocks = weekOut ? here.map((s) => {
         const tone = SITE_TONE[s.site] || "";
         return el("button", { type: "button", class: `blk shift tone-${tone}` + (s.overtime > 0 ? " ot" : "") + (day < today ? " past" : ""), onclick: () => shiftActions(s, coverOf(s)),
+          "data-rota-focus": "my-shift:" + s.id,
           "aria-label": `${longD(day)}: ${span(s)} at ${s.siteName}${s.job ? ", " + jobWord(s.job).toLowerCase() : ""}${s.overtime > 0 ? `, ${hrs(s.overtime)}h overtime` : ""}` },
-          el("b", { class: "tm" }, effS(s), el("br"), effE(s)), el("span", { class: "site", "data-s": s.siteName.slice(0, 1), text: s.siteName }), el("span", { class: "jobw", text: jobWord(s.job) || " " }));
-      });
-      else if (hol) blks = [el("div", { class: "blk hol", text: ({annual:"Holiday",sick:"Sick leave",unpaid:"Unpaid leave",unauthorised:"Absent"}[hol.kind]||"Time off")+(hol.fromTime?` ${hol.fromTime}–${hol.toTime}`:"") })];
-      else if (pat(day) === "off") blks = [el("div", { class: "blk off cant", text: "Can't work" })];
-      else blks = [el("div", { class: "blk off", text: "Off" })];
-      if(hol&&(!weekOut||here.length))blks.push(el("div",{class:"blk hol",text:({annual:"Holiday",sick:"Sick leave",unpaid:"Unpaid leave",unauthorised:"Absent"}[hol.kind]||"Time off")+(hol.fromTime?` ${hol.fromTime}–${hol.toTime}`:"")}));
-      return el("div", { class: "mday" + (day === today ? " today" : ""), role: "listitem" },
-        el("div", { class: "dh" }, fmt(day, { weekday: "short" }), el("b", { text: fmt(day, { day: "numeric" }) })), ...blks);
-    }), weekOut && inWeek.length ? el("div", { class: "mlegend" }, ...[...new Map(inWeek.map((s) => [s.site, s.siteName]))].map(([id, n]) => el("span", {}, el("i", { class: "tone-" + (SITE_TONE[id] || "") }), `${n[0]} ${n}`)),
-      inWeek.some((s) => s.overtime > 0) ? el("span", {}, el("i", { class: "otsw" }), "Overtime") : null) : null));
+          el("b", { class: "tm" }, effS(s), el("br"), effE(s)), el("span", { class: "site", text: s.siteName }), s.job ? el("span", { class: "jobw", text: jobWord(s.job) }) : null);
+      }) : [];
+      if (hol) {
+        const kind = { annual: "Holiday", sick: "Sick leave", unpaid: "Unpaid leave", unauthorised: "Absent" }[hol.kind] || "Time off";
+        blocks.push(el("div", { class: "blk hol", text: kind + (hol.fromTime ? ` ${hol.fromTime}–${hol.toTime}` : "") }));
+      } else if (weekOut && !blocks.length) {
+        blocks.push(el("div", { class: "blk off", text: pat(day) === "off" ? "Can't work" : "Off" }));
+      }
+      return el("div", { class: "mday" + (day === today ? " today" : ""), role: "listitem", "aria-current": day === today ? "date" : null },
+        el("div", { class: "dh" }, fmt(day, { weekday: "short" }), el("b", { text: fmt(day, { day: "numeric" }) })), ...blocks);
+    });
+    const previousStrip = $("#page .mweek-scroll");
+    const previousOffset = previousStrip?.dataset.week === wk ? previousStrip.scrollLeft : null;
+    const strip = el("div", { class: "mweek-scroll", tabindex: 0, role: "region", "aria-label": "Your weekly shifts", "data-week": wk },
+      el("div", { class: "mweek", role: "list" }, ...dayCards));
+    requestAnimationFrame(() => {
+      if (!strip.isConnected) return;
+      const todayCard = strip.querySelector(".mday.today");
+      const hiddenToday = todayCard ? todayCard.getBoundingClientRect().right + 12 - strip.getBoundingClientRect().right : 0;
+      strip.scrollLeft = previousOffset ?? Math.max(0, hiddenToday);
+    });
+    left.push(el("div", { class: "glass mweek-panel" }, el("p", { class: "mweek-hint note", text: "Scroll to see all seven days" }), strip));
     const later = upcoming.filter((s) => s.day > days[6]).slice(0, 8);
     if (later.length) {
       left.push(label("Coming up"));
@@ -643,7 +662,7 @@
     const h = wkTot ? wkTot.hours : r2(inWeek.reduce((a, s) => a + s.hours, 0));
     const ot = wkTot?.overtime || 0;
     const range = contractLabel(r);
-    right.push(label(wk === monday(today) ? "This week" : "That week"));
+    right.push(label("Weekly hours"));
     right.push(el("section", { class: "panel mhours" },
       el("div", { class: "big" }, el("b", { text: `${hrs(h)}h` }), el("span", { text: !weekOut ? `nothing published yet${range ? ` · contract ${range}h` : ""}` : range ? `of ${range}h contract${ot ? ` · ${hrs(ot)}h overtime` : r.contractMin != null && h < r.contractMin ? ` · ${hrs(r2(r.contractMin - h))}h under your minimum` : ""}` : "no contract hours set" })),
       range ? hoursBar(h, r) : null,
@@ -703,6 +722,7 @@
     const sitesText = me.primarySite ? `${siteName(me.primarySite)} (primary)${(me.sites || []).length ? ", also " + joinAnd(me.sites.map(siteName)) : ""}` : (me.sites || []).length ? joinAnd(me.sites.map(siteName)) : "Any site";
     right.push(el("section", { class: "panel mavail" }, el("div", { class: "avail" }, ...DAYS.map(chip)), el("p", { class: "note", text: `${sitesText} · set by an admin` })));
 
+    left.push(sicknessLink());
     return [toggle, el("div", { class: "mgrid" }, el("div", { class: "mcol" }, ...left), el("div", { class: "mcol" }, ...right))];
   }
 
@@ -908,26 +928,40 @@
     }
 
     const rows = el("div", { class: "list glass" });
-    const drawRows = () => rows.replaceChildren(...DAYS.map((k, i) => {
-      const v = pattern[k] ?? "any";
-      const on = v !== "off";
-      const sw = el("input", { type: "checkbox", id: "av_" + k, "data-w": "", "aria-label": `${DAY_NAMES[i]}: can work` });
-      sw.checked = on;
-      sw.onchange = () => { pattern[k] = sw.checked ? "any" : "off"; drawRows(); saveSoon(); };
-      const desc = dayText(v);
-      const row = el("div", { class: "lrow avrow" }, el("b", { class: "dn", text: fmt(addDays("2026-11-09", i), { weekday: "short" }) }),
-        on ? el("button", { type: "button", class: "tchip" + (v === "any" ? " any" : ""), "data-w": "", "aria-expanded": "false", "aria-controls": "av_times_" + k, onclick: (e) => {
-          times.hidden = !times.hidden;
-          e.currentTarget.setAttribute("aria-expanded", String(!times.hidden));
-        } }, desc) : el("span", { class: "s", text: desc }),
-        el("span", { class: "grow" }), el("label", { class: "rswitch" }, sw));
-      const fromI = el("input", { type: "time", value: typeof v === "object" ? v.from || "" : "", "aria-label": `${DAY_NAMES[i]} from` });
-      const toI = el("input", { type: "time", value: typeof v === "object" ? v.to || "" : "", "aria-label": `${DAY_NAMES[i]} until` });
-      const apply = () => { const o = {}; if (fromI.value) o.from = fromI.value; if (toI.value) o.to = toI.value; if (o.from && o.to && o.to <= o.from) { toast("Until has to be after from."); return; } pattern[k] = Object.keys(o).length ? o : "any"; drawRows(); saveSoon(); };
-      const times = el("div", { class: "avtimes", id: "av_times_" + k, hidden: true }, el("label", {}, "From ", fromI), el("label", {}, "Until ", toI),
-        ghost("Any time", () => { pattern[k] = "any"; drawRows(); saveSoon(); }, { class: "btn ghost sm" }), btn("Set", apply, "btn sm"));
-      return el("div", { class: "avwrap" }, row, times);
-    }));
+    const drawRows = () => {
+      const restore = rememberFocus(rows);
+      rows.replaceChildren(...DAYS.map((k, i) => {
+        const v = pattern[k] ?? "any";
+        const on = v !== "off";
+        const sw = el("input", { type: "checkbox", id: "av_" + k, "data-w": "", "data-rota-focus": "can-work:" + k, "aria-label": `${DAY_NAMES[i]}: can work` });
+        sw.checked = on;
+        sw.onchange = () => { pattern[k] = sw.checked ? "any" : "off"; drawRows(); saveSoon(); };
+        const desc = dayText(v);
+        const row = el("div", { class: "lrow avrow" }, el("b", { class: "dn", text: fmt(addDays("2026-11-09", i), { weekday: "short" }) }),
+          on ? el("button", { type: "button", class: "tchip" + (v === "any" ? " any" : ""), "data-w": "", "aria-label": `${DAY_NAMES[i]}: ${desc}`, "aria-expanded": "false", "aria-controls": "av_times_" + k, onclick: (e) => {
+            times.hidden = !times.hidden;
+            e.currentTarget.setAttribute("aria-expanded", String(!times.hidden));
+          } }, desc) : el("span", { class: "s", text: desc }),
+          el("span", { class: "grow" }), el("label", { class: "rswitch" }, sw));
+        const fromI = el("input", { type: "time", value: typeof v === "object" ? v.from || "" : "", "aria-label": `${DAY_NAMES[i]} from` });
+        const toI = el("input", { type: "time", value: typeof v === "object" ? v.to || "" : "", "aria-label": `${DAY_NAMES[i]} until` });
+        const setTime = (value) => {
+          pattern[k] = value;
+          drawRows();
+          rows.querySelector(`[aria-controls="av_times_${k}"]`)?.focus({ preventScroll: true });
+          saveSoon();
+        };
+        const apply = () => {
+          const from = fromI.value, to = toI.value;
+          if (from && to && to <= from) { toast("Until has to be after from."); return; }
+          setTime(from || to ? { ...(from && { from }), ...(to && { to }) } : "any");
+        };
+        const times = el("div", { class: "avtimes", id: "av_times_" + k, hidden: true }, el("label", {}, "From ", fromI), el("label", {}, "Until ", toI),
+          ghost("Any time", () => setTime("any"), { class: "btn ghost sm" }), btn("Set", apply, "btn sm"));
+        return el("div", { class: "avwrap" }, row, times);
+      }));
+      restore();
+    };
     drawRows();
 
     // A primary site (one), then other sites they can also work at. Only those, or any site if none is chosen.
@@ -1113,10 +1147,9 @@
     const w = R.hoursWeek || (R.hoursWeek = R.week);
     const r = await get("/api/rota/hours?start=" + w);
     if (!isCurrent()) return [];
-    setHead("hours", "Hours", `${weekLabel(r.week)} · all sites${r.published ? "" : " · draft"}`, {
+    setHead("hours", "Hours", `All sites${r.published ? "" : " · draft"}`, {
       back: ["More", "more"],
-      actions: [el("button", { type: "button", class: "iconbtn", "aria-label": "Previous week", onclick: () => { R.hoursWeek = addDays(r.week, -7); render(); } }, svgi(ICON.chevL)),
-        el("button", { type: "button", class: "iconbtn", "aria-label": "Next week", onclick: () => { R.hoursWeek = addDays(r.week, 7); render(); } }, svgi(ICON.chevR))],
+      actions: weekNav(r.week, (week) => { R.hoursWeek = week; render(); }),
     });
     const names = { roastery: "Roastery", cafe: "Cafe", asg: "ASG", factory: "Factory", office: "Office" };
     const stats = el("div", { class: "stat3 hstats" }, ...Object.entries(r.siteTotals).filter(([id, h]) => h || !["factory", "office"].includes(id)).map(([id, h]) => el("div", { class: "stat glass" }, el("b", { text: hrs(h) }), el("span", { text: names[id] }))));
@@ -1127,7 +1160,7 @@
         el("td", { class: "n", text: contractLabel(p) || "–" }),
         el("td", { class: "n" + (p.overtime ? " over" : p.shortOfMin ? " short" : ""), text: p.overtime ? `+${hrs(p.overtime)}` : p.shortOfMin ? `−${hrs(p.shortOfMin)}` : "–", title: p.overtime ? "Overtime" : p.shortOfMin ? "Short of their minimum" : "" })))),
       el("tfoot", {}, el("tr", {}, el("th", { scope: "row", text: "Total" }), el("td", { class: "n", text: hrs(r.total) }), el("td"), el("td", { class: "n" + (r.overtime ? " over" : ""), text: r.overtime ? `+${hrs(r.overtime)}` : "–" }))));
-    return [hoursSwitch(), stats, el("section", { class: "panel tablepanel" }, table),
+    return [hoursSwitch(), stats, el("section", { class: "panel tablepanel", tabindex: 0, "aria-label": "Weekly hours by person" }, table),
       el("p", { class: "note", text: `Paid hours on the rota (unpaid breaks taken off), including changes not yet published. Overtime (+) is anything over someone's maximum contracted hours; − is hours short of their minimum.${r.people.some((p) => p.amended) ? " * Includes shifts amended on the day." : ""}${r.openHours ? ` ${hrs(r.openHours)} hours of open shifts aren't counted.` : ""}` }),
       el("div", { class: "row" }, el("a", { class: "btn ghost", href: `/api/rota/hours?start=${r.week}&format=csv`, download: `rota-hours-${r.week}.csv` }, "Download CSV"))];
   }
@@ -1136,10 +1169,12 @@
     const m = R.hoursMonth || (R.hoursMonth = londonToday().slice(0, 7));
     const r = await get("/api/rota/hours?month=" + m);
     if (!isCurrent()) return [];
+    const month = londonToday().slice(0, 7);
+    const setMonth = (value) => { R.hoursMonth = value; render(); };
     setHead("hours", "Hours", `${monthLabel(r.month)} · all sites · for payroll`, {
       back: ["More", "more"],
-      actions: [el("button", { type: "button", class: "iconbtn", "aria-label": "Previous month", onclick: () => { R.hoursMonth = monthAdd(r.month, -1); render(); } }, svgi(ICON.chevL)),
-        el("button", { type: "button", class: "iconbtn", "aria-label": "Next month", onclick: () => { R.hoursMonth = monthAdd(r.month, 1); render(); } }, svgi(ICON.chevR))],
+      actions: [periodNav("month", null, () => setMonth(monthAdd(r.month, -1)),
+        () => setMonth(monthAdd(r.month, 1)), r.month === month ? null : () => setMonth(month), "This month")],
     });
     const names = { roastery: "Roastery", cafe: "Cafe", asg: "ASG", factory: "Factory", office: "Office" };
     const stats = el("div", { class: "stat3 hstats" }, ...Object.entries(r.siteTotals).filter(([id, h]) => h || !["factory", "office"].includes(id)).map(([id, h]) => el("div", { class: "stat glass" }, el("b", { text: hrs(h) }), el("span", { text: names[id] }))));
@@ -1165,7 +1200,7 @@
       el("span", { text: `Shifts from ${fmt(r.toCome, { weekday: "short", day: "numeric", month: "short" })} are planned, not worked yet. Amend hours on the day if anyone goes home early or stays late.` }))));
     if (r.otherDays) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" }, el("b", { text: "Time off to check" }),
       el("span", { text: "Some older time off hasn't been marked as holiday, sickness or unpaid yet. It shows as \u201cother\u201d: classify it in Holiday management before running payroll." }))));
-    return [hoursSwitch(), ...notes, stats, el("section", { class: "panel tablepanel" }, r.people.length ? table : el("p", { class: "empty", text: "No shifts or time off this month." })),
+    return [hoursSwitch(), ...notes, stats, el("section", { class: "panel tablepanel", tabindex: r.people.length ? 0 : null, "aria-label": "Monthly hours by person" }, r.people.length ? table : el("p", { class: "empty", text: "No shifts or time off this month." })),
       el("p", { class: "note", text: `Paid hours worked from ${fmt(r.from, { day: "numeric", month: "short" })} to ${fmt(r.to, { day: "numeric", month: "short" })} (unpaid breaks taken off, amended hours where shifts changed on the day). Overtime is worked out a week at a time against each person's maximum contracted hours then allocated to the dates worked. Basic and overtime hours always add up to the month's worked hours.${r.people.some((p) => p.amended) ? " * Includes shifts amended on the day." : ""}${r.openHours ? ` ${hrs(r.openHours)} hours of open shifts aren't counted.` : ""}` }),
       el("div", { class: "row hdl" },
         el("a", { class: "btn", href: `/api/rota/hours?month=${r.month}&format=csv`, download: `payroll-hours-${r.month}.csv` }, "Download payroll CSV"),
@@ -1245,8 +1280,8 @@
   }
 
   /** The card on My shifts and Holidays that opens the form. */
-  const sicknessLink = () => el("a", { href: "#sick", class: "sick-link glass" }, el("span", { class: "sick-link-ic", "aria-hidden": "true" }, svgi(ICON.sick)),
-    el("span", {}, el("b", { text: "Off sick or went home early?" }), el("span", { text: "Fill in the sickness form" })), el("span", { class: "sick-link-go", "aria-hidden": "true", text: "›" }));
+  const sicknessLink = () => el("a", { href: "#sick", class: "sick-link" }, el("span", { class: "sick-link-ic", "aria-hidden": "true" }, svgi(ICON.sick)),
+    el("span", {}, el("b", { text: "Report sickness" }), el("span", { text: "Off sick or went home early" })), el("span", { class: "sick-link-go", "aria-hidden": "true" }, svgi(ICON.chevR)));
 
   // The template's asset URLs are fingerprinted with this page. Load code and styles together,
   // and let the same route retry if a download fails while the device is offline.
@@ -1286,7 +1321,7 @@
   }
 
   const Leave = rotaFeature('leave', create => create({
-    el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday,
+    el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink,
   }));
   const Sick = rotaFeature('sickness', create => create({
     el, svgi, btn, api, get, setHead, go, toast, fmt, addDays, monday, londonToday, londonNow, isAdmin, me: () => R.auth.user,

@@ -1,27 +1,27 @@
 /* Daily Overview in the Admin theme. The queues stay scoped to the Overview. */
 #main:has(.admin-overview){width:100%;max-width:1480px}
-.admin-overview{container:overview / inline-size;display:grid;gap:16px;min-width:0}
+.admin-overview{--overview-gap:clamp(12px,1.4vw,18px);container:overview / inline-size;display:grid;gap:var(--overview-gap);min-width:0}
 .ov-heading{display:flex;justify-content:space-between;align-items:flex-end;gap:12px}
 .ov-heading h1{font-size:clamp(32px,4vw,40px);font-weight:800;line-height:1.1}
 .ov-heading p{margin-top:5px;color:var(--muted);font-size:15px}
 .ov-heading .btn{min-width:0;min-height:44px;padding:8px 18px;text-align:center;white-space:normal;flex:none}
-.ov-grid{display:grid;grid-template-columns:minmax(0,1.42fr) minmax(0,1fr);align-items:start;gap:16px;min-width:0}
-.ov-side{display:grid;gap:12px;min-width:0}
+.ov-grid{display:grid;grid-template-columns:minmax(0,1.42fr) minmax(0,1fr);align-items:start;gap:var(--overview-gap);min-width:0}
+.ov-side{display:grid;gap:var(--overview-gap);min-width:0}
 .ov-surface,.ov-metric{border-radius:20px}
 .ov-section{min-width:0;overflow:hidden}
 .ov-section>header{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:54px;padding:12px 17px;border-bottom:1px solid var(--line)}
 .ov-section>header h2{font-size:17px;letter-spacing:-.018em}
 .ov-section>header>span{font-size:12px;color:var(--muted);text-align:right}
-.ov-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;min-width:0}
+.ov-metrics{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--overview-gap);min-width:0}
 .ov-metric{display:grid;align-content:center;gap:3px;min-height:80px;min-width:0;padding:12px 16px;text-align:left;text-decoration:none;color:var(--fg);cursor:pointer}
 .ov-metric strong{font-size:24px;line-height:1.16;overflow-wrap:anywhere}
-.ov-metric span{font-size:13px;color:var(--muted);overflow-wrap:anywhere}
+.ov-metric span{font-size:14px;line-height:1.3;color:var(--muted);overflow-wrap:anywhere}
 .ov-row{display:flex;align-items:center;gap:10px;min-height:60px;width:100%;min-width:0;padding:12px 16px;border:0;background:transparent;color:var(--fg);font:inherit;text-decoration:none;text-align:left;cursor:pointer}
 .ov-today .ov-row{min-height:75px}
 .ov-row+.ov-row,.ov-alerts+.ov-row,.ov-notice+.ov-notice,.ov-notice+.ov-row,.ov-row+.ov-notice{border-top:1px solid var(--line)}
 .ov-copy{flex:1;min-width:0;overflow-wrap:anywhere}
 .ov-copy b{display:block;font-size:15px;font-weight:650;letter-spacing:-.01em;line-height:1.3}
-.ov-copy small{display:block;margin-top:3px;font-size:12px;line-height:1.38;color:var(--muted)}
+.ov-copy small{display:block;margin-top:3px;font-size:13px;line-height:1.38;color:var(--muted)}
 .ov-row-icon,.ov-count{display:grid;place-items:center;min-width:32px;height:32px;min-height:32px;flex:none;border-radius:10px;background:var(--tint);color:var(--accent)}
 .ov-row-icon.warn{background:var(--warn-bg);color:var(--warn)}
 .ov-row-icon.bad{background:var(--bad-bg);color:var(--bad)}
@@ -64,9 +64,10 @@
 .ov-site-sheet>a{justify-self:start}
 
 .ov-row:focus-visible,.ov-system>summary:focus-visible{outline-offset:calc(-1 * var(--focus-ring-width))}
+.ov-metric:focus-visible{outline-offset:2px}
 @media(hover:hover){
   .ov-row:hover,.ov-system>summary:hover{background:var(--sunk)}
-  .ov-metric:hover{border-color:color-mix(in srgb,var(--accent) 35%,var(--glass-edge))}
+  .ov-metric:hover{background:var(--sunk);border-color:color-mix(in srgb,var(--accent) 35%,var(--glass-edge))}
   .ov-row:hover .ov-arrow{color:var(--accent)}
 }
 @media(prefers-reduced-motion:no-preference){
@@ -75,7 +76,7 @@
   .ov-row:active,.ov-metric:active{background-color:var(--tint)}
 }
 @container overview (max-width:700px){
-  .ov-grid{grid-template-columns:minmax(0,1fr);gap:12px}
+  .ov-grid{grid-template-columns:minmax(0,1fr)}
   .ov-system-content{grid-template-columns:minmax(0,1fr)}
 }
 @container overview (max-width:450px){
@@ -83,15 +84,15 @@
   .ov-heading h1{font-size:31px}
   .ov-heading p{font-size:14px;line-height:1.35}
   .ov-heading .btn{max-width:50%;padding-inline:13px;font-size:13px}
-  .ov-metrics{gap:6px}
-  .ov-metric{min-height:73px;padding:9px;border-radius:17px;align-content:start}
-  .ov-metric strong{font-size:22px}
-  .ov-metric span{font-size:11px;line-height:1.3}
+  .ov-metrics{gap:8px}
+  .ov-metric{min-height:80px;padding:10px 9px;align-content:start}
+  .ov-metric strong{font-size:23px}
+  .ov-metric span{font-size:13px}
   .ov-section>header{padding-inline:14px}
   .ov-row{padding:10px 11px;gap:8px}
   .ov-today .ov-row{min-height:69px}
   .ov-copy b{font-size:14px}
-  .ov-copy small{font-size:11.5px}
+  .ov-copy small{font-size:12.5px}
   .ov-today .ov-row>.ov-arrow{display:none}
   .ov-pill{padding:3px 7px;font-size:11px;max-width:90px}
   .ov-value{font-size:13px}
@@ -102,6 +103,11 @@
   .ov-background-notices .end{justify-content:flex-start;flex-wrap:wrap;gap:8px}
 }
 @container overview (max-width:315px){
+  .ov-heading{align-items:start;flex-direction:column;gap:9px}
+  .ov-heading .btn{max-width:100%}
+  .ov-metrics{grid-template-columns:minmax(0,1fr);gap:6px}
+  .ov-metric{grid-template-columns:minmax(2.25rem,auto) minmax(0,1fr);align-items:center;justify-content:start;gap:10px;min-height:46px;padding:8px 12px}
+  .ov-metric strong{font-size:20px}
   .ov-row-icon,.ov-count{min-width:28px;height:28px;min-height:28px}
   .ov-dismiss{padding-inline-end:7px}
   .ov-dismiss .btn{width:44px}
