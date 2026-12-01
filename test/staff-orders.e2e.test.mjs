@@ -164,7 +164,7 @@ test('an older authorized response cannot restore orders after access is revoked
 function addFirstQueueOrder(){
  const id='WS-'+crypto.randomUUID().replaceAll('-','').toUpperCase();
  srv.sql(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
-   SELECT kind,'${id}',json_set(data,'$.business','First order for the preparation queue'),1,updated_at+100000
+   SELECT kind,'${id}',json_set(data,'$.business','First order for the preparation queue','$.createdAt',coalesce(json_extract(data,'$.createdAt'),0)+100000),1,updated_at+100000
    FROM wholesale_preview WHERE kind='order' AND id='${sourceOrder.id}'`);
  return {id,remove:()=>srv.sql(`DELETE FROM wholesale_preview WHERE kind='order' AND id='${id}'`)};
 }
