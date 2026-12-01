@@ -6,6 +6,8 @@ import { royalMailCustodyJoin, royalMailDeliveredFields, royalMailParcelEvidence
 import { currentRoyalMailConsignment, shipmentOrderJoin } from "../royalMailShipmentOrder";
 import { royalMailOrderChanged } from "../wholesaleRoyalMail";
 import { eligibleRoyalMailParcel, monitoredRoyalMailOrders, publicTrackingNumberSql } from "./deliveryAttention";
+import { publicTrackingSchedule } from "./publicTrackingMonitor";
+import { publicTrackingEnabled } from "./royalMailDispatchView";
 
 const windowMs = 90 * 86_400_000;
 const orderId = /^WS-[A-F0-9]{32}$/;
@@ -18,7 +20,8 @@ function selection(index = "") {
   return `SELECT s.order_id shipment_id,s.operation,s.provider_id,s.tracking_number,s.label_downloaded_at,
   s.shipping_fingerprint,s.order_version,o.id order_id,o.version,o.data order_data,
   json_array_length(p.weights) box_count,json_extract(p.contents,'$.basis') packing_basis,
-  c.last_result,c.unavailable_reason,c.failure_source,${royalMailDeliveredFields("s","c")}
+  c.last_result,c.unavailable_reason,c.failure_source,c.next_at,c.return_delivered_at,
+  CASE WHEN c.lease IS NOT NULL THEN c.lease_until END lease_until,${royalMailDeliveredFields("s","c")}
   FROM wholesale_royal_mail_shipments s ${index} ${shipmentOrderJoin}
   LEFT JOIN wholesale_royal_mail_public_tracking c ON ${royalMailCustodyJoin("s","c")}
   WHERE ${eligible}`;
@@ -28,9 +31,29 @@ interface Row extends RoyalMailDeliveryEvidence {
   shipment_id:string; operation:string; provider_id:number; tracking_number:string; label_downloaded_at:number;
   shipping_fingerprint:string|null; order_version:number; order_id:string; version:number; order_data:string;
   box_count:number|null; packing_basis:string|null; last_result:string|null; unavailable_reason:string|null; failure_source:string|null;
+  next_at:number|null; return_delivered_at:number|null; lease_until:number|null;
 }
 interface Context { account:string; version:number; now:number; }
 const bounds = (ctx: Context) => [ctx.account,ctx.now-windowMs,ctx.now,ctx.version] as const;
+interface MonitorState { enabled:boolean; pauseUntil:number|null; pauseReason:string|null; }
+const disabledMonitor: MonitorState = {enabled:false,pauseUntil:null,pauseReason:null};
+
+async function monitorState(env:Env,now:number): Promise<MonitorState> {
+  if (!publicTrackingEnabled(env)) return disabledMonitor;
+  const {interval} = publicTrackingSchedule(env);
+  const nextSlot = Math.floor(now / interval) * interval + interval;
+  // The worker also writes pause_until to reserve the next cron slot, sometimes with an old reason.
+  const pause = await env.DB.prepare(`SELECT pause_until,pause_reason FROM wholesale_royal_mail_public_monitor
+    WHERE id=1 AND pause_until>? AND nullif(trim(pause_reason),'') IS NOT NULL`)
+    .bind(nextSlot).first<{pause_until:number;pause_reason:string}>();
+  return {enabled:true,pauseUntil:pause?.pause_until ?? null,pauseReason:pause?.pause_reason ?? null};
+}
+
+function earliestCheck(row:Row,monitor:MonitorState) {
+  if (!monitor.enabled || !row.next_at || row.public_status === "delivered" || row.return_delivered_at !== null) return null;
+  const until = Math.max(row.next_at, row.lease_until ?? 0, monitor.pauseUntil ?? 0);
+  return until <= row.label_downloaded_at + windowMs ? until : null;
+}
 
 async function digest(parts:(string|number)[]) {
   const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(parts)));
@@ -47,11 +70,13 @@ async function validated(row:Row,ctx: Context) {
   const observedAt = checkedAt !== null && observed !== null && observed >= labelAt && observed <= checkedAt && row.public_status ? observed : null;
   const evidence = royalMailParcelEvidence(row,ctx.now);
   const returnedAt = evidence?.stage === "returned" && evidence.at <= ctx.now && (evidence.source === "booking" || observedAt !== null) ? evidence.at : null;
+  const failedCheck = checkedAt !== null && row.last_result !== "observed";
   return {bookingToken,shipmentId:row.shipment_id,orderId:row.order_id,customerName:order.business || order.customerSnapshot?.business || "",
     trackingNumber:row.tracking_number,boxNumber:row.box_count ? Number(row.shipment_id.slice(37)) : null,boxCount:row.box_count ?? 1,
     labelledAt:labelAt,checkedAt,observedAt,status:observedAt !== null ? row.public_status : null,returnedAt,
     lastResult:checkedAt === null ? null : row.last_result,
-    failureReason:checkedAt === null || row.last_result === "observed" ? null : row.unavailable_reason ?? row.failure_source};
+    failureReason:failedCheck ? row.unavailable_reason ?? row.failure_source : null,
+    failureSource:failedCheck ? row.failure_source : null};
 }
 
 function pageSize(params:URLSearchParams,defaultValue:number) {
@@ -96,7 +121,7 @@ export async function listTrackedParcels(req:Request,env:Env,now=Date.now()) {
   const {booking} = await loadRoyalMailConnections(env,policy);
   if (!booking.key) {
     if (params.has("shipmentId")) throw identityChanged();
-    return json({parcels:[],nextCursor:null,connected:false});
+    return json({parcels:[],nextCursor:null,connected:false,monitor:disabledMonitor});
   }
   const ctx = {account:await bookingConnection(booking.key),version:policy.version,now};
   if (params.has("shipmentId")) return history(params,env,ctx,params.get("shipmentId") || "");
@@ -108,13 +133,14 @@ export async function listTrackedParcels(req:Request,env:Env,now=Date.now()) {
   const scope = (await digest(["list",ctx.account,search])).slice(0,20);
   const cursor = params.get("cursor"), match = cursor === null ? null : /^(\d{1,16}):([^:]+):([a-f0-9]{20})$/.exec(cursor);
   if (cursor !== null && (!match || !physicalId.test(match[2]) || match[3] !== scope)) throw invalid("Reload the parcel list before loading more.");
+  const monitor = await monitorState(env,now);
   let after = match ? {at:timestamp(match[1]),id:match[2]} : null;
   const searchSql = orderSearch ? " AND substr(s.order_id,1,35)=?" : search ? " AND s.tracking_number=?" : "";
   const searchArgs = search ? [search] : [];
   // On D1 the date sort can otherwise win over an exact tracking / order lookup.
   const source = selection("INDEXED BY " + (orderSearch ? "wholesale_royal_mail_scan_parent" : search ?
     "wholesale_royal_mail_tracking_number" : "wholesale_royal_mail_tracked_parcels"));
-  const parcels: NonNullable<Awaited<ReturnType<typeof validated>>>[] = [];
+  const parcels: (NonNullable<Awaited<ReturnType<typeof validated>>> & {nextCheckAt:number|null})[] = [];
   const batchSize = Math.max(limit+1,24);
   const pageCursor = () => after && after.at + ":" + after.id + ":" + scope;
   // Bound each request even if many old fingerprints no longer match the customer's active order.
@@ -124,11 +150,11 @@ export async function listTrackedParcels(req:Request,env:Env,now=Date.now()) {
     const {results} = await env.DB.prepare(sql).bind(...bounds(ctx),...searchArgs,...(after ? [after.at,after.id] : []),batchSize).all<Row>();
     for (const row of results) {
       const parcel = await validated(row,ctx);
-      if (parcel && parcels.length === limit) return json({connected:true,parcels,nextCursor:pageCursor()});
+      if (parcel && parcels.length === limit) return json({connected:true,parcels,nextCursor:pageCursor(),monitor});
       after = {at:row.label_downloaded_at,id:row.shipment_id};
-      if (parcel) parcels.push(parcel);
+      if (parcel) parcels.push({...parcel,nextCheckAt:earliestCheck(row,monitor)});
     }
-    if (results.length < batchSize) return json({connected:true,parcels,nextCursor:null});
+    if (results.length < batchSize) return json({connected:true,parcels,nextCursor:null,monitor});
   }
-  return json({connected:true,parcels,nextCursor:pageCursor()});
+  return json({connected:true,parcels,nextCursor:pageCursor(),monitor});
 }

@@ -8,6 +8,11 @@
 .rt-search label {font-size:.85rem; font-weight:650}
 .rt-search-actions input {min-width:0; flex:1; width:100%; min-height:44px; appearance:none; background:var(--sunk); border:1px solid var(--line); border-radius:12px; padding:8px 12px; color:var(--fg); font:inherit}
 .rt-toolbar .btn,.rt-history .btn {min-height:44px}
+.rt-monitor {padding:11px 14px; border:1px solid var(--line); border-radius:12px; background:var(--sunk); font-size:.9rem; line-height:1.45}
+.rt-monitor[data-tone="warn"] {background:var(--warn-bg); border-color:color-mix(in srgb,var(--warn) 25%,transparent)}
+.rt-monitor[data-tone="warn"] strong {color:var(--warn)}
+.rt-monitor p {margin:3px 0 0}
+.rt-monitor time {font-weight:650; font-variant-numeric:tabular-nums}
 .rt-message {min-height:22px}
 .rt-feedback {color:var(--muted); font-size:.9rem}
 .rt-parcels,.rt-checks {display:grid; gap:10px; list-style:none; padding:0; margin:0}
