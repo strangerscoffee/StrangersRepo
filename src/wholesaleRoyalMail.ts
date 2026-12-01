@@ -224,9 +224,9 @@ export async function requireStaffLabelEligibility(env: Env, order: ShippingOrde
 // `manual`: an admin confirming by hand that a Royal Mail parcel has gone (Admin → "Mark dispatched without a scan",
 // the owner's request, 30 Nov 2026) when tracking scans can't confirm it. Every booking check still applies; only the
 // wait for Royal Mail's first scan is skipped.
-export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, link: string, staff = false, fromQueue = false, carrierScan = false, manual = false): Promise<HandoverResult> {
+export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, link: string, staff = false, fromQueue = false, carrierScan = false, manual = false, syncBoxes = true): Promise<HandoverResult> {
   const plan = await readRoyalMailBoxPlan(env, order.id);
-  if (plan) return resolveBoxHandover(env, order, plan, staff || fromQueue, link, carrierScan, manual);
+  if (plan) return resolveBoxHandover(env, order, plan, staff || fromQueue, link, carrierScan, manual, syncBoxes);
   const row = await getShipment(env, order.id);
   const royalMailLink = isRoyalMailLink(link);
   if (fromQueue && (!row?.label_downloaded_at || !row.provider_id || (link && !royalMailLink))) throw handoverReview();
@@ -265,7 +265,7 @@ export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, l
   return { trackingUrl: canonical || "", guard: combine(guard), destination, staffRoyalMail };
 }
 
-async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMailBoxPlan, staffRoyalMail: boolean, link: string, carrierScan: boolean, manual = false) {
+async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMailBoxPlan, staffRoyalMail: boolean, link: string, carrierScan: boolean, manual: boolean, syncBoxes: boolean) {
   if (!canUseShipment(order)) throw handoverReview();
   const amended = plan.fingerprint !== await shippingFingerprint(order) || plan.packed?.basis !== packingBasis(order);
   if (amended && !staffRoyalMail && link && !isRoyalMailLink(link)) {
@@ -282,7 +282,7 @@ async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMai
   }
   if (amended || link) throw handoverReview();
   if (staffRoyalMail) await requireStaffLabelEligibility(env, order);
-  await syncConsignment(env, order.id);
+  if (syncBoxes) await syncConsignment(env, order.id);
   const shipments = await boxShipments(env, order.id);
   const boxes = royalMailBoxes(order.id, plan);
   const evidence = boxes.map(box => {

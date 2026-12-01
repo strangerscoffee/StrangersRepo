@@ -67,6 +67,10 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
     const backgroundNotices = d.attention.filter(notice => !notice.dismiss?.startsWith("closed:") &&
       (notice.dismiss || notice.icon === "user" || notice.icon === "lock" || notice.action.go === "sites"));
     const due = [
+      x.orders.staffHandovers > 0 && {
+        title: "Review staff handover", detail: `Wholesale · ${count(x.orders.staffHandovers, "order")} handed over by staff`,
+        total: x.orders.staffHandovers, status: "Review", tone: "acc", action: wholesale("staff-handovers"), id: "ov-staff-handovers",
+      },
       x.orders.prepareToday > 0 && {
         title: "Prepare orders scheduled today", detail: "Wholesale · Due to dispatch today",
         total: x.orders.prepareToday, status: "Today", tone: "acc", action: wholesale("due-prepare"),

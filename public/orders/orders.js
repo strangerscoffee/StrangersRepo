@@ -60,8 +60,9 @@
  const NEXT={New:['Preparing','Mark preparing'],Preparing:['Ready','Mark ready'],Ready:['Dispatched','Mark dispatched']};
  let rows=[],cursor=null,total=0,status='open',selected=null,sequence=0,timer=null,searchTimer=null,customerTimer=null,started=false;
  let view='orders',baseView='orders',pendingViewRoute=false,staffAccount=null,workspaceAccess=false,customers=[],customersMore=false,customerRequest=0,picking=false,busy=new Set(),editing=false;
- let ordersKey='',detailAction=0,queueGeneration=0,queueReads=0,queueStage='all';
+ let ordersKey='',detailAction=0,dispatchGeneration=0,queueReads=0,queueStage='all';
  let dispatchQueue=null,queueAction=0;
+ let dispatchMode='single',collectionHandover=null,settleCollection=null,collectionReads=0;
  let packing,ticks;
  const findOrder=id=>rows.find(row=>row.id===id)||(heldOrder?.id===id?heldOrder:null);
  let tabs={open:[],cleared:[],threshold:6000},tabSelected=null,tabConfirm=false;
@@ -98,10 +99,10 @@
   controls[event.shiftKey?controls.length-1:0].focus();
  });
  function lock(clear=false){
-  detailAction++;unmountQueue(!clear);shippingPanel?.stopWatching();
+  detailAction++;unmountDispatch(!clear);shippingPanel?.stopWatching();
   accountOpening++;window.SCOrdersAccount?.clear();
   document.documentElement.setAttribute('data-orders-locked','');closeDialogs();
-  if(clear){sequence++;rows=[];customers=[];customerRequest++;tabs={open:[],cleared:[],threshold:6000};tabSelected=null;$('tabList').replaceChildren();$('clearedList').replaceChildren();$('tabDetail').replaceChildren();selected=null;cursor=null;picked.clear();picking=false;editing=false;batch=null;
+  if(clear){displayDispatchMode('single');sequence++;rows=[];customers=[];customerRequest++;tabs={open:[],cleared:[],threshold:6000};tabSelected=null;$('tabList').replaceChildren();$('clearedList').replaceChildren();$('tabDetail').replaceChildren();selected=null;cursor=null;picked.clear();picking=false;editing=false;batch=null;
    activeOrder=heldOrder=null;mobilePacking=false;deskTotals=null;totalsSequence++;packProblems.clear();shippingSummaries.clear();labelRequests.clear();dispatchReview=null;shippingReview=null;
    for(const id of ['orderList','orderDetail','orderEdit','orderDialogAction','mobilePacking','packingDesk','deskBagTotals','deskDispatchBody','shippingBody','shippingPrimary','customerList','customerDetail','customerActions','customerCount','tabCount','totalsBody','newOrderForm','newOrderFoot'])$(id).replaceChildren();draft=null;
    for(const trigger of accountTriggers){trigger.textContent='';trigger.removeAttribute('aria-label');trigger.hidden=true;}
@@ -557,11 +558,12 @@
   if(!started||!workspaceAccess||document.documentElement.hasAttribute('data-orders-locked'))return;
   if(editing&&$('orderDialog').open&&!window.confirm('Discard the unsaved order changes and return to the dispatch queue?'))return;
   for(const dialog of [$('shippingDialog'),$('orderDialog')])if(dialog.open)dialog.close('to-prepare');
+  chooseDispatchMode('single',{fetchData:false});
   showView('dispatch',{url:true,fetchData:false});
   if(dispatchQueue)dispatchQueue.selectStage('work');
   else await showQueue('work');
-  if(view!=='dispatch'||!started)return;
-  const heading=$('dispatchView').querySelector('h2');
+  if(view!=='dispatch'||dispatchMode!=='single'||!started)return;
+  const heading=$('staffDispatchSingle').querySelector('h2');
   if(heading){heading.tabIndex=-1;heading.focus();}
  }
  function writeShippingSummary(card,row,result){
@@ -1073,7 +1075,8 @@
  const PACK={quarter:{label:'250 g',grams:250},kilo:{label:'1 kg',grams:1000}};
  async function staffJson(method,path,body,{signal}={}){
   const response=await fetch('/api/staff-orders/'+path,{method,signal,cache:'no-store',headers:{'content-type':'application/json'},...(body?{body:JSON.stringify(body)}:{})});
-  const data=await response.json().catch(()=>({}));
+  const data=method==='HEAD'?{}:await response.json().catch(()=>({}));
+  if(signal?.aborted)throw new DOMException('Request aborted.','AbortError');
   if(response.status===403&&data.code!=='account_on_hold'){lock(true);message('You no longer have access to wholesale orders.',{denied:true});throw Object.assign(new Error('No access.'),{quiet:true});}
   if(!response.ok)throw Object.assign(new Error(data.message||'That could not be done. Check your connection and try again.'),{code:data.code,status:response.status});
   return data;
@@ -1277,15 +1280,38 @@
  function saveNavigation(){
   SCStaffNavigation.save('orders',orderingIdentity,{view,status,dispatch:$('orderDispatchScope').value,sort:$('orderSort').value});
  }
- function unmountQueue(remember=false){
+ function unmountDispatch(remember=false){
   queueStage=remember?(dispatchQueue?.stage??queueStage):'all';
-  queueAction++;queueGeneration++;
+  queueAction++;dispatchGeneration++;
   dispatchQueue?.destroy();
   dispatchQueue=null;
+  settleCollection?.(false);
+  settleCollection=null;
+  collectionHandover?.destroy();
+  collectionHandover=null;
+  $('staffDispatchSingle').replaceChildren();
+  $('staffDispatchCollection').replaceChildren();
+ }
+ function displayDispatchMode(mode){
+  dispatchMode=mode;
+  $('staffDispatchSingle').hidden=mode!=='single';
+  $('staffDispatchCollection').hidden=mode!=='collection';
+  for(const button of $('dispatchModes').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.dispatchMode===mode));
+ }
+ function chooseDispatchMode(mode,{fetchData=true}={}){
+  if(dispatchMode===mode)return;
+  unmountDispatch(true);
+  displayDispatchMode(mode);
+  if(fetchData)void load();
+ }
+ function currentDispatch(mode){
+  const generation=dispatchGeneration,owner=orderingIdentity;
+  return ()=>started&&view==='dispatch'&&dispatchMode===mode&&generation===dispatchGeneration&&owner===orderingIdentity;
  }
  async function openQueueParcel(item){
   const owner=orderingIdentity,request=++queueAction;
-  const current=()=>request===queueAction&&owner===orderingIdentity&&started&&view==='dispatch'&&!document.documentElement.hasAttribute('data-orders-locked');
+  const current=()=>request===queueAction&&owner===orderingIdentity&&started&&view==='dispatch'&&dispatchMode==='single'&&!document.documentElement.hasAttribute('data-orders-locked');
+  if(!current())return;
   let row=findOrder(item.id);
   if(!Array.isArray(row?.lines)||row.version!==item.version||packProblems.has(item.id)){
    const lookup=await staffJson('GET','orders/'+encodeURIComponent(item.id));
@@ -1314,8 +1340,7 @@
   $('accessStatus').hidden=true;$('ordersContent').hidden=false;document.documentElement.removeAttribute('data-orders-locked');
  }
  async function showQueue(initialStage=queueStage){
-  const current=queueGeneration,owner=orderingIdentity;
-  const active=()=>started&&view==='dispatch'&&current===queueGeneration&&owner===orderingIdentity;
+  const active=currentDispatch('single'),host=$('staffDispatchSingle');
   if(!active())return false;
   if(dispatchQueue){const before=queueReads;await dispatchQueue.refresh();return active()&&queueReads>before;}
   try{await ensureAssets('dispatch');}
@@ -1323,13 +1348,13 @@
    if(!active())return false;
    const retry=()=>showQueue(initialStage);
    if($('ordersContent').hidden||document.documentElement.hasAttribute('data-orders-locked'))message('Dispatch could not be loaded. Try again.',{retry:true});
-   else $('dispatchView').replaceChildren(el('p',{},'Dispatch could not be loaded.'),el('button',{type:'button',class:'btn soft',onclick:retry},'Retry dispatch'));
+   else host.replaceChildren(el('p',{},'Dispatch could not be loaded.'),el('button',{type:'button',class:'btn soft',onclick:retry},'Retry dispatch'));
    return false;
   }
   if(!active()||dispatchQueue)return false;
   let finish;
   const first=new Promise(resolve=>{finish=resolve;});
-  dispatchQueue=SCDispatchQueue.mount($('dispatchView'),{
+  dispatchQueue=SCDispatchQueue.mount(host,{
    initialStage,
    load:async params=>{
     try{
@@ -1348,12 +1373,66 @@
   });
   return first;
  }
+ async function showCollection(){
+  const active=currentDispatch('collection'),host=$('staffDispatchCollection');
+  if(!active())return false;
+  if(collectionHandover){
+   // Keep the workspace permission check running without disturbing a selection or paged list.
+   const before=collectionReads;
+   await collectionHandover.refresh({quiet:true});
+   return active()&&collectionReads>before;
+  }
+  host.replaceChildren(SC.skeleton({label:'Loading daily collection…',rows:2}));
+  try{await ensureAssets('handover');}
+  catch{
+   if(!active())return false;
+   if(document.documentElement.hasAttribute('data-orders-locked'))message('Daily collection could not be loaded. Try again.',{retry:true});
+   else host.replaceChildren(el('p',{},'Daily collection could not be loaded.'),el('button',{type:'button',class:'btn soft',onclick:()=>showCollection()},'Retry daily collection'));
+   return false;
+  }
+  if(!active()||collectionHandover)return false;
+  const first=new Promise(resolve=>{settleCollection=resolve;});
+  const finish=ready=>{
+   if(!active())return;
+   settleCollection?.(ready);
+   settleCollection=null;
+  };
+  host.replaceChildren();
+  collectionHandover=SCCollectionHandover.mount(host,{
+   role:'staff',
+   checkAccess:async signal=>{
+    if(!active())return;
+    await staffJson('HEAD','handover',null,{signal});
+    if(active())collectionReads++;
+   },
+   load:async (params,signal)=>{
+    try{
+     if(!active())return;
+     const query=params.toString();
+     const result=await staffJson('GET',query?'handover?'+query:'handover',null,{signal});
+     if(!Array.isArray(result?.orders))throw new Error('Daily collection could not be verified.');
+     if(active()){collectionReads++;revealWorkspace();finish(true);}
+     return result;
+    }catch(error){
+     if(signal?.aborted)throw error;
+     finish(false);
+     if(active()&&!error.quiet&&document.documentElement.hasAttribute('data-orders-locked'))message('Daily collection could not be verified. Reconnect, then try again.',{retry:true});
+     throw error;
+    }
+   },
+   submit:(body,signal)=>{
+    if(!active()||document.documentElement.hasAttribute('data-orders-locked'))throw new Error('Reopen daily collection before sending orders.');
+    return staffJson('POST','handover',body,{signal});
+   },
+  });
+  return first;
+ }
  function refreshQueueAfterDetail(){
   if(view==='dispatch'&&dispatchQueue&&started&&!dialogs.some(dialog=>dialog.open)&&!document.documentElement.hasAttribute('data-orders-locked'))void dispatchQueue.refresh();
  }
  function showView(next,{url=false,fetchData=true,animate=true}={}){
   const changed=view!==next;
-  if(changed){detailAction++;sequence++;if(view==='dispatch')unmountQueue();closeDialogs();}
+  if(changed){detailAction++;sequence++;if(view==='dispatch')unmountDispatch();closeDialogs();}
   view=next;$('ordersView').hidden=view!=='orders';$('customersView').hidden=view!=='customers';$('tabsView').hidden=view!=='tabs';$('dispatchView').hidden=view!=='dispatch';
   for(const button of $('viewTabs').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.view===view));
   $('sectionNewOrder').hidden=view==='orders'||view==='dispatch';
@@ -1406,7 +1485,7 @@
   }
   if(view!=='orders'){
    if(!await SC.ensureSession({force:reverify})||current!==sequence)return false;
-   const loaded=view==='dispatch'?await showQueue():view==='tabs'?await loadTabs():await loadCustomers();
+   const loaded=view==='dispatch'?await (dispatchMode==='collection'?showCollection():showQueue()):view==='tabs'?await loadTabs():await loadCustomers();
    if(current!==sequence)return false;
    if(loaded){revealWorkspace();if(pendingViewRoute)followViewRoute();}
    else if(view!=='dispatch'&&document.documentElement.hasAttribute('data-orders-locked')){lock(true);message('Access could not be verified. Reconnect, then try again.',{retry:true});}
@@ -1476,6 +1555,9 @@
  for(const button of $('viewTabs').querySelectorAll('button')){
   button.onclick=()=>showView(button.dataset.view,{url:true});
   if(button.dataset.view==='dispatch')for(const event of ['pointerdown','focus'])button.addEventListener(event,warmDispatch);
+ }
+ for(const button of $('dispatchModes').querySelectorAll('button')){
+  button.onclick=()=>chooseDispatchMode(button.dataset.dispatchMode);
  }
  addEventListener('hashchange',followViewRoute);
  $('closeOrder').onclick=()=>$('orderDialog').close();

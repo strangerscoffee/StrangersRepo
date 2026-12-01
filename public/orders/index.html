@@ -7,6 +7,7 @@
 <template data-orders-assets="packing"><link rel="stylesheet" href="/shared/wholesale-packing.css"><script src="/shared/wholesale-packing.js" data-export="SCWholesalePacking"></script></template>
 <template data-orders-assets="shipping"><link rel="stylesheet" href="/shared/wholesale-boxes.css"><script src="/shared/wholesale-boxes.js" data-export="SCWholesaleBoxes"></script><script src="/orders/shipping.js" data-export="SCStaffShipping"></script></template>
 <template data-orders-assets="dispatch"><link rel="stylesheet" href="/shared/dispatch-queue.css"><script src="/shared/dispatch-queue.js" data-export="SCDispatchQueue"></script></template>
+<template data-orders-assets="handover"><link rel="stylesheet" href="/shared/collection-handover.css"><script src="/shared/collection-handover.js" data-export="SCCollectionHandover"></script></template>
 <link rel="stylesheet" href="/orders/orders.css"><link rel="stylesheet" href="/shared/staff-navigation.css">
 <style>html[data-orders-locked] :is(#ordersContent,#signedInInitials,#signedIn,dialog:not(#sc-session-shield)){visibility:hidden!important;pointer-events:none!important}</style>
 </head><body class="staff-app staff-wholesale"><div class="wrap staff-orders-wrap">
@@ -64,7 +65,14 @@
       <section id="deskBagTotals" class="work-panel glass" aria-label="Bag totals"></section>
     </div>
   </div>
-  <div id="dispatchView" hidden></div>
+  <div id="dispatchView" hidden>
+    <div id="dispatchModes" class="filters staff-dispatch-modes" role="group" aria-label="Dispatch workflow">
+      <button type="button" data-dispatch-mode="single" aria-controls="staffDispatchSingle" aria-pressed="true">Single order</button>
+      <button type="button" data-dispatch-mode="collection" aria-controls="staffDispatchCollection" aria-pressed="false">Daily collection</button>
+    </div>
+    <div id="staffDispatchSingle"></div>
+    <div id="staffDispatchCollection" hidden></div>
+  </div>
   <div id="tabsView" hidden>
     <div class="tabs-workspace">
       <section class="work-panel glass" aria-labelledby="openTabsTitle">

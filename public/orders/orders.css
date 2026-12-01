@@ -104,6 +104,8 @@ a { color: var(--accent); text-decoration: none; }
 .filters button:focus-visible { outline-offset: -2px; }
 .view-tabs { min-width: 290px; margin-left: auto; border-radius: 16px; padding: 4px; }
 .view-tabs button { flex: 1; min-height: 44px; border-radius: 12px; padding-inline: 12px; font-size: 14px; }
+.staff-dispatch-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); width: min(100%, 24rem); border-radius: 16px; padding: 4px; margin-bottom: 12px; }
+.staff-dispatch-modes button { min-height: 44px; border-radius: 12px; font-size: 14px; padding-inline: 8px; white-space: normal; }
 .order-list { border-radius: var(--r-lg); }
 .order-row {
   width: 100%;
@@ -168,6 +170,7 @@ dialog::backdrop { background: #0007; -webkit-backdrop-filter: blur(8px); backdr
 .tracking { display: inline-flex; align-items: center; gap: 7px; margin-top: 15px; font-size: 14px; font-weight: 650; }
 .packing-total { font-size: 13px; color: var(--muted); text-align: right; margin-top: 12px; }
 @media (max-width: 690px) {
+  .staff-dispatch-modes { width: 100%; margin-bottom: 10px; }
   .row-end { gap: 6px; }
   .footer { font-size: 11px; }
   dialog { --dialog-gap: 24px; width: calc(100vw - 16px); }
@@ -502,8 +505,8 @@ button.cleared-row:hover{background:var(--sunk)}
   .view-tabs button { padding-inline: 4px; }
 }
 @media (prefers-reduced-motion: no-preference) {
-  .view-tabs button { transition: background-color var(--motion-content), color var(--motion-content), scale var(--motion-press) var(--motion-spring); }
-  .view-tabs button:active { scale: .97; }
+  :is(.view-tabs,.staff-dispatch-modes) button { transition: background-color var(--motion-content), color var(--motion-content), scale var(--motion-press) var(--motion-spring); }
+  :is(.view-tabs,.staff-dispatch-modes) button:active { scale: .97; }
 }
 
 /* The fulfilment card pairs the current task with its position in the delivery journey. */

@@ -1,0 +1,245 @@
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { build } from "esbuild";
+import { Miniflare } from "miniflare";
+import { ROOT, SETUP_CODE } from "./harness.mjs";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const bookingKey = "fixture-handover-click-drop";
+const collected = { id: "WS-" + "1".repeat(32), name: "Alder Yard Café", tracking: ["PK741526314GB", "PK741526328GB"] };
+const remaining = { id: "WS-" + "2".repeat(32), name: "North Quay Kitchen", tracking: ["PK741520915GB"] };
+const staffHandover = "/api/staff-orders/handover";
+const adminHandover = "/api/admin/wholesale/handover";
+
+async function fixture(t) {
+  const worker = await build({
+    stdin: { resolveDir: ROOT, contents: `
+      import site from "./src/index.ts";
+      export { LiveHub } from "./src/index.ts";
+      export default { fetch(request, env, ctx) {
+        return site.fetch(request, { ...env, ROYAL_MAIL_BROWSER: {
+          quickAction() { throw Error("A saved collection must not query carrier tracking"); }
+        } }, ctx);
+      } };
+    ` },
+    bundle: true, write: false, format: "esm", platform: "browser", external: ["cloudflare:*"],
+  });
+  const name = "collection-handover";
+  const variable = value => ({ type: "text", value });
+  const outbound = [];
+  const runtime = new Miniflare({ host: "127.0.0.1", port: 0, cf: false, telemetry: { enabled: false }, workers: [{
+    config: {
+      name, compatibilityDate: "2026-10-01",
+      manifest: { modulesRoot: ROOT, mainModule: "worker.mjs", modules: { "worker.mjs": { type: "esm", contents: worker.outputFiles[0].text } } },
+      assets: { directory: ROOT + "/public", runWorkerFirst: true, hasUserWorker: true },
+      exports: { LiveHub: { type: "durable-object", storage: "sqlite" } },
+      env: {
+        ASSETS: { type: "assets" }, DB: { type: "d1", name }, FILES: { type: "kv", id: name },
+        LIVE: { type: "durable-object", worker: name, exportName: "LiveHub" }, SETUP_CODE: variable(SETUP_CODE),
+        WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY: variable(bookingKey), WHOLESALE_ROYAL_MAIL_SERVICE_CODE: variable("TPS48"),
+        WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: variable("yes"),
+      },
+    },
+    dev: { outboundService: { type: "fetcher", handler(request) {
+      outbound.push(new URL(request.url).hostname);
+      throw Error("Collection handover cannot contact an external service in this fixture");
+    } } },
+  }] });
+  t.after(() => runtime.dispose());
+  const { origin } = await runtime.ready;
+  const db = await runtime.getD1Database("DB");
+  const request = (path, { cookie = "", method = "GET", body } = {}) => fetch(origin + path, {
+    method, headers: { origin, "content-type": "application/json", ...(cookie ? { cookie } : {}) },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const ok = async (path, options) => {
+    const response = await request(path, options);
+    assert.ok(response.ok, `${path} returned ${response.status} ${await response.clone().text()}`);
+    return response;
+  };
+  const session = response => response.headers.getSetCookie().find(value => /^sfbb_session=[^;]+;/.test(value)).split(";")[0];
+  const admin = session(await ok("/api/auth/setup", { method: "POST", body: {
+    name: "Dispatch Admin", username: "dispatch.owner", password: "local-admin-password", code: SETUP_CODE,
+  } }));
+  const { user } = await (await ok("/api/admin/users", { cookie: admin, method: "POST", body: {
+    name: "Roastery Packer", username: "dispatch.packer", role: "staff", password: "temporary-fixture-password",
+  } })).json();
+  await ok(`/api/admin/users/${user.id}/orders-access`, { cookie: admin, method: "PUT", body: { ifVersion: 0, enabled: true } });
+  const staff = session(await ok("/api/auth/change", { method: "POST", body: {
+    username: "dispatch.packer", password: "temporary-fixture-password", newPassword: "local-packer-password",
+  } }));
+  const policy = await (await ok("/api/admin/wholesale/royal-mail", { cookie: admin })).json();
+  await ok("/api/admin/wholesale/royal-mail", { cookie: admin, method: "PUT", body: { ifVersion: policy.version, enabled: true } });
+  const labelDownloadedAt = await seed(db);
+  return { origin, db, admin, staff, user, request, ok, outbound, labelDownloadedAt };
+}
+
+async function seed(db) {
+  const bundle = await build({
+    stdin: { resolveDir: ROOT, contents: `
+      export { shippingFingerprint } from "./src/wholesaleRoyalMail";
+      export { packContents } from "./src/royalMailBoxContents";
+    ` },
+    bundle: true, write: false, format: "esm", platform: "node",
+  });
+  const { shippingFingerprint, packContents } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+  const connection = createHash("sha256").update(bookingKey).digest("base64");
+  const now = Date.now();
+  const bookedAt = now - 9 * 60_000;
+  const reportedAt = now - 5 * 60_000;
+  const insert = db.prepare("INSERT INTO wholesale_preview (kind,id,data,version,updated_at) VALUES (?,?,?,1,?)");
+  const statements = [];
+  let provider = 8100;
+  for (const fixtureOrder of [collected, remaining]) {
+    const customerId = crypto.randomUUID();
+    const boxes = fixtureOrder.tracking.length;
+    const location = { address: "10 Fixture Road, Norwich, Norfolk", postcode: "NR1 1AA", contact: "Café Manager" };
+    const customer = { ...location, business: fixtureOrder.name, status: "Active", paymentTerms: "net-30", email: `recipient${boxes}@example.test` };
+    const order = {
+      business: customer.business, customerId, customerSnapshot: customer, locationSnapshot: location,
+      paymentTerms: { id: "net-30" }, status: "Ready", preview: false, delivery: "Delivery", createdAt: bookedAt,
+      grams: boxes * 1000, packs: boxes, pence: boxes * 1800, deliveryPence: 0, totalPence: boxes * 1800,
+      lines: [{ productId: "brazil", title: "Brazil", pack: "kilo", grind: "beans", quantity: boxes, grams: 1000, price: 1800 }],
+    };
+    const fingerprint = await shippingFingerprint(order);
+    statements.push(insert.bind("customer", customerId, JSON.stringify(customer), bookedAt));
+    statements.push(insert.bind("order", fixtureOrder.id, JSON.stringify(order), bookedAt));
+    if (boxes > 1) {
+      const weights = [1600, 1600];
+      statements.push(db.prepare(`INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint,contents)
+        VALUES (?,'collection-fixture',?,?,?)`).bind(fixtureOrder.id, JSON.stringify(weights), fingerprint,
+        JSON.stringify(packContents(order, weights, [[1], [1]], undefined, false))));
+    }
+    for (const [index, reference] of fixtureOrder.tracking.entries()) {
+      const shipment = boxes === 1 ? fixtureOrder.id : `${fixtureOrder.id}-B${index + 1}`;
+      const providerId = ++provider;
+      statements.push(db.prepare(`INSERT INTO wholesale_royal_mail_shipments
+        (order_id,state,operation,order_version,provider_id,tracking_number,booking_connection,weight_grams,requested_at,
+         label_downloaded_at,updated_at,shipping_fingerprint,destination_address,destination_postcode)
+        VALUES (?,'labelled',?,1,?,?,?,1600,?,?,?,?,?,?)`).bind(shipment, `handover-${providerId}`, providerId,
+        reference, connection, bookedAt, reportedAt, reportedAt, fingerprint, location.address, location.postcode));
+    }
+  }
+  // Exercise the real automatic-invoice path in local D1. No QuickBooks or outbound email is configured.
+  statements.push(db.prepare(`INSERT INTO wholesale_auto_invoicing(id,data,version,updated_at) VALUES(1,?,1,?)
+    ON CONFLICT(id) DO UPDATE SET data=excluded.data`).bind(JSON.stringify({ issue: true, quickbooks: false, email: false, since: bookedAt }), now));
+  await db.batch(statements);
+  return reportedAt;
+}
+
+async function openPage(t, browser, origin, cookie, path, options) {
+  const context = await browser.newContext(options);
+  t.after(() => context.close());
+  const [name, value] = cookie.split("=");
+  await context.addCookies([{ name, value, url: origin }]);
+  const page = await context.newPage();
+  page.setDefaultTimeout(12_000);
+  await page.goto(origin + path);
+  return page;
+}
+
+function progress(db, orderId) {
+  return db.prepare(`SELECT json_extract(data,'$.status') status,version FROM wholesale_preview WHERE kind='order' AND id=?`).bind(orderId).first();
+}
+
+function expectOrder(rows, fixtureOrder) {
+  const entry = rows.find(row => row.id === fixtureOrder.id);
+  assert.ok(entry, `Missing eligible order ${fixtureOrder.name}`);
+  assert.deepEqual(entry.parcels.map(parcel => parcel.number), fixtureOrder.tracking);
+  return entry;
+}
+
+function approval({ id, version, token }) {
+  return { confirmed: true, orders: [{ id, version, token }] };
+}
+
+test("staff handover waits for Admin approval and dispatches only the selected order and its exact boxes", async t => {
+  const { origin, db, admin, staff, user, request, ok, outbound, labelDownloadedAt } = await fixture(t);
+  const initial = await (await ok(staffHandover, { cookie: staff })).json();
+  const waitingOrder = expectOrder(initial.orders, remaining);
+  const readyOrder = expectOrder(initial.orders, collected);
+  assert.equal((await request(adminHandover)).status, 401);
+  assert.equal((await request(staffHandover, { cookie: staff, method: "HEAD" })).status, 204);
+  assert.equal((await request(adminHandover, { cookie: staff, method: "POST", body: approval(readyOrder) })).status, 403);
+
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const staffPage = await openPage(t, browser, origin, staff, "/orders#dispatch", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  await staffPage.getByRole("button", { name: "Daily collection", exact: true }).click();
+  const staffPanel = staffPage.getByRole("region", { name: "Daily collection" });
+  await staffPanel.getByRole("checkbox", { name: new RegExp(collected.name) }).check();
+  assert.equal(await staffPanel.getByRole("checkbox", { name: new RegExp(remaining.name) }).isChecked(), false);
+  await staffPage.getByRole("button", { name: "Review collection", exact: true }).filter({ visible: true }).click();
+  const staffReview = staffPage.getByRole("dialog", { name: "Review collection" });
+  assert.match(await staffReview.innerText(), /1 order[\s\S]*2 boxes/);
+  assert.doesNotMatch(await staffReview.innerText(), /North Quay Kitchen|invoic/i);
+  const send = staffReview.getByRole("button", { name: "Send to Admin" });
+  assert.equal(await send.isDisabled(), true);
+  await staffReview.getByRole("checkbox", { name: /confirm.*driver collected every box/i }).check();
+  await send.click();
+  await staffPanel.getByText("Handover sent to Admin", { exact: true }).waitFor();
+  assert.doesNotMatch(await staffPanel.innerText(), /invoic/i);
+  assert.deepEqual(await progress(db, collected.id), { status: "Ready", version: 1 });
+  assert.equal(await db.prepare("SELECT count(*) FROM wholesale_auto_invoices").first("count(*)"), 0);
+
+  const pending = await (await ok(adminHandover + "?requested=1", { cookie: admin })).json();
+  assert.deepEqual(pending.orders.map(order => order.id), [collected.id]);
+  const submittedOrder = expectOrder(pending.orders, collected);
+  assert.equal(submittedOrder.request.by, "Roastery Packer");
+  await ok(staffHandover, { cookie: staff, method: "POST", body: approval(readyOrder) });
+  const requested = async () => (await (await ok(adminHandover + "?requested=1", { cookie: admin })).json()).orders;
+  const overviewCount = async () => (await (await ok("/api/admin/overview", { cookie: admin })).json()).daily.orders.staffHandovers;
+  assert.deepEqual(await requested(), pending.orders);
+  assert.equal(await overviewCount(), 1);
+
+  // An undownloaded replacement label voids the pending confirmation until the exact booking is current again.
+  const setDownloaded = db.prepare("UPDATE wholesale_royal_mail_shipments SET label_downloaded_at=? WHERE order_id=?");
+  await setDownloaded.bind(null, `${collected.id}-B2`).run();
+  assert.deepEqual(await requested(), []);
+  assert.equal(await overviewCount(), 0);
+  await setDownloaded.bind(labelDownloadedAt, `${collected.id}-B2`).run();
+  assert.deepEqual(await requested(), pending.orders);
+
+  const adminPage = await openPage(t, browser, origin, admin, "/admin#overview", { viewport: { width: 1280, height: 800 } });
+  await adminPage.getByRole("button", { name: /Review staff handover/ }).click();
+  const adminPanel = adminPage.getByRole("region", { name: "Daily collection" });
+  assert.equal(await adminPanel.getByRole("checkbox", { name: new RegExp(collected.name) }).isChecked(), true);
+  await adminPage.getByRole("button", { name: "Review collection", exact: true }).filter({ visible: true }).click();
+  const adminReview = adminPage.getByRole("dialog", { name: "Review collection" });
+  for (const number of collected.tracking) await adminReview.getByText(number, { exact: false }).waitFor();
+  assert.doesNotMatch(await adminReview.innerText(), /North Quay Kitchen/);
+  const approve = adminReview.getByRole("button", { name: "Confirm collection" });
+  assert.equal(await approve.isDisabled(), true);
+  await adminReview.getByRole("checkbox", { name: /confirm.*driver collected every box/i }).check();
+  const approvalResponse = adminPage.waitForResponse(response =>
+    new URL(response.url()).pathname === adminHandover && response.request().method() === "POST");
+  await approve.click();
+  const approvalResult = await (await approvalResponse).json();
+  assert.deepEqual(approvalResult.results, [{ id: collected.id, ok: true }], JSON.stringify(approvalResult));
+  await adminPanel.getByText("Collection recorded", { exact: true }).waitFor();
+
+  assert.deepEqual(await progress(db, collected.id), { status: "Dispatched", version: 2 });
+  assert.deepEqual(await progress(db, remaining.id), { status: "Ready", version: 1 });
+  const duplicate = await (await ok(adminHandover, { cookie: admin, method: "POST", body: approval(submittedOrder) })).json();
+  assert.deepEqual(duplicate.results, [{ id: collected.id, ok: true }]);
+  assert.deepEqual(await progress(db, collected.id), { status: "Dispatched", version: 2 });
+  assert.deepEqual((await db.prepare("SELECT source FROM wholesale_auto_invoices").all()).results.map(row => row.source), ["order:" + collected.id]);
+  await adminPage.goto(origin + "/admin#overview");
+  await adminPage.getByRole("heading", { name: "Today", exact: true }).waitFor();
+  await adminPage.locator("#ov-staff-handovers").waitFor({ state: "hidden" });
+
+  // A label's booking can change without changing the wholesale order version.
+  await db.prepare("UPDATE wholesale_royal_mail_shipments SET operation=? WHERE order_id=?").bind("replacement-booking", remaining.id).run();
+  assert.deepEqual(await progress(db, remaining.id), { status: "Ready", version: 1 });
+  const stale = await (await ok(staffHandover, { cookie: staff, method: "POST", body: approval(waitingOrder) })).json();
+  assert.equal(stale.results[0].ok, false);
+  assert.deepEqual(await progress(db, remaining.id), { status: "Ready", version: 1 });
+  assert.deepEqual(await requested(), []);
+  const staffAccess = `/api/admin/users/${user.id}/orders-access`;
+  const { version } = await (await ok(staffAccess, { cookie: admin })).json();
+  await ok(staffAccess, { cookie: admin, method: "PUT", body: { ifVersion: version, enabled: false } });
+  assert.equal((await request(staffHandover, { cookie: staff, method: "HEAD" })).status, 403);
+  assert.deepEqual(outbound, []);
+});

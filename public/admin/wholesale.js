@@ -68,11 +68,12 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   let orderPages = 1, customerPages = 1, loadingMore = false;
   let royalMailConfig = null, royalMailBusy = false, royalMailNeedsReload = false, royalMailIssue = "", royalMailFeedback = "", royalMailGeneration = 0;
   let dispatchQueue = null, dispatchHost = null, dispatchStage = "all", shippingView = "queue";
+  let collection = null, collectionHost = null, collectionRequestedOnly = false;
   let labelsLibrary = null, labelsHost = null, labelsState = null;
   let attention = null, attentionHost = null;
   let trackedParcels = null, trackingHost = null;
   const shippingViews = { queue: "Dispatch queue", attention: "Delivery issues", labels: "Labels", settings: "Shipping settings", checks: "Setup checks" };
-  const validShippingView = view => view === "tracking" || Object.hasOwn(shippingViews, view);
+  const validShippingView = view => view === "tracking" || view === "collection" || Object.hasOwn(shippingViews, view);
   const sectionGroups = [
     ["Order management", [["orders", "Orders", "doc"], ["customers", "Customers", "people"], ["tabs", "Tabs", "db"], ["royal-mail", "Royal Mail", "tune"]]],
     ["Catalogue and reporting", [["catalogue", "Coffee catalogue", "coffee"], ["custom", "Custom coffees", "pen"], ["invoices", "Invoicing", "doc"], ["insights", "Insights", "pulse"]]],
@@ -99,7 +100,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     }, opener);
   }
   function syncNavigation(desktop, active = true) {
-    if (!active) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); setupChecks?.unmount(); return; }
+    if (!active) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); setupChecks?.unmount(); return; }
     const checksHost = tab === "royal-mail" && shippingView === "checks" ? $("#wRoyalMailChecks") : null;
     if (checksHost) setupChecks?.mount(checksHost);
     else setupChecks?.unmount();
@@ -112,6 +113,24 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
           initialStage: dispatchStage,
           load: params => api("GET", "/api/admin/wholesale/dispatch-queue?" + params),
           onAction: openDispatchTask,
+        });
+      }
+    }
+    const handoverHost = tab === "royal-mail" && shippingView === "collection" ? $("#wCollectionHandover") : null;
+    if (handoverHost !== collectionHost) {
+      releaseCollection();
+      if (handoverHost && window.SCCollectionHandover) {
+        const path = "/api/admin/wholesale/handover";
+        const activeVisit = () => handoverHost.isConnected && handoverHost === collectionHost && isActive();
+        collectionHost = handoverHost;
+        collection = window.SCCollectionHandover.mount(handoverHost, {
+          role: "admin", requestedOnly: collectionRequestedOnly,
+          load: (params, signal) => api("GET", path + "?" + params, undefined, signal),
+          submit: (body, signal) => {
+            if (!activeVisit()) throw new Error("Open Daily collection again before confirming the handover.");
+            return api("POST", path, body, signal);
+          },
+          onChange: () => { if (activeVisit()) onNavigationChange(); },
         });
       }
     }
@@ -169,19 +188,20 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       </div>`);
   }
   function workspaceState() {
-    return { tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, orderSort, sortChosen, shippingView, labels: labelsLibrary?.state ?? labelsState, dispatchStage: dispatchQueue?.stage ?? dispatchStage, invoices: invoiceUI?.state(), insights: insightsUI?.state() };
+    return { tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, orderSort, sortChosen, shippingView, collectionRequestedOnly, labels: labelsLibrary?.state ?? labelsState, dispatchStage: dispatchQueue?.stage ?? dispatchStage, invoices: invoiceUI?.state(), insights: insightsUI?.state() };
   }
   function restoreWorkspace(saved) {
     if (!saved || !sections.some(([id]) => id === saved.tab)) return;
     clearTimeout(timer);
     ({ tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, orderSort, sortChosen = false } = saved);
-    releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = saved.labels || null; shippingView = validShippingView(saved.shippingView) ? saved.shippingView : saved.shippingSettingsOpen ? "settings" : "queue"; dispatchStage = saved.dispatchStage || "all";
+    releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = saved.labels || null; shippingView = validShippingView(saved.shippingView) ? saved.shippingView : saved.shippingSettingsOpen ? "settings" : "queue"; dispatchStage = saved.dispatchStage || "all";
+    collectionRequestedOnly = shippingView === "collection" && saved.collectionRequestedOnly === true;
     invoiceUI?.restore(saved.invoices); insightsUI?.restore(saved.insights);
   }
 
   function selectSection(id, { pending = false, queue = "", resetStatus = false } = {}) {
     if (!sections.some(([value]) => value === id)) return false;
-    if (tab !== id) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = null; shippingView = "queue"; dispatchStage = "all"; }
+    if (tab !== id) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; shippingView = "queue"; dispatchStage = "all"; collectionRequestedOnly = false; }
     clearTimeout(timer); pendingInvoiceQueue = ""; pendingRoastPlan = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = "all"; invoiceUI?.resetList(); approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
     orderQueue = id === "orders" && ["prepare", "ready", "due-prepare", "due-ready"].includes(queue) ? queue : "";
     if (orderQueue || resetStatus) status = "all";
@@ -367,7 +387,8 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const heading = section === "orders" ? "Wholesale orders" : sections.find(([id]) => id === section)[1];
     const action = sensitive ? privacyToggle() : section === "orders" ? html`<button class="btn soft w-royal-mail-link" type="button" data-act="wh-tab" data-id="royal-mail">Royal Mail</button>`
       : undefined;
-    const shippingNav = section === "royal-mail" ? html`<nav class="w-rm-nav" aria-label="Royal Mail workspace">${Object.entries(shippingViews).map(([id, label]) => html`<button type="button" data-act="wh-royal-mail-view" data-id="${id}" aria-current="${shippingView === id ? "page" : "false"}">${label}</button>`)}</nav>` : "";
+    const activeShippingTab = shippingView === "collection" ? "queue" : shippingView;
+    const shippingNav = section === "royal-mail" ? html`<nav class="w-rm-nav" aria-label="Royal Mail workspace">${Object.entries(shippingViews).map(([id, label]) => html`<button type="button" data-act="wh-royal-mail-view" data-id="${id}" aria-current="${activeShippingTab === id ? "page" : "false"}">${label}</button>`)}</nav>` : "";
     return html`<div class="w-workspace w-operations${section === "invoices" ? " w-invoicing" : ""}">${head(heading, captions[section], action)}
       <div id="wSectionsHost" class="w-sections-host" hidden></div>
       <div class="w-content${sensitive ? " w-sensitive" : ""}">${shippingNav}${content}</div></div>`;
@@ -379,6 +400,16 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       dispatchQueue.destroy();
     }
     dispatchQueue = dispatchHost = null;
+  }
+  function releaseCollection() {
+    collection?.destroy();
+    collection = collectionHost = null;
+  }
+  function refreshCollection() {
+    if (!collection || !collectionHost?.isConnected || !isActive() || tab !== "royal-mail" || shippingView !== "collection") return false;
+    // A live update can arrive before a collection submission finishes. Keep its review and receipt mounted.
+    void collection.refresh({ quiet: true });
+    return true;
   }
   function releaseTracking() {
     trackedParcels?.destroy();
@@ -395,13 +426,16 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     }
     labelsHost = labelsLibrary = null;
   }
-  function selectShippingView(view) {
-    if (tab !== "royal-mail" || royalMailBusy || shippingView === view || !validShippingView(view)) return false;
+  function selectShippingView(view, { requestedOnly } = {}) {
+    if (tab !== "royal-mail" || royalMailBusy || !validShippingView(view)) return false;
+    if (shippingView === view && (view !== "collection" || requestedOnly === undefined || requestedOnly === collectionRequestedOnly)) return false;
     releaseDispatchQueue();
+    releaseCollection();
     releaseLabels();
     releaseAttention();
     releaseTracking();
     shippingView = view;
+    collectionRequestedOnly = view === "collection" && requestedOnly === true;
     return true;
   }
   async function returnToDispatchQueue(id) {
@@ -511,7 +545,15 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     if (shippingView === "labels") return window.SCRoyalMailLabels ? html`<div id="wLabelLibrary"></div>` : unavailable("Generated labels");
     if (shippingView === "checks") return setupChecks ? html`<div id="wRoyalMailChecks"></div>` : unavailable("Royal Mail setup checks");
     if (shippingView === "settings") return royalMailSettings();
-    return window.SCDispatchQueue ? html`<div id="wDispatchQueue"></div>` : unavailable("Dispatch queue");
+    const handover = shippingView === "collection";
+    const panel = handover ? window.SCCollectionHandover ? html`<div id="wCollectionHandover"></div>` : unavailable("Daily collection") :
+      window.SCDispatchQueue ? html`<div id="wDispatchQueue"></div>` : unavailable("Dispatch queue");
+    return html`<div class="w-dispatch-modes">
+      <div class="seg" role="group" id="wDispatchModes" aria-label="Dispatch mode">
+        <button type="button" data-act="wh-royal-mail-view" data-id="queue" aria-pressed="${String(!handover)}">Single order</button>
+        <button type="button" data-act="wh-royal-mail-view" data-id="collection" aria-pressed="${String(handover)}">Daily collection</button>
+      </div>
+    </div>${panel}`;
   }
   function royalMailSettings() {
     return html`<section id="wRoyalMailSettings" class="w-rm-settings" aria-label="Royal Mail setup" aria-busy="${String(royalMailBusy)}">${royalMailSettingsContent()}</section>`;
@@ -2042,10 +2084,11 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     drawPhotos();
   }
   return {
-    clear() { pendingInvoiceQueue = ""; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
+    clear() { pendingInvoiceQueue = ""; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
     syncNavigation,
+    refreshCollection,
     openNavigation,
     selectSection,
     currentSection: () => tab,

@@ -3,6 +3,7 @@ import type { Env } from "./http";
 import { accountingSummary } from "./quickbooks/observations";
 import { hoursOn } from "./rota/problems";
 import type { rotaWeekSummary } from "./rota/views";
+import { countStaffHandovers } from "./wholesale/collectionHandover";
 
 type Week = Awaited<ReturnType<typeof rotaWeekSummary>>;
 export interface DiaryStatus { id: string; name: string; setUp: boolean; closed: boolean; pct: number; status: string }
@@ -34,7 +35,7 @@ export async function dailyBusiness(env: Env, today: string, nextWeek: string) {
     toPrepare: number; grams: number; ready: number; oldestAt: number | null; prepareToday: number; readyToday: number;
     pendingAccounts: number; annual: number; other: number; annualLeaveMonday: number; shiftRequests: number;
   };
-  const [totals, invoices] = await Promise.all([
+  const [totals, invoices, staffHandovers] = await Promise.all([
     env.DB.prepare(`WITH orders AS (SELECT
       COALESCE(SUM(CASE WHEN status IN ('New','Preparing') THEN orders END),0) AS toPrepare,
       COALESCE(SUM(CASE WHEN status IN ('New','Preparing') THEN grams END),0) AS grams,
@@ -55,12 +56,13 @@ export async function dailyBusiness(env: Env, today: string, nextWeek: string) {
       (SELECT COUNT(*) FROM rota_requests WHERE (kind='claim' AND status='open') OR (kind='cover' AND status='accepted')) AS shiftRequests
     FROM orders CROSS JOIN leave`).bind(today, today, nextWeek, nextWeek).first<BusinessTotals>(),
     accountingSummary(env),
+    countStaffHandovers(env),
   ]);
   const { pendingAccounts, annual, other, annualLeaveMonday, shiftRequests, ...orders } = totals ?? {
     toPrepare: 0, grams: 0, ready: 0, oldestAt: null, prepareToday: 0, readyToday: 0,
     pendingAccounts: 0, annual: 0, other: 0, annualLeaveMonday: 0, shiftRequests: 0,
   };
-  return { orders, pendingAccounts, leave: { annual, other }, annualLeaveMonday, shiftRequests,
+  return { orders: { ...orders, staffHandovers }, pendingAccounts, leave: { annual, other }, annualLeaveMonday, shiftRequests,
     invoices: { overdueCount: invoices?.overdueCount || 0, overduePence: invoices?.overduePence || 0, reviewCount: invoices?.reviewCount || 0 } };
 }
 
