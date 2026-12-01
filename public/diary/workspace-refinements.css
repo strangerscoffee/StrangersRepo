@@ -296,13 +296,10 @@
       font-size: .875rem;
     }
 
-    #main #tabbar .tab:has(.n) {
-      padding-inline-end: 12px;
-    }
-
     #main #tabbar .tab .n {
-      top: 2px;
-      right: 2px;
+      /* Keep the count above the centred label without moving the label. */
+      inset-block: auto calc(50% + .52rem);
+      inset-inline: auto 2px;
       min-width: 15px;
       padding-inline: 2px;
     }
