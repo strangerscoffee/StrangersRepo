@@ -1381,7 +1381,9 @@
    else if(view!=='dispatch'&&document.documentElement.hasAttribute('data-orders-locked')){lock(true);message('Access could not be verified. Reconnect, then try again.',{retry:true});}
    return loaded;
   }
-  const dispatch=$('orderDispatchScope').value,sort=$('orderSort').value||(wideDesk.matches?'dispatch':'updated');
+  // Newest orders first unless Usual order is chosen (the owner's request, 1 Dec 2026). A saved "" was the old default
+  // and no longer matches an option, so everyone starts on newest first.
+  const chosen=$('orderSort').value,dispatch=$('orderDispatchScope').value,sort=chosen&&chosen!=='usual'?chosen:(wideDesk.matches?'dispatch':'updated');
   const key=[status,$('search').value.trim(),dispatch,sort].join('|'),changed=key!==ordersKey;ordersKey=key;
   if(changed){heldOrder=null;detailAction++;}
   if(!more&&changed)$('orderList').replaceChildren(SC.skeleton({label:'Loading orders…',rows:2}));

@@ -95,6 +95,9 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await p.goto(srv.base + "/orders");
     await p.locator(`[data-order-id="${ids[0]}"]`).first().waitFor();
     const list = () => p.locator("#orderList [data-order-id]").evaluateAll((els, want) => els.map((e) => e.dataset.orderId).filter((id) => want.includes(id)), ids);
+    // Newest orders first is the default (the owner's request, 1 Dec 2026).
+    assert.equal(await p.inputValue("#orderSort"), "ordered");
+    await p.waitForFunction((first) => document.querySelector("#orderList [data-order-id]")?.dataset.orderId === first, ids[2]);
     await p.selectOption("#orderSort", "ordered");
     await p.waitForFunction((first) => document.querySelector("#orderList [data-order-id]")?.dataset.orderId === first, ids[2]);
     assert.deepEqual(await list(), [ids[2], ids[1], ids[0]], "newest first, statuses mixed");
@@ -107,7 +110,7 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     assert.equal(await p.inputValue("#orderSort"), "ordered-asc", "remembered on the device");
     const box = await p.locator("#orderSort").boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width + 1, "the sort fits on screen");
-    await p.selectOption("#orderSort", "");
+    await p.selectOption("#orderSort", "usual");
     assert.deepEqual(errors, []);
     await ctx.close();
   });
