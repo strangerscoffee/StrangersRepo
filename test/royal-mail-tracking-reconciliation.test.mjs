@@ -10,8 +10,9 @@ const root = fileURLToPath(new URL("../",import.meta.url));
 const bundle = await build({ stdin:{ resolveDir:root,contents:`
   export { handleWholesaleAdmin } from "./src/wholesale";
   export { shippingFingerprint } from "./src/wholesaleRoyalMail";
+  export { handleTrackingReconciliation } from "./src/wholesale/trackingReconciliation";
 ` }, bundle:true,platform:"node",format:"esm",write:false });
-const { handleWholesaleAdmin, shippingFingerprint } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
+const { handleWholesaleAdmin, shippingFingerprint, handleTrackingReconciliation } = await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 const { applySchema } = await loadSchemaModule();
 const dayMs = 86_400_000, hourly = 3_600_000;
 const key = "sample-only-booking-key", account = createHash("sha256").update(key).digest("base64");
@@ -113,12 +114,42 @@ test("comparisons freeze collection evidence, separate disputed automatic and ma
   assert.equal(summary.conflicts,1); assert.equal(summary.falseDispatches,1); assert.equal(summary.manual,1);
   assert.equal(summary.timed,1); assert.equal(summary.longestDelay,hourly); assert.equal(summary.neverObserved,1);
   assert.ok(summary.oldestObservation >= 0);
-  assert.deepEqual(monitor,{lookups:0,matched:0,browserMs:0,metered:0});
+  assert.deepEqual(monitor,{lookups:0,matched:0,browserMs:0,metered:0,dailyUsage:[]});
   await sql("UPDATE wholesale_royal_mail_public_tracking SET status='delivered',observed_at=? WHERE shipment_id=?",Date.now(),orderId(5)).run();
   assert.equal((await review(5,"custody",firstScan)).samples.find(s=>s.number===ref(5)).observed,"in-transit");
   await assert.rejects(review(5,"unclear"),{status:409});
   assert.deepEqual((await sql("SELECT id,data,version FROM wholesale_preview ORDER BY id").all()).results,pre);
   assert.equal(await sql("SELECT count(*) n FROM wholesale_royal_mail_custody").first("n"),3);
+});
+
+test("admins can read metered tracking usage for the current and preceding seven UTC days",async t => {
+  const {env,sql,request} = await fixture(t);
+  let browserRequests = 0;
+  env.ROYAL_MAIL_BROWSER = {quickAction() { browserRequests++; throw new Error("Report must not check a parcel"); }};
+  env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING = "yes";
+  await sql(`UPDATE wholesale_royal_mail_public_monitor SET lookup_count=92,matched_count=65,browser_ms_total=321750,metered_count=85 WHERE id=1`).run();
+  for (const row of [
+    ["2026-07-09",6,5,41500,6],
+    ["2026-07-14",2,2,60000,2],
+    ["2026-07-06",4,3,30000,4],
+    ["2026-07-05",3,2,20000,3],
+    ["2026-07-11",0,0,0,0],
+    ["2026-07-13",10,7,80425,8],
+  ]) await sql(`INSERT INTO wholesale_royal_mail_public_daily_usage(day,lookup_count,matched_count,browser_ms_total,metered_count)
+    VALUES(?,?,?,?,?)`,...row).run();
+
+  for (const role of ["manager","staff"]) await assert.rejects(request(undefined,role),{status:403});
+  const now = Date.parse("2026-07-13T23:30:00Z");
+  const response = await handleTrackingReconciliation(new Request("https://admin.example.test/api/admin/wholesale/royal-mail/reconciliation"),
+    env,{id:"test-admin-id",name:"Fixture admin",role:"admin"},now);
+  const result = await response.json();
+  assert.equal(result.today,"2026-07-14","the UK collection date has already advanced");
+  assert.deepEqual(result.monitor,{lookups:92,matched:65,browserMs:321750,metered:85,dailyUsage:[
+    {day:"2026-07-13",lookups:10,matched:7,browserMs:80425,metered:8},
+    {day:"2026-07-09",lookups:6,matched:5,browserMs:41500,metered:6},
+    {day:"2026-07-06",lookups:4,matched:3,browserMs:30000,metered:4},
+  ]});
+  assert.equal(browserRequests,0);
 });
 
 function trackingRead(env,params={},role="admin",method="GET") {

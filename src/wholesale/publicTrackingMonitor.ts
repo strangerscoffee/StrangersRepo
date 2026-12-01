@@ -9,6 +9,7 @@ import { royalMailCustodyJoin, royalMailCustodyTime, royalMailBookingReturnAt } 
 import { royalMailOrderChanged } from "../wholesaleRoyalMail";
 import { completeScannedRoyalMailOrder } from "./carrierDispatch";
 import { eligibleRoyalMailParcel, monitoredRoyalMailOrders, publicTrackingNumberSql } from "./deliveryAttention";
+import { trackingBrowserUsageTable, trackingUsageUtcDay } from "./trackingBrowserUsage";
 
 const MINUTE = 60_000;
 const HOUR = 60 * MINUTE;
@@ -282,13 +283,21 @@ export async function refreshRoyalMailPublicTracking(
           AND coalesce(json_extract(o.data,'$.lastCarrierDispatchAt'),0)<coalesce(nullif(s.requested_at,0),s.label_downloaded_at)
         `).bind(seenAt,gotIt ? "PUBLIC_GOT_IT" : "PUBLIC_DELIVERY",seenAt,...bounds,...match,lease,lease,gotIt ? 1 : 0,seenAt,seenAt) : null;
       // Shared restrictions remain authoritative if the booking changed while the page was open.
+      const matched = reading.kind === "observed" ? 1 : 0;
+      const metered = reading.browserMs === undefined ? 0 : 1;
+      const browserMs = reading.browserMs ?? 0;
       const control = env.DB.prepare(`UPDATE ${monitor} SET unreadable_count=?,failure_signature=?,failure_parcels=?,
         failure_window_at=?,pause_reason=?,pause_until=max(pause_until,?),lookup_count=lookup_count+1,
         matched_count=matched_count+?,browser_ms_total=browser_ms_total+?,metered_count=metered_count+? WHERE id=1 AND lease=?`)
         .bind(count,acquired.failure_signature,acquired.failure_parcels,acquired.failure_window_at,acquired.pause_reason,
-          Math.min(Number.MAX_SAFE_INTEGER,seenAt+pause),reading.kind === "observed" ? 1 : 0,
-          reading.browserMs ?? 0,reading.browserMs === undefined ? 0 : 1,lease);
-      const writes = await env.DB.batch(custody ? [custody,write,control] : [write,control]);
+          Math.min(Number.MAX_SAFE_INTEGER,seenAt+pause),matched,browserMs,metered,lease);
+      const dailyUsage = env.DB.prepare(`INSERT INTO ${trackingBrowserUsageTable}
+        (day,lookup_count,matched_count,browser_ms_total,metered_count)
+        SELECT ?,1,?,?,? WHERE ${gate}
+        ON CONFLICT(day) DO UPDATE SET lookup_count=lookup_count+1,matched_count=matched_count+excluded.matched_count,
+          browser_ms_total=browser_ms_total+excluded.browser_ms_total,metered_count=metered_count+excluded.metered_count`)
+        .bind(trackingUsageUtcDay(seenAt),matched,browserMs,metered,lease);
+      const writes = await env.DB.batch(custody ? [custody,write,control,dailyUsage] : [write,control,dailyUsage]);
       if (custody && writes[0].meta.changes) await completeScannedRoyalMailOrder(env, parcel.shipment.slice(0,35));
       if (pause || recovering || timedOut) break;
     }

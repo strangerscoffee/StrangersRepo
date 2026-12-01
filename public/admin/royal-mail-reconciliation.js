@@ -7,6 +7,7 @@ export function mountTrackingReconciliation(host, { api, html, put }) {
   const stamp = time => new Date(time).toLocaleString("en-GB", {dateStyle:"short",timeStyle:"short",timeZone:"Europe/London"});
   const duration = ms => ms == null ? "No timed comparisons" : ms < 60_000 ? "Under one minute" :
     ms < 3_600_000 ? Math.round(ms / 60_000) + " min" : (ms / 3_600_000).toFixed(1) + " h";
+  const utcDay = new Intl.DateTimeFormat("en-GB", {day:"numeric",month:"short",year:"numeric",timeZone:"UTC"});
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone;
   let state, pending = false;
   function row(s) {
@@ -24,6 +25,26 @@ export function mountTrackingReconciliation(host, { api, html, put }) {
       </div></li>`;
   }
   const stat = (label,value) => html`<li><div class="rm-check-description"><h3>${label}</h3></div><strong>${value}</strong></li>`;
+  function browserTime(ms) {
+    if (ms > 0 && ms < 1000) return "Under 1 s";
+    const seconds = Math.floor(ms / 1000);
+    if (seconds < 60) return seconds + " s";
+    const remainder = seconds % 60;
+    return Math.floor(seconds / 60) + " min" + (remainder ? " " + remainder + " s" : "");
+  }
+  function usageDetails(monitor) {
+    const daily = monitor.dailyUsage ?? [];
+    return html`<details><summary>Monitor usage</summary>
+      <p>${monitor.matched} matched readings from ${monitor.lookups} lookups. Browser time: ${(monitor.browserMs / 1000).toLocaleString("en-GB")} s${monitor.metered < monitor.lookups ? " (partial)" : ""}. Cloudflare supplied durations for ${monitor.metered} of ${monitor.lookups} lookups.</p>
+      <h3>Daily Browser Run usage (UTC)</h3>
+      <p>Cloudflare’s free plan allows 10 browser minutes per UTC day. The figures here cover the parcel tracker. Use the Cloudflare Browser Run dashboard for account-wide usage and your plan’s allowance.</p>
+      ${daily.length ? html`<ul class="rm-check-list" aria-label="Daily parcel tracking usage">${daily.map(day => html`
+        <li><div class="rm-check-description"><h3><time datetime="${day.day}">${utcDay.format(new Date(day.day + "T00:00:00Z"))}</time></h3>
+          <p>${day.matched} of ${day.lookups} lookups matched. ${day.metered} of ${day.lookups} had durations.</p></div>
+          <strong>${day.metered ? browserTime(day.browserMs) + (day.metered < day.lookups ? " (partial)" : "") : "No duration reported"}</strong></li>`)}
+      </ul>` : html`<p>No daily usage has been recorded yet.</p>`}
+    </details>`;
+  }
   function draw() {
     const {summary:m,monitor} = state;
     put(host,html`<p>Select physical boxes from the collection manifest before looking at tracking. Compare each reference in <a href="https://business.parcel.royalmail.com/" target="_blank" rel="noopener noreferrer">Click &amp; Drop Tracking</a>. A saved comparison records what each source showed at that moment.</p>
@@ -40,7 +61,7 @@ export function mountTrackingReconciliation(host, { api, html, put }) {
         ${stat("Boxes with both custody times",m.timed)}${stat("Oldest matched observation at comparison",duration(m.oldestObservation))}
         ${stat("Reviewed boxes without a matched observation",m.neverObserved)}</ul>
         ${[...new Set(state.samples.map(s => s.collectionDay))].map(day => html`<h3>${day}</h3><ul class="rm-check-list">${state.samples.filter(s => s.collectionDay === day).map(row)}</ul>`)}` : ""}
-      ${monitor ? html`<details><summary>Monitor usage across all collections</summary><p>${monitor.matched} matched readings from ${monitor.lookups} lookups. Browser time: ${(monitor.browserMs / 1000).toLocaleString("en-GB")} s${monitor.metered < monitor.lookups ? " (partial)" : ""}. Cloudflare supplied durations for ${monitor.metered} of ${monitor.lookups} lookups.</p></details>` : ""}`);
+      ${monitor ? usageDetails(monitor) : ""}`);
   }
   async function run(method, body) {
     if (pending) return;
