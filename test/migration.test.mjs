@@ -13,6 +13,13 @@ CREATE TABLE docs (path TEXT PRIMARY KEY, collection TEXT NOT NULL, doc_id TEXT 
   seq INTEGER NOT NULL DEFAULT 0, updated_by TEXT);
 CREATE TABLE meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
 INSERT INTO meta VALUES ('seq',8);
+CREATE TABLE wholesale_royal_mail_public_tracking (
+  shipment_id TEXT PRIMARY KEY, booking_operation TEXT NOT NULL, booking_connection TEXT NOT NULL, provider_id INTEGER NOT NULL,
+  number TEXT NOT NULL, lease TEXT, next_at INTEGER NOT NULL, checked_at INTEGER, last_result TEXT, status TEXT, observed_at INTEGER
+);
+INSERT INTO wholesale_royal_mail_public_tracking VALUES
+  ('old-active','old-operation','old-account',1,'AB123456789GB','prior-lease',4102444800000,1000,'observed','in-transit',1000),
+  ('old-idle','other-operation','old-account',2,'AB123456788GB',NULL,4102444800000,1100,'observed','awaiting',1100);
 INSERT INTO docs (path,collection,doc_id,data,updated_at,source,seq) VALUES
   ('staff/legacy-claimed','staff','legacy-claimed','{"name":"Sam Patel","ownerUserId":"aaaaaaaaaaaaaaaaaaaaaaaa","notes":"retained historical training"}',1,'web',7),
   ('contacts/legacy-shared','contacts','legacy-shared','{"name":"Legacy personal contact","visibility":"shared-business","phone":"07000 000000"}',1,'web',8);
@@ -73,14 +80,23 @@ test("rota tables from before day-by-day hours, amended shifts and contract rang
 test("migrations run once each, in order, and are recorded; the list indexes are used", async () => {
   await post("/api/auth/login", { username: "nobody", password: "x" }); // any API call sets the schema up
   const done = srv.sql("SELECT id, name FROM schema_migrations ORDER BY id");
-  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 67 }, (_, index) => index + 1));
+  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 69 }, (_, index) => index + 1));
   assert.deepEqual(srv.sql("SELECT id, lease, lease_until, pause_until, unreadable_count FROM wholesale_royal_mail_public_monitor"),
     [{id: 1, lease: null, lease_until: 0, pause_until: 0, unreadable_count: 0}]);
-  assert.deepEqual(srv.sql("SELECT shipment_id FROM wholesale_royal_mail_public_tracking"), []);
+  const [active, idle] = srv.sql("SELECT shipment_id,next_at,lease_until,status_since_at,status,observed_at FROM wholesale_royal_mail_public_tracking ORDER BY shipment_id");
+  assert.ok(active.next_at > 1000 && active.next_at <= Date.now() + 2 * 60_000 && active.next_at === active.lease_until);
+  assert.equal(idle.next_at, 4102444800000, "existing parcel cooldowns survive upgrade");
+  assert.equal(idle.lease_until, 0);
+  assert.deepEqual([active.status, active.observed_at, active.status_since_at], ["in-transit", 1000, null]);
   assert.deepEqual(srv.sql("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='expecting_at'"),
     [{ type: "INTEGER", dflt_value: null }], "legacy statuses do not imply that pre-advice was observed");
   assert.deepEqual(srv.sql("SELECT type,dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='unavailable_reason'"),
     [{ type: "TEXT", dflt_value: null }]);
+  assert.deepEqual(srv.sql("SELECT failure_parcels, pause_reason, lookup_count, matched_count, metered_count, browser_ms_total FROM wholesale_royal_mail_public_monitor"),
+    [{ failure_parcels: "[]", pause_reason: null, lookup_count: 0, matched_count: 0, metered_count: 0, browser_ms_total: 0 }]);
+  assert.deepEqual(srv.sql("SELECT dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='status_since_at'"),
+    [{ dflt_value: null }], "upgrading an existing observation never fabricates a carrier event time");
+  assert.deepEqual(srv.sql("SELECT count(*) AS n FROM wholesale_royal_mail_collection_samples"), [{ n: 0 }]);
   const custodyLookup = srv.sql("EXPLAIN QUERY PLAN SELECT shipment_id FROM wholesale_royal_mail_custody WHERE number='test'");
   assert.match(custodyLookup[0].detail, /USING INDEX wholesale_royal_mail_custody_number/);
   assert.deepEqual(srv.sql("SELECT enabled, version, booking_config, tracking_config FROM wholesale_royal_mail_settings"),

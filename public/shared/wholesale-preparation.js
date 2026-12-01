@@ -97,22 +97,22 @@ function packedEstimate(row){
   const bags=lines.reduce((sum,l)=>sum+((BAG_GRAMS[l.pack]??(Number(l.grams)>=1000?40:18))+OVERFILL_GRAMS)*(Number(l.quantity)||0),0);
   return Math.max(Number(row?.grams)||0,Math.round(coffee+bags+BOX_GRAMS));
 }
-// Parcelforce uses the Royal Mail public tracker. Only S10 and 21-character hex references
-// are supported by our separately provisioned Tracking V2 integration.
-const trackingV2Pattern = /^(?:[A-Z]{2}[0-9]{9}[A-Z]{2}|[0-9A-F]{21})$/;
+// Royal Mail S10 and 2D barcodes accept spaces and hyphens. Parcelforce
+// references use the same public tracker and retain their original format.
+const royalMailBarcodePattern = /^(?:[A-Z]{2}[0-9]{9}[A-Z]{2}|[0-9A-F]{21})$/;
 function royalMailTrackingNumber(value) {
   if (typeof value !== 'string' || value.length > 45) return null;
   const text = value.trim();
   if (!/^[A-Za-z0-9 -]+$/.test(text)) return null;
   const number = text.toUpperCase();
   const compact = number.replace(/[ -]/g, '');
-  if (trackingV2Pattern.test(compact)) return compact;
+  if (royalMailBarcodePattern.test(compact)) return compact;
   if (![9, 11, 13, 14, 16, 21].includes(number.length) || !/[0-9]/.test(number)) return null;
   return /^[A-Z0-9]+$/.test(number) ? number : null;
 }
-function royalMailTrackingV2Number(value) {
+function royalMailBarcode(value) {
   const number = royalMailTrackingNumber(value);
-  return number && trackingV2Pattern.test(number) ? number : null;
+  return number && royalMailBarcodePattern.test(number) ? number : null;
 }
 function royalMailTrackingUrl(value) {
   const number = royalMailTrackingNumber(value);
@@ -151,6 +151,7 @@ function royalMailRecoverySchedule(recovery, formatDate) {
 function canFinishParcelPreparation(shipping) {
   const scan = shipping?.scanDispatch;
   if (!scan || !Number.isSafeInteger(scan.total) || scan.total < 1 || shipping.planChanged || shipping.eligibility?.eligible === false) return false;
+  if (scan.parcels?.some(parcel => parcel.issue)) return false;
   if (['awaiting', 'partial', 'confirming'].includes(scan.state)) return true;
   if (!['unavailable', 'overdue'].includes(scan.state)) return false;
   if (shipping.multiBox) return shipping.readyForHandover === true;
@@ -161,12 +162,22 @@ function canManuallyDispatchBoxes(shipping) {
   return shipping?.readyForHandover === true && !shipping.planChanged &&
     ['awaiting', 'partial', 'overdue', 'unavailable'].includes(shipping.scanDispatch?.state);
 }
+function royalMailReviewText(issue, boxes, total) {
+  const subject = total === 1 ? 'the parcel' : (boxes.length === 1 ? 'box ' : 'boxes ') + boxes.join(', ') + ' of ' + total;
+  if (issue === 'exception') return 'Royal Mail reports a delivery issue for ' + subject + '. Check the tracking details.';
+  return 'Royal Mail shows ' + subject + ' as delivered. The first acceptance scan is missing. An admin can verify the handover and record dispatch.';
+}
 function royalMailScanStage(scan) {
   if (!scan || !Number.isSafeInteger(scan.total) || scan.total < 1) return null;
   const count = scan.confirmed + ' of ' + scan.total + ' boxes scanned';
   const boxes = scan.total > 1;
   const delivery = scan.deliveryProgress;
   const deliveredLabel = delivery?.total === scan.total && royalMailDeliveredLabel(delivery);
+  for (const issue of ['exception','delivery_review']) {
+    const affected = (scan.parcels || []).filter(parcel => parcel.issue === issue).map(parcel => parcel.number);
+    if (affected.length) return {title:issue === 'exception' ? 'Delivery needs attention' : 'Review dispatch',
+      detail:royalMailReviewText(issue, affected, scan.total)};
+  }
   if (deliveredLabel) {
     const allDelivered = delivery.delivered === scan.total;
     let detail = allDelivered ? (boxes ? 'Royal Mail reports that every box was delivered.' : 'Royal Mail reports that the parcel was delivered.')
@@ -226,5 +237,5 @@ function publicTrackingLines(scan, formatDate) {
 function isRoyalMailTrackingHost(hostname) {
   return typeof hostname === 'string' && /(?:^|\.)(?:royalmail\.(?:com|net)|parcelforce\.com)\.?$/i.test(hostname);
 }
-globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,canManuallyDispatchBoxes,royalMailDeliveredLabel,publicTrackingLines,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
+globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,canManuallyDispatchBoxes,royalMailDeliveredLabel,royalMailReviewText,publicTrackingLines,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailBarcode,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
 })();

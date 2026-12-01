@@ -36,7 +36,7 @@ import {handleWebhook} from "./quickbooks/webhooks";
 import {processEvents,runQuickBooksJobs} from "./quickbooks/jobs";
 import { QB_ROOT } from "./quickbooks/connection";
 import { publicTrackingSchedule, refreshRoyalMailPublicTracking } from "./wholesale/publicTrackingMonitor";
-import { refreshDeliveryScans } from "./wholesale/deliveryAttention";
+import { retryScannedRoyalMailOrders } from "./wholesale/carrierDispatch";
 import { recoverRoyalMailBookings } from "./royalMailRecovery";
 import { runAutoInvoicing } from "./autoInvoice";
 import { runInvoiceBatches } from "./invoicing/batches";
@@ -137,7 +137,7 @@ export default {
         await Promise.all([
           run("Standing-order recovery", () => repairStandingRuns(env)),
           run("Wholesale Slack notifications", () => deliverSlackPosts(env)),
-          run("Royal Mail delivery scans", () => refreshDeliveryScans(env)),
+          run("Royal Mail dispatch recovery", () => retryScannedRoyalMailOrders(env)),
           run("Royal Mail booking checks", () => recoverRoyalMailBookings(env)),
           run("Dispatch emails", () => deliverDispatchEmails(env)),
           run("Automatic invoicing", () => runAutoInvoicing(env)),

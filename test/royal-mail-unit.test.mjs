@@ -9,7 +9,7 @@ const { outputFiles } = await build({
   bundle: true, write: false, format: 'esm', platform: 'browser',
 });
 const {
-  RoyalMailError, checkRoyalMailParcelService, createRoyalMailOrder, findRoyalMailOrder, findRoyalMailOrderById, fetchRoyalMailLabel, royalMailTrackingNumber, royalMailTrackingV2Number, fetchRoyalMailTracking,
+  RoyalMailError, checkRoyalMailParcelService, createRoyalMailOrder, findRoyalMailOrder, findRoyalMailOrderById, fetchRoyalMailLabel, royalMailTrackingNumber,
 } = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].contents).toString('base64'));
 
 const key = 'fixture-private-click-and-drop-key';
@@ -631,23 +631,20 @@ test('only a confirmed missing or exact unique lookup can be used for reconcilia
   ]) {
     await assert.rejects(findRoyalMailOrder(key, input.reference, reply(data)), outcome('royal_mail_invalid_response', false));
   }
+  assert.equal(royalMailTrackingNumber('090367574000000FE1E1B'), '090367574000000FE1E1B');
   assert.equal(royalMailTrackingNumber('AB123456789GB'), 'AB123456789GB');
   assert.equal(royalMailTrackingNumber('ur041761424qi'), 'UR041761424QI');
   assert.equal(royalMailTrackingNumber('AB123456789GB_CON'), null);
   assert.equal(royalMailTrackingNumber('https://example.com'), null);
 });
 
-test('recognises Parcelforce public references without sending them to Tracking V2', async () => {
+test('recognises Parcelforce public references for booked packages', async () => {
   const references = ['123456789', 'pF123456789', 'P123456789012', 'PF123456789012', '1234567890123456', 'PF0123456789012345678'];
-  const credentials = { clientId: 'test-id', clientSecret: 'test-secret', acceptTerms: true };
   for (const raw of references) {
     assert.equal(royalMailTrackingNumber(raw), raw.toUpperCase());
-    assert.equal(royalMailTrackingV2Number(raw), null);
     const response = [{ ...providerOrder, packages: [{ trackingNumber: raw }] }];
     const order = await findRoyalMailOrder(key, input.reference, () => Response.json(response));
     assert.equal(order.trackingNumber, raw.toUpperCase());
-    await assert.rejects(fetchRoyalMailTracking(credentials, [raw], () => assert.fail('public-only reference sent to V2')),
-      outcome('royal_mail_invalid_shipment', false));
   }
   for (const bad of ['notfound0/123', 'NOTFOUNDX', '1234567890', '123456789012345', '1234567890_CON', 'PF12345?6789', 'ORDER READY 2', 'PF1234567ß']) {
     assert.equal(royalMailTrackingNumber(bad), null, bad);
@@ -682,22 +679,6 @@ test('retrieves a bounded, recognisable PDF by ID without sending another shipme
   })), outcome('royal_mail_invalid_response', false));
 });
 
-test('interprets an exact Tracking V2 not-found envelope without hiding a mismatched or gateway error', async () => {
-  const credentials = { clientId: 'fixture-tracking-id', clientSecret: 'fixture-tracking-secret', acceptTerms: true };
-  const number = 'UR041761424QI';
-  const missing = { mailPieceId: number, status: '404' };
-  assert.deepEqual(await fetchRoyalMailTracking(credentials, [number], async () => Response.json({
-    httpCode: '404', httpMessage: 'Not Found', mailPieces: [missing],
-  }, { status: 404 })), [
-    { trackingNumber: number, status: 'not-found', statusCategory: null, lastEventCode: null, lastEventName: null, lastEventAt: null },
-  ]);
-  for (const mailPieces of [[], [{ ...missing, mailPieceId: 'ZZ123456789GB' }], [{ ...missing, status: '200' }]]) {
-    await assert.rejects(fetchRoyalMailTracking(credentials, [number], async () => Response.json({
-      httpCode: '404', httpMessage: 'Not Found', mailPieces,
-    }, { status: 404 })), outcome('royal_mail_invalid_response', false));
-  }
-});
-
 test('limits streamed provider responses without content length', async () => {
   let cancelled = false;
   const stream = new ReadableStream({
@@ -711,41 +692,6 @@ test('limits streamed provider responses without content length', async () => {
     headers: { 'content-type': 'application/json' },
   })), outcome('royal_mail_invalid_response', true));
   assert.equal(cancelled, true);
-});
-
-test('reads Tracking V2 summaries with separate approved credentials and no proof or private data', async () => {
-  const credentials = { clientId: 'fixture-tracking-id', clientSecret: 'fixture-tracking-secret', acceptTerms: true };
-  const number = 'AB123456789GB';
-  const twoDimensional = '090367574000000FE1E1B';
-  assert.equal(royalMailTrackingNumber(twoDimensional), twoDimensional);
-  const summaries = await fetchRoyalMailTracking(credentials, [number, twoDimensional], async (url, init) => {
-    const target = new URL(url);
-    assert.equal(target.origin + target.pathname, 'https://api.royalmail.net/mailpieces/v2/summary');
-    assert.equal(target.searchParams.get('mailPieceId'), [number, twoDimensional].join(','));
-    assert.equal(init.headers.get('x-ibm-client-id'), credentials.clientId);
-    assert.equal(init.headers.get('x-ibm-client-secret'), credentials.clientSecret);
-    assert.equal(init.headers.get('x-accept-rmg-terms'), 'yes');
-    assert.equal(init.headers.get('authorization'), null);
-    assert.equal(init.method, 'GET');
-    return Response.json({ mailPieces: [
-      { mailPieceId: twoDimensional, status: '404', error: { errorDescription: 'Private response' } },
-      { mailPieceId: number, status: '200', summary: {
-        statusCategory: 'DELIVERED', lastEventCode: 'EVNDL', lastEventName: 'Delivered',
-        lastEventDateTime: '2026-11-26T16:20:00+01:00', summaryLine: 'Private address',
-      } },
-    ] });
-  });
-  assert.deepEqual(summaries, [
-    { trackingNumber: number, status: 'available', statusCategory: 'DELIVERED', lastEventCode: 'EVNDL',
-      lastEventName: 'Delivered', lastEventAt: '2026-11-26T15:20:00.000Z' },
-    { trackingNumber: twoDimensional, status: 'not-found', statusCategory: null,
-      lastEventCode: null, lastEventName: null, lastEventAt: null },
-  ]);
-  await assert.rejects(fetchRoyalMailTracking({ ...credentials, acceptTerms: false }, [number],
-    async () => assert.fail('Tracking must be approved')), outcome('royal_mail_configuration', false));
-  await assert.rejects(fetchRoyalMailTracking(credentials, [number], async () => Response.json({
-    mailPieces: [{ mailPieceId: 'ZZ123456789GB', status: '200', summary: {} }],
-  })), outcome('royal_mail_invalid_response', false));
 });
 
 test('booking refusals identify carrier fields and codes without exposing order values', async () => {

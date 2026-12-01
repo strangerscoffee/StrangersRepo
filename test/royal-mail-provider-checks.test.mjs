@@ -23,20 +23,18 @@ function harness(t, overrides = {}) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   db.exec(`CREATE TABLE wholesale_preview (kind TEXT, id TEXT, data TEXT, version INTEGER);
-    CREATE TABLE wholesale_royal_mail_tracking_access (connection_scope TEXT PRIMARY KEY, checked_at INTEGER, rejected INTEGER);
     CREATE TABLE wholesale_royal_mail_box_plans (order_id TEXT PRIMARY KEY, weights TEXT, shipping_fingerprint TEXT, contents TEXT);
     CREATE TABLE wholesale_royal_mail_shipments (order_id TEXT, state TEXT, booking_connection TEXT, provider_id INTEGER, tracking_number TEXT,
       review_required INTEGER, destination_postcode TEXT, weight_grams INTEGER, order_version INTEGER, shipping_fingerprint TEXT, updated_at INTEGER,
       label_downloaded_at INTEGER, booking_account_scope TEXT, consignment_of TEXT, package_weights TEXT, package_numbers TEXT);`);
   const env = { DB: { prepare(sql) {
-    assert.match(sql, /^(SELECT |INSERT INTO wholesale_royal_mail_tracking_access)/);
+    assert.match(sql, /^SELECT /);
     return { bind(...args) {
       return { all: async () => ({ results: db.prepare(sql).all(...args) }), run: async () => db.prepare(sql).run(...args) };
     } };
   } } };
   const connections = {
     booking: { key, serviceCode: "NDB", serviceRegisterCode: "01", ...overrides.booking },
-    tracking: overrides.tracking === undefined ? { clientId: "private-client", clientSecret: "private-secret", acceptTerms: true } : overrides.tracking,
   };
   const state = {
     accounts: [account], services: [{ serviceCode: "NDB" }], providerId: 123,
@@ -68,14 +66,10 @@ function harness(t, overrides = {}) {
     assert.equal(init.method, "GET");
     assert.equal(init.body, undefined);
     const url = new URL(input);
+    assert.equal(url.host, "api.parcel.royalmail.com", "only Click & Drop is queried by setup checks");
     state.paths.push(url);
     if (url.pathname.endsWith("/carriers")) return state.carriersResponse?.() ?? Response.json(state.accounts.map(shippingAccountName => ({ shippingAccountName })));
     if (url.pathname.endsWith("/services")) return state.serviceResponse?.() ?? Response.json([{ shippingAccountName: account, services: state.services }]);
-    if (url.pathname.endsWith("/summary")) {
-      assert.equal(url.searchParams.get("mailPieceId"), tracking);
-      assert.equal(init.headers.get("Authorization"), null);
-      return state.trackingResponse?.() ?? Response.json({ mailPieces: [{ mailPieceId: tracking, status: "200", summary: { statusCategory: "Delivered", lastEventCode: "EV" } }] });
-    }
     assert.equal(init.headers.get("Authorization"), "Bearer " + key);
     if (url.pathname.endsWith("/123/label")) return state.pdfResponse?.() ?? new Response(pdf, { headers: { "content-type": "application/pdf" } });
     assert.equal(url.pathname, "/api/v1/orders/123");
@@ -85,26 +79,25 @@ function harness(t, overrides = {}) {
   }
   async function run(parcel) {
     const rows = await runRoyalMailProviderChecks(env, connections, parcel, fetcher);
-    assert.equal(rows.length, 5);
+    assert.equal(rows.length, 4);
     assert.doesNotMatch(JSON.stringify(rows), /fixture-private|private-client|private-secret|Fixture account|Private business|NR[12] ?2AB|AB123456789GB|WS-B{10}/);
     assert.equal(db.prepare("SELECT count(*) AS count FROM wholesale_royal_mail_shipments WHERE label_downloaded_at IS NOT NULL").get().count, 0);
     return Object.fromEntries(rows.map(row => [row.id, row]));
   }
-  const trackingRejected = () => db.prepare("SELECT rejected FROM wholesale_royal_mail_tracking_access").get()?.rejected;
-  return { state, insert, insertConsignment, run, trackingRejected };
+  return { state, insert, insertConsignment, run };
 }
 
-test("a single unnamed account can check scoped service, validated existing PDF and linked real scan, using only GETs", async t => {
+test("a single unnamed account can check scoped service and validated existing PDF, using only GETs", async t => {
   const { state, insert, run } = harness(t);
   insert();
   const rows = await run(null);
-  assert.deepEqual(Object.values(rows).map(r => r.status), Array(5).fill("passed"));
+  assert.deepEqual(Object.values(rows).map(r => r.status), Array(4).fill("passed"));
   const services = state.paths.find(url => url.pathname.endsWith("/services")).searchParams;
   assert.deepEqual(Object.fromEntries(services), {
     destinationCountryCode: "GBR", destinationPostcode: "NR2 2AB", packagingFormat: "Parcel", packageWeight: "2820", shippingAccountName: account,
   });
   assert.match(rows.service.detail, /NDB · 2,820 g parcel · NR2 district/);
-  assert.equal(state.paths.length, 5);
+  assert.equal(state.paths.length, 4);
 });
 
 test("a combined label verifies all boxes and contributes an actual parcel weight to the service check", async t => {
@@ -112,14 +105,12 @@ test("a combined label verifies all boxes and contributes an actual parcel weigh
   await insertConsignment();
   const checks = await run(null);
   assert.equal(checks.labelPdf.status, "passed");
-  assert.equal(checks.tracking.status, "passed");
   assert.equal(checks.service.status, "passed");
   assert.equal(state.paths.find(url => url.pathname.endsWith("/services")).searchParams.get("packageWeight"), "18000");
   state.paths.length = 0;
   state.providerPackages[1].trackingNumber = "AB123456799GB";
   const changed = await run(null);
   assert.equal(changed.labelPdf.status, "unverified");
-  assert.equal(changed.tracking.status, "unverified");
   assert.equal(state.paths.some(url => url.pathname.endsWith("/label") || url.pathname.endsWith("/summary")), false);
 });
 
@@ -136,7 +127,6 @@ test("multiple accounts require exactly one matching name, allowing an explicit 
   const rows = await run(sample);
   assert.equal(rows.service.status, "passed");
   assert.equal(rows.labelPdf.status, "unverified");
-  assert.equal(rows.tracking.status, "unverified");
   assert.equal(state.paths.at(-1).searchParams.get("destinationPostcode"), "NR1 2AB");
   assert.equal(state.paths.at(-1).searchParams.get("packageWeight"), "1520");
   assert.match(rows.service.detail, /NDB · 1,520 g parcel · NR1 district/);
@@ -153,26 +143,22 @@ test("previews, collections, skipped, stale and held shipments and shipments on 
   }
 });
 
-test("a reset or reassigned order cannot prove label or tracking permissions", async t => {
+test("a reset or reassigned order cannot prove label access", async t => {
   for (const mismatch of [{ providerId: 124 }, { providerReference: "WS-" + "C".repeat(32) }, { providerTracking: "AC123456789GB" }, { providerState: "created" }]) {
     const { state, insert, run } = harness(t, { state: mismatch });
     insert();
     const rows = await run(null);
     assert.equal(rows.labelPdf.status, "unverified");
-    assert.equal(rows.tracking.status, "unverified");
     assert(!state.paths.some(url => /\/label$|\/summary$/.test(url.pathname)));
   }
 });
 
-test("entitlement refusals, invalid PDFs, outages, service mismatches and no scan stay distinct", async t => {
-  const { state, run, insert } = harness(t, { state: { services: [], pdfResponse: () => new Response(null, { status: 403 }),
-    trackingResponse: () => Response.json({ mailPieces: [{ mailPieceId: tracking, status: "404" }] }) } });
+test("entitlement refusals, invalid PDFs, outages, and service mismatches stay distinct", async t => {
+  const { state, run, insert } = harness(t, { state: { services: [], pdfResponse: () => new Response(null, { status: 403 }) } });
   insert();
   let rows = await run(sample);
   assert.equal(rows.labelPdf.status, "attention");
   assert.match(rows.labelPdf.detail, /Online Business Account/);
-  assert.equal(rows.tracking.status, "unverified");
-  assert.match(rows.tracking.detail, /no tracking scan/);
   assert.equal(rows.service.status, "attention");
   state.pdfResponse = () => new Response("this is not a PDF", { headers: { "content-type": "application/pdf" } });
   rows = await run(sample);
@@ -196,36 +182,6 @@ test("multi-account keys only use evidence from a confirmed create on the exact 
     assert.equal(rows.shippingAccount.status, "passed");
     const proven = tag === accountScope;
     assert.equal(rows.labelPdf.status, proven ? "passed" : "unverified");
-    assert.equal(rows.tracking.status, proven ? "passed" : "unverified");
     assert.equal(state.paths.some(url => url.pathname.endsWith("/label")), proven);
   }
-});
-
-
-test("a matching 200 tracking record with no event confirms access while explaining the pending scan", async t => {
-  const { insert, run } = harness(t, { state: {
-    trackingResponse: () => Response.json({ mailPieces: [{ mailPieceId: tracking, status: "200", summary: {} }] }),
-  } });
-  insert();
-  const rows = await run(null);
-  assert.equal(rows.tracking.status, "passed");
-  assert.match(rows.tracking.detail, /has not returned any scan details/);
-});
-
-test("an admin can clear a tracking access rejection with a read-only carrier check", async t => {
-  const { state, insert, run, trackingRejected } = harness(t);
-  insert();
-  state.trackingResponse = () => new Response("private diagnostics", { status: 403 });
-  const denied = await run(null);
-  assert.equal(denied.tracking.status, "attention");
-  assert.match(denied.tracking.detail, /approved for production Tracking V2/);
-  assert.equal(denied.labelPdf.status, "passed");
-  assert.equal(trackingRejected(), 1);
-
-  state.trackingResponse = () => Response.json({
-    httpCode: "404", mailPieces: [{ mailPieceId: tracking, status: "404" }],
-  }, { status: 404 });
-  const noScan = await run(null);
-  assert.equal(noScan.tracking.status, "unverified");
-  assert.equal(trackingRejected(), 0, "a valid parcel-not-found response still confirms credential access");
 });

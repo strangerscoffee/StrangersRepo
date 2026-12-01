@@ -72,7 +72,11 @@ test("an admin can check a parcel service on a phone and review the same evidenc
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(base + "/admin#wholesale/royal-mail");
-    if (viaSettings) await page.getByRole("button", { name: "Shipping settings", exact: true }).click();
+    if (viaSettings) {
+      await page.getByRole("button", { name: "Shipping settings", exact: true }).click();
+      await page.getByRole("heading", { name: "Strangers parcel tracking" }).waitFor();
+      assert.equal(await page.getByRole("button", { name: /set up tracking|edit tracking/i }).count(), 0);
+    }
     await page.getByRole("button", { name: "Setup checks", exact: true }).click();
     const panel = page.locator("#wRoyalMailChecks");
     await panel.locator('[data-check-id="returnAddress"]').waitFor();
@@ -81,6 +85,17 @@ test("an admin can check a parcel service on a phone and review the same evidenc
   }
   const mobile = await open({ viewport: { width: 375, height: 812 }, isMobile: true, hasTouch: true }, false);
   assert.deepEqual(calls, [], "opening the checklist only reads stored results");
+  const collection = mobile.panel.locator("details[data-rm-collection]");
+  await collection.locator("summary").first().click();
+  await collection.getByRole("heading", {name: "0 of 5 collection days · 0 of 0 boxes compared"}).waitFor();
+  await collection.getByLabel("Tracking reference from the collected box").fill("AB000000111GB");
+  await collection.getByRole("button", {name: "Add sampled box"}).click();
+  await collection.getByText(/Reload and check the reference/).waitFor();
+  await collection.getByText("Monitor usage across all collections").click();
+  await collection.getByText(/0 matched readings from 0 lookups/).waitFor();
+  assert.ok(await mobile.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  await collection.locator("summary").first().click();
+  assert.deepEqual(calls, [], "manual comparisons never contact a carrier or book postage");
   const manualIds = ["returnAddress", "printer", "collection", "manifest", "register", "parcelLimits"];
   for (const id of manualIds) assert.equal(await mobile.panel.locator(`[data-check-id="${id}"]`).count(), 1, id);
 
@@ -111,7 +126,7 @@ test("an admin can check a parcel service on a phone and review the same evidenc
   await mobile.panel.getByText(/Admin and Staff share one postage record per order/).waitFor();
 
   const statuses = Object.fromEntries(automated.checks.map(check => [check.id, check.status]));
-  assert.deepEqual(statuses, { authentication: "passed", shippingAccount: "passed", service: "passed", labelPdf: "unverified", tracking: "unverified" });
+  assert.deepEqual(statuses, { authentication: "passed", shippingAccount: "passed", service: "passed", labelPdf: "unverified" });
   assert.deepEqual(calls.map(({ method, url }) => [method, url.pathname.split("/").at(-1)]).sort(), [["GET", "carriers"], ["GET", "services"]]);
   const sample = calls.find(({ url }) => url.pathname.endsWith("/services")).url.searchParams;
   assert.equal(sample.get("destinationPostcode"), "NR2 3HX");

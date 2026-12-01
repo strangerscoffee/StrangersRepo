@@ -15,7 +15,8 @@ function observe({ numberOnPage = number, status = "We've got it", edit = () => 
       assert.equal(action, 'scrape');
       assert.equal(opts.url, 'https://www.royalmail.com/track-your-item#/tracking-results/' + ref);
       assert.equal(opts.cacheTTL, 0);
-      assert.deepEqual(Object.keys(opts).sort(), ['bestAttempt', 'cacheTTL', 'elements', 'gotoOptions', 'url', 'viewport', 'waitForSelector']);
+      assert.deepEqual(Object.keys(opts).sort(), ['actionTimeout', 'bestAttempt', 'cacheTTL', 'elements', 'gotoOptions', 'url', 'viewport', 'waitForSelector']);
+      assert.equal(opts.actionTimeout, 10000);
       assert.equal(opts.gotoOptions.waitUntil, 'domcontentloaded');
       assert.ok(opts.waitForSelector.visible);
       assert.ok(opts.waitForSelector.timeout >= 8000);
@@ -97,17 +98,17 @@ test('diagnoses an empty tracking form and ignores unrelated multiline response 
 });
 
 test('respects both service and origin throttling, denied access, and verification pages', async () => {
-  assert.deepEqual(await observe({ meta: { status: 429, headers: { 'retry-after': '600' } } }), { kind: 'rate-limited', retryAfterMs: 600000 });
-  assert.deepEqual(await observe({ meta: { status: 403 } }), { kind: 'blocked' });
-  assert.deepEqual(await observe({ meta: { status: 503, headers: { 'CF-Mitigated': 'challenge' } } }), { kind: 'blocked' });
+  assert.deepEqual(await observe({ meta: { status: 429, headers: { 'retry-after': '600' } } }), { kind: 'rate-limited', source: 'carrier', retryAfterMs: 600000 });
+  assert.deepEqual(await observe({ meta: { status: 403 } }), { kind: 'blocked', source: 'carrier' });
+  assert.deepEqual(await observe({ meta: { status: 503, headers: { 'CF-Mitigated': 'challenge' } } }), { kind: 'blocked', source: 'carrier' });
   assert.deepEqual(await observe({ meta: { status: 503 } }), { kind: 'unavailable', reason: 'page-unavailable' });
-  assert.deepEqual(await observe({ meta: { title: 'Access Denied' } }), { kind: 'blocked' });
-  assert.deepEqual(await observe({ verify: [node()] }), { kind: 'blocked' });
-  assert.deepEqual(await observe({ frames: [node({ width: 300, height: 80 })] }), { kind: 'blocked' });
+  assert.deepEqual(await observe({ meta: { title: 'Access Denied' } }), { kind: 'blocked', source: 'carrier' });
+  assert.deepEqual(await observe({ verify: [node()] }), { kind: 'unavailable', source: 'parcel', reason: 'status-unreadable' });
+  assert.deepEqual(await observe({ frames: [node({ width: 300, height: 80 })] }), { kind: 'blocked', source: 'carrier' });
   assert.deepEqual(await observe({ frames: [node({ width: 256, height: 60 }), node({ width: 420, height: 580, top: -10000 })] }),
     { kind: 'observed', status: 'in-transit', royalMailHasParcel: true });
   const browser = { quickAction: () => new Response('rate limited', { status: 429, headers: { 'Retry-After': '90' } }) };
-  assert.deepEqual(await observeRoyalMailPublicPage(browser, number), { kind: 'rate-limited', retryAfterMs: 90000 });
+  assert.deepEqual(await observeRoyalMailPublicPage(browser, number), { kind: 'rate-limited', source: 'browser', retryAfterMs: 90000 });
 });
 
 test('rejects arbitrary URLs before navigation and discards malformed responses without leaking content', async () => {
@@ -116,6 +117,21 @@ test('rejects arbitrary URLs before navigation and discards malformed responses 
   assert.deepEqual(await observeRoyalMailPublicPage(browser, 'https://other.invalid/'), { kind: 'unavailable', reason: 'reference-mismatch' });
   assert.deepEqual(await observeRoyalMailPublicPage(browser, '../tracking?customer=foo'), { kind: 'unavailable', reason: 'reference-mismatch' });
   assert.equal(calls, 0);
-  assert.deepEqual(await observeRoyalMailPublicPage(browser, number), { kind: 'unavailable', reason: 'page-unavailable' });
+  assert.deepEqual(await observeRoyalMailPublicPage(browser, number), { kind: 'unavailable', source: 'browser', reason: 'page-unavailable' });
   assert.equal(calls, 1);
+});
+
+test('long waits, dated retry windows and browser billing come from the corresponding response headers', async () => {
+  const retryAt = Date.now() + 48 * 3600_000;
+  const dated = await observe({ meta: { status: 503, headers: { 'Retry-After': new Date(retryAt).toUTCString() } } });
+  assert.equal(dated.kind, 'rate-limited');
+  assert.equal(dated.source, 'carrier');
+  assert.ok(dated.retryAfterMs >= 47 * 3600_000 && dated.retryAfterMs <= 48 * 3600_000);
+  assert.deepEqual(await observe({ meta: { status: 403, headers: { 'Retry-After': '172800' } } }),
+    { kind: 'blocked', source: 'carrier', retryAfterMs: 172800000 });
+  const browser = { quickAction: () => new Response(null, { status: 429, headers: {
+    'Retry-After': '999999999999999999999', 'X-Browser-Ms-Used': '2500',
+  } }) };
+  assert.deepEqual(await observeRoyalMailPublicPage(browser, number),
+    { kind: 'rate-limited', source: 'browser', retryAfterMs: Number.MAX_SAFE_INTEGER, browserMs: 2500 });
 });

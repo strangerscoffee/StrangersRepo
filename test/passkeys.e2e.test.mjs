@@ -229,8 +229,12 @@ test("an administrator signs back into Admin and their passkey follows their cur
   await openSignIn(page);
   assert.equal((await passkeySignIn(page, "/", "staff")).id, adminId);
   assert.equal((await page.request.get("/api/admin/users")).status(), 403);
+  // Leave the staff diary before the external admin revokes this session. Its own
+  // sign-in redirect would otherwise compete with the next navigation in this tab.
+  await page.goto("about:blank");
   await call(`/api/admin/users/${adminId}`, { method: "PATCH", cookie: ownerCookie, body: { active: false } });
   await call(`/api/admin/users/${adminId}`, { method: "PATCH", cookie: ownerCookie, body: { active: true } });
+  assert.equal((await (await page.request.get("/api/auth/me")).json()).user, null);
   await openSignIn(page);
   const disabled = await browserResponse(page, "login/verify", () => page.locator("#passkeySignIn").click());
   assert.equal(disabled.status(), 401, "re-enabling an account does not bring back its credentials");

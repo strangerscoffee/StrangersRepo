@@ -41,9 +41,6 @@ export interface Env {
   WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING?: string;
   WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE?: string;
   ROYAL_MAIL_BROWSER?: RoyalMailPageBrowser;
-  WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID?: string;
-  WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET?: string;
-  WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED?: string;
   EMAIL_DMARC_REPORT_TO?: string; // non-secret monitored aggregate-report inbox
   RESEND_WEBHOOK_SECRET?: string; // Svix signing secret; never sent to the browser or stored in backups
   RESEND_API_URL?: string; // for tests only: where to send instead of Resend

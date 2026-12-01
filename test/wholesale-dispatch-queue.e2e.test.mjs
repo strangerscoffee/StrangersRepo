@@ -19,6 +19,7 @@ async function startFixture(carrier) {
       import site from "./src/index.ts";
       export { LiveHub } from "./src/index.ts";
       export default { ...site, async fetch(request, env, ctx) {
+        env = { ...env, ROYAL_MAIL_BROWSER: {quickAction() { throw new Error("Unexpected public lookup outside the tracking schedule"); }} };
         if (new URL(request.url).pathname !== "/__fixture/scheduled") return site.fetch(request, env, ctx);
         const jobs = [];
         await site.scheduled({cron: "*/5 * * * *"}, env, {waitUntil: job => jobs.push(job)});
@@ -38,8 +39,7 @@ async function startFixture(carrier) {
         ASSETS: { type: "assets" }, DB: { type: "d1", name: "dispatch-test" }, FILES: { type: "kv", id: "dispatch-test" },
         LIVE: { type: "durable-object", worker: "dispatch-test", exportName: "LiveHub" }, SETUP_CODE: text(SETUP_CODE),
         WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY: text("fixture-booking-key"), WHOLESALE_ROYAL_MAIL_SERVICE_CODE: text("TPS48"),
-        WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_ID: text("fixture-tracking-client"), WHOLESALE_ROYAL_MAIL_TRACKING_CLIENT_SECRET: text("fixture-tracking-secret"),
-        WHOLESALE_ROYAL_MAIL_TRACKING_TERMS_ACCEPTED: text("yes"),
+        WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: text("yes"),
       },
     },
     dev: { outboundService: { type: "fetcher", handler: carrier } },
@@ -186,6 +186,11 @@ test("Staff and Admin share the destination and queue as an uncertain purchase i
   const trackingRow = await rowAt(staff, "tracking");
   await admin.reload();
   await rowAt(admin, "tracking");
+  const bookingReads = record.reads.length;
+  const queued = await (await api(staffShipping + "/refresh-tracking", "POST", {}, staffCookie)).json();
+  assert.equal(queued.scanDispatch.state, "awaiting");
+  assert.match(queued.trackingWarning, /scheduled for the next eligible check/);
+  assert.equal(record.reads.length, bookingReads, "a public tracking request is independent of the Click & Drop booking");
   assert.equal((await (await api(adminShipping)).json()).orderVersion, 1, "downloading the label keeps the order Ready");
   assert.equal(await trackingRow.getByRole("button").textContent(), "View tracking");
   await trackingRow.getByRole("button").click();

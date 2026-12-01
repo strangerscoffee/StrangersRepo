@@ -475,24 +475,36 @@ async function adminDispatchPage(t, options, task, details) {
   return { page, action: page.locator(`[data-queue-order="${order.id}"] button`) };
 }
 
-test("staff and Admin open public-only Parcelforce tracking without offering an in-app scan", async t => {
+test("staff and Admin refresh the printed Parcelforce label through the public monitor", async t => {
   const parcel = "PF123456789";
   const url = "https://www.royalmail.com/track-your-item#/tracking-results/" + parcel;
   const state = labelled({ ...eligible(), trackingEnabled: true });
-  Object.assign(state.shipment, { trackingNumber: parcel, trackingUrl: url });
-  const { dialog } = await staffPage(t, phone, route => route.fulfill({ json: state }));
-  await dialog.getByText("Follow this reference on Royal Mail Track & Trace.").waitFor();
-  assert.equal(await dialog.getByRole("link", { name: "Track with Royal Mail" }).getAttribute("href"), url);
-  await dialog.getByRole("button", { name: "Check shipment" }).waitFor();
-  assert.equal(await dialog.getByRole("button", { name: "Refresh tracking" }).count(), 0);
-
-  const { page, action } = await adminDispatchPage(t, desktop,
-    { stage: "print", stageLabel: "Print label", action: "shipping", actionLabel: "Print label" },
-    route => route.fulfill({ json: state }));
-  await action.click();
-  await page.getByText("Public tracking link", { exact: true }).waitFor();
-  assert.equal(await page.getByRole("link", { name: "Track on Royal Mail" }).getAttribute("href"), url);
-  await page.getByRole("button", { name: "Check shipment" }).waitFor();
+  Object.assign(state.shipment, { trackingNumber: parcel, trackingUrl: url, labelDownloadedAt: Date.now() });
+  state.scanDispatch = { state: "awaiting", confirmed: 0, total: 1, parcels: [{ number: 1, state: "awaiting" }] };
+  const paths = [];
+  const details = route => {
+    if (route.request().method() === "POST") {
+      paths.push(new URL(route.request().url()).pathname);
+      assert.deepEqual(route.request().postDataJSON(), {});
+    }
+    return route.fulfill({ json: state });
+  };
+  const staff = await staffPage(t, phone, details);
+  const admin = await adminDispatchPage(t, desktop,
+    { stage: "tracking", stageLabel: "Awaiting Royal Mail scan", action: "shipping", actionLabel: "View tracking" }, details);
+  await admin.page.route("**/api/admin/wholesale/orders/" + order.id + "/shipping/refresh-tracking", details);
+  await admin.action.click();
+  for (const [page, panel, link] of [
+    [staff.page, staff.dialog, "Track with Royal Mail"], [admin.page, admin.page.locator("#wRoyalMailForm"), "Track on Royal Mail"],
+  ]) {
+    assert.equal(await panel.getByRole("link", { name: link }).getAttribute("href"), url);
+    await Promise.all([
+      page.waitForResponse(response => response.url().endsWith("/shipping/refresh-tracking") && response.ok()),
+      panel.getByRole("button", { name: "Refresh tracking" }).click(),
+    ]);
+  }
+  assert.deepEqual(paths, ["/api/staff-orders/orders/", "/api/admin/wholesale/orders/"]
+    .map(prefix => prefix + order.id + "/shipping/refresh-tracking"));
 });
 
 test("Admin and staff can resolve a label generation problem on the existing booking", async t => {

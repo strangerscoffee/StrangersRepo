@@ -4,7 +4,6 @@ import { ukDay } from "./insightsMath";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "./royalMailAppSettings";
 import { royalMailPostcode } from "./royalMailDestination";
 import { runRoyalMailProviderChecks } from "./royalMailProviderChecks";
-import { readRoyalMailTrackingRejection, royalMailScanScope } from "./royalMailScanScope";
 import { object, version } from "./wholesaleStore";
 
 type Connections = Awaited<ReturnType<typeof loadRoyalMailConnections>>;
@@ -48,17 +47,26 @@ function conflict() {
 async function connectionScope(scopeKey: string, policy: Policy, connections: Connections) {
   const encoder = new TextEncoder();
   const key = await crypto.subtle.importKey("raw", encoder.encode(scopeKey), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
-  const fields = [policy.booking_config, policy.tracking_config, connections.booking, connections.tracking, connections.credentialSetup];
+  // Keep the exact scope of an existing booking-only checklist. Older checklists
+  // tied to a separate credential need fresh confirmation for this connection.
+  const setup = connections.credentialSetup;
+  const fields = [policy.booking_config, null, connections.booking, null, {
+    storageReady: setup.storageReady, bookingSource: setup.bookingSource, trackingSource: null,
+    bookingReadable: setup.bookingReadable, trackingReadable: true,
+    serviceRegisterCode: setup.serviceRegisterCode, shippingAccountName: setup.shippingAccountName,
+  }];
   const hash = await crypto.subtle.sign("HMAC", key, encoder.encode(JSON.stringify(fields)));
   return Array.from(new Uint8Array(hash), byte => byte.toString(16).padStart(2, "0")).join("");
 }
 
 // A collection cutoff applies only to the connection for which it was confirmed.
-export async function royalMailCollectionCutoff(env: Env, policy: Policy, connections: Connections): Promise<string | null> {
+export async function royalMailCollectionCutoff(env: Env, policy: Policy, connections: Connections, carrier?: "royalMail" | "parcelforce"): Promise<string | null> {
   const stored = await env.DB.prepare("SELECT scope_key,scope,manual FROM wholesale_royal_mail_setup_checks WHERE id=1")
     .first<Pick<StoredChecklist,"scope_key"|"scope"|"manual">>();
   if (!stored?.scope || stored.scope !== await connectionScope(stored.scope_key, policy, connections)) return null;
-  const cutoff = JSON.parse(stored.manual).collection?.evidence?.cutoff;
+  const evidence = JSON.parse(stored.manual).collection?.evidence;
+  if (carrier && evidence?.carrier !== carrier && evidence?.carrier !== "both") return null;
+  const cutoff = evidence?.cutoff;
   return typeof cutoff === "string" && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(cutoff) ? cutoff : null;
 }
 
@@ -137,9 +145,9 @@ function manualEvidence(id: string, raw: unknown, connections: Connections): Evi
   }
 }
 
-async function checklistView(env: Env, checklist: Checklist, scanScope: string | null) {
+function checklistView(checklist: Checklist) {
   if (checklist.manual.manifest && ukDay(checklist.manual.manifest.confirmedAt) !== ukDay(Date.now())) delete checklist.manual.manifest;
-  return json({ ...checklist, trackingRejectedAt: await readRoyalMailTrackingRejection(env, scanScope) });
+  return json(checklist);
 }
 
 export async function handleRoyalMailSetupChecks(req: Request, env: Env, actor: string) {
@@ -150,7 +158,7 @@ export async function handleRoyalMailSetupChecks(req: Request, env: Env, actor: 
   ]);
   if (!stored) throw new ApiError(503, "setup_checks_unavailable", "Royal Mail setup checks are unavailable.");
   const connections = await loadRoyalMailConnections(env, policy);
-  const [scope, scanScope] = await Promise.all([connectionScope(stored.scope_key, policy, connections), royalMailScanScope(connections)]);
+  const scope = await connectionScope(stored.scope_key, policy, connections);
   const current = stored.scope === scope;
   const checklist: Checklist = { version: stored.version, scope,
     serviceCode: connections.booking.serviceCode,
@@ -158,7 +166,8 @@ export async function handleRoyalMailSetupChecks(req: Request, env: Env, actor: 
     automated: current && stored.automated ? JSON.parse(stored.automated) : null,
     manual: current ? JSON.parse(stored.manual) : {},
   };
-  if (req.method === "GET") return checklistView(env, checklist, scanScope);
+  if (checklist.automated) checklist.automated.checks = checklist.automated.checks.filter(({ id }: {id: string}) => id !== "tracking");
+  if (req.method === "GET") return checklistView(checklist);
   const body = object(await readJson(req, 2048));
   if (version(body.ifVersion) !== checklist.version || body.scope !== scope) throw conflict();
   let event: string;
@@ -201,5 +210,5 @@ export async function handleRoyalMailSetupChecks(req: Request, env: Env, actor: 
   if (!update.meta.changes) throw conflict();
   checklist.version++;
   await audit(env, "wholesale_royal_mail", actor, event);
-  return checklistView(env, checklist, scanScope);
+  return checklistView(checklist);
 }

@@ -1,6 +1,7 @@
 // The release applies the schema before activating a Worker. Local and legacy environments can initialise it on demand.
 import { ApiError, type Env } from "./http";
 import { DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_ORDERS, LEGACY_DISPATCH_QUEUE_ORDERS } from "./wholesale/dispatchQueueCandidates";
+import { ensureTrackingReconciliationSchema } from "./wholesale/trackingReconciliationSchema";
 import { migrateHolidayReminders, migrateLeave } from "./rota/leave/schema";
 import { migrateSickness } from "./rota/sickness";
 import { migrateInvites } from "./wholesaleImport";
@@ -794,6 +795,31 @@ const MIGRATIONS: Migration[] = [
     }
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_custody_number ON wholesale_royal_mail_custody(number)").run();
   } },
+  { id: 68, name: "Royal Mail tracking leases, evidence times and monitor health", run: async env => {
+    const checks = "wholesale_royal_mail_public_tracking";
+    const monitor = "wholesale_royal_mail_public_monitor";
+    for (const [table, fields] of [
+      [checks, [["status_since_at", "INTEGER"], ["lease_until", "INTEGER NOT NULL DEFAULT 0"],
+        ["consecutive_failures", "INTEGER NOT NULL DEFAULT 0"], ["failure_source", "TEXT"]]],
+      [monitor, [["failure_signature", "TEXT"], ["failure_parcels", "TEXT NOT NULL DEFAULT '[]'"],
+        ["failure_window_at", "INTEGER NOT NULL DEFAULT 0"], ["pause_reason", "TEXT"],
+        ["lookup_count", "INTEGER NOT NULL DEFAULT 0"], ["matched_count", "INTEGER NOT NULL DEFAULT 0"],
+        ["browser_ms_total", "INTEGER NOT NULL DEFAULT 0"], ["metered_count", "INTEGER NOT NULL DEFAULT 0"]]],
+    ] as const) {
+      const existing = await columns(env, table);
+      for (const [column, definition] of fields) {
+        if (existing.has(column)) continue;
+        try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run(); }
+        catch (error) { if (!(await columns(env, table)).has(column)) throw error; }
+      }
+    }
+    // Older Workers advanced the ordinary polling deadline when they claimed a parcel.
+    // The global monitor lease still fences in-flight writes from the previous version.
+    const expires = Date.now() + 2 * 60_000;
+    await env.DB.prepare(`UPDATE ${checks} SET lease_until=?,next_at=min(next_at,?)
+      WHERE lease IS NOT NULL AND lease_until=0`).bind(expires,expires).run();
+  } },
+  { id: 69, name: "Royal Mail collection-day tracking comparisons", run: ensureTrackingReconciliationSchema },
 ];
 
 async function migrate(env: Env): Promise<void> {

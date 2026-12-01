@@ -37,6 +37,7 @@ import { handleRoyalMailSettings } from "./royalMailAppSettings";
 import { dispatchQueue } from "./wholesale/dispatchQueue";
 import { customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } from "./wholesale/customerParcels";
 import { resolveScannedHandover } from "./wholesale/carrierDispatch";
+import { handleTrackingReconciliation } from "./wholesale/trackingReconciliation";
 import { listDeliveryAttention } from "./wholesale/deliveryAttention";
 import { listRoyalMailLabels } from "./wholesale/labelLibrary";
 import { handleWholesaleRoyalMail, requireStaffLabelEligibility, resolveWholesaleHandover, ROYAL_MAIL_ORDER_ROUTE } from "./wholesaleRoyalMail";
@@ -550,6 +551,7 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   if (user.role !== "admin") throw denied();
   if (route === "navigation" && req.method === "GET") return json({ pendingAccounts: await pendingWholesaleAccounts(env) });
   if (route === "dispatch-queue") return dispatchQueue(req, env, "admin");
+  if (route === "royal-mail/reconciliation") return handleTrackingReconciliation(req, env, user);
   if (route === "royal-mail/attention") return listDeliveryAttention(req, env);
   if (route === "royal-mail/labels") return listRoyalMailLabels(req, env);
   if (route === "royal-mail/checks") return handleRoyalMailSetupChecks(req, env, user.name);
