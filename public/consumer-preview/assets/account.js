@@ -370,6 +370,7 @@ export function setupAccount(root, reorder) {
     accessStatus.textContent = 'Loading your account…';
     access.hidden = false;
     authPanel.hidden = true;
+    delete authForm.dataset.loginPhase;
     retry.hidden = true;
   }
 
@@ -419,10 +420,14 @@ export function setupAccount(root, reorder) {
     if (mode === 'setup' || mode === 'reset') values.token = token;
 
     authPending = true;
+    const animateLogin = mode === 'login' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    if (mode === 'login') loadSequence += 1;
+    if (animateLogin) authForm.dataset.loginPhase = 'brew';
     authFields.disabled = true;
     authSubmit.disabled = true;
     authStatus.classList.remove('account-save-error');
-    authStatus.textContent = mode === 'register' || mode === 'forgot' ? 'Sending your link…' : 'Please wait…';
+    authStatus.textContent = mode === 'login' ? 'Signing in…'
+      : mode === 'register' || mode === 'forgot' ? 'Sending your link…' : 'Please wait…';
     let navigating = false;
     try {
       await authRequest(mode, values);
@@ -432,6 +437,8 @@ export function setupAccount(root, reorder) {
         return;
       }
       token = null;
+      if (animateLogin) authForm.dataset.loginPhase = 'success';
+      if (mode === 'login') authStatus.textContent = 'Signed in';
       announceAuthChange();
       window.location.replace(returnPath);
       navigating = true;
@@ -441,8 +448,12 @@ export function setupAccount(root, reorder) {
     } finally {
       if (!navigating) {
         authPending = false;
+        delete authForm.dataset.loginPhase;
         authFields.disabled = false;
         authSubmit.disabled = false;
+        if (animateLogin && document.activeElement === document.body) {
+          authForm.elements.password?.focus({ preventScroll: true });
+        }
       }
     }
   });
