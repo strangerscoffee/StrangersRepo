@@ -952,3 +952,77 @@ details[open] > summary > .account-order-chevron::after {
     border-inline-start: 1px solid var(--border);
   }
 }
+
+/* The sign-in form stays in flow while the espresso feedback occupies the same space. */
+.account-login-animation {
+  display: none;
+  position: absolute;
+  inset: 0;
+  place-items: center;
+  padding-block-end: 2.2rem;
+  pointer-events: none;
+}
+
+#account-auth-form[data-login-phase] {
+  position: relative;
+}
+
+#account-auth-form[data-login-phase] > :is(fieldset, button[type=submit]) {
+  visibility: hidden;
+}
+
+#account-auth-form[data-login-phase] .account-login-animation {
+  display: grid;
+}
+
+#account-auth-form[data-login-phase] #account-auth-status {
+  position: absolute;
+  inset: auto 0 0;
+  margin: 0;
+  color: var(--forest);
+  font-weight: 650;
+  text-align: center;
+}
+
+.account-login-espresso {
+  position: relative;
+  display: grid;
+  place-items: center;
+  width: min(100%, 16rem);
+  aspect-ratio: 5 / 3;
+  border-radius: 14px;
+  background: #e8eddc;
+}
+
+.account-login-espresso .espresso-machine {
+  display: block;
+  width: 82%;
+  height: auto;
+}
+
+.espresso-display,.espresso-flow,.espresso-steam,.espresso-coffee{opacity:0}
+.espresso-flow,.espresso-coffee{transform-box:fill-box;transform-origin:50% 0}
+.espresso-lever{transform-origin:172px 87px}
+.espresso-needle{transform-origin:97px 128px}
+.espresso-check{position:absolute;inset:auto 10% 13% auto;display:grid;place-items:center;width:2.25rem;aspect-ratio:1;border-radius:50%;background:var(--forest);color:#e0edbf;opacity:0;transform:scale(.82)}
+.espresso-check svg{width:1.21rem;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
+#account-auth-form[data-login-phase="brew"] .espresso-lever{animation:espresso-press .86s cubic-bezier(.52,.09,.32,1) both}
+#account-auth-form[data-login-phase="brew"] .espresso-display{animation:espresso-light .86s ease both}
+#account-auth-form[data-login-phase="brew"] .espresso-needle{animation:espresso-pressure .86s cubic-bezier(.22,.72,.28,1) both}
+#account-auth-form[data-login-phase="brew"] .espresso-flow{animation:espresso-pour .86s ease-in-out both}
+#account-auth-form[data-login-phase="brew"] .espresso-steam{animation:espresso-steam .86s ease both}
+#account-auth-form[data-login-phase="brew"] .espresso-coffee{animation:espresso-fill .86s ease both}
+#account-auth-form[data-login-phase="success"] .espresso-coffee{opacity:1}
+#account-auth-form[data-login-phase="success"] .espresso-check{opacity:1;transform:scale(1);animation:espresso-confirm .24s cubic-bezier(.22,.72,.28,1) both}
+
+@keyframes espresso-press{0%,8%,100%{transform:rotate(0)}27%,70%{transform:rotate(-8deg)}}
+@keyframes espresso-light{0%,12%,95%,100%{opacity:0}25%,77%{opacity:1}}
+@keyframes espresso-pressure{0%,100%{transform:rotate(0)}30%,70%{transform:rotate(65deg)}}
+@keyframes espresso-pour{0%,20%,100%{opacity:0;transform:scaleY(0)}30%,71%{opacity:1;transform:scaleY(1)}84%{opacity:0;transform:scaleY(.18)}}
+@keyframes espresso-steam{0%,63%,100%{opacity:0;transform:translateY(2px)}88%{opacity:.8;transform:translateY(-3px)}}
+@keyframes espresso-fill{0%,38%{opacity:0;transform:scaleX(.55)}79%,100%{opacity:1;transform:scaleX(1)}}
+@keyframes espresso-confirm{from{opacity:0;transform:scale(.82)}to{opacity:1;transform:scale(1)}}
+
+@media (prefers-reduced-motion: reduce) {
+  .account-login-espresso * { animation: none !important; }
+}

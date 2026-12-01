@@ -491,6 +491,99 @@ test('order history keeps status badges and prices on one line on narrow phones'
   } finally { await context.close(); }
 });
 
+test('espresso sign-in tracks the real request and restores the form after refusal', { timeout: 45000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 393, height: 785 }, reducedMotion: 'no-preference' });
+  const refused = Promise.withResolvers(), accept = Promise.withResolvers();
+  const phases = [];
+  let requests = 0;
+  try {
+    await context.route('**/consumer-auth/login', async route => {
+      if (++requests === 1) {
+        await refused.promise;
+        return route.fulfill({ status: 401, json: { message: 'That email and password did not match.' } });
+      }
+      await accept.promise;
+      return route.fulfill({ json: { signedIn: true } });
+    });
+    const page = await context.newPage();
+    await page.exposeFunction('recordLoginPhase', phase => phases.push(phase));
+    await page.addInitScript(() => new MutationObserver(records => {
+      for (const { target } of records) if (target.id === 'account-auth-form') window.recordLoginPhase(target.dataset.loginPhase);
+    }).observe(document, { subtree: true, attributes: true, attributeFilter: ['data-login-phase'] }));
+    const returnPath = '/coffee/';
+    await page.goto(server.base + '/account/?' + new URLSearchParams({ mode: 'login', return_to: returnPath }));
+    const form = page.locator('#account-auth-form');
+    const art = form.locator('.account-login-animation');
+    const status = form.getByRole('status');
+    const password = form.getByLabel('Password', { exact: true });
+    const submit = form.getByRole('button', { name: 'Sign in', exact: true });
+    await form.getByLabel('Email address', { exact: true }).fill('alice@example.test');
+    await password.fill('sample-password');
+    const height = await form.evaluate(node => node.offsetHeight);
+    await submit.click();
+    await art.waitFor();
+    assert.equal(await art.getAttribute('aria-hidden'), 'true');
+    assert.equal(await form.getAttribute('data-login-phase'), 'brew');
+    assert.equal(await status.textContent(), 'Signing in…');
+    assert.equal(await form.evaluate(node => node.offsetHeight), height);
+    assert.equal(await page.locator('#account-dashboard').isHidden(), true);
+    assert.match(await art.locator('.espresso-flow').evaluate(node => getComputedStyle(node).animationName), /espresso-pour/);
+    for (const width of [320, 393, 1440]) {
+      await page.setViewportSize({ width, height: 785 });
+      assert.equal(await art.evaluate(node => {
+        const plate = node.firstElementChild.getBoundingClientRect();
+        const form = node.closest('form').getBoundingClientRect();
+        return plate.width > 100 && plate.left >= form.left - 1 && plate.right <= form.right + 1 &&
+          plate.top >= form.top - 1 && plate.bottom <= form.bottom + 1 && document.documentElement.scrollWidth <= innerWidth;
+      }), true, `${width}px espresso stage fits its form`);
+    }
+    refused.resolve();
+    await art.waitFor({ state: 'hidden' });
+    assert.equal(await status.textContent(), 'That email and password did not match.');
+    assert.equal(await password.inputValue(), 'sample-password');
+    assert.equal(await submit.isEnabled(), true);
+    assert.equal(phases.includes('success'), false);
+
+    await submit.click();
+    await art.waitFor();
+    const returned = page.waitForURL(server.base + returnPath);
+    accept.resolve();
+    await returned;
+    assert.equal(requests, 2);
+    assert.deepEqual(phases.filter(Boolean), ['brew', 'brew', 'success']);
+  } finally {
+    refused.resolve();
+    accept.resolve();
+    await context.close();
+  }
+});
+
+test('reduced-motion sign-in keeps a text status and returns to checkout', { timeout: 30000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 393, height: 785 }, reducedMotion: 'reduce' });
+  const release = Promise.withResolvers();
+  try {
+    await context.route('**/consumer-auth/login', async route => {
+      await release.promise;
+      return route.fulfill({ json: { signedIn: true } });
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/account/?mode=login&return_to=%2Fcheckout%2F');
+    const form = page.locator('#account-auth-form');
+    await form.getByLabel('Email address', { exact: true }).fill('alice@example.test');
+    await form.getByLabel('Password', { exact: true }).fill('sample-password');
+    await form.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await form.getByText('Signing in…', { exact: true }).waitFor();
+    assert.equal(await form.locator('.account-login-animation').isHidden(), true);
+    assert.equal(await form.getAttribute('data-login-phase'), null);
+    const returned = page.waitForURL(server.base + '/checkout/');
+    release.resolve();
+    await returned;
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+});
+
 test('a hosted receipt opens from account history and restores the receipt link after sign-in', { timeout: 60000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 393, height: 785 } });
   try {
