@@ -696,7 +696,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const allCount = counts ? Object.values(counts).reduce((sum, n) => sum + n, 0) : data.count;
     const hasNew = counts ? (counts.New || 0) > 0 : true;
     const hasPreparation = counts ? (counts.New || 0) + (counts.Preparing || 0) > 0 : true;
-    const fulfillmentQueues = [["prepare", "To prepare", data.stats?.toPrepare || 0], ["ready", "Ready to dispatch", data.stats?.ready || 0]];
+    const fulfillmentQueues = [["prepare", "To pack", data.stats?.toPrepare || 0], ["ready", "Ready to dispatch", data.stats?.ready || 0]];
     const queues = wideOrders.matches ? [["open", "Open orders", data.stats?.openOrders || 0], ...fulfillmentQueues] :
       [...fulfillmentQueues, ["", "All orders", allCount]];
     const queueControls = html`<div class="w-queue-controls" role="group" aria-label="Order queues">${queues.map(([value, label, count]) => html`<button class="btn sm soft" type="button" data-act="wh-queue" data-id="${value}" aria-pressed="${value === "open" ? status === "open" : orderQueue === value && status === "all"}">${label}${dispatchScope === "all" ? html` <span class="w-status-count">${count}</span>` : ""}</button>`)}${data.standingIssues?.length ? html`<button class="btn sm soft" type="button" data-act="wh-review-queue">Needs review</button>` : ""}</div>`;
