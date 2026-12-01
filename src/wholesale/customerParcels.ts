@@ -14,7 +14,7 @@ type Order = OrderRef & Parameters<typeof shippingFingerprint>[0] & {
   preview?: boolean; skipped?: unknown; trackingUrl?: string; pence: number; deliveryPence?: number; totalPence?: number;
 };
 
-type ParcelStatus = "handed_over" | "awaiting_scan" | "in_transit" | "exception" | "delivered" | "unknown";
+type ParcelStatus = "handed_over" | "awaiting_scan" | "in_transit" | "exception" | "returned" | "delivered" | "unknown";
 interface CustomerParcel { number: number; count: number; trackingUrl: string | null; status: ParcelStatus }
 type DeliveryProgress = { delivered: number; total: number };
 
@@ -45,6 +45,7 @@ function deliveryProgress(parcels: CustomerParcel[] | undefined): DeliveryProgre
 export function customerDeliveryFields(parcels: CustomerParcel[] | undefined) {
   const progress = deliveryProgress(parcels);
   return { ...(parcels && parcels.length > 1 ? { trackingUrl: "", deliveryParcels: parcels } : {}),
+    ...(parcels?.length === 1 && parcels[0].count === 1 && parcels[0].status === "returned" && { deliveryIssue: "returned" }),
     ...(progress && { deliveryProgress: progress }) };
 }
 
@@ -92,12 +93,12 @@ async function readDispatchedParcels(env: Env, requested: OrderRef[], owner?: { 
   for (const row of results) {
     const tracking = globalThis.SCWholesalePreparation.royalMailTrackingUrl(row.tracking_number);
     const observed = tracking ? customerStage(row, now) : "unknown";
-    // An official delivery event can confirm an externally printed label. A
+    // A dated delivery or return event can confirm an externally printed label. A
     // pending box still needs the existing handover evidence before sharing its link.
-    const share = !!row.shared_handover || observed === "delivered";
+    const share = !!row.shared_handover || observed === "delivered" || observed === "returned";
     const trackingUrl = share ? tracking : null;
     const status = share ? observed : "unknown";
-    if (row.box_count === 1 && status !== "delivered") continue;
+    if (row.box_count === 1 && status !== "delivered" && status !== "returned") continue;
     if (!fingerprints.has(row.order_id)) {
       const order = owner?.orders.get(row.order_id) ?? (row.order_data && JSON.parse(row.order_data));
       if (!order) continue;

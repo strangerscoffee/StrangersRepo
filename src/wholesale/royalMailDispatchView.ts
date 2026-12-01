@@ -19,7 +19,7 @@ export function publicTrackingEnabled(env: Env) {
 // A terminal page observation alone is insufficient to record financial dispatch.
 export function dispatchIssue(row: RoyalMailDeliveryEvidence, received: boolean, now = Date.now()) {
   const event = royalMailParcelEvidence(row, now);
-  if (event?.stage === "exception") return {kind:"exception" as const, event};
+  if (event?.stage === "returned" || event?.stage === "exception") return {kind:event.stage, event};
   if (!received && event?.source === "public" && event.stage === "delivered") return {kind:"delivery_review" as const, event};
   return null;
 }
@@ -95,13 +95,16 @@ export async function readRoyalMailDispatchView(env: Env, order: ViewOrder, piec
       !(order.status === "Ready" && order.lastCarrierDispatchAt && row.booking_start && order.lastCarrierDispatchAt >= row.booking_start);
     const delivered = currentBooking && royalMailParcelStage(row) === "delivered";
     const issue = currentBooking && row.connection === account
-      ? dispatchIssue(row, order.status !== "Ready" || state === "received")?.kind : null;
+      ? dispatchIssue(row, order.status !== "Ready" || state === "received") : null;
+    // A generic page summary cannot override explicit evidence that a parcel came back.
+    const pageStatus = issue?.kind === "returned"
+      ? (issue.event.source === "public" ? "returned" : null) : row?.public_status;
     const publicObservation = currentBooking && row.public_checked && row.public_result
-      ? { status: row.public_status ?? null, observedAt: row.public_observed ?? null, checkedAt: row.public_checked, result: row.public_result,
+      ? { status: pageStatus ?? null, observedAt: pageStatus === "returned" ? issue?.event.at : row.public_observed ?? null, checkedAt: row.public_checked, result: row.public_result,
           ...(row.public_reason ? { reason: row.public_reason } : {}) }
       : null;
     return { number, state, receivedAt: state === "received" ? receivedAt : null,
-      ...(issue && { issue }), ...(delivered && { delivered: true }), ...(publicObservation && { publicTracking: publicObservation }) };
+      ...(issue && { issue: issue.kind }), ...(delivered && { delivered: true }), ...(publicObservation && { publicTracking: publicObservation }) };
   });
   const confirmed = parcels.filter(piece => piece.state === "received").length;
   const delivered = parcels.filter(piece => piece.delivered).length;

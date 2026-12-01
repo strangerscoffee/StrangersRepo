@@ -11,7 +11,7 @@ import { currentRoyalMailConsignment, WHOLESALE_SHIPMENT_REFERENCE } from "../ro
 import { elapsedCutoff } from "./collectionCutoff";
 
 const DAY = 86_400_000;
-const kinds = ["booking","collection","no_scan","exception","delivery_review"] as const;
+const kinds = ["booking","collection","no_scan","exception","returned","delivery_review"] as const;
 const cursorPattern = new RegExp(`^(all|${kinds.join("|")}):(${WHOLESALE_SHIPMENT_REFERENCE})$`);
 type Kind = typeof kinds[number];
 const parent = "substr(s.order_id,1,35)";
@@ -74,7 +74,7 @@ export async function listDeliveryAttention(req: Request, env: Env) {
   const due = cutoff && elapsedCutoff(cutoff,now);
   const publicEnabled = !!account && publicTrackingEnabled(env);
   const inspectProgress = `s.booking_connection=inputs.account AND ${publicTrackingNumberSql}
-    AND (s.carrier_event_at IS NOT NULL OR pt.status='exception' OR (pt.status='delivered' AND ${status}='Ready' AND e.shipment_id IS NULL))
+    AND (s.carrier_event_at IS NOT NULL OR pt.status='exception' OR pt.returned_at IS NOT NULL OR (pt.status='delivered' AND ${status}='Ready' AND e.shipment_id IS NULL))
     AND ${confirmed} AND ${monitored} AND ${currentRoyalMailConsignment} AND ${unambiguous}
     AND (${status}<>'Ready' OR coalesce(json_extract(o.data,'$.lastCarrierDispatchAt'),0)<${bookingStart})`;
   // Keyset by immutable parcel reference. SQL filters before limiting, across both original and box bookings.
@@ -123,7 +123,7 @@ export async function listDeliveryAttention(req: Request, env: Env) {
           if (issue.event.source === "booking" && entry.carrier_status) row.exception_text = entry.carrier_status;
         }
       }
-      if (row.kind && (kind === "all" || kind === row.kind)) matches.push(row);
+      if (row.kind && (kind === "all" || kind === row.kind || kind === "exception" && row.kind === "returned")) matches.push(row);
       if (matches.length > +limit) break;
     }
     if (results.length < batchSize) break;
@@ -143,14 +143,15 @@ export async function listDeliveryAttention(req: Request, env: Env) {
       no_scan: row.order_status === "Dispatched" ? "Royal Mail still showed no physical scan at least 24 hours after dispatch." :
         row.scan_problem === "connection" ? "Automatic tracking is unavailable for this booking. Check its Click & Drop account and tracking setup." :
         row.scan_problem === "number" ? "This label has no supported Royal Mail tracking reference. Review the booking." :
-        row.scan_problem === "duplicate" ? "This booking shares a Royal Mail order or tracking number with another parcel. Review the references." :
+        row.scan_problem === "duplicate" ? "A Royal Mail reference is linked to more than one booking. Verify which label is on the parcel." :
         row.scan_problem === "outage" ? "The latest tracking check was unavailable. The system will retry automatically." :
         "The label was downloaded at least 24 hours ago. Royal Mail has yet to confirm a physical scan.",
       delivery_review: globalThis.SCWholesalePreparation.royalMailReviewText("delivery_review", [box || 1], row.box_count || 1),
+      returned: row.exception_text || "Royal Mail reports that the parcel was returned to the sender.",
       exception: row.exception_text || "The Royal Mail tracking page reports a delivery issue. Check the tracking details.",
     };
     return { id:row.id, version:row.version, business:row.business, box, ...consignment, kind:row.kind, at:row.at,
-      evidence:evidence[row.kind], checkedAt:row.checked, trackingUrl:["exception","no_scan"].includes(row.kind) ?
+      evidence:evidence[row.kind], checkedAt:row.checked, trackingUrl:["returned","exception","no_scan"].includes(row.kind) ?
         globalThis.SCWholesalePreparation.royalMailTrackingUrl(row.tracking_number) : null,
       actionLabel: row.kind === "delivery_review" ? "Review dispatch" : row.kind === "collection" || row.kind === "no_scan" && row.order_status==="Ready" ? "Review scan" : row.kind === "booking" ? "Review booking" : "Track parcel" };
   });

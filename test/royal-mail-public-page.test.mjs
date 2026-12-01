@@ -52,7 +52,7 @@ test('flags only a matched current delivery or ready-for-delivery state for a po
     assert.deepEqual(await observe({ status }), { kind: 'observed', status: expected, laterCustody: true });
   }
   for (const status of ['Not delivered', 'Will be delivered', 'Getting ready for delivery']) {
-    assert.deepEqual(await observe({ status }), { kind: 'unavailable', reason: 'status-unreadable' });
+    assert.deepEqual(await observe({ status }), { kind: 'unavailable', source: 'parcel', reason: 'status-unreadable' });
   }
 });
 
@@ -61,7 +61,7 @@ test('confirms carrier possession only for the exact current “We’ve got it�
     assert.deepEqual(await observe({ status }), { kind: 'observed', status: 'in-transit', royalMailHasParcel: true });
   }
   for (const status of ["We've not got it", "When we've got it", "We've got it — example", 'got it']) {
-    assert.deepEqual(await observe({ status }), { kind: 'unavailable', reason: 'status-unreadable' });
+    assert.deepEqual(await observe({ status }), { kind: 'unavailable', source: 'parcel', reason: 'status-unreadable' });
   }
 });
 
@@ -73,8 +73,7 @@ test('refuses wrong, hidden, ambiguous, or missing parcel evidence and unfamilia
     { edit: r => { r[0].results.push(node({ text: 'ZZ123456788GB', width: 0 })); } },
   ]) assert.deepEqual(await observe(setup), { kind: 'unavailable', reason: 'reference-mismatch' });
   for (const setup of [
-    { status: 'Not delivered' },
-    { status: 'New carrier status' },
+    { status: '  ' },
     { edit: r => { r[0].results = []; } },
     { edit: r => { r[0].results[0].height = 0; } },
     { edit: r => { r[1].results[0].width = 0; } },
@@ -134,4 +133,13 @@ test('long waits, dated retry windows and browser billing come from the correspo
   } }) };
   assert.deepEqual(await observeRoyalMailPublicPage(browser, number),
     { kind: 'rate-limited', source: 'browser', retryAfterMs: Number.MAX_SAFE_INTEGER, browserMs: 2500 });
+});
+
+
+test('a matched return carries destination evidence, and new vocabulary retries just that parcel', async () => {
+  for (const status of ['Returned to sender', 'Delivered to the sender', 'Your item has been returned to sender.']) {
+    assert.deepEqual(await observe({ status }), {kind:'observed',status:'exception',returnedToSender:true});
+  }
+  assert.deepEqual(await observe({status:'Delivery attempted'}), {kind:'observed',status:'exception'});
+  assert.deepEqual(await observe({status:'New status'}), {kind:'unavailable',source:'parcel',reason:'status-unreadable'});
 });

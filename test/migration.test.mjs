@@ -7,6 +7,7 @@ import { startServer } from "./harness.mjs";
 // The users table as it was when people signed in with name + PIN.
 const salt = "0123456789abcdef0123456789abcdef";
 const pinHash = "p3000:" + pbkdf2Sync("1234", salt, 3000, 32, "sha256").toString("hex");
+const previousCheck = Date.now() - 3600_000;
 const OLD = `
 CREATE TABLE docs (path TEXT PRIMARY KEY, collection TEXT NOT NULL, doc_id TEXT NOT NULL, data TEXT,
   updated_at INTEGER NOT NULL, source TEXT NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, claude_data TEXT,
@@ -19,7 +20,7 @@ CREATE TABLE wholesale_royal_mail_public_tracking (
 );
 INSERT INTO wholesale_royal_mail_public_tracking VALUES
   ('old-active','old-operation','old-account',1,'AB123456789GB','prior-lease',4102444800000,1000,'observed','in-transit',1000),
-  ('old-idle','other-operation','old-account',2,'AB123456788GB',NULL,4102444800000,1100,'observed','awaiting',1100);
+  ('old-idle','other-operation','old-account',2,'AB123456788GB',NULL,4102444800000,${previousCheck},'observed','awaiting',${previousCheck});
 INSERT INTO docs (path,collection,doc_id,data,updated_at,source,seq) VALUES
   ('staff/legacy-claimed','staff','legacy-claimed','{"name":"Sam Patel","ownerUserId":"aaaaaaaaaaaaaaaaaaaaaaaa","notes":"retained historical training"}',1,'web',7),
   ('contacts/legacy-shared','contacts','legacy-shared','{"name":"Legacy personal contact","visibility":"shared-business","phone":"07000 000000"}',1,'web',8);
@@ -80,7 +81,7 @@ test("rota tables from before day-by-day hours, amended shifts and contract rang
 test("migrations run once each, in order, and are recorded; the list indexes are used", async () => {
   await post("/api/auth/login", { username: "nobody", password: "x" }); // any API call sets the schema up
   const done = srv.sql("SELECT id, name FROM schema_migrations ORDER BY id");
-  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 69 }, (_, index) => index + 1));
+  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 72 }, (_, index) => index + 1));
   assert.deepEqual(srv.sql("SELECT id, lease, lease_until, pause_until, unreadable_count FROM wholesale_royal_mail_public_monitor"),
     [{id: 1, lease: null, lease_until: 0, pause_until: 0, unreadable_count: 0}]);
   const [active, idle] = srv.sql("SELECT shipment_id,next_at,lease_until,status_since_at,status,observed_at FROM wholesale_royal_mail_public_tracking ORDER BY shipment_id");
@@ -97,6 +98,13 @@ test("migrations run once each, in order, and are recorded; the list indexes are
   assert.deepEqual(srv.sql("SELECT dflt_value FROM pragma_table_info('wholesale_royal_mail_public_tracking') WHERE name='status_since_at'"),
     [{ dflt_value: null }], "upgrading an existing observation never fabricates a carrier event time");
   assert.deepEqual(srv.sql("SELECT count(*) AS n FROM wholesale_royal_mail_collection_samples"), [{ n: 0 }]);
+  assert.deepEqual(srv.sql("SELECT shipment_id,provider_id,booking_connection,number FROM wholesale_royal_mail_reference_bookings ORDER BY shipment_id"), [
+    {shipment_id:"old-active",provider_id:1,booking_connection:"old-account",number:"AB123456789GB"},
+    {shipment_id:"old-idle",provider_id:2,booking_connection:"old-account",number:"AB123456788GB"},
+  ], "old public checks reserve their carrier assignments even without a custody receipt or remaining label");
+  assert.deepEqual(srv.sql("SELECT shipment_id,checked_at,last_result,status,customer_name FROM wholesale_royal_mail_tracking_checks_history"),
+    [{ shipment_id: "old-idle", checked_at: previousCheck, last_result: "observed", status: "awaiting", customer_name: null }],
+    "the upgrade retains the actual recent check and does not infer an earlier customer name");
   const custodyLookup = srv.sql("EXPLAIN QUERY PLAN SELECT shipment_id FROM wholesale_royal_mail_custody WHERE number='test'");
   assert.match(custodyLookup[0].detail, /USING INDEX wholesale_royal_mail_custody_number/);
   assert.deepEqual(srv.sql("SELECT enabled, version, booking_config, tracking_config FROM wholesale_royal_mail_settings"),

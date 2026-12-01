@@ -35,6 +35,7 @@ import { handleWholesaleAuth, wholesaleSession } from "./wholesaleAccounts";
 import {handleWebhook} from "./quickbooks/webhooks";
 import {processEvents,runQuickBooksJobs} from "./quickbooks/jobs";
 import { QB_ROOT } from "./quickbooks/connection";
+import { pruneTrackingCheckHistory } from "./wholesale/trackingCheckHistory";
 import { publicTrackingSchedule, refreshRoyalMailPublicTracking } from "./wholesale/publicTrackingMonitor";
 import { retryScannedRoyalMailOrders } from "./wholesale/carrierDispatch";
 import { recoverRoyalMailBookings } from "./royalMailRecovery";
@@ -158,7 +159,7 @@ export default {
       ctx.waitUntil(ensureSchema(env).then(() => sendWeeklySummaries(env, base, { anyTime: env.WEEKLY_ANY_TIME === "1" })));
       return;
     }
-    ctx.waitUntil(ensureSchema(env).then(() => makeBackup(env, "daily")));
+    ctx.waitUntil(ensureSchema(env).then(() => Promise.all([makeBackup(env, "daily"), pruneTrackingCheckHistory(env)])));
   },
 } satisfies ExportedHandler<Env, IntegrationSignal>;
 

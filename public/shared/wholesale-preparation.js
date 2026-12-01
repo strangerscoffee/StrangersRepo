@@ -164,6 +164,7 @@ function canManuallyDispatchBoxes(shipping) {
 }
 function royalMailReviewText(issue, boxes, total) {
   const subject = total === 1 ? 'the parcel' : (boxes.length === 1 ? 'box ' : 'boxes ') + boxes.join(', ') + ' of ' + total;
+  if (issue === 'returned') return 'Royal Mail returned ' + subject + ' to the sender. Check the tracking details before arranging redelivery.';
   if (issue === 'exception') return 'Royal Mail reports a delivery issue for ' + subject + '. Check the tracking details.';
   return 'Royal Mail shows ' + subject + ' as delivered. The first acceptance scan is missing. An admin can verify the handover and record dispatch.';
 }
@@ -173,9 +174,10 @@ function royalMailScanStage(scan) {
   const boxes = scan.total > 1;
   const delivery = scan.deliveryProgress;
   const deliveredLabel = delivery?.total === scan.total && royalMailDeliveredLabel(delivery);
-  for (const issue of ['exception','delivery_review']) {
+  const issueTitles = {returned:'Returned to sender', exception:'Delivery needs attention', delivery_review:'Review dispatch'};
+  for (const issue of Object.keys(issueTitles)) {
     const affected = (scan.parcels || []).filter(parcel => parcel.issue === issue).map(parcel => parcel.number);
-    if (affected.length) return {title:issue === 'exception' ? 'Delivery needs attention' : 'Review dispatch',
+    if (affected.length) return {title:issueTitles[issue],
       detail:royalMailReviewText(issue, affected, scan.total)};
   }
   if (deliveredLabel) {
@@ -215,7 +217,7 @@ function royalMailDeliveredLabel(progress) {
 }
 function publicTrackingLines(scan, formatDate) {
   const text = { awaiting: 'Royal Mail is expecting the parcel', 'in-transit': 'In transit',
-    'out-for-delivery': 'Ready for delivery', delivered: 'Delivered', exception: 'Delivery needs attention' };
+    'out-for-delivery': 'Ready for delivery', delivered: 'Delivered', returned: 'Returned to sender', exception: 'Delivery needs attention' };
   return (scan?.parcels || []).flatMap(parcel => {
     const page = parcel.publicTracking;
     if (!page || !Number.isSafeInteger(page.checkedAt)) return [];

@@ -1,8 +1,8 @@
 // Manual observations are stored only in the comparison report.
 export function mountTrackingReconciliation(host, { api, html, put }) {
   const path = "/api/admin/wholesale/royal-mail/reconciliation";
-  const states = { awaiting:"Expecting the parcel", custody:"Royal Mail has the parcel", delivered:"Delivered", exception:"Delivery exception", unclear:"Unknown or unavailable" };
-  const pageStates = { awaiting:"Expecting the parcel", "in-transit":"In transit", "out-for-delivery":"Out for delivery", delivered:"Delivered", exception:"Delivery exception" };
+  const states = { awaiting:"Expecting the parcel", custody:"Royal Mail has the parcel", delivered:"Delivered", exception:"Delivery exception", returned:"Returned to sender", "return-delivery-review":"Delivered scan after a return", unclear:"Unknown or unavailable" };
+  const pageStates = { awaiting:"Expecting the parcel", "in-transit":"In transit", "out-for-delivery":"Out for delivery", delivered:"Delivered", exception:"Delivery exception", returned:"Returned to sender", "return-delivery-review":"Delivered scan after a return" };
   const dispatch = { ready:"Ready", manual:"Manual override", public:"Automatic · public tracking", official:"Earlier carrier scan", other:"Recorded dispatch" };
   const stamp = time => new Date(time).toLocaleString("en-GB", {dateStyle:"short",timeStyle:"short",timeZone:"Europe/London"});
   const duration = ms => ms == null ? "No timed comparisons" : ms < 60_000 ? "Under one minute" :

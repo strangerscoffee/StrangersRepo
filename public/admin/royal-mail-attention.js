@@ -2,7 +2,7 @@
 (() => {
   'use strict';
   const kinds = {all:'All issues', booking:'Booking needs review', collection:'Collection cutoff passed',
-    no_scan:'No first scan', delivery_review:'Review dispatch', exception:'Carrier exception'};
+    no_scan:'No first scan', delivery_review:'Review dispatch', exception:'Carrier exception', returned:'Returned to sender'};
   const date = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',dateStyle:'medium',timeStyle:'short'});
   const keyFor = entry => entry.id + ':' + (entry.isConsignment ? 'C' + entry.boxCount : entry.box || 0);
   function mount(host,{load,open}) {
@@ -22,7 +22,7 @@
       const attrs = {'data-issue-key':key,class:'btn soft sm'};
       const href = entry.trackingUrl;
       let action;
-      if (['no_scan','exception'].includes(entry.kind) && typeof href==='string' && /^https:\/\/www\.royalmail\.com\/track-your-item#\/tracking-results\/[A-Z0-9]{5,35}$/.test(href)) {
+      if (['no_scan','exception','returned'].includes(entry.kind) && typeof href==='string' && /^https:\/\/www\.royalmail\.com\/track-your-item#\/tracking-results\/[A-Z0-9]{5,35}$/.test(href)) {
         action = el('a',{...attrs,href,target:'_blank',rel:'noopener noreferrer'},'Track parcel');
       } else {
         action = el('button',{...attrs,type:'button',onclick:async () => {

@@ -120,3 +120,131 @@ test("comparisons freeze collection evidence, separate disputed automatic and ma
   assert.deepEqual((await sql("SELECT id,data,version FROM wholesale_preview ORDER BY id").all()).results,pre);
   assert.equal(await sql("SELECT count(*) n FROM wholesale_royal_mail_custody").first("n"),3);
 });
+
+function trackingRead(env,params={},role="admin",method="GET") {
+  const route = "royal-mail/tracked-parcels";
+  return handleWholesaleAdmin(new Request("https://admin.example.test/api/admin/wholesale/"+route+"?"+new URLSearchParams(params),{method}),
+    env,route,{id:"test-admin-id",name:"Fixture admin",role},{});
+}
+
+test("the admin parcel list pages the active account's live physical labels and preserves the last match after an unsuccessful check",async t => {
+  const {env,sql,order} = await fixture(t);
+  const checked = Date.now()-hourly, observed = checked-hourly;
+  env.ROYAL_MAIL_BROWSER = {quickAction:() => assert.fail("Reading tracking history must not call Royal Mail")};
+  env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING = "yes";
+  for (const role of ["manager","staff"]) await assert.rejects(trackingRead(env,{},role),{status:403});
+  assert.equal((await trackingRead(env,{},"admin","POST")).status,405);
+  await order(2,{data:{business:"North Square Coffee",customerSnapshot:{contact:"Private name",address:"Private street",postcode:"Private postcode"}}});
+  await order(10,{box:true});
+  await order(20,{data:{preview:true}});
+  await order(30,{booking:"different-account"});
+  await order(40); await sql("UPDATE wholesale_royal_mail_shipments SET label_downloaded_at=? WHERE order_id=?",Date.now()-91*dayMs,orderId(40)).run();
+  await order(50); await sql("UPDATE wholesale_preview SET data=json_set(data,'$.business','Different business'),version=version+1 WHERE id=?",orderId(50)).run();
+  await order(60,{data:{status:"Cancelled"}});
+  await order(70); await sql("UPDATE wholesale_royal_mail_shipments SET label_downloaded_at=NULL WHERE order_id=?",orderId(70)).run();
+  await sql(`INSERT INTO wholesale_royal_mail_public_tracking(shipment_id,booking_operation,booking_connection,provider_id,number,next_at,checked_at,last_result,status,observed_at,unavailable_reason)
+    VALUES(?,'op',?,?,?,? ,?,'unavailable','in-transit',?,'status-unreadable')`,orderId(2),account,2,ref(2),checked+hourly,checked,observed).run();
+  await sql(`INSERT INTO wholesale_royal_mail_public_tracking(shipment_id,booking_operation,booking_connection,provider_id,number,next_at,checked_at,last_result,status,observed_at)
+    VALUES(?,'obsolete-operation',?,?,?,?,?,'observed','delivered',?)`,orderId(10)+"-B1",account,11,ref(11),checked+hourly,checked,checked).run();
+  const read = async params => (await trackingRead(env,params)).json();
+  const a = await read({limit:1}); const b = await read({limit:1,cursor:a.nextCursor}); const c = await read({limit:1,cursor:b.nextCursor});
+  assert.deepEqual([...a.parcels,...b.parcels,...c.parcels].map(x=>x.shipmentId),[orderId(10)+"-B2",orderId(10)+"-B1",orderId(2)]);
+  assert.equal(c.nextCursor,null);
+  assert.equal(b.parcels[0].checkedAt,null); assert.equal(b.parcels[0].lastResult,null); assert.equal(b.parcels[0].status,null);
+  assert.equal(b.parcels[0].boxNumber,1); assert.equal(b.parcels[0].boxCount,2);
+  const pkg = c.parcels[0];
+  assert.equal(pkg.customerName,"North Square Coffee"); assert.equal(pkg.trackingNumber,ref(2)); assert.equal(pkg.orderId,orderId(2));
+  assert.equal(pkg.lastResult,"unavailable"); assert.equal(pkg.failureReason,"status-unreadable");
+  assert.equal(pkg.checkedAt,checked); assert.equal(pkg.observedAt,observed); assert.equal(pkg.status,"in-transit"); assert.equal(pkg.returnedAt,null);
+  assert.equal((await read({q:ref(2).toLowerCase()})).parcels[0].shipmentId,pkg.shipmentId);
+  assert.equal((await read({q:orderId(10)})).parcels.length,2);
+  await assert.rejects(read({q:"North Square"}),{status:400}); await assert.rejects(read({q:ref(2),cursor:a.nextCursor}),{status:400});
+  assert.doesNotMatch(JSON.stringify(c),/Private street|Private name|Private postcode|customer-fixture|booking_connection|test-admin-id/);
+  const disconnected = {...env,WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY:undefined};
+  assert.deepEqual(await (await trackingRead(disconnected)).json(),{connected:false,parcels:[],nextCursor:null});
+  assert.equal(await sql("SELECT count(*) n FROM wholesale_royal_mail_custody").first("n"),0);
+  assert.equal(await sql("SELECT count(*) n FROM wholesale_royal_mail_tracking_checks_history").first("n"),0);
+});
+
+test("past checks require the current booking and customer; failed attempts have no status and pre-upgrade baselines have no invented customer",async t => {
+  const {env,sql,order} = await fixture(t);
+  await order(3);
+  const list = async (usedEnv=env) => (await (await trackingRead(usedEnv)).json()).parcels;
+  const [{bookingToken,shipmentId}] = await list();
+  assert.match(bookingToken,/^[a-f0-9]{64}$/);
+  const now = Date.now()-hourly, table = "wholesale_royal_mail_tracking_checks_history";
+  async function history(tim,options={}) {
+    const {operation="op",provider=3,booking=account,number=ref(3),customer="customer-fixture",name="Fixture café",result="observed",status="awaiting"}=options;
+    await sql(`INSERT INTO ${table}(booking_connection,shipment_id,booking_operation,provider_id,number,checked_at,last_result,status,customer_id,customer_name)
+      VALUES(?,?,?,?,?,?,?,?,?,?)`,booking,shipmentId,operation,provider,number,tim,result,status,customer,name).run();
+  }
+  await history(now-1); await history(now-2,{customer:null,name:null}); await history(now,{result:"rate-limited",status:"delivered"});
+  await history(now-3,{customer:"other-tenant",name:"Secret customer"}); await history(now-4,{operation:"old"});
+  await history(now-5,{provider:999}); await history(now-6,{number:ref(99)}); await history(now-7,{booking:"other"});
+  await history(labelAt-1); await history(Date.now()+dayMs);
+  const read = async (extra={},usedEnv=env) => (await trackingRead(usedEnv,{shipmentId,bookingToken,...extra})).json();
+  const a = await read({limit:1}); const b = await read({limit:1,cursor:a.nextCursor}); const c = await read({limit:1,cursor:b.nextCursor});
+  assert.deepEqual([a,b,c].map(p=>p.checks[0].checkedAt),[now,now-1,now-2]);
+  assert.equal(a.checks[0].status,null); assert.equal(c.checks[0].customerName,null); assert.equal(b.checks[0].customerName,"Fixture café");
+  assert.equal(c.nextCursor,null);
+  await assert.rejects(read({bookingToken:""}),{status:400}); await assert.rejects(read({bookingToken:"0".repeat(64)}),{status:409});
+  await assert.rejects(read({}, {...env,WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY:"different-booking-key"}),{status:409});
+  await assert.rejects(read({cursor:"bad"}),{status:400});
+  assert.equal(await sql("SELECT count(*) n FROM "+table).first("n"),10);
+  await sql("UPDATE wholesale_royal_mail_shipments SET operation='replacement',provider_id=77,tracking_number=? WHERE order_id=?",ref(77),shipmentId).run();
+  await assert.rejects(read(),{status:409});
+  const replacement = (await list())[0]; assert.notEqual(replacement.bookingToken,bookingToken);
+  assert.deepEqual(await read({bookingToken:replacement.bookingToken}),{checks:[],nextCursor:null});
+});
+
+test("a reconciled completed return and a historic return with a generic Delivered page retain their destination", async t => {
+  const {sql,request,order} = await fixture(t);
+  const day=daysAgo(1), seen=Date.parse(day+"T10:00:00Z");
+  for (const n of [1,2]) {
+    await order(n);
+    await sql(`INSERT INTO wholesale_royal_mail_public_tracking(shipment_id,booking_operation,provider_id,number,booking_connection,next_at,checked_at,status,observed_at,last_result,returned_at)
+      VALUES(?,'op',?,?,?,?,?,?,?,'observed',?)`,orderId(n),n,ref(n),account,seen,seen,n===1?"exception":"delivered",seen,n===1?seen:null).run();
+    if (n===2) await sql("UPDATE wholesale_royal_mail_shipments SET carrier_status='Returned to sender',carrier_event_at=? WHERE order_id=?",new Date(seen-hourly).toISOString(),orderId(n)).run();
+    const {samples} = await request({action:"sample",day,number:ref(n)});
+    const id=samples.find(row=>row.number===ref(n)).id;
+    const reviewed=await request({action:"review",id,status:"exception",confirmedFalse:false});
+    assert.equal(reviewed.samples.find(row=>row.id===id).observed,n===1?"returned":"return-delivery-review");
+  }
+});
+
+test("a consignment lists individual boxes once; a previously returned box retains that evidence after another check fails",async t => {
+  const {env,sql,order} = await fixture(t);
+  const at = Date.now()-3*hourly, id = orderId(81);
+  await order(81);
+  const fingerprint = await sql("SELECT shipping_fingerprint FROM wholesale_royal_mail_shipments WHERE order_id=?",id).first("shipping_fingerprint");
+  await sql("INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint) VALUES(?,'plan','[1000,1000]',?)",id,fingerprint).run();
+  const tracking = [ref(901),ref(902)];
+  for (const i of [0,1,2]) {
+    await sql(`INSERT INTO wholesale_royal_mail_shipments(order_id,state,operation,order_version,provider_id,tracking_number,
+      weight_grams,updated_at,requested_at,label_downloaded_at,shipping_fingerprint,booking_connection,consignment_of,package_weights,package_numbers)
+      VALUES(?,'labelled','consignment',1,901,?,?,?,?,?,?,?,?,?,?)`,id+(i ? "-B"+i : "-C2"),tracking[Math.max(0,i-1)],
+      i ? 1000 : 2000,labelAt,labelAt,labelAt,fingerprint,account,i ? id+"-C2" : null,i ? null : "[1000,1000]",i ? null : JSON.stringify(tracking)).run();
+  }
+  await sql("UPDATE wholesale_royal_mail_shipments SET carrier_status='Returned to sender',carrier_event_at=? WHERE order_id=?",new Date(at).toISOString(),id+"-B1").run();
+  await sql(`INSERT INTO wholesale_royal_mail_public_tracking(shipment_id,booking_operation,provider_id,number,booking_connection,next_at,
+    last_result,status,observed_at,checked_at) VALUES(?,'consignment',901,?,?,?,'unavailable','delivered',?,?)`,
+    id+"-B1",tracking[0],account,at+2*hourly,at+hourly,at+2*hourly).run();
+  const {parcels} = await (await trackingRead(env)).json();
+  assert.deepEqual(parcels.map(p=>p.shipmentId),[id+"-B2",id+"-B1"]); assert.equal(parcels[1].returnedAt,at);
+  const matched = await (await trackingRead(env,{q:tracking[0]})).json();
+  assert.equal(matched.parcels.length,1); assert.equal(matched.parcels[0].boxNumber,1);
+  // Capture the real queries to verify the production account/date and exact-reference lookup paths.
+  async function plan(params) {
+    const queries=[];
+    const recorded = {...env,DB:{prepare(query) {
+      if (!query.includes("o.data order_data")) return env.DB.prepare(query);
+      return {bind(...args){queries.push([query,args]);return env.DB.prepare(query).bind(...args)}};
+    }}};
+    await (await trackingRead(recorded,params)).json();
+    const [query,args] = queries[0];
+    return (await sql("EXPLAIN QUERY PLAN "+query,...args).all()).results.map(r=>r.detail).join("\n");
+  }
+  assert.match(await plan({}),/SEARCH s USING INDEX wholesale_royal_mail_tracked_parcels/);
+  assert.match(await plan({q:tracking[0]}),/SEARCH s USING INDEX wholesale_royal_mail_tracking_number/);
+  assert.match(await plan({q:id}),/SEARCH s USING INDEX wholesale_royal_mail_scan_parent/);
+});

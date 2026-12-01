@@ -475,7 +475,7 @@
   };
   const orderListPath = params => wholesaleRoot + "/orders?" + params;
   const wholesaleSections = new Map([["customers", "wh-customers"], ["invoices", "wh-invoices"], ["insights", "wh-insights"], ["tabs", "wh-tabs"]]);
-  const shippingViews = new Map([["queue", "wh-queue"], ["attention", "wh-attention"], ["checks", "wh-checks"], ["labels", "wh-labels"]]);
+  const shippingViews = new Map([["queue", "wh-queue"], ["attention", "wh-attention"], ["checks", "wh-checks"], ["labels", "wh-labels"], ["tracking", "wh-tracking"]]);
   const wholesaleFeature = (section, view) => section === "royal-mail" ? shippingViews.get(view || "queue") : wholesaleSections.get(section);
   async function loadSection(page, current) {
     const group = sectionGroups[page];
@@ -1026,7 +1026,8 @@
       saveRoute();
       if (wholesale?.selectShippingView(id)) {
         await show("wholesale");
-        $('#main [data-act="wh-royal-mail-view"][aria-current="page"]')?.focus({ preventScroll: true });
+        const activeControl = id === "tracking" ? "#wTrackingBack" : '#main [data-act="wh-royal-mail-view"][aria-current="page"]';
+        $(activeControl)?.focus({ preventScroll: true });
       }
       return;
     }

@@ -1,0 +1,42 @@
+#wTrackingBack {justify-self:start; margin-bottom:10px}
+#wTrackingBack .i {transform:rotate(180deg)}
+#wTrackedParcels {display:grid; gap:12px; min-width:0; max-width:1120px}
+#wTrackedParcels [hidden] {display:none!important}
+.rt-toolbar,.rt-search-actions,.rt-message {display:flex; gap:10px; align-items:center}
+.rt-toolbar {align-items:end; justify-content:space-between}
+.rt-search {display:grid; gap:6px; flex:1; max-width:36rem; min-width:0}
+.rt-search label {font-size:.85rem; font-weight:650}
+.rt-search-actions input {min-width:0; flex:1; width:100%; min-height:44px; appearance:none; background:var(--sunk); border:1px solid var(--line); border-radius:12px; padding:8px 12px; color:var(--fg); font:inherit}
+.rt-toolbar .btn,.rt-history .btn {min-height:44px}
+.rt-message {min-height:22px}
+.rt-feedback {color:var(--muted); font-size:.9rem}
+.rt-parcels,.rt-checks {display:grid; gap:10px; list-style:none; padding:0; margin:0}
+.rt-parcel {padding:17px 20px; border-radius:18px; min-width:0}
+.rt-parcel-head {display:grid; grid-template-columns:minmax(0,1fr) fit-content(48%); gap:3px 12px; align-items:start}
+.rt-parcel-head strong {font-size:1.04rem; overflow-wrap:anywhere}
+.rt-parcel-head .pill {justify-self:end; max-width:100%; height:auto; white-space:normal; text-align:center}
+.rt-order-ref {grid-column:1/-1; color:var(--muted); font-size:.83rem; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
+.rt-metadata {display:flex; flex-wrap:wrap; column-gap:clamp(24px,6vw,76px); row-gap:10px; margin:16px 0 12px}
+.rt-metadata div {min-width:0}
+.rt-metadata dt,.rt-history .hint {font-size:.8rem; color:var(--muted)}
+.rt-metadata dd {margin:3px 0 0; font-size:.9rem; overflow-wrap:anywhere}
+.rt-metadata code {font-size:.91rem; font-variant-numeric:tabular-nums}
+.rt-check-problem {display:block; margin-top:3px; color:var(--muted); font-size:.8rem}
+.rt-history {border-top:1px solid var(--line); padding-top:2px}
+.rt-history summary {width:fit-content; color:var(--accent); font-size:.85rem; font-weight:650; cursor:pointer; padding:12px 4px 7px 0}
+.rt-history[open] summary {padding-bottom:10px}
+.rt-history p:empty {display:none}
+.rt-checks {gap:0}
+.rt-checks li {display:grid; grid-template-columns:minmax(10rem,.55fr) 1fr; gap:12px; align-items:baseline; border-bottom:1px solid var(--line); padding:9px 0; font-size:.87rem}
+.rt-history-customer {display:block; margin-top:3px; color:var(--muted)}
+.rt-checks time {color:var(--muted); font-variant-numeric:tabular-nums}
+.rt-checks+.hint:not(:empty),.rt-history .btn {margin-top:8px}
+#wTrackedParcels>.btn {justify-self:start; min-height:44px}
+@media(max-width:560px){
+  .rt-toolbar {gap:8px}
+  .rt-search-actions {gap:6px}
+  .rt-parcel {padding:15px}
+  .rt-metadata {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px}
+  .rt-order-ref {font-size:.78rem}
+  .rt-checks li {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}
+}

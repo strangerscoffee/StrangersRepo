@@ -1050,8 +1050,9 @@ function historyStatus(order) {
     Dispatched: hasProgress ? `${progress.delivered} of ${progress.total} boxes delivered` : "Marked dispatched by Strangers.",
     Cancelled: "This order was cancelled.",
   };
-  const status = delivered ? "Delivered" : Object.hasOwn(descriptions, order.status) ? order.status : "Status unavailable";
-  const description = delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || "Contact Strangers for an update.";
+  const returned = order.status === "Dispatched" && order.deliveryIssue === "returned" && session?.customer && !order.preview && isWholesaleDelivery(order.delivery);
+  const status = returned ? "Returned to sender" : delivered ? "Delivered" : Object.hasOwn(descriptions, order.status) ? order.status : "Status unavailable";
+  const description = returned ? "Royal Mail has returned your parcel. Contact Strangers for help with your order." : delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || "Contact Strangers for an update.";
   const badge = `<span class="order-state status-${status.toLowerCase().replaceAll(" ", "-")}">${escape(status)}</span>`;
   if (status === "Cancelled" && order.skipped) return `<span class="order-state status-cancelled">Skipped</span><p class="history-cancelled">${order.skipped.customer ? "You skipped this delivery." : "Strangers skipped this delivery."} Your standing order carries on with the next one.</p>`;
   if (status === "Cancelled") return `${badge}<p class="history-cancelled">This order was cancelled. No further preparation updates are expected.</p>`;
@@ -1073,7 +1074,7 @@ function historyParcelTracking(order) {
   const delivered = boxes.filter(box => box.status === "delivered").length;
   const heading = !order.deliveryProgress && delivered > 0 && delivered < boxes.length ? `${delivered} of ${boxes.length} boxes delivered` : `Your ${boxes.length} boxes`;
   const statuses = { handed_over: "Handed to Royal Mail", awaiting_scan: "Awaiting first carrier scan", in_transit: "In transit", exception: "Check delivery with Royal Mail",
-    delivered: "Delivered", unknown: "Tracking update unavailable" };
+    returned: "Returned to sender", delivered: "Delivered", unknown: "Tracking update unavailable" };
   const rows = boxes.map(box => {
     const tracking = historyTrackingUrl(order, box.trackingUrl ?? "");
     const label = `Box ${box.number} of ${boxes.length}`;

@@ -3,7 +3,7 @@ import { ApiError, type Env, invalid, json, readJson } from "../http";
 import { addDays, ukDay } from "../insightsMath";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "../royalMailAppSettings";
 import { bookingConnection } from "../royalMailRecovery";
-import { royalMailCustodyJoin, royalMailCustodyTime } from "../royalMailScanState";
+import { royalMailCustodyJoin, royalMailCustodyTime, royalMailBookingReturnAt } from "../royalMailScanState";
 import { currentRoyalMailConsignment } from "../royalMailShipmentOrder";
 import { royalMailOrderChanged } from "../wholesaleRoyalMail";
 import { eligibleRoyalMailParcel, monitoredRoyalMailOrders } from "./deliveryAttention";
@@ -23,7 +23,7 @@ type Sample = {
   dispatch_kind: "public" | "official" | "manual" | "other" | "ready" | null; confirmed_false: number;
 };
 type Booking = { shipment_id: string; booking_operation: string; provider_id: number; number: string; version: number;
-  order_data: string; order_version: number; shipping_fingerprint: string | null; label_downloaded_at: number };
+  order_data: string; order_version: number; shipping_fingerprint: string | null; label_downloaded_at: number; booking_start: number; carrier_status: string | null; carrier_event_at: string | null };
 const columns = "id,shipment_id,number,collection_day,reviewed_at,carrier_status,first_scan_at,observed_status,observed_at,first_custody_at,check_result,dispatch_kind,confirmed_false";
 const dispatchKind = `CASE WHEN json_extract(o.data,'$.status')='Ready' THEN 'ready'
   WHEN json_extract(o.data,'$.manualDispatch.at')>0 THEN 'manual'
@@ -99,7 +99,8 @@ export async function handleTrackingReconciliation(req: Request, env: Env, user:
     number = sample.number;
   } else throw invalid("Choose a collection check.");
   const parcel = await env.DB.prepare(`SELECT s.order_id shipment_id,s.operation booking_operation,s.provider_id,s.tracking_number number,
-    s.order_version,s.shipping_fingerprint,s.label_downloaded_at,o.version,o.data order_data FROM ${monitoredRoyalMailOrders} WHERE ${live}`)
+    s.order_version,s.shipping_fingerprint,s.label_downloaded_at,coalesce(nullif(s.requested_at,0),s.label_downloaded_at) booking_start,
+    s.carrier_status,s.carrier_event_at,o.version,o.data order_data FROM ${monitoredRoyalMailOrders} WHERE ${live}`)
     .bind(account,number,policy.version).first<Booking>();
   if (!parcel || parcel.label_downloaded_at > now || await royalMailOrderChanged(parcel,{...JSON.parse(parcel.order_data),version:parcel.version})) throw changed();
   const identity = "s.order_id=? AND s.operation=? AND s.provider_id=? AND o.version=? AND s.shipping_fingerprint IS ? AND s.order_version=?";
@@ -122,16 +123,18 @@ export async function handleTrackingReconciliation(req: Request, env: Env, user:
     if (scan !== null && (!Number.isSafeInteger(scan) || scan < parcel.label_downloaded_at || scan > now ||
       ukDay(scan) < sample.collection_day || !["custody","delivered"].includes(body.status))) throw invalid("Use the first physical scan time shown in Tracking, after collection and before now.");
     if (body.confirmedFalse && body.status !== "awaiting") throw invalid("An incorrect automatic dispatch requires a confirmed absence of carrier custody.");
+    const historicReturn = royalMailBookingReturnAt(parcel.carrier_status,parcel.carrier_event_at,parcel.booking_start,now);
     const wrote = await env.DB.prepare(`UPDATE ${table} AS r SET reviewed_at=?,reviewed_by=?,carrier_status=?,first_scan_at=?,confirmed_false=?,
       observed_status=evidence.status,observed_at=evidence.observed_at,first_custody_at=evidence.first_custody_at,
       check_result=evidence.last_result,dispatch_kind=evidence.dispatch_kind
-      FROM (SELECT c.status,c.observed_at,c.last_result,
+      FROM (SELECT CASE WHEN c.returned_at IS NOT NULL THEN 'returned'
+        WHEN ?=1 AND c.status='delivered' THEN 'return-delivery-review' ELSE c.status END status,c.observed_at,c.last_result,
         CASE WHEN e.event_kind='public_tracking_page' THEN e.observed_at END first_custody_at,${dispatchKind} dispatch_kind
         FROM ${monitoredRoyalMailOrders} LEFT JOIN wholesale_royal_mail_public_tracking c ON ${royalMailCustodyJoin("s","c")}
         LEFT JOIN wholesale_royal_mail_custody e ON ${royalMailCustodyJoin("s","e")} AND ${royalMailCustodyTime("s","e")}
-        WHERE ${live} AND ${identity}) evidence
+        WHERE ${live} AND ${identity} AND s.carrier_status IS ? AND s.carrier_event_at IS ?) evidence
       WHERE r.id=? AND r.booking_connection=? AND r.reviewed_at IS NULL AND (?=0 OR evidence.dispatch_kind='public')`)
-      .bind(now,user.id,body.status,scan,Number(body.confirmedFalse),...match,sample.id,account,Number(body.confirmedFalse)).run();
+      .bind(now,user.id,body.status,scan,Number(body.confirmedFalse),historicReturn === null ? 0 : 1,...match,parcel.carrier_status,parcel.carrier_event_at,sample.id,account,Number(body.confirmedFalse)).run();
     if (!wrote.meta.changes) throw changed();
   }
   return report(env,account,policy.version,now);
