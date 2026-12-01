@@ -161,6 +161,7 @@
   let startupTask = null, wakeStartup = null, retryTimer = null, retryAttempt = 0, resumeTimer = null;
   let quietResume = false, sessionAway = false, indicatorTimer = null;
   let sessionScope = "staff";
+  let switchDestination = null;
   const sessionUrl = () => sessionScope === "wholesale" ? "/api/wholesale/session" : "/api/auth/me";
   const sessionData = raw => sessionScope === "wholesale" ? { ...raw, user: Object.hasOwn(raw || {}, "user") ? raw.user : raw?.me ?? null } : raw;
   async function authRequest(input, init = {}) {
@@ -258,7 +259,11 @@
     for (const dialog of document.querySelectorAll("dialog[open]:not(#sc-session-shield)")) try { dialog.close(); } catch (_) {}
     for (const clear of sessionClearers) try { clear(); } catch (_) {}
     dispatchEvent(new CustomEvent("sc:session-invalid"));
-    if (navigate) { if (signedOut) sessionSignedOut(); else location.reload(); }
+    if (navigate) {
+      if (signedOut) sessionSignedOut();
+      else if (switchDestination) location.replace(switchDestination);
+      else location.reload();
+    }
     return true;
   }
   async function bindSession(user, { clear } = {}) {
@@ -351,6 +356,31 @@
   function notifyAuthChange() {
     try { localStorage.setItem(SESSION_EVENT, JSON.stringify({ nonce: Math.random().toString(36).slice(2), at: RealDate.now() })); } catch (_) {}
     if (sessionIdentity && !sessionInvalid) { sessionShield(); if (!logoutIntent()) ensureSession({ force: true }); }
+  }
+  // Orders requires its own access. If a concurrent proof observes the new cookie before
+  // the switch response finishes, both paths must leave for the new person's Kitchen Diary.
+  async function switchStaffAccount(id, pin, signal) {
+    const me = await startSession();
+    if (sessionScope !== "staff" || !me?.quickSwitch || !me.links?.diary || signal.aborted) throw sessionError();
+    const destination = me.links.diary;
+    switchDestination = destination;
+    try {
+      const response = await authRequest("/api/auth/switch", {
+        method: "POST", headers: { ...sessionHeaders(), "Content-Type": "application/json" },
+        body: JSON.stringify({ id, pin }), signal,
+      });
+      if (!response.ok) {
+        const result = await response.json().catch(() => ({}));
+        throw new Error(result.message || "Couldn’t switch person. Try again.");
+      }
+      const leaving = invalidateSession(false, false);
+      notifyAuthChange(); // Broadcast after clearing the old workspace; never start another local identity check.
+      if (leaving) location.replace(destination);
+    } catch (error) {
+      // A timeout may occur after the cookie has changed. Retain the safe landing until proven otherwise.
+      if (await ensureSession({ force: true })) switchDestination = null;
+      throw error;
+    }
   }
   async function finishLogout() {
     if (logoutTask) return logoutTask;
@@ -511,6 +541,6 @@
   window.SC = Object.freeze({
     $, el, kids, svgi, initials, makeToast,
     dOf, isoOf, addDays, dow, monday, londonToday, londonNow,
-    goSignIn, signOut, recheckOnPageshow, bindSession, startSession, loadingView, skeleton, reveal, ensureSession, sessionHeaders, notifyAuthChange, watchChanges, live, clockOffset,
+    goSignIn, signOut, switchStaffAccount, recheckOnPageshow, bindSession, startSession, loadingView, skeleton, reveal, ensureSession, sessionHeaders, notifyAuthChange, watchChanges, live, clockOffset,
   });
 })();

@@ -59,7 +59,7 @@
  const VIEWS=new Set(['orders','dispatch','tabs','customers']);
  const NEXT={New:['Preparing','Mark preparing'],Preparing:['Ready','Mark ready'],Ready:['Dispatched','Mark dispatched']};
  let rows=[],cursor=null,total=0,status='open',selected=null,sequence=0,timer=null,searchTimer=null,customerTimer=null,started=false;
- let view='orders',baseView='orders',pendingViewRoute=false,staffLinks,staffName='',workspaceAccess=false,customers=[],customersMore=false,customerRequest=0,picking=false,busy=new Set(),editing=false;
+ let view='orders',baseView='orders',pendingViewRoute=false,staffAccount=null,workspaceAccess=false,customers=[],customersMore=false,customerRequest=0,picking=false,busy=new Set(),editing=false;
  let ordersKey='',detailAction=0,queueGeneration=0,queueReads=0,queueStage='all';
  let dispatchQueue=null,queueAction=0;
  let packing,ticks;
@@ -95,21 +95,42 @@
  });
  function lock(clear=false){
   detailAction++;unmountQueue(!clear);shippingPanel?.stopWatching();
+  accountOpening++;window.SCOrdersAccount?.clear();
   document.documentElement.setAttribute('data-orders-locked','');closeDialogs();
   if(clear){sequence++;rows=[];customers=[];customerRequest++;tabs={open:[],cleared:[],threshold:6000};tabSelected=null;$('tabList').replaceChildren();$('clearedList').replaceChildren();$('tabDetail').replaceChildren();selected=null;cursor=null;picked.clear();picking=false;editing=false;batch=null;
    activeOrder=heldOrder=null;mobilePacking=false;deskTotals=null;totalsSequence++;packProblems.clear();shippingSummaries.clear();labelRequests.clear();dispatchReview=null;shippingReview=null;
    for(const id of ['orderList','orderDetail','orderEdit','orderDialogAction','mobilePacking','packingDesk','deskBagTotals','deskDispatchBody','shippingBody','shippingPrimary','customerList','customerDetail','customerActions','customerCount','tabCount','totalsBody','newOrderForm','newOrderFoot'])$(id).replaceChildren();draft=null;
-   $('signedIn').textContent='';$('signedInInitials').textContent='';$('signedInInitials').removeAttribute('aria-label');
-   $('signedInInitials').hidden=true;$('ordersContent').hidden=true;}
+   for(const trigger of accountTriggers){trigger.textContent='';trigger.removeAttribute('aria-label');trigger.hidden=true;}
+   $('ordersContent').hidden=true;}
+ }
+ const accountTriggers=[$('signedInInitials'),$('signedIn')];
+ let accountOpening=0;
+ async function openAccountMenu(trigger){
+  const request=++accountOpening;
+  try{
+   await ensureAssets('account');
+   if(request===accountOpening&&started&&staffAccount&&!trigger.hidden&&!document.documentElement.matches('[data-orders-locked], [data-sc-session-locked]')){
+    SCOrdersAccount.open(trigger,staffAccount);
+   }
+  }catch{if(request===accountOpening)toast('Couldn’t load the account menu. Please try again.');}
+ }
+ for(const trigger of accountTriggers){
+  trigger.addEventListener('click',()=>openAccountMenu(trigger));
+  trigger.addEventListener('keydown',event=>{
+   if(event.key==='ArrowDown'){event.preventDefault();openAccountMenu(trigger);}
+  });
  }
  function renderIdentity(){
-  $('signedIn').textContent=staffName;
-  $('signedInInitials').textContent=SC.initials(staffName);
-  $('signedInInitials').setAttribute('aria-label','Signed in as '+staffName);
-  $('signedInInitials').hidden=false;
+  const name=staffAccount.user.name;
+  $('signedIn').textContent=name;
+  $('signedInInitials').textContent=SC.initials(name);
+  for(const trigger of accountTriggers){
+   trigger.setAttribute('aria-label',name+' — account menu');
+   trigger.hidden=false;
+  }
  }
  function message(text,{retry=false,denied=false}={}){
-  if(denied&&workspaceAccess){workspaceAccess=false;SCStaffNavigation.render('orders',staffLinks,false);}
+  if(denied&&workspaceAccess){workspaceAccess=false;SCStaffNavigation.render('orders',staffAccount.links,false);}
   $('accessStatus').hidden=false;$('accessStatus').replaceChildren(el('p',{},text),retry?el('button',{type:'button',class:'btn',onclick:()=>load({reverify:true})},'Try again'):null,denied?el('a',{href:'/'},'Back to Kitchen Diary'):null);
  }
  const toast=SC.makeToast(3500);
@@ -277,8 +298,9 @@
   const row=findOrder(id);if(!row||packing.BACK[row.status]!==to||!packing.confirmBack(row,to))return;
   saveDeskProgress(findOrder(id)||row,{status:to},null,true);
  }
- function packingControls(row){
+ function packingControls(row,orderActions){
   return packing.checklist(ticks.view(row),{
+   orderActions,
    busy:busy.has(row.id),saving:ticks.saving(row.id),problem:packProblems.get(row.id)||'',
    showAdvance:!(canViewShipping(row)&&row.status==='Ready'),
    change:(line,packed)=>{const latest=findOrder(row.id);if(latest)ticks.tick(latest,line,packed);},
@@ -289,6 +311,11 @@
   });
  }
  function packingOrderBody(row,mobile=false){
+  const packedDetails=canViewShipping(row)&&['Ready','Dispatched'].includes(row.status);
+  const orderActions=mobile?null:el('div',{class:'desk-order-actions'},
+   el('button',{type:'button',class:'btn sm soft',onclick:()=>openOrder(row.id)},'Open order'),
+   el('button',{type:'button',class:'btn sm soft',onclick:()=>printOne(row.id)},svg('doc'),'Print order'));
+  const controls=packingControls(row,packedDetails?null:orderActions);
   return el('div',{class:mobile?'mobile-pack-body':'desk-panel-body'},
    el('div',{class:'business-title'},el('h3',mobile?{}:{id:'deskBusiness',tabindex:'-1'},row.business),pill(row.status)),
    el('p',{class:'desk-meta'},[row.reference,row.locationName===row.business?'':row.locationName,`${row.packs} ${row.packs===1?'bag':'bags'}`,weight(row.grams)].filter(Boolean).join(' · ')),
@@ -298,11 +325,8 @@
     el('p',{},[row.address,row.postcode].filter(Boolean).join('\n'))):
     el('div',{class:'desk-destination'},el('b',{},row.delivery),dispatchText(row)?el('span',{},dispatchText(row)):null),
    ...[['Customer comments',row.customerNote],['Delivery notes',row.deliveryNotes],['Internal note',row.note]].filter(([,note])=>note).map(([label,note])=>el('p',{class:'wp-work-note'},el('b',{},label),note)),
-   canViewShipping(row)&&['Ready','Dispatched'].includes(row.status)?
-    el('details',{class:'delivery-packed'},el('summary',{},'Packed coffees'),packingControls(row)):packingControls(row),
-   mobile?null:el('div',{class:'desk-order-actions'},
-    el('button',{type:'button',class:'btn sm soft',onclick:()=>openOrder(row.id)},'Open order'),
-    el('button',{type:'button',class:'btn sm soft',onclick:()=>printOne(row.id)},svg('doc'),'Print order')));
+   packedDetails?el('details',{class:'delivery-packed'},el('summary',{},'Packed coffees'),controls):controls,
+   packedDetails?orderActions:null);
  }
  function drawDesk(){
   if(!wideDesk.matches||view!=='orders')return;
@@ -1278,7 +1302,7 @@
   else openShipping(row.id);
  }
  function revealWorkspace(){
-  if(!workspaceAccess){workspaceAccess=true;SCStaffNavigation.render('orders',staffLinks,true);}
+  if(!workspaceAccess){workspaceAccess=true;SCStaffNavigation.render('orders',staffAccount.links,true);}
   if($('signedInInitials').hidden)renderIdentity();
   $('accessStatus').hidden=true;$('ordersContent').hidden=false;document.documentElement.removeAttribute('data-orders-locked');
  }
@@ -1518,13 +1542,13 @@
  (async()=>{
   if(location.hash==='#dispatch')warmDispatch();
   const me=await SC.startSession({clear:()=>{
-   sequence++;started=false;orderingIdentity=null;staffName='';workspaceAccess=false;clearInterval(timer);clearTimeout(resumeTimer);
+   sequence++;started=false;orderingIdentity=null;staffAccount=null;workspaceAccess=false;clearInterval(timer);clearTimeout(resumeTimer);
    SCStaffNavigation.clear();lock(true);
   }});
   if(!me)return;
-  orderingIdentity=me.user.id;staffLinks=me.links;staffName=me.user.name||'';
+  orderingIdentity=me.user.id;staffAccount=me;
   workspaceAccess=me.capabilities?.staffOrders===true;
-  SCStaffNavigation.render('orders',staffLinks,workspaceAccess);
+  SCStaffNavigation.render('orders',staffAccount.links,workspaceAccess);
   restoreNavigation();started=true;lock();const granted=await load();
   if(!started)return;
   if(granted){try{if(savedAttempts().length)newOrder(null);else await openFromLink();}catch{newOrder(null);}}
