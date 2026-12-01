@@ -35,6 +35,7 @@ import { handleQuickBooksMatches } from "./invoicing/quickbooksMatches";
 import { handleRoyalMailSetupChecks } from "./royalMailSetupChecks";
 import { handleRoyalMailSettings } from "./royalMailAppSettings";
 import { dispatchQueue } from "./wholesale/dispatchQueue";
+import { handleCollectionHandovers, type CollectionDispatch } from "./wholesale/collectionHandover";
 import { customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } from "./wholesale/customerParcels";
 import { resolveScannedHandover } from "./wholesale/carrierDispatch";
 import { handleTrackingReconciliation } from "./wholesale/trackingReconciliation";
@@ -82,7 +83,7 @@ interface Order {
   /** When it was last marked Dispatched (cleared if it's moved back): sorts the Dispatched list newest first. */
   dispatchedAt?: number;
   dispatchSource?: "royal_mail_scan";
-  manualDispatch?: { by: string; at: number };
+  manualDispatch?: { by: string; at: number; collectionToken?: string; collectionVersion?: number; staffHandover?: CollectionDispatch["request"] };
   /** The latest consumed physical observation survives an explicit order reopening. */
   lastCarrierDispatchAt?: number;
   /** On the customer's open tab (src/wholesaleTabs.ts), and the cleared tab it went into. Staff/admin only. */
@@ -121,8 +122,8 @@ export async function tellCustomerStandingChange(env: Env, ctx: ExecutionContext
 }
 const denied = () => new ApiError(403, "permission_denied", "Only admins can manage wholesale ordering.");
 export function visibleOrder(order: Order & Versioned, admin = false) {
-  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, ...visible } = order;
-  if (admin) return { ...visible, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}) };
+  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, manualDispatch, ...visible } = order;
+  if (admin) return { ...visible, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}) };
   // Customers never see which member of staff took, changed or skipped an order: only whether they did it themselves.
   const { createdBy, createdName, skipped, ...rest } = visible as typeof visible & { createdBy?: string; createdName?: string; skipped?: { customer?: boolean; at?: number } };
   const own = order.takenFor ? rest : { ...rest, ...(createdBy !== undefined ? { createdBy } : {}), ...(createdName !== undefined ? { createdName } : {}) };
@@ -447,7 +448,11 @@ export async function updatePackingLine(env: Env, id: string, body: Record<strin
   return save(env, "order", savedId, { ...data, packedLines: next }, expected);
 }
 
-export async function updateOrderStatus(env: Env, id: string, body: Record<string, any>, actor: string, { allowRelink = false, customerOnly = false, allowSchedule = false, staffHandover = false, carrierScan = false, allowManualHandover = false, notify }: { allowRelink?: boolean; customerOnly?: boolean; allowSchedule?: boolean; staffHandover?: boolean; carrierScan?: boolean; allowManualHandover?: boolean; notify?: { ctx?: ExecutionContext; ordersUrl: string } } = {}): Promise<Order & Versioned> {
+export async function updateOrderStatus(env: Env, id: string, body: Record<string, any>, actor: string, options: {
+  allowRelink?: boolean; customerOnly?: boolean; allowSchedule?: boolean; staffHandover?: boolean; carrierScan?: boolean; allowManualHandover?: boolean;
+  collection?: CollectionDispatch; notify?: { ctx?: ExecutionContext; ordersUrl: string };
+} = {}): Promise<Order & Versioned> {
+  const { allowRelink, customerOnly, allowSchedule, staffHandover, carrierScan, allowManualHandover, collection, notify } = options;
   const order = await get<Order>(env, "order", id);
   if (!order || order.deletedAt != null || (customerOnly && order.preview !== false)) throw new ApiError(404, "not_found", "Order not found.");
   if (!STATUSES.includes(body.status)) throw invalid("Choose a listed order status.");
@@ -482,15 +487,22 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
       !customerId || !isWholesaleDelivery(order.delivery) || body.queueHandover === true)) {
     throw new ApiError(409, "royal_mail_handover_review", "Only a Ready delivery order can be marked dispatched without a Royal Mail scan.");
   }
+  if (collection && (!manualHandover || id !== collection.selection.id || expected !== collection.selection.version || order.skipped)) {
+    throw new ApiError(409, "royal_mail_handover_review", "Reload and check the order before confirming collection.");
+  }
   const suppliedTracking = body.trackingUrl === undefined ? order.trackingUrl || "" : trackingUrl(body.trackingUrl);
-  const handover = carrierScan ? await resolveScannedHandover(env, order) : body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false &&
-    customerId && isWholesaleDelivery(order.delivery) ? await resolveWholesaleHandover(env, order, suppliedTracking, staffHandover, body.queueHandover === true, false, manualHandover) : null;
+  const handover = collection?.shipment ?? (carrierScan ? await resolveScannedHandover(env, order) : body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false &&
+    customerId && isWholesaleDelivery(order.delivery) ? await resolveWholesaleHandover(env, order, suppliedTracking, staffHandover, body.queueHandover === true, false, manualHandover) : null);
   const guard = handover?.guard;
   const data: Order = { ...current, ...(schedule || {}), status: body.status, customerId, note, trackingUrl: handover?.trackingUrl ?? suppliedTracking };
   if (data.status === "New" || data.status === "Cancelled") delete data.packedLines;
   if (data.status === "Dispatched") { if (order.status !== "Dispatched" || !data.dispatchedAt) data.dispatchedAt = handover?.custodyAt ?? Date.now();
     if (handover?.custodyAt) { data.dispatchSource = "royal_mail_scan"; data.lastCarrierDispatchAt = handover.custodyAt; }
-    if (manualHandover) { delete data.dispatchSource; data.manualDispatch = { by: actor, at: Date.now() }; }
+    if (manualHandover) {
+      delete data.dispatchSource;
+      data.manualDispatch = { by: actor, at: Date.now(), ...(collection
+        ? { collectionToken: collection.selection.token, collectionVersion: expected, staffHandover: collection.request } : {}) };
+    }
   } else { delete data.dispatchedAt; delete data.dispatchSource; delete data.manualDispatch; }
   for (const key of ["dispatchDate", "standing"] as const) if (data[key] === undefined) delete data[key];
   if (!data.standing) { delete data.standingIssue; delete data.standingRetryAt; }
@@ -510,13 +522,19 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     if (outgoing) statements.push(dispatchEvent(env, id, expected, outgoing, emailKind!, guard));
     // Before versioning the order, pin a legacy single booking to the verified shipping details.
     // Subsequent downloads can then validate the label after this dispatch changed the order version.
-    if (handover?.legacyFingerprint && guard) statements.push(env.DB.prepare(`UPDATE wholesale_royal_mail_shipments
+    if (!collection && handover?.legacyFingerprint && guard) statements.push(env.DB.prepare(`UPDATE wholesale_royal_mail_shipments
       SET shipping_fingerprint=? WHERE order_id=? AND shipping_fingerprint IS NULL AND EXISTS (
         SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL${guard.sql})`)
       .bind(handover.legacyFingerprint, id, id, expected, ...guard.args));
+    const orderWriteIndex = statements.length;
     statements.push(write);
+    // The collection fence compares the original fingerprint. Pin it after (and only if) that exact order write applied.
+    if (collection && handover?.legacyFingerprint && guard) statements.push(env.DB.prepare(`UPDATE wholesale_royal_mail_shipments
+      SET shipping_fingerprint=? WHERE order_id=? AND shipping_fingerprint IS NULL AND EXISTS (
+        SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.manualDispatch.collectionToken')=?${guard.sql})`)
+      .bind(handover.legacyFingerprint, id, id, expected + 1, collection.selection.token, ...guard.args));
     const writes = statements.length > 1 ? await env.DB.batch(statements) : [await write.run()];
-    if (!writes[writes.length - 1].meta.changes) {
+    if (!writes[orderWriteIndex].meta.changes) {
       if (guard && (await get<Order>(env, "order", id))?.version === expected) {
         if (handover?.staffRoyalMail) await requireStaffLabelEligibility(env, order);
         throw new ApiError(409, "royal_mail_handover_review", "Royal Mail shipping changed while confirming dispatch. Review the shipment and try again.");
@@ -527,7 +545,7 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     updated = { ...data, id, version: expected + 1, updatedAt: at };
   } else updated = await save(env, "order", id, data, expected);
   await audit(env, order.preview === false ? "wholesale_order_status" : "wholesale_preview_status", actor,
-    `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}${manualHandover ? " without a Royal Mail scan" : ""}.${emailQueued ? " Customer email queued." : ""}`);
+    `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}${manualHandover ? " without a Royal Mail scan" : ""}.${collection?.request ? ` Handover reported by ${collection.request.by}.` : ""}${emailQueued ? " Customer email queued." : ""}`);
   if ((body.status === "Dispatched" || emailQueued && emailKind === "ready") && notify) {
     const key = (body.status === "Dispatched" ? "dispatch:" : "ready:") + id;
     const delivery = wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key }, () => deliverDispatchEmails(env, key)).catch(() => {});
@@ -552,6 +570,10 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   if (user.role !== "admin") throw denied();
   if (route === "navigation" && req.method === "GET") return json({ pendingAccounts: await pendingWholesaleAccounts(env) });
   if (route === "dispatch-queue") return dispatchQueue(req, env, "admin");
+  if (route === "handover") return handleCollectionHandovers(req, env, user, collection =>
+    updateOrderStatus(env, collection.selection.id,
+      { status: "Dispatched", ifVersion: collection.selection.version, manualHandover: true }, user.name,
+      { customerOnly: true, allowManualHandover: true, collection, notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) } }));
   if (route === "royal-mail/reconciliation") return handleTrackingReconciliation(req, env, user);
   if (route === "royal-mail/attention") return listDeliveryAttention(req, env);
   if (route === "royal-mail/tracked-parcels") return listTrackedParcels(req, env);

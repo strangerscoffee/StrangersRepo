@@ -128,6 +128,12 @@
 .w-rm-nav{display:flex;gap:4px;flex-wrap:wrap;align-self:start;width:fit-content;max-width:100%;padding:4px;margin-bottom:14px;background:var(--sunk);border:1px solid var(--line);border-radius:17px}
 .w-rm-nav button{border:0;min-height:44px;border-radius:13px;padding:6px 14px;color:var(--muted);background:transparent;font:inherit;font-weight:600;cursor:pointer}
 .w-rm-nav button[aria-current="page"]{background:var(--glass);box-shadow:var(--glass-hi),var(--lift);color:var(--accent)}
+.w-dispatch-modes{margin-bottom:12px}
+.w-dispatch-modes button{min-height:44px}
+@media(max-width:700px){
+  .w-dispatch-modes>.seg{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%}
+  .w-dispatch-modes>.seg button{padding-inline:8px;white-space:normal}
+}
 #wRoyalMailChecks,.rm-check-column{display:grid;align-content:start;gap:14px;min-width:0}
 @media(min-width:1280px){#wRoyalMailChecks:has(.rm-check-column){grid-template-columns:repeat(2,minmax(0,1fr));align-items:start}}
 .rm-check-panel{gap:0}

@@ -834,6 +834,31 @@ const MIGRATIONS: Migration[] = [
   } },
   { id: 72, name: "Strangers parcel tracking check history", run: ensureTrackingCheckHistory },
   { id: 73, name: "Daily browser usage for Strangers parcel tracking", run: ensureTrackingBrowserUsage },
+  { id: 74, name: "Staff requests to confirm wholesale collection handover", run: async env => {
+    await env.DB.batch([
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS wholesale_collection_handovers (
+        order_id TEXT PRIMARY KEY,
+        order_version INTEGER NOT NULL,
+        booking_token TEXT NOT NULL,
+        booking_evidence TEXT NOT NULL,
+        plan_revision TEXT,
+        staff_id TEXT NOT NULL,
+        staff_name TEXT NOT NULL,
+        requested_at INTEGER NOT NULL
+      )`),
+      env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS wholesale_collection_handover_order_changed
+        AFTER UPDATE OF version ON wholesale_preview
+        WHEN OLD.kind='order' AND OLD.version<>NEW.version
+        BEGIN
+          DELETE FROM wholesale_collection_handovers WHERE order_id=OLD.id AND order_version<>NEW.version;
+        END`),
+      env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS wholesale_collection_handover_order_deleted
+        AFTER DELETE ON wholesale_preview WHEN OLD.kind='order'
+        BEGIN
+          DELETE FROM wholesale_collection_handovers WHERE order_id=OLD.id;
+        END`),
+    ]);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

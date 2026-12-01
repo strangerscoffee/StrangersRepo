@@ -297,7 +297,7 @@
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
     if (!route.workspace || route.section !== wholesale.currentSection()) wholesale.selectSection(route.section, route.options);
-    if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view);
+    if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view, { requestedOnly: route.requestedOnly });
     if (route.invoiceQueue) wholesale.openInvoiceQueue(route.invoiceQueue);
     if (route.roastPlan) wholesale.openRoastPlan?.();
   }
@@ -428,6 +428,7 @@
     return true;
   }
   async function reload() {
+    if (S.page === "wholesale" && wholesale?.refreshCollection()) return;
     const page = S.page, previous = document.activeElement, main = $("#main");
     const details = previous?.matches("summary") && previous.parentElement.dataset.preserveOpen;
     const key = details && main.contains(previous) ? `details[data-preserve-open="${CSS.escape(details)}"]>summary` :
@@ -475,7 +476,7 @@
   };
   const orderListPath = params => wholesaleRoot + "/orders?" + params;
   const wholesaleSections = new Map([["customers", "wh-customers"], ["invoices", "wh-invoices"], ["insights", "wh-insights"], ["tabs", "wh-tabs"]]);
-  const shippingViews = new Map([["queue", "wh-queue"], ["attention", "wh-attention"], ["checks", "wh-checks"], ["labels", "wh-labels"], ["tracking", "wh-tracking"]]);
+  const shippingViews = new Map([["queue", "wh-queue"], ["collection", "wh-collection"], ["attention", "wh-attention"], ["checks", "wh-checks"], ["labels", "wh-labels"], ["tracking", "wh-tracking"]]);
   const wholesaleFeature = (section, view) => section === "royal-mail" ? shippingViews.get(view || "queue") : wholesaleSections.get(section);
   async function loadSection(page, current) {
     const group = sectionGroups[page];
@@ -992,6 +993,7 @@
   function overviewShortcut(name, id) {
     if (name === "overview-roast") return { section: "insights", roastPlan: true };
     if (name !== "overview-wholesale") return;
+    if (id === "staff-handovers") return { section: "royal-mail", view: "collection", requestedOnly: true };
     const options = { queue: id, resetStatus: true };
     if (id === "invoices" || id === "invoice-review") return { section: "invoices", options, invoiceQueue: id === "invoice-review" ? "review" : "overdue" };
     return { section: "orders", options };
@@ -1001,7 +1003,7 @@
     const shortcut = overviewShortcut(name, id);
     if (shortcut) {
       saveRoute();
-      await show("wholesale", { wholesaleRoute: shortcut });
+      await show("wholesale", { wholesaleRoute: shortcut, focusContent: shortcut.requestedOnly });
       return;
     }
     if (name.startsWith("sick-")) { await sickness?.act(name, id); return; }
@@ -1026,7 +1028,9 @@
       saveRoute();
       if (wholesale?.selectShippingView(id)) {
         await show("wholesale");
-        const activeControl = id === "tracking" ? "#wTrackingBack" : '#main [data-act="wh-royal-mail-view"][aria-current="page"]';
+        let activeControl = '#main [data-act="wh-royal-mail-view"][aria-current="page"]';
+        if (id === "tracking") activeControl = "#wTrackingBack";
+        else if (el?.closest("#wDispatchModes")) activeControl = '#wDispatchModes [aria-pressed="true"]';
         $(activeControl)?.focus({ preventScroll: true });
       }
       return;
