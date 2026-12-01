@@ -40,7 +40,7 @@ export async function startServer({ writeLimit, preSql, scheduled, vars = {}, ho
     if (writeLimit) args.push("--var", `WRITE_LIMIT_PER_15_MIN:${writeLimit}`);
     // Wholesale tests place small orders: the 6 kg minimum is off unless a test sets WHOLESALE_MINIMUM_ORDER_GRAMS.
     // The admin section's own address is for the real site: here it's at /admin on the diary's (unless a test sets it).
-    const defaults = config ? {} : { ADMIN_HOST: "", PREVIEW_HOST: "", WHOLESALE_MINIMUM_ORDER_GRAMS: "0" };
+    const defaults = config ? {} : { ADMIN_HOST: "", PREVIEW_HOST: "", WHOLESALE_MINIMUM_ORDER_GRAMS: "0", WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: "no" };
     for (const [k, v] of Object.entries({ ...defaults, ...(typeof vars === "function" ? vars({ port, base: `http://127.0.0.1:${port}` }) : vars) })) args.push("--var", `${k}:${v}`);
     if (scheduled) args.push("--test-scheduled"); // GET /__scheduled runs the Worker's scheduled() handler
     const proc = spawn(WRANGLER, args, { cwd: ROOT, stdio: ["ignore", "pipe", "pipe"], env: { ...process.env, CI: "1" } });

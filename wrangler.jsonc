@@ -22,6 +22,7 @@
 
   // Allergen PDFs and the daily backups (KV values can be up to 25 MB; uploads are capped at 20 MB).
   "kv_namespaces": [{ "binding": "FILES" }],
+  "browser": { "binding": "ROYAL_MAIL_BROWSER" },
 
   // Live updates (src/live.ts): one Durable Object that open pages keep a WebSocket to. SQLite-backed, as the Workers
   // Free plan requires; it stores nothing.
@@ -35,6 +36,7 @@
   ],
 
   "vars": {
+    "WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING": "yes",
     // Write requests (saves, deletes, uploads) allowed per IP address per 15 minutes.
     "WRITE_LIMIT_PER_15_MIN": "600",
     // The staff rota's own address (src/rota.ts). Same Worker, database and accounts as the diary.
