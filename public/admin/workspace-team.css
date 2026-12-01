@@ -55,7 +55,13 @@
 .activity-tools{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 .activity-tools>.seg{justify-self:start}
 .activity-tools .activity-dates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;align-items:end}
-.activity-tools .activity-dates input{width:100%;min-width:0;max-width:100%;box-sizing:border-box;font-size:16px}
+.activity-tools .activity-dates>.field{grid-template-columns:minmax(0,1fr)}
+.activity-tools .activity-dates input{
+  /* Safari's native date appearance can exceed the width of its grid column. */
+  -webkit-appearance:none;appearance:none;display:block;
+  inline-size:100%;min-inline-size:0;max-inline-size:100%;text-align:start;
+}
+.activity-tools .activity-dates input::-webkit-date-and-time-value{text-align:start}
 .activity-tools .activity-dates .btn{justify-self:start}
 .activity-events .day{margin:0;padding:9px 17px;background:var(--sunk);border-bottom:1px solid var(--line);font-size:12px}
 .activity-day+.activity-day{border-top:1px solid var(--line)}
@@ -125,6 +131,7 @@
   .backup-exports .inline[id$="Pick"] select{width:100%}
 }
 @media (max-width:360px){
+  .activity-tools .activity-dates{grid-template-columns:minmax(0,1fr)}
   .backup-exports .export-dates{grid-template-columns:minmax(0,1fr)}
   .team-security-stats .stat{padding-inline:11px}
   .activity-event{column-gap:8px}

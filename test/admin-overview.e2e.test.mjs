@@ -229,6 +229,40 @@ test("Activity search keeps the selected text and an open report through a redra
  } finally { await ctx.close(); }
 });
 
+test("Activity date filters stay inside the toolbar on phones and still filter the audit history", async () => {
+ const {ctx,page,errors}=await open(320,"dark");
+ try {
+  await page.locator('#tabBar [data-go="activity"]').click();
+  const toolbar=page.locator(".activity-tools");
+  const from=page.getByLabel("Activity from date");
+  const to=page.getByLabel("Activity to date");
+  const clear=page.getByRole("button",{name:"Clear dates"});
+  await toolbar.waitFor();
+  const [narrowFrom,narrowTo]=await Promise.all([from.boundingBox(),to.boundingBox()]);
+  assert.ok(narrowFrom.y+narrowFrom.height<narrowTo.y,"date fields stack on the narrowest phones");
+
+  await page.setViewportSize({width:393,height:1000});
+  await from.fill("2026-11-15");
+  await clear.waitFor();
+  const filtered=page.waitForResponse(response=>{
+   const url=new URL(response.url());
+   return url.pathname==="/api/admin/activity"&&url.searchParams.get("from")==="2026-11-15"&&url.searchParams.get("to")==="2026-12-01";
+  });
+  await to.fill("2026-12-01");
+  assert.ok((await filtered).ok());
+  await page.locator('#main[aria-busy="false"]').waitFor();
+  const [card,start,end]=await Promise.all([toolbar.boundingBox(),from.boundingBox(),to.boundingBox()]);
+  assert.ok(Math.abs(start.y-end.y)<1&&start.x+start.width<end.x,"date fields fit side by side on a wider phone");
+  assert.ok(start.x>=card.x&&end.x+end.width<=card.x+card.width);
+  assert.ok(Math.round(start.height)>=44&&Math.round(end.height)>=44);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await clear.click();
+  await clear.waitFor({state:"detached"});
+  assert.deepEqual([await from.inputValue(),await to.inputValue()], ["", ""]);
+  assert.deepEqual(errors,[]);
+ } finally { await ctx.close(); }
+});
+
 test("Orders opens the selected queue directly and appends the next cursor without rereading page one", async () => {
   const {ctx, page} = await open(1440, "light");
   const reads = [];
