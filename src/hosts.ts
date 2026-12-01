@@ -49,6 +49,7 @@ export function isRotaSharedFile(path: string): boolean {
  * Pages, private images and every API still need sign-in. Admin JS/CSS contain implementation only, never saved data.
  */
 export function isPublicCode(app: string, path: string): boolean {
+  if (path === "/shared/dm-sans.woff2") return app === "diary" || app === "rota" || app === "admin";
   if (path.startsWith("/wholesale/")) {
     // Keep catalogue photos and the legacy price snapshot behind the ordering routes on every host.
     return (app === "diary" || app === "preview") && (isWholesaleCode(path) || path === "/wholesale/images/logo.svg");
