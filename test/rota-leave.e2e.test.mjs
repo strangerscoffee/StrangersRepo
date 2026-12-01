@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { mkdir } from 'node:fs/promises';
-import { startServer, SETUP_CODE } from './harness.mjs';
+import { serverTimeIs, startServer, SETUP_CODE } from './harness.mjs';
 const { chromium } = createRequire(import.meta.url)('playwright');
 let srv, browser, ADMIN, today, yearFrom, yearTo, holiday, bankDay, index = 0;
 const cookieOf = r => (r.headers.getSetCookie().find(c => /^sfbb_session=[\w-]/.test(c)) || '').split(';')[0];
@@ -279,11 +279,14 @@ test('an admin can edit a blackout from Holiday management', { timeout: 60000 },
     assert.deepEqual([b.from, b.to, b.version], [day, addDays(day, 2), 2]);
 });
 test('on a phone, Days and People show who is off with each whole stretch of leave; the choice is remembered', { timeout: 60000 }, async () => {
-    const a = await user(), start = addDays(today, 2);
+    const a = await user(), calendarToday = (await api('GET', 'rota/me')).today, start = addDays(calendarToday, 2);
+    const calendarClock = Date.parse(calendarToday + 'T12:00:00Z');
     await api('POST', 'rota/leave/requests', { userId: a.id, kind: 'unpaid', from: start, to: addDays(start, 2), reason: 'PRIVATE STRETCH REASON', approved: true, requestKey: crypto.randomUUID() });
     for (const [viewport, scheme] of [[{ width: 393, height: 852 }, 'dark'], [{ width: 320, height: 740 }, 'light']]) {
         const x = await context(viewport, scheme, ADMIN);
         try {
+            await x.page.clock.setFixedTime(calendarClock);
+            await serverTimeIs(x.page, calendarClock);
             await x.page.goto(srv.base + '/rota/#leave');
             const days = x.page.locator('.leave-list-panel');
             await days.waitFor();
