@@ -1,6 +1,7 @@
 // The release applies the schema before activating a Worker. Local and legacy environments can initialise it on demand.
 import { ApiError, type Env } from "./http";
 import { DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_ORDERS, LEGACY_DISPATCH_QUEUE_ORDERS } from "./wholesale/dispatchQueueCandidates";
+import { ensureTrackingBrowserUsage } from "./wholesale/trackingBrowserUsage";
 import { ensureTrackingCheckHistory } from "./wholesale/trackingCheckHistory";
 import { ensureTrackingReconciliationSchema } from "./wholesale/trackingReconciliationSchema";
 import { ensureTrackingReferenceHistory } from "./wholesale/trackingReferenceHistory";
@@ -832,6 +833,7 @@ const MIGRATIONS: Migration[] = [
     }
   } },
   { id: 72, name: "Strangers parcel tracking check history", run: ensureTrackingCheckHistory },
+  { id: 73, name: "Daily browser usage for Strangers parcel tracking", run: ensureTrackingBrowserUsage },
 ];
 
 async function migrate(env: Env): Promise<void> {

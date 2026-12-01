@@ -37,6 +37,7 @@
 
   "vars": {
     "WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING": "yes",
+    "WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE": "busy",
     // Write requests (saves, deletes, uploads) allowed per IP address per 15 minutes.
     "WRITE_LIMIT_PER_15_MIN": "600",
     // The staff rota's own address (src/rota.ts). Same Worker, database and accounts as the diary.

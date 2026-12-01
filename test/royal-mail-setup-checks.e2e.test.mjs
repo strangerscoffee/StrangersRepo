@@ -61,6 +61,15 @@ test("an admin can check a parcel service on a phone and review the same evidenc
     body: JSON.stringify({ name: "Dispatch Admin", username: "dispatch.admin", password: "local-dispatch-password", code: SETUP_CODE }),
   });
   assert.equal(setup.status, 200);
+  const db = await runtime.getD1Database("DB");
+  const now = Date.now();
+  const utcDay = time => new Date(time).toISOString().slice(0, 10);
+  await db.batch([
+    db.prepare(`UPDATE wholesale_royal_mail_public_monitor SET lookup_count=7,matched_count=3,
+      browser_ms_total=120123,metered_count=3 WHERE id=1`),
+    db.prepare(`INSERT INTO wholesale_royal_mail_public_daily_usage(day,lookup_count,matched_count,browser_ms_total,metered_count)
+      VALUES(?,5,2,120123,3),(?,2,1,0,0)`).bind(utcDay(now), utcDay(now - 86_400_000)),
+  ]);
   const cookie = setup.headers.getSetCookie().find(value => /^sfbb_session=[^;]+;/.test(value))?.split(";")[0];
   assert.ok(cookie);
   const [name, value] = cookie.split("=");
@@ -91,8 +100,13 @@ test("an admin can check a parcel service on a phone and review the same evidenc
   await collection.getByLabel("Tracking reference from the collected box").fill("AB000000111GB");
   await collection.getByRole("button", {name: "Add sampled box"}).click();
   await collection.getByText(/Reload and check the reference/).waitFor();
-  await collection.getByText("Monitor usage across all collections").click();
-  await collection.getByText(/0 matched readings from 0 lookups/).waitFor();
+  await collection.getByText("Monitor usage", { exact: true }).click();
+  await collection.getByText(/3 matched readings from 7 lookups/).waitFor();
+  const usage = collection.getByRole("list", { name: "Daily parcel tracking usage" });
+  await usage.getByText("2 min (partial)", { exact: true }).waitFor();
+  await usage.getByText("No duration reported", { exact: true }).waitFor();
+  assert.deepEqual(await usage.locator("time").evaluateAll(days => days.map(day => day.dateTime)),
+    [utcDay(now), utcDay(now - 86_400_000)]);
   assert.ok(await mobile.page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await collection.locator("summary").first().click();
   assert.deepEqual(calls, [], "manual comparisons never contact a carrier or book postage");

@@ -7,6 +7,7 @@ import { royalMailCustodyJoin, royalMailCustodyTime, royalMailBookingReturnAt } 
 import { currentRoyalMailConsignment } from "../royalMailShipmentOrder";
 import { royalMailOrderChanged } from "../wholesaleRoyalMail";
 import { eligibleRoyalMailParcel, monitoredRoyalMailOrders } from "./deliveryAttention";
+import { readDailyTrackingBrowserUsage } from "./trackingBrowserUsage";
 
 const table = "wholesale_royal_mail_collection_samples";
 const policyGuard = "EXISTS (SELECT 1 FROM wholesale_royal_mail_settings WHERE id=1 AND version=?)";
@@ -53,13 +54,17 @@ async function report(env: Env, account: string | null, version: number, now: nu
   const rows = account ? (await env.DB.prepare(`SELECT ${columns} FROM ${table} WHERE booking_connection=? AND ${policyGuard}
     AND collection_day IN (SELECT DISTINCT collection_day FROM ${table} WHERE booking_connection=? ORDER BY collection_day DESC LIMIT 5)
     ORDER BY collection_day DESC,sampled_at,id`).bind(account,version,account).all<Sample>()).results : [];
-  const monitor = await env.DB.prepare(`SELECT lookup_count lookups,matched_count matched,browser_ms_total browserMs,metered_count metered
-    FROM wholesale_royal_mail_public_monitor WHERE id=1`).first();
+  const [monitor, dailyUsage] = await Promise.all([
+    env.DB.prepare(`SELECT lookup_count lookups,matched_count matched,browser_ms_total browserMs,metered_count metered
+      FROM wholesale_royal_mail_public_monitor WHERE id=1`).first(),
+    readDailyTrackingBrowserUsage(env,now),
+  ]);
   const samples = rows.map(describe);
   const reviews = samples.filter(sample => sample.reviewedAt !== null);
   const delays = reviews.flatMap(sample => sample.delay === null ? [] : [sample.delay]);
   const ages = reviews.flatMap(sample => sample.observedAt === null ? [] : [sample.reviewedAt! - sample.observedAt]);
-  return json({ connected: !!account, today: ukDay(now), monitor, days: new Set(samples.map(s => s.collectionDay)).size, samples,
+  return json({ connected: !!account, today: ukDay(now), monitor: monitor ? {...monitor,dailyUsage} : null,
+    days: new Set(samples.map(s => s.collectionDay)).size, samples,
     summary: { reviewed: reviews.length, missed: reviews.filter(s => s.missedCustody).length,
       missedDelivery: reviews.filter(s => s.missedDelivery).length, conflicts: reviews.filter(s => s.dispatchConflict && !s.confirmedFalse).length,
       falseDispatches: reviews.filter(s => s.confirmedFalse).length, manual: reviews.filter(s => s.dispatch === "manual").length,

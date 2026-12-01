@@ -647,7 +647,7 @@ test("an interrupted parcel claim expires at the next slot while a stale worker 
   await order(1);
   env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE = "busy";
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const slow = check(async () => { entered.resolve(); await release.promise; return gotIt; });
+  const slow = check(async () => { entered.resolve(); await release.promise; return { ...gotIt, browserMs: 6000 }; });
   try {
     await Promise.race([entered.promise, slow.then(() => { throw Error("Expected a claim"); })]);
     const claimed = await observation(1);
@@ -665,6 +665,8 @@ test("an interrupted parcel claim expires at the next slot while a stale worker 
   }
   assert.equal((await observation(1)).status, "awaiting");
   assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_custody").first("count(*)"), 0);
+  assert.deepEqual(await sql("SELECT lookup_count,matched_count,browser_ms_total,metered_count FROM wholesale_royal_mail_public_daily_usage").first(),
+    {lookup_count:1,matched_count:1,browser_ms_total:0,metered_count:0}, "only the monitor lease owner records a completed lookup");
 });
 
 test("one unreadable parcel backs off independently and mismatches cannot open a shared outage", async t => {
@@ -710,6 +712,25 @@ test("browser restrictions get a distinct retry window, honour long waits, and r
   assert.equal(calls, 3);
   assert.deepEqual(await control(), {pause_reason:null,pause_until:next+15*60_000,lookup_count:3,matched_count:1,browser_ms_total:2400,metered_count:2});
   assert.equal((await observation(1)).failure_source, "browser");
+});
+
+test("daily browser usage preserves metered and unmetered attempts across UTC midnight", async t => {
+  const midnight = Date.UTC(2026, 10, 24);
+  const { order, check, sql } = await setup(t, midnight - hour);
+  await order(1);
+  await order(2);
+  const usage = "wholesale_royal_mail_public_daily_usage";
+  // Retain two weeks of rollups without letting earlier tracking totals pollute the trial.
+  await sql(`INSERT INTO ${usage} VALUES ('2026-11-09',1,1,4000,1),('2026-11-11',1,1,3500,1)`).run();
+  await check(async (_browser, ref) => ref === number(1)
+    ? { kind: "observed", status: "awaiting", browserMs: 1800 }
+    : { kind: "unavailable", source: "parcel", reason: "status-unreadable" }, midnight - 15 * 60_000);
+  await check(async () => ({ kind: "observed", status: "awaiting", browserMs: 900 }), midnight + 15 * 60_000);
+  assert.deepEqual((await sql(`SELECT * FROM ${usage} ORDER BY day`).all()).results, [
+    { day: "2026-11-11", lookup_count: 1, matched_count: 1, browser_ms_total: 3500, metered_count: 1 },
+    { day: "2026-11-23", lookup_count: 2, matched_count: 1, browser_ms_total: 1800, metered_count: 1 },
+    { day: "2026-11-24", lookup_count: 1, matched_count: 1, browser_ms_total: 900, metered_count: 1 },
+  ]);
 });
 
 test("status first-seen time moves only when a matched stage changes", async t => {
