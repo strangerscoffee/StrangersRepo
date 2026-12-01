@@ -168,18 +168,11 @@ test('verified Invoicing opens with one set of dedicated reads while its code lo
 test('a revoked session cannot reveal prepared Invoicing after its asset finishes', { timeout: 30000 }, async () => {
  const ctx = await context({ width: 1440, height: 900 }), page = await ctx.newPage();
  const code = Promise.withResolvers(), allowCode = Promise.withResolvers();
- let revoked = false;
  await page.addInitScript(() => {
   if (location.pathname !== '/admin') return;
   new MutationObserver(() => {
    if (document.querySelector('.wi-workspace')) sessionStorage.setItem('invoice-rendered', 'yes');
   }).observe(document, { childList: true, subtree: true });
- });
- await page.route('**/api/auth/me', route => {
-  if (revoked && route.request().headers()['x-sc-session-check'] === '1') {
-   return route.fulfill({ json: { user: null } });
-  }
-  return route.continue();
  });
  await page.route('**/admin/wholesale-invoices.js*', async route => {
   code.resolve();
@@ -191,9 +184,13 @@ test('a revoked session cannot reveal prepared Invoicing after its asset finishe
   await page.goto(srv.base + '/admin#wholesale/invoices', { waitUntil: 'domcontentloaded' });
   const [, response] = await Promise.all([code.promise, prepared]);
   await response.finished();
-  revoked = true;
+  await ctx.clearCookies();
+  const proof = page.waitForResponse(response => new URL(response.url()).pathname === '/api/auth/me' &&
+   response.request().headers()['x-sc-session-check'] === '1');
   allowCode.resolve();
+  assert.equal((await (await proof).json()).user, null, 'the finished section checks access again');
   await page.waitForURL(/\/signin/);
+  await page.locator('#signin').waitFor();
   assert.equal(await page.evaluate(() => sessionStorage.getItem('invoice-rendered')), null);
  } finally {
   allowCode.resolve();
