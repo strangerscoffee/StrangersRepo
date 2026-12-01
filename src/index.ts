@@ -35,6 +35,7 @@ import { handleWholesaleAuth, wholesaleSession } from "./wholesaleAccounts";
 import {handleWebhook} from "./quickbooks/webhooks";
 import {processEvents,runQuickBooksJobs} from "./quickbooks/jobs";
 import { QB_ROOT } from "./quickbooks/connection";
+import { publicTrackingSchedule, refreshRoyalMailPublicTracking } from "./wholesale/publicTrackingMonitor";
 import { refreshDeliveryScans } from "./wholesale/deliveryAttention";
 import { recoverRoyalMailBookings } from "./royalMailRecovery";
 import { runAutoInvoicing } from "./autoInvoice";
@@ -107,6 +108,11 @@ export default {
 
   // The daily backup, and the managers' Monday summary (crons in wrangler.jsonc).
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && env.ROYAL_MAIL_BROWSER &&
+        event.cron === publicTrackingSchedule(env).cron) {
+      ctx.waitUntil(ensureSchema(env).then(() => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime))
+        .catch(() => console.error("Scheduled Royal Mail public tracking check failed")));
+    }
     if (event.cron === "*/15 * * * *") {
       ctx.waitUntil(ensureSchema(env).then(() => refreshInsights(env)).catch(error => {
         console.error("Insights snapshot refresh failed", error);

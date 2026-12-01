@@ -7,8 +7,8 @@ import { savedRoyalMailRecipient } from "../royalMailDestination";
 import { shippingFingerprint } from "../wholesaleRoyalMail";
 import { bookingConnection } from "../royalMailRecovery";
 import { readRoyalMailTrackingRejection, royalMailScanScope } from "../royalMailScanScope";
-import { ambiguousRoyalMailBooking } from "../royalMailScanState";
-import { joinRoyalMailDispatchEvidence, parcelScanStage } from "./royalMailDispatchView";
+import { ambiguousRoyalMailBooking, royalMailCustodyJoin } from "../royalMailScanState";
+import { joinRoyalMailDispatchEvidence, parcelScanStage, publicTrackingEnabled } from "./royalMailDispatchView";
 import { DISPATCH_QUEUE_BATCH } from "./dispatchQueueCandidates";
 import { labelEligibilityClock, labelEligibilityQuery } from "./staffLabelEligibility";
 
@@ -54,17 +54,19 @@ function readParams(url: URL) {
 }
 
 // Each parcel uses the same booking identity and scan evidence as its order detail view.
-function parcelEvidence(alias: "s" | "box") {
+function parcelEvidence(alias: "s" | "box", publicEnabled: boolean) {
+  const publicField = publicEnabled ? ",'publicResult',pcheck.last_result" : "";
+  const publicJoin = publicEnabled ? `LEFT JOIN wholesale_royal_mail_public_tracking pcheck ON ${royalMailCustodyJoin(alias,"pcheck")}` : "";
   return `(SELECT json_object('providerId',${alias}.provider_id,'trackingNumber',${alias}.tracking_number,
       'bookingConnection',${alias}.booking_connection,'labelDownloadedAt',${alias}.label_downloaded_at,
       'destination',json_array(lower(trim(${alias}.destination_address)),${alias}.destination_postcode),
-      'receivedAt',custody.event_at,'unavailableSince',checks.unavailable_at,'ambiguous',${ambiguousRoyalMailBooking(alias)})
-    FROM (SELECT 1) ${joinRoyalMailDispatchEvidence(alias,"custody","checks")})`;
+      'receivedAt',custody.event_at,'unavailableSince',checks.unavailable_at,'ambiguous',${ambiguousRoyalMailBooking(alias)}${publicField})
+    FROM (SELECT 1) ${joinRoyalMailDispatchEvidence(alias,"custody","checks")} ${publicJoin})`;
 }
 
 // Only active deliveries are read. One D1 statement gathers all local shipment and finance
 // evidence for each slice. Whole orders, recipients and invoice metadata never leave the Worker.
-function candidates(env: Env, after: string, clock: (string | number)[], scope: string | null) {
+function candidates(env: Env, after: string, clock: (string | number)[], scope: string | null, publicEnabled: boolean) {
   return env.DB.prepare(`
     WITH batch AS MATERIALIZED (${DISPATCH_QUEUE_BATCH}), eligibility AS (
       ${labelEligibilityQuery("SELECT id,customer FROM batch WHERE json_extract(data,'$.status')='Ready'")}
@@ -90,7 +92,7 @@ function candidates(env: Env, after: string, clock: (string | number)[], scope: 
           WHEN state<>'failed' OR requested_at>0 THEN 'review' END
         FROM wholesale_royal_mail_shipments WHERE order_id=b.id||'-C'||json_array_length(p.weights) AND consignment_of IS NULL
       ) END AS consignment_stage,
-      CASE WHEN s.provider_id>0 AND p.order_id IS NULL THEN ${parcelEvidence("s")} END AS single_scan,
+      CASE WHEN s.provider_id>0 AND p.order_id IS NULL THEN ${parcelEvidence("s",publicEnabled)} END AS single_scan,
       CASE WHEN p.order_id IS NOT NULL THEN (
         SELECT json_group_array(json_object('stage',CASE
           WHEN box.review_required=1 OR box.recovery_due_at=0 OR ${HELD_FAILED_SHIPMENT} THEN 'attention'
@@ -99,7 +101,7 @@ function candidates(env: Env, after: string, clock: (string | number)[], scope: 
           WHEN box.provider_id>0 AND box.state IN ('labelled','dispatched')
             AND box.shipping_fingerprint=p.shipping_fingerprint AND box.weight_grams=position.value
             THEN 'label'
-          ELSE 'attention' END,'scan',json(CASE WHEN box.provider_id>0 THEN ${parcelEvidence("box")} END)))
+          ELSE 'attention' END,'scan',json(CASE WHEN box.provider_id>0 THEN ${parcelEvidence("box",publicEnabled)} END)))
         FROM json_each(p.weights) position LEFT JOIN wholesale_royal_mail_shipments box
           ON box.order_id=b.id||'-B'||(position.key+1)
       ) END AS box_stages
@@ -110,12 +112,12 @@ function candidates(env: Env, after: string, clock: (string | number)[], scope: 
 }
 
 type Destination = Parameters<typeof shippingFingerprint>[0] & PackingOrder;
-type Booking = { enabled: boolean; configured: boolean; hasKey: boolean; account: string | null; tracking: boolean; now: number };
+type Booking = { enabled: boolean; configured: boolean; hasKey: boolean; account: string | null; tracking: boolean; publicEnabled: boolean; now: number };
 type Piece = Parameters<typeof parcelScanStage>[0] & {destination: [string | null,string | null]};
 type Box = {stage: "weigh" | "checking" | "attention" | "label"; scan: Piece | null};
 
 function labelAction(row: Candidate, pieces: Piece[], booking: Booking, role: Role): Next {
-  const stages = pieces.map(piece => parcelScanStage(piece, booking.account, booking.tracking, booking.now));
+  const stages = pieces.map(piece => parcelScanStage(piece, booking.account, booking.tracking, booking.publicEnabled, booking.now));
   const total = stages.length;
   const received = stages.filter(stage => stage === "received").length;
   const unprinted = pieces.filter((piece, i) => !piece.labelDownloadedAt && stages[i] !== "received").length;
@@ -135,7 +137,8 @@ function labelAction(row: Candidate, pieces: Piece[], booking: Booking, role: Ro
   }
   if (stages.includes("unavailable") || stages.includes("overdue")) return {stage:"attention",action:"shipping",
     actionLabel:role === "admin" ? "Review tracking" : "View details",
-    reason:stages.includes("unavailable") ? "Automatic tracking is unavailable. An admin can check the parcel and tracking connection." : "The first Royal Mail scan is overdue. Check the parcel’s tracking."};
+    reason:(received ? `Royal Mail has confirmed ${received} of ${total} boxes. ` : "") +
+      (stages.includes("unavailable") ? "Automatic tracking is unavailable. An admin can check the parcel and tracking connection." : "The first Royal Mail scan is overdue. Check the parcel’s tracking.")};
   return {stage:"tracking",action:"shipping",actionLabel:"View tracking",reason:received === total ?
     "Royal Mail has scanned every parcel. The order status is updating." : received ?
     `Royal Mail has scanned ${received} of ${total} boxes. Dispatch updates after every box is scanned.` :
@@ -215,7 +218,7 @@ export async function dispatchQueue(req: Request, env: Env, role: Role) {
   const connections = await loadRoyalMailConnections(env, policy);
   const [account, scope] = await Promise.all([connections.booking.key ? bookingConnection(connections.booking.key) : null, royalMailScanScope(connections)]);
   const tracking = !!scope && await readRoyalMailTrackingRejection(env, scope) === null;
-  const booking = { account, tracking, now: Date.now(), configured: connections.bookingConfigured, enabled: policy.enabled === 1, hasKey: !!connections.booking.key };
+  const booking = { account, tracking, publicEnabled: !!account && publicTrackingEnabled(env), now: Date.now(), configured: connections.bookingConfigured, enabled: policy.enabled === 1, hasKey: !!connections.booking.key };
   const clock = labelEligibilityClock();
   const counts: Record<Stage, number> = { pack: 0, weigh: 0, print: 0, tracking: 0, attention: 0, checking: 0 };
   const orders = [];
@@ -225,7 +228,7 @@ export async function dispatchQueue(req: Request, env: Env, role: Role) {
   // Counts apply to the entire live queue, including stages filtered out on this page.
   // Hold only one bounded slice and the requested visible page in memory.
   for (;;) {
-    const { results } = await candidates(env, sliceEnd, clock, scope);
+    const { results } = await candidates(env, sliceEnd, clock, scope, booking.publicEnabled);
     for (const row of results) {
       if (row.retired_test && !row.box_stages || row.consignment_stage === "archived") continue;
       const order: Destination = JSON.parse(row.destination);

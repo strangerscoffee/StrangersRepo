@@ -35,7 +35,7 @@ import { handleQuickBooksMatches } from "./invoicing/quickbooksMatches";
 import { handleRoyalMailSetupChecks } from "./royalMailSetupChecks";
 import { handleRoyalMailSettings } from "./royalMailAppSettings";
 import { dispatchQueue } from "./wholesale/dispatchQueue";
-import { customerParcelDeliveries } from "./wholesale/customerParcels";
+import { customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } from "./wholesale/customerParcels";
 import { resolveScannedHandover } from "./wholesale/carrierDispatch";
 import { listDeliveryAttention } from "./wholesale/deliveryAttention";
 import { listRoyalMailLabels } from "./wholesale/labelLibrary";
@@ -367,7 +367,7 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
       const shown = visibleOrder(order as Order & Versioned);
       const invoice = (order as { invoice?: unknown }).invoice;
       const deliveryParcels = parcels?.get(order.id);
-      return { ...shown, ...(invoice ? { invoice } : {}), ...(deliveryParcels ? { trackingUrl: "", deliveryParcels } : {}) };
+      return { ...shown, ...(invoice ? { invoice } : {}), ...customerDeliveryFields(deliveryParcels) };
     });
     return json({ orders: visible, count: total?.n || 0, nextCursor: rows.results.length > 200 && last ? `${last.updated_at}:${last.id}` : null });
   }
@@ -398,7 +398,7 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
     if (!order || order.deletedAt != null || !permitted) throw new ApiError(404, "not_found", "Order not found.");
     const shown = visibleOrder(order, user.role === "admin");
     const parcels = user.role === "wholesale" ? (await customerParcelDeliveries(env, user.customerId, [order])).get(order.id) : undefined;
-    return json({ order: parcels ? { ...shown, trackingUrl: "", deliveryParcels: parcels } : shown, preview: order.preview !== false });
+    return json({ order: { ...shown, ...customerDeliveryFields(parcels) }, preview: order.preview !== false });
   }
   throw new ApiError(404, "not_found", "Unknown wholesale ordering route.");
 }
@@ -540,6 +540,11 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   return updated as Order & Versioned;
 }
 
+async function adminOrderViews(env: Env, orders: (Order & Versioned)[]) {
+  const progress = await wholesaleDeliveryProgress(env, orders);
+  return orders.map(order => ({ ...visibleOrder(order, true), deliveryProgress: progress.get(order.id) }));
+}
+
 export async function handleWholesaleAdmin(req: Request, env: Env, route: string, user: User, links: Links, ctx?:ExecutionContext): Promise<Response> {
   const quickbooks = await handleQuickBooks(req, env, route, user, ctx); if (quickbooks) return quickbooks;
   if (user.role !== "admin") throw denied();
@@ -581,7 +586,7 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
       adminWholesaleStats(env),
       wholesaleAccounts(env),
     ]);
-    return json({ standingIssues, minimumOrderGrams: standardMinimum(env), orders: orderPage.records.map((order) => visibleOrder(order, true)), customers: customerPage.records.map(locationDefaults), orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts, products, paymentTermChoices: PAYMENT_TERMS, royalMailServiceChoices: ROYAL_MAIL_CUSTOMER_SERVICES, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
+    return json({ standingIssues, minimumOrderGrams: standardMinimum(env), orders: await adminOrderViews(env, orderPage.records), customers: customerPage.records.map(locationDefaults), orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts, products, paymentTermChoices: PAYMENT_TERMS, royalMailServiceChoices: ROYAL_MAIL_CUSTOMER_SERVICES, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
   }
   // Orders to print (packing sheets and bag totals): customer orders by status, or the orders an admin picked.
   if (route === "orders/print" && req.method === "GET") {
@@ -602,10 +607,12 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
         adminWholesalePage<Order>(env, "order", query),
         query.get("workspace") === "1" ? Promise.all([adminWholesaleStats(env), adminStandingIssues(env)]) : null,
       ]);
-      const result = { orders: page.records.map((order) => visibleOrder(order, true)), nextCursor: page.nextCursor, count: page.count };
+      const [orders, references] = await Promise.all([
+        adminOrderViews(env, page.records), workspace ? adminOrderReferences(env, page.records) : null,
+      ]);
+      const result = { orders, nextCursor: page.nextCursor, count: page.count };
       if (!workspace) return json(result);
       const [{ statusCounts, openOrders, toPrepare, ready, pendingAccounts }, standingIssues] = workspace;
-      const references = await adminOrderReferences(env, page.records);
       return json({ ...result, ...references, stats: { statusCounts, openOrders, toPrepare, ready, pendingAccounts },
         standingIssues, statuses: STATUSES, links: { diary: links.diary, preview: links.preview || "/wholesale/" } });
     }

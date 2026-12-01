@@ -112,15 +112,25 @@ test('customer order history shows partial delivery and a separate tracking link
     await context.addCookies([{name,value,url:srv.base}]);
     const page = await context.newPage();
     const links = ['AB123456789GB', 'AB123456780GB'].map(ref => 'https://www.royalmail.com/track-your-item#/tracking-results/' + ref);
-    await page.route('**/api/wholesale/orders', r => r.fulfill({json:{count:1, nextCursor:null, orders:[{
+    await page.route('**/api/wholesale/orders', r => r.fulfill({json:{count:2, nextCursor:null, orders:[{
       id:'WS-00000000000000000000000000000A01', status:'Dispatched', preview:false, delivery:'Delivery', createdAt:1,
       packs:2, pence:5000, grams:2000, lines:[], version:3,
+      deliveryProgress:{delivered:1,total:2},
       deliveryParcels:links.map((trackingUrl,i) => ({number:i+1,count:2,status:i ? 'in_transit' : 'delivered',trackingUrl})),
+    }, {
+      id:'WS-00000000000000000000000000000A02', status:'Dispatched', preview:false, delivery:'Delivery', createdAt:2,
+      packs:1, pence:2000, grams:1000, lines:[], version:2, trackingUrl:links[0], deliveryProgress:{delivered:1,total:1},
     }]}}));
     await page.goto(srv.base+'/wholesale/');
     await openWholesaleOrders(page);
     const panel=page.getByRole('region',{name:'Parcel tracking'});
-    await panel.getByRole('heading',{name:'1 of 2 boxes delivered'}).waitFor();
+    await page.locator('#order-history[aria-busy="false"]').waitFor();
+    assert.match(await page.locator('#order-history').innerText(), /Your 2 boxes/);
+    await page.locator('.history-status').getByText('1 of 2 boxes delivered', {exact:true}).waitFor();
+    const complete = page.locator('[data-history-order$="A02"]');
+    assert.equal(await complete.locator('.order-state').innerText(), 'Delivered');
+    assert.match(await complete.locator('.history-progress [aria-current=step]').innerText(), /Delivered/);
+    assert.equal(await complete.getByRole('link',{name:/Track delivery/}).getAttribute('href'), links[0]);
     assert.deepEqual(await panel.locator('small').allTextContents(), ['Delivered','In transit']);
     // Measure the touch targets once the dialog and its history panel have settled.
     await page.locator('#orders-dialog, #orders-panel').evaluateAll(elements =>

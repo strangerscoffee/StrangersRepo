@@ -124,7 +124,8 @@ button.order-row:hover { background: var(--sunk); }
 .row-end { display: flex; align-items: center; gap: 10px; flex: none; }
 .pill { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 650; border-radius: 99px; padding: 3px 9px; background: var(--sunk); color: var(--muted); }
 .pill.new,.pill.on-hold { background: var(--warn-bg); color: var(--warn); }
-.pill.ready { background: var(--ok-bg); color: var(--ok); }
+.pill.partial-delivery { max-width: 15ch; text-align: center; line-height: 1.25; }
+.pill.ready,.pill.delivered { background: var(--ok-bg); color: var(--ok); }
 .pill.preparing { background: var(--tint); color: var(--accent); }
 .account-warning { display: flex; align-items: center; gap: 7px; margin-top: 8px; color: var(--bad); font-weight: 650; font-size: 13px; }
 .account-warning.review { color: var(--warn); }

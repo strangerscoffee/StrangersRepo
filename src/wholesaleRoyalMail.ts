@@ -567,7 +567,8 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
       id: piece.reference, number: piece.number, shipment: boxRows.get(piece.reference) ?? null,
       changed: planChanged || !!(piece.shipment?.orderChanged || piece.shipment?.reviewRequired),
     })) : [{id: orderId, number: 1, shipment, changed: !!(view?.orderChanged || view?.reviewRequired)}];
-    const scanDispatch = await readRoyalMailDispatchView(env, latest, scanPieces, current);
+    const scanDispatch = await readRoyalMailDispatchView(env, latest, scanPieces, current,
+      latest.preview === false && !latest.skipped && (!staff || eligibility?.eligible === true));
     const summary = { scanDispatch, multiBox:!!latestPlan, boxCount:boxes.length, boxesReadyForHandover, planChanged, canDispatchWithOtherCourier,
       readyForHandover: boxes.length > 0 && boxesReadyForHandover === boxes.length};
     let consignment = null;

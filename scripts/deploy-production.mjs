@@ -20,6 +20,13 @@ if (managedSchema) {
   config.vars.SCHEMA_DEPLOY_ONLY = '1';
 }
 
+if (process.env.STRANGERS_ENABLE_PUBLIC_TRACKING === '0') {
+  delete config.browser;
+  config.vars.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING = 'no';
+} else if (process.env.STRANGERS_PUBLIC_TRACKING_PROFILE === 'busy') {
+  config.vars.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE = 'busy';
+}
+
 if (queueEnabled) {
   const producers = [
     { binding: 'DISPATCH_EMAIL_QUEUE', queue: 'strangers-dispatch-email' },

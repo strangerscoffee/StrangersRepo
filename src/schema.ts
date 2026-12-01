@@ -766,6 +766,34 @@ const MIGRATIONS: Migration[] = [
     }
     await env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_consignment ON wholesale_royal_mail_shipments(consignment_of) WHERE consignment_of IS NOT NULL").run();
   } },
+  { id: 66, name: "Public Royal Mail tracking observations", run: async env => {
+    await env.DB.batch([
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS wholesale_royal_mail_public_tracking (
+        shipment_id TEXT PRIMARY KEY, booking_operation TEXT NOT NULL, booking_connection TEXT NOT NULL,
+        provider_id INTEGER NOT NULL, number TEXT NOT NULL, lease TEXT, next_at INTEGER NOT NULL,
+        checked_at INTEGER, last_result TEXT CHECK(last_result IN ('observed','unavailable','blocked','rate-limited')),
+        status TEXT CHECK(status IN ('awaiting','in-transit','out-for-delivery','delivered','exception')), observed_at INTEGER
+      )`),
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS wholesale_royal_mail_public_monitor (
+        id INTEGER PRIMARY KEY CHECK(id=1), lease TEXT, lease_until INTEGER NOT NULL DEFAULT 0,
+        pause_until INTEGER NOT NULL DEFAULT 0
+      )`),
+      env.DB.prepare("INSERT OR IGNORE INTO wholesale_royal_mail_public_monitor(id) VALUES(1)"),
+    ]);
+  } },
+  { id: 67, name: "Royal Mail public tracking evidence and retry state", run: async env => {
+    for (const [table, column, definition] of [
+      ["wholesale_royal_mail_public_tracking", "expecting_at", "INTEGER"],
+      ["wholesale_royal_mail_public_tracking", "unavailable_reason",
+        "TEXT CHECK(unavailable_reason IN ('different-page','reference-mismatch','status-unreadable','page-unavailable'))"],
+      ["wholesale_royal_mail_public_monitor", "unreadable_count", "INTEGER NOT NULL DEFAULT 0"],
+    ]) {
+      if ((await columns(env, table)).has(column)) continue;
+      try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run(); }
+      catch (error) { if (!(await columns(env, table)).has(column)) throw error; }
+    }
+    await env.DB.prepare("CREATE INDEX IF NOT EXISTS wholesale_royal_mail_custody_number ON wholesale_royal_mail_custody(number)").run();
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

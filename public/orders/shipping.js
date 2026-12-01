@@ -37,7 +37,7 @@ window.SCStaffShipping = function ({
   if(shipment.state==='created')return 'An admin can finish the label in Click & Drop. Check the shipment here afterwards.';
   if(!shipment.trackingNumber)return 'Check the shipment for a tracking number.';
   const stage=SCWholesalePreparation.royalMailScanStage(result.scanDispatch);
-  if(stage&&shipment.labelDownloadedAt)return stage.detail;
+  if(stage&&(shipment.labelDownloadedAt||result.scanDispatch.deliveryProgress))return stage.detail;
   return row.status==='Ready'?'Print and attach the label. A physical Royal Mail scan confirms dispatch when tracking is available.':'';
  }
  function shippingBody(review){
@@ -187,13 +187,14 @@ window.SCStaffShipping = function ({
   const recoveryOnly=lookupFailure==='unconfirmed';
   const labelProblem=!labelNeedsReview&&!onHold&&bookedLabelProblem(shipment);
   const scan=SCWholesalePreparation.royalMailScanStage(result?.scanDispatch);
-  const scanVisible=scan&&(result.multiBox||shipment?.labelDownloadedAt||['partial','confirming','dispatched','review'].includes(result.scanDispatch.state));
+  const scanVisible=scan&&(result.multiBox||shipment?.labelDownloadedAt||result.scanDispatch.deliveryProgress||['partial','confirming','dispatched','review'].includes(result.scanDispatch.state));
   const headline=review.busy==='preflight'?'Checking booking details…':result?.multiBox?(scanVisible?scan.title:`Multiple boxes · ${result.boxesReadyForHandover} of ${result.boxCount} labels downloaded`):labelNeedsReview?'Label needs review':onHold?'Label on hold':scanVisible?scan.title:recoveryHeadline||(recoveryOnly?'Check the earlier postage request':labelProblem?'Label needs attention':unsentLookup&&shippingCanCreate(result)?'Ready for a Royal Mail label':shipmentHeadline);
   const labelReady=result?.canDownloadLabel??(shipment?.orderId&&!labelNeedsReview&&['labelled','dispatched'].includes(shipment.state));
   const canRefresh=result?.enabled&&shipment&&(shipment.state!=='failed'||recoveryOnly);
   const refreshLabel=recoveryOnly||recovery?'Check label request':pending?'Check request':['labelled','dispatched'].includes(shipment?.state)&&royalMailTrackingV2Number(number)&&result.trackingEnabled?'Refresh tracking':'Check shipment';
   const request=labelRequests.get(review.row.id),needsCheck=!!request&&!review.busy&&!stale;
   const guidance=stale||needsCheck||labelNeedsReview&&!onHold||recovery&&!onHold?'':scanVisible&&!onHold?scan.detail:shippingGuidance(review);
+  const publicTracking=stale?[]:SCWholesalePreparation.publicTrackingLines(result?.scanDispatch, date);
   const retry=!result&&review.error;
   const recheck=!canRefresh&&review.row.status==='Ready'&&!!shippingBlocker(result);
   const canBook=(!review.busy||review.busy==='preflight')&&!request&&!stale&&!tooHeavyForOneParcel(review.row)&&shippingCanCreate(result);
@@ -212,6 +213,8 @@ window.SCStaffShipping = function ({
     labelDestination(shipment)?el('div',{class:'royal-mail-address'},el('b',{},recovery?'Requested delivery address':'Label destination'),el('p',{},labelDestination(shipment))):null,
     number?shippingReference(review,number):null):null,
    shippingScan(result,number),
+   publicTracking.length?el('section',{class:'royal-mail-carrier'},el('h4',{},'Royal Mail tracking page'),
+    ...publicTracking.map(line=>el('p',{},line))):null,
    stale?el('p',{class:'edit-error',role:'status'},'The order changed while you were reviewing it. Reload the order before continuing.'):null,
    needsCheck?el('p',{class:'edit-error',role:'status'},request.pending?'This label request is still being sent. Check it before requesting another label.':'Sending the label request could not be confirmed. Check the request before trying again.'):null,
    labelNeedsReview?el('p',{class:'edit-error',role:'status'},shipment.orderChanged

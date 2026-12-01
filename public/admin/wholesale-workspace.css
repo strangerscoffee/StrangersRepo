@@ -21,6 +21,7 @@
 .w-operations .w-order-customer>small,
 .w-operations .w-result-count{font-size:12px;color:var(--muted)}
 .w-operations .w-order-compact .pill{min-width:0}
+.pill.w-partial-delivery{max-width:min(100%,15ch);white-space:normal;text-align:center;line-height:1.25}
 .w-order-settings .w-settings-icon{display:none}
 .w-preview-panel{border-radius:20px;overflow:hidden}
 .w-preview-panel>header{min-height:58px}
