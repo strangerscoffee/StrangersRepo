@@ -165,6 +165,18 @@ function royalMailScanStage(scan) {
   if (!scan || !Number.isSafeInteger(scan.total) || scan.total < 1) return null;
   const count = scan.confirmed + ' of ' + scan.total + ' boxes scanned';
   const boxes = scan.total > 1;
+  const delivery = scan.deliveryProgress;
+  const deliveredLabel = delivery?.total === scan.total && royalMailDeliveredLabel(delivery);
+  if (deliveredLabel) {
+    const allDelivered = delivery.delivered === scan.total;
+    let detail = allDelivered ? (boxes ? 'Royal Mail reports that every box was delivered.' : 'Royal Mail reports that the parcel was delivered.')
+      : 'Royal Mail has yet to confirm delivery of every box.';
+    if (scan.state === 'preparing' && !allDelivered) detail += ' Check the labels for the remaining boxes.';
+    else if (scan.state === 'review') detail += ' Review the booking details before completing dispatch.';
+    else if (scan.state === 'confirming') detail += ' The order is updating.';
+    else if (scan.state !== 'dispatched') detail += ' Dispatch is still pending on this order.';
+    return {title:deliveredLabel,detail};
+  }
   switch (scan.state) {
     case 'awaiting': return {title:'Awaiting Royal Mail scan',detail:boxes
       ? 'Set the labelled boxes aside for collection. Dispatch completes when Royal Mail scans every box.' : 'Set the labelled parcel aside for collection. Royal Mail’s first physical scan confirms dispatch.'};
@@ -184,6 +196,11 @@ function royalMailScanStage(scan) {
     case 'review': return {title:'Review parcel details',detail:'The order or booking details need checking before dispatch can complete automatically.'};
     default: return null;
   }
+}
+function royalMailDeliveredLabel(progress) {
+  if (!progress || !Number.isSafeInteger(progress.total) || !Number.isSafeInteger(progress.delivered) ||
+      progress.delivered < 1 || progress.delivered > progress.total) return '';
+  return progress.delivered === progress.total ? 'Delivered' : progress.delivered + ' of ' + progress.total + ' boxes delivered';
 }
 function publicTrackingLines(scan, formatDate) {
   const text = { awaiting: 'Royal Mail is expecting the parcel', 'in-transit': 'In transit',
@@ -209,5 +226,5 @@ function publicTrackingLines(scan, formatDate) {
 function isRoyalMailTrackingHost(hostname) {
   return typeof hostname === 'string' && /(?:^|\.)(?:royalmail\.(?:com|net)|parcelforce\.com)\.?$/i.test(hostname);
 }
-globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,canManuallyDispatchBoxes,publicTrackingLines,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
+globalThis.SCWholesalePreparation=Object.freeze({canFinishParcelPreparation,canManuallyDispatchBoxes,royalMailDeliveredLabel,publicTrackingLines,royalMailScanStage,royalMailRecoverySchedule,royalMailTrackingNumber,royalMailTrackingV2Number,royalMailTrackingUrl,numberFromRoyalMailLink,isRoyalMailTrackingHost,grindFor,parcelEstimate,boxEstimate,tooHeavyForOneParcel,OVER_LIMIT_STEPS,decafLine,coffeeColour,coffeeFill,coffeeStyle,packagingColours:Object.freeze(packaging.map(e=>Object.freeze({...e}))),iconPaths:Object.freeze({"grind-beans": "<path d=\"M18 4c-4-3-11 1-13 6s0 10 4 11 10-3 12-8 1-7-3-9Z\"/><path d=\"M17 5c-6 3-2 8-10 14\"/>", "grind-fine": "<path d=\"M5 4h14v5H5zM7 9v4h10V9M9 13v3h6v-3M5 21h14M10 18v3M14 18v3\"/>", "grind-medium": "<path d=\"m3 4 9 12 9-12H3ZM12 16v4M8 21h8M7 4l5 8 5-8\"/>", "grind-coarse": "<path d=\"M6 8h11v11H6zM4 21h15M4 4h15M11 2v6M17 10h2a3 3 0 0 1 0 6h-2\"/>"})});
 })();

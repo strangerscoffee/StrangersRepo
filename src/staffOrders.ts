@@ -18,6 +18,7 @@ import {clearTab,listTabs,setOnTab} from "./wholesaleTabs";
 import {amendLines,skipRun} from "./wholesaleStanding";
 import {requireStaffOrders} from "./staffOrdersAccess";
 import {dispatchQueue} from "./wholesale/dispatchQueue";
+import {wholesaleDeliveryProgress} from "./wholesale/customerParcels";
 import {handleWholesaleRoyalMail,ROYAL_MAIL_ORDER_ROUTE} from "./wholesaleRoyalMail";
 import {LIVE_ACCOUNTING_JOIN,UNCONFIRMED_BALANCE_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
 import {londonToday} from "./rota/util";
@@ -73,9 +74,9 @@ async function readStaffOrder(env: Env, id: string) {
   return row && { ...JSON.parse(row.data), id, version: row.version };
 }
 /** What the staff orders page sees of an order: fulfilment details, never prices, invoices or who placed it. */
-function staffView(o:any,account?:PaymentFlags){
+function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: number; total: number }){
   return {
-    id:o.id,version:o.version,business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
+    id:o.id,version:o.version,deliveryProgress,business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
     locationName:o.locationSnapshot?.name||'Main location',
     address:o.locationSnapshot?.address??o.customerSnapshot?.address??'',postcode:o.locationSnapshot?.postcode??o.customerSnapshot?.postcode??'',
     deliveryNotes:o.locationSnapshot?.deliveryNotes??o.deliveryNotes??'',customerNote:o.customerNote||'',note:o.note||'',takenSource:o.takenFor?.source||'',trackingUrl:o.trackingUrl||'',dispatchDate:o.dispatchDate||'',standingEvery:o.standing?.every||0,onTab:!!o.tab&&!o.tabClearedId,customerId:o.customerId||null,packs:o.packs,grams:o.grams,
@@ -144,9 +145,11 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     if (req.method === "GET") {
       const order = orderMatch[1].startsWith("WS-") ? await readStaffOrder(env, orderMatch[1]) : null;
       if (!order) throw new ApiError(404, "not_found", "Order not found.");
-      const flags = await paymentFlags(env, order.customerId ? [order.customerId] : []);
+      const [flags, progress] = await Promise.all([
+        paymentFlags(env, order.customerId ? [order.customerId] : []), wholesaleDeliveryProgress(env, [order]),
+      ]);
       await requireStaffOrders(env, user);
-      return json({ order: staffView(order, flags.get(order.customerId)) });
+      return json({ order: staffView(order, flags.get(order.customerId), progress.get(order.id)) });
     }
     if(req.method!=="PATCH")return json({code:"method_not_allowed",message:"Use GET to read or PATCH to change an order."},405,{Allow:"GET, PATCH"});
     const body=object(await readJson(req,8192));
@@ -238,18 +241,20 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   ]);
   const records = rows.results.slice(0, 100).map(row => ({ ...row, order: JSON.parse(row.payload) }));
   const selected = detail && records.length ? records.find(row => row.id === detail) || records[0] : null;
-  const [flags, full] = await Promise.all([
+  const [flags, full, progress] = await Promise.all([
     paymentFlags(env, records.map(row => row.order.customerId).filter(id => typeof id === 'string' && id)),
     selected ? readStaffOrder(env, selected.id) : null,
+    wholesaleDeliveryProgress(env, records.map(({ id, version, order }) => ({ id, version, status: order.status }))),
   ]);
   const orders = records.map(({ id, version, order }) => {
     const account = flags.get(order.customerId);
-    if (!queue) return staffView({ ...order, id, version }, account);
+    const deliveryProgress = progress.get(id);
+    if (!queue) return staffView({ ...order, id, version }, account, deliveryProgress);
     const { customerId, onTab, hasCustomerNote, ...summary } = order;
-    return { id, version, ...summary, onTab: !!onTab, hasCustomerNote: !!hasCustomerNote, account: account || { overdue: false, review: false } };
+    return { id, version, ...summary, deliveryProgress, onTab: !!onTab, hasCustomerNote: !!hasCustomerNote, account: account || { overdue: false, review: false } };
   });
   await requireStaffOrders(env, user);
   const last = records.at(-1);
   return json({ orders, count: total?.n || 0, nextCursor: rows.results.length > 100 && last ? `${last.sort_key}:${last.id}` : null,
-    ...(detail ? { detail: full && full.version === selected?.version ? staffView(full, flags.get(full.customerId)) : null } : {}) });
+    ...(detail ? { detail: full && full.version === selected?.version ? staffView(full, flags.get(full.customerId), progress.get(full.id)) : null } : {}) });
 }

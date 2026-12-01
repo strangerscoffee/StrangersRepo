@@ -1,3 +1,4 @@
+import { currentRoyalMailConsignment } from "../royalMailShipmentOrder";
 import type { Env } from "../http";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "../royalMailAppSettings";
 import { observeRoyalMailPublicPage, type PublicTrackingObservation } from "../royalMailPublicPage";
@@ -24,18 +25,7 @@ const monitor = "wholesale_royal_mail_public_monitor";
 const gate = `EXISTS (SELECT 1 FROM ${monitor} WHERE id=1 AND lease=?)`;
 const publicNumber = `length(s.tracking_number) IN (9,11,13,14,16,21) AND s.tracking_number NOT GLOB '*[^0-9A-Z]*'
   AND (s.tracking_number GLOB '*[0-9]*' OR (length(s.tracking_number)=21 AND s.tracking_number NOT GLOB '*[^A-F]*'))`;
-// A consignment parent has its first box's reference. Only its current individual box
-// rows can be checked; stop using a child as soon as the parent is changed or retired.
-const currentConsignment = `(s.consignment_of IS NULL OR EXISTS (
-  SELECT 1 FROM wholesale_royal_mail_shipments parent JOIN wholesale_royal_mail_box_plans p ON p.order_id=o.id
-  WHERE parent.order_id=s.consignment_of AND parent.order_id=o.id||'-C'||json_array_length(p.weights)
-    AND parent.consignment_of IS NULL AND parent.state IN ('labelled','dispatched') AND parent.review_required=0
-    AND parent.operation=s.operation AND parent.booking_connection=s.booking_connection AND parent.provider_id=s.provider_id
-    AND parent.shipping_fingerprint=s.shipping_fingerprint AND parent.package_weights=p.weights
-    AND json_valid(parent.package_numbers) AND json_array_length(parent.package_numbers)=json_array_length(p.weights)
-    AND json_extract(parent.package_numbers,'$['||(CAST(substr(s.order_id,38) AS INTEGER)-1)||']')=s.tracking_number
-    AND (SELECT count(*) FROM json_each(parent.package_numbers) WHERE value=s.tracking_number)=1))`;
-const eligible = `${eligibleRoyalMailParcel} AND ${publicNumber} AND ${currentConsignment}
+const eligible = `${eligibleRoyalMailParcel} AND ${publicNumber} AND ${currentRoyalMailConsignment}
   AND s.booking_connection=? AND s.label_downloaded_at BETWEEN ? AND ?
   AND EXISTS (SELECT 1 FROM wholesale_royal_mail_settings WHERE id=1 AND version=?)`;
 const identity = `s.order_id=? AND s.operation=? AND s.provider_id=? AND s.tracking_number=? AND o.version=?

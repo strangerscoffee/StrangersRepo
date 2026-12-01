@@ -1038,17 +1038,24 @@ function historySchedule(order) {
 }
 function historyStatus(order) {
   const states = ["New", "Preparing", "Ready", "Dispatched"];
-  const current = states.indexOf(order.status);
+  const progress = order.deliveryProgress;
+  const hasProgress = order.status === "Dispatched" && session?.customer && !order.preview && isWholesaleDelivery(order.delivery) &&
+    Number.isSafeInteger(progress?.total) && Number.isSafeInteger(progress.delivered) && progress.delivered > 0 && progress.delivered <= progress.total;
+  const delivered = hasProgress && progress.delivered === progress.total;
+  if (delivered) states.push("Delivered");
+  const current = states.indexOf(delivered ? "Delivered" : order.status);
   const descriptions = {
     New: "Received by Strangers.", Preparing: "Your coffee is being prepared.",
     Ready: order.delivery === "Roastery collection" ? "Ready for roastery collection." : "Ready for dispatch.",
-    Dispatched: "Marked dispatched by Strangers.", Cancelled: "This order was cancelled.",
+    Dispatched: hasProgress ? `${progress.delivered} of ${progress.total} boxes delivered` : "Marked dispatched by Strangers.",
+    Cancelled: "This order was cancelled.",
   };
-  const status = Object.hasOwn(descriptions, order.status) ? order.status : "Status unavailable";
+  const status = delivered ? "Delivered" : Object.hasOwn(descriptions, order.status) ? order.status : "Status unavailable";
+  const description = delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || "Contact Strangers for an update.";
   const badge = `<span class="order-state status-${status.toLowerCase().replaceAll(" ", "-")}">${escape(status)}</span>`;
   if (status === "Cancelled" && order.skipped) return `<span class="order-state status-cancelled">Skipped</span><p class="history-cancelled">${order.skipped.customer ? "You skipped this delivery." : "Strangers skipped this delivery."} Your standing order carries on with the next one.</p>`;
   if (status === "Cancelled") return `${badge}<p class="history-cancelled">This order was cancelled. No further preparation updates are expected.</p>`;
-  return `<div class="history-status">${badge}<p>${descriptions[status] || "Contact Strangers for an update."}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => `<li ${i < current ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${i < current ? "✓" : i + 1}</span><span>${step === "New" ? "Received" : step}<span class="sr-only">${i < current ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`).join("")}</ol>` : ""}`;
+  return `<div class="history-status">${badge}<p>${description}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => `<li ${i < current ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${i < current ? "✓" : i + 1}</span><span>${step === "New" ? "Received" : step}<span class="sr-only">${i < current ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`).join("")}</ol>` : ""}`;
 }
 function historyTrackingUrl(order, link = order.trackingUrl) {
   if (!session?.customer || order.preview || order.status !== "Dispatched" || !isWholesaleDelivery(order.delivery)) return "";
@@ -1064,7 +1071,7 @@ function historyParcelTracking(order) {
   if (!session?.customer || order.preview || order.status !== "Dispatched" || !isWholesaleDelivery(order.delivery) ||
       !Array.isArray(boxes) || boxes.length < 2) return "";
   const delivered = boxes.filter(box => box.status === "delivered").length;
-  const heading = delivered ? `${delivered} of ${boxes.length} boxes delivered` : `Your ${boxes.length} boxes`;
+  const heading = !order.deliveryProgress && delivered > 0 && delivered < boxes.length ? `${delivered} of ${boxes.length} boxes delivered` : `Your ${boxes.length} boxes`;
   const statuses = { handed_over: "Handed to Royal Mail", awaiting_scan: "Awaiting first carrier scan", in_transit: "In transit", exception: "Check delivery with Royal Mail",
     delivered: "Delivered", unknown: "Tracking update unavailable" };
   const rows = boxes.map(box => {

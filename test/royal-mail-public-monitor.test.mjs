@@ -14,10 +14,14 @@ const bundle = await build({
     export { shippingFingerprint } from "./src/wholesaleRoyalMail";
     export { packingBasis } from "./src/royalMailBoxContents";
     export { dispatchQueue } from "./src/wholesale/dispatchQueue";
+    export { handleWholesaleAdmin } from "./src/wholesale";
+    export { customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } from "./src/wholesale/customerParcels";
+    export { handleStaffOrders } from "./src/staffOrders";
   ` },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { refreshRoyalMailPublicTracking, readRoyalMailDispatchView, shippingFingerprint, packingBasis, dispatchQueue } =
+const { refreshRoyalMailPublicTracking, readRoyalMailDispatchView, shippingFingerprint, packingBasis, dispatchQueue, handleWholesaleAdmin, handleStaffOrders,
+  customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 const { applySchema } = await loadSchemaModule();
 const bookingKey = "fixture-click-drop-key";
@@ -65,6 +69,61 @@ async function setup(t, bookedAt = now - hour) {
   return { db, env, sql, check, observation, order };
 }
 
+test("customer delivery status covers single parcels and every current box across list and detail reads", async t => {
+  const { db, env, sql, order, check } = await setup(t);
+  const trackingUrl = ref => "https://www.royalmail.com/track-your-item#/tracking-results/" + ref;
+  await order(1, { status: "Dispatched", trackingUrl: trackingUrl(number(1)) });
+  await order(2, { status: "Dispatched" }, { reference: orderId(2) + "-B1" });
+  const multiId = orderId(2);
+  const fingerprint = await sql("SELECT shipping_fingerprint FROM wholesale_royal_mail_shipments WHERE order_id=?", multiId + "-B1").first("shipping_fingerprint");
+  await db.batch([
+    sql("INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint) VALUES(?,'current','[1000,1000]',?)", multiId, fingerprint),
+    sql(`INSERT INTO wholesale_royal_mail_shipments(order_id,state,operation,order_version,provider_id,tracking_number,
+      weight_grams,updated_at,requested_at,label_downloaded_at,shipping_fingerprint,booking_connection)
+      VALUES(?,'labelled','second-booking',1,3,?,1000,?,?,?,?,?)`,
+      multiId + "-B2", number(3), now-hour, now-hour, now-hour, fingerprint, account),
+  ]);
+  const refs = [1,2].map(n => ({ id: orderId(n), status: "Dispatched", version: 1 }));
+  const orders = await Promise.all(refs.map(async ref => ({ ...JSON.parse(await sql("SELECT data FROM wholesale_preview WHERE id=?", ref.id).first("data")), ...ref })));
+  const fields = async (settings = env, customer = "fixture", snapshots = orders) => {
+    const parcels = await customerParcelDeliveries(settings, customer, snapshots);
+    return refs.map(ref => customerDeliveryFields(parcels.get(ref.id)));
+  };
+  await check(async (_browser, ref) => ({ kind: "observed", status: ref === number(3) ? "in-transit" : "delivered" }));
+  const [single, partial] = await fields();
+  assert.deepEqual(single, { deliveryProgress: { delivered: 1, total: 1 } }, "single orders keep their original trackingUrl");
+  assert.deepEqual(partial.deliveryProgress, { delivered: 1, total: 2 });
+  assert.deepEqual(partial.deliveryParcels.map(box => box.status), ["delivered","in_transit"]);
+  assert.deepEqual(partial.deliveryParcels.map(box => box.trackingUrl), [trackingUrl(number(2)), trackingUrl(number(3))]);
+  assert.deepEqual([...(await wholesaleDeliveryProgress(env, refs)).values()], [single.deliveryProgress, partial.deliveryProgress]);
+  assert.deepEqual(await fields(env, "another-customer", orders.map(o => ({ ...o, customerId: "another-customer" }))), [{},{}]);
+  assert.deepEqual(await fields(env, "fixture", orders.map(o => ({ ...o, version: 99 }))), [{},{}]);
+  for (const settings of [
+    { ...env, WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY: "retired-booking-key" }, { ...env, WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: "no" },
+  ]) assert.deepEqual((await fields(settings)).map(item => item.deliveryProgress), [undefined,undefined]);
+  await sql("UPDATE wholesale_royal_mail_public_tracking SET status='delivered' WHERE shipment_id=?", multiId + "-B2").run();
+  assert.deepEqual((await fields())[1].deliveryProgress, { delivered: 2, total: 2 });
+  await sql("UPDATE wholesale_royal_mail_shipments SET destination_postcode='DIFFERENT' WHERE order_id=?", multiId + "-B1").run();
+  assert.deepEqual((await fields())[1], {}, "conflicting destinations require review");
+  await sql("UPDATE wholesale_royal_mail_shipments SET destination_postcode=NULL WHERE order_id=?", multiId + "-B1").run();
+  await sql("UPDATE wholesale_royal_mail_box_plans SET contents=? WHERE order_id=?", JSON.stringify({ basis: "superseded contents" }), multiId).run();
+  assert.deepEqual((await fields())[1], {}, "an amended plan cannot mark the shipped order delivered");
+  await sql("UPDATE wholesale_royal_mail_box_plans SET contents=NULL WHERE order_id=?", multiId).run();
+  await sql("UPDATE wholesale_royal_mail_shipments SET carrier_status='Delivered', carrier_event_at=? WHERE order_id=?",
+    new Date(now-hour/2).toISOString(), multiId + "-B1").run();
+  await sql("UPDATE wholesale_royal_mail_public_tracking SET status='exception' WHERE shipment_id=?", multiId + "-B1").run();
+  const latest = (await fields())[1];
+  assert.deepEqual(latest.deliveryProgress, { delivered: 1, total: 2 });
+  assert.equal(latest.deliveryParcels[0].status, "exception", "latest carrier exception supersedes the earlier delivery event");
+  await sql("UPDATE wholesale_royal_mail_shipments SET review_required=1 WHERE order_id=?", multiId + "-B1").run();
+  assert.deepEqual((await fields())[1].deliveryProgress, { delivered: 1, total: 2 }, "a held box still counts towards the order total");
+  await sql("UPDATE wholesale_royal_mail_shipments SET operation='rebooked' WHERE order_id=?", multiId + "-B2").run();
+  assert.equal((await fields())[1].deliveryProgress, undefined);
+  await sql("UPDATE wholesale_preview SET version=2,data=json_set(data,'$.trackingUrl','https://another-courier.example/item') WHERE id=?", orderId(1)).run();
+  assert.deepEqual((await fields(env, "fixture", [{ ...orders[0], version: 2 }]))[0], {});
+  assert.equal(await sql("SELECT COUNT(*) FROM wholesale_invoices").first("COUNT(*)"), 0);
+});
+
 test("only a current, unambiguous, real parcel on the active booking account gets a public observation", async t => {
   const { db, env, sql, check, observation, order } = await setup(t);
   await order(1);
@@ -105,10 +164,15 @@ test("only a current, unambiguous, real parcel on the active booking account get
   const admin = await view(bookingKey, true);
   assert.deepEqual(admin.parcels[0].publicTracking,
     { status: "delivered", result: "observed", checkedAt: row.checked_at, observedAt: row.observed_at });
+  assert.deepEqual(admin.deliveryProgress, { delivered: 1, total: 1 });
+  const headline = globalThis.SCWholesalePreparation.royalMailScanStage(admin);
+  assert.equal(headline.title, "Delivered");
+  assert.match(headline.detail, /Dispatch is still pending/);
   assert.equal(admin.confirmed, 0, "a display status alone cannot confirm carrier custody");
   for (const restricted of [await view("different-account", true), await view(bookingKey, false),
     await view(bookingKey, true, { ...env, WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: "no" })]) {
     assert.equal(restricted.parcels[0].publicTracking, undefined);
+    assert.equal(restricted.deliveryProgress, undefined);
   }
   assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_public_tracking").first("count(*)"), 2);
   await check(read, now + 48 * hour);
@@ -324,6 +388,27 @@ test("both boxes need custody under their current bookings before dispatch and i
   assert.deepEqual(custody, [{shipment_id:first,number:number(7)}, {shipment_id:last,number:number(8)}]);
   const message = JSON.parse(await sql("SELECT payload FROM wholesale_email_outbox WHERE order_id=?", id).first("payload"));
   for (const ref of [number(7), number(8)]) assert.ok(message.mail.text.includes(ref));
+  const progress = () => readRoyalMailDispatchView(env,completed.order,pieces,{booking:{key:bookingKey}},true);
+  await sql("UPDATE wholesale_royal_mail_public_tracking SET status='delivered' WHERE shipment_id=?", first).run();
+  const deliveredOne = await progress();
+  assert.deepEqual(deliveredOne.deliveryProgress, { delivered: 1, total: 2 });
+  assert.equal(globalThis.SCWholesalePreparation.royalMailScanStage(deliveredOne).title, "1 of 2 boxes delivered");
+  await sql("UPDATE wholesale_royal_mail_shipments SET carrier_status='Delivered',carrier_event_at=? WHERE order_id=?",
+    new Date(now + 1).toISOString(), last).run();
+  const deliveredAll = await progress();
+  assert.deepEqual(deliveredAll.deliveryProgress, { delivered: 2, total: 2 });
+  assert.equal(globalThis.SCWholesalePreparation.royalMailScanStage(deliveredAll).title, "Delivered");
+  assert.equal(deliveredAll.state, "dispatched");
+  const rotated = await readRoyalMailDispatchView(env,completed.order,pieces,{booking:{key:"different-account"}},true);
+  assert.deepEqual(rotated.deliveryProgress, { delivered: 1, total: 2 }, "only the shipment-bound official event survives key rotation");
+  assert.equal(rotated.parcels[0].publicTracking, undefined);
+  for (const event of [now - 24 * hour, now + 24 * hour]) {
+    await sql("UPDATE wholesale_royal_mail_shipments SET carrier_event_at=? WHERE order_id=?", new Date(event).toISOString(), last).run();
+    assert.deepEqual((await progress()).deliveryProgress, { delivered: 1, total: 2 });
+  }
+  await sql("UPDATE wholesale_royal_mail_shipments SET carrier_status='Returned to sender', carrier_event_at=? WHERE order_id=?",
+    new Date(now + 1).toISOString(), first).run();
+  assert.equal((await progress()).deliveryProgress, undefined, "a later carrier return supersedes earlier delivered evidence");
 });
 
 test("later delivery evidence can complete a current parcel after a matching awaiting observation", async t => {
@@ -449,4 +534,33 @@ test("staff and admin can follow a public-only parcel and review an unreadable p
   delete env.ROYAL_MAIL_BROWSER;
   assert.equal((await desk()).parcels[0].publicTracking, undefined);
   assert.equal((await desk()).state, "unavailable");
+});
+
+test("staff and admin order badges receive confirmed box counts while the workflow stays Dispatched", async t => {
+  const { env, sql, check, order } = await setup(t);
+  const single = orderId(1), multiple = orderId(2);
+  await order(1, { status: "Dispatched", lines: [], trackingUrl: "https://www.royalmail.com/track-your-item#/tracking-results/" + number(1) });
+  await order(2, { status: "Dispatched", lines: [] }, { reference: multiple + "-B1" });
+  await sql(`INSERT INTO wholesale_royal_mail_box_plans(order_id,revision,weights,shipping_fingerprint)
+    SELECT ?, 'two', '[1000,1000]', shipping_fingerprint FROM wholesale_royal_mail_shipments WHERE order_id=?`,
+    multiple, multiple + "-B1").run();
+  await check(async () => ({ kind: "observed", status: "delivered" }));
+
+  const staff = { id: "staff-test", role: "staff", name: "Fixture staff" };
+  await sql(`INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at)
+    VALUES(?,?,'fixture staff','staff','','',?,?)`, staff.id, staff.name, now, now).run();
+  await sql("INSERT INTO staff_order_access(user_id,enabled,updated_at,updated_by) VALUES(?,1,?,'owner')", staff.id, now).run();
+  const request = new Request("https://example.test/orders?status=Dispatched&view=queue&detail=" + multiple);
+  const queue = await (await handleStaffOrders(request, env, "orders", staff)).json();
+  const detail = await (await handleStaffOrders(request, env, "orders/" + single, staff)).json();
+  const admin = await (await handleWholesaleAdmin(request, env, "orders", { role: "admin" }, {})).json();
+  for (const list of [queue.orders, admin.orders]) {
+    assert.equal(list.length, 2);
+    assert.deepEqual(list.find(row => row.id === single).deliveryProgress, { delivered: 1, total: 1 });
+    assert.deepEqual(list.find(row => row.id === multiple).deliveryProgress, { delivered: 1, total: 2 });
+    assert.ok(list.every(row => row.status === "Dispatched"));
+  }
+  assert.deepEqual(detail.order.deliveryProgress, { delivered: 1, total: 1 });
+  assert.deepEqual(queue.detail.deliveryProgress, { delivered: 1, total: 2 });
+  assert.equal(JSON.stringify(queue.orders).includes(number(1)), false);
 });

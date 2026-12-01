@@ -37,7 +37,7 @@ window.SCStaffShipping = function ({
   if(shipment.state==='created')return 'An admin can finish the label in Click & Drop. Check the shipment here afterwards.';
   if(!shipment.trackingNumber)return 'Check the shipment for a tracking number.';
   const stage=SCWholesalePreparation.royalMailScanStage(result.scanDispatch);
-  if(stage&&shipment.labelDownloadedAt)return stage.detail;
+  if(stage&&(shipment.labelDownloadedAt||result.scanDispatch.deliveryProgress))return stage.detail;
   return row.status==='Ready'?'Print and attach the label. A physical Royal Mail scan confirms dispatch when tracking is available.':'';
  }
  function shippingBody(review){
@@ -187,7 +187,7 @@ window.SCStaffShipping = function ({
   const recoveryOnly=lookupFailure==='unconfirmed';
   const labelProblem=!labelNeedsReview&&!onHold&&bookedLabelProblem(shipment);
   const scan=SCWholesalePreparation.royalMailScanStage(result?.scanDispatch);
-  const scanVisible=scan&&(result.multiBox||shipment?.labelDownloadedAt||['partial','confirming','dispatched','review'].includes(result.scanDispatch.state));
+  const scanVisible=scan&&(result.multiBox||shipment?.labelDownloadedAt||result.scanDispatch.deliveryProgress||['partial','confirming','dispatched','review'].includes(result.scanDispatch.state));
   const headline=review.busy==='preflight'?'Checking booking details…':result?.multiBox?(scanVisible?scan.title:`Multiple boxes · ${result.boxesReadyForHandover} of ${result.boxCount} labels downloaded`):labelNeedsReview?'Label needs review':onHold?'Label on hold':scanVisible?scan.title:recoveryHeadline||(recoveryOnly?'Check the earlier postage request':labelProblem?'Label needs attention':unsentLookup&&shippingCanCreate(result)?'Ready for a Royal Mail label':shipmentHeadline);
   const labelReady=result?.canDownloadLabel??(shipment?.orderId&&!labelNeedsReview&&['labelled','dispatched'].includes(shipment.state));
   const canRefresh=result?.enabled&&shipment&&(shipment.state!=='failed'||recoveryOnly);

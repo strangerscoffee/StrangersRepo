@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
-import {royalMailPhysicalScan,royalMailScanState} from '../src/royalMailScanState.ts';
+import {royalMailParcelDelivered,royalMailParcelStage,royalMailPhysicalScan,royalMailScanState} from '../src/royalMailScanState.ts';
 import {fileURLToPath} from 'node:url';
 import {createHash} from 'node:crypto';
 import {build} from 'esbuild';
@@ -239,6 +239,24 @@ test('physical delivery, sender advice and delivery attempts have independent me
   assert.equal(royalMailScanState('Delivered to neighbour','DELIVERED'),'delivered');
   assert.equal(royalMailScanState('Delivered to local office',null),'unknown');
   assert.equal(royalMailScanState(null,null),'unknown');
+});
+
+test('only timely explicit carrier delivery evidence completes the parcel', () => {
+  const now = Date.now(), event = now - 500;
+  const row = { booking_start: now - 2000, label_printed: now - 1000, scan_checked: now,
+    scan_event: new Date(event).toISOString(), scan_status: 'delivered', scan_description: 'Delivered to neighbour' };
+  assert.equal(royalMailParcelDelivered(row, now), true);
+  assert.equal(royalMailParcelDelivered({...row, label_printed:null}, now), true, 'official delivery after an external label download');
+  assert.equal(royalMailParcelDelivered({...row, label_printed:null, scan_event:null, public_status:'delivered',
+    public_observed:event, public_checked:now}, now), false, 'public delivery needs a current printed label');
+  for (const scan_description of ['Unrecognised event', 'Delivery attempted', 'Not delivered', 'Delivered to sender', 'Out for delivery']) {
+    assert.equal(royalMailParcelDelivered({...row, scan_description}, now), false, scan_description);
+  }
+  assert.equal(royalMailParcelDelivered({...row, public_status: 'exception', public_observed: event + 1, public_checked: now}, now), false);
+  assert.equal(royalMailParcelDelivered({...row, public_status: 'exception', public_observed: event - 1, public_checked: now}, now), true);
+  assert.equal(royalMailParcelDelivered({...row, scan_checked: event - 1}, now), false);
+  assert.equal(royalMailParcelStage({...row, public_status:'exception', public_observed:event, public_checked:now}, now), 'exception');
+  assert.equal(royalMailParcelStage({...row, public_status:'out-for-delivery', public_observed:event+1, public_checked:now}, now), 'in_transit');
 });
 
 test('automatic dispatch requires an explicit physical carrier event',()=>{

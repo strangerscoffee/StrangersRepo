@@ -17,6 +17,55 @@ export function royalMailScanState(description: string | null, category?: string
   return "unknown";
 }
 
+export interface RoyalMailDeliveryEvidence {
+  booking_start: number | null; label_printed: number | null;
+  carrier_status: string | null; carrier_event_at: string | null;
+  scan_status: string | null; scan_description: string | null; scan_event: string | null; scan_checked: number | null;
+  public_status: string | null; public_observed: number | null; public_checked: number | null;
+}
+
+// The caller joins only observations for the current booking and tracking reference.
+export function royalMailDeliveredFields(shipment: string, scan: string, page?: string) {
+  return `coalesce(nullif(${shipment}.requested_at,0),${shipment}.label_downloaded_at) booking_start,
+    ${shipment}.label_downloaded_at label_printed, ${shipment}.carrier_status, ${shipment}.carrier_event_at,
+    ${scan}.outcome scan_status, ${scan}.description scan_description, ${scan}.event_at scan_event, ${scan}.checked_at scan_checked,
+    ${page ? page + ".status" : "NULL"} public_status, ${page ? page + ".observed_at" : "NULL"} public_observed,
+    ${page ? page + ".checked_at" : "NULL"} public_checked`;
+}
+
+type ParcelProgressStage = "delivered" | "in_transit" | "exception";
+const stagePriority = { delivered: 1, in_transit: 2, exception: 3 };
+
+export function royalMailParcelStage(row: RoyalMailDeliveryEvidence, now = Date.now()): ParcelProgressStage | null {
+  const start = row.booking_start ?? 0;
+  if (start <= 0 || start > now) return null;
+  let latestTime = 0, latestStage: ParcelProgressStage | null = null;
+  function consider(status: string | null, time: number, checked: number | null) {
+    if (!checked || checked > now || !(time >= start && time <= checked)) return;
+    const stage = status === "in-transit" || status === "out-for-delivery" ? "in_transit" : status;
+    if (stage !== "delivered" && stage !== "in_transit" && stage !== "exception") return;
+    // Simultaneous contradictory events cannot confirm delivery.
+    if (time > latestTime || time === latestTime && stagePriority[stage] > (latestStage ? stagePriority[latestStage] : 0)) {
+      latestTime = time;
+      latestStage = stage;
+    }
+  }
+  consider(royalMailScanState(row.carrier_status), Date.parse(row.carrier_event_at ?? ""), now);
+  const description = royalMailScanState(row.scan_description);
+  // A broad DELIVERED category can accompany an attempted delivery or an
+  // unrecognised event. Require the actual event to describe delivery.
+  const scan = row.scan_status === "delivered" ? description : row.scan_status;
+  consider(scan, Date.parse(row.scan_event ?? ""), row.scan_checked);
+  if (row.label_printed && row.label_printed >= start && row.public_observed && row.public_observed >= row.label_printed) {
+    consider(row.public_status, row.public_observed, row.public_checked);
+  }
+  return latestStage;
+}
+
+export function royalMailParcelDelivered(row: RoyalMailDeliveryEvidence, now = Date.now()) {
+  return royalMailParcelStage(row, now) === "delivered";
+}
+
 // SQL aliases passed by the application's fixed queries. Changing any booking identity
 // field invalidates the old evidence, including a new provider ID for the same number.
 export function royalMailCustodyJoin(shipment: string, custody: string) {

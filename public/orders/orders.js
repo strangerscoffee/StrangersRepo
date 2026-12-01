@@ -72,6 +72,10 @@
  const date=at=>new Date(at).toLocaleString('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
  const dispatchDay=day=>new Date(day+'T12:00:00Z').toLocaleDateString('en-GB',{weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
  const pill=value=>el('span',{class:'pill '+String(value).toLowerCase().replaceAll(' ','-')},value);
+ function orderPill(row){
+  const label=row.status==='Dispatched'&&SCWholesalePreparation.royalMailDeliveredLabel(row.deliveryProgress);
+  return label?el('span',{class:'pill '+(label==='Delivered'?'delivered':'partial-delivery')},label):pill(row.status);
+ }
  const dialogs=['shippingDialog','dispatchDialog','orderDialog','customerDialog','totalsDialog','tabDialog','newOrderDialog'].map($);
  function openDialog(dialog){
   detailAction++;
@@ -166,7 +170,7 @@
   const main=el('button',{type:'button',class:'order-row'+(picking?' is-picking':''),'data-order-id':row.id,...(picking?{'aria-pressed':String(chosen)}:wideDesk.matches?{'aria-current':row.id===activeOrder?'true':'false'}:{}),onclick:()=>picking?togglePick(row.id):wideDesk.matches?chooseDeskOrder(row.id):openOrder(row.id)},
    picking?el('span',{class:'pick '+(chosen?'on':'off'),'aria-hidden':'true'},chosen?svg('ok'):null):null,
    el('span',{class:'queue-label'},el('b',{},row.business),el('span',{class:'row-desktop-meta'},deskMeta),el('span',{class:'row-meta'},`${row.locationName===row.business?'':row.locationName+' · '}${row.delivery} · ${bags}`),dispatchText(row)?el('span',{class:'row-meta row-dispatch'},dispatchText(row)):null,!dispatchText(row)||byOrdered?el('span',{class:'row-meta'},date(row.createdAt)):null,row.onTab?el('span',{class:'row-meta row-tab'},'On tab'):null,row.note?el('span',{class:'row-meta row-note'},'Note: '+row.note):null,warning(row.account)),
-   el('span',{class:'row-end'},pill(row.status),canViewShipping(row)&&row.status==='Ready'?el('small',{class:'row-delivery-stage','data-delivery-order':row.id,hidden:!stage},stage||''):null,el('span',{class:'row-desktop-meta'},bags),picking?null:svg('chev')));
+   el('span',{class:'row-end'},orderPill(row),canViewShipping(row)&&row.status==='Ready'?el('small',{class:'row-delivery-stage','data-delivery-order':row.id,hidden:!stage},stage||''):null,el('span',{class:'row-desktop-meta'},bags),picking?null:svg('chev')));
   return el('div',{class:'order-entry'+(picking?' is-picking':''),'aria-busy':String(working)},main,!picking&&next?el('button',{type:'button',class:'btn soft quick','data-quick':row.id,disabled:working,onclick:()=>quick(row.id)},working?'Saving…':canViewShipping(row)?deliveryAction(row,delivery):next[1]):null);
  }
  // Batch actions: mark every selected order preparing, ready or dispatched, one at a time against the version on
@@ -317,7 +321,7 @@
    el('button',{type:'button',class:'btn sm soft',onclick:()=>printOne(row.id)},svg('doc'),'Print order'));
   const controls=packingControls(row,packedDetails?null:orderActions);
   return el('div',{class:mobile?'mobile-pack-body':'desk-panel-body'},
-   el('div',{class:'business-title'},el('h3',mobile?{}:{id:'deskBusiness',tabindex:'-1'},row.business),pill(row.status)),
+   el('div',{class:'business-title'},el('h3',mobile?{}:{id:'deskBusiness',tabindex:'-1'},row.business),orderPill(row)),
    el('p',{class:'desk-meta'},[row.reference,row.locationName===row.business?'':row.locationName,`${row.packs} ${row.packs===1?'bag':'bags'}`,weight(row.grams)].filter(Boolean).join(' · ')),
    canViewShipping(row)?deliveryJourney(row,true):packing.stageTrack(row.status),warning(row.account,true),
    row.delivery==='Delivery'&&(row.address||row.postcode)?el('details',{class:'packing-destination'},
@@ -342,7 +346,7 @@
   host.replaceChildren(el('header',{class:'panel-head'},el('h2',{},'Active order'),next?el('button',{type:'button',class:'btn soft sm',onclick:async()=>{await chooseDeskOrder(next.id);$('deskBusiness')?.focus({preventScroll:true});}},'Next to pack'):null));
   if(Array.isArray(row?.lines)&&packing)host.append(packingOrderBody(row));
   else if(row)host.append(el('div',{class:'desk-panel-body'},
-   el('div',{class:'business-title'},el('h3',{id:'deskBusiness',tabindex:'-1'},row.business),pill(row.status)),
+   el('div',{class:'business-title'},el('h3',{id:'deskBusiness',tabindex:'-1'},row.business),orderPill(row)),
    Array.isArray(row.lines)?pendingPacking(drawDesk):el('button',{type:'button',class:'btn soft sm',onclick:()=>chooseDeskOrder(row.id)},'Load order details')));
   else host.append(el('p',{class:'empty'},'Choose an order to start packing.'));
   if(headingFocused)$('deskBusiness')?.focus({preventScroll:true});
@@ -519,7 +523,8 @@
  function shippingSummaryText(row,result){
   const shipment=result?.shipment,notice=(!shipment||unsentReferenceCheck(shipment))&&bookingNotice(result);
   const scan=SCWholesalePreparation.royalMailScanStage(result?.scanDispatch);
-  if(row.status==='Dispatched')return ['Dispatch complete',scan?.detail||'Dispatch is recorded on the order.','ready'];
+  if(row.status==='Dispatched')return scan&&result.scanDispatch.state==='dispatched'?[scan.title,scan.detail,'ready']:
+   ['Dispatch complete','Dispatch is recorded on the order.','ready'];
   if(result?.multiBox){
    if(scan)return [scan.title,scan.detail,'notice'];
    return ['Prepare parcel labels',`${result.boxesReadyForHandover} of ${result.boxCount} labels downloaded.`,'notice'];
@@ -539,7 +544,7 @@
   if(shipment?.state==='failed')return ['Booking needs attention','Ask an admin to check the booking.','warning'];
   if(!shipment)return ['No Royal Mail booking','','notice'];
   if(shipment.state==='created')return ['Royal Mail label pending','Finish the label in Click & Drop.','warning'];
-  if(scan&&(shipment.labelDownloadedAt||['partial','confirming','dispatched','review'].includes(result.scanDispatch.state)))return [scan.title,scan.detail,'notice'];
+  if(scan&&(shipment.labelDownloadedAt||result.scanDispatch.deliveryProgress||['partial','confirming','dispatched','review'].includes(result.scanDispatch.state)))return [scan.title,scan.detail,'notice'];
   return ['Royal Mail label ready',shipment.labelDownloadedAt?'Open the existing PDF to reprint.':'Print the PDF and attach it to the parcel.','ready'];
  }
  function canLeavePreparedParcel(row,result){
@@ -718,7 +723,7 @@
  }
  const kv=(label,value)=>el('div',{class:'kv'},el('span',{},label),el('span',{},value||'None supplied'));
  function renderDetail(row){
-  $('orderDetail').replaceChildren(el('div',{class:'business-title'},el('h3',{},row.business),pill(row.status)),el('p',{class:'detail-id'},row.id),warning(row.account,true),el('div',{class:'details'},kv('Location',row.locationName),kv('Received',date(row.createdAt)),...(dispatchText(row)?[kv('Dispatch',dispatchText(row))]:[]),kv('Reference',row.reference),kv('Delivery preference',row.delivery),...(row.takenSource?[kv('Came in',row.takenSource)]:[]),...(row.changed?[kv('Bags changed',`${row.changed.byCustomer?'By the customer':'By Strangers'}, ${date(row.changed.at)}${row.changed.thisDeliveryOnly?' (this delivery only)':''}`)]:[]),...(row.skipped?[kv('Skipped',`${row.skipped.byCustomer?'By the customer':'By Strangers'}, ${date(row.skipped.at)}`)]:[])),el('h3',{class:'packing-heading'},'Packing list'),el('div',{class:'w-packing-list'},...row.lines.map(line=>{const grind=grindFor(line);return el('div',{class:'item w-packing-line w-grind-tone w-coffee-tone',style:`--w-grind-h:${grind.hue};${coffeeStyle(line)}`},el('span',{class:'w-pack-quantity'},el('b',{},String(line.quantity)),el('span',{},line.quantity===1?'bag':'bags')),el('span',{class:'tx'},el('b',{class:'w-pack-coffee'},el('span',{class:'w-coffee-swatch','aria-hidden':'true'}),line.title,decafLine(line)?el('span',{class:'w-decaf-label'},'Decaf'):null),line.recipe?el('span',{class:'w-recipe'},`Made from ${line.recipe}`):null,el('span',{class:'w-pack-size'},line.packLabel),el('span',{class:'w-grind-details'},el('span',{class:'w-grind-badge'},svg(grind.icon),grind.label),grind.hint?el('span',{class:'w-grind-hint'},grind.hint):null)))})),el('p',{class:'packing-total'},`${row.packs} ${row.packs===1?'bag':'bags'} · ${weight(row.grams)} total`));
+  $('orderDetail').replaceChildren(el('div',{class:'business-title'},el('h3',{},row.business),orderPill(row)),el('p',{class:'detail-id'},row.id),warning(row.account,true),el('div',{class:'details'},kv('Location',row.locationName),kv('Received',date(row.createdAt)),...(dispatchText(row)?[kv('Dispatch',dispatchText(row))]:[]),kv('Reference',row.reference),kv('Delivery preference',row.delivery),...(row.takenSource?[kv('Came in',row.takenSource)]:[]),...(row.changed?[kv('Bags changed',`${row.changed.byCustomer?'By the customer':'By Strangers'}, ${date(row.changed.at)}${row.changed.thisDeliveryOnly?' (this delivery only)':''}`)]:[]),...(row.skipped?[kv('Skipped',`${row.skipped.byCustomer?'By the customer':'By Strangers'}, ${date(row.skipped.at)}`)]:[])),el('h3',{class:'packing-heading'},'Packing list'),el('div',{class:'w-packing-list'},...row.lines.map(line=>{const grind=grindFor(line);return el('div',{class:'item w-packing-line w-grind-tone w-coffee-tone',style:`--w-grind-h:${grind.hue};${coffeeStyle(line)}`},el('span',{class:'w-pack-quantity'},el('b',{},String(line.quantity)),el('span',{},line.quantity===1?'bag':'bags')),el('span',{class:'tx'},el('b',{class:'w-pack-coffee'},el('span',{class:'w-coffee-swatch','aria-hidden':'true'}),line.title,decafLine(line)?el('span',{class:'w-decaf-label'},'Decaf'):null),line.recipe?el('span',{class:'w-recipe'},`Made from ${line.recipe}`):null,el('span',{class:'w-pack-size'},line.packLabel),el('span',{class:'w-grind-details'},el('span',{class:'w-grind-badge'},svg(grind.icon),grind.label),grind.hint?el('span',{class:'w-grind-hint'},grind.hint):null)))})),el('p',{class:'packing-total'},`${row.packs} ${row.packs===1?'bag':'bags'} · ${weight(row.grams)} total`));
   if(row.delivery==='Delivery'&&(row.address||row.postcode))$('orderDetail').append(el('h3',{class:'packing-heading'},'Delivery address'),el('p',{class:'address'},[row.address,row.postcode].filter(Boolean).join('\n')));
   const instructions=[['Customer comments',row.customerNote],['Delivery notes',row.deliveryNotes]].filter(([,text])=>text);
   if(instructions.length){
@@ -1431,7 +1436,7 @@
    if(!Array.isArray(data.orders))throw new Error('Orders could not be verified.');
    const page=data.orders.map(row=>{
     const detail=data.detail?.id===row.id?data.detail:findOrder(row.id);
-    return detail?.version===row.version&&Array.isArray(detail.lines)?{...detail,...row}:row;
+    return detail?.version===row.version&&Array.isArray(detail.lines)?{...detail,...row,deliveryProgress:row.deliveryProgress}:row;
    });
    if(heldOrder&&!data.orders.some(row=>row.id===heldOrder.id)&&!more){
     const id=heldOrder.id;
