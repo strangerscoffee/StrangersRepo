@@ -135,17 +135,21 @@
   padding: 10px 12px;
   border: 1px solid var(--ch-border);
   border-radius: 14px;
-  background: var(--ch-tint);
+  background: var(--sunk, var(--ch-surface));
 }
 
 .ch-order:has(input:checked) {
   border-color: var(--ch-accent);
-  background: color-mix(in srgb, var(--ch-accent) 12%, var(--ch-surface));
+  background: var(--ch-tint);
 }
 
 .ch-order:has(input:not(:disabled)),
 .ch-verification {
   cursor: pointer;
+}
+
+@media (hover: hover) {
+  .ch-order:has(input:enabled:not(:checked)):hover { background: var(--ch-surface); border-color: var(--ch-accent); }
 }
 
 .ch-order input,
@@ -157,8 +161,8 @@
   accent-color: var(--ch-accent);
 }
 
-.ch-order:focus-within,
-.ch-verification:focus-within {
+.ch-order:has(:focus-visible),
+.ch-verification:has(:focus-visible) {
   outline: 2px solid var(--ch-accent);
   outline-offset: 2px;
 }
@@ -194,6 +198,9 @@
 
 .ch-request-tag {
   color: var(--ch-accent);
+  background: var(--ch-tint);
+  border-radius: 999px;
+  padding: 3px 8px;
   font-size: .75rem;
 }
 
@@ -209,6 +216,8 @@
   display: block;
   overflow-wrap: anywhere;
 }
+
+.ch-toolbar.ch-has-selection { border-color: var(--ch-accent); }
 
 .ch-message,
 .ch-receipt {
@@ -286,6 +295,7 @@
   padding: 14px 18px;
   overflow: auto;
   overscroll-behavior: contain;
+  scroll-padding-block: 14px;
 }
 
 .ch-review-orders > li,
@@ -327,12 +337,14 @@
   justify-content: flex-end;
 }
 
-@media (min-width: 361px) and (max-width: 1023px) {
+@media (max-width: 1023px) and (min-height: 480px) {
   .ch-toolbar.ch-has-selection {
     position: sticky;
     bottom: calc(84px + env(safe-area-inset-bottom, 0px));
     box-shadow: 0 6px 22px #0002;
   }
+
+  .ch-panel input[type="checkbox"] { scroll-margin-block-end: calc(166px + env(safe-area-inset-bottom, 0px)); }
 }
 
 @media (min-width: 1024px) {
@@ -348,7 +360,7 @@
     align-items: stretch;
     gap: 14px;
     padding: 16px;
-    background: var(--ch-tint);
+    background: var(--sunk, var(--ch-surface));
   }
 
   .ch-toolbar .ch-meta {
@@ -370,8 +382,14 @@
     padding-inline: 9px;
   }
 
+  .ch-order .ch-order-id { white-space: normal; }
+
+  .ch-toolbar { flex-wrap: wrap; }
+
+  .ch-toolbar > div { flex: 1 1 9rem; }
+
   .ch-toolbar .btn {
-    flex: 0 1 auto;
+    flex: 1 0 auto;
     padding-inline: 10px;
   }
 
@@ -381,9 +399,9 @@
 
   .ch-review[open] {
     width: calc(100% - 16px);
-    max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px));
+    max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));
     margin: auto auto 8px;
-    padding-bottom: env(safe-area-inset-bottom, 0px);
+    margin-block-end: max(8px, env(safe-area-inset-bottom, 0px));
   }
 
   .ch-review-actions {
@@ -391,7 +409,7 @@
   }
 
   .ch-review-actions .btn {
-    flex: 1;
+    flex: 1 1 8rem;
     padding-inline: 8px;
   }
 }

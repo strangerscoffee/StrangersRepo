@@ -176,7 +176,7 @@ export default function createPlanner({
       g.append(el("div", { class: "gfoot" }, el("span", { text: `${joinAnd(unused.map((s) => s.name))} ${unused.length === 1 ? "isn't" : "aren't"} set up in the diary yet, so ${unused.length === 1 ? "it can't" : "they can't"} have shifts.` }),
         el("a", { class: "btn sm soft", href: R.links.diary }, "Set up in the diary")));
     }
-    return el("div", { class: "glass gridcard" }, el("div", { class: "gridwrap" }, g));
+    return el("div", { class: "glass gridcard" }, el("div", { class: "gridwrap", tabindex: 0, role: "region", "aria-label": "Shifts by site" }, g));
   }
 
   function personRows(d) {
@@ -216,7 +216,7 @@ export default function createPlanner({
       g.append(el("div", { class: "gperson" }, el("span", { class: "t" }, el("b", { text: "Open shifts" }), el("span", { class: "s", text: plural(open.length, "to fill", "to fill") }))), el("div", { class: "ghours" }));
       d.days.forEach((day) => g.append(el("div", { class: "gcell" }, ...open.filter((s) => s.day === day).map((s) => shiftCard(d, s, { showSite: true, showName: false, compact: true })))));
     }
-    return el("div", { class: "glass gridcard" }, el("div", { class: "gridwrap" }, g));
+    return el("div", { class: "glass gridcard" }, el("div", { class: "gridwrap", tabindex: 0, role: "region", "aria-label": "Shifts by person" }, g));
   }
   const firstOpenSite = (d, day) => (d.sites.find((s) => s.open[d.days.indexOf(day)]) || d.sites[0]).id;
 
@@ -327,7 +327,7 @@ export default function createPlanner({
     const copy = d.shifts.length
       ? twoTap("Copy last week", `Replace ${plural(d.shifts.length, "shift")}?`, () => copyWeek(prevWeek, d.week, true), "btn soft")
       : btn("Copy last week", () => copyWeek(prevWeek, d.week, false), "btn soft");
-    const toolbar = el("div", { class: "rtool" },
+    const toolbar = el("div", { class: "rtool", role: "group", "aria-label": "Week planning" },
       seg([["site", "By site"], ["person", "By person"]], R.view, (v) => { if (v === R.view) return; R.view = v; try { localStorage.setItem("rota.view", v); } catch (e) {} render({ animate: true }); }, "View"),
       el("span", { class: "grow" }), copy, pub);
     weekBody = el("div", { class: "stack" }, ...weekBodyKids(d));

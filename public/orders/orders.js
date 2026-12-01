@@ -1436,7 +1436,7 @@
   view=next;$('ordersView').hidden=view!=='orders';$('customersView').hidden=view!=='customers';$('tabsView').hidden=view!=='tabs';$('dispatchView').hidden=view!=='dispatch';
   for(const button of $('viewTabs').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.view===view));
   $('sectionNewOrder').hidden=view==='orders'||view==='dispatch';
-  $('workspaceTitle').textContent={orders:'Wholesale orders',dispatch:'Wholesale orders',tabs:'Customer tabs',customers:'Customers'}[view];
+  $('workspaceTitle').textContent={orders:'Wholesale orders',dispatch:'Dispatch',tabs:'Customer tabs',customers:'Customers'}[view];
   if(url&&changed){history.pushState(null,'','#'+view);saveNavigation();}
   if(changed&&animate)SC.reveal($(view+'View'));
   if(!fetchData)return;

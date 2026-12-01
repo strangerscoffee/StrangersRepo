@@ -7,7 +7,8 @@
 .sk-band b{font-variant-numeric:tabular-nums}
 .sk-none{background:var(--ok-bg);color:var(--ok)}.sk-monitor{background:var(--sk-monitor-bg);color:var(--sk-monitor)}.sk-stage1{background:var(--sk-stage1-bg);color:var(--sk-stage1)}.sk-stage2{background:var(--sk-stage2-bg);color:var(--sk-stage2)}.sk-stage3{background:var(--bad-bg);color:var(--bad)}
 .sk-scale{padding:14px 16px;border-radius:20px}
-.sk-scale summary{display:flex;justify-content:space-between;gap:12px;cursor:pointer;min-height:44px;align-items:center;list-style:none}
+.sk-scale summary{display:flex;justify-content:space-between;gap:12px;cursor:pointer;min-height:44px;align-items:center;list-style:none;margin-inline:-6px;padding-inline:6px}
+.sk-scale summary:is(:hover,:focus-visible){background:var(--sunk)}
 .sk-scale summary::-webkit-details-marker{display:none}
 .sk-scale-copy{display:flex;flex:1;flex-wrap:wrap;justify-content:space-between;gap:4px 12px;min-width:0}
 .sk-scale-copy>span{color:var(--muted);font-size:14px}
@@ -26,13 +27,14 @@
 .sk-score .sk-band{background:transparent;padding:0;font-size:15px}
 .sk-next{margin:10px 0 0;line-height:1.5}
 .sk-answers .kv span:last-child{text-align:right;overflow-wrap:anywhere}
-.sk-details{margin:6px 0 4px;padding:10px 12px;border-radius:14px;background:var(--sunk);white-space:pre-wrap;line-height:1.45}
-.sk-flag{margin:8px 0 0;padding:8px 12px;border-radius:12px;background:var(--warn-bg);color:var(--warn);font-weight:600;font-size:14px}
+.sk-details{margin:6px 0 4px;padding:10px 12px;border-radius:var(--workspace-radius-control);background:var(--sunk);white-space:pre-wrap;line-height:1.45}
+.sk-flag{margin:8px 0 0;padding:8px 12px;border-radius:var(--workspace-radius-control);background:var(--warn-bg);color:var(--warn);font-weight:600;font-size:14px}
 .sk-confirm{flex:1 0 100%;font-weight:600}
 .sk-sheet .w-actions{flex-wrap:wrap}
 .btn.danger-fill{background:var(--bad);color:#fff}
 @media (max-width:560px){
   .sk-band-row{grid-template-columns:minmax(0,1fr);gap:4px}
+  .sk-band-row .sk-band{justify-self:start;gap:10px}
   .sk-person{display:grid;grid-template-columns:minmax(0,1fr);gap:8px}
   .sk-person .end{justify-content:space-between}
 }

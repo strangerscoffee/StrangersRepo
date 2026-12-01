@@ -19,6 +19,7 @@
     --workspace-radius-pill: 999px;
     --r: var(--workspace-radius-control);
     --r-lg: var(--workspace-radius-panel);
+    --workspace-status-ink: #fff;
     --workspace-highlight: #433881;
     --workspace-highlight-image:
       radial-gradient(ellipse at 115% -30%, #6c5aaf 0, transparent 63%),
@@ -54,6 +55,7 @@
       --focus-ink: light-dark(#6855b6, #c7baff);
       --workspace-action: light-dark(#292635, #e6defd);
       --workspace-action-ink: light-dark(#fff, #252033);
+      --workspace-status-ink: light-dark(#fff, #231c29);
     }
 
     :root[data-sc-staff][data-theme="dark"] { color-scheme: dark; }
@@ -98,6 +100,16 @@
   :root[data-sc-staff] #ov-staff-handovers:focus-visible { outline-offset: -4px; }
   :root[data-sc-staff] #ov-staff-handovers:hover { background-color: #514492; }
   :root[data-sc-staff] #daySteps:has(.step.now) .step { border-radius: var(--workspace-radius-control); }
+
+  /* Filled status chips keep an ink colour suited to the active scheme. */
+  :root[data-sc-staff] :is(
+    .badge.done, .badge.bad, .tf.ok .st, .tf.bad .st, .tf.warn .st, .signcard .big,
+    .alg label:has(input:checked), .methods.pri button.on[data-pri="urgent"],
+    .staff-app .tab .n, .bellbtn .n, .sbell .n, .btn.warnbtn, .btn.solidbad
+  ),
+  :root[data-sc-staff] body:has(> .app #sideNav) .badge {
+    color: var(--workspace-status-ink);
+  }
 
   @media (prefers-reduced-transparency: reduce), (prefers-contrast: more), (forced-colors: active) {
     :root[data-sc-staff] { --workspace-highlight-image: none; }

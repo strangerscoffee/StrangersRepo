@@ -47,3 +47,9 @@
   .box-line-qty input,.box-address-editor input,.box-card input[type=number] { font-size: 16px; }
   .box-actions { gap: .4rem; }
 }
+@media screen and (max-width: 360px) {
+  .box-weight-row { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .box-weight-row button { justify-self: start; }
+  .box-review-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+  .box-review-facts dd { text-align: start; }
+}

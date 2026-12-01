@@ -1,6 +1,6 @@
 // Holiday dashboard. Private state lives only in memory and is cleared with the shared session guard.
 export default function createLeaveUI(c) {
-    const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday } = c;
+    const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink } = c;
     const storedReviewView = () => { try { return localStorage.getItem('sc.rota.reviewView'); } catch (e) { return null; } };
     let reviewView = (() => { try { return localStorage.getItem('sc.rota.reviewView') === 'calendar' ? 'calendar' : 'list'; } catch (e) { return 'list'; } })();
     let year = '', yearPicked = false, employee = '', generation = 0, view = '', who = 'all', earlier = false;
@@ -58,7 +58,7 @@ export default function createLeaveUI(c) {
             out.push(takeByPanel(data.takeBy, data.enabled));
         if (data.legacyCount)
             out.push(note(`${data.legacyCount} existing time-off record${data.legacyCount === 1 ? ' needs' : 's need'} admin reconciliation. Unclassified records are retained on the rota and are not silently deducted from your allowance.`));
-        out.push(calendarView(calendar));
+        out.push(sicknessLink(), calendarView(calendar));
         out.push(label('Your requests and absences'), absenceList(data.absences, false));
         return out;
     }
@@ -121,14 +121,16 @@ export default function createLeaveUI(c) {
     const ruleTags = rules => [...(rules?.blackouts || []).map(t => el('span', { class: 'leave-tag blackout', text: t })), rules?.full ? el('span', { class: 'leave-tag full', text: rules.full.limit === 0 ? 'No holiday' : `Full · ${rules.full.off} off, limit ${rules.full.limit}` }) : null];
     function calendarView(data) {
         const mode = viewMode(), today = londonToday(), month = R.leaveMonth, thisMonth = month.slice(0, 7) === today.slice(0, 7);
-        const nav = el('div', { class: 'row' }, ghost('‹', () => { earlier = false; changeMonth(-1); }, { 'aria-label': 'Previous month' }), ghost('Today', () => { earlier = false; R.leaveMonth = today.slice(0, 7) + '-01'; render(); }), ghost('›', () => { earlier = false; changeMonth(1); }, { 'aria-label': 'Next month' }));
+        const nav = periodNav('month', fmt(month, { month: 'long', year: 'numeric' }),
+            () => { earlier = false; changeMonth(-1); }, () => { earlier = false; changeMonth(1); },
+            !thisMonth || earlier ? () => { earlier = false; R.leaveMonth = today.slice(0, 7) + '-01'; render(); } : null, 'Today');
         const switcher = el('div', { class: 'seg leave-views', role: 'group', 'aria-label': 'How to show leave' }, ...VIEWS.map(([v, t]) => el('button', { type: 'button', 'aria-pressed': String(v === mode), text: t, 'data-rota-focus': 'leave-view:' + v, onclick: () => setView(v) })));
-        const heading = el('div', { class: 'leave-calendar-head' }, el('div', {}, el('h2', { text: mode === 'month' ? fmt(month, { month: 'long', year: 'numeric' }) : "Who's off" }), mode === 'month' ? null : el('span', { class: 's', text: fmt(month, { month: 'long', year: 'numeric' }) })), nav);
+        const heading = el('div', { class: 'leave-calendar-head' }, el('h2', { text: "Who's off" }), nav);
         if (mode === 'month')
             return monthGrid(data, heading, switcher);
         // From today in this month (earlier days on request), from the 1st in any other; four weeks either way.
         const from = thisMonth && !earlier ? today : month, to = addDays(from, 27) < data.to ? addDays(from, 27) : data.to;
-        const runs = stretches(data), chips = el('div', { class: 'leave-chips', role: 'group', 'aria-label': 'Show' }, ...[['all', 'Everyone'], ['annual', 'Holiday'], ['unpaid', 'Unpaid'], ['mine', 'Just me']].map(([v, t]) => el('button', { type: 'button', class: 'leave-chip', 'aria-pressed': String(v === who), text: t, onclick: () => { who = v; render(); } })));
+        const runs = stretches(data), chips = el('div', { class: 'leave-chips', role: 'group', 'aria-label': 'Show' }, ...[['all', 'Everyone'], ['annual', 'Holiday'], ['unpaid', 'Unpaid'], ['mine', 'Just me']].map(([v, t]) => el('button', { type: 'button', class: 'leave-chip', 'aria-pressed': String(v === who), text: t, 'data-rota-focus': 'leave-filter:' + v, onclick: () => { who = v; render(); } })));
         const body = mode === 'people' ? peopleList(data, runs, from, to) : dayList(data, runs, from, to);
         return el('section', { class: 'panel leave-calendar-panel leave-list-panel' }, heading, switcher, chips, thisMonth && !earlier && today > month ? el('button', { type: 'button', class: 'linkbtn leave-earlier', text: 'Show earlier this month', onclick: () => { earlier = true; render(); } }) : null, ...body, note('Approved holiday and unpaid leave. Other absence types, notes and balances are private.'));
     }

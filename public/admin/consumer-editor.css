@@ -63,7 +63,6 @@
 .ce-versions li { justify-content: space-between; flex-wrap: wrap; }
 @media (max-width: 880px) {
  .ce-workspace { grid-template-columns: minmax(0, 1fr); }
- .ce-inspector { scroll-margin-top: 12px; }
  .ce-inspector-body { padding: 1px 2px; }
 }
 @media (max-width: 560px) {
@@ -77,10 +76,9 @@
 }
 .ce-mobile-action { display: none; }
 .ce-coffees, .ce-stock { border: 1px solid var(--line); border-radius: var(--r); padding: 10px; min-width: 0; }
-.ce-coffees legend, .ce-stock summary { font-size: .88rem; font-weight: 650; }
+.ce-coffees legend { font-size: .88rem; font-weight: 650; }
 .ce-coffee-row { display: grid; gap: 6px; padding-block: 8px; }
 .ce-coffee-row+.ce-coffee-row { border-top: 1px solid var(--line); }
-.ce-stock summary { cursor: pointer; }
 .ce-photo-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(90px, 1fr)); gap: 8px; max-height: 450px; overflow: auto; }
 .ce-stock[open] .ce-photo-grid { margin-top: 10px; }
 .ce-photo-grid :is(button,figure) { display: grid; grid-template-rows: 80px 1fr; min-width: 0; text-align: start; overflow: hidden; gap: 4px; margin: 0; padding: 4px; background: var(--sunk); color: var(--fg); border: 1px solid var(--line); border-radius: 9px; }
@@ -89,10 +87,9 @@
 .ce-state-picker:empty { display: none; }
 @media (max-width:880px) {
  .consumer-editor .ce-mobile-action { display: inline-flex; justify-self: start; }
- .ce-canvas, .ce-inspector { scroll-margin-top: 80px; }
+ .ce-canvas, .ce-inspector { scroll-margin-top: 8px; }
 }
 .ce-layers { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); }
-.ce-layers summary { min-height: 28px; align-content: center; font-size: .88rem; font-weight: 650; cursor: pointer; }
 .ce-layer-list { display: grid; gap: 4px; padding: 0; margin: 6px 0 0; list-style: none; }
 .ce-layer-list li { display: flex; gap: 6px; align-items: center; background: var(--sunk); border-radius: 8px; border: 1px solid transparent; }
 .ce-layer-list button { font: inherit; font-size: .85rem; padding: 7px 4px; min-height: 38px; text-align: left; background: transparent; color: var(--fg); border: 0; flex: 1; overflow-wrap: anywhere; }
@@ -101,8 +98,12 @@
 .ce-layer-list .ce-dragging { opacity: .6; }
 .ce-layer-list .ce-drop { border-color: var(--accent); background: var(--tint); }
 .ce-meta { padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); }
-.ce-meta summary { min-height: 28px; align-content: center; font-size: .88rem; font-weight: 650; cursor: pointer; }
+.consumer-editor :is(.ce-layers, .ce-meta, .ce-stock) > summary { min-height: 36px; align-content: center; padding-inline: 7px; border-radius: var(--workspace-radius-control); font-size: .88rem; font-weight: 650; cursor: pointer; }
+.consumer-editor :is(.ce-layers, .ce-meta, .ce-stock) > summary:is(:hover, :focus-visible) { background: var(--sunk); }
 .ce-meta[open] > .ce-controls { margin-top: 8px; }
+@media (pointer: coarse) {
+ .consumer-editor :is(.ce-layers, .ce-meta, .ce-stock) > summary, .ce-layer-list button { min-height: 44px; }
+}
 @media (min-width:881px) {
  .ce-inspector { max-height: min(82vh, 880px); grid-template-rows: auto minmax(0, 1fr); }
  .ce-inspector-body { overflow-y: auto; overscroll-behavior-y: contain; scrollbar-gutter: stable; padding: 3px; }
