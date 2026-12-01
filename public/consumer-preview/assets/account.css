@@ -1002,8 +1002,8 @@ details[open] > summary > .account-order-chevron::after {
 
 .espresso-display,.espresso-flow,.espresso-steam,.espresso-coffee{opacity:0}
 .espresso-flow,.espresso-coffee{transform-box:fill-box;transform-origin:50% 0}
-.espresso-lever{transform-origin:177px 85px}
-.espresso-needle{transform-origin:95px 125px}
+.espresso-lever{transform-origin:172px 87px}
+.espresso-needle{transform-origin:97px 128px}
 .espresso-check{position:absolute;inset:auto 10% 13% auto;display:grid;place-items:center;width:2.25rem;aspect-ratio:1;border-radius:50%;background:var(--forest);color:#e0edbf;opacity:0;transform:scale(.82)}
 .espresso-check svg{width:1.21rem;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round}
 #account-auth-form[data-login-phase="brew"] .espresso-lever{animation:espresso-press .86s cubic-bezier(.52,.09,.32,1) both}
@@ -1015,7 +1015,7 @@ details[open] > summary > .account-order-chevron::after {
 #account-auth-form[data-login-phase="success"] .espresso-coffee{opacity:1}
 #account-auth-form[data-login-phase="success"] .espresso-check{opacity:1;transform:scale(1);animation:espresso-confirm .24s cubic-bezier(.22,.72,.28,1) both}
 
-@keyframes espresso-press{0%,8%,100%{transform:rotate(0)}27%,70%{transform:rotate(-11deg)}}
+@keyframes espresso-press{0%,8%,100%{transform:rotate(0)}27%,70%{transform:rotate(-8deg)}}
 @keyframes espresso-light{0%,12%,95%,100%{opacity:0}25%,77%{opacity:1}}
 @keyframes espresso-pressure{0%,100%{transform:rotate(0)}30%,70%{transform:rotate(65deg)}}
 @keyframes espresso-pour{0%,20%,100%{opacity:0;transform:scaleY(0)}30%,71%{opacity:1;transform:scaleY(1)}84%{opacity:0;transform:scaleY(.18)}}

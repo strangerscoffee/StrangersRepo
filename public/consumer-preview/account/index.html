@@ -78,43 +78,63 @@
         <div class="account-login-animation" aria-hidden="true">
           <div class="account-login-espresso">
             <svg class="espresso-machine" viewBox="0 0 300 222" aria-hidden="true" focusable="false" fill="none" xmlns="http://www.w3.org/2000/svg">
-              <path d="M48 199H252" stroke="#6b8b71" stroke-opacity=".22" stroke-width="1.5" stroke-linecap="round"/>
-              <path d="M61 58 77 30a5 5 0 0 1 4-2h138a5 5 0 0 1 4 2l16 28v20H61Z" fill="#e6e9db" stroke="#1b4537" stroke-width="1.7" stroke-linejoin="round"/>
-              <path d="m68 56 13-22h138l13 22Z" fill="#f6f5ee" stroke="#8d9d8b" stroke-width="1.1" stroke-linejoin="round"/>
-              <path d="M92 39h26m-28 4h28m-30 4h30m-32 4h32m64-12h26m-26 4h28m-28 4h30m-30 4h32" stroke="#849886" stroke-width="1.05" stroke-linecap="round"/>
-              <path d="M64 92h172l-13 79H77Z" fill="#e0e5d8" stroke="#1b4537" stroke-width="1.7" stroke-linejoin="round"/>
-              <path d="M76 164h148" stroke="#f8f7f0" stroke-width="1.4"/>
-              <rect x="58" y="58" width="184" height="44" rx="4" fill="#f8f7ef" stroke="#1b4537" stroke-width="1.7"/>
-              <path d="M63 62h174" stroke="white" stroke-width="1.4" stroke-linecap="round"/>
-              <circle cx="80" cy="82" r="10" fill="#1b4537"/><circle cx="220" cy="82" r="10" fill="#1b4537"/>
-              <path d="M80 77v3m140-3v3" stroke="#d6ddcc" stroke-width="1.5" stroke-linecap="round"/>
-              <rect x="144" y="64" width="12" height="6" rx="1.4" fill="#274c3d"/>
-              <circle class="espresso-display" cx="150" cy="67" r="1.55" fill="#dceaaa"/>
-              <rect x="113" y="79" width="74" height="14" rx="6" fill="#52715f"/>
-              <path class="espresso-lever" d="M117 81h66v9h-66a4.5 4.5 0 0 1 0-9Z" fill="#103d2e"/>
-              <path class="espresso-lever" d="M171 77h9a4 4 0 0 1 4 4v11h-13Z" fill="#1b4537"/>
-              <path d="M126 103h48l-6 8h-36Z" fill="#b7c2b4" stroke="#1b4537" stroke-width="1.5" stroke-linejoin="round"/>
-              <path d="M137 111h26l-4 8h-18Z" fill="#1b4537"/>
-              <path d="M143 114 129 126" stroke="#163c30" stroke-width="7" stroke-linecap="round"/>
-              <path d="M151 119v6" stroke="#163c30" stroke-width="2.4" stroke-linecap="round"/>
-              <circle cx="95" cy="125" r="8.6" fill="#f8f7ef" stroke="#5d7a65" stroke-width="1.4"/>
-              <circle cx="205" cy="125" r="8.6" fill="#f8f7ef" stroke="#5d7a65" stroke-width="1.4"/>
-              <path d="M205 125l3-3" stroke="#5d7a65" stroke-width="1.4" stroke-linecap="round"/>
-              <path class="espresso-needle" d="M95 125l-3-2" stroke="#995e3a" stroke-width="1.4" stroke-linecap="round"/>
-              <path d="M211 102c0 11 3 16 13 22 9 6 12 12 14 21l4 17" stroke="#52715f" stroke-width="4.1" stroke-linecap="round"/>
-              <path d="M211 103c0 10 3 15 13 21 9 6 12 12 14 21l4 17" stroke="#f0f1e8" stroke-width="1.35" stroke-linecap="round"/>
-              <path d="m241 159 1.2 4.5" stroke="#214939" stroke-width="4.3" stroke-linecap="round"/>
-              <path class="espresso-flow" d="M151 126v25" stroke="#9a5d38" stroke-width="2.2" stroke-linecap="round"/>
-              <path class="espresso-steam" d="M154 140c-3-3-3-5 0-8 2-2 2-5 0-7" stroke="#f8f7e9" stroke-width="1.5" stroke-linecap="round"/>
-              <ellipse cx="151" cy="169" rx="27" ry="3.5" fill="#c9d4c6" stroke="#55745f" stroke-width="1.25"/>
-              <path d="M166 149h4a5.4 5.4 0 1 1 0 10.8h-6" stroke="#1b4537" stroke-width="1.65"/>
-              <path d="M137 148h28v5c0 9-4.7 14.4-14 14.4s-14-5.4-14-14.4Z" fill="#f8f7ef" stroke="#1b4537" stroke-width="1.65"/>
-              <ellipse cx="151" cy="148" rx="14" ry="2.9" fill="#faf6ed" stroke="#1b4537" stroke-width="1.45"/>
-              <ellipse class="espresso-coffee" cx="151" cy="148.35" rx="10.4" ry="1.5" fill="#9a5d38"/>
-              <path d="M151 153.5 155.5 157l-1.8 5.2h-5.4l-1.8-5.2Z" fill="#244e3e"/>
-              <path d="M56 169h188l8 9v14a3.5 3.5 0 0 1-3.5 3.5h-197A3.5 3.5 0 0 1 48 192v-14Z" fill="#edf0e5" stroke="#1b4537" stroke-width="1.7" stroke-linejoin="round"/>
-              <path d="M49 178h202m-190-5h178m-171-1v3m14-3v3m14-3v3m14-3v3m14-3v3m14-3v3m14-3v3m14-3v3m14-3v3m14-3v3m14-3v3m14-3v3m14-3v3" stroke="#8e9f8e" stroke-width="1.05" stroke-linecap="round"/>
-              <path d="M54 181h192" stroke="#fafaf4" stroke-width="1.3" stroke-linecap="round"/>
+              <defs>
+                <linearGradient id="espresso-steel" x1="0" y1="0" x2="1" y2=".86">
+                  <stop stop-color="#c3c9c5"/><stop offset=".22" stop-color="#eceee9"/>
+                  <stop offset=".68" stop-color="#e2e6df"/><stop offset="1" stop-color="#b5bfb8"/>
+                </linearGradient>
+                <linearGradient id="espresso-lower-steel" x1="0" y1="0" x2="0" y2="1">
+                  <stop stop-color="#b9c3bc"/><stop offset=".33" stop-color="#d8ded7"/><stop offset="1" stop-color="#edf0e9"/>
+                </linearGradient>
+              </defs>
+              <path d="M67 207H233" stroke="#738b78" stroke-opacity=".25" stroke-width="2" stroke-linecap="round"/>
+              <path d="M71 42 86 18a4 4 0 0 1 3-2h122a4 4 0 0 1 3 2l15 24v27H71Z" fill="url(#espresso-steel)" stroke="#66766e" stroke-width="1.35" stroke-linejoin="round"/>
+              <path d="m79 42 11-20h120l11 20Z" fill="#dce2db" stroke="#84918a" stroke-width=".9" stroke-linejoin="round"/>
+              <path d="M90 21h120m-129 22h138" stroke="#f6f7f2" stroke-width="1.45" stroke-linecap="round"/>
+              <path d="M100 27h24m-25 2.8h25m-27 2.8h27m-28 2.8h28m-30 2.8h30m52-11.2h24m-24 2.8h25m-25 2.8h27m-27 2.8h28m-28 2.8h30" stroke="#6e7e74" stroke-width=".85" stroke-linecap="round"/>
+              <path d="M71 52V41a2 2 0 0 1 2-2h7v13m149 0V41a2 2 0 0 0-2-2h-7v13" fill="#e8ebe5" stroke="#74827a" stroke-width="1.25" stroke-linejoin="round"/>
+              <path d="M77 104h146l-10 72H87Z" fill="url(#espresso-lower-steel)" stroke="#65776d" stroke-width="1.35" stroke-linejoin="round"/>
+              <path d="M89 172h122" stroke="#f7f8f2" stroke-width="2.4"/>
+              <rect x="75" y="52" width="150" height="58" rx="3" fill="url(#espresso-steel)" stroke="#667970" stroke-width="1.4"/>
+              <path d="M78 55h144" stroke="#f6f8f3" stroke-width="1.4" stroke-linecap="round"/>
+              <rect x="142" y="61" width="16" height="9" rx=".9" fill="#202823"/>
+              <path class="espresso-display" d="M147 65.5h6" stroke="#dceaaa" stroke-width="1.3" stroke-linecap="round"/>
+              <path d="m94 80 3-1 2 2.5 3 .5.7 3 2.1 2.3-1.4 2.7.3 3.2-2.8 1.5-1.5 2.8-3.1-.2-2.7 1.4-2.3-2.1-3-.7-.5-3-2.4-2 .9-3 1-2.9 3-.5 2-2.5Z" fill="#29332e"/>
+              <path d="m206 80 3-1 2 2.5 3 .5.7 3 2.1 2.3-1.4 2.7.3 3.2-2.8 1.5-1.5 2.8-3.1-.2-2.7 1.4-2.3-2.1-3-.7-.5-3-2.4-2 .9-3 1-2.9 3-.5 2-2.5Z" fill="#29332e"/>
+              <circle cx="95" cy="89" r="5.15" fill="#c6cdc5"/><circle cx="207" cy="89" r="5.15" fill="#c6cdc5"/>
+              <path d="M95 86v2m112-2v2" stroke="#455249" stroke-width="1" stroke-linecap="round"/>
+              <rect x="108" y="86" width="84" height="10" rx="4" fill="#242e28"/>
+              <g class="espresso-lever">
+                <path d="M115 83c12-5 46-6 64-3l6 6v8c-12 6-56 7-70 1l-4-4Z" fill="#252d28"/>
+                <path d="M115 87c16 5 42 5 61 2m-60 3c16 4 42 4 60 1" stroke="#48534c" stroke-width=".9" stroke-linecap="round"/>
+                <path d="M166 76q2-1 5 1l11 7v15l-15 1-2-21Z" fill="#151f1b"/>
+                <path d="m169 77 11 7v13" stroke="#556158" stroke-width="1" stroke-linecap="round"/>
+              </g>
+              <path d="M128 110h44c-2.8 8-10 10-22 10s-19.2-2-22-10Z" fill="#a9b8af" stroke="#5f7469" stroke-width="1.3"/>
+              <path d="M132 112c5 3 30 3 36 0" stroke="#f4f6ef" stroke-width="1.4" stroke-linecap="round"/>
+              <circle cx="97" cy="128" r="8.7" fill="#f7f8f1" stroke="#88988c" stroke-width="1.5"/>
+              <circle cx="204" cy="128" r="8.7" fill="#f7f8f1" stroke="#88988c" stroke-width="1.5"/>
+              <path d="M99 123.5h1m-7 1h1m7 4h1m100-4.5h1m-3 4h1m7 .5h1" stroke="#8c9a8f" stroke-width=".8" stroke-linecap="round"/>
+              <path d="M204 128l3-2.7" stroke="#8d4b43" stroke-width="1.2" stroke-linecap="round"/>
+              <path class="espresso-needle" d="M97 128l-3-2.6" stroke="#8d4b43" stroke-width="1.3" stroke-linecap="round"/>
+              <path d="M197 110c.4 10 6.8 13 15.5 18 8 4.7 11.7 11.4 13.8 21.5l5 18.5" stroke="#616e66" stroke-width="5" stroke-linecap="round"/>
+              <path d="M197.5 111c.4 9.4 6.8 12.6 15 17 8 4.7 11.7 11.4 13.8 21.5l5 18.5" stroke="#eef2ea" stroke-width="1.8" stroke-linecap="round"/>
+              <path d="m230 165 1.7 6.4" stroke="#25342b" stroke-width="4.9" stroke-linecap="round"/>
+              <path class="espresso-flow" d="M150 136v24" stroke="#9a5d38" stroke-width="1.85" stroke-linecap="round"/>
+              <path d="M144 117c2-2 10-2 12 0 3.5 5 6 21 2.9 27.3-3 5.7-14.8 5.7-17.8 0-3.1-6.3-.6-22.3 2.9-27.3Z" fill="#202a25"/>
+              <path d="M146 123c-1.9 5.6-2.9 12.4-2.1 16.7" stroke="#566057" stroke-width="1.25" stroke-linecap="round"/>
+              <path class="espresso-steam" d="M155 155c-2.6-2.6-2.6-4.5 0-6.8 1.8-1.7 1.8-4.2 0-6" stroke="#f7f6e9" stroke-width="1.4" stroke-linecap="round"/>
+              <ellipse cx="150" cy="177" rx="22" ry="2.7" fill="#c9d3c8" stroke="#687e6e" stroke-width="1.05"/>
+              <path d="M163 161h3.5a4.6 4.6 0 1 1 0 9.2h-5.1" stroke="#24483a" stroke-width="1.45"/>
+              <path d="M138 160h24v3c0 8-4.2 12.5-12 12.5s-12-4.5-12-12.5Z" fill="#f8f7ee" stroke="#24483a" stroke-width="1.45"/>
+              <ellipse cx="150" cy="160" rx="12" ry="2.5" fill="#faf6ed" stroke="#24483a" stroke-width="1.2"/>
+              <ellipse class="espresso-coffee" cx="150" cy="160.25" rx="9" ry="1.2" fill="#9a5d38"/>
+              <path d="M150 165 153.9 168l-1.55 4.1h-4.7l-1.55-4.1Z" fill="#244e3e"/>
+              <path d="M76 177h148l10 11v13a3 3 0 0 1-3 3H69a3 3 0 0 1-3-3v-13Z" fill="url(#espresso-steel)" stroke="#68796f" stroke-width="1.4" stroke-linejoin="round"/>
+              <path d="M75 184h150m-146-2h142m-139-2h136m-151 8h166" stroke="#71837a" stroke-width=".95" stroke-linecap="round"/>
+              <path d="M92 180.5h10v3.2H92Zm106 0h10v3.2h-10Z" fill="#394941"/>
+              <path d="M70 190.5h160" stroke="#f4f6ee" stroke-width="1.3" stroke-linecap="round"/>
+              <text x="225" y="198.5" text-anchor="end" fill="#9a3c33" font-family="DM Sans, sans-serif" font-size="5.9" font-weight="750" letter-spacing=".45">LA MARZOCCO</text>
             </svg>
             <span class="espresso-check"><svg viewBox="0 0 24 24" focusable="false" aria-hidden="true"><path d="m6.5 12.25 3.6 3.6 7.6-7.75"/></svg></span>
           </div>
