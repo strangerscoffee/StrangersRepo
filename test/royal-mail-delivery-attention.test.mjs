@@ -133,8 +133,8 @@ test('delivery issues follow verified booking, cutoff and tracking evidence per 
 });
 
 test('physical delivery, sender advice and delivery attempts have independent meanings',()=>{
-  assert.equal(royalMailScanState('Delivered to sender'),'exception');
-  assert.equal(royalMailScanState('Delivered back to sender'),'exception');
+  assert.equal(royalMailScanState('Delivered to sender'),'returned');
+  assert.equal(royalMailScanState('Delivered back to sender'),'returned');
   assert.equal(royalMailScanState('We tried to deliver'),'exception');
   assert.equal(royalMailScanState('Not yet delivered'),'exception');
   assert.equal(royalMailScanState('Sender has despatched item'),'awaiting');
@@ -173,8 +173,12 @@ test('reading the public page again does not redate a parcel event', () => {
   assert.equal(royalMailParcelStage({...row, public_status:'exception', public_since:at(0)}, at(6)), 'exception',
     'explicit simultaneous conflict');
   const returned = {...row, carrier_status:'Returned to sender', carrier_event_at:new Date(at(3)).toISOString()};
-  assert.equal(royalMailParcelStage({...returned, public_status:'delivered', public_since:at(2)}, at(6)), 'exception',
+  assert.equal(royalMailParcelStage({...returned, public_status:'delivered', public_since:at(2)}, at(6)), 'returned',
     'repeated public delivery cannot supersede a newer official return');
+  assert.equal(royalMailParcelStage({...returned, public_status:'delivered', public_since:at(5)}, at(6)), 'returned',
+    'seeing a generic delivery page later cannot turn a dated return into customer delivery');
+  assert.equal(royalMailParcelStage({...returned, carrier_status:'Delivery attempted', public_status:'delivered', public_since:at(5)}, at(6)), 'delivered',
+    'a verified delivery can follow a failed attempt');
   const pageOnly = {...row, carrier_event_at:null, public_status:'delivered'};
   assert.equal(royalMailParcelStage({...pageOnly, public_since:at(2)}, at(6)), 'delivered');
   assert.equal(royalMailParcelStage(pageOnly, at(6)), 'delivered', 'legacy matched observation');

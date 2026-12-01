@@ -9,6 +9,7 @@ import { loadSchemaModule } from "../scripts/migrate-d1.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const bundle = await build({
   stdin: { resolveDir: root, contents: `
+    export { observeRoyalMailPublicPage } from "./src/royalMailPublicPage";
     export { refreshRoyalMailPublicTracking, requestPublicTrackingCheck } from "./src/wholesale/publicTrackingMonitor";
     export { readRoyalMailDispatchView } from "./src/wholesale/royalMailDispatchView";
     export { shippingFingerprint } from "./src/wholesaleRoyalMail";
@@ -20,7 +21,7 @@ const bundle = await build({
   ` },
   bundle: true, platform: "node", format: "esm", write: false,
 });
-const { refreshRoyalMailPublicTracking, requestPublicTrackingCheck, readRoyalMailDispatchView, shippingFingerprint, packingBasis, dispatchQueue, handleWholesaleAdmin, handleStaffOrders,
+const { observeRoyalMailPublicPage, refreshRoyalMailPublicTracking, requestPublicTrackingCheck, readRoyalMailDispatchView, shippingFingerprint, packingBasis, dispatchQueue, handleWholesaleAdmin, handleStaffOrders,
   customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 const { applySchema } = await loadSchemaModule();
@@ -104,6 +105,12 @@ test("customer delivery status covers single parcels and every current box acros
   ]) assert.deepEqual((await fields(settings)).map(item => item.deliveryProgress), [undefined,undefined]);
   await sql("UPDATE wholesale_royal_mail_public_tracking SET status='delivered' WHERE shipment_id=?", multiId + "-B2").run();
   assert.deepEqual((await fields())[1].deliveryProgress, { delivered: 2, total: 2 });
+  await sql("UPDATE wholesale_royal_mail_public_tracking SET status='exception',returned_at=observed_at WHERE shipment_id IN (?,?)",orderId(1),multiId+"-B1").run();
+  const [singleReturn, partialReturn] = await fields();
+  assert.deepEqual(singleReturn,{deliveryIssue:"returned"});
+  assert.deepEqual(partialReturn.deliveryProgress,{delivered:1,total:2});
+  assert.deepEqual(partialReturn.deliveryParcels.map(box => box.status),["returned","delivered"]);
+  await sql("UPDATE wholesale_royal_mail_public_tracking SET returned_at=NULL,status='delivered' WHERE shipment_id IN (?,?)",orderId(1),multiId+"-B1").run();
   await sql("UPDATE wholesale_royal_mail_shipments SET destination_postcode='DIFFERENT' WHERE order_id=?", multiId + "-B1").run();
   assert.deepEqual((await fields())[1], {}, "conflicting destinations require review");
   await sql("UPDATE wholesale_royal_mail_shipments SET destination_postcode=NULL WHERE order_id=?", multiId + "-B1").run();
@@ -461,6 +468,68 @@ test("a past custody receipt for a reused tracking number cannot dispatch a new 
   assert.equal(await sql("SELECT count(*) AS n FROM wholesale_royal_mail_custody WHERE booking_operation='fixture-booking'").first("n"), 0);
 });
 
+test("a reassigned barcode cannot dispatch or invoice a replacement parcel, even before the first lookup", async t => {
+  const { env, sql, check, order, state, contents } = await dispatchSetup(t);
+  await order(1,contents);
+  await check(async () => ({kind:"observed",status:"delivered",laterCustody:true}), now-6*hour);
+  assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_custody").first("count(*)"),0);
+
+  await order(2,contents,{booking:"former-connection"});
+  await order(3,contents);
+  await order(4,contents);
+  // Replace the provider ID for the seen label. An unseen label is reassigned
+  // to this booking account with the same carrier order ID and barcode.
+  await sql("UPDATE wholesale_royal_mail_shipments SET operation='replacement',provider_id=51 WHERE order_id=?",orderId(1)).run();
+  const oldWriter = await sql(`INSERT OR IGNORE INTO wholesale_royal_mail_custody
+    (shipment_id,booking_operation,provider_id,number,booking_connection,event_at,event_code,event_kind,observed_at)
+    VALUES(?,'replacement',51,?,?,?,'PUBLIC_GOT_IT','public_tracking_page',?)`,orderId(1),number(1),account,now,now).run();
+  assert.equal(oldWriter.meta.changes,0,"a Worker still using the old release cannot insert ambiguous public custody after migration");
+  await sql("UPDATE wholesale_royal_mail_shipments SET booking_connection=?,operation='linked' WHERE order_id=?",account,orderId(2)).run();
+  await sql("UPDATE wholesale_royal_mail_shipments SET operation='new-booking',provider_id=53,tracking_number=? WHERE order_id=?",number(30),orderId(3)).run();
+  // Reverifying a physically identical booking, followed by a reprint, is safe.
+  await sql(`INSERT INTO wholesale_royal_mail_custody
+    (shipment_id,booking_operation,provider_id,number,booking_connection,event_at,event_code,observed_at)
+    VALUES(?,'fixture-booking',4,?,?,?,'PUBLIC_GOT_IT',?)`,orderId(4),number(4),account,now-3*hour,now-3*hour).run();
+  await sql("UPDATE wholesale_royal_mail_shipments SET operation='verified',label_downloaded_at=?,tracking_number=tracking_number WHERE order_id=?",now-2*hour,orderId(4)).run();
+  const seen = [];
+  await check(async (_browser,ref) => { seen.push(ref); return gotIt; }, now);
+  assert.deepEqual(seen.sort(),[number(30),number(4)].sort());
+  for (const n of [1,2]) {
+    const id = orderId(n), held = await state(id);
+    assert.equal(held.order.status,"Ready");
+    assert.equal(held.emails,0);
+    assert.equal(held.invoiceJobs,0);
+    assert.equal(await requestPublicTrackingCheck(env,id),"ineligible");
+    const shipment = await sql("SELECT * FROM wholesale_royal_mail_shipments WHERE order_id=?",id).first();
+    const view = await readRoyalMailDispatchView(env,held.order,[{id,number:1,shipment,changed:false}],{booking:{key:bookingKey}},true);
+    assert.equal(view.state,"review");
+    assert.equal(view.parcels[0].publicTracking,undefined);
+    assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_custody WHERE shipment_id=?",id).first("count(*)"),0);
+  }
+  for (const n of [3,4]) {
+    const dispatched = await state(orderId(n));
+    assert.equal(dispatched.order.status,"Dispatched");
+    assert.equal(dispatched.emails,1);
+    assert.equal(dispatched.invoiceJobs,1);
+  }
+});
+
+test("a competing barcode assignment during a lookup fences the returned result after that other label changes", async t => {
+  const { sql, check, order, state, contents, observation } = await dispatchSetup(t);
+  await order(1,contents);
+  await check(async () => {
+    await order(2,contents,{tracking:number(1)});
+    await sql("UPDATE wholesale_royal_mail_shipments SET tracking_number=? WHERE order_id=?",number(2),orderId(2)).run();
+    return gotIt;
+  });
+  assert.equal((await observation(1))?.status,null);
+  const held = await state(orderId(1));
+  assert.equal(held.order.status,"Ready");
+  assert.equal(held.emails,0);
+  assert.equal(held.invoiceJobs,0);
+  assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_custody").first("count(*)"),0);
+});
+
 test("busy tracking checks six sequential parcels per five-minute slot and revisits pending handovers earlier", async t => {
   const { env, sql, check, order, observation, waits } = await setup(t);
   env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE = "busy";
@@ -713,4 +782,99 @@ test("a manual request queues an eligible booking within the normal budget and r
   env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING = "no";
   assert.equal(await requestPublicTrackingCheck(env, orderId(1)), "unavailable");
   assert.equal(await sql("SELECT count(*) FROM wholesale_royal_mail_custody").first("count(*)"),0);
+});
+
+test("three unrecognised matched labels stay local while the next parcel can dispatch", async t => {
+  const { env, sql, check, order, state, contents } = await dispatchSetup(t);
+  for (const n of [1,2,3,4]) await order(n, contents);
+  const numbers = [1,2,3].map(number);
+  env.ROYAL_MAIL_BROWSER = { async quickAction(_, opts) {
+    const ref = opts.url.split("/").at(-1);
+    const alt = numbers.includes(ref) ? "Unknown "+ref.slice(-3) : "We've got it";
+    const node = {text:"", width:40, height:20, top:0, left:0, attributes:[]};
+    return Response.json({success:true, meta:{status:200,title:"Track",finalUrl:opts.url},result:opts.elements.map(({selector},i) =>
+      ({selector,results:i===0?[{...node,text:ref}]:i===1?[{...node,attributes:[{name:"alt",value:alt}]}]:[]}))});
+  }};
+  await check(observeRoyalMailPublicPage);
+  assert.deepEqual(await sql("SELECT unreadable_count,pause_reason FROM wholesale_royal_mail_public_monitor").first(), {unreadable_count:0,pause_reason:null});
+  assert.equal(await sql("SELECT count(*) n FROM wholesale_royal_mail_public_tracking WHERE failure_source='parcel' AND consecutive_failures=1").first("n"),3);
+  await check(observeRoyalMailPublicPage, now + hour/4);
+  assert.equal((await state(orderId(4))).order.status,"Dispatched");
+  for (const n of [1,2,3]) assert.equal((await state(orderId(n))).invoiceJobs,0);
+});
+
+test("a returned parcel stays an exception through generic delivery; a failed attempt can still redeliver", async t => {
+  const { env, sql, check, order, state, contents } = await dispatchSetup(t);
+  for (const n of [1,2,3]) await order(n, contents);
+  const observed = status => ({kind:"observed",status});
+  const start = now - 10 * hour;
+  await check(async () => observed("awaiting"), start);
+  const returned = {...observed("exception"),returnedToSender:true};
+  const returnAt = start + 2 * hour;
+  await check(async (_,ref) => ref === number(1) ? returned : observed("exception"), returnAt);
+  await sql("UPDATE wholesale_royal_mail_shipments SET carrier_status='Returned to sender',carrier_event_at=? WHERE order_id=?",
+    new Date(returnAt).toISOString(),orderId(3)).run();
+  const completedAt = returnAt + 2 * hour;
+  await check(async () => ({...observed("delivered"),laterCustody:true}), completedAt);
+  for (const n of [1,3]) {
+    const id=orderId(n);
+    assert.deepEqual(await sql("SELECT status,returned_at,return_delivered_at FROM wholesale_royal_mail_public_tracking WHERE shipment_id=?",id).first(),
+      {status:"exception",returned_at:returnAt,return_delivered_at:completedAt});
+    const result=await state(id);
+    assert.equal(result.order.status,"Ready");
+    assert.equal(result.invoiceJobs,0);
+    assert.equal(result.emails,0);
+    assert.equal(await sql("SELECT count(*) n FROM wholesale_royal_mail_custody WHERE shipment_id=?",id).first("n"),0);
+    assert.equal(await requestPublicTrackingCheck(env,id),"ineligible");
+  }
+  let reads=0;
+  await check(async () => { reads++; return observed("delivered"); }, completedAt + 3 * hour);
+  assert.equal(reads,0,"a generic completed return stops polling on the normal delivered cadence");
+  assert.equal((await state(orderId(2))).order.status,"Dispatched");
+  assert.equal((await state(orderId(2))).invoiceJobs,1);
+});
+
+
+test("tracking history records completed checks on their customer and exact booking, including unsuccessful attempts", async t => {
+  const {env,order,check,sql} = await setup(t);
+  await order(72, {business:"Merchants Yard Café"});
+  const attempts = () => sql(`SELECT shipment_id,number,customer_id,customer_name,last_result,status,
+    checked_at,failure_reason FROM wholesale_royal_mail_tracking_checks_history ORDER BY checked_at`).all().then(q => q.results);
+  const parcel = orderId(72);
+  await requestPublicTrackingCheck(env, parcel);
+  assert.deepEqual(await attempts(), [], "a button click does not claim that a check has happened");
+  await check(async () => ({kind:"observed",status:"awaiting"}));
+  await check(async () => ({kind:"unavailable",reason:"reference-mismatch",source:"parcel"}), now+2*hour);
+  const expected = {shipment_id:parcel,number:number(72),customer_id:"fixture",customer_name:"Merchants Yard Café"};
+  assert.deepEqual(await attempts(), [
+    {...expected,checked_at:now,last_result:"observed",status:"awaiting",failure_reason:null},
+    {...expected,checked_at:now+2*hour,last_result:"unavailable",status:null,failure_reason:"reference-mismatch"},
+  ]);
+  await check(async () => {
+    await sql("UPDATE wholesale_royal_mail_shipments SET operation='replacement' WHERE order_id=?",parcel).run();
+    return {kind:"observed",status:"delivered",laterCustody:true};
+  }, now+4*hour);
+  assert.equal((await attempts()).length, 2, "a result received after its booking changed never appears in the log");
+});
+
+test("a dated return arriving during the browser lookup fences custody and a fresh label clears the return", async t => {
+  const { check, order, state, contents, sql } = await dispatchSetup(t);
+  const id = orderId(1);
+  await order(1,contents);
+  const at = now - 10*hour;
+  await check(async () => ({kind:"observed",status:"awaiting"}),at);
+  const delivered = {kind:"observed",status:"delivered",laterCustody:true};
+  await check(async () => {
+    await sql("UPDATE wholesale_royal_mail_shipments SET carrier_status='Returned to sender',carrier_event_at=? WHERE order_id=?",new Date(at+hour).toISOString(),id).run();
+    return delivered;
+  },at+2*hour);
+  assert.equal((await state(id)).invoiceJobs,0);
+  assert.equal((await sql("SELECT status FROM wholesale_royal_mail_public_tracking WHERE shipment_id=?",id).first()).status,"awaiting");
+  await check(async () => delivered,at+3*hour);
+  assert.equal((await state(id)).order.status,"Ready");
+  assert.equal(await sql("SELECT return_delivered_at FROM wholesale_royal_mail_public_tracking WHERE shipment_id=?",id).first("return_delivered_at"),at+3*hour);
+  await sql("UPDATE wholesale_royal_mail_shipments SET operation='new-booking',provider_id=6,tracking_number=?,carrier_status=NULL,carrier_event_at=NULL WHERE order_id=?",number(6),id).run();
+  await check(async () => gotIt,at+4*hour);
+  assert.equal((await state(id)).invoiceJobs,1);
+  assert.deepEqual(await sql("SELECT returned_at,return_delivered_at FROM wholesale_royal_mail_public_tracking WHERE shipment_id=?",id).first(),{returned_at:null,return_delivered_at:null});
 });

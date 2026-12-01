@@ -70,7 +70,7 @@ function candidates(env: Env, after: string, clock: (string | number)[], publicE
   return env.DB.prepare(`
     WITH batch AS MATERIALIZED (${DISPATCH_QUEUE_BATCH}),
     ${publicEnabled ? `public_checks AS MATERIALIZED (
-      SELECT s.order_id shipment_id,p.last_result,CASE WHEN (p.status IN ('delivered','exception') OR s.carrier_event_at IS NOT NULL) AND ${currentRoyalMailConsignment}
+      SELECT s.order_id shipment_id,p.last_result,CASE WHEN (p.status IN ('delivered','exception') OR p.returned_at IS NOT NULL OR s.carrier_event_at IS NOT NULL) AND ${currentRoyalMailConsignment}
         THEN ${royalMailDeliveredFields("s","p",true)} END entry
       FROM batch b CROSS JOIN wholesale_royal_mail_shipments s ON s.order_id BETWEEN b.id AND b.id||'-BZ'
       LEFT JOIN wholesale_royal_mail_public_tracking p ON ${royalMailCustodyJoin("s","p")}
@@ -134,15 +134,16 @@ function labelAction(row: Candidate, pieces: Piece[], booking: Booking, role: Ro
   const reopened = received === total && priorScan > 0 && pieces.every(piece => (piece.receivedAt || 0) <= priorScan);
   if (stages.includes("review") || competingLink || mixedDestinations || reopened) {
     return {stage:"attention",action:"shipping",actionLabel:role === "admin" ? "Review tracking" : "View details",
-      reason:reopened ? "The order was reopened after dispatch. An admin can review its earlier scans." : "The parcel’s booking or tracking details need review."};
+      reason:reopened ? "The order was reopened after dispatch. An admin can review its earlier scans." : pieces.some(piece => piece.ambiguous)
+        ? "A Royal Mail reference is linked to more than one booking. Verify which label is on the parcel." : "The parcel’s booking or tracking details need review."};
   }
   const issues = pieces.map((piece,i) => piece.entry && piece.bookingConnection === booking.account &&
     (!priorScan || priorScan < (piece.entry.booking_start || 0))
     ? dispatchIssue(piece.entry, stages[i] === "received", booking.now)?.kind : null);
-  for (const issue of ["exception","delivery_review"] as const) {
+  for (const issue of ["returned","exception","delivery_review"] as const) {
     const boxes = issues.flatMap((value, i) => value === issue ? [i+1] : []);
     if (!boxes.length) continue;
-    return { stage:"attention", action:"shipping", actionLabel:role === "admin" ? "Review dispatch" : "View details",
+    return { stage:"attention", action:"shipping", actionLabel:role === "admin" && issue === "delivery_review" ? "Review dispatch" : "View details",
       reason:globalThis.SCWholesalePreparation.royalMailReviewText(issue, boxes, total) };
   }
   if (unprinted) {

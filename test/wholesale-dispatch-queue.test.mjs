@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { Miniflare } from "miniflare";
+import "../public/shared/wholesale-preparation.js";
 import { DISPATCH_QUEUE_BATCH } from "../src/wholesale/dispatchQueueCandidates.ts";
 
 const root = fileURLToPath(new URL("../",import.meta.url));
@@ -248,8 +249,8 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
   await query("UPDATE wholesale_royal_mail_public_tracking SET status='delivered',booking_operation='retired' WHERE shipment_id=?",savedBoxIds[1]).run();
   assert.equal(await issueRow(),undefined);
   assert.match((await trackingView()).reason,/1 of 2 boxes/);
-  const exception=async()=>{
-    const res=await req("admin","admin","royal-mail/attention?kind=exception");
+  const exception=async(kind="exception")=>{
+    const res=await req("admin","admin","royal-mail/attention?kind="+kind);
     assert.equal(res.status,200,await res.clone().text());
     return (await res.json()).orders.find(row=>row.id===parent);
   };
@@ -257,6 +258,8 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
   await query("UPDATE wholesale_royal_mail_shipments SET carrier_status='Returned to sender',carrier_event_at=? WHERE order_id=?",
     new Date(historicalTime).toISOString(),savedBoxIds[1]).run();
   const historical=await exception();
+  assert.equal(historical.kind,"returned");
+  assert.deepEqual(await exception("returned"),historical);
   assert.equal(historical.evidence,"Returned to sender");
   assert.equal(historical.at,historicalTime);
   assert.equal(historical.box,2);
@@ -267,6 +270,29 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
   assert.match(recent.evidence,/tracking page reports a delivery issue/);
   assert.equal(recent.at,at);
   assert.equal(recent.checkedAt,at);
+  assert.equal(recent.kind,"exception");
+  assert.equal(await exception("returned"),undefined);
+  await query("UPDATE wholesale_royal_mail_public_tracking SET returned_at=? WHERE shipment_id=?",at,savedBoxIds[1]).run();
+  const returned=await exception();
+  assert.equal(returned.kind,"returned");
+  assert.equal(returned.box,2);
+  assert.equal(returned.at,at);
+  assert.match(returned.evidence,/returned to the sender/i);
+  assert.deepEqual(await exception("returned"),returned);
+  for (const role of ["staff","admin"]) {
+    const task=(await queue(role,"?stage=attention&limit=100")).orders.find(row=>row.id===parent);
+    assert.match(task.reason,/returned box 2 of 2 to the sender/i);
+    const res=await req(role,role,"orders/"+parent+"/shipping");
+    assert.equal(res.status,200,await res.clone().text());
+    const {scanDispatch}=await res.json();
+    assert.equal(scanDispatch.parcels[1].publicTracking.status,"returned");
+    assert.equal(scanDispatch.parcels[1].issue,"returned");
+    assert.equal(globalThis.SCWholesalePreparation.royalMailScanStage(scanDispatch).title,"Returned to sender");
+    assert.ok(globalThis.SCWholesalePreparation.publicTrackingLines(scanDispatch,String).includes("Box 2 · Returned to sender · Seen "+at));
+    assert.equal(scanDispatch.deliveryProgress,undefined);
+  }
+  assert.equal(await stored(),"Ready");
+  await query("UPDATE wholesale_royal_mail_public_tracking SET returned_at=NULL WHERE shipment_id=?",savedBoxIds[1]).run();
   await query("UPDATE wholesale_royal_mail_public_tracking SET status='delivered' WHERE shipment_id=?",savedBoxIds[1]).run();
   assert.equal(await exception(),undefined);
   await query("UPDATE wholesale_preview SET version=2,data=json_set(data,'$.pence',87654) WHERE id=?",parent).run();

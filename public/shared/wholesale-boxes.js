@@ -312,7 +312,7 @@
       const scan=box.all?null:plan.scanDispatch?.parcels?.find(parcel=>parcel.number===box.number);
       const scanLabels={received:'Received by Royal Mail',awaiting:'Awaiting Royal Mail scan',overdue:'First scan overdue',unavailable:'Tracking needs attention',review:'Needs review'};
       const bookingLabel=s?.orderChanged||s?.reviewRequired?'Needs review':s?.labelDownloadedAt?'Label downloaded':states[s?.state] || 'Awaiting label';
-      const label=scan?.issue==='delivery_review'?'Delivered · Review dispatch':scan?.issue==='exception'?'Delivery needs attention':scan?.delivered?'Delivered':scanLabels[scan?.state] || bookingLabel;
+      const label=({'returned':'Returned to sender','delivery_review':'Delivered · Review dispatch','exception':'Delivery needs attention'})[scan?.issue] || (scan?.delivered?'Delivered':scanLabels[scan?.state] || bookingLabel);
       const heading=box.all?'All '+box.count+' boxes · one Parcelforce consignment':'Box '+box.number+' of '+plan.boxes.length;
       const what=box.all?'all '+box.count+' boxes':'box '+box.number;
       const reviewing=selected===box.number&&!!review;

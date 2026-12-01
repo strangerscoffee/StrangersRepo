@@ -70,7 +70,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   let dispatchQueue = null, dispatchHost = null, dispatchStage = "all", shippingView = "queue";
   let labelsLibrary = null, labelsHost = null, labelsState = null;
   let attention = null, attentionHost = null;
+  let trackedParcels = null, trackingHost = null;
   const shippingViews = { queue: "Dispatch queue", attention: "Delivery issues", labels: "Labels", settings: "Shipping settings", checks: "Setup checks" };
+  const validShippingView = view => view === "tracking" || Object.hasOwn(shippingViews, view);
   const sectionGroups = [
     ["Order management", [["orders", "Orders", "doc"], ["customers", "Customers", "people"], ["tabs", "Tabs", "db"], ["royal-mail", "Royal Mail", "tune"]]],
     ["Catalogue and reporting", [["catalogue", "Coffee catalogue", "coffee"], ["custom", "Custom coffees", "pen"], ["invoices", "Invoicing", "doc"], ["insights", "Insights", "pulse"]]],
@@ -97,7 +99,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     }, opener);
   }
   function syncNavigation(desktop, active = true) {
-    if (!active) { releaseAttention(); releaseDispatchQueue(); releaseLabels(); setupChecks?.unmount(); return; }
+    if (!active) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); setupChecks?.unmount(); return; }
     const checksHost = tab === "royal-mail" && shippingView === "checks" ? $("#wRoyalMailChecks") : null;
     if (checksHost) setupChecks?.mount(checksHost);
     else setupChecks?.unmount();
@@ -122,6 +124,15 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
           load: (params,signal) => api("GET","/api/admin/wholesale/royal-mail/attention?" + params,undefined,signal),
           open: openDeliveryIssue,
         });
+      }
+    }
+    const tracker = tab === "royal-mail" && shippingView === "tracking" ? $("#wTrackedParcels") : null;
+    if (tracker !== trackingHost) {
+      releaseTracking();
+      if (tracker && window.SCTrackedParcels) {
+        trackingHost = tracker;
+        trackedParcels = window.SCTrackedParcels.mount(tracker, (params, signal) =>
+          api("GET", "/api/admin/wholesale/royal-mail/tracked-parcels?" + params, undefined, signal));
       }
     }
     const libraryHost = tab === "royal-mail" && shippingView === "labels" ? $("#wLabelLibrary") : null;
@@ -164,13 +175,13 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     if (!saved || !sections.some(([id]) => id === saved.tab)) return;
     clearTimeout(timer);
     ({ tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, orderSort, sortChosen = false } = saved);
-    releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = saved.labels || null; shippingView = Object.hasOwn(shippingViews, saved.shippingView) ? saved.shippingView : saved.shippingSettingsOpen ? "settings" : "queue"; dispatchStage = saved.dispatchStage || "all";
+    releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = saved.labels || null; shippingView = validShippingView(saved.shippingView) ? saved.shippingView : saved.shippingSettingsOpen ? "settings" : "queue"; dispatchStage = saved.dispatchStage || "all";
     invoiceUI?.restore(saved.invoices); insightsUI?.restore(saved.insights);
   }
 
   function selectSection(id, { pending = false, queue = "", resetStatus = false } = {}) {
     if (!sections.some(([value]) => value === id)) return false;
-    if (tab !== id) { releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = null; shippingView = "queue"; dispatchStage = "all"; }
+    if (tab !== id) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = null; shippingView = "queue"; dispatchStage = "all"; }
     clearTimeout(timer); pendingInvoiceQueue = ""; pendingRoastPlan = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = "all"; invoiceUI?.resetList(); approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
     orderQueue = id === "orders" && ["prepare", "ready", "due-prepare", "due-ready"].includes(queue) ? queue : "";
     if (orderQueue || resetStatus) status = "all";
@@ -340,6 +351,10 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     // The privacy preference can change while the section's data loads.
     const sensitive = section === "insights" || section === "invoices";
     document.documentElement.toggleAttribute("data-w-sensitive", sensitive);
+    if (section === "royal-mail" && shippingView === "tracking") {
+      return html`<div class="w-workspace w-operations"><button id="wTrackingBack" class="btn sm soft" type="button" data-act="wh-royal-mail-view" data-id="settings">${svg("chev")} Shipping settings</button>
+        ${head("Strangers tracking", "Royal Mail parcels labelled in the last 90 days. All times are UK time.")}${content}</div>`;
+    }
     const captions = {
       orders: "Review packing, postage and dispatch.",
       customers: "Manage ordering access, terms and saved delivery locations.",
@@ -365,6 +380,10 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     }
     dispatchQueue = dispatchHost = null;
   }
+  function releaseTracking() {
+    trackedParcels?.destroy();
+    trackedParcels = trackingHost = null;
+  }
   function releaseAttention() {
     attention?.destroy();
     attention = attentionHost = null;
@@ -377,10 +396,11 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     labelsHost = labelsLibrary = null;
   }
   function selectShippingView(view) {
-    if (tab !== "royal-mail" || royalMailBusy || shippingView === view || !Object.hasOwn(shippingViews, view)) return false;
+    if (tab !== "royal-mail" || royalMailBusy || shippingView === view || !validShippingView(view)) return false;
     releaseDispatchQueue();
     releaseLabels();
     releaseAttention();
+    releaseTracking();
     shippingView = view;
     return true;
   }
@@ -486,6 +506,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     return value;
   }
   function shippingPanel() {
+    if (shippingView === "tracking") return window.SCTrackedParcels ? html`<div id="wTrackedParcels"></div>` : unavailable("Strangers tracking");
     if (shippingView === "attention") return window.SCRoyalMailAttention ? html`<div id="wDeliveryIssues"></div>` : unavailable("Delivery issues");
     if (shippingView === "labels") return window.SCRoyalMailLabels ? html`<div id="wLabelLibrary"></div>` : unavailable("Generated labels");
     if (shippingView === "checks") return setupChecks ? html`<div id="wRoyalMailChecks"></div>` : unavailable("Royal Mail setup checks");
@@ -509,6 +530,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       <div class="w-rm-setup-grid"><section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("doc")}</span><h2>Click &amp; Drop</h2><span class="pill ${config.bookingConfigured ? "ok" : "warn"}">${config.bookingConfigured ? "Configured" : "Needs setup"}</span></div><p>${config.bookingConfigured ? "The postage connection and booking service are configured." : "A Click & Drop connection and a booking service are required before new bookings can be enabled."}</p><div class="kv"><span>Booking service</span><strong>${config.serviceCode || "Not set"}</strong></div><p class="hint">${bookingSource} Saved keys are never displayed.</p><button class="btn soft" type="button" data-act="wh-royal-mail-credentials" data-id="booking" ${locked ? raw("disabled") : ""}>${setup?.bookingSource === "admin" ? "Edit Click & Drop" : "Set up Click & Drop"}</button></section>
       <section class="group glass w-rm-card w-rm-connection"><div class="w-rm-card-head"><span class="ic acc" aria-hidden="true">${svg("pulse")}</span><h2>Strangers parcel tracking</h2><span class="pill ${config.publicTrackingEnabled ? "ok" : ""}">${config.publicTrackingEnabled ? "Enabled" : "Off"}</span></div>
         <p>${config.publicTrackingEnabled ? "Strangers checks Royal Mail’s public tracking page for each labelled parcel. Dispatch completes when tracking confirms Royal Mail has received every box." : "Scheduled parcel checks are switched off. Open the tracking link on a label to see Royal Mail’s latest update."}</p>
+        <button class="btn soft" type="button" data-act="wh-royal-mail-view" data-id="tracking">View tracked parcels</button>
       </section></div>
       <section class="group glass w-rm-card"><h2>From packing to dispatch</h2><ol class="w-rm-steps"><li><b>Pack the coffee</b><span>Check the customer’s instructions and tick each coffee as it goes into the parcel.</span></li><li><b>Label each box</b><span>Check its address, sealed weight and service. Request the label in Click &amp; Drop, then print and attach it.</span></li><li><b>Follow the first scan</b><span>Tracking confirms dispatch after Royal Mail receives every box. Delayed or unavailable scans appear in Delivery issues.</span></li></ol><button class="btn soft" type="button" data-act="wh-tab" data-id="orders">Open orders</button></section>`;
   }
@@ -2020,7 +2042,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     drawPhotos();
   }
   return {
-    clear() { pendingInvoiceQueue = ""; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
+    clear() { pendingInvoiceQueue = ""; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
     syncNavigation,

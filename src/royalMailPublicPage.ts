@@ -1,5 +1,6 @@
 import "../public/shared/wholesale-preparation.js";
 import { readBytes } from "./http";
+import { royalMailScanState } from "./royalMailScanState";
 
 export interface RoyalMailPageBrowser {
   quickAction(action: "scrape", options: BrowserRunScrapeOptions): Promise<Response>;
@@ -9,7 +10,7 @@ export type PublicParcelStatus = "awaiting" | "in-transit" | "out-for-delivery" 
 export type PublicTrackingFailure = "different-page" | "reference-mismatch" | "status-unreadable" | "page-unavailable";
 export type PublicTrackingSource = "browser" | "carrier" | "parcel";
 export type PublicTrackingObservation = (
-  | { kind: "observed"; status: PublicParcelStatus; royalMailHasParcel?: true; laterCustody?: true }
+  | { kind: "observed"; status: PublicParcelStatus; royalMailHasParcel?: true; laterCustody?: true; returnedToSender?: true }
   | { kind: "unavailable"; reason?: PublicTrackingFailure; source?: PublicTrackingSource }
   | { kind: "blocked" | "rate-limited"; retryAfterMs?: number; source?: "browser" | "carrier" }
 ) & { browserMs?: number };
@@ -32,7 +33,7 @@ const categories = new Map<string, PublicParcelStatus>([
   ["left the uk", "in-transit"],
   ["ready for delivery", "out-for-delivery"],
   ["delivery attempted", "exception"],
-  ["returned to sender", "exception"],
+
   ["restricted or prohibited contents", "exception"],
   ["delivered", "delivered"],
 ]);
@@ -130,8 +131,12 @@ async function parsePublicPage(response: Response, trackingNumber: string, url: 
   if (label === "we've got it") {
     return { kind: "observed", status: "in-transit", royalMailHasParcel: true };
   }
+  if (royalMailScanState(label) === "returned") {
+    return { kind: "observed", status: "exception", returnedToSender: true };
+  }
   const status = categories.get(label);
-  if (!status) return { kind: "unavailable", reason: "status-unreadable" };
+  if (!status) return label ? { kind: "unavailable", source: "parcel", reason: "status-unreadable" } :
+    { kind: "unavailable", reason: "status-unreadable" };
   // These current states can corroborate a missed acceptance when this booking
   // was previously seen in pre-advice. A generic in-transit icon cannot do so.
   if (label === "ready for delivery" || label === "delivered") return { kind: "observed", status, laterCustody: true };

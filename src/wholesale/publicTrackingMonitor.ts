@@ -5,7 +5,7 @@ import { observeRoyalMailPublicPage, type PublicTrackingObservation } from "../r
 import { royalMailCollectionCutoff } from "../royalMailSetupChecks";
 import { boundedPublicTrackingCandidates, createPublicTrackingQueue, recentPublicTrackingCollection } from "./publicTrackingQueue";
 import { bookingConnection } from "../royalMailRecovery";
-import { royalMailCustodyJoin, royalMailCustodyTime } from "../royalMailScanState";
+import { royalMailCustodyJoin, royalMailCustodyTime, royalMailBookingReturnAt } from "../royalMailScanState";
 import { royalMailOrderChanged } from "../wholesaleRoyalMail";
 import { completeScannedRoyalMailOrder } from "./carrierDispatch";
 import { eligibleRoyalMailParcel, monitoredRoyalMailOrders, publicTrackingNumberSql } from "./deliveryAttention";
@@ -50,6 +50,9 @@ interface Candidate {
   due_at: number;
   label_downloaded_at: number;
   ready_for_dispatch: number;
+  booking_start: number;
+  carrier_status: string | null;
+  carrier_event_at: string | null;
 }
 
 type FailureControl = {
@@ -118,7 +121,7 @@ export async function requestPublicTrackingCheck(env: Env, shipmentId: string): 
   const { results } = await env.DB.prepare(`SELECT s.order_id shipment,s.operation,s.provider_id,s.tracking_number,
     s.order_version,s.shipping_fingerprint,o.version,o.data order_data FROM ${monitoredRoyalMailOrders}
     LEFT JOIN ${checks} c ON ${royalMailCustodyJoin("s","c")}
-    WHERE ${requested} AND ${eligible} AND c.status IS NOT 'delivered'`)
+    WHERE ${requested} AND ${eligible} AND c.status IS NOT 'delivered' AND c.return_delivered_at IS NULL`)
     .bind(shipmentId,shipmentId,shipmentId,...bounds).all<Candidate>();
   const requests: D1PreparedStatement[] = [];
   for (const parcel of results) {
@@ -127,7 +130,7 @@ export async function requestPublicTrackingCheck(env: Env, shipmentId: string): 
     // bypass a recent success, an active claim, a carrier pause or the cron budget.
     requests.push(env.DB.prepare(`UPDATE ${checks} SET next_at=min(next_at,max(?,checked_at+?))
       WHERE shipment_id=? AND booking_operation=? AND number=? AND provider_id=? AND booking_connection=?
-        AND lease IS NULL AND last_result='observed' AND status IS NOT 'delivered'
+        AND lease IS NULL AND last_result='observed' AND status IS NOT 'delivered' AND return_delivered_at IS NULL
         AND EXISTS (SELECT 1 FROM ${monitoredRoyalMailOrders} WHERE ${eligible} AND ${identity})`)
       .bind(now,30*MINUTE,parcel.shipment,parcel.operation,parcel.tracking_number,parcel.provider_id,account,
         ...bounds,parcel.shipment,parcel.operation,parcel.provider_id,parcel.tracking_number,parcel.version,
@@ -167,11 +170,12 @@ export async function refreshRoyalMailPublicTracking(
     const cutoff = await royalMailCollectionCutoff(env, policy, connections, "royalMail");
     const { results } = await env.DB.prepare(boundedPublicTrackingCandidates(`SELECT s.order_id shipment,s.operation,s.provider_id,s.tracking_number,
         s.shipping_fingerprint,s.order_version,o.version,o.data order_data,coalesce(c.next_at,s.label_downloaded_at) due_at,
-        s.label_downloaded_at,json_extract(o.data,'$.status')='Ready' AS ready_for_dispatch,
+        s.label_downloaded_at,coalesce(nullif(s.requested_at,0),s.label_downloaded_at) booking_start,
+        s.carrier_status,s.carrier_event_at,json_extract(o.data,'$.status')='Ready' AS ready_for_dispatch,
         EXISTS (SELECT 1 FROM wholesale_royal_mail_custody e
           WHERE ${royalMailCustodyJoin("s","e")} AND ${royalMailCustodyTime("s","e")}) has_custody
       FROM ${monitoredRoyalMailOrders} LEFT JOIN ${checks} c ON ${royalMailCustodyJoin("s","c")}
-      WHERE ${eligible} AND coalesce(c.next_at,0)<=? AND (c.lease IS NULL OR c.lease_until<=?) AND c.status IS NOT 'delivered'`))
+      WHERE ${eligible} AND coalesce(c.next_at,0)<=? AND (c.lease IS NULL OR c.lease_until<=?) AND c.status IS NOT 'delivered' AND c.return_delivered_at IS NULL`))
       .bind(...bounds,now,now,schedule.batchSize * 2).all<Candidate>();
 
     const queue = createPublicTrackingQueue(results, schedule.batchSize, recentPublicTrackingCollection(cutoff,now));
@@ -180,9 +184,10 @@ export async function refreshRoyalMailPublicTracking(
     for (let parcel = queue.next(); parcel; parcel = queue.next()) {
       const starting = fixedNow ?? Date.now();
       if (nextSlot - starting < LOOKUP_BUDGET) break;
+      const unchangedCarrier = "s.carrier_status IS ? AND s.carrier_event_at IS ?";
       const match = [parcel.shipment,parcel.operation,parcel.provider_id,parcel.tracking_number,parcel.version,
-        parcel.shipping_fingerprint,parcel.order_version] as const;
-      const live = `EXISTS (SELECT 1 FROM ${monitoredRoyalMailOrders} WHERE ${eligible} AND ${identity})`;
+        parcel.shipping_fingerprint,parcel.order_version,parcel.carrier_status,parcel.carrier_event_at] as const;
+      const live = `EXISTS (SELECT 1 FROM ${monitoredRoyalMailOrders} WHERE ${eligible} AND ${identity} AND ${unchangedCarrier})`;
       const order = { ...JSON.parse(parcel.order_data), version: parcel.version };
       const retry = order.status === "Ready" && !parcel.has_custody ? schedule.awaitingRetry : RETRY;
       const claimed = await env.DB.prepare(`INSERT INTO ${checks}(shipment_id,booking_operation,booking_connection,provider_id,number,lease,lease_until,next_at)
@@ -192,12 +197,13 @@ export async function refreshRoyalMailPublicTracking(
           consecutive_failures=CASE WHEN ${sameCheck} THEN consecutive_failures ELSE 0 END,
           failure_source=CASE WHEN ${sameCheck} THEN failure_source END,status_since_at=CASE WHEN ${sameCheck} THEN status_since_at END,
           checked_at=CASE WHEN ${sameCheck} THEN checked_at END, last_result=CASE WHEN ${sameCheck} THEN last_result END,
+          returned_at=CASE WHEN ${sameCheck} THEN returned_at END,return_delivered_at=CASE WHEN ${sameCheck} THEN return_delivered_at END,
           status=CASE WHEN ${sameCheck} THEN status END, observed_at=CASE WHEN ${sameCheck} THEN observed_at END,
           expecting_at=CASE WHEN ${sameCheck} THEN expecting_at END, unavailable_reason=CASE WHEN ${sameCheck} THEN unavailable_reason END
-        WHERE NOT (${sameCheck}) OR (next_at<=? AND (lease IS NULL OR lease_until<=?) AND status IS NOT 'delivered')
-        RETURNING consecutive_failures,status`)
+        WHERE NOT (${sameCheck}) OR (next_at<=? AND (lease IS NULL OR lease_until<=?) AND status IS NOT 'delivered' AND return_delivered_at IS NULL)
+        RETURNING consecutive_failures,status,returned_at`)
         .bind(parcel.shipment,parcel.operation,account,parcel.provider_id,parcel.tracking_number,lease,starting+CLAIM,parcel.due_at,
-          ...bounds,...match,lease,starting,starting).first<{consecutive_failures: number; status: string | null}>();
+          ...bounds,...match,lease,starting,starting).first<{consecutive_failures: number; status: string | null; returned_at: number | null}>();
       if (!claimed) continue;
 
       if (await royalMailOrderChanged(parcel, order)) {
@@ -244,14 +250,20 @@ export async function refreshRoyalMailPublicTracking(
       const reported = reading.kind === "observed" ? reading.status : null;
       // Stale pre-advice on the same label cannot reverse a later stage or establish
       // an awaiting-to-delivery sequence after the parcel was already seen in transit.
-      const status = reported === "awaiting" && claimed.status && claimed.status !== "awaiting" ? null : reported;
+      const historicalReturnAt = royalMailBookingReturnAt(parcel.carrier_status,parcel.carrier_event_at,parcel.booking_start,seenAt);
+      const returnedAt = claimed.returned_at ?? (reading.kind === "observed" && reported === "exception" && reading.returnedToSender ? seenAt :
+        historicalReturnAt);
+      // Preserve the destination of a completed return. A generic delivered icon can end
+      // polling for this label but can never confirm delivery to its customer or handover.
+      const returnDeliveredAt = returnedAt && reported === "delivered" ? seenAt : null;
+      const status = returnedAt && reported ? "exception" : reported === "awaiting" && claimed.status && claimed.status !== "awaiting" ? null : reported;
       const write = env.DB.prepare(`UPDATE ${checks} SET last_result=?,checked_at=?,lease=NULL,lease_until=0,next_at=?,
-          consecutive_failures=?,failure_source=?,status_since_at=CASE WHEN ? IS NULL THEN status_since_at
+          returned_at=?,return_delivered_at=?,consecutive_failures=?,failure_source=?,status_since_at=CASE WHEN ? IS NULL THEN status_since_at
             WHEN status IS ? THEN coalesce(status_since_at,observed_at,?) ELSE ? END,
           status=coalesce(?, status),observed_at=CASE WHEN ? IS NOT NULL THEN ? ELSE observed_at END,
           expecting_at=CASE WHEN ?='awaiting' THEN coalesce(expecting_at,?) ELSE expecting_at END, unavailable_reason=?
           WHERE shipment_id=? AND lease=? AND ${gate} AND ${live}`)
-        .bind(reading.kind,seenAt,nextAt,nextFailures,failureSource(reading),status,status,seenAt,seenAt,status,status,seenAt,status,seenAt,reading.kind === "unavailable" ? reading.reason ?? null : null,
+        .bind(reading.kind,seenAt,nextAt,returnedAt,returnDeliveredAt,nextFailures,failureSource(reading),status,status,seenAt,seenAt,status,status,seenAt,status,seenAt,reading.kind === "unavailable" ? reading.reason ?? null : null,
           parcel.shipment,lease,lease,...bounds,...match);
 
       // The tracking page has no authenticated scan timestamp. Store when we first saw
@@ -262,10 +274,11 @@ export async function refreshRoyalMailPublicTracking(
         (shipment_id,booking_operation,provider_id,number,booking_connection,event_at,event_code,event_kind,observed_at)
         SELECT s.order_id,s.operation,s.provider_id,s.tracking_number,s.booking_connection,?,?,'public_tracking_page',?
         FROM ${monitoredRoyalMailOrders} JOIN ${checks} c ON ${royalMailCustodyJoin("s","c")}
-        WHERE ${eligible} AND ${identity} AND ${gate} AND c.lease=? AND json_extract(o.data,'$.status')='Ready'
+        WHERE ${eligible} AND ${identity} AND ${unchangedCarrier} AND ${gate} AND c.lease=? AND c.returned_at IS NULL AND json_extract(o.data,'$.status')='Ready'
           AND (?=1 OR c.expecting_at BETWEEN s.label_downloaded_at AND ?-1)
           AND coalesce(nullif(s.requested_at,0),s.label_downloaded_at) BETWEEN 1 AND ?
-          AND NOT EXISTS(SELECT 1 FROM wholesale_royal_mail_custody previous WHERE previous.number=s.tracking_number)
+          AND NOT EXISTS(SELECT 1 FROM wholesale_royal_mail_custody previous WHERE previous.number=s.tracking_number
+            AND (previous.shipment_id,previous.provider_id,previous.booking_connection) IS NOT (s.order_id,s.provider_id,s.booking_connection))
           AND coalesce(json_extract(o.data,'$.lastCarrierDispatchAt'),0)<coalesce(nullif(s.requested_at,0),s.label_downloaded_at)
         `).bind(seenAt,gotIt ? "PUBLIC_GOT_IT" : "PUBLIC_DELIVERY",seenAt,...bounds,...match,lease,lease,gotIt ? 1 : 0,seenAt,seenAt) : null;
       // Shared restrictions remain authoritative if the booking changed while the page was open.

@@ -1,7 +1,9 @@
 // The release applies the schema before activating a Worker. Local and legacy environments can initialise it on demand.
 import { ApiError, type Env } from "./http";
 import { DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_ORDERS, LEGACY_DISPATCH_QUEUE_ORDERS } from "./wholesale/dispatchQueueCandidates";
+import { ensureTrackingCheckHistory } from "./wholesale/trackingCheckHistory";
 import { ensureTrackingReconciliationSchema } from "./wholesale/trackingReconciliationSchema";
+import { ensureTrackingReferenceHistory } from "./wholesale/trackingReferenceHistory";
 import { migrateHolidayReminders, migrateLeave } from "./rota/leave/schema";
 import { migrateSickness } from "./rota/sickness";
 import { migrateInvites } from "./wholesaleImport";
@@ -820,6 +822,16 @@ const MIGRATIONS: Migration[] = [
       WHERE lease IS NOT NULL AND lease_until=0`).bind(expires,expires).run();
   } },
   { id: 69, name: "Royal Mail collection-day tracking comparisons", run: ensureTrackingReconciliationSchema },
+  { id: 70, name: "Preserve physical booking assignments for Royal Mail tracking references", run: ensureTrackingReferenceHistory },
+  { id: 71, name: "Distinguish Royal Mail returns from customer deliveries", run: async env => {
+    const table = "wholesale_royal_mail_public_tracking";
+    for (const field of ["returned_at","return_delivered_at"]) {
+      if ((await columns(env, table)).has(field)) continue;
+      try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${field} INTEGER`).run(); }
+      catch (error) { if (!(await columns(env, table)).has(field)) throw error; }
+    }
+  } },
+  { id: 72, name: "Strangers parcel tracking check history", run: ensureTrackingCheckHistory },
 ];
 
 async function migrate(env: Env): Promise<void> {
