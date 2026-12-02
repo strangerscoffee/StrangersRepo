@@ -85,6 +85,22 @@ for (const [name, viewport, isMobile] of [["phone", { width: 390, height: 844 },
     await p.locator("#orderDialog[open]").waitFor();
     await p.locator("#changeBags").click();
     await p.locator("#orderEdit .no-line select").first().waitFor();
+    // Both scope choices and the bag controls must remain inside the dialog on narrow phones.
+    if (isMobile) await p.setViewportSize({ width: 320, height: viewport.height });
+    const layout = await p.locator("#orderDialog .dialog-body").evaluate(body => {
+      const group = body.querySelector(".no-seg .filters");
+      const bounds = group.getBoundingClientRect();
+      return {
+        bodyWidth: body.clientWidth,
+        contentWidth: body.scrollWidth,
+        buttonsFit: [...group.children].every(button => {
+          const rect = button.getBoundingClientRect();
+          return rect.left >= bounds.left && rect.right <= bounds.right + 1 &&
+            button.scrollWidth <= button.clientWidth + 1;
+        }),
+      };
+    });
+    assert.ok(layout.contentWidth <= layout.bodyWidth + 1 && layout.buttonsFit, JSON.stringify(layout));
     await p.locator('#orderEdit .no-line input[type="number"]').first().fill("3");
     await p.locator("#orderEdit").getByRole("button", { name: "Every delivery from now on" }).click();
     assert.ok(!/£/.test(await p.locator("#orderDialog").innerText()), "no prices");

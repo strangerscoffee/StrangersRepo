@@ -161,15 +161,13 @@
     border-radius: var(--workspace-radius-pill);
   }
 
-  /* A filled action is a pill. Rows and compound controls get their shape below
-     or with their workspace, so a full-width selection does not become a pill. */
+  /* Match text actions to fields. Reserve capsules for chips and round targets for icons. */
+  :root[data-sc-staff] :is(.btn, button.primary, button.secondary, .addbtn, input[type="submit"]) {
+    border-radius: var(--workspace-radius-control);
+  }
+
   :root[data-sc-staff] :where(
-    .btn,
-    button:is(.primary, .secondary, .addbtn, .fab, .fchip, .chip-button),
-    input[type="submit"],
-    .staff-workspaces-wide > a,
-    .sitebtn,
-    #dayDate,
+    button:is(.fab, .fchip, .chip-button),
     .pill,
     .chip,
     .toast
@@ -215,16 +213,20 @@
   }
 
   :root[data-sc-staff] :where(.seg > :is(a, button)) {
-    border-radius: var(--workspace-radius-pill);
+    border-radius: var(--workspace-radius-control);
   }
 
   :root[data-sc-staff] :where(
     section.panel,
-    .staff-app .appbar,
     .staff-workspaces-dock,
     .sc-sk-card
   ) {
     border-radius: var(--workspace-radius-panel);
+  }
+
+  /* Only the inset desktop header floats as a panel. The mobile header meets the screen edges. */
+  @media (width < 1024px) {
+    :root[data-sc-staff] .staff-app .appbar { border-radius: 0; }
   }
 
   :root[data-sc-staff] :where(
@@ -251,7 +253,11 @@
   }
 
   :root[data-sc-staff] #sc-error button {
-    border-radius: var(--workspace-radius-pill) !important;
+    border-radius: var(--workspace-radius-control) !important;
+  }
+
+  :root[data-sc-staff] #sc-session-shield button {
+    border-radius: var(--workspace-radius-control);
   }
 
   /* Admin */
@@ -264,7 +270,7 @@
     .nav-wholesale-review, .who, #tabBar button, .skip-link, .link,
     .item:is(a, button, summary), .ov-row, .ov-system > summary, .site > summary,
     .activity-event, .activity-event .errdetail summary, .sk-scale summary,
-    .w-order-entry .w-order, .consumer-queue-order, .lp .lp-row
+    .w-order-entry .w-order, .consumer-queue-order
   ) {
     border-radius: var(--workspace-radius-control);
   }
@@ -304,9 +310,13 @@
   }
 
   :root[data-sc-staff] body:has(> .app #sideNav) :is(
-    .seg, .seg button, .qb-modes, .qb-modes .btn, .w-rm-nav, .w-rm-nav button
+    .seg, .qb-modes
   ) {
-    border-radius: var(--workspace-radius-pill);
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] body:has(> .app #sideNav) :is(.seg > button, .qb-modes .btn) {
+    border-radius: var(--workspace-radius-control);
   }
 
   :root[data-sc-staff] body:has(> .app #sideNav) :is(
@@ -480,10 +490,18 @@
     outline-offset: -3px;
   }
 
-  /* Buttons and status chips share a pill shape. Round icon targets keep their circles. */
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) .seg {
+    border-radius: var(--workspace-radius-menu);
+  }
+
+  :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(.seg > button, .sitebtn) {
+    border-radius: var(--workspace-radius-control);
+  }
+
+  /* Compact indicators and icon targets keep their silhouettes. */
   :root[data-sc-staff] :where(body.staff-app:has(> #siteSheet)) :is(
-    .sitebtn, #dayDate, .backtoday, .btn, .fab, .addbtn, .fchip, .ag, .agn,
-    .chip, .pill, .methods:not(.pri) button, .seg, .seg button, .alg label,
+    .fab, .fchip, .ag, .agn,
+    .chip, .pill, .methods:not(.pri) button, .alg label,
     .toc button, .drop .pick, .ehohead, .toast button, .conn
   ) {
     border-radius: var(--workspace-radius-pill);
@@ -575,12 +593,16 @@
   }
 
   :root[data-sc-staff] body:has(> main.rwrap) :is(
-    .rseg > button, .hbtn, .tchip, .wstatus, .fchip, .primary-site,
-    .leave-views > button, .leave-chip, .sick-yn > button,
-    .sick-chip, .sick-submit, .rsheet .shead > .linkbtn,
+    .tchip, .wstatus, .fchip, .primary-site,
+    .leave-chip,
+    .sick-chip, .rsheet .shead > .linkbtn,
     .spill, .pci, .otag, .chgtag, .cnt, .leave-pill, .leave-today, .leave-risk
   ) {
     border-radius: var(--workspace-radius-pill);
+  }
+
+  :root[data-sc-staff] body:has(> main.rwrap) :is(.rseg > button, .leave-views > button, .sick-yn > button, .sick-submit, .hbtn) {
+    border-radius: var(--workspace-radius-control);
   }
 
   /* Inset content and filters across availability, leave, payroll and sickness. */
@@ -640,7 +662,7 @@
   }
 
   :root[data-sc-staff] .staff-wholesale :is(
-    .btn, .pill, .refresh, .close, .staff-orders-initials, #signedIn,
+    .pill, .refresh, .close, .staff-orders-initials, #signedIn,
     .access-status > a, .tab-progress, .tab-progress > span
   ) {
     border-radius: var(--workspace-radius-pill);
@@ -737,9 +759,12 @@
     border-radius: var(--workspace-radius-control);
   }
 
+  :root[data-sc-staff] :is(.dq-stages button, .dq-refresh, .dq-action, .dq-more, .dq-empty-actions button) {
+    border-radius: var(--workspace-radius-control);
+  }
+
   :root[data-sc-staff] :is(
-    .dq-stages button, .dq-refresh, .dq-action, .dq-more, .dq-empty-actions button,
-    .dq-count, .ch-panel .btn, .ch-review .btn, .box-state strong, .wp-tag, .wp-bag-progress,
+    .dq-count, .box-state strong, .wp-tag, .wp-bag-progress,
     .w-grind-filters button, .w-packing-line .tx :is(.w-grind-badge, .w-decaf-label)
   ) {
     border-radius: var(--workspace-radius-pill);

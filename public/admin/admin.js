@@ -539,6 +539,7 @@
     cache.peopleData = d;
     cache.people = d.people;
     const hasInactive = d.people.some(person => !person.active);
+    if (!hasInactive && S.filter === "off") S.filter = "all";
     const q = S.q.trim().toLowerCase();
     const inFilter = p => {
       if (S.filter === "off") return !p.active;
@@ -780,8 +781,8 @@
       <section class="group glass team-panel backup-exports">${workspacePanelHead("Exports")}
         <div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>Hours for payroll</b><span id="hoursHint">${hoursMode === "month" ? "Rota · CSV for a calendar month: hours by site, basic and overtime, holiday and sick days" : "Rota · CSV per person and site for a week, with overtime"}</span>
           <span class="inline"><span class="seg" role="group" aria-label="Payroll period">${[["month", "Month"], ["week", "Week"]].map(([v, t]) => html`<button type="button" data-act="hours-mode" data-id="${v}" aria-pressed="${String(v === hoursMode)}">${t}</button>`)}</span>
-            <span class="inline" id="hoursMonthPick" ${hoursMode === "month" ? "" : raw("hidden")}><label class="fl" for="hoursMonth">Month</label><select id="hoursMonth">${months.map((m, i) => html`<option value="${m}" ${m === pickMonth ? raw("selected") : ""}>${monthName(m)}${i === 0 ? " (this month)" : i === 1 ? " (last month)" : ""}</option>`)}</select></span>
-            <span class="inline" id="hoursWeekPick" ${hoursMode === "week" ? "" : raw("hidden")}><label class="fl" for="hoursWeek">Week of</label><select id="hoursWeek">${weeks.map((w, i) => html`<option value="${w}">${isoShort(w)}${i === 0 ? " (this week)" : i === 1 ? " (last week)" : ""}</option>`)}</select></span></span></span>
+            <span class="inline" id="hoursMonthPick" ${hoursMode === "month" ? "" : raw("hidden")}><label class="fl" for="hoursMonth">Month</label><select id="hoursMonth">${months.map(m => html`<option value="${m}" ${m === pickMonth ? raw("selected") : ""}>${monthName(m)}</option>`)}</select></span>
+            <span class="inline" id="hoursWeekPick" ${hoursMode === "week" ? "" : raw("hidden")}><label class="fl" for="hoursWeek">Week of</label><select id="hoursWeek">${weeks.map(w => html`<option value="${w}">${isoShort(w)}</option>`)}</select></span></span></span>
           <span class="end"><button class="btn sm soft" type="button" data-act="hours" aria-label="Download payroll hours CSV">${svg("dl")}Download CSV</button></span></div>
         <div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>All shifts</b><span>Rota · CSV, planned and as worked</span>
           <span class="export-dates"><label><span>From</span><input type="date" id="shFrom" value="${monthAgo}" aria-label="From"></label><label><span>To</span><input type="date" id="shTo" value="${today}" aria-label="To"></label></span></span>

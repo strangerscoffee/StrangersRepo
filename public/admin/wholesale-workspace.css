@@ -131,8 +131,8 @@
 .w-rm-box-form button{justify-self:start}
 .w-rm-box-form [role=status]:empty{display:none}
 
-.w-rm-nav{display:flex;gap:4px;flex-wrap:wrap;align-self:start;width:fit-content;max-width:100%;padding:4px;margin-bottom:14px;background:var(--sunk);border:1px solid var(--line);border-radius:17px}
-.w-rm-nav button{border:0;min-height:44px;border-radius:13px;padding:6px 14px;color:var(--muted);background:transparent;font:inherit;font-weight:600;cursor:pointer}
+.w-rm-nav{display:flex;gap:4px;flex-wrap:wrap;align-self:start;width:fit-content;max-width:100%;padding:4px;margin-bottom:14px;background:var(--sunk);border:1px solid var(--line);border-radius:var(--workspace-radius-menu,16px);--sc-slider-radius:var(--workspace-radius-control,12px)}
+.w-rm-nav button{flex:1 1 auto;min-width:0;border:0;min-height:44px;border-radius:var(--sc-slider-radius);padding:6px 14px;color:var(--muted);background:transparent;font:inherit;font-weight:600;cursor:pointer}
 .w-rm-nav button[aria-current="page"]{background:var(--glass);box-shadow:var(--glass-hi),var(--lift);color:var(--accent)}
 .w-dispatch-modes{margin-bottom:12px}
 .w-dispatch-modes button{min-height:44px}
@@ -174,14 +174,30 @@
 .rm-check-context{padding:12px;border-radius:12px;background:var(--sunk);overflow-wrap:anywhere}
 #wRoyalMailEvidence .w-editor-footer>.btn{justify-self:start;min-height:44px}
 @media(max-width:650px){
-  .w-rm-nav{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%;gap:2px}
-  .w-rm-nav button{font-size:13px;line-height:1.25;padding:5px}
+  .w-rm-nav{width:100%}
+  /* Grow each row to the full width, including the final two destinations. */
+  .w-rm-nav button{flex:1 1 29%;font-size:.875rem;line-height:1.25;padding:5px;overflow-wrap:anywhere}
   .rm-check-list li:has(.rm-check-actions){align-items:flex-start;flex-direction:column;gap:8px}
   .rm-check-actions{flex-shrink:1;justify-content:space-between;width:100%}
   .rm-check-run{grid-template-columns:minmax(0,1fr)}
   .rm-check-run>.btn{grid-column:1;grid-row:auto;justify-self:start;margin-top:5px}
 }
 @media(max-width:360px){.rm-sample-fields{grid-template-columns:minmax(0,1fr)}.rm-check-intro>.ic{display:none}}
+
+.rm-delivery-issues .w-rm-card-head { justify-content:space-between; }
+.rm-issues-filter { margin-block: .8rem; }
+.rm-issues-filter select { max-width:100%; min-height:44px; }
+.rm-issues-list { padding:0; margin:0; list-style:none; }
+.rm-issues-list li { display:grid; grid-template-columns:1fr auto; gap:.35rem .9rem; padding:1rem 0; border-top:1px solid var(--line); }
+.rm-issues-list li > :not(.btn) { grid-column:1; min-width:0; overflow-wrap:anywhere; }
+.rm-issues-list li > .btn { grid-column:2; grid-row:1 / span 4; align-self:center; min-height:44px; }
+.rm-issues-list small { display:block; }
+.rm-issues-list p { margin:0; }
+.rm-issue-kind { font-weight:650; }
+@media (max-width:650px) {
+  .rm-issues-list li { grid-template-columns:1fr; }
+  .rm-issues-list li > .btn { grid-column:1; grid-row:auto; justify-self:start; }
+}
 
 .w-delivery-journey, .w-shipping-step {
   display: grid;

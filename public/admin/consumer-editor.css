@@ -30,9 +30,10 @@
 .ce-layout-inspector { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%,135px),1fr)); gap: 9px; margin: 0; min-width: 0; padding: 9px; border: 1px solid var(--line); border-radius: var(--r); }
 .ce-layout-inspector legend { padding-inline: 3px; font-size: .84rem; font-weight: 650; }
 @media (max-width: 560px) {
- .ce-canvas-hint:has(.ce-layout-scope) { display: grid; grid-template-columns: auto minmax(0,1fr); }
+ .ce-canvas-hint:has(.ce-layout-scope) { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 9.5rem), 1fr)); }
  .ce-canvas-hint:has(.ce-layout-scope) > #ce-canvas-hint { grid-column: 1 / -1; }
- .ce-layout-scope { justify-self: end; }
+ .ce-canvas-hint .btn { white-space: normal; }
+ .ce-layout-scope { justify-content: space-between; }
  .ce-layout-scope select { min-height: 44px; }
 }
 .ce-canvas-hint .btn, .ce-canvas-picker .btn { min-height: 40px; }
@@ -112,13 +113,13 @@
 }
 @media (max-width:880px) { .consumer-editor .ce-expand { display: none; } }
 @media (max-width:560px) {
- .ce-bar:not([data-custom-page]):not(:has(.consumer-page-form)) { position: relative; grid-template-columns: minmax(0,1fr) auto; column-gap: 8px; }
+ .ce-bar:not([data-custom-page]):not(:has(.consumer-page-form)) { grid-template-columns: minmax(0,1fr) auto; column-gap: 8px; }
  .ce-bar:not([data-custom-page]):not(:has(.consumer-page-form)) .ce-page-tools { align-self: end; }
- .ce-bar:not([data-custom-page]):not(:has(.consumer-page-form)) .ce-status { position: absolute; inset-block-start: 10px; inset-inline-end: 12px; margin: 0; width:auto; font-size: .77rem; }
  .ce-bar .ce-actions { grid-column: 1 / -1; }
  .ce-heading { gap: 6px; }
  .ce-heading .ce-tabs button { padding-inline: 9px; }
  .ce-heading .ce-mobile-action { padding-inline: 10px; }
- .ce-heading:has(.ce-state-picker:empty) { display: grid; grid-template-columns: minmax(0,1fr) auto auto; }
- .ce-heading:has(.ce-state-picker:empty) h4 { min-width: 0; }
+}
+@media (max-width: 390px) {
+ .ce-canvas > .ce-heading h4 { flex-basis: 100%; }
 }

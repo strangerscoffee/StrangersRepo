@@ -29,7 +29,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 .brand .brandmark{width:30px}
 .topbar .brand{flex:none;gap:8px}
 .topbar-section{min-width:0;max-width:55%;padding:5px 9px;border-radius:var(--workspace-radius-pill);background:var(--sunk);color:var(--muted);
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px;font-weight:650}
+  overflow-wrap:anywhere;text-align:center;text-wrap:balance;font-size:13px;line-height:1.2;font-weight:650}
 .me{width:40px;height:40px;border-radius:50%;border:0;display:grid;place-items:center;font-weight:700;font-size:14px;background:var(--tint);color:var(--accent);cursor:pointer;flex:none}
 .topbar .me{width:44px;height:44px;margin-inline-start:auto}
 .workspace-context{display:none}
@@ -199,12 +199,6 @@ button.stat{cursor:pointer}
 .seg button{border:0;background:none;font-size:14.5px;font-weight:600;color:var(--muted);border-radius:99px;padding:0 14px;min-height:38px;cursor:pointer;white-space:nowrap}
 @media (max-width:700px){.seg button{min-height:44px}}
 .seg button[aria-pressed="true"]{background:var(--surface);color:var(--fg);box-shadow:var(--lift)}
-.admin-filters{min-width:0;max-width:100%;flex-wrap:wrap;border-radius:18px}
-.admin-filters button{max-width:100%;white-space:normal}
-@media (max-width:520px){
-  .admin-filters{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));width:100%}
-  .admin-filters button{min-width:0;padding:4px 6px;font-size:13px;overflow-wrap:anywhere}
-}
 
 /* person detail */
 .detail{padding:14px;display:grid;gap:12px;background:var(--sunk)}

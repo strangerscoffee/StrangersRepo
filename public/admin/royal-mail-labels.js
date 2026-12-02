@@ -219,7 +219,7 @@
     let active = true, next = null, items = [], count = 0, timer, listing, viewing, selected = initialState?.selected || null;
     let current = null, opener = null, fetchGeneration = 0;
     const region = el('section', {class:'lp','aria-label':'Generated shipping labels'});
-    const search = el('input',{type:'search','aria-label':'Search customer, order or tracking number',placeholder:'Search customer, order or tracking',maxlength:100});
+    const search = el('input',{type:'search','aria-label':'Search customer, order or tracking number',placeholder:'Customer, order, tracking',maxlength:100});
     const status = el('select',{'aria-label':'Filter labels by status'},
       ...Object.entries({all:'All statuses', ...statuses, ready:'Not downloaded'}).map(([id,name]) => el('option',{value:id},name)));
     search.value = initialState?.search || '';

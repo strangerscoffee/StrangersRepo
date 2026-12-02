@@ -184,6 +184,8 @@ test("Admin labels supports desktop search and reprints, then a mobile sheet wit
 
   const phone = await open({ width: 390, height: 844 }, "light", true);
   const target = phone.locator('.lp-row[data-preview="' + newest + '"]');
+  assert.equal(await target.evaluate(row => getComputedStyle(row).borderBottomRightRadius), '0px',
+    'label rows share a continuous divider inside the rounded list');
   const previewResponse = phone.waitForResponse(r => r.url().includes(shippingPath(newest)) && new URL(r.url()).searchParams.get("preview") === "1");
   await target.click();
   const dialog = phone.getByRole("dialog", { name: "Label preview" });

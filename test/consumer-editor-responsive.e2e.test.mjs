@@ -45,6 +45,34 @@ async function saved(page) {
   await page.getByText('Draft saved. You can return to it before publishing.',{exact:true}).waitFor();
 }
 
+test('editor toolbar text and controls stay separate across screen sizes', {timeout:60000}, async () => {
+  const {context, page} = await editor({width:320,height:852}, true);
+  try {
+    await page.evaluate(() => document.fonts.ready);
+    for (const width of [320, 375, 440, 800, 1440]) {
+      await page.setViewportSize({width,height:852});
+      for (const [label, control] of [
+        ['.ce-bar > .ce-field > span', '.ce-status'],
+        ['.ce-heading h4', '.ce-heading .ce-tabs'],
+        ['.ce-canvas-hint .btn', '.ce-layout-scope select'],
+      ]) {
+        const gap = await page.evaluate(([label, control]) => {
+          // A constrained heading can paint text past its layout box.
+          const range = document.createRange();
+          range.selectNodeContents(document.querySelector(label));
+          const target = document.querySelector(control).getBoundingClientRect();
+          const text = [...range.getClientRects()].filter(rect => rect.width && rect.height);
+          return Math.min(...text.map(rect => Math.max(
+            target.left - rect.right, rect.left - target.right,
+            target.top - rect.bottom, rect.top - target.bottom,
+          )));
+        }, [label, control]);
+        assert.ok(gap >= 3, `At ${width}px ${label} and ${control} need separation (gap ${gap})`);
+      }
+    }
+  } finally { await context.close(); }
+});
+
 test('mobile section styles inherit, reset independently and publish without changing the desktop layout', {timeout:90000}, async () => {
   const design = emptyDocument();
   design.pages.home = {sectionStyles:{hero:{align:'end'}}};

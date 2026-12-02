@@ -108,10 +108,10 @@
   background: transparent;
   border: 0;
   border-bottom: 1px solid var(--line);
-  border-radius: 0;
   box-shadow: none;
   cursor: pointer;
 }
+.lp-rows > button.lp-row { border-radius: 0; }
 .lp .lp-row:last-child { border-bottom: 0; }
 .lp .lp-row[aria-current=true] { background: var(--tint); }
 .lp-row[aria-current=true]::before {
@@ -279,12 +279,6 @@
   .lp-sheet .lp-preview-actions { padding: 12px 14px max(14px, env(safe-area-inset-bottom)); }
   html:has(.lp-sheet[open]) { overflow: hidden; }
 }
-@media (max-width: 650px) {
-  .w-rm-nav:has([data-id="labels"]) {
-    grid-template-columns: minmax(0, 1.05fr) minmax(0, .75fr) minmax(0, 1.15fr) minmax(0, .95fr);
-  }
-  .w-rm-nav:has([data-id="labels"]) button { min-width: 0; padding-inline: 3px; overflow-wrap: anywhere; }
-}
 @media (max-width: 359px) {
   .lp .lp-row { gap: 6px; padding-inline: 12px; }
   .lp-row-text b { font-size: .9rem; }
@@ -331,20 +325,3 @@
 .lp-request-row .lp-status { max-width: 40%; white-space: normal; text-align: center; }
 .lp-outstanding summary:focus-visible, .lp-request-row:focus-visible { outline-offset: -3px; }
 .lp-request-feedback, .lp-outstanding > button { margin: 6px 12px 12px; }
-
-.rm-delivery-issues .w-rm-card-head { justify-content:space-between; }
-.rm-issues-filter { margin-block: .8rem; }
-.rm-issues-filter select { max-width:100%; min-height:44px; }
-.rm-issues-list { padding:0; margin:0; list-style:none; }
-.rm-issues-list li { display:grid; grid-template-columns:1fr auto; gap:.35rem .9rem; padding:1rem 0; border-top:1px solid var(--line); }
-.rm-issues-list li > :not(.btn) { grid-column:1; min-width:0; overflow-wrap:anywhere; }
-.rm-issues-list li > .btn { grid-column:2; grid-row:1 / span 4; align-self:center; min-height:44px; }
-.rm-issues-list small { display:block; }
-.rm-issues-list p { margin:0; }
-.rm-issue-kind { font-weight:650; }
-@media (max-width:650px) {
-  .w-rm-nav:has([data-id="attention"]) { display:flex; flex-wrap:nowrap; width:100%; overflow-x:auto; }
-  .w-rm-nav:has([data-id="attention"]) button { flex:0 0 auto; padding-inline:10px; }
-  .rm-issues-list li { grid-template-columns:1fr; }
-  .rm-issues-list li > .btn { grid-column:1; grid-row:auto; justify-self:start; }
-}

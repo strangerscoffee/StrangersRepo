@@ -104,13 +104,13 @@ test("PDFs: long content wraps and carries over onto the next page, never off it
   // Incoming diary snapshots replace report sections. Scroll the current daily table into place for the hit test.
   await page.waitForFunction(() => {
     const section = document.querySelector("#in-daily"), jump = document.querySelector("#inJump");
-    const button = jump?.querySelector("button");
-    if (!section?.querySelector("table") || !button) return false;
+    const picker = jump?.querySelector("select");
+    if (!section?.querySelector("table") || !picker) return false;
     section.scrollIntoView({ block: "start", behavior: "instant" });
     const sticky = getComputedStyle(jump);
     if (!window.scrollY || sticky.position !== "sticky" || !(Math.abs(jump.getBoundingClientRect().top - parseFloat(sticky.top)) <= 1)) return false;
-    const bounds = button.getBoundingClientRect();
-    return button.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
+    const bounds = picker.getBoundingClientRect();
+    return picker.contains(document.elementFromPoint(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2));
   }, undefined, { timeout: 5000 });
   await page.evaluate(watchPdfText);
   await Promise.all([page.waitForEvent("download"), page.click("#inPdf")]);
