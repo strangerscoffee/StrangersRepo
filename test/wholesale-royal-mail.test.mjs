@@ -1596,6 +1596,8 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     await seed(id);
     assert.equal((await create(id)).status, 201);
     assert.equal((await call(shipPath(id) + "/label")).status, 200);
+    // A historical booking matched the order version only. Its valid label must stay usable after dispatch.
+    await db.prepare("UPDATE wholesale_royal_mail_shipments SET shipping_fingerprint=NULL WHERE order_id=?").bind(id).run();
     const booked = await read(id);
     const manual = (body = {}) => call(orderPath(id), "PATCH", { ifVersion: 1, status: "Dispatched", customerId, trackingUrl: "", manualHandover: true, ...body });
     const waiting = await dispatch(id, 1);
@@ -1608,6 +1610,9 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     const saved = JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(id).first("data"));
     assert.equal(saved.status, "Dispatched");
     assert.equal(saved.trackingUrl, booked.trackingUrl);
+    assert.deepEqual(saved.trackingNumbers, [number]);
+    assert.equal((await read(id)).trackingUrl, booked.trackingUrl);
+    assert.equal((await call(shipPath(id) + "/label")).status, 200);
     assert.ok(saved.manualDispatch?.at > 0 && saved.manualDispatch.by);
     assert.equal(saved.dispatchSource, undefined);
     assert.ok(await db.prepare("SELECT 1 FROM wholesale_email_outbox WHERE order_id=?").bind(id).first(), "the customer's shipped email is queued");
@@ -1615,10 +1620,51 @@ test("wholesale shipping keeps booking, label validity and dispatch consistent a
     // Postage bought in Click & Drop with no booking on the website: the Royal Mail link is accepted by hand.
     const outside = orderRef(432);
     await seed(outside);
-    const link = "https://www.royalmail.com/track-your-item#/tracking-results/PK123456789GB";
-    const recorded = await call(orderPath(outside), "PATCH", { ifVersion: 1, status: "Dispatched", customerId, trackingUrl: link, manualHandover: true });
-    assert.equal(recorded.status, 200, await recorded.clone().text());
-    assert.equal(JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(outside).first("data")).trackingUrl, link);
+    const externalNumber = "PK123456789GB";
+    const link = "https://www.royalmail.com/track-your-item#/tracking-results/" + externalNumber;
+    const submit = (id, trackingUrl) => call(orderPath(id), "PATCH", { ifVersion: 1, status: "Dispatched", customerId, trackingUrl, manualHandover: true });
+    for (const untracked of ["", "https://www.royalmail.com/track-your-item", "https://other-carrier.example/parcel"]) {
+      assert.equal((await submit(outside, untracked)).status, 400);
+    }
+    assert.equal(await db.prepare("SELECT json_extract(data,'$.status') AS status FROM wholesale_preview WHERE kind='order' AND id=?").bind(outside).first("status"), "Ready");
+    for (const [externalId, entered] of [[outside, link], [orderRef(433), "pk 123456789 gb"]]) {
+      if (externalId !== outside) await seed(externalId);
+      const recorded = await submit(externalId, entered);
+      assert.equal(recorded.status, 200, await recorded.clone().text());
+      const stored = JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(externalId).first("data"));
+      assert.equal(stored.trackingUrl, link);
+      assert.deepEqual(stored.trackingNumbers, [externalNumber]);
+      assert.deepEqual((await recorded.json()).order.trackingNumbers, [externalNumber]);
+    }
+  });
+
+  await t.test("direct Admin manual dispatch saves the references from all downloaded parcel labels", async () => {
+    const id = orderRef(434), path = shipPath(id) + "/boxes";
+    await seed(id, { lines: [{ ...order.lines[0], price: 1800 }] });
+    const planned = await call(path, "PUT", { ifVersion: 1, planVersion: null, weights: [1100, 1200], contents: [[1], [1]] });
+    assert.equal(planned.status, 200, await planned.clone().text());
+    const plan = await planned.json();
+    const numbers = [];
+    for (const box of plan.boxes) {
+      const base = path + "/" + box.number;
+      const body = { ...packageDetails, planVersion: plan.planVersion, weightGrams: box.weightGrams,
+        bookingVersion: plan.bookingVersion, bookingService: plan.bookingService };
+      const booked = await call(base + "/book", "POST", body);
+      assert.equal(booked.status, 201, await booked.clone().text());
+      assert.equal((await call(base + "/label")).status, 200);
+      numbers.push(records.get(id + "-B" + box.number).trackingNumber);
+    }
+    const submit = () => call(orderPath(id), "PATCH", { ifVersion: 1, status: "Dispatched", customerId, manualHandover: true, trackingNumbers: ["ZZ987654321GB"] });
+    await db.prepare("UPDATE wholesale_royal_mail_shipments SET tracking_number=NULL WHERE order_id=?").bind(id + "-B2").run();
+    const incomplete = await submit();
+    assert.equal(incomplete.status, 400, await incomplete.clone().text());
+    await db.prepare("UPDATE wholesale_royal_mail_shipments SET tracking_number=? WHERE order_id=?").bind(numbers[1], id + "-B2").run();
+    const dispatched = await submit();
+    assert.equal(dispatched.status, 200, await dispatched.clone().text());
+    assert.deepEqual((await dispatched.json()).order.trackingNumbers, numbers);
+    const stored = JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(id).first("data"));
+    assert.deepEqual(stored.trackingNumbers, numbers);
+    assert.equal(stored.trackingUrl, "");
   });
 
   await t.test("saved delivery reviews recognise post towns and multiword counties on the chosen location", async () => {

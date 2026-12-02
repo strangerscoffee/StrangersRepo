@@ -155,6 +155,101 @@ function approval({ id, version, token }) {
   return { confirmed: true, orders: [{ id, version, token }] };
 }
 
+for (const [device, sample, options] of [
+  ["phone", remaining, { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
+  ["desktop", remaining, { viewport: { width: 1440, height: 900 } }],
+  ["desktop", collected, { viewport: { width: 1440, height: 900 } }],
+]) {
+  test(`Admin ${device} order inspector confirms ${sample.name} beside tracking and retains every parcel number`, async t => {
+    const { origin, db, admin, outbound } = await fixture(t, { publicTracking: false });
+    const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+    t.after(() => browser.close());
+    const page = await openPage(t, browser, origin, admin, "/admin#wholesale/orders", options);
+    const orderButton = page.locator(`[data-act="wh-order"][data-id="${sample.id}"]`);
+    const inspector = page.locator(options.isMobile ? "#sheet .w-order-sheet" : "#wOrderPreview");
+    const journey = inspector.locator(options.isMobile ? "#wAdminJourney" : "#wAdminPreviewJourney");
+    await orderButton.click();
+    const multiBox = sample.tracking.length > 1;
+    const tracking = journey.getByRole("button", { name: multiBox ? "View boxes" : "View tracking", exact: true });
+    const manual = journey.getByRole("button", { name: "Manual dispatch", exact: true });
+    await manual.click({ trial: true });
+    if (options.isMobile) await journey.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+    else await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+    const [first, second] = await Promise.all([tracking.boundingBox(), manual.boundingBox()]);
+    const screenshotName = multiBox ? device + "-boxes" : device;
+    if (process.env.SHOT_DIR) {
+      await page.screenshot({ path: `${process.env.SHOT_DIR}/admin-manual-${screenshotName}.png`, animations: "disabled" });
+    }
+    const review = page.locator("#wManualHandover");
+    const confirm = review.getByRole("button", { name: "Confirm dispatch" });
+    const verifyReview = async () => {
+      await manual.click();
+      for (const number of sample.tracking) {
+        const link = review.getByRole("link", { name: number, exact: true });
+        assert.equal(await link.getAttribute("href"), "https://www.royalmail.com/track-your-item#/tracking-results/" + number);
+      }
+      assert.equal(await confirm.isDisabled(), true);
+    };
+
+    await verifyReview();
+    if (process.env.SHOT_DIR) {
+      await page.screenshot({ path: `${process.env.SHOT_DIR}/admin-manual-confirmation-${screenshotName}.png`, animations: "disabled" });
+    }
+    await review.getByRole("button", { name: "Cancel" }).click();
+    await review.waitFor({ state: "hidden" });
+    assert.deepEqual(await progress(db, sample.id), { status: "Ready", version: 1 });
+    await verifyReview();
+    await review.getByRole("checkbox", { name: /handed to the driver/i }).check();
+    const endpoint = `/api/admin/wholesale/orders/${sample.id}/handover`;
+    const finished = page.waitForResponse(response => new URL(response.url()).pathname === endpoint && response.request().method() === "POST");
+    await confirm.click();
+    assert.deepEqual((await (await finished).json()).results, [{ id: sample.id, ok: true }]);
+    await review.waitFor({ state: "hidden" });
+    const saved = JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(sample.id).first("data"));
+    assert.equal(saved.status, "Dispatched");
+    assert.deepEqual(saved.trackingNumbers, sample.tracking);
+
+    await page.reload();
+    if (!options.isMobile) await page.locator('[data-act="wh-status"][data-id="Dispatched"]').click();
+    await orderButton.click();
+    for (const number of sample.tracking) {
+      const link = inspector.locator(".w-dispatch-reference").getByRole("link", { name: number, exact: true });
+      assert.equal(await link.getAttribute("href"), "https://www.royalmail.com/track-your-item#/tracking-results/" + number);
+    }
+    await journey.locator("[data-delivery-track]").waitFor();
+    assert.equal(await manual.isHidden(), true);
+    assert.ok(first && second && Math.abs(first.y - second.y) <= 1 && first.x + first.width <= second.x + 1,
+      `Manual dispatch sits beside tracking at ${device} width: ${JSON.stringify({tracking:first, manual:second})}`);
+    assert.ok(second.x + second.width <= options.viewport.width + 1);
+    assert.deepEqual(outbound, []);
+  });
+}
+
+test("Admin order inspector rejects a changed booking and hides Manual dispatch for an undownloaded label", async t => {
+  const { origin, db, admin, outbound } = await fixture(t, { publicTracking: false });
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const page = await openPage(t, browser, origin, admin, "/admin#wholesale/orders", { viewport: { width: 1440, height: 900 } });
+  const select = page.locator(`[data-act="wh-order"][data-id="${remaining.id}"]`);
+  const journey = page.locator("#wOrderPreview #wAdminPreviewJourney");
+  const manual = journey.getByRole("button", { name: "Manual dispatch" });
+  await select.click();
+  await manual.click();
+  const review = page.locator("#wManualHandover");
+  await review.getByRole("link", { name: remaining.tracking[0] }).waitFor();
+  await db.prepare("UPDATE wholesale_royal_mail_shipments SET operation=?,label_downloaded_at=NULL WHERE order_id=?")
+    .bind("replacement-label", remaining.id).run();
+  await review.getByRole("checkbox").check();
+  await review.getByRole("button", { name: "Confirm dispatch" }).click();
+  await review.getByRole("alert").filter({ hasText: /reload|download|changed|confirm/i }).waitFor();
+  assert.deepEqual(await progress(db, remaining.id), { status: "Ready", version: 1 });
+  await page.reload();
+  await select.click();
+  await journey.getByRole("button", { name: "Open label" }).waitFor();
+  assert.equal(await manual.isHidden(), true);
+  assert.deepEqual(outbound, []);
+});
+
 test("per-order manual dispatch stores every booked tracking number for reloaded staff orders and history", async t => {
   const { db, ok, request, staff, admin, outbound } = await fixture(t, { publicTracking: false });
   const orders = "/api/staff-orders/orders";
@@ -365,3 +460,36 @@ for (const [device, options] of [
     assert.deepEqual(outbound, []);
   });
 }
+
+test("Staff Orders can review a downloaded label when the parcel was delivered without a first scan", async t => {
+  const { origin, db, admin, staff, ok, outbound } = await fixture(t);
+  const at = Date.now();
+  await db.prepare(`INSERT INTO wholesale_royal_mail_public_tracking
+    (shipment_id,booking_operation,provider_id,number,booking_connection,next_at,last_result,status,status_since_at,observed_at,checked_at)
+    SELECT order_id,operation,provider_id,tracking_number,booking_connection,0,'observed','delivered',?,?,?
+    FROM wholesale_royal_mail_shipments WHERE order_id=?`).bind(at,at,at,remaining.id).run();
+  const shipping = await (await ok(`/api/staff-orders/orders/${remaining.id}/shipping`, {cookie: staff})).json();
+  assert.equal(shipping.scanDispatch.parcels[0].issue, "delivery_review");
+
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  for (const [cookie, width, action] of [[staff, 390, "Report handover"], [admin, 1440, "Manual dispatch"]]) {
+    const mobile = width < 600;
+    const page = await openPage(t,browser,origin,cookie,"/orders", {viewport:{width,height:900},isMobile:mobile,hasTouch:mobile});
+    await page.locator(`[data-order-id="${remaining.id}"]`).click();
+    const journey = page.locator(mobile ? "#orderDialog[open] .delivery-journey" : "#packingDesk .delivery-journey");
+    await journey.getByText("Review dispatch", {exact:true}).waitFor();
+    assert.ok(await journey.getByRole("button", {name:"Done",exact:true}).isHidden());
+    const trigger = journey.getByRole("button", {name:action,exact:true});
+    await trigger.click();
+    const review = page.getByRole("dialog", {name:action,exact:true});
+    await review.getByText(remaining.tracking[0], {exact:true}).waitFor();
+    await review.getByRole("checkbox").check();
+    await review.getByRole("button", {name:mobile ? "Send to Admin" : "Confirm dispatch"}).click();
+    await review.waitFor({state:"hidden"});
+    assert.equal((await progress(db,remaining.id)).status, mobile ? "Ready" : "Dispatched");
+  }
+  const {order} = await (await ok(`/api/staff-orders/orders/${remaining.id}`, {cookie:staff})).json();
+  assert.deepEqual(order.trackingNumbers, remaining.tracking);
+  assert.deepEqual(outbound, []);
+});

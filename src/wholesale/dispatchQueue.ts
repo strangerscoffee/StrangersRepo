@@ -19,7 +19,7 @@ const labels = {
 type Stage = keyof typeof labels;
 type Role = "staff" | "admin";
 type Action = "shipping" | "order" | "account" | "settings";
-type Next = { stage: Stage; action: Action; actionLabel: string; reason: string };
+type Next = { stage: Stage; action: Action; actionLabel: string; reason: string; manualDispatch?: true };
 type Candidate = {
   id: string; version: number; status: string; tracking_url: string | null; last_dispatch_scan: number | null; sort_day: string; reference: string; destination: string; block_code: string | null;
   state: string | null; requested_at: number | null; provider_id: number | null; review_required: number | null; label_downloaded_at: number | null;
@@ -137,6 +137,10 @@ function labelAction(row: Candidate, pieces: Piece[], booking: Booking, role: Ro
       reason:reopened ? "The order was reopened after dispatch. An admin can review its earlier scans." : pieces.some(piece => piece.ambiguous)
         ? "A Royal Mail reference is linked to more than one booking. Verify which label is on the parcel." : "The parcel’s booking or tracking details need review."};
   }
+  // The order-specific review revalidates the physical labels and order revision before dispatch.
+  const manual = row.status === "Ready" && received < total && pieces.every(piece =>
+    piece.labelDownloadedAt && globalThis.SCWholesalePreparation.royalMailTrackingNumber(piece.trackingNumber))
+    ? {manualDispatch:true as const} : {};
   const issues = pieces.map((piece,i) => piece.entry && piece.bookingConnection === booking.account &&
     (!priorScan || priorScan < (piece.entry.booking_start || 0))
     ? dispatchIssue(piece.entry, stages[i] === "received", booking.now)?.kind : null);
@@ -144,7 +148,7 @@ function labelAction(row: Candidate, pieces: Piece[], booking: Booking, role: Ro
     const boxes = issues.flatMap((value, i) => value === issue ? [i+1] : []);
     if (!boxes.length) continue;
     return { stage:"attention", action:"shipping", actionLabel:role === "admin" && issue === "delivery_review" ? "Review dispatch" : "View details",
-      reason:globalThis.SCWholesalePreparation.royalMailReviewText(issue, boxes, total) };
+      reason:globalThis.SCWholesalePreparation.royalMailReviewText(issue, boxes, total), ...(issue === "delivery_review" ? manual : {}) };
   }
   if (unprinted) {
     if (!booking.hasKey) return {stage:"attention",action:role === "admin" ? "settings" : "shipping",
@@ -152,11 +156,11 @@ function labelAction(row: Candidate, pieces: Piece[], booking: Booking, role: Ro
     return {stage:"print",action:"shipping",actionLabel:total === 1 ? "Open label" : "Open box labels",
       reason:total === 1 ? "The label is ready to download and print." : `${pieces.filter(piece => piece.labelDownloadedAt).length} of ${total} box labels downloaded.`};
   }
-  if (stages.includes("unavailable") || stages.includes("overdue")) return {stage:"attention",action:"shipping",
+  if (stages.includes("unavailable") || stages.includes("overdue")) return {...manual,stage:"attention",action:"shipping",
     actionLabel:role === "admin" ? "Review tracking" : "View details",
     reason:(received ? `Royal Mail has confirmed ${received} of ${total} boxes. ` : "") +
       (stages.includes("unavailable") ? "Automatic tracking is unavailable. An admin can check the parcel and tracking connection." : "The first Royal Mail scan is overdue. Check the parcel’s tracking.")};
-  return {stage:"tracking",action:"shipping",actionLabel:"View tracking",reason:received === total ?
+  return {...manual,stage:"tracking",action:"shipping",actionLabel:"View tracking",reason:received === total ?
     "Royal Mail has scanned every parcel. The order status is updating." : received ?
     `Royal Mail has scanned ${received} of ${total} boxes. Dispatch updates after every box is scanned.` :
     "Royal Mail’s first physical scan confirms dispatch automatically."};

@@ -13,7 +13,7 @@
   };
   const dates = new Intl.DateTimeFormat('en-GB', {weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
 
-  function mount(host, { load, onAction, initialStage = 'all' }) {
+  function mount(host, { load, onAction, onManualDispatch, initialStage = 'all' }) {
     const { el } = window.SC;
     let stage = initialStage === 'handover' ? 'tracking' : stages.has(initialStage) ? initialStage : 'all';
     let generation = 0, active = true, loading = false, opening = false;
@@ -81,12 +81,12 @@
       }, 60000);
     }
 
-    async function openRow(row, button) {
+    async function openRow(row, button, handle = onAction) {
       if (opening || loading || !active) return;
       opening = true;
       button.setAttribute('aria-busy', 'true');
       try {
-        await onAction(row);
+        await handle(row, button);
       } catch (error) {
         if (active) showMessage(error?.message || 'Could not open this parcel.', true);
       } finally {
@@ -97,6 +97,7 @@
 
     function renderRows() {
       const focused = list.contains(document.activeElement) && document.activeElement.closest('[data-queue-order]')?.dataset.queueOrder;
+      const focusedManual = document.activeElement?.hasAttribute('data-queue-manual');
       const elements = rows.map((row, index) => {
         const title = row.business || row.reference || row.id;
         const details = [];
@@ -113,12 +114,18 @@
         const state = el('div', {class:'dq-state'},
           el('span', {class:'dq-badge'}, row.stageLabel || stages.get(row.stage)),
           row.reason ? el('p', {}, row.reason) : null);
-        return el('li', {class:'dq-row','data-queue-order':row.id,'data-stage':row.stage}, summary, state, action);
+        let actions = action;
+        if (row.manualDispatch && onManualDispatch) {
+          const manual = el('button', {type:'button',class:'btn soft dq-action','data-queue-manual':'','aria-describedby':titleId,
+            onclick:() => openRow(row, manual, onManualDispatch)}, 'Manual dispatch');
+          actions = el('div', {class:'dq-actions'}, action, manual);
+        }
+        return el('li', {class:'dq-row','data-queue-order':row.id,'data-stage':row.stage}, summary, state, actions);
       });
       list.replaceChildren(...elements);
       if (focused) {
         const restored = elements.find(item => item.dataset.queueOrder === focused);
-        (restored?.querySelector('button') || reload).focus({preventScroll:true});
+        (restored?.querySelector(focusedManual ? '[data-queue-manual]' : 'button') || restored?.querySelector('button') || reload).focus({preventScroll:true});
       }
     }
 

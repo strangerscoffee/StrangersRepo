@@ -6,7 +6,7 @@ import { ApiError, type Env, invalid, json, readJson } from "../http";
 import { royalMailTrackingNumber } from "../royalMail";
 import { shippingAccessGuard } from "../royalMailBoxes";
 import { ambiguousRoyalMailBooking } from "../royalMailScanState";
-import { resolveWholesaleHandover, shippingFingerprint } from "../wholesaleRoyalMail";
+import { resolveWholesaleHandover } from "../wholesaleRoyalMail";
 import { decode, get, object, type Row } from "../wholesaleStore";
 import { DISPATCH_QUEUE_KEY, LEGACY_DISPATCH_QUEUE_ORDERS } from "./dispatchQueueCandidates";
 
@@ -108,8 +108,6 @@ async function resolveCollection(env: Env, order: Order) {
   const token = Array.from(digest, byte => byte.toString(16).padStart(2, "0")).join("");
   const shipment: Shipment = {
     ...resolved,
-    ...(!resolved.deliveryParcels && physical[0].shipping_fingerprint === null
-      ? { legacyFingerprint: await shippingFingerprint(order) } : {}),
     guard: {
       sql: resolved.guard.sql + ` AND (SELECT revision FROM wholesale_royal_mail_box_plans WHERE order_id=?) IS ?
         AND ${unchangedLabels("?")}`,

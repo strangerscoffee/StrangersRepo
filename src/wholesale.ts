@@ -144,10 +144,14 @@ export function visibleOrder(order: Order & Versioned, admin = false) {
     ...(skipped ? { skipped: { customer: !!skipped.customer, at: skipped.at } } : {}), trackingUrl: order.trackingUrl || "",
   };
 }
-function trackingUrl(value: unknown): string {
+function trackingUrl(value: unknown, allowRoyalMailNumber = false): string {
   if (typeof value !== "string" || /[\u0000-\u001f\u007f]/.test(value) || /%(?:0[0-9a-f]|1[0-9a-f]|7f)/i.test(value)) throw invalid("Use a tracking link without control characters.");
   const link = value.trim();
   if (!link) return "";
+  if (allowRoyalMailNumber) {
+    const canonical = globalThis.SCWholesalePreparation.royalMailTrackingUrl(link);
+    if (canonical) return canonical;
+  }
   if (link.length > 2000 || !/^https?:\/\//i.test(link)) throw invalid("Use a full http or https tracking link, up to 2,000 characters.");
   let url: URL;
   try { url = new URL(link); } catch { throw invalid("Check the tracking link."); }
@@ -503,7 +507,7 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   if (collection && (!manualHandover || id !== collection.selection.id || expected !== collection.selection.version || order.skipped)) {
     throw new ApiError(409, "royal_mail_handover_review", "Reload and check the order before confirming collection.");
   }
-  const suppliedTracking = body.trackingUrl === undefined ? order.trackingUrl || "" : trackingUrl(body.trackingUrl);
+  const suppliedTracking = body.trackingUrl === undefined ? order.trackingUrl || "" : trackingUrl(body.trackingUrl, manualHandover);
   const handover = collection?.shipment ?? (carrierScan ? await resolveScannedHandover(env, order) : body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false &&
     customerId && isPostalDelivery(order.delivery) ? await resolveWholesaleHandover(env, order, suppliedTracking, staffHandover, body.queueHandover === true, false, manualHandover) : null);
   const guard = handover?.guard;
@@ -527,6 +531,9 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   if (data.status !== "Dispatched") delete data.trackingNumbers;
   else if (handover || suppliedTracking !== (order.trackingUrl || "")) {
     const numbers = orderTrackingNumbers({ trackingNumbers: handover?.deliveryParcels?.map(parcel => parcel.trackingNumber), trackingUrl: data.trackingUrl });
+    if (manualHandover && numbers.length !== (handover?.deliveryParcels?.length || 1)) {
+      throw invalid("Confirm a valid Royal Mail tracking number for every parcel before manual dispatch.");
+    }
     if (numbers.length) data.trackingNumbers = numbers;
     else delete data.trackingNumbers;
   }
@@ -621,6 +628,8 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   }
   if (route === "dispatch-queue") return dispatchQueue(req, env, "admin");
   if (route === "handover") return handleOrderCollection(req, env, user, links, ctx);
+  const orderHandover = /^orders\/(WS-[A-F0-9]{32})\/handover$/.exec(route);
+  if (orderHandover) return handleOrderCollection(req, env, user, links, ctx, orderHandover[1]);
   if (route === "royal-mail/reconciliation") return handleTrackingReconciliation(req, env, user);
   if (route === "royal-mail/attention") return listDeliveryAttention(req, env);
   if (route === "royal-mail/tracked-parcels") return listTrackedParcels(req, env);

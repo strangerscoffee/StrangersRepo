@@ -136,7 +136,8 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         dispatchQueue = window.SCDispatchQueue.mount(queueHost, {
           initialStage: dispatchStage,
           load: params => api("GET", "/api/admin/wholesale/dispatch-queue?" + params),
-          onAction: openDispatchTask,
+          onAction: entry => openDispatchTask(entry),
+          onManualDispatch: (entry, opener) => openDispatchTask(entry, opener),
         });
       }
     }
@@ -244,8 +245,11 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   }
   function dispatchReferences(row) {
     if (row.status !== "Dispatched" || !Array.isArray(row.trackingNumbers)) return "";
-    return row.trackingNumbers.map((number, index) => html`<div class="kv w-dispatch-reference">
-      <span>${row.trackingNumbers.length === 1 ? "Royal Mail tracking number" : `Box ${index + 1} tracking number`}</span>
+    return trackingReferences(row.trackingNumbers);
+  }
+  function trackingReferences(numbers) {
+    return numbers.map((number, index) => html`<div class="kv w-dispatch-reference">
+      <span>${numbers.length === 1 ? "Royal Mail tracking number" : `Box ${index + 1} tracking number`}</span>
       <a class="link num" href="${preparation.royalMailTrackingUrl(number)}" target="_blank" rel="noopener noreferrer">${number}</a>
     </div>`);
   }
@@ -548,7 +552,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     }, "Back to labels", entry.isConsignment ? "all" : entry.boxNumber);
   }
 
-  async function openDispatchTask(entry) {
+  async function openDispatchTask(entry, manualOpener) {
     if (entry.action === "settings") return onShippingViewChange("settings");
     const host = dispatchHost, session = packingSession;
     const back = () => returnToDispatchQueue(entry.id);
@@ -565,6 +569,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       toast("This order has changed. Review its latest queue action.");
       return;
     }
+    if (manualOpener && entry.manualDispatch && order.status === "Ready") return reviewManualDispatch(order, back, manualOpener);
     if (entry.action === "order" && ["New", "Preparing"].includes(order.status)) {
       openPackingSheet(order, back, "Back to dispatch queue");
       return;
@@ -1223,13 +1228,15 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const step = deliveryStep(row, shipping);
     const packingStage = ["New", "Preparing"].includes(row.status);
     const done = row.status === "Ready" && shipping?.orderVersion === row.version && preparation.canFinishParcelPreparation(shipping);
+    const manual = row.status === "Ready" && canShipRoyalMail(row) && shipping?.orderVersion === row.version && preparation.canReviewManualHandover(shipping);
     const scanState = shipping?.scanDispatch?.state;
     const needsReview = shipping?.scanDispatch?.parcels?.some(parcel => parcel.issue) || ["unavailable", "review", "overdue"].includes(scanState) || (!scanState && (shipping?.shipment?.problem || shipping?.shipment?.reviewRequired));
     const mark = needsReview ? "warn" : scanState === "dispatched" || row.status === "Dispatched" ? "ok" : done ? "clock" : packingStage ? "coffee" : "doc";
     return html`<div class="w-journey-heading"><span class="w-journey-icon w-journey-icon-${mark}">${svg(mark)}</span><span>Delivery journey</span></div>
       <div data-delivery-track></div><div class="w-journey-instruction"><h3>${step.title}</h3><p>${step.detail}</p></div>
-      <div class="w-journey-actions">${done ? html`<button class="btn" type="button" title="Return to parcels to prepare" ${desktop ? html`data-act="wh-parcel-done"` : html`data-sheet="parcel-done"`}>Done</button>` : ""}
-        <button class="btn${done ? " soft" : ""}" type="button" ${desktop ? html`data-act="${packingStage ? "wh-pack" : "wh-preview-shipment"}" data-id="${row.id}"` : html`data-sheet="${packingStage ? "pack-order" : "royal-mail"}"`}>${step.action}${svg("chev")}</button></div>`;
+      <div class="w-journey-actions${manual ? " has-manual" : ""}">${done ? html`<button class="btn" type="button" title="Return to parcels to prepare" ${desktop ? html`data-act="wh-parcel-done"` : html`data-sheet="parcel-done"`}>Done</button>` : ""}
+        <button class="btn${done ? " soft" : ""}" type="button" ${desktop ? html`data-act="${packingStage ? "wh-pack" : "wh-preview-shipment"}" data-id="${row.id}"` : html`data-sheet="${packingStage ? "pack-order" : "royal-mail"}"`}>${manual && !shipping.multiBox ? "View tracking" : step.action}${svg("chev")}</button>
+        ${manual ? html`<button class="btn soft" type="button" ${desktop ? html`data-act="wh-manual-handover" data-id="${row.id}"` : html`data-sheet="manual-handover"`}>Manual dispatch</button>` : ""}</div>`;
   }
   async function hydrateJourney(row, host = $("#wAdminJourney")) {
     if (!host || !row) return;
@@ -1291,6 +1298,71 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   // instead of accepting one tracking link for the whole order.
   // `local`: "Local delivery (no tracking)" (the owner's request, 30 Nov 2026), for our own or a local courier's
   // delivery with no tracking link: nothing to enter, the shipped email goes without a link and invoicing follows.
+  async function reviewManualDispatch(row, back, opener) {
+    if (row?.status !== "Ready" || !canShipRoyalMail(row)) return;
+    const session = packingSession, path = `/api/admin/wholesale/orders/${encodeURIComponent(row.id)}/handover`;
+    let selection, saving = false;
+    const current = () => form.isConnected && session === packingSession && isActive();
+    const leave = async dispatched => {
+      if (!current()) return;
+      closeSheet();
+      if (dispatched) { await reload(); toast("Dispatched. Tracking saved to the wholesale order."); }
+      if (session === packingSession && isActive() && $("#scrim").hidden) await back(dispatched);
+    };
+    openSheet(html`<form class="w-sheet w-editor" id="wManualHandover">${editorHead("Manual dispatch")}
+      <div class="w-editor-body"><h3>${row.business || row.createdName}</h3><p class="w-id">${row.id}</p>
+      <div class="w-order-section" data-handover-details><p class="hint" role="status">Checking parcel tracking numbers…</p></div></div>
+      <footer class="w-editor-footer"><p class="err" role="alert"></p><div class="row w-actions"><button type="button" class="btn soft" data-sheet="handover-cancel">Cancel</button>
+      <fieldset disabled class="w-delete-confirm-controls"><button type="submit" class="btn">Confirm dispatch</button></fieldset></div></footer></form>`, async action => {
+      if (saving || !current()) return;
+      if (action === "handover-cancel") { await leave(false); return; }
+      if (action !== "submit" || !selection || !form.querySelector("input")?.checked) return;
+      saving = true; controls.disabled = true; cancel.disabled = true;
+      try {
+        const reply = await api("POST", path, {confirmed:true, orders:[selection]});
+        if (!current()) return;
+        const result = reply.results?.[0];
+        if (reply.results?.length !== 1 || result?.id !== row.id || result.ok !== true) throw new Error(result?.message || "Dispatch could not be confirmed.");
+      } catch (error) {
+        if (current()) {
+          selection = null; saving = false; cancel.disabled = false;
+          form.querySelector("input").disabled = true;
+          form.querySelector(".err").textContent = error.message + " Reopen the order to check its latest parcel details.";
+        }
+        return;
+      }
+      await leave(true);
+    }, opener);
+    const form = $("#wManualHandover"), controls = form.querySelector("fieldset"), cancel = form.querySelector("[data-sheet=handover-cancel]");
+    const details = form.querySelector("[data-handover-details]");
+    const scrim = $("#scrim"), controller = new AbortController();
+    const observer = new MutationObserver(() => { if (!form.isConnected) { controller.abort(); observer.disconnect(); } });
+    observer.observe($("#sheet"), {childList:true});
+    const dismiss = event => {
+      if (!current() || (event.type === "keydown" ? event.key !== "Escape" : event.target !== scrim)) return;
+      event.preventDefault(); event.stopImmediatePropagation();
+      if (!saving) cancel.click();
+    };
+    document.addEventListener("keydown", dismiss, {capture:true, signal:controller.signal});
+    scrim.addEventListener("click", dismiss, {capture:true, signal:controller.signal});
+    try {
+      const {order, action} = await api("GET", path, undefined, controller.signal);
+      if (!current()) return;
+      const numbers = Array.isArray(order?.parcels) ? order.parcels.map(parcel => preparation.royalMailTrackingNumber(parcel?.number)) : [];
+      if (action !== "dispatch" || order?.id !== row.id || order.version !== row.version || typeof order.token !== "string" || !order.token ||
+          !numbers.length || numbers.some(number => !number) || new Set(numbers).size !== numbers.length) {
+        throw new Error("The parcel details changed. Reopen the order to check its tracking numbers.");
+      }
+      selection = {id:order.id, version:order.version, token:order.token};
+      put(details, html`${trackingReferences(numbers)}
+        <label class="w-shipping-confirm"><input type="checkbox">${numbers.length === 1 ? "I confirm the parcel was handed to the driver." : "I confirm every listed parcel was handed to the driver."}</label>
+        <p class="hint">Confirming dispatch saves ${numbers.length === 1 ? "the tracking number" : "these tracking numbers"} to the wholesale order.</p>`);
+      const check = details.querySelector("input");
+      check.addEventListener("change", () => { controls.disabled = saving || !selection || !check.checked; });
+    } catch (error) {
+      if (current()) { details.replaceChildren(); form.querySelector(".err").textContent = error.message; }
+    }
+  }
   function dispatchOrder(row, restoredTracking, returnToShipping = null, otherCourier = false, manual = false, local = false) {
     const collection = row.delivery === "Roastery collection", session = packingSession;
     const manualBoxes = manual === "boxes";
@@ -1308,7 +1380,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       ${collection ? html`<p class="hint">Confirm once the customer has collected their order.</p>` : bikeOrder(row) ? html`<p class="hint">Confirm when the bike courier collects the ${row.bikeParcel?.boxes === 1 ? "box" : "boxes"} from the Roastery.</p>${bikeParcelSummary(row)}` : local ? html`<p class="hint">Confirm once the order has been delivered or has left with the driver. There’s no tracking link: the customer’s shipped email goes without one.</p>` : manualBoxes ? html`
         <p class="hint">Confirm after every box has left the Roastery. The customer’s dispatch email uses the tracking links saved for each box.</p>
         <label class="w-shipping-confirm"><input type="checkbox" id="wManualConfirm"> I’ve checked every box has left the Roastery</label>` : html`
-        ${field(otherCourier ? "Courier tracking link" : "Tracking link (optional)",html`<input id="wDispatchTracking" type="url" maxlength="2000" inputmode="url" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="https://" value="${restoredTracking ?? row.trackingUrl ?? ""}" ${otherCourier ? raw("required") : ""}>`)}
+        ${field(otherCourier ? "Courier tracking link" : manual ? "Royal Mail tracking number or link" : "Tracking link (optional)",html`<input id="wDispatchTracking" type="${manual ? "text" : "url"}" maxlength="2000" inputmode="${manual ? "text" : "url"}" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="${manual ? "Tracking number or Royal Mail link" : "https://"}" value="${restoredTracking ?? row.trackingUrl ?? ""}" ${otherCourier ? raw("required") : ""}>`)}
         <p class="hint">${otherCourier ? "Enter the other courier’s tracking link after it collects the parcel." : manual ? "Use this only when the parcel has left the Roastery and Royal Mail’s scan can’t confirm it. The tracking link goes in the customer’s email." : "Confirm when this delivery leaves the roastery."}</p>
         ${manual ? html`<label class="w-shipping-confirm"><input type="checkbox" id="wManualConfirm"> I’ve checked this parcel has left the Roastery</label>` : ""}`}
       <p class="hint">The customer will be notified where order emails are enabled.</p></div>
@@ -1329,10 +1401,17 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         return;
       }
       if (action !== "submit" || form.querySelector("#wDispatchConfirmControls").disabled || quickBusy.has(row.id)) return;
-      const tracking = local || manualBoxes ? "" : form.querySelector("#wDispatchTracking")?.value.trim() || "";
+      let tracking = local || manualBoxes ? "" : form.querySelector("#wDispatchTracking")?.value.trim() || "";
       if (manual && !form.querySelector("#wManualConfirm")?.checked) {
         form.querySelector("#wErr").textContent = manualBoxes ? "Tick to confirm every box has left the Roastery." : "Tick to confirm the parcel has left the Roastery.";
         form.querySelector("#wManualConfirm")?.focus(); return;
+      }
+      if (manual && !manualBoxes) {
+        tracking = preparation.royalMailTrackingUrl(tracking) || preparation.royalMailTrackingUrl(preparation.numberFromRoyalMailLink(tracking));
+        if (!tracking) {
+          form.querySelector("#wErr").textContent = "Enter a valid Royal Mail tracking number or tracking link.";
+          form.querySelector("#wDispatchTracking").focus(); return;
+        }
       }
       if (!validTrackingUrl(tracking) || otherCourier && (!tracking || preparation.isRoyalMailTrackingHost(new URL(tracking).hostname))) {
         form.querySelector("#wErr").textContent = otherCourier ? "Enter the tracking link provided by the other courier." : "Use a full HTTP or HTTPS tracking link without a username or password.";
@@ -1653,6 +1732,22 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       const form = element.closest("form");
       if (action === "parcel-done" && !form.dataset.whBusy) {
         await finishParcelPreparation(hasOrderEdits(row, draftOf(form, row)), element);
+        return;
+      }
+      if (action === "manual-handover" && !form.dataset.whBusy) {
+        const draft = draftOf(form, row);
+        const hasDraft = hasOrderEdits(row, draft);
+        await reviewManualDispatch(row, async dispatched => {
+          if (!dispatched) { editOrder(row.id, draft, row); return; }
+          if (hasDraft) {
+            const latest = (await api("GET", "/api/admin/wholesale/orders?q=" + encodeURIComponent(row.id))).orders?.find(order => order.id === row.id);
+            if (latest && isActive() && $("#scrim").hidden) {
+              delete draft.status;
+              if (draft.trackingUrl === (row.trackingUrl || "")) delete draft.trackingUrl;
+              editOrder(row.id, draft, latest);
+            }
+          }
+        }, element);
         return;
       }
       if (action === "royal-mail") {
@@ -2213,6 +2308,10 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         return;
       }
       if (name === "wh-parcel-done") { await finishParcelPreparation(); return; }
+      if (name === "wh-manual-handover") {
+        if (previewOrder === id) await reviewManualDispatch(packingRow(id), () => focusOrderList(id), el);
+        return;
+      }
       if (name === "wh-preview-shipment") {
         const row = packingRow(id);
         if (row) await royalMailShipping(row, (latest, tracking) => editOrder(id, tracking ? { trackingUrl: tracking } : null, latest));

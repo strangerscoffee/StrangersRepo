@@ -1,15 +1,17 @@
 // Parcel estimates are shared with the classic scripts on the Admin and Staff packing desks.
 export {};
+type RoyalMailPreparation = {
+  scanDispatch?: { state: string; total: number; parcels?: readonly { issue?: string | null }[] };
+  planChanged?: boolean;
+  eligibility?: { eligible: boolean } | null;
+  multiBox?: boolean;
+  readyForHandover?: boolean;
+  shipment?: { labelDownloadedAt?: number | null; state?: string; orderId?: number | null; trackingNumber?: string | null; reviewRequired?: boolean; orderChanged?: boolean } | null;
+};
 declare global {
   var SCWholesalePreparation: Readonly<{
-    canFinishParcelPreparation(shipping: {
-      scanDispatch?: { state: string; total: number };
-      planChanged?: boolean;
-      eligibility?: { eligible: boolean } | null;
-      multiBox?: boolean;
-      readyForHandover?: boolean;
-      shipment?: { labelDownloadedAt?: number | null; state?: string; reviewRequired?: boolean; orderChanged?: boolean } | null;
-    } | null): boolean;
+    canFinishParcelPreparation(shipping: RoyalMailPreparation | null | undefined): boolean;
+    canReviewManualHandover(shipping: RoyalMailPreparation | null | undefined): boolean;
     canManuallyDispatchBoxes(shipping: { scanDispatch?: { state: string }; planChanged?: boolean; readyForHandover?: boolean } | null): boolean;
     royalMailDeliveredLabel(progress?: { delivered: number; total: number } | null): string;
     royalMailReviewText(issue: "returned" | "exception" | "delivery_review", boxes: number[], total: number): string;

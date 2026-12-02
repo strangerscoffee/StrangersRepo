@@ -205,8 +205,32 @@ test("Staff and Admin share the destination and queue as an uncertain purchase i
   await admin.getByRole("heading", {name: "Billing account"}).waitFor();
   assert.match(await adminSheet.innerText(), /Dove Street Café/);
   await adminSheet.getByRole("button", {name: "Back", exact: true}).click();
-  await rowAt(admin, "attention");
-  assert.equal(record.purchases.length, 1, "no action during recovery or tracking review purchases a second label");
+  assert.equal(await (await rowAt(admin, "attention")).getByRole("button", {name:"Manual dispatch"}).count(), 0);
+  await db.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.status','Active'), version=version+1 WHERE kind='customer' AND id=?").bind(customerId).run();
+  await admin.reload();
+  const ready = await rowAt(admin, "tracking");
+  const manual = ready.getByRole("button", {name:"Manual dispatch", exact:true});
+  await manual.click();
+  await adminSheet.getByText(tracking, {exact:true}).waitFor();
+  await adminSheet.getByRole("button", {name:"Cancel", exact:true}).click();
+  await manual.waitFor();
+
+  const adminPhone = await open("/orders#dispatch", adminCookie, {viewport:{width:390,height:844}, isMobile:true, hasTouch:true});
+  const phoneRow = await rowAt(adminPhone, "tracking");
+  const openTracking = phoneRow.getByRole("button", {name:"View tracking",exact:true});
+  const handover = phoneRow.getByRole("button", {name:"Manual dispatch",exact:true});
+  const [left, right] = await Promise.all([openTracking.boundingBox(),handover.boundingBox()]);
+  assert.ok(left && right && Math.abs(left.y-right.y)<1 && left.x+left.width<right.x);
+  await handover.click();
+  const review = adminPhone.getByRole("dialog", {name:"Manual dispatch",exact:true});
+  await review.getByText(tracking, {exact:true}).waitFor();
+  await review.getByRole("checkbox").check();
+  await review.getByRole("button", {name:"Confirm dispatch",exact:true}).click();
+  await review.waitFor({state:"hidden"});
+  const saved = await (await api("/api/staff-orders/orders/"+id)).json();
+  assert.equal(saved.order.status, "Dispatched");
+  assert.deepEqual(saved.order.trackingNumbers, [tracking]);
+  assert.equal(record.purchases.length, 1, "manual dispatch reuses the downloaded label");
 });
 
 test("Admin books a previously blocked pre-postage order directly on a small phone", async t => {

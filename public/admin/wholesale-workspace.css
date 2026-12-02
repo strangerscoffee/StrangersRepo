@@ -220,6 +220,9 @@
 .w-journey-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .w-journey-actions .btn { min-height: 44px; gap: 8px; }
 .w-journey-actions .btn .i { width: 15px; height: 15px; }
+.w-journey-actions.has-manual { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.w-journey-actions.has-manual .btn { min-width: 0; white-space: normal; height: 100%; line-height: 1.25; }
+.w-journey-actions.has-manual .btn:first-child:nth-last-child(3) { grid-column: 1 / -1; }
 .w-order-sheet .w-editor-footer[hidden], .w-order-editor-actions:empty { display: none; }
 .w-pack-sheet #wPackSheet { display: grid; gap: 14px; }
 .w-editor-head > .w-pack-back { width: auto; gap: 4px; padding-inline: 12px; }

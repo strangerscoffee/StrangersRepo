@@ -635,8 +635,8 @@
   done.hidden=!prepared;
   done.onclick=prepared?finishParcelPreparation:null;
   const manual=card.querySelector('[data-manual-handover]');
-  const downloaded=result?.multiBox?result.readyForHandover:result?.shipment?.labelDownloadedAt;
-  manual.hidden=!(prepared&&downloaded&&['awaiting','overdue','unavailable','partial'].includes(result.scanDispatch?.state));
+  manual.hidden=!(row.status==='Ready'&&result?.orderVersion===row.version&&findOrder(row.id)?.version===row.version&&
+   SCWholesalePreparation.canReviewManualHandover(result));
   action.classList.toggle('soft',prepared);
   if(selected===row.id&&$('orderDetail').contains(card))setOrderBackLabel();
   if(packing)drawDeliverySteps(card.querySelector('[data-delivery-steps]'),row,result);
@@ -1486,7 +1486,7 @@
   const generation=dispatchGeneration,owner=orderingIdentity;
   return ()=>started&&view==='dispatch'&&dispatchMode===mode&&generation===dispatchGeneration&&owner===orderingIdentity;
  }
- async function openQueueParcel(item){
+ async function openQueueParcel(item, manual = false){
   const owner=orderingIdentity,request=++queueAction;
   const current=()=>request===queueAction&&owner===orderingIdentity&&started&&view==='dispatch'&&dispatchMode==='single'&&!document.documentElement.hasAttribute('data-orders-locked');
   if(!current())return;
@@ -1509,7 +1509,8 @@
    void dispatchQueue.refresh();
    return;
   }
-  if(item.action==='order')await continueDelivery(row);
+  if(manual)await reviewHandover(row);
+  else if(item.action==='order')await continueDelivery(row);
   else openShipping(row.id);
  }
  function revealWorkspace(){
@@ -1547,7 +1548,8 @@
      throw error;
     }
    },
-   onAction:openQueueParcel,
+   onAction:item=>openQueueParcel(item),
+   onManualDispatch:staffAccount?.user.role==='admin'?item=>openQueueParcel(item,true):null,
   });
   return first;
  }
