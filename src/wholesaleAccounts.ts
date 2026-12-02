@@ -22,6 +22,8 @@ export interface Customer {
   noInvoice?: boolean;
   // Admin-only: delivery is always free for this business.
   freeDelivery?: boolean;
+  /** Route new deliveries for this business to the local bike courier. */
+  localBikeDelivery?: boolean;
   /** Admin-only: the Royal Mail service for this business's labels instead of the usual one (src/royalMailServices.ts). */
   royalMailService?: string;
   /** Admin-only: new orders go on this business's tab automatically (src/wholesaleTabs.ts). Never in publicCustomer. */
@@ -66,7 +68,7 @@ export async function wholesaleCustomer(env: Env, id: string): Promise<CustomerR
 }
 export function publicCustomer(row: CustomerRecord) {
   const { locations, defaultLocationId } = locationDefaults(row);
-  return { id: row.id, version: row.version, updatedAt: row.updatedAt, business: row.business, contact: row.contact, email: row.email, accountsEmail: row.accountsEmail || "", phone: row.phone || "", address: row.address || "", postcode: row.postcode || "", deliveryNotes: row.deliveryNotes || "", status: row.status, paymentTerms: paymentTermsFor(row), locations, defaultLocationId };
+  return { id: row.id, version: row.version, updatedAt: row.updatedAt, business: row.business, contact: row.contact, email: row.email, accountsEmail: row.accountsEmail || "", phone: row.phone || "", address: row.address || "", postcode: row.postcode || "", deliveryNotes: row.deliveryNotes || "", status: row.status, ...(row.localBikeDelivery ? { localBikeDelivery: true } : {}), paymentTerms: paymentTermsFor(row), locations, defaultLocationId };
 }
 export const WHOLESALE_SESSION_SQL = `FROM wholesale_sessions s JOIN wholesale_accounts a ON a.id = s.account_id
   WHERE s.hash = ? AND s.expires_at > ${SQL_NOW_MS} AND s.session_ver = a.session_ver AND a.active = 1 AND a.must_change = 0 AND a.approval_status = 'approved'`;

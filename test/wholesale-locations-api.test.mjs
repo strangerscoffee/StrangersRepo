@@ -172,3 +172,77 @@ test("the main location is called after the business, follows a rename, and keep
   assert.equal(B.customer.locations[0].name, "Head office");
 });
 
+
+test("local bike delivery follows the customer preference at placement and on future standing runs", async () => {
+  const account = await register("bike.courier");
+  const customerId = account.customer.id;
+  const method = "Local bike delivery";
+  const place = async (delivery = "Delivery") => {
+    const payload = orderPayload({ delivery, customerVersion: account.customer.version });
+    return call("POST", "/api/wholesale/orders", payload, account.cookie);
+  };
+  const setStatus = async (order, status, extra = {}) => call("PATCH", "/api/staff-orders/orders/" + order.id,
+    { ifVersion: order.version, status, ...extra });
+
+  assert.equal((await place(method)).status, 400, "a client cannot opt itself into the courier");
+  assert.equal((await adminEdit({localBikeDelivery:"yes"}, account)).status, 400);
+  await adminEdit({localBikeDelivery:true}, account);
+  assert.equal(account.customer.localBikeDelivery, true);
+  assert.equal((await place()).status, 400, "a bike delivery still requires a full destination");
+  await profile({ address:"12 Test Lane", postcode:"NR1 1AB" }, account);
+  const payload = orderPayload({customerVersion:account.customer.version});
+  const placed = await call("POST", "/api/wholesale/orders", payload, account.cookie);
+  assert.equal(placed.status, 201, JSON.stringify(placed.body));
+  const bike = placed.body.order;
+  assert.equal(bike.delivery, method);
+  assert.equal(bike.deliveryPence, 744);
+  assert.equal(bike.locationSnapshot.postcode, "NR1 1AB");
+  assert.equal((await place(method)).body.order.delivery, method);
+
+  const collection = (await place("Roastery collection")).body.order;
+  assert.equal(collection.delivery, "Roastery collection");
+  assert.equal(collection.deliveryPence, 0);
+  const staffOrder = await call("POST", "/api/staff-orders/orders", {
+    requestId:crypto.randomUUID(), customerId, source:"Phone", delivery:"Delivery",
+    lines:[{productId:"brazil",pack:"kilo",grind:"beans",quantity:1}]
+  });
+  assert.equal(staffOrder.status, 201, JSON.stringify(staffOrder.body));
+  assert.equal(staffOrder.body.order.delivery, method);
+  assert.equal((await setStatus(bike, "Ready")).status, 400);
+  assert.equal((await setStatus(bike, "Ready", {bikeParcel:{boxes:0,weightGrams:2200}})).status, 400);
+  assert.equal((await setStatus(bike, "Ready", {bikeParcel:{boxes:1,weightGrams:1500}})).status, 400);
+  assert.equal((await setStatus(bike, "Dispatched")).status, 400);
+  const bikeParcel = {boxes:2, weightGrams:2400};
+  const packed = await setStatus(bike, "Ready", {bikeParcel});
+  assert.equal(packed.status, 200, JSON.stringify(packed.body));
+  assert.deepEqual(packed.body.order.bikeParcel, bikeParcel);
+  const queue = await call("GET","/api/admin/wholesale/dispatch-queue");
+  assert.equal(queue.status, 200);
+  assert.equal(JSON.stringify(queue.body).includes(bike.id), false, "bike orders stay out of the postal queue");
+  const spoofed = await setStatus(packed.body.order, "Dispatched", {queueHandover:true});
+  assert.equal(spoofed.status, 409);
+  const scheduled = await call("PATCH", "/api/admin/wholesale/orders/" + bike.id, {
+    status:"Ready", customerId, ifVersion:packed.body.order.version, schedule:{dispatchDate:"2099-01-12",every:1}
+  });
+  assert.equal(scheduled.status, 200, JSON.stringify(scheduled.body));
+  await adminEdit({localBikeDelivery:false,freeDelivery:true}, account);
+  const retry = await call("POST", "/api/wholesale/orders", payload, account.cookie);
+  assert.equal(retry.status, 200);
+  assert.equal(retry.body.order.delivery, method, "idempotent retries return the original method");
+  const dispatched = await setStatus(scheduled.body.order, "Dispatched");
+  assert.equal(dispatched.status, 200, JSON.stringify(dispatched.body));
+  assert.equal(dispatched.body.order.delivery, method);
+  assert.deepEqual(dispatched.body.order.bikeParcel, bikeParcel);
+  const oldOrder = (await call("GET", "/api/wholesale/orders/" + bike.id, undefined, account.cookie)).body.order;
+  const next = (await call("GET", "/api/wholesale/orders/" + oldOrder.nextRunId, undefined, account.cookie)).body.order;
+  assert.equal(next.delivery, "Delivery");
+  assert.equal(next.deliveryPence, 0);
+  assert.equal(next.bikeParcel, undefined);
+  await adminEdit({localBikeDelivery:true}, account);
+  const subsequent = await setStatus(next, "Cancelled");
+  assert.equal(subsequent.status, 200);
+  const postal = (await call("GET", "/api/wholesale/orders/" + next.id, undefined, account.cookie)).body.order;
+  const nextBike = (await call("GET", "/api/wholesale/orders/" + postal.nextRunId, undefined, account.cookie)).body.order;
+  assert.equal(nextBike.delivery, method);
+  assert.equal(nextBike.deliveryPence, 0);
+});

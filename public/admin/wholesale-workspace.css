@@ -254,3 +254,5 @@
   .w-shipping-sheet .w-editor-footer .w-actions:has(> :nth-child(2)) { grid-template-columns: minmax(0,.8fr) minmax(0,1.2fr); }
   .w-shipping-fields > .field:has([name=postcode]) { grid-column: 1/-1; max-width: 17rem; }
 }
+
+.w-bike-parcel-fields{display:grid;gap:10px;margin:12px 0;padding:12px;border:1px solid var(--line);border-radius:var(--workspace-radius-control,12px);min-width:0}.w-bike-parcel-fields[hidden]{display:none}.w-bike-parcel-fields legend{padding:0 6px;font-weight:650}

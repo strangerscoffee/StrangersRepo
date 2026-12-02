@@ -21,9 +21,9 @@ before(async () => {
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
-async function buyer(label, paymentTerms = "net-14") {
+async function buyer(label, paymentTerms = "net-14", localBikeDelivery = false) {
   const username = `invoice.${label}`, password = username + "-password";
-  const customer = (await api("POST", "/api/admin/wholesale/customers", { business: `${label} Invoice Coffee`, contact: "Accounts Buyer", email: `${username}@example.test`, phone: "01603 123456", address: "10 Coffee Street\nNorwich", postcode: "NR1 1AA", deliveryNotes: "Use the side door", status: "Active", note: "Private customer note", paymentTerms, paymentNote: "Use the invoice number as the bank reference." })).body.customer;
+  const customer = (await api("POST", "/api/admin/wholesale/customers", { business: `${label} Invoice Coffee`, contact: "Accounts Buyer", email: `${username}@example.test`, phone: "01603 123456", address: "10 Coffee Street\nNorwich", postcode: "NR1 1AA", deliveryNotes: "Use the side door", status: "Active", note: "Private customer note", paymentTerms, localBikeDelivery, paymentNote: "Use the invoice number as the bank reference." })).body.customer;
   const account = (await api("POST", `/api/admin/wholesale/customers/${customer.id}/account`, { username })).body;
   const cookie = (await api("POST", "/api/wholesale/auth/change-password", { username, password: account.temporaryPassword, newPassword: password }, null)).cookie;
   return { username, password, cookie, customer: (await api("GET", "/api/wholesale/session", undefined, cookie)).body.customer };
@@ -81,7 +81,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
     // Start each viewport with a saved incomplete configuration; existing numbering must remain fixed.
     const previous = (await api("GET", "/api/admin/wholesale/invoice-settings")).body;
     await api("PUT", "/api/admin/wholesale/invoice-settings", { ...previous.settings, seller: { ...previous.settings.seller, legalName: "" }, confirmed: false, ifVersion: previous.version });
-    const owner = await buyer(label), stranger = await buyer(`other.${label}`);
+    const owner = await buyer(label, "net-14", device === "phone"), stranger = await buyer(`other.${label}`);
     const order = (await api("POST", "/api/wholesale/orders", { requestId: crypto.randomUUID(), customerVersion: owner.customer.version, locationId: "primary", delivery: "Delivery", reference: `PO-INVOICE-${label}`, lines: [{ productId: "brazil", pack: "kilo", grind: "beans", quantity: 2, price: 1800 }] }, owner.cookie)).body.order;
     const options = { viewport, colorScheme: color, hasTouch: device === "phone", isMobile: device === "phone", acceptDownloads: true };
     const adminContext = await browser.newContext(options), customerContext = await browser.newContext(options), strangerContext = await browser.newContext(options);
@@ -136,6 +136,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
       const now = Number((await api("GET", "/api/wholesale/session", undefined, owner.cookie)).response.headers.get("x-now")) || Date.now();
       const day = londonDay(now), invoiceDate = addDays(day, -28), dueDate = addDays(invoiceDate, 14);
       await admin.locator("#wiInvoiceDate").fill(invoiceDate); await admin.locator("#wiSupplyDate").fill(invoiceDate);
+      assert.equal(await admin.locator("#wiDeliveryDescription").inputValue(), device === "phone" ? "Local bike delivery" : "Delivery");
       await admin.locator("#wiDeliveryPounds").fill("5.00");
       await admin.locator("#wiDeliveryDescription").fill("Delivery to the café");
       assert.match(await admin.locator("#wiInvoiceForm").textContent(), /14 days from invoice/);

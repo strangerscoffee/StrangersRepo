@@ -4,7 +4,7 @@ import { publicTrackingEnabled, readRoyalMailDispatchView } from "./wholesale/ro
 import { packingBasis, packingView } from "./royalMailBoxContents";
 import { bookingPlanGuard, boxPlanConflict, changeRoyalMailBoxPlan, checkBoxReview, consignmentBox, parcelValue, readRoyalMailBoxPlan, royalMailBoxes, shippingAccessGuard, type RoyalMailBoxPlan } from "./royalMailBoxes";
 import { BILLING_REVISION_GUARD, prepareRoyalMailBooking } from "./royalMailBookingDetails";
-import { isWholesaleDelivery } from "../public/wholesale/shipping.js";
+import { isPostalDelivery } from "../public/wholesale/shipping.js";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
 import { checkRoyalMailParcelService, createRoyalMailOrder, fetchRoyalMailLabel, findRoyalMailOrder, findRoyalMailOrderById, RoyalMailError, royalMailTrackingNumber } from "./royalMail";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "./royalMailAppSettings";
@@ -113,7 +113,7 @@ function checkBookingPolicy(current: { enabled: number; version: number }, revie
 const savedAddressWarning = "The saved delivery address needs review. Ask an admin to check the destination.";
 
 function eligibleOrder(order: Order | null): order is Order {
-  return !!order && order.deletedAt == null && order.preview === false && !!order.customerId && isWholesaleDelivery(order.delivery);
+  return !!order && order.deletedAt == null && order.preview === false && !!order.customerId && isPostalDelivery(order.delivery);
 }
 
 function canUseShipment(order: Order) {

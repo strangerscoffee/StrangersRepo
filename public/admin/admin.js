@@ -491,12 +491,13 @@
   const wholesaleRoot = "/api/admin/wholesale";
   const wholesaleNavigation = wholesaleRoot + "/navigation";
   const initialWholesaleReads = {
+    "bike-courier": [wholesaleNavigation, wholesaleRoot + "/bike-courier", wholesaleRoot + "/bike-courier/notifications"],
     tabs: [wholesaleNavigation, wholesaleRoot + "/tabs"],
     insights: [wholesaleNavigation, wholesaleRoot + "/insights"],
     invoices: [wholesaleNavigation, wholesaleRoot + "/invoice-settings", wholesaleRoot + "/invoicing/today", wholesaleRoot + "/auto-invoicing"],
   };
   const orderListPath = params => wholesaleRoot + "/orders?" + params;
-  const wholesaleSections = new Map([["customers", "wh-customers"], ["invoices", "wh-invoices"], ["insights", "wh-insights"], ["tabs", "wh-tabs"]]);
+  const wholesaleSections = new Map([["bike-courier", "wh-bike"], ["customers", "wh-customers"], ["invoices", "wh-invoices"], ["insights", "wh-insights"], ["tabs", "wh-tabs"]]);
   const shippingViews = new Map([["queue", "wh-queue"], ["collection", "wh-collection"], ["attention", "wh-attention"], ["checks", "wh-checks"], ["labels", "wh-labels"], ["tracking", "wh-tracking"]]);
   const wholesaleFeature = (section, view) => section === "royal-mail" ? shippingViews.get(view || "queue") : wholesaleSections.get(section);
   async function loadSection(page, current) {
@@ -1078,7 +1079,7 @@
       return;
     }
     if (name.startsWith("wh-")) {
-      try { await wholesale?.act(name, id); } catch (error) { toast(error.message); }
+      try { await wholesale?.act(name, id, el); } catch (error) { toast(error.message); }
       return;
     }
     const p = person(id);

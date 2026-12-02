@@ -24,6 +24,12 @@ export interface Env {
   LEGACY_PREVIEW_HOST?: string; // reserved for the isolated consumer preview
   CONSUMER_ADMIN_TOKEN?: string; // shared with the separate retail preview Worker
   RETAIL_INSTAGRAM_ACCESS_TOKEN?: string; // optional Instagram Login token, held only in the Worker
+  WHATSAPP_APP_ID?: string;
+  WHATSAPP_APP_SECRET?: string;
+  WHATSAPP_LOGIN_CONFIG_ID?: string;
+  WHATSAPP_PHONE_NUMBER_ID?: string;
+  WHATSAPP_BUSINESS_ACCOUNT_ID?: string;
+  WHATSAPP_TOKEN_KEY?: string;
   QUICKBOOKS_CLIENT_ID?: string;
   QUICKBOOKS_CLIENT_SECRET?: string;
   QUICKBOOKS_TOKEN_KEY?: string; // base64 32-byte AES key, held outside D1/backups

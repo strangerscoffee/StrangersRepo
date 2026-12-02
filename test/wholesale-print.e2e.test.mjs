@@ -25,9 +25,14 @@ before(async () => {
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((row) => row.username === credentials.username);
   await call("PUT", `/api/admin/wholesale/customers/${account.customerId}/account`, { username: credentials.username, ifVersion: account.version, active: true, approvalStatus: "approved" });
   A = (await call("POST", "/api/wholesale/auth/login", credentials, null)).cookie;
+  const customer = (await call("GET", "/api/wholesale/session", undefined, A)).body.customer;
+  const updated = await call("PUT", `/api/admin/wholesale/customers/${customer.id}`, {
+    business: customer.business, email: customer.email, contact: customer.contact, note: "", ifVersion: customer.version, status: "Active", address: "10 Bike Lane", postcode: "NR1 1AA", localBikeDelivery: true,
+  });
+  assert.equal(updated.status, 200, updated.text);
   for (const lines of [[{ productId: "brazil", pack: "kilo", grind: "beans", quantity: 6, price: 1800 }, { productId: "campo", pack: "quarter", grind: "filter", quantity: 12, price: 500 }], [{ productId: "house", pack: "quarter", grind: "espresso", quantity: 8, price: 500 }]]) {
     const session = (await call("GET", "/api/wholesale/session", undefined, A)).body;
-    assert.equal((await call("POST", "/api/wholesale/orders", { requestId: crypto.randomUUID(), lines, delivery: "Roastery collection", reference: "", customerNote: "Own labels" , customerVersion: session.customer.version }, A)).status, 201);
+    assert.equal((await call("POST", "/api/wholesale/orders", { requestId: crypto.randomUUID(), lines, delivery: lines.length === 1 ? "Delivery" : "Roastery collection", locationId: "primary", reference: "", customerNote: "Own labels" , customerVersion: session.customer.version }, A)).status, 201);
   }
 });
 after(async () => { await b?.close(); await srv?.stop(); });
@@ -142,6 +147,9 @@ test("print new orders, pick orders to print, and see the bags to process", asyn
     await p.locator('[data-act="wh-print-new"]').click(); await p.waitForFunction(() => window.__printed);
     const printed = await p.evaluate(() => window.__printed);
     assert.match(printed, /Bags to process/); assert.match(printed, /Own labels/); assert.equal((printed.match(/Packed by/g) || []).length, 2, `${name}: a packing sheet per new order`);
+    assert.match(printed, /Local bike delivery/);
+    assert.match(printed, /10 Bike Lane/);
+    assert.match(printed, /Roastery collection/);
     assert.doesNotMatch(printed, /£/, "packing sheets carry no prices");
 
     await p.evaluate(() => { window.__printed = ""; });

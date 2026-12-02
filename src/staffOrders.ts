@@ -80,7 +80,7 @@ function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: nu
   const trackingNumbers = orderTrackingNumbers(o);
   return {
     ...(trackingNumbers.length ? { trackingNumbers } : {}),
-    id:o.id,version:o.version,deliveryProgress,business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
+    id:o.id,version:o.version,deliveryProgress,...(o.bikeParcel ? {bikeParcel:o.bikeParcel} : {}),business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
     locationName:o.locationSnapshot?.name||'Main location',
     address:o.locationSnapshot?.address??o.customerSnapshot?.address??'',postcode:o.locationSnapshot?.postcode??o.customerSnapshot?.postcode??'',
     deliveryNotes:o.locationSnapshot?.deliveryNotes??o.deliveryNotes??'',customerNote:o.customerNote||'',note:o.note||'',takenSource:o.takenFor?.source||'',trackingUrl:o.trackingUrl||'',dispatchDate:o.dispatchDate||'',standingEvery:o.standing?.every||0,onTab:!!o.tab&&!o.tabClearedId,customerId:o.customerId||null,packs:o.packs,grams:o.grams,
@@ -94,7 +94,7 @@ function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: nu
 /** A customer's contact and delivery details, read-only for staff with orders access. */
 function staffCustomer(row:{id:string;data:string}){
   const c=JSON.parse(row.data);
-  return {id:row.id,business:c.business,contact:c.contact||'',email:c.email||'',accountsEmail:c.accountsEmail||'',phone:c.phone||'',status:c.status==='On hold'?'On hold':'Active',
+  return {id:row.id,business:c.business,...(c.localBikeDelivery ? {localBikeDelivery:true} : {}),contact:c.contact||'',email:c.email||'',accountsEmail:c.accountsEmail||'',phone:c.phone||'',status:c.status==='On hold'?'On hold':'Active',
     locations:customerLocations(c).map(l=>({id:l.id,name:l.name,contact:l.contact,phone:l.phone,address:l.address,postcode:l.postcode,deliveryNotes:l.deliveryNotes})),
     defaultLocationId:c.defaultLocationId||'primary'};
 }
@@ -169,7 +169,7 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     }
     if(req.method!=="PATCH")return json({code:"method_not_allowed",message:"Use GET to read or PATCH to change an order."},405,{Allow:"GET, PATCH"});
     const body=object(await readJson(req,8192));
-    const updated=await updateOrderStatus(env,orderMatch[1],{ifVersion:body.ifVersion,status:body.status,note:body.note,trackingUrl:body.trackingUrl,requirePacked:body.requirePacked,queueHandover:body.queueHandover},user.name,{customerOnly:true,staffHandover:true,notify:{ctx,ordersUrl:customerOrdersUrl(env,links,req)}});
+    const updated=await updateOrderStatus(env,orderMatch[1],{ifVersion:body.ifVersion,status:body.status,note:body.note,trackingUrl:body.trackingUrl,requirePacked:body.requirePacked,bikeParcel:body.bikeParcel,queueHandover:body.queueHandover},user.name,{customerOnly:true,staffHandover:true,notify:{ctx,ordersUrl:customerOrdersUrl(env,links,req)}});
     await requireStaffOrders(env,user);
     return json({order:staffView(updated)});
   }
@@ -216,7 +216,7 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     const products=catalogueFor((await catalogue(env)).filter(p=>p.active),customer.id).map((p:any)=>({id:p.id,title:p.title,yours:!!p.yours,inStock:!!p.inStock,decaf:(p.categories||[]).includes("decaf"),packs:packsOf(p),
       grinds:p.grindOptions.filter((g:any)=>g.enabled).map((g:any)=>({id:g.id,label:g.label,hint:g.hint||""}))}));
     await requireStaffOrders(env,user);
-    return json({products,sources:TAKEN_SOURCES,autoTab:!!customer.autoTab,customer:{id:customer.id,business:customer.business,status:customer.status,email:customer.email||''}});
+    return json({products,sources:TAKEN_SOURCES,autoTab:!!customer.autoTab,customer:{id:customer.id,business:customer.business,status:customer.status,email:customer.email||'',...(customer.localBikeDelivery ? {localBikeDelivery:true} : {})}});
   }
   if(route==="print"){
     const orders=(await ordersToPrint(env,new URL(req.url).searchParams,{customerOnly:true})).map(o=>staffView(o));

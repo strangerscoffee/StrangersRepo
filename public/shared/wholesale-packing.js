@@ -10,6 +10,8 @@
   const kg = (grams) => `${new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(grams / 1000)} kg`;
   const bags = (n) => `${n} ${n === 1 ? "bag" : "bags"}`;
 
+  const isDelivery = order => order.delivery === "Local bike delivery" || /^(?:delivery|courier)$/i.test(order.delivery || "");
+
   function totals(orders) {
     const coffees = new Map(), packs = new Map(), sum = { quarter: 0, kilo: 0, half: 0, bags: 0, grams: 0 };
     for (const order of orders) for (const line of order.lines || []) {
@@ -76,7 +78,7 @@
     return el("article", { class: "wp-page wp-order" },
       head(`Wholesale order · ${order.status}`, order.business || order.customerSnapshot?.business || "Wholesale order", order.id, "Placed", order.createdAt),
       el("div", { class: "wp-details" },
-        el("div", {}, el("h3", {}, order.delivery === "Delivery" ? "Delivery to" : "Collection"), el("p", { class: "wp-address" }, order.delivery === "Delivery" ? address || "No address saved" : "Roastery collection", notes ? [el("br"), el("small", {}, notes)] : null)),
+        el("div", {}, el("h3", {}, order.delivery === "Local bike delivery" ? order.delivery : isDelivery(order) ? "Delivery to" : "Collection"), el("p", { class: "wp-address" }, isDelivery(order) ? address || "No address saved" : "Roastery collection", notes ? [el("br"), el("small", {}, notes)] : null)),
         el("div", {}, contact ? [el("h3", {}, "Contact"), el("p", {}, contact)] : null, order.reference ? [el("h3", {}, "Reference"), el("p", {}, order.reference)] : null)),
       order.customerNote ? el("div", { class: "wp-note" }, el("h3", {}, "Customer comments"), el("p", {}, order.customerNote)) : null,
       order.note ? el("div", { class: "wp-note wp-internal" }, el("h3", {}, "Internal note"), el("p", {}, order.note)) : null,
@@ -173,7 +175,7 @@
     const finished = order.status === "Ready" || order.status === "Dispatched";
     const packed = order.lines.reduce((sum, line, i) => sum + (finished || checked.has(i) ? line.quantity : 0), 0);
     const allPacked = order.lines.length > 0 && order.lines.every((_, i) => checked.has(i));
-    const next = { New: "Start preparing", Preparing: "Mark ready", Ready: order.delivery === "Delivery" ? "Review dispatch" : "Review collection" }[order.status];
+    const next = { New: "Start preparing", Preparing: "Mark ready", Ready: isDelivery(order) ? "Review dispatch" : "Review collection" }[order.status];
     const previous = BACK[order.status], packing = order.status === "Preparing";
     const canTickAll = packing && all && order.lines.length > 1;
     const bagCount = order.lines.reduce((sum, line) => sum + line.quantity, 0);
@@ -244,7 +246,7 @@
     });
     if (to === "Ready" && order.status === "Dispatched") return confirmAction({
       title: `Move ${name} back to Ready?`,
-      detail: `The customer has already been emailed that it's ${order.delivery === "Delivery" ? "shipped" : "collected"}, and any invoice already made stays as it is.`,
+      detail: `The customer has already been emailed that it's ${isDelivery(order) ? "shipped" : "collected"}, and any invoice already made stays as it is.`,
       accept: "Move to Ready",
     });
     return true;

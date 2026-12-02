@@ -56,6 +56,7 @@
  const svg=key=>svgi(paths[key]||paths.coffee);
  const filters=[['open','Open orders'],['New','New'],['Preparing','Preparing'],['Ready','Ready'],['Dispatched','Dispatched'],['all','All orders']];
  const STATUSES=['New','Preparing','Ready','Dispatched','Cancelled'];
+ const BIKE_DELIVERY='Local bike delivery';
  const VIEWS=new Set(['orders','dispatch','tabs','customers']);
  const NEXT={New:['Preparing','Mark preparing'],Preparing:['Ready','Mark ready'],Ready:['Dispatched','Mark dispatched']};
  let rows=[],cursor=null,total=0,status='open',selected=null,sequence=0,timer=null,searchTimer=null,customerTimer=null,started=false;
@@ -180,6 +181,7 @@
  const dispatchText=(row)=>[row.dispatchDate?'Dispatch '+dispatchDay(row.dispatchDate):'',row.standingEvery?`Standing order, every ${row.standingEvery==='month'?'month':row.standingEvery===1?'week':row.standingEvery+' weeks'}`:''].filter(Boolean).join(' · ');
  function queueActionLabel(row){
   if(row.status!=='Ready')return 'Pack order';
+  if(row.delivery===BIKE_DELIVERY)return 'Hand over';
   if(row.delivery==='Roastery collection')return 'Collect order';
   return canViewShipping(row)?'View delivery':'Dispatch order';
  }
@@ -202,7 +204,11 @@
  // forward; ones already there or further on are left alone. Dispatching asks once more (customers are emailed).
  const FLOW=['New','Preparing','Ready','Dispatched'];
  const BATCH=[['Preparing','Mark preparing'],['Ready','Mark ready'],['Dispatched','Mark dispatched']];
- const movable=(row,to)=>!(to==='Dispatched'&&canViewShipping(row))&&FLOW.includes(row.status)&&FLOW.indexOf(row.status)<FLOW.indexOf(to);
+ function movable(row,to){
+  if(row.delivery===BIKE_DELIVERY&&['Ready','Dispatched'].includes(to))return false;
+  if(to==='Dispatched'&&canViewShipping(row))return false;
+  return FLOW.includes(row.status)&&FLOW.indexOf(row.status)<FLOW.indexOf(to);
+ }
  function batchBar(){
   const bar=$('batchBar');bar.hidden=!picking;if(!picking){bar.replaceChildren();return;}
   const chosen=rows.filter(r=>picked.has(r.id));
@@ -215,6 +221,13 @@
   }
   bar.replaceChildren(el('span',{class:'batch-label'},batch?.running?`Saving ${batch.done} of ${batch.total}…`:'Selected orders:'),
    ...BATCH.map(([to,label])=>{const n=chosen.filter(r=>movable(r,to)).length;return el('button',{type:'button',class:'btn soft sm','data-batch':to,disabled:!n||!!batch?.running,onclick:()=>{if(to==='Dispatched'){batch={status:to,confirm:true};batchBar();}else runBatch(to);}},n?`${label} (${n})`:label);}));
+  const bikeOrder=chosen.find(row=>row.delivery===BIKE_DELIVERY&&['New','Preparing','Ready'].includes(row.status));
+  if(bikeOrder&&!batch?.running)bar.append(
+   el('span',{class:'batch-label'},'Review each bike order to record its parcel or confirm handover.'),
+   el('button',{type:'button',class:'btn soft sm',onclick:()=>{
+    picking=false;picked.clear();batch=null;draw();
+    if(wideDesk.matches)chooseDeskOrder(bikeOrder.id);else quick(bikeOrder.id);
+   }},'Review bike order'));
  }
  async function runBatch(to){
   const targets=rows.filter(r=>picked.has(r.id)&&movable(r,to)).map(r=>({...r}));if(!targets.length||batch?.running)return;
@@ -322,6 +335,7 @@
   if(row.status==='Ready'){reviewDispatch(row);return;}
   const to=NEXT[row.status]?.[0];
   if(!to)return;
+  if(to==='Ready'&&row.delivery===BIKE_DELIVERY){reviewBikeParcel(row);return;}
   if(await saveDeskProgress(row,{status:to})&&to==='Ready'&&canViewShipping(row)&&(mobilePacking&&selected===id||wideDesk.matches&&activeOrder===id))openShipping(id);
  }
  async function packBack(id,to){
@@ -336,12 +350,13 @@
  function packingControls(row,orderActions){
   return packing.checklist(ticks.view(row),{
    orderActions,
+   nextLabel:row.delivery===BIKE_DELIVERY?({Preparing:'Review parcel',Ready:'Hand to courier'}[row.status]):null,
    busy:busy.has(row.id),saving:ticks.saving(row.id),problem:packProblems.get(row.id)||'',
    showAdvance:!(canViewShipping(row)&&row.status==='Ready'),
    change:(line,packed)=>{const latest=findOrder(row.id);if(latest)ticks.tick(latest,line,packed);},
    all:lines=>{const latest=findOrder(row.id);if(latest)ticks.set(latest,lines);},
    advance:()=>packAdvance(row.id),
-   back:canViewShipping(row)&&row.status==='Dispatched'?null:to=>packBack(row.id,to),
+   back:(canViewShipping(row)||row.delivery===BIKE_DELIVERY)&&row.status==='Dispatched'?null:to=>packBack(row.id,to),
    refresh:async()=>{ticks.forget(row.id);await load();if(findOrder(row.id)){packProblems.delete(row.id);renderPackingProgress(row.id);}}
   });
  }
@@ -354,8 +369,9 @@
   return el('div',{class:mobile?'mobile-pack-body':'desk-panel-body'},
    el('div',{class:'business-title'},el('h3',mobile?{}:{id:'deskBusiness',tabindex:'-1'},row.business),orderPill(row)),
    el('p',{class:'desk-meta'},[row.reference,row.locationName===row.business?'':row.locationName,`${row.packs} ${row.packs===1?'bag':'bags'}`,weight(row.grams)].filter(Boolean).join(' · ')),
-   canViewShipping(row)?deliveryJourney(row,true):packing.stageTrack(row.status),warning(row.account,true),
-   row.delivery==='Delivery'&&(row.address||row.postcode)?el('details',{class:'packing-destination'},
+   canViewShipping(row)?deliveryJourney(row,true):packing.stageTrack(row.status),
+   row.delivery===BIKE_DELIVERY?bikeJourney(row):null,warning(row.account,true),
+   (row.delivery==='Delivery'||row.delivery===BIKE_DELIVERY)&&(row.address||row.postcode)?el('details',{class:'packing-destination'},
     el('summary',{},'Delivery address',dispatchText(row)?el('small',{},dispatchText(row)):null),
     el('p',{},[row.address,row.postcode].filter(Boolean).join('\n'))):
     el('div',{class:'desk-destination'},el('b',{},row.delivery),dispatchText(row)?el('span',{},dispatchText(row)):null),
@@ -805,37 +821,66 @@
    if(liveHandover(review)){$('deskDispatchForm').removeAttribute('aria-busy');$('closeDeskDispatch').disabled=$('cancelDeskDispatch').disabled=false;review.saving=false;}
   }
  }
+ function bikeParcelSummary(parcel){
+  const kilos=new Intl.NumberFormat('en-GB',{maximumFractionDigits:3}).format(parcel.weightGrams/1000);
+  return `${parcel.boxes} ${parcel.boxes===1?'box':'boxes'} · ${kilos} kg packed`;
+ }
+ function bikeJourney(row){
+  const messages={Ready:'Ready for courier pickup',Dispatched:'Handed to the bike courier',Cancelled:'Order cancelled'};
+  return el('section',{class:'bike-journey','aria-label':BIKE_DELIVERY},
+   el('h3',{},BIKE_DELIVERY),
+   el('p',{},messages[row.status]||'Pack the coffee, then weigh the sealed boxes.'),
+   row.bikeParcel?el('strong',{},bikeParcelSummary(row.bikeParcel)):null);
+ }
+ function reviewBikeParcel(row,changes={}){
+  const boxes=el('input',{id:'bikeBoxes',type:'number',min:1,max:100,step:1,inputmode:'numeric',required:true});
+  const gross=el('input',{id:'bikeWeight',type:'number',min:Math.max(1,row.grams)/1000,max:1000,step:0.001,inputmode:'decimal',required:true});
+  const confirm=$('confirmDeskDispatch');
+  dispatchReview={row,changes,bikeReady:true,saving:false};
+  $('deskDispatchTitle').textContent='Ready for bike pickup';
+  $('cancelDeskDispatch').textContent='Cancel';
+  confirm.textContent='Mark ready';confirm.disabled=false;
+  $('deskDispatchBody').replaceChildren(el('div',{class:'desk-dispatch-details'},
+   el('h3',{},row.business),el('p',{class:'hint'},'Enter the total weight including boxes and packing materials.'),
+   el('div',{class:'bike-parcel-fields'},
+    el('label',{class:'field'},el('span',{},'Number of boxes'),boxes),
+    el('label',{class:'field'},el('span',{},'Packed weight (kg)'),gross)),
+   el('p',{class:'hint'},`Coffee weight: ${weight(row.grams)}`),
+   el('p',{id:'deskDispatchError',class:'edit-error',role:'alert',hidden:true})));
+  openDialog($('dispatchDialog'));
+ }
  function reviewDispatch(row,changes={},otherCourier=false){
   if(busy.has(row.id))return;
   if(canViewShipping(row)&&!otherCourier){openShipping(row.id,changes);return;}
-  const collection=row.delivery==='Roastery collection';
+  const bike=row.delivery===BIKE_DELIVERY,collection=row.delivery==='Roastery collection';
   // otherCourier 'local': "Local delivery (no tracking)" (the owner's request, 30 Nov 2026): no link to enter.
   const local=otherCourier==='local'&&!collection;
   const requireCourierLink=!collection&&!local&&canViewShipping(row);
   const supplied=courierTrackingUrl(changes.trackingUrl??row.trackingUrl??'');
   const value=supplied&&(!requireCourierLink||!isRoyalMailUrl(supplied))?supplied.href:'';
-  const tracking=collection||local?null:el('input',{id:'deskTracking',type:'url',inputmode:'url',maxlength:'500',placeholder:'https://…',required:requireCourierLink,value});
+  const tracking=collection||local||bike?null:el('input',{id:'deskTracking',type:'url',inputmode:'url',maxlength:'500',placeholder:'https://…',required:requireCourierLink,value});
   const confirm=$('confirmDeskDispatch');
   const review=dispatchReview={row,changes,saving:false,updateCarrierControls:()=>{
    const link=tracking&&courierTrackingUrl(tracking.value);
    confirm.disabled=review.saving||(requireCourierLink&&(!link||isRoyalMailUrl(link)));
    return !confirm.disabled;
   }};
-  $('deskDispatchTitle').textContent=collection?'Confirm collection':local?'Local delivery':requireCourierLink?'Delivery by another courier':'Confirm dispatch';
+  $('deskDispatchTitle').textContent=bike?'Bike courier handover':collection?'Confirm collection':local?'Local delivery':requireCourierLink?'Delivery by another courier':'Confirm dispatch';
   $('cancelDeskDispatch').textContent='Cancel';
-  confirm.textContent=collection?'Mark collected':'Mark dispatched';
+  confirm.textContent=bike?'Confirm handover':collection?'Mark collected':'Mark dispatched';
   tracking?.addEventListener('input',review.updateCarrierControls);
   $('deskDispatchBody').replaceChildren(el('div',{class:'desk-dispatch-details'},el('h3',{},row.business),
    el('p',{},[row.address,row.postcode].filter(Boolean).join(', ')||row.delivery),
+   bike&&row.bikeParcel?el('strong',{},bikeParcelSummary(row.bikeParcel)):null,
    tracking?el('label',{class:'field'},el('span',{},requireCourierLink?'Other courier’s tracking link':'Tracking link (optional)'),tracking):null,
-   el('p',{class:'hint'},collection?'Confirm once the customer has collected the order.':local?'Confirm once the order has been delivered or has left with the driver. There’s no tracking link: the customer’s shipped email goes without one.':'Confirm once the courier has collected the parcel. The tracking link is included in the customer’s dispatch email when enabled.'),
+   el('p',{class:'hint'},bike?'Confirm once the bike courier has collected the boxes.':collection?'Confirm once the customer has collected the order.':local?'Confirm once the order has been delivered or has left with the driver. There’s no tracking link: the customer’s shipped email goes without one.':'Confirm once the courier has collected the parcel. The tracking link is included in the customer’s dispatch email when enabled.'),
    el('p',{id:'deskDispatchError',class:'edit-error',role:'alert',hidden:true})));
   review.updateCarrierControls();openDialog($('dispatchDialog'));
  }
  const kv=(label,value)=>el('div',{class:'kv'},el('span',{},label),el('span',{},value||'None supplied'));
  function renderDetail(row){
   $('orderDetail').replaceChildren(el('div',{class:'business-title'},el('h3',{},row.business),orderPill(row)),el('p',{class:'detail-id'},row.id),warning(row.account,true),el('div',{class:'details'},kv('Location',row.locationName),kv('Received',date(row.createdAt)),...(dispatchText(row)?[kv('Dispatch',dispatchText(row))]:[]),kv('Reference',row.reference),kv('Delivery preference',row.delivery),...(row.takenSource?[kv('Came in',row.takenSource)]:[]),...(row.changed?[kv('Bags changed',`${row.changed.byCustomer?'By the customer':'By Strangers'}, ${date(row.changed.at)}${row.changed.thisDeliveryOnly?' (this delivery only)':''}`)]:[]),...(row.skipped?[kv('Skipped',`${row.skipped.byCustomer?'By the customer':'By Strangers'}, ${date(row.skipped.at)}`)]:[])),el('h3',{class:'packing-heading'},'Packing list'),el('div',{class:'w-packing-list'},...row.lines.map(line=>{const grind=grindFor(line);return el('div',{class:'item w-packing-line w-grind-tone w-coffee-tone',style:`--w-grind-h:${grind.hue};${coffeeStyle(line)}`},el('span',{class:'w-pack-quantity'},el('b',{},String(line.quantity)),el('span',{},line.quantity===1?'bag':'bags')),el('span',{class:'tx'},el('b',{class:'w-pack-coffee'},el('span',{class:'w-coffee-swatch','aria-hidden':'true'}),line.title,decafLine(line)?el('span',{class:'w-decaf-label'},'Decaf'):null),line.recipe?el('span',{class:'w-recipe'},`Made from ${line.recipe}`):null,el('span',{class:'w-pack-size'},line.packLabel),el('span',{class:'w-grind-details'},el('span',{class:'w-grind-badge'},svg(grind.icon),grind.label),grind.hint?el('span',{class:'w-grind-hint'},grind.hint):null)))})),el('p',{class:'packing-total'},`${row.packs} ${row.packs===1?'bag':'bags'} · ${weight(row.grams)} total`));
-  if(row.delivery==='Delivery'&&(row.address||row.postcode))$('orderDetail').append(el('h3',{class:'packing-heading'},'Delivery address'),el('p',{class:'address'},[row.address,row.postcode].filter(Boolean).join('\n')));
+  if((row.delivery==='Delivery'||row.delivery===BIKE_DELIVERY)&&(row.address||row.postcode))$('orderDetail').append(el('h3',{class:'packing-heading'},'Delivery address'),el('p',{class:'address'},[row.address,row.postcode].filter(Boolean).join('\n')));
   const instructions=[['Customer comments',row.customerNote],['Delivery notes',row.deliveryNotes]].filter(([,text])=>text);
   if(instructions.length){
    const notes=el('div',{class:'order-instructions'},...instructions.map(([label,text])=>el('p',{class:'wp-work-note'},el('b',{},label),text)));
@@ -843,20 +888,22 @@
   }
   if(row.trackingUrl){try{const url=new URL(row.trackingUrl);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)$('orderDetail').append(el('a',{href:url.href,target:'_blank',rel:'noopener noreferrer',class:'tracking'},'Track delivery ↗'))}catch{}}
   if(canViewShipping(row))$('orderDetail').querySelector('.detail-id').after(deliveryJourney(row));
+  if(row.delivery===BIKE_DELIVERY)$('orderDetail').querySelector('.detail-id').after(bikeJourney(row));
   setOrderBackLabel();
   $('orderDialogAction').replaceChildren();
-  if(NEXT[row.status]&&!canViewShipping(row))$('orderDialogAction').append(el('button',{type:'button',class:'btn',onclick:showMobilePacking},row.status==='Ready'?'Process dispatch':'Pack order'));
+  if(NEXT[row.status]&&!canViewShipping(row))$('orderDialogAction').append(el('button',{type:'button',class:'btn',onclick:()=>row.status==='Ready'&&row.delivery===BIKE_DELIVERY?reviewDispatch(row):showMobilePacking()},row.status==='Ready'&&row.delivery===BIKE_DELIVERY?'Hand to courier':row.status==='Ready'?'Process dispatch':'Pack order'));
   if(!editing)renderEdit(row);
   if(mobilePacking)renderPackingProgress(row.id);
  }
  // Status, internal note and tracking link: saved together, against the version on screen.
  function renderEdit(row){
-  const statusSelect=el('select',{id:'editStatus'},...STATUSES.map(s=>el('option',{value:s,...(s===row.status?{selected:true}:{})},s)));
+  const options=row.delivery===BIKE_DELIVERY?STATUSES.filter(value=>value===row.status||(value!=='Ready'||row.status==='Preparing')&&(value!=='Dispatched'||row.status==='Ready')):STATUSES;
+  const statusSelect=el('select',{id:'editStatus'},...options.map(s=>el('option',{value:s,...(s===row.status?{selected:true}:{})},s)));
   const tracking=el('input',{id:'editTracking',type:'url',inputmode:'url',maxlength:'500',placeholder:'https://…',autocomplete:'off',value:row.trackingUrl||''});
   const note=el('textarea',{id:'editNote',rows:'3',maxlength:'1000','aria-describedby':'editHint'});note.value=row.note||'';
   // The courier's tracking link, for orders being sent: there from the start, so it can be pasted in while
   // preparing and goes out with the customer's "shipped" email when the order is marked dispatched.
-  const sending=row.delivery!=='Roastery collection';
+  const sending=row.delivery!=='Roastery collection'&&row.delivery!==BIKE_DELIVERY;
   const trackingField=el('label',{class:'field',id:'trackingField',hidden:!(sending||row.trackingUrl)},el('span',{},'Tracking link (optional)'),tracking,
    row.status!=='Dispatched'?el('small',{class:'field-hint'},'Add it before marking dispatched and it goes in the customer\'s shipped email.'):null);
   for(const input of [statusSelect,tracking,note])input.addEventListener('input',()=>{editing=true;});
@@ -963,6 +1010,12 @@
  }
  async function save(id){
   const row=findOrder(id);if(!row)return;
+  if(row.delivery===BIKE_DELIVERY&&row.status==='Preparing'&&$('editStatus').value==='Ready'){
+   if(!row.lines.every((_,i)=>row.packedLines?.includes(i))){
+    const error=$('editError');error.textContent='Tick each coffee in the packing list before marking this order ready.';error.hidden=false;return;
+   }
+   reviewBikeParcel(row,{note:$('editNote').value});return;
+  }
   if(row.status!=='Dispatched'&&$('editStatus').value==='Dispatched'){reviewDispatch(row,{note:$('editNote').value,trackingUrl:$('editTracking').value.trim()});return;}
   const button=$('saveOrder'),error=$('editError');error.hidden=true;button.disabled=true;button.textContent='Saving…';
   try{
@@ -1224,6 +1277,7 @@
  }
  async function chooseCustomer(c){
   const current=draft;
+  if(current.delivery!=='Roastery collection')current.delivery=c.localBikeDelivery?BIKE_DELIVERY:'Delivery';
   current.customer=c;current.catalogue=null;current.lines=[];current.error='';current.locationId=c.defaultLocationId||'primary';current.emailCustomer=!!c.email&&current.source==='Email';
   const request=current.requestId=crypto.randomUUID();drawNewOrder();
   try{
@@ -1261,7 +1315,7 @@
  function drawTotals(){
   const box=$('noTotals');if(!box||!draft?.catalogue)return;
   const grams=draftGrams(),bags=draftBags();
-  box.replaceChildren(el('b',{},`${bags} ${bags===1?'bag':'bags'} · ${kgText(grams)}`),el('span',{class:'hint'},draft.delivery==='Delivery'?'Delivery':'Roastery collection'));
+  box.replaceChildren(el('b',{},`${bags} ${bags===1?'bag':'bags'} · ${kgText(grams)}`),el('span',{class:'hint'},draft.delivery));
   const place=$('placeOrder');if(place)place.disabled=draft.sending||!bags;
  }
  function drawNewOrder(keepFocus=false){
@@ -1300,9 +1354,10 @@
     const selectField=(label,id,options,value,set)=>el('label',{class:'field'},el('span',{},label),
      el('select',{id,onchange:event=>{set(event.target.value);drawNewOrder(true)}},...options.map(([key,text])=>el('option',{value:key,selected:key===value},text))));
     const source=selectField('Order source','noSource',['Email','In person','Phone','Other'].map(v=>[v,v]),draft.source,v=>{draft.source=v;draft.emailCustomer=!!c.email&&v==='Email'});
-    const method=selectField('Fulfilment','noDelivery',[['Roastery collection','Roastery collection'],['Delivery','Delivery']],draft.delivery,v=>{draft.delivery=v});
-    const location=locs.length>1||draft.delivery==='Delivery'?selectField('Location','noLocation',locs.map(l=>[l.id,[l.name,l.postcode].filter(Boolean).join(' · ')]),loc?.id,v=>{draft.locationId=v}):null;
-    const address=draft.delivery==='Delivery'?el('p',{class:loc?.address&&loc?.postcode?'no-address':'no-address account-banner review'},loc?.address&&loc?.postcode?[loc.address,loc.postcode].join(', '):'No delivery address saved. Choose collection or ask an admin to add the address.'):null;
+    const delivery=c.localBikeDelivery?BIKE_DELIVERY:'Delivery';
+    const method=selectField('Fulfilment','noDelivery',[['Roastery collection','Roastery collection'],[delivery,delivery]],draft.delivery,v=>{draft.delivery=v});
+    const location=locs.length>1||draft.delivery!=='Roastery collection'?selectField('Location','noLocation',locs.map(l=>[l.id,[l.name,l.postcode].filter(Boolean).join(' · ')]),loc?.id,v=>{draft.locationId=v}):null;
+    const address=draft.delivery!=='Roastery collection'?el('p',{class:loc?.address&&loc?.postcode?'no-address':'no-address account-banner review'},loc?.address&&loc?.postcode?[loc.address,loc.postcode].join(', '):'No delivery address saved. Choose collection or ask an admin to add the address.'):null;
     const ref=el('input',{id:'noRef',maxlength:'80',value:draft.reference,oninput:()=>{draft.reference=ref.value}});
     const note=el('textarea',{id:'noNote',rows:'3',maxlength:'1000',oninput:()=>{draft.note=note.value}});note.value=draft.note;
     const mail=el('input',{type:'checkbox',class:'switch',id:'noEmail',disabled:!c.email,checked:!!(draft.emailCustomer&&c.email),onchange:()=>{draft.emailCustomer=mail.checked}});
@@ -1724,13 +1779,16 @@
   if(findOrder(row.id)?.version!==row.version||packProblems.has(row.id)){
    report('Close this review and reload the order before confirming.');return;
   }
+  const change=review.bikeReady
+   ? {...changes,status:'Ready',bikeParcel:{boxes:$('bikeBoxes').valueAsNumber,weightGrams:Math.round($('bikeWeight').valueAsNumber*1000)}}
+   : {...changes,status:'Dispatched',trackingUrl};
   const label=button.textContent;
   error.hidden=true;review.saving=true;button.disabled=true;button.textContent='Recording…';
   $('deskDispatchForm').setAttribute('aria-busy','true');
-  const saved=await saveDeskProgress(row,{...changes,status:'Dispatched',trackingUrl},report);
+  const saved=await saveDeskProgress(row,change,report);
   if(dispatchReview!==review)return;
   $('deskDispatchForm').removeAttribute('aria-busy');
-  if(saved){$('dispatchDialog').close();if($('shippingDialog').open)$('shippingDialog').close();if($('orderDialog').open)$('orderDialog').close();}
+  if(saved){$('dispatchDialog').close();if(review.bikeReady){editing=false;const latest=findOrder(row.id);if(latest&&selected===row.id)renderDetail(latest);return;}if($('shippingDialog').open)$('shippingDialog').close();if($('orderDialog').open)$('orderDialog').close();}
   else{review.saving=false;button.disabled=false;button.textContent=label;review.updateCarrierControls?.();}
  };
  $('closeCustomer').onclick=$('doneCustomer').onclick=()=>$('customerDialog').close();

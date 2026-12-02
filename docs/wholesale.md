@@ -96,3 +96,16 @@ Admin mobile navigation is Overview, Wholesale, People, Activity and More; Sites
 A confirmed receipt clears its submitted basket using the identity-scoped key. Other tabs reconcile stale baskets, while newer different baskets and other identities remain intact. Uncertain submissions retain their frozen request and a per-tab recovery copy until confirmed; a storage failure must not turn a recovered order into a new submission.
 
 Ready orders open a native Dispatch order window with an optional tracking link. Confirmation saves status and link together using the reviewed version; Cancel writes nothing, and a failed or stale update requires reloading the order. Order details can edit or remove the link later. Customers see Track delivery on their own dispatched delivery orders. Tracking is a saved external link, without automatic courier integration or a database migration.
+
+### Local bike delivery
+
+In **Admin → Wholesale → Customers**, enable **Local bike delivery** on the customer's account. New delivery orders use the bike courier. Customers can still choose to collect from the Roastery. At packing time, staff enter the actual box count and packed weight before marking a bike order Ready. Confirming dispatch records the handover.
+
+**Admin → Wholesale → Bike courier** connects the Strangers WhatsApp Business sender and shows notification activity. To activate it:
+
+1. Configure Facebook Login for Business for the existing WhatsApp account, with the `whatsapp_business_messaging` and `whatsapp_business_management` permissions. Register the exact OAuth redirect URI shown in Admin.
+2. Set the Worker's `WHATSAPP_APP_ID`, `WHATSAPP_LOGIN_CONFIG_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID` and `WHATSAPP_PHONE_NUMBER_ID` to the corresponding Meta IDs. Store `WHATSAPP_APP_SECRET` and `WHATSAPP_TOKEN_KEY` as Worker secrets. The token key is a dedicated base64-encoded 32-byte random key.
+3. Create two WhatsApp utility templates, one for collection readiness and one for dispatch. The defaults are `strangers_bike_ready` and `strangers_bike_dispatched`, in `en_GB`. Both bodies take six positional parameters in order: order reference, customer business, delivery address, parcel contents, packed weight and box count. Put the collection point in the template's fixed text, for example “Collect from Strangers Roastery, 10 Dove Street, Norwich NR2 1DE.”
+4. Connect the sender from Admin, enter the courier's international number, record their consent and verify both approved templates. Check the activity list for WhatsApp's acceptance or a send error. An uncertain response requires checking the courier conversation before arranging the handover again.
+
+[Meta Business Login](https://developers.facebook.com/documentation/facebook-login/facebook-login-for-business) · [WhatsApp Business Platform](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview)

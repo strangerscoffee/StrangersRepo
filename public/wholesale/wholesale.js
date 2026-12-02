@@ -1,5 +1,5 @@
 import { availableGrinds, grindLabel, grindHint, isGrindAvailable } from "./grinds.js";
-import { isWholesaleDelivery, shippingFor, SHIPPING_PENCE, FREE_SHIPPING_FROM_PENCE } from "./shipping.js";
+import { LOCAL_BIKE_DELIVERY, customerDeliveryMethod, isPostalDelivery, isWholesaleDelivery, shippingFor, SHIPPING_PENCE, FREE_SHIPPING_FROM_PENCE } from "./shipping.js";
 import { createCoffeeChoices, setupCatalogueSearch } from "./catalogue-ui.js";
 // A fresh module URL avoids reusing a cached pre-migration model that imported the price snapshot.
 // This is not a ?v= fingerprint: it retains the normal short revalidation period for future model changes.
@@ -50,6 +50,7 @@ const canOrder = () => session?.customer?.status !== "On hold";
 const pricesShown = () => session?.showPrices !== false;
 // Strangers can give a business free delivery (Admin); the server charges nothing for it either.
 const freeDelivery = () => session?.freeDelivery === true;
+const accountDelivery = () => customerDeliveryMethod("Delivery", session?.customer?.localBikeDelivery);
 const deliveryCharge = (delivery, coffeePence) => freeDelivery() ? 0 : shippingFor(delivery, coffeePence);
 const goSignIn = () => location.replace(location.pathname.startsWith("/wholesale/") ? "/wholesale/signin" : "/signin");
 
@@ -381,8 +382,10 @@ function renderBasket() {
   $("#subtotal").textContent = pricesShown() ? money(sum.pence) : "";
   const collecting = basketMethod === "collection";
   for (const input of document.querySelectorAll('input[name="basket-method"]')) input.checked = input.value === basketMethod;
-  const delivery = collecting ? 0 : deliveryCharge("Delivery", sum.pence);
-  $("#basket-delivery-label").textContent = collecting ? "Roastery collection" : "Delivery";
+  const method = accountDelivery();
+  $('#basket-method input[value="dispatch"] + span').textContent = method;
+  const delivery = collecting ? 0 : deliveryCharge(method, sum.pence);
+  $("#basket-delivery-label").textContent = collecting ? "Roastery collection" : method;
   $("#basket-delivery").textContent = pricesShown() ? delivery ? money(delivery) : "Free" : "";
   $("#basket-estimate").textContent = pricesShown() ? money(sum.pence + delivery) : "";
   $("#delivery-note").textContent = !pricesShown() ? "" : collecting ? "No delivery charge when you collect from the Roastery, 10 Dove Street, Norwich."
@@ -690,7 +693,7 @@ function showReceipt(result) {
   $("#complete-note").hidden = !result.order.customerNote;
   $("#complete-note").textContent = result.order.customerNote ? `Your comments: ${result.order.customerNote}` : "";
   $("#complete-location").hidden = !result.order.locationSnapshot;
-  $("#complete-location").textContent = result.order.locationSnapshot ? `${result.order.delivery === "Delivery" ? "Delivery to" : "Ordered for"}: ${result.order.locationSnapshot.name}` : "";
+  $("#complete-location").textContent = result.order.locationSnapshot ? `${isWholesaleDelivery(result.order.delivery) ? "Delivery to" : "Ordered for"}: ${result.order.locationSnapshot.name}` : "";
   $("#complete-payment-terms").textContent = result.order.paymentTerms ? `Payment terms: ${result.order.paymentTerms.label}${result.order.paymentTerms.note ? " · " + result.order.paymentTerms.note : ""}` : "";
   $("#review-content").hidden = true;
   $("#preview-complete").hidden = false;
@@ -791,7 +794,7 @@ $("#review-form").addEventListener("submit", async (event) => {
   $("#preview-submit-error").hidden = true;
   if (!pendingAttempt) saveAttempt({ identity: session.me.id, payload: {
     requestId, orderingIdentity: session.me.id, lines: basket.map(line => ({ ...line, price: unitPrice(productFor(line.productId), line.pack) })),
-    delivery: form.elements.delivery.value === "collection" ? "Roastery collection" : "Delivery",
+    delivery: form.elements.delivery.value === "collection" ? "Roastery collection" : accountDelivery(),
     reference: form.elements.reference.value, business: form.elements.business.value,
     ...(form.elements.customerNote.value.trim() ? { customerNote: form.elements.customerNote.value.trim() } : {}),
     ...(session.customer ? { customerVersion: session.customer.version, locationId: form.elements.locationId.value } : {}),
@@ -1039,18 +1042,18 @@ function historySchedule(order) {
 function historyStatus(order) {
   const states = ["New", "Preparing", "Ready", "Dispatched"];
   const progress = order.deliveryProgress;
-  const hasProgress = order.status === "Dispatched" && session?.customer && !order.preview && isWholesaleDelivery(order.delivery) &&
+  const hasProgress = order.status === "Dispatched" && session?.customer && !order.preview && isPostalDelivery(order.delivery) &&
     Number.isSafeInteger(progress?.total) && Number.isSafeInteger(progress.delivered) && progress.delivered > 0 && progress.delivered <= progress.total;
   const delivered = hasProgress && progress.delivered === progress.total;
   if (delivered) states.push("Delivered");
   const current = states.indexOf(delivered ? "Delivered" : order.status);
   const descriptions = {
     New: "Received by Strangers.", Preparing: "Your coffee is being prepared.",
-    Ready: order.delivery === "Roastery collection" ? "Ready for roastery collection." : "Ready for dispatch.",
-    Dispatched: hasProgress ? `${progress.delivered} of ${progress.total} boxes delivered` : "Marked dispatched by Strangers.",
+    Ready: order.delivery === "Roastery collection" ? "Ready for roastery collection." : order.delivery === LOCAL_BIKE_DELIVERY ? "Packed and ready for the bike courier." : "Ready for dispatch.",
+    Dispatched: hasProgress ? `${progress.delivered} of ${progress.total} boxes delivered` : order.delivery === LOCAL_BIKE_DELIVERY ? "Handed to the local bike courier." : "Marked dispatched by Strangers.",
     Cancelled: "This order was cancelled.",
   };
-  const returned = order.status === "Dispatched" && order.deliveryIssue === "returned" && session?.customer && !order.preview && isWholesaleDelivery(order.delivery);
+  const returned = order.status === "Dispatched" && order.deliveryIssue === "returned" && session?.customer && !order.preview && isPostalDelivery(order.delivery);
   const status = returned ? "Returned to sender" : delivered ? "Delivered" : Object.hasOwn(descriptions, order.status) ? order.status : "Status unavailable";
   const description = returned ? "Royal Mail has returned your parcel. Contact Strangers for help with your order." : delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || "Contact Strangers for an update.";
   const badge = `<span class="order-state status-${status.toLowerCase().replaceAll(" ", "-")}">${escape(status)}</span>`;
@@ -1059,7 +1062,7 @@ function historyStatus(order) {
   return `<div class="history-status">${badge}<p>${description}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => `<li ${i < current ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${i < current ? "✓" : i + 1}</span><span>${step === "New" ? "Received" : step}<span class="sr-only">${i < current ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`).join("")}</ol>` : ""}`;
 }
 function historyTrackingUrl(order, link = order.trackingUrl) {
-  if (!session?.customer || order.preview || order.status !== "Dispatched" || !isWholesaleDelivery(order.delivery)) return "";
+  if (!session?.customer || order.preview || order.status !== "Dispatched" || !isPostalDelivery(order.delivery)) return "";
   const value = typeof link === "string" ? link.trim() : "";
   if (!value || value.length > 2000 || !/^https?:\/\//i.test(value) || /[\u0000-\u001f\u007f]/.test(value)) return "";
   try {
@@ -1069,7 +1072,7 @@ function historyTrackingUrl(order, link = order.trackingUrl) {
 }
 function historyParcelTracking(order) {
   const boxes = order.deliveryParcels;
-  if (!session?.customer || order.preview || order.status !== "Dispatched" || !isWholesaleDelivery(order.delivery) ||
+  if (!session?.customer || order.preview || order.status !== "Dispatched" || !isPostalDelivery(order.delivery) ||
       !Array.isArray(boxes) || boxes.length < 2) return "";
   const delivered = boxes.filter(box => box.status === "delivered").length;
   const heading = !order.deliveryProgress && delivered > 0 && delivered < boxes.length ? `${delivered} of ${boxes.length} boxes delivered` : `Your ${boxes.length} boxes`;
@@ -1086,12 +1089,14 @@ function historyParcelTracking(order) {
 }
 // The delivery line in the review: worked out exactly as the server will charge it (shipping.js).
 function renderReviewDelivery(coffeePence = totals(basket).pence) {
-  const delivery = $("#review-form").elements.delivery.value === "collection" ? "Roastery collection" : "Delivery";
+  const method = pendingAttempt && isWholesaleDelivery(pendingAttempt.payload.delivery) ? pendingAttempt.payload.delivery : accountDelivery();
+  $('#review-form input[value="dispatch"] + span').textContent = method === LOCAL_BIKE_DELIVERY ? method : "Send it to me";
+  const delivery = $("#review-form").elements.delivery.value === "collection" ? "Roastery collection" : method;
   const charge = deliveryCharge(delivery, coffeePence);
-  $("#review-delivery-label").textContent = delivery === "Delivery" ? "Delivery" : "Roastery collection";
+  $("#review-delivery-label").textContent = delivery;
   $("#review-delivery").textContent = charge ? money(charge) : "Free";
   $("#review-grand").textContent = money(coffeePence + charge);
-  $("#review-delivery-note").textContent = !pricesShown() ? "" : delivery !== "Delivery" ? "No delivery charge when you collect from the roastery."
+  $("#review-delivery-note").textContent = !pricesShown() ? "" : !isWholesaleDelivery(delivery) ? "No delivery charge when you collect from the roastery."
     : freeDelivery() ? "Delivery is free for your account."
     : charge ? `Delivery is ${money(SHIPPING_PENCE)} including VAT. Orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more of coffee are delivered free: add ${money(FREE_SHIPPING_FROM_PENCE - coffeePence)} more.`
     : `Free delivery on orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more of coffee.`;
@@ -1111,7 +1116,7 @@ function historyCard(order, expanded) {
     ${parcels}
     ${trackingUrl && order.trackingNumbers?.length === 1 ? `<p class="history-reference">Tracking number <strong>${escape(order.trackingNumbers[0])}</strong></p>` : ""}
     ${trackingUrl ? `<a class="button button-outline history-tracking" data-order-tracking="${escape(order.id)}" href="${escape(trackingUrl)}" target="_blank" rel="noopener noreferrer">Track delivery <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg><span class="sr-only">(opens in a new tab)</span></a>` : ""}
-    <details class="history-details" ${expanded.has(order.id) ? "open" : ""}><summary>Order details · ${bagCount(order.packs)}</summary><p class="history-id">${escape(order.id)}</p><ul class="history-lines">${order.lines.map(line => `<li><span>${line.quantity} × ${escape(line.title)}</span><small>${escape(line.packLabel)} · ${escape(line.grindLabel)}</small>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</li>`).join("")}${Number.isSafeInteger(order.deliveryPence) && pricesShown() ? `<li><span>${isDelivery ? "Delivery" : "Roastery collection"}</span><small>${deliveryReason}</small><strong>${order.deliveryPence ? money(order.deliveryPence) : "Free"}</strong></li>` : ""}</ul>${order.customerNote ? `<p class="history-address"><b>Your comments</b><br>${escape(order.customerNote)}</p>` : ""}${order.locationSnapshot ? `<p class="history-address"><b>Location at order</b><br>${escape(order.locationSnapshot.name)}</p>` : ""}${snapshot?.address && isDelivery ? `<p class="history-address"><b>Delivery address at order</b><br>${escape(snapshot.address)}<br>${escape(snapshot.postcode || "")}</p>` : ""}${order.deliveryNotes ? `<p class="history-address">${escape(order.deliveryNotes)}</p>` : ""}${order.paymentTerms ? `<p class="payment-terms">Payment terms: ${escape(order.paymentTerms.label)}${order.paymentTerms.note ? `<br>${escape(order.paymentTerms.note)}` : ""}</p>` : ""}</details>
+    <details class="history-details" ${expanded.has(order.id) ? "open" : ""}><summary>Order details · ${bagCount(order.packs)}</summary><p class="history-id">${escape(order.id)}</p><ul class="history-lines">${order.lines.map(line => `<li><span>${line.quantity} × ${escape(line.title)}</span><small>${escape(line.packLabel)} · ${escape(line.grindLabel)}</small>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</li>`).join("")}${Number.isSafeInteger(order.deliveryPence) && pricesShown() ? `<li><span>${isDelivery ? escape(order.delivery) : "Roastery collection"}</span><small>${deliveryReason}</small><strong>${order.deliveryPence ? money(order.deliveryPence) : "Free"}</strong></li>` : ""}</ul>${order.customerNote ? `<p class="history-address"><b>Your comments</b><br>${escape(order.customerNote)}</p>` : ""}${order.locationSnapshot ? `<p class="history-address"><b>Location at order</b><br>${escape(order.locationSnapshot.name)}</p>` : ""}${snapshot?.address && isDelivery ? `<p class="history-address"><b>Delivery address at order</b><br>${escape(snapshot.address)}<br>${escape(snapshot.postcode || "")}</p>` : ""}${order.deliveryNotes ? `<p class="history-address">${escape(order.deliveryNotes)}</p>` : ""}${order.paymentTerms ? `<p class="payment-terms">Payment terms: ${escape(order.paymentTerms.label)}${order.paymentTerms.note ? `<br>${escape(order.paymentTerms.note)}` : ""}</p>` : ""}</details>
     ${standingChangeable(order) ? `<div class="standing-actions"><button class="button button-dark" type="button" data-standing-change="${escape(order.id)}">Change bags</button><button class="button button-outline" type="button" data-standing-skip="${escape(order.id)}">Skip this delivery</button></div><p class="standing-hint">You can change or skip this delivery until it's dispatched.</p>` : ""}
     <button class="button button-outline history-reorder" type="button" data-reorder="${escape(order.id)}" ${pendingAttempt ? "disabled" : ""}>Order again</button></article>`;
 }

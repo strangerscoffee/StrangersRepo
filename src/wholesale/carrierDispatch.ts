@@ -1,4 +1,4 @@
-import { isWholesaleDelivery } from "../../public/wholesale/shipping.js";
+import { isPostalDelivery } from "../../public/wholesale/shipping.js";
 import { ApiError, type Env } from "../http";
 import { ambiguousRoyalMailBooking, royalMailCustodyJoin, royalMailCustodyTime } from "../royalMailScanState";
 import { updateOrderStatus, customerOrdersUrl } from "../wholesale";
@@ -12,7 +12,7 @@ const currentBooking = `s.state IN ('labelled','dispatched') AND s.review_requir
  * again inside the transaction that writes the customer email and order. */
 export async function resolveScannedHandover(env: Env, order: ShippingOrder) {
   if (order.preview !== false || order.status !== "Ready" || !order.customerId || order.skipped || order.deletedAt != null ||
-      !isWholesaleDelivery(order.delivery)) throw awaitingRoyalMailScan();
+      !isPostalDelivery(order.delivery)) throw awaitingRoyalMailScan();
 
   const handover = await resolveWholesaleHandover(env, order, order.trackingUrl || "", false, false, true);
   const expected = handover.deliveryParcels
