@@ -152,6 +152,38 @@ for (const [size, viewport] of [["desktop", {width: 1440, height: 1000}], ["mobi
   });
 }
 
+test("the mobile editor opens a preview after its iframe loads an initial blank document", async () => {
+  const context = await localBrowser({width:393, height:852}, true);
+  try {
+    // Delay the About srcdoc until the newly connected frame has loaded about:blank.
+    await context.addInitScript(() => {
+      const append = Element.prototype.append;
+      Element.prototype.append = function (...children) {
+        const [frame] = children;
+        if (frame instanceof HTMLIFrameElement && frame.title === "Editable storefront preview · About") {
+          const markup = frame.srcdoc;
+          frame.removeAttribute("srcdoc");
+          frame.addEventListener("load", () => {
+            frame.dataset.initialLoad = frame.contentDocument.URL;
+            frame.srcdoc = markup;
+          }, {once:true});
+        }
+        return append.apply(this, children);
+      };
+    });
+    const page = await context.newPage();
+    await page.goto(admin + "/#consumer/editor");
+    await page.getByRole("combobox", {name:"Storefront page or surface"}).selectOption("about");
+    const frame = page.locator('iframe[data-initial-load="about:blank"]');
+    await frame.waitFor({state:"attached", timeout:5000});
+    const heading = frame.contentFrame().locator("main h1").first();
+    await heading.click({timeout:5000});
+    assert.notEqual(await page.getByRole("combobox", {name:"Page content", exact:true}).inputValue(), "");
+  } finally {
+    await context.close();
+  }
+});
+
 test("an admin can build a custom page from a template, reopen its draft and remove the page in the editor", {timeout: 90000}, async () => {
   const context = await localBrowser({width:1440, height:1000}, true);
   try {

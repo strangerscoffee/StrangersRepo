@@ -330,6 +330,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
       await a.page.locator("#c_ownerUserId").selectOption(id);
       await a.page.locator("#cForm").getByRole("button", { name: "Save contact", exact: true }).click();
       await a.page.locator("#cList .xrow", { hasText: `Your ${label} emergency contact` }).waitFor();
+      await m.page.bringToFront();
       await m.page.goto(srv.base + "/#contacts");
       const contact = m.page.locator("#cList .xrow", { hasText: `Your ${label} emergency contact` });
       await contact.locator(".xmain").click();
