@@ -34,12 +34,12 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
         <div><dt>Message consent</dt><dd>${s.optedIn ? "Confirmed" : "Not confirmed"}</dd></div>
         <div><dt>Templates</dt><dd>${s.templatesVerified ? "Verified" : "Verification needed"}</dd></div></dl>
         <div class="w-bike-actions"><button type="button" class="btn soft" data-act="wh-bike-edit">${svg("tune")} Edit settings</button>
-        <button type="button" class="btn soft" data-act="wh-bike-verify" ${disabled(!s.connected)}>Verify templates</button></div>
+        <button type="button" class="btn soft" data-act="wh-bike-verify" ${disabled(!s.connected)}>Verify template</button></div>
       </section>
       <section class="glass w-bike-panel w-bike-history" aria-labelledby="wBikeHistory">
         <header><h2 id="wBikeHistory">Recent notifications</h2><button class="btn sm soft" type="button" data-act="wh-bike-refresh">Refresh</button></header>
         ${!list ? html`<p class="hint" role="status">Notification history could not load. Refresh to try again.</p>`
-          : !list.length ? html`<p class="hint">Ready and dispatch updates for bike orders will appear here.</p>`
+          : !list.length ? html`<p class="hint">Ready for collection messages for bike orders will appear here.</p>`
           : html`<ul>${list.map(n => html`<li><div><strong>${n.kind === "ready" ? "Ready for collection" : "Dispatched"}</strong><p class="num">${n.orderId}</p>${n.detail ? html`<p>${n.detail}</p>` : ""}</div>
             <div>${pill(statuses[n.status] || "Review", n.status === "accepted" ? "ok" : ["failed","unknown"].includes(n.status) ? "warn" : "")}<p>${dates.format(n.updatedAt)}</p></div></li>`)}</ul>`}
       </section></div>`;
@@ -49,10 +49,9 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
     openSheet(html`<form class="w-sheet w-bike-form"><header class="w-editor-head"><h2 id="sheetTitle" tabindex="-1">Courier settings</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close settings">${svg("x")}</button></header>
       <label class="field"><span class="fl">Courier WhatsApp number</span><input type="tel" name="courierNumber" maxlength="22" autocomplete="tel" value="${s.courierNumber || ""}" aria-describedby="wBikeNumberHint"></label>
       <p id="wBikeNumberHint" class="hint">Include the country code, for example +44.</p>
-      <div class="checks"><label><input type="checkbox" name="optedIn" ${s.optedIn ? raw("checked") : ""}>The courier has agreed to receive collection and dispatch messages at this number.</label></div>
-      <h3>WhatsApp templates</h3><p class="hint">Each approved utility template needs six fields in order. Include the order reference, business, delivery address, parcel summary, packed weight and box count.</p>
+      <div class="checks"><label><input type="checkbox" name="optedIn" ${s.optedIn ? raw("checked") : ""}>The courier has agreed to receive collection messages at this number.</label></div>
+      <h3>WhatsApp template</h3><p class="hint">One approved utility template, sent when a bike order is marked Ready. It needs six fields in order: order reference, business, delivery address, parcel summary, packed weight and box count. Nothing is sent when the order is dispatched.</p>
       <label class="field"><span class="fl">Ready for collection template</span><input required name="readyTemplate" autocapitalize="none" spellcheck="false" value="${s.readyTemplate}"></label>
-      <label class="field"><span class="fl">Dispatched template</span><input required name="dispatchTemplate" autocapitalize="none" spellcheck="false" value="${s.dispatchTemplate}"></label>
       <label class="field"><span class="fl">Template language code</span><input required name="language" autocapitalize="none" spellcheck="false" value="${s.language}"></label>
       <p class="err" role="alert"></p><div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save settings</button></div>
       </form>`, async (act, form) => {
@@ -61,7 +60,7 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
       error.textContent = "";
       try {
         await api("PUT", base + "/settings", { version:s.version, courierNumber:fields.courierNumber.value.trim(), optedIn:fields.optedIn.checked,
-          readyTemplate:fields.readyTemplate.value.trim(), dispatchTemplate:fields.dispatchTemplate.value.trim(), language:fields.language.value.trim() });
+          readyTemplate:fields.readyTemplate.value.trim(), language:fields.language.value.trim() });
         if (!form.isConnected) return;
         closeSheet(); await reload(); toast("Courier settings saved.");
       } catch (e) { error.textContent = e.message; }

@@ -111,7 +111,7 @@ test("OAuth rejects different Meta apps and sender phone IDs, and cancellation u
   assert.match(denied.headers.get("location"),/bike_connection=cancelled/);
 });
 
-test("consent, the two approved utility templates, and the verified sender gate notifications",async()=>{
+test("consent, the approved Ready template, and the verified sender gate notifications",async()=>{
   const provider=fakeGraph();
   await call("callback",{params:await authorize(),provider:provider.fetch});
   const current=await (await call()).json();
@@ -126,11 +126,14 @@ test("consent, the two approved utility templates, and the verified sender gate 
   assert.equal(sender.token,testToken); assert.equal(sender.phoneId,"104");
   assert.equal(sender.appSecretProof,createHmac("sha256",env.WHATSAPP_APP_SECRET).update(testToken).digest("hex"));
   assert.equal(await bikeRecipient({...env,WHATSAPP_PHONE_NUMBER_ID:"201"}),null);
-  const disabled=await (await call("settings",{method:"PUT",body:{...verified,optedIn:false}})).json();
+  // Only the Ready template is used; a save may leave the old dispatch template out.
+  const {dispatchTemplate:_unused,...withoutDispatch}=verified;
+  const disabled=await (await call("settings",{method:"PUT",body:{...withoutDispatch,optedIn:false}})).json();
   assert.equal(disabled.ready,false); assert.equal(await bikeRecipient(env),null);
   assert.equal((await (await call("disconnect",{method:"POST"})).json()).connected,false);
   assert.equal(await env.DB.prepare("SELECT token_data FROM bike_courier_connection").first("token_data"),null);
   assert.ok(!provider.calls.some(path=>path.endsWith("/messages")));
+  assert.equal(provider.calls.filter(path=>path.endsWith("/message_templates")).length,1,"only the Ready template is checked");
 });
 
 test("an expired connect link or a replaced connection attempt can never replace credentials",async()=>{

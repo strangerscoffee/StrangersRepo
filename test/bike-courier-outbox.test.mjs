@@ -51,7 +51,7 @@ async function setup(t) {
   return {env,sql,original,change,job,events,receive};
 }
 
-test("packing and dispatch create one atomic WhatsApp event each with measured boxes, weight and order destination", async t => {
+test("marking Ready sends one atomic WhatsApp message with measured boxes, weight and destination; dispatch sends nothing", async t => {
   const {env,sql,original,change,job,events,receive} = await setup(t);
   await assert.rejects(change(1,"Ready",{}),/box count|packed weight/i);
   assert.equal(await job("ready"), null);
@@ -66,20 +66,30 @@ test("packing and dispatch create one atomic WhatsApp event each with measured b
   assert.equal(events[0].template.name,"strangers_bike_ready");
   assert.equal(events[0].to,"447700900111");
   assert.equal((await job("ready")).state,"accepted");
+  // The courier knows when he's collected it (the owner's decision, 2 Dec 2026): Dispatched sends nothing.
   await change(2,"Dispatched");
   await drainBikeCourier(env,id,receive);
-  assert.equal(events[1].template.name,"strangers_bike_dispatched");
-  assert.deepEqual(events[0].template.components,events[1].template.components);
-  assert.match((await job("dispatched")).provider_id,/^wamid/);
+  assert.equal(events.length,1);
+  assert.equal(await job("dispatched"),null);
   const state = async () => sql("SELECT version FROM wholesale_preview WHERE kind='order' AND id=?",id).first("version");
   await change(await state(),"Preparing");
   await change(await state(),"Ready",{bikeParcel:parcel});
   await change(await state(),"Dispatched");
   await drainBikeCourier(env,id,receive);
-  assert.equal(events.length,2);
+  assert.equal(events.length,1,"Ready is sent once however often the order goes back and forth");
   const listing = await (await listBikeCourierNotifications(env)).json();
-  assert.equal(listing.notifications.length,2);
+  assert.equal(listing.notifications.length,1);
   assert.ok(listing.notifications.every(n=>n.orderId===id && n.status==="accepted" && !("recipient" in n) && !("parameters" in n)));
+});
+
+test("a dispatch message still waiting from before is cancelled, never sent", async t => {
+  const {env,sql,job,events,receive} = await setup(t);
+  await sql("UPDATE wholesale_preview SET data=json_set(data,'$.status','Dispatched') WHERE id=?",id).run();
+  await sql(`INSERT INTO bike_courier_notifications(order_id,kind,recipient,parameters,next_at,created_at,updated_at)
+    VALUES(?,'dispatched',?,'[]',0,1,1)`,id,number).run();
+  await drainBikeCourier(env,undefined,receive);
+  assert.equal((await job("dispatched")).state,"cancelled");
+  assert.equal(events.length,0);
 });
 
 test("long destination names and addresses retain the street and postcode in the courier message", async t => {
@@ -108,29 +118,33 @@ test("unconfigured, postal, collection and skipped orders do not produce bike Wh
 
 test("a pending pickup waits for reauthorization but is cancelled if the opted-in recipient changes", async t => {
   const {env,sql,change,job,events,receive} = await setup(t);
+  const state = async () => sql("SELECT version FROM wholesale_preview WHERE kind='order' AND id=?",id).first("version");
   await sql("UPDATE bike_courier_connection SET expires_at=1 WHERE id=1").run();
   await change(1,"Ready",{bikeParcel:parcel});
   await drainBikeCourier(env,id,receive);
   assert.equal(events.length,0);
   assert.equal((await job("ready")).state,"pending");
   assert.match((await job("ready")).detail,/connection/);
+  await sql("UPDATE bike_courier_notifications SET next_at=0").run();
+  await sql("UPDATE bike_courier_connection SET courier_number='+447700900222' WHERE id=1").run();
+  await drainBikeCourier(env,id,receive);
+  assert.equal((await job("ready")).state,"cancelled");
+  assert.equal(events.length,0);
   await sql("UPDATE bike_courier_connection SET expires_at=0 WHERE id=1").run();
+  await change(await state(),"Preparing");
+  await change(await state(),"Ready",{bikeParcel:parcel});
+  await drainBikeCourier(env,id,async()=>Response.json({error:{code:190}},{status:401}));
+  assert.equal((await job("ready")).state,"pending");
+  assert.match((await job("ready")).detail,/Reconnect/);
   await sql("UPDATE bike_courier_notifications SET next_at=0").run();
   await drainBikeCourier(env,id,receive);
   assert.equal(events.length,1);
-  await change(2,"Dispatched");
-  await drainBikeCourier(env,id,async()=>Response.json({error:{code:190}},{status:401}));
-  assert.equal((await job("dispatched")).state,"pending");
-  assert.match((await job("dispatched")).detail,/Reconnect/);
-  await sql("UPDATE bike_courier_notifications SET next_at=0 WHERE kind='dispatched'").run();
-  await sql("UPDATE bike_courier_connection SET courier_number='+447700900222' WHERE id=1").run();
-  await drainBikeCourier(env,id,receive);
-  assert.equal((await job("dispatched")).state,"cancelled");
-  assert.equal(events.length,1);
+  assert.equal(events[0].to,"447700900222");
 });
 
 test("known rate limits retry, stale pickup jobs are skipped, and uncertain acceptance never sends twice", async t => {
   const {env,sql,change,job,events,receive} = await setup(t);
+  const state = async () => sql("SELECT version FROM wholesale_preview WHERE kind='order' AND id=?",id).first("version");
   await change(1,"Ready",{bikeParcel:parcel});
   let calls = 0;
   await drainBikeCourier(env,id,async()=>{calls++;return Response.json({error:{code:130429}},{status:429,headers:{"retry-after":"600"}})});
@@ -139,47 +153,43 @@ test("known rate limits retry, stale pickup jobs are skipped, and uncertain acce
   assert.ok(limited.next_at-limited.updated_at>=600000);
   await drainBikeCourier(env,id,receive);
   assert.equal(events.length,0);
-  await change(2,"Dispatched");
+  await change(2,"Preparing");
   await sql("UPDATE bike_courier_notifications SET next_at=0").run();
-  await drainBikeCourier(env,id,async()=>{calls++;throw Error("fixture network interruption")});
   await drainBikeCourier(env,id,receive);
   assert.equal((await job("ready")).state,"cancelled");
-  assert.equal((await job("dispatched")).state,"unknown");
+  await change(await state(),"Ready",{bikeParcel:parcel});
+  await drainBikeCourier(env,id,async()=>{calls++;throw Error("fixture network interruption")});
+  await drainBikeCourier(env,id,receive);
+  assert.equal((await job("ready")).state,"unknown");
   assert.equal(calls,2);
   assert.equal(events.length,0);
 });
 
-test("a dispatch waits for an in-flight pickup attempt and an abandoned claim needs manual review", async t => {
+test("an abandoned claim needs manual review", async t => {
   const {env,sql,change,job,events,receive} = await setup(t);
   await change(1,"Ready",{bikeParcel:parcel});
-  const entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const inFlight=drainBikeCourier(env,id,async (...args)=>{entered.resolve();await release.promise;return receive(...args)});
-  try {
-    await entered.promise;
-    await change(2,"Dispatched");
-    await drainBikeCourier(env,id,receive);
-    assert.equal((await job("dispatched")).state,"pending");
-  } finally { release.resolve(); await inFlight; }
-  await sql("UPDATE bike_courier_notifications SET state='sending',claim='crashed',updated_at=1 WHERE kind='dispatched'").run();
+  await sql("UPDATE bike_courier_notifications SET state='sending',claim='crashed',updated_at=1").run();
   await drainBikeCourier(env,id,receive);
-  assert.equal((await job("dispatched")).state,"unknown");
-  assert.equal(events.length,1);
-  assert.equal(events[0].template.name,"strangers_bike_ready");
+  assert.equal((await job("ready")).state,"unknown");
+  assert.equal(events.length,0);
 });
 
 test("after a definitive rate refusal the scheduled attempt can succeed; permanent template rejection is reported once", async t => {
   const {env,sql,change,job,events,receive} = await setup(t);
+  const state = async () => sql("SELECT version FROM wholesale_preview WHERE kind='order' AND id=?",id).first("version");
   await change(1,"Ready",{bikeParcel:parcel});
+  await drainBikeCourier(env,id,async()=>Response.json({error:{code:132001}},{status:400}));
+  assert.equal((await job("ready")).state,"failed");
+  assert.match((await job("ready")).detail,/132001/);
+  await drainBikeCourier(env,id,receive);
+  assert.equal(events.length,0);
+  await sql("DELETE FROM bike_courier_notifications").run();
+  await change(await state(),"Preparing");
+  await change(await state(),"Ready",{bikeParcel:parcel});
   await drainBikeCourier(env,id,async()=>Response.json({error:{code:131056}},{status:400}));
   assert.equal((await job("ready")).state,"pending");
   await sql("UPDATE bike_courier_notifications SET next_at=0").run();
   await Promise.all([drainBikeCourier(env,id,receive),drainBikeCourier(env,id,receive)]);
   assert.equal(events.length,1);
   assert.equal((await job("ready")).attempts,2);
-  await change(2,"Dispatched");
-  await drainBikeCourier(env,id,async()=>Response.json({error:{code:132001}},{status:400}));
-  assert.equal((await job("dispatched")).state,"failed");
-  assert.match((await job("dispatched")).detail,/132001/);
-  await drainBikeCourier(env,id,receive);
-  assert.equal(events.length,1);
 });
