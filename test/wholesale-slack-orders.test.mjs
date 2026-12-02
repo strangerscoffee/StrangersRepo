@@ -46,14 +46,16 @@ test("the post: business name, bags and sizes, each line, collection or delivery
 let srv, mock, ADMIN, A, failNext = 0;
 const posts = [];
 const cookieOf = (r) => (r.headers.getSetCookie().find((v) => /^sf(?:bb|_wholesale)_session=[\w-]/.test(v)) || "").split(";")[0];
+// Local D1 CLI reads block Node long enough for Wrangler to close idle keep-alive sockets.
+// Use a fresh loopback connection for each fixture request, including the scheduled handler.
 async function call(method, path, body, cookie = ADMIN) {
-  const r = await fetch(srv.base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+  const r = await fetch(srv.base + path, { method, headers: { connection: "close", "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text(); let data; try { data = JSON.parse(text); } catch {}
   return { status: r.status, body: data, cookie: cookieOf(r), text };
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function settle(n, ms = 5000) { const end = Date.now() + ms; while (posts.length < n && Date.now() < end) await wait(100); await wait(300); return posts.length; }
-const cron = () => fetch(srv.base + "/__scheduled?cron=" + encodeURIComponent("*/5 * * * *")).then((r) => r.text());
+const cron = () => fetch(srv.base + "/__scheduled?cron=" + encodeURIComponent("*/5 * * * *"), { headers: { connection: "close" } }).then((r) => r.text());
 const row = (id) => srv.sql(`SELECT send_after, sent_at, attempts, last_error FROM slack_order_posts WHERE order_id = '${id}'`)[0];
 async function place(extra = {}) {
   const session = (await call("GET", "/api/wholesale/session", undefined, A)).body;

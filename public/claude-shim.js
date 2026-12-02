@@ -363,7 +363,8 @@
       }
     }
     subs.set(key, { spec, deliver, onError, ver: undefined, last: undefined, raw, confirmed });
-    schedule(0);
+    // An in-flight poll has already captured its queries. Remember to fetch this one as soon as it finishes.
+    refresh();
     return () => { subs.delete(key); };
   }
 
