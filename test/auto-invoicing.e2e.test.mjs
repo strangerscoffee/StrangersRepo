@@ -36,12 +36,17 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
     await p.goto(srv.base + "/admin#wholesale");
     await selectWholesaleSection(p, "invoices");
+    // The held one shows why, with its buttons.
+    const held = p.locator('.wi-auto-item[data-state="held"]');
+    assert.match(await held.textContent(), /Held Up Café/); assert.match(await held.textContent(), /due dates/);
+    for (const name of ["Try again", "Do by hand"]) { const box = await held.getByRole("button", { name }).boundingBox(); assert.ok(box && box.x + box.width <= viewport.width + 1 && box.height >= 30, name + " fits"); }
+    await p.getByRole("link", {name:"Invoicing settings",exact:true}).click();
     const panel = p.locator(".wi-auto");
     await panel.waitFor();
     const sw = (id) => p.locator(`[data-act="wh-invoice-auto"][data-id="${id}"]`);
     // Start from off (each run).
     const s = (await call("GET", "/api/admin/wholesale/auto-invoicing")).body;
-    if (s.settings.issue) { await call("PUT", "/api/admin/wholesale/auto-invoicing", { ifVersion: s.version, issue: false, quickbooks: false, email: false }); await p.reload(); await selectWholesaleSection(p, "invoices"); await panel.waitFor(); }
+    if (s.settings.issue) { await call("PUT", "/api/admin/wholesale/auto-invoicing", { ifVersion: s.version, issue: false, quickbooks: false, email: false }); await p.reload(); await panel.waitFor(); }
     assert.equal(await sw("issue").getAttribute("aria-checked"), "false");
     assert.ok(await sw("quickbooks").isDisabled(), "needs invoices on first");
     assert.ok(await sw("email").isDisabled());
@@ -53,10 +58,6 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await p.getByRole("button", { name: "Enable automatic posting", exact: true }).click();
     await p.locator('[data-act="wh-invoice-auto"][data-id="quickbooks"][aria-checked="true"]').waitFor();
     assert.match(await panel.textContent(), /Sent as Admin/);
-    // The held one shows why, with its buttons.
-    const held = p.locator('.wi-auto-item[data-state="held"]');
-    assert.match(await held.textContent(), /Held Up Café/); assert.match(await held.textContent(), /due dates/);
-    for (const name of ["Try again", "Do by hand"]) { const box = await held.getByRole("button", { name }).boundingBox(); assert.ok(box && box.x + box.width <= viewport.width + 1 && box.height >= 30, name + " fits"); }
     const panelBox = await panel.boundingBox(); assert.ok(panelBox.x >= 0 && panelBox.x + panelBox.width <= viewport.width + 1, "panel fits");
     if (process.env.SHOT_DIR) { await panel.scrollIntoViewIfNeeded(); await p.screenshot({ path: `${process.env.SHOT_DIR}/auto-invoicing-${screen}-${scheme}.png`, fullPage: true }); }
     // Switching invoices off switches the rest off.
@@ -79,7 +80,9 @@ test("Automatic invoicing is full width while the invoice settings are unfinishe
       const p = await ctx.newPage();
       await p.goto(srv.base + "/admin#wholesale");
       await selectWholesaleSection(p, "invoices");
-      await p.locator(".wi-setup").waitFor(); const panel = p.locator(".wi-auto"); await panel.waitFor();
+      await p.locator(".wi-setup").waitFor();
+      await p.getByRole("link", {name:"Invoicing settings",exact:true}).click();
+      const panel = p.locator(".wi-auto"); await panel.waitFor();
       const [box, page] = [await panel.boundingBox(), await p.locator(".wi-workspace").boundingBox()];
       assert.ok(box.width > page.width * 0.9, `full width (${box.width} of ${page.width})`);
       const title = await p.locator("#wiAuto-issue").boundingBox(), sw = await p.locator('[data-act="wh-invoice-auto"][data-id="issue"]').boundingBox();

@@ -1,4 +1,4 @@
-import { selectWholesaleSection, revealAdminOptions } from "./admin-workspace-helpers.mjs";
+import { selectWholesaleSection, openWholesaleSetting } from "./admin-workspace-helpers.mjs";
 // Admin → Wholesale → Orders: Print new orders, Select to print and Bags to process, on a phone and an iPad.
 // window.print is stubbed; the printed pages are what's in #wPrintArea. Needs Playwright with Chromium.
 import { test, before, after } from "node:test";
@@ -56,8 +56,7 @@ for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], 
       });
       assert.ok(geometry.overflow <= 1, `the panel must not clip its contents: ${JSON.stringify(geometry)}`);
       assert.deepEqual(geometry.outside, [], 'actions, prices and order rows fit inside the panel');
-      const settings = panel.locator(".w-order-settings");
-      const trigger = settings.locator("summary");
+      const trigger = panel.getByRole("link", {name:"Wholesale settings",exact:true});
       const header = panel.locator(".w-list-header");
       await trigger.scrollIntoViewIfNeeded();
       const layout = () => panel.evaluate(node => {
@@ -68,7 +67,7 @@ for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], 
       });
       const before = await layout();
       if (viewport.width >= 1340) {
-        const slots = await header.evaluate(node => [...node.querySelectorAll("h2, .w-result-count, .w-header-actions > button, .w-new-order, summary")]
+        const slots = await header.evaluate(node => [...node.querySelectorAll("h2, .w-result-count, .w-header-actions > button, .w-new-order, .w-order-settings")]
           .map(el => { const box = el.getBoundingClientRect(); return { text: el.textContent.trim(), center: box.top + box.height / 2, left: box.left, right: box.right }; }));
         const centres = slots.map(slot => slot.center);
         assert.ok(Math.max(...centres) - Math.min(...centres) < 12, `the title, count and actions share one row: ${JSON.stringify(slots)}`);
@@ -76,27 +75,34 @@ for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], 
           assert.ok(slot.right > slot.left && (!i || slot.left >= slots[i - 1].right - 1), `${slot.text} has room beside the preceding control`);
         }
       }
-      await revealAdminOptions(p, ".w-order-settings");
-      assert.deepEqual(await layout(), before, "opening settings leaves the header size and queue position stable");
-      if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/order-settings-${screen}-${colorScheme}.png`, animations: "disabled" });
-      await settings.getByRole("button", { name: "Announcement" }).focus();
-      await p.keyboard.press("Escape");
-      assert.equal(await settings.getAttribute("open"), null);
-      assert.equal(await trigger.evaluate(node => node === document.activeElement), true);
-      await trigger.click();
-      await header.getByRole("heading", { name: "Order queue" }).click();
-      assert.equal(await settings.getAttribute("open"), null, "clicking outside dismisses settings");
-      for (const action of ['wh-announcement', 'wh-order-emails']) {
-        await revealAdminOptions(p, ".w-order-settings");
-        const button = p.locator(`[data-act="${action}"]`); await button.scrollIntoViewIfNeeded();
-        const target = await button.evaluate(node => { const r = node.getBoundingClientRect(), hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2); return { width: r.width, height: r.height, overflow: node.scrollWidth - node.clientWidth, exposed: hit === node || node.contains(hit) }; });
-        assert.ok(target.width >= 44 && target.height >= 44 && target.overflow <= 1 && target.exposed, `${action} is a visible touch target with its label inside`);
-        await button.click(); await p.locator(action === 'wh-announcement' ? '#wAnnForm' : '#wOrderEmailsForm').waitFor();
-        assert.ok(await p.locator('#sheet').evaluate(node => node.scrollWidth <= node.clientWidth + 1), `${action} fits the window width`);
-        await p.locator('#sheet [data-sheet="close"]').first().click(); await p.locator('#scrim').waitFor({ state: 'hidden' });
-        assert.equal(await settings.getAttribute("open"), null, "settings close when an action opens");
-        assert.equal(await trigger.evaluate(node => node === document.activeElement), true, "closing the sheet returns focus to Order settings");
+      assert.equal(await panel.locator(".w-order-settings-actions").count(), 0, "the queue has a single shortcut to Admin Settings");
+      const hitTarget = await trigger.evaluate(node => {
+        const box = node.getBoundingClientRect();
+        const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+        return box.width >= 44 && box.height >= 44 && node.contains(hit);
+      });
+      assert.ok(hitTarget, "the settings shortcut is visible and easy to tap");
+      await trigger.focus();
+      await p.keyboard.press("Enter");
+      const search = p.getByRole("searchbox", {name:"Search settings"});
+      await search.waitFor();
+      assert.equal(await search.inputValue(), "Wholesale");
+      for (const [topic, action, form] of [["announcement","wh-announcement","#wAnnForm"], ["order-alerts","wh-order-emails","#wOrderEmailsForm"]]) {
+        await p.locator(`.as-index [data-setting="${topic}"]`).click();
+        const edit = p.locator(`.as-content [data-act="${action}"]`);
+        await edit.click();
+        await p.locator(form).waitFor();
+        assert.ok(await p.locator("#sheet").evaluate(node => node.scrollWidth <= node.clientWidth + 1), `${action} fits the window width`);
+        await p.locator('#sheet [data-sheet="close"]').first().click();
+        await p.locator("#scrim").waitFor({state:"hidden"});
+        assert.equal(await edit.evaluate(node => node === document.activeElement), true, "closing the editor returns focus to its setting");
+        await p.goBack();
+        await search.waitFor();
+        assert.equal(await search.inputValue(), "Wholesale");
       }
+      await p.goBack();
+      await trigger.waitFor();
+      assert.deepEqual(await layout(), before, "returning to Orders preserves the queue layout");
       if (viewport.width <= 600 || viewport.width >= 1560) {
         const toolbar = p.locator(viewport.width <= 600 ? ".w-orders-panel .w-order-toolbar" : ".w-order-controls");
         assert.ok(await toolbar.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "the filter toolbar fits");
@@ -129,14 +135,16 @@ test("print new orders, pick orders to print, and see the bags to process", asyn
     await selectWholesaleSection(p, "orders"); await p.locator('[data-act="wh-order"]').first().waitFor();
 
     // Order alerts: the customer confirmation switch saves and comes back as saved.
-    await revealAdminOptions(p, ".w-order-settings"); await p.locator('[data-act="wh-order-emails"]').click(); await p.locator("#wConfirmCustomers").waitFor();
+    await openWholesaleSetting(p, "order-alerts", "wh-order-emails"); await p.locator("#wConfirmCustomers").waitFor();
     assert.equal(await p.locator("#wConfirmCustomers").isChecked(), true, "customer confirmations are on by default");
     await p.locator("#wConfirmCustomers").uncheck(); await p.locator('#sheet [data-sheet="save"]').click(); await p.locator("#wConfirmCustomers").waitFor({ state: "detached" });
-    await revealAdminOptions(p, ".w-order-settings"); await p.locator('[data-act="wh-order-emails"]').click(); await p.locator("#wConfirmCustomers").waitFor();
+    await selectWholesaleSection(p, "orders");
+    await openWholesaleSetting(p, "order-alerts", "wh-order-emails"); await p.locator("#wConfirmCustomers").waitFor();
     assert.equal(await p.locator("#wConfirmCustomers").isChecked(), false);
     await p.locator("#wConfirmCustomers").check();
     if (process.env.WHOLESALE_SCREENSHOT_DIR) { await p.locator("#wConfirmCustomers").scrollIntoViewIfNeeded(); await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/order-alerts-${name}.png` }); }
     await p.locator('#sheet [data-sheet="save"]').click(); await p.locator("#wConfirmCustomers").waitFor({ state: "detached" });
+    await selectWholesaleSection(p, "orders");
 
     await p.locator('[data-act="wh-totals"]').click(); await p.locator(".wp-tiles").waitFor();
     assert.match((await p.locator(".wp-tiles").innerText()).replace(/\s+/g, " "), /250 g bags 20 1 kg bags 6 All bags 26 11 kg of coffee/, name);

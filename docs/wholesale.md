@@ -101,7 +101,7 @@ Ready orders open a native Dispatch order window with an optional tracking link.
 
 In **Admin → Wholesale → Customers**, enable **Local bike delivery** on the customer's account. New delivery orders use the bike courier. Customers can still choose to collect from the Roastery. At packing time, staff enter the actual box count and packed weight before marking a bike order Ready. Confirming dispatch records the handover.
 
-**Admin → Wholesale → Bike courier** connects the Strangers WhatsApp Business sender and shows notification activity. To activate it:
+**Admin → Settings → Bike courier** connects the Strangers WhatsApp Business sender and shows notification activity. To activate it:
 
 1. Configure Facebook Login for Business for the existing WhatsApp account, with the `whatsapp_business_messaging` and `whatsapp_business_management` permissions. Register the exact OAuth redirect URI shown in Admin.
 2. Set the Worker's `WHATSAPP_APP_ID`, `WHATSAPP_LOGIN_CONFIG_ID`, `WHATSAPP_BUSINESS_ACCOUNT_ID` and `WHATSAPP_PHONE_NUMBER_ID` to the corresponding Meta IDs. Store `WHATSAPP_APP_SECRET` and `WHATSAPP_TOKEN_KEY` as Worker secrets. The token key is a dedicated base64-encoded 32-byte random key.

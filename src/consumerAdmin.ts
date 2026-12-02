@@ -78,11 +78,12 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
   const editor = route === "editor" || route.startsWith("editor/");
   const products = route === "products";
   const collection = route === "collection";
+  const checkoutSettings = route === "settings" && req.method === "GET";
   const cafe = /^collection\/[a-z0-9-]{1,40}$/.test(route);
   const product = /^products\/[a-z0-9][a-z0-9-]{0,99}$/.test(route);
   const upload = route === "product-photos" && req.method === "POST";
   const photo = /^product-photos\/([a-f0-9]{64})$/.exec(route)?.[1];
-  if (editor || products || product || upload || photo || collection || cafe) {
+  if (editor || products || product || upload || photo || collection || cafe || checkoutSettings) {
     const url = new URL(req.url);
     if (env.ADMIN_HOST && url.hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Consumer admin page not found.");
     if (req.method !== "GET" && req.method !== "HEAD" && req.headers.get("origin") !== url.origin) {
@@ -97,7 +98,7 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
     return handleConsumerEditorAdmin(req, env, route.slice("editor".length) || "/");
   }
   const queue = route === "orders";
-  const reading = (route === "" || queue || route === "support" || products || collection) && req.method === "GET";
+  const reading = (route === "" || queue || route === "support" || products || collection || checkoutSettings) && req.method === "GET";
   const order = /^orders\/(SC-[A-F0-9]{8})$/.exec(route);
   const editingProduct = products && req.method === "POST" || product && (req.method === "PATCH" || req.method === "DELETE");
   const updatingSettings = route === "settings" && req.method === "PUT";
@@ -137,7 +138,8 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
   }
 
   const query = queue ? queueSearch(req) : route === "support" ? supportSearch(req) : "";
-  const destination = CONTROL_PATH + (route ? "/" + route : "") + query;
+  // The existing retail overview owns the checkout setting. Return only its availability to Admin Settings.
+  const destination = CONTROL_PATH + (route && !checkoutSettings ? "/" + route : "") + query;
   try {
     const response = await retailServiceRequest(env, destination, {
       method: req.method, body,
@@ -145,6 +147,12 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
     if (response.ok || [400, 404, 409, 413, 415, 422].includes(response.status)) {
       const bytes = await readBytes(response, MAX_OVERVIEW_BYTES, "The preview response was too large.");
       const result = JSON.parse(new TextDecoder().decode(bytes));
+      if (response.ok && checkoutSettings) {
+        if (result.connected !== true || typeof result.settings?.acceptOrders !== "boolean") {
+          return json({ connected: false });
+        }
+        return json({ connected: true, settings: { acceptOrders: result.settings.acceptOrders } });
+      }
       if (response.ok && route === "") result.previewUrl = BRANDED_RETAIL_ORIGIN + "/";
       if (response.ok && route === "support") result.supportGateway = 1;
       return json(result, response.status);

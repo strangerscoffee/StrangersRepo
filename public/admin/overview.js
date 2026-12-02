@@ -170,7 +170,7 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
           <section aria-labelledby="rem"><h2 id="rem">Rota emails</h2>
             <p>${d.emails.ready ? `${d.emails.sentToday} accepted by Resend in the last day.` : "Email delivery is not configured."}</p>
             <p>${count(d.emails.withAddress, "email address", "email addresses")} on file across ${count(d.emails.active, "active account")}.</p>
-            ${d.emails.ready ? html`<div class="ov-background-actions"><button class="btn sm soft" type="button" data-act="testemail">Send me a test email</button><button class="btn sm soft" type="button" data-act="weeklytest">Send me this week’s summary</button></div>` : ""}
+            <div class="ov-background-actions"><a class="link" href="#settings/notifications">Staff notification settings</a></div>
           </section>
           ${backgroundNotices.length ? html`<section class="ov-background-notices" aria-labelledby="ov-notices"><h2 id="ov-notices">Notices</h2>
             ${backgroundNotices.map(notice => html`<div class="item has-action">

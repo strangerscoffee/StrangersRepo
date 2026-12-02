@@ -53,7 +53,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     if (bikeOrder(row) && (to === "Ready" || to === "Dispatched" && (row.status !== "Ready" || !row.bikeParcel))) return false;
     return row.preview === false && FLOW.includes(row.status) && FLOW.indexOf(row.status) < FLOW.indexOf(to) && !(to === "Dispatched" && canShipRoyalMail(row));
   };
-  const wholesaleMenus = ".w-print-menu[open], .w-order-settings[open], .ins-tools[open]";
+  const wholesaleMenus = ".w-print-menu[open], .ins-tools[open]";
   document.addEventListener("click", event => {
     for (const menu of document.querySelectorAll(wholesaleMenus)) {
       if (!menu.contains(event.target)) menu.open = false;
@@ -123,8 +123,12 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       if (id !== tab) return onSelect(id);
     }, opener);
   }
-  function syncNavigation(desktop, active = true) {
-    if (!active) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); setupChecks?.unmount(); return; }
+  function mountSettingsChecks() {
+    const host = $("#wRoyalMailChecks");
+    if (host) setupChecks?.mount(host);
+  }
+  function syncNavigation(desktop, active = true, settingsChecks = false) {
+    if (!active) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); if (settingsChecks) mountSettingsChecks(); else setupChecks?.unmount(); return; }
     const checksHost = tab === "royal-mail" && shippingView === "checks" ? $("#wRoyalMailChecks") : null;
     if (checksHost) setupChecks?.mount(checksHost);
     else setupChecks?.unmount();
@@ -407,6 +411,51 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     if (current !== sequence) return html``;
     return workspace(section, content);
   }
+  async function settingsView(topic, read, ui) {
+    const endpoint = "/api/admin/wholesale/";
+    if (topic === "display") return ui.card("Financial privacy", ui.row("Hide wholesale figures", "Blur financial figures in Invoicing and Insights on this device.", privacyToggle()));
+    if (topic === "announcement") {
+      const notice = await read(endpoint + "announcement");
+      return ui.card("Ordering page", ui.row(notice.title || "Announcement", notice.enabled ? notice.showing ? "Showing to customers" : "Enabled outside its display dates" : "Off", ui.action("Edit announcement", "wh-announcement")));
+    }
+    if (topic === "order-alerts") {
+      const alerts = await read(endpoint + "order-emails");
+      return html`${ui.card("New orders", html`${ui.row("Order emails", alerts.enabled ? "On" : "Off", ui.action("Manage notifications", "wh-order-emails"))}
+        ${ui.row("Customer confirmations", alerts.confirmCustomers !== false ? "On" : "Off")}${ui.row("Orders Slack channel", alerts.slack ? "Connected" : "Needs setup")}`)}`;
+    }
+    if (topic === "royal-mail") {
+      const generation = royalMailGeneration;
+      if (!royalMailBusy) {
+        try {
+          const result = checkedRoyalMailConfig(await read(endpoint + "royal-mail"));
+          if (generation !== royalMailGeneration) return html``;
+          if (result.version !== royalMailConfig?.version) royalMailFeedback = "";
+          royalMailConfig = result; royalMailIssue = ""; royalMailNeedsReload = false;
+        } catch (error) {
+          if (generation !== royalMailGeneration) return html``;
+          royalMailConfig = null; royalMailIssue = error.message; royalMailNeedsReload = true;
+        }
+      }
+      return html`${royalMailSettings()}${ui.card("Connection checks", ui.row("Carrier setup checks",
+        "Check the connection and review saved evidence.", ui.action("Setup checks", "wh-royal-mail-view", "checks")))}`;
+    }
+    if (topic === "carrier-checks") {
+      if (!await loadFeature("wh-checks") || !setupChecks) return unavailable("Carrier setup checks");
+      return html`<div id="wRoyalMailChecks"></div>`;
+    }
+    if (topic === "bike-courier") {
+      if (!await loadFeature("wh-bike") || !bikeCourierUI) return unavailable("Bike courier");
+      return bikeCourierUI.view(read);
+    }
+    if (topic === "roasting") {
+      if (!await loadFeature("wh-insights") || !insightsUI) return unavailable("Roast planning");
+      return insightsUI.settingsView(read, ui);
+    }
+    if (!await useInvoices()) return unavailable("Invoicing");
+    if (topic === "invoices") return invoiceUI.settingsView(read, ui);
+    const accounting = await read(endpoint + "quickbooks/status?environment=sandbox");
+    return ui.card("QuickBooks Online", ui.row("Accounting connection", accounting.activeEnvironment === "production" ? "Live environment" : "Sandbox environment", ui.action("Manage QuickBooks", "wh-invoice-quickbooks")));
+  }
   function workspace(section, content) {
     // The privacy preference can change while the section's data loads.
     const sensitive = section === "insights" || section === "invoices";
@@ -625,7 +674,8 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         <p>${config.publicTrackingEnabled ? "Strangers checks Royal Mail’s public tracking page for each labelled parcel. Dispatch completes when tracking confirms Royal Mail has received every box." : "Scheduled parcel checks are switched off. Open the tracking link on a label to see Royal Mail’s latest update."}</p>
         <button class="btn soft" type="button" data-act="wh-royal-mail-view" data-id="tracking">View tracked parcels</button>
       </section></div>
-      <section class="group glass w-rm-card"><h2>From packing to dispatch</h2><ol class="w-rm-steps"><li><b>Pack the coffee</b><span>Check the customer’s instructions and tick each coffee as it goes into the parcel.</span></li><li><b>Label each box</b><span>Check its address, sealed weight and service. Request the label in Click &amp; Drop, then print and attach it.</span></li><li><b>Follow the first scan</b><span>Tracking confirms dispatch after Royal Mail receives every box. Delayed or unavailable scans appear in Delivery issues.</span></li></ol><button class="btn soft" type="button" data-act="wh-tab" data-id="orders">Open orders</button></section>`;
+      <section class="group glass w-rm-card"><h2>From packing to dispatch</h2><ol class="w-rm-steps"><li><b>Pack the coffee</b><span>Check the customer’s instructions and tick each coffee as it goes into the parcel.</span></li><li><b>Label each box</b><span>Check its address, sealed weight and service. Request the label in Click &amp; Drop, then print and attach it.</span></li><li><b>Follow the first scan</b><span>Tracking confirms dispatch after Royal Mail receives every box. Delayed or unavailable scans appear in Delivery issues.</span></li></ol>
+        <div class="row"><button class="btn soft" type="button" data-act="wh-royal-mail-view" data-id="queue">Dispatch queue</button><button class="btn soft" type="button" data-act="wh-tab" data-id="orders">Open orders</button></div></section>`;
   }
   async function changeRoyalMailSettings(reloadOnly = false) {
     if (royalMailBusy || (!reloadOnly && (!royalMailConfig || royalMailNeedsReload || !royalMailConfig.enabled && !royalMailConfig.bookingConfigured))) return;
@@ -762,7 +812,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         : html`<div class="w-print-bar">${!printUI ? "" : hasNew || rows.length ? html`<details class="w-print-menu"><summary class="btn sm ${rows.length ? "" : "soft"}">${svg("doc")}Print<span aria-hidden="true">⌄</span></summary><div class="w-print-options"><button class="btn sm soft" type="button" data-act="wh-print-shown" ${canPrintShown ? "" : raw("disabled")}>${rows.length > 200 ? "Print up to 200 selected orders" : "Print shown orders"}</button><button class="btn sm soft" type="button" data-act="wh-print-new" ${hasNew ? "" : raw("disabled")}>Print new orders</button><button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select to print</button></div></details>` : html`<button class="btn sm" type="button" disabled>${svg("doc")}Print<span aria-hidden="true">⌄</span></button>`}<button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && hasPreparation ? "" : raw("disabled")}>Bag totals</button></div>`}</div>`;
     const list = listing("wOrdersTitle", "Order queue", resultCount(rows.length, data.count, "order"), wideOrders.matches ? html`` : tools,
       rows.length ? html`${orderColumns()}${rows.map(orderRow)}` : emptyState(filtered ? "search" : "coffee", filtered ? "No matching orders" : "No orders yet", filtered ? "Try another search or status, or clear your filters to see all orders." : "Customer orders will appear here when they’re placed.", filtered),
-      html`${more("orders")}<p class="hint">Coffee subtotals are saved with each order. Delivery and invoicing are managed separately.</p>`, html`<button class="btn sm soft w-expand-queue" type="button" data-act="wh-full-queue" aria-pressed="${hideOrderPreview}">${hideOrderPreview ? "Show preview" : "Full width"}</button><a class="btn sm w-new-order" href="${(data.links?.diary || "").replace(/\/$/, "")}/orders#new"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</a> <details class="w-order-settings"><summary class="btn sm soft" aria-label="Order settings"><span class="w-settings-label">Order settings</span>${svg("chev")}<span class="w-settings-icon" aria-hidden="true">${svg("tune")}</span></summary><div class="w-order-settings-actions"><button class="btn sm soft w-alerts-button" type="button" data-act="wh-announcement"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 11v2a1 1 0 0 0 1 1h2l5 4V6L6 10H4a1 1 0 0 0-1 1zM15.5 8.5a5 5 0 0 1 0 7"/></svg>Announcement</button> <button class="btn sm soft w-alerts-button" type="button" data-act="wh-order-emails"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4"/></svg>Order alerts</button></div></details>`);
+      html`${more("orders")}<p class="hint">Coffee subtotals are saved with each order. Delivery and invoicing are managed separately.</p>`, html`<button class="btn sm soft w-expand-queue" type="button" data-act="wh-full-queue" aria-pressed="${hideOrderPreview}">${hideOrderPreview ? "Show preview" : "Full width"}</button><a class="btn sm w-new-order" href="${(data.links?.diary || "").replace(/\/$/, "")}/orders#new"><svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</a> <a class="btn sm soft w-order-settings" href="#settings" data-settings-search="Wholesale" aria-label="Wholesale settings" title="Wholesale settings"><span class="w-settings-label">Settings</span><span class="w-settings-icon" aria-hidden="true">${svg("tune")}</span></a>`);
     return html`${wideOrders.matches ? html`<div class="w-order-controls glass">${tools}</div>` : ""}<div class="w-order-layout ${picking ? "is-picking" : ""} ${hideOrderPreview ? "w-queue-expanded" : ""}">${list}<div class="w-order-preview" id="wOrderPreview" ${hideOrderPreview ? raw("hidden") : ""}>${orderPreview()}</div></div>`;
   }
   // Hide figures (the owner's request, 23 Nov 2026): on Insights and Invoicing, one tap blurs sales, money, customer
@@ -925,8 +975,10 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   // Who gets an email for each new customer order (sent from orders@staffstrangerscoffee.com).
   async function openOrderEmails() {
     emailHealthToken++;
+    const visit = location.hash, session = packingSession, opener = document.activeElement;
     const retained = emailDraft;
     let settings = retained?.settings || await api("GET", "/api/admin/wholesale/order-emails");
+    if (!isActive() || session !== packingSession || visit !== location.hash) return;
     const view = () => html`<div class="w-sheet wp-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">New-order alerts</h2><p class="hint">An email for every new customer order, from ${settings.from}. Replies go to the customer.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
       ${settings.sending ? "" : html`<p class="err">Email isn’t set up on this site yet, so nothing will be sent.</p>`}
       <form id="wOrderEmailsForm" class="w-order-emails" novalidate><div class="checks"><label><input id="wOrderEmailsOn" type="checkbox" ${(retained?.enabled ?? settings.enabled) ? raw("checked") : ""}>Email new orders</label></div>
@@ -979,7 +1031,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       }
       if (action === "save") {
         const to = $("#wOrderEmailsTo").value.split(/[\s,;]+/).map((value) => value.trim()).filter(Boolean);
-        try { settings = await api("PUT", "/api/admin/wholesale/order-emails", { ifVersion: settings.version, enabled: $("#wOrderEmailsOn").checked, to, confirmCustomers: $("#wConfirmCustomers").checked }); emailDraft = null; closeSheet(); toast(settings.enabled ? "Order emails saved" : "Order emails switched off"); }
+        try { settings = await api("PUT", "/api/admin/wholesale/order-emails", { ifVersion: settings.version, enabled: $("#wOrderEmailsOn").checked, to, confirmCustomers: $("#wConfirmCustomers").checked }); emailDraft = null; closeSheet(); toast(settings.enabled ? "Order emails saved" : "Order emails switched off"); await reload(); }
         catch (error) { if (error.code === "conflict") { settings = await api("GET", "/api/admin/wholesale/order-emails"); } fail(error); }
       }
       if (action === "slack-test") {
@@ -990,7 +1042,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         try { const result = await api("POST", "/api/admin/wholesale/order-emails/test", {}); toast(`Test email sent to ${result.sent.join(", ")}`); }
         catch (error) { fail(error); }
       }
-    }, $(".w-order-settings > summary"));
+    }, opener);
     const deliveryHost = document.createElement("div"); put(deliveryHost, deliveryView()); $("#sheet .w-sheet").append(deliveryHost);
   }
   async function openEmailHealth(existing) {
@@ -1035,7 +1087,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   }
   // The ordering page's announcement bar: a heading, a message, Information or Important, optional dates, on or off.
   async function openAnnouncement() {
+    const visit = location.hash, session = packingSession, opener = document.activeElement;
     let a = await api("GET", "/api/admin/wholesale/announcement");
+    if (!isActive() || session !== packingSession || visit !== location.hash) return;
     const fmtDay = (d) => d ? new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "";
     const state = () => !a.enabled ? "Off: customers don’t see it." : a.showing ? `Showing on the ordering page now${a.until ? `, until the end of ${fmtDay(a.until)}` : ""}.` : a.from ? `Switched on: shows from ${fmtDay(a.from)}${a.until ? ` to ${fmtDay(a.until)}` : ""}.` : "Switched on, but its dates have passed.";
     const view = () => html`<div class="w-sheet wp-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Announcement</h2><p class="hint">A message at the top of the wholesale ordering page, such as Christmas dispatch dates or a closure. Customers can close it; a new message shows again.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
@@ -1066,12 +1120,12 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       $("#wAnnErr").hidden = true;
       try {
         a = await api("PUT", "/api/admin/wholesale/announcement", { ifVersion: a.version, enabled: $("#wAnnOn").checked, title: $("#wAnnTitle").value, message: $("#wAnnMessage").value, tone: $('input[name="wAnnTone"]:checked')?.value || "info", from: $("#wAnnFrom").value, until: $("#wAnnUntil").value });
-        closeSheet(); toast(a.showing ? "Announcement showing on the ordering page" : a.enabled ? "Announcement saved: it shows on its start date" : "Announcement switched off");
+        closeSheet(); toast(a.showing ? "Announcement showing on the ordering page" : a.enabled ? "Announcement saved: it shows on its start date" : "Announcement switched off"); await reload();
       } catch (error) {
         if (error.code === "conflict") { a = await api("GET", "/api/admin/wholesale/announcement"); }
         fail(error);
       }
-    }, $(".w-order-settings > summary"));
+    }, opener);
     preview();
     $("#wAnnForm").addEventListener("input", preview);
   }
@@ -2265,7 +2319,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     clear() { pendingInvoiceQueue = ""; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
-    syncNavigation,
+    settingsView, mountSettingsChecks, syncNavigation,
     refreshCollection,
     openNavigation,
     selectSection,

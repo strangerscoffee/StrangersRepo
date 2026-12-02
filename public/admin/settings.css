@@ -1,0 +1,36 @@
+.admin-settings{display:grid;grid-template-columns:minmax(225px,300px) minmax(0,1fr);gap:clamp(20px,3vw,48px);align-items:start;min-width:0}
+.as-index,.as-detail,.as-content{min-width:0}.as-index{position:sticky;top:1rem;max-height:calc(100dvh - 2rem);display:flex;flex-direction:column;padding:2px 4px 1rem}
+.as-index>nav{overflow:auto;min-height:0;scrollbar-width:thin;overscroll-behavior:contain}.as-index-head,.as-search{flex:none}
+.as-index-head h1{font-size:clamp(1.9rem,2.5vw,2.5rem);letter-spacing:-.04em;line-height:1.14;margin:0 0 .85rem}
+.as-search{display:flex;align-items:center;gap:.5rem;min-height:44px;padding:0 .7rem;color:var(--muted);border:1px solid var(--glass-edge);background:var(--glass);border-radius:13px}
+.as-search:focus-within{outline:2px solid var(--accent);outline-offset:1px}
+.as-search input{font:inherit;border:0;min-width:0;width:100%;background:transparent;outline:0;padding:.45rem 0}
+.as-group{margin:1.05rem 0 0}.as-group h2,.as-card>h3{font-size:.82rem;font-weight:650;letter-spacing:.01em;color:var(--muted);margin:0 0 .36rem .55rem}
+.as-rows{overflow:hidden;border-radius:14px;border:1px solid var(--glass-edge);background:var(--glass)}
+.as-setting,.as-link,.as-back{color:var(--fg);text-decoration:none}.as-setting{display:flex;align-items:center;gap:.68rem;min-height:45px;padding:.4rem .65rem;font-size:.96rem;font-weight:570;line-height:1.22}
+.as-setting+.as-setting{border-top:1px solid var(--glass-edge)}.as-setting[aria-current=page]{background:var(--tint);color:var(--accent)}
+.as-icon{width:28px;height:28px;border-radius:8px;display:inline-grid;place-items:center;flex:none;color:#fff;background:#316ab4}
+.as-icon[data-tone=green]{background:#247554}.as-icon[data-tone=indigo]{background:#68559d}.as-icon[data-tone=orange]{background:#a65b25}
+.as-icon svg.i{height:17px;width:17px}.as-chevron{margin-inline-start:auto;color:var(--muted);display:flex}.as-chevron svg.i,.as-back svg.i{height:15px;width:15px}
+@media(hover:hover){.as-setting:hover{background:var(--sunk)}.as-setting[aria-current=page]:hover{background:var(--tint)}}
+.as-appearance{display:grid;gap:.8rem;padding:1rem}.as-appearance p:empty{display:none}.as-appearance .row{flex-wrap:wrap}
+.as-setting:focus-visible,.as-link:focus-visible,.as-back:focus-visible{outline:2px solid var(--accent);outline-offset:-3px}
+.as-detail{padding:clamp(.6rem,2vw,1.6rem) 0}.as-detail-head{display:flex;align-items:center;gap:.95rem;margin:0 0 1.3rem}
+.as-detail-icon{width:45px;height:45px;border-radius:13px}.as-detail-icon svg.i{width:23px;height:23px}
+.as-detail-head h2{font-size:clamp(1.6rem,2.4vw,2.15rem);letter-spacing:-.045em;line-height:1.12}.as-detail-head p,.as-empty{color:var(--muted);margin-top:.3rem}
+.as-content{display:grid;gap:1rem}.as-content>*{min-width:0}.as-card>h3{padding:.85rem .45rem .13rem}
+.as-row{display:flex;flex-wrap:wrap;gap:.6rem 1rem;align-items:center;padding:.8rem 1rem;min-width:0}
+.as-row+.as-row{border-top:1px solid var(--line)}.as-row-label{display:grid;gap:.18rem;flex:1 1 13rem;min-width:0;overflow-wrap:anywhere}
+.as-row-label>span{font-size:.9rem;color:var(--muted)}.as-row-actions{display:flex;align-items:center;gap:.4rem;flex-wrap:wrap;max-width:100%}
+.as-content .btn{max-width:100%}
+.as-back{display:none}.as-content .admin-crm{max-width:100%}.as-content .crm-feature-groups{grid-template-columns:minmax(0,1fr)}.as-content .pagehead{margin:0}
+.as-content .team-columns,.as-content .w-rm-setup-grid,.as-content .w-bike-layout,.as-content .consumer-collection-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr))}
+.as-empty{padding:.8rem .5rem}.as-setting[hidden],.as-group[hidden]{display:none}
+@media(max-width:1023px) and (min-width:760px){.as-index{top:72px;max-height:calc(100dvh - 165px)}}
+@media(max-width:759px){
+  .admin-settings{display:block}.as-index{position:static;display:block;max-height:none;padding:0 0 .5rem}.as-index>nav{overflow:visible}
+  .admin-settings[data-detail=open] .as-index,.admin-settings[data-detail=closed] .as-detail{display:none}
+  .as-detail{padding:0}.as-back{display:inline-flex;gap:.25rem;align-items:center;min-height:44px;color:var(--accent);font-weight:600;margin:0 0 .35rem -.18rem}.as-back svg.i{transform:rotate(180deg)}
+  .as-detail-head{margin-bottom:1rem}.as-setting{min-height:49px}.as-index-head h1{margin-bottom:.65rem}
+  .as-row-actions .btn{min-height:44px}.as-row{padding:.75rem .9rem}
+}

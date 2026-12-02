@@ -6,7 +6,11 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
   const stamp=value=>value?new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/London"}).format(new Date(value)):"Not checked yet";
   const day=value=>value?new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeZone:"Europe/London"}).format(new Date(value+"T12:00:00Z")):"As agreed";
   const path=(suffix,mode,query="")=>root+suffix+"?environment="+mode+(query?"&"+query:"");
-  const done=()=>{closeSheet();reload();};
+  const done=()=>{
+    closeSheet();
+    if(location.hash==="#settings/quickbooks" && window.history.state?.quickBooksFromInvoices) location.replace("#wholesale/invoices");
+    else reload();
+  };
   const processQueued=async(scope,row)=>{if(["queued","uncertain"].includes(row.state))await api("POST",path("/exports/"+row.id+"/process",scope),{}).catch(()=>notify("Export saved. Scheduled processing will continue if this request cannot finish."));};
   // Keep confirmations in the current native window, away from its action buttons.
   function notify(message){
@@ -16,6 +20,13 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
   }
   const params=new URLSearchParams(location.search);
   let callbackScope=params.get("quickbooks")==="review"?(params.get("qbEnvironment")==="production"?"production":"sandbox"):null;
+  const returnKey="sc-quickbooks-return";
+  if(callbackScope) {
+    try {
+      if(sessionStorage.getItem(returnKey)==="invoices") window.history.replaceState({...window.history.state,quickBooksFromInvoices:true},"");
+      sessionStorage.removeItem(returnKey);
+    } catch { /* The connection can still be reviewed when tab storage is unavailable. */ }
+  }
   let cancelled=params.get("quickbooksError")==="cancelled";
   const label={disconnected:"Not connected",pending:"Review company",connected:"Connected","needs-reconnect":"Reconnect required"};
   const states={queued:"Queued",sending:"Sending",uncertain:"Checking confirmation",linked:"Linked",paused:"Paused",review:"Review required"};
@@ -29,10 +40,12 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
     return html`<dl class="iw-pairs qb-meta">${rows.map(([name,value])=>html`<div><dt>${name}</dt><dd>${value}</dd></div>`)}</dl>`;
   };
   async function open(back=done,scope=null){
+    const route=location.href;
     scope=scope||callbackScope;callbackScope=null;
     let state=await api("GET",path("/status",scope||"sandbox"));
     scope=scope||state.activeEnvironment;
     if(scope!==state.environment)state=await api("GET",path("/status",scope));
+    if(location.href!==route)return;
     const connection=state.connection;
     const form=show(html`<form id="qbConnectionForm" class="wi-sheet wi-wide qb-connection">${title("QuickBooks Online",modeName(state.activeEnvironment)+" active for new exports")}
       <div class="wi-body"><section class="wi-section qb-environment"><div class="qb-modes seg" role="group" aria-label="Accounting environment">${["sandbox","production"].map(mode=>html`<button class="btn" type="button" data-sheet="qb-mode" data-mode="${mode}" aria-pressed="${String(mode===state.activeEnvironment)}">${modeName(mode)}${mode===state.activeEnvironment?svg("ok"):""}</button>`)}</div><p class="hint">The active company receives new exports. Existing Live invoices keep receiving payment updates.</p></section>
@@ -71,6 +84,10 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
         if(action==="qb-connect"){
           const result=await api("POST",path("/connect",scope),{}),url=new URL(result.authorizeUrl),local=["127.0.0.1","localhost"].includes(location.hostname);
           if(!((url.protocol==="https:"&&url.hostname==="appcenter.intuit.com")||(local&&url.protocol==="http:"&&url.hostname==="127.0.0.1")))throw new Error("QuickBooks returned an unexpected sign-in address.");
+          try {
+            if(window.history.state?.quickBooksFromInvoices || location.hash==="#wholesale/invoices") sessionStorage.setItem(returnKey,"invoices");
+            else sessionStorage.removeItem(returnKey);
+          } catch { /* The callback will use the QuickBooks settings page. */ }
           location.assign(url.href);
         }
       });

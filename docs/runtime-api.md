@@ -384,7 +384,7 @@ The browser loads Mozilla PDF.js 6.5.438 from same-origin release assets when a 
 
 ### Customer CRM
 
-Open **Customer CRM → Settings** on the Admin site. A fresh installation has 33 switches, all off. The master switch pauses all CRM processing. Each customer source, scheduled refresh, workflow, contact channel and occasion has its own setting. Turning on a parent preserves the choices made for its children. Changing a setting takes effect for all administrators and workers. Existing commerce, invoice and staff notifications continue on their own delivery paths.
+Open **Settings → Customer CRM** on the Admin site. A fresh installation has 33 switches, all off. The master switch pauses all CRM processing. Each customer source, scheduled refresh, workflow, contact channel and occasion has its own setting. Turning on a parent preserves the choices made for its children. Changing a setting takes effect for all administrators and workers. Existing commerce, invoice and staff notifications continue on their own delivery paths.
 
 | Task | Controls and behaviour |
 | --- | --- |

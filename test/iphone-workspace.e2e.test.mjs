@@ -92,7 +92,12 @@ for (const width of [440, 320]) {
       for (const label of ["Dispatch queue", "Delivery issues", "Shipping settings", "Setup checks", "Labels"]) {
         const button = nav.getByRole("button", { name: label, exact: true });
         await button.tap();
-        await button.and(page.locator('[aria-current="page"]')).waitFor();
+        if (label === "Shipping settings" || label === "Setup checks") {
+          const subpage = label === "Shipping settings" ? "royal-mail" : "carrier-checks";
+          await page.locator(`#main[aria-busy="false"] [data-setting-page="${subpage}"]`).waitFor();
+          await page.goBack();
+          await nav.waitFor();
+        } else await button.and(page.locator('[aria-current="page"]')).waitFor();
       }
     } finally {
       await context.close();
