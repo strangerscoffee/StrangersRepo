@@ -1,9 +1,12 @@
 import "../public/shared/wholesale-preparation.js";
 import { readBytes } from "./http";
+import { royalMailPublicFormScript } from "./royalMailPublicForm";
 import { royalMailScanState } from "./royalMailScanState";
 
 export interface RoyalMailPageBrowser {
   quickAction(action: "scrape", options: BrowserRunScrapeOptions): Promise<Response>;
+  script?(code: string, options: { library: "playwright"; timeout: number; keepAlive: number; recording: false }): Promise<Response>;
+  closeSession?(sessionId: string): Promise<unknown>;
 }
 
 export type PublicParcelStatus = "awaiting" | "in-transit" | "out-for-delivery" | "delivered" | "exception";
@@ -79,14 +82,30 @@ function observedStatus(label: string): MatchedStatus | undefined {
   return { kind: "observed", status };
 }
 
+const browserUnavailable = (): PublicTrackingObservation => ({ kind: "unavailable", source: "browser", reason: "page-unavailable" });
+
+function metered(reading: PublicTrackingObservation, response: Response): PublicTrackingObservation {
+  const duration = response.headers.get("x-browser-ms-used");
+  if (duration && /^\d+$/.test(duration) && Number.isSafeInteger(Number(duration))) reading.browserMs = Number(duration);
+  return reading;
+}
+
+function serviceRestriction(response: Response) {
+  return restricted(response.status, "browser", response.headers.get("retry-after"));
+}
+
 // Read the current status and reference from the result card. History, progress
 // illustrations and general page copy are unrelated.
-export async function observeRoyalMailPublicPage(browser: RoyalMailPageBrowser, trackingNumber: string): Promise<PublicTrackingObservation> {
+export async function observeRoyalMailPublicPage(browser: RoyalMailPageBrowser, trackingNumber: string,
+  { useFormScript = false } = {}): Promise<PublicTrackingObservation> {
   const preparation = globalThis.SCWholesalePreparation;
   if (!trackingNumber || preparation.royalMailTrackingNumber(trackingNumber) !== trackingNumber) {
     return { kind: "unavailable", reason: "reference-mismatch" };
   }
   const url = preparation.royalMailTrackingUrl(trackingNumber)!;
+  if (useFormScript && typeof browser.script === "function" && typeof browser.closeSession === "function") {
+    return observeInteractive(browser, trackingNumber, url);
+  }
   try {
     const response = await browser.quickAction("scrape", {
       url, elements: [reference, currentStatus, postcodeCheck, gateFrame, currentHeading].map(selector => ({ selector })),
@@ -94,28 +113,51 @@ export async function observeRoyalMailPublicPage(browser: RoyalMailPageBrowser, 
       waitForSelector: { selector: readyStatus, visible: true, timeout: 10000 },
       actionTimeout: 10000, bestAttempt: true, viewport, cacheTTL: 0,
     });
-    let reading: PublicTrackingObservation;
+    let reading = serviceRestriction(response) ?? browserUnavailable();
     try {
-      reading = await parsePublicPage(response, trackingNumber, url);
-    } catch {
-      reading = { kind: "unavailable", source: "browser", reason: "page-unavailable" };
-    }
-    const duration = response.headers.get("x-browser-ms-used");
-    if (duration && /^\d+$/.test(duration) && Number.isSafeInteger(Number(duration))) reading.browserMs = Number(duration);
-    return reading;
+      if (response.ok) reading = parsePublicPage(await readBrowserResult(response), trackingNumber, url);
+    } catch { /* malformed browser response */ }
+    return metered(reading, response);
   } catch {
-    return { kind: "unavailable", source: "browser", reason: "page-unavailable" };
+    return browserUnavailable();
   }
 }
 
-async function parsePublicPage(response: Response, trackingNumber: string, url: string): Promise<PublicTrackingObservation> {
-  const serviceRestriction = restricted(response.status, "browser", response.headers.get("retry-after"));
-  if (serviceRestriction) return serviceRestriction;
-  if (!response.ok) return { kind: "unavailable", source: "browser", reason: "page-unavailable" };
-  const preparation = globalThis.SCWholesalePreparation;
+async function observeInteractive(browser: RoyalMailPageBrowser, trackingNumber: string, url: string): Promise<PublicTrackingObservation> {
+  let response: Response | undefined;
+  try {
+    response = await browser.script!(royalMailPublicFormScript({
+      url, tracker, trackingNumber, viewport,
+      selectors: { reference, statusIcon: currentStatus, statusHeading: currentHeading, postcode: postcodeCheck, gate: gateFrame },
+    }), { library: "playwright", timeout: 40000, keepAlive: 10000, recording: false });
+    const limited = serviceRestriction(response);
+    if (limited || !response.ok) {
+      await response.body?.cancel().catch(() => {});
+      return metered(limited ?? browserUnavailable(), response);
+    }
+    const envelope = await readBrowserResult(response) as { success?: boolean; result?: unknown } | null;
+    const reading = envelope?.success === true ? parsePublicPage(envelope.result, trackingNumber, url) : browserUnavailable();
+    return metered(reading, response);
+  } catch {
+    const reading = browserUnavailable();
+    return response ? metered(reading, response) : reading;
+  } finally {
+    const sessionId = response?.headers.get("cf-browser-session-id");
+    if (sessionId) {
+      try { await browser.closeSession!(sessionId); } catch { /* Browser Run will expire the idle session. */ }
+    }
+  }
+}
+
+async function readBrowserResult(response: Response): Promise<unknown> {
   const bytes = await readBytes(response, 64 * 1024, "Tracking view was too large.");
-  const page = JSON.parse(new TextDecoder().decode(bytes)) as BrowserRunScrapeSuccessResponse;
-  if (page.success !== true || !page.meta) return { kind: "unavailable", source: "browser", reason: "page-unavailable" };
+  return JSON.parse(new TextDecoder().decode(bytes));
+}
+
+function parsePublicPage(value: unknown, trackingNumber: string, url: string): PublicTrackingObservation {
+  const page = value as BrowserRunScrapeSuccessResponse | null | undefined;
+  if (page?.success !== true || !page.meta) return browserUnavailable();
+  const preparation = globalThis.SCWholesalePreparation;
   // Read only these two headers. Other origin response headers (notably Set-Cookie)
   // can contain multiple lines and must never invalidate a usable tracking result.
   const header = (name: string) => Object.entries(page.meta.headers ?? {})

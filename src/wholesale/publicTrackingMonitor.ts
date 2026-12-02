@@ -18,6 +18,7 @@ const RETRY = 2 * HOUR;
 const CLAIM = 2 * MINUTE;
 const LOOKUP_BUDGET = 55_000;
 const LOOKUP_SPACING = 10_000;
+const SESSION_LOOKUP_SPACING = 21_000;
 const FAILURE_WINDOW = HOUR;
 const OUTAGE_RETRY = 30 * MINUTE;
 const UNREADABLE_LIMIT = 3;
@@ -149,6 +150,9 @@ export async function refreshRoyalMailPublicTracking(
 ): Promise<void> {
   const browser = env.ROYAL_MAIL_BROWSER;
   if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING !== "yes" || !browser) return;
+  const useFormScript = env.WHOLESALE_ROYAL_MAIL_PUBLIC_FORM_LOOKUP === "yes" &&
+    typeof browser.script === "function" && typeof browser.closeSession === "function";
+  const lookupSpacing = useFormScript ? SESSION_LOOKUP_SPACING : LOOKUP_SPACING;
 
   const policy = await readRoyalMailPolicy(env);
   const connections = await loadRoyalMailConnections(env, policy);
@@ -215,22 +219,21 @@ export async function refreshRoyalMailPublicTracking(
 
       const readyAt = fixedNow ?? Date.now();
       const delayBeforeRead = Math.max(0, nextLookupAt - readyAt);
-      // Cloudflare's one-request-per-ten-seconds tier can throttle even a small
-      // sequential batch if the preceding page returned quickly.
+      // Free Browser Run limits differ for Quick Actions and new browser sessions.
       if (nextSlot - readyAt < LOOKUP_BUDGET + delayBeforeRead) {
         await env.DB.prepare(`UPDATE ${checks} SET lease=NULL,lease_until=0 WHERE shipment_id=? AND lease=?`)
           .bind(parcel.shipment,lease).run();
         break;
       }
       if (delayBeforeRead) await wait(delayBeforeRead);
-      nextLookupAt = (fixedNow ?? Date.now()) + LOOKUP_SPACING;
+      nextLookupAt = (fixedNow ?? Date.now()) + lookupSpacing;
       queue.recordLookup(parcel);
       let timer: ReturnType<typeof setTimeout> | undefined;
       let timedOut = false;
       let reading: PublicTrackingObservation;
       try {
         reading = await Promise.race([
-          observe(browser, parcel.tracking_number),
+          observe(browser, parcel.tracking_number, { useFormScript }),
           new Promise<PublicTrackingObservation>(resolve => {
             timer = setTimeout(() => {
               timedOut = true;
@@ -244,6 +247,7 @@ export async function refreshRoyalMailPublicTracking(
         if (timer !== undefined) clearTimeout(timer);
       }
       const seenAt = fixedNow ?? Date.now();
+      if (useFormScript) nextLookupAt = seenAt + lookupSpacing;
       const {pause,count} = updateFailureControl(acquired, reading, parcel.shipment, seenAt);
       const nextFailures = reading.kind === "unavailable" ? Math.min(claimed.consecutive_failures + 1, 20) : 0;
       const delay = reading.kind === "observed" ? retry : pause || parcelFailureDelay(Math.max(1,nextFailures), parcel.provider_id);
