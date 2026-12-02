@@ -891,8 +891,8 @@ html[data-sc-staff] .sheet:has(.w-section-list){width:min(480px,100%);padding:7p
 .person-workspace-head { display:flex; justify-content:space-between; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:12px; }
 .person-workspace-head h2{flex:1 1 14rem;min-width:0;overflow-wrap:anywhere}
 .person-account-actions[open]{flex-basis:100%}
-.person-account-actions summary>.i,.system-protections>summary>.i{transition:transform var(--motion-content) var(--motion-ease)}
-.person-account-actions[open] summary>.i,.system-protections[open]>summary>.i{transform:rotate(90deg)}
+.person-account-actions summary>.i:last-child,.system-protections>summary>.i{transition:transform var(--motion-content) var(--motion-ease)}
+.person-account-actions[open] summary>.i:last-child,.system-protections[open]>summary>.i{transform:rotate(90deg)}
 .person-account-actions .row { display:flex; flex-wrap:wrap; gap:8px; padding-block:9px 3px; }
 @media (min-width:1340px) {
   .w-order-layout:not(.is-picking) { grid-template-columns:minmax(0,1.8fr) minmax(275px,1fr); align-items:start; gap:15px; }

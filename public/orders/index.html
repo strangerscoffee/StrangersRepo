@@ -26,6 +26,7 @@
   <header class="heading" id="workspaceHeading">
     <div class="workspace-heading-main">
       <h1 id="workspaceTitle">Wholesale orders</h1>
+      <button type="button" class="btn" id="newOrder" data-new-order><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
       <button type="button" class="btn" id="sectionNewOrder" data-new-order hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
     </div>
     <nav id="viewTabs" class="filters view-tabs" aria-label="Wholesale sections" data-sc-slider>
@@ -36,37 +37,37 @@
     </nav>
   </header>
   <div id="ordersView">
-    <div class="desk-toolbar glass">
-      <div class="toolbar toolbar-search">
-        <div class="toolbar-query">
-          <label class="search">
-            <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
-            <input id="search" type="search" maxlength="120" placeholder="Search orders" aria-label="Search wholesale orders by business or reference">
-          </label>
-          <button class="refresh" id="refresh" aria-label="Refresh orders" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M18 17a7 7 0 0 1-12 1l-2-3"/></svg></button>
-        </div>
-        <div class="scope-filters">
-          <select id="orderStatus" class="dispatch-scope compact-status" aria-label="Order status"></select>
-          <select id="orderDispatchScope" class="dispatch-scope" aria-label="Dispatch date">
+    <div class="desk-toolbar glass order-toolbar">
+      <div class="toolbar-query">
+        <label class="search">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+          <input id="search" type="search" maxlength="120" placeholder="Search orders" aria-label="Search wholesale orders by business or reference">
+        </label>
+        <button type="button" id="orderToolsToggle" class="btn soft" aria-expanded="false" aria-controls="orderTools">
+          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h10m6 0h2"/><circle cx="10" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>Order tools<span id="appliedOrderTools" hidden></span>
+        </button>
+      </div>
+      <div id="orderTools" class="order-tools" hidden>
+        <div class="order-filters">
+          <label class="field compact-status">Order status<select id="orderStatus" class="dispatch-scope"></select></label>
+          <label class="field">Dispatch date<select id="orderDispatchScope" class="dispatch-scope">
             <option value="all">All dates</option><option value="today">Due today</option><option value="upcoming">Upcoming</option>
-          </select>
-        </div>
-        <div class="scope-sort-controls">
-          <select id="orderSort" class="dispatch-scope order-sort" aria-label="Sort orders">
+          </select></label>
+          <label class="field">Sort orders<select id="orderSort" class="dispatch-scope order-sort">
             <option value="usual">Usual order</option><option value="ordered" selected>Newest orders first</option><option value="ordered-asc">Oldest orders first</option>
-          </select>
-          <button type="button" class="btn" id="newOrder" data-new-order><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
+          </select></label>
+        </div>
+        <div class="orders-bar">
+          <nav id="statusFilters" class="filters" aria-label="Order status"></nav>
+          <div id="printBar"></div>
         </div>
       </div>
-      <div class="orders-bar">
-        <nav id="statusFilters" class="filters" aria-label="Order status"></nav>
-        <div id="printBar"></div>
-      </div>
+      <div id="pickTools" hidden></div>
       <div id="batchBar" class="batch-bar" role="region" aria-label="Change the selected orders" hidden></div>
     </div>
     <div id="orderWorkspace">
       <section class="orders-queue work-panel glass" aria-labelledby="queueTitle">
-        <header class="panel-head"><h2 id="queueTitle">Order queue</h2><span id="orderCount" class="panel-count"></span></header>
+        <header class="panel-head"><div><h2 id="queueTitle">Order queue</h2><p id="activeQueueScope" class="panel-count" hidden></p></div><div class="queue-head-actions"><span id="orderCount" class="panel-count"></span><button class="refresh" id="refresh" aria-label="Refresh orders" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M18 17a7 7 0 0 1-12 1l-2-3"/></svg></button></div></header>
         <div id="orderList" class="order-list"></div>
         <button id="loadMore" class="btn soft more" type="button" hidden>Load more orders</button>
       </section>

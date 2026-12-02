@@ -111,15 +111,16 @@ test('customer order history shows partial delivery and a separate tracking link
     const [name,value] = cookie.split('=');
     await context.addCookies([{name,value,url:srv.base}]);
     const page = await context.newPage();
-    const links = ['AB123456789GB', 'AB123456780GB'].map(ref => 'https://www.royalmail.com/track-your-item#/tracking-results/' + ref);
+    const references = ['AB123456789GB', 'AB123456780GB'];
+    const links = references.map(ref => 'https://www.royalmail.com/track-your-item#/tracking-results/' + ref);
     await page.route('**/api/wholesale/orders', r => r.fulfill({json:{count:3, nextCursor:null, orders:[{
       id:'WS-00000000000000000000000000000A01', status:'Dispatched', preview:false, delivery:'Delivery', createdAt:1,
       packs:2, pence:5000, grams:2000, lines:[], version:3,
       deliveryProgress:{delivered:1,total:2},
-      deliveryParcels:links.map((trackingUrl,i) => ({number:i+1,count:2,status:i ? 'returned' : 'delivered',trackingUrl})),
+      deliveryParcels:links.map((trackingUrl,i) => ({number:i+1,count:2,status:i ? 'returned' : 'delivered',trackingUrl,trackingNumber:references[i]})),
     }, {
       id:'WS-00000000000000000000000000000A02', status:'Dispatched', preview:false, delivery:'Delivery', createdAt:2,
-      packs:1, pence:2000, grams:1000, lines:[], version:2, trackingUrl:links[0], deliveryProgress:{delivered:1,total:1},
+      packs:1, pence:2000, grams:1000, lines:[], version:2, trackingUrl:links[0], trackingNumbers:[references[0]], deliveryProgress:{delivered:1,total:1},
     }, {
       id:'WS-00000000000000000000000000000A03', status:'Dispatched', preview:false, delivery:'Delivery', createdAt:3,
       packs:1, pence:2000, grams:1000, lines:[], version:2, trackingUrl:links[1], deliveryIssue:'returned',
@@ -135,6 +136,8 @@ test('customer order history shows partial delivery and a separate tracking link
     assert.match(await complete.locator('.history-progress [aria-current=step]').innerText(), /Delivered/);
     assert.equal(await complete.getByRole('link',{name:/Track delivery/}).getAttribute('href'), links[0]);
     assert.deepEqual(await panel.locator('small').allTextContents(), ['Delivered','Returned to sender']);
+    assert.deepEqual(await panel.locator('.history-reference').allTextContents(), references);
+    assert.equal(await complete.locator('.history-reference strong').innerText(), references[0]);
     const returned = page.locator('[data-history-order$="A03"]');
     assert.equal(await returned.locator('.order-state').innerText(), 'Returned to sender');
     assert.equal(await returned.getByRole('link',{name:/Track delivery/}).getAttribute('href'), links[1]);

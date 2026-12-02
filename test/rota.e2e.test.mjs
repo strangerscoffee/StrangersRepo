@@ -104,6 +104,43 @@ test("the day planner keeps short site names on one line on a narrow phone", asy
   } finally { await ctx.close(); }
 });
 
+test("the Rota week picker spans the phone header, jumps to the chosen week and respects staff date limits", async () => {
+  const { ctx, page } = await pageFor({ width: 320, height: 700 });
+  page.setDefaultTimeout(10000);
+  try {
+    await page.goto(srv.base + "/rota/#week/2026-12-28");
+    const group = page.getByRole("group", { name: "Week navigation" });
+    const picker = group.getByLabel("Choose a week by date");
+    await picker.waitFor();
+    assert.equal(await picker.inputValue(), "2026-12-28");
+    assert.match(await group.locator("[data-calendar-display]").textContent(), /2026.*2027/);
+    const bounds = await group.locator("[data-calendar-switcher]").evaluate(el => {
+      const box = n => n.getBoundingClientRect();
+      const header = box(document.querySelector(".trow")), track = box(el);
+      const previous = box(el.firstElementChild), field = box(el.querySelector("input")), next = box(el.lastElementChild);
+      return { fits: Math.abs(track.left - header.left) < 1 && Math.abs(track.right - header.right) < 1,
+        separate: previous.right < field.left && field.right < next.left,
+        target: Math.min(previous.width, previous.height, field.height, next.width, next.height) };
+    });
+    assert.ok(bounds.fits && bounds.separate && bounds.target >= 44);
+    await picker.fill("2027-01-14");
+    await page.waitForFunction(() => document.querySelector("[data-calendar-field] input")?.value === "2027-01-11");
+    await group.getByRole("button", { name: "Previous week" }).focus();
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelector("[data-calendar-field] input")?.value === "2027-01-04");
+    await page.goto(srv.base + "/rota/#mine");
+    await page.getByRole("heading", { name: "My shifts" }).waitFor();
+    const min = await picker.getAttribute("min");
+    assert.ok(min);
+    await picker.fill(min);
+    await group.getByRole("button", { name: "Previous week", disabled: true }).waitFor();
+    await picker.fill(addDays(min, -1));
+    assert.equal(await picker.inputValue(), min);
+    await group.getByRole("button", { name: "This week" }).click();
+    await group.getByRole("button", { name: "This week" }).waitFor({ state: "hidden" });
+  } finally { await ctx.close(); }
+});
+
 test("rotating the Rota keeps the open shift draft and returns focus to the page after dismissal", async () => {
   const { ctx, page } = await pageFor({ width: 1180, height: 820 });
   try {
@@ -113,6 +150,15 @@ test("rotating the Rota keeps the open shift draft and returns focus to the page
     await note.fill("Keep this draft");
     await page.setViewportSize({ width: 393, height: 852 });
     await page.locator(".sitecard").first().waitFor();
+    await note.focus();
+    await page.setViewportSize({ width: 393, height: 360 });
+    await page.waitForFunction(() => {
+      const input = document.querySelector("#f_note").getBoundingClientRect();
+      const fields = document.querySelector(".shift-fields").getBoundingClientRect();
+      const save = document.querySelector(".shift-actions button").getBoundingClientRect();
+      return innerHeight === 360 && input.top >= fields.top - 1 && input.bottom <= fields.bottom + 1 &&
+        fields.bottom <= save.top && save.bottom <= visualViewport.height;
+    });
     assert.equal(await note.inputValue(), "Keep this draft");
     assert.equal(await note.evaluate(node => node === document.activeElement), true);
     await page.keyboard.press("Escape");
@@ -133,7 +179,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     await m.page.goto(srv.base + "/rota/");
     await m.page.locator("#pageTitle", { hasText: /^Week of / }).waitFor();
     if (viewport.width < 1024) {
-      await m.page.locator(".sitecard", { hasText: "Roastery" }).locator(".addshift").click();
+      await m.page.locator(".sitecard", { hasText: "Roastery" }).locator(".scardh .addshift").click();
     } else {
       const col = (new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7;
       await m.page.locator(".gadd").nth(col).click();

@@ -1,10 +1,71 @@
 // Today: the day's checks, who's on shift (the rota), needs attention per site, and closures.
 
 /* ---------- today ---------- */
+const dayStages={
+  Temps:{id:"tempsCard",key:"temps"}, Opening:{id:"openCard",key:"opening"},
+  Closing:{id:"closeCard",key:"closing"}, "Sign off":{id:"signCard"}
+};
+// Keep one instance of each control, including its form association, writes and focus.
+const dayHomes=new Map();
+for(const {id} of Object.values(dayStages)){
+  const card=document.getElementById(id),home=document.createComment(id);
+  card.before(home);dayHomes.set(card,home);
+}
+function featureDayStage(card,focus){
+  const work=$("#dayTask"),old=work.firstElementChild,advance=old!==card;
+  if(advance){
+    // Tab may already have reached the next card by the time the previous save arrives.
+    const entering=card.contains(document.activeElement)?document.activeElement:null;
+    if(old)dayHomes.get(old).after(old);
+    work.append(card);
+    if(entering){entering.focus({preventScroll:true});return}
+  }
+  if(!focus||(!advance&&document.activeElement!==document.body&&!focus.hidden))return;
+  const sign=$("#signFab");
+  const bulk=!advance&&focus.classList.contains("btn")&&card.querySelector(".secfoot button");
+  const target=!sign.hidden?sign:bulk||card.querySelector(".sec")||card;
+  if(!target.matches("button"))target.tabIndex=-1;
+  target.focus({preventScroll:true});
+}
 function renderDay(){
-  const ae=document.activeElement,keep=ae&&ae.id&&ae.closest&&ae.closest("#units")?{id:ae.id,v:ae.value}:null;
-  try{renderDayInner()}finally{if(keep){const n=document.getElementById(keep.id);if(n){n.value=keep.v;n.focus()}}}
+  const active=document.activeElement;
+  const focus=$("#dayTask").contains(active)||active===$("#signFab")?active:null;
+  const reminder=active.closest("#dayUrgent [data-notice-id], #dayAlerts [data-notice-id]");
+  renderDayInner(focus);
+  if(reminder&&document.activeElement===document.body){
+    const replacement=document.querySelector(`[data-notice-id="${CSS.escape(reminder.dataset.noticeId)}"]`);
+    (replacement?.matches("button")?replacement:replacement?.querySelector("button"))?.focus({preventScroll:true});
+  }
   updFab();
+}
+
+function paintTemperature(row,kind){
+  const value=row.querySelector("input").value;
+  const state=tempState(kind,value===""?null:Number(value));
+  row.className="tf "+state;
+  row.querySelector(".st").replaceChildren(...(state==="ok"?[svgi(ICON.check)]:
+    state==="bad"||state==="warn"?[svgi(ICON.warn)]:[]));
+}
+function temperatureRow(u,date,site){
+  const id=`t_${u.id}`;
+  const inp=el("input",{type:"number",step:"0.1",id,placeholder:"°C","aria-label":`${u.name} temperature °C`});
+  const row=el("div",{class:"tf"},el("label",{class:"n",for:id,text:u.name}),el("span",{class:"lim"}),
+    el("span",{class:"v"},withMinus(inp),el("span",{class:"st","aria-hidden":"true"})));
+  inp.addEventListener("input",()=>paintTemperature(row,u.kind));
+  inp.addEventListener("change",()=>{
+    if(S.site!==site||S.date!==date||ro())return;
+    const raw=inp.value.trim(),val=raw===""?null:Math.round(Number(raw)*10)/10;
+    if((raw!==""&&!isFinite(val))||inp.dataset.sent===String(val))return;
+    inp.dataset.sent=String(val);
+    const write=patchDay(date,{temps:{[u.id]:{am:val==null?null:{v:val,...stamp()}}}});
+    inp._pendingWrite=write;
+    write.then(saved=>{
+      if(inp._pendingWrite!==write)return;
+      inp._pendingWrite=null;
+      if(!saved)delete inp.dataset.sent;
+    });
+  });
+  return row;
 }
 const stepsOf=(st,temps)=>[["Temps",temps?st.temps==="y":true],["Opening",st.open==="y"],["Closing",st.close==="y"],["Sign off",!!st.signed]];
 /* ---------- the rota (rota.staffstrangerscoffee.com): who's on shift today ----------
@@ -55,7 +116,7 @@ function renderOnShift(){
 setInterval(()=>{if(!document.hidden)loadRota()},5*60*1000);
 document.addEventListener("visibilitychange",()=>{if(!document.hidden)loadRota()});
 
-function renderDayInner(){
+function renderDayInner(focus){
   needHistory(S.date);
   const d=S.days[S.date]||{},s=S.cfg,st=dayStatus(d,s,S.date),R=ro(),isToday=S.date===today();
   renderOnShift();
@@ -63,33 +124,52 @@ function renderDayInner(){
   const ids=[];
   // progress
   const steps=stepsOf(st,s.units.length),nDone=steps.filter(x=>x[1]).length,next=steps.find(x=>!x[1]);
-  $("#daySteps").replaceChildren(
-    el("div",{class:"head"},el("b",{text:d.signed?"Day signed off":nDone?`${nDone} of 4 done`:"Start with "+steps[0][0].toLowerCase().replace("temps","temperatures")}),
-      el("span",{class:"pill "+(d.signed?"ok":next&&next[0]==="Sign off"?"ok":"acc"),text:d.signed?"Complete":next?(next[0]==="Sign off"?"Ready to sign off":next[0]+" next"):""})),
-    el("div",{class:"steprow"},...steps.map(([t,ok])=>el("button",{type:"button",class:"step"+(ok?" on":next&&next[0]===t?" now":""),"aria-label":`${t}: ${ok?"done":"to do"}. Go to it`,onclick:()=>goStep(t)},el("i"),el("span",{text:t})))));
+  const stage=dayStages[d.signed?"Sign off":next?.[0]||"Sign off"];
+  const activeCard=document.getElementById(stage.id);
+  if(stage.key&&activeCard.parentElement!==$("#dayTask"))delete secOpen[stage.key+":"+S.date];
+  const progress=$("#daySteps");
+  if(!progress.firstElementChild){
+    progress.append(el("div",{class:"head"},el("b"),el("span",{class:"pill acc",role:"status"})),
+      el("div",{class:"steprow"},...steps.map(([t])=>el("button",{type:"button",class:"step",
+        onclick:()=>goStep(t)},el("i"),el("span",{text:t})))));
+  }
+  progress.querySelector(".head b").textContent=isToday?"Today’s checks":"Daily checks";
+  progress.querySelector(".pill").textContent=d.signed?"Signed off":`${nDone} of 4 done`;
+  const buttons=progress.querySelectorAll(".step");
+  steps.forEach(([t,ok],i)=>{
+    const current=!d.signed&&next?.[0]===t;
+    buttons[i].className="step"+(ok?" on":current?" now":"");
+    buttons[i].setAttribute("aria-label",`${t}: ${ok?"done":"to do"}. Go to it`);
+    if(current)buttons[i].setAttribute("aria-current","step");else buttons[i].removeAttribute("aria-current");
+  });
   // anything overdue at this site (today only)
-  const al=$("#dayAlerts");al.replaceChildren();
+  const al=$("#dayAlerts"),urgent=$("#dayUrgent");al.replaceChildren();urgent.replaceChildren();
   // New maintenance notifications for this person (two at most; the bell has the rest).
   if(isToday&&S.db){const nn=unreadNotifs();
     // Coloured by what it is: done (green), assigned to you (blue), new or overdue (amber, red when urgent).
-    for(const x of nn.slice(0,2))al.append(alertEl(x.title,x.text,["Open",()=>openMaintJob(x)],"notif "+x.cls,x.ic));
-    if(nn.length>2)al.append(el("button",{type:"button",class:"alertmore",onclick:openNotifs},svgi(ICON.bell),el("span",{text:`${nn.length-2} more notification${nn.length-2===1?"":"s"}`}),el("span",{class:"go",text:"Show"})));
+    const priorities=nn.filter(x=>x.urgent||x.cls==="bad"),routine=nn.filter(x=>!x.urgent&&x.cls!=="bad");
+    for(const x of [...priorities,...routine].slice(0,2)){
+      const priority=x.urgent||x.cls==="bad";
+      const detail=x.urgent&&!x.text.startsWith("Urgent")?"Urgent · "+x.text:x.text;
+      (priority?urgent:al).append(alertEl(x.key,x.title,detail,["Open",()=>openMaintJob(x)],"notif "+(priority?"bad":x.cls),x.ic));
+    }
+    if(nn.length>2)al.append(el("button",{type:"button",class:"alertmore","data-notice-id":"notifications",onclick:openNotifs},svgi(ICON.bell),el("span",{text:`${nn.length-2} more notification${nn.length-2===1?"":"s"}`}),el("span",{class:"go",text:"Show"})));
   }
   const a=isToday&&S.db?siteAttention(S.site):null;
   if(a&&a.unused){
-    al.append(alertEl("Not in use yet",`Nothing is counted as missing at the ${curSite().name} until it starts.`,canTab("setup")?["Set up",()=>show("setup")]:null,""));
+    al.append(alertEl("setup","Not in use yet",`Nothing is counted as missing at the ${curSite().name} until it starts.`,canTab("setup")?["Set up",()=>show("setup")]:null,""));
   }else if(a){
     const alerts=[]; // gathered, then shown below
     if(a.prevDue){const ps=a.pst,gaps=[];if(ps.open!=="y")gaps.push("opening");if(ps.tN<ps.tTot)gaps.push("temps");if(ps.close!=="y")gaps.push("closing");
-      alerts.push(alertEl(`${nice(a.prev)} wasn't signed off`,gaps.length?"Still to do: "+gaps.join(", "):"Everything was ticked; it just needs signing",["Open",()=>goDay(a.prev)]))}
+      alerts.push(alertEl("unsigned:"+a.prev,`${nice(a.prev)} wasn't signed off`,gaps.length?"Still to do: "+gaps.join(", "):"Everything was ticked; it just needs signing",["Open",()=>goDay(a.prev)]))}
     if(tabOn("review")&&S.db&&!S.reviewsLoading){const{due}=reviewPeriod();
-      if(due<today())alerts.push(alertEl("4-weekly review overdue",`It was due ${nice(due)}. Look back over the last four weeks and answer the questions.`,R?null:["Do it now",()=>show("review")]))}
+      if(due<today())alerts.push(alertEl("review","4-weekly review overdue",`It was due ${nice(due)}. Look back over the last four weeks and answer the questions.`,R?null:["Do it now",()=>show("review")]))}
     for(const{kind,t,ts}of a.tasks)
-      alerts.push(alertEl(t.name,`${kind==="cleaning"?"Cleaning":kind==="fire"?"Fire safety":"Extra check"} · ${(t.freq||"").replace(/^./,c=>c.toUpperCase())} · ${ts.text.toLowerCase()}`,R?null:["Done",()=>completeTask(kind,t,a.id,"")]));
+      alerts.push(alertEl(kind+":"+t.id,t.name,`${kind==="cleaning"?"Cleaning":kind==="fire"?"Fire safety":"Extra check"} · ${(t.freq||"").replace(/^./,c=>c.toUpperCase())} · ${ts.text.toLowerCase()}`,R?null:["Done",()=>completeTask(kind,t,a.id,"")]));
     // Two reminders at most, so today's checks stay near the top; the rest fold under one row.
     const more=alerts.length-2;
     if(more>1&&!S.alertsAll){
-      al.append(...alerts.slice(0,2),el("button",{type:"button",class:"alertmore",onclick:()=>{S.alertsAll=true;renderDay()}},
+      al.append(...alerts.slice(0,2),el("button",{type:"button",class:"alertmore","data-notice-id":"overdue",onclick:()=>{S.alertsAll=true;renderDay()}},
         svgi(ICON.warn),el("span",{text:`${more} more overdue`}),el("span",{class:"go",text:"Show"})));
     }else al.append(...alerts);
   }
@@ -103,27 +183,27 @@ function renderDayInner(){
   $("#siteNote").replaceChildren(renderBody(info.note||""));
   // temperatures
   const tc=$("#tempsCard");tc.hidden=!s.units.length&&!S.settings.fresh;
-  const units=$("#units");units.replaceChildren();const bad=[],chips=[];let last=null;
-  for(const u of s.units){
-    const r=d.temps&&d.temps[u.id]&&d.temps[u.id].am;const v=r&&r.v!=null?r.v:"";if(r){ids.push(r.by);if(!last||r.at>last.at)last=r}
-    const id=`t_${u.id}`,cls=tempState(u.kind,v===""?null:v);
+  const units=$("#units"),bad=[],chips=[];let last=null;
+  const scope=JSON.stringify([S.site,S.date,s.units.map(u=>[u.id,u.kind,u.name])]);
+  if(units.dataset.scope!==scope){
+    units.dataset.scope=scope;
+    units.replaceChildren(...s.units.map(u=>temperatureRow(u,S.date,S.site)));
+    if(!s.units.length)units.append(el("div",{class:"empty",text:"No fridges or freezers set up yet. Add them in Setup."}));
+  }
+  for(const [index,u] of s.units.entries()){
+    const r=d.temps?.[u.id]?.am,v=r?.v??"",cls=tempState(u.kind,v);
+    if(r){ids.push(r.by);if(!last||r.at>last.at)last=r}
     if(cls==="bad")bad.push([u,v]);
     if(v!=="")chips.push(el("span",{class:"chip "+cls,text:`${u.name} ${v}°`}));
-    const inp=el("input",{type:"number",step:"0.1",inputmode:"decimal",id,value:v,placeholder:"°C",disabled:R,"aria-label":`${u.name} temperature °C`});
-    const mark=el("span",{class:"st","aria-hidden":"true"});
-    const row=el("div",{class:"tf "+cls},el("label",{class:"n",for:id,text:u.name}),el("span",{class:"lim",text:(u.kind==="freezer"?"−18°C or colder":"5°C or below")+(r?` · ${time(r.at)}, ${nameOf(r.by)}`:"")}),el("span",{class:"v"},withMinus(inp),mark));
-    const paint=()=>{const c=tempState(u.kind,inp.value===""?null:Number(inp.value));row.className="tf "+c;mark.replaceChildren(c==="ok"?svgi(ICON.check):c==="bad"||c==="warn"?svgi(ICON.warn):"")};
-    paint();inp.addEventListener("input",paint);
-    inp.addEventListener("change",()=>{
-      const raw=inp.value.trim();const val=raw===""?null:Math.round(Number(raw)*10)/10;
-      if(raw!==""&&!isFinite(val))return;
-      if(inp.dataset.sent===String(val))return; // the − button and leaving the box both send the same reading
-      inp.dataset.sent=String(val);
-      patchDay(S.date,{temps:{[u.id]:{am:val==null?null:{v:val,...stamp()}}}});
-    });
-    units.append(row);
+    const row=units.children[index],inp=row.querySelector("input");
+    inp.disabled=R;row.querySelector(".minus").disabled=R;
+    if(document.activeElement!==inp&&!inp._pendingWrite){
+      inp.value=String(v);
+      inp.dataset.sent=String(v===""?null:v);
+    }
+    row.querySelector(".lim").textContent=(u.kind==="freezer"?"−18°C or colder":"5°C or below")+(r?` · ${time(r.at)}, ${nameOf(r.by)}`:"");
+    paintTemperature(row,u.kind);
   }
-  if(!s.units.length)units.append(el("div",{class:"empty",text:"No fridges or freezers set up yet. Add them in Setup."}));
   const adv=$("#tempAdvice");adv.replaceChildren();
   if(bad.length){
     const[u,v]=bad[0];
@@ -133,7 +213,7 @@ function renderDayInner(){
   }
   const tDone=st.tN>=st.tTot&&st.tTot>0;
   secCard(tc,"temps",tDone&&!bad.length,bad.length?badgeEl("bad"):tDone?badgeEl("done"):ringEl(st.tN,st.tTot),"Temperatures",
-    bad.length?"Out of range: needs action":tDone?`All in range${last?` · ${time(last.at)}, ${nameOf(last.by)}`:""}`:st.tN?`${st.tN} of ${st.tTot} taken`:"Fridges 5°C or below · freezers −18°C or colder");
+    bad.length?"Out of range: needs action":tDone?`All in range${last?` · ${time(last.at)}, ${nameOf(last.by)}`:""}`:s.units.length?`${st.tN} of ${st.tTot} readings recorded`:"");
   const tch=$("#tempChips");tch.replaceChildren(...chips);tch.hidden=!tc.classList.contains("shut")||!chips.length;
   // opening and closing
   let openDone=false;
@@ -178,17 +258,24 @@ function renderDayInner(){
       }},"Sign off anyway")));
   }
   setFab($("#signFab"),!d.signed&&!missing.length&&!R,`Sign off as ${firstName(S.myName)}`,sign);
+  featureDayStage(activeCard,focus);
   resolveNames(ids);
 }
 // From the progress bar: open that part of the day and bring it into view.
 function goStep(t){
-  const[card,key]={Temps:["#tempsCard","temps"],Opening:["#openCard","opening"],Closing:["#closeCard","closing"]}[t]||["#signCard",null];
-  if(key)openSec($(card),key);renderDay();
-  const n=$(card);n.scrollIntoView({behavior:diaryScroll(),block:"start"});
-  const i=n.querySelector("input:not(:checked):not([disabled])");if(i&&key==="temps")i.focus({preventScroll:true});
+  const {id,key}=dayStages[t],card=document.getElementById(id);
+  if(key)openSec(card,key);
+  renderDay();
+  const pending=key==="temps"?[...card.querySelectorAll(".tf input:not(:disabled)")].find(i=>!i.value||i.closest(".tf.bad")):
+    card.querySelector("input:not(:checked):not(:disabled)");
+  const target=pending||(t==="Sign off"&&!$("#signFab").hidden?$("#signFab"):card.querySelector("button.sec")||card);
+  if(card.parentElement!==$("#dayTask"))card.scrollIntoView({behavior:diaryScroll(),block:"start"});
+  else target.scrollIntoView({behavior:diaryScroll(),block:"nearest"});
+  if(!target.matches("input,button"))target.tabIndex=-1;
+  target.focus({preventScroll:true});
 }
-function alertEl(title,sub,action,cls,ic){
-  return el("div",{class:"alert "+(cls==null?"":cls)},el("span",{class:"ic"},svgi(ICON[ic||"warn"])),el("span",{class:"t"},el("b",{text:title}),el("span",{class:"s",text:sub})),
+function alertEl(noticeId,title,sub,action,cls,ic){
+  return el("div",{class:"alert "+(cls==null?"":cls),"data-notice-id":noticeId},el("span",{class:"ic"},svgi(ICON[ic||"warn"])),el("span",{class:"t"},el("b",{text:title}),el("span",{class:"s",text:sub})),
     action?el("button",{class:"btn sm",type:"button",onclick:action[1]},action[0]):null);
 }
 

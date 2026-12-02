@@ -49,12 +49,35 @@
 .amquick .fchip{height:32px;font-size:13px}
 .amfoot .row{margin-left:auto;gap:8px}
 .amendbox .list{overflow:visible}
+.scard-site{display:grid;gap:4px;min-width:0}
+.scard-site .cover{width:78px;max-width:100%}
+.scardr .addshift{padding-inline:10px;min-height:44px}
+.scardr .linkbtn{padding-inline:6px;background:transparent}
+@media(max-width:359px){.scardr{gap:3px}.scardr :is(.linkbtn,.addshift){font-size:.875rem}}
+/* The shift fields scroll independently of the title, feedback and save actions. */
+.rsheet:has(.shift-editor){display:flex;flex-direction:column;gap:10px;overflow:hidden}
+.rsheet:has(.shift-editor) > :is(.grab,.shead){flex:none}
+.shift-editor{display:flex;flex-direction:column;min-height:0;gap:10px}
+.shift-fields{min-height:0;overflow:auto;overscroll-behavior:contain;padding:4px;margin:-4px;scroll-padding-block:8px}
+.shift-fields input[type=time]{padding:11px 13px;color:var(--fg);background:var(--sunk);border:1px solid transparent}
+.shift-fields input[type=time]:focus{background:var(--surface);border-color:var(--focus-ink)}
+@media(min-width:360px) and (max-width:480px){
+  .rsheet .shift-fields .sfields:has(input[type=date]){grid-template-columns:repeat(2,minmax(0,1fr))}
+  .shift-fields .sfields > .field:not(:has(input[type=time])){grid-column:1/-1}
+}
+.shift-actions{flex:none;display:grid;gap:6px;padding-top:10px;border-top:1px solid var(--line)}
+.shift-actions .smsg{margin:0}
+.shift-actions .smsg:empty{display:none}
+@media(max-width:1023px){
+  .rsheet:has(.shift-editor){max-height:calc(var(--shift-viewport-height,100dvh) - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 16px);bottom:calc(max(env(safe-area-inset-bottom,0px),var(--shift-keyboard-inset,0px)) + 8px)}
+}
+.week-checks{display:grid;gap:6px}
 /* Before you publish: grouped problems, each with its fix */
-.probs{border-radius:20px;padding:4px 6px 4px 14px;display:grid}
-.probs summary{list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-height:48px;cursor:pointer;font-weight:650;padding-right:8px}
-.probs summary::-webkit-details-marker{display:none}
-.probs summary .chev{margin-left:auto;color:var(--muted);display:inline-flex;transition:transform .2s}
-.probs[open] summary .chev{transform:rotate(90deg)}
+.rota-checks{border-radius:20px;padding:4px 6px 4px 14px;display:grid}
+.rota-checks summary{list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-height:48px;cursor:pointer;font-weight:650;padding-right:8px}
+.rota-checks summary::-webkit-details-marker{display:none}
+.rota-checks summary .chev{margin-left:auto;color:var(--muted);display:inline-flex;transition:transform .2s}
+.rota-checks[open] summary .chev{transform:rotate(90deg)}
 .counts{display:flex;gap:6px;flex-wrap:wrap}
 .cnt{font-size:12.5px;font-weight:700;border-radius:99px;padding:2px 9px}
 .cnt.bad{background:var(--bad-bg);color:var(--bad)}.cnt.warn{background:var(--warn-bg);color:var(--warn)}.cnt.info{background:var(--sunk);color:var(--muted)}

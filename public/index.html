@@ -83,16 +83,20 @@
     <button class="back" type="button" id="backBtn" hidden></button>
     <div class="trow"><div class="ptitle"><h1 id="pageTitle" tabindex="-1">Today</h1><p id="pageSub"></p></div><div id="pageAction">
       <button class="addbtn" type="button" id="addBtn" hidden></button>
-      <div class="headctl" id="dayCtl" hidden>
+      <div class="headctl" id="dayCtl" data-calendar-switcher role="group" aria-label="Diary day" hidden>
         <button class="iconbtn" type="button" id="dayPrev" aria-label="Previous day"></button>
-        <div class="diary-date">
+        <div class="diary-date" data-calendar-field>
           <input type="date" id="dayDate" aria-label="Diary date">
-          <span id="dayDateDisplay" aria-hidden="true"><time id="dayDateLabel"></time></span>
+          <span id="dayDateDisplay" data-calendar-display aria-hidden="true"><time id="dayDateLabel"></time></span>
         </div>
         <button class="iconbtn" type="button" id="dayNext" aria-label="Next day"></button>
       </div>
-      <div class="headctl" id="weekCtl" hidden>
+      <div class="headctl" id="weekCtl" data-calendar-switcher role="group" aria-label="Diary week" hidden>
         <button class="iconbtn" type="button" id="wkPrev" aria-label="Previous week"></button>
+        <div class="diary-date" data-calendar-field>
+          <input type="date" id="weekDate" aria-label="Choose a date in the diary week">
+          <span id="weekDateDisplay" data-calendar-display aria-hidden="true"><span id="weekDateLabel"></span></span>
+        </div>
         <button class="iconbtn" type="button" id="wkNext" aria-label="Next week"></button>
       </div>
     </div></div>
@@ -112,8 +116,15 @@
   <div data-panel="day" class="stack">
     <button class="pill acc backtoday" type="button" id="todayBtn" hidden>Back to today</button>
     <div class="banner" id="closedNote" hidden></div>
-    <div class="steps glass" id="daySteps"></div>
-    <div class="stack tight" id="dayAlerts"></div>
+    <div class="stack tight" id="dayUrgent"></div>
+    <div class="day-work">
+      <div id="dayProgressCard" class="glass">
+        <div class="steps" id="daySteps"></div>
+        <div id="dayTask"></div>
+        <button class="btn" type="button" id="signFab" hidden></button>
+      </div>
+      <div class="stack tight" id="dayAlerts"></div>
+    </div>
     <section class="panel onshift glass" id="onShift" hidden aria-labelledby="onShiftTitle"></section>
     <section class="panel" id="siteNotePanel" hidden>
       <h3 id="siteNoteTitle">Site notes</h3>
@@ -122,7 +133,7 @@
     <section class="scard glass" id="tempsCard" data-sec="temps">
       <button class="sec" type="button" aria-expanded="true" aria-controls="tempsBody"></button>
       <div class="tchips" id="tempChips"></div>
-      <div class="secbody" id="tempsBody"><div class="temps" id="units"></div><div id="tempAdvice"></div></div>
+      <div class="secbody" id="tempsBody"><div id="tempAdvice"></div><div class="temps" id="units"></div></div>
     </section>
     <div class="cards2">
       <section class="scard glass" id="openCard" data-sec="opening">
@@ -145,7 +156,6 @@
     <section class="scard glass signcard" id="signCard"></section>
     <!-- Rarely needed, so it sits at the very bottom of the day. -->
     <div id="closeDay" hidden></div>
-    <button class="fab" type="button" id="signFab" hidden></button>
   </div>
 
   <!-- WEEK -->

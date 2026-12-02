@@ -15,7 +15,7 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
     const identity = id ? html`id="${id}"` : "";
     return a.href
       ? html`<a ${identity} class="${className}" href="${a.href}">${content}</a>`
-      : html`<button ${identity} class="${className}" type="button" data-act="${a.act || "go"}" data-id="${a.id || a.go || ""}">${content}</button>`;
+      : html`<button ${identity} class="${className}" type="button" data-act="${a.act || "go"}" data-id="${a.id || a.go || ""}" ${a.controls ? html`aria-controls="${a.controls}"` : ""}>${content}</button>`;
   }
 
   function row({ title, detail, action, icon, tone, status, value, total, dismiss, id, className = "" }) {
@@ -29,20 +29,15 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
     return dismiss ? html`<div class="ov-notice">${button}<div class="ov-dismiss"><button class="btn soft icononly" type="button" data-act="dismiss" data-id="${dismiss}" aria-label="Dismiss ${title}">${svg("x")}</button></div></div>` : button;
   }
 
-  function metric(id, total, label, action) {
-    return link(action, "ov-metric glass", html`<strong class="num">${total}</strong><span class="ov-metric-label">${label}</span>${arrow()}`, id);
+  function metric(id, total, label, action, detail) {
+    return link(action, "ov-metric glass", html`<strong class="num">${total}</strong><span class="ov-metric-label">${label}</span>${detail ? html`<small class="ov-metric-detail num">${detail}</small>` : ""}${arrow()}`, id);
   }
 
   function view(d) {
     const x = d.daily, l = links();
     const overdueCount = x.invoices.overdueCount;
     const paymentChecks = x.invoices.reviewCount;
-    const overdue = {
-      title: count(overdueCount, "overdue invoice"),
-      detail: overdueCount ? "Invoicing · Outstanding after recorded payments" : "No overdue balances recorded",
-      action: wholesale("invoices"), icon: "doc", tone: overdueCount ? "bad" : "",
-      value: overdueCount ? gbp.format(x.invoices.overduePence / 100) : undefined,
-    };
+    const pendingApprovals = x.leave.annual + x.leave.other + x.shiftRequests + x.pendingAccounts;
     const paymentReview = {
       title: "Invoice balances need review", detail: count(paymentChecks, "payment check"),
       action: wholesale("invoice-review"), icon: "doc", tone: "warn",
@@ -79,9 +74,7 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
         title: "Dispatch orders scheduled today", detail: "Wholesale · Packed and ready",
         total: x.orders.readyToday, status: "Ready", tone: "ok", action: wholesale("due-ready"), id: "ov-due-ready",
       },
-      overdueCount > 0 && { ...overdue, status: "Overdue", id: "ov-due-invoices" },
       paymentChecks > 0 && { ...paymentReview, status: "Review", id: "ov-attention-payment-review" },
-      x.shiftRequests > 0 && { ...shiftRequests, title: `Review ${count(x.shiftRequests, "shift request")}`, detail: "Rota · Awaiting approval", value: undefined, status: "Review", tone: "acc" },
     ].filter(Boolean);
 
     const oldest = x.orders.oldestAt
@@ -95,8 +88,8 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
       </header>
       <div class="ov-metrics" role="group" aria-label="Today’s queues">
         ${metric("ov-count-ready", x.orders.readyToday, "Ready to dispatch today", wholesale("due-ready"))}
-        ${metric("ov-count-invoices", paymentChecks || overdueCount, paymentChecks ? "Balances to check" : "Overdue invoices", wholesale(paymentChecks ? "invoice-review" : "invoices"))}
-        ${metric("ov-count-requests", x.shiftRequests, "Shift requests", shiftRequests.action)}
+        ${metric("ov-count-invoices", overdueCount, "Overdue invoices", wholesale("invoices"), overdueCount ? gbp.format(x.invoices.overduePence / 100) : "")}
+        ${metric("ov-count-requests", pendingApprovals, "Pending approvals", { act: "overview-approvals", controls: "ov-reviews" })}
       </div>
 
       <div class="ov-grid">
@@ -107,7 +100,7 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
             status: notice.tone === "bad" ? "Urgent" : notice.dismiss ? "Closed" : notice.action.act === "overview-site" ? "Overdue" : "Review",
           }))}</div>` : ""}
           ${due.map(row)}
-          ${!operationalNotices.length && !due.length ? html`<p class="ov-empty"><span class="ov-row-icon ok" aria-hidden="true">${svg("ok")}</span>Nothing needs attention right now.</p>` : ""}
+          ${!operationalNotices.length && !due.length ? html`<p class="ov-empty"><span class="ov-row-icon ok" aria-hidden="true">${svg("ok")}</span>No operational alerts right now.</p>` : ""}
         </section>
 
         <div class="ov-side">
@@ -154,12 +147,10 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
             title: "Ready to dispatch", detail: x.orders.ready ? "Prepared and awaiting fulfilment" : "No orders awaiting dispatch",
             action: wholesale("ready"), total: x.orders.ready,
           })}
-          ${row({ ...overdue, id: "ov-wholesale-overdue" })}
-          ${paymentChecks ? row({ ...paymentReview, id: "ov-wholesale-payment-review" }) : ""}
         </section>
 
-        <section class="ov-section ov-reviews ov-surface glass" aria-labelledby="ov-review-title">
-          <header><h2 id="ov-review-title">Awaiting review</h2><span>${count(x.leave.annual + x.leave.other + x.shiftRequests + x.pendingAccounts, "request")}</span></header>
+        <section id="ov-reviews" class="ov-section ov-reviews ov-surface glass" aria-labelledby="ov-review-title">
+          <header><h2 id="ov-review-title" tabindex="-1">Awaiting review</h2><span>${count(pendingApprovals, "request")}</span></header>
           ${row({ title: "Holiday requests", icon: "cal", value: x.leave.annual, action: { href: l.rota + "#leave-admin" } })}
           ${row(shiftRequests)}
           ${x.leave.other ? row({ title: "Other absence requests", icon: "cal", value: x.leave.other, action: { href: l.rota + "#leave-admin" } }) : ""}

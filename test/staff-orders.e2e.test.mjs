@@ -91,7 +91,7 @@ for(const [role,viewport] of [['admin',{width:320,height:650}],['staff',{width:1
    }
    if(!touch){
     const initials=page.locator('#signedInInitials');
-    for(const [key,next] of [['Tab',page.locator('#viewTabs [data-view="orders"]')],['Shift+Tab',page.locator('.staff-workspaces-wide [data-workspace="orders"]')]]){
+    for(const [key,next] of [['Tab',page.locator('#newOrder')],['Shift+Tab',page.locator('.staff-workspaces-wide [data-workspace="orders"]')]]){
      await initials.press('ArrowDown');
      await menu.waitFor();
      await page.keyboard.press(key);
@@ -217,6 +217,7 @@ for(const viewport of [{width:320,height:650},{width:1512,height:900}]){
     }).map(button=>button.textContent));
     assert.deepEqual(clipped,[],'Every wholesale tab label fits inside its touch target');
    }
+   await page.getByRole('button',{name:'Order tools',exact:true}).click();
    await page.locator('#orderDispatchScope').selectOption('upcoming');
    await page.getByRole('button',{name:'Tabs',exact:true}).click();
    await page.locator('#tabsView').waitFor();

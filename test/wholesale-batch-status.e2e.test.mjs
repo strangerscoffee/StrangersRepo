@@ -61,6 +61,7 @@ for (const [screen, viewport, isMobile] of screens) for (const scheme of ["light
     const { ctx, p, errors } = await pageFor(STAFF, viewport, isMobile, scheme);
     try {
       await p.goto(srv.base + "/orders"); await p.locator(`[data-order-id="${ids[0]}"]`).waitFor();
+      await p.getByRole("button", { name: "Order tools" }).click();
       await p.getByRole("button", { name: "Select orders" }).click();
       assert.equal(await p.locator("#batchBar [data-batch]").count(), 3);
       assert.equal(await p.locator('#batchBar [data-batch="Preparing"]').isDisabled(), true, "nothing selected yet");
@@ -77,6 +78,7 @@ for (const [screen, viewport, isMobile] of screens) for (const scheme of ["light
       assert.match(await p.locator("#batchBar").innerText(), /Mark 2 orders dispatched\? Customers are emailed/);
       await p.locator("#batchConfirm").click();
       assert.ok(await until(async () => JSON.stringify(await statusOf(ids)) === JSON.stringify(["Dispatched", "Dispatched", "Preparing"])));
+      await p.getByRole("button", { name: "Order tools" }).click();
       // Orders never move backwards: a dispatched one can't be marked preparing.
       if (screen === "phone") await p.getByRole("combobox", { name: "Order status" }).selectOption("all");
       else await p.locator("#statusFilters button", { hasText: "All orders" }).click();

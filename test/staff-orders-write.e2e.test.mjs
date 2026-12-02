@@ -50,13 +50,16 @@ test("granted staff move orders along, keep notes, print and look up customers",
     const ordersNav = await navPosition();
     assert.ok(await p.evaluate(() => document.documentElement.scrollWidth) <= viewport.width + 1, `${name}: the orders toolbar fits`);
 
-    // Quick next step from the list.
+    // The queue opens packing directly. Opening it is read-only until staff start preparation.
     const quick = p.locator("[data-quick]").first(), id = await quick.getAttribute("data-quick");
-    const before = await quick.innerText();
-    await quick.click();
-    await p.waitForFunction(([id, before]) => { const b = document.querySelector(`[data-quick="${id}"]`); return b && b.innerText !== before && b.innerText !== "Saving…"; }, [id, before]);
+    assert.equal(await quick.innerText(), "Pack order");
+    await quick.press("Enter");
+    await p.locator("#mobilePacking").getByRole("button", { name: "Start preparing" }).click();
+    await p.locator("#mobilePacking").getByRole("button", { name: "Mark ready" }).waitFor();
     const after = (await call("GET", "/api/admin/wholesale")).body.orders.find((o) => o.id === id);
-    assert.equal(after.status, { "Mark preparing": "Preparing", "Mark ready": "Ready", "Mark dispatched": "Dispatched" }[before], `${name}: the quick step saved`);
+    assert.equal(after.status, "Preparing");
+    await p.keyboard.press("Escape");
+    await p.waitForFunction(id => document.activeElement?.dataset.quick === id, id, { timeout: 3000 });
 
     // Status and internal note from the order.
     await p.locator(`[data-order-id="${id}"]`).click(); await p.locator("#editNote").waitFor();
@@ -68,6 +71,7 @@ test("granted staff move orders along, keep notes, print and look up customers",
     await p.locator("#doneOrder").click();
 
     // Bags to process and printing.
+    await p.getByRole("button", { name: "Order tools", exact: true }).click();
     await p.getByRole("button", { name: "Bags to process" }).click(); await p.locator("#totalsBody").waitFor();
     await p.locator("#totalsScope button", { hasText: "New & preparing" }).click();
     await p.waitForFunction(() => document.querySelector("#totalsBody .wp-tiles,#totalsBody .wp-empty"));
@@ -111,6 +115,31 @@ test("granted staff move orders along, keep notes, print and look up customers",
   await ctx.close();
 });
 
+test("a failed queue packing lookup leaves the staff member on the same order to retry", async () => {
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true });
+  try {
+    const [name, value] = STAFF.split("=");
+    await ctx.addCookies([{ name, value, url: srv.base }]);
+    const page = await ctx.newPage();
+    await page.route("**/api/staff-orders/orders?*", async route => {
+      const response = await route.fetch(), data = await response.json();
+      delete data.detail;
+      await route.fulfill({ response, json: data });
+    });
+    await page.goto(srv.base + "/orders");
+    const pack = page.locator("#orderList [data-quick]").filter({ hasText: "Pack order" }).first();
+    const id = await pack.getAttribute("data-quick");
+    const request = "**/api/staff-orders/orders/" + id;
+    await page.route(request, route => route.fulfill({ status: 503, json: { message: "The packing list could not be loaded." } }), { times: 1 });
+    await pack.press("Enter");
+    await page.locator("#toast", { hasText: "could not be loaded" }).waitFor();
+    assert.equal(await page.locator("#orderDialog").isVisible(), false);
+    assert.ok(await pack.evaluate(button => button === document.activeElement));
+    await pack.press("Enter");
+    await page.locator("#mobilePacking").getByRole("heading", { name: "Pack by coffee" }).waitFor();
+  } finally { await ctx.close(); }
+});
+
 test("bag totals keep the current selection while an earlier request finishes", async () => {
   const ctx = await b.newContext({ viewport: { width: 320, height: 568 }, isMobile: true, hasTouch: true });
   const [name, value] = STAFF.split("=");
@@ -128,6 +157,7 @@ test("bag totals keep the current selection while an earlier request finishes", 
   });
   try {
     await page.goto(srv.base + "/orders");
+    await page.getByRole("button", { name: "Order tools", exact: true }).click();
     await page.getByRole("button", { name: "Bags to process" }).click();
     await oldRequest;
     assert.equal(await page.locator("#printTotals").isDisabled(), true);
@@ -160,6 +190,7 @@ test("staff add a tracking link while preparing a delivery order", async () => {
     const [n, v] = STAFF.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
     const p = await ctx.newPage(); const errors = []; p.on("pageerror", (e) => errors.push(String(e)));
     await p.goto(srv.base + "/orders"); await p.locator(`[data-order-id="${sent.id}"]`).waitFor();
+    await p.getByRole("button", { name: "Order tools", exact: true }).click();
     // A collection doesn't ask for one.
     if (isMobile) await p.getByRole("combobox", { name: "Order status" }).selectOption("all");
     else await p.locator("#statusFilters button", { hasText: "All orders" }).click();
@@ -341,7 +372,7 @@ test("packing ticks show at once, all can be ticked together, and an order can g
       await page.goto(srv.base+"/orders");
       await page.locator(`[data-order-id="${order.id}"]`).click();
       const wide=await page.locator("#packingDesk").isVisible();
-      if(!wide)await page.getByRole("button",{name:"Pack order",exact:true}).click();
+      if(!wide)await page.locator("#orderDialog").getByRole("button",{name:"Pack order",exact:true}).click();
       const host=page.locator(wide?"#packingDesk":"#mobilePacking");
       await host.getByRole("heading",{name:"Pack by coffee"}).waitFor();
       const boxes=host.locator("[data-pack-line]");

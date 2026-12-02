@@ -125,6 +125,19 @@ function readCursor(url: URL) {
   return cursor;
 }
 
+async function orderHandover(env: Env, id: string, admin: boolean) {
+  const order = await get<SavedOrder>(env, "order", id);
+  if (!order || order.deletedAt != null || order.preview !== false) throw new ApiError(404, "not_found", "Order not found.");
+  if (!eligibleOrder(order)) throw bookingUnready();
+  const { token, parcels } = await resolveCollection(env, order);
+  const witness = await env.DB.prepare(`SELECT requested_at,staff_name FROM wholesale_collection_handovers
+    WHERE order_id=? AND order_version=? AND booking_token=?`).bind(id, order.version, token)
+    .first<Pick<RequestRow, "requested_at" | "staff_name">>();
+  const request = witness && { at: witness.requested_at, by: admin ? witness.staff_name : "Staff" };
+  return json({ action: admin ? "dispatch" : "report",
+    order: { id, customer: order.business, version: order.version, token, parcels, ...(request ? { request } : {}) } });
+}
+
 async function listHandovers(req: Request, env: Env, admin: boolean) {
   const url = new URL(req.url);
   const cursor = readCursor(url);
@@ -203,12 +216,13 @@ async function saveStaffRequest(env: Env, user: User, selection: Selection, book
 
 /** Admin applies the existing versioned dispatch mutation, including its durable email and invoice paths. */
 export async function handleCollectionHandovers(req: Request, env: Env, user: User,
-  applyDispatch?: (handover: CollectionDispatch) => Promise<unknown>) {
+  applyDispatch?: (handover: CollectionDispatch) => Promise<unknown>, orderId?: string) {
   const admin = !!applyDispatch;
-  if (req.method === "GET") return listHandovers(req, env, admin);
+  if (req.method === "GET") return orderId ? orderHandover(env, orderId, admin) : listHandovers(req, env, admin);
   if (req.method !== "POST") return json({ code: "method_not_allowed", message: "Use GET or POST for collection handover." },
-    405, { Allow: admin ? "GET, POST" : "GET, HEAD, POST" });
+    405, { Allow: admin || orderId ? "GET, POST" : "GET, HEAD, POST" });
   const selections = readSelections(object(await readJson(req, 8192)));
+  if (orderId && (selections.length !== 1 || selections[0].id !== orderId)) throw invalid("Confirm only the parcels for this order.");
   const results: Result[] = [];
   for (const selection of selections) {
     const { id, version, token } = selection;

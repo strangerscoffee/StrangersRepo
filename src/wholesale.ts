@@ -37,6 +37,7 @@ import { handleRoyalMailSettings } from "./royalMailAppSettings";
 import { dispatchQueue } from "./wholesale/dispatchQueue";
 import { handleCollectionHandovers, type CollectionDispatch } from "./wholesale/collectionHandover";
 import { customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } from "./wholesale/customerParcels";
+import { orderTrackingNumbers } from "./wholesale/orderTracking";
 import { resolveScannedHandover } from "./wholesale/carrierDispatch";
 import { handleTrackingReconciliation } from "./wholesale/trackingReconciliation";
 import { listDeliveryAttention } from "./wholesale/deliveryAttention";
@@ -76,6 +77,7 @@ interface Order {
   locationId?: string; locationSnapshot?: CustomerLocation;
   deletedAt?: number; deletedBy?: string;
   trackingUrl?: string;
+  trackingNumbers?: string[];
   /** The customer's own optional note at checkout ("Use our own custom labels"); shown back to them, unlike the internal `note`. */
   customerNote?: string;
   /** Legacy marker retained for historical dispatch mail. New mail uses the durable outbox. */
@@ -122,13 +124,19 @@ export async function tellCustomerStandingChange(env: Env, ctx: ExecutionContext
 }
 const denied = () => new ApiError(403, "permission_denied", "Only admins can manage wholesale ordering.");
 export function visibleOrder(order: Order & Versioned, admin = false) {
-  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, manualDispatch, ...visible } = order;
-  if (admin) return { ...visible, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}) };
+  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, manualDispatch, trackingNumbers, ...visible } = order;
+  // Customers receive only references from the links shared with them for this dispatch.
+  // Stored references can include withdrawn or held boxes that remain visible to staff.
+  const refs = admin ? orderTrackingNumbers({ trackingNumbers, trackingUrl: order.trackingUrl }) :
+    order.preview === false && order.status === "Dispatched" && !order.skipped && isWholesaleDelivery(order.delivery)
+      ? orderTrackingNumbers({ trackingUrl: order.trackingUrl }) : [];
+  const tracking = refs.length ? { trackingNumbers: refs } : {};
+  if (admin) return { ...visible, ...tracking, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}) };
   // Customers never see which member of staff took, changed or skipped an order: only whether they did it themselves.
   const { createdBy, createdName, skipped, ...rest } = visible as typeof visible & { createdBy?: string; createdName?: string; skipped?: { customer?: boolean; at?: number } };
   const own = order.takenFor ? rest : { ...rest, ...(createdBy !== undefined ? { createdBy } : {}), ...(createdName !== undefined ? { createdName } : {}) };
   return {
-    ...own, lines: customerLines(rest.lines)!, ...(rest.originalLines ? { originalLines: customerLines(rest.originalLines) } : {}),
+    ...own, ...tracking, lines: customerLines(rest.lines)!, ...(rest.originalLines ? { originalLines: customerLines(rest.originalLines) } : {}),
     ...((rest as any).repeatLines ? { repeatLines: customerLines((rest as any).repeatLines) } : {}),
     ...(skipped ? { skipped: { customer: !!skipped.customer, at: skipped.at } } : {}), trackingUrl: order.trackingUrl || "",
   };
@@ -495,6 +503,12 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     customerId && isWholesaleDelivery(order.delivery) ? await resolveWholesaleHandover(env, order, suppliedTracking, staffHandover, body.queueHandover === true, false, manualHandover) : null);
   const guard = handover?.guard;
   const data: Order = { ...current, ...(schedule || {}), status: body.status, customerId, note, trackingUrl: handover?.trackingUrl ?? suppliedTracking };
+  if (data.status !== "Dispatched") delete data.trackingNumbers;
+  else if (handover || suppliedTracking !== (order.trackingUrl || "")) {
+    const numbers = orderTrackingNumbers({ trackingNumbers: handover?.deliveryParcels?.map(parcel => parcel.trackingNumber), trackingUrl: data.trackingUrl });
+    if (numbers.length) data.trackingNumbers = numbers;
+    else delete data.trackingNumbers;
+  }
   if (data.status === "New" || data.status === "Cancelled") delete data.packedLines;
   if (data.status === "Dispatched") { if (order.status !== "Dispatched" || !data.dispatchedAt) data.dispatchedAt = handover?.custodyAt ?? Date.now();
     if (handover?.custodyAt) { data.dispatchSource = "royal_mail_scan"; data.lastCarrierDispatchAt = handover.custodyAt; }
@@ -565,15 +579,20 @@ async function adminOrderViews(env: Env, orders: (Order & Versioned)[]) {
   return orders.map(order => ({ ...visibleOrder(order, true), deliveryProgress: progress.get(order.id) }));
 }
 
+/** Both desks confirm the same verified booking, subject to the caller's existing role. */
+export function handleOrderCollection(req: Request, env: Env, user: User, links: { preview?: string }, ctx?: ExecutionContext, orderId?: string) {
+  const dispatch = (collection: CollectionDispatch) => updateOrderStatus(env, collection.selection.id,
+    { status: "Dispatched", ifVersion: collection.selection.version, manualHandover: true }, user.name,
+    { customerOnly: true, allowManualHandover: true, collection, notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) } });
+  return handleCollectionHandovers(req, env, user, user.role === "admin" ? dispatch : undefined, orderId);
+}
+
 export async function handleWholesaleAdmin(req: Request, env: Env, route: string, user: User, links: Links, ctx?:ExecutionContext): Promise<Response> {
   const quickbooks = await handleQuickBooks(req, env, route, user, ctx); if (quickbooks) return quickbooks;
   if (user.role !== "admin") throw denied();
   if (route === "navigation" && req.method === "GET") return json({ pendingAccounts: await pendingWholesaleAccounts(env) });
   if (route === "dispatch-queue") return dispatchQueue(req, env, "admin");
-  if (route === "handover") return handleCollectionHandovers(req, env, user, collection =>
-    updateOrderStatus(env, collection.selection.id,
-      { status: "Dispatched", ifVersion: collection.selection.version, manualHandover: true }, user.name,
-      { customerOnly: true, allowManualHandover: true, collection, notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) } }));
+  if (route === "handover") return handleOrderCollection(req, env, user, links, ctx);
   if (route === "royal-mail/reconciliation") return handleTrackingReconciliation(req, env, user);
   if (route === "royal-mail/attention") return listDeliveryAttention(req, env);
   if (route === "royal-mail/tracked-parcels") return listTrackedParcels(req, env);

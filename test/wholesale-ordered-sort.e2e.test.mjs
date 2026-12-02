@@ -95,9 +95,37 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await p.goto(srv.base + "/orders");
     await p.locator(`[data-order-id="${ids[0]}"]`).first().waitFor();
     const list = () => p.locator("#orderList [data-order-id]").evaluateAll((els, want) => els.map((e) => e.dataset.orderId).filter((id) => want.includes(id)), ids);
+    if (isMobile) {
+      for (const width of [320, viewport.width]) {
+        await p.setViewportSize({ width, height: viewport.height });
+        await p.locator("#orderList").evaluate(async queue => {
+          await document.fonts.ready;
+          // A fractional translation during the entrance can round a 44px bounding box down.
+          await Promise.allSettled(queue.getAnimations().map(animation => animation.finished));
+        });
+        const actions = await p.locator("#orderList [data-quick]").evaluateAll(buttons => buttons.map(button => {
+          const box = button.getBoundingClientRect(), label = new Range();
+          label.selectNodeContents(button);
+          return { name: button.textContent, left: box.left, width: box.width, height: box.height, lines: label.getClientRects().length };
+        }));
+        assert.ok(actions.some(action => action.name === "Collect order"));
+        assert.ok(actions.some(action => action.name === "Pack order"));
+        for (const action of actions) {
+          assert.equal(action.left, actions[0].left);
+          assert.equal(action.width, actions[0].width);
+          assert.ok(action.height >= 44, `${action.name} is ${action.height}px tall at ${width}px`);
+          assert.equal(action.lines, 1, action.name);
+        }
+      }
+      const collect = p.locator(`[data-quick="${ids[1]}"]`);
+      await collect.press("Enter");
+      await p.getByRole("dialog", { name: "Confirm collection" }).waitFor();
+      await p.getByRole("button", { name: "Cancel", exact: true }).click();
+    }
     // Newest orders first is the default (the owner's request, 1 Dec 2026).
     assert.equal(await p.inputValue("#orderSort"), "ordered");
     await p.waitForFunction((first) => document.querySelector("#orderList [data-order-id]")?.dataset.orderId === first, ids[2]);
+    await p.getByRole("button", { name: "Order tools", exact: true }).click();
     await p.selectOption("#orderSort", "ordered");
     await p.waitForFunction((first) => document.querySelector("#orderList [data-order-id]")?.dataset.orderId === first, ids[2]);
     assert.deepEqual(await list(), [ids[2], ids[1], ids[0]], "newest first, statuses mixed");
@@ -108,6 +136,8 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     assert.deepEqual(await list(), [ids[0], ids[1], ids[2]], "oldest first");
     await p.reload(); await p.locator(`[data-order-id="${ids[0]}"]`).first().waitFor();
     assert.equal(await p.inputValue("#orderSort"), "ordered-asc", "remembered on the device");
+    assert.equal(await p.locator("#activeQueueScope").innerText(), "Oldest orders first");
+    await p.getByRole("button", { name: "Order tools, 1 active setting" }).click();
     const box = await p.locator("#orderSort").boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width + 1, "the sort fits on screen");
     await p.selectOption("#orderSort", "usual");

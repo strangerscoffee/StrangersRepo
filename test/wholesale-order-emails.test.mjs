@@ -263,8 +263,11 @@ test("carrier scans dispatch two sealed boxes once, with their own email links a
   const detail = await call("GET", "/api/wholesale/orders/" + order.id, undefined, A);
   assert.equal(detail.status, 200, detail.text);
   const expected = numbers.map((number, i) => ({ number: i+1, count: 2,
-    trackingUrl: "https://www.royalmail.com/track-your-item#/tracking-results/" + number, status: i ? "in_transit" : "delivered" }));
+    trackingNumber: number, trackingUrl: "https://www.royalmail.com/track-your-item#/tracking-results/" + number, status: i ? "in_transit" : "delivered" }));
   assert.deepEqual(detail.body.order.deliveryParcels, expected);
+  assert.deepEqual(detail.body.order.trackingNumbers, numbers);
+  const adminDetail = await call("GET", "/api/wholesale/orders/" + order.id);
+  assert.deepEqual(adminDetail.body.order.trackingNumbers, numbers);
   const list = await call("GET", "/api/wholesale/orders", undefined, A);
   assert.deepEqual(list.body.orders.find(item => item.id === order.id).deliveryParcels, expected);
   const otherCustomer = (await call("POST", "/api/admin/wholesale/customers", { business: "Other parcel buyer", contact: "Buyer", email: "other@example.test", status: "Active" })).body.customer;
@@ -278,6 +281,8 @@ test("carrier scans dispatch two sealed boxes once, with their own email links a
   srv.sql(`UPDATE wholesale_royal_mail_shipments SET review_required=1 WHERE order_id='${order.id}-B2'`);
   const held = await call("GET", "/api/wholesale/orders/" + order.id, undefined, A);
   assert.equal(held.body.order.deliveryParcels[1].trackingUrl, null);
+  assert.equal(held.body.order.deliveryParcels[1].trackingNumber, null);
+  assert.deepEqual(held.body.order.trackingNumbers, [numbers[0]], "withheld box references stay out of the public projection");
   assert.equal(held.body.order.deliveryParcels[1].status, "unknown");
   assert.doesNotMatch(JSON.stringify(held.body.order.deliveryParcels), /operation-|provider_id|carrier_status/);
   const alternate = await call("PATCH", path, {ifVersion:handover.body.order.version,customerId:order.customerId,

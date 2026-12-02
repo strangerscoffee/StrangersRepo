@@ -15,7 +15,7 @@ type Order = OrderRef & Parameters<typeof shippingFingerprint>[0] & {
 };
 
 type ParcelStatus = "handed_over" | "awaiting_scan" | "in_transit" | "exception" | "returned" | "delivered" | "unknown";
-interface CustomerParcel { number: number; count: number; trackingUrl: string | null; status: ParcelStatus }
+interface CustomerParcel { number: number; count: number; trackingNumber: string | null; trackingUrl: string | null; status: ParcelStatus }
 type DeliveryProgress = { delivered: number; total: number };
 
 interface Row extends RoyalMailDeliveryEvidence {
@@ -44,7 +44,7 @@ function deliveryProgress(parcels: CustomerParcel[] | undefined): DeliveryProgre
 
 export function customerDeliveryFields(parcels: CustomerParcel[] | undefined) {
   const progress = deliveryProgress(parcels);
-  return { ...(parcels && parcels.length > 1 ? { trackingUrl: "", deliveryParcels: parcels } : {}),
+  return { ...(parcels && parcels.length > 1 ? { trackingUrl: "", trackingNumbers: parcels.flatMap(parcel => parcel.trackingNumber ? [parcel.trackingNumber] : []), deliveryParcels: parcels } : {}),
     ...(parcels?.length === 1 && parcels[0].count === 1 && parcels[0].status === "returned" && { deliveryIssue: "returned" }),
     ...(progress && { deliveryProgress: progress }) };
 }
@@ -115,7 +115,7 @@ async function readDispatchedParcels(env: Env, requested: OrderRef[], owner?: { 
       destinations.set(row.order_id, row.destination);
     }
     const parcels = deliveries.get(row.order_id) ?? [];
-    parcels.push({ number: row.box_number, count: row.box_count, trackingUrl, status });
+    parcels.push({ number: row.box_number, count: row.box_count, trackingNumber: trackingUrl ? row.tracking_number : null, trackingUrl, status });
     deliveries.set(row.order_id, parcels);
   }
   return deliveries;

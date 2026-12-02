@@ -7,7 +7,7 @@ after(async()=>{await browser?.close();await srv?.stop();});
 async function open(width,scheme){const ctx=await browser.newContext({viewport:{width,height:1000},colorScheme:scheme});const[name,value]=admin.split('=');await ctx.addCookies([{name,value,url:srv.base}]);const page=await ctx.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));await page.goto(srv.base+'/admin#overview');await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();return{ctx,page,errors};}
 for(const width of[320,393,820,1440])for(const scheme of['light','dark'])test(`daily overview: ${width}px ${scheme}, priorities, site detail and background checks`,async()=>{
  const{ctx,page,errors}=await open(width,scheme);try{
-  assert.equal(await page.locator('.ov-work [data-id="prepare"] .ov-count').innerText(),'2');assert.equal(await page.locator('.ov-today [data-id="due-prepare"] .ov-count').innerText(),'1');assert.match(await page.locator('.ov-work').innerText(),/3 kg/);const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());if(clock<'23:59')assert.match(await page.locator('.ov-alerts').innerText(),/Cover needed at Cafe/);assert.equal(await page.locator('#overview-system').getAttribute('open'),null);assert.equal(await page.locator('.ov-sites .ov-site-row').count(),3);assert(!await page.locator('.ov-sites').innerText().then(t=>t.includes('Factory')));assert.match(await page.locator('.ov-work').innerText(),/£1,240.00/);
+  assert.equal(await page.locator('.ov-work [data-id="prepare"] .ov-count').innerText(),'2');assert.equal(await page.locator('.ov-today [data-id="due-prepare"] .ov-count').innerText(),'1');assert.match(await page.locator('.ov-work').innerText(),/3 kg/);const clock=new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date());if(clock<'23:59')assert.match(await page.locator('.ov-alerts').innerText(),/Cover needed at Cafe/);assert.equal(await page.locator('#overview-system').getAttribute('open'),null);assert.equal(await page.locator('.ov-sites .ov-site-row').count(),3);assert(!await page.locator('.ov-sites').innerText().then(t=>t.includes('Factory')));assert.match(await page.locator('#ov-count-invoices').innerText(),/£1,240.00/);
   assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
   const row=page.locator('.ov-sites [data-act="overview-site"][data-id="cafe"]');await row.click();await page.locator('#scrim:not([hidden])').waitFor();assert.match(await page.locator('#sheet').innerText(),/Cafe diary/);assert.match(await page.locator('#sheet').innerText(),/23:59/);await page.keyboard.press('Escape');assert.equal(await page.locator('#scrim').isHidden(),true);assert.equal(await row.evaluate(el=>el===document.activeElement),true);
   await page.locator('#overview-system > summary').click();assert.equal(await page.locator('#rem').isVisible(),true);await page.locator('#overview-system > summary').click();assert.equal(await page.locator('#rem').isVisible(),false);assert.deepEqual(errors,[]);
@@ -23,6 +23,59 @@ test('overview order queues open full real-customer results, support clearing, a
   await page.locator('[data-go="overview"]:visible').first().click();await page.locator('.admin-overview').waitFor();await page.locator('[data-act="overview-wholesale"][data-id="ready"]').click();await page.locator('.w-active-filters').waitFor();assert.match(await page.locator('.w-active-filters').innerText(),/ready to dispatch/);assert.equal(await page.locator('.w-order').count(),1);
   await page.locator('[data-go="overview"]:visible').first().click();await page.locator('.admin-overview').waitFor();await page.locator('.admin-overview [data-act="wh-pending"]').click();await page.locator('#wq').waitFor();assert.equal(await page.locator('.w-customer').count(),1);assert.match(await page.locator('.w-active-filters').innerText(),/Filtered results/);assert.deepEqual(errors,[]);
  }finally{await ctx.close();}
+});
+
+test("Overview links its approval total to the review list and its overdue total to individual invoices", async () => {
+ const {ctx, page, errors} = await open(390, "dark");
+ try {
+  const approvals = page.getByRole("button", {name:"3 Pending approvals"});
+  const scrollBefore = await page.evaluate(() => window.scrollY);
+  await approvals.press("Enter");
+  assert.equal(await page.evaluate(() => document.activeElement.id), "ov-review-title");
+  assert.equal(new URL(page.url()).hash, "#overview");
+  assert.ok(await page.evaluate(() => window.scrollY) > scrollBefore);
+  assert.match(await page.locator(".ov-reviews header").innerText(), /3 requests/);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.hash), "#leave-admin");
+  const overdue = page.locator('.admin-overview [data-id="invoices"]');
+  assert.equal(await overdue.count(), 1);
+  await overdue.press("Enter");
+  await page.locator('#main[aria-busy=false] [data-act="wh-invoice-queue"][data-id="overdue"][aria-pressed=true]').waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "main");
+  await page.locator('.wi-invoice-row', {hasText:"OV-1"}).click();
+  await page.locator("#sheetTitle").filter({hasText:"OV-1"}).waitFor();
+  assert.deepEqual(errors, []);
+ } finally { await ctx.close(); }
+});
+
+test("Overview keeps urgent alerts and payment exceptions alongside empty or mixed approval queues", async () => {
+ const {ctx, page, errors} = await open(1440, "light");
+ try {
+  let mixed = false;
+  await page.route("**/api/admin/overview", async route => {
+   const response = await route.fetch();
+   const data = await response.json();
+   Object.assign(data.daily, {leave:{annual:0, other:mixed ? 2 : 0}, shiftRequests:mixed ? 3 : 0, pendingAccounts:0});
+   data.daily.invoices = {overdueCount:mixed ? 1 : 0, overduePence:mixed ? 124000 : 0, reviewCount:mixed ? 1 : 0};
+   data.daily.alerts = [{title:"Nightly backup is overdue", tone:"bad", icon:"db", action:{act:"go", id:"data"}}];
+   await route.fulfill({response, json:data});
+  });
+  for (mixed of [false, true]) {
+   await page.reload();
+   const total = mixed ? 5 : 0;
+   await page.getByRole("button", {name:total + " Pending approvals"}).waitFor();
+   assert.match(await page.locator(".ov-reviews header").innerText(), new RegExp(total + " requests"));
+   assert.match(await page.locator(".ov-alerts").innerText(), /Nightly backup is overdue[\s\S]*Urgent/);
+   assert.equal(await page.locator('.admin-overview [data-id="invoices"]').count(), 1);
+   const review = page.locator('.admin-overview [data-id="invoice-review"]');
+   assert.equal(await review.count(), mixed ? 1 : 0);
+   if (mixed) {
+    await review.click();
+    await page.locator('[data-act="wh-invoice-queue"][data-id="review"][aria-pressed=true]').waitFor();
+   }
+  }
+  assert.deepEqual(errors, []);
+ } finally { await ctx.close(); }
 });
 
 test("Admin mobile section links restore the active order search when going back", async () => {

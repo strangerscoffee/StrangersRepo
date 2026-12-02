@@ -92,6 +92,13 @@
   // Children for the native append/replaceChildren, which would write null as the text "null": leaves out null and false.
   const kids = (...a) => a.filter((k) => k != null && k !== false);
 
+  // The whole displayed date opens its native chooser. Keyboard users can still edit the date in place.
+  document.addEventListener("click", event => {
+    const input = event.target;
+    if (!event.detail || !input.matches?.("[data-calendar-field] input[type=date]") || !input.showPicker) return;
+    try { input.showPicker(); } catch { /* Keep native input behavior when the browser handles the picker itself. */ }
+  });
+
   // A 24×24 line icon from its SVG path(s).
   const svgi = (d) => { const n = document.createElementNS("http://www.w3.org/2000/svg", "svg"); n.setAttribute("viewBox", "0 0 24 24"); n.setAttribute("class", "i"); n.setAttribute("aria-hidden", "true"); n.innerHTML = d; return n; };
 

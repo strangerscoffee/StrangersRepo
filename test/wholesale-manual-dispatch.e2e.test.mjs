@@ -6,6 +6,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { startServer, SETUP_CODE } from "./harness.mjs";
+import { openWholesaleOrders } from "./wholesale-ui-helpers.mjs";
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -78,6 +79,24 @@ for (const [name, viewport, extra, colorScheme] of screens) {
     const saved = (await call("GET", "/api/admin/wholesale/orders?q=" + id)).body.orders.find((o) => o.id === id);
     assert.equal(saved.status, "Dispatched");
     assert.equal(saved.trackingUrl, link);
+    assert.deepEqual(saved.trackingNumbers, ["PK006165419GB"]);
+    if (name === "phone") {
+      await p.reload();
+      await p.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
+      const reference = p.locator("#sheet .w-dispatch-reference").getByRole("link", {name:"PK006165419GB"});
+      assert.equal(await reference.getAttribute("href"), link);
+      const buyer = await b.newContext({viewport, ...extra});
+      try {
+        const [name, value] = A.split("=");
+        await buyer.addCookies([{name, value, url:srv.base}]);
+        const history = await buyer.newPage();
+        await history.goto(srv.base + "/wholesale/");
+        await openWholesaleOrders(history);
+        const card = history.locator(`[data-history-order="${id}"]`);
+        assert.equal(await card.locator(".history-reference strong").innerText(), "PK006165419GB");
+        assert.equal(await card.getByRole("link", {name:/Track delivery/}).getAttribute("href"), link);
+      } finally { await buyer.close(); }
+    }
     assert.deepEqual(errors, []);
     await ctx.close();
   });
