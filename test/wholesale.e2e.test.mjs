@@ -126,7 +126,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       await assertDialogCloseClear(page, '#orders-dialog');
       await page.locator('#orders-dialog .close-button').click();
       await openWholesaleAccountMenu(page); await page.locator('#admin-wholesale-link').click();
-      await page.locator("#main h1", { hasText: "Wholesale" }).waitFor();
+      await page.getByRole("heading", { name: "Orders & dispatch", exact: true }).waitFor();
       if (device === "phone") {
         await page.locator('#tabBar [data-go="more"]').click();
         await page.locator('#main [data-go="settings"]').click();
@@ -137,7 +137,10 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
         await page.locator('#sideNav [data-go="overview"]').click();
         await page.locator('#sideNav [data-go="wholesale"]').click();
       }
-      await page.locator("#main h1", { hasText: "Wholesale" }).waitFor();
+      await page.getByRole("heading", { name: "Orders & dispatch", exact: true }).waitFor();
+      const status = page.getByRole("combobox", { name:"Order status", exact:true });
+      if (await status.isVisible()) await status.selectOption("all");
+      else await page.locator('[data-act="wh-status"][data-id="all"]').click();
       await page.locator('[data-act="wh-order"]', { hasText: business }).click();
       await page.locator("#wStatus").selectOption("Preparing");
       await page.locator("#wNote").fill(`Managed from ${device} ${color}`);

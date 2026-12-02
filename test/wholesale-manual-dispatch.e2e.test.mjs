@@ -82,6 +82,7 @@ for (const [name, viewport, extra, colorScheme] of screens) {
     assert.deepEqual(saved.trackingNumbers, ["PK006165419GB"]);
     if (name === "phone") {
       await p.reload();
+      await p.getByRole("group",{name:"Work stage"}).getByRole("button",{name:"History",exact:true}).click();
       await p.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
       const reference = p.locator("#sheet .w-dispatch-reference").getByRole("link", {name:"PK006165419GB"});
       assert.equal(await reference.getAttribute("href"), link);
