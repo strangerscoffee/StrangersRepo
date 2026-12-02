@@ -100,7 +100,7 @@ test('the staff Wholesale selection slides between sections and snaps in reduced
   try {
     await page.goto(srv.base + '/orders');
     const track = page.locator('#viewTabs[data-sc-slider-ready]');
-    const orders = track.getByRole('button', {name: 'Orders', exact: true});
+    const orders = track.getByRole('button', {name: 'Orders & dispatch', exact: true});
     const customers = track.getByRole('button', {name: 'Customers', exact: true});
     await track.waitFor();
     await track.evaluate(node => {

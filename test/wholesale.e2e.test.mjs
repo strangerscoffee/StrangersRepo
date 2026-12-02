@@ -1,3 +1,4 @@
+import { showAllOrderStatuses } from "./wholesale-order-filters.fixture.mjs";
 import { selectWholesaleSection } from "./admin-workspace-helpers.mjs";
 import { chooseWholesalePack, openWholesaleBasket, openWholesaleOrders, openWholesaleAccount, openWholesaleAccountMenu } from './wholesale-ui-helpers.mjs';
 // Staff ordering and native Admin → Wholesale, on phones and iPads in light and dark mode.
@@ -49,7 +50,12 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       page.on("pageerror", (error) => errors.push(error.message));
       await page.goto(srv.base + "/wholesale/");
       await page.locator("#products article").first().waitFor();
-      assert.equal(await page.locator('link[rel="stylesheet"][href^="/theme.css"]').count(), 1, 'ordering uses the shared staff/Admin theme');
+      const themeCount = await page.evaluate(() => Array.from(document.styleSheets).filter(sheet => {
+        if (!sheet.href) return false;
+        const url = new URL(sheet.href);
+        return url.origin === location.origin && /^\/(?:_releases\/[0-9a-f]{20}\/)?theme\.css$/.test(url.pathname);
+      }).length);
+      assert.equal(themeCount, 1, 'ordering loads the shared staff/Admin theme');
       assert.equal(await page.locator('main h1').textContent(), 'Wholesale');
       assert.equal(await page.locator('.beta-badge, .help-note, #help-dialog').count(), 0);
       const design = await page.evaluate(() => {
@@ -138,9 +144,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
         await page.locator('#sideNav [data-go="wholesale"]').click();
       }
       await page.getByRole("heading", { name: "Orders & dispatch", exact: true }).waitFor();
-      const status = page.getByRole("combobox", { name:"Order status", exact:true });
-      if (await status.isVisible()) await status.selectOption("all");
-      else await page.locator('[data-act="wh-status"][data-id="all"]').click();
+      await showAllOrderStatuses(page);
       await page.locator('[data-act="wh-order"]', { hasText: business }).click();
       await page.locator("#wStatus").selectOption("Preparing");
       await page.locator("#wNote").fill(`Managed from ${device} ${color}`);

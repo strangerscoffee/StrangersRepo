@@ -1,3 +1,4 @@
+import { showAllOrderStatuses } from "./wholesale-order-filters.fixture.mjs";
 // Wholesale deletion is explicit, version checked and separate from payment/refund handling.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -152,6 +153,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       assert.equal(deletes.at(-1).body.ifVersion, changed.version);
       assert.deepEqual((await api("GET", "/api/wholesale/orders", undefined, customerCookie)).body.orders, []);
 
+      await showAllOrderStatuses(page);
       await detail(preview.id).click();
       assert.match(await page.locator("#sheet").textContent(), /Staff preview/);
       await page.locator("#wStatus").selectOption("Ready"); await page.locator("#wNote").fill("Preview draft");
