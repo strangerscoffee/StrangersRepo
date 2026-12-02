@@ -33,7 +33,8 @@
 .rt-history p:empty {display:none}
 .rt-checks {gap:0}
 .rt-checks li {display:grid; grid-template-columns:minmax(10rem,.55fr) 1fr; gap:12px; align-items:baseline; border-bottom:1px solid var(--line); padding:9px 0; font-size:.87rem}
-.rt-history-customer {display:block; margin-top:3px; color:var(--muted)}
+.rt-checks li > span {min-width:0; overflow-wrap:anywhere}
+.rt-check-detail {display:block; margin-top:3px; color:var(--muted)}
 .rt-checks time {color:var(--muted); font-variant-numeric:tabular-nums}
 .rt-checks+.hint:not(:empty),.rt-history .btn {margin-top:8px}
 #wTrackedParcels>.btn {justify-self:start; min-height:44px}

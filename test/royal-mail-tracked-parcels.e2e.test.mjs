@@ -16,6 +16,8 @@ const bookingKey = "fixture-tracking-account";
 const splitOrder = "WS-6B2341C8B2914A2B8AB12026F68A5D14";
 const firstBox = "PK741526314GB";
 const secondBox = "PK741526328GB";
+const blockedParcel = "PK741526331GB";
+const legacyParcel = "PK741526345GB";
 
 async function fixture(t) {
   const worker = await build({
@@ -61,9 +63,14 @@ async function seed(db) {
   const minutesAgo = n => now - n * 60_000;
   const orders = [
     { id: splitOrder, business: "Alder Yard Café", minutes: 2120, boxes: [
-      { number: firstBox, checks: [[150, "rate-limited"], [135, "awaiting"], [65, "in-transit"], [8, "rate-limited", "browser"]] },
-      { number: secondBox, checks: [[16, "rate-limited"]] },
+      { number: firstBox, checks: [[150, "rate-limited"], [135, "awaiting"], [65, "in-transit"],
+        [50, "blocked", "carrier"], [28, "rate-limited", "carrier"], [8, "rate-limited", "browser"]] },
+      { number: secondBox, checks: [[16, "rate-limited", "carrier"]] },
     ] },
+    { id: "WS-EB50D19DE8FA4C28A45985FED3B60C41", business: "Elm Court Deli", minutes: 2200,
+      boxes: [{ number: blockedParcel, checks: [[32, "blocked", "carrier"]] }] },
+    { id: "WS-AC5DB4437B554B188CC4C83E64BED8B9", business: "Market Street Café", minutes: 2400,
+      boxes: [{ number: legacyParcel, checks: [[40, "rate-limited"]] }] },
     { id: "WS-2A9B46F3DE014575B20F68741F093C8A", business: "North Quay Kitchen", minutes: 3000,
       boxes: [{ number: "PK741520915GB", checks: [[42, "delivered"]] }] },
   ];
@@ -94,9 +101,9 @@ async function seed(db) {
       for (const [minutes, status, source] of box.checks) {
         const timestamp = minutesAgo(minutes);
         statements.push(db.prepare("UPDATE wholesale_royal_mail_public_tracking SET lease='fixture-check' WHERE shipment_id=?").bind(shipment));
-        if (status === "rate-limited") {
-          statements.push(db.prepare(`UPDATE wholesale_royal_mail_public_tracking SET checked_at=?,last_result='rate-limited',
-            failure_source=?,next_at=?,lease=NULL WHERE shipment_id=?`).bind(timestamp, source ?? null, minutesAgo(-30), shipment));
+        if (status === "rate-limited" || status === "blocked") {
+          statements.push(db.prepare(`UPDATE wholesale_royal_mail_public_tracking SET checked_at=?,last_result=?,
+            failure_source=?,next_at=?,lease=NULL WHERE shipment_id=?`).bind(timestamp, status, source ?? null, minutesAgo(-30), shipment));
         } else {
           statements.push(db.prepare(`UPDATE wholesale_royal_mail_public_tracking SET checked_at=?,last_result='observed',
             status=?,observed_at=?,status_since_at=?,failure_source=NULL,lease=NULL WHERE shipment_id=?`)
@@ -118,16 +125,17 @@ async function screenshot(page, name) {
   await page.screenshot({ path: join(dir, name + ".png"), animations: "disabled" });
 }
 
-test("Admin follows a parcel from settings, reads the exact box's checks and revisits tracking directly", async t => {
+test("Admin follows a parcel from settings and sees the recorded source of each check limit", async t => {
   const { origin, cookie, db } = await fixture(t);
   await seed(db);
   const list = await fetch(origin + api, { headers: { cookie } });
   assert.equal(list.status, 200, await list.clone().text());
   const { parcels, monitor } = await list.json();
-  assert.equal(parcels.length, 3);
+  assert.equal(parcels.length, 5);
   const first = parcels.find(p => p.trackingNumber === firstBox);
   assert.equal(first.shipmentId, splitOrder + "-B1");
   assert.equal(first.lastResult, "rate-limited");
+  assert.equal(first.failureSource, "browser");
   assert.ok(first.checkedAt > first.observedAt);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   t.after(() => browser.close());
@@ -147,14 +155,20 @@ test("Admin follows a parcel from settings, reads the exact box's checks and rev
   const heading = page => page.getByRole("heading", { name: "Strangers tracking", exact: true });
   await heading(desktop).waitFor();
   const row = (page, number) => page.locator("[data-parcel-row]").filter({ hasText: number });
+  const limitSource = parcel => parcel.locator(".rt-metadata").getByText("Limit imposed by", { exact: true }).locator("..");
   const box = row(desktop, firstBox);
   await box.getByText("Alder Yard Café", { exact: true }).waitFor();
   assert.match(await box.innerText(), /Box 1 of 2/i);
   assert.ok((await box.innerText()).includes(splitOrder));
-  const unknownBox = row(desktop, secondBox);
-  assert.match(await unknownBox.innerText(), /Box 2 of 2/i);
-  await unknownBox.getByText("Tracking unconfirmed", { exact: true }).waitFor();
-  await unknownBox.getByText("Tracking check rate limited", { exact: true }).waitFor();
+  await limitSource(box).getByText("Cloudflare Browser Run", { exact: true }).waitFor();
+  const carrierBox = row(desktop, secondBox);
+  assert.match(await carrierBox.innerText(), /Box 2 of 2/i);
+  await limitSource(carrierBox).getByText("Royal Mail", { exact: true }).waitFor();
+  const blocked = row(desktop, blockedParcel);
+  await limitSource(blocked).getByText("Royal Mail", { exact: true }).waitFor();
+  const legacy = row(desktop, legacyParcel);
+  await legacy.getByText("Tracking unconfirmed", { exact: true }).waitFor();
+  await limitSource(legacy).getByText("Source not recorded", { exact: true }).waitFor();
   await desktop.getByText("Automatic tracking paused", { exact: true }).waitFor();
   await desktop.getByText(/Cloudflare Browser Run limited the check rate/).waitFor();
   await box.getByText("Eligible for retry from", { exact: true }).waitFor();
@@ -163,13 +177,14 @@ test("Admin follows a parcel from settings, reads the exact box's checks and rev
   assert.deepEqual(checkedTimes, [first.checkedAt, first.observedAt, first.nextCheckAt].map(stamp => new Date(stamp).toISOString()));
   await desktop.getByText("North Quay Kitchen", { exact: true }).waitFor();
   await desktop.getByText("Delivered", { exact: true }).waitFor();
+  assert.equal(await limitSource(row(desktop, "PK741520915GB")).count(), 0);
   await screenshot(desktop, "desktop");
 
   const phone = await open({ width: 390, height: 844 }, true);
   await phone.goto(origin + trackingRoute);
   await heading(phone).waitFor();
   const phoneBox = row(phone, firstBox);
-  await phoneBox.waitFor();
+  await limitSource(phoneBox).getByText("Cloudflare Browser Run", { exact: true }).waitFor();
   await screenshot(phone, "mobile");
   const history = phone.waitForResponse(response => {
     const url = new URL(response.url());
@@ -180,11 +195,16 @@ test("Admin follows a parcel from settings, reads the exact box's checks and rev
   assert.equal(response.status(), 200);
   assert.equal(new URL(response.url()).searchParams.get("bookingToken"), first.bookingToken);
   const { checks } = await response.json();
-  assert.deepEqual(checks.map(check => check.lastResult), ["rate-limited", "observed", "observed", "rate-limited"]);
-  assert.deepEqual(checks.map(check => check.status), [null, "in-transit", "awaiting", null]);
+  assert.deepEqual(checks.map(check => [check.lastResult, check.status, check.failureSource]), [
+    ["rate-limited", null, "browser"], ["rate-limited", null, "carrier"], ["blocked", null, "carrier"],
+    ["observed", "in-transit", null], ["observed", "awaiting", null], ["rate-limited", null, null],
+  ]);
   const log = phoneBox.getByRole("list", { name: "Recorded checks" });
   await log.getByText("Cloudflare Browser Run rate limit", { exact: true }).waitFor();
-  await log.getByText("Tracking check rate limited", { exact: true }).waitFor();
+  await log.getByText("Royal Mail rate limit", { exact: true }).waitFor();
+  await log.getByText("Royal Mail blocked the check", { exact: true }).waitFor();
+  const legacyCheck = log.getByRole("listitem").filter({ hasText: "Tracking check rate limited" });
+  await legacyCheck.getByText("Source not recorded", { exact: true }).waitFor();
   await log.getByText("In transit", { exact: true }).waitFor();
   assert.equal(await row(phone, secondBox).locator("details[open]").count(), 0);
   assert.ok(await phone.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));

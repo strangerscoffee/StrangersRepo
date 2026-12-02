@@ -16,11 +16,24 @@ CREATE TABLE meta (k TEXT PRIMARY KEY, v INTEGER NOT NULL);
 INSERT INTO meta VALUES ('seq',8);
 CREATE TABLE wholesale_royal_mail_public_tracking (
   shipment_id TEXT PRIMARY KEY, booking_operation TEXT NOT NULL, booking_connection TEXT NOT NULL, provider_id INTEGER NOT NULL,
-  number TEXT NOT NULL, lease TEXT, next_at INTEGER NOT NULL, checked_at INTEGER, last_result TEXT, status TEXT, observed_at INTEGER
+  number TEXT NOT NULL, lease TEXT, next_at INTEGER NOT NULL, checked_at INTEGER, last_result TEXT, status TEXT, observed_at INTEGER,
+  failure_source TEXT
 );
 INSERT INTO wholesale_royal_mail_public_tracking VALUES
-  ('old-active','old-operation','old-account',1,'AB123456789GB','prior-lease',4102444800000,1000,'observed','in-transit',1000),
-  ('old-idle','other-operation','old-account',2,'AB123456788GB',NULL,4102444800000,${previousCheck},'observed','awaiting',${previousCheck});
+  ('old-active','old-operation','old-account',1,'AB123456789GB','prior-lease',4102444800000,1000,'observed','in-transit',1000,NULL),
+  ('old-idle','other-operation','old-account',2,'AB123456788GB',NULL,4102444800000,${previousCheck},'observed','awaiting',${previousCheck},NULL),
+  ('old-limited','limited-operation','old-account',3,'AB123456787GB',NULL,4102444800000,${previousCheck},'rate-limited',NULL,NULL,'carrier');
+CREATE TABLE wholesale_royal_mail_tracking_checks_history (
+  booking_connection TEXT NOT NULL, shipment_id TEXT NOT NULL, booking_operation TEXT NOT NULL,
+  provider_id INTEGER NOT NULL, number TEXT NOT NULL, checked_at INTEGER NOT NULL, last_result TEXT NOT NULL,
+  status TEXT, failure_reason TEXT, returned_at INTEGER, customer_id TEXT, customer_name TEXT,
+  PRIMARY KEY (booking_connection,shipment_id,booking_operation,provider_id,number,checked_at)
+) WITHOUT ROWID;
+INSERT INTO wholesale_royal_mail_tracking_checks_history
+  (booking_connection,shipment_id,booking_operation,provider_id,number,checked_at,last_result) VALUES
+  ('old-account','old-limited','limited-operation',3,'AB123456787GB',${previousCheck},'rate-limited'),
+  ('old-account','old-limited','limited-operation',3,'AB123456787GB',${previousCheck}-1000,'rate-limited'),
+  ('other-account','old-limited','limited-operation',3,'AB123456787GB',${previousCheck},'rate-limited');
 INSERT INTO docs (path,collection,doc_id,data,updated_at,source,seq) VALUES
   ('staff/legacy-claimed','staff','legacy-claimed','{"name":"Sam Patel","ownerUserId":"aaaaaaaaaaaaaaaaaaaaaaaa","notes":"retained historical training"}',1,'web',7),
   ('contacts/legacy-shared','contacts','legacy-shared','{"name":"Legacy personal contact","visibility":"shared-business","phone":"07000 000000"}',1,'web',8);
@@ -81,7 +94,7 @@ test("rota tables from before day-by-day hours, amended shifts and contract rang
 test("migrations run once each, in order, and are recorded; the list indexes are used", async () => {
   await post("/api/auth/login", { username: "nobody", password: "x" }); // any API call sets the schema up
   const done = srv.sql("SELECT id, name FROM schema_migrations ORDER BY id");
-  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 75 }, (_, index) => index + 1));
+  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 76 }, (_, index) => index + 1));
   assert.deepEqual(srv.sql("SELECT id, lease, lease_until, pause_until, unreadable_count FROM wholesale_royal_mail_public_monitor"),
     [{id: 1, lease: null, lease_until: 0, pause_until: 0, unreadable_count: 0}]);
   const [active, idle] = srv.sql("SELECT shipment_id,next_at,lease_until,status_since_at,status,observed_at FROM wholesale_royal_mail_public_tracking ORDER BY shipment_id");
@@ -101,10 +114,17 @@ test("migrations run once each, in order, and are recorded; the list indexes are
   assert.deepEqual(srv.sql("SELECT shipment_id,provider_id,booking_connection,number FROM wholesale_royal_mail_reference_bookings ORDER BY shipment_id"), [
     {shipment_id:"old-active",provider_id:1,booking_connection:"old-account",number:"AB123456789GB"},
     {shipment_id:"old-idle",provider_id:2,booking_connection:"old-account",number:"AB123456788GB"},
+    {shipment_id:"old-limited",provider_id:3,booking_connection:"old-account",number:"AB123456787GB"},
   ], "old public checks reserve their carrier assignments even without a custody receipt or remaining label");
-  assert.deepEqual(srv.sql("SELECT shipment_id,checked_at,last_result,status,customer_name FROM wholesale_royal_mail_tracking_checks_history"),
+  assert.deepEqual(srv.sql("SELECT shipment_id,checked_at,last_result,status,customer_name FROM wholesale_royal_mail_tracking_checks_history WHERE shipment_id='old-idle'"),
     [{ shipment_id: "old-idle", checked_at: previousCheck, last_result: "observed", status: "awaiting", customer_name: null }],
     "the upgrade retains the actual recent check and does not infer an earlier customer name");
+  assert.deepEqual(srv.sql(`SELECT booking_connection,checked_at,failure_source FROM wholesale_royal_mail_tracking_checks_history
+    WHERE shipment_id='old-limited' ORDER BY booking_connection,checked_at`), [
+    {booking_connection:"old-account",checked_at:previousCheck-1000,failure_source:null},
+    {booking_connection:"old-account",checked_at:previousCheck,failure_source:"carrier"},
+    {booking_connection:"other-account",checked_at:previousCheck,failure_source:null},
+  ], "the upgrade recovers a source only for the matching saved attempt");
   const custodyLookup = srv.sql("EXPLAIN QUERY PLAN SELECT shipment_id FROM wholesale_royal_mail_custody WHERE number='test'");
   assert.match(custodyLookup[0].detail, /USING INDEX wholesale_royal_mail_custody_number/);
   assert.deepEqual(srv.sql("SELECT enabled, version, booking_config, tracking_config FROM wholesale_royal_mail_settings"),

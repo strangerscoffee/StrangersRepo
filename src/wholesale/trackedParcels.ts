@@ -8,6 +8,7 @@ import { royalMailOrderChanged } from "../wholesaleRoyalMail";
 import { eligibleRoyalMailParcel, monitoredRoyalMailOrders, publicTrackingNumberSql } from "./deliveryAttention";
 import { publicTrackingSchedule } from "./publicTrackingMonitor";
 import { publicTrackingEnabled } from "./royalMailDispatchView";
+import { trackingCheckFailureSource } from "./trackingCheckHistory";
 
 const windowMs = 90 * 86_400_000;
 const orderId = /^WS-[A-F0-9]{32}$/;
@@ -20,7 +21,7 @@ function selection(index = "") {
   return `SELECT s.order_id shipment_id,s.operation,s.provider_id,s.tracking_number,s.label_downloaded_at,
   s.shipping_fingerprint,s.order_version,o.id order_id,o.version,o.data order_data,
   json_array_length(p.weights) box_count,json_extract(p.contents,'$.basis') packing_basis,
-  c.last_result,c.unavailable_reason,c.failure_source,c.next_at,c.return_delivered_at,
+  c.last_result,c.unavailable_reason,${trackingCheckFailureSource("c")} failure_source,c.next_at,c.return_delivered_at,
   CASE WHEN c.lease IS NOT NULL THEN c.lease_until END lease_until,${royalMailDeliveredFields("s","c")}
   FROM wholesale_royal_mail_shipments s ${index} ${shipmentOrderJoin}
   LEFT JOIN wholesale_royal_mail_public_tracking c ON ${royalMailCustodyJoin("s","c")}
@@ -101,6 +102,7 @@ async function history(req:URLSearchParams,env:Env,ctx:Context,shipment:string) 
   // Recheck the order revision, active account, and all booking keys inside the history read.
   const {results} = await env.DB.prepare(`SELECT h.checked_at checkedAt,h.last_result lastResult,
       CASE WHEN h.last_result='observed' THEN h.status END status,h.failure_reason failureReason,
+      ${trackingCheckFailureSource("h")} failureSource,
       CASE WHEN h.last_result='observed' THEN h.returned_at END returnedAt,h.customer_name customerName
     FROM ${monitoredRoyalMailOrders} JOIN wholesale_royal_mail_tracking_checks_history h ON ${royalMailCustodyJoin("s","h")}
     WHERE ${eligible} AND s.order_id=? AND s.operation=? AND s.tracking_number=? AND s.provider_id=?
