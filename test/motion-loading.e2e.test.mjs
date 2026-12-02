@@ -233,6 +233,7 @@ test('Admin Activity animates a new inspection and preserves open reports during
     await summary.press('Enter');
     assert.equal(await report.evaluate(node => getComputedStyle(node, '::details-content').animationName), 'sc-disclose-enter');
     await page.emulateMedia({reducedMotion: 'reduce'});
+    await page.waitForFunction(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
     assert.equal(await report.evaluate(node => getComputedStyle(node, '::details-content').animationName), 'none');
     assert.equal(await summary.evaluate(node => document.activeElement === node), true);
     assert.deepEqual(errors, []);
@@ -261,6 +262,7 @@ test('Rota reveals the chosen day without replacing its focused button', async (
     await day.press('Enter');
     assert.equal(await readReveals(), 1, 'reselecting the day keeps its content still');
     await page.emulateMedia({reducedMotion: 'reduce'});
+    await page.waitForFunction(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
     await strip.getByRole('button', {pressed: false}).first().press('Enter');
     assert.equal(await day.getAttribute('aria-pressed'), 'false');
     assert.equal(await readReveals(), 1);
@@ -287,6 +289,7 @@ test('Diary date navigation only reveals a changed date when motion is enabled',
     await date.dispatchEvent('change');
     assert.equal(await readReveals(), 1, 'the same date does not replay the entrance');
     await page.emulateMedia({reducedMotion: 'reduce'});
+    await page.waitForFunction(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
     const next = page.getByRole('button', {name: 'Next day', exact: true});
     await next.press('Enter');
     assert.equal(await date.inputValue(), start);

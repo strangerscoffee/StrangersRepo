@@ -135,15 +135,18 @@
   }
 
   // Only deliberate navigation/first results reveal. Background updates never animate a whole list.
-  const motionPreference = matchMedia("(prefers-reduced-motion: reduce)"), reveals = new Set(), revealFor = new WeakMap();
+  const reducedMotionQuery = "(prefers-reduced-motion: reduce)";
+  const motionPreference = matchMedia(reducedMotionQuery), reveals = new Set(), revealFor = new WeakMap();
   const staffMotion = document.documentElement.hasAttribute("data-sc-staff");
   const motionLocked = () => document.documentElement.matches("[data-sc-session-locked], [data-orders-locked]");
+  // Re-read before starting a reveal. WebKit can update a retained media query list after the action runs.
+  const prefersReducedMotion = () => matchMedia(reducedMotionQuery).matches;
   function stopReveals() { for (const animation of reveals) animation.cancel(); reveals.clear(); }
-  motionPreference.addEventListener("change", () => { if (motionPreference.matches) stopReveals(); });
+  motionPreference.addEventListener("change", event => { if (event.matches) stopReveals(); });
   new MutationObserver(() => { if (motionLocked()) stopReveals(); })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["data-sc-session-locked", "data-orders-locked"] });
   function playReveal(node, id, frames, duration) {
-    if (!node?.animate || document.hidden || motionPreference.matches || motionLocked()) return;
+    if (!node?.animate || document.hidden || motionLocked() || prefersReducedMotion()) return;
     revealFor.get(node)?.cancel();
     const animation = node.animate(frames, { duration, easing: "cubic-bezier(.22,1,.36,1)" });
     animation.id = id;
@@ -188,7 +191,7 @@
       const replacements = new Map([...groups].filter(([group, state]) => state && !group.isConnected && group.dataset.scSlider)
         .map(([group, state]) => [group.dataset.scSlider, state]));
       const measured = new Map([...document.querySelectorAll(slider)].map(group => [group, measure(group)]));
-      const animate = !motionLocked() && !motionPreference.matches;
+      const animate = !motionLocked() && !prefersReducedMotion();
       for (const group of groups.keys()) if (!measured.has(group)) sizes.unobserve(group);
       for (const [group, state] of measured) {
         const mounted = groups.has(group);
@@ -202,7 +205,7 @@
           group.setAttribute("data-sc-slider-ready", "");
           requestAnimationFrame(() => {
             if (groups.get(group) !== state) return;
-            group.toggleAttribute("data-sc-slider-moving", !motionLocked() && !motionPreference.matches);
+            group.toggleAttribute("data-sc-slider-moving", !motionLocked() && !prefersReducedMotion());
             position(group, state.box);
           });
         } else {
