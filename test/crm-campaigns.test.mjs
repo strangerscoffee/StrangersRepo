@@ -21,7 +21,7 @@ test("a reviewed campaign queues only its approved eligible page and rechecks me
   const profile=db.prepare(`INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,email,status,order_count,last_order_at,orders_json)
     VALUES('consumer',1,?,?,?,?,'active',1,?,?)`);
   const address=i=>"review-"+(i===2?1:i)+"@crm-fixture.home.arpa";
-  const paid=[{at:now-day,reference:"SC-TEST10",test:false,payment:"paid",netPaidPence:1200}];
+  const paid=[{at:now-day,reference:"SC-TEST10",status:"completed",test:false,payment:"paid",netPaidPence:1200}];
   await db.batch(Array.from({length:12},(_,i)=> {
     const id="buyer-"+String(i).padStart(2,"0");
     return profile.bind(id,id,id,address(i),now-day,JSON.stringify(i===11?[]:paid));

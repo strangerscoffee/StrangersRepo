@@ -9,10 +9,13 @@ export type Segment = { id: string; name: string; source: SegmentSource; rule: S
 // Only a complete, reconciled history can establish that this was the first paid order.
 export const onePaidOrderSQL = `(p.source='consumer' AND s.mode='live' AND lower(p.status)='active'
   AND p.order_count=json_array_length(p.orders_json)
+  AND p.order_count=(SELECT COUNT(DISTINCT json_extract(o.value,'$.reference')) FROM json_each(p.orders_json) o)
   AND (SELECT COUNT(*)=1 FROM json_each(p.orders_json) o WHERE json_extract(o.value,'$.test')=0
-    AND json_extract(o.value,'$.payment') IN ('paid','partially_refunded') AND json_extract(o.value,'$.netPaidPence')>0)
+    AND json_extract(o.value,'$.payment') IN ('paid','partially_refunded') AND json_extract(o.value,'$.netPaidPence')>0
+    AND lower(json_extract(o.value,'$.status')) NOT IN ('cancelled','refunded','pending','unpaid'))
   AND NOT EXISTS(SELECT 1 FROM json_each(p.orders_json) o WHERE json_extract(o.value,'$.test')=0
     AND (json_extract(o.value,'$.payment') IS NULL OR json_extract(o.value,'$.payment')='unverified'
+      OR json_type(o.value,'$.at') IS NOT 'integer' OR json_extract(o.value,'$.at')<=0
       OR json_extract(o.value,'$.at')>unixepoch('now','subsec')*1000)))`;
 export const sourceNames = new Set(["all", "consumer", "wholesale"]);
 export const builtInSegments: Segment[] = [

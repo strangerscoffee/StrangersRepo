@@ -71,7 +71,7 @@ test("wholesale paths: old page links retain reset, invitation and order queries
   assert.equal(page.response.headers.get("location"), "/wholesale/?order=WS-existing");
   const signin = await call("GET", "/signin");
   assert.doesNotMatch(signin.text, /\/wholesale-preview\//);
-  assert.match(signin.text, /\/wholesale\/signin\.js\?v=/);
+  assert.match(signin.text, /src="(?:\/wholesale\/signin\.js\?v=[a-zA-Z0-9_-]+|\/_releases\/[a-f0-9]{20}\/wholesale\/signin\.js)"/);
   assert.match(signin.text, /data-sc-app="wholesale"/);
 });
 
@@ -93,7 +93,7 @@ test("wholesale domain: customer-only sign-in and approval work without exposing
   for (const path of ["/terms", "/terms.html"]) {
     const terms = await call("GET", path);
     assert.equal(terms.response.status, 200, path); assert.match(terms.text, /Wholesale Coffee Order Terms and Conditions<\/h1>/);
-    assert.match(terms.text, /id="terms-page"/); assert.match(terms.text, /\/wholesale\/terms\.js\?v=/);
+    assert.match(terms.text, /id="terms-page"/); assert.match(terms.text, /src="(?:\/wholesale\/terms\.js\?v=[a-zA-Z0-9_-]+|\/_releases\/[a-f0-9]{20}\/wholesale\/terms\.js)"/);
     assert.match(terms.response.headers.get("cache-control"), /no-store/);
   }
   const focus = await call("GET", "/shared/focus.js");

@@ -45,7 +45,7 @@ test("wholesale: keeps the existing hostname and isolates customer and staff ord
   try {
     const owner = await setup(preview.base);
     const signin = await call("GET", "/signin", undefined, null, preview.base);
-    assert.equal(signin.status, 200); assert.match(signin.text, /Wholesale sign-in/); assert.doesNotMatch(signin.text, /Wholesale Beta|beta-badge/); assert.match(signin.text, /\/theme.css\?v=/);
+    assert.equal(signin.status, 200); assert.match(signin.text, /Wholesale sign-in/); assert.doesNotMatch(signin.text, /Wholesale Beta|beta-badge/); assert.match(signin.text, /href="(?:\/theme\.css\?v=[a-zA-Z0-9_-]+|\/_releases\/[a-f0-9]{20}\/theme\.css)"/);
     const theme = await call("GET", "/theme.css", undefined, null, preview.base);
     assert.equal(theme.status, 200); assert.match(theme.headers.get("content-type"), /text\/css/);
     assert.match(theme.text, /--glass/);
@@ -53,7 +53,7 @@ test("wholesale: keeps the existing hostname and isolates customer and staff ord
     assert.equal(signedOut.status, 302); assert.equal(signedOut.headers.get("location"), "/signin");
     for (const path of ["/", "/index.html"]) {
       const page = await call("GET", path, undefined, owner, preview.base);
-      assert.equal(page.status, 200); assert.match(page.text, /<h1>Wholesale<\/h1>/); assert.doesNotMatch(page.text, /Wholesale Beta|beta-badge/); assert.doesNotMatch(page.text, /By the kilo/); assert.match(page.text, /\/wholesale\/wholesale.js\?v=/);
+      assert.equal(page.status, 200); assert.match(page.text, /<h1>Wholesale<\/h1>/); assert.doesNotMatch(page.text, /Wholesale Beta|beta-badge/); assert.doesNotMatch(page.text, /By the kilo/); assert.match(page.text, /src="(?:\/wholesale\/wholesale\.js\?v=[a-zA-Z0-9_-]+|\/_releases\/[a-f0-9]{20}\/wholesale\/wholesale\.js)"/);
       assert.equal(page.headers.get("cache-control"), "private, no-store");
     }
     for (const path of ["/api/db/get", "/api/rota/week", "/api/admin/wholesale"]) assert.equal((await call("GET", path, undefined, owner, preview.base)).status, 404, path);

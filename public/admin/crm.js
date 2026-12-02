@@ -15,6 +15,8 @@
     ? el('time', { datetime: new Date(value).toISOString() }, (dateTime ? dateTimes : dates).format(value)) : '—';
   const sourceName = (source, mode) => source === 'consumer' ? (mode === 'live' ? 'Consumer' : 'Consumer preview') : 'Wholesale';
   const sourceChoice = source => source === 'all' ? 'All customers' : sourceName(source);
+  const supportsDelivery = (channel, occasion) => channel?.enabled && channel.configured
+    && Array.isArray(channel.occasions) && channel.occasions.includes(occasion);
   const accountLabel = value => ({ active: 'Active', archived: 'Archived', suspended: 'Suspended', disabled: 'Disabled', pending: 'Pending', guest: 'Guest', verified: 'Verified', unverified: 'Unverified' })[value] || label(value);
   const orderLabel = value => ({ testing: 'Test order', test: 'Test order', ready: 'Ready', dispatched: 'Dispatched', delivered: 'Delivered', placed: 'Placed', created: 'Created' })[value] || label(value);
   const paymentLabel = value => ({ paid: 'Paid', unpaid: 'Unpaid', part_paid: 'Part paid', partial: 'Part paid', pending: 'Pending payment', refunded: 'Refunded', void: 'Void', test: 'Test order', unverified: 'Unverified' })[value] || label(value);
@@ -804,7 +806,7 @@
           if (!current() || !wrapper.isConnected) return;
           const general = catalogue.occasions.find(item => item.id === 'general');
           const options = capability.enabled ? capability.channels.filter(item =>
-            item.enabled && item.configured && general?.channels.includes(item.id)) : [];
+            supportsDelivery(item, 'general') && general?.channels.includes(item.id)) : [];
           channel.replaceChildren(option('', 'Choose a channel'), ...options.map(item => option(item.id, item.label)));
           controls.hidden = !options.length;
           preview.replaceChildren();
@@ -828,7 +830,8 @@
         try {
           const data = await fetchData(path + '/review', { method: 'POST', body: requested });
           if (!current() || !wrapper.isConnected) return;
-          if (!Array.isArray(data.recipients) || data.recipients.length > 10 || typeof data.reviewId !== 'string'
+          if (!Array.isArray(data.recipients) || data.recipients.length > 10
+            || (data.eligibleCount > 0 ? typeof data.reviewId !== 'string' : data.reviewId !== null)
             || data.channel !== requested.channel || data.occasion !== 'general'
             || data.eligibleCount !== data.recipients.filter(item => item.eligible === true).length) {
             throw new Error('The audience could not be verified. Review it again.');
@@ -1082,7 +1085,11 @@
       const channelName = channel => channels.find(item => item.id === channel)?.label || label(channel);
       const occasionName = occasion => occasions.find(item => item.id === occasion)?.label || label(occasion);
       const destinationFor = channel => destinations.find(item => item.channel === channel && item.verifiedAt && item.destination);
-      const configured = id => channels.some(channel => channel.id === id && channel.enabled && channel.configured);
+      const canDeliver = (channelId, occasion) => {
+        const channel = channels.find(item => item.id === channelId), destination = destinationFor(channelId);
+        return destination && supportsDelivery(channel, occasion.id) && occasion.channels.includes(channelId)
+          && (!occasion.marketing || (!destination.marketingOptOut && destination.scopes?.includes(occasion.id)));
+      };
       const key = () => crypto.randomUUID();
       const channelField = (items, selected) => select('channel', [['', 'Choose a channel'], ...items.map(item => [item.id, item.label])], selected || '');
       const evidenceField = () => el('input', { required: true, minlength: 8, maxlength: 500, autocomplete: 'off' });
@@ -1179,12 +1186,7 @@
       }
 
       function queue() {
-        const hasPermission = (occasion, channel) => {
-          const destination = destinationFor(channel);
-          return destination && occasion.channels.includes(channel) && (!occasion.marketing
-            || !destination.marketingOptOut && destination.scopes?.includes(occasion.id));
-        };
-        const isQueueChannel = item => item.enabled && item.configured && occasions.some(occasion => hasPermission(occasion, item.id));
+        const isQueueChannel = item => occasions.some(occasion => canDeliver(item.id, occasion));
         const channel = channelField(channels.filter(isQueueChannel));
         const occasion = select('occasion', [['', 'Choose message occasion']]);
         channel.required = occasion.required = true;
@@ -1234,7 +1236,7 @@
           destinationNote, reasonField, actions(reviewIt), note, preview, checked.label], 'Message queued.', () => {
           const chosen = occasions.find(item => item.id === occasion.value);
           if (!eligible() || !checked.input.checked || !review || review.channel !== channel.value || review.occasion !== occasion.value
-            || !chosen || !configured(channel.value) || !hasPermission(chosen, channel.value)) {
+            || !chosen || !canDeliver(channel.value, chosen)) {
             throw new Error('Review this approved message and its verified destination before queueing.');
           }
           const data = { ...review, reviewed: true };
@@ -1257,7 +1259,7 @@
           syncSubmit();
         }
         function updateOccasions() {
-          const matching = occasions.filter(item => hasPermission(item, channel.value));
+          const matching = occasions.filter(item => canDeliver(channel.value, item));
           occasion.replaceChildren(option('', 'Choose message occasion'), ...matching.map(item => option(item.id, item.label)));
           updateReview();
         }
@@ -1287,7 +1289,7 @@
           : contact?.held ? 'This contact is on hold.' : !contact?.current ? 'Refresh the customer source before using message delivery.'
           : !eligible() ? 'Message delivery requires an active contact.' : '';
         const enabledChannels = channels.filter(item => item.enabled);
-        const eligibleChannels = enabledChannels.filter(item => item.configured && destinationFor(item.id));
+        const eligibleChannels = enabledChannels.filter(item => occasions.some(occasion => canDeliver(item.id, occasion)));
         const recipients = destinations.map(item => el('li', {}, el('div', { class: 'crm-row' },
           el('div', { class: 'crm-row-body' }, el('strong', {}, channelName(item.channel)), sub(item.destination),
             sub('Verified ', date(item.verifiedAt, true)), item.marketingOptOut ? sub('Marketing opted out') : null,
@@ -1302,7 +1304,8 @@
           el('strong', {}, item.subject || occasionName(item.occasion)), sub(channelName(item.channel), ' · ', label(item.purpose), ' · ', date(item.createdAt, true)),
           item.sentAt ? sub('Sent ', date(item.sentAt, true)) : null, item.lastError ? sub(item.lastError) : null),
           badge(label(item.state), item.state === 'sent' ? 'ok' : ['failed', 'blocked', 'unknown'].includes(item.state) ? 'warn' : null)),
-          actions(eligible() && configured(item.channel) && retryable.has(item.state) && !item.uncertain && item.canRetry !== false
+          actions(eligible() && occasions.some(occasion => occasion.id === item.occasion && canDeliver(item.channel, occasion))
+            && retryable.has(item.state) && !item.uncertain && item.canRetry !== false
             ? button('Retry', () => outboxAction(item, 'retry'), { class: 'btn soft sm' }) : null,
           cancellable.has(item.state) && !item.uncertain && item.canCancel !== false
             ? button('Cancel', () => outboxAction(item, 'cancel'), { class: 'btn soft danger sm' }) : null)));

@@ -1,5 +1,5 @@
 import { signToken, readToken } from "./auth";
-import { crmDisabled, crmEnabledSince, crmFeatureSQL, crmFeaturesEnabled, requireCrmFeatures } from "./crmFeatures";
+import { crmDisabled, crmEnabledSince, crmFeatureSQL, crmFeaturesEnabled, getCrmFeatures, requireCrmFeatures } from "./crmFeatures";
 import { crmContactHeld } from "./crmFollowups";
 import { crmOccasions, renderCrmMessage, type CrmMessageContext } from "./crmMessages";
 import { verifyCrmCandidate } from "./crmTriggers";
@@ -539,12 +539,11 @@ export async function handleCrmDelivery(req: Request, env: Env, route: string, a
   const job = /^outbox\/([0-9a-f-]{36})\/(retry|cancel)$/.exec(path);
   if (req.method === "GET" && path === "capabilities") {
     await requireCrmFeatures(env, "workspace", "messages");
-    const [enabled, messaging, ...channels] = await Promise.all([
-      crmFeaturesEnabled(env, ...deliveryFlags()),
-      messagingCapabilities(env),
-      ...deliveryChannels.map(async ({ id, label }) => ({ id, label,
-        enabled: await crmFeaturesEnabled(env, ...deliveryFlags(undefined, id)) })),
-    ]);
+    const {features} = await getCrmFeatures(env);
+    const active = new Set(features.filter(feature => feature.effective).map(feature => feature.id));
+    const enabled = active.has("delivery");
+    const channels = deliveryChannels.map(({id,label}) => ({id,label,enabled:enabled && active.has("channel."+id)}));
+    const messaging = channels.some(channel => channel.enabled && channel.id !== "email") ? await messagingCapabilities(env) : {};
     return json({ enabled, channels: channels.map(channel => {
       const occasions = channel.id === "email" && deliveryConfigured(env, "email") ? supportedOccasions("email") : messaging[channel.id] ?? [];
       return { ...channel, configured: occasions.length > 0, occasions };
