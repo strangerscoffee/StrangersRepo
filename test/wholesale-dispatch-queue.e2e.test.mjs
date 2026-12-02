@@ -251,6 +251,8 @@ test("Admin books a previously blocked pre-postage order directly on a small pho
   const page = await open("/admin#wholesale/royal-mail", adminCookie, {
     viewport: { width: 320, height: 720 }, hasTouch: true, isMobile: true,
   });
+  await page.locator('[data-queue-order]').first().waitFor();
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),"postal stages fit at 320px");
   await page.locator('[data-queue-order="' + id + '"] button').click();
   const panel = page.locator("#wRoyalMailForm");
   await panel.getByRole("button", { name: "Review label request", exact: true }).click();
@@ -416,4 +418,60 @@ test("a pending shipping sheet leaves a newer account menu alone and can be reop
     await page.locator('#wRoyalMailForm [data-sheet="shipping-back"]').waitFor();
     assert.ok(shippingReads.includes("GET"));
   } finally { release.resolve(); }
+});
+
+test("Orders & dispatch keeps all methods, history and handover in one role-aware workspace", async t => {
+  const { open, staffCookie, adminCookie, db, seed, order } = await shippingWorkspace(t, () => {
+    assert.fail("Browsing work must not contact the carrier");
+  });
+  const samples = [
+    ["1","Market Lane Café","Local bike delivery","Ready"],
+    ["2","Warehouse Café","Roastery collection","Preparing"],
+    ["3","Terrace Café","Delivery","Dispatched"],
+  ];
+  const sampleId = digit => "WS-" + digit.repeat(32);
+  await db.batch(samples.map(([digit,business,delivery,status]) => seed.bind("order",sampleId(digit),
+    JSON.stringify({...order,business,delivery,status,locationSnapshot:{...order.locationSnapshot,name:"City branch"}}),Date.now())));
+  for (const [role,width,cookie,path] of [
+    ["staff",390,staffCookie,"/orders#orders/all"],
+    ["admin",1440,adminCookie,"/admin#wholesale/orders/all"],
+  ]) {
+    const page = await open(path,cookie,{viewport:{width,height:860},isMobile:width<600,hasTouch:width<600});
+    const stages = page.getByRole("group",{name:"Work stage"});
+    const row = key => page.locator(role==="staff" ? `[data-order-id="${key}"]` : `[data-act="wh-order"][data-id="${key}"]`);
+    await row(sampleId("2")).waitFor();
+    assert.equal(await stages.getByRole("button",{name:"All work",exact:true}).getAttribute("aria-pressed"),"true");
+    await row(id).waitFor();
+    assert.equal(await row(sampleId("3")).count(),0);
+    const change = async (name,suffix) => {
+      await stages.getByRole("button",{name,exact:true}).click();
+      await page.waitForURL(url=>url.hash.endsWith("/"+suffix));
+      assert.equal(await stages.getByRole("button",{name,exact:true}).getAttribute("aria-pressed"),"true");
+    };
+    await change("Packing","packing");
+    await row(sampleId("2")).waitFor();
+    await row(id).waitFor({state:"detached"});
+    await change("Dispatch","dispatch");
+    await row(sampleId("1")).waitFor();
+    await row(id).waitFor();
+    const method = page.getByRole("combobox",{name:"Delivery method",exact:true});
+    if (role==="staff" && !(await method.isVisible())) await page.getByRole("button",{name:/Order tools/}).click();
+    await method.selectOption("bike");
+    await row(id).waitFor({state:"detached"});
+    assert.match(await row(sampleId("1")).innerText(),/Market Lane/);
+    await method.selectOption("all");
+    await row(id).waitFor();
+    await change("History","history");
+    await row(sampleId("3")).waitFor();
+    await row(sampleId("1")).waitFor({state:"detached"});
+    await page.reload();
+    await row(sampleId("3")).waitFor();
+    await page.getByRole("button",{name:/Daily handover/}).click();
+    await page.waitForURL(url=>url.hash.endsWith("/handover"));
+    await page.getByRole("region",{name:"Daily collection"}).waitFor();
+    await page.goBack();
+    await row(sampleId("3")).waitFor();
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=document.documentElement.clientWidth+1),true,role+" viewport fits");
+    await page.context().close();
+  }
 });

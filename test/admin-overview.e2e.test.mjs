@@ -17,7 +17,7 @@ for(const width of[320,393,820,1440])for(const scheme of['light','dark'])test(`d
 test('overview order queues open full real-customer results, support clearing, and Ready is independent',async()=>{
  const{ctx,page,errors}=await open(1180,'light');try{
   await page.locator('[data-act="overview-wholesale"][data-id="prepare"]').click();await page.locator('.w-active-filters').waitFor();assert.match(await page.locator('.w-active-filters').innerText(),/Customer orders: to prepare/);assert.equal(await page.locator('.w-order').count(),2);
-  assert.equal(await page.locator('.w-queue-controls [data-id="prepare"]').getAttribute('aria-pressed'),'true');
+  assert.equal(await page.locator('.fulfil-stages [data-id="prepare"]').getAttribute('aria-pressed'),'true');
   assert.equal(await page.locator('.w-filters [aria-pressed="true"]').count(),0);
   await page.locator('.w-active-filters [data-act="wh-clear"]').click();await page.locator('.w-active-filters').waitFor({state:'detached'});assert.equal(await page.locator('.w-order').count(),200,'full list retains paging');
   await page.locator('[data-go="overview"]:visible').first().click();await page.locator('.admin-overview').waitFor();await page.locator('[data-act="overview-wholesale"][data-id="ready"]').click();await page.locator('.w-active-filters').waitFor();assert.match(await page.locator('.w-active-filters').innerText(),/ready to dispatch/);assert.equal(await page.locator('.w-order').count(),1);
@@ -101,7 +101,7 @@ test("Admin mobile section links restore the active order search when going back
   await widerFont.evaluate(style => style.remove());
   await page.locator('.ov-work [data-id="prepare"]').click();
   await page.locator("#wSection").waitFor();
-  assert.equal(await page.locator("#wSection .w-section-value").innerText(), "Orders");
+  assert.equal(await page.locator("#wSection .w-section-value").innerText(), "Orders & dispatch");
   assert.equal(new URL(page.url()).hash, "#wholesale/orders");
   await page.getByRole("searchbox", {name:"Search wholesale orders"}).fill("Overview test");
   await page.locator(".w-active-filters", {hasText:"Overview test"}).waitFor();
@@ -109,7 +109,7 @@ test("Admin mobile section links restore the active order search when going back
   const sections = page.getByRole("dialog", { name: "Wholesale sections" });
   await sections.waitFor();
   assert.deepEqual(await sections.locator("h3").allTextContents(), ["Order management", "Catalogue and reporting"]);
-  assert.equal(await sections.getByRole("button", { name: "Orders", exact: true }).getAttribute("aria-current"), "page");
+  assert.equal(await sections.getByRole("button", { name: "Orders & dispatch", exact: true }).getAttribute("aria-current"), "page");
   assert.equal(await page.locator(".app").evaluate(element => element.inert), true);
   await page.keyboard.press("Escape");
   assert.equal(await sections.isHidden(), true);
@@ -130,7 +130,7 @@ test("Admin mobile section links restore the active order search when going back
   await page.locator('.wi-invoice-row', {hasText:"OV-1"}).waitFor();
   await page.goBack();
   await page.locator(".w-active-filters",{hasText:"Overview test"}).waitFor();
-  assert.equal(await page.locator("#wSection .w-section-value").innerText(), "Orders");
+  assert.equal(await page.locator("#wSection .w-section-value").innerText(), "Orders & dispatch");
   assert.equal(await page.locator('#wq').inputValue(), "Overview test");
   assert.equal(await page.locator('.w-order').count(), 2);
   await page.locator('#tabBar [data-go="overview"]').click();
@@ -406,7 +406,7 @@ test("Orders opens the selected queue directly and appends the next cursor witho
   });
   try {
     await page.locator("#sideNav [data-go=wholesale]").click();
-    await page.getByRole("heading", {name:"Wholesale orders", exact:true}).waitFor();
+    await page.getByRole("heading", {name:"Orders & dispatch", exact:true}).waitFor();
     assert.equal(reads.length, 1);
     assert.equal(reads[0].pathname, "/api/admin/wholesale/orders");
     assert.equal(reads[0].searchParams.get("workspace"), "1");
@@ -439,6 +439,7 @@ test("A preview order can be linked to a customer outside the loaded queue witho
   });
   try {
     await page.locator("#tabBar [data-go=wholesale]").click();
+    await page.getByRole("combobox", {name:"Order status",exact:true}).selectOption("all");
     await page.locator("#wq").fill(id);
     const order = page.locator('[data-act="wh-order"][data-id="' + id + '"]');
     await page.waitForFunction(() => document.querySelectorAll('[data-act="wh-order"]').length === 1);

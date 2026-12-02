@@ -54,7 +54,7 @@
  }
  const paths={chev:'<path d="m9 6 6 6-6 6"/>',warn:'<path d="m12 3 10 18H2zM12 9v5M12 17h.01"/>',info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7h.01"/>',coffee:'<path d="M5 8h12v7a6 6 0 0 1-12 0V8ZM17 9h2a3 3 0 0 1 0 6h-2"/>',doc:'<path d="M7 3h7l5 5v13H7z"/><path d="M14 3v5h5M10 13h6M10 17h6"/>',ok:'<path d="m5 12 5 5 9-10"/>',user:'<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>',...iconPaths};
  const svg=key=>svgi(paths[key]||paths.coffee);
- const filters=[['open','Open orders'],['New','New'],['Preparing','Preparing'],['Ready','Ready'],['Dispatched','Dispatched'],['all','All orders']];
+ const filters=[['open','Open orders'],['prepare','To pack'],['New','New'],['Preparing','Preparing'],['Ready','Ready'],['Dispatched','Dispatched'],['Cancelled','Cancelled'],['history','History'],['attention','Attention'],['all','All orders']];
  const STATUSES=['New','Preparing','Ready','Dispatched','Cancelled'];
  const BIKE_DELIVERY='Local bike delivery';
  const VIEWS=new Set(['orders','dispatch','tabs','customers']);
@@ -161,6 +161,7 @@
  function updateOrderTools(){
   const scope=[];
   if(status!=='open')scope.push(status==='prepare'?'To pack':filters.find(([key])=>key===status)?.[1]||status);
+  if($('orderMethod').value!=='all')scope.push($('orderMethod').selectedOptions[0].textContent);
   if($('orderDispatchScope').value!=='all')scope.push($('orderDispatchScope').selectedOptions[0].textContent);
   if($('orderSort').value!=='ordered')scope.push($('orderSort').selectedOptions[0].textContent);
   const count=$('appliedOrderTools'),summary=$('activeQueueScope');
@@ -186,13 +187,13 @@
   if(row.status!=='Ready')return 'Pack order';
   if(row.delivery===BIKE_DELIVERY)return 'Hand over';
   if(row.delivery==='Roastery collection')return 'Collect order';
-  return canViewShipping(row)?'View delivery':'Dispatch order';
+  return canViewShipping(row)?SCWholesalePreparation.dispatchStep(row)?.actionLabel||'View delivery':'Dispatch order';
  }
  function orderRow(row){
   const chosen=picked.has(row.id),next=NEXT[row.status],working=busy.has(row.id);
   const known=shippingSummaries.get(row.id);
   const delivery=known?.owner===orderingIdentity&&known.version===row.version&&known.expires>Date.now()?known.result:null;
-  const stage=delivery&&shippingSummaryText(row,delivery)[0];
+  const stage=SCWholesalePreparation.dispatchStep(row)?.stageLabel||(delivery&&shippingSummaryText(row,delivery)[0]);
   const bags=`${row.packs} ${row.packs===1?'bag':'bags'} · ${weight(row.grams)}`;
   const byOrdered=$('orderSort').value.startsWith('ordered'),ordered='Ordered '+new Date(row.createdAt).toLocaleDateString('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short'});
   const deskMeta=[byOrdered?ordered:'',row.locationName===row.business?'':row.locationName,row.delivery==='Roastery collection'?'Collection':row.delivery,row.dispatchDate?dispatchDay(row.dispatchDate):'Unscheduled',row.hasCustomerNote||row.customerNote||row.note?'Note':''].filter(Boolean).join(' · ');
@@ -252,7 +253,8 @@
  }
  function togglePick(id){if(batch?.running)return;picked.has(id)?picked.delete(id):picked.add(id);draw();document.querySelector(`[data-order-id="${CSS.escape(id)}"]`)?.focus({preventScroll:true});}
  function draw(){
-  const choices=wideDesk.matches?[filters[0],['prepare','To pack'],...filters.slice(1)]:filters;
+  const choices=filters;
+  syncWorkStages();
   if(!findOrder(activeOrder))activeOrder=rows[0]?.id||null;
   const active=document.activeElement;
   const filter=active?.dataset.orderFilter;
@@ -288,8 +290,8 @@
     if(order?.id!==id||!Array.isArray(order.lines))throw new Error('Order details could not be verified.');
     const index=rows.findIndex(item=>item.id===id);
     if(index>=0&&rows[index].version>order.version)throw new Error('This order changed. Open it again for its current details.');
-    if(index>=0)rows[index]=order;else heldOrder=order;
-    row=order;
+    row={...order,dispatchStep:rows[index]?.version===order.version?rows[index].dispatchStep:undefined};
+    if(index>=0)rows[index]=row;else heldOrder=row;
    }
    if(current())return action(row);
   }catch(error){if(current()&&!error.quiet)toast(error.message||'Order details could not be loaded. Open the order to try again.');}
@@ -1469,7 +1471,7 @@
   finally{if(request===customerRequest){$('customerList').setAttribute('aria-busy','false');$('refreshCustomers').removeAttribute('aria-busy');$('refreshCustomers').disabled=false;}}
  }
  function saveNavigation(){
-  SCStaffNavigation.save('orders',orderingIdentity,{view,status,dispatch:$('orderDispatchScope').value,sort:$('orderSort').value});
+  SCStaffNavigation.save('orders',orderingIdentity,{view,status,dispatch:$('orderDispatchScope').value,method:$('orderMethod').value,sort:$('orderSort').value});
  }
  function unmountDispatch(remember=false){
   queueStage=remember?(dispatchQueue?.stage??queueStage):'all';
@@ -1487,7 +1489,7 @@
   dispatchMode=mode;
   $('staffDispatchSingle').hidden=mode!=='single';
   $('staffDispatchCollection').hidden=mode!=='collection';
-  for(const button of $('dispatchModes').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.dispatchMode===mode));
+  syncWorkStages();
  }
  function chooseDispatchMode(mode,{fetchData=true}={}){
   if(dispatchMode===mode)return;
@@ -1626,10 +1628,10 @@
  function showView(next,{url=false,fetchData=true,animate=true}={}){
   const changed=view!==next;
   if(changed){detailAction++;sequence++;if(view==='dispatch')unmountDispatch();closeDialogs();}
-  view=next;$('ordersView').hidden=view!=='orders';$('customersView').hidden=view!=='customers';$('tabsView').hidden=view!=='tabs';$('dispatchView').hidden=view!=='dispatch';
-  for(const button of $('viewTabs').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.view===view));
+  view=next;syncWorkStages();$('ordersView').hidden=view!=='orders';$('customersView').hidden=view!=='customers';$('tabsView').hidden=view!=='tabs';$('dispatchView').hidden=view!=='dispatch';
+  for(const button of $('viewTabs').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.view===view||button.dataset.view==='orders'&&view==='dispatch'));
   $('sectionNewOrder').hidden=view==='orders'||view==='dispatch';$('newOrder').hidden=view!=='orders';
-  $('workspaceTitle').textContent={orders:'Wholesale orders',dispatch:'Dispatch',tabs:'Customer tabs',customers:'Customers'}[view];
+  $('workspaceTitle').textContent={orders:'Orders & dispatch',dispatch:'Orders & dispatch',tabs:'Customer tabs',customers:'Customers'}[view];
   if(url&&changed){history.pushState(null,'','#'+view);saveNavigation();}
   if(changed&&animate)SC.reveal($(view+'View'));
   if(!fetchData)return;
@@ -1637,12 +1639,20 @@
  }
  function routeView(){
   const hash=location.hash.slice(1);
+  if(hash==='orders/handover'||hash==='orders/postal'||hash==='dispatch'){
+   chooseDispatchMode(hash==='orders/handover'?'collection':'single',{fetchData:false});
+   return 'dispatch';
+  }
+  const stage=SCWholesalePreparation.workStages.find(([key])=>'orders/'+stagePath(key)===hash);
+  if(stage){status=stage[0]==='ready'?'Ready':stage[0];return 'orders';}
+  if(hash==='orders'&&history.state?.workStage==='open')status='open';
   return VIEWS.has(hash)?hash:hash?'orders':baseView;
  }
  function restoreNavigation(){
   const saved=SCStaffNavigation.read('orders',orderingIdentity);
   if(VIEWS.has(saved?.view))baseView=saved.view;
-  if(filters.some(([value])=>value===saved?.status)||wideDesk.matches&&saved?.status==='prepare')status=saved.status;
+  if(SCWholesalePreparation.deliveryMethods.some(([key])=>key===saved?.method))$('orderMethod').value=saved.method;
+  if(filters.some(([value])=>value===saved?.status))status=saved.status;
   if(Array.from($('orderDispatchScope').options).some(option=>option.value===saved?.dispatch))$('orderDispatchScope').value=saved.dispatch;
   if(Array.from($('orderSort').options).some(option=>option.value===saved?.sort))$('orderSort').value=saved.sort;
   showView(routeView(),{fetchData:false,animate:false});
@@ -1664,7 +1674,10 @@
   if(!started)return;
   pendingViewRoute=document.documentElement.hasAttribute('data-orders-locked');
   if(pendingViewRoute)return;
-  showView(routeView());saveNavigation();
+  const previousView=view,previousMode=dispatchMode,previousStatus=status;
+  showView(routeView());
+  if(previousView===view&&(previousMode!==dispatchMode||previousStatus!==status))void load();
+  saveNavigation();
   openFromLink();
  }
  async function load({more=false,reverify=false,resumed=false,reopenOrder=null}={}){
@@ -1687,7 +1700,8 @@
   // Newest orders first unless Usual order is chosen (the owner's request, 1 Dec 2026). A saved "" was the old default
   // and no longer matches an option, so everyone starts on newest first.
   const chosen=$('orderSort').value,dispatch=$('orderDispatchScope').value,sort=chosen&&chosen!=='usual'?chosen:(wideDesk.matches?'dispatch':'updated');
-  const key=[status,$('search').value.trim(),dispatch,sort].join('|'),changed=key!==ordersKey;ordersKey=key;
+  const method=$('orderMethod').value;
+  const key=[status,$('search').value.trim(),dispatch,sort,method].join('|'),changed=key!==ordersKey;ordersKey=key;
   if(changed){heldOrder=null;detailAction++;}
   if(!more&&changed)$('orderList').replaceChildren(SC.skeleton({label:'Loading orders…',rows:2}));
   $('orderList').setAttribute('aria-busy','true');
@@ -1695,7 +1709,8 @@
   try{
    if(!(await SC.ensureSession({force:reverify}))||current!==sequence)return false;
    if(wideDesk.matches)warmPacking();
-   const query=new URLSearchParams({view:'queue',status,dispatch,sort});
+   const query=new URLSearchParams({view:'queue',status,dispatch,sort,fulfilment:'1'});
+   if(method!=='all')query.set('method',method);
    // Include one immediately usable order on a newly opened queue. Polls and extra pages keep the thin rows.
    if(!more){
     const detail=wasOpen&&wasSelected?wasSelected:wideDesk.matches?activeOrder||'first':changed||!rows.length?'first':null;
@@ -1710,7 +1725,7 @@
    if(!Array.isArray(data.orders))throw new Error('Orders could not be verified.');
    const page=data.orders.map(row=>{
     const detail=data.detail?.id===row.id?data.detail:findOrder(row.id);
-    return detail?.version===row.version&&Array.isArray(detail.lines)?{...detail,...row,deliveryProgress:row.deliveryProgress}:row;
+    return detail?.version===row.version&&Array.isArray(detail.lines)?{...detail,...row,deliveryProgress:row.deliveryProgress,dispatchStep:row.dispatchStep}:row;
    });
    if(heldOrder&&!data.orders.some(row=>row.id===heldOrder.id)&&!more){
     const id=heldOrder.id;
@@ -1740,24 +1755,51 @@
   if(event.key!=='Escape'||event.defaultPrevented||event.target.matches('select'))return;
   event.preventDefault();setOrderTools(false);$('orderToolsToggle').focus();
  });
+ $('orderMethod').replaceChildren(...SCWholesalePreparation.deliveryMethods.map(([value,label])=>el('option',{value},label)));
+ $('orderMethod').onchange=()=>{saveNavigation();load();};
  $('orderStatus').replaceChildren(...filters.map(([value,label])=>el('option',{value},label)));
  $('orderStatus').onchange=event=>{status=event.target.value;saveNavigation();load();};
  $('orderDispatchScope').onchange=()=>{saveNavigation();totalsSequence++;deskTotals=null;drawDeskTotals();load();};
  $('orderSort').onchange=()=>{saveNavigation();load();};
- wideDesk.addEventListener('change',()=>{if(!wideDesk.matches&&status==='prepare')status='open';if(started)load();});
+ wideDesk.addEventListener('change',()=>{if(started)load();});
  $('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>load(),250)};
  $('customerSearch').oninput=()=>{clearTimeout(customerTimer);customerTimer=setTimeout(loadCustomers,250)};
  $('refreshCustomers').onclick=loadCustomers;
  for(const event of ['pointerdown','focusin'])$('orderList').addEventListener(event,({target})=>{
   if(!picking&&target.closest('[data-order-id]'))warmPacking();
  });
- function warmDispatch(){void ensureAssets('dispatch').catch(()=>{});}
- for(const button of $('viewTabs').querySelectorAll('button')){
-  button.onclick=()=>showView(button.dataset.view,{url:true});
-  if(button.dataset.view==='dispatch')for(const event of ['pointerdown','focus'])button.addEventListener(event,warmDispatch);
+ const stagePath=key=>({open:'all',prepare:'packing',ready:'dispatch'}[key]||key);
+ function syncWorkStages(){
+  $('fulfilmentBar').hidden=view!=='orders'&&view!=='dispatch';
+  const active=status==='Ready'?'ready':status;
+  for(const button of $('workStages').children)button.setAttribute('aria-pressed',String(view==='orders'&&button.dataset.workStage===active));
+  for(const button of $('fulfilmentBar').querySelectorAll('[data-dispatch-mode]'))button.setAttribute('aria-pressed',String(view==='dispatch'&&button.dataset.dispatchMode===dispatchMode));
  }
- for(const button of $('dispatchModes').querySelectorAll('button')){
-  button.onclick=()=>chooseDispatchMode(button.dataset.dispatchMode);
+ function workRoute(hash){
+  if(location.hash===hash)return;
+  if(!location.hash||location.hash==='#orders'){
+   const current=status==='Ready'?'ready':status;
+   if(SCWholesalePreparation.workStages.some(([key])=>key===current))history.replaceState({workStage:current},'','#orders/'+stagePath(current));
+  }
+  history.pushState(null,'',hash);
+ }
+ function chooseWorkStage(key){
+  workRoute('#orders/'+stagePath(key));
+  status=key==='ready'?'Ready':key;
+  showView('orders',{fetchData:false});
+  saveNavigation();void load();
+ }
+ $('workStages').replaceChildren(...SCWholesalePreparation.workStages.map(([key,label])=>el('button',{type:'button','data-work-stage':key,onclick:()=>chooseWorkStage(key)},label)));
+ $('workBagTotals').onclick=()=>openTotals([]);
+ for(const button of $('viewTabs').querySelectorAll('button'))button.onclick=()=>showView(button.dataset.view,{url:true});
+ for(const button of $('fulfilmentBar').querySelectorAll('[data-dispatch-mode]')){
+  const mode=button.dataset.dispatchMode;
+  for(const event of ['pointerdown','focus'])button.addEventListener(event,()=>{void ensureAssets(mode==='single'?'dispatch':'handover').catch(()=>{});});
+  button.onclick=()=>{
+   workRoute(mode==='single'?'#orders/postal':'#orders/handover');
+   chooseDispatchMode(mode,{fetchData:false});
+   showView('dispatch',{fetchData:false});saveNavigation();void load();
+  };
  }
  addEventListener('hashchange',followViewRoute);
  $('closeOrder').onclick=()=>$('orderDialog').close();
@@ -1843,7 +1885,8 @@
  addEventListener('online',()=>{if(!workspaceAway)resumeWorkspace();});
  SC.recheckOnPageshow();
  (async()=>{
-  if(location.hash==='#dispatch')warmDispatch();
+  if(location.hash==='#dispatch'||location.hash==='#orders/postal')void ensureAssets('dispatch').catch(()=>{});
+  if(location.hash==='#orders/handover')void ensureAssets('handover').catch(()=>{});
   const me=await SC.startSession({clear:()=>{
    sequence++;started=false;orderingIdentity=null;staffAccount=null;workspaceAccess=false;clearInterval(timer);clearTimeout(resumeTimer);
    SCStaffNavigation.clear();lock(true);

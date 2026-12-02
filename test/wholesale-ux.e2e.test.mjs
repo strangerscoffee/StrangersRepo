@@ -61,10 +61,14 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       const quick = page.locator(`[data-act="wh-next"][data-id="${order.id}"]`);
       await detail.waitFor();
       if (device === "phone") {
-        const queueTops = await page.locator('.w-orders-panel [data-act="wh-queue"]').evaluateAll(buttons =>
+        const queueTops = await page.locator('.fulfil-stages [data-act="wh-queue"]').evaluateAll(buttons =>
           buttons.map(button => Math.round(button.getBoundingClientRect().top)));
         assert.equal(new Set(queueTops).size, 1, "phone order queues stay together above search");
       }
+      assert.equal(await page.locator(`[data-act="wh-order"][data-id="${preview.id}"]`).count(), 0, "the active work queue only contains live orders");
+      const allStatuses = page.locator('#wOrderStatus');
+      if (await allStatuses.isVisible()) await allStatuses.selectOption('all');
+      else await page.locator('[data-act="wh-status"][data-id="all"]').click();
       assert.match(await page.locator(`[data-act="wh-order"][data-id="${preview.id}"]`).textContent(), /Staff preview/);
       assert.equal(await page.locator(`[data-act="wh-next"][data-id="${preview.id}"]`).count(), 0, "staff tests cannot be advanced as customer packing work");
       assert.equal((await quick.textContent()).trim(), "Open packing list");

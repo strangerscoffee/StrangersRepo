@@ -210,7 +210,7 @@ for (const [device, sample, options] of [
     assert.deepEqual(saved.trackingNumbers, sample.tracking);
 
     await page.reload();
-    if (!options.isMobile) await page.locator('[data-act="wh-status"][data-id="Dispatched"]').click();
+    await page.getByRole("group", {name:"Work stage"}).getByRole("button", {name:"History",exact:true}).click();
     await orderButton.click();
     for (const number of sample.tracking) {
       const link = inspector.locator(".w-dispatch-reference").getByRole("link", { name: number, exact: true });
@@ -312,7 +312,7 @@ test("staff handover waits for Admin approval and dispatches only the selected o
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   t.after(() => browser.close());
   const staffPage = await openPage(t, browser, origin, staff, "/orders#dispatch", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
-  await staffPage.getByRole("button", { name: "Daily collection", exact: true }).click();
+  await staffPage.getByRole("button", { name: /Daily handover/ }).click();
   const staffPanel = staffPage.getByRole("region", { name: "Daily collection" });
   await staffPanel.getByRole("checkbox", { name: new RegExp(collected.name) }).check();
   assert.equal(await staffPanel.getByRole("checkbox", { name: new RegExp(remaining.name) }).isChecked(), false);
