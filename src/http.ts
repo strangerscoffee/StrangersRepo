@@ -46,7 +46,7 @@ export interface Env {
   WHOLESALE_ROYAL_MAIL_SHIPPING_ACCOUNT?: string;
   WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING?: string;
   WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE?: string;
-  WHOLESALE_ROYAL_MAIL_PUBLIC_FORM_LOOKUP?: string; // opt in after a read-only Browser Run rehearsal
+  WHOLESALE_ROYAL_MAIL_PUBLIC_FORM_LOOKUP?: string; // use Browser Run's public form flow when available
   ROYAL_MAIL_BROWSER?: RoyalMailPageBrowser;
   EMAIL_DMARC_REPORT_TO?: string; // non-secret monitored aggregate-report inbox
   RESEND_WEBHOOK_SECRET?: string; // Svix signing secret; never sent to the browser or stored in backups

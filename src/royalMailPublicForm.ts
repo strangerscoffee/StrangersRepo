@@ -123,26 +123,42 @@ export function royalMailPublicFormScript(input: PublicFormInput): string {
     if (left.banner === "blocked") return finish(left);
     if (left.banner === "decline") {
       // Use only Royal Mail's ordinary optional-cookie preference. Other overlays stay in place.
-      try { await page.locator(declineSelector).click({ timeout: 1500 }); }
+      try {
+        const decline = await controlOnPage(declineSelector, left.url);
+        await decline.click({ timeout: 1500 });
+      }
       catch { return finish(await snapshot()); }
       left = await waitUntil(2750, view => cannotProceed(view) || resultVisible(view) || view.banner === "none");
       if (cannotProceed(left) || resultVisible(left) || !eligible(left) || left.banner !== "none" ||
           visible(nodes(left, selectors.reference))) return finish(left);
     }
 
-    const field = page.locator(formSelector + " " + fieldSelector);
-    const submit = page.locator(formSelector + " " + buttonSelector);
     if (!left.fieldValue) {
-      try { await field.fill(trackingNumber, { timeout: 1200 }); }
+      try {
+        const field = await controlOnPage(formSelector + " " + fieldSelector, left.url);
+        await field.fill(trackingNumber, { timeout: 1200 });
+      }
       catch { return finish(await snapshot()); }
     }
     const beforeSubmit = await snapshot();
     if (cannotProceed(beforeSubmit) || beforeSubmit.banner !== "none" || beforeSubmit.fieldValue !== trackingNumber ||
         visible(nodes(beforeSubmit, selectors.reference))) return finish(beforeSubmit);
 
-    try { await submit.click({ timeout: 1800 }); }
+    try {
+      const submit = await controlOnPage(formSelector + " " + buttonSelector, beforeSubmit.url);
+      await submit.click({ timeout: 1800 });
+    }
     catch { return finish(await snapshot()); }
     return finish(await waitUntil(9000, view => cannotProceed(view) || resultVisible(view)));
+
+    async function controlOnPage(selector, expectedUrl) {
+      // Hold the verified document's element so a navigation cannot retarget the action.
+      const control = await page.locator(selector).elementHandle({ timeout: 500 });
+      const stillOnPage = await control.evaluate((element, url) =>
+        element.isConnected && element.ownerDocument.location.href === url, expectedUrl);
+      if (!stillOnPage || restriction) throw new Error("Tracking view changed");
+      return control;
+    }
 
     async function waitUntil(timeout, done) {
       const end = Date.now() + timeout;
