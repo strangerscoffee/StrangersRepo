@@ -14,6 +14,12 @@ const bundle = await build({stdin:{resolveDir:root,contents:`
 const {updateOrderStatus,bikeCourierEvent,drainBikeCourier,listBikeCourierNotifications,seal} =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 const {applySchema} = await loadSchemaModule();
+// The courier's hours decide when messages go (bikeCourierHours.ts): run these on a Tuesday at 10:00 UK time.
+const realNow = Date.now.bind(Date);
+let clockOffset = 0;
+const setClock = iso => { clockOffset = Date.parse(iso) - realNow(); };
+Date.now = () => realNow() + clockOffset;
+setClock("2026-12-01T10:00:00Z");
 const id = "WS-00000000000000000000000000000010";
 const number = "+447700900111";
 const parcel = {weightGrams:3250,boxes:2};
@@ -192,4 +198,24 @@ test("after a definitive rate refusal the scheduled attempt can succeed; permane
   await Promise.all([drainBikeCourier(env,id,receive),drainBikeCourier(env,id,receive)]);
   assert.equal(events.length,1);
   assert.equal((await job("ready")).attempts,2);
+});
+
+test("outside the courier's hours a Ready message waits until they next start", async t => {
+  const {env,sql,change,job,events,receive} = await setup(t);
+  t.after(() => setClock("2026-12-01T10:00:00Z"));
+  setClock("2026-12-04T11:30:00Z"); // Friday 11:30, after Friday's 11:00 finish
+  await change(1,"Ready",{bikeParcel:parcel});
+  await drainBikeCourier(env,undefined,receive);
+  assert.equal(events.length,0);
+  const held = await job("ready");
+  assert.equal(held.state,"pending");
+  assert.equal(held.next_at,Date.parse("2026-12-07T08:00:00Z"));
+  assert.match(held.detail,/Held until the courier's hours: sends Mon 7 Dec, 08:00/);
+  setClock("2026-12-06T15:00:00Z"); // Sunday: still waiting
+  await drainBikeCourier(env,undefined,receive);
+  assert.equal(events.length,0);
+  setClock("2026-12-07T08:02:00Z"); // Monday morning
+  await drainBikeCourier(env,undefined,receive);
+  assert.equal(events.length,1);
+  assert.equal((await job("ready")).state,"accepted");
 });
