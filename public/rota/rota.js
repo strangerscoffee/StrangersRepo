@@ -581,20 +581,22 @@
   }
   async function renderMine(_args, isCurrent) {
     const u = R.auth.user;
-    const toggle = isAdmin() ? seg([["mine", "Mine"], ["all", "Everyone"]], R.everyone ? "all" : "mine", (v) => { R.everyone = v === "all"; render(); }, "Whose shifts") : null;
+    const toggle = isAdmin() ? seg([["mine", "Mine"], ["all", "Everyone"]], R.everyone ? "all" : "mine", (value) => {
+      const everyone = value === "all";
+      if (everyone === !!R.everyone) return;
+      R.everyone = everyone; render({ animate: true });
+    }, "Whose shifts") : null;
     if (R.everyone && isAdmin()) {
       const planner = await Planner.load();
       if (!isCurrent()) return [];
       const d = await loadWeek(R.everyoneWeek || (R.everyoneWeek = monday(londonToday())), true, isCurrent);
       if (!isCurrent()) return [];
       setHead("mine", "My shifts", d.published ? "Published rota" : "Draft rota · visible to admins", {
-        actions: weekNav(d.week, (w) => { R.everyoneWeek = w; render(); }),
+        actions: weekNav(d.week, (week) => { R.everyoneWeek = week; render({ animate: week !== d.week }); }),
       });
       if (!d.shifts.length) return [toggle, empty(d.published ? "No shifts this week." : "This week's rota hasn't been published yet."), sicknessLink()];
       if (R.pday > 6) R.pday = 0;
-      const body = el("div", { class: "stack" });
-      const draw = () => body.replaceChildren(...(wide.matches ? [planner.siteGrid(d, true)] : planner.phoneDay(d, true, () => draw())));
-      draw();
+      const body = el("div", { class: "stack" }, ...(wide.matches ? [planner.siteGrid(d, true)] : planner.phoneDay(d, true)));
       return [toggle, body, sicknessLink()];
     }
     const today = londonToday(), now = londonNow();
@@ -605,7 +607,7 @@
     if (!isCurrent()) return [];
     R.approvers = me.approvers;
     const ap = approverText(), apWord = ap === "An admin" ? "an admin" : ap;
-    setHead("mine", "My shifts", u.name, { actions: weekNav(wk, (w) => { R.mineWeek = w; render(); }, { min: lo, max: hi }) });
+    setHead("mine", "My shifts", u.name, { actions: weekNav(wk, (week) => { R.mineWeek = week; render({ animate: week !== wk }); }, { min: lo, max: hi }) });
     const coverOf = (s) => me.requests.find((q) => q.kind === "cover" && q.fromUser === u.id && q.shift?.id === s.id && ["open", "accepted"].includes(q.status));
     const upcoming = r.shifts.filter((s) => s.day > today || (s.day === today && s.end > now));
     const days = [0, 1, 2, 3, 4, 5, 6].map((i) => addDays(wk, i));
@@ -1181,7 +1183,7 @@
     if (!isCurrent()) return [];
     setHead("hours", "Hours", `All sites${r.published ? "" : " · draft"}`, {
       back: ["More", "more"],
-      actions: weekNav(r.week, (week) => { R.hoursWeek = week; render(); }),
+      actions: weekNav(r.week, (week) => { R.hoursWeek = week; render({ animate: week !== r.week }); }),
     });
     const names = { roastery: "Roastery", cafe: "Cafe", asg: "ASG", factory: "Factory", office: "Office" };
     const stats = el("div", { class: "stat3 hstats" }, ...Object.entries(r.siteTotals).filter(([id, h]) => h || !["factory", "office"].includes(id)).map(([id, h]) => el("div", { class: "stat glass" }, el("b", { text: hrs(h) }), el("span", { text: names[id] }))));

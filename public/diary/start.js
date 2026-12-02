@@ -92,7 +92,11 @@ function queueDiaryRender(...renders) {
   for (const render of renders) queuedRenders.add(render);
 }
 let diaryLoading={ready:new Set(),failed:new Set()},diaryLoadingKey="",diaryOffline=false;
-function updateDiaryLoading(){
+function revealDiaryPanel(tab){
+  const panel=document.querySelector(`[data-panel="${tab}"]`);
+  if(panel&&!panel.hidden&&!panel.inert)SC.reveal(panel);
+}
+function updateDiaryLoading({animateReady=true}={}){
   const required=DIARY_DATA[S.tab]||[];
   const featurePending=Object.hasOwn(diaryImports,S.tab)&&!diaryFeatures[S.tab];
   const pending=featurePending||required.some(key=>!diaryLoading.ready.has(key));
@@ -120,7 +124,7 @@ function updateDiaryLoading(){
   }else if(loader){loader.hidden=true;loader.replaceChildren();}
   $("#pageAction").inert=pending;
   if(wasPending&&!pending){
-    SC.reveal(panel);
+    if(animateReady)revealDiaryPanel(S.tab);
     if(S.tab==="maintenance")focusPendingMaintJob();
   }
 }
@@ -134,14 +138,14 @@ function show(tab,opts){
   if(tab!=="maintenance")pendingMaintJob=null;
   S.tab=tab;
   document.querySelectorAll("[data-panel]").forEach(p=>p.hidden=p.dataset.panel!==tab);
-  if(changed)for(const n of[document.querySelector(`[data-panel="${tab}"]`),$("#pagehead")])SC.reveal(n);
   $("#dayCtl").hidden=tab!=="day";$("#weekCtl").hidden=tab!=="week";updFab();
   subscribeRequestedRecords?.();
   renderHead();
   if(diaryReady){renderNav();renderAddBtn()}
-  updateDiaryLoading();
+  updateDiaryLoading({animateReady:!changed});
   if(changed&&diaryReady&&!diaryFeatures[tab])renderActiveDiaryPanel();
   void activateDiaryFeature(tab);
+  if(changed&&diaryReady)revealDiaryPanel(tab);
   if(changed&&S.myUserId&&usesTeamDirectory(tab))loadTeam();
   if(changed&&!(opts&&opts.keepScroll))window.scrollTo({top:0});
   if(focusTitle)$("#pageTitle").focus({preventScroll:true});
@@ -354,20 +358,30 @@ window.addEventListener("diary:connection",event=>{
   diaryOffline=event.detail?.offline===true;updateDiaryLoading();
   if(S.tab==="records"||S.tab==="more")queueDiaryRender(renderNav);
 });
-$("#dayDate").addEventListener("change",e=>{
-  if(e.target.value&&e.target.validity.valid){S.date=e.target.value;renderDay()}
+function chooseDiaryDate(tab,date){
+  const key=tab==="day"?"date":"week";
+  const changed=S[key]!==date;
+  if(changed){
+    S[key]=date;
+    if(tab==="day")renderDay();else diaryFeatures.week?.render();
+  }
   renderHead();
+  if(changed&&S.tab===tab)revealDiaryPanel(tab);
+}
+$("#dayDate").addEventListener("change",e=>{
+  if(e.target.value&&e.target.validity.valid)chooseDiaryDate("day",e.target.value);
+  else renderHead();
 });
 $("#weekDate").addEventListener("change",e=>{
-  if(e.target.value&&e.target.validity.valid){S.week=monday(e.target.value);diaryFeatures.week?.render()}
-  renderHead();
+  if(e.target.value&&e.target.validity.valid)chooseDiaryDate("week",monday(e.target.value));
+  else renderHead();
 });
-$("#todayBtn").addEventListener("click",()=>{S.date=today();renderDay();renderHead()});
-$("#dayPrev").addEventListener("click",()=>{S.date=addDays(S.date,-1);renderDay();renderHead()});
-$("#dayNext").addEventListener("click",()=>{if(S.date<today()){S.date=addDays(S.date,1);renderDay();renderHead()}});
+$("#todayBtn").addEventListener("click",()=>chooseDiaryDate("day",today()));
+$("#dayPrev").addEventListener("click",()=>chooseDiaryDate("day",addDays(S.date,-1)));
+$("#dayNext").addEventListener("click",()=>{if(S.date<today())chooseDiaryDate("day",addDays(S.date,1))});
 $("#saveProb").addEventListener("click",async()=>{if(await patchDay(S.date,{problems:{text:$("#problems").value.trim(),...stamp()}}))toast("Note saved")});
-$("#wkPrev").addEventListener("click",()=>{S.week=addDays(S.week,-7);diaryFeatures.week?.render();renderHead()});
-$("#wkNext").addEventListener("click",()=>{if(S.week<monday(today())){S.week=addDays(S.week,7);diaryFeatures.week?.render();renderHead()}});
+$("#wkPrev").addEventListener("click",()=>chooseDiaryDate("week",addDays(S.week,-7)));
+$("#wkNext").addEventListener("click",()=>{if(S.week<monday(today()))chooseDiaryDate("week",addDays(S.week,7))});
 $("#wkSaveNote").addEventListener("click",async()=>{if(await patchWeek(S.week,{notes:{text:$("#wkNotes").value.trim(),...stamp()}}))toast("Note saved")});
 $("#revSave").addEventListener("click",async()=>{
   if(ro())return;

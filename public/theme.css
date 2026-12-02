@@ -309,9 +309,15 @@ dialog:not(#sc-session-shield):not([open])::backdrop { pointer-events:none; }
       transform var(--motion-press) var(--motion-spring),filter var(--motion-press);
   }
   html[data-sc-staff] .btn:not(:disabled,[aria-disabled="true"]):active { transition-duration:var(--motion-press-in); }
-  html[data-sc-staff] details[open] > :not(summary) { animation:sc-disclose-enter var(--motion-content) var(--motion-ease); }
-  :is(.toast,#toast):not([hidden]):not(:empty) { animation:sc-toast-enter 220ms var(--motion-ease); }
-  details[open] > :not(summary) { animation:sc-content-enter 180ms var(--motion-ease); }
+  /* Animate the expanded content once. Appending results to an open disclosure leaves them still. */
+  @supports selector(details::details-content) {
+    html[data-sc-staff] details[open]:not([data-sc-disclosure-restored])::details-content { animation:sc-disclose-enter var(--motion-content) var(--motion-ease); }
+  }
+  @supports not selector(details::details-content) {
+    html[data-sc-staff] details[open]:not([data-sc-disclosure-restored]) > :not(summary) { animation:sc-disclose-enter var(--motion-content) var(--motion-ease); }
+  }
+  :where(html:not([data-sc-staff])) :is(.toast,#toast):not([hidden]):not(:empty) { animation:sc-toast-enter 220ms var(--motion-ease); }
+  :where(html:not([data-sc-staff])) details[open] > :not(summary) { animation:sc-content-enter 180ms var(--motion-ease); }
   @keyframes sc-sheet-enter { from { opacity:0;translate:0 14px; } to { opacity:1;translate:0 0; } }
   @keyframes sc-window-enter { from { opacity:0;translate:0 var(--window-offset,14px);scale:.985; } to { opacity:1;translate:0 0;scale:1; } }
   @keyframes sc-veil-enter { from { background-color:transparent; } }
@@ -385,6 +391,7 @@ html:is([data-sc-session-locked],[data-orders-locked]) dialog::backdrop,
 html:is([data-sc-session-locked],[data-orders-locked]) .sc-sk-bar::after { transition:none!important;animation:none!important; }
 @media(prefers-reduced-motion:reduce) {
   dialog:not(#sc-session-shield),dialog:not(#sc-session-shield)[open],dialog:not(#sc-session-shield)::backdrop { transition:none;translate:none;scale:none; }
+  html[data-sc-staff] :is(.btn:not(:disabled),.pp-key):active { transform:none; }
   :where(html[data-sc-staff],html[data-sc-staff] *) { scroll-behavior:auto!important; }
   .sc-sk-bar::after { animation:none;display:none; }
 }

@@ -86,8 +86,20 @@ test("import QuickBooks history, confirm products, then read the insights and pl
 
   // The page: tiles, roast plan, charts, forecast with last year's pattern, coffees and customers.
   await p.locator(".ins-note").waitFor({ state: "detached" }); // no products left to check
-  await p.locator('[data-act="wh-ins-view"][data-id="forecast"]').click();
+  await p.evaluate(() => {
+    window.__insightReveals = 0;
+    const animate = Element.prototype.animate;
+    Element.prototype.animate = function (...args) {
+      if (this.matches(".ins-results")) window.__insightReveals++;
+      return animate.apply(this, args);
+    };
+  });
+  const forecastButton = p.locator('[data-act="wh-ins-view"][data-id="forecast"]');
+  await forecastButton.click();
   await p.locator("#insFc").waitFor();
+  await p.waitForFunction(() => window.__insightReveals === 1);
+  await forecastButton.click();
+  assert.equal(await p.evaluate(() => window.__insightReveals), 1, "the selected view stays still when clicked again");
   const text = await p.locator(".ins-workspace").innerText();
   assert.match(text, /QuickBooks history 2 Jun 2025 to/);
   assert.match(text, /Models are compared against earlier completed weeks/, "history is tested before choosing a forecasting method");

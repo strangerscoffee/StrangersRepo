@@ -71,7 +71,9 @@ export default function createPlanner({
     const panel = (items, heading, isNotes, primary) => {
       const count = severity => items.filter(g => g.sev === severity).length;
       const state = isNotes ? "notesOpen" : "probsOpen";
-      const details = el("details", { class: "glass rota-checks" + (primary ? " probs" : ""), open: R[state] ?? (!isNotes && !settled && wide.matches) },
+      const open = R[state] ?? (!isNotes && !settled && wide.matches);
+      const details = el("details", { class: "glass rota-checks" + (primary ? " probs" : ""), open,
+        "data-sc-disclosure-restored": open ? "" : null },
         el("summary", {}, el("span", { class: "pt", text: heading }),
           el("span", { class: "counts" }, count("error") ? el("span", { class: "cnt bad", text: `${count("error")} must fix` }) : null,
             count("warn") ? el("span", { class: "cnt warn", text: `${count("warn")} to check` }) : null,
@@ -81,7 +83,10 @@ export default function createPlanner({
           el("span", { class: "vh", text: (g.sev === "error" ? "Must fix" : g.sev === "warn" ? "Check" : "Note") + ": " }),
           el("span", { class: "tx" }, g.text, g.sub ? el("span", { text: g.sub }) : null),
           g.go ? btn(g.act, g.go, g.sev === "error" ? "btn sm" : "btn sm soft") : null))));
-      details.addEventListener("toggle", () => { if (details.isConnected) R[state] = details.open; });
+      details.addEventListener("toggle", () => {
+        if (!details.open) details.removeAttribute("data-sc-disclosure-restored");
+        if (details.isConnected) R[state] = details.open;
+      });
       return details;
     };
     const review = checks.length && panel(checks, settled ? "This week’s checks" : "Before you publish", false, true);
@@ -237,10 +242,27 @@ export default function createPlanner({
       return ps.some((p) => p.severity === "error") ? "bad" : ps.some((p) => p.severity === "warn") ? "part" : d.shifts.some((s) => s.day === day) ? "ok" : "";
     });
   }
-  function phoneDay(d, ro, onPick = () => rerenderWeekBody(true)) {
+  function phoneDay(d, ro) {
+    const content = el("div", { class: "stack", "data-rota-day-content": "" });
+    const strip = dayStrip(d.days, R.pday, (index) => {
+      if (index === R.pday) return;
+      R.pday = index;
+      for (const [i, button] of [...strip.children].entries()) {
+        button.classList.toggle("today", i === index);
+        button.setAttribute("aria-pressed", String(i === index));
+      }
+      content.replaceChildren(...phoneDayContent(d, ro));
+      SC.reveal(content);
+    }, ro ? [] : dayMarks(d));
+    strip.dataset.scSlider = ro ? "rota-everyone-day" : "rota-planner-day";
+    content.replaceChildren(...phoneDayContent(d, ro));
+    return [strip, content];
+  }
+
+  function phoneDayContent(d, ro) {
     const day = d.days[R.pday], i = R.pday;
     const clashes = clashIds(d);
-    const out = [dayStrip(d.days, R.pday, (k) => { R.pday = k; onPick(); }, ro ? [] : dayMarks(d))];
+    const out = [];
     if (R.view === "person" && !ro) {
       const rows = personRows(d).map(({ p, mine, h, ot, short }) => {
         const list = mine.filter((s) => s.day === day);
@@ -300,11 +322,10 @@ export default function createPlanner({
   }
 
   let weekBody = null;
-  function rerenderWeekBody(animate = false) {
+  function rerenderWeekBody() {
     if (!weekBody || !R.weekData) return;
     const restore = rememberFocus(weekBody);
     weekBody.replaceChildren(...weekBodyKids(R.weekData));
-    if (animate) [...weekBody.children].slice(1).forEach(SC.reveal);
     restore();
   }
   function weekBodyKids(d) {

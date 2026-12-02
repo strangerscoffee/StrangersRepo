@@ -390,8 +390,6 @@ section.panel.onlywide{display:none}
   .addbtn:active,.fchip:active,.methods button:active,.sitebtn:active,.avatar:active,.call:active,.fab:active,.mebox:active,button.scard-head:active,.scard>button.sec:active{transform:scale(.97)}
   .enter{animation:ui-in .32s cubic-bezier(.2,.8,.2,1) both}
   @keyframes ui-in{from{opacity:0;transform:translateY(10px)}}
-  .toast:not([hidden]){animation:ui-toast 220ms var(--motion-ease) both}
-  @keyframes ui-toast{from{opacity:0;transform:translate(-50%,18px) scale(.94)}}
   .scard:not(.shut)>.secbody,.xmore.anim:not([hidden]),.advice,.result:not([hidden]),.formpanel:not([hidden]),.adup[open]>*:not(summary){animation:ui-open var(--motion-open) var(--motion-ease)}
   @keyframes ui-open{from{opacity:0;transform:translateY(-6px)}}
   .scard .checks input.rc.pop,.badge.pop,.ring.pop{animation:ui-pop .3s var(--motion-spring,var(--motion-ease))}

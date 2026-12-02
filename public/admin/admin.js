@@ -93,8 +93,7 @@
   const contract = (r) => (r.contractMin != null && r.contractMax != null ? (r.contractMin === r.contractMax ? `${r.contractMax}h a week` : `${r.contractMin}–${r.contractMax}h a week`) : r.contractMax != null ? `up to ${r.contractMax}h a week` : r.contractMin != null ? `at least ${r.contractMin}h a week` : "None set");
 
   /* ---------- toasts and sheets ---------- */
-  let toastT;
-  function toast(msg) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 3200); }
+  const toast = SC.makeToast(3200);
   const sheet = $("#sheet"), scrim = $("#scrim");
   const sheetBackground = [$(".app"), $("#tabBar")];
   let sheetDone = null, lastFocus = null;
@@ -410,7 +409,14 @@
       put(main, view);
       for (const id of openDetails) {
         const details = main.querySelector(`details[data-preserve-open="${CSS.escape(id)}"]`);
-        if (details) details.open = true;
+        if (!details) continue;
+        details.dataset.scDisclosureRestored = "";
+        details.addEventListener("toggle", function restoredToggle() {
+          if (details.open) return;
+          delete details.dataset.scDisclosureRestored;
+          details.removeEventListener("toggle", restoredToggle);
+        });
+        details.open = true;
       }
       if (peoplePanes && splitPeople.matches) {
         for (const pane of main.querySelectorAll("[data-people-pane]")) {
@@ -460,12 +466,15 @@
       : "";
     const selection = previous?.matches('input[type="search"]') ?
       [previous.selectionStart, previous.selectionEnd, previous.selectionDirection] : null;
-    await show(page, { keepScroll: true, consumerSection: consumerTool });
+    const render = show(page, { keepScroll: true, consumerSection: consumerTool }), visit = seq;
+    const shown = await render;
+    if (visit !== seq) return false;
     if (key && S.page === page && !previous.isConnected && document.activeElement === document.body) {
       const target = main.querySelector(key);
       (target?.getClientRects().length ? target : main).focus({ preventScroll: true });
       if (selection && target?.matches('input[type="search"]')) target.setSelectionRange(...selection);
     }
+    return shown;
   }
 
   /* ---------- views ---------- */
@@ -1105,10 +1114,12 @@
       case "activity-clear": S.activityFrom = S.activityTo = ""; await reload(); return;
       case "activity-view": {
         const row = el.closest(".activity-event"), detail = $("#activityDetail");
-        if (!row || !detail) return;
-        $(".activity-view[aria-pressed=true]")?.setAttribute("aria-pressed", "false");
+        const selected = $(".activity-view[aria-pressed=true]");
+        if (!row || !detail || selected === el) return;
+        selected?.setAttribute("aria-pressed", "false");
         el.setAttribute("aria-pressed", "true");
         put(detail, activityDetail(row.dataset));
+        SC.reveal(detail.querySelector(".activity-detail-body"), { offset: 3 });
         return;
       }
       case "copyerr": {
@@ -1120,10 +1131,11 @@
       case "person-back": {
         const id = S.open;
         S.open = null; S.local = true;
-        await reload();
+        if (!await reload() || S.page !== "people" || S.open) return;
         const row = $(`[data-person="${CSS.escape(id || "")}"]`);
         row?.scrollIntoView({ block: "nearest" });
         row?.focus({ preventScroll: true });
+        SC.reveal($(".people-directory"), { offset: 4 });
         return;
       }
       case "add": addPerson(); return;
@@ -1239,14 +1251,17 @@
     if (a) { e.preventDefault(); act(a.dataset.act, a.dataset.id, a); return; }
     const pr = e.target.closest("[data-person]");
     if (pr) {
-      S.open = S.open === pr.dataset.person ? null : pr.dataset.person;
+      const id = pr.dataset.person, selected = S.open === id ? null : id;
+      S.open = selected;
       S.local = S.page === "people";
-      reload().then(() => {
-        if (S.page !== "people") return;
-        if (S.open && !splitPeople.matches) {
-          $(".person-back")?.focus({ preventScroll: true });
-          $(".person-workspace")?.scrollIntoView({ block: "start" });
-        } else document.querySelector(`[data-person="${CSS.escape(pr.dataset.person)}"]`)?.focus({ preventScroll: true });
+      reload().then(rendered => {
+        if (!rendered || S.page !== "people" || S.open !== selected) return;
+        const profile = $(".person-workspace");
+        if (profile && !splitPeople.matches) {
+          profile.querySelector(".person-back")?.focus({ preventScroll: true });
+          profile.scrollIntoView({ block: "start" });
+        } else $(`[data-person="${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
+        SC.reveal(profile || $(splitPeople.matches ? ".people-start" : ".people-directory"), { offset: 4 });
       });
       return;
     }

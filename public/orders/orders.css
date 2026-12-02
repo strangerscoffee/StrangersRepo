@@ -103,6 +103,7 @@ a { color: var(--accent); text-decoration: none; }
 }
 .filters button:hover { color: var(--fg); background: var(--surface); }
 .filters button[aria-pressed=true] { background: var(--tint); color: var(--accent); }
+#statusFilters,.desk-totals-switch,#totalsScope .filters { --sc-slider-radius: 999px; }
 .filters button:focus-visible { outline-offset: -2px; }
 .view-tabs { min-width: 290px; margin-left: auto; border-radius: 16px; padding: 4px; }
 .view-tabs button { flex: 1; min-height: 44px; border-radius: 12px; padding-inline: 12px; font-size: .875rem; }
