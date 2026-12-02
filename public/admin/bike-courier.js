@@ -32,7 +32,8 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
         <header><h2 id="wBikeRecipient">Courier notifications</h2>${pill(s.ready ? "Ready to send" : "Setup needed", s.ready ? "ok" : "warn")}</header>
         <dl class="w-bike-details"><div><dt>Courier number</dt><dd>${s.courierNumber || "Not set"}</dd></div>
         <div><dt>Message consent</dt><dd>${s.optedIn ? "Confirmed" : "Not confirmed"}</dd></div>
-        <div><dt>Templates</dt><dd>${s.templatesVerified ? "Verified" : "Verification needed"}</dd></div></dl>
+        <div><dt>Template</dt><dd>${s.templatesVerified ? "Verified" : "Verification needed"}</dd></div>
+        <div><dt>Sent</dt><dd>Mon–Thu 8am–4pm, Fri 8am–11am. Orders marked Ready at other times wait until 8am on the next collection day.</dd></div></dl>
         <div class="w-bike-actions"><button type="button" class="btn soft" data-act="wh-bike-edit">${svg("tune")} Edit settings</button>
         <button type="button" class="btn soft" data-act="wh-bike-verify" ${disabled(!s.connected)}>Verify template</button></div>
       </section>

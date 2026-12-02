@@ -1,6 +1,7 @@
 import { LOCAL_BIKE_DELIVERY } from "../../public/wholesale/shipping.js";
 import { bikeOptedRecipient, bikeSender } from "../bikeCourier/connection";
 import { json, type Env } from "../http";
+import { bikeSendLabel, bikeSendTime } from "./bikeCourierHours";
 
 type Kind = "ready" | "dispatched";
 type DeliveryState = "pending" | "sending" | "accepted" | "unknown" | "failed" | "cancelled";
@@ -36,14 +37,17 @@ export async function bikeCourierEvent(env: Env, id: string, version: number, pr
   const params = [id, parameter(order.business, 100), address, parameter(contents, 260),
     `${parcel.weightGrams / 1000} kg`, String(parcel.boxes)];
   const now = Date.now();
-  return env.DB.prepare(`INSERT INTO bike_courier_notifications(order_id,kind,recipient,parameters,next_at,created_at,updated_at)
-    SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM bike_courier_connection
+  // Outside the courier's hours the message waits until they next start (bikeCourierHours.ts).
+  const sendAt = bikeSendTime(now);
+  const detail = sendAt > now ? "Held until the courier's hours: sends " + bikeSendLabel(sendAt) + "." : "";
+  return env.DB.prepare(`INSERT INTO bike_courier_notifications(order_id,kind,recipient,parameters,next_at,created_at,updated_at,detail)
+    SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM bike_courier_connection
       WHERE id=1 AND opted_in=1 AND courier_number=?) AND EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=?
       AND json_extract(data,'$.deletedAt') IS NULL)
     ON CONFLICT(order_id,kind) DO UPDATE SET recipient=excluded.recipient,parameters=excluded.parameters,
-      state='pending',detail='',next_at=excluded.next_at,updated_at=excluded.updated_at
+      state='pending',detail=excluded.detail,next_at=excluded.next_at,updated_at=excluded.updated_at
     WHERE bike_courier_notifications.state IN ('pending','cancelled')`)
-    .bind(id, order.status === "Ready" ? "ready" : "dispatched", recipient, JSON.stringify(params), now, now, now, recipient, id, version);
+    .bind(id, "ready", recipient, JSON.stringify(params), sendAt, now, now, detail, recipient, id, version);
 }
 
 interface Job {
@@ -121,7 +125,7 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
     if (!sender) {
       if (recipient) await env.DB.prepare(`UPDATE bike_courier_notifications SET detail=?,updated_at=?,next_at=?
         WHERE ${matches} AND recipient=?`)
-        .bind("Waiting for the WhatsApp connection and approved templates.",at,at + 300_000,order_id,kind,at,recipient).run();
+        .bind("Waiting for the WhatsApp connection and approved templates.",at,bikeSendTime(at + 300_000),order_id,kind,at,recipient).run();
       continue;
     }
     const job = await env.DB.prepare(`UPDATE bike_courier_notifications SET state='sending',claim=?,attempts=attempts+1,updated_at=?
@@ -135,7 +139,7 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
     const finished = Date.now();
     await env.DB.prepare(`UPDATE bike_courier_notifications SET state=?,claim=NULL,detail=?,updated_at=?,next_at=?,provider_id=?
       WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
-      .bind(result.state,result.detail,finished,finished + (result.delay || 0),result.id || null,order_id,kind,claim).run();
+      .bind(result.state,result.detail,finished,result.delay ? bikeSendTime(finished + result.delay) : finished,result.id || null,order_id,kind,claim).run();
   }
 }
 
