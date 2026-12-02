@@ -213,7 +213,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
           dispatchManually(shipping.multiBox);
           return;
         }
-        if (action === "parcel-done" && done) { await finishParcelPreparation(hasDraft); return; }
+        if (action === "parcel-done" && done) { await finishParcelPreparation(hasDraft, element); return; }
         if (action === "shipping-back") { await back(); return; }
         if (action === "shipping-boxes") { capture(form); openBoxes(); return; }
         if (action === "shipping-billing-reset") {

@@ -28,7 +28,7 @@
       <h1 id="workspaceTitle">Wholesale orders</h1>
       <button type="button" class="btn" id="sectionNewOrder" data-new-order hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
     </div>
-    <nav id="viewTabs" class="filters view-tabs" aria-label="Wholesale sections">
+    <nav id="viewTabs" class="filters view-tabs" aria-label="Wholesale sections" data-sc-slider>
       <button type="button" data-view="orders" aria-controls="ordersView" aria-pressed="true">Orders</button>
       <button type="button" data-view="dispatch" aria-controls="dispatchView" aria-pressed="false">Dispatch</button>
       <button type="button" data-view="tabs" aria-controls="tabsView" aria-pressed="false">Tabs</button>
@@ -38,25 +38,25 @@
   <div id="ordersView">
     <div class="desk-toolbar glass">
       <div class="toolbar toolbar-search">
-        <label class="search">
-          <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
-          <input id="search" type="search" maxlength="120" placeholder="Search orders" aria-label="Search wholesale orders by business or reference">
-        </label>
-        <div class="scope-controls">
-          <div class="scope-filters">
-            <select id="orderStatus" class="dispatch-scope compact-status" aria-label="Order status"></select>
-            <select id="orderDispatchScope" class="dispatch-scope" aria-label="Dispatch date">
-              <option value="all">All dates</option><option value="today">Due today</option><option value="upcoming">Upcoming</option>
-            </select>
-          </div>
-          <div class="scope-sort-controls">
-            <select id="orderSort" class="dispatch-scope order-sort" aria-label="Sort orders">
-              <option value="usual">Usual order</option><option value="ordered" selected>Newest orders first</option><option value="ordered-asc">Oldest orders first</option>
-            </select>
-            <button class="refresh" id="refresh" aria-label="Refresh orders" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M18 17a7 7 0 0 1-12 1l-2-3"/></svg></button>
-          </div>
+        <div class="toolbar-query">
+          <label class="search">
+            <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
+            <input id="search" type="search" maxlength="120" placeholder="Search orders" aria-label="Search wholesale orders by business or reference">
+          </label>
+          <button class="refresh" id="refresh" aria-label="Refresh orders" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M18 17a7 7 0 0 1-12 1l-2-3"/></svg></button>
         </div>
-        <button type="button" class="btn" id="newOrder" data-new-order><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
+        <div class="scope-filters">
+          <select id="orderStatus" class="dispatch-scope compact-status" aria-label="Order status"></select>
+          <select id="orderDispatchScope" class="dispatch-scope" aria-label="Dispatch date">
+            <option value="all">All dates</option><option value="today">Due today</option><option value="upcoming">Upcoming</option>
+          </select>
+        </div>
+        <div class="scope-sort-controls">
+          <select id="orderSort" class="dispatch-scope order-sort" aria-label="Sort orders">
+            <option value="usual">Usual order</option><option value="ordered" selected>Newest orders first</option><option value="ordered-asc">Oldest orders first</option>
+          </select>
+          <button type="button" class="btn" id="newOrder" data-new-order><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
+        </div>
       </div>
       <div class="orders-bar">
         <nav id="statusFilters" class="filters" aria-label="Order status"></nav>
@@ -75,7 +75,7 @@
     </div>
   </div>
   <div id="dispatchView" hidden>
-    <div id="dispatchModes" class="filters staff-dispatch-modes" role="group" aria-label="Dispatch workflow">
+    <div id="dispatchModes" class="filters staff-dispatch-modes" role="group" aria-label="Dispatch workflow" data-sc-slider>
       <button type="button" data-dispatch-mode="single" aria-controls="staffDispatchSingle" aria-pressed="true">Single order</button>
       <button type="button" data-dispatch-mode="collection" aria-controls="staffDispatchCollection" aria-pressed="false">Daily collection</button>
     </div>
@@ -103,7 +103,7 @@
       <div class="toolbar toolbar-search">
         <label class="search">
           <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
-          <input id="customerSearch" type="search" maxlength="120" placeholder="Search business, contact or postcode" aria-label="Search customers">
+          <input id="customerSearch" type="search" maxlength="120" placeholder="Search customers" aria-label="Search customers by business, contact or postcode">
         </label>
         <button class="refresh" id="refreshCustomers" aria-label="Refresh customers" type="button"><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 7v5h-5M4 17v-5h5M6 7a7 7 0 0 1 12-1l2 3M18 17a7 7 0 0 1-12 1l-2-3"/></svg></button>
       </div>

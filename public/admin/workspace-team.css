@@ -108,6 +108,10 @@
   .activity-event:has(.activity-view[aria-pressed=true]){background:var(--tint);box-shadow:inset 3px 0 0 var(--accent)}
   .activity-view{display:inline-flex;min-height:40px;width:40px;padding:0}
 }
+@media (min-width:1440px){
+  .activity-tools{grid-template-columns:max-content minmax(160px,1fr) auto;gap:12px}
+  .activity-tools .activity-dates{grid-column:auto;grid-template-columns:repeat(2,minmax(125px,145px)) auto}
+}
 @media (width < 1150px){
   main:has(>.people-workspace.has-profile)>.pagehead{display:none}
 }

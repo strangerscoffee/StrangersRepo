@@ -98,6 +98,12 @@
   .w-operations .w-customer-directory .w-panel-tools>.toolbar>.btn{min-width:0;white-space:normal;text-align:left}
 }
 @media(max-width:600px){
+  .w-operations .w-orders-panel .w-order-toolbar{grid-template-columns:repeat(2,minmax(0,1fr))}
+  .w-operations .w-order-toolbar>.toolbar{display:contents}
+  .w-operations .w-order-toolbar :is(.search,.w-print-bar){grid-column:1/-1}
+  .w-operations .w-order-toolbar>.w-filters{display:none}
+  .w-operations .w-order-toolbar .w-status-select{display:block}
+  .w-operations .w-order-toolbar :is(.w-status-select,#wDispatchScope){width:100%;min-width:0;min-height:44px;padding-inline:10px 27px;background-position:right 7px center;font-size:14px;text-overflow:ellipsis}
   .scrim:has(#sheet>.w-order-sheet){align-items:stretch;padding:0}
   html[data-sc-staff] #sheet:has(>.w-order-sheet){width:100%;max-width:none;max-height:none;border-radius:0;border:0;--window-offset:8px}
   .w-order-sheet.w-editor{height:100%;max-height:none}

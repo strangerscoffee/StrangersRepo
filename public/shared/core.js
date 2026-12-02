@@ -125,16 +125,92 @@
 
   // Only deliberate navigation/first results reveal. Background updates never animate a whole list.
   const motionPreference = matchMedia("(prefers-reduced-motion: reduce)"), reveals = new Set(), revealFor = new WeakMap();
+  const staffMotion = document.documentElement.hasAttribute("data-sc-staff");
+  const motionLocked = () => document.documentElement.matches("[data-sc-session-locked], [data-orders-locked]");
   function stopReveals() { for (const animation of reveals) animation.cancel(); reveals.clear(); }
   motionPreference.addEventListener("change", () => { if (motionPreference.matches) stopReveals(); });
-  new MutationObserver(() => { if (document.documentElement.hasAttribute("data-sc-session-locked") || document.documentElement.hasAttribute("data-orders-locked")) stopReveals(); })
+  new MutationObserver(() => { if (motionLocked()) stopReveals(); })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["data-sc-session-locked", "data-orders-locked"] });
-  function reveal(node, { offset = 6 } = {}) {
-    if (!node?.animate || motionPreference.matches || document.documentElement.hasAttribute("data-sc-session-locked") || document.documentElement.hasAttribute("data-orders-locked")) return;
+  function reveal(node, { offset = staffMotion ? 8 : 6 } = {}) {
+    if (!node?.animate || document.hidden || motionPreference.matches || motionLocked()) return;
     revealFor.get(node)?.cancel();
-    const animation = node.animate([{ opacity: .25, translate: `0 ${offset}px` }, { opacity: 1, translate: "0 0" }], { duration: 220, easing: "cubic-bezier(.22,1,.36,1)" });
+    const frames = [{ opacity: staffMotion ? .55 : .25, translate: `0 ${offset}px` }];
+    if (staffMotion) frames.push({ opacity: 1, offset: .72 });
+    frames.push({ opacity: 1, translate: "0 0" });
+    const animation = node.animate(frames, { duration: staffMotion ? 240 : 220, easing: "cubic-bezier(.22,1,.36,1)" });
     animation.id = "sc-reveal"; revealFor.set(node, animation); reveals.add(animation);
     animation.finished.then(() => reveals.delete(animation), () => reveals.delete(animation));
+  }
+
+  // A thumb follows the existing selection. It never changes what is selected or how it receives focus.
+  if (staffMotion && typeof ResizeObserver === "function") {
+    const slider = "[data-sc-slider]";
+    const choices = "button, a[href], [role=tab], [role=menuitemradio]";
+    const selected = '[aria-pressed="true"], [aria-selected="true"], [aria-current="page"], [aria-current="location"], [aria-checked="true"], .on';
+    const forcedColors = matchMedia("(forced-colors: active)");
+    let groups = new Map(), frame = 0;
+    const schedule = () => { if (!frame) frame = requestAnimationFrame(sync); };
+    const sizes = new ResizeObserver(schedule);
+    function measure(group) {
+      if (forcedColors.matches || !group.getClientRects().length) return null;
+      const buttons = [...group.children].filter(node => node.matches(choices) && node.getClientRects().length);
+      const active = buttons.filter(node => node.matches(selected));
+      if (active.length !== 1) return null;
+      const button = active[0];
+      return {
+        index: buttons.indexOf(button), count: buttons.length,
+        box: [button.offsetLeft, button.offsetTop, button.offsetWidth, button.offsetHeight],
+      };
+    }
+    function position(group, box) {
+      for (const [index, property] of ["x", "y", "width", "height"].entries()) {
+        group.style.setProperty("--sc-slider-" + property, box[index] + "px");
+      }
+    }
+    function sync() {
+      frame = 0;
+      const replacements = new Map([...groups].filter(([group, state]) => state && !group.isConnected && group.dataset.scSlider)
+        .map(([group, state]) => [group.dataset.scSlider, state]));
+      const measured = new Map([...document.querySelectorAll(slider)].map(group => [group, measure(group)]));
+      const animate = !motionLocked() && !motionPreference.matches;
+      for (const group of groups.keys()) if (!measured.has(group)) sizes.unobserve(group);
+      for (const [group, state] of measured) {
+        const mounted = groups.has(group);
+        if (!mounted) sizes.observe(group);
+        const previous = mounted ? groups.get(group) : replacements.get(group.dataset.scSlider);
+        if (!state) { group.removeAttribute("data-sc-slider-ready"); group.removeAttribute("data-sc-slider-moving"); continue; }
+        const moving = animate && previous?.count === state.count && previous.index !== state.index;
+        if (mounted && previous?.box.every((value, index) => value === state.box[index])) continue;
+        if (moving && !mounted) {
+          position(group, previous.box);
+          group.setAttribute("data-sc-slider-ready", "");
+          requestAnimationFrame(() => {
+            if (groups.get(group) !== state) return;
+            group.toggleAttribute("data-sc-slider-moving", !motionLocked() && !motionPreference.matches);
+            position(group, state.box);
+          });
+        } else {
+          group.toggleAttribute("data-sc-slider-moving", moving);
+          position(group, state.box);
+          group.setAttribute("data-sc-slider-ready", "");
+        }
+      }
+      groups = measured;
+    }
+    function containsSlider(node) {
+      return node.nodeType === 1 && (node.matches(slider) || node.querySelector(slider));
+    }
+    new MutationObserver(records => {
+      if (records.some(record => record.target.closest?.(slider) ||
+        record.attributeName === "data-sc-slider" ||
+        [...record.addedNodes, ...record.removedNodes].some(containsSlider))) schedule();
+    }).observe(document.documentElement, {
+      childList: true, subtree: true, attributes: true,
+      attributeFilter: ["aria-pressed", "aria-selected", "aria-current", "aria-checked", "class", "data-sc-slider", "hidden"],
+    });
+    forcedColors.addEventListener("change", schedule);
+    document.fonts?.ready.then(schedule);
+    schedule();
   }
 
   /* ---------- dates in Europe/London (YYYY-MM-DD; arithmetic in UTC so daylight saving never shifts a day) ---------- */

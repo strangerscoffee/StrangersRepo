@@ -230,7 +230,7 @@
   .staff-workspaces a {
     transition: color var(--motion-content), background-color var(--motion-content), scale var(--motion-press) var(--motion-spring);
   }
-  .staff-workspaces a:active,.staff-section-tabs .tab:active { scale: .97; }
+  .staff-workspaces a:active,.staff-section-tabs .tab:active { scale: .97; transition-duration: var(--motion-press-in); }
 }
 @media (prefers-reduced-transparency: reduce), (prefers-contrast: more) {
   .staff-app .appbar,.staff-workspaces-dock {

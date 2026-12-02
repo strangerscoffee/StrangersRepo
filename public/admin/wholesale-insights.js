@@ -4,7 +4,7 @@
 // public/shared/wholesale-preparation.js, with colours saved in Admin), always beside its name: the period's biggest
 // movers, the coffee mix by week, and a 12-week line per coffee. Charts are plain HTML/SVG with a table beside them;
 // every value is escaped by the admin `html` template.
-window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, closeSheet, reload, toast }) {
+window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, closeSheet, reload, toast, confirmAction }) {
   const root = "/api/admin/wholesale/insights";
   const $ = (s) => document.querySelector(s);
   const money = (pence) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP", maximumFractionDigits: Math.abs(pence) >= 100000 ? 0 : 2 }).format(pence / 100);
@@ -385,7 +385,13 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     async (action, element) => {
       const err = $("#insMapErr"); err.hidden = true;
       if (action === "remove") {
-        if (!confirm("Remove this file's history from Insights? You can import it again later.")) return;
+        const approved = await confirmAction({
+          title: "Remove this file’s history from Insights?",
+          detail: "You can import the file again later.",
+          accept: "Remove history",
+          opener: element,
+        });
+        if (!approved || !err.isConnected) return;
         try { await api("DELETE", root + "/history/imports/" + element.dataset.id); closeSheet(); toast("Removed"); await refresh(); } catch (error) { err.textContent = error.message; err.hidden = false; }
         return;
       }

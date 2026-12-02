@@ -76,10 +76,11 @@
     const back = button('Back to selection', () => dialog.close());
     const accept = el('button', { type: 'submit', class: 'btn', text: admin ? 'Confirm collection' : 'Send to Admin' });
     const progress = el('p', { class: 'ch-meta', role: 'status', hidden: true });
+    const reviewBody = el('div', { class: 'ch-review-body' }, reviewList,
+      el('label', { class: 'ch-verification' }, verified,
+        el('span', {}, 'I confirm that the driver collected every box in this selection.')));
     const form = el('form', { class: 'ch-form', onsubmit: save },
-      el('div', { class: 'ch-review-body' }, reviewList,
-        el('label', { class: 'ch-verification' }, verified,
-          el('span', {}, 'I confirm that the driver collected every box in this selection.'))),
+      reviewBody,
       el('footer', { class: 'ch-review-footer' },
         note('ch-meta', admin
           ? 'Eligible invoices will be queued after dispatch is recorded.'
@@ -282,6 +283,7 @@
       progress.textContent = '';
       accept.disabled = true;
       dialog.showModal();
+      reviewBody.scrollTop = 0;
       reviewTitle.focus({ preventScroll: true });
     }
 

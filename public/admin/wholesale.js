@@ -1,11 +1,29 @@
 // Native Admin → Wholesale view. Uses the admin shell, escaped templates and shared D1 wholesale APIs.
 window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrders, orderListPath, navigationPath, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange = () => {}, onSectionChange = () => {}, onShippingViewChange = () => {} }) {
   const $ = (selector) => document.querySelector(selector);
+  function orderStatusControl() {
+    const select = $("#wOrderStatus");
+    return select?.getClientRects().length ? select : $(`[data-act="wh-status"][data-id="${status}"]`);
+  }
   const packing = window.SCWholesalePacking, preparation = window.SCWholesalePreparation;
-  const featureOptions = { api, html, raw, svg, put, openSheet, closeSheet, reload, toast };
+  const featureOptions = { api, html, raw, svg, put, openSheet, closeSheet, reload, toast, confirmAction };
   const printUI = install(window.WholesalePrint, featureOptions);
   let invoiceUI, insightsUI, tabsUI, setupChecks;
   let pendingInvoiceQueue = "", pendingRoastPlan = false;
+
+  async function confirmAction({ opener, ...options }) {
+    if (!packing?.confirmAction) {
+      toast("Confirmation couldn’t open. Reload Admin and try again.");
+      return false;
+    }
+    const approved = await packing.confirmAction(options);
+    if (!approved && opener) requestAnimationFrame(() => {
+      if (document.activeElement === document.body && opener.isConnected && !opener.disabled) {
+        opener.focus({ preventScroll: true });
+      }
+    });
+    return approved;
+  }
 
   async function loadFeature(group) {
     const session = packingSession, route = location.hash;
@@ -388,7 +406,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const action = sensitive ? privacyToggle() : section === "orders" ? html`<button class="btn soft w-royal-mail-link" type="button" data-act="wh-tab" data-id="royal-mail">Royal Mail</button>`
       : undefined;
     const activeShippingTab = shippingView === "collection" ? "queue" : shippingView;
-    const shippingNav = section === "royal-mail" ? html`<nav class="w-rm-nav" aria-label="Royal Mail workspace">${Object.entries(shippingViews).map(([id, label]) => html`<button type="button" data-act="wh-royal-mail-view" data-id="${id}" aria-current="${activeShippingTab === id ? "page" : "false"}">${label}</button>`)}</nav>` : "";
+    const shippingNav = section === "royal-mail" ? html`<nav class="w-rm-nav" aria-label="Royal Mail workspace" data-sc-slider="admin-royal-mail-view">${Object.entries(shippingViews).map(([id, label]) => html`<button type="button" data-act="wh-royal-mail-view" data-id="${id}" aria-current="${activeShippingTab === id ? "page" : "false"}">${label}</button>`)}</nav>` : "";
     return html`<div class="w-workspace w-operations${section === "invoices" ? " w-invoicing" : ""}">${head(heading, captions[section], action)}
       <div id="wSectionsHost" class="w-sections-host" hidden></div>
       <div class="w-content${sensitive ? " w-sensitive" : ""}">${shippingNav}${content}</div></div>`;
@@ -447,8 +465,17 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const target = dispatchHost.querySelector(`[data-queue-order="${CSS.escape(id)}"] button`) || dispatchHost.querySelector("button");
     target?.focus({ preventScroll: true });
   }
-  async function finishParcelPreparation(hasDraft = false) {
-    if (hasDraft && !confirm("Discard unsaved order edits and return to the dispatch queue?")) return;
+  async function finishParcelPreparation(hasDraft = false, opener) {
+    if (hasDraft) {
+      const editor = $("#sheet").firstElementChild;
+      const approved = await confirmAction({
+        title: "Discard unsaved order edits?",
+        detail: "You’ll return to the dispatch queue and lose the unsaved changes in this order.",
+        accept: "Discard and return",
+        opener,
+      });
+      if (!approved || !isActive() || !editor?.isConnected) return;
+    }
     closeSheet();
     if (tab !== "royal-mail") await onSectionChange("royal-mail");
     else if (shippingView !== "queue") await onShippingViewChange("queue");
@@ -549,7 +576,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const panel = handover ? window.SCCollectionHandover ? html`<div id="wCollectionHandover"></div>` : unavailable("Daily collection") :
       window.SCDispatchQueue ? html`<div id="wDispatchQueue"></div>` : unavailable("Dispatch queue");
     return html`<div class="w-dispatch-modes">
-      <div class="seg" role="group" id="wDispatchModes" aria-label="Dispatch mode">
+      <div class="seg" role="group" id="wDispatchModes" aria-label="Dispatch mode" data-sc-slider="admin-dispatch-mode">
         <button type="button" data-act="wh-royal-mail-view" data-id="queue" aria-pressed="${String(!handover)}">Single order</button>
         <button type="button" data-act="wh-royal-mail-view" data-id="collection" aria-pressed="${String(handover)}">Daily collection</button>
       </div>
@@ -706,7 +733,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const dispatch = html`<label class="w-dispatch-scope"><span>Dispatch date</span><select id="wDispatchScope" aria-label="Dispatch date">${[["all","All dates"],["today","Today"],["upcoming","Upcoming"]].map(([id,label]) => html`<option value="${id}" ${dispatchScope === id ? raw("selected") : ""}>${label}</option>`)}</select></label>`;
     const tools = html`${queueControls}${data.standingIssues?.length ? html`<div class="w-order-feedback" id="wStandingIssues" role="status"><b>${data.standingIssues[0].count} standing ${data.standingIssues[0].count === 1 ? "delivery needs" : "deliveries need"} review</b><p>The next delivery is paused. Check the business account, saved delivery location and available coffee, size and grind before retrying.</p><div class="toolbar">${data.standingIssues.slice(0, 5).map(issue => html`<button class="btn sm soft" type="button" data-act="wh-standing-review" data-id="${issue.id}">Review ${issue.business || "standing order"}</button>`)}</div></div>` : ""}<div class="w-order-toolbar"><div class="toolbar">${search("Search wholesale orders", "Search orders")}${dispatch}</div>
       <div class="segwrap w-filters"><div class="seg" role="group" aria-label="Order status">${statusChoices.map(value => html`<button type="button" data-act="wh-status" data-id="${value}" aria-pressed="${!orderQueue && status === value}">${statusLabel(value)}${dispatchScope === "all" && countStatus(value) > 0 ? html`<span class="w-status-count">${countStatus(value)}</span>` : ""}</button>`)}</div></div>
-      ${wideOrders.matches ? html`<select class="w-status-select" id="wOrderStatus" aria-label="Order status">${orderQueue ? html`<option value="" selected disabled>Filter by status</option>` : ""}${statusChoices.map(value => html`<option value="${value}" ${!orderQueue && status === value ? raw("selected") : ""}>${statusLabel(value)}</option>`)}</select>` : ""}
+      <select class="w-status-select" id="wOrderStatus" aria-label="Order status">${orderQueue ? html`<option value="" selected disabled>Filter by status</option>` : ""}${statusChoices.map(value => html`<option value="${value}" ${!orderQueue && status === value ? raw("selected") : ""}>${statusLabel(value)}</option>`)}</select>
       ${picking ? html`<div class="w-print-bar w-picking" role="region" aria-label="Choose orders"><span class="w-picked-count" aria-live="polite">${picked.size ? `${picked.size} selected` : "Tap orders to select them"}</span><button class="btn sm soft" type="button" data-act="wh-pick-all">Select all shown</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && picked.size ? "" : raw("disabled")}>Bag totals</button><button class="btn sm" type="button" data-act="wh-print-picked" ${printUI && picked.size ? "" : raw("disabled")}>${svg("doc")}Print selected</button><button class="btn sm soft" type="button" data-act="wh-pick-done">Done</button><div class="w-batch" id="wBatch" role="group" aria-label="Change the selected orders">${batchControls()}</div></div>`
         : html`<div class="w-print-bar">${!printUI ? "" : hasNew || rows.length ? html`<details class="w-print-menu"><summary class="btn sm ${rows.length ? "" : "soft"}">${svg("doc")}Print<span aria-hidden="true">⌄</span></summary><div class="w-print-options"><button class="btn sm soft" type="button" data-act="wh-print-shown" ${canPrintShown ? "" : raw("disabled")}>${rows.length > 200 ? "Print up to 200 selected orders" : "Print shown orders"}</button><button class="btn sm soft" type="button" data-act="wh-print-new" ${hasNew ? "" : raw("disabled")}>Print new orders</button><button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select to print</button></div></details>` : html`<button class="btn sm" type="button" disabled>${svg("doc")}Print<span aria-hidden="true">⌄</span></button>`}<button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && hasPreparation ? "" : raw("disabled")}>Bag totals</button></div>`}</div>`;
     const list = listing("wOrdersTitle", "Order queue", resultCount(rows.length, data.count, "order"), wideOrders.matches ? html`` : tools,
@@ -817,7 +844,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       back: async to => {
         if (!(await ticks.settle(row.id))) return;
         const latest = packingRow(row.id);
-        if (latest && packing.BACK[latest.status] === to && packing.confirmBack(latest, to)) advanceOrder(row.id, true, to);
+        if (!latest || packing.BACK[latest.status] !== to || !(await packing.confirmBack(latest, to))) return;
+        const current = packingRow(row.id);
+        if (isActive() && node.isConnected && current?.version === latest.version && current.status === latest.status) advanceOrder(row.id, true, to);
       },
       refresh: async () => { ticks.forget(row.id); orderErrors.delete(row.id); await reload(); refreshPacking(row.id); }
     });
@@ -1130,7 +1159,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     } finally {
       if (session === packingSession) { quickBusy.delete(id); refreshOrderFeedback(id); if (fromChecklist) refreshPacking(id); }
       if (session === packingSession && restoreFocus && $("#scrim").hidden) {
-        const target = (fromChecklist && document.querySelector(`[data-id="${id}"] [data-pack-line]:enabled, [data-id="${id}"] [data-pack-next]:enabled`)) || document.querySelector(`[data-act="wh-refresh-orders"][data-id="${id}"]`) || document.querySelector(`[data-act="wh-next"][data-id="${id}"]`) || document.querySelector(`[data-act="wh-order"][data-id="${id}"]`) || document.querySelector(`[data-act="wh-status"][data-id="${status}"]`);
+        const target = (fromChecklist && document.querySelector(`[data-id="${id}"] [data-pack-line]:enabled, [data-id="${id}"] [data-pack-next]:enabled`)) || document.querySelector(`[data-act="wh-refresh-orders"][data-id="${id}"]`) || document.querySelector(`[data-act="wh-next"][data-id="${id}"]`) || document.querySelector(`[data-act="wh-order"][data-id="${id}"]`) || orderStatusControl();
         target?.focus({ preventScroll: true });
       }
     }
@@ -1592,7 +1621,10 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       ${field("Tracking link (optional)", html`<input id="wTrackingUrl" type="url" inputmode="url" maxlength="2000" placeholder="https://" autocapitalize="none" spellcheck="false" autocomplete="off" value="${draft?.trackingUrl ?? row.trackingUrl ?? ""}">`)}<p class="hint">Add, edit or clear the link. Customers see it on dispatched delivery orders.</p>
       ${field("Internal note", html`<textarea id="wNote" maxlength="1000">${draft?.note ?? row.note}</textarea>`)}</section>${note}<div class="w-order-danger"><button class="btn bad" type="button" data-sheet="delete-order">Delete order</button></div></div><footer class="w-editor-footer">${buttons("Save order")}</footer></form>`, async (action, element) => {
       const form = element.closest("form");
-      if (action === "parcel-done" && !form.dataset.whBusy) { await finishParcelPreparation(hasOrderEdits(row, draftOf(form, row))); return; }
+      if (action === "parcel-done" && !form.dataset.whBusy) {
+        await finishParcelPreparation(hasOrderEdits(row, draftOf(form, row)), element);
+        return;
+      }
       if (action === "royal-mail") {
         if (form.dataset.whBusy) return;
         const draft = draftOf(form, row);
@@ -1647,7 +1679,13 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         return;
       }
       if (action === "skip-run") {
-        if (!confirm(`Skip this delivery for ${row.business}? Nothing goes out${row.dispatchDate ? ` on ${new Date(row.dispatchDate + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" })}` : ""}, and the next delivery is made with the usual bags.`)) return;
+        const approved = await confirmAction({
+          title: `Skip this delivery for ${row.business}?`,
+          detail: `Nothing goes out${row.dispatchDate ? ` on ${new Date(row.dispatchDate + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" })}` : ""}, and the next delivery is made with the usual bags.`,
+          accept: "Skip this delivery",
+          opener: element,
+        });
+        if (!approved || !form.isConnected || !isActive()) return;
         await saveForm(form, async () => {
           await api("POST", `/api/admin/wholesale/orders/${row.id}/skip`, { ifVersion: row.version });
           await reload(); toast("Delivery skipped. The next one is made.");
@@ -1728,7 +1766,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     $("#sheetTitle").focus({ preventScroll: true }); $("#sheet").scrollTop = 0;
   }
   function focusOrderList(id) {
-    const target = id && document.querySelector(`[data-act="wh-order"][data-id="${id}"]`) || document.querySelector(`[data-act="wh-status"][data-id="${status}"]`) || document.querySelector('[data-act="wh-tab"][data-id="orders"]');
+    const target = id && document.querySelector(`[data-act="wh-order"][data-id="${id}"]`) || orderStatusControl() || document.querySelector('[data-act="wh-tab"][data-id="orders"]');
     target?.focus({ preventScroll: true });
   }
   const locationKeys = ["contact", "phone", "address", "postcode", "deliveryNotes"];

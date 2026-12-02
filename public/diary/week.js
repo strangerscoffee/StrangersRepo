@@ -7,11 +7,12 @@ function renderWeek(){
   // the seven days, each with how complete it was
   const strip=$("#weekDays");strip.replaceChildren();
   for(let i=0;i<7;i++){
-    const date=addDays(wk,i),dd=S.days[date],st=dayStatus(dd,null,date),t=today();
+    const date=addDays(wk,i),day=parse(date),dd=S.days[date],st=dayStatus(dd,null,date),t=today();
     const cls=closure(dd)?"closed":date===t?"today":date>t?"future":dd&&dd.signed&&st.complete?"ok":st.any?"part":isClosed(date)?"closed":"bad";
-    const lbl=parse(date).toLocaleDateString("en-GB",{weekday:"short"});
-    strip.append(el("button",{class:"wday "+cls,type:"button",disabled:date>t,"aria-label":`${nice(date)}: ${cls==="ok"?"signed off":cls==="part"?"partly done":cls==="bad"?"nothing recorded":cls==="closed"?"closed":""}`,onclick:()=>goDay(date)},
-      el("span",{text:lbl.slice(0,1)}),el("b",{text:String(parse(date).getDate())}),el("span",{class:"d"})));
+    const lbl=day.toLocaleDateString("en-GB",{weekday:"short"});
+    const status={ok:"signed off",part:"partly done",bad:"nothing recorded",closed:"closed",today:"today",future:"upcoming"}[cls];
+    strip.append(el("button",{class:"wday "+cls,type:"button",disabled:date>t,"aria-label":`${nice(date)}: ${status}`,"aria-current":date===t?"date":null,onclick:()=>goDay(date)},
+      el("span",{text:lbl}),el("b",{text:String(day.getDate())}),el("span",{class:"d"})));
   }
   const n=list.filter(c=>items[c.id]).length,all=n===list.length; // no end-of-week checks set up: the week can still be signed off
   checklist($("#wkList"),list,items,"wk",(cid,v)=>patchWeek(wk,{items:{[cid]:v},...stamp()}));roundChecks($("#wkList"));

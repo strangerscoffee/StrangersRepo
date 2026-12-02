@@ -1,13 +1,18 @@
 /* Day view timeline */
-.timeline{gap:10px!important;overflow:hidden}
-.tl-axis{position:relative;height:18px;margin-left:84px;font-size:12px;color:var(--muted)}
+.timeline{--timeline-label:clamp(84px,15vw,148px);gap:8px!important;overflow:hidden}
+.tl-axis{position:relative;height:18px;margin-left:calc(var(--timeline-label) + 8px);font-size:12px;color:var(--muted)}
 .tl-axis span{position:absolute;transform:translateX(-50%);white-space:nowrap}
-.tl-row{display:grid;grid-template-columns:76px 1fr;gap:8px;align-items:center;min-height:44px}
-.tl-who{display:grid;min-width:0}
-.tl-name{font-weight:650;font-size:15px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.tl-time{font-size:11px;line-height:1.2;color:var(--muted);font-variant-numeric:tabular-nums}
-.tl-track{position:relative;height:44px;background:repeating-linear-gradient(90deg,transparent 0 calc(100%/12 - 1px),var(--line) calc(100%/12 - 1px) calc(100%/12))}
-.tl-add{display:block;width:100%;border:1.5px dashed var(--line);border-radius:12px;background:none;cursor:copy}
+.tl-row{display:grid;grid-template-columns:var(--timeline-label) minmax(0,1fr);gap:8px;align-items:center;min-height:44px}
+.tl-who{display:grid;gap:2px;min-width:0;padding-block:4px}
+.tl-name{font-weight:650;font-size:14px;line-height:1.2;overflow-wrap:anywhere}
+.tl-time,.tl-status{font-size:12px;line-height:1.2;color:var(--muted)}
+.tl-time{font-variant-numeric:tabular-nums}
+.tl-status{font-weight:650}
+.tl-track{position:relative;height:44px;border-radius:var(--workspace-radius-control,12px);background:repeating-linear-gradient(90deg,transparent 0 calc(var(--timeline-hour) - 1px),var(--line) calc(var(--timeline-hour) - 1px) var(--timeline-hour))}
+.tl-add{justify-self:start;margin-block:4px;min-height:44px}
+.tl-add svg{width:16px;height:16px}
+.day-closed h2,.day-closed p{margin:0}
+.day-closed .btn{justify-self:start}
 .tl-hit{position:absolute;inset:0;border:0;border-radius:10px;padding:0;background:none;cursor:pointer}
 .tl-hit:hover{background:var(--sunk)}
 .tl-bar{position:absolute;top:2px;bottom:2px;display:flex;align-items:center;padding:0 8px;border-radius:10px;border:0;font:inherit;font-size:13px;font-weight:650;
@@ -23,9 +28,10 @@
 .tl-plan{position:absolute;top:2px;bottom:2px;border:1.5px dashed var(--muted);border-radius:10px;box-sizing:border-box;opacity:.7}
 .tl-bar.ghost{background:repeating-linear-gradient(135deg,var(--bad-bg) 0 6px,transparent 6px 12px);border:1.5px dashed var(--bad);color:var(--bad);cursor:default;opacity:.9}
 .tl-bars{position:relative;height:64px}
-.tl-h{position:absolute;bottom:0;background:color-mix(in srgb,var(--accent) 35%,transparent);border-right:2px solid var(--surface);box-sizing:border-box;display:flex;justify-content:center}
+.tl-h{position:absolute;bottom:0;background:color-mix(in srgb,var(--accent) 35%,transparent);border-right:2px solid var(--surface);border-radius:4px 4px 0 0;box-sizing:border-box;display:flex;justify-content:center}
 .tl-h.low{background:color-mix(in srgb,var(--bad) 55%,transparent)}
 .tl-h i{font-style:normal;font-size:11px;font-weight:700;color:var(--fg);margin-top:2px}
+.tl-h.short-bar i{position:absolute;bottom:100%;padding-bottom:3px;margin:0;line-height:1.1}
 .alert.rp.error{background:color-mix(in srgb,var(--bad-bg) 85%,var(--glass))}
 .alert.rp.error .ic{color:var(--bad)}
 /* Amending a shift on the day: start and finish sliders per person */

@@ -91,6 +91,18 @@ test("Admin: dispatch day, standing order, edit bags, dispatch makes the next ru
   const details = p.locator("#sheet .w-order-sheet");
   await details.waitFor();
   assert.equal((await details.locator("#wStatus option").allTextContents()).includes("Dispatched"), false);
+  const note = details.locator("#wNote");
+  const originalNote = await note.inputValue();
+  await note.fill("Draft note while checking the delivery");
+  const skip = details.getByRole("button", { name: "Skip this delivery" });
+  await skip.press("Enter");
+  const confirmation = p.getByRole("dialog", { name: /Skip this delivery for/ });
+  await confirmation.waitFor();
+  await p.keyboard.press("Escape");
+  await confirmation.waitFor({ state: "hidden" });
+  await p.waitForFunction(() => document.activeElement.matches('[data-sheet="skip-run"]'));
+  assert.equal(await note.inputValue(), "Draft note while checking the delivery");
+  await note.fill(originalNote);
   await details.getByRole("button", { name: "Open packing list" }).click();
   const packing = p.locator("#wPackSheet");
   await packing.getByRole("button", { name: "Start preparing" }).click();

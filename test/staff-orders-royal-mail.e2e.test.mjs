@@ -414,15 +414,16 @@ for (const [device, options] of [["desktop", desktop], ["phone", phone]]) {
     const detail=page.locator(device==="phone"?"#orderDetail":"#packingDesk");
     await detail.getByRole("button",{name:"View tracking"}).waitFor();
     const finish=detail.getByRole("button",{name:"Done",exact:true});
+    const discard=page.getByRole("dialog",{name:"Discard unsaved order changes?"});
     if(device==="phone"){
       await page.locator("#editNote").fill("Unsaved packing note");
-      page.once("dialog",dialog=>dialog.dismiss());
       await finish.click();
+      await discard.getByRole("button",{name:"Cancel",exact:true}).click();
       assert.equal(await page.locator("#editNote").inputValue(),"Unsaved packing note");
       assert.ok(await page.locator("#orderDialog").evaluate(dialog=>dialog.open));
-      page.once("dialog",dialog=>dialog.accept());
     }
     await finish.focus();await page.keyboard.press("Enter");
+    if(device==="phone")await discard.getByRole("button",{name:"Discard changes",exact:true}).click();
     await queue.getByRole("button",{name:"Review next parcel"}).waitFor();
     assert.equal(await page.locator("dialog[open]").count(),0);
     assert.equal(await page.locator(":focus").innerText(),"Dispatch queue");
@@ -733,12 +734,13 @@ for (const [description,device] of [["phone order",phone],["desktop inspector",d
       await page.locator("#wNote").fill("Bring tasting cards");
       await journey.getByRole("button",{name:"View tracking"}).click();
       const shipping = page.locator("#wRoyalMailForm");
-      page.once("dialog",dialog => dialog.dismiss());
+      const discard = page.getByRole("dialog",{name:"Discard unsaved order edits?"});
       await shipping.getByRole("button",{name:"Done",exact:true}).click();
+      await discard.getByRole("button",{name:"Cancel",exact:true}).click();
       await shipping.getByRole("button",{name:"Back to order",exact:true}).click();
       assert.equal(await page.locator("#wNote").inputValue(),"Bring tasting cards");
-      page.once("dialog",dialog => dialog.dismiss());
       await done.click();
+      await discard.getByRole("button",{name:"Cancel",exact:true}).click();
       assert.equal(await page.locator("#wNote").inputValue(),"Bring tasting cards");
       await page.locator("#wNote").fill("");
     }

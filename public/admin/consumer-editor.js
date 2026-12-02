@@ -411,11 +411,18 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
       if (!response.ok) throw new Error('The storefront preview could not open.');
       const canvasMarkup = await response.text();
       if (!active || token !== previewGeneration) return;
-      frame = element('iframe', { title: 'Editable storefront preview · ' + pages()[scope].label, sandbox: 'allow-same-origin', tabindex:'-1', 'aria-describedby':'ce-canvas-hint', referrerpolicy: 'no-referrer' });
-      frame.addEventListener('load', () => {
-        if (!active || token !== previewGeneration) return;
+      const preview = element('iframe', { title: 'Editable storefront preview · ' + pages()[scope].label, sandbox: 'allow-same-origin', tabindex:'-1', 'aria-describedby':'ce-canvas-hint', referrerpolicy: 'no-referrer' });
+      frame = preview;
+      function openPreview() {
+        if (!active || token !== previewGeneration) {
+          preview.removeEventListener('load', openPreview);
+          return;
+        }
+        const doc = preview.contentDocument;
+        // The browser can load its initial empty document before the srcdoc.
+        if (doc?.URL === 'about:blank') return;
+        preview.removeEventListener('load', openPreview);
         try {
-          const doc = frame.contentDocument;
           if (!doc || !doc.querySelector('main')) throw new Error('The storefront returned an incomplete preview.');
           canvas = mountEditorCanvas(doc, { scope, document: draft, onSelect: pickOnCanvas });
           previewReady = true;
@@ -425,9 +432,10 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
           fitPreview();
           canvas.select(pick);
         } catch { showFrameError(); }
-      }, { once: true });
-      frame.srcdoc = canvasMarkup;
-      stage.append(frame);
+      }
+      preview.addEventListener('load', openPreview);
+      preview.srcdoc = canvasMarkup;
+      stage.append(preview);
     } catch { if (active && token === previewGeneration && !request.signal.aborted) showFrameError(); }
   }
   function showFrameError() {

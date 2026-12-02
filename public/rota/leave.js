@@ -124,7 +124,7 @@ export default function createLeaveUI(c) {
         const nav = periodNav('month', fmt(month, { month: 'long', year: 'numeric' }),
             () => { earlier = false; changeMonth(-1); }, () => { earlier = false; changeMonth(1); },
             !thisMonth || earlier ? () => { earlier = false; R.leaveMonth = today.slice(0, 7) + '-01'; render(); } : null, 'Today');
-        const switcher = el('div', { class: 'seg leave-views', role: 'group', 'aria-label': 'How to show leave' }, ...VIEWS.map(([v, t]) => el('button', { type: 'button', 'aria-pressed': String(v === mode), text: t, 'data-rota-focus': 'leave-view:' + v, onclick: () => setView(v) })));
+        const switcher = el('div', { class: 'seg leave-views', role: 'group', 'aria-label': 'How to show leave', 'data-sc-slider': 'rota-leave-view' }, ...VIEWS.map(([v, t]) => el('button', { type: 'button', 'aria-pressed': String(v === mode), text: t, 'data-rota-focus': 'leave-view:' + v, onclick: () => setView(v) })));
         const heading = el('div', { class: 'leave-calendar-head' }, el('h2', { text: "Who's off" }), nav);
         if (mode === 'month')
             return monthGrid(data, heading, switcher);

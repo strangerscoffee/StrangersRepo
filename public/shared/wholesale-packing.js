@@ -203,13 +203,52 @@
         el("button", { type: "button", class: "btn soft sm", onclick: refresh }, "Reload order")) : null);
   }
 
+  let confirmation;
+  function dismissConfirmation() {
+    if (confirmation?.open) confirmation.close();
+  }
+
+  function confirmAction({ title, detail, accept }) {
+    if (confirmation?.open) return Promise.resolve(false);
+    const cancel = el("button", { type: "submit", value: "cancel", class: "btn soft", autofocus: true }, "Cancel");
+    const approve = el("button", { type: "submit", value: "approve", class: "btn" }, accept);
+    const dialog = el("dialog", { class: "wp-confirm", "aria-labelledby": "wpConfirmTitle", "aria-describedby": "wpConfirmDetail" },
+      el("form", { method: "dialog" },
+        el("h2", { id: "wpConfirmTitle" }, title),
+        el("p", { id: "wpConfirmDetail" }, detail),
+        el("div", { class: "wp-confirm-actions" }, cancel, approve)));
+    confirmation = dialog;
+    document.body.append(dialog);
+    dialog.addEventListener("keydown", event => {
+      if (event.key !== "Tab" || event.target !== (event.shiftKey ? cancel : approve)) return;
+      event.preventDefault();
+      (event.shiftKey ? approve : cancel).focus();
+    });
+    return new Promise(resolve => {
+      dialog.addEventListener("close", () => {
+        dialog.remove();
+        if (confirmation === dialog) confirmation = null;
+        resolve(dialog.returnValue === "approve");
+      }, { once: true });
+      dialog.showModal();
+    });
+  }
+
   /** Asks before moving an order back a stage, saying what happens. */
-  function confirmBack(order, to) {
+  async function confirmBack(order, to) {
     const name = order.business || "this order";
-    if (to === "New") return !(order.packedLines || []).length || confirm(`Move ${name} back to Received? The ${order.packedLines.length === 1 ? "tick" : "ticks"} on its coffees will be cleared.`);
-    if (to === "Ready" && order.status === "Dispatched") return confirm(`Move ${name} back to Ready? The customer has already been emailed that it's ${order.delivery === "Delivery" ? "shipped" : "collected"}, and any invoice already made stays as it is.`);
+    if (to === "New" && order.packedLines?.length) return confirmAction({
+      title: `Move ${name} back to Received?`,
+      detail: `The ${order.packedLines.length === 1 ? "tick" : "ticks"} on its coffees will be cleared.`,
+      accept: "Move to Received",
+    });
+    if (to === "Ready" && order.status === "Dispatched") return confirmAction({
+      title: `Move ${name} back to Ready?`,
+      detail: `The customer has already been emailed that it's ${order.delivery === "Delivery" ? "shipped" : "collected"}, and any invoice already made stays as it is.`,
+      accept: "Move to Ready",
+    });
     return true;
   }
 
-  window.SCWholesalePacking = Object.freeze({ totals, summaryBody, sheet, print, printOrders, stageTrack, deliveryTrack, checklist, packQueue, confirmBack, BACK });
+  window.SCWholesalePacking = Object.freeze({ totals, summaryBody, sheet, print, printOrders, stageTrack, deliveryTrack, checklist, packQueue, confirmAction, dismissConfirmation, confirmBack, BACK });
 })();

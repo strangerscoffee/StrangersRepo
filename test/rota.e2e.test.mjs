@@ -330,6 +330,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
       await a.page.locator("#c_ownerUserId").selectOption(id);
       await a.page.locator("#cForm").getByRole("button", { name: "Save contact", exact: true }).click();
       await a.page.locator("#cList .xrow", { hasText: `Your ${label} emergency contact` }).waitFor();
+      await m.page.bringToFront();
       await m.page.goto(srv.base + "/#contacts");
       const contact = m.page.locator("#cList .xrow", { hasText: `Your ${label} emergency contact` });
       await contact.locator(".xmain").click();
@@ -372,7 +373,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
 }
 
 for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad", { width: 1180, height: 820 }]]) for (const scheme of ["light", "dark"]) {
-  test(`Hours by month for payroll on a ${label} (${scheme})`, async () => {
+  test(`Hours by month for payroll on a ${label} (${scheme})`, async (t) => {
     const today = londonToday();
     const month = today.slice(0, 7);
     await call("PUT", "/api/rota/people/" + ALEX_ID, { contractHours: 30 });
@@ -383,6 +384,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     srv.sql(`INSERT OR IGNORE INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind,from_time,to_time) VALUES
       ('e2e-sick-a','${ALEX_ID}','${sickA}','${sickA}','','approved',${Date.now()},'sick',NULL,NULL),
       ('e2e-sick-b','${ALEX_ID}','${sickB}','${sickB}','','approved',${Date.now()},'sick','12:00','17:00')`);
+    t.after(() => srv.sql("DELETE FROM rota_time_off WHERE id IN ('e2e-sick-a', 'e2e-sick-b')"));
     const m = await pageFor(viewport);
     await m.page.emulateMedia({ colorScheme: scheme });
     await m.page.goto(srv.base + "/rota/#hours");

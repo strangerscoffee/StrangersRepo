@@ -92,12 +92,13 @@ for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], 
         assert.equal(await settings.getAttribute("open"), null, "settings close when an action opens");
         assert.equal(await trigger.evaluate(node => node === document.activeElement), true, "closing the sheet returns focus to Order settings");
       }
-      if (viewport.width >= 1560) {
-        const toolbar = p.locator(".w-order-controls");
-        assert.ok(await toolbar.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "the wide filter toolbar fits");
-        const status = p.locator("#wOrderStatus");
+      if (viewport.width <= 600 || viewport.width >= 1560) {
+        const toolbar = p.locator(viewport.width <= 600 ? ".w-orders-panel .w-order-toolbar" : ".w-order-controls");
+        assert.ok(await toolbar.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "the filter toolbar fits");
+        const status = p.getByRole("combobox", {name:"Order status",exact:true});
         await status.selectOption("Cancelled");
         await p.getByRole("heading", { name: "No matching orders" }).waitFor();
+        await p.waitForFunction(() => document.activeElement.id === "wOrderStatus");
         await status.selectOption("all");
       } else {
         const lastFilter = p.locator('[data-act="wh-status"]').last(), lastStatus = await lastFilter.getAttribute('data-id'); await lastFilter.scrollIntoViewIfNeeded(); await lastFilter.click();
