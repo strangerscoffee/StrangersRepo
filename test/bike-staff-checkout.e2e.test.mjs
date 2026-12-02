@@ -106,6 +106,8 @@ for(const [screen,width,height] of [["phone",390,844],["desktop",1440,900]]) {
       await openWholesaleOrders(trade);
       const history = trade.locator(`[data-history-order="${order.id}"]`);
       await history.getByText("Handed to the local bike courier.").waitFor();
+      await history.locator("summary").click();
+      await history.locator(".history-lines").getByText("Local bike delivery",{exact:true}).waitFor();
       assert.equal(await history.getByRole("link",{name:/track delivery/i}).count(),0);
 
       await page.locator("#newOrder").click();
