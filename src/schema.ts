@@ -870,6 +870,13 @@ const MIGRATIONS: Migration[] = [
   { id: 77, name: "Unified CRM projections, segments and drafts", run: async env => {
     await env.DB.batch(CRM_SCHEMA.map(statement => env.DB.prepare(statement)));
   } },
+  { id: 78, name: "Admin CRM feature controls, contact holds and delivery ledger", run: async env => {
+    const [{CRM_FEATURE_SCHEMA},{CRM_FOLLOWUP_SCHEMA},{CRM_DELIVERY_SCHEMA},{CRM_TRIGGER_SCHEMA},{CRM_CAMPAIGN_SCHEMA}] = await Promise.all([
+      import("./crmFeatures"),import("./crmFollowups"),import("./crmDeliveryModel"),import("./crmTriggers"),import("./crmCampaigns"),
+    ]);
+    const statements=[...CRM_FEATURE_SCHEMA,...CRM_FOLLOWUP_SCHEMA,...CRM_DELIVERY_SCHEMA,...CRM_TRIGGER_SCHEMA,...CRM_CAMPAIGN_SCHEMA];
+    await env.DB.batch(statements.map(sql=>env.DB.prepare(sql)));
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

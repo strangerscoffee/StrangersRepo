@@ -13,7 +13,7 @@ const plain = value => ({ type: "text", value });
 
 // All three production hostnames are dispatched inside one temporary Worker, so
 // they share the editor binding. No request reaches the deployed sites.
-export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT + "/public" } = {}) {
+export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT + "/public", bindings = {} } = {}) {
   const { outputFiles: [bundle] } = await build({
     absWorkingDir: ROOT, entryPoints: ["src/index.ts"], bundle: true, write: false,
     format: "esm", platform: "browser", target: "es2022", external: ["cloudflare:*"],
@@ -36,7 +36,7 @@ export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT 
           CONSUMER_EDITOR: { type: "durable-object", worker: name, exportName: "ConsumerEditorStore" },
           ADMIN_HOST: plain(new URL(admin).host), PREVIEW_HOST: plain(new URL(wholesale).host),
           LEGACY_PREVIEW_HOST: plain(new URL(retail).host), COOKIE_DOMAIN: plain(new URL(diary).host),
-          SETUP_CODE: plain(SETUP_CODE),
+          SETUP_CODE: plain(SETUP_CODE), ...bindings,
         },
       },
       // Stub optional account and stock reads. Catch any attempt to place an

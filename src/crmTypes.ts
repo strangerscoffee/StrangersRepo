@@ -10,6 +10,11 @@ export interface CrmOrder {
   test: boolean;
   payment: CrmPayment;
   netPaidPence: number | null;
+  // Optional facts supplied by the trusted live shop. Older feeds omit them.
+  carrierAcceptedAt?: number;
+  deliveredAt?: number;
+  netCoffeePence?: number;
+  coffee?: { name: string; grams: 250 | 500 | 1000; grind: string; availableForReorder: boolean };
 }
 
 export interface CrmSourceProfile {

@@ -103,7 +103,9 @@ export default {
     // An opened live connection (101) goes back as it is: its WebSocket can't be copied into a new response.
     if (res.status === 101) return res;
     const brandedBrewGuide = url.origin === BRANDED_RETAIL_ORIGIN && url.pathname === "/brewguides/";
-    return withSecurityHeaders(res, local, brandedBrewGuide);
+    const crmEmailImage = res.ok && /^image\/(?:jpeg|png)(?:;|$)/.test(res.headers.get("content-type") || "") &&
+      appForHost(url.hostname, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST) === "admin" && CRM_EMAIL_IMAGE.test(url.pathname);
+    return withSecurityHeaders(res, local, brandedBrewGuide, crmEmailImage);
   },
 
   queue: deliverIntegrationBatch,
@@ -116,18 +118,30 @@ export default {
         .catch(() => console.error("Scheduled Royal Mail public tracking check failed")));
     }
     if (event.cron === "*/15 * * * *") {
-      if (env.CRM_SYNC_ENABLED !== "0") {
-        ctx.waitUntil(ensureSchema(env).then(async () => {
-          const { syncCrm } = await import("./crmSync");
-          await syncCrm(env, { maxPages: 3, onlyStarted: env.CRM_SYNC_ENABLED !== "1" });
-        }).catch(() => console.error("Scheduled CRM refresh did not complete")));
-      }
+      ctx.waitUntil(ensureSchema(env).then(async () => {
+        const {crmFeaturesEnabled}=await import("./crmFeatures");
+        if (!await crmFeaturesEnabled(env,"workspace")) return;
+        if (env.CRM_SYNC_ENABLED !== "0" && await crmFeaturesEnabled(env,"sync.schedule")) {
+          const {syncCrm}=await import("./crmSync");
+          await syncCrm(env,{maxPages:3,scheduled:true});
+        }
+        if (await crmFeaturesEnabled(env,"automations")) {
+          const {runCrmTriggers}=await import("./crmTriggers");
+          await runCrmTriggers(env);
+        }
+      }).catch(() => console.error("Scheduled CRM refresh did not complete")));
       ctx.waitUntil(ensureSchema(env).then(() => refreshInsights(env)).catch(error => {
         console.error("Insights snapshot refresh failed", error);
       }));
       return;
     }
     if(event.cron === "*/5 * * * *"){
+      ctx.waitUntil(ensureSchema(env).then(async () => {
+        const {crmFeaturesEnabled}=await import("./crmFeatures");
+        if (!await crmFeaturesEnabled(env,"delivery")) return;
+        const {runCrmDelivery}=await import("./crmDelivery");
+        await runCrmDelivery(env);
+      }).catch(()=>console.error("CRM message delivery check did not complete")));
       ctx.waitUntil(ensureSchema(env).then(async()=>{
         // Each job is tried again once if the database dropped out for a moment (it runs again in five minutes anyway);
         // a failure that's left is recorded with what went wrong, so it can be fixed.
@@ -235,6 +249,7 @@ const adminPage = (req: Request, env: Env, url: URL) => env.ASSETS.fetch(pageReq
 const wholesalePage = (req: Request, env: Env, url: URL) => env.ASSETS.fetch(pageRequest(req,new URL("/wholesale/", url))).then(noStore).then((r) => withFingerprints(r, env, url));
 const ADMIN_PAGES = new Set(["/admin", "/admin/", "/admin.html", "/admin/index.html"]);
 const WHOLESALE_PAGES = new Set(["/wholesale", "/wholesale/", "/wholesale/index.html"]);
+const CRM_EMAIL_IMAGE = /^\/admin\/crm-media\/(?:(?:brazil-fazenda-bom-jesus-natural-3|house-blend|roastery|brew-v60)\.jpg|mark\.png)$/;
 const OLD_WHOLESALE_DASHBOARD = new Set(["/wholesale/dashboard", "/wholesale/dashboard/", "/wholesale/dashboard/index.html"]);
 async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): Promise<Response> {
   const isGet = req.method === "GET" || req.method === "HEAD";
@@ -261,6 +276,14 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     req = new Request(target, req); url = target;
   }
   const p = url.pathname;
+  if (app === "admin" && isGet && CRM_EMAIL_IMAGE.test(p)) {
+    return staticFile(req,env,p);
+  }
+  if (app === "admin" && p === "/crm/unsubscribe") {
+    await ensureSchema(env);
+    const {handleCrmUnsubscribe}=await import("./crmDelivery");
+    return handleCrmUnsubscribe(req,env);
+  }
   const passkeyRoute = p === "/api/auth/passkeys" || p.startsWith("/api/auth/passkeys/");
   const passkeyLogin = p === "/api/auth/passkeys/login/options" || p === "/api/auth/passkeys/login/verify";
   const staffPasskeys = (passkeyRoute || p === "/api/auth/me") && app === "diary" && passkeysAvailable(url, env);
@@ -584,7 +607,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   return staticFile(req, env, p);
 }
 
-function withSecurityHeaders(res: Response, local: boolean, brandedBrewGuide: boolean): Response {
+function withSecurityHeaders(res: Response, local: boolean, brandedBrewGuide: boolean, crmEmailImage: boolean): Response {
   const out = new Response(res.body, res);
   const h = out.headers;
   // The server's time: pages run on it, not the device's clock (public/shared/core.js). Only on responses the
@@ -594,7 +617,7 @@ function withSecurityHeaders(res: Response, local: boolean, brandedBrewGuide: bo
   h.set("x-robots-tag", "noindex, nofollow");
   h.set("x-content-type-options", "nosniff");
   if (h.get("referrer-policy") !== "no-referrer") h.set("referrer-policy", "same-origin");
-  h.set("cross-origin-resource-policy", "same-origin");
+  h.set("cross-origin-resource-policy", crmEmailImage ? "cross-origin" : "same-origin");
   // Only the site's own scripts run (no inline or third-party scripts), it only talks to itself, and it can't be framed.
   // Defence in depth: even if text someone typed into a record were ever shown as HTML, it couldn't run as script.
   h.set("content-security-policy", [

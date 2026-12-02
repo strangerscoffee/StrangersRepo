@@ -1,12 +1,16 @@
+import { handleCrmCampaign } from "./crmCampaigns";
+import { builtInSegments, sourceNames, segmentFilter, findSegment, onePaidOrderSQL, type Segment, type SegmentRule } from "./crmSegments";
+import { crmView } from "./crmScope";
+import { crmDisabled, crmFeatureSQL, crmFeaturesEnabled, getCrmFeatures, requireCrmFeatures, updateCrmFeature } from "./crmFeatures";
+import { crmChannels, crmOccasions, crmExampleContext, crmDraftSuggestion, renderCrmMessage } from "./crmMessages";
+import { handleCrmFollowups, listCrmFollowups, paidCohort } from "./crmFollowups";
+import { handleCrmDelivery } from "./crmDelivery";
 import { crmInsights } from "./crmInsights";
 import { crmExternalId } from "./crmRetail";
 import { crmSources, syncCrm } from "./crmSync";
 import type { CrmMode, CrmOrder, CrmSource } from "./crmTypes";
 import { ApiError, invalid, json, readJson, type Env } from "./http";
 
-type SegmentSource = "all" | CrmSource;
-type SegmentRule = "customers" | "never_ordered" | "recent" | "lapsed" | "outstanding";
-type Segment = { id: string; name: string; source: SegmentSource; rule: SegmentRule; system: boolean };
 type Actor = { id: string; name: string };
 type DbProfile = {
   source: CrmSource; mode: CrmMode; external_id: string; name: string; sort_name: string; email: string | null;
@@ -16,21 +20,8 @@ type DbProfile = {
 
 const DAY = 86_400_000;
 const directoryPageSize = 30;
-function crmView(env: Env) {
-  const mode = env.CRM_CONSUMER_LIVE === "1" ? "" : " AND (s.id <> 'consumer' OR s.mode='preview')";
-  return `FROM crm_sources s JOIN crm_profiles p ON p.source=s.id AND p.generation=s.active_generation${mode}`;
-}
 const columns = `p.source,s.mode,p.external_id,p.name,p.sort_name,p.email,p.status,
   p.order_count,p.last_order_at,p.net_paid_pence,p.outstanding_pence`;
-const sourceNames = new Set(["all", "consumer", "wholesale"]);
-const builtInSegments: Segment[] = [
-  { id: "all-customers", name: "All customers", source: "all", rule: "customers", system: true },
-  { id: "first-order", name: "Yet to order", source: "all", rule: "never_ordered", system: true },
-  { id: "recent-buyers", name: "Recent order activity", source: "all", rule: "recent", system: true },
-  { id: "lapsed-buyers", name: "Due for a follow-up", source: "all", rule: "lapsed", system: true },
-  { id: "outstanding-balance", name: "Outstanding balance", source: "wholesale", rule: "outstanding", system: true },
-];
-
 const missing = () => new ApiError(404, "not_found", "This CRM record could not be found.");
 const customerId = (row: DbProfile) => row.source + ":" + row.external_id;
 const customerSummary = (row: DbProfile) => ({
@@ -95,53 +86,41 @@ async function customerDetail(env: Env, id: string) {
     WHERE p.source=? AND p.external_id=?`).bind(source, externalId).first<DbProfile>();
   if (!row) throw missing();
   const orders: CrmOrder[] = JSON.parse(row.orders_json);
-  return { customer: { ...customerSummary(row), orders, insights: crmInsights(row.source, row.mode, orders),
-    permissions: { marketing: "unverified" } } };
+  const [insights, recordedPermission] = await Promise.all([
+    crmFeaturesEnabled(env,"insights").then(on => on ? crmInsights(row.source,row.mode,orders) : null),
+    row.mode === "live" ? env.DB.prepare(`SELECT 1 FROM crm_delivery_consent c JOIN crm_delivery_contacts d
+      USING (source,external_id,channel,destination_hash) LEFT JOIN crm_delivery_optouts u USING (channel,destination_hash)
+      WHERE c.source=? AND c.external_id=? AND c.granted=1 AND u.destination_hash IS NULL
+      AND (d.channel<>'email' OR d.destination=lower(trim(?))) AND ${crmFeatureSQL("messages")}
+      AND EXISTS(SELECT 1 FROM crm_features WHERE id='channel.'||c.channel AND enabled=1)
+      AND EXISTS(SELECT 1 FROM crm_features WHERE id='occasion.'||c.occasion AND enabled=1) LIMIT 1`)
+      .bind(row.source,row.external_id,row.email).first() : null,
+  ]);
+  return { customer: { ...customerSummary(row), orders, insights, permissions: { marketing: recordedPermission ? "scoped" : "unverified" } } };
 }
 
 async function overview(env: Env) {
   const now = Date.now();
-  const [sources, recent, followUps] = await Promise.all([
+  const [sources, recent, followUps, cohort] = await Promise.all([
     crmSources(env),
-    env.DB.prepare(`SELECT COUNT(*) AS count ${crmView(env)} WHERE s.mode='live' AND p.last_order_at>=?`)
-      .bind(now - 30 * DAY).first<{ count: number }>(),
-    env.DB.prepare(`SELECT ${columns},
-      CASE WHEN p.outstanding_pence > 0 THEN 'Outstanding invoice balance' ELSE 'No order in the last 60 days' END AS reason
-      ${crmView(env)} WHERE s.mode='live' AND p.status IN ('Active','active') AND
-        (p.outstanding_pence>0 OR p.last_order_at<?) ORDER BY p.outstanding_pence>0 DESC,p.last_order_at ASC,p.external_id LIMIT 8`)
-      .bind(now - 60 * DAY).all<DbProfile & { reason: string }>(),
+    env.DB.prepare(`SELECT COUNT(*) AS count ${crmView(env)} WHERE s.mode='live' AND p.last_order_at>=?`).bind(now-30*DAY).first<{count:number}>(),
+    crmFeaturesEnabled(env,"followups").then(on=>on ? listCrmFollowups(env) : []),
+    crmFeaturesEnabled(env,"insights","sources.consumer").then(on=>on ? paidCohort(env) : null),
   ]);
-  return {
-    sources, totalProfiles: sources.reduce((sum, source) => sum + source.count, 0),
-    recentAccounts: recent?.count ?? 0,
-    followUps: followUps.results.map(row => ({
-      id: customerId(row), source: row.source, name: row.name, reason: row.reason, lastOrderAt: row.last_order_at,
-    })),
-  };
-}
-
-function segmentFilter(segment: Segment, now: number): [string, Array<string | number>] {
-  const conditions: string[] = [];
-  const values: Array<string | number> = [];
-  if (segment.source !== "all") { conditions.push("p.source=?"); values.push(segment.source); }
-  switch (segment.rule) {
-    case "never_ordered": conditions.push("p.order_count=0"); break;
-    case "recent": conditions.push("p.last_order_at>=?"); values.push(now - 30 * DAY); break;
-    case "lapsed": conditions.push("p.last_order_at<?"); values.push(now - 60 * DAY); break;
-    case "outstanding": conditions.push("p.outstanding_pence>0"); break;
-  }
-  return [conditions.length ? " WHERE " + conditions.join(" AND ") : "", values];
+  return { sources, totalProfiles:sources.reduce((n,s)=>n+s.count,0), recentAccounts:recent?.count ?? 0, cohort,
+    followUps:followUps.filter(row=>row.status==="ready").slice(0,8) };
 }
 
 async function listSegments(env: Env) {
   const { results } = await env.DB.prepare("SELECT id,name,source,rule FROM crm_segments ORDER BY created_at DESC,id LIMIT 100")
     .all<Omit<Segment, "system">>();
   const segments = [...builtInSegments, ...results.map(row => ({ ...row, system: false }))];
-  // Only two source rows and five supported conditions. Aggregate each combination once.
+  // Count each rule once per source, even when many saved audiences reuse it.
   const now = Date.now();
   const counts = await env.DB.prepare(`SELECT p.source,COUNT(*) AS customers,
     SUM(p.order_count=0) AS never_ordered, SUM(COALESCE(p.last_order_at>=?,0)) AS recent,
-    SUM(COALESCE(p.last_order_at<?,0)) AS lapsed, SUM(COALESCE(p.outstanding_pence>0,0)) AS outstanding
+    SUM(COALESCE(p.last_order_at<?,0)) AS lapsed, SUM(COALESCE(p.outstanding_pence>0,0)) AS outstanding,
+    SUM(${onePaidOrderSQL}) AS single_paid
     ${crmView(env)} GROUP BY p.source`).bind(now - 30 * DAY, now - 60 * DAY).all<{ source: CrmSource } & Record<SegmentRule, number>>();
   return { segments: segments.map(segment => ({
     ...segment, count: counts.results.reduce((sum, row) => sum + (segment.source === "all" || row.source === segment.source ? row[segment.rule] : 0), 0),
@@ -175,10 +154,11 @@ async function createSegment(req: Request, env: Env, actor: Actor) {
     throw invalid("Choose a source and a supported segment rule.");
   }
   if (body.rule === "outstanding" && body.source === "consumer") throw invalid("Outstanding balances are available for wholesale accounts.");
+  if (body.rule === "single_paid" && body.source === "wholesale") throw invalid("The first paid order audience is for consumer accounts.");
   const id = crypto.randomUUID();
   const [insert] = await env.DB.batch([
     env.DB.prepare(`INSERT INTO crm_segments (id,name,source,rule,created_at,created_by)
-      SELECT ?,?,?,?,?,? WHERE (SELECT COUNT(*) FROM crm_segments)<100`).bind(id, name, body.source, body.rule, Date.now(), actor.id),
+      SELECT ?,?,?,?,?,? WHERE ${crmFeatureSQL("segments")} AND (SELECT COUNT(*) FROM crm_segments)<100`).bind(id, name, body.source, body.rule, Date.now(), actor.id),
     env.DB.prepare(`INSERT INTO audit_log (at,kind,actor,text)
       SELECT ?,'crm',?,'Saved CRM segment' WHERE EXISTS (SELECT 1 FROM crm_segments WHERE id=?)`).bind(Date.now(), actor.name, id),
   ]);
@@ -188,7 +168,7 @@ async function createSegment(req: Request, env: Env, actor: Actor) {
 
 async function deleteSegment(env: Env, id: string, actor: Actor) {
   const [remove] = await env.DB.batch([
-    env.DB.prepare("DELETE FROM crm_segments WHERE id=?").bind(id),
+    env.DB.prepare(`DELETE FROM crm_segments WHERE id=? AND ${crmFeatureSQL("segments")}`).bind(id),
     env.DB.prepare(`INSERT INTO audit_log (at,kind,actor,text) SELECT ?,'crm',?,'Removed CRM segment' WHERE changes()>0`)
       .bind(Date.now(), actor.name),
   ]);
@@ -201,31 +181,59 @@ async function createDraft(req: Request, env: Env, actor: Actor) {
   const segmentId = field(data.segmentId, 120, "segment");
   const subject = field(data.subject, 150, "subject");
   const body = field(data.body, 6000, "message", true);
-  const system = builtInSegments.find(item => item.id === segmentId);
-  const saved = system ? null : await env.DB.prepare("SELECT id,name,source,rule FROM crm_segments WHERE id=?")
-    .bind(segmentId).first<Omit<Segment, "system">>();
-  const segment = system || (saved && { ...saved, system: false });
+  const segment=await findSegment(env,segmentId);
   if (!segment) throw missing();
+  if (!segment.system) await requireCrmFeatures(env,"segments");
   const [filter, values] = segmentFilter(segment, Date.now());
   const id = crypto.randomUUID();
   const at = Date.now();
   const [insert] = await env.DB.batch([
     env.DB.prepare(`INSERT INTO crm_drafts (id,segment_id,segment_name,subject,body,created_at,created_by,matched_count)
       SELECT ?,?,?,?,?,?,?,(SELECT COUNT(*) ${crmView(env)}${filter}) WHERE (?=1 OR EXISTS (SELECT 1 FROM crm_segments WHERE id=?))
-        AND (SELECT COUNT(*) FROM crm_drafts)<500
+        AND ${crmFeatureSQL("drafts", ...(segment.system ? [] : ["segments"]))} AND (SELECT COUNT(*) FROM crm_drafts)<500
       RETURNING matched_count AS matchedCount`)
       .bind(id, segment.id, segment.name, subject, body, at, actor.id, ...values, Number(segment.system), segment.id),
     env.DB.prepare(`INSERT INTO audit_log (at,kind,actor,text)
       SELECT ?,'crm',?,'Saved CRM campaign draft' WHERE EXISTS (SELECT 1 FROM crm_drafts WHERE id=?)`).bind(at, actor.name, id),
   ]);
   if (!insert.meta.changes) throw new ApiError(409, "draft_unavailable", "This segment changed or the draft limit was reached.");
-  return json({ id, matchedCount: (insert.results[0] as { matchedCount: number }).matchedCount, eligibleCount: 0 }, 201);
+  return json({ id, matchedCount: (insert.results[0] as { matchedCount: number }).matchedCount, eligibleCount: null }, 201);
 }
 
 export async function handleCrm(req: Request, env: Env, route: string, actor: Actor): Promise<Response> {
   const { origin, searchParams } = new URL(req.url);
   if (req.method !== "GET" && req.headers.get("origin") !== origin) {
     throw new ApiError(403, "bad_origin", "Make CRM changes from the Admin site.");
+  }
+  if (req.method === "GET" && route === "features") return json(await getCrmFeatures(env));
+  const feature = /^features\/([a-z.-]+)$/.exec(route);
+  if (req.method === "PUT" && feature) return updateCrmFeature(req, env, feature[1], actor);
+  await requireCrmFeatures(env,"workspace");
+  if (req.method==="POST" && route==="drafts/suggest") {
+    await requireCrmFeatures(env,"drafts.assist","occasion.general");
+    const data = await fields(req, ["segmentId","channel","occasion"]);
+    const channel = crmChannels.find(c => c.id === data.channel);
+    if (!channel || data.occasion !== "general") throw invalid("Choose a general campaign channel.");
+    await requireCrmFeatures(env,"channel."+channel.id);
+    const segment = await findSegment(env,field(data.segmentId,120,"segment"));
+    if (!segment) throw missing();
+    if (!segment.system) await requireCrmFeatures(env,"segments");
+    if (segment.source === "wholesale") throw invalid("Choose a consumer audience for general campaign copy.");
+    return json(crmDraftSuggestion(channel.id));
+  }
+  const campaign = /^drafts\/([0-9a-f-]{36})\/(review|queue)$/.exec(route);
+  if (req.method==="POST" && campaign) return handleCrmCampaign(req,env,actor,campaign[1],campaign[2]);
+  if (route==="messages" || route==="messages/preview") return messageStudio(req,env,route);
+  if (route.startsWith("delivery/")) return handleCrmDelivery(req,env,route,actor);
+  if (route==="activity" || route==="followups" || /^customers\/[^/]+\/followups$/.test(route)) return handleCrmFollowups(req,env,route,actor);
+  if (route==="health" && req.method==="GET") return json({sources:await crmSources(env)});
+  if (route==="sync") {
+    const {features}=await getCrmFeatures(env);
+    if (!features.some(f=>f.effective && f.id.startsWith("sources."))) throw crmDisabled();
+  } else {
+    const section=route.split("/")[0] || "overview";
+    if (!["overview","customers","segments","drafts"].includes(section)) throw missing();
+    await requireCrmFeatures(env,section);
   }
   const customer = /^customers\/([^/]+)$/.exec(route);
   const segment = /^segments\/([0-9a-f-]{36})$/.exec(route);
@@ -241,8 +249,10 @@ export async function handleCrm(req: Request, env: Env, route: string, actor: Ac
     if (route === "segments") return json(await listSegments(env));
     if (route === "drafts") {
       const records = await env.DB.prepare(`SELECT id,segment_id AS segmentId,segment_name AS segmentName,subject,body,
-        created_at AS createdAt,matched_count AS matchedCount,0 AS eligibleCount FROM crm_drafts ORDER BY created_at DESC,id LIMIT 40`).all();
-      return json({ drafts: records.results });
+        created_at AS createdAt,matched_count AS matchedCount,NULL AS eligibleCount FROM crm_drafts ORDER BY created_at DESC,id LIMIT 40`).all();
+      const segments=await crmFeaturesEnabled(env,"segments") ? (await listSegments(env)).segments :
+        builtInSegments;
+      return json({ drafts: records.results, segments });
     }
   }
   if (req.method === "POST") {
@@ -258,7 +268,7 @@ export async function handleCrm(req: Request, env: Env, route: string, actor: Ac
   if (req.method === "DELETE" && segment) return deleteSegment(env, segment[1], actor);
   if (req.method === "DELETE" && draft) {
     const [remove] = await env.DB.batch([
-      env.DB.prepare("DELETE FROM crm_drafts WHERE id=?").bind(draft[1]),
+      env.DB.prepare(`DELETE FROM crm_drafts WHERE id=? AND ${crmFeatureSQL("drafts")}`).bind(draft[1]),
       env.DB.prepare(`INSERT INTO audit_log (at,kind,actor,text) SELECT ?,'crm',?,'Removed CRM draft' WHERE changes()>0`)
         .bind(Date.now(), actor.name),
     ]);
@@ -266,4 +276,24 @@ export async function handleCrm(req: Request, env: Env, route: string, actor: Ac
     return json({ id: draft[1] });
   }
   throw missing();
+}
+
+
+async function messageStudio(req: Request, env: Env, route: string) {
+  await requireCrmFeatures(env,"messages");
+  if (route==="messages" && req.method==="GET") {
+    const {features}=await getCrmFeatures(env);
+    const active=new Set(features.filter(f=>f.effective).map(f=>f.id));
+    return json({occasions:crmOccasions.filter(o=>active.has("occasion."+o.id)).map(o=>({...o,channels:o.channels.filter(c=>active.has("channel."+c))})),
+      channels:crmChannels.filter(c=>active.has("channel."+c.id))});
+  }
+  if (route!=="messages/preview" || !["GET","POST"].includes(req.method)) throw missing();
+  const data=req.method==="GET" ? Object.fromEntries(new URL(req.url).searchParams) : await fields(req,["occasion","channel","subject","body"],32*1024);
+  const occasion=crmOccasions.find(o=>o.id===data.occasion);
+  if (!occasion || typeof data.channel!=="string" || !occasion.channels.some(c=>c===data.channel)) throw invalid("Choose a supported message and channel.");
+  await requireCrmFeatures(env,"occasion."+occasion.id,"channel."+data.channel);
+  const context=crmExampleContext(occasion.id);
+  if(data.subject!==undefined) context.subject=field(data.subject,150,"subject");
+  if(data.body!==undefined) context.body=field(data.body,6000,"message",true);
+  return json(renderCrmMessage(occasion.id,data.channel,context));
 }

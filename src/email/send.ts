@@ -88,27 +88,31 @@ export interface Outgoing {
   /** Another sender on the same verified domain (new orders come from orders@), and where replies go. */
   from?: string; replyTo?: string;
 }
+export type CrmOutgoing = Omit<Outgoing, "kind" | "links"> & { kind: "crm"; crmUnsubscribe?: string };
 
 /** Sends one email (never throws): "sent", "off" (no API key), "limit" (the day's allowance is used) or "failed". */
-export async function sendOutcome(env: Env, o: Outgoing, idempotencyKey?: string, beforeSend?: () => Promise<void>): Promise<{ status: "sent" | "off" | "limit" | "failed"; uncertain?: boolean; permanent?: boolean; providerStatus?: number }> {
+export async function sendOutcome(env: Env, o: Outgoing | CrmOutgoing, idempotencyKey?: string, beforeSend?: () => Promise<void>): Promise<{ status: "sent" | "off" | "limit" | "failed"; uncertain?: boolean; permanent?: boolean; providerStatus?: number; providerId?: string }> {
   if (!emailReady(env)) return { status: "off" };
-  const prefix = isWholesaleEmail(o) ? "wholesale_email_" : "email_";
+  const crm = o.kind === "crm";
+  const prefix = crm ? "crm_email_" : isWholesaleEmail(o) ? "wholesale_email_" : "email_";
+  const unsubscribe = crm ? o.crmUnsubscribe : o.links?.unsubscribe;
   let started = false;
   try {
     if (await recipientSuppressed(env,o.to.email)) {
-      await audit(env, prefix + "failed", null, `Email to ${o.to.name} (${o.about}) is suppressed after a delivery problem. Review Email health in Admin.`);
+      await audit(env, prefix + "failed", null, crm ? "CRM email suppressed after a delivery problem." : `Email to ${o.to.name} (${o.about}) is suppressed after a delivery problem. Review Email health in Admin.`);
       return {status:"failed",permanent:true};
     }
     const since = Date.now() - 864e5;
-    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE kind IN ('email_sent','wholesale_email_sent') AND at > ?").bind(since).first<{ n: number }>();
+    const n = await env.DB.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE kind IN ('email_sent','wholesale_email_sent','crm_email_sent') AND at > ?").bind(since).first<{ n: number }>();
     if ((n?.n ?? 0) >= DAILY(env)) {
-      await audit(env, prefix + "failed", null, `The daily email limit delayed mail to ${o.to.name} (${o.about}).`);
+      await audit(env, prefix + "failed", null, crm ? "The daily email limit delayed CRM email." : `The daily email limit delayed mail to ${o.to.name} (${o.about}).`);
       return { status: "limit" };
     }
     if (beforeSend) await beforeSend();
     started = true;
     const res = await fetch(env.RESEND_API_URL || "https://api.resend.com/emails", {
       method: "POST",
+      ...(crm ? { redirect: "manual" as const } : {}),
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json", ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}) },
       signal: AbortSignal.timeout(10000),
       body: JSON.stringify({
@@ -116,21 +120,24 @@ export async function sendOutcome(env: Env, o: Outgoing, idempotencyKey?: string
         ...(o.replyTo ? { reply_to: o.replyTo } : {}),
         // Replies use the configured business From address. Account email addresses stay private to their owner.
         // One-tap unsubscribe in Gmail and Apple Mail (RFC 8058).
-        ...(o.links ? { headers: { "List-Unsubscribe": `<${o.links.unsubscribe}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } } : {}),
+        ...(unsubscribe ? { headers: { "List-Unsubscribe": `<${unsubscribe}>`, "List-Unsubscribe-Post": "List-Unsubscribe=One-Click" } } : {}),
         ...(o.calendar ? { attachments: [{ filename: "shifts.ics", content: btoa(unescape(encodeURIComponent(o.calendar))), content_type: "text/calendar; charset=utf-8" }] } : {}),
       }),
     });
     if (!res.ok) {
-      const why = (await res.text().catch(() => "")).slice(0, 200);
-      await audit(env, prefix + "failed", null, `Couldn't email ${o.to.name} (${o.about}). Resend returned ${res.status}${why ? ` ${why}` : ""}`);
+      const why = crm ? "" : (await res.text().catch(() => "")).slice(0, 200);
+      if (crm) await res.body?.cancel().catch(() => {});
+      await audit(env, prefix + "failed", null, crm ? `CRM email provider returned ${res.status}.` : `Couldn't email ${o.to.name} (${o.about}). Resend returned ${res.status}${why ? ` ${why}` : ""}`);
       return { status: "failed", uncertain: !!idempotencyKey && res.status === 409, providerStatus: res.status };
     }
     const acknowledged = await res.json().catch(()=>null) as {id?:unknown}|null;
     await recordAccepted(env, o, acknowledged?.id, idempotencyKey).catch(() => audit(env, prefix + "tracking_failed", null, "An accepted email could not be recorded for delivery feedback."));
-    await audit(env, prefix + "sent", null, `Resend accepted email for ${o.to.name} — ${o.about}`);
-    return { status: "sent" };
+    await audit(env, prefix + "sent", null, crm ? "Email provider accepted a CRM message." : `Resend accepted email for ${o.to.name} — ${o.about}`);
+    const providerId = acknowledged?.id;
+    return crm && typeof providerId === "string" && /^[A-Za-z0-9_-]{1,160}$/.test(providerId)
+      ? { status: "sent", providerId } : { status: "sent" };
   } catch (e) {
-    await audit(env, prefix + "failed", null, `Couldn't email ${o.to.name} (${o.about}). ${String((e as Error)?.message || e).slice(0, 160)}`).catch(() => {});
+    await audit(env, prefix + "failed", null, crm ? "CRM email did not complete." : `Couldn't email ${o.to.name} (${o.about}). ${String((e as Error)?.message || e).slice(0, 160)}`).catch(() => {});
     return { status: "failed", uncertain: started };
   }
 }

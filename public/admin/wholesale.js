@@ -1005,7 +1005,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       <div class="w-email-messages" id="wEmailMessages">${health.messages.length ? health.messages.map(message => html`<article>
         <b>${message.name || message.recipient}</b><span>${message.recipient}</span><span>${message.subject}</span>
         ${message.orderReference ? html`<span class="hint">${message.orderReference}</span>` : ""}
-        <span class="hint">${message.stream === "wholesale" ? "Wholesale" : "Staff rota"} · ${date(message.acceptedAt)}</span>
+        <span class="hint">${message.stream === "wholesale" ? "Wholesale" : message.stream === "crm" ? "Customer CRM" : "Staff rota"} · ${date(message.acceptedAt)}</span>
         <strong>${labels[message.status] || "Awaiting feedback"}</strong>${message.detail ? html`<span class="hint">${message.detail}</span>` : ""}
       </article>`) : html`<p class="hint">Messages appear here after Resend accepts them.</p>`}</div></section>
       <section><h3>Suppressed addresses</h3><p class="hint">Further sends to these addresses are blocked. Correct the address or resolve the issue in Resend; only verified provider feedback removes the block.</p>${health.suppressed.length ? health.suppressed.map(row=>html`<p class="hint">${row.email} · ${row.source}</p>`) : html`<p class="hint">No verified suppressions recorded.</p>`}</section>

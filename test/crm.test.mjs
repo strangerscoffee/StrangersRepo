@@ -92,6 +92,47 @@ before(async () => {
 
 after(async () => fixture?.stop());
 
+const switchFeature = (id, enabled, revision) => request("/features/" + id, "PUT", { enabled, revision });
+
+test("every CRM switch starts off and only an Admin on the Admin origin can change it", async () => {
+  const { features } = await successful(await request("/features"));
+  assert.equal(features.length, 33);
+  assert.ok(features.every(f => !f.enabled && !f.effective && f.revision === 0 && f.changedAt === null));
+  assert.equal(new Set(features.map(f => f.id)).size, features.length);
+  const path = "/features/workspace", body = { enabled: true };
+  assert.equal((await request(path, "PUT", body, "")).status, 401);
+  assert.equal((await request(path, "PUT", body, manager)).status, 403);
+  for (const origin of [diary, retail, wholesale]) assert.equal((await request(path, "PUT", body, fixture.cookie, origin)).status, 404);
+  assert.equal((await request(path, "PUT", body, fixture.cookie, admin, { origin: retail })).status, 403);
+  assert.equal((await switchFeature("unknown", true)).status, 404);
+  assert.equal((await switchFeature("workspace", "true")).status, 400);
+  for (const route of ["/overview", "/customers", "/followups", "/messages", "/activity", "/segments", "/drafts", "/health"]) {
+    const result = await request(route);
+    assert.equal(result.status, 409, route);
+    assert.equal((await result.json()).code, "crm_feature_off");
+  }
+  assert.equal((await request("/sync", "POST", {})).status, 409);
+  assert.deepEqual(await (await source.fetch(sourceStatus)).json(), []);
+  const db = await fixture.runtime.getD1Database("DB");
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM crm_delivery_outbox").first("n"), 0);
+  let settings = await successful(await switchFeature("customers", true, 0));
+  const find = (list, id) => list.features.find(f => f.id === id);
+  assert.equal(find(settings, "customers").enabled, true);
+  assert.equal(find(settings, "customers").effective, false);
+  assert.equal(find(settings, "workspace").enabled, false);
+  settings = await successful(await switchFeature("workspace", true, 0));
+  assert.deepEqual(settings.features.filter(f=>f.effective).map(f=>f.id).sort(), ["customers", "workspace"]);
+  const stale = await switchFeature("workspace", false, 0);
+  assert.equal(stale.status, 409);
+  assert.equal((await stale.json()).code, "crm_feature_changed");
+  const unchanged = await successful(await switchFeature("workspace", true, 1));
+  assert.equal(find(unchanged, "workspace").revision, 1);
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE kind='crm'").first("n"), 2);
+  for (const id of ["overview", "insights", "sources.consumer", "sources.wholesale", "segments", "drafts"]) {
+    await successful(await switchFeature(id, true));
+  }
+});
+
 test("CRM data and writes require an administrator on the admin host", async () => {
   assert.equal((await request("/overview", "GET", undefined, "")).status, 401);
   assert.equal((await request("/overview", "GET", undefined, manager)).status, 403);
@@ -164,12 +205,12 @@ test("saved segments and drafts are durable, validated and isolated from commerc
   assert.equal(missingSegment.status, 404);
   const callsBefore = await (await source.fetch(sourceStatus)).json();
   const created = await successful(await request("/drafts", "POST", draftBody));
-  assert.equal(created.eligibleCount, 0, "customer activity alone confers no marketing eligibility");
+  assert.equal(created.eligibleCount, null, "a saved audience has no reviewed delivery count");
   const draft = (await assertList("/drafts", "drafts")).find(row => row.subject === draftBody.subject);
   assert.ok(draft?.id);
   assert.equal(draft.segmentId, segment.id);
   assert.equal(draft.body, draftBody.body);
-  assert.equal(draft.eligibleCount, 0);
+  assert.equal(draft.eligibleCount, null);
   assert.deepEqual(await db.prepare("SELECT name,source,rule FROM crm_segments WHERE id=?").bind(segment.id).first(), segmentBody);
   assert.deepEqual(await db.prepare("SELECT segment_id AS segmentId,subject,body FROM crm_drafts WHERE id=?")
     .bind(draft.id).first(), draftBody);
@@ -205,4 +246,53 @@ test("turning off consumer live mode hides an older live snapshot", async () => 
   } finally {
     await setMode("preview");
   }
+});
+
+test("source switches immediately hide published snapshots and stop upstream requests", async () => {
+  await successful(await switchFeature("sources.consumer", false));
+  const calls = await (await source.fetch(sourceStatus)).json();
+  const { customers } = await successful(await request("/customers"));
+  assert.deepEqual(customers.map(item => item.source), ["wholesale"]);
+  assert.equal((await request("/customers/" + encodeURIComponent("consumer:" + consumerId))).status, 404);
+  const { sources } = await successful(await request("/health"));
+  assert.equal(sources.find(s=>s.id==="consumer").state, "off");
+  await successful(await request("/sync", "POST", {}));
+  assert.deepEqual(await (await source.fetch(sourceStatus)).json(), calls);
+  await successful(await switchFeature("sources.consumer", true));
+  const db = await fixture.runtime.getD1Database("DB");
+  await db.prepare("UPDATE crm_sources SET lease_token='fixture-active',lease_until=? WHERE id='consumer'").bind(Date.now()+10_000).run();
+  await successful(await switchFeature("sync.schedule", false));
+  assert.equal(await db.prepare("SELECT lease_token FROM crm_sources WHERE id='consumer'").first("lease_token"), "fixture-active");
+  await successful(await switchFeature("sources.consumer", false));
+  assert.equal(await db.prepare("SELECT lease_token FROM crm_sources WHERE id='consumer'").first("lease_token"), null);
+});
+
+test("mail templates require both switches and previewing cannot queue a message", async () => {
+  await successful(await switchFeature("messages", true));
+  const path = "/messages/preview?channel=email&occasion=refill";
+  assert.equal((await request(path)).status, 409);
+  await successful(await switchFeature("channel.email", true));
+  assert.equal((await request(path)).status, 409);
+  await successful(await switchFeature("occasion.refill", true));
+  const preview = await successful(await request(path));
+  assert.match(preview.html, /Strangers Coffee Company/i);
+  assert.ok(preview.text && preview.subject);
+  const suggestion = () => request("/drafts/suggest","POST",{segmentId:"all-customers",occasion:"general",channel:"email"});
+  await successful(await switchFeature("occasion.general",true));
+  assert.equal((await suggestion()).status,409);
+  await successful(await switchFeature("drafts.assist",true));
+  const copy = await successful(await suggestion());
+  assert.ok(copy.subject && copy.body);
+  assert.doesNotMatch(copy.body,/Priya|Unsubscribe|<html/i);
+  const image = await fixture.request(admin, "/admin/crm-media/roastery.jpg");
+  assert.equal(image.status, 200);
+  assert.equal(image.headers.get("cross-origin-resource-policy"), "cross-origin");
+  assert.equal((await request("/features")).headers.get("cross-origin-resource-policy"), "same-origin");
+  const db = await fixture.runtime.getD1Database("DB");
+  assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM crm_delivery_outbox").first("n"), 0);
+  await successful(await switchFeature("workspace", false));
+  const settings = await successful(await request("/features"));
+  assert.ok(settings.features.every(item => !item.effective));
+  assert.ok(settings.features.find(item => item.id === "channel.email").enabled);
+  assert.equal((await request(path)).status, 409);
 });

@@ -40,7 +40,34 @@ function orderRecord(value: unknown, mode: CrmMode): CrmOrder {
         totalPence === null || netPaidPence >= totalPence))) {
     throw new Error("Inconsistent CRM payment evidence");
   }
-  return { reference: text(row.reference, 120), at, status: text(row.status, 64), totalPence, test, payment, netPaidPence };
+  const order: CrmOrder = { reference: text(row.reference, 120), at, status: text(row.status, 64), totalPence, test, payment, netPaidPence };
+  // Only the signed live source can supply fulfilment timestamps. A status alone
+  // has neither the event time nor evidence of a carrier handover.
+  for (const key of ["carrierAcceptedAt", "deliveredAt"] as const) {
+    if (row[key] == null) continue;
+    const eventTime = amount(row[key]);
+    if (eventTime === null || eventTime < at || eventTime > Date.now()) throw new Error("Invalid CRM fulfilment event");
+    order[key] = eventTime;
+  }
+  if (order.deliveredAt && order.carrierAcceptedAt && order.deliveredAt < order.carrierAcceptedAt) {
+    throw new Error("Inconsistent CRM fulfilment events");
+  }
+  if (row.netCoffeePence != null) {
+    const coffeePence = amount(row.netCoffeePence);
+    if (coffeePence === null || netPaidPence === null || coffeePence > netPaidPence) {
+      throw new Error("Invalid CRM coffee payment evidence");
+    }
+    order.netCoffeePence = coffeePence;
+  }
+  if (row.coffee != null) {
+    const coffee = record(row.coffee);
+    if ((coffee.grams !== 250 && coffee.grams !== 500 && coffee.grams !== 1000) || typeof coffee.availableForReorder !== "boolean") {
+      throw new Error("Invalid CRM single-bag evidence");
+    }
+    order.coffee = { name: text(coffee.name, 160), grams: coffee.grams, grind: text(coffee.grind, 60),
+      availableForReorder: coffee.availableForReorder };
+  }
+  return order;
 }
 
 function profileRecord(value: unknown, mode: CrmMode): CrmSourceProfile {

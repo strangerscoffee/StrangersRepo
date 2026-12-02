@@ -265,12 +265,14 @@
       try { if (view) customerId = decodeURIComponent(view); } catch { /* Fall back to the directory. */ }
       return { section, customerId };
     }
-    return { section: ["segments", "health"].includes(section) ? section : "today" };
+    if (section === "drafts") return { section, segmentId: /^[a-z0-9-]{1,80}$/.test(view || "") ? view : undefined };
+    return { section: ["segments", "drafts", "messages", "activity", "followups", "health", "settings"].includes(section) ? section : "today" };
   }
   function routeHash(wholesaleRoute, crm) {
     if (S.page === "crm") {
-      const { section, customerId } = crm ?? crmRoute(parseRoute());
-      return section === "today" ? "#crm" : "#crm/" + section + (customerId ? "/" + encodeURIComponent(customerId) : "");
+      const { section, customerId, segmentId } = crm ?? crmRoute(parseRoute());
+      const id = customerId || segmentId;
+      return section === "today" ? "#crm" : "#crm/" + section + (id ? "/" + encodeURIComponent(id) : "");
     }
     if (consumerTool) return "#consumer/" + consumerTool;
     if (S.page !== "wholesale") return "#" + S.page;
@@ -442,6 +444,9 @@
         if (!window.AdminCrm?.mount) unavailable("crm");
         crmDispose = window.AdminCrm.mount($("#crmWorkspace"), {
           route: crm,
+          replaceRoute(section) {
+            if (current()) history.replaceState(history.state, "", routeHash(undefined, { section }));
+          },
           request: (path, { method, body, signal }) => {
             if (!current()) throw new Error("This page changed before the request started.");
             return api(method, path, body, signal);
