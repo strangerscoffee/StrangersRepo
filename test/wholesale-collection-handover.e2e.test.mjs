@@ -188,10 +188,11 @@ test("per-order manual dispatch stores every booked tracking number for reloaded
     if (sample.tracking.length > 1) assert.equal(saved.trackingUrl, "");
     else assert.ok(saved.trackingUrl.endsWith(sample.tracking[0]));
     assert.deepEqual((await get(orders + "/" + sample.id, staff)).order.trackingNumbers, sample.tracking);
-    for (const query of ["?status=Dispatched", "?status=Dispatched&view=queue"]) {
-      const history = await get(orders + query, staff);
-      assert.deepEqual(history.orders.find(order => order.id === sample.id).trackingNumbers, sample.tracking);
-    }
+    const history = await get(orders + "?status=Dispatched", staff);
+    assert.deepEqual(history.orders.find(order => order.id === sample.id).trackingNumbers, sample.tracking);
+    const queue = await get(orders + "?status=Dispatched&view=queue&detail=" + sample.id, staff);
+    assert.equal(queue.orders.find(order => order.id === sample.id).trackingNumbers, undefined);
+    assert.deepEqual(queue.detail.trackingNumbers, sample.tracking);
     assert.equal(await db.prepare("SELECT count(*) AS n FROM wholesale_auto_invoices WHERE source=?").bind("order:" + sample.id).first("n"), 1);
   }
   // Older dispatches stored only the link. A later explicit change of courier must replace the saved reference.

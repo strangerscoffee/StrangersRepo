@@ -67,8 +67,7 @@ const QUEUE_DATA = `json_object(
   'onTab',COALESCE(json_extract(data,'$.tab') NOT IN ('',0),0) AND COALESCE(json_extract(data,'$.tabClearedId') IN ('',0),1),
   'packs',json_extract(data,'$.packs'), 'grams',json_extract(data,'$.grams'),
   'note',COALESCE(json_extract(data,'$.note'),''), 'hasCustomerNote',COALESCE(json_extract(data,'$.customerNote') != '',0),
-  'customerId',json_extract(data,'$.customerId'),
-  'trackingNumbers',json_extract(data,'$.trackingNumbers'), 'trackingUrl',json_extract(data,'$.trackingUrl')
+  'customerId',json_extract(data,'$.customerId')
 )`;
 
 async function readStaffOrder(env: Env, id: string) {
@@ -267,9 +266,8 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     const account = flags.get(order.customerId);
     const deliveryProgress = progress.get(id);
     if (!queue) return staffView({ ...order, id, version }, account, deliveryProgress);
-    const { customerId, onTab, hasCustomerNote, trackingUrl, trackingNumbers, ...summary } = order;
-    const numbers = order.status === 'Dispatched' ? orderTrackingNumbers({ trackingUrl, trackingNumbers }) : [];
-    return { id, version, ...summary, ...(numbers.length ? { trackingNumbers: numbers } : {}),
+    const { customerId, onTab, hasCustomerNote, ...summary } = order;
+    return { id, version, ...summary,
       deliveryProgress, onTab: !!onTab, hasCustomerNote: !!hasCustomerNote, account: account || { overdue: false, review: false } };
   });
   await requireStaffOrders(env, user);
