@@ -13,6 +13,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
     const draft = { name: "", line1: "", line2: "", city: "", county: "", postcode: "", weightGrams: estimate ? String(estimate) : "" };
     let locationReview = null, locationSaved = false, serviceAdvice = "";
     let linkOpen = false, linkNumber = "", linkError = "";
+    const replaceState = {};
     const recipientForLabel = () => {
       const postcode = draft.postcode.trim().toUpperCase().replace(/ /g, "");
       return { name: draft.name.trim(), line1: draft.line1.trim(), line2: draft.line2.trim(), city: draft.city.trim(),
@@ -198,6 +199,7 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
         ${canLink && !resolutionVisible && !reviewing ? html`<button type="button" class="btn sm soft" data-sheet="shipping-link-open">Link existing booking</button>` : ""}
         ${shipping && !shipping.multiBox && !shipment && !archived && !reviewing && !linkOpen && !uncertain && !stale && row.status === "Ready" ? html`<details class="w-shipping-snapshot"><summary>Other delivery options</summary><p>For a parcel collected by another carrier, record its tracking link.</p><button type="button" class="btn soft" data-sheet="shipping-other">Use another courier</button><p>Delivered by us or a local courier with no tracking? Mark it dispatched with nothing else to enter.</p><button type="button" class="btn soft" data-sheet="shipping-local">Local delivery (no tracking)</button><p>If postage was bought in Click &amp; Drop and the parcel has already gone, record its tracking link and mark it dispatched.</p><button type="button" class="btn soft" data-sheet="shipping-manual">Mark dispatched without a scan</button></details>` : ""}
         ${canManual && (shipment || shipping.multiBox) ? html`<details class="w-shipping-snapshot" ${dispatchReview ? raw("open") : ""}><summary>${shipping.multiBox ? "All boxes gone but scans are incomplete?" : "Parcel gone but no Royal Mail scan?"}</summary><p>${shipping.multiBox ? "Confirm only after every box has left the Roastery. The customer’s email uses each box’s saved tracking link." : "If the parcel has left the Roastery and the scan isn’t coming through, mark it dispatched by hand."} Invoicing follows as usual.</p><button type="button" class="btn soft" data-sheet="shipping-manual">Mark dispatched without a scan</button></details>` : ""}
+        ${shipping?.canReplaceLabel && !shipping.multiBox && !archived && !stale && !uncertain && !reviewing && !linkOpen ? html`<div id="wReplaceLabel" class="w-replace-label"></div>` : ""}
         </div><footer class="w-editor-footer"><p id="wErr" class="err" role="alert">${error}</p><div class="row w-actions"><button type="button" class="btn soft" data-sheet="shipping-back">${backLabel}</button>${done ? html`<button type="button" class="btn" data-sheet="parcel-done">Done</button>` : downloadNext ? html`<button type="button" class="btn" data-sheet="shipping-label">${svg("dl")}Download label PDF</button>` : (uncertain || !archived && (recorded || !shipping || recoveryOnly && !stale && shipping.enabled)) ? html`<button type="button" class="btn soft" data-sheet="shipping-refresh">${refreshText}</button>` : stale ? html`<button type="button" class="btn" data-sheet="shipping-back">Reload latest order</button>` : canBook && !heavy && !locationReview && !linkOpen ? html`<button type="submit" class="btn" ${reviewing && performance.now() < reviewReadyAt ? raw("disabled") : ""}>${reviewing ? "Request Royal Mail label" : "Review label request"}</button>` : ""}</div></footer></form>`, async (action, element) => {
         const form = element.closest("form");
         if (!form || form.dataset.whBusy) return;
@@ -472,6 +474,20 @@ window.WholesaleShipping = function ({ $, api, bookedTrackingUrl, canShipRoyalMa
       const form = $("#wRoyalMailForm"), controller = new AbortController(), scrim = $("#scrim");
       const track = form.querySelector("[data-shipping-track]");
       if (track) track.replaceChildren(packing.deliveryTrack(completed ? {...row, status:"Dispatched"} : row, shipping?.scanDispatch, hasDownloaded || shipping?.readyForHandover));
+      // Replace label (shared/royal-mail-replace.js): cancel the old label in Click & Drop, then request a new one here.
+      const replaceHost = form.querySelector("#wReplaceLabel");
+      const drawReplace = () => {
+        if (!replaceHost?.isConnected) return;
+        replaceHost.replaceChildren(...SC.kids(SCRoyalMailReplace.section(replaceState, {can:true, busy:!!form.dataset.whBusy,
+          send:body => api("POST", path + "/replace", {...body, ifVersion:shipping.orderVersion}),
+          redraw:drawReplace,
+          done:async () => {
+            toast("Old label cancelled in Click & Drop. Request a new label.");
+            try { const result = await api("GET", path); if (session !== getPackingSession() || !form.isConnected) return; receive(result); draw(); }
+            catch (err) { if (session === getPackingSession() && form.isConnected) draw(err.message); }
+          }})));
+      };
+      drawReplace();
       if (preflight) {
         const issue=SCWholesaleBoxes.issues(preflight,true);
         if (issue) {issue.tabIndex=-1;form.querySelector("#wBillingIssues")?.append(issue);}

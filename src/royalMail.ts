@@ -1496,3 +1496,56 @@ export async function checkRoyalMailParcelService(
     return result(null, "Royal Mail could not confirm service availability. Try the service check again later.");
   }
 }
+
+/** What Click & Drop said about deleting (cancelling) a booking: deleted, refused with its reason, or no clear answer. */
+export type RoyalMailDeleteResult = { outcome: "deleted" } | { outcome: "refused"; message: string } | { outcome: "unknown"; message: string };
+
+// Its reason, as plain text: the documented code and message only, never longer than a line.
+function deleteReason(entry: Record<string, unknown> | null) {
+  const parts = [entry?.code, entry?.message].filter((part): part is string => typeof part === "string" && !!part.trim())
+    .map(part => part.replace(/[\u0000-\u001f<>]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 160));
+  return parts.length ? "Royal Mail said: " + parts.join(": ") : "Click & Drop refused to cancel it.";
+}
+
+/** Deletes one Click & Drop order by its number (DELETE /orders/{id}), which cancels its label (the documented way to
+ * cancel; the owner's request, 2 Dec 2026). Only "deleted" when the reply lists that very order as deleted. */
+export async function deleteRoyalMailOrder(key: string, orderId: number, reference: string, fetcher = fetch): Promise<RoyalMailDeleteResult> {
+  const token = typeof key === "string" ? key.trim() : "";
+  if (!validRoyalMailCredential(token)) throw new RoyalMailError("royal_mail_configuration", "Configure a valid Royal Mail Click & Drop key.");
+  if (!Number.isSafeInteger(orderId) || orderId <= 0) invalidShipment("Use a valid Royal Mail order identifier.");
+  const expected = orderReference(reference);
+  const unknown = (message: string): RoyalMailDeleteResult => ({ outcome: "unknown", message });
+  let response: Response;
+  try {
+    response = await fetcher(CLICK_DROP + "/orders/" + orderId, { method: "DELETE",
+      headers: { Authorization: "Bearer " + token, Accept: "application/json" }, redirect: "manual", signal: AbortSignal.timeout(TIMEOUT_MS) });
+  } catch {
+    return unknown("Click & Drop didn't answer the cancellation.");
+  }
+  const length = Number(response.headers.get("content-length") ?? 0);
+  if (length > 64 * 1024) { void response.body?.cancel().catch(() => {}); return unknown("Click & Drop's reply to the cancellation was unreadable."); }
+  const text = await response.text().catch(() => "");
+  if (text.length > 64 * 1024) return unknown("Click & Drop's reply to the cancellation was unreadable.");
+  let body: unknown = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+  const ours = (entry: unknown) => {
+    const item = record(entry);
+    return !!item && item.orderIdentifier === orderId && (item.orderReference === undefined || item.orderReference === null || item.orderReference === expected);
+  };
+  if (response.status === 200) {
+    const reply = record(body);
+    const deleted = Array.isArray(reply?.deletedOrders) ? reply!.deletedOrders : [];
+    const errors = Array.isArray(reply?.errors) ? reply!.errors : [];
+    if (deleted.some(ours)) return { outcome: "deleted" };
+    const error = errors.find(entry => record(entry)?.orderIdentifier === orderId);
+    if (error) return { outcome: "refused", message: deleteReason(record(error)) };
+    return unknown("Click & Drop didn't say whether it cancelled the label.");
+  }
+  if (response.status === 400 || response.status === 422) {
+    const first = Array.isArray(body) ? record(body.find(entry => record(entry)?.orderIdentifier === orderId) ?? body[0]) : record(body);
+    return { outcome: "refused", message: deleteReason(first) };
+  }
+  if (response.status === 401) return { outcome: "refused", message: "Click & Drop didn't accept the integration key (HTTP 401)." };
+  if (response.status === 403) return { outcome: "refused", message: "Click & Drop doesn't allow this account to cancel orders through the website (HTTP 403)." };
+  return unknown("Click & Drop answered the cancellation with HTTP " + response.status + ".");
+}

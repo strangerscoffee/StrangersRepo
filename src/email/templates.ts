@@ -300,3 +300,16 @@ export function profileChangedEmail(o: { name: string; who: string; fields: stri
   const text = `Hi ${first},\n\n${o.who} changed their ${list} on their staff profile.\nThe new details are in Admin → People; they aren't included in this email.\n\nOpen People in Admin: ${o.adminUrl}\n${textFooter(o.links)}`;
   return { subject, html, text };
 }
+
+/** For admins: someone replaced (cancelled and freed for rebooking) the Royal Mail label on a wholesale order. */
+export function labelReplacedEmail(o: { name: string; who: string; business: string; orderId: string; cancelled: string; reason: string; orderUrl: string; links: Links }): Built {
+  const first = o.name.split(" ")[0];
+  const subject = `Royal Mail label cancelled for ${o.business} by ${o.who}`;
+  const html = layout({ preheader: subject, heading: `Hi ${first}, a Royal Mail label was replaced`, links: o.links,
+    body: row(`<b>${esc(o.who)}</b> cancelled the Royal Mail label for <b>${esc(o.business)}</b> so a new one can be made.`) +
+      row(`<b>Cancelled:</b> ${esc(o.cancelled)}<br><b>Why:</b> ${esc(o.reason)}`) +
+      row(`<span style="color:${MUTED};font-size:14px;">Royal Mail charges for a cancelled label if the old one is scanned, so make sure it's off the box. The order needs a new label before it goes.</span>`) +
+      row(button(o.orderUrl, "Open the order"), "14px 22px 22px") });
+  const text = `Hi ${first},\n\n${o.who} cancelled the Royal Mail label for ${o.business} so a new one can be made.\nCancelled: ${o.cancelled}\nWhy: ${o.reason}\n\nRoyal Mail charges for a cancelled label if the old one is scanned, so make sure it's off the box. The order needs a new label before it goes.\n\nOpen the order: ${o.orderUrl}\n${textFooter(o.links)}`;
+  return { subject, html, text };
+}

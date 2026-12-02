@@ -173,7 +173,7 @@ async function saveChange(env: Env, order: AnyOrder, data: Record<string, any>, 
     if (packingChanged && await env.DB.prepare(heldBox).bind(boxRefs).first()) {
       throw new ApiError(409, "royal_mail_boxes_committed", by.customerId
         ? "Postage is already being arranged for the boxes on this delivery. Contact Strangers to change the bags."
-        : "A box already has a postage request. Check its booking in Royal Mail shipping before arranging changes to this delivery.");
+        : "A box already has a postage request. Replace the labels in Royal Mail shipping first, then change the bags.");
     }
     throw new ApiError(409, "conflict", "The order changed or was invoiced. Reload it before saving.");
   }
