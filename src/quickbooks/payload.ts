@@ -32,6 +32,12 @@ export function buildPayload(preview:ExportPreview){
   const payload={DocNumber:value.number,TxnDate:value.invoiceDate,DueDate:value.dueDate,CurrencyRef:{value:'GBP'},CustomerRef:{value:value.customerRef},GlobalTaxCalculation:value.priceBasis==='inclusive'?'TaxInclusive':'TaxExcluded',Line:lines,TxnTaxDetail:{TotalTax:pounds(value.totals.vatPence),TaxLine:[...groups].map(([ref,group])=>({Amount:pounds(group.vat),DetailType:'TaxLineDetail',TaxLineDetail:{TaxRateRef:{value:ref},PercentBased:true,TaxPercent:group.percent,NetAmountTaxable:pounds(group.net)}}))},...invoiceDetails(value,preview.requestId,preview.customerPaymentInstructions===true),EmailStatus:'NotSet',...(value.termRef?{SalesTermRef:{value:value.termRef}}:{})};
   return{payload,profiles:profileKeys(value)};
 }
+/** What's sent to QuickBooks: the frozen payload plus "Let customer make payment" with card payments on (the owner's request,
+ * 2 Dec 2026: invoices from the website reached customers without the "Accept Card Payments with PayPal" option ticked).
+ * Added at send time, not in the frozen payload, so exports saved before this still pass their integrity check. */
+export function withOnlinePayment(payload:string){
+  return JSON.stringify({...JSON.parse(payload),AllowOnlinePayment:true,AllowOnlineCreditCardPayment:true});
+}
 export interface InvoiceMatch {matches:boolean;reason:string}
 /** Full financial identity protects lost-response recovery and explicit adoption of existing invoices. */
 export function matchesInvoice(preview:ExportPreview,payload:any,remote:any,requireMarker=true,reviewedBilling=false):InvoiceMatch{

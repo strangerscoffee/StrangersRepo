@@ -6,7 +6,7 @@ import {version} from '../wholesaleStore';
 import {issuedInvoice,type InvoiceDocument} from '../wholesaleInvoices';
 import {connection,ProviderError,resourceReader} from './connection';
 import {mapping,mappingStillMatches,productLinks,verifiedMapping,verifyFrozenReferences,changed} from './mappings';
-import {buildPayload,matchesInvoice} from './payload';
+import {buildPayload,matchesInvoice,withOnlinePayment} from './payload';
 import {previewInvoice,type Environment,type ExportPreview} from './preview';
 import {requireExportMode,settings} from './settings';
 import {digest} from './crypto';
@@ -160,7 +160,7 @@ export async function processExport(req:Request,env:Env,id:number){
     const verifiedCustomer=await verifyFrozenReferences(resources.read,preview.candidate);
     row=await applyBillingReview(env,row,preview,verifiedCustomer,owner);
     await resources.check();await requireExportMode(req,env,company,JSON.parse(row.profiles),modeState.version);
-    remote=(await resources.write('/invoice?minorversion=75&requestid='+encodeURIComponent(row.request_id),row.payload,'application/json',async()=>{
+    remote=(await resources.write('/invoice?minorversion=75&requestid='+encodeURIComponent(row.request_id),withOnlinePayment(row.payload),'application/json',async()=>{
       // Automatic invoicing links new customers and coffees as it goes, which bumps the mappings version. Another order's link added
       // while this one was being checked mustn't stop it (25 Nov 2026): look again, and send only if this invoice's references still match.
       const latestMap=await mapping(env,row.environment,row.realm_id),latestProducts=await productLinks(env,row.environment,row.realm_id,preview.candidate!.lines.flatMap(line=>line.productKey?[line.productKey]:[]));
