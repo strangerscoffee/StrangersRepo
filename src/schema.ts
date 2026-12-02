@@ -4,7 +4,7 @@ import { BIKE_OUTBOX_SCHEMA } from "./wholesale/bikeCourierOutboxSchema";
 import { ApiError, type Env } from "./http";
 import { DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_ORDERS, LEGACY_DISPATCH_QUEUE_ORDERS } from "./wholesale/dispatchQueueCandidates";
 import { ensureTrackingBrowserUsage } from "./wholesale/trackingBrowserUsage";
-import { ensureTrackingCheckHistory } from "./wholesale/trackingCheckHistory";
+import { ensureTrackingCheckHistory, ensureTrackingCheckHistorySources } from "./wholesale/trackingCheckHistory";
 import { ensureTrackingReconciliationSchema } from "./wholesale/trackingReconciliationSchema";
 import { ensureTrackingReferenceHistory } from "./wholesale/trackingReferenceHistory";
 import { migrateHolidayReminders, migrateLeave } from "./rota/leave/schema";
@@ -865,6 +865,7 @@ const MIGRATIONS: Migration[] = [
     const statements = [...BIKE_CONNECTION_SCHEMA, ...BIKE_OUTBOX_SCHEMA];
     await env.DB.batch(statements.map(statement => env.DB.prepare(statement)));
   } },
+  { id: 76, name: "Source attribution for Royal Mail tracking check history", run: ensureTrackingCheckHistorySources },
 ];
 
 async function migrate(env: Env): Promise<void> {

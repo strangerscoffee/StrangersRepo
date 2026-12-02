@@ -66,6 +66,7 @@ type FailureControl = {
 
 function failureSource(reading: PublicTrackingObservation) {
   if (reading.kind === "observed") return null;
+  if (reading.kind === "blocked" || reading.kind === "rate-limited") return reading.source ?? null;
   return reading.source ?? (reading.kind === "unavailable" && reading.reason === "reference-mismatch" ? "parcel" : "carrier");
 }
 
@@ -77,11 +78,11 @@ function updateFailureControl(state: FailureControl, reading: PublicTrackingObse
   let signature: string | null = null;
   let parcels: string[] = [];
   if (reading.kind === "rate-limited" || reading.kind === "blocked") {
-    const usual = reading.kind === "blocked" && source === "carrier" ? DAY :
+    const usual = reading.kind === "blocked" && source !== "browser" ? DAY :
       reading.kind === "rate-limited" && source === "browser" ? 5 * MINUTE : HOUR;
-    // Honour an explicit service retry. A carrier denial always gets the full cool-off.
+    // Unknown restrictions get the same conservative cooldown as carrier restrictions.
     pause = source === "browser" && reading.kind === "rate-limited" ? reading.retryAfterMs ?? usual : Math.max(usual, reading.retryAfterMs ?? 0);
-    state.pause_reason = source + "-" + reading.kind;
+    state.pause_reason = (source ?? "unknown") + "-" + reading.kind;
   } else if (reading.kind === "observed") {
     state.pause_reason = null;
   } else if (reading.kind === "unavailable" && source !== "parcel") {

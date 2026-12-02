@@ -230,10 +230,12 @@ test("a rate limit pauses other parcels and an unavailable read preserves the la
   const first = await observation(1);
   const next = first.next_at + hour;
   await check(read({ kind: "rate-limited" }), next);
-  const paused = await sql("SELECT pause_until FROM wholesale_royal_mail_public_monitor WHERE id=1").first("pause_until");
-  assert.ok(paused > next);
+  const {pause_until: paused, pause_reason: pauseReason} = await sql("SELECT pause_until,pause_reason FROM wholesale_royal_mail_public_monitor WHERE id=1").first();
+  assert.equal(paused, next + hour);
+  assert.equal(pauseReason, "unknown-rate-limited");
   const rateLimited = await observation(1);
   assert.equal(rateLimited.last_result, "rate-limited");
+  assert.equal(rateLimited.failure_source, null);
   assert.equal(rateLimited.status, "in-transit");
   assert.equal(rateLimited.observed_at, first.observed_at);
   await order(2);

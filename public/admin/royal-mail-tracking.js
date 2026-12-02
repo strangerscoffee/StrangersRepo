@@ -6,21 +6,25 @@
   const statusNames = {awaiting:'Awaiting Royal Mail', 'in-transit':'In transit', 'out-for-delivery':'Out for delivery', delivered:'Delivered', exception:'Delivery exception'};
   const checkProblems = {'reference-mismatch':'Tracking number did not match', 'different-page':'Tracking result unavailable', 'status-unreadable':'Tracking status unavailable', 'page-unavailable':'Tracking page unavailable'};
   const sourceNames = new Map([['browser','Cloudflare Browser Run'],['carrier','Royal Mail']]);
+  const sourceNotRecorded = 'Source not recorded';
   const pauseReasons = new Map([
     ['browser-rate-limited','Cloudflare Browser Run limited the check rate.'],
     ['carrier-rate-limited','Royal Mail limited the check rate.'],
     ['browser-blocked','Cloudflare Browser Run blocked a check.'],
     ['carrier-blocked','Royal Mail blocked a check.'],
+    ['unknown-rate-limited','A check was rate limited. Source not recorded.'],
+    ['unknown-blocked','A check was blocked. Source not recorded.'],
   ]);
   const ukTime = new Intl.DateTimeFormat('en-GB', {timeZone:'Europe/London', day:'numeric',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
   const time = stamp => el('time',{datetime:new Date(stamp).toISOString()},ukTime.format(stamp));
   const detail = (label,value) => el('div',{},el('dt',{},label),el('dd',{},value));
   const button = (label,click,attributes={}) => el('button',{type:'button',class:'btn soft sm',onclick:click,...attributes},label);
+  const restricted = check => check.lastResult === 'blocked' || check.lastResult === 'rate-limited';
 
-  function checkResult(check, source) {
-    const service = sourceNames.get(source ?? check.failureSource ?? check.failureReason);
-    if (check.lastResult === 'blocked') return service ? service + ' blocked the check' : 'Tracking check blocked';
-    if (check.lastResult === 'rate-limited') return service ? service + ' rate limit' : 'Tracking check rate limited';
+  function checkResult(check, includeLimitSource = false) {
+    const service = sourceNames.get(check.failureSource);
+    if (check.lastResult === 'blocked') return includeLimitSource && service ? service + ' blocked the check' : 'Tracking check blocked';
+    if (check.lastResult === 'rate-limited') return includeLimitSource && service ? service + ' rate limit' : 'Tracking check rate limited';
     if (check.lastResult === 'unavailable') {
       if (service && check.failureReason === 'page-unavailable') return service + ' tracking unavailable';
       return checkProblems[check.failureReason] || 'Tracking result unavailable';
@@ -84,10 +88,9 @@
           const result = await load(params,current.signal);
           if (current.signal.aborted || !disclosure.isConnected) return;
           for (const check of result.checks) {
-            const sameAttempt = check.checkedAt === parcel.checkedAt && check.lastResult === parcel.lastResult;
-            const source = sameAttempt ? parcel.failureSource ?? parcel.failureReason : undefined;
-            const outcome = el('span',{},checkResult(check,source));
-            if (check.customerName && check.customerName!==parcel.customerName) outcome.append(el('small',{class:'rt-history-customer'},check.customerName));
+            const outcome = el('span',{},checkResult(check,true));
+            if (restricted(check) && !sourceNames.has(check.failureSource)) outcome.append(el('small',{class:'rt-check-detail'},sourceNotRecorded));
+            if (check.customerName && check.customerName!==parcel.customerName) outcome.append(el('small',{class:'rt-check-detail'},check.customerName));
             log.append(el('li',{},time(check.checkedAt),outcome));
           }
           next = result.nextCursor; loaded = true; moreHistory.hidden=!next;
@@ -121,6 +124,7 @@
       const lastCheck = el('dd',{},parcel.checkedAt ? time(parcel.checkedAt) : 'Awaiting first check');
       if (issue) lastCheck.append(el('span',{class:'rt-check-problem'},checkResult(parcel)));
       meta.append(el('div',{},el('dt',{},'Last checked'),lastCheck));
+      if (restricted(parcel)) meta.append(detail('Limit imposed by',el('strong',{},sourceNames.get(parcel.failureSource) ?? sourceNotRecorded)));
       if (issue && parcel.observedAt) {
         const lastMatch = parcel.returnedAt===parcel.observedAt ? 'Returned to sender' : statusNames[parcel.status];
         if (lastMatch) meta.append(detail('Latest update',el('span',{},lastMatch,' · ',time(parcel.observedAt))));
