@@ -85,6 +85,25 @@ test("narrow Rota section buttons keep Holidays and Requests intact", async () =
   } finally { await ctx.close(); }
 });
 
+test("the day planner keeps short site names on one line on a narrow phone", async () => {
+  const { ctx, page } = await pageFor({ width: 320, height: 640 });
+  try {
+    await page.goto(srv.base + "/rota/#day/roastery/" + londonToday());
+    const group = page.getByRole("group", { name: "Site", exact: true });
+    await group.waitFor();
+    await page.evaluate(() => document.fonts.ready);
+    const shortNames = await group.locator("button").evaluateAll(buttons => buttons
+      .filter(button => ["Roastery", "Factory", "Office"].includes(button.textContent))
+      .map(button => {
+        const range = new Range();
+        range.selectNodeContents(button);
+        return { name: button.textContent, lines: range.getClientRects().length };
+      }));
+    assert.ok(shortNames.some(site => site.name === "Roastery"));
+    for (const site of shortNames) assert.equal(site.lines, 1, site.name);
+  } finally { await ctx.close(); }
+});
+
 test("rotating the Rota keeps the open shift draft and returns focus to the page after dismissal", async () => {
   const { ctx, page } = await pageFor({ width: 1180, height: 820 });
   try {

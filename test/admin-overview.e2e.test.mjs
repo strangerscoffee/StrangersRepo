@@ -203,6 +203,66 @@ test("Compact Admin filters remain visible and an open site leaves its neighbour
  } finally { await ctx.close(); }
 });
 
+test("Team filters retain a visible selection and keyboard focus across wrapped rows", async () => {
+ const routes = [["people", "Never signed in"], ["activity", "Errors"], ["sickness", "Needs follow-up"]];
+ for (const [width, scheme] of [[320, "dark"], [440, "light"], [800, "dark"], [1440, "light"]]) {
+  const {ctx, page, errors} = await open(width, scheme);
+  try {
+   for (const [route, label] of routes) {
+    await page.goto(srv.base + "/admin#" + route);
+    const track = page.locator(".admin-filters");
+    const choice = track.getByRole("button", {name: label, exact: true});
+    await choice.press("Space");
+    await page.waitForFunction(label => {
+     const button = document.activeElement;
+     return button?.matches('.admin-filters button[aria-pressed="true"]') && button.textContent === label;
+    }, label);
+    await page.locator(".admin-filters[data-sc-slider-ready]").waitFor();
+    const issues = await track.evaluate(group => {
+     const bounds = group.getBoundingClientRect();
+     const groups = new Map();
+     const problems = [];
+     for (const button of group.children) {
+      const rect = button.getBoundingClientRect();
+      const range = document.createRange();
+      range.selectNodeContents(button);
+      const clipped = [...range.getClientRects()].some(text =>
+       text.left < rect.left || text.right > rect.right || text.top < rect.top || text.bottom > rect.bottom);
+      if (clipped || rect.width < 43.99 || rect.height < 43.99 || rect.left < bounds.left + 3 ||
+          rect.right > bounds.right - 3 || rect.top < bounds.top + 3 || rect.bottom > bounds.bottom - 3) {
+       problems.push({label:button.textContent, clipped, size:[rect.width, rect.height],
+        insets:[rect.left - bounds.left, rect.top - bounds.top, bounds.right - rect.right, bounds.bottom - rect.bottom]});
+      }
+      const row = groups.get(rect.y) || [];
+      row.push(rect);
+      groups.set(rect.y, row);
+     }
+     for (const row of groups.values()) {
+      if (innerWidth <= 600 && (row[0].left - bounds.left > 6 || bounds.right - row.at(-1).right > 6)) {
+       problems.push("incomplete filter row");
+      }
+     }
+     const thumb = getComputedStyle(group, "::before");
+     const button = group.querySelector('[aria-pressed="true"]');
+     if (thumb.borderRadius !== getComputedStyle(button).borderRadius ||
+         thumb.backgroundColor === getComputedStyle(group).backgroundColor) problems.push("selected filter");
+     return problems;
+    });
+    assert.deepEqual(issues, [], route + " at " + width);
+    if (route === "people") {
+     const placeholderFits = await page.getByRole("searchbox", {name:"Search people"}).evaluate(input => {
+      const context = document.createElement("canvas").getContext("2d");
+      context.font = getComputedStyle(input).font;
+      return context.measureText(input.placeholder).width <= input.clientWidth;
+     });
+     assert.ok(placeholderFits, "the People search hint fits at " + width);
+    }
+   }
+   assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+ }
+});
+
 test("Sickness loads the Team layout when opened directly", async () => {
  const {ctx,page,errors}=await open(320,"dark");
  try {

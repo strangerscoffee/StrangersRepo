@@ -490,6 +490,16 @@ table.rep.matrix td.c{color:var(--bad)}
 .injump{--jump-top:calc(env(safe-area-inset-top,0px) + 62px);position:sticky;top:var(--jump-top);z-index:5;padding-block:8px;background:linear-gradient(var(--bg) 70%,transparent)}
 @media (min-width:1024px){.injump{--jump-top:var(--staff-wide-content)}}
 body:has(#conn:not([hidden])) .injump{top:calc(var(--jump-top) + 38px)}
+#inSection{box-sizing:border-box;width:100%;min-height:44px;padding:8px 38px 8px 12px;font:inherit;font-weight:600;color:var(--fg);background-color:var(--surface);border:1px solid var(--line);border-radius:var(--r)}
+.allergen-filters{min-width:0;background:var(--surface);border:1px solid var(--line);border-radius:var(--workspace-radius-menu)}
+.allergen-filters summary{display:flex;align-items:center;gap:10px;min-height:44px;padding:5px 14px;box-sizing:border-box;cursor:pointer;color:var(--fg);font-weight:650;list-style:none}
+.allergen-filters summary::-webkit-details-marker{display:none}
+#algFilterCount{min-width:0;margin-inline-start:auto;text-align:end;overflow-wrap:anywhere;color:var(--muted);font-size:.875rem;font-weight:500}
+.allergen-filters summary::after{content:"";flex:none;width:8px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:translateY(-2px) rotate(45deg)}
+.allergen-filters[open] summary::after{transform:translateY(2px) rotate(225deg)}
+#algFilter{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,7.25rem),1fr));gap:4px;padding:0 8px 8px}
+#algFilter .fchip{height:auto;min-height:44px;min-width:0;padding:6px;border-radius:var(--workspace-radius-control);white-space:normal;overflow-wrap:anywhere}
+
 
 /* Risk assessments: the scoring key */
 .riskkey{display:grid;gap:12px;padding:12px 14px;border-radius:16px;background:var(--sunk)}

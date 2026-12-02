@@ -10,12 +10,27 @@
 .team-toolbar{min-width:0;border-radius:20px;padding:11px 12px}
 .team-toolbar .search{min-width:0}
 .team-toolbar .search input{font-size:16px}
-.team-toolbar .seg{max-width:100%}
-.team-toolbar .seg button{min-height:40px}
+.team-toolbar .admin-filters{
+  display:flex;flex-wrap:wrap;gap:4px;min-width:0;max-width:100%;padding:4px;
+  border:1px solid var(--line);
+  --sc-slider-fill:var(--tint);
+  --sc-slider-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 32%,transparent);
+}
+.admin-filters>button{
+  flex:1 1 auto;min-width:0;max-width:100%;min-height:44px;padding:5px 10px;
+  font-size:.875rem;line-height:1.2;white-space:normal;overflow-wrap:anywhere;
+}
+.team-toolbar .admin-filters>button[aria-pressed="true"]{
+  color:var(--accent);background-color:var(--sc-slider-fill);box-shadow:var(--sc-slider-shadow);
+}
+@media (forced-colors:active){
+  .team-toolbar .admin-filters>button[aria-pressed="true"]{border:2px solid ButtonText}
+}
 .team-panel .btn:where(:not(.activity-view)){white-space:normal;max-width:100%;text-align:center}
 .team-panel :is(button.item,summary):focus-visible,.people-directory>button.item:focus-visible{outline-offset:-3px}
 
 .people-workspace{display:grid;gap:14px;align-items:start}
+.people-tools .search{flex-basis:16rem;min-width:min(100%,16rem)}
 .people-start{display:none}
 .people-start .empty{padding:20px;align-items:flex-start}
 .people-start strong{display:block;color:var(--fg);font-size:16px}
@@ -120,7 +135,7 @@
   .team-panel :is(.item,.empty),.people-directory :is(.item,.empty){padding-inline:14px}
   .team-toolbar{padding:10px;gap:8px}
   .team-toolbar :is(.search,.seg){width:100%}
-  .team-toolbar .seg button{min-height:44px}
+  .team-toolbar .admin-filters>button{flex:1 1 calc((100% - 8px)/3);padding-inline:5px}
   .person-summary .dbar .btn,.person-workspace .card .btn{min-height:44px}
   .person-workspace .card{padding-inline:14px}
   .team-sites .site>summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:5px 10px}

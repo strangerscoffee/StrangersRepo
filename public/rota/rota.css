@@ -50,7 +50,11 @@ body:not([data-page="week"]):not([data-page="mine"]) .wrap.rwrap{max-width:760px
 @media (max-width:600px){
   .rwrap #page > .rseg{justify-self:stretch}
   .rwrap #page > .rseg > button{flex:1}
-  body[data-page="day"] .rwrap #page > .rseg > button{flex:1 1 72px}
+  body[data-page="day"] .rwrap #page > .rseg[aria-label="Site"] > button{
+    flex:1 1 auto;
+    min-inline-size:0;
+    padding-inline:8px;
+  }
 }
 @media (max-width:600px){
   .rseg button{min-height:44px}

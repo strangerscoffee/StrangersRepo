@@ -210,7 +210,9 @@
       <p class="by" id="inSub"></p>
       <div class="row"><button class="btn" id="inPdf" disabled>Export PDF</button><span class="by" id="inMsg" role="status"></span></div>
     </section>
-    <div class="chiprow injump" id="inJump" aria-label="Jump to a section"></div>
+    <div class="injump" id="inJump" hidden>
+      <select id="inSection" aria-label="Jump to a report section"></select>
+    </div>
     <div class="stack" id="inReport"></div>
   </div>
 
@@ -354,7 +356,10 @@
     </section>
     <div class="stack tight" id="adList"></div>
     <div class="search"><input type="search" id="algSearch" placeholder="Search menu items" aria-label="Search menu items"></div>
-    <div class="chiprow" id="algFilter" aria-label="Show items free from"></div>
+    <details class="allergen-filters">
+      <summary><span>Free from</span><span id="algFilterCount">All items</span></summary>
+      <div id="algFilter" role="group" aria-label="Show items free from"></div>
+    </details>
     <div class="list glass" id="algList"></div>
     <section class="panel onlywide">
       <div class="row spread"><h2>Allergen chart</h2><span class="note">The 14 allergens UK law requires you to declare</span></div>

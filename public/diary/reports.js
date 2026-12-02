@@ -35,6 +35,13 @@ function inspectForm(){
   $("#inFrom").value=addDays(today(),-27);$("#inTo").value=today();
   for(const x of["#inFrom","#inTo"])$(x).addEventListener("change",()=>renderInspect());
   $("#inPdf").addEventListener("click",inspectPdf);
+  $("#inSection").addEventListener("change", event => {
+    const heading = document.getElementById(event.target.value)?.querySelector("h2");
+    if (!heading) return;
+    heading.focus({preventScroll: true});
+    heading.parentElement.scrollIntoView({behavior: diaryScroll(), block: "start"});
+    event.target.selectedIndex = 0;
+  });
 }
 async function loadInspect(site,p){
   const key=`${site}|${p.from}|${p.to}`;
@@ -201,25 +208,33 @@ const inCls=c=>c&&typeof c==="object"?c:{t:c==null?"":String(c)};
 function renderInspect(){
   const box=$("#inReport");if(!box||S.tab!=="inspect"||diarySessionEnded)return;
   if(!DIARY_DATA.inspect.every(key=>diaryLoading.ready.has(key))){
-    $("#inPdf").disabled=true;box.replaceChildren();$("#inJump").replaceChildren();return;
+    $("#inPdf").disabled=true;box.replaceChildren();$("#inJump").hidden=true;return;
   }
   for(const b of document.querySelectorAll("#inChips button")){const on=b.dataset.r===IN.range;b.classList.toggle("on",on);b.setAttribute("aria-checked",String(on))}
   $("#inCustom").hidden=IN.range!=="custom";
   const p=inPeriod();
   $("#inSub").textContent=p?`${pdfDate(p.from)} to ${pdfDate(p.to)} · ${curSite().name}`:"Choose a start and end date.";
-  if(!p||!S.db){box.replaceChildren();$("#inJump").replaceChildren();$("#inPdf").disabled=true;return}
+  if(!p||!S.db){box.replaceChildren();$("#inJump").hidden=true;$("#inPdf").disabled=true;return}
   loadInspect(S.site,p);
   const R=IN.data&&IN.key===`${S.site}|${p.from}|${p.to}`?IN.data:null;
   $("#inPdf").disabled=!R;
   $("#inMsg").textContent=IN.err?IN.err:R?"":"Gathering the records…";
   box.setAttribute("aria-busy",String(!R&&!IN.err));
-  if(!R){box.replaceChildren(IN.err?el("div",{class:"empty glass",text:"Couldn't gather the records. Check the connection and try again."}):SC.skeleton({label:"Gathering the records…"}));$("#inJump").replaceChildren();return}
+  if(!R){box.replaceChildren(IN.err?el("div",{class:"empty glass",text:"Couldn't gather the records. Check the connection and try again."}):SC.skeleton({label:"Gathering the records…"}));$("#inJump").hidden=true;return}
   const secs=inspectSections(R);
-  $("#inJump").replaceChildren(...secs.filter(x=>!x.plan).map(x=>el("button",{type:"button",class:"fchip",onclick:()=>{const n=document.getElementById("in-"+x.id);if(n)n.scrollIntoView({behavior:diaryScroll(),block:"start"})}},x.title)),
-    ...(secs.some(x=>x.plan)?[el("button",{type:"button",class:"fchip",onclick:()=>{const n=document.querySelector("[id^='in-plan-']");if(n)n.scrollIntoView({behavior:diaryScroll(),block:"start"})}},"HACCP & risk")]:[]));
+  const picker = $("#inSection");
+  const sections = secs.filter(section => !section.plan);
+  const firstPlan = secs.find(section => section.plan);
+  if (firstPlan) sections.push({id: firstPlan.id, title: "HACCP & risk"});
+  if (sections.length !== picker.options.length - 1 || sections.some((section, i) =>
+    picker.options[i + 1]?.value !== "in-" + section.id || picker.options[i + 1]?.text !== section.title)) {
+    picker.replaceChildren(new Option("Jump to a section…", ""),
+      ...sections.map(section => new Option(section.title, "in-" + section.id)));
+  }
+  $("#inJump").hidden = !sections.length;
   box.replaceChildren(...secs.map(x=>{
     const sec=el("section",{class:"panel inrep",id:"in-"+x.id});
-    sec.append(el("h2",{text:x.title}));
+    sec.append(el("h2",{text:x.title,tabindex:"-1"}));
     if(x.intro)sec.append(el("p",{class:"note",text:x.intro}));
     if(x.stats)sec.append(el("div",{class:"instats"},...x.stats.map(([n,l,c])=>el("div",{class:"stat glass"},el("b",{class:c||"",text:n}),el("span",{text:l})))));
     if(x.facts)sec.append(xfacts(x.facts.filter(f=>f[1]))); 

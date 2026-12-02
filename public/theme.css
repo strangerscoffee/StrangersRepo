@@ -330,7 +330,7 @@ dialog:not(#sc-session-shield):not([open])::backdrop { pointer-events:none; }
   :where(html[data-sc-staff]) .seg[data-sc-slider] {
     --sc-slider-fill:var(--glass-thick);
     --sc-slider-shadow:var(--lift);
-    --sc-slider-radius:999px;
+    --sc-slider-radius:var(--workspace-radius-control,var(--r));
   }
   html[data-sc-staff]:not([data-sc-session-locked],[data-orders-locked]) [data-sc-slider-ready]::before {
     content:"";

@@ -9,10 +9,27 @@ const algShort=a=>ALG_SHORT[a]||a.replace(/ \(.*\)$/,"");
 let algNewKind="drink";
 function renderAllergens(){
   const items=[...S.allergens].sort((a,b)=>(a.name||"").localeCompare(b.name||"")),R=ro(),secOn=algSectionsOn();
-  // "Free from" chips: tap allergens a customer must avoid, and the list shows only what's safe.
-  const fb=$("#algFilter");fb.replaceChildren(el("span",{class:"s",text:"Free from"}));
-  for(const a of ALLERGENS)fb.append(el("button",{type:"button",class:"fchip"+(algFilter.has(a)?" on":""),"aria-pressed":String(algFilter.has(a)),
-    onclick:()=>{algFilter.has(a)?algFilter.delete(a):algFilter.add(a);renderAllergens()}},algShort(a)));
+  const filterGroup = $("#algFilter");
+  if (!filterGroup.childElementCount) {
+    for (const allergen of ALLERGENS) {
+      filterGroup.append(el("button", {type: "button", class: "fchip", "data-allergen": allergen,
+        onclick: () => {
+          if (algFilter.has(allergen)) algFilter.delete(allergen);
+          else algFilter.add(allergen);
+          renderAllergens();
+        }
+      }, algShort(allergen)));
+    }
+  }
+  for (const button of filterGroup.children) {
+    const selected = algFilter.has(button.dataset.allergen);
+    button.classList.toggle("on", selected);
+    button.setAttribute("aria-pressed", String(selected));
+  }
+  const selectedNames = [...algFilter].map(algShort);
+  $("#algFilterCount").textContent = selectedNames.length > 2
+    ? selectedNames.slice(0, 2).join(", ") + " +" + (selectedNames.length - 2)
+    : selectedNames.join(", ") || "All items";
   const q=normT($("#algSearch").value);
   const match=it=>(!q||normT(it.name+" "+(it.source||"")).includes(q))&&![...algFilter].some(a=>(it.contains||[]).includes(a));
   const row=it=>{const has=it.contains||[];

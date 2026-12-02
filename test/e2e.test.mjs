@@ -301,6 +301,19 @@ test("staff journey on the real page", async () => {
   await page.locator('label[for="alg_sites_asg"]').click();
   await page.click("#algSave");
   await page.locator("#algList .xrow", { hasText: "Almond croissant" }).waitFor();
+  await page.locator(".allergen-filters summary").click();
+  const freeFrom = page.getByRole("group", { name: "Show items free from" });
+  assert.equal(await freeFrom.getByRole("button").count(), 14);
+  const treeNuts = freeFrom.getByRole("button", { name: "Tree nuts", exact: true });
+  await treeNuts.click();
+  await page.locator("#algList .xrow", { hasText: "Almond croissant" }).waitFor({state: "hidden"});
+  assert.equal(await treeNuts.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator("#algFilterCount").textContent(), "Tree nuts");
+  await treeNuts.focus();
+  await treeNuts.press("Space");
+  assert.ok(await treeNuts.evaluate(button => document.activeElement === button));
+  await page.locator("#algList .xrow", { hasText: "Almond croissant" }).waitFor();
+  await page.locator(".allergen-filters summary").click();
   const alg = await api("query", { path: "sites/cafe/allergens" });
   assert.equal(alg.docs[0].data.name, "Almond croissant");
   // The Cafe keeps Drinks and Food separately; the cakes & bakes from its allergen sheet go into Food in one tap.
@@ -621,7 +634,8 @@ test("staff journey on the real page", async () => {
   await api("set", { path: "deliveries/live1", data: { date: todayIso, at: now, supplier: "Fenland Eggs", items: "Eggs x 30", chilled: 4, frozen: null, noTemp: false,
     packaging: "ok", order: "ok", outcome: "rejected", note: "Two trays cracked", by: "web:Sam Patel" } });
   await page.locator("#in-deliveries", { hasText: "Fenland Eggs" }).waitFor({ timeout: 15000 });
-  await page.locator("#inJump .fchip", { hasText: "Temperature log" }).click();
+  await page.getByRole("combobox", { name: "Jump to a report section" }).selectOption({label: "Temperature log"});
+  assert.equal(await page.locator("#inReport h2:focus").textContent(), "Temperature log");
   await page.locator("#inChips button", { hasText: "Choose dates" }).click();
   await page.fill("#inFrom", "2026-10-01"); await page.locator("#inFrom").dispatchEvent("change");
   await page.fill("#inTo", "2026-10-01"); await page.locator("#inTo").dispatchEvent("change");
