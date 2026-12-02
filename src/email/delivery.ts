@@ -3,7 +3,7 @@ import { audit } from "../audit";
 import { ApiError, type Env, json, readBytes } from "../http";
 import { isWholesaleEmail, orderSender, rotaSender } from "./sender";
 import { cleanEmail, senderAddress } from "./address";
-import type { Outgoing } from "./send";
+import type { CrmOutgoing, Outgoing } from "./send";
 
 const TYPES = new Set(["email.sent", "email.delivered", "email.delivery_delayed", "email.bounced", "email.complained", "email.failed", "email.suppressed", "suppression.added", "suppression.removed"]);
 const clip = (value: unknown, max: number) => typeof value === "string" ? value.replace(/[\u0000-\u001f\u007f]+/g, " ").slice(0, max) : "";
@@ -13,10 +13,10 @@ export async function recipientSuppressed(env: Env, email: string) {
   const row = await env.DB.prepare("SELECT active FROM email_suppressions WHERE email=?").bind(email.toLowerCase()).first<{active:number}>();
   return row?.active === 1;
 }
-export async function recordAccepted(env: Env, outgoing: Outgoing, providerId: unknown, eventKey?: string) {
+export async function recordAccepted(env: Env, outgoing: Outgoing | CrmOutgoing, providerId: unknown, eventKey?: string) {
   const id = eventKey || crypto.randomUUID(), pid = opaqueId(providerId) ? providerId as string : null;
   await env.DB.prepare("INSERT OR IGNORE INTO email_delivery_messages(id,provider_id,recipient,recipient_name,subject,stream,about,accepted_at) VALUES(?,?,?,?,?,?,?,?)")
-    .bind(id, pid, outgoing.to.email.toLowerCase(), clip(outgoing.to.name, 120), clip(outgoing.mail.subject, 240), isWholesaleEmail(outgoing) ? "wholesale" : "rota", clip(outgoing.about, 240), Date.now()).run();
+    .bind(id, pid, outgoing.to.email.toLowerCase(), clip(outgoing.to.name, 120), clip(outgoing.mail.subject, 240), outgoing.kind === "crm" ? "crm" : isWholesaleEmail(outgoing) ? "wholesale" : "rota", clip(outgoing.about, 240), Date.now()).run();
 }
 
 function bytes64(value: string) {
@@ -59,7 +59,8 @@ export async function handleResendWebhook(req: Request, env: Env, ready: () => P
     recipients = [email]; providerId = opaqueId(data.source_id) ? data.source_id : null;
   } else {
     const from = typeof data.from === "string" ? senderAddress(data.from) : null;
-    const domains = [senderAddress(orderSender(env)),senderAddress(rotaSender(env))].filter(Boolean).map(address=>address!.split("@")[1]);
+    const domains = [senderAddress(orderSender(env)),senderAddress(rotaSender(env)),env.CRM_EMAIL_FROM && senderAddress(env.CRM_EMAIL_FROM)]
+      .filter(Boolean).map(address => address!.split("@")[1]);
     if (!from || !domains.includes(from.split("@")[1])) return new Response(null,{status:204});
     if (!opaqueId(data.email_id) || !Array.isArray(data.to) || !data.to.length || data.to.length > 5) throw new ApiError(400,"webhook_invalid","Invalid webhook message.");
     recipients = data.to.map(cleanEmail);

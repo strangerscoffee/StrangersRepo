@@ -1,0 +1,1420 @@
+// Admin CRM. The authenticated shell supplies network requests and owns navigation.
+(() => {
+  'use strict';
+
+  const { el, initials, skeleton, kids } = window.SC;
+  const base = '/api/admin/crm';
+  const dates = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', year: 'numeric', timeZone: 'Europe/London' });
+  const dateTimes = new Intl.DateTimeFormat('en-GB', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZone: 'Europe/London' });
+  const pounds = new Intl.NumberFormat('en-GB', { style: 'currency', currency: 'GBP' });
+  const numbers = new Intl.NumberFormat('en-GB', { maximumFractionDigits: 1 });
+  const percent = new Intl.NumberFormat('en-GB', { style: 'percent', maximumFractionDigits: 1 });
+  const formatMoney = pence => Number.isFinite(pence) ? pounds.format(pence / 100) : '—';
+  const formatCount = value => Number.isFinite(value) ? numbers.format(value) : '—';
+  const date = (value, dateTime = false) => Number.isFinite(value) && Number.isFinite(new Date(value).getTime())
+    ? el('time', { datetime: new Date(value).toISOString() }, (dateTime ? dateTimes : dates).format(value)) : '—';
+  const sourceName = (source, mode) => source === 'consumer' ? (mode === 'live' ? 'Consumer' : 'Consumer preview') : 'Wholesale';
+  const sourceChoice = source => source === 'all' ? 'All customers' : sourceName(source);
+  const supportsDelivery = (channel, occasion) => channel?.enabled && channel.configured
+    && Array.isArray(channel.occasions) && channel.occasions.includes(occasion);
+  const accountLabel = value => ({ active: 'Active', archived: 'Archived', suspended: 'Suspended', disabled: 'Disabled', pending: 'Pending', guest: 'Guest', verified: 'Verified', unverified: 'Unverified' })[value] || label(value);
+  const orderLabel = value => ({ testing: 'Test order', test: 'Test order', ready: 'Ready', dispatched: 'Dispatched', delivered: 'Delivered', placed: 'Placed', created: 'Created' })[value] || label(value);
+  const paymentLabel = value => ({ paid: 'Paid', unpaid: 'Unpaid', part_paid: 'Part paid', partial: 'Part paid', pending: 'Pending payment', refunded: 'Refunded', void: 'Void', test: 'Test order', unverified: 'Unverified' })[value] || label(value);
+  const label = value => {
+    if (typeof value !== 'string' || !value) return 'Unknown';
+    return value[0].toUpperCase() + value.slice(1).replace(/[-_]+/g, ' ');
+  };
+  const rules = [
+    ['customers', 'All customers'], ['never_ordered', 'Never ordered'], ['recent', 'Ordered in the last 30 days'],
+    ['lapsed', 'No order in the last 60 days'], ['single_paid', 'One confirmed paid order'],
+    ['outstanding', 'Has a recorded outstanding balance'],
+  ];
+  const sections = [
+    ['today', 'Today', '#crm', 'overview'],
+    ['customers', 'Customers', '#crm/customers', 'customers'],
+    ['followups', 'Follow-ups', '#crm/followups', 'followups'],
+    ['activity', 'Activity', '#crm/activity', 'activity'],
+    ['segments', 'Segments', '#crm/segments', 'segments'],
+    ['drafts', 'Drafts', '#crm/drafts', 'drafts'],
+    ['messages', 'Messages', '#crm/messages', 'messages'],
+    ['health', 'Data health', '#crm/health', 'workspace'],
+    ['settings', 'Settings', '#crm/settings'],
+  ];
+  const ruleName = rule => rules.find(([value]) => value === rule)?.[1] || label(rule);
+  const stateInfo = {
+    waiting: ['Awaiting first sync', 'warn'], syncing: ['Syncing', ''], current: ['Current', 'ok'], error: ['Needs attention', 'bad'],
+  };
+  const sourceBadge = (source, mode) => badge(sourceName(source, mode), source === 'consumer' ? 'retail' : 'wholesale');
+  const badge = (text, tone) => el('span', { class: 'crm-badge', 'data-tone': tone }, text);
+  const avatar = name => el('span', { class: 'crm-avatar', 'aria-hidden': 'true' }, initials(name));
+  const sub = (...text) => el('p', { class: 'crm-sub' }, ...text);
+  const empty = text => el('p', { class: 'crm-empty' }, text);
+  const arrow = () => el('span', { class: 'crm-arrow', 'aria-hidden': 'true' }, '›');
+  const heading = (title, description, action) => el('header', {}, el('div', {}, el('h2', {}, title), description ? sub(description) : null), action);
+  const card = (...body) => el('section', { class: 'crm-card' }, ...body);
+  const button = (text, onclick, attributes = {}) => el('button', { class: 'btn soft', type: 'button', onclick, ...attributes }, text);
+  const link = (text, href, attributes = {}) => el('a', { class: 'btn soft', href, ...attributes }, text);
+  const stat = (text, value) => el('div', { class: 'crm-number' }, el('dt', {}, text), el('dd', { class: 'num' }, value));
+  const stats = (...items) => el('dl', { class: 'crm-number-grid' }, ...items);
+  const list = (name, entries = []) => el('ul', { class: 'crm-list', 'aria-label': name }, ...entries.map(row => el('li', {}, row)));
+  const row = (href, ...children) => href ? el('a', { class: 'crm-row', href }, ...children, arrow()) : el('div', { class: 'crm-row' }, ...children);
+  const rowBody = (title, ...children) => el('div', { class: 'crm-row-body' }, el('strong', {}, title), ...children);
+  const rowEnd = (...children) => el('div', { class: 'crm-row-end' }, ...children);
+  const actions = (...controls) => el('div', { class: 'crm-actions' }, ...controls);
+  const profileUrl = id => `#crm/customers/${encodeURIComponent(id)}`;
+  let fieldId = 0;
+  const field = (title, element) => {
+    const id = `crm-field-label-${++fieldId}`;
+    element.setAttribute('aria-labelledby', id);
+    return el('label', { class: 'crm-field' }, el('span', { id }, title), element);
+  };
+  const option = (value, text) => el('option', { value }, text);
+  function select(name, options, value = options[0][0]) {
+    const input = el('select', { name }, ...options.map(([key, text]) => option(key, text)));
+    input.value = value;
+    return input;
+  }
+  function sourceSelect(value, enabled) {
+    const sources = [['consumer', 'Consumer'], ['wholesale', 'Wholesale']].filter(([id]) => enabled(`sources.${id}`));
+    return select('source', [['all', 'All sources'], ...sources], value);
+  }
+  function setMessage(element, text = '', error = false) {
+    element.setAttribute('role', error ? 'alert' : 'status');
+    element.textContent = text;
+  }
+  const message = () => el('p', { class: 'crm-feedback', role: 'status' });
+
+  function mount(host, { request, route = {}, replaceRoute }) {
+    const controller = new AbortController();
+    const current = () => !controller.signal.aborted;
+    const fetchData = (path, { method = 'GET', body, signal = controller.signal } = {}) => request(`${base}${path}`, { method, body, signal });
+    const requested = sections.find(([id]) => id === route.section) || sections[0];
+    const features = new Map();
+    const enabled = id => features.get(id)?.effective === true;
+    const visible = ([, , , id]) => !id || enabled('workspace') && enabled(id);
+    let section = 'settings';
+    let savingFeature = false;
+    let refreshingFeatures = false;
+    const content = el('div', { class: 'crm-view' });
+    const tabs = el('nav', { class: 'crm-nav', 'aria-label': 'Strangers CRM' });
+    host.replaceChildren(el('div', { class: 'admin-crm' },
+      el('header', { class: 'crm-heading' }, el('h1', {}, 'Strangers CRM'), el('p', {}, 'Know your customers and see who needs a follow-up.')),
+      tabs, content));
+
+    function renderTabs() {
+      tabs.replaceChildren(...sections.filter(visible).map(([id, name, href]) =>
+        el('a', { href, 'aria-current': section === id ? 'page' : undefined }, name)));
+    }
+
+    function updateFeatures(data) {
+      const items = data?.features;
+      if (!Array.isArray(items) || !items.some(item => item?.id === 'workspace') || items.some(item =>
+        !item || typeof item.id !== 'string' || typeof item.label !== 'string' || typeof item.group !== 'string'
+        || typeof item.description !== 'string' || typeof item.enabled !== 'boolean' || typeof item.effective !== 'boolean'
+        || !Array.isArray(item.requires) || item.requires.some(dependency => typeof dependency !== 'string'))
+        || new Set(items.map(item => item.id)).size !== items.length) {
+        throw new Error('The CRM returned incomplete settings. Try again.');
+      }
+      features.clear();
+      for (const item of items) features.set(item.id, item);
+    }
+
+    async function readFeatures(entry = requested) {
+      if (refreshingFeatures) return;
+      refreshingFeatures = true;
+      section = 'settings';
+      features.clear();
+      renderTabs();
+      content.replaceChildren(skeleton({ rows: 3, label: 'Loading CRM settings…' }));
+      try {
+        const data = await fetchData('/features');
+        if (!current()) return;
+        updateFeatures(data);
+        const allowed = visible(entry);
+        section = allowed ? entry[0] : 'settings';
+        if (!allowed) replaceRoute?.('settings');
+        renderTabs();
+        showSection(allowed ? '' : `${entry[1]} is turned off. Change its setting to use it.`);
+      } catch (error) {
+        if (!current()) return;
+        const note = message();
+        setMessage(note, error.message || 'Couldn’t load CRM settings.', true);
+        content.replaceChildren(card(heading('CRM settings unavailable'), note, button('Try again', () => readFeatures(entry))));
+      } finally { refreshingFeatures = false; }
+    }
+
+    function settings(notice = '', isError = false, focused = '') {
+      const groups = new Map();
+      for (const item of features.values()) {
+        if (!groups.has(item.group)) groups.set(item.group, []);
+        groups.get(item.group).push(item);
+      }
+      const feedback = message();
+      setMessage(feedback, notice, isError);
+      const switches = new Map();
+      const cards = [...groups.entries()].map(([group, items]) =>
+        el('section', { class: 'crm-card crm-feature-group' }, heading(group),
+          el('ul', { class: 'crm-feature-list' }, ...items.map(item => {
+            const pending = pendingRequirements(item);
+            const switchId = `crm-switch-${item.id}`;
+            const statusId = switchId + '-status';
+            const descriptionId = switchId + '-description';
+            const status = item.effective ? badge('Active', 'ok') : item.enabled ? badge('Waiting for required features', 'warn') : badge('Off');
+            const control = el('button', { class: 'crm-switch', type: 'button', role: 'switch', id: switchId,
+              'aria-label': item.label, 'aria-checked': String(item.enabled), 'aria-describedby': `${descriptionId} ${statusId}`,
+              onclick: () => setFeature(item) }, el('span', { class: 'crm-switch-track', 'aria-hidden': 'true' }));
+            switches.set(item.id, control);
+            return el('li', { class: 'crm-feature-row' }, el('div', {},
+              el('strong', {}, item.label),
+              el('p', { class: 'crm-sub', id: descriptionId }, item.description),
+              el('div', { class: 'crm-feature-status', id: statusId }, status,
+                item.enabled && !item.effective && pending.length ? el('span', { class: 'crm-feature-dependency' }, `Turn on ${pending.join(' and ')} first.`) : null)), control);
+          }))));
+      const switchGroups = el('div', { class: 'crm-feature-groups' }, ...cards);
+      content.replaceChildren(heading('CRM settings', 'Switch features on or off for all Admin users. An enabled feature becomes active when its requirements are on.'),
+        feedback, switchGroups);
+      if (focused) switches.get(focused)?.focus({ preventScroll: true });
+
+      function pendingRequirements(item) {
+        const pending = new Set();
+        const visited = new Set();
+        function check(id) {
+          if (visited.has(id)) return;
+          visited.add(id);
+          const state = features.get(id);
+          if (!state?.enabled) pending.add(state?.label || id);
+          else if (!state.effective) state.requires.forEach(check);
+        }
+        item.requires.forEach(check);
+        return [...pending];
+      }
+
+      async function setFeature(item) {
+        if (savingFeature || switches.get(item.id)?.getAttribute('aria-disabled') === 'true') return;
+        const desired = !item.enabled;
+        savingFeature = true;
+        switchGroups.setAttribute('aria-busy', 'true');
+        for (const control of switches.values()) control.setAttribute('aria-disabled', 'true');
+        switches.get(item.id)?.setAttribute('aria-busy', 'true');
+        setMessage(feedback, `Saving ${item.label}…`);
+        try {
+          const body = { enabled: desired };
+          if (Number.isSafeInteger(item.revision) && item.revision >= 0) body.revision = item.revision;
+          const data = await fetchData(`/features/${encodeURIComponent(item.id)}`, { method: 'PUT', body });
+          if (!current()) return;
+          updateFeatures(data);
+          renderTabs();
+          settings(`${item.label} ${features.get(item.id)?.enabled ? 'turned on' : 'turned off'}.`, false, item.id);
+        } catch (error) {
+          if (!current()) return;
+          try {
+            const data = await fetchData('/features');
+            if (!current()) return;
+            updateFeatures(data);
+            renderTabs();
+            settings(error.message || 'Couldn’t confirm the change. The latest saved settings are shown.', true, item.id);
+          } catch {
+            if (!current()) return;
+            setMessage(feedback, 'Couldn’t confirm the change. Reload settings before making another change.', true);
+            switches.get(item.id)?.removeAttribute('aria-busy');
+            switchGroups.removeAttribute('aria-busy');
+            feedback.after(button('Reload settings', () => readFeatures(sections.at(-1))));
+          }
+        } finally { savingFeature = false; }
+      }
+    }
+
+    function load(path, render) {
+      content.replaceChildren(skeleton({ rows: 3, label: 'Loading customer data…' }));
+      return fetchData(path).then(value => {
+        if (current()) render(value);
+      }).catch(error => {
+        if (!current() || refreshFeatureAfterError(error)) return;
+        const note = message();
+        setMessage(note, error.message || 'Couldn’t load the CRM. Try again.', true);
+        content.replaceChildren(card(el('h2', {}, 'Customer data unavailable'), note, button('Try again', () => load(path, render))));
+      });
+    }
+
+    function refreshFeatureAfterError(error) {
+      if (error?.code !== 'crm_feature_off') return false;
+      replaceRoute?.('settings');
+      void readFeatures(sections.at(-1));
+      return true;
+    }
+
+    function today(data) {
+      const items = enabled('followups') && Array.isArray(data.followUps) ? data.followUps : [];
+      const availableSources = (data.sources || []).filter(source => enabled(`sources.${source.id}`));
+      const needsSync = availableSources.some(source => source.state === 'waiting' || source.state === 'error');
+      const sources = availableSources.map(source => row('#crm/health', rowBody(source.label, sub(`${formatCount(source.count)} profiles`)),
+        badge(...(stateInfo[source.state] || ['Unknown', 'warn']))));
+      const cohort = enabled('insights') && enabled('sources.consumer') ? data.cohort : null;
+      content.replaceChildren(...kids(
+        el('section', { class: 'crm-card crm-hero' }, el('div', {}, el('h2', {}, 'Customer overview'),
+          sub('Review the customer records from your active sources.'), enabled('customers') ? link('Browse customers', '#crm/customers', { class: 'btn' }) : null),
+          stats(stat('Customer profiles', formatCount(data.totalProfiles)), stat('Live buyers · 30 days', formatCount(data.recentAccounts ?? data.recentOrders)),
+            enabled('followups') ? stat('Follow-ups shown', formatCount(items.length)) : null)),
+        needsSync ? el('p', { class: 'crm-notice', 'data-tone': 'warn' }, 'Some source data may be missing or out of date. ', el('a', { href: '#crm/health' }, 'Review data health')) : null,
+        cohort ? card(heading('Second paid order', `First-time consumer buyers who returned within ${formatCount(cohort.windowDays)} days.`),
+          stats(stat('Eligible buyers', formatCount(cohort.eligibleCount)), stat('Placed a second order', formatCount(cohort.secondOrderCount)),
+            stat('Rate', Number.isFinite(cohort.rate) ? percent.format(cohort.rate) : '—')),
+          sub(`${formatCount(cohort.pendingCount)} still in the observation window · ${formatCount(cohort.incompleteCount)} excluded for incomplete histories.`)) : null,
+        el('div', { class: 'crm-columns' },
+          enabled('followups') ? card(heading('Follow-ups', 'Recent customer activity to review.', link('Open follow-ups', '#crm/followups')),
+            items.length ? list('Customers to follow up', items.map(item => followupRow(item, availableSources))) : empty('There are no follow-ups to review.')) : null,
+          el('div', { class: 'crm-stack' }, card(heading('Sources'), sources.length ? list('Customer sources', sources) : empty('No customer sources are active.')),
+            enabled('segments') ? card(heading('Plan a campaign', 'Build an audience to use again.', link('Open segments', '#crm/segments'))) : null))));
+    }
+
+    function customers() {
+      const input = el('input', { type: 'search', name: 'q', maxlength: 120, autocomplete: 'off', spellcheck: 'false', placeholder: 'Name or email address' });
+      const source = sourceSelect('all', enabled);
+      const search = el('button', { class: 'btn', type: 'submit' }, 'Search');
+      const form = el('form', { class: 'crm-search', role: 'search', 'aria-label': 'Find customers' }, field('Search customers', input), field('Source', source), search);
+      const results = list('Customers');
+      const feedback = message();
+      const next = button('Load more customers', () => read(true), { hidden: true });
+      const again = button('Try again', () => read(nextCursor !== null), { hidden: true });
+      content.replaceChildren(card(heading('Customers', 'Find customer profiles, their orders and payment records.'), form, feedback, results, actions(next, again)));
+      let nextCursor = null;
+      let loading;
+      let timer;
+      const seen = new Set();
+      controller.signal.addEventListener('abort', () => {
+        clearTimeout(timer);
+        loading?.abort();
+      }, { once: true });
+
+      function customerRow(item) {
+        return row(profileUrl(item.id), avatar(item.name), rowBody(item.name, item.email ? sub(item.email) : null,
+          el('div', { class: 'crm-row-tags' }, sourceBadge(item.source, item.mode))),
+          rowEnd(el('strong', { class: 'num' }, formatCount(item.orderCount)), sub(item.orderCount === 1 ? 'order' : 'orders')));
+      }
+
+      async function read(append = false) {
+        loading?.abort();
+        const { signal } = loading = new AbortController();
+        if (!append) {
+          nextCursor = null;
+          seen.clear();
+          results.replaceChildren();
+        }
+        const query = new URLSearchParams();
+        if (input.value.trim()) query.set('q', input.value.trim());
+        if (source.value !== 'all') query.set('source', source.value);
+        if (append && nextCursor) query.set('cursor', nextCursor);
+        next.hidden = again.hidden = true;
+        results.setAttribute('aria-busy', 'true');
+        setMessage(feedback, 'Finding customers…');
+        try {
+          const data = await fetchData(`/customers?${query}`, { signal });
+          if (signal.aborted || !current()) return;
+          let firstRow;
+          for (const customer of data.customers) {
+            if (seen.has(customer.id)) continue;
+            seen.add(customer.id);
+            const entry = customerRow(customer);
+            firstRow ||= entry;
+            results.append(el('li', {}, entry));
+          }
+          nextCursor = data.nextCursor || null;
+          next.hidden = !nextCursor;
+          setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'} shown` : 'No customers match. Try another name or source.');
+          if (append) firstRow?.focus({ preventScroll: true });
+        } catch (error) {
+          if (signal.aborted || !current() || refreshFeatureAfterError(error)) return;
+          setMessage(feedback, error.message || 'Couldn’t search customers. Try again.', true);
+          again.hidden = false;
+        } finally {
+          if (!signal.aborted && current()) results.removeAttribute('aria-busy');
+        }
+      }
+      form.addEventListener('submit', event => { event.preventDefault(); clearTimeout(timer); read(); });
+      input.addEventListener('input', () => {
+        clearTimeout(timer);
+        loading?.abort();
+        next.hidden = again.hidden = true;
+        timer = setTimeout(read, 220);
+      });
+      source.addEventListener('change', () => { clearTimeout(timer); read(); });
+      read();
+    }
+
+    function profile({ customer }) {
+      const { insights } = customer;
+      const timeline = customer.orders.map(order => row(null,
+        rowBody(order.reference || 'Order', sub(date(order.at)), el('div', { class: 'crm-row-tags' },
+          badge(orderLabel(order.status)), order.test ? badge('Test order', 'warn') : badge(paymentLabel(order.payment), order.payment === 'paid' ? 'ok' : null))),
+        rowEnd(el('strong', { class: 'num' }, formatMoney(order.totalPence)),
+          Number.isFinite(order.netPaidPence) && order.netPaidPence > 0 && order.netPaidPence !== order.totalPence ? sub(`${formatMoney(order.netPaidPence)} paid`) : null)));
+      const overview = card(
+        el('header', {}, el('div', { class: 'crm-identity' }, avatar(customer.name), el('div', {}, el('h2', {}, customer.name), customer.email ? sub(customer.email) : null)),
+          actions(sourceBadge(customer.source, customer.mode), badge(accountLabel(customer.status)))),
+        stats(stat('Orders', formatCount(customer.orderCount)), stat(customer.source === 'wholesale' ? 'Applied to invoices' : 'Recorded net paid', formatMoney(customer.netPaidPence)), stat('Recorded outstanding', formatMoney(customer.outstandingPence))),
+        customer.mode === 'preview' ? sub('Consumer preview orders are separate from live wholesale activity.') : null);
+      const nextWindow = insights?.nextOrderWindow;
+      const forecast = insights ? card(heading('Purchase pattern', 'Based on the order history available for this customer.'),
+        stats(stat('Average net paid', formatMoney(insights.averageOrderValuePence)),
+          stat('Average interval', Number.isFinite(insights.averageOrderIntervalDays) ? `${formatCount(insights.averageOrderIntervalDays)} days` : '—'),
+          stat('Expected next order', date(insights.nextOrderAt))),
+        nextWindow ? sub('Expected window ', date(nextWindow.start), ' to ', date(nextWindow.end)) : null,
+        Number.isFinite(insights.projected90DayRevenuePence) ? sub('Estimated next 90 days ', formatMoney(insights.projected90DayRevenuePence)) : null,
+        el('details', { class: 'crm-history' }, el('summary', {}, 'How this is calculated'),
+          sub(insights.confidence && insights.confidence !== 'none' ? `${label(insights.confidence)} confidence. ` : '', insights.reason || 'More recorded orders may be needed to estimate a repeat purchase.'))) : null;
+      const customerActivity = enabled('followups') ? el('div', { class: 'crm-stack' }) : null;
+      const delivery = enabled('messages') && enabled(`sources.${customer.source}`) ? el('div', { class: 'crm-stack' }) : null;
+      const orderActivity = enabled('activity') ? card(heading('Order activity', 'Up to 10 of the most recent orders.'),
+        timeline.length ? list('Customer orders', timeline) : empty('There are no recorded orders for this customer.')) : null;
+      content.replaceChildren(...kids(
+        el('div', { class: 'crm-actions' }, link('‹ All customers', '#crm/customers')),
+        overview,
+        orderActivity && forecast ? el('div', { class: 'crm-columns' }, orderActivity, forecast) : orderActivity || forecast,
+        customerActivity, delivery));
+      if (customerActivity) customerFollowups(customer, customerActivity);
+      if (delivery) customerDelivery(customer, delivery);
+    }
+
+    function followupRow(item, availableSources = []) {
+      const source = sourceBadge(item.source, item.mode || availableSources.find(source => source.id === item.source)?.mode);
+      const tone = { ready: 'ok', held: 'warn', upcoming: '' };
+      return row(enabled('customers') ? profileUrl(item.id) : null, avatar(item.name),
+        rowBody(item.name, sub(item.locationName ? `${item.locationName} · ` : '', item.reason), item.detail ? sub(item.detail) : null,
+          el('div', { class: 'crm-row-tags' }, source, item.status ? badge(label(item.status), tone[item.status]) : null)),
+        item.dueAt ? rowEnd(sub('Due'), date(item.dueAt)) : item.lastOrderAt ? rowEnd(sub('Last order'), date(item.lastOrderAt)) : null);
+    }
+
+    function followups(data) {
+      const status = select('status', [['all', 'All statuses'], ['ready', 'Ready'], ['held', 'Held'], ['upcoming', 'Upcoming']]);
+      const results = el('div', { class: 'crm-stack' });
+      const feedback = message();
+      function draw() {
+        const items = (data.followUps || []).filter(item => status.value === 'all' || item.status === status.value);
+        results.replaceChildren(items.length ? list('Customer follow-ups', items.map(item => followupRow(item))) : empty('No follow-ups match this status.'));
+        setMessage(feedback, `${formatCount(items.length)} ${items.length === 1 ? 'follow-up' : 'follow-ups'}`);
+      }
+      status.addEventListener('change', draw);
+      content.replaceChildren(card(heading('Follow-ups', 'See the accounts and locations that need a conversation.'),
+        el('div', { class: 'crm-form' }, field('Status', status), feedback, results)));
+      draw();
+    }
+
+    function activityRows(items, showCustomer = false) {
+      return items.length ? list('Customer activity', items.map(item => row(
+        showCustomer && enabled('customers') && item.customerId ? profileUrl(item.customerId) : null,
+        rowBody(item.title, item.detail ? sub(item.detail) : null), rowEnd(date(item.at, true))))) : empty('No activity recorded.');
+    }
+
+    function activity(data) {
+      content.replaceChildren(card(heading('Activity', 'Review changes across the customer workspace.'), activityRows(data.activity || [], true)));
+    }
+
+    function customerFollowups(customer, panel) {
+      const path = `/customers/${encodeURIComponent(customer.id)}/followups`;
+      panel.append(skeleton({ rows: 2, label: 'Loading customer follow-ups…' }));
+      async function read(settings = {}) {
+        try {
+          const data = await fetchData(path);
+          if (current()) draw(data, settings);
+        } catch (error) {
+          if (!current() || refreshFeatureAfterError(error)) return;
+          const note = message();
+          setMessage(note, settings.notice ? 'Change saved. Reload these follow-ups to see the new status.' : error.message || 'Couldn’t load customer follow-ups.', true);
+          panel.replaceChildren(card(heading('Customer follow-ups'), note, button('Try again', () => read())));
+        }
+      }
+
+      function draw({ locations = [], followUps = [], activity: records = [], holds = [] }, { notice = '', selectedLocation = '' } = {}) {
+        const locationOptions = [['', 'Whole account'], ...locations.map(item => [item.id, item.name])];
+        const location = select('locationId', locationOptions, selectedLocation);
+        if (location.selectedIndex === -1) location.value = '';
+        const type = select('type', [['contact', 'Record a conversation'], ['snooze', 'Snooze follow-ups'],
+          ...(customer.source === 'wholesale' ? [['close_season', 'Seasonal closure']] : []), ['hold_care', 'Open a customer care case']]);
+        const until = el('input', { type: 'date', name: 'until' });
+        const note = el('textarea', { name: 'note', maxlength: 600, rows: 3 });
+        const dateField = field('Through date (inclusive)', until);
+        const submit = el('button', { class: 'btn', type: 'submit' }, 'Save follow-up');
+        const scope = el('div', { class: 'crm-stack' });
+        const feedback = message();
+        const form = el('form', { class: 'crm-form' }, field('Action', type), dateField, field('Internal note', note), actions(submit));
+        let saving = false;
+        setMessage(feedback, notice);
+
+        function drawScope() {
+          const entries = followUps.filter(item => (item.locationId || '') === location.value);
+          const activeHolds = holds.filter(item => (item.locationId || '') === location.value);
+          const careHold = hold => hold.type === 'care' || hold.type === 'hold_care' || hold.type === 'customer_care';
+          const results = entries.map(item => row(null, rowBody(item.reason, item.detail ? sub(item.detail) : null),
+            rowEnd(item.status ? badge(label(item.status), item.status === 'held' ? 'warn' : 'ok') : null, item.dueAt ? date(item.dueAt) : null)));
+          const holdActions = activeHolds.map(hold => el('details', { class: 'crm-history' }, el('summary', {}, careHold(hold) ? 'Customer care case' : label(hold.type)),
+            sub(hold.until ? `Through ${hold.until}` : 'Open'), hold.note ? sub(hold.note) : null,
+            button(careHold(hold) ? 'Resolve case' : 'Clear hold', () => save({ type: careHold(hold) ? 'resolve_care' : 'clear_hold', holdId: hold.id }))));
+          scope.replaceChildren(results.length ? list('Follow-ups for the selected location', results) : empty('No follow-ups for this selection.'), ...holdActions);
+        }
+
+        function updateFields() {
+          dateField.hidden = type.value === 'contact';
+          until.disabled = dateField.hidden;
+          until.required = ['snooze', 'close_season'].includes(type.value);
+          note.required = ['contact', 'hold_care'].includes(type.value);
+        }
+
+        async function save(values) {
+          if (saving) return;
+          saving = true;
+          const chosenLocation = location.value;
+          const controls = panel.querySelectorAll('button, input, select, textarea');
+          for (const control of controls) control.disabled = true;
+          setMessage(feedback, 'Saving follow-up…');
+          try {
+            await fetchData(path, { method: 'POST', body: { ...values, ...(chosenLocation ? { locationId: chosenLocation } : {}) } });
+            if (current()) await read({ notice: 'Follow-up updated.', selectedLocation: chosenLocation });
+          } catch (error) {
+            if (current() && !refreshFeatureAfterError(error)) setMessage(feedback, error.message || 'Couldn’t save the follow-up.', true);
+          } finally {
+            saving = false;
+            for (const control of controls) control.disabled = false;
+            updateFields();
+          }
+        }
+
+        location.addEventListener('change', drawScope);
+        type.addEventListener('change', updateFields);
+        form.addEventListener('submit', event => {
+          event.preventDefault();
+          const values = { type: type.value };
+          if (!until.disabled && until.value) values.until = until.value;
+          if (note.value.trim()) values.note = note.value.trim();
+          void save(values);
+        });
+        const activityForLocation = el('div', { class: 'crm-stack' });
+        function drawActivity() {
+          activityForLocation.replaceChildren(activityRows(records.filter(item => (item.locationId || '') === location.value)));
+        }
+        location.addEventListener('change', drawActivity);
+        panel.replaceChildren(card(heading('Customer follow-ups', 'Record conversations and manage follow-up holds.'),
+          el('div', { class: 'crm-form crm-message-controls' }, field('Account or location', location), scope,
+            el('details', { class: 'crm-history' }, el('summary', {}, 'Update follow-ups'), form), feedback)),
+        ...(enabled('activity') ? [card(heading('Account activity', 'Changes made for the selected account or location.'), activityForLocation)] : []));
+        drawScope();
+        drawActivity();
+        updateFields();
+      }
+
+      void read();
+    }
+
+    function segments({ segments: initial }) {
+      const rows = list('Saved segments');
+      const savedNote = message();
+      const name = el('input', { name: 'name', type: 'text', maxlength: 80, required: true, autocomplete: 'off' });
+      const filter = sourceSelect('all', enabled);
+      const rule = select('rule', rules);
+      const save = el('button', { class: 'btn', type: 'submit' }, 'Save segment');
+      const updateRules = () => {
+        for (const option of rule.options) {
+          if (option.value === 'outstanding') option.disabled = filter.value === 'consumer' || !enabled('sources.wholesale');
+          if (option.value === 'single_paid') option.disabled = filter.value === 'wholesale' || !enabled('sources.consumer');
+        }
+        if (rule.selectedOptions[0]?.disabled) rule.value = rules[0][0];
+      };
+      filter.addEventListener('change', updateRules);
+      const formNote = message();
+      const newSegment = el('form', { class: 'crm-form' },
+        field('Name', name), field('Source', filter), field('Customers who match', rule), actions(save));
+      let entries = initial;
+      let updating = false;
+      content.replaceChildren(el('div', { class: 'crm-columns' },
+        card(heading('Segments', 'Audience counts reflect the latest customer data.'), rows, savedNote),
+        card(heading('New segment', 'Save a customer group to use again.'), newSegment, formNote)));
+
+      function draw() {
+        rows.replaceChildren(...entries.map(segment => el('li', {}, row(null,
+          rowBody(segment.name, sub(sourceChoice(segment.source), ' · ', ruleName(segment.rule))),
+          rowEnd(el('strong', { class: 'num' }, formatCount(segment.count)), sub('matched'))),
+        actions(enabled('drafts') ? link('Use for draft', `#crm/drafts/${encodeURIComponent(segment.id)}`,
+          { class: 'btn soft sm', 'aria-label': `Use ${segment.name} for draft` }) : null,
+        !segment.system ? el('details', { class: 'crm-history crm-delete' }, el('summary', {}, 'Remove'),
+          el('p', { class: 'crm-inline-note' }, `Remove ${segment.name} from saved segments?`),
+          button('Remove segment', () => remove(segment.id), { class: 'btn soft danger sm' })) : null))));
+      }
+
+      async function remove(id) {
+        if (updating) return;
+        updating = true;
+        setMessage(savedNote, 'Removing segment…');
+        try {
+          await fetchData(`/segments/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (!current()) return;
+          entries = entries.filter(segment => segment.id !== id);
+          draw();
+          setMessage(savedNote, 'Segment removed.');
+          name.focus({ preventScroll: true });
+        } catch (error) {
+          if (current() && !refreshFeatureAfterError(error)) setMessage(savedNote, error.message || 'Couldn’t remove the segment.', true);
+        } finally { updating = false; }
+      }
+
+      newSegment.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (updating) return;
+        const values = { name: name.value.trim(), source: filter.value, rule: rule.value };
+        if (!values.name) { setMessage(formNote, 'Enter a segment name.', true); return; }
+        updating = true;
+        save.disabled = true;
+        setMessage(formNote, 'Saving segment…');
+        try {
+          await fetchData('/segments', { method: 'POST', body: values });
+          if (!current()) return;
+          newSegment.reset();
+          updateRules();
+          try {
+            const data = await fetchData('/segments');
+            if (current()) {
+              entries = data.segments;
+              draw();
+              setMessage(formNote, 'Segment saved.');
+            }
+          } catch (error) {
+            if (current() && !refreshFeatureAfterError(error)) setMessage(formNote, 'Segment saved. Reopen Segments to refresh the list.', true);
+          }
+        } catch (error) {
+          if (current() && !refreshFeatureAfterError(error)) setMessage(formNote, error.message || 'Couldn’t save the segment.', true);
+        } finally {
+          updating = false;
+          save.disabled = false;
+        }
+      });
+      updateRules();
+      draw();
+    }
+
+    function campaignDrafts(data) {
+      const audienceNote = message();
+      const segmentPicker = select('segmentId', [['', 'Choose a segment']], '');
+      segmentPicker.required = true;
+      const subject = el('input', { name: 'subject', type: 'text', maxlength: 150, required: true, autocomplete: 'off' });
+      const body = el('textarea', { name: 'body', maxlength: 6000, rows: 5, required: true });
+      const draftButton = el('button', { class: 'btn', type: 'submit' }, 'Save draft');
+      const draftNote = message();
+      const activeChannels = [...features.keys()].some(id => id.startsWith('channel.') && enabled(id));
+      const suggestion = enabled('drafts.assist') && enabled('occasion.general') && activeChannels ? draftSuggestion(subject, body) : null;
+      const newDraft = el('form', { class: 'crm-form' }, field('Audience', segmentPicker), audienceNote,
+        field('Subject', subject), field('Message', body), suggestion?.element, actions(draftButton));
+      const history = el('div', { class: 'crm-stack' });
+      const historyNote = message();
+      let entries = [];
+      let saving = false;
+      let loading = false;
+      const canReviewAudience = ['campaigns', 'drafts', 'segments', 'delivery', 'occasion.general', 'sources.consumer'].every(enabled)
+        && activeChannels;
+      content.replaceChildren(el('div', { class: 'crm-columns' },
+        card(heading('Campaign draft', 'Prepare a message for an audience to review.'), newDraft, draftNote),
+        card(heading('Saved campaign drafts'), history, historyNote)));
+
+      function updateAudience() {
+        const selected = entries.find(segment => segment.id === segmentPicker.value);
+        const count = Number.isFinite(selected?.count) ? `${formatCount(selected.count)} profiles matched. ` : '';
+        setMessage(audienceNote, selected ? `${count}Delivery eligibility is checked during audience review.` : 'Choose a saved segment to prepare a draft.');
+        draftButton.disabled = saving || !selected;
+        suggestion?.setAudience(selected);
+      }
+
+      function draw(result, previous = segmentPicker.value) {
+        entries = result.segments || [];
+        segmentPicker.replaceChildren(option('', 'Choose a segment'), ...entries.map(segment => option(segment.id, segment.name)));
+        segmentPicker.value = entries.some(segment => segment.id === previous) ? previous : '';
+        updateAudience();
+        history.replaceChildren(result.drafts.length ? list('Campaign drafts', result.drafts.map(item =>
+          el('details', { class: 'crm-history crm-draft' }, el('summary', {}, item.subject),
+            sub(item.segmentName ? `${item.segmentName} · ` : '', date(item.createdAt, true), ' · ', `${formatCount(item.matchedCount)} matched when saved`),
+            el('p', { class: 'crm-draft-body' }, item.body),
+            canReviewAudience ? draftAudience(item.id) : null,
+            el('details', { class: 'crm-history crm-delete' }, el('summary', {}, 'Remove draft'),
+              button('Confirm removal', event => removeDraft(item.id, event.currentTarget), { class: 'btn soft danger sm' }))))) : empty('No campaign drafts yet.'));
+      }
+
+      async function refresh() {
+        if (loading) return;
+        loading = true;
+        history.setAttribute('aria-busy', 'true');
+        try {
+          const result = await fetchData('/drafts');
+          if (current()) draw(result);
+        } catch (error) {
+          if (!current() || refreshFeatureAfterError(error)) return;
+          setMessage(historyNote, error.message || 'Couldn’t refresh campaign drafts.', true);
+          history.replaceChildren(button('Try again', refresh));
+        } finally {
+          loading = false;
+          history.removeAttribute('aria-busy');
+        }
+      }
+
+      async function removeDraft(id, control) {
+        if (control.disabled) return;
+        control.disabled = true;
+        setMessage(historyNote, 'Removing draft…');
+        try {
+          await fetchData(`/drafts/${encodeURIComponent(id)}`, { method: 'DELETE' });
+          if (!current()) return;
+          setMessage(historyNote, 'Draft removed.');
+          subject.focus({ preventScroll: true });
+          void refresh();
+        } catch (error) {
+          if (current() && !refreshFeatureAfterError(error)) setMessage(historyNote, error.message || 'Couldn’t remove the draft.', true);
+        } finally { control.disabled = false; }
+      }
+
+      segmentPicker.addEventListener('change', updateAudience);
+      newDraft.addEventListener('submit', async event => {
+        event.preventDefault();
+        if (saving || draftButton.disabled) return;
+        const values = { segmentId: segmentPicker.value, subject: subject.value.trim(), body: body.value.trim() };
+        if (!values.segmentId || !values.subject || !values.body) { setMessage(draftNote, 'Choose an audience and enter a subject and message.', true); return; }
+        saving = true;
+        draftButton.disabled = true;
+        setMessage(draftNote, 'Saving campaign draft…');
+        try {
+          await fetchData('/drafts', { method: 'POST', body: values });
+          if (!current()) return;
+          subject.value = body.value = '';
+          setMessage(draftNote, 'Campaign draft saved for internal review.');
+          void refresh();
+        } catch (error) {
+          if (current() && !refreshFeatureAfterError(error)) setMessage(draftNote, error.message || 'Couldn’t save the draft.', true);
+        } finally {
+          saving = false;
+          updateAudience();
+        }
+      });
+      draw(data, route.segmentId);
+    }
+
+    function draftSuggestion(subject, body) {
+      const channel = select('channel', [['', 'Choose a channel']]);
+      const suggest = button('Suggest copy', readSuggestion, { disabled: true });
+      const note = message();
+      const preview = el('div', { class: 'crm-stack' });
+      const apply = button('Use suggested copy', () => {
+        if (!copy) return;
+        subject.value = copy.subject;
+        body.value = copy.body;
+        preview.replaceChildren();
+        copy = null;
+        setMessage(note, 'Suggested copy added to your draft.');
+        subject.focus({ preventScroll: true });
+      });
+      const element = el('details', { class: 'crm-history', hidden: true }, el('summary', {}, 'Suggested copy'),
+        el('div', { class: 'crm-form' }, field('Suggested copy channel', channel), actions(suggest), note, preview));
+      let segmentId = '', channels, loadingChannels = false, copy, generation = 0;
+
+      function updateVisibility() {
+        element.hidden = !segmentId || !channels?.length;
+      }
+
+      async function readChannels() {
+        if (channels || loadingChannels) return;
+        loadingChannels = true;
+        try {
+          const catalogue = await fetchData('/messages');
+          if (!current()) return;
+          const general = catalogue.occasions.find(item => item.id === 'general');
+          channels = general ? catalogue.channels.filter(item => general.channels.includes(item.id)) : [];
+          channel.replaceChildren(option('', 'Choose a channel'), ...channels.map(item => option(item.id, item.label)));
+          updateVisibility();
+        } catch (error) {
+          if (current()) refreshFeatureAfterError(error);
+        } finally { loadingChannels = false; }
+      }
+
+      function clearSuggestion() {
+        generation += 1;
+        copy = null;
+        preview.replaceChildren();
+        setMessage(note);
+        suggest.disabled = !segmentId || !channel.value;
+      }
+
+      async function readSuggestion() {
+        if (!segmentId || !channel.value) return;
+        clearSuggestion();
+        const version = generation;
+        suggest.disabled = true;
+        setMessage(note, 'Preparing suggested copy…');
+        const values = { segmentId, occasion: 'general', channel: channel.value };
+        try {
+          const data = await fetchData('/drafts/suggest', { method: 'POST', body: values });
+          if (!current() || version !== generation) return;
+          if (typeof data.subject !== 'string' || !data.subject.trim() || data.subject.length > 150
+            || typeof data.body !== 'string' || !data.body.trim() || data.body.length > 6000) {
+            throw new Error('Suggested copy is unavailable. Try again.');
+          }
+          copy = data;
+          updateApplyLabel();
+          preview.replaceChildren(sub('Subject · ', data.subject), el('pre', { class: 'crm-preview-text', tabindex: '0' }, data.body), actions(apply));
+          setMessage(note, 'Suggested copy ready for review.');
+        } catch (error) {
+          if (current() && version === generation && !refreshFeatureAfterError(error)) {
+            setMessage(note, error.message || 'Couldn’t prepare suggested copy.', true);
+          }
+        } finally {
+          if (version === generation) suggest.disabled = false;
+        }
+      }
+
+      function updateApplyLabel() {
+        apply.textContent = subject.value.trim() || body.value.trim() ? 'Replace with suggested copy' : 'Use suggested copy';
+      }
+
+      channel.addEventListener('change', clearSuggestion);
+      subject.addEventListener('input', updateApplyLabel);
+      body.addEventListener('input', updateApplyLabel);
+      return {
+        element,
+        setAudience(segment) {
+          const next = segment && ['all', 'consumer'].includes(segment.source) ? segment.id : '';
+          if (next === segmentId) return;
+          segmentId = next;
+          clearSuggestion();
+          updateVisibility();
+          if (segmentId) void readChannels();
+        },
+      };
+    }
+
+    function draftAudience(id) {
+      const path = `/drafts/${encodeURIComponent(id)}`;
+      const channel = select('channel', [['', 'Choose a channel']]);
+      const run = button('Review audience', () => readReview(), { class: 'btn soft', disabled: true });
+      const feedback = message();
+      const preview = el('div', { class: 'crm-stack' });
+      const controls = el('div', { class: 'crm-form', hidden: true }, field('Delivery channel', channel), actions(run));
+      const wrapper = el('details', { class: 'crm-history' }, el('summary', {}, 'Review and approve audience'),
+        sub('Review up to 10 customers at a time. Preview contacts and customers without verified permission are held.'),
+        controls, feedback, preview);
+      let loading = false;
+      let initialized = false;
+      let review;
+
+      async function readChannels() {
+        if (initialized || loading || !wrapper.open) return;
+        loading = true;
+        setMessage(feedback, 'Checking available channels…');
+        try {
+          const [catalogue, capability] = await Promise.all([fetchData('/messages'), fetchData('/delivery/capabilities')]);
+          if (!current() || !wrapper.isConnected) return;
+          const general = catalogue.occasions.find(item => item.id === 'general');
+          const options = capability.enabled ? capability.channels.filter(item =>
+            supportsDelivery(item, 'general') && general?.channels.includes(item.id)) : [];
+          channel.replaceChildren(option('', 'Choose a channel'), ...options.map(item => option(item.id, item.label)));
+          controls.hidden = !options.length;
+          preview.replaceChildren();
+          setMessage(feedback, options.length ? '' : 'No supported, configured delivery channels are available.');
+          initialized = true;
+        } catch (error) {
+          if (!current() || !wrapper.isConnected || refreshFeatureAfterError(error)) return;
+          setMessage(feedback, error.message || 'Couldn’t check the available channels.', true);
+          preview.replaceChildren(button('Try again', readChannels));
+        } finally { loading = false; }
+      }
+
+      async function readReview(after) {
+        if (loading || !channel.value) return;
+        loading = true;
+        channel.disabled = run.disabled = true;
+        setMessage(feedback, 'Checking the current audience…');
+        const requested = { channel: channel.value, ...(after ? { after } : {}) };
+        review = null;
+        preview.replaceChildren();
+        try {
+          const data = await fetchData(path + '/review', { method: 'POST', body: requested });
+          if (!current() || !wrapper.isConnected) return;
+          if (!Array.isArray(data.recipients) || data.recipients.length > 10
+            || (data.eligibleCount > 0 ? typeof data.reviewId !== 'string' : data.reviewId !== null)
+            || data.channel !== requested.channel || data.occasion !== 'general'
+            || data.eligibleCount !== data.recipients.filter(item => item.eligible === true).length) {
+            throw new Error('The audience could not be verified. Review it again.');
+          }
+          review = data;
+          drawReview();
+          setMessage(feedback, `${formatCount(data.matchedCount)} matched · ${formatCount(data.eligibleCount)} eligible · ${formatCount(data.heldCount)} held`);
+        } catch (error) {
+          if (!current() || !wrapper.isConnected || refreshFeatureAfterError(error)) return;
+          setMessage(feedback, error.message || 'Couldn’t review the audience.', true);
+          if (after) preview.replaceChildren(button('Retry this page', () => readReview(after)));
+        } finally {
+          loading = false;
+          channel.disabled = false;
+          run.disabled = !channel.value;
+        }
+      }
+
+      function drawReview() {
+        const data = review;
+        const members = data.recipients.map(item => row(null, rowBody(item.name, item.reason ? sub(item.reason) : null),
+          rowEnd(badge(item.eligible ? 'Eligible' : 'Held', item.eligible ? 'ok' : 'warn'))));
+        const next = data.nextCursor ? button('Review next page', () => readReview(data.nextCursor)) : null;
+        const confirmation = el('input', { type: 'checkbox', required: true });
+        const enqueue = el('button', { class: 'btn', type: 'submit', disabled: true },
+          `Queue for ${data.eligibleCount} ${data.eligibleCount === 1 ? 'customer' : 'customers'}`);
+        const approval = el('form', { class: 'crm-form' },
+          el('label', { class: 'checkrow' }, confirmation, el('span', {}, 'I approve this draft for the eligible customers shown on this page.')),
+          actions(enqueue));
+        const approvalSlot = el('div', { class: 'crm-stack' }, data.eligibleCount ? approval : null, actions(next));
+        preview.replaceChildren(members.length ? list('Reviewed customers', members) : empty('No customers matched on this page.'),
+          data.expiresAt ? sub('Review expires ', date(data.expiresAt, true)) : sub(''), approvalSlot);
+        confirmation.addEventListener('change', () => { enqueue.disabled = !confirmation.checked; });
+        approval.addEventListener('submit', async event => {
+          event.preventDefault();
+          if (loading || !confirmation.checked || review !== data || !data.eligibleCount) return;
+          if (Number.isFinite(data.expiresAt) && data.expiresAt <= Date.now()) {
+            enqueue.disabled = true;
+            setMessage(feedback, 'This review expired. Review the audience again before queueing.', true);
+            return;
+          }
+          loading = true;
+          confirmation.disabled = enqueue.disabled = channel.disabled = run.disabled = true;
+          if (next) next.disabled = true;
+          setMessage(feedback, 'Rechecking permission and queueing approved messages…');
+          try {
+            const result = await fetchData(path + '/queue', { method: 'POST', body: { reviewId: data.reviewId, confirmed: true } });
+            if (!current() || !wrapper.isConnected) return;
+            review = null;
+            approvalSlot.replaceChildren(actions(next));
+            setMessage(feedback, `${formatCount(result.queued)} queued · ${formatCount(result.alreadyQueued)} already queued · ${formatCount(result.held)} held`);
+          } catch (error) {
+            if (current() && wrapper.isConnected && !refreshFeatureAfterError(error)) {
+              setMessage(feedback, error.message || 'Couldn’t confirm queueing. Retry this review to check it safely.', true);
+            }
+          } finally {
+            loading = false;
+            confirmation.disabled = enqueue.disabled = channel.disabled = false;
+            run.disabled = !channel.value;
+            if (next) next.disabled = false;
+          }
+        });
+      }
+
+      wrapper.addEventListener('toggle', readChannels);
+      channel.addEventListener('change', () => {
+        review = null;
+        run.disabled = !channel.value;
+        preview.replaceChildren();
+        setMessage(feedback);
+      });
+      return wrapper;
+    }
+
+    function messages({ occasions, channels }) {
+      const channelLabels = new Map(channels.map(item => [item.id, item.label]));
+      const choices = occasions.filter(item => item.channels.some(id => channelLabels.has(id)));
+      if (!choices.length) {
+        content.replaceChildren(card(heading('Messages', 'Preview copy for customer occasions.'),
+          empty('There are no enabled occasions with an enabled channel.'),
+          link('Open CRM settings', '#crm/settings')));
+        return;
+      }
+
+      const occasion = select('occasion', choices.map(item => [item.id, item.label]));
+      const channel = el('select', { name: 'channel' });
+      const occasionNote = sub();
+      const subject = el('input', { name: 'subject', maxlength: 150, autocomplete: 'off' });
+      const subjectField = field('Subject override (optional)', subject);
+      const body = el('textarea', { name: 'body', maxlength: 6000, rows: 6 });
+      const submit = el('button', { class: 'btn', type: 'submit' }, 'Update preview');
+      const feedback = message();
+      const output = el('div', { class: 'crm-stack' });
+      const form = el('form', { class: 'crm-form crm-message-controls' },
+        field('Occasion', occasion), occasionNote, field('Channel', channel),
+        sub('Leave the override fields blank to use the template.'), subjectField,
+        field('Message override (optional)', body), actions(submit));
+      content.replaceChildren(el('div', { class: 'crm-columns crm-message-workspace' },
+        card(heading('Messages', 'Review the copy a customer would see.'), form),
+        card(heading('Message preview', 'Previewing does not send a message.'), feedback, output)));
+
+      const pictures = [
+        '/admin/crm-media/mark.png',
+        '/admin/crm-media/brazil-fazenda-bom-jesus-natural-3.jpg',
+        '/admin/crm-media/house-blend.jpg',
+        '/admin/crm-media/roastery.jpg',
+        '/admin/crm-media/brew-v60.jpg',
+      ];
+      const imageData = new Map();
+      let pending;
+      controller.signal.addEventListener('abort', () => pending?.abort(), { once: true });
+
+      function clearPreview() {
+        pending?.abort();
+        pending = undefined;
+        submit.disabled = false;
+        output.replaceChildren();
+      }
+
+      async function previewImage(path, signal) {
+        if (imageData.has(path)) return imageData.get(path);
+        try {
+          const response = await fetch(path, {
+            signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]),
+            credentials: 'same-origin', redirect: 'error', referrerPolicy: 'no-referrer',
+          });
+          const type = path.endsWith('.png') ? 'image/png' : 'image/jpeg';
+          if (!response.ok || response.headers.get('content-type')?.split(';')[0] !== type ||
+              Number(response.headers.get('content-length')) > 128 * 1024) return '';
+          const bytes = await response.blob();
+          if (!bytes.size || bytes.size > 128 * 1024 || signal.aborted) return '';
+          const data = await new Promise((resolve, reject) => {
+            const reader = new FileReader();
+            reader.addEventListener('load', () => resolve(reader.result), { once: true });
+            reader.addEventListener('error', reject, { once: true });
+            reader.readAsDataURL(bytes);
+          });
+          imageData.set(path, data);
+          return data;
+        } catch { return ''; }
+      }
+
+      async function emailFrame(markup, signal) {
+        // Parse in an inert template, retaining the email's presentation. Navigation and
+        // resources other than the site's approved static pictures are disabled in the frame.
+        const template = el('template');
+        template.innerHTML = markup;
+        for (const node of template.content.querySelectorAll('script, iframe, frame, object, embed, link, base, meta, form, svg, math')) node.remove();
+        for (const node of template.content.querySelectorAll('[href], [srcset]')) {
+          node.removeAttribute('href');
+          node.removeAttribute('srcset');
+        }
+        await Promise.all([...template.content.querySelectorAll('img[src]')].map(async image => {
+          let url;
+          try { url = new URL(image.getAttribute('src'), location.origin); } catch { /* Invalid preview source. */ }
+          const crmPicture = url?.origin === 'https://admin.staffstrangerscoffee.com' && url.pathname.startsWith('/admin/crm-media/');
+          const data = (crmPicture || url?.origin === location.origin) && pictures.includes(url.pathname)
+            ? await previewImage(url.pathname, signal) : '';
+          if (data) image.src = data;
+          else image.removeAttribute('src');
+        }));
+        const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+        const frame = el('iframe', { class: 'crm-preview-frame', title: 'Email preview', sandbox: true, referrerpolicy: 'no-referrer' });
+        frame.srcdoc = `<!doctype html><html lang="en-GB"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${policy}"><meta name="viewport" content="width=device-width, initial-scale=1">${template.innerHTML}</html>`;
+        return frame;
+      }
+
+      async function showPreview(result, signal) {
+        const plain = el('pre', { class: 'crm-preview-text' }, typeof result.text === 'string' ? result.text.slice(0, 12000) : '');
+        const formatted = channel.value === 'email' && typeof result.html === 'string' && result.html.length <= 128 * 1024
+          ? await emailFrame(result.html, signal) : null;
+        if (!current() || signal.aborted) return;
+        output.replaceChildren(...kids(
+          result.subject ? el('p', {}, el('strong', {}, 'Subject'), ' · ', String(result.subject).slice(0, 150)) : null,
+          formatted, formatted ? el('details', { class: 'crm-history' }, el('summary', {}, 'Plain-text preview'), plain) : plain));
+      }
+
+      async function readPreview(values) {
+        clearPreview();
+        const { signal } = pending = new AbortController();
+        submit.disabled = true;
+        setMessage(feedback, 'Preparing preview…');
+        const selection = { occasion: occasion.value, channel: channel.value };
+        try {
+          const result = values
+            ? await fetchData('/messages/preview', { method: 'POST', body: { ...selection, ...values }, signal })
+            : await fetchData('/messages/preview?' + new URLSearchParams(selection), { signal });
+          if (!current() || signal.aborted) return;
+          await showPreview(result, signal);
+          if (!current() || signal.aborted) return;
+          setMessage(feedback, 'Preview ready.');
+        } catch (error) {
+          if (current() && !signal.aborted && !refreshFeatureAfterError(error)) {
+            setMessage(feedback, error.message || 'Couldn’t load the preview. Try again.', true);
+          }
+        } finally {
+          if (!signal.aborted) {
+            pending = undefined;
+            submit.disabled = false;
+          }
+        }
+      }
+
+      function selectChannel() {
+        subject.value = body.value = '';
+        subjectField.hidden = channel.value !== 'email';
+        readPreview();
+      }
+
+      function selectOccasion() {
+        const item = choices.find(choice => choice.id === occasion.value);
+        const previous = channel.value;
+        const allowed = item.channels.filter(id => channelLabels.has(id));
+        channel.replaceChildren(...allowed.map(id => option(id, channelLabels.get(id))));
+        if (allowed.includes(previous)) channel.value = previous;
+        occasionNote.textContent = [item.description, item.marketing ? 'Marketing permission is required.' : ''].filter(Boolean).join(' ');
+        selectChannel();
+      }
+
+      occasion.addEventListener('change', selectOccasion);
+      channel.addEventListener('change', selectChannel);
+      form.addEventListener('input', event => {
+        if (event.target !== subject && event.target !== body) return;
+        clearPreview();
+        setMessage(feedback, 'Update the preview to see your edits.');
+      });
+      form.addEventListener('submit', event => {
+        event.preventDefault();
+        if (pending) return;
+        const values = {};
+        if (channel.value === 'email' && subject.value.trim()) values.subject = subject.value.trim();
+        if (body.value.trim()) values.body = body.value.trim();
+        readPreview(Object.keys(values).length ? values : undefined);
+      });
+      selectOccasion();
+    }
+
+    function customerDelivery(customer, panel) {
+      const path = `/delivery/contacts/${encodeURIComponent(customer.id)}`;
+      const retryable = new Set(['blocked', 'failed', 'paused', 'retry']);
+      const cancellable = new Set(['queued', ...retryable]);
+      const feedback = message();
+      const view = el('div', { class: 'crm-stack' });
+      const editor = el('div', { class: 'crm-stack' });
+      const refresh = button('Refresh delivery', () => { if (!saving) void read(); });
+      const isActive = () => current() && panel.isConnected && enabled('messages') && enabled(`sources.${customer.source}`);
+      let contact, destinations = [], outbox = [], channels = [], occasions = [], cursor;
+      let available = false, loading = false, saving = false, editTrigger;
+      const eligible = () => available && contact?.mode === 'live' && contact.current === true && !contact.held
+        && String(contact.status).toLowerCase() === 'active';
+      const channelName = channel => channels.find(item => item.id === channel)?.label || label(channel);
+      const occasionName = occasion => occasions.find(item => item.id === occasion)?.label || label(occasion);
+      const destinationFor = channel => destinations.find(item => item.channel === channel && item.verifiedAt && item.destination);
+      const canDeliver = (channelId, occasion) => {
+        const channel = channels.find(item => item.id === channelId), destination = destinationFor(channelId);
+        return destination && supportsDelivery(channel, occasion.id) && occasion.channels.includes(channelId)
+          && (!occasion.marketing || (!destination.marketingOptOut && destination.scopes?.includes(occasion.id)));
+      };
+      const key = () => crypto.randomUUID();
+      const channelField = (items, selected) => select('channel', [['', 'Choose a channel'], ...items.map(item => [item.id, item.label])], selected || '');
+      const evidenceField = () => el('input', { required: true, minlength: 8, maxlength: 500, autocomplete: 'off' });
+      const confirmField = text => {
+        const input = el('input', { type: 'checkbox', required: true });
+        return { input, label: el('label', { class: 'checkrow' }, input, el('span', {}, text)) };
+      };
+      const actionForm = (title, children, done, send) => {
+        const note = message();
+        const submit = el('button', { class: 'btn', type: 'submit' }, title);
+        const cancel = button('Close', () => {
+          editor.replaceChildren();
+          if (editTrigger?.isConnected) editTrigger.focus();
+        });
+        const form = el('form', { class: 'crm-form' }, ...children, actions(submit, cancel), note);
+        form.addEventListener('submit', async event => {
+          event.preventDefault();
+          if (!isActive() || saving || loading || !form.reportValidity()) return;
+          saving = true;
+          submit.disabled = cancel.disabled = true;
+          setMessage(note, 'Saving…');
+          try {
+            await send();
+            if (!isActive()) return;
+            editor.replaceChildren();
+            await read(false, done);
+            if (isActive()) refresh.focus({ preventScroll: true });
+          } catch (error) {
+            if (isActive() && !refreshFeatureAfterError(error)) setMessage(note, error.message || 'Couldn’t save this change. Try again.', true);
+          } finally {
+            saving = false;
+            submit.disabled = cancel.disabled = false;
+          }
+        });
+        return { form, submit };
+      };
+      const showEditor = form => {
+        if (saving || loading) return;
+        editTrigger = document.activeElement;
+        editor.replaceChildren(form);
+        form.querySelector('input, select, button')?.focus();
+      };
+      const post = (action, body) => fetchData(`${path}/${action}`, { method: 'POST', body });
+
+      function verify(channelId) {
+        const choices = channels.filter(channel => channel.enabled);
+        const channel = channelField(choices, channelId);
+        const destination = el('input', { required: true, maxlength: 320, autocomplete: 'off', spellcheck: 'false' });
+        const evidence = evidenceField();
+        const checked = confirmField('I checked that this destination belongs to this contact.');
+        const setInput = () => {
+          const sourceEmail = channel.value === 'email' ? customer.email : '';
+          destination.value = sourceEmail || destinationFor(channel.value)?.destination || '';
+          destination.type = channel.value === 'email' ? 'email' : channel.value === 'push' ? 'text' : 'tel';
+        };
+        channel.required = true;
+        channel.addEventListener('change', setInput);
+        setInput();
+        const { form } = actionForm('Verify destination', [field('Channel', channel), field('Email address, telephone or Push destination', destination),
+          field('Verification evidence', evidence), checked.label], 'Destination verified.', () => {
+          if (!eligible() || !checked.input.checked) throw new Error('Review this contact before verifying a destination.');
+          return post('verify', { channel: channel.value, destination: destination.value.trim(), evidence: evidence.value.trim(), confirmed: true });
+        });
+        showEditor(form);
+      }
+
+      function consent(channelId, granted) {
+        const choices = granted ? channels.filter(item => item.enabled && destinationFor(item.id))
+          : destinations.filter(item => item.scopes?.length).map(item => ({ id: item.channel, label: channelName(item.channel) }));
+        const channel = channelField(choices, channelId);
+        const occasion = select('occasion', [['', 'Choose marketing occasion']]);
+        const evidence = evidenceField();
+        const checked = confirmField(granted ? 'I verified that the customer gave permission for this occasion and channel.'
+          : 'I verified that the customer withdrew permission for this occasion and channel.');
+        channel.required = occasion.required = true;
+        const setOccasions = () => {
+          const destination = destinationFor(channel.value);
+          const permitted = granted && destination && !destination.marketingOptOut
+            ? occasions.filter(item => item.marketing && item.channels.includes(channel.value)).map(item => item.id) : [];
+          const ids = granted ? permitted : destination?.scopes || [];
+          occasion.replaceChildren(option('', 'Choose marketing occasion'), ...ids.map(id => option(id, occasionName(id))));
+        };
+        channel.addEventListener('change', setOccasions);
+        setOccasions();
+        const title = granted ? 'Record consent' : 'Withdraw consent';
+        const { form } = actionForm(title, [field('Channel', channel), field('Occasion', occasion), field('Consent evidence', evidence), checked.label],
+          granted ? 'Consent recorded.' : 'Consent withdrawn.', () => {
+            if (!checked.input.checked || !destinationFor(channel.value) || granted && !eligible()) {
+              throw new Error('Review the customer’s permission before saving.');
+            }
+            return post('consent', { channel: channel.value, occasion: occasion.value, granted, evidence: evidence.value.trim(), confirmed: true });
+          });
+        showEditor(form);
+      }
+
+      function queue() {
+        const isQueueChannel = item => occasions.some(occasion => canDeliver(item.id, occasion));
+        const channel = channelField(channels.filter(isQueueChannel));
+        const occasion = select('occasion', [['', 'Choose message occasion']]);
+        channel.required = occasion.required = true;
+        const reason = evidenceField();
+        const reasonField = field('Reason for this service message', reason);
+        const preview = el('div', { class: 'crm-stack' });
+        const destinationNote = sub();
+        const note = message();
+        const checked = confirmField('I reviewed the approved message and its destination.');
+        let review, requestKey, previewRevision = 0;
+        const reviewIt = button('Review message', async () => {
+          if (!isActive() || saving || !eligible() || !channel.value || !occasion.value) return;
+          const revision = ++previewRevision;
+          const values = { channel: channel.value, occasion: occasion.value };
+          review = undefined;
+          checked.input.checked = false;
+          checked.label.hidden = true;
+          preview.replaceChildren();
+          syncSubmit();
+          reviewIt.disabled = true;
+          setMessage(note, 'Preparing this customer’s message…');
+          try {
+            const data = await fetchData(`${path}/preview?${new URLSearchParams(values)}`);
+            if (!isActive() || !form.isConnected || revision !== previewRevision) return;
+            if (typeof data.text !== 'string' || !data.text.trim() || data.text.length > 12000
+              || typeof data.reviewToken !== 'string' || !data.reviewToken.trim() || data.reviewToken.length > 1200
+              || typeof data.destination !== 'string' || !data.destination.trim() || data.destination.length > 320) {
+              throw new Error('The complete message and verified destination are unavailable. Review them again.');
+            }
+            destinationNote.textContent = `Verified destination · ${data.destination}`;
+            preview.replaceChildren(el('strong', {}, 'Customer message preview'),
+              data.subject ? sub('Subject · ', String(data.subject).slice(0, 150)) : '',
+              el('pre', { class: 'crm-preview-text', tabindex: '0' }, data.text));
+            requestKey ||= key();
+            review = { ...values, requestKey, reviewToken: data.reviewToken };
+            checked.label.hidden = false;
+            setMessage(note, 'Review this message and its verified destination before queueing.');
+          } catch (error) {
+            if (isActive() && form.isConnected && revision === previewRevision && !refreshFeatureAfterError(error)) {
+              setMessage(note, error.message || 'Couldn’t prepare the message.', true);
+            }
+          } finally {
+            if (revision === previewRevision) reviewIt.disabled = false;
+          }
+        });
+        const { form, submit } = actionForm('Queue message', [field('Channel', channel), field('Message occasion', occasion),
+          destinationNote, reasonField, actions(reviewIt), note, preview, checked.label], 'Message queued.', () => {
+          const chosen = occasions.find(item => item.id === occasion.value);
+          if (!eligible() || !checked.input.checked || !review || review.channel !== channel.value || review.occasion !== occasion.value
+            || !chosen || !canDeliver(channel.value, chosen)) {
+            throw new Error('Review this approved message and its verified destination before queueing.');
+          }
+          const data = { ...review, reviewed: true };
+          if (!chosen.marketing) data.serviceReason = reason.value.trim();
+          return post('queue', data);
+        });
+        const syncSubmit = () => { submit.disabled = !review || !checked.input.checked; };
+        function updateReview() {
+          previewRevision += 1;
+          review = undefined;
+          requestKey = undefined;
+          checked.input.checked = false;
+          checked.label.hidden = true;
+          preview.replaceChildren();
+          setMessage(note);
+          const hasOption = Boolean(channel.value && occasion.value);
+          reviewIt.disabled = !hasOption;
+          reasonField.hidden = reason.disabled = !hasOption || occasions.find(item => item.id === occasion.value)?.marketing === true;
+          destinationNote.textContent = destinationFor(channel.value) ? `Verified destination · ${destinationFor(channel.value).destination}` : '';
+          syncSubmit();
+        }
+        function updateOccasions() {
+          const matching = occasions.filter(item => canDeliver(channel.value, item));
+          occasion.replaceChildren(option('', 'Choose message occasion'), ...matching.map(item => option(item.id, item.label)));
+          updateReview();
+        }
+        channel.addEventListener('change', updateOccasions);
+        occasion.addEventListener('change', updateReview);
+        checked.input.addEventListener('change', syncSubmit);
+        updateOccasions();
+        showEditor(form);
+      }
+
+      function outboxAction(item, action) {
+        if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(item.id)) return;
+        const retrying = action === 'retry';
+        const checked = confirmField(retrying ? 'I have reviewed the previously queued message and destination.' : 'I want to cancel this queued message.');
+        const { form } = actionForm(retrying ? 'Confirm retry' : 'Confirm cancellation', [sub(item.subject || occasionName(item.occasion)), checked.label],
+          retrying ? 'Message queued for retry.' : 'Message cancelled.', () => {
+            if (!checked.input.checked || item.uncertain || retrying && !eligible()) {
+              throw new Error('Review the message and confirm the change.');
+            }
+            return fetchData(`/delivery/outbox/${encodeURIComponent(item.id)}/${action}`, { method: 'POST', body: { confirmed: true } });
+          });
+        showEditor(form);
+      }
+
+      function render() {
+        const inactive = !available ? 'Message delivery is turned off.' : contact?.mode !== 'live' ? 'Message delivery is available on live contacts.'
+          : contact?.held ? 'This contact is on hold.' : !contact?.current ? 'Refresh the customer source before using message delivery.'
+          : !eligible() ? 'Message delivery requires an active contact.' : '';
+        const enabledChannels = channels.filter(item => item.enabled);
+        const eligibleChannels = enabledChannels.filter(item => occasions.some(occasion => canDeliver(item.id, occasion)));
+        const recipients = destinations.map(item => el('li', {}, el('div', { class: 'crm-row' },
+          el('div', { class: 'crm-row-body' }, el('strong', {}, channelName(item.channel)), sub(item.destination),
+            sub('Verified ', date(item.verifiedAt, true)), item.marketingOptOut ? sub('Marketing opted out') : null,
+            item.scopes?.length ? sub('Consent · ', item.scopes.map(occasionName).join(', ')) : null)),
+          actions(eligible() && enabledChannels.some(channel => channel.id === item.channel) ?
+            button('Update destination', () => verify(item.channel), { class: 'btn soft sm', 'aria-label': `Update verified ${channelName(item.channel)} destination` }) : null,
+            eligible() && !item.marketingOptOut && enabledChannels.some(channel => channel.id === item.channel)
+              && occasions.some(occasion => occasion.marketing && occasion.channels.includes(item.channel))
+              ? button('Record consent', () => consent(item.channel, true), { class: 'btn soft sm' }) : null,
+            item.scopes?.length ? button('Withdraw consent', () => consent(item.channel, false), { class: 'btn soft sm' }) : null)));
+        const sent = outbox.map(item => el('li', {}, el('div', { class: 'crm-row' }, el('div', { class: 'crm-row-body' },
+          el('strong', {}, item.subject || occasionName(item.occasion)), sub(channelName(item.channel), ' · ', label(item.purpose), ' · ', date(item.createdAt, true)),
+          item.sentAt ? sub('Sent ', date(item.sentAt, true)) : null, item.lastError ? sub(item.lastError) : null),
+          badge(label(item.state), item.state === 'sent' ? 'ok' : ['failed', 'blocked', 'unknown'].includes(item.state) ? 'warn' : null)),
+          actions(eligible() && occasions.some(occasion => occasion.id === item.occasion && canDeliver(item.channel, occasion))
+            && retryable.has(item.state) && !item.uncertain && item.canRetry !== false
+            ? button('Retry', () => outboxAction(item, 'retry'), { class: 'btn soft sm' }) : null,
+          cancellable.has(item.state) && !item.uncertain && item.canCancel !== false
+            ? button('Cancel', () => outboxAction(item, 'cancel'), { class: 'btn soft danger sm' }) : null)));
+        view.replaceChildren(...kids(inactive ? el('p', { class: 'crm-notice', 'data-tone': 'warn' }, inactive) : null,
+          el('div', { class: 'crm-stack' }, el('h3', {}, 'Verified destinations'),
+            recipients.length ? el('ul', { class: 'crm-list', 'aria-label': 'Verified destinations' }, ...recipients) : empty('No verified destinations.'),
+            eligible() ? actions(enabledChannels.length ? button('Verify a destination', () => verify()) : null,
+              eligibleChannels.length ? button('Review and queue', queue, { class: 'btn' }) : null) : null,
+            eligible() && !eligibleChannels.length ? sub('Queueing requires an enabled, configured channel and a verified destination.') : null),
+          editor,
+          el('div', { class: 'crm-stack' }, el('h3', {}, 'Outbox'),
+            sent.length ? el('ul', { class: 'crm-list', 'aria-label': 'Customer outbox' }, ...sent) : empty('There are no messages in this outbox.'),
+            cursor ? actions(button('Load earlier messages', () => { if (!saving) void read(true); })) : null)));
+      }
+
+      async function read(append = false, success = '') {
+        if (!isActive() || loading || append && !cursor) return;
+        loading = true;
+        refresh.disabled = true;
+        view.setAttribute('aria-busy', 'true');
+        setMessage(feedback, append ? 'Loading earlier messages…' : 'Refreshing message delivery…');
+        try {
+          const query = append ? `?${new URLSearchParams({ cursor })}` : '';
+          const [snapshot, capabilities, catalogue] = await Promise.all([fetchData(path + query),
+            append ? null : fetchData('/delivery/capabilities'), append ? null : fetchData('/messages')]);
+          if (!isActive()) return;
+          if (!snapshot?.contact || !Array.isArray(snapshot.destinations) || !Array.isArray(snapshot.outbox)) {
+            throw new Error('The delivery information is unavailable.');
+          }
+          if (capabilities && catalogue) {
+            channels = Array.isArray(capabilities.channels) ? capabilities.channels : [];
+            occasions = Array.isArray(catalogue.occasions) ? catalogue.occasions : [];
+            available = capabilities.enabled === true;
+          }
+          contact = snapshot.contact;
+          destinations = snapshot.destinations;
+          outbox = append ? [...new Map([...outbox, ...snapshot.outbox].map(item => [item.id, item])).values()] : snapshot.outbox;
+          cursor = snapshot.nextCursor;
+          if (!append) editor.replaceChildren();
+          render();
+          setMessage(feedback, success);
+        } catch (error) {
+          if (isActive() && !refreshFeatureAfterError(error)) {
+            if (!append) {
+              available = false;
+              editor.replaceChildren();
+              render();
+            }
+            setMessage(feedback, success ? `${success} Refresh delivery to check the current state.` : error.message || 'Couldn’t load delivery information.', true);
+          }
+        } finally {
+          loading = false;
+          refresh.disabled = false;
+          view.removeAttribute('aria-busy');
+        }
+      }
+
+      panel.append(heading('Message delivery', 'Verify how to contact this customer, review messages and check the outbox.', refresh), feedback, view);
+      queueMicrotask(() => { void read(); });
+    }
+
+    function health(data) {
+      const statuses = el('div', { class: 'crm-columns' });
+      const feedback = message();
+      const sync = button('Refresh sources', async () => {
+        sync.disabled = true;
+        setMessage(feedback, 'Syncing customer sources…');
+        try {
+          const result = await fetchData('/sync', { method: 'POST', body: {} });
+          if (!current()) return;
+          showSources(result.sources);
+          const hasError = result.sources.some(source => source.state === 'error');
+          const syncing = result.sources.some(source => source.state === 'syncing');
+          setMessage(feedback, hasError ? 'At least one source needs attention. Review the status below.' : syncing ? 'Sources updated. More data will be available as sync continues.' : 'Source statuses updated.', hasError);
+        } catch (error) {
+          if (current() && !refreshFeatureAfterError(error)) setMessage(feedback, error.message || 'Couldn’t sync sources. Try again.', true);
+        } finally { sync.disabled = false; }
+      }, { class: 'btn' });
+
+      function showSources(sources) {
+        const rows = sources.filter(source => enabled(`sources.${source.id}`)).map(source => card(
+          heading(source.label, null, badge(...(stateInfo[source.state] || ['Unknown', 'warn']))),
+          stats(stat('Profiles', formatCount(source.count)), stat('Last sync', date(source.lastSyncAt, true)),
+            stat('Environment', source.mode === 'preview' ? 'Preview' : 'Live')),
+          source.detail ? sub(source.detail) : null));
+        statuses.replaceChildren(...(rows.length ? rows : [card(empty('No customer sources are active.'))]));
+      }
+      content.replaceChildren(
+        el('header', { class: 'crm-panel-head' }, el('div', {}, el('h2', {}, 'Data health'), sub('Monitor the customer sources and when they last refreshed.')),
+          enabled('sources.consumer') || enabled('sources.wholesale') ? sync : null),
+        feedback, statuses,
+        card(heading('Customer identity', null), sub('Profiles are identified by their source account. A matching email address by itself does not join consumer and wholesale records.')));
+      showSources(data.sources);
+    }
+
+    function showSection(notice) {
+      if (section === 'settings') return settings(notice);
+      if (section === 'today') return load('/overview', today);
+      if (section === 'customers') return route.customerId ? load(`/customers/${encodeURIComponent(route.customerId)}`, profile) : customers();
+      if (section === 'segments') return load('/segments', segments);
+      if (section === 'drafts') return load('/drafts', campaignDrafts);
+      if (section === 'messages') return load('/messages', messages);
+      if (section === 'activity') return load('/activity', activity);
+      if (section === 'followups') return load('/followups', followups);
+      if (section === 'health') return load('/health', health);
+    }
+    void readFeatures();
+    return () => controller.abort();
+  }
+
+  window.AdminCrm = Object.freeze({ mount });
+})();

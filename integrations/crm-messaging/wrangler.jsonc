@@ -1,0 +1,16 @@
+// Optional provider bridge. No public routes or preview ingress.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "strangers-crm-messaging",
+  "main": "src/index.js",
+  "compatibility_date": "2026-10-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "durable_objects": {
+    "bindings": [{ "name": "CRM_DELIVERY_ATTEMPTS", "class_name": "CrmProviderAttempt" }]
+  },
+  "migrations": [{
+    "tag": "v1",
+    "new_sqlite_classes": ["CrmProviderAttempt"]
+  }]
+}
