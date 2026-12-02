@@ -301,7 +301,7 @@
   }
 
   function seg(options, value, onchange, aria) {
-    const box = el("div", { class: "seg rseg", role: "group", "aria-label": aria || "" });
+    const box = el("div", { class: "seg rseg", role: "group", "aria-label": aria, "data-sc-slider": "rota-" + aria.toLowerCase().replaceAll(" ", "-") });
     for (const [v, t] of options) box.append(el("button", { type: "button", "aria-pressed": String(v === value), "data-rota-focus": `${aria}:${v}`, onclick: () => onchange(v) }, t));
     return box;
   }
@@ -611,11 +611,11 @@
       const last = [...r.shifts].filter((s) => s.day < today).pop();
       const patText = availText(me.pattern);
       left.push(el("section", { class: "panel mempty" },
-        el("h2", { text: anyAhead ? "No shifts for you yet" : "The rota isn't out yet" }),
-        el("p", { class: "note", text: (anyAhead ? "You're not on the published weeks ahead. New shifts appear here as soon as an admin adds you." : "Your shifts appear here as soon as an admin publishes the week.") + (last ? ` Your last shift was ${shortM(last.day)} at ${last.siteName}.` : "") }),
-        el("div", { class: "msteps" },
+        el("h2", { text: anyAhead ? "No upcoming shifts" : "The rota isn't out yet" }),
+        el("p", { class: "note", text: (anyAhead ? "New shifts appear here once an admin adds you to a published week." : "Your shifts appear here as soon as an admin publishes the week.") + (last ? ` Your last shift was ${shortM(last.day)} at ${last.siteName}.` : "") }),
+        !inWeek.length ? el("div", { class: "msteps" },
           step("avail", "acc", "Check when you can work", patText ? `Admins plan around it. ${patText}.` : "Admins plan around it.", "Check", () => go("avail")),
-          step("plane", "ok", "Need time off?", "Ask now so it's in before they plan.", "Ask", event => askTimeOff(event, me.holidayManagement)))));
+          step("plane", "ok", "Need time off?", "Ask now so it's in before they plan.", "Ask", event => askTimeOff(event, me.holidayManagement))) : null));
     }
     left.push(el("div", { class: "label mlabel" }, el("span", { text: wk === monday(today) ? "Your week" : `Week of ${fmt(wk, { day: "numeric", month: "long" })}` }),
       el("span", { text: weekOut ? plural(inWeek.length, "shift") : "not published yet" })));
@@ -624,10 +624,14 @@
       const hol = holidayOn(day);
       const blocks = weekOut ? here.map((s) => {
         const tone = SITE_TONE[s.site] || "";
-        return el("button", { type: "button", class: `blk shift tone-${tone}` + (s.overtime > 0 ? " ot" : "") + (day < today ? " past" : ""), onclick: () => shiftActions(s, coverOf(s)),
+        const gone = notWorked(s), reason = amendWhy(s), overtime = s.overtime > 0;
+        return el("button", { type: "button", class: `blk shift tone-${tone}` + (overtime ? " ot" : "") + (day < today ? " past" : "") + (gone ? " gone" : ""), onclick: () => shiftActions(s, coverOf(s)),
           "data-rota-focus": "my-shift:" + s.id,
-          "aria-label": `${longD(day)}: ${span(s)} at ${s.siteName}${s.job ? ", " + jobWord(s.job).toLowerCase() : ""}${s.overtime > 0 ? `, ${hrs(s.overtime)}h overtime` : ""}` },
-          el("b", { class: "tm" }, effS(s), el("br"), effE(s)), el("span", { class: "site", text: s.siteName }), s.job ? el("span", { class: "jobw", text: jobWord(s.job) }) : null);
+          "aria-label": `${longD(day)}: ${gone ? "planned " : ""}${shownSpan(s)} at ${s.siteName}${s.job ? ", " + jobWord(s.job).toLowerCase() : ""}${reason ? ", " + reason.small : ""}${overtime ? `, ${hrs(s.overtime)}h overtime` : ""}` },
+          el("b", { class: "tm" }, gone ? s.start : effS(s), el("br"), gone ? s.end : effE(s)),
+          el("span", { class: "site", text: s.siteName }), s.job ? el("span", { class: "jobw", text: jobWord(s.job) }) : null,
+          reason ? el("span", { class: `shift-marker ${reason.key}`, text: reason.small }) : null,
+          overtime ? el("span", { class: "shift-marker overtime", text: "Overtime" }) : null);
       }) : [];
       if (hol) {
         const kind = { annual: "Holiday", sick: "Sick leave", unpaid: "Unpaid leave", unauthorised: "Absent" }[hol.kind] || "Time off";
@@ -654,7 +658,6 @@
       left.push(label("Coming up"));
       left.push(el("div", { class: "list glass" }, ...later.map((s) => mineRow(s, coverOf(s)))));
     }
-    if (inWeek.some((s) => s.overtime > 0)) left.push(el("p", { class: "note mnote", text: "Overtime shows in pink: it's hours over your contract's maximum." }));
 
     // The right column: hours, what needs the person, their requests, when they can work.
     const right = [];
@@ -780,9 +783,11 @@
     const [open, me, mine] = await Promise.all([get("/api/rota/open"), readRotaProfile(), get(`/api/rota/mine?from=${monday(today)}&to=${addDays(today, 41)}`)]);
     if (!isCurrent()) return [];
     R.approvers = me.approvers;
-    setHead("swaps", "Open shifts", "Open shifts you can pick up. To change one of your shifts, ask an admin.", mgr() ? {} : {});
+    setHead("swaps", "Open shifts", "Pickups and covers need approval before they’re added to your rota.");
     const weekHours = (day) => r2(mine.shifts.filter((s) => monday(s.day) === monday(day)).reduce((a, s) => a + s.hours, 0));
-    let hidden = []; try { hidden = JSON.parse(localStorage.getItem("rota.notForMe") || "[]"); } catch (e) {}
+    let hidden = [];
+    try { const saved = JSON.parse(localStorage.getItem("rota.notForMe") || "[]"); if (Array.isArray(saved)) hidden = saved; } catch (e) {}
+    const saveHidden = () => { try { localStorage.setItem("rota.notForMe", JSON.stringify(hidden.slice(-200))); } catch (e) {} };
     const ap = approverText();
     const out = [];
 
@@ -799,9 +804,13 @@
           ? el("div", { class: "row" }, el("span", { class: "pill warn", text: `Asked · waiting for ${ap === "An admin" ? "an admin" : ap}` }), myClaim ? ghost("Cancel", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + myClaim.id, { action: "cancel" }), "Cancelled")) render(); }, { class: "btn ghost sm" }) : null)
           : s.takenBySomeone ? el("p", { class: "note", text: "Someone has already asked for this one." })
           : el("div", { class: "row two" },
-            ghost("Not for me", () => { hidden.push(s.id); try { localStorage.setItem("rota.notForMe", JSON.stringify(hidden.slice(-200))); } catch (e) {} render(); }),
-            btn("I'll take it", async () => { if (await act(() => api("POST", "/api/rota/requests", { kind: "claim", shiftId: s.id }), `Asked. ${ap} approves it before it's yours.`)) render(); })),
-        el("p", { class: "note", text: `${ap} approves it before it's yours.` })));
+            ghost("Not for me", () => {
+              hidden.push(s.id);
+              saveHidden();
+              toast("Shift hidden", ["Undo", () => { hidden = hidden.filter((id) => id !== s.id); saveHidden(); render(); }]);
+              render();
+            }),
+            btn("I'll take it", async () => { if (await act(() => api("POST", "/api/rota/requests", { kind: "claim", shiftId: s.id }), `Asked. ${ap} approves it before it's yours.`)) render(); }))));
     }
 
     const asked = me.requests.filter((q) => q.kind === "cover" && q.status === "open" && q.fromUser !== u.id && (!q.toUser || q.toUser === u.id) && q.shift && q.shift.day >= today);
@@ -814,10 +823,9 @@
         q.message ? el("blockquote", { class: "quote", text: `“${q.message}”` }) : null,
         el("div", { class: "row spread" }, el("b", { text: `${short(s.day)} · ${s.start}–${s.end}${s.job ? " · " + jobWord(s.job) : ""}` }), sitePill(s.site, s.siteName)),
         el("p", { class: "note", text: clash ? "You already have a shift then." : `You're free · you'd be on ${hrs(weekHours(s.day) + s.hours)}h that week` }),
-        el("div", { class: "row two" },
-          q.toUser === u.id ? ghost("Decline", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "decline" }), "Declined")) render(); }) : el("span"),
-          btn("Cover it", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "accept" }), `Thanks. ${ap} approves it before it's yours.`)) render(); }, "btn", { disabled: clash })),
-        el("p", { class: "note", text: `${ap} approves it before it's yours.` })));
+        el("div", { class: "row " + (q.toUser === u.id ? "two" : "one") },
+          q.toUser === u.id ? ghost("Decline", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "decline" }), "Declined")) render(); }) : null,
+          btn("Cover it", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "accept" }), `Thanks. ${ap} approves it before it's yours.`)) render(); }, "btn", { disabled: clash }))));
     }
 
     const own = me.requests.filter((q) => (q.fromUser === u.id || (q.taker === u.id && q.kind === "cover")) && q.shift);
@@ -827,7 +835,7 @@
       const s = q.shift;
       const [txt, cls] = statusText({ ...q, takerId: q.taker }, u.id);
       const what = q.kind === "claim" ? "You asked to pick this up" : !isAdmin() ? "Your cover request" : q.fromUser === u.id ? (q.toUser ? `Asked ${first(q.toName)} to cover` : `Offered to anyone at ${s.siteName}`) : `You offered to cover ${first(q.fromName)}'s shift`;
-      return el("div", { class: "lrow" }, el("span", { class: "t" }, el("b", { text: `${short(s.day)} · ${s.start}–${s.end}` }), el("span", { class: "s", text: what }),
+      return el("div", { class: "lrow own-shift-request" }, el("span", { class: "t" }, el("b", { text: `${short(s.day)} · ${s.start}–${s.end}` }), el("span", { class: "s", text: what }),
         el("span", { class: "stat " + cls }, el("span", { class: "sdot " + (cls === "ok" ? "ok" : cls === "bad" ? "bad" : cls ? "warn" : ""), "aria-hidden": "true" }), txt)),
         sitePill(s.site, s.siteName),
         ["open", "accepted"].includes(q.status) && q.fromUser === u.id ? ghost("Cancel", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "cancel" }), "Cancelled")) render(); }, { class: "btn ghost sm" }) : null);
@@ -1095,7 +1103,7 @@
     const out = [label("Time off" + (r.timeOff.length ? ` · ${r.timeOff.length}` : ""))];
     out.push(r.timeOff.length ? el("div", { class: "list glass request-list" }, ...r.timeOff.map((t) => el("div", { class: "lrow request-card", "data-leave-request": t.id }, avatar(t.name),
       el("span", { class: "t" }, el("b", { text: t.name }), el("span", { class: "pill request-kind", text: types[t.kind] || "Time off" }),
-        el("span", { class: "s", text: t.from === t.to ? shortM(t.from) : shortM(t.from) + " – " + shortM(t.to) }),
+        el("span", { class: "s", text: (t.from === t.to ? shortM(t.from) : `${shortM(t.from)} – ${shortM(t.to)}`) + (t.fromTime ? ` · ${t.fromTime}–${t.toTime}` : "") }),
         t.reason ? el("span", { class: "request-note", text: t.reason }) : null),
       el("span", { class: "acts" }, btn("Review request", event => {
         const trigger = event.currentTarget;
@@ -1234,8 +1242,11 @@
       const drawSum = () => { sumLine.textContent = daySummary() || "Same hours every day"; };
       drawSum();
       const dayGrid = el("details", { class: "dayhours" }, el("summary", {}, el("b", { text: "Hours by day" }), sumLine),
-        el("div", { class: "dhgrid" }, ...dayIns.map(({ i, di, dc, closed }) => el("div", { class: "dhrow" + (closed ? " closed" : "") },
-          el("span", { class: "dn", text: DAY_NAMES[i] }), closed ? el("span", { class: "s", text: "Closed" }) : null, di, dc))),
+        el("div", { class: "dhgrid" }, el("div", { class: "dhrow dhhead", "aria-hidden": "true" }, el("span", { text: "Day" }), el("span", { text: "Opens" }), el("span", { text: "Closes" })),
+          ...dayIns.map(({ i, di, dc, closed }) => el("div", { class: "dhrow" },
+            el("span", { class: "dhday" }, el("span", { class: "dn", text: DAY_NAMES[i] }), closed ? el("span", { class: "s", text: "Closed" }) : null),
+            el("label", {}, el("span", { class: "dhlabel", "aria-hidden": "true", text: "Opens" }), di),
+            el("label", {}, el("span", { class: "dhlabel", "aria-hidden": "true", text: "Closes" }), dc)))),
         el("p", { class: "note", text: "Leave a day empty to use the usual hours above." }));
       const sv = btn("Save", async () => {
         const dayHours = {};
@@ -1245,7 +1256,7 @@
       }, "btn sm");
       const status = !s.inUse ? "Not in use yet: set it up in the diary first" : s.closedDays.length ? `Closed ${s.closedDays.map(dayAb).join(", ")} (from the diary's Setup)` : "Open every day (from the diary's Setup)";
       return el("div", { class: "lrow setrow" }, el("span", { class: "t" }, el("b", { text: s.name }), el("span", { class: "s", text: status })),
-        el("span", { class: "setf" }, el("label", {}, el("span", { text: "Usually opens" }), o), el("label", {}, el("span", { text: "Closes" }), c), el("label", {}, el("span", { text: "Min people" }), n), sv),
+        el("span", { class: "setf" }, el("label", {}, el("span", { text: "Usually opens" }), o), el("label", {}, el("span", { text: "Usually closes" }), c), el("label", {}, el("span", { text: "Min people" }), n), sv),
         dayGrid);
     })));
     out.push(el("p", { class: "note", text: "Cover is checked hour by hour between opening and closing, using each day's own hours where it has them. Which days each site opens comes from the diary's Setup, and planned closures from Closures & holidays." }));

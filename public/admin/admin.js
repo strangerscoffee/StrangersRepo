@@ -112,6 +112,7 @@
     if (replacing) SC.reveal(sheet, { offset: 0 });
   }
   function closeSheet() {
+    window.SCWholesalePacking?.dismissConfirmation();
     if (scrim.hidden) return;
     scrim.hidden = true;
     sheet.replaceChildren();
@@ -123,7 +124,7 @@
   }
   scrim.addEventListener("click", (e) => { if (e.target === scrim) closeSheet(); });
   document.addEventListener("keydown", (e) => {
-    if (scrim.hidden || e.defaultPrevented) return;
+    if (scrim.hidden || e.defaultPrevented || e.target.closest?.("dialog[open]")) return;
     if (e.key === "Escape") { e.preventDefault(); closeSheet(); return; }
     if (e.key !== "Tab") return;
     const stops = [...sheet.querySelectorAll("button,a[href],input,select,textarea,summary,[tabindex]")].filter(
@@ -554,7 +555,7 @@
       ${head("People", "Manage staff accounts, rota details and training.", html`<button class="btn" type="button" data-act="add">${svg("plus")}Add person</button>`)}
       <div class="toolbar glass people-tools team-toolbar">
         <label class="search">${svg("search")}<input id="q" type="search" placeholder="Name, username or email" aria-label="Search people" value="${S.q}"></label>
-        <div class="seg admin-filters" role="group" aria-label="Show">${filters.map(([k, t]) => html`<button type="button" aria-pressed="${S.filter === k}" data-filter="${k}">${t}</button>`)}</div>
+        <div class="seg admin-filters" role="group" aria-label="Show" data-sc-slider="admin-people-filter">${filters.map(([k, t]) => html`<button type="button" aria-pressed="${S.filter === k}" data-filter="${k}">${t}</button>`)}</div>
       </div>
       <div class="people-workspace ${selected ? "has-profile" : ""}">
         <section class="group glass people-directory">${workspacePanelHead("Team directory", "", plural(list.length, "person", "people"))}${list.length ? list.map(personRow) : html`<div class="empty">${svg("search")}<span>No one matches.</span></div>`}</section>
@@ -702,7 +703,7 @@
     return html`
       ${head("Activity", "Review recent changes and errors across the business.")}
       <div class="toolbar glass activity-tools team-toolbar">
-        <div class="seg admin-filters" role="group" aria-label="Activity type">${[["all", "Timeline"], ["diary", "Diary"], ["rota", "Rota"], ["account", "Accounts"], ["errors", "Errors"]].map(([k, t]) => html`<button type="button" aria-pressed="${S.feed === k}" data-feed="${k}">${t}</button>`)}</div>
+        <div class="seg admin-filters" role="group" aria-label="Activity type" data-sc-slider="admin-activity-type">${[["all", "Timeline"], ["diary", "Diary"], ["rota", "Rota"], ["account", "Accounts"], ["errors", "Errors"]].map(([k, t]) => html`<button type="button" aria-pressed="${S.feed === k}" data-feed="${k}">${t}</button>`)}</div>
         <label class="search">${svg("search")}<input id="fq" type="search" placeholder="${S.feed === "errors" ? "Reference, app or device" : "Search a name or site"}" aria-label="Search activity" maxlength="120" value="${S.fq}"></label>
         <div class="row activity-dates"><label class="field"><span class="fl">From</span><input id="activityFrom" type="date" aria-label="Activity from date" value="${S.activityFrom}"></label><label class="field"><span class="fl">To</span><input id="activityTo" type="date" aria-label="Activity to date" value="${S.activityTo}"></label>${S.activityFrom || S.activityTo ? html`<button class="btn sm soft" type="button" data-act="activity-clear">Clear dates</button>` : ""}</div>
       </div>

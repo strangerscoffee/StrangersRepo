@@ -32,7 +32,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
   function nav() {
     const tool = (label, name, icon, short = label) => html`<button class="btn soft iw-tool" type="button" data-act="wh-invoice-${name}" aria-label="${label}" title="${label}">${svg(icon)}<span class="iw-tool-label">${label}</span><span class="iw-tool-compact">${short}</span></button>`;
     return html`<div class="iw-navigation">
-      <nav class="seg iw-tabs" aria-label="Invoicing workspace">${tabs.map(([id, label]) => html`<button class="btn sm" type="button" aria-pressed="${String(active === id)}" data-act="wh-invoice-view" data-id="${id}">${label}</button>`)}</nav>
+      <nav class="seg iw-tabs" aria-label="Invoicing workspace" data-sc-slider="admin-invoice-view">${tabs.map(([id, label]) => html`<button class="btn sm" type="button" aria-pressed="${String(active === id)}" data-act="wh-invoice-view" data-id="${id}">${label}</button>`)}</nav>
       <label class="iw-view-picker field"><span class="sc-sr-only">Invoicing view</span><select id="iwView" class="wi-picker">${tabs.map(([id, label]) => html`<option value="${id}" ${active === id ? raw("selected") : ""}>${label}</option>`)}</select></label>
       <div class="iw-global-actions" role="group" aria-label="Invoicing tools">${tool("QuickBooks", "quickbooks", "db")}${tool("Invoice settings", "settings", "tune", "Settings")}</div>
     </div>`;

@@ -30,7 +30,7 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
   }
 
   function metric(id, total, label, action) {
-    return link(action, "ov-metric glass", html`<strong class="num">${total}</strong><span>${label}</span>`, id);
+    return link(action, "ov-metric glass", html`<strong class="num">${total}</strong><span class="ov-metric-label">${label}</span>${arrow()}`, id);
   }
 
   function view(d) {

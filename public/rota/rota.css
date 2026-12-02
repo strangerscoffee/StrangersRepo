@@ -46,6 +46,12 @@ body:not([data-page="week"]):not([data-page="mine"]) .wrap.rwrap{max-width:760px
 .rtool{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px;border:1px solid var(--line);border-radius:var(--workspace-radius-panel,20px);background:var(--surface)}
 .load-error{display:grid;justify-items:center;gap:10px}
 .load-error p{margin:0}
+.rwrap #page > .rseg{justify-self:start}
+@media (max-width:600px){
+  .rwrap #page > .rseg{justify-self:stretch}
+  .rwrap #page > .rseg > button{flex:1}
+  body[data-page="day"] .rwrap #page > .rseg > button{flex:1 1 72px}
+}
 @media (max-width:600px){
   .rseg button{min-height:44px}
   body[data-page="day"] .rseg[aria-label="Site"]{flex-wrap:wrap;justify-self:start;border-radius:20px}
@@ -195,6 +201,9 @@ button.shc:hover{border-color:var(--accent)}
 .ocard .big{font-size:18px}
 .ocard .row.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .ocard .row.two .btn{min-height:48px}
+.ocard .row.one .btn{min-height:48px}
+.ocard .spread{align-items:start;flex-wrap:wrap;gap:6px 10px}
+.ocard .spread .spill{margin-left:auto}
 .ocard .note{margin:0}
 .ocard .t{display:grid}.ocard .t .s{font-size:13px;color:var(--muted)}
 .quote{margin:0;padding:12px 14px;border-radius:16px;background:var(--sunk);font-size:15px}
@@ -214,6 +223,13 @@ button.shc:hover{border-color:var(--accent)}
 .request-empty .t{display:grid;gap:4px;min-width:0}
 .request-empty .note{margin:0}
 @media (max-width:600px){.request-card .acts{grid-column:1/-1;justify-content:stretch}.request-card .acts .btn{flex:1}.request-card .request-review{width:100%}}
+.own-shift-request{gap:8px 12px}
+.own-shift-request .t .stat{margin-top:3px}
+@media (max-width:480px){
+  .own-shift-request{display:grid;grid-template-columns:minmax(0,1fr) auto}
+  .own-shift-request .t{grid-column:1/-1}
+  .own-shift-request .spill{justify-self:start}
+}
 
 /* When I can work */
 .avwrap+.avwrap{border-top:1px solid var(--line)}
@@ -258,7 +274,7 @@ button.shc:hover{border-color:var(--accent)}
 .setrow{display:grid!important;gap:10px}
 .setf{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 88px auto;gap:10px;align-items:end;min-width:0}
 .setf label{display:grid;gap:4px;font-size:12px;color:var(--muted);font-weight:600;min-width:0;white-space:nowrap}
-.setf input{min-height:44px;font-size:16px;width:100%;min-width:0;box-sizing:border-box}
+.setf input,.dhrow input{min-height:44px;width:100%;min-width:0;padding-inline:10px;box-sizing:border-box;border:1px solid var(--line);border-radius:var(--workspace-radius-control,12px);background:var(--surface);color:var(--fg);font:inherit;font-size:16px}
 /* iOS gives time boxes a fixed natural width that spills out of narrow columns: let them shrink to the column. */
 .setf input[type=time],.dhrow input[type=time]{display:block;min-width:0;max-width:100%;text-align:center}
 .setf input[type=time]::-webkit-date-and-time-value,.dhrow input[type=time]::-webkit-date-and-time-value{text-align:center}
@@ -294,15 +310,18 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center}
 .dayhours summary{display:flex;flex-wrap:wrap;gap:4px 10px;align-items:baseline;cursor:pointer;min-height:44px;align-content:center}
 .dayhours summary .s{font-size:13.5px;color:var(--muted)}
 .dhgrid{display:grid;gap:6px;margin:8px 0}
-.dhrow{display:grid;grid-template-columns:96px minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center}
-.dhrow.closed{grid-template-columns:96px auto minmax(0,1fr) minmax(0,1fr);opacity:.6}
+.dhrow{display:grid;grid-template-columns:128px minmax(0,1fr) minmax(0,1fr);gap:8px;align-items:center}
+.dhhead,.dhlabel{font-size:12px;font-weight:650;color:var(--muted)}
+.dhlabel{display:none}
+.dhday{display:grid;gap:2px;min-width:0}
 .dhrow .dn{font-weight:600;font-size:15px}
-.dhrow input{min-height:44px;font-size:16px;width:100%;min-width:0;box-sizing:border-box}
 @media (max-width:480px){
-  .dhrow,.dhrow.closed{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .dhrow:not(.closed) .dn{grid-column:1/-1}
-  .dhrow.closed .s{justify-self:end}
-  .dhrow input{grid-row:2}
+  .dhhead{display:none}
+  .dhrow{grid-template-columns:repeat(2,minmax(0,1fr));padding:7px 0}
+  .dhrow + .dhrow{border-top:1px solid var(--line)}
+  .dhday{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;gap:8px}
+  .dhrow label{display:grid;gap:4px;min-width:0}
+  .dhlabel{display:block}
 }
 .crow{flex-wrap:wrap}
 .crange{display:inline-flex;gap:10px;margin-left:auto}
@@ -385,16 +404,18 @@ button.wstatus{border:0;cursor:pointer;min-height:32px;text-decoration:underline
 .sq{width:10px;height:10px;border-radius:3px;flex:none;background:var(--muted)}
 .sq.tone-blue{background:#0a84ff}.sq.tone-green{background:#30a14e}.sq.tone-orange{background:#e08600}.sq.tone-purple{background:#a24fd1}
 .sgrid .gcell{gap:5px;padding:7px 6px 9px;min-height:96px}
+.sgrid .gcell.empty-cell{min-height:60px}
 .cover{display:flex;align-items:center;gap:6px;font-size:11.5px;font-weight:700;color:var(--muted);min-height:26px}
 .cover .num{font-variant-numeric:tabular-nums;white-space:nowrap}
 .cover .cb{flex:1;height:5px;border-radius:99px;background:var(--sunk);overflow:hidden;min-width:16px}
 .cover .cb i{display:block;height:100%;border-radius:99px;background:var(--ok)}
 .cover.short{color:var(--warn)}.cover.short .cb i{background:var(--warn)}
 .cover .gadd{width:26px;height:26px;border-radius:8px;opacity:1;flex:none}
+.cover:not(:has(.cb)) .gadd{margin-left:auto}
 .cover .gadd svg.i{width:14px;height:14px}
 .gadd:hover{background:var(--tint)}
 @media (pointer:coarse){
-  .cover:has(.gadd){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 6px}
+  .cover:has(.gadd):has(.cb){display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 6px}
   .cover .gadd{grid-column:2;grid-row:1/span 2;width:44px;height:44px}
   .cover .cb{min-width:0}
   .gcell > .gadd{width:44px;height:44px;opacity:1}
@@ -430,7 +451,7 @@ a.btn.sm{text-decoration:none}
 .pr .meta{font-size:12px;color:var(--muted)}
 .pfoot{margin:0;padding:10px 14px;font-size:12.5px;color:var(--muted);border-top:1px solid var(--line)}
 .scardr{display:flex;align-items:center;gap:8px;margin-left:auto}
-.scardr .cover{min-width:84px}
+.scardr .cover:has(.cb){min-width:84px}
 .scardr .linkbtn{display:inline-flex;align-items:center;min-height:44px;padding:0 10px;border-radius:var(--workspace-radius-pill,99px);background:var(--tint)}
 .kvs{display:grid}
 .kv{display:flex;justify-content:space-between;gap:10px;padding:10px 0;border-top:1px solid var(--line);font-size:15px}
@@ -467,9 +488,12 @@ body[data-page="mine"] .pagehead{max-width:1120px}
 .blk.shift.tone-purple{background:var(--site-purple);border-color:transparent}.blk.shift.tone-purple .site{color:var(--site-purple-ink)}
 .blk .site{font-weight:700;overflow-wrap:anywhere}
 .blk .jobw{color:var(--muted);font-size:11.5px}
-.blk.ot{box-shadow:inset 0 -3px 0 var(--ot)}
+.blk.gone .tm{text-decoration:line-through}
+.shift-marker{justify-self:center;max-width:100%;padding:2px 5px;border-radius:var(--workspace-radius-pill,99px);background:var(--sunk);color:var(--fg);font-size:11px;font-weight:700}
+.shift-marker.late{background:var(--warn-bg);color:var(--warn)}
+.shift-marker.overtime{background:var(--ot-bg);color:var(--ot)}
 .blk.past .tm{color:var(--muted)}
-.blk.off{border:1px dashed var(--line);color:var(--muted);place-items:center;align-content:center}
+.blk.off{background:var(--sunk);color:var(--muted);place-items:center;align-content:center}
 .blk.hol{background:repeating-linear-gradient(135deg,var(--sunk) 0 6px,transparent 6px 12px);color:var(--muted);place-items:center;align-content:center;font-weight:600}
 .nextshift.hero{grid-template-columns:minmax(0,1fr);gap:4px;align-items:start}
 .mempty{gap:12px!important}
@@ -496,7 +520,6 @@ body[data-page="mine"] .pagehead{max-width:1120px}
 .avail span{display:grid;place-items:center;align-content:center;min-height:44px;border-radius:10px;font-size:12px;font-weight:650;background:var(--tint);color:var(--accent);text-align:center;line-height:1.15}
 .avail span small{font-size:10px;font-weight:600}
 .avail span.off{background:none;border:1px dashed var(--line);color:var(--muted);text-decoration:line-through}
-.mnote{margin:0 6px}
 .shc.open[class*="tone-"]{border:1.5px dashed var(--bad);background:var(--bad-bg)}.shc.open[class*="tone-"] .nm{color:var(--bad)}
 
 /* When I can work → Emails */

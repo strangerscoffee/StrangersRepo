@@ -94,3 +94,37 @@ test('staff windows use the shared motion and respond to a live reduced-motion c
     await context.close();
   }
 });
+
+test('the staff Wholesale selection slides between sections and snaps in reduced motion', async () => {
+  const {context, page, errors} = await screen({width: 320, height: 640}, 'dark');
+  try {
+    await page.goto(srv.base + '/orders');
+    const track = page.locator('#viewTabs[data-sc-slider-ready]');
+    const orders = track.getByRole('button', {name: 'Orders', exact: true});
+    const customers = track.getByRole('button', {name: 'Customers', exact: true});
+    await track.waitFor();
+    await track.evaluate(node => {
+      node.addEventListener('transitionrun', event => {
+        if (event.pseudoElement === '::before' && event.propertyName === 'translate') node.dataset.thumbAnimated = 'true';
+      });
+    });
+    await customers.press('Enter');
+    await track.and(page.locator('[data-thumb-animated="true"]')).waitFor();
+    assert.equal(await customers.getAttribute('aria-pressed'), 'true');
+    assert.equal(await orders.getAttribute('aria-pressed'), 'false');
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    await orders.press('Enter');
+    await page.waitForFunction(() => {
+      const tabs = document.querySelector('#viewTabs');
+      const current = tabs.querySelector('button[aria-pressed="true"]');
+      return current?.dataset.view === 'orders' &&
+        tabs.style.getPropertyValue('--sc-slider-x') === current.offsetLeft + 'px' &&
+        getComputedStyle(tabs, '::before').transitionDuration === '0s';
+    });
+    assert.equal(await orders.getAttribute('aria-pressed'), 'true');
+    assert.equal(await orders.evaluate(button => document.activeElement === button), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});

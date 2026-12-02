@@ -153,6 +153,8 @@ function renderHead(){
   const currentDay=today(),thisWk=S.week===monday(currentDay);
   if(t==="day"){
     const dateInput=$("#dayDate");dateInput.value=S.date;dateInput.max=currentDay;
+    const dateLabel=$("#dayDateLabel");dateLabel.dateTime=S.date;
+    dateLabel.textContent=parse(S.date).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"});
     $("#dayNext").disabled=S.date>=currentDay;
   }
   const title=t==="records"?"Records":t==="more"?"More":t==="day"?(S.date===currentDay?"Today":S.date===addDays(currentDay,-1)?"Yesterday":"Diary"):t==="week"?(thisWk?"This week":"Week"):n?n.t:"";
@@ -164,6 +166,7 @@ function renderHead(){
   document.title="Strangers Coffee - Staff"; // the same tab name on every section
 }
 function applyTabs(){if(S.tab&&!canTab(S.tab))show("day",{quiet:true});else renderNav()}
+$("#dayDateDisplay").append(svgi(ICON.today));
 window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(TABS.includes(h))show(h)});
 show((()=>{const h=location.hash.slice(1);if(TABS.includes(h))return h;try{const t=localStorage.getItem("sfbb.tab");return TABS.includes(t)?t:"day"}catch(e){return"day"}})(),{quiet:true});
 

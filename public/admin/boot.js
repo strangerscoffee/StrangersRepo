@@ -75,6 +75,7 @@
     throw new Error("Couldn't load " + url.pathname);
   }
 
+  const belongsTo = (element, group) => (element.dataset.scGroup || "").split(/\s+/).includes(group);
   const needs = definition => (definition.dataset.scNeeds || "").split(/\s+/).filter(Boolean);
   function scriptDefinitions(group) {
     const selected = new Set(), ordered = [];
@@ -85,7 +86,7 @@
       ordered.push(definition);
     }
     for (const definition of definitions) {
-      if ((definition.dataset.scGroup || "").split(/\s+/).includes(group)) add(definition);
+      if (belongsTo(definition, group)) add(definition);
     }
 
     return ordered;
@@ -104,7 +105,7 @@
       if (!scripts.has(definition)) warm(definition, assetUrl(definition.getAttribute("src"), ".js"), link => definition.after(link), "script");
     }
     for (const { template, definition } of styleDefinitions) {
-      if (template.dataset.scGroup === group && !styles.has(definition)) {
+      if (belongsTo(template, group) && !styles.has(definition)) {
         warm(definition, assetUrl(definition.getAttribute("href"), ".css"), link => template.before(link), "style");
       }
     }
@@ -158,7 +159,7 @@
     if (groups.has(group)) return groups.get(group);
     const tasks = [runScripts(group)];
     for (const { template, definition } of styleDefinitions) {
-      if (template.dataset.scGroup === group) tasks.push(loadStyle(template, definition));
+      if (belongsTo(template, group)) tasks.push(loadStyle(template, definition));
     }
     const task = Promise.all(tasks).catch(error => {
       groups.delete(group);

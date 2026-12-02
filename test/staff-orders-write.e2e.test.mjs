@@ -203,6 +203,10 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
     await page.locator("#orderDialog").getByRole("button",{name:"Open packing list",exact:true}).click();
     await page.locator("#mobilePacking").getByRole("heading",{name:"Pack by coffee"}).waitFor();
     assert.equal(await page.locator("#orderEdit").isHidden(),true);
+    const destination = page.locator("#mobilePacking summary", { hasText: "Delivery address" });
+    await destination.focus();
+    await page.keyboard.press("Shift+Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "closeOrder", "a disclosure stays in the dialog's keyboard order");
     await page.getByRole("button",{name:"Back to details",exact:true}).click();
     assert.equal(await page.locator("#editNote").inputValue(),"Keep this draft while packing");
     assert.deepEqual(phone.errors,[]);
@@ -359,8 +363,16 @@ test("packing ticks show at once, all can be ticked together, and an order can g
       await host.getByRole("button",{name:"Back to Preparing"}).click();
       await host.getByRole("button",{name:"Back to Received"}).waitFor({timeout:10000});
       assert.deepEqual([(await read()).status,(await read()).packedLines],["Preparing",[0,1,2]],"going back keeps the ticks");
-      page.once("dialog",dialog=>{assert.match(dialog.message(),/back to Received\? The ticks/);dialog.accept();});
       await host.getByRole("button",{name:"Back to Received"}).click();
+      const confirm = page.getByRole("dialog", {name:/back to Received/i});
+      await confirm.waitFor();
+      assert.match(await confirm.innerText(), /The ticks on its coffees will be cleared/);
+      assert.equal(await confirm.getByRole("button", {name:"Cancel"}).evaluate(el => el === document.activeElement), true);
+      await page.keyboard.press("Escape");
+      await confirm.waitFor({state:"hidden"});
+      assert.deepEqual([(await read()).status,(await read()).packedLines],["Preparing",[0,1,2]]);
+      await host.getByRole("button",{name:"Back to Received"}).click();
+      await confirm.getByRole("button", {name:"Move to Received"}).click();
       await host.getByRole("button",{name:"Start preparing",exact:true}).waitFor({timeout:10000});
       const reset = await read();
       assert.deepEqual([reset.status,reset.packedLines ?? []],["New",[]],"returning to Received clears the saved packing ticks");

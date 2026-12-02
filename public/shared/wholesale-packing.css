@@ -113,6 +113,14 @@
 }
 .wp-check-back{display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line)}
 .wp-check-back small{flex:1 1 180px;font-size:12px;color:var(--muted)}
+.wp-confirm{box-sizing:border-box;width:min(31rem,calc(100% - 2rem));max-height:calc(100dvh - 2rem);padding:clamp(16px,4vw,24px);border:1px solid var(--line);color:var(--fg);box-shadow:var(--float)}
+.wp-confirm::backdrop{background:rgba(24,21,36,.42)}
+.wp-confirm form{display:grid;gap:14px}
+.wp-confirm h2,.wp-confirm p{margin:0;overflow-wrap:anywhere}
+.wp-confirm h2{font-size:1.25rem;line-height:1.25}
+.wp-confirm p{color:var(--muted)}
+.wp-confirm-actions{display:flex;justify-content:flex-end;flex-wrap:wrap;gap:8px}
+.wp-confirm-actions .btn{min-height:44px;white-space:normal}
 @media screen and (max-width: 425px) {
   .wp-check-line { gap: 8px; }
   .wp-check-all { margin-inline-end: 0; }

@@ -28,6 +28,35 @@ before(async () => {
 });
 after(async () => { await b?.close(); await srv?.stop(); });
 
+test("customer lookup removes the prior matches while searching and keeps input focus", async () => {
+  const context = await b.newContext({ viewport: { width: 320, height: 640 }, isMobile: true, hasTouch: true });
+  const [name, value] = STAFF.split("=");
+  await context.addCookies([{ name, value, url: srv.base }]);
+  let releaseLookup;
+  try {
+    const page = await context.newPage();
+    await page.goto(srv.base + "/orders");
+    await page.locator("#newOrder").click();
+    const results = page.locator("#noFound");
+    await results.getByRole("button", { name: /Lune Café/ }).waitFor();
+    const pending = new Promise(resolve => { releaseLookup = resolve; });
+    await page.route("**/api/staff-orders/customers?q=Unmatched", async route => {
+      await pending;
+      await route.fulfill({ json: { customers: [] } });
+    });
+    const search = page.locator("#noSearch");
+    await search.fill("Unmatched");
+    await results.getByRole("status", { name: "Searching customers…" }).waitFor();
+    assert.equal(await results.getByRole("button").count(), 0, "old matches cannot be selected under a new query");
+    releaseLookup();
+    await results.getByText("No matching customers.").waitFor();
+    assert.equal(await search.evaluate(input => input === document.activeElement), true);
+  } finally {
+    releaseLookup?.();
+    await context.close();
+  }
+});
+
 for (const [name, viewport, isMobile] of [["small phone", { width: 360, height: 740 }, true], ["phone", { width: 390, height: 844 }, true], ["iPad", { width: 1180, height: 820 }, false], ["desktop", { width: 1440, height: 980 }, false]]) for (const scheme of ["light", "dark"]) {
   test(`staff take an order for a customer on a ${name} (${scheme})`, async () => {
     const ctx = await b.newContext({ viewport, isMobile, hasTouch: isMobile, colorScheme: scheme });

@@ -59,7 +59,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
 
   function navigation(active = section) {
     const panelId = active === "editor" ? "consumerEditor" : active === "products" ? "consumerProducts" : "consumerPanel";
-    return html`<div class="seg consumer-tabs" id="consumerTabs" role="group" aria-label="Consumer sections">
+    return html`<div class="seg consumer-tabs" id="consumerTabs" role="group" aria-label="Consumer sections" data-sc-slider="admin-consumer-section">
       ${tabs.map(([id, label]) => html`<button type="button" data-act="consumer-tab" data-id="${id}" aria-controls="${panelId}" aria-pressed="${String(active === id)}">${label}</button>`)}
     </div><label class="field consumer-section-picker"><span class="fl">Consumer section</span>
       <select id="consumerSection" aria-controls="${panelId}">

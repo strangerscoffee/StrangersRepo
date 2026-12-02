@@ -62,7 +62,9 @@ export default function createPlanner({
 
   function problemPanel(d) {
     const groups = problemGroups(d);
-    if (!groups.length) return el("p", { class: "note okline" }, svgi(ICON.check), " No problems found this week.");
+    if (!groups.length) return d.shifts.length
+      ? el("p", { class: "note okline" }, svgi(ICON.check), " No problems found this week.")
+      : el("p", { class: "note", text: "No shifts planned for this week." });
     const n = (s) => groups.filter((g) => g.sev === s).length;
     const settled = d.published && !d.changesSincePublish;
     const det = el("details", { class: "glass probs", open: R.probsOpen ?? (!settled && wide.matches) },
@@ -137,7 +139,7 @@ export default function createPlanner({
     const c = coverOf(d, site, day);
     return el("div", { class: "cover" + (c.short ? " short" : "") },
       el("span", { class: "num", title: c.min ? `${c.n} on, minimum ${c.min}` : `${c.n} on`, "aria-label": c.min ? `${plural(c.n, "person", "people")} on, minimum ${c.min}` : plural(c.n, "person", "people") + " on", text: c.min ? `${c.n}/${c.min}` : `${c.n} on` }),
-      el("span", { class: "cb", "aria-hidden": "true" }, el("i", { style: `width:${c.min ? Math.min(100, (c.n / c.min) * 100) : c.n ? 100 : 0}%` })),
+      c.min ? el("span", { class: "cb", "aria-hidden": "true" }, el("i", { style: `width:${Math.min(100, (c.n / c.min) * 100)}%` })) : null,
       add || null);
   }
   const siteHours = (site) => (site.opensAt && site.closesAt ? `${site.opensAt}–${site.closesAt}` : "");
@@ -164,7 +166,7 @@ export default function createPlanner({
         }
         const list = d.shifts.filter((s) => s.site === site.id && s.day === day).sort((a, b) => effS(a).localeCompare(effS(b)));
         const add = ro ? null : el("button", { type: "button", class: "gadd", "data-w": "", "aria-label": `Add a shift at ${site.name} on ${longD(day)}`, onclick: () => newShift(d, site.id, day) }, svgi(ICON.plus));
-        const cell = el("div", { class: "gcell" + td(day) + (ro ? "" : " addable"), onclick: ro ? null : (e) => { if (e.target === cell) newShift(d, site.id, day); } },
+        const cell = el("div", { class: "gcell" + td(day) + (ro ? "" : " addable") + (!list.length ? " empty-cell" : ""), onclick: ro ? null : (e) => { if (e.target === cell) newShift(d, site.id, day); } },
           ro ? null : coverBar(d, site, day, add),
           ...list.map((s) => shiftCard(d, s, { clash: clashes.has(s.id), ro, compact: true })));
         g.append(cell);
@@ -567,10 +569,16 @@ export default function createPlanner({
     const list = d.shifts.filter((x) => x.site === site && x.day === day).sort((a, b) => a.start.localeCompare(b.start));
     const people = new Set(list.filter((x) => x.userId).map((x) => x.userId)).size;
     const oh = hoursOn(s, i);
-    setHead("day", longD(day), `${s.name} · ${s.open[i] ? (oh.opensAt && oh.closesAt ? `open ${oh.opensAt}–${oh.closesAt}` : "open") : "closed"} · ${plural(people, "person", "people")}`, { back: ["Rota", "week"] });
+    const opening = !s.inUse ? "not set up in Diary" : !s.open[i] ? "closed" : oh.opensAt && oh.closesAt ? `open ${oh.opensAt}–${oh.closesAt}` : "open";
+    setHead("day", longD(day), `${s.name} · ${opening} · ${plural(people, "person", "people")}`, { back: ["Week", "week"] });
     const strip = dayStrip(d.days, i, (k) => go(`day/${site}/${d.days[k]}`));
-    const sitePick = seg(d.sites.filter((x) => x.inUse).map((x) => [x.id, x.name]), site, (v) => go(`day/${v}/${day}`), "Site");
-    if (!s.open[i]) return [sitePick, strip, el("section", { class: "panel" }, el("p", { class: "note", text: s.closedWhy[i] ? `${s.name} is closed: ${s.closedWhy[i]}.` : `${s.name} is closed on ${DAY_NAMES[dow(day)]}s.` }))];
+    const sites = d.sites.filter((x) => x.inUse || x.id === site);
+    const sitePick = sites.length > 1 ? seg(sites.map((x) => [x.id, x.name]), site, (v) => { if (v !== site) go(`day/${v}/${day}`); }, "Site") : null;
+    if (!s.inUse) return [sitePick, strip, el("section", { class: "panel day-closed" },
+      el("h2", { text: `${s.name} needs setting up` }), el("p", { class: "note", text: "Set up this site in the Kitchen Diary before planning shifts here." }),
+      el("a", { class: "btn soft", href: R.links.diary }, "Open Kitchen Diary"))];
+    if (!s.open[i]) return [sitePick, strip, el("section", { class: "panel day-closed" }, el("h2", { text: `${s.name} is closed` }),
+      el("p", { class: "note", text: s.closedWhy[i] || `Closed on ${DAY_NAMES[dow(day)]}s.` }))];
 
     // The timeline: from opening (or the earliest shift) to closing (or the latest).
     const starts = list.flatMap((x) => [mins(x.start), mins(effS(x))]), ends = list.flatMap((x) => [mins(x.end), mins(effE(x))]);
@@ -585,21 +593,21 @@ export default function createPlanner({
       const nm = nameOf(d, x.userId);
       const other = x.userId ? d.shifts.filter((o) => o.userId === x.userId && o.day === day && o.id !== x.id) : [];
       const xs = mins(effS(x)), xe = Math.max(mins(effE(x)), xs + 1);
-      const text = `${shownSpan(x)}${x.job ? " · " + jobWord(x.job) : ""}${amendWhy(x) ? " · " + amendWhy(x).small : ""}${x.overtime > 0 ? " · Overtime" : ""}${clashes.has(x.id) ? " · Clash" : ""}`;
-      const who = el("span", { class: "tl-who", "aria-hidden": "true", title: nm || "Open shift" }, el("span", { class: "tl-name", text: nm ? first(nm) : "Open" }),
-        el("span", { class: "tl-time", text: shownSpan(x) }));
+      const status = [x.job && jobWord(x.job), amendWhy(x)?.small, x.overtime > 0 && "Overtime", clashes.has(x.id) && "Clash"].filter(Boolean);
+      const text = [shownSpan(x), ...status].join(" · ");
+      const who = el("span", { class: "tl-who", "aria-hidden": "true" }, el("span", { class: "tl-name", text: nm || "Open shift" }),
+        el("span", { class: "tl-time", text: shownSpan(x) }), status.length ? el("span", { class: "tl-status", text: status.join(" · ") }) : null);
       return el("div", { class: "tl-row" }, who,
         el("div", { class: "tl-track" },
           ...other.map((o) => el("span", { class: "tl-bar ghost", style: `left:${pos(Math.max(a, mins(o.start)))}%;width:${pos(Math.min(b, mins(o.end))) - pos(Math.max(a, mins(o.start)))}%` }, `At ${d.sites.find((z) => z.id === o.site).name} till ${o.end}`)),
           // Amended: the plan stays as an outline behind what was worked.
           x.adjusted ? el("span", { class: "tl-plan", "aria-hidden": "true", style: `left:${pos(mins(x.start))}%;width:${pos(mins(x.end)) - pos(mins(x.start))}%` }) : null,
           el("button", { type: "button", class: "tl-hit", title: text,
-            onclick: () => openShift(x, d), "aria-label": `${nm || "Open shift"} ${span(x)}${x.adjusted ? `, amended from ${x.start} to ${x.end}` : ""}${x.job ? ", " + x.job : ""}${clashes.has(x.id) ? ", clash" : ""}${x.overtime > 0 ? ", overtime" : ""}` },
+            onclick: () => openShift(x, d), "aria-label": `${nm || "Open shift"}, ${span(x)}${x.adjusted ? `, amended from ${x.start} to ${x.end}` : ""}${status.length ? `, ${status.join(", ")}` : ""}` },
             el("span", { class: "tl-bar" + (!x.userId ? " open" : "") + (clashes.has(x.id) ? " clash" : "") + (x.overtime > 0 ? " ot" : "") + (x.adjusted ? " amended" : "") + (amendWhy(x)?.key === "sick" && !clashes.has(x.id) ? " why-sick" : ""),
               "aria-hidden": "true", style: `left:${pos(xs)}%;width:${pos(xe) - pos(xs)}%` }, el("span", { class: "tl-bar-label", text })))));
     });
-    rows.push(el("div", { class: "tl-row" }, el("span", { class: "tl-name", text: "Add" }),
-      el("button", { type: "button", class: "tl-track tl-add", "data-w": "", "aria-label": `Add a shift at ${s.name} on ${longD(day)}`, onclick: () => newShift(d, site, day) })));
+    rows.push(el("button", { type: "button", class: "btn soft tl-add", "data-w": "", "aria-label": `Add a shift at ${s.name} on ${longD(day)}`, onclick: () => newShift(d, site, day) }, svgi(ICON.plus), "Add shift"));
     // People on shift each hour, against the minimum.
     const bars = el("div", { class: "tl-bars" });
     const onAt = (t) => list.filter((x) => x.userId && mins(effS(x)) <= t && mins(effE(x)) >= t + 60).length;
@@ -608,11 +616,16 @@ export default function createPlanner({
       const n = onAt(t);
       const inHours = oh.opensAt && oh.closesAt && t >= mins(oh.opensAt) && t < mins(oh.closesAt);
       const low = inHours && n < s.minPeople;
-      bars.append(el("span", { class: "tl-h" + (low ? " low" : ""), style: `left:${pos(t)}%;width:${pos(t + 60) - pos(t)}%;height:${Math.max(8, (n / max) * 100)}%`, title: `${hhmm(t)}: ${plural(n, "person", "people")}${low ? " (below " + s.minPeople + ")" : ""}` }, el("i", { text: String(n) })));
+      const height = Math.max(8, (n / max) * 100);
+      bars.append(el("span", { class: "tl-h" + (low ? " low" : "") + (height < 25 ? " short-bar" : ""), style: `left:${pos(t)}%;width:${pos(t + 60) - pos(t)}%;height:${height}%`, title: `${hhmm(t)}: ${plural(n, "person", "people")}${low ? " (below " + s.minPeople + ")" : ""}` }, el("i", { text: String(n) })));
     }
-    const tl = el("section", { class: "panel timeline" }, axis, ...rows,
-      el("div", { class: "tl-row" }, el("span", { class: "tl-name", text: "On shift" }), bars),
-      el("p", { class: "note", text: s.adHoc ? `Each bar shows how many people are on that hour. The ${s.name} is used as needed, so there's no minimum cover.` : oh.opensAt && oh.closesAt ? `Each bar shows how many people are on that hour. Red bars are below the ${plural(s.minPeople, "person", "people")} ${s.name} needs from ${oh.opensAt} to ${oh.closesAt} on ${DAY_NAMES[dow(day)]}s.` : "Set opening hours and minimum cover in Rota settings to check cover." }));
+    const coverNote = s.adHoc ? `${s.name} is used as needed and has no minimum cover.`
+      : !oh.opensAt || !oh.closesAt ? "Set opening hours and minimum cover in Rota settings to check cover."
+      : s.minPeople ? `Red bars mark hours below the minimum of ${plural(s.minPeople, "person", "people")} from ${oh.opensAt} to ${oh.closesAt}.`
+      : "No minimum cover is set for this site.";
+    const tl = el("section", { class: "panel timeline", style: `--timeline-hour:${pos(a + 60)}%`, "aria-label": "Shift timeline" }, axis, ...rows,
+      el("div", { class: "tl-row" }, el("span", { class: "tl-name", text: "People per hour" }), bars),
+      el("p", { class: "note", text: coverNote }));
 
     // On the day: a slider per person to amend when they started and finished (sent home sick, stayed late).
     const staffed = list.filter((x) => x.userId);

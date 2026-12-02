@@ -203,6 +203,24 @@ test("Compact Admin filters remain visible and an open site leaves its neighbour
  } finally { await ctx.close(); }
 });
 
+test("Sickness loads the Team layout when opened directly", async () => {
+ const {ctx,page,errors}=await open(320,"dark");
+ try {
+  await page.goto(srv.base+"/admin#sickness");
+  const heading=page.locator(".sk-workspace > .team-panel > .team-panel-head");
+  await heading.waitFor();
+  assert.equal(await heading.evaluate(element=>getComputedStyle(element).display),"flex");
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+  await page.setViewportSize({width:1440,height:900});
+  const [records,details]=await page.locator(".sk-workspace > *").evaluateAll(elements=>elements.map(element=>{
+   const {top,left,right}=element.getBoundingClientRect(); return {top,left,right};
+  }));
+  assert.equal(records.top,details.top);
+  assert.ok(records.right<details.left,"absence records and trigger details occupy separate desktop columns");
+  assert.deepEqual(errors,[]);
+ } finally { await ctx.close(); }
+});
+
 test("Activity search keeps the selected text and an open report through a redraw", async () => {
  const message="Activity search fixture";
  const response=await fetch(srv.base+"/api/errors",{

@@ -22,39 +22,45 @@
     padding-block:calc(24px + env(safe-area-inset-top,0px)) calc(24px + env(safe-area-inset-bottom,0px));
     padding-inline:max(16px,env(safe-area-inset-left,0px)) max(16px,env(safe-area-inset-right,0px))}
   [hidden]{display:none!important}
-  main{width:100%;max-width:400px}
-  section.panel{display:grid;gap:20px;min-width:0;padding:clamp(18px,5vw,28px)}
+  main{width:100%;max-width:420px}
+  section.panel{display:grid;gap:clamp(16px,3vw,22px);min-width:0;padding:clamp(18px,5vw,30px)}
   form{display:grid;gap:14px;min-width:0}
   h1,h2,p{margin:0}
   h2{font-size:19px}
-  .label{text-transform:uppercase;color:var(--accent)}
   .brand{display:grid;justify-items:center;gap:12px;text-align:center;padding:4px 0 2px}
-  .brand .brandlogo{width:150px}
+  .brand .brandlogo{width:clamp(118px,35vw,150px)}
+  .brand h1{line-height:1.12;text-wrap:balance}
   .field{display:grid;gap:6px;min-width:0}
   .field label{font-size:14px;font-weight:600}
-  input{width:100%;min-width:0;min-height:48px;font:inherit;color:inherit}
+  .field input{width:100%;min-width:0;min-height:48px;font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line)}
+  .field input:focus{border-color:var(--focus-ink)}
   .pw{position:relative}
-  .pw input{padding-right:72px}
-  .pw .show{position:absolute;right:6px;top:50%;transform:translateY(-50%);background:none;border:0;font:inherit;font-size:14px;
-    font-weight:600;color:var(--accent);cursor:pointer;padding:8px 10px;min-height:44px;border-radius:10px}
-  .btn{border:0;cursor:pointer;font:inherit;font-weight:600;color:var(--accent-ink);background:var(--accent);min-height:48px;font-size:17px}
-  .btn.secondary{color:var(--accent);background:var(--tint)}
+  .pw input{padding-inline-end:72px}
+  .pw .show{position:absolute;inset-inline-end:3px;inset-block-start:50%;translate:0 -50%;background:none;border:0;font:inherit;font-size:14px;
+    font-weight:650;color:var(--accent);cursor:pointer;padding:8px 10px;min-height:44px;border-radius:var(--r)}
+  .pw .show[aria-pressed="true"]{background:var(--tint)}
+  .btn{border:0;cursor:pointer;font:inherit;font-weight:600;color:var(--accent-ink);background:var(--accent);min-height:48px;font-size:17px;box-shadow:var(--lift)}
+  .btn.secondary{color:var(--accent);background:var(--tint);box-shadow:none}
   .btn:disabled{opacity:.65;cursor:default}
   .note{color:var(--muted);font-size:14px}
   #signinLoading{text-align:center}
   .err{color:var(--bad);background:var(--bad-bg);border-radius:var(--r);padding:9px 12px;font-size:14px;font-weight:600}
   h2,.note,.err{overflow-wrap:anywhere}
   .err:empty{display:none}
-  .links{display:flex;flex-wrap:wrap;justify-content:space-between;gap:4px 16px}
+  .links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.25rem),1fr));gap:6px}
   .linkbtn{background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--accent);cursor:pointer;min-height:44px;text-align:left}
   .linkbtn:disabled{color:var(--muted);cursor:default}
+  .links .linkbtn{background:var(--sunk);padding:7px 10px;font-weight:600;text-align:center}
+  @media (hover:hover){
+    :is(.pw .show,.links .linkbtn):not(:disabled):hover{background:var(--tint)}
+    .person:hover{background:var(--sunk)}
+  }
   .quick{display:grid;gap:12px}
   .quick h2{font-size:18px}
   .people{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(82px,100%),1fr));gap:8px;max-height:min(44dvh,360px);overflow:auto;padding:4px;overscroll-behavior:contain}
   .person{display:grid;justify-items:center;align-content:start;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0;border:0;background:none;font:inherit;color:var(--fg);cursor:pointer;padding:4px 2px;border-radius:16px}
   .person .av{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:18px;color:var(--accent);background:var(--tint)}
   .person span:last-child{font-size:13px;font-weight:600;text-align:center;line-height:1.2;overflow-wrap:anywhere;max-width:100%}
-  .person:active{transform:scale(.95)}
   .or{margin:0;color:var(--muted);font-size:13px;text-align:center;border-top:1px solid var(--line);padding-top:12px}
   #passkeys,#passkeyActions{display:grid;gap:16px}
   #passkeyList{display:grid;gap:8px;margin:0;padding:0;list-style:none}
@@ -63,10 +69,26 @@
   #passkeyAddForm,#passkeyRemoveForm{border-top:1px solid var(--line);padding-top:16px}
   #passkeysBack{justify-self:start;display:flex;align-items:center}
   #passkeysStatus:empty{display:none}
-  @media (max-height:560px){body{place-items:start center}}
+  @media (max-height:680px){
+    body{place-items:start center;padding-block:calc(14px + env(safe-area-inset-top,0px)) calc(14px + env(safe-area-inset-bottom,0px))}
+    .brand .brandlogo{max-width:112px}
+    .brand{gap:8px}
+    section.panel{gap:14px}
+    form{gap:10px}
+    .links{grid-template-columns:repeat(auto-fit,minmax(min(100%,7.5rem),1fr))}
+  }
+  @media (max-height:620px){
+    section.panel{padding-block:14px}
+    .brand .brandlogo{max-width:104px}
+    form{gap:8px}
+  }
   @media (prefers-reduced-motion:no-preference){
-    :is(form,.quick):not([hidden]){animation:signin-reveal var(--motion-content,200ms) var(--motion-spring,var(--motion-ease))}
-    @keyframes signin-reveal{from{opacity:.35;translate:0 5px}to{opacity:1;translate:0 0}}
+    :is(form,.quick,#passkeys):not([hidden]){animation:signin-reveal var(--motion-content,200ms) var(--motion-ease)}
+    :is(.show,.links .linkbtn,.person):not(:disabled){
+      transition:background-color var(--motion-press) var(--motion-ease),scale var(--motion-press) var(--motion-ease)
+    }
+    :is(.show,.links .linkbtn,.person):not(:disabled):active{scale:.97}
+    @keyframes signin-reveal{from{opacity:.7;translate:0 6px}to{opacity:1;translate:0 0}}
   }
 </style>
 <link rel="stylesheet" href="/shared/workspace-theme.css">
@@ -104,9 +126,9 @@
       <p class="note" id="passkeySignInHint" hidden>On a shared device, choose your own phone or security key.</p>
       <div class="links">
         <button type="button" class="linkbtn" data-go="change">Change password</button>
-        <button type="button" class="linkbtn" data-go="recover">Admin? Forgotten password</button>
+        <button type="button" class="linkbtn" data-go="recover">Reset admin password</button>
       </div>
-      <p class="note">Forgotten your password? Ask an admin to reset it.</p>
+      <p class="note">If you’ve forgotten your staff password, ask an admin to reset it.</p>
     </form>
 
     <section id="passkeys" aria-labelledby="passkeysTitle" hidden>
