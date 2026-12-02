@@ -170,3 +170,116 @@ test('a matched return carries destination evidence, and new vocabulary retries 
   assert.deepEqual(await observe({status:'Delivery attempted'}), {kind:'observed',status:'exception'});
   assert.deepEqual(await observe({status:'New status'}), {kind:'unavailable',source:'parcel',reason:'status-unreadable'});
 });
+
+const card = '#rml_track_and_trace .tracking-information';
+const refField = '.tracking-details .tracking-detail > .tracking-number-label + :is(span, div, p)';
+const matchedCard = `${card}:has(${refField})`;
+const sessionId = 'f146152e-c4a3-4bea-8e93-732ae0120028';
+const formOptions = { useFormScript: true };
+const scriptHeaders = { 'cf-browser-session-id': sessionId, 'X-Browser-Ms-Used': '2500' };
+
+function snapshot({ numberOnPage = number, heading = 'We’ve got it', status, meta = {} } = {}) {
+  return {
+    success: true,
+    meta: { status: 200, title: 'Track your Item | Royal Mail', finalUrl: url, ...meta },
+    result: [
+      { selector: `${card} ${refField}`, results: [node({ text: numberOnPage })] },
+      { selector: `${matchedCard} .status-icon img.status-icon-img`, results: status ? [node({ attributes: [{ name: 'alt', value: status }] })] : [] },
+      { selector: `${matchedCard} :is(h2.status-description, .status-description > h2)`, results: heading ? [node({ text: heading })] : [] },
+    ],
+  };
+}
+
+function scriptResponse(page) {
+  return Response.json({ success: true, result: page }, { headers: scriptHeaders });
+}
+
+function browserWithScript(reply = () => scriptResponse(snapshot())) {
+  const calls = [];
+  const browser = {
+    async script(code, options) {
+      calls.push(['script', code, options]);
+      return reply();
+    },
+    async closeSession(id) {
+      calls.push(['close', id]);
+      return { status: 'closed' };
+    },
+    async quickAction(action) {
+      calls.push(['quick', action]);
+      return Response.json(snapshot());
+    },
+  };
+  return { browser, calls };
+}
+
+test('uses the opted-in form script for one lookup and records only a matched status', async () => {
+  const scenarios = [
+    [{}, { kind: 'observed', status: 'in-transit', royalMailHasParcel: true }],
+    [{ heading: 'Delivered' }, { kind: 'observed', status: 'delivered', laterCustody: true }],
+    [{ numberOnPage: 'ZZ123456788GB' }, { kind: 'unavailable', reason: 'reference-mismatch' }],
+    [{ status: 'Delivered' }, { kind: 'unavailable', source: 'parcel', reason: 'status-unreadable' }],
+    [{ meta: { finalUrl: 'https://example.invalid/' } }, { kind: 'unavailable', reason: 'different-page' }],
+  ];
+  for (const [settings, expected] of scenarios) {
+    const { browser, calls } = browserWithScript(() => scriptResponse(snapshot(settings)));
+    assert.deepEqual(await observeRoyalMailPublicPage(browser, number, formOptions), { ...expected, browserMs: 2500 });
+    assert.deepEqual(calls.map(([action]) => action), ['script', 'close']);
+    assert.equal(typeof calls[0][1], 'string');
+    assert.ok(calls[0][1].includes(number));
+    assert.equal(calls[0][2].library, 'playwright');
+    assert.equal(calls[0][2].keepAlive, 10000);
+    assert.equal(calls[0][2].recording, false);
+    assert.ok(calls[0][2].timeout > 0 && calls[0][2].timeout < 55_000);
+    assert.deepEqual(calls[1], ['close', sessionId]);
+  }
+});
+
+test('distinguishes carrier throttling and defenses from the browser quota without retrying', async () => {
+  const carrierThrottle = snapshot({ meta: { status: 429, headers: { 'retry-after': '600' } } });
+  const carrierChallenge = snapshot({ meta: { status: 503, headers: { 'cf-mitigated': 'challenge' } } });
+  const fixtures = [
+    [() => scriptResponse(carrierThrottle), { kind: 'rate-limited', source: 'carrier', retryAfterMs: 600000, browserMs: 2500 }, true],
+    [() => scriptResponse(carrierChallenge), { kind: 'blocked', source: 'carrier', browserMs: 2500 }, true],
+    [() => new Response(null, { status: 429, headers: { 'Retry-After': '20' } }), { kind: 'rate-limited', source: 'browser', retryAfterMs: 20000 }, false],
+  ];
+  for (const [reply, expected, closed] of fixtures) {
+    const { browser, calls } = browserWithScript(reply);
+    assert.deepEqual(await observeRoyalMailPublicPage(browser, number, formOptions), expected);
+    assert.deepEqual(calls.map(([action]) => action), closed ? ['script', 'close'] : ['script']);
+  }
+});
+
+test('closes any started script session after an invalid result or an HTTP error', async () => {
+  for (const reply of [
+    () => new Response('not valid JSON', { headers: scriptHeaders }),
+    () => scriptResponse(null),
+    () => Response.json({ success: false }, { status: 500, headers: scriptHeaders }),
+  ]) {
+    const { browser, calls } = browserWithScript(reply);
+    assert.deepEqual(await observeRoyalMailPublicPage(browser, number, formOptions),
+      { kind: 'unavailable', source: 'browser', reason: 'page-unavailable', browserMs: 2500 });
+    assert.deepEqual(calls.map(([action]) => action), ['script', 'close']);
+    assert.deepEqual(calls[1], ['close', sessionId]);
+  }
+});
+
+test('falls back to one Quick Action only when form script is off or the binding lacks script lifecycle support', async () => {
+  const expected = { kind: 'observed', status: 'in-transit', royalMailHasParcel: true };
+  for (const missing of [undefined, 'script', 'closeSession']) {
+    const { browser, calls } = browserWithScript();
+    if (missing) delete browser[missing];
+    assert.deepEqual(await observeRoyalMailPublicPage(browser, number, missing ? formOptions : undefined), expected);
+    assert.deepEqual(calls, [['quick', 'scrape']]);
+  }
+});
+
+test('does not start another lookup when the script throws and does not navigate for an invalid reference', async () => {
+  const { browser, calls } = browserWithScript(() => { throw new Error('Browser service connection failed.'); });
+  assert.deepEqual(await observeRoyalMailPublicPage(browser, 'https://example.invalid/', formOptions),
+    { kind: 'unavailable', reason: 'reference-mismatch' });
+  assert.deepEqual(calls, []);
+  assert.deepEqual(await observeRoyalMailPublicPage(browser, number, formOptions),
+    { kind: 'unavailable', source: 'browser', reason: 'page-unavailable' });
+  assert.deepEqual(calls.map(([action]) => action), ['script']);
+});

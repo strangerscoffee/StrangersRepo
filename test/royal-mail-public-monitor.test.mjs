@@ -567,6 +567,23 @@ test("busy tracking checks six sequential parcels per five-minute slot and revis
   assert.deepEqual(seen.slice(8), [1,2,3,4,5,9].map(number));
 });
 
+test("the opt-in form lookup uses the existing queue and spaces new browser sessions", async t => {
+  const { env, check, order, waits } = await setup(t);
+  env.WHOLESALE_ROYAL_MAIL_PUBLIC_FORM_LOOKUP = "yes";
+  env.ROYAL_MAIL_BROWSER.script = () => { throw Error("This fixture supplies an observer"); };
+  env.ROYAL_MAIL_BROWSER.closeSession = () => { throw Error("This fixture supplies an observer"); };
+  await order(1);
+  await order(2);
+  const reads = [];
+  await check(async (_browser, reference, options) => {
+    assert.equal(options.useFormScript, true);
+    reads.push(reference);
+    return { kind: "observed", status: "awaiting" };
+  });
+  assert.deepEqual(reads, [number(1), number(2)]);
+  assert.deepEqual(waits, [21_000]);
+});
+
 test("a successful check resets the unreadable streak and three consecutive failures across runs pause the busy schedule", async t => {
   const { env, order, check, sql } = await setup(t);
   const minute = 60_000;
