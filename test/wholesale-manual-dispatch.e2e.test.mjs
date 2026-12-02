@@ -67,7 +67,7 @@ for (const [name, viewport, extra, colorScheme] of screens) {
     await dispatch.waitFor();
     assert.match(await p.locator("#sheetTitle").innerText(), /Dispatched without a scan/);
     const link = "https://www.royalmail.com/track-your-item#/tracking-results/PK006165419GB";
-    await dispatch.locator("#wDispatchTracking").fill(link);
+    await dispatch.getByLabel("Royal Mail tracking number or link").fill(name === "phone" ? "PK006165419GB" : link);
     await dispatch.getByRole("button", { name: "Mark dispatched" }).click();
     assert.match(await dispatch.locator("#wErr").innerText(), /Tick to confirm/);
     await dispatch.locator("#wManualConfirm").check();

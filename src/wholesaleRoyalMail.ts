@@ -252,18 +252,23 @@ export async function resolveWholesaleHandover(env: Env, order: ShippingOrder, l
   }
   if (!row.provider_id || !labelReady(row) || row.review_required || await royalMailOrderChanged(row, order)) throw handoverReview();
   const canonical = trackingLink(row.tracking_number);
+  // Version-only labels need a stable shipping fingerprint before manual dispatch advances the order revision.
+  const manualFingerprint = manual ? row.shipping_fingerprint ?? await shippingFingerprint(order) : undefined;
   if (link && (!canonical || numberFromRoyalMailLink(link) !== row.tracking_number)) throw handoverReview();
   const guard: ShippingGuard = {
     sql: ` AND EXISTS (SELECT 1 FROM wholesale_royal_mail_shipments WHERE order_id = ? AND operation = ?
       AND provider_id = ? AND tracking_number IS ? AND review_required = 0 AND state IN ('labelled','dispatched')
       AND weight_grams=? AND destination_address IS ? AND destination_postcode IS ?
+      ${manualFingerprint ? "AND (shipping_fingerprint=? OR (shipping_fingerprint IS NULL AND order_version=?))" : ""}
       ${fromQueue ? "AND label_downloaded_at IS NOT NULL" : ""})`,
-    args: [order.id, row.operation, row.provider_id, row.tracking_number, row.weight_grams, row.destination_address, row.destination_postcode],
+    args: [order.id, row.operation, row.provider_id, row.tracking_number, row.weight_grams, row.destination_address, row.destination_postcode,
+      ...(manualFingerprint ? [manualFingerprint, order.version] : [])],
   };
   if (!carrierScan && !manual && royalMailTrackingNumber(row.tracking_number)) throw awaitingRoyalMailScan();
   const destination = row.requested_at && row.destination_address && row.destination_postcode
     ? { address: row.destination_address, postcode: row.destination_postcode } : undefined;
-  return { trackingUrl: canonical || "", guard: combine(guard), destination, staffRoyalMail };
+  return { trackingUrl: canonical || "", guard: combine(guard), destination, staffRoyalMail,
+    legacyFingerprint: row.shipping_fingerprint === null ? manualFingerprint : undefined };
 }
 
 async function resolveBoxHandover(env: Env, order: ShippingOrder, plan: RoyalMailBoxPlan, staffRoyalMail: boolean, link: string, carrierScan: boolean, manual: boolean, syncBoxes: boolean) {
