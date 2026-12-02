@@ -1,8 +1,9 @@
+import { handleBikeConnection } from "./bikeCourier/connection";
 import { ROYAL_MAIL_CUSTOMER_SERVICES, isCustomerRoyalMailService } from "./royalMailServices";
 import { handleQuickBooks } from "./quickbooks/index";
 // Wholesale beta: real customer orders and isolated staff test orders. Payments and fulfilment are managed by the team.
 import { validGrindId } from "../public/wholesale/grinds.js";
-import { isWholesaleDelivery, shippingFor } from "../public/wholesale/shipping.js";
+import { LOCAL_BIKE_DELIVERY, customerDeliveryMethod, isPostalDelivery, isWholesaleDelivery, shippingFor } from "../public/wholesale/shipping.js";
 import { MAX_QUANTITY, MINIMUM_ORDER_GRAMS } from "../public/wholesale/limits.js";
 import { catalogueRetrievedAt } from "./wholesale/catalogue.js";
 import { staffSessionForWrite, type User } from "./auth";
@@ -37,6 +38,7 @@ import { handleRoyalMailSettings } from "./royalMailAppSettings";
 import { dispatchQueue } from "./wholesale/dispatchQueue";
 import { handleCollectionHandovers, type CollectionDispatch } from "./wholesale/collectionHandover";
 import { customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } from "./wholesale/customerParcels";
+import { bikeCourierEvent, drainBikeCourier, listBikeCourierNotifications } from "./wholesale/bikeCourierOutbox";
 import { orderTrackingNumbers } from "./wholesale/orderTracking";
 import { resolveScannedHandover } from "./wholesale/carrierDispatch";
 import { handleTrackingReconciliation } from "./wholesale/trackingReconciliation";
@@ -63,6 +65,7 @@ interface Order {
   skipped?: { by: string; customer: boolean; at: number };
   /** Checked line indices for this run only. Order amendments invalidate them. */
   packedLines?: number[];
+  bikeParcel?: { boxes: number; weightGrams: number };
   /** Standing order changed for one delivery only: the usual bags, which the next run goes back to. */
   repeatLines?: Line[];
   amendedByCustomer?: boolean;
@@ -128,7 +131,7 @@ export function visibleOrder(order: Order & Versioned, admin = false) {
   // Customers receive only references from the links shared with them for this dispatch.
   // Stored references can include withdrawn or held boxes that remain visible to staff.
   const refs = admin ? orderTrackingNumbers({ trackingNumbers, trackingUrl: order.trackingUrl }) :
-    order.preview === false && order.status === "Dispatched" && !order.skipped && isWholesaleDelivery(order.delivery)
+    order.preview === false && order.status === "Dispatched" && !order.skipped && isPostalDelivery(order.delivery)
       ? orderTrackingNumbers({ trackingUrl: order.trackingUrl }) : [];
   const tracking = refs.length ? { trackingNumbers: refs } : {};
   if (admin) return { ...visible, ...tracking, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}) };
@@ -170,7 +173,7 @@ function orderBody(value: unknown, priced = true) {
       previous.quantity += line.quantity;
     } else lines.push({ productId: line.productId, pack: line.pack as Pack, grind: line.grind, quantity: line.quantity, price: line.price });
   }
-  if (body.delivery !== "Delivery" && body.delivery !== "Roastery collection") throw invalid("Choose delivery or roastery collection.");
+  if (body.delivery !== "Delivery" && body.delivery !== LOCAL_BIKE_DELIVERY && body.delivery !== "Roastery collection") throw invalid("Choose delivery or roastery collection.");
   const locationId = body.locationId === undefined ? undefined : text(body.locationId, "location", 36, true);
   if (locationId !== undefined && !validLocationId(locationId)) throw invalid("Choose a saved business location.");
   const customerNote = text(body.customerNote, "order comments", 1000);
@@ -225,8 +228,10 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
     return { order: existing, created: false };
   }
   if (customer?.status === "On hold") throw new ApiError(403, "account_on_hold", takenFor ? `${customer.business} is on hold. An admin can take them off hold in Admin → Wholesale → Customers.` : "Your account is on hold. Contact Strangers before placing an order.");
+  if (body.delivery === LOCAL_BIKE_DELIVERY && !customer?.localBikeDelivery) throw invalid("Local bike delivery is unavailable for this business.");
+  const delivery = customerDeliveryMethod(body.delivery, customer?.localBikeDelivery);
   const location = customer ? customerLocations(customer).find((location) => location.id === (body.locationId || (takenFor ? customer.defaultLocationId || "primary" : "primary"))) || (takenFor && !body.locationId ? customerLocations(customer)[0] : null) : null;
-  if (customer && location && body.delivery === "Delivery" && (!location.address.trim() || !location.postcode.trim())) throw invalid(takenFor ? `${location.name} has no delivery address and postcode saved. Choose collection, or ask an admin to add the address.` : "Add the selected location's delivery address and postcode in My account before ordering delivery.");
+  if (customer && location && isWholesaleDelivery(delivery) && (!location.address.trim() || !location.postcode.trim())) throw invalid(takenFor ? `${location.name} has no delivery address and postcode saved. Choose collection, or ask an admin to add the address.` : "Add the selected location's delivery address and postcode in My account before ordering delivery.");
   if (customer && !takenFor && !Number.isSafeInteger(submitted.customerVersion)) throw new ApiError(409, "account_changed", "Reload the page to update ordering, then review your basket again.");
   if (customer && !takenFor && submitted.customerVersion !== customer.version) throw new ApiError(409, "account_changed", "Your business details or payment terms changed. Close this review and review your basket again.");
   if (customer && !location) throw invalid("Choose a location saved to your business.");
@@ -254,7 +259,7 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
     return { ...profile, contact: location.contact, phone: location.phone, address: location.address, postcode: location.postcode, deliveryNotes: location.deliveryNotes };
   })() : undefined;
   const order: Order = {
-    createdBy: user.id, createdName: user.name, business: body.business, reference: body.reference, delivery: body.delivery,
+    createdBy: user.id, createdName: user.name, business: body.business, reference: body.reference, delivery,
     customerId: customer?.id || null, status: "New", note: "", trackingUrl: "", preview: !customer, ...(customer && location ? { customerSnapshot, deliveryNotes: location.deliveryNotes, paymentTerms: paymentTermsFor(customer), locationId: location.id, locationSnapshot: { ...location } } : {}), date: new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Europe/London" }).format(new Date(at)),
     createdAt: at, requestKey, lines, ...(body.customerNote ? { customerNote: body.customerNote } : {}), ...autoTabFor(customer),
     // Staff may put an order they take straight on the customer's tab (a customer set to go on automatically already is).
@@ -264,7 +269,7 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
   };
   // A business with Free delivery (Admin, the owner's request of 26 Nov 2026) pays no delivery charge; the order keeps a
   // note of it so later changes to its bags (amendLines) stay free too.
-  if (customer?.freeDelivery && order.delivery === "Delivery") order.freeDelivery = true;
+  if (customer?.freeDelivery && isWholesaleDelivery(order.delivery)) order.freeDelivery = true;
   order.deliveryPence = order.freeDelivery ? 0 : shippingFor(order.delivery, order.pence);
   order.totalPence = order.pence + order.deliveryPence;
   const staffSession = user.role === "wholesale" ? null : await staffSessionForWrite(req, env);
@@ -487,12 +492,12 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   // 23 Nov 2026). Never for delivery orders; once per order ("ready:<id>"), however often it goes back and forth.
   const firstReady = body.status === "Ready" && order.status !== "Ready" && order.preview === false && !isWholesaleDelivery(order.delivery);
   if (body.queueHandover === true && (order.status !== "Ready" || order.skipped || body.status !== "Dispatched" ||
-      order.preview !== false || !customerId || !isWholesaleDelivery(order.delivery))) {
+      order.preview !== false || !customerId || !isPostalDelivery(order.delivery))) {
     throw new ApiError(409, "royal_mail_handover_review", "Reload the dispatch queue and review this parcel before handover.");
   }
   const manualHandover = body.manualHandover === true;
   if (manualHandover && (!allowManualHandover || order.status !== "Ready" || body.status !== "Dispatched" || order.preview !== false ||
-      !customerId || !isWholesaleDelivery(order.delivery) || body.queueHandover === true)) {
+      !customerId || !isPostalDelivery(order.delivery) || body.queueHandover === true)) {
     throw new ApiError(409, "royal_mail_handover_review", "Only a Ready delivery order can be marked dispatched without a Royal Mail scan.");
   }
   if (collection && (!manualHandover || id !== collection.selection.id || expected !== collection.selection.version || order.skipped)) {
@@ -500,9 +505,25 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   }
   const suppliedTracking = body.trackingUrl === undefined ? order.trackingUrl || "" : trackingUrl(body.trackingUrl);
   const handover = collection?.shipment ?? (carrierScan ? await resolveScannedHandover(env, order) : body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false &&
-    customerId && isWholesaleDelivery(order.delivery) ? await resolveWholesaleHandover(env, order, suppliedTracking, staffHandover, body.queueHandover === true, false, manualHandover) : null);
+    customerId && isPostalDelivery(order.delivery) ? await resolveWholesaleHandover(env, order, suppliedTracking, staffHandover, body.queueHandover === true, false, manualHandover) : null);
   const guard = handover?.guard;
   const data: Order = { ...current, ...(schedule || {}), status: body.status, customerId, note, trackingUrl: handover?.trackingUrl ?? suppliedTracking };
+  if (body.bikeParcel !== undefined && (order.delivery !== LOCAL_BIKE_DELIVERY || body.status !== "Ready")) throw invalid("Record bike parcels when marking a local bike delivery ready.");
+  if (order.delivery === LOCAL_BIKE_DELIVERY) {
+    if (body.status === "Ready") {
+      const parcel = body.bikeParcel ?? order.bikeParcel;
+      if (!parcel || !Number.isSafeInteger(parcel.boxes) || parcel.boxes < 1 || parcel.boxes > 100 ||
+          !Number.isSafeInteger(parcel.weightGrams) || parcel.weightGrams < Math.max(1, order.grams) || parcel.weightGrams > 1000000) {
+        throw invalid("Enter the actual box count (1–100) and packed weight in grams, including the coffee.");
+      }
+      if (order.status === "Ready" && order.bikeParcel && (parcel.boxes !== order.bikeParcel.boxes || parcel.weightGrams !== order.bikeParcel.weightGrams)) {
+        throw invalid("Move the order back to Preparing before changing packed parcel details.");
+      }
+      data.bikeParcel = { boxes: parcel.boxes, weightGrams: parcel.weightGrams };
+    } else if (body.status === "Dispatched") {
+      if (!order.bikeParcel || (order.status !== "Ready" && order.status !== "Dispatched")) throw invalid("Record the boxes and packed weight in Ready before dispatching a bike order.");
+    } else delete data.bikeParcel;
+  }
   if (data.status !== "Dispatched") delete data.trackingNumbers;
   else if (handover || suppliedTracking !== (order.trackingUrl || "")) {
     const numbers = orderTrackingNumbers({ trackingNumbers: handover?.deliveryParcels?.map(parcel => parcel.trackingNumber), trackingUrl: data.trackingUrl });
@@ -524,9 +545,10 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   const outgoing = emailKind && notify ? await (emailKind === "ready" ? prepareReadyEmail : prepareDispatchEmail)(
     env, { ...data, id, shippingDestination: handover?.destination, deliveryParcels: handover?.deliveryParcels }, notify.ordersUrl,
   ) : null;
+  const bikeEvent = await bikeCourierEvent(env, id, expected, order.status, data);
   let updated: Order & Versioned;
   let emailQueued = false;
-  if (outgoing || guard) {
+  if (outgoing || guard || bikeEvent) {
     const at = Date.now();
     // The dispatch event and order update use the same order and shipment conditions in one transaction.
     const write = env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=?
@@ -534,6 +556,7 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
       .bind(JSON.stringify(data), at, id, expected, ...(guard?.args ?? []));
     const statements = [];
     if (outgoing) statements.push(dispatchEvent(env, id, expected, outgoing, emailKind!, guard));
+    if (bikeEvent) statements.push(bikeEvent);
     // Before versioning the order, pin a legacy single booking to the verified shipping details.
     // Subsequent downloads can then validate the label after this dispatch changed the order version.
     if (!collection && handover?.legacyFingerprint && guard) statements.push(env.DB.prepare(`UPDATE wholesale_royal_mail_shipments
@@ -565,6 +588,7 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     const delivery = wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key }, () => deliverDispatchEmails(env, key)).catch(() => {});
     if (notify.ctx) notify.ctx.waitUntil(delivery); else await delivery;
   }
+  if (bikeEvent && notify?.ctx) notify.ctx.waitUntil(drainBikeCourier(env, id));
   // Automatic invoicing (src/autoInvoice.ts) invoices a customer order when it goes out; the five-minute job catches any
   // dispatched without a page to wait on.
   if (body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false && notify) await startAutoInvoice(env, "order:" + id, notify.ctx);
@@ -591,6 +615,10 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   const quickbooks = await handleQuickBooks(req, env, route, user, ctx); if (quickbooks) return quickbooks;
   if (user.role !== "admin") throw denied();
   if (route === "navigation" && req.method === "GET") return json({ pendingAccounts: await pendingWholesaleAccounts(env) });
+  if (route === "bike-courier/notifications" && req.method === "GET") return listBikeCourierNotifications(env);
+  if (route === "bike-courier" || route.startsWith("bike-courier/")) {
+    return handleBikeConnection(req, env, route.slice("bike-courier/".length), user);
+  }
   if (route === "dispatch-queue") return dispatchQueue(req, env, "admin");
   if (route === "handover") return handleOrderCollection(req, env, user, links, ctx);
   if (route === "royal-mail/reconciliation") return handleTrackingReconciliation(req, env, user);
@@ -720,6 +748,8 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     if (body.autoTab ?? oldCustomer?.autoTab) data.autoTab = true;
     if (body.noInvoice !== undefined && typeof body.noInvoice !== "boolean") throw invalid("Choose whether this business is ever invoiced.");
     if (body.noInvoice ?? oldCustomer?.noInvoice) data.noInvoice = true;
+    if (body.localBikeDelivery !== undefined && typeof body.localBikeDelivery !== "boolean") throw invalid("Choose whether to use local bike delivery.");
+    if (body.localBikeDelivery ?? oldCustomer?.localBikeDelivery) data.localBikeDelivery = true;
     if (body.freeDelivery !== undefined && typeof body.freeDelivery !== "boolean") throw invalid("Choose whether this business gets free delivery.");
     if (body.freeDelivery ?? oldCustomer?.freeDelivery) data.freeDelivery = true;
     // "" = the usual service from Royal Mail settings; a save that leaves it out keeps it.

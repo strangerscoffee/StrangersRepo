@@ -59,7 +59,7 @@ for (const [name, viewport, extra, colorScheme] of screens) {
     await p.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
     const details = p.locator("#sheet .w-order-sheet");
     await details.waitFor();
-    await details.locator("#wAdminJourney button").first().click();
+    await details.locator('#wAdminJourney [data-sheet="royal-mail"]').click();
     const shipping = p.locator("#wRoyalMailForm");
     await shipping.getByText("Other delivery options", { exact: true }).click();
     await shipping.getByRole("button", { name: "Mark dispatched without a scan" }).click();
@@ -132,17 +132,19 @@ test("Admin can finish preparation and confirm dispatch for downloaded boxes whe
 
     await page.goto(srv.base + "/admin#wholesale");
     await page.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
-    const openShipping = () => page.locator("#sheet .w-order-sheet #wAdminJourney button").first().click();
-    await openShipping();
+    const journey = page.locator("#sheet .w-order-sheet #wAdminJourney");
+    await journey.getByRole("button", { name: "Manage boxes", exact: true }).click();
     const shipping = page.locator("#wRoyalMailForm");
     const manual = shipping.getByRole("button", { name: "Mark dispatched without a scan" });
     await shipping.getByRole("heading", { name: "1 of 2 labels downloaded" }).waitFor();
     assert.equal(await shipping.getByRole("button", { name: "Done", exact: true }).count(), 0);
     assert.equal(await manual.count(), 0);
-    await shipping.getByRole("button", { name: "Back to order" }).click();
-
+    // The carrier now reports both labels downloaded. Reopening the order offers Done as well as View boxes.
     downloaded = true;
-    await openShipping();
+    await shipping.getByRole("button", { name: "Back to order" }).click();
+    await journey.getByRole("heading", { name: "Tracking needs attention" }).waitFor();
+    await journey.getByRole("button", { name: "Done", exact: true }).waitFor();
+    await journey.getByRole("button", { name: "View boxes", exact: true }).click();
     await shipping.getByRole("heading", { name: "Tracking needs attention" }).waitFor();
     await shipping.getByRole("button", { name: "Done", exact: true }).waitFor();
     await shipping.getByText("All boxes gone but scans are incomplete?", { exact: true }).click();
@@ -216,7 +218,7 @@ test("Admin can correct a consignment address, relink it, and verify all its tra
 
     await page.goto(srv.base + "/admin#wholesale");
     await page.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
-    await page.locator("#sheet .w-order-sheet #wAdminJourney button").first().click();
+    await page.locator('#sheet .w-order-sheet #wAdminJourney [data-sheet="royal-mail"]').click();
     const openBoxes = () => page.locator("#wRoyalMailForm").getByRole("button", { name: "Manage boxes" }).click();
     await openBoxes();
     const desk = page.locator("#wRoyalMailBoxes");
@@ -270,7 +272,7 @@ for (const [name, viewport, extra, colorScheme] of [screens[0], screens[1], scre
     const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
     await p.goto(srv.base + "/admin#wholesale");
     await p.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
-    await p.locator("#sheet .w-order-sheet #wAdminJourney button").first().click();
+    await p.locator('#sheet .w-order-sheet #wAdminJourney [data-sheet="royal-mail"]').click();
     const shipping = p.locator("#wRoyalMailForm");
     await shipping.getByText("Other delivery options", { exact: true }).click();
     await shipping.getByRole("button", { name: "Local delivery (no tracking)" }).click();

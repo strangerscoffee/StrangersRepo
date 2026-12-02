@@ -34,7 +34,7 @@ before(async () => {
 after(async () => { await browser?.close(); await server?.stop(); });
 
 for (const [width, height] of [[390, 844], [1440, 900]]) {
-  test(`Today keeps the next action, reminders and signature accessible at ${width}px`, async () => {
+  test(`Today keeps the next action, reminders and signature accessible at ${width}px`, async t => {
     await post("/api/db/delete", { path: "days/" + day });
     const context = await browser.newContext({
       viewport: { width, height }, hasTouch: width < 1024, isMobile: width < 1024, reducedMotion: "reduce",
@@ -88,12 +88,15 @@ for (const [width, height] of [[390, 844], [1440, 900]]) {
       assert.match(await work.locator("#signCard").innerText(), /By Sam Patel/);
       await page.reload();
       await work.locator("#signCard.done").waitFor();
-      const record = (await (await post("/api/db/get", { path: "days/" + day })).json()).data;
-      assert.equal(record.temps.f1.am.v, 4.2);
-      assert.equal(record.temps.f2.am.v, -19);
-      assert.equal(record.opening.items.sink, true);
-      assert.equal(record.closing.items.bins, true);
-      assert.equal(record.signed.name, "Sam Patel");
+      // The reloaded page can already show the signature while its saved queue is replaying.
+      await t.waitFor(async () => {
+        const record = (await (await post("/api/db/get", { path: "days/" + day })).json()).data;
+        assert.equal(record?.temps?.f1?.am?.v, 4.2);
+        assert.equal(record.temps.f2?.am?.v, -19);
+        assert.equal(record.opening?.items?.sink, true);
+        assert.equal(record.closing?.items?.bins, true);
+        assert.equal(record.signed?.name, "Sam Patel");
+      }, { timeout: 10000, interval: 150 });
     } finally {
       await context.close();
     }

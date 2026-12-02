@@ -441,3 +441,31 @@ test("a collection order marked ready emails the customer that it's ready to col
   await orderStatus(await latest(quiet.id), "Ready");
   assert.equal(await settle(1, 1200), 0);
 });
+
+test("local bike orders identify the courier in confirmations and dispatch, and never ask the customer to collect", async () => {
+  const settings = (await call("GET", EMAIL_SETTINGS)).body;
+  assert.equal((await call("PUT", EMAIL_SETTINGS, { ifVersion: settings.version, enabled: true, to: ["sales@strangerscoffee.com"], confirmCustomers: true })).status, 200);
+  const customerId = (await call("GET", "/api/wholesale/session", undefined, A)).body.customer.id;
+  const customer = (await call("GET", "/api/admin/wholesale")).body.customers.find(c => c.id === customerId);
+  assert.equal((await call("PUT", "/api/admin/wholesale/customers/" + customerId, { ...customer, ifVersion: customer.version, localBikeDelivery: true })).status, 200);
+  take();
+  const { order } = await place();
+  assert.equal(order.delivery, "Local bike delivery");
+  assert.equal(await settle(2), 2);
+  for (const mail of take()) {
+    assert.match(mail.text, /Local bike delivery to: .*1 Elm Hill/);
+    assert.match(mail.html, /Local bike delivery to/);
+  }
+  const path = "/api/admin/wholesale/orders/" + order.id;
+  const adminOrder = (await call("GET", "/api/wholesale/orders/" + order.id)).body.order;
+  const ready = await call("PATCH", path, { ifVersion: adminOrder.version, status: "Ready", customerId, bikeParcel: { boxes: 2, weightGrams: 7600 } });
+  assert.equal(ready.status, 200, ready.text);
+  assert.equal(await settle(1, 900), 0);
+  await orderStatus(ready.body.order, "Dispatched");
+  assert.equal(await settle(1), 1);
+  const [dispatched] = take();
+  assert.match(dispatched.subject, /^Out for local bike delivery:/);
+  assert.match(dispatched.text, /OUT FOR LOCAL BIKE DELIVERY/);
+  assert.match(dispatched.html, /Your order is with the local bike courier/);
+  assert.doesNotMatch(dispatched.html, /Royal Mail|Track your delivery|&#128666;/);
+});

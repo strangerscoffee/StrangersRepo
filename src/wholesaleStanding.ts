@@ -4,7 +4,7 @@
 // amend the bags on any New, Preparing or Ready customer order that has no invoice yet. Everything is stored in the order's
 // own JSON (no migration); customers see the dispatch day, the schedule and that Strangers updated the order.
 import { addDays, addMonths, ukDay } from "./insightsMath";
-import { isWholesaleDelivery, shippingFor } from "../public/wholesale/shipping.js";
+import { customerDeliveryMethod, isWholesaleDelivery, shippingFor } from "../public/wholesale/shipping.js";
 import { validGrindId } from "../public/wholesale/grinds.js";
 import { MAX_QUANTITY } from "../public/wholesale/limits.js";
 import { catalogue, packsOf, catalogueRevisions, CATALOGUE_REVISIONS_MATCH_SQL } from "./wholesaleCatalogue";
@@ -40,7 +40,7 @@ async function deferStanding(env: Env, saved: AnyOrder, actor: string, code = "c
       code === "delivery_location_changed" ? "the saved delivery location needs an address and postcode." : "the next delivery needs review."}`);
 }
 const totals = (lines: any[], delivery: string, free = false) => {
-  const pence = lines.reduce((sum, line) => sum + line.price * line.quantity, 0), deliveryPence = free && delivery === "Delivery" ? 0 : shippingFor(delivery, pence);
+  const pence = lines.reduce((sum, line) => sum + line.price * line.quantity, 0), deliveryPence = free && isWholesaleDelivery(delivery) ? 0 : shippingFor(delivery, pence);
   return { pence, grams: lines.reduce((sum, line) => sum + line.grams * line.quantity, 0), packs: lines.reduce((sum, line) => sum + line.quantity, 0), deliveryPence, totalPence: pence + deliveryPence };
 };
 /** The first dispatch day `every` weeks (or a month) on from `from` that isn't before today. */
@@ -93,7 +93,8 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
   });
   const savedLocations = customerLocations(customer);
   const selected = savedLocations.find((location) => location.id === (saved.locationId || "primary"));
-  if (isWholesaleDelivery(saved.delivery) && (!selected?.address?.trim() || !selected.postcode?.trim())) {
+  const delivery = customerDeliveryMethod(saved.delivery, customer.localBikeDelivery);
+  if (isWholesaleDelivery(delivery) && (!selected?.address?.trim() || !selected.postcode?.trim())) {
     await deferStanding(env, saved, actor, selected ? "delivery_location_changed" : "delivery_location_missing");
     return null;
   }
@@ -105,11 +106,11 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
     deliveryNotes: location.deliveryNotes, paymentTerms: paymentTermsFor(customer), locationId: location.id, locationSnapshot: { ...location },
   };
   // A new run starts clean: no emails sent yet, not on a (possibly cleared) tab, no changes, no tracking or notes.
-  const now = Date.now(), { nextRunId, amendedAt, amendedBy, amendedByCustomer, originalLines, repeatLines, packedLines, skipped, trackingUrl, trackingNumbers, note, dispatchEmailedAt, dispatchedAt, dispatchSource, manualDispatch, lastCarrierDispatchAt, standingIssue, standingRetryAt, tab, tabClearedId, freeDelivery, ...base } = strip(saved);
-  const free = !!customer.freeDelivery && saved.delivery === "Delivery";
+  const now = Date.now(), { nextRunId, amendedAt, amendedBy, amendedByCustomer, originalLines, repeatLines, packedLines, bikeParcel, skipped, trackingUrl, trackingNumbers, note, dispatchEmailedAt, dispatchedAt, dispatchSource, manualDispatch, lastCarrierDispatchAt, standingIssue, standingRetryAt, tab, tabClearedId, freeDelivery, ...base } = strip(saved);
+  const free = !!customer.freeDelivery && isWholesaleDelivery(delivery);
   const next = {
-    ...base, ...fresh, status: "New", note: "", trackingUrl: "", createdAt: now, date: ukDay(now), requestKey: `standing:${id}`, lines,
-    ...totals(lines, saved.delivery, free), ...(free ? { freeDelivery: true } : {}),
+    ...base, ...fresh, delivery, status: "New", note: "", trackingUrl: "", createdAt: now, date: ukDay(now), requestKey: `standing:${id}`, lines,
+    ...totals(lines, delivery, free), ...(free ? { freeDelivery: true } : {}),
     dispatchDate: nextDispatchDay(saved.dispatchDate || ukDay(now), saved.standing.every),
     standing: { ...saved.standing, run: (saved.standing.run || 1) + 1 }, previousRunId: saved.id,
     ...autoTabFor(customer), // on the customer's tab if they're set to use one
@@ -252,7 +253,7 @@ export async function amendLines(env: Env, id: string, value: unknown, actor: st
   lines.sort((a, b) => `${a.productId}:${a.pack}:${a.grind}`.localeCompare(`${b.productId}:${b.pack}:${b.grind}`));
   const sum = totals(lines, order.delivery, !!order.freeDelivery);
   if (by.minimumGrams && sum.grams < by.minimumGrams) throw new ApiError(409, "below_minimum", `The minimum order is ${by.minimumGrams / 1000} kg of coffee. Add ${(by.minimumGrams - sum.grams) / 1000} kg more.`);
-  const { repeatLines, packedLines, ...current } = strip(order as AnyOrder);
+  const { repeatLines, packedLines, bikeParcel, ...current } = strip(order as AnyOrder);
   const packingChanged = lines.length !== order.lines.length || lines.some(line =>
     !order.lines.some((before: any) => before.productId === line.productId && before.pack === line.pack &&
       before.grind === line.grind && before.quantity === line.quantity && before.grams === line.grams));
@@ -262,6 +263,7 @@ export async function amendLines(env: Env, id: string, value: unknown, actor: st
     ...current, lines: packingChanged ? lines : order.lines, ...sum, originalLines: order.originalLines || order.lines, amendedAt: Date.now(),
     ...(packingChanged && order.status === "Ready" ? { status: "Preparing" } : {}),
     ...(!packingChanged && packedLines ? { packedLines } : {}),
+    ...(!packingChanged && bikeParcel ? { bikeParcel } : {}),
     amendedBy: by.customerId ? order.business || "The customer" : actor, ...(by.customerId ? { amendedByCustomer: true } : { amendedByCustomer: false }),
     ...(once ? { repeatLines: repeatLines || order.lines } : {}),
   }, version(body.ifVersion), by, shipmentChanged);

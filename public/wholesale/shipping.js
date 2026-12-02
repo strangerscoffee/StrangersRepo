@@ -1,12 +1,22 @@
-// Delivery charges on wholesale orders, shared by the server (which charges it) and the ordering page (which shows it).
-// Sent orders under £250 of coffee pay a flat £7.44 including VAT; £250 or more is free; roastery collection is free.
-// Each order keeps the charge it was placed with (deliveryPence), so changing these never changes a past order.
+// Delivery charges on wholesale orders, shared by the server and ordering page.
+// Each order keeps the charge and fulfilment method it was placed with.
 export const SHIPPING_PENCE = 744; // including VAT
 export const FREE_SHIPPING_FROM_PENCE = 25000;
+export const LOCAL_BIKE_DELIVERY = "Local bike delivery";
 
-// Older imported records can describe courier fulfilment before the current order form's canonical values.
-export function isWholesaleDelivery(value) {
+// Older imported records use "courier" for postal orders.
+export function isPostalDelivery(value) {
   return typeof value === "string" && /^(?:delivery|courier)$/i.test(value.trim());
 }
 
-export const shippingFor = (delivery, coffeePence) => delivery === "Delivery" && coffeePence < FREE_SHIPPING_FROM_PENCE ? SHIPPING_PENCE : 0;
+export function isWholesaleDelivery(value) {
+  return value === LOCAL_BIKE_DELIVERY || isPostalDelivery(value);
+}
+
+// Apply the customer's current preference to new deliveries only, including new standing runs.
+export function customerDeliveryMethod(method, localBikeDelivery) {
+  if (localBikeDelivery && isWholesaleDelivery(method)) return LOCAL_BIKE_DELIVERY;
+  return method === LOCAL_BIKE_DELIVERY ? "Delivery" : method;
+}
+
+export const shippingFor = (delivery, coffeePence) => (delivery === "Delivery" || delivery === LOCAL_BIKE_DELIVERY) && coffeePence < FREE_SHIPPING_FROM_PENCE ? SHIPPING_PENCE : 0;

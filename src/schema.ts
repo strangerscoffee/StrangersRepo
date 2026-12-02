@@ -1,4 +1,6 @@
 // The release applies the schema before activating a Worker. Local and legacy environments can initialise it on demand.
+import { BIKE_CONNECTION_SCHEMA } from "./bikeCourier/connectionSchema";
+import { BIKE_OUTBOX_SCHEMA } from "./wholesale/bikeCourierOutboxSchema";
 import { ApiError, type Env } from "./http";
 import { DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_ORDERS, LEGACY_DISPATCH_QUEUE_ORDERS } from "./wholesale/dispatchQueueCandidates";
 import { ensureTrackingBrowserUsage } from "./wholesale/trackingBrowserUsage";
@@ -858,6 +860,10 @@ const MIGRATIONS: Migration[] = [
           DELETE FROM wholesale_collection_handovers WHERE order_id=OLD.id;
         END`),
     ]);
+  } },
+  { id: 75, name: "WhatsApp connection and local bike courier notifications", run: async env => {
+    const statements = [...BIKE_CONNECTION_SCHEMA, ...BIKE_OUTBOX_SCHEMA];
+    await env.DB.batch(statements.map(statement => env.DB.prepare(statement)));
   } },
 ];
 

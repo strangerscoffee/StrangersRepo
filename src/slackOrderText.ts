@@ -1,3 +1,4 @@
+import { LOCAL_BIKE_DELIVERY } from "../public/wholesale/shipping.js";
 // The new-order Slack post's timing and text (src/slackOrders.ts sends it). No imports, so tests load it directly.
 // When posts go out, in minutes after midnight UK time: Monday to Saturday from 07:45 to 16:45 (anything held posts
 // at 07:50); Sunday from 10:00 to 15:30 (anything held posts at 10:00).
@@ -48,7 +49,7 @@ export function buildSlackOrder(order: SlackOrder, ordersUrl: string, held: bool
   for (const l of order.lines) { if (l.pack === "quarter" || l.pack === "kilo") bags[l.pack] += l.quantity; bags.all += l.quantity; }
   const place = order.locationSnapshot?.name && order.locationSnapshot.name !== "Main location" && order.locationSnapshot.name !== order.business ? order.locationSnapshot.name : "";
   const postcode = order.locationSnapshot?.postcode || order.customerSnapshot?.postcode || "";
-  const fulfil = order.delivery === "Delivery" ? `Delivery${[place, postcode].filter(Boolean).length ? ` to ${[place, postcode].filter(Boolean).join(", ")}` : ""}` : "Roastery collection";
+  const fulfil = (order.delivery === "Delivery" || order.delivery === LOCAL_BIKE_DELIVERY) ? `${order.delivery}${[place, postcode].filter(Boolean).length ? ` to ${[place, postcode].filter(Boolean).join(", ")}` : ""}` : "Roastery collection";
   const sizes = [bags.quarter ? `${bags.quarter} × 250 g` : "", bags.kilo ? `${bags.kilo} × 1 kg` : ""].filter(Boolean).join(" + ");
   const lines = order.lines.map((l) => `• *${l.quantity}* × ${esc(l.title)} · ${esc(packName[l.pack] || l.packLabel || l.pack)} · ${esc(l.grindLabel || "Beans")}${l.decaf ? " · decaf" : ""}`);
   const note = order.customerNote ? `\n>${esc(order.customerNote).replace(/\n/g, "\n>")}` : "";

@@ -412,7 +412,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     return (pence / 100).toFixed(2);
   }
   function invoiceForm(row, config, back, restored = null) {
-    const state = restored || { invoiceDate: today(), supplyDate: today(), billingRevision: row.billing?.revision, billTo: row.billing?.billTo || { name: row.business || row.customerSnapshot?.business || "", address: row.customerSnapshot?.address || "", postcode: row.customerSnapshot?.postcode || "", vatNumber: "" }, deliveryPounds: orderDeliveryPounds(row, config), deliveryDescription: row.delivery === "Delivery" ? "Delivery" : "Roastery collection", deliveryVatRateId: config.settings.deliveryRateId, lineVatRateIds: row.lines.map(() => config.settings.defaultCoffeeRateId), paymentInstructions: config.settings.paymentInstructions, dueDate: "" };
+    const state = restored || { invoiceDate: today(), supplyDate: today(), billingRevision: row.billing?.revision, billTo: row.billing?.billTo || { name: row.business || row.customerSnapshot?.business || "", address: row.customerSnapshot?.address || "", postcode: row.customerSnapshot?.postcode || "", vatNumber: "" }, deliveryPounds: orderDeliveryPounds(row, config), deliveryDescription: row.delivery || "Roastery collection", deliveryVatRateId: config.settings.deliveryRateId, lineVatRateIds: row.lines.map(() => config.settings.defaultCoffeeRateId), paymentInstructions: config.settings.paymentInstructions, dueDate: "" };
     const rateLabel = (id) => config.settings.vatRates.find((rate) => rate.id === id)?.label || "Choose a VAT rate";
     const paymentTerms = row.paymentTerms ?? row.customerSnapshot?.paymentTerms;
     const beforeDispatch = paymentTerms?.id === "before-dispatch";

@@ -1,4 +1,4 @@
-import { isWholesaleDelivery } from "../../public/wholesale/shipping.js";
+import { isPostalDelivery } from "../../public/wholesale/shipping.js";
 import type { Env } from "../http";
 import { readRoyalMailPolicy, loadRoyalMailConnections } from "../royalMailAppSettings";
 import { packingBasis } from "../royalMailBoxContents";
@@ -123,7 +123,7 @@ async function readDispatchedParcels(env: Env, requested: OrderRef[], owner?: { 
 
 export function customerParcelDeliveries(env: Env, customerId: string, orders: Order[]) {
   const eligible = orders.filter(order => order.customerId === customerId && order.preview === false &&
-    order.status === "Dispatched" && !order.skipped && isWholesaleDelivery(order.delivery));
+    order.status === "Dispatched" && !order.skipped && isPostalDelivery(order.delivery));
   return readDispatchedParcels(env, eligible, { id: customerId, orders: new Map(eligible.map(order => [order.id, order])) });
 }
 

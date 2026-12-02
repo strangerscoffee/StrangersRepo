@@ -4,7 +4,7 @@
 // with no RESEND_API_KEY send nothing.
 import { audit } from "../audit";
 import "../../public/shared/wholesale-preparation.js";
-import { isWholesaleDelivery } from "../../public/wholesale/shipping.js";
+import { LOCAL_BIKE_DELIVERY, isPostalDelivery, isWholesaleDelivery } from "../../public/wholesale/shipping.js";
 import { ApiError, Env, invalid, json, readJson } from "../http";
 import { object, get } from "../wholesaleStore";
 import { emailSetup, emailDns } from "./health";
@@ -52,6 +52,7 @@ export function buildOrderEmail(order: MailOrder, orderUrl: string) {
   const total = order.totalPence ?? order.pence + (order.deliveryPence || 0);
   const business = order.business || "A customer";
   const shipped = isWholesaleDelivery(order.delivery);
+  const deliveryLabel = order.delivery === LOCAL_BIKE_DELIVERY ? "Local bike delivery to" : shipped ? "Deliver to" : "Collection";
   const where = shipped ? [place.name && place.name !== "Main location" ? place.name : "", place.address, place.postcode].filter(Boolean).join(", ") || "No address saved" : "Roastery collection";
   const contact = [place.contact || customer.contact, place.phone || customer.phone, customer.email].filter(Boolean).join(" · ");
   // An order Strangers entered for the customer (email, phone, at the door) says so, and who took it.
@@ -67,7 +68,7 @@ export function buildOrderEmail(order: MailOrder, orderUrl: string) {
     ...order.lines.map(lineText), "",
     `${bags.quarter} × 250 g · ${bags.kilo} × 1 kg · ${bags.all} bags · ${kg(order.grams)}`,
     `Coffee ${money(order.pence)} · Delivery ${order.deliveryPence ? money(order.deliveryPence) : "free"} · Total ${money(total)}`, "",
-    `${shipped ? "Deliver to" : "Collection"}: ${where}`, ...(place.deliveryNotes ? [`Delivery notes: ${place.deliveryNotes}`] : []),
+    `${deliveryLabel}: ${where}`, ...(place.deliveryNotes ? [`Delivery notes: ${place.deliveryNotes}`] : []),
     ...(contact ? [`Contact: ${contact}`] : []), ...(order.reference ? [`Reference: ${order.reference}`] : []), ...(taken ? [`Entered by: ${taken}`] : []),
     ...(order.customerNote ? ["", "Customer comments:", order.customerNote] : []), "", `Open the order: ${orderUrl}`,
   ].join("\n");
@@ -84,7 +85,7 @@ ${order.lines.map((l) => `<tr><td style="${cell}font-weight:700;">${l.quantity}<
 </table></td></tr>
 <tr><td style="padding:12px 24px 0;font-size:14px;"><b>${bags.quarter}</b> × 250 g · <b>${bags.kilo}</b> × 1 kg · <b>${bags.all} bags</b> · ${esc(kg(order.grams))}<br>Coffee ${esc(money(order.pence))} · Delivery ${esc(order.deliveryPence ? money(order.deliveryPence) : "free")} · <b>Total ${esc(money(total))}</b></td></tr>
 <tr><td style="padding:14px 24px 0;"><table role="presentation" cellpadding="0" cellspacing="0">
-${kv(shipped ? "Deliver to" : "Collection", where)}${place.deliveryNotes ? kv("Delivery notes", place.deliveryNotes) : ""}${contact ? kv("Contact", contact) : ""}${order.reference ? kv("Reference", order.reference) : ""}${taken ? kv("Entered by", taken) : ""}
+${kv(deliveryLabel, where)}${place.deliveryNotes ? kv("Delivery notes", place.deliveryNotes) : ""}${contact ? kv("Contact", contact) : ""}${order.reference ? kv("Reference", order.reference) : ""}${taken ? kv("Entered by", taken) : ""}
 </table></td></tr>
 ${order.customerNote ? `<tr><td style="padding:14px 24px 0;"><div style="border:1px solid #14181f;border-radius:10px;padding:10px 12px;"><div style="font-size:12px;font-weight:700;color:#5d6675;text-transform:uppercase;letter-spacing:.05em;">Customer comments</div><div style="font-size:14px;white-space:pre-line;margin-top:3px;">${esc(order.customerNote)}</div></div></td></tr>` : ""}
 <tr><td style="padding:18px 24px 22px;"><a href="${esc(orderUrl)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">Open the order</a></td></tr>
@@ -100,6 +101,7 @@ export function buildCustomerConfirmation(order: MailOrder, { showPrices, orders
   const bags = order.lines.reduce((t, l) => t + l.quantity, 0);
   const total = order.totalPence ?? order.pence + (order.deliveryPence || 0);
   const shipped = isWholesaleDelivery(order.delivery);
+  const deliveryLabel = order.delivery === LOCAL_BIKE_DELIVERY ? "Local bike delivery to" : shipped ? "Delivering to" : "Collection";
   const where = shipped ? [place.name && place.name !== "Main location" ? place.name : "", place.address, place.postcode].filter(Boolean).join(", ") || "Your saved address" : "Collection from the Strangers Roastery, 10 Dove Street, Norwich NR2 1DE";
   const hello = (place.contact || customer.contact || "").split(/\s+/)[0];
   const terms = order.paymentTerms?.label ? `${order.paymentTerms.label}${order.paymentTerms.note ? `\n${order.paymentTerms.note}` : ""}` : "";
@@ -110,7 +112,7 @@ export function buildCustomerConfirmation(order: MailOrder, { showPrices, orders
     `Order ${order.id} · ${when(order.createdAt)}`, "", ...order.lines.map(lineText), "",
     `${bags} ${bags === 1 ? "bag" : "bags"} · ${kg(order.grams)}`,
     ...(showPrices ? [`Coffee ${money(order.pence)} · ${shipped ? `Delivery ${order.deliveryPence ? money(order.deliveryPence) : "free"}` : "Collection, no charge"} · Total ${money(total)}`] : []), "",
-    `${shipped ? "Delivering to" : "Collection"}: ${where}`, ...(order.reference ? [`Your reference: ${order.reference}`] : []),
+    `${deliveryLabel}: ${where}`, ...(order.reference ? [`Your reference: ${order.reference}`] : []),
     ...(order.customerNote ? ["", "Your comments:", order.customerNote] : []), ...(terms ? ["", `Payment terms: ${terms}`] : []), "",
     "By placing this order, you accepted the payment terms and conditions set up for your account.", "",
     `See your orders: ${ordersUrl}`, "", "Strangers Coffee",
@@ -130,7 +132,7 @@ ${order.lines.map((l) => `<tr><td style="${cell}font-weight:700;">${l.quantity}<
 </table></td></tr>
 <tr><td style="padding:12px 24px 0;font-size:14px;line-height:1.6;"><b>${bags} ${bags === 1 ? "bag" : "bags"}</b> · ${esc(kg(order.grams))}${showPrices ? `<br>Coffee ${esc(money(order.pence))} · ${shipped ? `Delivery ${esc(order.deliveryPence ? money(order.deliveryPence) : "free")}` : "Collection, no charge"}<br><b style="font-size:16px;">Total ${esc(money(total))}</b>` : ""}</td></tr>
 <tr><td style="padding:14px 24px 0;"><table role="presentation" cellpadding="0" cellspacing="0">
-${kv(shipped ? "Delivering to" : "Collection", where)}${order.reference ? kv("Your reference", order.reference) : ""}${order.customerNote ? kv("Your comments", order.customerNote) : ""}${terms ? kv("Payment terms", terms) : ""}
+${kv(deliveryLabel, where)}${order.reference ? kv("Your reference", order.reference) : ""}${order.customerNote ? kv("Your comments", order.customerNote) : ""}${terms ? kv("Payment terms", terms) : ""}
 </table></td></tr>
 <tr><td style="padding:14px 24px 0;font-size:13px;color:#5d6675;line-height:1.5;">By placing this order, you accepted the payment terms and conditions set up for your account.</td></tr>
 <tr><td style="padding:18px 24px 22px;"><a href="${esc(ordersUrl)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">See your orders</a></td></tr>
@@ -165,31 +167,34 @@ export function buildDispatchEmail(order: MailOrder, ordersUrl: string) {
   const destination = order.shippingDestination;
   const where = (destination ? [destination.address, destination.postcode]
     : [place.name && place.name !== "Main location" ? place.name : "", place.address, place.postcode]).filter(Boolean).join(", ") || "your saved address";
-  const boxes = shipped ? (order.deliveryParcels || []).map(box => ({
+  const bike = order.delivery === LOCAL_BIKE_DELIVERY;
+  const postal = isPostalDelivery(order.delivery);
+  const boxes = postal ? (order.deliveryParcels || []).map(box => ({
     label: `Box ${box.number} of ${box.count}`,
     url: globalThis.SCWholesalePreparation.royalMailTrackingUrl(box.trackingNumber),
   })) : [];
-  const tracking = shipped && !boxes.length && typeof order.trackingUrl === "string" && /^https?:\/\//i.test(order.trackingUrl) ? order.trackingUrl : "";
+  const tracking = postal && !boxes.length && typeof order.trackingUrl === "string" && /^https?:\/\//i.test(order.trackingUrl) ? order.trackingUrl : "";
   const ref = order.id.slice(0, 11);
-  const headline = shipped ? "Your order has been shipped" : "Your order has been collected from the Roastery";
-  const subject = shipped ? `Shipped: your Strangers Coffee order (${ref})` : `Collected: your Strangers Coffee order (${ref})`;
+  const headline = bike ? "Your order is with the local bike courier" : shipped ? "Your order has been shipped" : "Your order has been collected from the Roastery";
+  const statusLabel = bike ? "Out for local bike delivery" : shipped ? "Shipped" : "Collected";
+  const subject = `${statusLabel}: your Strangers Coffee order (${ref})`;
   const lead = shipped ? `Your order of ${bags} ${bags === 1 ? "bag" : "bags"} is on its way to ${where}.` : `Your order of ${bags} ${bags === 1 ? "bag" : "bags"} has been collected from the Strangers Roastery, 10 Dove Street, Norwich.`;
   const lineText = (l: Line) => `${l.quantity} × ${l.title}, ${packName[l.pack] || l.packLabel || l.pack}, ${l.grindLabel || ""}${l.decaf ? ", decaf" : ""}`;
   const text = [
-    hello ? `Hi ${hello},` : "Hello,", "", `${shipped ? "SHIPPED" : "COLLECTED FROM THE ROASTERY"}`, lead, ...(tracking ? ["", `Track your delivery: ${tracking}`] : []),
+    hello ? `Hi ${hello},` : "Hello,", "", shipped ? statusLabel.toUpperCase() : "COLLECTED FROM THE ROASTERY", lead, ...(tracking ? ["", `Track your delivery: ${tracking}`] : []),
     ...(boxes.length ? ["", `Your order is travelling in ${boxes.length} boxes.`, ...boxes.map(box =>
       box.url ? `${box.label}: ${box.url}` : `${box.label}: tracking unavailable`)] : []), "",
     `Order ${order.id}${order.reference ? ` · your reference ${order.reference}` : ""}`, ...order.lines.map(lineText), "",
     shipped ? "If anything's missing or damaged when it arrives, just reply to this email." : "If anything's missing or not right, just reply to this email.", "",
     `See your orders: ${ordersUrl}`, "", "Strangers Coffee",
   ].join("\n");
-  const tone = shipped ? { bg: "#e8f1fd", fg: "#0b4f9c", label: "Shipped" } : { bg: "#e9f6ee", fg: "#1d6b3a", label: "Collected from the Roastery" };
+  const tone = shipped ? { bg: "#e8f1fd", fg: "#0b4f9c", label: statusLabel } : { bg: "#e9f6ee", fg: "#1d6b3a", label: "Collected from the Roastery" };
   const cell = "padding:7px 10px;border-bottom:1px solid #e3e6eb;text-align:left;vertical-align:top;font-size:14px;";
   const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
 <tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
-<div style="display:inline-block;margin:12px 0 4px;padding:6px 12px;border-radius:999px;background:${tone.bg};color:${tone.fg};font-size:13px;font-weight:700;letter-spacing:.02em;">${shipped ? "&#128666;" : "&#9749;"} ${esc(tone.label)}</div>
+<div style="display:inline-block;margin:12px 0 4px;padding:6px 12px;border-radius:999px;background:${tone.bg};color:${tone.fg};font-size:13px;font-weight:700;letter-spacing:.02em;">${bike ? "&#128690;" : shipped ? "&#128666;" : "&#9749;"} ${esc(tone.label)}</div>
 <h1 style="margin:6px 0 6px;font-size:22px;line-height:1.25;">${esc(headline)}</h1>
 <p style="margin:0;font-size:15px;line-height:1.5;">${hello ? `Hi ${esc(hello)}, ` : ""}${esc(lead)}</p></td></tr>
 ${boxes.length ? `<tr><td style="padding:14px 24px 0;"><strong>Your order is travelling in ${boxes.length} boxes.</strong><ul style="padding-left:20px;">${boxes.map(box => box.url

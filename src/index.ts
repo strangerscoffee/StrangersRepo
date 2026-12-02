@@ -1,6 +1,7 @@
 // Strangers Coffee Kitchen Diary staff site.
 // Serves the diary page (public/index.html) and the API it uses through claude-shim.js, and, on its own
 // hostname (ROTA_HOST), the staff rota (public/rota/, src/rota.ts). One Worker, one database, one set of accounts.
+import { drainBikeCourier } from "./wholesale/bikeCourierOutbox";
 import { refreshInsights } from "./insights";
 import { deliverIntegrationBatch } from "./integrationConsumer";
 import type { IntegrationSignal } from "./integrationSignals";
@@ -140,6 +141,7 @@ export default {
           run("Wholesale Slack notifications", () => deliverSlackPosts(env)),
           run("Royal Mail dispatch recovery", () => retryScannedRoyalMailOrders(env)),
           run("Royal Mail booking checks", () => recoverRoyalMailBookings(env)),
+          run("Local bike courier notifications", () => drainBikeCourier(env)),
           run("Dispatch emails", () => deliverDispatchEmails(env)),
           run("Automatic invoicing", () => runAutoInvoicing(env)),
           run("Invoice batches", () => runInvoiceBatches(env)),

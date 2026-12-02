@@ -8,7 +8,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   const packing = window.SCWholesalePacking, preparation = window.SCWholesalePreparation;
   const featureOptions = { api, html, raw, svg, put, openSheet, closeSheet, reload, toast, confirmAction };
   const printUI = install(window.WholesalePrint, featureOptions);
-  let invoiceUI, insightsUI, tabsUI, setupChecks;
+  let invoiceUI, insightsUI, tabsUI, setupChecks, bikeCourierUI;
   let pendingInvoiceQueue = "", pendingRoastPlan = false;
 
   async function confirmAction({ opener, ...options }) {
@@ -32,6 +32,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     if (group === "wh-invoices") invoiceUI ??= install(window.WholesaleInvoices, featureOptions);
     if (group === "wh-insights") insightsUI ??= install(window.WholesaleInsights, featureOptions);
     if (group === "wh-tabs") tabsUI ??= install(window.WholesaleTabs, featureOptions);
+    if (group === "wh-bike") bikeCourierUI ??= install(window.WholesaleBikeCourier, featureOptions);
     if (group === "wh-checks") setupChecks ??= install(window.WholesaleRoyalMailChecks, featureOptions);
     return true;
   }
@@ -46,7 +47,12 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   // Batch actions on the picked orders: {status, confirm} while asking, {running, done, total} while saving.
   let batch = null;
   const FLOW = ["New", "Preparing", "Ready", "Dispatched"];
-  const movable = (row, to) => row.preview === false && FLOW.includes(row.status) && FLOW.indexOf(row.status) < FLOW.indexOf(to) && !(to === "Dispatched" && canShipRoyalMail(row));
+  const bikeOrder = row => row.delivery === "Local bike delivery";
+  const deliveredOrder = row => bikeOrder(row) || /^(delivery|courier)$/i.test(row.delivery);
+  const movable = (row, to) => {
+    if (bikeOrder(row) && (to === "Ready" || to === "Dispatched" && (row.status !== "Ready" || !row.bikeParcel))) return false;
+    return row.preview === false && FLOW.includes(row.status) && FLOW.indexOf(row.status) < FLOW.indexOf(to) && !(to === "Dispatched" && canShipRoyalMail(row));
+  };
   const wholesaleMenus = ".w-print-menu[open], .w-order-settings[open], .ins-tools[open]";
   document.addEventListener("click", event => {
     for (const menu of document.querySelectorAll(wholesaleMenus)) {
@@ -93,7 +99,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   const shippingViews = { queue: "Dispatch queue", attention: "Delivery issues", labels: "Labels", settings: "Shipping settings", checks: "Setup checks" };
   const validShippingView = view => view === "tracking" || view === "collection" || Object.hasOwn(shippingViews, view);
   const sectionGroups = [
-    ["Order management", [["orders", "Orders", "doc"], ["customers", "Customers", "people"], ["tabs", "Tabs", "db"], ["royal-mail", "Royal Mail", "tune"]]],
+    ["Order management", [["orders", "Orders", "doc"], ["customers", "Customers", "people"], ["tabs", "Tabs", "db"], ["royal-mail", "Royal Mail", "tune"], ["bike-courier", "Bike courier", "bag"]]],
     ["Catalogue and reporting", [["catalogue", "Coffee catalogue", "coffee"], ["custom", "Custom coffees", "pen"], ["invoices", "Invoicing", "doc"], ["insights", "Insights", "pulse"]]],
   ];
   const sections = sectionGroups.flatMap(([, group]) => group);
@@ -243,13 +249,18 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       <a class="link num" href="${preparation.royalMailTrackingUrl(number)}" target="_blank" rel="noopener noreferrer">${number}</a>
     </div>`);
   }
+  function bikeParcelSummary(row) {
+    if (!bikeOrder(row) || !row.bikeParcel) return "";
+    const { boxes, weightGrams } = row.bikeParcel;
+    return html`<div class="kv"><span>Packed parcel</span><strong>${boxes} ${boxes === 1 ? "box" : "boxes"} · ${weightGrams / 1000} kg</strong></div>`;
+  }
   // Dispatch day and standing order (src/wholesaleStanding.ts).
   const EVERY = [[1, "Every week"], [2, "Every 2 weeks"], [4, "Every 4 weeks"], ["month", "Every month (same date)"]];
   const today = () => window.SC?.londonToday?.() || new Date().toISOString().slice(0, 10);
   const day = (iso) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   const everyText = (n) => n === "month" ? "every month" : n === 1 ? "every week" : `every ${n} weeks`;
   const scheduleOf = (form) => form.querySelector("#wDispatchDate") ? { dispatchDate: form.querySelector("#wDispatchDate").value || null, every: form.querySelector("#wStanding").checked ? (form.querySelector("#wEvery").value === "month" ? "month" : Number(form.querySelector("#wEvery").value)) : 0 } : undefined;
-  const draftOf = (form, row) => ({ status: form.querySelector("#wStatus").value, customerId: row.preview === false ? row.customerId : form.querySelector("#wCustomer").value || null, note: form.querySelector("#wNote").value, trackingUrl: form.querySelector("#wTrackingUrl").value, schedule: scheduleOf(form) });
+  const draftOf = (form, row) => ({ status: form.querySelector("#wStatus").value, customerId: row.preview === false ? row.customerId : form.querySelector("#wCustomer").value || null, note: form.querySelector("#wNote").value, trackingUrl: form.querySelector("#wTrackingUrl").value, schedule: scheduleOf(form), ...(form.querySelector("#wBikeBoxes") ? { boxes: form.querySelector("#wBikeBoxes").value, packedKg: form.querySelector("#wBikeKg").value, requirePacked: form.hasAttribute("data-require-packed") } : {}) });
   function hasOrderEdits(row, draft) {
     return draft.status !== row.status || draft.note !== (row.note || "") || draft.trackingUrl !== (row.trackingUrl || "") ||
       (draft.schedule?.dispatchDate || null) !== (row.dispatchDate || null) || (draft.schedule?.every || 0) !== (row.standing?.every || 0);
@@ -348,7 +359,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
 
   async function view(read) {
     const current = ++sequence, section = tab, settingsGeneration = royalMailGeneration;
-    const dedicated = ["invoices", "insights", "tabs"].includes(section);
+    const dedicated = ["invoices", "insights", "tabs", "bike-courier"].includes(section);
     const feature = featureForRoute(section, shippingView);
     if (feature && (!await loadFeature(feature) || current !== sequence)) return html``;
     if (section === "invoices" && pendingInvoiceQueue) { invoiceUI?.setFilter(pendingInvoiceQueue); pendingInvoiceQueue = ""; }
@@ -357,7 +368,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       return workspace(section, unavailable(sections.find(([id]) => id === section)[1]));
     }
     if (dedicated) {
-      const sectionUI = section === "invoices" ? invoiceUI : section === "insights" ? insightsUI : tabsUI;
+      const sectionUI = section === "invoices" ? invoiceUI : section === "insights" ? insightsUI : section === "bike-courier" ? bikeCourierUI : tabsUI;
       const navigation = read(navigationPath).catch(() => null);
       const [meta, content] = await Promise.all([navigation, sectionUI ? sectionUI.view(read) : unavailable(sections.find(([id]) => id === section)[1])]);
       if (current !== sequence || !isActive()) return html``;
@@ -405,6 +416,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       customers: "Manage ordering access, terms and saved delivery locations.",
       tabs: "Review accumulated bags and clear customer tabs.",
       "royal-mail": shippingView === "attention" ? "Review postage, delayed scans and carrier-reported issues." : shippingView === "labels" ? "Find, preview and reprint wholesale shipping labels." : shippingView === "checks" ? "Verify the carrier connection and record dispatch checks." : shippingView === "settings" ? "Manage postage bookings and tracking." : "Pack orders, print postage labels and follow Royal Mail scans.",
+      "bike-courier": "Manage WhatsApp updates for local bike deliveries.",
       catalogue: "Manage coffees, bag sizes and availability.",
       custom: "Manage coffees reserved for selected wholesale customers.",
       insights: "Review wholesale sales and plan upcoming roasts.",
@@ -784,7 +796,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     return new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", ...(year(d) === year(new Date()) ? {} : { year: "numeric" }), timeZone: "Europe/London" }).format(d);
   }
   function compactOrder(row) {
-    return html`<span class="w-order-compact"><span class="w-order-customer"><b>${row.business || row.createdName}</b><small>${row.locationSnapshot?.name || "Main location"}${row.reference ? " · " + row.reference : ""}${row.customerNote ? " · Customer note" : ""}${row.preview !== false ? " · Staff preview" : ""}</small></span><span class="w-order-placed">${orderedOn(row.createdAt)}</span><span>${row.dispatchDate ? day(row.dispatchDate).replace(/,? \d{4}$/, "") : "Unscheduled"}</span><span class="w-order-method">${row.delivery === "Delivery" ? "Delivery" : "Collection"}</span><span class="num">${row.packs}</span><span class="w-order-weight num">${weight(row.grams)}</span><strong class="num">${money(row.totalPence ?? row.pence)}</strong>${orderPill(row)}</span>`;
+    return html`<span class="w-order-compact"><span class="w-order-customer"><b>${row.business || row.createdName}</b><small>${row.locationSnapshot?.name || "Main location"}${row.reference ? " · " + row.reference : ""}${row.customerNote ? " · Customer note" : ""}${row.preview !== false ? " · Staff preview" : ""}</small></span><span class="w-order-placed">${orderedOn(row.createdAt)}</span><span>${row.dispatchDate ? day(row.dispatchDate).replace(/,? \d{4}$/, "") : "Unscheduled"}</span><span class="w-order-method">${bikeOrder(row) ? "Bike delivery" : deliveredOrder(row) ? "Delivery" : "Collection"}</span><span class="num">${row.packs}</span><span class="w-order-weight num">${weight(row.grams)}</span><strong class="num">${money(row.totalPence ?? row.pence)}</strong>${orderPill(row)}</span>`;
   }
   function orderPreview() {
     const row = packingRow(previewOrder) || data.orders[0];
@@ -794,7 +806,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       ${row ? html`<div class="w-preview-body"><div><div class="w-order-heading"><h3>${row.business || row.createdName}</h3></div><p class="w-preview-meta">${row.reference ? row.reference + " · " : ""}${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)}</p><p class="w-id">${row.id}</p></div>
         ${guided && !active ? html`<section id="wAdminPreviewJourney" data-id="${row.id}" class="w-delivery-journey" aria-label="Delivery journey">${orderJourney(row, null, true)}</section>`
           : html`<div class="w-preview-stages" data-order-stage="${row.status}" data-id="${row.id}"></div>`}
-        <div class="w-preview-destination"><b>${row.delivery}${row.locationSnapshot?.name ? " · " + row.locationSnapshot.name : ""}</b><span>${row.dispatchDate ? day(row.dispatchDate) : "Unscheduled"}</span>${row.delivery === "Delivery" && row.locationSnapshot?.address ? html`<span>${[row.locationSnapshot.address,row.locationSnapshot.postcode].filter(Boolean).join(", ")}</span>` : ""}</div>
+        <div class="w-preview-destination"><b>${row.delivery}${row.locationSnapshot?.name ? " · " + row.locationSnapshot.name : ""}</b><span>${row.dispatchDate ? day(row.dispatchDate) : "Unscheduled"}</span>${deliveredOrder(row) && row.locationSnapshot?.address ? html`<span>${[row.locationSnapshot.address,row.locationSnapshot.postcode].filter(Boolean).join(", ")}</span>` : ""}</div>
         ${dispatchReferences(row)}
         ${row.customerNote ? html`<p class="wp-work-note"><b>Customer note</b>${row.customerNote}</p>` : ""}
         ${active ? html`<div id="wPackChecklist" data-id="${row.id}"></div><div class="w-preview-actions">${printUI ? html`<button class="btn sm soft" type="button" data-act="wh-print-one" data-id="${row.id}">Print list</button>` : ""}<button class="btn sm soft" type="button" data-act="wh-exit-pack">Exit packing</button></div>` : html`
@@ -802,7 +814,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
             <h3 class="w-preview-lines-title">Packing list</h3>${(row.lines || []).map(line => html`<div class="kv"><span>${line.title} · ${grindFor(line).label}</span><strong>${line.quantity} × ${line.packLabel}</strong></div>`)}
             <div class="kv"><span>Order total</span><strong>${money(row.totalPence ?? row.pence)}</strong></div>
           </section>
-          <div class="w-preview-actions">${!guided && nextStatus(row) ? html`<button class="btn sm" type="button" data-act="wh-pack" data-id="${row.id}">${row.status === "Ready" ? "Review collection" : "Pack order"}</button>` : ""}
+          <div class="w-preview-actions">${!guided && nextStatus(row) ? html`<button class="btn sm" type="button" data-act="wh-pack" data-id="${row.id}">${row.status === "Ready" ? (bikeOrder(row) ? "Review dispatch" : "Review collection") : "Pack order"}</button>` : ""}
             <button class="btn sm soft" type="button" data-act="wh-edit-preview" data-id="${row.id}">Open order</button>
             ${row.preview === false ? html`<button class="btn sm soft" type="button" data-act="wh-preview-invoice" data-id="${row.id}">Review invoice</button>` : ""}
           </div>`}</div>` : html`<p class="hint w-preview-body">Select an order to see its packing list and dispatch details.</p>`}
@@ -844,7 +856,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     }
     const guided = canShipRoyalMail(row);
     const controls = packing.checklist(ticks.view(row), {
-      nextLabel: guided && row.status === "Ready" ? "Prepare Royal Mail label" : undefined,
+      nextLabel: row.status === "Ready" && (guided || bikeOrder(row)) ? (guided ? "Prepare Royal Mail label" : "Review bike dispatch") : undefined,
       busy: quickBusy.has(row.id), saving: ticks.saving(row.id), problem: orderErrors.get(row.id)?.message || "",
       change: (line, packed) => { const latest = packingRow(row.id); if (latest && !orderErrors.has(row.id)) ticks.tick(latest, line, packed); },
       all: lines => { const latest = packingRow(row.id); if (latest && !orderErrors.has(row.id)) ticks.set(latest, lines); },
@@ -1067,7 +1079,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       const n = chosen.filter((row) => movable(row, "Dispatched")).length;
       return html`<span class="w-batch-label">Mark ${n} ${n === 1 ? "order" : "orders"} dispatched? Customers are emailed that their order has been shipped or collected.</span><button class="btn sm" type="button" data-act="wh-batch-confirm">Dispatch ${n}</button><button class="btn sm soft" type="button" data-act="wh-batch-cancel">Cancel</button>`;
     }
-    return html`<span class="w-batch-label">Selected orders:</span>${[["Preparing", "Mark preparing"], ["Ready", "Mark ready"], ["Dispatched", "Mark dispatched"]].map(([to, label]) => { const n = chosen.filter((row) => movable(row, to)).length; return html`<button class="btn sm soft" type="button" data-act="wh-batch" data-id="${to}" ${n ? "" : raw("disabled")}>${n ? `${label} (${n})` : label}</button>`; })}`;
+    return html`<span class="w-batch-label">Selected orders:</span>${[["Preparing", "Mark preparing"], ["Ready", "Mark ready"], ["Dispatched", "Mark dispatched"]].map(([to, label]) => { const n = chosen.filter((row) => movable(row, to)).length; return html`<button class="btn sm soft" type="button" data-act="wh-batch" data-id="${to}" ${n ? "" : raw("disabled")}>${n ? `${label} (${n})` : label}</button>`; })}${chosen.some(row => bikeOrder(row) && ["New", "Preparing"].includes(row.status)) ? html`<span class="w-batch-label">Open each bike order to enter its box count and packed weight before marking it ready.</span>` : ""}`;
   }
   function refreshBatch() { const box = $("#wBatch"); if (box) put(box, batchControls()); }
   async function runBatch(to) {
@@ -1123,6 +1135,11 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     if (quickBusy.has(id) || orderErrors.has(id)) return;
     const row = packingRow(id), next = row && (backTo || nextStatus(row));
     if (!next) return;
+    if (bikeOrder(row) && next === "Ready" && (!backTo || !row.bikeParcel)) {
+      editOrder(id, {status: "Ready", requirePacked: fromChecklist && !backTo}, row);
+      requestAnimationFrame(() => $("#wBikeBoxes")?.focus());
+      return;
+    }
     if (canShipRoyalMail(row) && !backTo) {
       const back = latest => editOrder(row.id, null, latest || packingRow(row.id));
       if (next === "Dispatched") {
@@ -1284,11 +1301,11 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       if (returnToShipping) return returnToShipping();
       closeSheet(); focusOrderList(row.id);
     };
-    openSheet(html`<form id="wDispatchOrderForm" class="w-sheet w-editor">${editorHead(collection ? "Confirm collection" : local ? "Local delivery" : otherCourier ? "Other courier" : manual ? "Dispatched without a scan" : "Dispatch order")}
+    openSheet(html`<form id="wDispatchOrderForm" class="w-sheet w-editor">${editorHead(collection ? "Confirm collection" : bikeOrder(row) ? "Dispatch bike delivery" : local ? "Local delivery" : otherCourier ? "Other courier" : manual ? "Dispatched without a scan" : "Dispatch order")}
       <div class="w-editor-body"><div class="w-order-heading"><h3>${row.business || row.createdName}</h3>${orderPill(row)}</div>
       <p class="w-id">${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} · ${row.id}</p>
       <div class="w-preview-destination"><b>${row.delivery}</b>${row.locationSnapshot?.name ? html`<span>${row.locationSnapshot.name}</span>` : ""}${!collection && row.locationSnapshot?.address ? html`<span>${[row.locationSnapshot.address,row.locationSnapshot.postcode].filter(Boolean).join(", ")}</span>` : ""}</div>
-      ${collection ? html`<p class="hint">Confirm once the customer has collected their order.</p>` : local ? html`<p class="hint">Confirm once the order has been delivered or has left with the driver. There’s no tracking link: the customer’s shipped email goes without one.</p>` : manualBoxes ? html`
+      ${collection ? html`<p class="hint">Confirm once the customer has collected their order.</p>` : bikeOrder(row) ? html`<p class="hint">Confirm when the bike courier collects the ${row.bikeParcel?.boxes === 1 ? "box" : "boxes"} from the Roastery.</p>${bikeParcelSummary(row)}` : local ? html`<p class="hint">Confirm once the order has been delivered or has left with the driver. There’s no tracking link: the customer’s shipped email goes without one.</p>` : manualBoxes ? html`
         <p class="hint">Confirm after every box has left the Roastery. The customer’s dispatch email uses the tracking links saved for each box.</p>
         <label class="w-shipping-confirm"><input type="checkbox" id="wManualConfirm"> I’ve checked every box has left the Roastery</label>` : html`
         ${field(otherCourier ? "Courier tracking link" : "Tracking link (optional)",html`<input id="wDispatchTracking" type="url" maxlength="2000" inputmode="url" autocapitalize="none" spellcheck="false" autocomplete="off" placeholder="https://" value="${restoredTracking ?? row.trackingUrl ?? ""}" ${otherCourier ? raw("required") : ""}>`)}
@@ -1509,7 +1526,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const tools = html`<div class="toolbar">${search("Search wholesale customers by business, contact or email", "Business, contact, email")}<button class="btn" type="button" data-act="wh-customer">${svg("plus")}Add customer</button>${window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-import-customers">Import from QuickBooks</button><button class="btn soft" type="button" data-act="wh-accounts-emails">${svg("mail")}Accounts emails</button>` : ""}<button class="btn soft" type="button" data-act="wh-invite-customers">${svg("mail")}Invite to order online</button></div>
       <div class="segwrap w-filters"><div class="seg" role="group" aria-label="Customer access">${[["all", "All customers"], ["pending", "Awaiting review"]].map(([id, label]) => html`<button type="button" data-act="wh-approval" data-id="${id}" aria-pressed="${approval === id}">${label}</button>`)}</div></div>`;
     return listing("wCustomersTitle", "Customers", resultCount(rows.length, data.matchingCount, "customer"), tools,
-      rows.length ? rows.map((row) => html`<button class="item w-customer" type="button" data-act="wh-customer" data-id="${row.id}"><span class="ic ${accountFor(row.id)?.approvalStatus === "pending" ? "warn" : "ok"}">${svg("people")}</span><span class="tx"><b>${row.business}</b><span>${[row.contact, row.email].filter(Boolean).join(" · ") || "No contact details"}</span><span>${accountFor(row.id)?.approvalStatus === "pending" ? "Awaiting account approval" : accountFor(row.id) ? accountFor(row.id).active ? "Sign-in enabled" : "Sign-in disabled" : inviteText(row.id)} · ${termsFor(row)}${row.noMinimumOrder ? " · No minimum order" : ""}${row.hidePrices ? " · Prices hidden" : ""}${row.autoTab ? " · On a tab" : ""}${row.noInvoice ? " · Never invoiced" : ""}${row.freeDelivery ? " · Free delivery" : ""}${row.royalMailService ? ` · Royal Mail ${row.royalMailService}` : ""}</span></span><span class="end">${pill(row.status)}<span class="chev">${svg("chev")}</span></span></button>`) : emptyState(filtered ? "search" : "people", filtered ? "No matching customers" : "No customers yet", filtered ? "Try another search or clear your filters to see all customers." : "Add a business, or review new registrations as they arrive.", filtered),
+      rows.length ? rows.map((row) => html`<button class="item w-customer" type="button" data-act="wh-customer" data-id="${row.id}"><span class="ic ${accountFor(row.id)?.approvalStatus === "pending" ? "warn" : "ok"}">${svg("people")}</span><span class="tx"><b>${row.business}</b><span>${[row.contact, row.email].filter(Boolean).join(" · ") || "No contact details"}</span><span>${accountFor(row.id)?.approvalStatus === "pending" ? "Awaiting account approval" : accountFor(row.id) ? accountFor(row.id).active ? "Sign-in enabled" : "Sign-in disabled" : inviteText(row.id)} · ${termsFor(row)}${row.noMinimumOrder ? " · No minimum order" : ""}${row.hidePrices ? " · Prices hidden" : ""}${row.autoTab ? " · On a tab" : ""}${row.noInvoice ? " · Never invoiced" : ""}${row.freeDelivery ? " · Free delivery" : ""}${row.localBikeDelivery ? " · Local bike delivery" : ""}${!row.localBikeDelivery && row.royalMailService ? ` · Royal Mail ${row.royalMailService}` : ""}</span></span><span class="end">${pill(row.status)}<span class="chev">${svg("chev")}</span></span></button>`) : emptyState(filtered ? "search" : "people", filtered ? "No matching customers" : "No customers yet", filtered ? "Try another search or clear your filters to see all customers." : "Add a business, or review new registrations as they arrive.", filtered),
       html`${more("customers")}<p class="hint">Customers can access ordering after an admin approves their registration.</p>`);
   }
   function catalogue() {
@@ -1611,20 +1628,25 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     if (!row || quickBusy.has(id)) return;
     const snapshot = row.customerSnapshot, selectedCustomer = draft && Object.hasOwn(draft, "customerId") ? draft.customerId : row.customerId;
     const guided = canShipRoyalMail(row) && FLOW.includes(row.status);
+    const needsBikeParcel = bikeOrder(row) && !row.bikeParcel;
     const grinds = row.lines.map(grindFor), choices = [...new Map(grinds.map(grind => [grind.key, grind])).values()];
-    openSheet(html`<form class="w-sheet w-order-sheet w-editor"><header class="w-editor-head"><h2 id="sheetTitle" tabindex="-1">Order details</h2><button class="btn soft w-order-back" type="button" data-sheet="close" aria-label="Close order details"><span>${svg("chev")}Back</span>${svg("x")}</button></header><div class="w-editor-body"><div class="w-order-editor-summary"><div class="w-order-heading"><h3>${row.business || row.createdName}</h3>${orderPill(row)}${row.preview === false ? "" : html`<span class="pill">Staff preview</span>`}</div><p class="w-id">${row.id}</p><div class="w-order-editor-actions">
-      ${!guided && nextStatus(row) ? html`<button class="btn sm soft w-sheet-pack" type="button" data-sheet="pack-order">${row.status === "Ready" ? "Review collection" : "Pack order"}</button>` : ""}</div></div>
+    openSheet(html`<form class="w-sheet w-order-sheet w-editor" ${draft?.requirePacked ? raw("data-require-packed") : ""}><header class="w-editor-head"><h2 id="sheetTitle" tabindex="-1">Order details</h2><button class="btn soft w-order-back" type="button" data-sheet="close" aria-label="Close order details"><span>${svg("chev")}Back</span>${svg("x")}</button></header><div class="w-editor-body"><div class="w-order-editor-summary"><div class="w-order-heading"><h3>${row.business || row.createdName}</h3>${orderPill(row)}${row.preview === false ? "" : html`<span class="pill">Staff preview</span>`}</div><p class="w-id">${row.id}</p><div class="w-order-editor-actions">
+      ${!guided && nextStatus(row) ? html`<button class="btn sm soft w-sheet-pack" type="button" data-sheet="pack-order">${row.status === "Ready" ? (bikeOrder(row) ? "Review dispatch" : "Review collection") : "Pack order"}</button>` : ""}</div></div>
       ${guided ? html`<section id="wAdminJourney" class="w-delivery-journey" aria-label="Delivery journey">${orderJourney(row)}</section>` : ""}
       ${row.customerNote ? html`<section class="w-order-section w-customer-note" aria-labelledby="wCustomerNoteTitle"><h3 id="wCustomerNoteTitle">Customer comments</h3><p class="w-address">${row.customerNote}</p></section>` : ""}
       <div class="kvs">${row.locationSnapshot?.name ? html`<div class="kv"><span>Location</span><span>${row.locationSnapshot.name}</span></div>` : ""}<div class="kv"><span>Received</span><span>${date(row.createdAt)}</span></div><div class="kv"><span>Reference</span><span>${row.reference || "None supplied"}</span></div><div class="kv"><span>${row.takenFor ? "Taken by" : "Ordered by"}</span><span>${row.takenFor ? `${row.createdName} (${row.takenFor.source.toLowerCase()})` : row.createdName}</span></div></div>
-      <section class="w-order-section" aria-labelledby="wPackingTitle"><div class="w-section-head"><h3 id="wPackingTitle">Packing list</h3>${row.preview === false && ["New", "Preparing"].includes(row.status) ? html`<span class="row">${row.standing ? html`<button class="btn sm soft" type="button" data-sheet="skip-run">Skip this delivery</button>` : ""}<button class="btn sm soft" type="button" data-sheet="edit-lines">Edit bags</button></span>` : ""}</div>${row.amendedAt ? html`<p class="hint w-amended">Bags changed${row.amendedBy ? ` by ${row.amendedBy}${row.amendedByCustomer ? " (the customer)" : ""}` : ""} on ${date(row.amendedAt)}${row.repeatLines ? ", for this delivery only: the next delivery goes back to the usual bags" : ""}. The customer sees the updated order.</p>` : ""}${row.skipped ? html`<p class="hint w-amended">Delivery skipped by ${row.skipped.by}${row.skipped.customer ? " (the customer)" : ""} on ${date(row.skipped.at)}.</p>` : ""}${choices.length > 1 ? html`<div class="w-grind-filters" role="group" aria-label="Filter packing list by grind"><button type="button" data-sheet="grind-filter" data-grind-key="" aria-pressed="true">All grinds</button>${choices.map(grind => html`<button type="button" class="w-grind-tone" style="--w-grind-h:${grind.hue}" data-sheet="grind-filter" data-grind-key="${grind.key}" aria-pressed="false">${svg(grind.icon)}${grind.label}</button>`)}</div><p id="wGrindCount" class="hint" role="status">${row.lines.length} packing lines · Order totals include all lines.</p>` : ""}<div class="group w-packing-list">${row.lines.map((line, index) => { const grind = grinds[index]; return html`<div class="item w-packing-line w-grind-tone w-coffee-tone" style="--w-grind-h:${grind.hue};${coffeeStyle(line, data.productColours || data.products)}" data-grind-line="${grind.key}"><span class="w-pack-quantity"><b>${line.quantity}</b><span>${line.quantity === 1 ? "bag" : "bags"}</span></span><span class="tx"><b class="w-pack-coffee"><span class="w-coffee-swatch" aria-hidden="true"></span>${line.title}${decafLine(line) ? html`<span class="w-decaf-label">Decaf</span>` : ""}</b>${line.recipe ? html`<span class="w-recipe">Made from ${line.recipe}</span>` : ""}<span class="w-pack-size">${line.packLabel}</span><span class="w-grind-details"><span class="w-grind-badge">${svg(grind.icon)}${grind.label}</span>${grind.hint ? html`<span class="w-grind-hint">${grind.hint}</span>` : ""}</span></span><span class="end num">${money(line.price * line.quantity)}</span></div>`; })}</div><div class="kv"><span>${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} total</span><strong>${money(row.pence)}</strong></div>${Number.isSafeInteger(row.deliveryPence) ? html`<div class="kv"><span>${row.delivery === "Delivery" ? "Delivery (including VAT)" : "Roastery collection"}</span><strong>${row.deliveryPence ? money(row.deliveryPence) : "Free"}</strong></div><div class="kv"><span>Order total</span><strong>${money(row.totalPence ?? row.pence + row.deliveryPence)}</strong></div>` : ""}</section>
-      <section class="w-order-section" aria-labelledby="wDeliveryTitle"><h3 id="wDeliveryTitle">${row.delivery}</h3>${snapshot ? html`<p class="w-address">${[snapshot.contact, snapshot.email, snapshot.phone].filter(Boolean).join(" · ") || "No contact details recorded"}</p>${row.delivery === "Delivery" ? html`<div class="kvs"><div class="kv"><span>Delivery address at checkout</span><span class="w-address">${[snapshot.address, snapshot.postcode].filter(Boolean).join("\n") || "Not recorded"}</span></div><div class="kv"><span>Delivery instructions</span><span class="w-address">${row.deliveryNotes || "None supplied"}</span></div></div>` : ""}` : html`<p class="hint">Staff preview order.</p>`}${dispatchReferences(row)}</section>
+      <section class="w-order-section" aria-labelledby="wPackingTitle"><div class="w-section-head"><h3 id="wPackingTitle">Packing list</h3>${row.preview === false && ["New", "Preparing"].includes(row.status) ? html`<span class="row">${row.standing ? html`<button class="btn sm soft" type="button" data-sheet="skip-run">Skip this delivery</button>` : ""}<button class="btn sm soft" type="button" data-sheet="edit-lines">Edit bags</button></span>` : ""}</div>${row.amendedAt ? html`<p class="hint w-amended">Bags changed${row.amendedBy ? ` by ${row.amendedBy}${row.amendedByCustomer ? " (the customer)" : ""}` : ""} on ${date(row.amendedAt)}${row.repeatLines ? ", for this delivery only: the next delivery goes back to the usual bags" : ""}. The customer sees the updated order.</p>` : ""}${row.skipped ? html`<p class="hint w-amended">Delivery skipped by ${row.skipped.by}${row.skipped.customer ? " (the customer)" : ""} on ${date(row.skipped.at)}.</p>` : ""}${choices.length > 1 ? html`<div class="w-grind-filters" role="group" aria-label="Filter packing list by grind"><button type="button" data-sheet="grind-filter" data-grind-key="" aria-pressed="true">All grinds</button>${choices.map(grind => html`<button type="button" class="w-grind-tone" style="--w-grind-h:${grind.hue}" data-sheet="grind-filter" data-grind-key="${grind.key}" aria-pressed="false">${svg(grind.icon)}${grind.label}</button>`)}</div><p id="wGrindCount" class="hint" role="status">${row.lines.length} packing lines · Order totals include all lines.</p>` : ""}<div class="group w-packing-list">${row.lines.map((line, index) => { const grind = grinds[index]; return html`<div class="item w-packing-line w-grind-tone w-coffee-tone" style="--w-grind-h:${grind.hue};${coffeeStyle(line, data.productColours || data.products)}" data-grind-line="${grind.key}"><span class="w-pack-quantity"><b>${line.quantity}</b><span>${line.quantity === 1 ? "bag" : "bags"}</span></span><span class="tx"><b class="w-pack-coffee"><span class="w-coffee-swatch" aria-hidden="true"></span>${line.title}${decafLine(line) ? html`<span class="w-decaf-label">Decaf</span>` : ""}</b>${line.recipe ? html`<span class="w-recipe">Made from ${line.recipe}</span>` : ""}<span class="w-pack-size">${line.packLabel}</span><span class="w-grind-details"><span class="w-grind-badge">${svg(grind.icon)}${grind.label}</span>${grind.hint ? html`<span class="w-grind-hint">${grind.hint}</span>` : ""}</span></span><span class="end num">${money(line.price * line.quantity)}</span></div>`; })}</div><div class="kv"><span>${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} total</span><strong>${money(row.pence)}</strong></div>${Number.isSafeInteger(row.deliveryPence) ? html`<div class="kv"><span>${deliveredOrder(row) ? "Delivery (including VAT)" : "Roastery collection"}</span><strong>${row.deliveryPence ? money(row.deliveryPence) : "Free"}</strong></div><div class="kv"><span>Order total</span><strong>${money(row.totalPence ?? row.pence + row.deliveryPence)}</strong></div>` : ""}</section>
+      <section class="w-order-section" aria-labelledby="wDeliveryTitle"><h3 id="wDeliveryTitle">${row.delivery}</h3>${snapshot ? html`<p class="w-address">${[snapshot.contact, snapshot.email, snapshot.phone].filter(Boolean).join(" · ") || "No contact details recorded"}</p>${deliveredOrder(row) ? html`<div class="kvs"><div class="kv"><span>Delivery address at checkout</span><span class="w-address">${[snapshot.address, snapshot.postcode].filter(Boolean).join("\n") || "Not recorded"}</span></div><div class="kv"><span>Delivery instructions</span><span class="w-address">${row.deliveryNotes || "None supplied"}</span></div></div>` : ""}` : html`<p class="hint">Staff preview order.</p>`}${bikeParcelSummary(row)}${dispatchReferences(row)}</section>
       ${row.preview === false ? html`<section class="w-order-section" aria-labelledby="wTermsTitle"><h3 id="wTermsTitle">Payment terms at order</h3><p>${row.paymentTerms?.label || "Not recorded on this order"}</p>${row.paymentTerms?.note ? html`<p class="w-address">${row.paymentTerms.note}</p>` : ""}</section>` : ""}
       ${orderPanel(row)}
       ${row.preview === false && row.customerId ? html`<section class="w-order-section" aria-labelledby="wTabTitle"><div class="w-section-head"><h3 id="wTabTitle">Customer tab</h3>${row.tabClearedId ? "" : html`<button class="btn sm soft" type="button" data-sheet="tab-toggle">${row.tab ? "Take off tab" : "Put on tab"}</button>`}</div>
         <p class="hint">${row.tabClearedId ? "On a tab that has been cleared." : row.tab ? `On this customer’s tab${row.tab.auto ? " (added automatically)" : row.tab.by ? ` (added by ${row.tab.by})` : ""}.` : "Not on a tab."} Tabs are cleared in Wholesale → Tabs here, or on the staff <a href="${(data.links?.diary || "").replace(/\/$/, "")}/orders#tabs">Wholesale orders page</a>.</p></section>` : ""}
       ${row.preview === false ? scheduleSection(row, draft?.schedule) : ""}
-      <section class="w-order-section w-order-management" aria-labelledby="wManageTitle"><h3 id="wManageTitle">Manage order</h3>${field("Order status", html`<select id="wStatus">${data.statuses.filter(value => !guided || value !== "Dispatched" || row.status === value).map((value) => html`<option ${value === (draft?.status ?? row.status) ? raw("selected") : ""}>${value}</option>`)}</select>`)}
+      <section class="w-order-section w-order-management" aria-labelledby="wManageTitle"><h3 id="wManageTitle">Manage order</h3>${field("Order status", html`<select id="wStatus">${data.statuses.filter(value => value !== "Dispatched" || row.status === value || !guided && (!bikeOrder(row) || row.status === "Ready" && row.bikeParcel)).map((value) => html`<option ${value === (draft?.status ?? row.status) ? raw("selected") : ""}>${value}</option>`)}</select>`)}
+      ${needsBikeParcel ? html`<fieldset class="w-bike-parcel-fields" id="wBikeParcel"><legend>Bike courier parcel</legend><p class="hint">Enter the actual number of boxes and their combined weight, including packaging.</p>
+        ${field("Number of boxes", html`<input id="wBikeBoxes" required type="number" inputmode="numeric" min="1" max="100" step="1" value="${draft?.boxes ?? ""}">`)}
+        ${field("Packed weight (kg)", html`<input id="wBikeKg" required type="number" inputmode="decimal" min="${Math.max(1, row.grams) / 1000}" max="1000" step="0.001" value="${draft?.packedKg ?? ""}">`)}
+      </fieldset>` : ""}
       ${row.preview === false ? html`<div class="field"><span class="fl">Customer</span><p id="wCustomerName">${selectedCustomer ? customer(selectedCustomer)?.business || snapshot?.business || row.business : "Not linked to a customer"}</p></div>` : field("Customer", html`<select id="wCustomer"><option value="">Not linked to a customer</option>${selectedCustomer && !customer(selectedCustomer) ? html`<option value="${selectedCustomer}" selected>${snapshot?.business || row.business}</option>` : ""}${data.customers.map((value) => html`<option value="${value.id}" ${value.id === selectedCustomer ? raw("selected") : ""}>${value.business}</option>`)}</select>`)}
       ${field("Tracking link (optional)", html`<input id="wTrackingUrl" type="url" inputmode="url" maxlength="2000" placeholder="https://" autocapitalize="none" spellcheck="false" autocomplete="off" value="${draft?.trackingUrl ?? row.trackingUrl ?? ""}">`)}<p class="hint">Add, edit or clear the link. Customers see it on dispatched delivery orders.</p>
       ${field("Internal note", html`<textarea id="wNote" maxlength="1000">${draft?.note ?? row.note}</textarea>`)}</section>${note}<div class="w-order-danger"><button class="btn bad" type="button" data-sheet="delete-order">Delete order</button></div></div><footer class="w-editor-footer">${buttons("Save order")}</footer></form>`, async (action, element) => {
@@ -1667,7 +1689,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         return;
       }
       if (action === "tab-toggle") {
-        const draft = { status: form.querySelector("#wStatus").value, customerId: row.customerId, note: form.querySelector("#wNote").value, trackingUrl: form.querySelector("#wTrackingUrl").value };
+        const draft = draftOf(form, row);
         await saveForm(form, async () => {
           await api("PUT", `/api/admin/wholesale/orders/${row.id}/tab`, { ifVersion: row.version, onTab: !row.tab });
           await reload(); toast(row.tab ? "Taken off the tab." : "Put on the tab.");
@@ -1705,13 +1727,25 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       if (action !== "submit") return;
       await saveForm(form, async () => {
         const schedule = scheduleOf(form);
-        const result = await api("PATCH", `/api/admin/wholesale/orders/${row.id}`, { ifVersion: row.version, status: $("#wStatus").value, customerId: row.preview === false ? row.customerId : $("#wCustomer").value || null, note: $("#wNote").value, trackingUrl: $("#wTrackingUrl").value, ...(schedule ? { schedule } : {}) });
+        const bikeParcel = needsBikeParcel && $("#wStatus").value === "Ready" ? {
+          boxes: $("#wBikeBoxes").valueAsNumber, weightGrams: Math.round($("#wBikeKg").valueAsNumber * 1000),
+        } : null;
+        const result = await api("PATCH", `/api/admin/wholesale/orders/${row.id}`, { ifVersion: row.version, status: $("#wStatus").value, ...(bikeParcel ? {bikeParcel, requirePacked: !!draft?.requirePacked} : {}), customerId: row.preview === false ? row.customerId : $("#wCustomer").value || null, note: $("#wNote").value, trackingUrl: $("#wTrackingUrl").value, ...(schedule ? { schedule } : {}) });
         orderErrors.delete(row.id);
         if (form.isConnected) closeSheet(); await reload();
         const nextRun = result.order?.nextRunId && !row.nextRunId ? data.orders.find((r) => r.id === result.order.nextRunId) : null;
         toast(result.order?.nextRunId && !row.nextRunId ? `Order saved. The next standing order run is ready${nextRun?.dispatchDate ? ` for ${day(nextRun.dispatchDate)}` : ""}.` : "Order saved.");
       });
     });
+    const bikeFields = $("#sheet #wBikeParcel");
+    if (bikeFields) {
+      const statusSelect = $("#sheet #wStatus");
+      const showBikeParcel = () => {
+        bikeFields.hidden = bikeFields.disabled = statusSelect.value !== "Ready";
+      };
+      statusSelect.addEventListener("change", showBikeParcel);
+      showBikeParcel();
+    }
     const customerSelect = $("#sheet #wCustomer");
     if (customerSelect) loadOrderCustomerChoices(customerSelect);
     if (guided) {
@@ -1808,6 +1842,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       draft.autoTab = form.querySelector("#wAutoTab").checked;
       draft.noInvoice = form.querySelector("#wNoInvoice").checked;
       draft.freeDelivery = form.querySelector("#wFreeDelivery").checked;
+      draft.localBikeDelivery = form.querySelector("#wLocalBike").checked;
       draft.scrollTop = $("#sheet").scrollTop;
       return draft;
     };
@@ -1833,6 +1868,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       <div class="checks w-minimum-check"><label><input id="wAutoTab" type="checkbox" ${state.autoTab ? raw("checked") : ""}>Put orders on a tab</label></div><p class="hint">Each new order goes on this business’s tab automatically. Tabs are cleared in Wholesale → Tabs, or on the staff Wholesale orders page, when they reach 6 kg, or sooner.</p>
       <div class="checks w-minimum-check"><label><input id="wNoInvoice" type="checkbox" ${state.noInvoice ? raw("checked") : ""}>Never invoice</label></div><p class="hint">No invoice is made for this business’s orders, here or in QuickBooks, and they don’t show as unbilled. Prices still show when they order.</p>
       <div class="checks w-minimum-check"><label><input id="wFreeDelivery" type="checkbox" ${state.freeDelivery ? raw("checked") : ""}>Free delivery</label></div><p class="hint">No delivery charge on this business’s delivered orders, including standing order deliveries.</p>
+      <div class="checks w-minimum-check"><label><input id="wLocalBike" type="checkbox" ${state.localBikeDelivery ? raw("checked") : ""}>Local bike delivery</label></div><p class="hint">Route new delivery orders to the bike courier. Customers can still collect from the Roastery.</p>
       ${customerChoiceField("Royal Mail service", "wRoyalMailService", state.royalMailService || "", royalMailServiceOptions())}<p class="hint">Every Royal Mail label for this business’s orders uses this service, whoever requests it. Leave it on the usual service unless the business ships differently.</p></section>
       ${id ? ((own) => html`<section class="w-customer-card" aria-labelledby="wWlCustomerTitle"><h3 id="wWlCustomerTitle">Custom coffees</h3>${own.length ? html`<div class="group">${own.map((p) => html`<div class="item w-coffee-tone" style="${coffeeStyle(p)}"><span class="tx"><b><span class="w-coffee-swatch" aria-hidden="true"></span>${p.title}</b><span>${sizesText(p)}${p.active ? "" : " · Hidden"}</span>${p.recipe?.length ? html`<span>Made from ${p.recipe.map((r) => `${r.percent}% ${r.name}`).join(" · ")}</span>` : ""}</span></div>`)}</div>` : html`<p class="hint">None yet.</p>`}<p class="hint">These coffees are available to this business and any other selected customers. Manage access, prices and recipes in Custom coffees.</p></section>`)(data.products.filter((p) => p.whiteLabel?.includes(id))) : ""}
       ${id ? html`<section class="w-customer-card" aria-labelledby="wSigninTitle"><h3 id="wSigninTitle">Wholesale sign-in</h3><div class="kv"><span>Username</span><span>${accountFor(id)?.username || "Not created"}</span></div><button class="btn soft" type="button" data-sheet="account">${accountFor(id)?.approvalStatus === "pending" ? "Save and review sign-in" : accountFor(id) ? "Save and manage sign-in" : "Save and create sign-in"}</button>${accountFor(id) ? "" : html`<button class="btn soft" type="button" data-sheet="invite">${svg("mail")}${data.invites?.[id] && !data.invites[id].used ? "Save and send a new invite" : "Save and invite to order online"}</button><p class="hint">${inviteText(id)}. The invite emails a link to choose their own username and password.</p>`}</section>` : ""}
@@ -2146,9 +2182,10 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     searchInvoices: query => invoiceUI?.search(query),
     searchBillingAccounts: query => invoiceUI?.accountsSearch(query),
     invoicingChange: (...args) => invoiceUI?.workspaceChange(...args),
-    async act(name, id) {
+    async act(name, id, el) {
       if (name === "wh-royal-mail-credentials") { await openRoyalMailCredentials(id); return; }
       if (name === "wh-royal-mail-toggle" || name === "wh-royal-mail-reload") { await changeRoyalMailSettings(name === "wh-royal-mail-reload"); return; }
+      if (name.startsWith("wh-bike-")) { await bikeCourierUI?.act(name, el); return; }
       if (name.startsWith("wh-invoice-")) { await invoiceUI?.act(name, id); return; }
       if (name.startsWith("wh-ins-")) { await insightsUI?.act(name, id); return; }
       if (name.startsWith("wh-tabs-")) { await tabsUI?.act(name, id); return; }

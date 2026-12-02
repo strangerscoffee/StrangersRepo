@@ -138,6 +138,42 @@ test('Today reads its working set and ignores a deferred contact response after 
   assert.deepEqual(errors, []);
 });
 
+test('opening Contacts while a poll completes requests its first snapshot immediately', async t => {
+  const {server, seed, openPage} = await fixture(t);
+  await seed('contacts/engineer', {name:'Coffee engineer', visibility:'shared-business', phone:'01603 000000'});
+  const page = await openPage();
+  await page.setViewportSize({width:1180, height:820});
+  await page.goto(server.base + '/#day');
+  await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
+  await page.locator('#snav [data-diary-nav="contacts"]').waitFor();
+
+  // Switch sections as the existing poll consumes its unchanged response, before any next timer runs.
+  await page.evaluate(() => {
+    const read = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await read(...args);
+      if (new URL(response.url).pathname === '/api/changes') {
+        window.fetch = read;
+        const json = response.json.bind(response);
+        response.json = async () => {
+          const result = await json();
+          document.querySelector('#snav [data-diary-nav="contacts"]').click();
+          return result;
+        };
+      }
+      return response;
+    };
+  });
+  // An earlier startup poll can still be busy when Today first renders.
+  await page.waitForFunction(() => {
+    if (document.querySelector('#pageTitle').textContent === 'Contacts') return true;
+    document.dispatchEvent(new Event('visibilitychange'));
+    return false;
+  }, undefined, {polling:100});
+  // The usual polling interval is five seconds, or a full minute when live updates are connected.
+  await page.getByText('Coffee engineer', {exact:true}).waitFor({timeout:3500});
+});
+
 test('Inspection waits for scoped records and a newly opened offline section waits for its first snapshot', { timeout: 60000 }, async t => {
   const {server, post, seed, openPage} = await fixture(t);
   async function staff(name, username) {

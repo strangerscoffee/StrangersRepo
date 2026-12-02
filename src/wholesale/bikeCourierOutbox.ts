@@ -1,0 +1,142 @@
+import { LOCAL_BIKE_DELIVERY } from "../../public/wholesale/shipping.js";
+import { bikeOptedRecipient, bikeSender } from "../bikeCourier/connection";
+import { json, type Env } from "../http";
+
+type Kind = "ready" | "dispatched";
+type DeliveryState = "pending" | "sending" | "accepted" | "unknown" | "failed" | "cancelled";
+type Place = { name?: string; address?: string; postcode?: string };
+interface BikeOrder {
+  delivery: string; status: string; preview?: boolean; skipped?: unknown; business: string;
+  lines: { quantity: number; title: string; packLabel: string }[];
+  customerSnapshot?: Place; locationSnapshot?: Place;
+  bikeParcel?: { weightGrams: number; boxes: number };
+}
+
+function parameter(value: string, limit: number) {
+  const cleaned = value.replace(/\s+/g, " ").trim();
+  return cleaned.length > limit ? cleaned.slice(0, limit - 1) + "…" : cleaned;
+}
+
+/** Called before the order write, in the same transaction as its version check and optional email. */
+export async function bikeCourierEvent(env: Env, id: string, version: number, previous: string, order: BikeOrder) {
+  const { bikeParcel: parcel } = order;
+  if (order.delivery !== LOCAL_BIKE_DELIVERY || previous === order.status || order.preview !== false ||
+      order.skipped || !parcel || (order.status !== "Ready" && order.status !== "Dispatched")) return null;
+  const recipient = await bikeOptedRecipient(env);
+  if (!recipient) return null;
+  const place = order.locationSnapshot || order.customerSnapshot || {};
+  // Reserve space for the postcode and street even when a site has a long name or address.
+  const name = place.name && place.name !== order.business ? parameter(place.name, 45) : "";
+  const postcode = parameter(place.postcode || "", 24);
+  const street = parameter(place.address || "", 250 - name.length - postcode.length - 4);
+  const address = [name, street, postcode].filter(Boolean).join(", ");
+  const contents = order.lines.map(line => `${line.quantity} × ${line.title} (${line.packLabel})`).join(", ");
+  const params = [id, parameter(order.business, 100), address, parameter(contents, 260),
+    `${parcel.weightGrams / 1000} kg`, String(parcel.boxes)];
+  const now = Date.now();
+  return env.DB.prepare(`INSERT INTO bike_courier_notifications(order_id,kind,recipient,parameters,next_at,created_at,updated_at)
+    SELECT ?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM bike_courier_connection
+      WHERE id=1 AND opted_in=1 AND courier_number=?) AND EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=?
+      AND json_extract(data,'$.deletedAt') IS NULL)
+    ON CONFLICT(order_id,kind) DO UPDATE SET recipient=excluded.recipient,parameters=excluded.parameters,
+      state='pending',detail='',next_at=excluded.next_at,updated_at=excluded.updated_at
+    WHERE bike_courier_notifications.state IN ('pending','cancelled')`)
+    .bind(id, order.status === "Ready" ? "ready" : "dispatched", recipient, JSON.stringify(params), now, now, now, recipient, id, version);
+}
+
+interface Job {
+  order_id: string; kind: Kind; recipient: string; parameters: string; attempts: number;
+}
+const currentOrder = `EXISTS (SELECT 1 FROM wholesale_preview o WHERE o.kind='order'
+  AND o.id=bike_courier_notifications.order_id AND json_extract(o.data,'$.preview')=0
+  AND json_extract(o.data,'$.delivery')='Local bike delivery' AND json_extract(o.data,'$.skipped') IS NULL
+  AND json_extract(o.data,'$.deletedAt') IS NULL AND json_extract(o.data,'$.status') =
+    CASE bike_courier_notifications.kind WHEN 'ready' THEN 'Ready' ELSE 'Dispatched' END)`;
+const noEarlierSend = `(kind='ready' OR NOT EXISTS (SELECT 1 FROM bike_courier_notifications earlier
+  WHERE earlier.order_id=bike_courier_notifications.order_id AND earlier.kind='ready' AND earlier.state='sending'))`;
+
+interface Outcome {
+  state: DeliveryState; detail: string; id?: string; delay?: number;
+}
+const uncertain: Outcome = {state:"unknown",detail:"WhatsApp acceptance could not be confirmed. Check the courier conversation."};
+
+async function send(job: Job, sender: NonNullable<Awaited<ReturnType<typeof bikeSender>>>, fetcher: typeof fetch): Promise<Outcome> {
+  let response: Response;
+  try {
+    const url = new URL(`https://graph.facebook.com/${sender.graphVersion}/${sender.phoneId}/messages`);
+    url.searchParams.set("appsecret_proof", sender.appSecretProof);
+    response = await fetcher(url, {
+      method:"POST", redirect:"error", signal:AbortSignal.timeout(10000),
+      headers:{"content-type":"application/json", authorization:"Bearer " + sender.token},
+      body:JSON.stringify({messaging_product:"whatsapp", to:sender.courierNumber.replace(/^\+/, ""), type:"template",
+        template:{name:job.kind === "ready" ? sender.readyTemplate : sender.dispatchTemplate,
+          language:{code:sender.language}, components:[{type:"body",parameters:(JSON.parse(job.parameters) as string[])
+            .map(text => ({type:"text",text}))}]}}),
+    });
+  } catch { return uncertain; }
+  if (response.ok) {
+    const body = await response.json<{messages?: {id?: string}[]}>().catch(() => null);
+    const id = body?.messages?.[0]?.id;
+    return typeof id === "string" && id ? {state:"accepted",detail:"Accepted by WhatsApp.",id} : uncertain;
+  }
+  const body = await response.json<{error?: {code?: number}}>().catch(() => null);
+  const code = body?.error?.code;
+  if (response.status === 401 || code === 190) {
+    return {state:"pending",detail:"Meta rejected the sender credentials. Reconnect WhatsApp.",delay:30 * 60_000};
+  }
+  if (response.status === 429 || (response.status < 500 && [4, 613, 80007, 130429, 131056].includes(Number(code)))) {
+    if (job.attempts >= 8) return {state:"failed",detail:"WhatsApp repeatedly rate-limited this message."};
+    const retry = response.headers.get("retry-after");
+    const requested = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : retry ? Date.parse(retry) - Date.now() : 0;
+    return {state:"pending",detail:"WhatsApp rate limit. Retry scheduled.",delay:Math.max(60_000 * 2 ** (job.attempts - 1), Number.isFinite(requested) ? requested : 0)};
+  }
+  return response.status >= 500 || response.status === 408 ? uncertain :
+    {state:"failed",detail:`WhatsApp rejected the message (HTTP ${response.status}${Number.isInteger(code) ? ", code " + code : ""}).`};
+}
+
+/** A terminated worker may already have sent its claimed message. Such claims need review, never an automatic replay. */
+export async function drainBikeCourier(env: Env, orderId?: string, fetcher: typeof fetch = fetch) {
+  const now = Date.now();
+  await env.DB.prepare(`UPDATE bike_courier_notifications SET state='unknown',claim=NULL,detail=?,updated_at=?
+    WHERE state='sending' AND updated_at<?`).bind(uncertain.detail, now, now - 300_000).run();
+  const scoped = orderId ? " AND order_id=?" : "";
+  const args = orderId ? [orderId] : [];
+  const jobs = await env.DB.prepare(`SELECT order_id,kind FROM bike_courier_notifications
+    WHERE state='pending' AND next_at<=?${scoped} AND ${noEarlierSend} ORDER BY next_at,created_at,kind DESC LIMIT 8`)
+    .bind(now,...args).all<Pick<Job,"order_id"|"kind">>();
+  for (const {order_id,kind} of jobs.results) {
+    const sender = await bikeSender(env).catch(() => null);
+    const recipient = sender?.courierNumber ?? await bikeOptedRecipient(env);
+    const claim = crypto.randomUUID();
+    const at = Date.now();
+    const matches = `state='pending' AND order_id=? AND kind=? AND next_at<=?`;
+    await env.DB.prepare(`UPDATE bike_courier_notifications SET state='cancelled',updated_at=?,detail=?
+      WHERE ${matches} AND (recipient!=? OR NOT ${currentOrder})`)
+      .bind(at, "Order or courier settings changed before sending.", order_id, kind, at, recipient || "").run();
+    if (!sender) {
+      if (recipient) await env.DB.prepare(`UPDATE bike_courier_notifications SET detail=?,updated_at=?,next_at=?
+        WHERE ${matches} AND recipient=?`)
+        .bind("Waiting for the WhatsApp connection and approved templates.",at,at + 300_000,order_id,kind,at,recipient).run();
+      continue;
+    }
+    const job = await env.DB.prepare(`UPDATE bike_courier_notifications SET state='sending',claim=?,attempts=attempts+1,updated_at=?
+      WHERE ${matches} AND recipient=? AND ${currentOrder} AND ${noEarlierSend}
+        AND EXISTS (SELECT 1 FROM bike_courier_connection WHERE id=1 AND opted_in=1
+          AND templates_verified=1 AND courier_number=bike_courier_notifications.recipient)
+      RETURNING order_id,kind,recipient,parameters,attempts`)
+      .bind(claim,at,order_id,kind,at,sender.courierNumber).first<Job>();
+    if (!job) continue;
+    const result = await send(job,sender,fetcher);
+    const finished = Date.now();
+    await env.DB.prepare(`UPDATE bike_courier_notifications SET state=?,claim=NULL,detail=?,updated_at=?,next_at=?,provider_id=?
+      WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
+      .bind(result.state,result.detail,finished,finished + (result.delay || 0),result.id || null,order_id,kind,claim).run();
+  }
+}
+
+export async function listBikeCourierNotifications(env: Env) {
+  const { results } = await env.DB.prepare(`SELECT order_id AS orderId,kind,state AS status,attempts,
+    created_at AS createdAt,updated_at AS updatedAt,detail FROM bike_courier_notifications
+    ORDER BY created_at DESC,kind LIMIT 30`).all();
+  return json({notifications:results});
+}

@@ -251,9 +251,12 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
       await buttons[2].waitFor();
       for (const width of [1240, 1920]) {
         await page.setViewportSize({ width, height: 1080 });
-        const [open, print, advance] = await Promise.all(buttons.map(button => button.boundingBox()));
-        assert.ok(open && print && advance, `all packing actions are visible at ${width}px`);
-        const bounds = await desk.boundingBox();
+        // Measure the whole row together while the panel's entrance animation is running.
+        const elements = await Promise.all([desk, ...buttons].map(locator => locator.elementHandle()));
+        const [bounds, open, print, advance] = await page.evaluate(nodes =>
+          nodes.map(node => node.getBoundingClientRect().toJSON()), elements);
+        assert.ok([open, print, advance].every(rect => rect.width > 0 && rect.height > 0),
+          `all packing actions are visible at ${width}px`);
         assert.ok(open.x >= bounds.x && advance.x + advance.width <= bounds.x + bounds.width, "packing actions fit the active order panel");
         assert.ok(open.x + open.width < print.x && print.x + print.width < advance.x, "packing actions have space between them");
         const centres = [open, print, advance].map(box => box.y + box.height / 2);

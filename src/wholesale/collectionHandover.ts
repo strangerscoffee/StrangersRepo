@@ -1,4 +1,4 @@
-import { isWholesaleDelivery } from "../../public/wholesale/shipping.js";
+import { isPostalDelivery } from "../../public/wholesale/shipping.js";
 import { audit } from "../audit";
 import type { User } from "../auth";
 import { recordError } from "../errors";
@@ -71,7 +71,7 @@ export async function countStaffHandovers(env: Env): Promise<number> {
 
 function eligibleOrder(order: Order | null): order is Order {
   return !!order && order.deletedAt == null && order.preview === false && !order.skipped &&
-    order.status === "Ready" && !!order.customerId && isWholesaleDelivery(order.delivery);
+    order.status === "Ready" && !!order.customerId && isPostalDelivery(order.delivery);
 }
 
 async function resolveCollection(env: Env, order: Order) {

@@ -59,6 +59,10 @@ for (let attempt = 0; ; attempt++) {
     await Promise.all([
       check(staff, '/signin', 200, /text\/html/),
       check('admin.' + staff, '/signin', 302),
+      check('admin.' + staff, '/admin/bike-courier.js', 200, /javascript/),
+      check('admin.' + staff, '/admin/bike-courier.css', 200, /text\/css/),
+      check('admin.' + staff, '/api/admin/wholesale/bike-courier', 401),
+      check('admin.' + staff, '/api/admin/wholesale/bike-courier/notifications', 401),
       check('rota.' + staff, '/signin', 302),
       check(trade, '/signin', 200, /text\/html/),
       check(trade, '/api/wholesale/catalogue', 401),

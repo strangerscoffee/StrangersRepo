@@ -32,7 +32,7 @@ const settings = (address) => ({
   closedDays: [], hide: {}, info: { address }, updatedBy: "web:Seeder", updatedAt: Date.now(),
 });
 
-test("staff journey on the real page", async () => {
+test("staff journey on the real page", async t => {
   // A phone-sized screen: the tab bar, the Records and More lists, the site sheet and the account menu.
   const ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true });
   const page = await ctx.newPage();
@@ -153,12 +153,15 @@ test("staff journey on the real page", async () => {
   await page.locator("#closeFoot button", { hasText: "Tick all" }).click();
   await page.locator("#signFab", { hasText: "Sign off as Sam" }).click();
   await page.locator("#signCard", { hasText: "By Sam Patel" }).waitFor();
-  const day = await api("get", { path: `sites/cafe/days/${today}` });
-  assert.equal(day.data.signed.name, "Sam Patel");
-  assert.equal(day.data.signed.by, "web:Sam Patel");
-  assert.deepEqual(day.data.opening.items, { o1: true, o2: true });
-  assert.equal(day.data.temps.u1.am.v, 3.5);
-  assert.ok(day.data.closing.allDone, "Tick all records who confirmed");
+  // The signature is visible while the closing checks and sign-off are still in the device's write queue.
+  await t.waitFor(async () => {
+    const day = await api("get", { path: `sites/cafe/days/${today}` });
+    assert.equal(day.data?.signed?.name, "Sam Patel");
+    assert.equal(day.data.signed.by, "web:Sam Patel");
+    assert.deepEqual(day.data.opening?.items, { o1: true, o2: true });
+    assert.equal(day.data.temps?.u1?.am?.v, 3.5);
+    assert.ok(day.data.closing?.allDone, "Tick all records who confirmed");
+  }, { timeout: 10000, interval: 150 });
 
   // Records → Temperature log: today's reading shows; add yesterday's missed reading, then correct it (a reason is
   // needed for a past day, and the first value is kept).
