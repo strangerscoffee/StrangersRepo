@@ -639,6 +639,14 @@ test("staff journey on the real page", async t => {
   await page.locator("#in-deliveries", { hasText: "Fenland Eggs" }).waitFor({ timeout: 15000 });
   await page.getByRole("combobox", { name: "Jump to a report section" }).selectOption({label: "Temperature log"});
   assert.equal(await page.locator("#inReport h2:focus").textContent(), "Temperature log");
+  // Changing site and back keeps the section picker (the owner's report, 2 Dec 2026: E-8Z2TWX, "picker is null").
+  const pageErrors = []; page.on("pageerror", e => pageErrors.push(e.message));
+  await switchSite(page, "Cafe");
+  await page.locator("#in-daily table").waitFor();
+  await switchSite(page, "Roastery");
+  await page.locator("#in-daily table").waitFor();
+  await page.getByRole("combobox", { name: "Jump to a report section" }).selectOption({label: "Temperature log"});
+  assert.deepEqual(pageErrors, [], "no script errors after changing site on the inspection page");
   await page.locator("#inChips button", { hasText: "Choose dates" }).click();
   await page.fill("#inFrom", "2026-10-01"); await page.locator("#inFrom").dispatchEvent("change");
   await page.fill("#inTo", "2026-10-01"); await page.locator("#inTo").dispatchEvent("change");

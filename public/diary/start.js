@@ -202,7 +202,9 @@ function switchSite(id){
   diaryFeatures.maintenance?.clear();diaryFeatures.allergens?.clear();
   diaryFeatures.inspect?.clear();
   // Drop private list text from hidden panels as well as active editors when a shared device changes site.
-  for(const id of ["#tList","#tMatrix","#cList","#obList","#aList","#inReport","#inJump"])$(id)?.replaceChildren();
+  // Empty the inspection jump list's options, never #inJump itself: its <select> is needed when the report comes back.
+  for(const id of ["#tList","#tMatrix","#cList","#obList","#aList","#inReport","#inSection"])$(id)?.replaceChildren();
+  $("#inJump").hidden=true;
   for(const x of["#problems","#wkNotes","#revNotes"])$(x).value="";
   for(const x of["#pMsg","#algConfirm","#tMsg","#revMsg","#pubMsg","#inMsg"])$(x).textContent="";
   applyTabs();renderAll();
@@ -417,7 +419,8 @@ window.addEventListener("sc:session-invalid",()=>{
   for(const key of Object.keys(BASE))delete BASE[key];
   closeSheets();
   for(const field of document.querySelectorAll("[data-panel] input,[data-panel] textarea,[data-panel] select")){field.value="";if("checked"in field)field.checked=false;field.disabled=true}
-  for(const id of ["#tList","#tMatrix","#aList","#recordsHub","#moreHub","#cList","#cPrivacy","#obList","#obEditView","#inReport","#inJump","#onShift","#peopleList","#acctMenu","#snav","#tabbar","#avatarBtn"])$(id)?.replaceChildren();
+  for(const id of ["#tList","#tMatrix","#aList","#recordsHub","#moreHub","#cList","#cPrivacy","#obList","#obEditView","#inReport","#inSection","#onShift","#peopleList","#acctMenu","#snav","#tabbar","#avatarBtn"])$(id)?.replaceChildren();
+  $("#inJump").hidden=true;
   SCStaffNavigation.clear();
   diaryLoading={ready:new Set(),failed:new Set()};diaryLoadingKey="";$("#diaryLoading")?.remove();
   for(const panel of document.querySelectorAll("[data-panel]"))panel.hidden=true;
