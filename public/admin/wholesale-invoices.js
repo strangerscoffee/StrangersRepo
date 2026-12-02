@@ -160,7 +160,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       configCache = config; autoCache = automatic;
       return html`<section class="wi-workspace iw-workspace" aria-label="Invoicing">
         ${workspace.nav()}${!config.ready ? setupPanel() : ""}${content}
-        ${automatic ? autoPanel(automatic, config) : ""}${active === "today" ? html`${customerSwitch(config)}${numberingSwitch(config)}` : ""}
+        ${active === "today" ? html`<a class="btn sm soft" href="#settings/invoices">Invoicing settings</a>` : ""}${automatic ? autoQueue(automatic) : ""}
       </section>`;
     }
     const filter = collections ? (queue === "soon" ? "soon" : "overdue") : (queue === "review" ? "review" : "all");
@@ -239,14 +239,31 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     const open = ["pending", "issued", "exporting", "held"].includes(item.state);
     return html`<div class="wi-auto-item" data-state="${item.state}"><div class="tx"><b>${item.business || "Customer"}${item.kind === "tab" ? " · tab" : ""}</b><span class="wi-auto-state">${AUTO_STATES[item.state] || item.state}${detail ? " · " + detail : ""}</span>${item.reason ? html`<span class="hint">${item.reason}</span>` : ""}</div>${open ? html`<div class="row">${qb?.billingReview ? html`<button class="btn sm soft" type="button" data-act="wh-invoice-billing-review" data-id="${item.source}">Review billing address</button>` : html`<button class="btn sm soft" type="button" data-act="wh-invoice-auto-retry" data-id="${item.source}">Try again</button>`}<button class="btn sm soft" type="button" data-act="wh-invoice-auto-skip" data-id="${item.source}">Do by hand</button></div>` : ""}</div>`;
   }
-  function autoPanel(auto, config) {
-    const s = auto.settings, waiting = auto.items.filter((item) => ["pending", "issued", "exporting", "held"].includes(item.state)), recent = auto.items.filter((item) => !waiting.includes(item)).slice(0, 20);
+  async function settingsView(read, ui) {
+    const started = ++generation;
+    const [config, automatic] = await Promise.all([read(root + "/invoice-settings"), read(root + "/auto-invoicing")]);
+    if (started !== generation) return html``;
+    configCache = config;
+    autoCache = automatic;
+    return html`<div class="wi-workspace iw-workspace">${ui.card("Invoice details", ui.row(config.settings.seller?.legalName || "Business details",
+      config.ready ? "Invoice details are complete." : "Complete the business and tax details used on invoices.", ui.action("Edit invoice details", "wh-invoice-settings")))}
+      ${autoControls(automatic, config)}${customerSwitch(config)}${numberingSwitch(config)}</div>`;
+  }
+  function autoControls(auto, config) {
+    const s = auto.settings;
     const since = s.since ? new Date(s.since).toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "Europe/London" }) : "";
     return html`<section class="wi-auto group glass" aria-labelledby="wiAutoTitle"><div class="wi-auto-head"><h3 id="wiAutoTitle">Automatic invoicing</h3></div>
       ${!config.ready ? html`<p class="wi-reasons">Finish the invoice settings first: automatic invoices use them.</p>` : ""}
       ${autoSwitch("issue", "Invoice dispatched orders", `On-dispatch accounts are invoiced when orders go out. Monthly accounts are reviewed in a batch. Tabs invoice when cleared.${since ? ` On since ${since}.` : ""}`, s.issue, config.ready || s.issue)}
       ${autoSwitch("quickbooks", "Send to QuickBooks", `Adds any missing customers and coffees to QuickBooks.${s.quickbooks && s.enabledByName ? ` Sent as ${s.enabledByName}.` : ""}`, s.quickbooks, s.issue)}
       ${autoSwitch("email", "Email from QuickBooks", "To the customer's accounts email, or order email. On Sandbox, to your own invoice email.", s.email, s.quickbooks)}
+    </section>`;
+  }
+  function autoQueue(auto) {
+    const waiting = auto.items.filter(item => ["pending", "issued", "exporting", "held"].includes(item.state));
+    const recent = auto.items.filter(item => !waiting.includes(item)).slice(0, 20);
+    if (!waiting.length && !recent.length) return "";
+    return html`<section class="wi-auto group glass" aria-label="Automatic invoice activity">
       ${waiting.length ? html`<div class="label">Waiting or needs attention <span class="count">${waiting.length}</span></div><div class="wi-auto-list">${waiting.map(autoItem)}</div>` : ""}
       ${recent.length ? html`<details class="wi-auto-recent"><summary>${svg("chev")}Recent automatic invoices</summary><div class="wi-auto-list">${recent.map(autoItem)}</div></details>` : ""}
     </section>`;
@@ -272,7 +289,9 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     return { ...clone(state), seller: { legalName: value("wiLegalName"), address: value("wiSellerAddress"), vatNumber: value("wiVatNumber"), companyNumber: value("wiCompanyNumber"), email: value("wiSellerEmail"), phone: value("wiSellerPhone") }, invoicePrefix: value("wiPrefix"), firstInvoiceNumber: Number(value("wiFirstNumber")), paymentInstructions: value("wiPaymentInstructions"), confirmed: form.querySelector("#wiConfirmed").checked, scrollTop: form.querySelector(".wi-body").scrollTop };
   }
   async function openSettings(back = () => { closeSheet(); reload(); }, draft = null, received = null) {
+    const route = location.hash, visit = generation;
     const [config, listed] = received || await Promise.all([api("GET", root + "/invoice-settings"), api("GET", root + "/invoices")]);
+    if (visit !== generation || route !== location.hash) return;
     configCache = config;
     const state = draft || clone(config.settings), rates = state.vatRates, rateLabel = (id) => rates.find((rate) => rate.id === id)?.label || "Choose a rate";
     const form = show(html`<form id="wiSettingsForm" class="wi-sheet wi-wide">
@@ -614,7 +633,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     return workflows.openReminders(invoice, async () => { await openInvoice(id); });
   }
   return {
-    view, openOrder, openSettings, search, setFilter, openBillingAccount: workspace.openAccount,
+    view, settingsView, openOrder, openSettings, search, setFilter, openBillingAccount: workspace.openAccount,
     workspaceChange: workspace.change, accountsSearch: workspace.searchAccounts,
     state: () => ({ queue, query, listPages, selectedInvoiceId, workspace: workspace.state() }),
     restore(saved) { if (saved) { ({ queue, query, listPages, selectedInvoiceId = "" } = saved); workspace.restore(saved.workspace); } },

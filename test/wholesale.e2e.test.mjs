@@ -129,7 +129,8 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       await page.locator("#main h1", { hasText: "Wholesale" }).waitFor();
       if (device === "phone") {
         await page.locator('#tabBar [data-go="more"]').click();
-        await page.locator('#main [data-go="sites"]').click();
+        await page.locator('#main [data-go="settings"]').click();
+        await page.getByRole("link", {name:"Sites & schedules",exact:true}).click();
         await page.locator('#main h1', { hasText: "Sites" }).waitFor();
         await page.locator('#tabBar [data-go="wholesale"]').click();
       } else {

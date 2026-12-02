@@ -315,14 +315,21 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
 
   /* ---------- batch settings ---------- */
-  function openBatch() {
-    const s = data.settings;
+  let batchSettings;
+  async function settingsView(read, ui) {
+    batchSettings = await read(root + "/settings");
+    return html`${ui.card("Roaster", html`${ui.row("Green coffee per batch", batchSettings.batchKg + " kg", ui.action("Edit batch settings", "wh-ins-batch"))}
+      ${ui.row("Roasted yield per batch", batchSettings.yieldKg + " kg")}`)}
+      ${ui.card("QuickBooks sales history", html`${ui.row("History cut-off", batchSettings.historyUntil ? longDay(batchSettings.historyUntil) : "Date of the first site order")}
+      ${ui.row("Historical product mappings", "Match imported products to coffees and bag sizes.", ui.action("Manage mappings", "wh-ins-products"))}`)}`;
+  }
+  function openBatch(s) {
     openSheet(html`<div class="w-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Roasting and history</h2><p class="hint">Used for the roast plan and to stop QuickBooks history overlapping site orders.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
       <form class="w-form" id="insBatchForm" novalidate>
         <label class="field"><span class="fl">Green coffee per batch (kg)</span><input id="insBatchKg" type="number" inputmode="decimal" min="1" max="500" step="0.5" value="${s.batchKg}"></label>
         <label class="field"><span class="fl">Roasted weight per batch (kg)</span><input id="insYieldKg" type="number" inputmode="decimal" min="0.5" max="500" step="0.1" value="${s.yieldKg}"></label>
         <label class="field"><span class="fl">Use QuickBooks history up to (not including)</span><input id="insUntil" type="date" value="${s.historyUntil || ""}"></label>
-        <p class="hint">Leave the date empty to use history until the first site order (${data.sources.firstSiteOrder ? longDay(data.sources.firstSiteOrder) : "none yet"}), so orders exported to QuickBooks from the site aren't counted twice.</p>
+        <p class="hint">Leave the date empty to use history until the first site order${data?.sources.firstSiteOrder ? ` (${longDay(data.sources.firstSiteOrder)})` : ""}, so orders exported to QuickBooks from the site aren't counted twice.</p>
         <p class="err" id="insBatchErr" role="alert" hidden></p></form>
       <div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="button" data-sheet="save">Save</button></div></div>`,
     async (action) => {
@@ -382,7 +389,9 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
 
   /* ---------- QuickBooks product → coffee and bag size ---------- */
   async function openProducts(afterImport = false) {
+    const route = location.hash, visit = generation;
     const h = await api("GET", root + "/history"), coffees = h.coffees;
+    if (visit !== generation || route !== location.hash) return;
     const choice = (p, i) => { const m = p.mapping || { pack: "ignore" }, other = m.pack !== "ignore" && !m.coffee;
       return html`<tr data-product-row="${i}"><th scope="row">${p.product}<small>${n(p.qty)} sold · ${money(p.pence)} · ${month(p.first)}–${month(p.last)}</small>${p.mapping && !p.mapping.reviewed ? html`<span class="pill warn">Check</span>` : ""}</th>
         <td><select data-map-coffee aria-label="Coffee for ${p.product}"><option value="">Not coffee</option>${coffees.map((c) => html`<option value="${c.id}" ${m.coffee === c.id ? raw("selected") : ""}>${c.title}</option>`)}<option value="other" ${other ? raw("selected") : ""}>Another coffee…</option></select>
@@ -425,11 +434,11 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
 
   return {
-    view,
+    view, settingsView,
     state: () => ({ workspace, period, measure, customer }),
     restore(saved) { if (saved) ({ workspace, period, measure, customer } = saved); },
     openRoastPlan() { workspace = "roast"; customer = null; },
-    clear() { generation++; selection++; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = "roast"; period = "13"; measure = "pence"; roastExpanded.clear(); },
+    clear() { generation++; selection++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = "roast"; period = "13"; measure = "pence"; roastExpanded.clear(); },
     async act(name, id) {
       if (name === "wh-ins-view" && ["roast","forecast","sales"].includes(id) && workspace !== id) {
         workspace = id;
@@ -450,7 +459,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       if (name === "wh-ins-import") openImport();
       if (name === "wh-ins-products") await openProducts();
       if (name === "wh-ins-csv" && data) downloadCsv();
-      if (name === "wh-ins-batch" && data) openBatch();
+      if (name === "wh-ins-batch" && (batchSettings || data?.settings)) openBatch(batchSettings || data.settings);
       if (name === "wh-ins-print-roast" && data) printRoast();
     },
   };

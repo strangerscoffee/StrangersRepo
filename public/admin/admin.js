@@ -184,11 +184,12 @@
   /* ---------- navigation ---------- */
   const NAV_GROUPS = [
     ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customer CRM", "people"]]],
-    ["Team and sites", [["people", "People", "people"], ["sites", "Sites", "house"], ["sickness", "Sickness", "heart"]]],
-    ["System", [["activity", "Activity", "pulse"], ["security", "Security", "shield"], ["data", "Backups & exports", "db"]]],
+    ["Team and sites", [["people", "People", "people"], ["sickness", "Sickness", "heart"]]],
+    ["System", [["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
   ];
   const TABS = [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["people", "People", "people"], ["activity", "Activity", "pulse"], ["more", "More", "more"]];
   const PAGE_LABELS = new Map([...NAV_GROUPS.flatMap(([, items]) => items), TABS.at(-1)].map(([id, title]) => [id, title]));
+  const formerPages = new Map([["sites","sites"], ["security","security"], ["data","data"]]);
   const desktopNav = matchMedia("(min-width:1024px)");
   const splitPeople = matchMedia("(min-width:1150px)");
   const wideWholesaleOrders = matchMedia("(min-width:1340px)");
@@ -222,13 +223,13 @@
     $("#workspaceContext").hidden = false;
     const badge = (limit = Infinity) => S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > limit ? limit + "+" : S.locked}</span>` : "";
     const sideButton = ([id, title, icon]) => {
-      if (id !== "wholesale") return html`<button class="nav" type="button" data-go="${id}" aria-current="${S.page === id ? "page" : "false"}">${svg(icon)}${title}${id === "security" ? badge() : ""}</button>`;
+      if (id !== "wholesale") return html`<button class="nav" type="button" data-go="${id}" aria-current="${S.page === id ? "page" : "false"}">${svg(icon)}${title}${id === "settings" ? badge() : ""}</button>`;
       const current = S.page === "wholesale";
       if (initializedSections.has("wholesale") && !wholesale) return html`<button class="nav" type="button" data-go="wholesale" aria-current="${current ? "page" : "false"}">${svg(icon)}${title}</button>`;
       return html`<div class="nav-wholesale">
         <div class="nav-wholesale-heading ${current ? "is-current" : ""}">
           <button class="nav" type="button" data-go="wholesale" aria-current="${current && !wholesaleExpanded ? "page" : "false"}">${svg(icon)}${title}</button>
-          <button class="nav-wholesale-toggle" type="button" data-act="wh-sidebar-toggle" aria-expanded="${wholesaleExpanded}" aria-controls="wholesaleSubnav" aria-label="${wholesaleExpanded ? "Collapse" : "Expand"} Wholesale sections">${svg("chev")}</button>
+          <button class="nav-wholesale-toggle" type="button" data-act="wh-sidebar-toggle" aria-expanded="${String(wholesaleExpanded)}" aria-controls="wholesaleSubnav" aria-label="${wholesaleExpanded ? "Collapse" : "Expand"} Wholesale sections">${svg("chev")}</button>
         </div>
         <div id="wholesaleSubnav" class="nav-wholesale-subnav" role="group" aria-label="Wholesale sections" ${wholesaleExpanded ? "" : raw("hidden")}>${wholesale?.navigation({ active: current }) || (wholesaleExpanded ? html`<span role="status">Loading sections…</span>` : "")}</div>
       </div>`;
@@ -239,7 +240,8 @@
       <button type="button" data-go="${id}" aria-current="${tab === id ? (S.page === id ? "page" : "location") : "false"}">
         ${svg(icon)}<span class="tab-label">${id === "wholesale" ? html`Whole<wbr>sale` : title}</span>${id === "more" ? badge(99) : ""}
       </button>`)}`);
-    wholesale?.syncNavigation(desktopNav.matches, S.page === "wholesale");
+    wholesale?.syncNavigation(desktopNav.matches, S.page === "wholesale", S.page === "settings" && settingsTopic === "carrier-checks");
+    if (S.page === "settings") settingsUI?.updateSecurity();
   }
   async function refreshBadge() {
     const owner = S.me;
@@ -252,6 +254,7 @@
     } catch (e) { /* keep the last count */ }
   }
 
+  let settingsTopic = "";
   let seq = 0, routeEntry = 0, consumerTool = "", toolSession, leavingTool, pageRequest, crmDispose;
   function closeConsumerTool() {
     toolSession?.destroy();
@@ -269,6 +272,7 @@
     return { section: ["segments", "drafts", "messages", "activity", "followups", "health", "settings"].includes(section) ? section : "today" };
   }
   function routeHash(wholesaleRoute, crm) {
+    if (S.page === "settings") return "#settings" + (settingsTopic ? "/" + settingsTopic : "");
     if (S.page === "crm") {
       const { section, customerId, segmentId } = crm ?? crmRoute(parseRoute());
       const id = customerId || segmentId;
@@ -295,17 +299,27 @@
   }
   function parseRoute() {
     const [page, section, view] = location.hash.slice(1).split("/");
+    if (formerPages.has(page)) return {page:"settings", section:formerPages.get(page)};
+    if (page === "crm" && section === "settings") return {page:"settings", section:"crm"};
+    if (page === "consumer" && section === "collection") return {page:"settings", section:"collection"};
+    if (page === "wholesale") {
+      if (section === "bike-courier") return {page:"settings", section:"bike-courier"};
+      if (section === "royal-mail" && (view === "settings" || view === "checks")) return {page:"settings", section:view === "checks" ? "carrier-checks" : "royal-mail"};
+    }
     return { page: PAGE_LABELS.has(page) ? page : "overview", section, view };
   }
   function startupRoute() {
     if (new URLSearchParams(location.search).get("quickbooks") === "review") {
-      return { page: "wholesale", section: "invoices", quickbooksReview: true };
+      return { page: "settings", section: "quickbooks", quickbooksReview: true };
     }
     return parseRoute();
   }
   function preloadRoute({ page, section, view }) {
     const group = sectionGroups[page];
     if (group) window.SCAdminAssets.preload(group);
+    if (page === "settings") {
+      for (const asset of settingAssets(section)) window.SCAdminAssets.preload(asset);
+    }
     const feature = page === "wholesale" && wholesaleFeature(section, view);
     if (feature) window.SCAdminAssets.preload(feature);
   }
@@ -319,7 +333,7 @@
     }
     const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", workspace: saved?.wholesale } : undefined;
     closeSheet();
-    await show(page, { fromHistory: true, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, crm: page === "crm" ? crmRoute({ section, view }) : undefined, focusContent: page === "crm" });
+    await show(page, { fromHistory: true, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, crm: page === "crm" ? crmRoute({ section, view }) : undefined, focusContent: page === "crm" || page === "settings" });
   }
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
@@ -333,7 +347,8 @@
     const { keepScroll, fromHistory, scroll, focusContent, consumerSection, seoProduct, wholesaleRoute, initial } = options;
     const owner = S.me;
     if (!owner) return false;
-    const nextPage = PAGE_LABELS.has(page) ? page : "overview";
+    const legacyTopic = formerPages.get(page);
+    const nextPage = legacyTopic ? "settings" : PAGE_LABELS.has(page) ? page : "overview";
     const nextTool = nextPage === "consumer" && ["editor", "products"].includes(consumerSection) ? consumerSection : "";
     if (nextTool && consumerTool === nextTool && $("#consumerToolWorkspace")) return true;
     if (consumerTool && consumerTool !== nextTool) {
@@ -348,6 +363,9 @@
         closeConsumerTool();
       } finally { leavingTool = false; }
     }
+    const fromSettingsIndex = S.page === "settings" && !settingsTopic;
+    if (nextPage === "settings") settingsTopic = legacyTopic || options.settingsSection || (keepScroll ? settingsTopic : "");
+    else { settingsTopic = ""; settingsUI?.clear(); }
     crmDispose?.();
     crmDispose = undefined;
     const crm = nextPage === "crm" ? options.crm || crmRoute(keepScroll ? parseRoute() : {}) : undefined;
@@ -358,6 +376,7 @@
     if (!keepScroll) {
       routeEntry = Math.max(routeEntry, Number(history.state?.adminEntry) || 0);
       const entry = { adminEntry: fromHistory && history.state?.adminEntry ? history.state.adminEntry : ++routeEntry };
+      if (nextPage === "settings" && settingsTopic && (fromHistory ? history.state?.fromSettingsIndex : fromSettingsIndex)) entry.fromSettingsIndex = true;
       if (!fromHistory && location.hash !== hash && history.state?.adminEntry) history.pushState(entry, "", hash);
       else history.replaceState(entry, "", hash);
     }
@@ -394,7 +413,11 @@
     };
     retryPage = undefined;
     const main = $("#main");
-    if (!keepScroll) { main.replaceChildren(SC.skeleton({ label: "Loading " + S.page + "…", rows: 4 })); window.scrollTo(0, 0); }
+    if (!keepScroll) {
+      const inDirectory = nextPage === "settings" && settingsUI?.navigating(settingsTopic);
+      if (!inDirectory) main.replaceChildren(SC.skeleton({ label: "Loading " + S.page + "…", rows: 4 }));
+      window.scrollTo(0, 0);
+    }
     main.setAttribute("aria-busy", "true");
     try {
       // show() is entered only after a verified session. Route-specific work reuses this render's GETs.
@@ -418,6 +441,14 @@
         if (location.hash === hash && selectedHash !== hash) history.replaceState(history.state, "", selectedHash);
       }
       if (consumerSection) consumer?.setSection(consumerSection);
+      if (nextPage === "settings") {
+        const valid = settingsUI.known(settingsTopic);
+        if (valid !== settingsTopic) {
+          settingsTopic = valid;
+          history.replaceState(history.state, "", routeHash());
+        }
+        document.title = [settingsUI.title(valid), "Settings", "Strangers Coffee Admin"].filter(Boolean).join(" · ");
+      }
       const view = nextTool && consumer ? consumer.toolView(nextTool) : await VIEWS[nextPage](read);
       if (!current()) return;
       const openDetails = keepScroll ? [...main.querySelectorAll("details[open][data-preserve-open]")].map(el => el.dataset.preserveOpen) : [];
@@ -440,18 +471,25 @@
           pane.scrollTop = peoplePanes.get(pane.dataset.peoplePane) || 0;
         }
       }
-      if (crm) {
+      if (crm || nextPage === "settings" && settingsTopic === "crm") {
         if (!window.AdminCrm?.mount) unavailable("crm");
         crmDispose = window.AdminCrm.mount($("#crmWorkspace"), {
-          route: crm,
+          route: crm || {section:"settings"}, settingsOnly: !crm,
           replaceRoute(section) {
-            if (current()) history.replaceState(history.state, "", routeHash(undefined, { section }));
+            if (!current()) return;
+            if (section === "settings" && S.page !== "settings") {
+              void show("settings", {settingsSection:"crm", fromHistory:true});
+            } else if (S.page === "crm") history.replaceState(history.state, "", routeHash(undefined, {section}));
           },
           request: (path, { method, body, signal }) => {
             if (!current()) throw new Error("This page changed before the request started.");
             return api(method, path, body, signal);
           },
         });
+      }
+      if (nextPage === "settings") {
+        settingsUI.mounted(focusContent);
+        if (settingsTopic === "carrier-checks") wholesale?.mountSettingsChecks();
       }
       if (nextTool && consumer) {
         const mounted = await consumer.mountTool(nextTool, seoProduct);
@@ -464,7 +502,7 @@
       if (scroll != null) window.scrollTo(0, scroll);
       if (focusContent && document.activeElement === document.body) main.focus({ preventScroll: true });
       saveRoute();
-      if (options.quickbooksReview && wholesale?.currentSection() === "invoices") {
+      if (options.quickbooksReview && nextPage === "settings" && settingsTopic === "quickbooks") {
         // The QuickBooks factory reads the callback environment before the query is cleared.
         const clean = new URL(location.href);
         for (const key of ["quickbooks", "qbEnvironment", "quickbooksError"]) clean.searchParams.delete(key);
@@ -516,11 +554,11 @@
   const unavailable = (page) => {
     throw Object.assign(new Error(PAGE_LABELS.get(page) + " couldn’t start. Reload Admin to try again."), { reloadAdmin: true });
   };
-  let wholesale, sickness, consumer, overviewUI;
+  let wholesale, sickness, consumer, overviewUI, settingsUI;
   let cache = {};
   const initializedSections = new Set();
   const sectionGroups = {
-    overview: "overview", wholesale: "wholesale", consumer: "consumer", sickness: "sickness", crm: "crm",
+    overview: "overview", wholesale: "wholesale", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
     people: "team", sites: "team", activity: "team", security: "team", data: "team",
   };
   const pageReadPaths = {
@@ -545,12 +583,15 @@
     if (!current()) return false;
     if (initializedSections.has(page)) return true;
     initializedSections.add(page);
-    if (page === "wholesale") {
+    if (page === "settings") {
+      settingsUI = install(window.AdminSettings, {html, svg, getAccount:() => S.me, getLinks:() => S.links, getLocked:() => S.locked, summaryText, nativeDetail:settingsDetail});
+      if (!settingsUI) unavailable("settings");
+    } else if (page === "wholesale") {
       Object.assign(P, window.SCWholesalePreparation?.iconPaths);
       wholesale = install(window.WholesaleAdmin, {
         install, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast,
         featureForRoute: wholesaleFeature, wideOrders: wideWholesaleOrders, orderListPath, navigationPath: wholesaleNavigation,
-        isActive: () => Boolean(S.me) && S.page === "wholesale",
+        isActive: () => Boolean(S.me) && (S.page === "wholesale" || S.page === "settings" && wholesaleSettingTopics.has(settingsTopic)),
         onNavigationChange: () => { if (S.me) renderNav(); },
         onSectionChange: id => act("wh-tab", id),
         onShippingViewChange: id => act("wh-royal-mail-view", id),
@@ -561,6 +602,7 @@
     } else if (page === "consumer") {
       consumer = install(window.AdminConsumer, { api, html, raw, svg, put, head, openSheet, closeSheet, toast, confirmSheet,
         openSection(id, seoProduct) {
+          if (id === "collection") return goSettings("collection");
           saveRoute();
           return show("consumer", { consumerSection: id, focusContent: true, seoProduct });
         },
@@ -570,6 +612,51 @@
     }
     return true;
   }
+  const wholesaleSettingTopics = new Set(["display","royal-mail","carrier-checks","bike-courier","invoices","quickbooks","announcement","order-alerts","roasting"]);
+  const consumerSettingTopics = new Set(["checkout","collection","appearance"]);
+  function settingAssets(topic) {
+    if (formerPages.has(topic)) return ["team"];
+    if (topic === "crm") return ["crm"];
+    if (consumerSettingTopics.has(topic)) return ["consumer"];
+    if (!wholesaleSettingTopics.has(topic)) return [];
+    const feature = { "carrier-checks":"wh-checks", "bike-courier":"wh-bike", invoices:"wh-invoices", quickbooks:"wh-invoices", roasting:"wh-insights" }[topic];
+    return feature ? ["wholesale", feature] : ["wholesale"];
+  }
+  const goSettings = (topic, edit) => {
+    saveRoute();
+    return show("settings", {settingsSection:topic, focusContent:true}).then(async shown => {
+      if (shown && edit && S.page === "settings" && settingsTopic === topic) {
+        const control = document.querySelector(`.as-content [data-act="${CSS.escape(edit)}"]:enabled`);
+        if (control) {
+          control.focus({preventScroll:true});
+          await wholesale?.act(edit, control.dataset.id, control);
+        }
+      }
+      return shown;
+    });
+  };
+  async function settingsDetail(topic, read, ui) {
+    const visit = seq, owner = S.me;
+    const current = () => S.me === owner && seq === visit && S.page === "settings" && settingsTopic === topic;
+    if (topic === "crm") {
+      await window.SCAdminAssets.load("crm");
+      return html`<div id="crmWorkspace"></div>`;
+    }
+    if (formerPages.has(topic)) {
+      await window.SCAdminAssets.load("team");
+      return current() ? VIEWS[topic](read) : html``;
+    }
+    if (consumerSettingTopics.has(topic)) {
+      if (!await loadSection("consumer", current)) return html``;
+      return consumer.settingsView(topic, read);
+    }
+    if (wholesaleSettingTopics.has(topic)) {
+      if (!await loadSection("wholesale", current)) return html``;
+      return wholesale.settingsView(topic, read, ui);
+    }
+    return html``;
+  }
+  VIEWS.settings = read => settingsUI.view(settingsTopic, read);
   VIEWS.crm = () => html`<div id="crmWorkspace"></div>`;
   VIEWS.wholesale = read => wholesale ? wholesale.view(read) : unavailable("wholesale");
   VIEWS.sickness = () => sickness ? sickness.view() : unavailable("sickness");
@@ -853,7 +940,7 @@
       <h2 class="label" id="moreGroup${index}">${title}</h2>
       <div class="more-grid">
         ${items.filter(([id]) => !TABS.some(([tab]) => tab === id)).map(([id, name, icon]) => html`
-          <button class="glass more-link" type="button" data-go="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span>${id === "security" && S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > 99 ? "99+" : S.locked}</span>` : ""}</button>`)}
+          <button class="glass more-link" type="button" data-go="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span>${id === "settings" && S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > 99 ? "99+" : S.locked}</span>` : ""}</button>`)}
         ${title === "Work" ? [["invoices", "Invoicing", "doc"], ["royal-mail", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]].map(([id, name, icon]) => html`
           <button class="glass more-link" type="button" data-act="wh-tab" data-id="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span></button>`) : ""}
       </div>
@@ -950,8 +1037,9 @@
 
   async function editOrderAccess(p) {
     try {
-      const access=await api("GET",`/api/admin/users/${p.id}/orders-access`);
-      if(S.page!=="people"||S.open!==p.id)return;
+      const visit = seq;
+      const access = await api("GET", `/api/admin/users/${p.id}/orders-access`);
+      if (visit !== seq || !(S.page === "people" && S.open === p.id || S.page === "settings" && settingsTopic === "access")) return;
       openSheet(html`<form class="sheetform"><h2 id="sheetTitle">Wholesale orders access</h2><p>${p.name}</p><p class="hint">View orders and overdue-account warnings; update order statuses, notes and tracking; manage tabs; and print packing lists and bag totals.</p><p class="hint">Includes customer contact and delivery details. This does not grant access to Admin or employee information.</p><fieldset id="orderAccessControls" ${access.inherited?raw("disabled"):""}><label class="checkrow"><input id="orderAccessEnabled" type="checkbox" ${access.enabled?raw("checked"):""}><span>Allow wholesale orders dashboard</span></label></fieldset>${access.inherited?html`<p class="hint">Admins already have access through their role.</p>`:""}<p class="err" id="orderAccessErr" role="alert"></p><div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button>${access.inherited?"":html`<button class="btn" type="submit">Save access</button>`}</div></form>`,async(act,element)=>{
         if(act!=="submit"||access.inherited)return;
         const form=element.closest("form"),controls=form.querySelector("#orderAccessControls"),enabled=form.querySelector("#orderAccessEnabled").checked;
@@ -964,7 +1052,7 @@
 
   // The managers' Monday summary (src/email/weekly.ts): on or off, and which sites, for each manager and admin.
   function summaryText(p) {
-    if (!p.email) return "No email address";
+    if (!(p.hasEmail ?? p.email)) return "No email address";
     if (!p.emailPrefs || !p.emailPrefs.weekly) return "Off";
     const all = !p.weeklySites || p.weeklySites.length === SITES.length;
     return all ? "On · all sites" : "On · " + SITES.filter(([id]) => p.weeklySites.includes(id)).map(([, n]) => n).join(", ");
@@ -972,7 +1060,7 @@
   function editSummary(p) {
     const on = !!(p.emailPrefs && p.emailPrefs.weekly), sites = p.weeklySites || SITES.map(([id]) => id);
     openSheet(html`<form class="sheetform" novalidate><h2 id="sheetTitle">${p.name}'s Monday summary</h2>
-      <p>Every Monday at 07:30: what needs them at their sites, and last week's diary.${p.email ? "" : " They need an email address first."}</p>
+      <p>Every Monday at 07:30: what needs them at their sites, and last week's diary.${(p.hasEmail ?? p.email) ? "" : " They need an email address first."}</p>
       <label class="checkrow"><input type="checkbox" id="fWeekly" ${on ? raw("checked") : ""}> Send ${p.name.split(" ")[0]} the Monday summary</label>
       <div class="field"><span class="fl">Sites it covers</span><div class="checks">${SITES.map(([id, n]) => html`<label><input type="checkbox" name="wsite" value="${id}" ${sites.includes(id) ? raw("checked") : ""}>${n}</label>`)}</div></div>
       <p class="err" id="fErr" role="alert"></p>
@@ -1077,7 +1165,21 @@
       await show("wholesale", { wholesaleRoute: shortcut, focusContent: true });
       return;
     }
+    if (name === "settings-edit-person" && S.page === "settings" && settingsTopic === "access" && settingsUI.person(id)) {
+      saveRoute();
+      S.open = id; S.filter = "all"; S.q = ""; S.local = false;
+      if (await show("people", {focusContent:true}) && S.page === "people" && S.open === id && person(id)) editPerson(person(id));
+      return;
+    }
+    if (name === "settings-retry") { await reload(); return; }
     if (name.startsWith("sick-")) { await sickness?.act(name, id); return; }
+    if (name === "consumer-tab" && id === "collection") { await goSettings("collection"); return; }
+    if (name === "wh-tab" && id === "bike-courier") { await goSettings("bike-courier"); return; }
+    if (name === "wh-royal-mail-view" && (id === "settings" || id === "checks")) { await goSettings(id === "checks" ? "carrier-checks" : "royal-mail"); return; }
+    const settingActions = {"wh-invoice-quickbooks":"quickbooks","wh-invoice-settings":"invoices","wh-announcement":"announcement","wh-order-emails":"order-alerts","wh-ins-batch":"roasting","wh-ins-products":"roasting"};
+    if (settingActions[name] && (S.page !== "settings" || settingsTopic !== settingActions[name])) {
+      await goSettings(settingActions[name], name); return;
+    }
     if (name.startsWith("consumer-")) { await consumer?.act(name, id, el); return; }
     if (name === "wh-sidebar-toggle") {
       wholesaleExpanded = !wholesaleExpanded;
@@ -1097,8 +1199,8 @@
     if (name === "wh-sections") { wholesale?.openNavigation(el, (id) => act("wh-tab", id, el)); return; }
     if (name === "wh-royal-mail-view") {
       saveRoute();
-      if (wholesale?.selectShippingView(id)) {
-        await show("wholesale");
+      if (S.page === "settings" && id === "tracking" || wholesale?.selectShippingView(id)) {
+        await show("wholesale", {wholesaleRoute:{section:"royal-mail", view:id}});
         let activeControl = '#main [data-act="wh-royal-mail-view"][aria-current="page"]';
         if (id === "tracking") activeControl = "#wTrackingBack";
         else if (el?.closest("#wDispatchModes")) activeControl = '#wDispatchModes [aria-pressed="true"]';
@@ -1122,7 +1224,7 @@
       try { await wholesale?.act(name, id, el); } catch (error) { toast(error.message); }
       return;
     }
-    const p = person(id);
+    const p = S.page === "settings" && ["access","notifications"].includes(settingsTopic) ? settingsUI.person(id) : person(id);
     switch (name) {
       case "go": saveRoute(); show(id); return;
       case "skip-content": $("#main").focus(); return;
@@ -1231,17 +1333,14 @@
 
   function accountMenu(event) {
     if (!S.me) return;
-    const passkeysUrl = new URL("/signin", new URL(S.links.diary, location.origin));
-    passkeysUrl.searchParams.set("next", location.href);
-    passkeysUrl.hash = "passkeys";
     openSheet(html`<header class="account-sheet-header"><h2 id="sheetTitle">${S.me.name}</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close account menu">${svg("x")}</button></header>
       <div class="menu">
         <a href="${S.links.diary}">${svg("cal")}Kitchen Diary</a>
         <a href="${S.links.rota}">${svg("clock")}Rota</a>
-        <a href="/signin#change">${svg("key")}Change password</a>
-        <a href="${passkeysUrl.href}">${svg("key")}Passkeys</a>
+        <button type="button" data-sheet="settings">${svg("tune")}Settings</button>
+        <button type="button" data-sheet="account-settings">${svg("key")}Account &amp; sign-in</button>
         <button type="button" class="danger" data-sheet="logout">${svg("out")}Sign out</button>
-      </div>`, (a) => { if (a === "logout") act("logout"); }, event.currentTarget);
+      </div>`, (a) => { if (a === "logout") act("logout"); else if (a === "settings" || a === "account-settings") { closeSheet(); goSettings(a === "settings" ? "" : "account"); } }, event.currentTarget);
   }
 
   /* ---------- events ---------- */
@@ -1266,10 +1365,21 @@
   });
   document.addEventListener("click", (e) => {
     if (e.target.closest("#sheet")) return;
+    const setting = e.target.closest('a[href="#settings"], a[href^="#settings/"]');
+    if (setting && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+      e.preventDefault();
+      if (setting.classList.contains("as-back")) {
+        saveRoute();
+        if (history.state?.fromSettingsIndex) history.back();
+        else show("settings", {fromHistory:true, focusContent:true});
+      } else goSettings(setting.hash.split("/")[1] || "");
+      return;
+    }
     const g = e.target.closest("[data-go]");
     if (g) {
       e.preventDefault();
       if (g.dataset.go === S.page && g.closest("#tabBar,#sideNav")) {
+        if (S.page === "settings" && settingsTopic) { goSettings(""); return; }
         if (S.page === "wholesale" && wholesale && !wholesaleExpanded && g.closest("#sideNav")) {
           wholesaleExpanded = true; renderNav(); SC.reveal($("#wholesaleSubnav"), { offset: -4 });
         }
@@ -1379,7 +1489,7 @@
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function watchAdminChanges() {
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
-      () => !!S.me && S.page !== "consumer" && S.page !== "crm" && $("#scrim").hidden && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
+      () => !!S.me && S.page !== "consumer" && S.page !== "crm" && S.page !== "settings" && $("#scrim").hidden && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
   }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {
@@ -1394,7 +1504,7 @@
     try {
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
-        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; closeConsumerTool(); sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
+        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.reports = {}; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();
@@ -1420,7 +1530,7 @@
       const route = startupRoute();
       const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue" } : undefined;
       history.scrollRestoration = "manual";
-      const shown = await show(route.page, { fromHistory: true, initial: true, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined, crm: route.page === "crm" ? crmRoute(route) : undefined });
+      const shown = await show(route.page, { fromHistory: true, initial: true, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined, crm: route.page === "crm" ? crmRoute(route) : undefined });
       if (S.me && (!shown || !["overview", "security"].includes(S.page))) refreshBadge();
     } catch (e) {
       checkingStartup = false;

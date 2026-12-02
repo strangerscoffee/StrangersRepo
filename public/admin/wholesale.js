@@ -123,8 +123,12 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       if (id !== tab) return onSelect(id);
     }, opener);
   }
-  function syncNavigation(desktop, active = true) {
-    if (!active) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); setupChecks?.unmount(); return; }
+  function mountSettingsChecks() {
+    const host = $("#wRoyalMailChecks");
+    if (host) setupChecks?.mount(host);
+  }
+  function syncNavigation(desktop, active = true, settingsChecks = false) {
+    if (!active) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); if (settingsChecks) mountSettingsChecks(); else setupChecks?.unmount(); return; }
     const checksHost = tab === "royal-mail" && shippingView === "checks" ? $("#wRoyalMailChecks") : null;
     if (checksHost) setupChecks?.mount(checksHost);
     else setupChecks?.unmount();
@@ -406,6 +410,50 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       : catalogue();
     if (current !== sequence) return html``;
     return workspace(section, content);
+  }
+  async function settingsView(topic, read, ui) {
+    const endpoint = "/api/admin/wholesale/";
+    if (topic === "display") return ui.card("Financial privacy", ui.row("Hide wholesale figures", "Blur financial figures in Invoicing and Insights on this device.", privacyToggle()));
+    if (topic === "announcement") {
+      const notice = await read(endpoint + "announcement");
+      return ui.card("Ordering page", ui.row(notice.title || "Announcement", notice.enabled ? notice.showing ? "Showing to customers" : "Enabled outside its display dates" : "Off", ui.action("Edit announcement", "wh-announcement")));
+    }
+    if (topic === "order-alerts") {
+      const alerts = await read(endpoint + "order-emails");
+      return html`${ui.card("New orders", html`${ui.row("Order emails", alerts.enabled ? "On" : "Off", ui.action("Manage notifications", "wh-order-emails"))}
+        ${ui.row("Customer confirmations", alerts.confirmCustomers !== false ? "On" : "Off")}${ui.row("Orders Slack channel", alerts.slack ? "Connected" : "Needs setup")}`)}`;
+    }
+    if (topic === "royal-mail") {
+      const generation = royalMailGeneration;
+      if (!royalMailBusy) {
+        try {
+          const result = checkedRoyalMailConfig(await read(endpoint + "royal-mail"));
+          if (generation !== royalMailGeneration) return html``;
+          if (result.version !== royalMailConfig?.version) royalMailFeedback = "";
+          royalMailConfig = result; royalMailIssue = ""; royalMailNeedsReload = false;
+        } catch (error) {
+          if (generation !== royalMailGeneration) return html``;
+          royalMailConfig = null; royalMailIssue = error.message; royalMailNeedsReload = true;
+        }
+      }
+      return royalMailSettings();
+    }
+    if (topic === "carrier-checks") {
+      if (!await loadFeature("wh-checks") || !setupChecks) return unavailable("Carrier setup checks");
+      return html`<div id="wRoyalMailChecks"></div>`;
+    }
+    if (topic === "bike-courier") {
+      if (!await loadFeature("wh-bike") || !bikeCourierUI) return unavailable("Bike courier");
+      return bikeCourierUI.view(read);
+    }
+    if (topic === "roasting") {
+      if (!await loadFeature("wh-insights") || !insightsUI) return unavailable("Roast planning");
+      return insightsUI.settingsView(read, ui);
+    }
+    if (!await useInvoices()) return unavailable("Invoicing");
+    if (topic === "invoices") return invoiceUI.settingsView(read, ui);
+    const accounting = await read(endpoint + "quickbooks/status?environment=sandbox");
+    return ui.card("QuickBooks Online", ui.row("Accounting connection", accounting.activeEnvironment === "production" ? "Live environment" : "Sandbox environment", ui.action("Manage QuickBooks", "wh-invoice-quickbooks")));
   }
   function workspace(section, content) {
     // The privacy preference can change while the section's data loads.
@@ -925,8 +973,10 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   // Who gets an email for each new customer order (sent from orders@staffstrangerscoffee.com).
   async function openOrderEmails() {
     emailHealthToken++;
+    const visit = location.hash, session = packingSession, opener = document.activeElement;
     const retained = emailDraft;
     let settings = retained?.settings || await api("GET", "/api/admin/wholesale/order-emails");
+    if (!isActive() || session !== packingSession || visit !== location.hash) return;
     const view = () => html`<div class="w-sheet wp-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">New-order alerts</h2><p class="hint">An email for every new customer order, from ${settings.from}. Replies go to the customer.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
       ${settings.sending ? "" : html`<p class="err">Email isn’t set up on this site yet, so nothing will be sent.</p>`}
       <form id="wOrderEmailsForm" class="w-order-emails" novalidate><div class="checks"><label><input id="wOrderEmailsOn" type="checkbox" ${(retained?.enabled ?? settings.enabled) ? raw("checked") : ""}>Email new orders</label></div>
@@ -979,7 +1029,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       }
       if (action === "save") {
         const to = $("#wOrderEmailsTo").value.split(/[\s,;]+/).map((value) => value.trim()).filter(Boolean);
-        try { settings = await api("PUT", "/api/admin/wholesale/order-emails", { ifVersion: settings.version, enabled: $("#wOrderEmailsOn").checked, to, confirmCustomers: $("#wConfirmCustomers").checked }); emailDraft = null; closeSheet(); toast(settings.enabled ? "Order emails saved" : "Order emails switched off"); }
+        try { settings = await api("PUT", "/api/admin/wholesale/order-emails", { ifVersion: settings.version, enabled: $("#wOrderEmailsOn").checked, to, confirmCustomers: $("#wConfirmCustomers").checked }); emailDraft = null; closeSheet(); toast(settings.enabled ? "Order emails saved" : "Order emails switched off"); await reload(); }
         catch (error) { if (error.code === "conflict") { settings = await api("GET", "/api/admin/wholesale/order-emails"); } fail(error); }
       }
       if (action === "slack-test") {
@@ -990,7 +1040,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         try { const result = await api("POST", "/api/admin/wholesale/order-emails/test", {}); toast(`Test email sent to ${result.sent.join(", ")}`); }
         catch (error) { fail(error); }
       }
-    }, $(".w-order-settings > summary"));
+    }, opener);
     const deliveryHost = document.createElement("div"); put(deliveryHost, deliveryView()); $("#sheet .w-sheet").append(deliveryHost);
   }
   async function openEmailHealth(existing) {
@@ -1035,7 +1085,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   }
   // The ordering page's announcement bar: a heading, a message, Information or Important, optional dates, on or off.
   async function openAnnouncement() {
+    const visit = location.hash, session = packingSession, opener = document.activeElement;
     let a = await api("GET", "/api/admin/wholesale/announcement");
+    if (!isActive() || session !== packingSession || visit !== location.hash) return;
     const fmtDay = (d) => d ? new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "";
     const state = () => !a.enabled ? "Off: customers don’t see it." : a.showing ? `Showing on the ordering page now${a.until ? `, until the end of ${fmtDay(a.until)}` : ""}.` : a.from ? `Switched on: shows from ${fmtDay(a.from)}${a.until ? ` to ${fmtDay(a.until)}` : ""}.` : "Switched on, but its dates have passed.";
     const view = () => html`<div class="w-sheet wp-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Announcement</h2><p class="hint">A message at the top of the wholesale ordering page, such as Christmas dispatch dates or a closure. Customers can close it; a new message shows again.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
@@ -1066,12 +1118,12 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       $("#wAnnErr").hidden = true;
       try {
         a = await api("PUT", "/api/admin/wholesale/announcement", { ifVersion: a.version, enabled: $("#wAnnOn").checked, title: $("#wAnnTitle").value, message: $("#wAnnMessage").value, tone: $('input[name="wAnnTone"]:checked')?.value || "info", from: $("#wAnnFrom").value, until: $("#wAnnUntil").value });
-        closeSheet(); toast(a.showing ? "Announcement showing on the ordering page" : a.enabled ? "Announcement saved: it shows on its start date" : "Announcement switched off");
+        closeSheet(); toast(a.showing ? "Announcement showing on the ordering page" : a.enabled ? "Announcement saved: it shows on its start date" : "Announcement switched off"); await reload();
       } catch (error) {
         if (error.code === "conflict") { a = await api("GET", "/api/admin/wholesale/announcement"); }
         fail(error);
       }
-    }, $(".w-order-settings > summary"));
+    }, opener);
     preview();
     $("#wAnnForm").addEventListener("input", preview);
   }
@@ -2265,7 +2317,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     clear() { pendingInvoiceQueue = ""; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
-    syncNavigation,
+    settingsView, mountSettingsChecks, syncNavigation,
     refreshCollection,
     openNavigation,
     selectSection,

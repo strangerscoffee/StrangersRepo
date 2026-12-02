@@ -11,7 +11,7 @@ import { ROOT, SETUP_CODE } from "./harness.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 const api = "/api/admin/wholesale/royal-mail/tracked-parcels";
 const trackingRoute = "/admin#wholesale/royal-mail/tracking";
-const settingsRoute = "/admin#wholesale/royal-mail/settings";
+const settingsRoute = "/admin#settings/royal-mail";
 const bookingKey = "fixture-tracking-account";
 const splitOrder = "WS-6B2341C8B2914A2B8AB12026F68A5D14";
 const firstBox = "PK741526314GB";
@@ -148,7 +148,8 @@ test("Admin follows a parcel from settings and sees the recorded source of each 
     return page;
   };
   const desktop = await open({ width: 1440, height: 980 });
-  await desktop.goto(origin + settingsRoute);
+  await desktop.goto(origin + "/admin#wholesale/royal-mail/settings");
+  await desktop.waitForURL(origin + settingsRoute);
   const card = desktop.locator("section").filter({ has: desktop.getByRole("heading", { name: "Strangers parcel tracking", exact: true }) });
   await card.getByRole("button", { name: "View tracked parcels" }).click();
   await desktop.waitForURL(origin + trackingRoute);

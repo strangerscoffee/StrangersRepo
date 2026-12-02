@@ -1,6 +1,6 @@
 # QuickBooks Online integration
 
-Updated 10 November 2026. **Admin → Wholesale → Invoicing → QuickBooks** supports separate UK/GBP Sandbox and Live connections, reviewed invoice exports, durable retry/recovery, payment observations and an explicit environment switch. It exports **issued wholesale invoices**, preserving their numbers, dates, terms and financial snapshots. Orders and baskets are not accounting records.
+Updated 10 November 2026. **Admin → Settings → QuickBooks → Manage QuickBooks** supports separate UK/GBP Sandbox and Live connections, reviewed invoice exports, durable retry/recovery, payment observations and an explicit environment switch. It exports **issued wholesale invoices**, preserving their numbers, dates, terms and financial snapshots. Orders and baskets are not accounting records.
 
 The default is **Sandbox**. Live requires configured Production credentials, confirmed company/mappings, actual Sandbox export and payment evidence, and an admin’s final review. This release has been exercised against a loopback provider with synthetic data; it does **not** establish acceptance by a real UK Intuit sandbox. Complete the real tests below before approving Live. No Production company, paid subscription, app credential or DNS configuration is created by deployment.
 
@@ -15,7 +15,7 @@ The default is **Sandbox**. Live requires configured Production credentials, con
 
 3. Complete one-time hosting setup: the owner adds **`QUICKBOOKS_TOKEN_KEY`** as a Cloudflare Worker secret. Generate an independent base64-encoded 32-byte key in a trusted terminal with `openssl rand -base64 32`, store it directly in Cloudflare, and keep a secure recovery copy. Do not reuse the app secret, a password or a session key. Keep this key outside D1, backups and the Admin form; existing configured keys must be retained.
 
-   In **Admin → Wholesale → Invoicing → QuickBooks → App credentials and setup**, choose the Sandbox or Live connection and save its Intuit **client ID**, **client secret**, and optional **webhook verifier token**. Sandbox uses Development keys; Live uses Production keys. The window provides copyable redirect/webhook addresses. On the deployed Admin hostname the callback is derived automatically, so `QUICKBOOKS_REDIRECT_URI` is optional unless a hosting override is already used.
+   In **Admin → Settings → QuickBooks → Manage QuickBooks → App credentials and setup**, choose the Sandbox or Live connection and save its Intuit **client ID**, **client secret**, and optional **webhook verifier token**. Sandbox uses Development keys; Live uses Production keys. The window provides copyable redirect/webhook addresses. On the deployed Admin hostname the callback is derived automatically, so `QUICKBOOKS_REDIRECT_URI` is optional unless a hosting override is already used.
 
    Saved secrets are encrypted in D1 with environment/purpose-specific AES-GCM and never returned to the browser, audit logs or JSON backups. Blank secret fields retain current values. Disabling notifications explicitly also overrides an existing hosting verifier token; scheduled reconciliation remains available. Credential changes require the company to be disconnected first, invalidate that environment’s unfinished sign-ins and require a fresh Live review. Saving settings never activates Live or grants consent.
 
@@ -125,7 +125,7 @@ Hosting limits: validation and processing have separate D1 budgets; batched work
 
 ## Automatic invoicing (23 November 2026)
 
-**Admin → Wholesale → Invoicing → Automatic invoicing** has three switches, each needing the one before:
+**Admin → Settings → Invoicing → Automatic invoicing** has three switches, each needing the one before:
 
 1. **Invoice orders when they're dispatched.** Each customer order marked Dispatched after this is switched on is issued an invoice (today's date, supply date the dispatch day, the order's delivery charge, default VAT rates). Orders with matching payment terms on a tab are invoiced together when it is cleared. Tabs with different terms wait for an admin to invoice the orders individually. Customers set to "Hide prices" (Strangers' own shops) are not invoiced.
 2. **Send them to QuickBooks.** Before export, the business is linked to a QuickBooks customer (its QuickBooks name from the import, else the business name; created if none exists) and each coffee and bag size to its own sales item (an item with the name used in the imported QuickBooks sales history, or "<coffee> 1kg"/"<coffee> 250g"; created if none exists, with the general coffee item's type and income account and a SKU such as `SC1004-1KG`). VAT codes, the general coffee and delivery items and payment terms are still chosen once in Mappings. The invoice is then exported exactly like a reviewed manual export, in the name of the admin who switched sending on. Live still needs the readiness review and Sandbox-tested VAT profiles; anything blocked is held with the reason.

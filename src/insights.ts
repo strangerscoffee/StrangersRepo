@@ -120,6 +120,7 @@ export async function handleInsights(req: Request, env: Env, route: string, acto
     if (only !== null && (only.length > 200 || !only.trim())) throw invalid("Choose a customer.");
     return json(await refreshInsights(env, only));
   }
+  if (route === "insights/settings" && req.method === "GET") return json(await settings(env));
   if (route === "insights/settings" && req.method === "PUT") {
     const body = await readJson<Record<string, any>>(req, 4096), current = await settings(env);
     if (body.ifVersion !== current.version) throw new ApiError(409, "conflict", "These settings were changed on another device. Reload and try again.");

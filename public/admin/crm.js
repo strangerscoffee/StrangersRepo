@@ -38,7 +38,7 @@
     ['drafts', 'Drafts', '#crm/drafts', 'drafts'],
     ['messages', 'Messages', '#crm/messages', 'messages'],
     ['health', 'Data health', '#crm/health', 'workspace'],
-    ['settings', 'Settings', '#crm/settings'],
+    ['settings', 'Settings', '#settings/crm'],
   ];
   const ruleName = rule => rules.find(([value]) => value === rule)?.[1] || label(rule);
   const stateInfo = {
@@ -84,7 +84,7 @@
   }
   const message = () => el('p', { class: 'crm-feedback', role: 'status' });
 
-  function mount(host, { request, route = {}, replaceRoute }) {
+  function mount(host, { request, route = {}, replaceRoute, settingsOnly = false }) {
     const controller = new AbortController();
     const current = () => !controller.signal.aborted;
     const fetchData = (path, { method = 'GET', body, signal = controller.signal } = {}) => request(`${base}${path}`, { method, body, signal });
@@ -98,8 +98,8 @@
     const content = el('div', { class: 'crm-view' });
     const tabs = el('nav', { class: 'crm-nav', 'aria-label': 'Strangers CRM' });
     host.replaceChildren(el('div', { class: 'admin-crm' },
-      el('header', { class: 'crm-heading' }, el('h1', {}, 'Strangers CRM'), el('p', {}, 'Know your customers and see who needs a follow-up.')),
-      tabs, content));
+      settingsOnly ? null : el('header', { class: 'crm-heading' }, el('h1', {}, 'Strangers CRM'), el('p', {}, 'Know your customers and see who needs a follow-up.')),
+      settingsOnly ? null : tabs, content));
 
     function renderTabs() {
       tabs.replaceChildren(...sections.filter(visible).map(([id, name, href]) =>
@@ -171,7 +171,9 @@
                 item.enabled && !item.effective && pending.length ? el('span', { class: 'crm-feature-dependency' }, `Turn on ${pending.join(' and ')} first.`) : null)), control);
           }))));
       const switchGroups = el('div', { class: 'crm-feature-groups' }, ...cards);
-      content.replaceChildren(heading('CRM settings', 'Switch features on or off for all Admin users. An enabled feature becomes active when its requirements are on.'),
+      const workspacePage = settingsOnly && sections.find(item => item[0] !== 'settings' && visible(item));
+      content.replaceChildren(heading('CRM settings', 'Switch features on or off for all Admin users. An enabled feature becomes active when its requirements are on.',
+        workspacePage ? link('Open customer CRM', workspacePage[2]) : null),
         feedback, switchGroups);
       if (focused) switches.get(focused)?.focus({ preventScroll: true });
 
@@ -912,7 +914,7 @@
       if (!choices.length) {
         content.replaceChildren(card(heading('Messages', 'Preview copy for customer occasions.'),
           empty('There are no enabled occasions with an enabled channel.'),
-          link('Open CRM settings', '#crm/settings')));
+          link('Open CRM settings', '#settings/crm')));
         return;
       }
 

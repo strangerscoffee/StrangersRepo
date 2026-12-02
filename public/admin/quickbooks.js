@@ -29,10 +29,12 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
     return html`<dl class="iw-pairs qb-meta">${rows.map(([name,value])=>html`<div><dt>${name}</dt><dd>${value}</dd></div>`)}</dl>`;
   };
   async function open(back=done,scope=null){
+    const route=location.href;
     scope=scope||callbackScope;callbackScope=null;
     let state=await api("GET",path("/status",scope||"sandbox"));
     scope=scope||state.activeEnvironment;
     if(scope!==state.environment)state=await api("GET",path("/status",scope));
+    if(location.href!==route)return;
     const connection=state.connection;
     const form=show(html`<form id="qbConnectionForm" class="wi-sheet wi-wide qb-connection">${title("QuickBooks Online",modeName(state.activeEnvironment)+" active for new exports")}
       <div class="wi-body"><section class="wi-section qb-environment"><div class="qb-modes seg" role="group" aria-label="Accounting environment">${["sandbox","production"].map(mode=>html`<button class="btn" type="button" data-sheet="qb-mode" data-mode="${mode}" aria-pressed="${String(mode===state.activeEnvironment)}">${modeName(mode)}${mode===state.activeEnvironment?svg("ok"):""}</button>`)}</div><p class="hint">The active company receives new exports. Existing Live invoices keep receiving payment updates.</p></section>

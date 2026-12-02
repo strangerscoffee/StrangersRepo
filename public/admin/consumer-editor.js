@@ -1012,7 +1012,7 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
   function design() {
     const current = shelf();
     const controls = group(
-      field('Storefront theme', select(Object.entries(THEMES), draft.theme, value => change(() => { draft.theme = value; }))),
+      element('a', {href:'#settings/appearance', class:'btn soft sm'}, 'Storefront appearance'),
       field('Page theme', select([['', pick.scope.startsWith('product:') ? 'Inherit product template theme' : 'Use storefront theme'], ...Object.entries(THEMES)], current.theme || '', value => change(() => {
         if (value) pageForEdit().theme = value;
         else delete pageForEdit().theme;

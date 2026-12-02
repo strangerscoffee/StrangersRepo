@@ -1,5 +1,8 @@
 // Exercise the actual navigation on each layout instead of changing the hash directly.
 export async function selectWholesaleSection(page, id) {
+  if (await page.locator('.admin-settings, #main .more-grid').count() && await page.locator('#tabBar [data-go="wholesale"]').isVisible()) {
+    await page.locator('#tabBar [data-go="wholesale"]').click();
+  }
   const picker = page.locator("#wSection");
   await page.locator('#wSection:visible, #sideNav [data-act="wh-sidebar-toggle"]:visible').first().waitFor();
   if (await picker.isVisible()) {
@@ -9,6 +12,11 @@ export async function selectWholesaleSection(page, id) {
     const toggle = page.locator('#sideNav [data-act="wh-sidebar-toggle"]');
     if (await toggle.getAttribute("aria-expanded") === "false") await toggle.click();
     await page.locator(`#sideNav [data-act="wh-tab"][data-id="${id}"]`).click();
+  }
+  if (id === "bike-courier") {
+    await page.waitForURL(url => url.hash === "#settings/bike-courier");
+    await page.locator('#main[aria-busy="false"] .as-detail').waitFor();
+    return;
   }
   await page.waitForFunction(section => location.hash === "#wholesale/" + section &&
     document.querySelector('#main[aria-busy="false"] .w-content'), id);

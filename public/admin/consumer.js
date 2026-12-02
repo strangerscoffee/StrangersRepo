@@ -68,9 +68,77 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     </label>`;
   }
 
+  function checkoutCard() {
+    const checkoutEnabled = data.settings.acceptOrders;
+    return html`<section class="group glass consumer-card" aria-label="Signed-in checkout">
+          ${heading("Signed-in checkout")}
+          <div class="consumer-checkout">
+            ${badge(checkoutEnabled === true ? "Accepting orders" : checkoutEnabled === false ? "Paused" : "Unavailable", checkoutEnabled === true ? "ok" : "warn")}
+            <p>${checkoutEnabled ? "Signed-in customers can place test orders. Fulfilment updates their order history." : "Existing preview orders remain available while checkout is paused."}</p>
+            <p class="hint">Test orders carry no charge or shipment booking.</p>
+            ${typeof checkoutEnabled === "boolean" ? html`<button class="btn soft" type="button" data-act="consumer-checkout" ${writes.has("checkout") ? raw("disabled") : ""}>${checkoutEnabled ? "Pause checkout" : "Resume checkout"}</button>` : ""}
+          </div>
+        </section>`;
+  }
+
+  let appearance;
+  const editorEndpoint = endpoint + "/editor";
+  async function appearanceView(read) {
+    const started = ++generation;
+    const [state, {THEMES}] = await Promise.all([read(editorEndpoint), import("/api/admin/consumer/editor/assets/editor-model.js")]);
+    if (started !== generation) return html``;
+    if (!Number.isSafeInteger(state.revision) || !Object.hasOwn(THEMES, state.draft?.theme)) throw new Error("The storefront draft could not be read.");
+    appearance = {state, themes:THEMES};
+    return html`<section class="group glass consumer-card as-appearance">
+      ${heading("Storefront theme", "Applies to pages that inherit the storefront theme.")}
+      <label class="field"><span class="fl">Theme</span><select id="consumerTheme">${Object.entries(THEMES).map(([value,label]) => html`<option value="${value}" ${state.draft.theme === value ? raw("selected") : ""}>${label}</option>`)}</select></label>
+      <p class="hint">Save the theme to the shared draft. Review and publish it in the site editor when ready.</p>
+      <p id="consumerThemeStatus" role="status"></p>
+      <div class="row"><button type="button" class="btn" data-act="consumer-save-theme" disabled>Save to draft</button><a class="btn soft" href="#consumer/editor">Open site editor</a></div>
+      </section>`;
+  }
+  async function saveTheme(opener) {
+    const view = appearance, select = find("consumerTheme"), status = find("consumerThemeStatus");
+    if (!view || !select || !Object.hasOwn(view.themes, select.value) || select.value === view.state.draft.theme) return;
+    const theme = select.value;
+    opener.disabled = select.disabled = true;
+    try {
+      const state = await api("PUT", editorEndpoint, {revision:view.state.revision, document:{...view.state.draft, theme}});
+      if (!select.isConnected || appearance !== view) return;
+      view.state = state;
+      status.textContent = "Theme saved to the draft.";
+    } catch (error) {
+      if (!status.isConnected) return;
+      status.textContent = error.message;
+      if (error.status === 409 || error.code === "editor_conflict") {
+        const button = document.createElement("button");
+        button.type = "button"; button.className = "btn sm soft"; button.dataset.act = "settings-retry"; button.textContent = "Reload draft";
+        status.append(" ", button);
+        return;
+      }
+    } finally {
+      if (select.isConnected) {
+        select.disabled = false;
+        opener.disabled = select.value === view.state.draft.theme || !!status.querySelector("button");
+      }
+    }
+  }
+  async function settingsView(topic, read) {
+    if (topic === "appearance") return appearanceView(read);
+    if (topic === "collection") {
+      await collections.load();
+      return html`<div class="consumer-workspace">${collections.view()}</div>`;
+    }
+    const started = ++generation;
+    const result = await read(endpoint + "/settings");
+    if (started !== generation) return html``;
+    if (!result.connected || typeof result.settings?.acceptOrders !== "boolean") throw new Error("The storefront checkout setting is unavailable. Try again when the preview is connected.");
+    data = {settings: result.settings, readiness: []};
+    updating = false;
+    return html`<div class="consumer-workspace"><p id="consumerMessage" role="status" hidden></p><div id="consumerCheckoutSettings">${checkoutCard()}</div></div>`;
+  }
   function overview() {
     const { orders, orderCount, customers, products, readiness, settings } = data;
-    const checkoutEnabled = settings.acceptOrders;
     const summaries = [
       ["orders", "bag", "Preview orders", orderCount ?? orders.length],
       ["customers", "people", "Recent profiles", customers.length],
@@ -92,15 +160,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
             })}
           </ul>` : empty("tune", "No readiness checks available.")}
         </section>
-        <section class="group glass consumer-card" aria-label="Signed-in checkout">
-          ${heading("Signed-in checkout")}
-          <div class="consumer-checkout">
-            ${badge(checkoutEnabled === true ? "Accepting orders" : checkoutEnabled === false ? "Paused" : "Unavailable", checkoutEnabled === true ? "ok" : "warn")}
-            <p>${checkoutEnabled ? "Signed-in customers can place test orders. Fulfilment updates their order history." : "Existing preview orders remain available while checkout is paused."}</p>
-            <p class="hint">Test orders carry no charge or shipment booking.</p>
-            ${typeof checkoutEnabled === "boolean" ? html`<button class="btn soft" type="button" data-act="consumer-checkout" ${writes.has("checkout") ? raw("disabled") : ""}>${checkoutEnabled ? "Pause checkout" : "Resume checkout"}</button>` : ""}
-          </div>
-        </section>
+        <a class="item as-link consumer-card glass" href="#settings/checkout"><span class="tx"><b>Checkout settings</b><span>${settings.acceptOrders === true ? "Accepting orders" : settings.acceptOrders === false ? "Paused" : "Unavailable"}</span></span>${svg("chev")}</a>
       </div>`;
   }
 
@@ -355,7 +415,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
 
   async function selectSection(id, opener) {
     if (!tabs.some(([key]) => key === id)) return;
-    if (["editor", "products"].includes(id) || find("consumerToolWorkspace")) {
+    if (["editor", "products", "collection"].includes(id) || find("consumerToolWorkspace")) {
       if (!await openSection(id)) {
         const picker = find("consumerSection");
         if (picker) picker.value = find("consumerToolWorkspace")?.dataset.tool || section;
@@ -640,6 +700,11 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   }
   document.addEventListener("change", event => {
     if (event.target.matches("[data-consumer-packed-line]")) packingChanged(event.target);
+    if (event.target.id === "consumerTheme" && appearance) {
+      const save = document.querySelector('[data-act="consumer-save-theme"]'), status = find("consumerThemeStatus");
+      save.disabled = event.target.value === appearance.state.draft.theme || !!status.querySelector("button");
+      if (!status.querySelector("button")) status.textContent = "";
+    }
     if (event.target.id === "consumerSection") void selectSection(event.target.value, event.target);
   });
   document.addEventListener("input", event => { if (event.target.id === "consumerTrackingNumber") { const form = event.target.closest("form"); if (form?.dataset.reference) trackingDrafts.set(form.dataset.reference, event.target.value); } });
@@ -663,7 +728,11 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
         }
       });
       if (!saved) return;
-      if (section === "overview") {
+      const settingsHost = find("consumerCheckoutSettings");
+      if (settingsHost) {
+        put(settingsHost, checkoutCard());
+        settingsHost.querySelector('[data-act="consumer-checkout"]')?.focus({preventScroll: true});
+      } else if (section === "overview") {
         const panelRoot = find("consumerPanel");
         if (panelRoot) {
           put(panelRoot, panel());
@@ -676,7 +745,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   }
 
   return {
-    view,
+    view, settingsView,
     currentSection: () => section,
     setSection(id) {
       if (tabs.some(([key]) => key === id && !["editor", "products"].includes(key))) section = id;
@@ -702,6 +771,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     },
     clear() {
       collections.clear();
+      appearance = undefined;
       generation++;
       data = null;
       section = "overview";
@@ -744,6 +814,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       if (name === "consumer-order") chooseOrder(id);
       if (name === "consumer-order-back") backToOrders();
       if (name === "consumer-checkout") await checkout(opener);
+      if (name === "consumer-save-theme") await saveTheme(opener);
       if (name === "consumer-queue") {
         clearTimeout(searchTimer);
         orderFilter = id;

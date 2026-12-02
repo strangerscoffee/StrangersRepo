@@ -228,6 +228,19 @@ export async function overview(env: Env, links: { rota: string; diary: string })
 
 /* ---------- people ---------- */
 
+async function teamSettings(env: Env) {
+  const {results} = await env.DB.prepare(
+    "SELECT id, name, role, (email IS NOT NULL AND trim(email) != '') AS hasEmail, email_prefs FROM users WHERE active = 1 ORDER BY name COLLATE NOCASE, id",
+  ).all<Pick<UserRow, "id" | "name" | "role" | "email_prefs"> & {hasEmail: number}>();
+  return {
+    emailReady: emailReady(env),
+    people: results.map(person => ({
+      id: person.id, name: person.name, role: person.role, hasEmail: !!person.hasEmail,
+      emailPrefs: {weekly: prefsOf(person.email_prefs).weekly}, weeklySites: weeklySitesOf(person.email_prefs),
+    })),
+  };
+}
+
 export async function people(env: Env) {
   const now = Date.now(), today = londonToday(), week = mondayOf(today);
   const staffCols = SITES.map((s) => `${s.prefix}staff`);
@@ -513,6 +526,10 @@ export async function handleAdminView(req: Request, env: Env, route: string, use
   const m = req.method;
   if (route === "overview" && m === "GET") return json(await overview(env, links));
   if (route === "overview/dismiss" && m === "POST") return json(await dismiss(env, user, await readJson<any>(req, 1024)));
+  if (route === "settings/team" && m === "GET") {
+    if (env.ADMIN_HOST && new URL(req.url).hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Open Settings on the Admin site.");
+    return json(await teamSettings(env));
+  }
   if (route === "people" && m === "GET") return json(await people(env));
   if (route === "sites" && m === "GET") return json(await sites(env));
   const copy = route.match(/^sites\/([a-z]+)\/copy-setup$/);
