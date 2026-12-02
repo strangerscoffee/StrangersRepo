@@ -340,7 +340,18 @@ button.cleared-row:hover{background:var(--sunk)}
 }
 .dispatch-scope { min-width: 0; min-height: 44px; padding-block: 8px; border: 1px solid var(--line); background-color: var(--sunk); font-size: 14px; }
 .toolbar-query { display: flex; align-items: center; gap: 8px; flex: 1; min-width: 0; }
-.scope-filters,.scope-sort-controls { display: contents; }
+#orderToolsToggle { min-height: 44px; flex: none; gap: 7px; padding-inline: 13px; }
+#orderToolsToggle .i { width: 16px; height: 16px; margin: 0; }
+#orderToolsToggle[aria-expanded=true] { background: var(--tint); box-shadow: inset 0 0 0 1px var(--accent); }
+#appliedOrderTools { display: inline-grid; place-items: center; min-width: 18px; height: 18px; border-radius: 9px; background: var(--accent); color: var(--accent-ink); font-size: 12px; }
+.order-tools { display: grid; gap: 12px; border-top: 1px solid var(--line); padding-top: 12px; }
+.order-filters { display: flex; flex-wrap: wrap; align-items: end; gap: 8px; }
+.order-filters .field { width: min(100%, 15rem); }
+.order-filters .field select { min-height: 44px; font-size: 14px; }
+.queue-inline-state { display: none; }
+.queue-head-actions { display: flex; align-items: center; gap: 6px; }
+.queue-head-actions .refresh { color: var(--muted); background: transparent; }
+.queue-head-actions .refresh:hover { background: var(--sunk); }
 #newOrder { flex: none; white-space: nowrap; }
 .compact-status { display: none; }
 #statusFilters { overflow-x: auto; scrollbar-width: thin; max-width: 100%; }
@@ -471,12 +482,11 @@ button.cleared-row:hover{background:var(--sunk)}
   #packingDesk,#deskBagTotals { display: block; position: sticky; top: 16px; }
 }
 @media (max-width: 690px) {
-  #ordersView .toolbar-search { display: grid; grid-template-columns: minmax(0, 1fr); }
-  .scope-filters,.scope-sort-controls { display: grid; gap: 8px; }
-  .scope-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .scope-sort-controls { grid-template-columns: minmax(0, 1fr) auto; }
-  .scope-filters .compact-status { display: block; }
-  .toolbar-search select:not([multiple]):is(:not([size]),[size="1"]) { padding-inline: 8px 24px; background-position: right 7px center; font-size: .875rem; }
+  .order-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .order-filters .field { width: 100%; }
+  .order-filters .compact-status { display: grid; }
+  .order-filters .field:has(#orderSort) { grid-column: 1 / 3; }
+  .order-filters .field select:not([multiple]):is(:not([size]),[size="1"]) { padding-inline: 8px 24px; background-position: right 7px center; }
   #newOrder { padding-inline: 10px; }
   #statusFilters { display: none; }
   .desk-toolbar .orders-bar { gap: 9px; }
@@ -488,8 +498,13 @@ button.cleared-row:hover{background:var(--sunk)}
   #orderList .row-end { display: grid; justify-items: end; gap: 4px; max-inline-size: min(38%, 9rem); text-align: end; }
   #orderList .order-row .row-end>.i { display: none; }
   #orderList .order-entry { display: grid; gap: 0; padding: 0; }
-  #orderList .order-entry:has(.quick) { padding-bottom: 10px; }
-  #orderList .order-entry .quick { justify-self: end; min-height: 44px; }
+  #orderList .order-entry:has(.quick) { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; padding-inline-end: 10px; }
+  #orderList .order-entry .quick { min-width: 0; min-height: 44px; max-width: 7.5rem; margin: 0; padding: 8px 10px; font-size: .8125rem; line-height: 1.25; }
+  #orderList .order-entry:has(.quick) .order-row { display: block; padding-inline-end: 0; }
+  #orderList .order-entry:has(.quick) .queue-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 7px; }
+  #orderList .order-entry:has(.quick) .queue-inline-state { display: inline; }
+  #orderList .order-entry:has(.quick) .row-end { display: block; max-inline-size: none; text-align: start; }
+  #orderList .order-entry:has(.quick) .row-end > :is(.pill,.row-desktop-meta) { display: none; }
   .filters:not(.view-tabs) button,.print-bar .btn,.batch-bar .btn,.no-customer .btn,.no-remove { min-height: 44px; }
   .mobile-pack-body { gap: 10px; }
   .mobile-pack-body .wp-check-line { padding-block: 9px; }
@@ -532,8 +547,6 @@ button.cleared-row:hover{background:var(--sunk)}
 @media (max-width: 360px) {
   .workspace-heading-main { column-gap: 8px; }
   .workspace-heading-main .btn { padding-inline: 10px; }
-  .scope-sort-controls { gap: 6px; }
-  #orderSort { padding-inline: 7px 20px; background-position: right 4px center; }
   #orderList .order-row { column-gap: 8px; }
 }
 @media (prefers-reduced-motion: no-preference) {

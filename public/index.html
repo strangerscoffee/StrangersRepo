@@ -112,8 +112,15 @@
   <div data-panel="day" class="stack">
     <button class="pill acc backtoday" type="button" id="todayBtn" hidden>Back to today</button>
     <div class="banner" id="closedNote" hidden></div>
-    <div class="steps glass" id="daySteps"></div>
-    <div class="stack tight" id="dayAlerts"></div>
+    <div class="stack tight" id="dayUrgent"></div>
+    <div class="day-work">
+      <div id="dayProgressCard" class="glass">
+        <div class="steps" id="daySteps"></div>
+        <div id="dayTask"></div>
+        <button class="btn" type="button" id="signFab" hidden></button>
+      </div>
+      <div class="stack tight" id="dayAlerts"></div>
+    </div>
     <section class="panel onshift glass" id="onShift" hidden aria-labelledby="onShiftTitle"></section>
     <section class="panel" id="siteNotePanel" hidden>
       <h3 id="siteNoteTitle">Site notes</h3>
@@ -122,7 +129,7 @@
     <section class="scard glass" id="tempsCard" data-sec="temps">
       <button class="sec" type="button" aria-expanded="true" aria-controls="tempsBody"></button>
       <div class="tchips" id="tempChips"></div>
-      <div class="secbody" id="tempsBody"><div class="temps" id="units"></div><div id="tempAdvice"></div></div>
+      <div class="secbody" id="tempsBody"><div id="tempAdvice"></div><div class="temps" id="units"></div></div>
     </section>
     <div class="cards2">
       <section class="scard glass" id="openCard" data-sec="opening">
@@ -145,7 +152,6 @@
     <section class="scard glass signcard" id="signCard"></section>
     <!-- Rarely needed, so it sits at the very bottom of the day. -->
     <div id="closeDay" hidden></div>
-    <button class="fab" type="button" id="signFab" hidden></button>
   </div>
 
   <!-- WEEK -->

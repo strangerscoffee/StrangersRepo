@@ -357,6 +357,20 @@
 
   let activeOverlay = null, overlayTrigger = null, previousInert = [];
   const overlayBackground = ["#main", "#appbar", "#sidebar", ".staff-workspaces-dock"];
+  function fitShiftEditor() {
+    const viewport = window.visualViewport;
+    if (!viewport || !activeOverlay?.querySelector(".shift-editor")) return;
+    activeOverlay.style.setProperty("--shift-viewport-height", viewport.height + "px");
+    activeOverlay.style.setProperty("--shift-keyboard-inset", Math.max(0, innerHeight - viewport.height - viewport.offsetTop) + "px");
+    const field = document.activeElement;
+    const scroller = field?.closest(".shift-fields");
+    if (scroller && activeOverlay.contains(scroller)) {
+      // Keep the focused input above the action bar when the keyboard reduces the visible field area.
+      const bounds = scroller.getBoundingClientRect(), box = field.getBoundingClientRect();
+      if (box.bottom > bounds.bottom - 4) scroller.scrollTop += box.bottom - bounds.bottom + 4;
+      else if (box.top < bounds.top + 4) scroller.scrollTop -= bounds.top + 4 - box.top;
+    }
+  }
   function showOverlay(overlay, trigger = document.activeElement) {
     if (!activeOverlay) {
       overlayTrigger = trigger;
@@ -373,6 +387,7 @@
     $("#sheetVeil").hidden = false;
     overlay.inert = false;
     overlay.hidden = false;
+    fitShiftEditor();
     overlay.scrollTop = 0;
     (overlay.matches("[role=menu]") ? overlay.querySelector("[role=menuitem]") : overlay)?.focus({ preventScroll: true });
   }
@@ -1417,6 +1432,8 @@
     window.addEventListener("resize", () => {
       if (activeOverlay === $("#acctMenu")) positionAccountMenu(overlayTrigger);
     });
+    window.visualViewport?.addEventListener("resize", fitShiftEditor);
+    window.visualViewport?.addEventListener("scroll", fitShiftEditor);
     wide.addEventListener("change", () => {
       if (R.tab === "week" || R.tab === "mine") render({ preserveOverlay: true });
     });

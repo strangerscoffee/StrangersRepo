@@ -33,7 +33,7 @@
  const wideDesk=matchMedia('(min-width: 1240px)');
  const packProblems=new Map(),shippingSummaries=new Map(),labelRequests=new Map();
  let activeOrder=null,heldOrder=null,mobilePacking=false,deskTotals=null,totalsMode='remaining',dispatchReview=null,shippingReview=null,totalsSequence=0;
- let orderingIdentity=null;
+ let orderingIdentity=null,packingTrigger=null;
  const pendingPrefix=()=>orderingIdentity?'sc.staffOrders.pending.'+orderingIdentity+'.':null;
  const pendingKey=p=>pendingPrefix()+p.payload.requestId;
  function savedAttempts(){
@@ -105,7 +105,7 @@
   detailAction++;unmountDispatch(!clear);shippingPanel?.stopWatching();
   accountOpening++;window.SCOrdersAccount?.clear();
   document.documentElement.setAttribute('data-orders-locked','');closeDialogs();
-  if(clear){displayDispatchMode('single');sequence++;rows=[];customers=[];customerRequest++;tabs={open:[],cleared:[],threshold:6000};tabSelected=null;$('tabList').replaceChildren();$('clearedList').replaceChildren();$('tabDetail').replaceChildren();selected=null;cursor=null;picked.clear();picking=false;editing=false;batch=null;
+  if(clear){packingTrigger=null;setOrderTools(false);displayDispatchMode('single');sequence++;rows=[];customers=[];customerRequest++;tabs={open:[],cleared:[],threshold:6000};tabSelected=null;$('tabList').replaceChildren();$('clearedList').replaceChildren();$('tabDetail').replaceChildren();selected=null;cursor=null;picked.clear();picking=false;editing=false;batch=null;
    activeOrder=heldOrder=null;mobilePacking=false;deskTotals=null;totalsSequence++;packProblems.clear();shippingSummaries.clear();labelRequests.clear();dispatchReview=null;shippingReview=null;
    for(const id of ['orderList','orderDetail','orderEdit','orderDialogAction','mobilePacking','packingDesk','deskBagTotals','deskDispatchBody','shippingBody','shippingPrimary','customerList','customerDetail','customerActions','customerCount','tabCount','totalsBody','newOrderForm','newOrderFoot'])$(id).replaceChildren();draft=null;
    for(const trigger of accountTriggers){trigger.textContent='';trigger.removeAttribute('aria-label');trigger.hidden=true;}
@@ -150,16 +150,31 @@
  }
 
  // Orders: the list, with a quick next step on each, or ticking orders to print.
+ function setOrderTools(open){
+  $('orderToolsToggle').setAttribute('aria-expanded',String(open));
+  $('orderTools').hidden=!open;
+ }
+ function updateOrderTools(){
+  const scope=[];
+  if(status!=='open')scope.push(status==='prepare'?'To pack':filters.find(([key])=>key===status)?.[1]||status);
+  if($('orderDispatchScope').value!=='all')scope.push($('orderDispatchScope').selectedOptions[0].textContent);
+  if($('orderSort').value!=='ordered')scope.push($('orderSort').selectedOptions[0].textContent);
+  const count=$('appliedOrderTools'),summary=$('activeQueueScope');
+  count.hidden=summary.hidden=!scope.length;
+  count.textContent=String(scope.length);
+  summary.textContent=scope.join(' · ');
+  $('orderToolsToggle').setAttribute('aria-label',scope.length?`Order tools, ${scope.length} active ${scope.length===1?'setting':'settings'}`:'Order tools');
+ }
  function printBar(){
   return picking
    ?el('div',{class:'print-bar picking',role:'region','aria-label':'Choose orders'},el('span',{class:'picked-count','aria-live':'polite'},picked.size?`${picked.size} selected`:'Tap orders to select them'),
-     el('button',{type:'button',class:'btn soft sm',disabled:!!batch?.running,onclick:()=>{if(batch?.running)return;for(const row of rows)picked.add(row.id);draw()}},'Select all shown'),
-     el('button',{type:'button',class:'btn soft sm',disabled:!picked.size,onclick:()=>openTotals([...picked])},'Bag totals'),
-     el('button',{type:'button',class:'btn sm',disabled:!picked.size,onclick:()=>printScope({ids:[...picked],label:`${picked.size} selected ${picked.size===1?'order':'orders'}`})},svg('doc'),'Print selected'),
-     el('button',{type:'button',class:'btn soft sm',onclick:()=>{if(batch?.running)return;picking=false;picked.clear();batch=null;draw()}},'Done'))
-   :el('div',{class:'print-bar'},el('button',{type:'button',class:'btn soft sm',onclick:()=>printScope({status:'New',label:'New orders'})},svg('doc'),'Print new orders'),
-     el('button',{type:'button',class:'btn soft sm',onclick:()=>{picking=true;picked.clear();batch=null;draw();$('orderList').querySelector('[data-order-id]')?.focus()}},'Select orders'),
-     el('button',{type:'button',class:'btn soft sm',onclick:()=>openTotals([])},'Bags to process'));
+     el('button',{type:'button',class:'btn soft sm','data-order-tool':'all',disabled:!!batch?.running,onclick:()=>{if(batch?.running)return;for(const row of rows)picked.add(row.id);draw()}},'Select all shown'),
+     el('button',{type:'button',class:'btn soft sm','data-order-tool':'picked-totals',disabled:!picked.size,onclick:()=>openTotals([...picked])},'Bag totals'),
+     el('button',{type:'button',class:'btn sm','data-order-tool':'print-selected',disabled:!picked.size,onclick:()=>printScope({ids:[...picked],label:`${picked.size} selected ${picked.size===1?'order':'orders'}`})},svg('doc'),'Print selected'),
+     el('button',{type:'button',class:'btn soft sm','data-order-tool':'done',onclick:()=>{if(batch?.running)return;picking=false;picked.clear();batch=null;draw();$('orderToolsToggle').focus()}},'Done'))
+   :el('div',{class:'print-bar'},el('button',{type:'button',class:'btn soft sm','data-order-tool':'print-new',onclick:()=>printScope({status:'New',label:'New orders'})},svg('doc'),'Print new orders'),
+     el('button',{type:'button',class:'btn soft sm','data-order-tool':'select',onclick:()=>{picking=true;picked.clear();batch=null;setOrderTools(false);draw();($('orderList').querySelector('[data-order-id]')||$('pickTools').querySelector('[data-order-tool=done]')).focus()}},'Select orders'),
+     el('button',{type:'button',class:'btn soft sm','data-order-tool':'totals',onclick:()=>openTotals([])},'Bags to process'));
  }
  // Dispatch day and standing order, set in Admin ("Dispatch Fri 20 Nov · Standing order, every 2 weeks").
  const dispatchText=(row)=>[row.dispatchDate?'Dispatch '+dispatchDay(row.dispatchDate):'',row.standingEvery?`Standing order, every ${row.standingEvery==='month'?'month':row.standingEvery===1?'week':row.standingEvery+' weeks'}`:''].filter(Boolean).join(' · ');
@@ -171,11 +186,11 @@
   const bags=`${row.packs} ${row.packs===1?'bag':'bags'} · ${weight(row.grams)}`;
   const byOrdered=$('orderSort').value.startsWith('ordered'),ordered='Ordered '+new Date(row.createdAt).toLocaleDateString('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short'});
   const deskMeta=[byOrdered?ordered:'',row.locationName===row.business?'':row.locationName,row.delivery==='Roastery collection'?'Collection':row.delivery,row.dispatchDate?dispatchDay(row.dispatchDate):'Unscheduled',row.hasCustomerNote||row.customerNote||row.note?'Note':''].filter(Boolean).join(' · ');
-  const main=el('button',{type:'button',class:'order-row'+(picking?' is-picking':''),'data-order-id':row.id,...(picking?{'aria-pressed':String(chosen)}:wideDesk.matches?{'aria-current':row.id===activeOrder?'true':'false'}:{}),onclick:()=>picking?togglePick(row.id):wideDesk.matches?chooseDeskOrder(row.id):openOrder(row.id)},
+  const main=el('button',{type:'button',class:'order-row'+(picking?' is-picking':''),id:'order-info-'+row.id,'data-order-id':row.id,...(picking?{'aria-pressed':String(chosen)}:wideDesk.matches?{'aria-current':row.id===activeOrder?'true':'false'}:{}),onclick:()=>picking?togglePick(row.id):wideDesk.matches?chooseDeskOrder(row.id):openOrder(row.id)},
    picking?el('span',{class:'pick '+(chosen?'on':'off'),'aria-hidden':'true'},chosen?svg('ok'):null):null,
-   el('span',{class:'queue-label'},el('b',{},row.business),el('span',{class:'row-desktop-meta'},deskMeta),el('span',{class:'row-meta'},`${row.locationName===row.business?'':row.locationName+' · '}${row.delivery} · ${bags}`),dispatchText(row)?el('span',{class:'row-meta row-dispatch'},dispatchText(row)):null,!dispatchText(row)||byOrdered?el('span',{class:'row-meta'},date(row.createdAt)):null,row.onTab?el('span',{class:'row-meta row-tab'},'On tab'):null,row.note?el('span',{class:'row-meta row-note'},'Note: '+row.note):null,warning(row.account)),
+   el('span',{class:'queue-label'},el('span',{class:'queue-title'},el('b',{},row.business),el('span',{class:'queue-inline-state'},orderPill(row))),el('span',{class:'row-desktop-meta'},deskMeta),el('span',{class:'row-meta'},`${row.locationName===row.business?'':row.locationName+' · '}${row.delivery} · ${bags}`),dispatchText(row)?el('span',{class:'row-meta row-dispatch'},dispatchText(row)):null,!dispatchText(row)||byOrdered?el('span',{class:'row-meta'},date(row.createdAt)):null,row.onTab?el('span',{class:'row-meta row-tab'},'On tab'):null,row.note?el('span',{class:'row-meta row-note'},'Note: '+row.note):null,warning(row.account)),
    el('span',{class:'row-end'},orderPill(row),canViewShipping(row)&&row.status==='Ready'?el('small',{class:'row-delivery-stage','data-delivery-order':row.id,hidden:!stage},stage||''):null,el('span',{class:'row-desktop-meta'},bags),picking?null:svg('chev')));
-  return el('div',{class:'order-entry'+(picking?' is-picking':''),'aria-busy':String(working)},main,!picking&&next?el('button',{type:'button',class:'btn soft quick','data-quick':row.id,disabled:working,onclick:()=>quick(row.id)},working?'Saving…':canViewShipping(row)?deliveryAction(row,delivery):next[1]):null);
+  return el('div',{class:'order-entry'+(picking?' is-picking':''),'aria-busy':String(working)},main,!picking&&next?el('button',{type:'button',class:'btn soft quick','data-quick':row.id,'aria-describedby':'order-info-'+row.id,disabled:working,onclick:()=>quick(row.id)},working?'Saving…':row.status==='New'||row.status==='Preparing'?'Pack order':canViewShipping(row)?deliveryAction(row,delivery):next[1]):null);
  }
  // Batch actions: mark every selected order preparing, ready or dispatched, one at a time against the version on
  // screen (the same save as a single order, so dispatch emails and standing orders work as usual). Orders only move
@@ -220,15 +235,18 @@
   if(!findOrder(activeOrder))activeOrder=rows[0]?.id||null;
   const active=document.activeElement;
   const filter=active?.dataset.orderFilter;
-  const orderId=active?.dataset.orderId;
+  const orderId=active?.dataset.orderId,quickId=active?.dataset.quick,tool=active?.dataset.orderTool;
   $('orderStatus').value=status;
   $('statusFilters').replaceChildren(...choices.map(([id,label])=>el('button',{type:'button','data-order-filter':id,'aria-pressed':String(status===id),onclick:()=>{status=id;saveNavigation();load()}},label)));
-  $('printBar').replaceChildren(printBar());batchBar();
+  $('printBar').replaceChildren();$('pickTools').replaceChildren();$('pickTools').hidden=!picking;
+  $(picking?'pickTools':'printBar').append(printBar());batchBar();updateOrderTools();
   $('orderCount').textContent=rows.length<total?`${rows.length} of ${total} orders`:`${total} ${total===1?'order':'orders'}`;
   $('orderList').replaceChildren(...rows.map(orderRow));
   if(!rows.length)$('orderList').append(el('div',{class:'empty'},$('search').value.trim()?'No matching orders. Try another search or status.':'No orders in this view.'));
   $('loadMore').hidden=!cursor;
   drawDesk();
+  if(quickId)$('orderList').querySelector(`[data-quick="${CSS.escape(quickId)}"]:enabled`)?.focus({preventScroll:true});
+  if(tool)$('ordersView').querySelector(`[data-order-tool="${CSS.escape(tool)}"]:enabled`)?.focus({preventScroll:true});
   if(filter)$('statusFilters').querySelector(`[data-order-filter="${CSS.escape(filter)}"]`)?.focus({preventScroll:true});
   if(orderId)$('orderList').querySelector(`[data-order-id="${CSS.escape(orderId)}"]`)?.focus({preventScroll:true});
  }
@@ -433,7 +451,7 @@
    }
    if(owner!==orderingIdentity||!started)return false;
    if(change.status){
-    toast(back?`${row.business}: moved back to ${change.status==='New'?'Received':change.status}`:`${row.business}: ${change.status}`);draw();
+    toast(back?`${row.business}: moved back to ${change.status==='New'?'Received':change.status}`:`${row.business}: ${change.status}`);
     if(change.status==='Dispatched'){heldOrder=null;await load();}
     else if(back)await load();
     else if(selected===row.id&&mobilePacking)renderDetail(findOrder(row.id));
@@ -448,6 +466,7 @@
   }finally{
    busy.delete(row.id);
    if(owner===orderingIdentity&&started){
+    if(change.status)draw();
     renderPackingProgress(row.id);
     const selector=change.status?'[data-pack-next]:enabled':`[data-pack-line="${change.line}"]:enabled`;
     const target=focusHost.querySelector(selector)||focusHost.querySelector('.wp-pack-problem button');
@@ -598,7 +617,7 @@
   const listStage=$('orderList').querySelector(`[data-delivery-order="${CSS.escape(row.id)}"]`);
   if(listStage){listStage.textContent=title;listStage.hidden=false;}
   const quick=$('orderList').querySelector(`[data-quick="${CSS.escape(row.id)}"]`);
-  if(quick&&!busy.has(row.id))quick.textContent=action.textContent;
+  if(quick&&row.status==='Ready'&&!busy.has(row.id))quick.textContent=action.textContent;
  }
  function rememberShipping(row,result){
   if(result.orderVersion!==row.version)return;
@@ -848,10 +867,10 @@
  function showMobilePacking(){
   setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
  }
- function openOrder(id,{prepare=false}={}){
+ function openOrder(id,{prepare=false,fromQueuePacking=false}={}){
   warmPacking();
   return withOrder(id,row=>{
-   selected=id;editing=false;setMobilePacking(false);renderDetail(row);openDialog($('orderDialog'));
+   selected=id;packingTrigger=fromQueuePacking?id:null;editing=false;setMobilePacking(false);renderDetail(row);openDialog($('orderDialog'));
    if(prepare&&['New','Preparing'].includes(row.status))showMobilePacking();
   });
  }
@@ -883,12 +902,8 @@
  }
  async function quick(id){
   const row=rows.find(r=>r.id===id),next=row&&NEXT[row.status];if(!next||busy.has(id))return;
-  if(canViewShipping(row)){await withOrder(id,continueDelivery);return;}
-  if(next[0]==='Dispatched'){await withOrder(id,reviewDispatch);return;}
-  busy.add(id);draw();
-  try{const order=await patch(row,{status:next[0]});toast(`${order.business}: ${order.status}`);}
-  catch(e){if(!e.quiet){toast(e.code==='conflict'?'That order was changed elsewhere. Reloaded: try again.':e.message);if(e.code==='conflict')await load();}}
-  finally{busy.delete(id);if(started)draw();}
+  if(row.status==='New'||row.status==='Preparing'){await openOrder(id,{prepare:true,fromQueuePacking:true});return;}
+  await withOrder(id,canViewShipping(row)?continueDelivery:reviewDispatch);
  }
 
  // Printing and bags to process (shared with Admin: /shared/wholesale-packing.js).
@@ -1468,7 +1483,7 @@
   if(changed){detailAction++;sequence++;if(view==='dispatch')unmountDispatch();closeDialogs();}
   view=next;$('ordersView').hidden=view!=='orders';$('customersView').hidden=view!=='customers';$('tabsView').hidden=view!=='tabs';$('dispatchView').hidden=view!=='dispatch';
   for(const button of $('viewTabs').querySelectorAll('button'))button.setAttribute('aria-pressed',String(button.dataset.view===view));
-  $('sectionNewOrder').hidden=view==='orders'||view==='dispatch';
+  $('sectionNewOrder').hidden=view==='orders'||view==='dispatch';$('newOrder').hidden=view!=='orders';
   $('workspaceTitle').textContent={orders:'Wholesale orders',dispatch:'Dispatch',tabs:'Customer tabs',customers:'Customers'}[view];
   if(url&&changed){history.pushState(null,'','#'+view);saveNavigation();}
   if(changed&&animate)SC.reveal($(view+'View'));
@@ -1573,6 +1588,11 @@
   finally{if(current===sequence){$('orderList').setAttribute('aria-busy','false');$('refresh').disabled=false;$('refresh').setAttribute('aria-busy','false');$('loadMore').disabled=false;}}
  }
  $('refresh').onclick=()=>load({reverify:true});$('loadMore').onclick=()=>load({more:true});
+ $('orderToolsToggle').onclick=()=>setOrderTools($('orderTools').hidden);
+ $('orderTools').addEventListener('keydown',event=>{
+  if(event.key!=='Escape'||event.defaultPrevented||event.target.matches('select'))return;
+  event.preventDefault();setOrderTools(false);$('orderToolsToggle').focus();
+ });
  $('orderStatus').replaceChildren(...filters.map(([value,label])=>el('option',{value},label)));
  $('orderStatus').onchange=event=>{status=event.target.value;saveNavigation();load();};
  $('orderDispatchScope').onchange=()=>{saveNavigation();totalsSequence++;deskTotals=null;drawDeskTotals();load();};
@@ -1598,7 +1618,12 @@
   if(!mobilePacking){$('orderDialog').close();return;}
   setMobilePacking(false);$('orderDialogAction').querySelector('button')?.focus();
  };
- $('orderDialog').addEventListener('close',()=>{if($('orderDialog').open)return;selected=null;editing=false;amend=null;setMobilePacking(false);$('orderEdit').replaceChildren();if($('orderDialog').returnValue!=='to-prepare')refreshQueueAfterDetail();});
+ $('orderDialog').addEventListener('close',()=>{if($('orderDialog').open)return;
+  if(packingTrigger&&started&&workspaceAccess&&view==='orders'&&!dialogs.some(dialog=>dialog.open)&&!document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]')){
+   const row=$('orderList').querySelector(`[data-quick="${CSS.escape(packingTrigger)}"]:enabled`)||$('orderList').querySelector(`[data-order-id="${CSS.escape(packingTrigger)}"]`);
+   (row||$('search')).focus({preventScroll:true});
+  }
+  packingTrigger=null;selected=null;editing=false;amend=null;setMobilePacking(false);$('orderEdit').replaceChildren();if($('orderDialog').returnValue!=='to-prepare')refreshQueueAfterDetail();});
  $('closeShipping').onclick=()=>$('shippingDialog').close();
  $('shippingDialog').addEventListener('close',()=>{
   if($('shippingDialog').open)return;

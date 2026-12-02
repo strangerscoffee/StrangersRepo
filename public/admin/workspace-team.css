@@ -110,6 +110,25 @@
 .export-dates label{display:grid;gap:4px;min-width:0}
 .export-dates input{box-sizing:border-box;width:100%;min-width:0;min-height:42px;border:1px solid var(--line);border-radius:10px;background:var(--surface);padding:0 6px;color:var(--fg);font:inherit}
 
+/* The heading and filters take their natural height. Each pane can scroll through the remaining space. */
+@media screen and (min-width:1150px) {
+  .col:has(> #main > .people-workspace) {
+    display:flex;flex-direction:column;height:100vh;height:100dvh;
+  }
+  #main:has(> .people-workspace) {
+    flex:1;min-height:0;grid-template-rows:auto auto minmax(12rem,1fr);
+    padding-bottom:clamp(12px,2vh,24px);
+  }
+  .people-workspace {min-height:0}
+  .people-workspace > :is(.people-directory,.person-workspace) {
+    min-height:0;max-height:100%;overflow-y:auto;scrollbar-width:thin;
+    overscroll-behavior-y:contain;
+  }
+  .people-directory {scroll-padding-block-start:3.5rem}
+  .people-directory > .team-panel-head {
+    position:sticky;top:0;z-index:1;background:var(--surface);
+  }
+}
 @media (min-width:1150px){
   .people-workspace,.people-workspace.has-profile{grid-template-columns:minmax(275px,1fr) minmax(0,1.95fr)}
   .people-start{display:block}

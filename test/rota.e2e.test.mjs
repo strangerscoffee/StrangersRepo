@@ -113,6 +113,15 @@ test("rotating the Rota keeps the open shift draft and returns focus to the page
     await note.fill("Keep this draft");
     await page.setViewportSize({ width: 393, height: 852 });
     await page.locator(".sitecard").first().waitFor();
+    await note.focus();
+    await page.setViewportSize({ width: 393, height: 360 });
+    await page.waitForFunction(() => {
+      const input = document.querySelector("#f_note").getBoundingClientRect();
+      const fields = document.querySelector(".shift-fields").getBoundingClientRect();
+      const save = document.querySelector(".shift-actions button").getBoundingClientRect();
+      return innerHeight === 360 && input.top >= fields.top - 1 && input.bottom <= fields.bottom + 1 &&
+        fields.bottom <= save.top && save.bottom <= visualViewport.height;
+    });
     assert.equal(await note.inputValue(), "Keep this draft");
     assert.equal(await note.evaluate(node => node === document.activeElement), true);
     await page.keyboard.press("Escape");
@@ -133,7 +142,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     await m.page.goto(srv.base + "/rota/");
     await m.page.locator("#pageTitle", { hasText: /^Week of / }).waitFor();
     if (viewport.width < 1024) {
-      await m.page.locator(".sitecard", { hasText: "Roastery" }).locator(".addshift").click();
+      await m.page.locator(".sitecard", { hasText: "Roastery" }).locator(".scardh .addshift").click();
     } else {
       const col = (new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7;
       await m.page.locator(".gadd").nth(col).click();

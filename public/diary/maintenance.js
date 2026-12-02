@@ -44,7 +44,7 @@ function maintNotifs(){
   for(const x of SITES){
     for(const m of (x.id===S.site?S.maintenance:S.sum[x.id]&&S.sum[x.id].maintenance)||[]){
       const open=m.status!=="done",rep=m.reportedAt||m.at||0,urgent=m.priority==="urgent";
-      const add=(kind,at,text,cls,ic)=>{if(at&&at>=since&&at<=now)out.push({key:`${kind}:${x.id}:${m.id}`,kind,at,site:x.id,id:m.id,title:m.title||"Maintenance job",text,cls,ic,ids:[m.reportedBy,m.doneBy]})};
+      const add=(kind,at,text,cls,ic)=>{if(at&&at>=since&&at<=now)out.push({key:`${kind}:${x.id}:${m.id}`,kind,at,site:x.id,id:m.id,title:m.title||"Maintenance job",text,cls,ic,urgent:open&&urgent,ids:[m.reportedBy,m.doneBy]})};
       if(open&&m.assignee===me){
         const e=(m.log||[]).find(l=>/^Assigned to /.test(l.what||""));
         if(!e||e.by!==me)add("assigned",e?e.at:rep,`Assigned to you${e?" by "+nameOf(e.by):""} · ${x.name}`,"acc","maintenance");

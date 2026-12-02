@@ -65,20 +65,28 @@ export default function createPlanner({
     if (!groups.length) return d.shifts.length
       ? el("p", { class: "note okline" }, svgi(ICON.check), " No problems found this week.")
       : el("p", { class: "note", text: "No shifts planned for this week." });
-    const n = (s) => groups.filter((g) => g.sev === s).length;
+    const checks = groups.filter(g => g.sev !== "info");
+    const notes = groups.filter(g => g.sev === "info");
     const settled = d.published && !d.changesSincePublish;
-    const det = el("details", { class: "glass probs", open: R.probsOpen ?? (!settled && wide.matches) },
-      el("summary", {}, el("span", { class: "pt", text: settled ? "This week's checks" : "Before you publish" }),
-        el("span", { class: "counts" }, n("error") ? el("span", { class: "cnt bad", text: `${n("error")} must fix` }) : null,
-          n("warn") ? el("span", { class: "cnt warn", text: `${n("warn")} to check` }) : null,
-          n("info") ? el("span", { class: "cnt info", text: plural(n("info"), "note") }) : null),
-        el("span", { class: "chev" }, svgi(ICON.chevR))),
-      el("div", { class: "pgroups", role: "list" }, ...groups.map((g) => el("div", { class: "prob " + (g.sev === "error" ? "bad" : g.sev === "warn" ? "warn" : "info"), role: "listitem" },
-        el("span", { class: "vh", text: (g.sev === "error" ? "Must fix" : g.sev === "warn" ? "Check" : "Note") + ": " }),
-        el("span", { class: "tx" }, g.text, g.sub ? el("span", { text: g.sub }) : null),
-        g.go ? btn(g.act, g.go, g.sev === "error" ? "btn sm" : "btn sm soft") : null))));
-    det.addEventListener("toggle", () => { R.probsOpen = det.open; });
-    return det;
+    const panel = (items, heading, isNotes, primary) => {
+      const count = severity => items.filter(g => g.sev === severity).length;
+      const state = isNotes ? "notesOpen" : "probsOpen";
+      const details = el("details", { class: "glass rota-checks" + (primary ? " probs" : ""), open: R[state] ?? (!isNotes && !settled && wide.matches) },
+        el("summary", {}, el("span", { class: "pt", text: heading }),
+          el("span", { class: "counts" }, count("error") ? el("span", { class: "cnt bad", text: `${count("error")} must fix` }) : null,
+            count("warn") ? el("span", { class: "cnt warn", text: `${count("warn")} to check` }) : null,
+            isNotes ? el("span", { class: "cnt info", text: plural(items.length, "note") }) : null),
+          el("span", { class: "chev" }, svgi(ICON.chevR))),
+        el("div", { class: "pgroups", role: "list" }, ...items.map((g) => el("div", { class: "prob " + (g.sev === "error" ? "bad" : g.sev === "warn" ? "warn" : "info"), role: "listitem" },
+          el("span", { class: "vh", text: (g.sev === "error" ? "Must fix" : g.sev === "warn" ? "Check" : "Note") + ": " }),
+          el("span", { class: "tx" }, g.text, g.sub ? el("span", { text: g.sub }) : null),
+          g.go ? btn(g.act, g.go, g.sev === "error" ? "btn sm" : "btn sm soft") : null))));
+      details.addEventListener("toggle", () => { if (details.isConnected) R[state] = details.open; });
+      return details;
+    };
+    const review = checks.length && panel(checks, settled ? "This week’s checks" : "Before you publish", false, true);
+    const advice = notes.length && panel(notes, "Planning advice", true, !review);
+    return review && advice ? el("div", { class: "week-checks" }, review, advice) : review || advice;
   }
 
   // Highlight one person's shifts in the planner (tap again, or tap the same person, to clear).
@@ -246,9 +254,14 @@ export default function createPlanner({
       return out;
     }
     for (const site of d.sites) {
-      const head = el("div", { class: "scardh" }, el("b", { text: site.name }),
-        !ro && site.inUse && site.open[i] ? el("span", { class: "scardr" }, coverBar(d, site, day), el("button", { type: "button", class: "linkbtn", onclick: () => go(`day/${site.id}/${day}`) }, "Day view")) : null);
       if (!site.inUse) continue;
+      const editable = !ro && site.open[i];
+      const head = el("div", { class: "scardh" },
+        el("div", { class: "scard-site" }, el("b", { text: site.name }), editable ? coverBar(d, site, day) : null),
+        editable ? el("div", { class: "scardr" },
+          el("button", { type: "button", class: "linkbtn", onclick: () => go(`day/${site.id}/${day}`) }, "Day view"),
+          el("button", { type: "button", class: "btn soft sm addshift", "data-w": "", "aria-label": `Add a shift at ${site.name} on ${longD(day)}`,
+            onclick: () => newShift(d, site.id, day) }, svgi(ICON.plus), "Add shift")) : null);
       if (!site.open[i]) {
         out.push(el("section", { class: "panel sitecard" }, head, el("p", { class: "note", text: site.closedWhy[i] ? `Closed: ${site.closedWhy[i]}` : "Closed" }),
           ...d.shifts.filter((s) => s.site === site.id && s.day === day).map((s) => shiftCard(d, s, { clash: true, ro }))));
@@ -256,8 +269,7 @@ export default function createPlanner({
       }
       const list = d.shifts.filter((s) => s.site === site.id && s.day === day).sort((a, b) => effS(a).localeCompare(effS(b)));
       out.push(el("section", { class: "panel sitecard" }, head,
-        list.length ? el("div", { class: "shlist" }, ...list.map((s) => shiftCard(d, s, { clash: clashes.has(s.id), ro }))) : el("p", { class: "note", text: "No shifts yet." }),
-        ro ? null : el("button", { type: "button", class: "btn ghost sm addshift", "data-w": "", onclick: () => newShift(d, site.id, day) }, svgi(ICON.plus), "Add shift")));
+        list.length ? el("div", { class: "shlist" }, ...list.map((s) => shiftCard(d, s, { clash: clashes.has(s.id), ro }))) : el("p", { class: "note", text: "No shifts yet." })));
     }
     const unused = d.sites.filter((x) => !x.inUse);
     if (unused.length && !ro) out.push(el("p", { class: "note", text: `${joinAnd(unused.map((x) => x.name))} ${unused.length === 1 ? "isn't" : "aren't"} set up in the diary yet, so ${unused.length === 1 ? "it can't" : "they can't"} have shifts.` }));
@@ -309,7 +321,7 @@ export default function createPlanner({
     const d = await loadWeek(R.week, true, isCurrent, loaded);
     if (!isCurrent()) return [];
     R.weekData = d;
-    if (R.focusWeek !== d.week) { R.focusPerson = null; R.probsOpen = undefined; R.focusWeek = d.week; }
+    if (R.focusWeek !== d.week) { R.focusPerson = null; R.probsOpen = R.notesOpen = undefined; R.focusWeek = d.week; }
     if (R.focusPerson && !personOf(d, R.focusPerson)) R.focusPerson = null;
     const total = r2(d.shifts.reduce((a, s) => a + s.hours, 0));
     const people = new Set(d.shifts.filter((s) => s.userId).map((s) => s.userId)).size;
@@ -549,7 +561,9 @@ export default function createPlanner({
       ? el("div", { class: "stack amendbox" }, label("On the day"), el("div", { class: "list glass" }, amendRow(d, s, { onSaved: () => { closeSheets(); render(); } })))
       : null;
     const title = isNew ? "New shift" : !s.userId ? "Open shift" : `${first(nameOf(d, s.userId))}'s shift`;
-    openSheet(title, el("div", { class: "sbody" }, onDay, f.box, who, msg, tools, foot), { left: cancelLink() });
+    openSheet(title, el("div", { class: "shift-editor" },
+      el("div", { class: "sbody shift-fields" }, onDay, f.box, who, tools),
+      el("div", { class: "shift-actions" }, msg, foot)), { left: cancelLink() });
     drawFoot();
     drawWho();
   }

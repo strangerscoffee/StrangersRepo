@@ -137,6 +137,67 @@
     gap: var(--diary-gap);
   }
 
+  .day-work {
+    display: grid;
+    align-items: start;
+    gap: var(--diary-gap);
+  }
+
+  #dayProgressCard {
+    min-width: 0;
+    border-radius: var(--workspace-radius-panel);
+    overflow: hidden;
+    background: var(--surface);
+  }
+
+  #dayProgressCard #daySteps {
+    border-radius: 0;
+  }
+
+  #dayTask > .scard {
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    background: var(--surface);
+  }
+
+  #dayTask > .scard > button.sec {
+    border-radius: 0;
+    min-height: 60px;
+  }
+
+  #dayProgressCard #signFab:not([hidden]) {
+    display: flex;
+    width: fit-content;
+    max-width: calc(100% - 24px);
+    align-items: center;
+    gap: 8px;
+    min-height: 44px;
+    margin: 0 12px 12px;
+    padding-inline: 12px 18px;
+  }
+
+  #signFab .avatar {
+    width: 26px;
+    height: 26px;
+    background: transparent;
+    color: inherit;
+    font-size: .8125rem;
+  }
+
+  [data-panel="day"] .cards2 > .scard:only-child {
+    grid-column: 1 / -1;
+  }
+
+  @media (min-width: 1024px) {
+    .day-work:has(#dayAlerts:not(:empty)) {
+      grid-template-columns: minmax(0, 1.65fr) minmax(16rem, 1fr);
+    }
+    .day-work #dayAlerts {
+      grid-column: 2;
+    }
+  }
+
   #daySteps, #weekDays {
     padding: clamp(10px, 2vw, 16px);
   }

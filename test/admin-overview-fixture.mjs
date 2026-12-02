@@ -21,7 +21,18 @@ export async function seedOverview(srv, cookie, { history = 0 } = {}) {
   statements.push("INSERT INTO rota_sites(site,opens_at,closes_at)VALUES('cafe','00:00','23:59'),('asg','00:00','00:00') ON CONFLICT(site)DO UPDATE SET opens_at=excluded.opens_at,closes_at=excluded.closes_at");
   const owner=srv.sql("SELECT id FROM users WHERE role='admin' LIMIT 1")[0].id;
   for(const [id,kind,status,from]of [['overview-annual','annual','requested',next],['overview-legacy','legacy','requested',next],['overview-approved','annual','approved',next],['overview-sick','sick','approved',next]])statements.push(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,status,created_at,kind)VALUES(${quoted(id)},${quoted(owner)},${quoted(from)},${quoted(from)},${quoted(status)},${now},${quoted(kind)})`);
-  const invoice={dueDate:'2020-01-01',invoiceDate:today,billTo:{name:'Overview test customer'},paymentTerms:{label:'Net 30'},totals:{grossPence:124000}};
+  const totals = {netPence:124000, vatPence:0, grossPence:124000};
+  const invoice = {
+    orderId:'overview-invoiced', customerId:'overview-customer', orderReference:'OV-1',
+    dueDate:'2020-01-01', invoiceDate:'2019-12-02', supplyDate:'2019-12-02',
+    billTo:{name:'Overview test customer', address:'1 Test Street', postcode:'NR1 1AA', vatNumber:''},
+    seller:{legalName:'Fixture Coffee Ltd', address:'2 Test Street', vatNumber:'', companyNumber:'', email:'', phone:''},
+    deliveryLocation:null, priceBasis:'exclusive', paymentTerms:{id:'net-30', label:'Net 30', note:''},
+    paymentInstructions:'', orderVersion:1, settingsVersion:1, totals,
+    lines:[{kind:'coffee', description:'House blend', quantity:40, unitPricePence:3100,
+      rateId:'zero', rateLabel:'Zero rate', vatBasisPoints:0, ...totals}],
+    vatBreakdown:[{rateId:'zero', label:'Zero rate', basisPoints:0, ...totals}],
+  };
   statements.push(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)VALUES('OV-1','overview-invoiced','overview-customer','overview-invoice',${quoted(JSON.stringify(invoice))},${now},'test-admin')`);
   srv.sql(statements.join(';'));
   return {today,week,next,owner};

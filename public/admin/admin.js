@@ -267,10 +267,15 @@
     const view = section === "royal-mail" && (wholesaleRoute?.view || wholesale?.currentShippingView());
     return "#wholesale/" + section + (view && view !== "queue" ? "/" + view : "");
   }
+  function peoplePaneOffsets() {
+    if (!splitPeople.matches || S.page !== "people") return;
+    return new Map([...document.querySelectorAll("#main [data-people-pane]")]
+      .map(pane => [pane.dataset.peoplePane, pane.scrollTop]));
+  }
   function saveRoute() {
     if (!history.state?.adminEntry) return;
     routeSnapshots.set(history.state.adminEntry, {
-      wholesale: wholesale?.workspaceState(), open: S.open, filter: S.filter, q: S.q,
+      wholesale: wholesale?.workspaceState(), open: S.open, filter: S.filter, q: S.q, peoplePanes: peoplePaneOffsets(),
       feed: S.feed, fq: S.fq, from: S.activityFrom, to: S.activityTo, scroll: window.scrollY, consumerSection: consumer?.currentSection(),
     });
     if (routeSnapshots.size > 60) routeSnapshots.delete(routeSnapshots.keys().next().value);
@@ -301,7 +306,7 @@
     }
     const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", workspace: saved?.wholesale } : undefined;
     closeSheet();
-    await show(page, { fromHistory: true, wholesaleRoute, scroll: saved?.scroll, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined });
+    await show(page, { fromHistory: true, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined });
   }
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
@@ -400,10 +405,17 @@
       const view = nextTool && consumer ? consumer.toolView(nextTool) : await VIEWS[nextPage](read);
       if (!current()) return;
       const openDetails = keepScroll ? [...main.querySelectorAll("details[open][data-preserve-open]")].map(el => el.dataset.preserveOpen) : [];
+      // Only restore the same result set and person. A different profile starts at its heading.
+      const peoplePanes = keepScroll ? peoplePaneOffsets() : options.peoplePanes;
       put(main, view);
       for (const id of openDetails) {
         const details = main.querySelector(`details[data-preserve-open="${CSS.escape(id)}"]`);
         if (details) details.open = true;
+      }
+      if (peoplePanes && splitPeople.matches) {
+        for (const pane of main.querySelectorAll("[data-people-pane]")) {
+          pane.scrollTop = peoplePanes.get(pane.dataset.peoplePane) || 0;
+        }
       }
       if (nextTool && consumer) {
         const mounted = await consumer.mountTool(nextTool, seoProduct);
@@ -559,7 +571,7 @@
         <div class="seg admin-filters" role="group" aria-label="Show" data-sc-slider="admin-people-filter">${filters.map(([k, t]) => html`<button type="button" aria-pressed="${S.filter === k}" data-filter="${k}">${t}</button>`)}</div>
       </div>
       <div class="people-workspace ${selected ? "has-profile" : ""}">
-        <section class="group glass people-directory">${workspacePanelHead("Team directory", "", plural(list.length, "person", "people"))}${list.length ? list.map(personRow) : html`<div class="empty">${svg("search")}<span>No one matches.</span></div>`}</section>
+        <section class="group glass people-directory" data-people-pane="directory:${S.filter}:${q}" aria-label="Team directory">${workspacePanelHead("Team directory", "", plural(list.length, "person", "people"))}${list.length ? list.map(personRow) : html`<div class="empty">${svg("search")}<span>No one matches.</span></div>`}</section>
         ${selected ? personDetail(selected, d.topics) : html`<aside class="glass team-panel people-start"><div class="empty">${svg("people")}<div><strong>Staff profile</strong><p>Select someone to see their account, rota and training.</p></div></div></aside>`}
       </div>`;
   };
@@ -583,7 +595,7 @@
     const done = p.training.topics.length;
     const self = p.id === S.me.id;
     return html`
-      <div class="person-workspace"><button class="btn soft person-back" type="button" data-act="person-back">${svg("chev")}Back to people</button><section class="detail glass person-summary"><header class="person-workspace-head"><span class="av" aria-hidden="true">${ini(p.name)}</span><div class="person-identity"><h2>${p.name}</h2><p>${worksAt(r)}</p></div><div class="person-badges">${rolePill(p.role)}${p.active ? p.locked ? html`<span class="pill bad">Locked</span>` : html`<span class="pill ok">Active</span>` : html`<span class="pill">Switched off</span>`}</div></header>
+      <div class="person-workspace" data-people-pane="profile:${p.id}" role="region" aria-labelledby="personName"><button class="btn soft person-back" type="button" data-act="person-back">${svg("chev")}Back to people</button><section class="detail glass person-summary"><header class="person-workspace-head"><span class="av" aria-hidden="true">${ini(p.name)}</span><div class="person-identity"><h2 id="personName">${p.name}</h2><p>${worksAt(r)}</p></div><div class="person-badges">${rolePill(p.role)}${p.active ? p.locked ? html`<span class="pill bad">Locked</span>` : html`<span class="pill ok">Active</span>` : html`<span class="pill">Switched off</span>`}</div></header>
         <div class="dbar" role="group" aria-label="Account actions for ${p.name}">
           <button class="btn sm soft" type="button" data-act="edit" data-id="${p.id}">${svg("pen")}Edit account</button>
           <button class="btn sm soft" type="button" data-act="order-access" data-id="${p.id}">${svg("coffee")}Wholesale orders access</button>
@@ -1012,11 +1024,16 @@
     return { section: "orders", options };
   }
   async function act(name, id, el) {
+    if (name === "overview-approvals") {
+      $("#ov-reviews")?.scrollIntoView({ block: "start" });
+      $("#ov-review-title")?.focus({ preventScroll: true });
+      return;
+    }
     if (name === "overview-site") { overviewUI?.site(id); return; }
     const shortcut = overviewShortcut(name, id);
     if (shortcut) {
       saveRoute();
-      await show("wholesale", { wholesaleRoute: shortcut, focusContent: shortcut.requestedOnly });
+      await show("wholesale", { wholesaleRoute: shortcut, focusContent: true });
       return;
     }
     if (name.startsWith("sick-")) { await sickness?.act(name, id); return; }
@@ -1054,7 +1071,7 @@
       saveRoute();
       const section = name === "wh-pending" ? "customers" : id;
       wholesaleExpanded = true;
-      await show("wholesale", { wholesaleRoute: { section, options: { pending: name === "wh-pending" } } });
+      await show("wholesale", { wholesaleRoute: { section, options: { pending: name === "wh-pending" } }, focusContent: S.page === "overview" });
       if (fromPicker && S.page === "wholesale" && wholesale?.currentSection() === section && document.activeElement === document.body) {
         (desktopNav.matches ? $(`#sideNav [data-act="wh-tab"][data-id="${CSS.escape(section)}"]`) : $("#wSection"))?.focus({ preventScroll: true });
       }
@@ -1276,10 +1293,11 @@
     }
   });
   let routeTimer;
-  window.addEventListener("scroll", () => {
+  window.addEventListener("scroll", event => {
+    if (event.target !== document && !event.target?.matches?.("[data-people-pane]")) return;
     clearTimeout(routeTimer);
     routeTimer = setTimeout(() => { if (S.me && routeHash() === location.hash) saveRoute(); }, 100);
-  }, { passive: true });
+  }, { passive: true, capture: true });
   const navigationControls = '#tabBar [data-go],#sideNav [data-go],#sideNav [data-act^="wh-"],#wSection,#wSectionsHost [data-act="wh-pending"]';
   let focusedNavigation = null;
   document.addEventListener("focusin", (event) => { focusedNavigation = event.target.closest(navigationControls); });

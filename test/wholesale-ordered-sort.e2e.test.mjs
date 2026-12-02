@@ -98,6 +98,7 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     // Newest orders first is the default (the owner's request, 1 Dec 2026).
     assert.equal(await p.inputValue("#orderSort"), "ordered");
     await p.waitForFunction((first) => document.querySelector("#orderList [data-order-id]")?.dataset.orderId === first, ids[2]);
+    await p.getByRole("button", { name: "Order tools", exact: true }).click();
     await p.selectOption("#orderSort", "ordered");
     await p.waitForFunction((first) => document.querySelector("#orderList [data-order-id]")?.dataset.orderId === first, ids[2]);
     assert.deepEqual(await list(), [ids[2], ids[1], ids[0]], "newest first, statuses mixed");
@@ -108,6 +109,8 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     assert.deepEqual(await list(), [ids[0], ids[1], ids[2]], "oldest first");
     await p.reload(); await p.locator(`[data-order-id="${ids[0]}"]`).first().waitFor();
     assert.equal(await p.inputValue("#orderSort"), "ordered-asc", "remembered on the device");
+    assert.equal(await p.locator("#activeQueueScope").innerText(), "Oldest orders first");
+    await p.getByRole("button", { name: "Order tools, 1 active setting" }).click();
     const box = await p.locator("#orderSort").boundingBox();
     assert.ok(box.x >= 0 && box.x + box.width <= viewport.width + 1, "the sort fits on screen");
     await p.selectOption("#orderSort", "usual");
