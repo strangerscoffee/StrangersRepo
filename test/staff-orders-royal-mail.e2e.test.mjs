@@ -748,7 +748,7 @@ for (const [description,device] of [["phone order",phone],["desktop inspector",d
     const queue = page.getByRole("region",{name:"Dispatch queue"});
     await queue.waitFor();
     await page.waitForFunction(() => document.querySelector('[data-queue-stage="work"]')?.getAttribute("aria-pressed")==="true");
-    assert.match(page.url(), /wholesale\/royal-mail/);
+    assert.equal(new URL(page.url()).hash, "#wholesale/orders/postal");
     assert.deepEqual(writes,[]);
   });
 }
