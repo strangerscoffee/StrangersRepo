@@ -107,7 +107,10 @@ async function browserAccount(page, role) {
 
 async function enroll(page, role, password, name) {
   const account = await browserAccount(page, role);
-  await account.getByText("Passkeys", { exact: true }).click();
+  if (role === "admin") {
+    await account.getByRole("button", {name:"Account & sign-in"}).click();
+    await page.getByRole("link", {name:/^Passkeys/}).click();
+  } else await account.getByText("Passkeys", { exact: true }).click();
   await page.waitForURL((url) => url.hash === "#passkeys");
   await page.locator("#passkeyName").fill(name);
   await page.locator("#passkeyPassword").fill(password);

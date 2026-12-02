@@ -436,7 +436,8 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
           royalMailConfig = null; royalMailIssue = error.message; royalMailNeedsReload = true;
         }
       }
-      return royalMailSettings();
+      return html`${royalMailSettings()}${ui.card("Connection checks", ui.row("Carrier setup checks",
+        "Check the connection and review saved evidence.", ui.action("Setup checks", "wh-royal-mail-view", "checks")))}`;
     }
     if (topic === "carrier-checks") {
       if (!await loadFeature("wh-checks") || !setupChecks) return unavailable("Carrier setup checks");
