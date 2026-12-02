@@ -15,7 +15,7 @@ for(const [device,viewport] of [['phone',{width:393,height:852}],['iPad',{width:
  test(`Admin recovers one lost core and stylesheet request on ${device} ${colorScheme}`,async()=>{
   const ctx=await context(viewport,colorScheme),page=await ctx.newPage(),errors=[],reports=[],counts=new Map();page.on('pageerror',e=>errors.push(e.message));
   await page.route('**/*',async route=>{const u=new URL(route.request().url());if(u.pathname==='/api/errors'){reports.push(route.request().postDataJSON());await route.fulfill({json:{code:'synthetic'}});return;}if(u.pathname==='/shared/core.js'||u.pathname==='/shared/focus.js'||u.pathname.endsWith('.css')){const n=counts.get(u.pathname)||0;counts.set(u.pathname,n+1);if(!n){await route.abort('failed');return;}}await route.continue();});
-  try{await page.goto(srv.base+'/admin#wholesale');await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();assert.equal(await page.locator('#sc-error').count(),0);assert.deepEqual(errors,[]);assert.deepEqual(reports,[]);assert.equal(counts.get('/shared/core.js'),2);assert.equal(counts.get('/shared/focus.js'),2);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);if(process.env.SHOT_DIR){await mkdir(process.env.SHOT_DIR,{recursive:true});await page.screenshot({path:process.env.SHOT_DIR+`/admin-recovered-${device}-${colorScheme}.png`,fullPage:true});}}
+  try{await page.goto(srv.base+'/admin#wholesale');await page.getByRole('heading',{name:'Orders & dispatch',exact:true}).waitFor();assert.equal(await page.locator('#sc-error').count(),0);assert.deepEqual(errors,[]);assert.deepEqual(reports,[]);assert.equal(counts.get('/shared/core.js'),2);assert.equal(counts.get('/shared/focus.js'),2);assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);if(process.env.SHOT_DIR){await mkdir(process.env.SHOT_DIR,{recursive:true});await page.screenshot({path:process.env.SHOT_DIR+`/admin-recovered-${device}-${colorScheme}.png`,fullPage:true});}}
   catch(error){console.error('Asset recovery diagnostic',JSON.stringify({url:page.url(),text:(await page.locator('body').innerText()).slice(0,1600),errors,reports,counts:[...counts]}));throw error;}
   finally{await ctx.close();}
  });
@@ -45,7 +45,7 @@ test('a remembered Admin page after session loss loads its code and returns to s
 test('a stylesheet that fails twice stays visible as one real error while core startup completes',async()=>{
  const ctx=await context(),page=await ctx.newPage(),reports=[],errors=[];let attempts=0;page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/theme.css*',async route=>{attempts++;await route.abort('failed');});await page.route('**/api/errors',async route=>{reports.push(route.request().postDataJSON());await route.fulfill({json:{code:'synthetic'}});});
- try{await page.goto(srv.base+'/admin#wholesale');await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();await page.locator('#sc-error').waitFor();assert.equal(attempts,2);assert.deepEqual(errors,[]);assert.equal(reports.length,1);assert.equal(reports[0].message,"Couldn't load /theme.css");}
+ try{await page.goto(srv.base+'/admin#wholesale');await page.getByRole('heading',{name:'Orders & dispatch',exact:true}).waitFor();await page.locator('#sc-error').waitFor();assert.equal(attempts,2);assert.deepEqual(errors,[]);assert.equal(reports.length,1);assert.equal(reports[0].message,"Couldn't load /theme.css");}
  finally{await ctx.close();}
 });
 
@@ -70,7 +70,7 @@ test('Overview loads its own assets and switching sections loads the requested w
   assert.equal(await page.evaluate(() => typeof WholesaleAdmin), 'undefined');
   assert.equal(paths.some(path => path.startsWith('/api/admin/wholesale')), false, 'pressing warms files without opening the order queue');
   await page.mouse.up();
-  await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Orders & dispatch',exact:true}).waitFor();
   assert.ok(paths.some(path=>path.endsWith('/admin/wholesale.js')));
   for(const feature of ['consumer','royal-mail-labels','wholesale-invoices','wholesale-boxes','dispatch-queue','wholesale-shipping']){
    assert.equal(paths.some(path => path.endsWith('/'+feature+'.js') || path.endsWith('/'+feature+'.css')), false, feature+' is deferred on the Orders route');
@@ -80,9 +80,9 @@ test('Overview loads its own assets and switching sections loads the requested w
   await nav.getByRole('button',{name:'Overview',exact:true}).click();
   await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();
   await nav.getByRole('button',{name:'Wholesale',exact:true}).click();
-  await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Orders & dispatch',exact:true}).waitFor();
   assert.equal(paths.filter(path=>path.endsWith('/admin/wholesale.js')).length,loaded,'a return visit reuses the loaded section');
-  await nav.getByRole('button', { name: 'Royal Mail', exact: true }).click();
+  await page.getByRole('button', { name: 'Postal stages', exact: true }).click();
   await page.locator('#wDispatchQueue .dq').waitFor();
   for (const extension of ['.js', '.css']) assert.ok(paths.some(path => path.endsWith('/shared/dispatch-queue'+extension)));
   assert.equal(paths.some(path => /\/(?:wholesale-boxes|wholesale-shipping)\.(?:js|css)$/.test(path)), false, 'the queue loads the shipping sheet only when a parcel is opened');
@@ -100,7 +100,7 @@ test('Orders opens before Invoicing downloads, and a missing invoice dependency 
  await page.route('**/api/errors',async route=>{reports.push(route.request().postDataJSON());await route.fulfill({json:{code:'synthetic'}});});
  try{
   await page.goto(srv.base+'/admin#wholesale/orders');
-  await page.getByRole('heading',{name:'Wholesale orders',exact:true}).waitFor();
+  await page.getByRole('heading',{name:'Orders & dispatch',exact:true}).waitFor();
   const downloads = Promise.all(['wholesale-invoice-workflows.js','wholesale-invoice-workspace.js'].map(file=>
    page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/admin/'+file))
   ));

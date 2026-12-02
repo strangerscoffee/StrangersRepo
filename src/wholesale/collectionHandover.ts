@@ -58,15 +58,20 @@ function unchangedLabels(evidence: string) {
 const currentRequest = `(SELECT revision FROM wholesale_royal_mail_box_plans WHERE order_id=h.order_id) IS h.plan_revision
   AND ${unchangedLabels("h.booking_evidence")}`;
 
-export async function countStaffHandovers(env: Env): Promise<number> {
-  const count = await env.DB.prepare(`SELECT count(*) AS pending FROM wholesale_collection_handovers h
+const pendingHandovers = `FROM wholesale_collection_handovers h
     JOIN wholesale_preview o ON o.kind='order' AND o.id=h.order_id AND o.version=h.order_version
     WHERE json_extract(o.data,'$.status')='Ready' AND json_extract(o.data,'$.deletedAt') IS NULL
     AND json_extract(o.data,'$.preview')=0 AND coalesce(json_extract(o.data,'$.skipped'),0)=0
     AND coalesce(json_extract(o.data,'$.customerId'),'')<>''
     AND lower(trim(json_extract(o.data,'$.delivery'))) IN ('delivery','courier')
-    AND ${currentRequest}`).first<number>("pending");
-  return count ?? 0;
+    AND ${currentRequest}`;
+
+export async function countStaffHandovers(env: Env): Promise<number> {
+  return await env.DB.prepare(`SELECT count(*) AS pending ${pendingHandovers}`).first<number>("pending") ?? 0;
+}
+
+export async function handoversForReview(env: Env) {
+  return (await env.DB.prepare(`SELECT o.id,o.version ${pendingHandovers}`).all<{id:string;version:number}>()).results;
 }
 
 function eligibleOrder(order: Order | null): order is Order {

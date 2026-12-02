@@ -77,15 +77,14 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   const weight = (grams) => `${new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(grams / 1000)} kg`;
   const shortId = (id) => id.slice(0, 20);
   const date = (ms) => new Date(ms).toLocaleString("en-GB", { timeZone: "Europe/London", year: "numeric", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
-  let tab = "orders", status = wideOrders.matches ? "open" : "all", approval = "all", query = "", data = null, timer, sequence = 0, emailDraft = null, emailHealthToken = 0;
+  let tab = "orders", status = "open", approval = "all", query = "", data = null, timer, sequence = 0, emailDraft = null, emailHealthToken = 0;
   let packingSheetRow = null, packingSheetBack = null;
   let orderQueue = "", previewOrder = "", packingOrder = "", hideOrderPreview = false;
   // Orders list newest first by default (the owner's request, 23 Nov 2026), on every screen; the column headings change
   // it. The Dispatched list keeps newest dispatched first unless a heading is tapped (sortChosen).
-  let dispatchScope = "all", orderSort = "ordered", sortChosen = false, packingSession = 0;
+  let dispatchScope = "all", deliveryMethod = "all", orderSort = "ordered", sortChosen = false, packingSession = 0;
   wideOrders.addEventListener("change", () => {
     if (!$("#wOrdersTitle")) return;
-    if (!wideOrders.matches && status === "open") status = "all";
     orderPages = 1;
     reload();
   });
@@ -99,23 +98,25 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   const shippingViews = { queue: "Dispatch queue", attention: "Delivery issues", labels: "Labels", settings: "Shipping settings", checks: "Setup checks" };
   const validShippingView = view => view === "tracking" || view === "collection" || Object.hasOwn(shippingViews, view);
   const sectionGroups = [
-    ["Order management", [["orders", "Orders", "doc"], ["customers", "Customers", "people"], ["tabs", "Tabs", "db"], ["royal-mail", "Royal Mail", "tune"], ["bike-courier", "Bike courier", "bag"]]],
+    ["Order management", [["orders", "Orders & dispatch", "doc"], ["customers", "Customers", "people"], ["tabs", "Tabs", "db"], ["royal-mail", "Royal Mail", "tune"], ["bike-courier", "Bike courier", "bag"]]],
     ["Catalogue and reporting", [["catalogue", "Coffee catalogue", "coffee"], ["custom", "Custom coffees", "pen"], ["invoices", "Invoicing", "doc"], ["insights", "Insights", "pulse"]]],
   ];
   const sections = sectionGroups.flatMap(([, group]) => group);
+  const sectionMenu = sectionGroups.map(([title,group]) => [title,group.filter(([id]) => id !== "royal-mail")]);
+  const menuSection = () => tab === "royal-mail" ? "orders" : tab;
   const pendingReviews = () => data?.stats?.pendingAccounts ?? data?.accounts?.filter((row) => row.approvalStatus === "pending").length ?? 0;
   function navigation({ active = true } = {}) {
     const pending = pendingReviews();
-    return html`${sections.map(([id, label]) => html`<span class="nav-wholesale-item"><button class="nav nav-wholesale-child" type="button" data-act="wh-tab" data-id="${id}" aria-current="${active && tab === id ? "page" : "false"}">${label}</button>${id === "customers" && pending > 0 ? html`<button class="nav-wholesale-review" type="button" data-act="wh-pending" aria-label="${pending} ${pending === 1 ? "account awaits" : "accounts await"} review">${pending}</button>` : ""}</span>`)}`;
+    return html`${sectionMenu.flatMap(([,group])=>group).map(([id, label]) => html`<span class="nav-wholesale-item"><button class="nav nav-wholesale-child" type="button" data-act="wh-tab" data-id="${id}" aria-current="${active && menuSection() === id ? "page" : "false"}">${label}</button>${id === "customers" && pending > 0 ? html`<button class="nav-wholesale-review" type="button" data-act="wh-pending" aria-label="${pending} ${pending === 1 ? "account awaits" : "accounts await"} review">${pending}</button>` : ""}</span>`)}`;
   }
   function openNavigation(opener, onSelect) {
     openSheet(html`<div class="w-section-list">
       <div class="w-section-handle" aria-hidden="true"></div>
       <div class="w-section-head"><h2 id="sheetTitle">Wholesale sections</h2><button class="w-section-close" type="button" data-sheet="close" aria-label="Close sections">${svg("x")}</button></div>
-      ${sectionGroups.map(([title, group]) => html`<section class="w-section-group" aria-label="${title}">
+      ${sectionMenu.map(([title, group]) => html`<section class="w-section-group" aria-label="${title}">
         <h3 class="side-label">${title}</h3>
         <div class="group">
-          ${group.map(([id, label, icon]) => html`<button class="item" type="button" data-sheet="${id}" aria-current="${tab === id ? "page" : "false"}">${svg(icon)}<span>${label}</span>${tab === id ? svg("ok") : ""}</button>`)}
+          ${group.map(([id, label, icon]) => html`<button class="item" type="button" data-sheet="${id}" aria-current="${menuSection() === id ? "page" : "false"}">${svg(icon)}<span>${label}</span>${menuSection() === id ? svg("ok") : ""}</button>`)}
         </div>
       </section>`)}
     </div>`, (id) => {
@@ -207,7 +208,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const key = JSON.stringify([desktop, tab, pending]);
     if (host.dataset.navigation === key) return;
     host.dataset.navigation = key; host.hidden = desktop;
-    const current = sections.find(([id]) => id === tab)?.[1];
+    const current = sections.find(([id]) => id === menuSection())?.[1];
     put(host, desktop ? html`` : html`
       <div class="w-section-picker">
         <button id="wSection" class="glass" type="button" data-act="wh-sections" aria-haspopup="dialog" aria-controls="sheet">
@@ -217,12 +218,12 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       </div>`);
   }
   function workspaceState() {
-    return { tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, orderSort, sortChosen, shippingView, collectionRequestedOnly, labels: labelsLibrary?.state ?? labelsState, dispatchStage: dispatchQueue?.stage ?? dispatchStage, invoices: invoiceUI?.state(), insights: insightsUI?.state() };
+    return { tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, deliveryMethod, orderSort, sortChosen, shippingView, collectionRequestedOnly, labels: labelsLibrary?.state ?? labelsState, dispatchStage: dispatchQueue?.stage ?? dispatchStage, invoices: invoiceUI?.state(), insights: insightsUI?.state() };
   }
   function restoreWorkspace(saved) {
     if (!saved || !sections.some(([id]) => id === saved.tab)) return;
     clearTimeout(timer);
-    ({ tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, orderSort, sortChosen = false } = saved);
+    ({ tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, deliveryMethod = "all", orderSort, sortChosen = false } = saved);
     releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = saved.labels || null; shippingView = validShippingView(saved.shippingView) ? saved.shippingView : saved.shippingSettingsOpen ? "settings" : "queue"; dispatchStage = saved.dispatchStage || "all";
     collectionRequestedOnly = shippingView === "collection" && saved.collectionRequestedOnly === true;
     invoiceUI?.restore(saved.invoices); insightsUI?.restore(saved.insights);
@@ -231,7 +232,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   function selectSection(id, { pending = false, queue = "", resetStatus = false } = {}) {
     if (!sections.some(([value]) => value === id)) return false;
     if (tab !== id) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; shippingView = "queue"; dispatchStage = "all"; collectionRequestedOnly = false; }
-    clearTimeout(timer); pendingInvoiceQueue = ""; pendingRoastPlan = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = "all"; invoiceUI?.resetList(); approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
+    clearTimeout(timer); pendingInvoiceQueue = ""; pendingRoastPlan = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = deliveryMethod = "all"; invoiceUI?.resetList(); approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
     orderQueue = id === "orders" && ["prepare", "ready", "due-prepare", "due-ready"].includes(queue) ? queue : "";
     if (orderQueue || resetStatus) status = "all";
     onNavigationChange(); return true;
@@ -244,6 +245,8 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   const accountFor = (id) => data.accounts.find((row) => row.customerId === id);
   const pill = (value) => html`<span class="pill ${["New", "Pending review", "Out of stock", "Needs customers"].includes(value) ? "warn" : ["Ready", "Active", "In stock"].includes(value) ? "ok" : ["Cancelled", "On hold", "Declined"].includes(value) ? "bad" : ""}">${value}</span>`;
   function orderPill(row) {
+    const step = preparation.dispatchStep(row);
+    if (step) return html`<span class="pill fulfil-state" data-stage="${step.stage}">${step.stageLabel}</span>`;
     const label = row.status === "Dispatched" && preparation.royalMailDeliveredLabel(row.deliveryProgress);
     return label ? html`<span class="pill ${label === "Delivered" ? "ok" : "w-partial-delivery"}">${label}</span>` : pill(row.status);
   }
@@ -292,17 +295,18 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const result = html`<span class="w-result-count">${count}</span>`;
     return html`<section class="w-list-panel glass ${orders ? "w-orders-panel" : id === "wCustomersTitle" ? "w-customer-directory" : "w-catalogue-directory"}" aria-labelledby="${id}"><header class="w-list-header">
       ${orders ? html`<div class="w-queue-heading">${heading}${result}</div>` : heading}
-      <div class="w-header-actions">${orders ? "" : result}${actions}</div></header><div class="w-panel-tools">${tools}${query.trim() || (tab === "orders" && (!["all","open"].includes(status) || orderQueue || dispatchScope !== "all")) || (tab === "customers" && approval !== "all") ? html`<div class="w-active-filters"><span>Filtered results${orderQueue ? ` · Customer orders: ${orderQueue.endsWith("prepare") ? "to prepare" + (orderQueue.startsWith("due-") ? " today" : "") : "ready to dispatch" + (orderQueue.startsWith("due-") ? " today" : "")}` : ""}${query.trim() ? ` · “${query.trim()}”` : ""}</span><button class="btn sm soft" type="button" data-act="wh-clear">Clear filters</button></div>` : ""}</div><div class="group w-record-list">${contents}</div>${footer}</section>`;
+      <div class="w-header-actions">${orders ? "" : result}${actions}</div></header><div class="w-panel-tools">${tools}${query.trim() || (tab === "orders" && (!["all","open"].includes(status) || orderQueue || dispatchScope !== "all" || deliveryMethod !== "all")) || (tab === "customers" && approval !== "all") ? html`<div class="w-active-filters"><span>Filtered results${orderQueue ? ` · Customer orders: ${orderQueue.endsWith("prepare") ? "to prepare" + (orderQueue.startsWith("due-") ? " today" : "") : "ready to dispatch" + (orderQueue.startsWith("due-") ? " today" : "")}` : ""}${query.trim() ? ` · “${query.trim()}”` : ""}</span><button class="btn sm soft" type="button" data-act="wh-clear">Clear filters</button></div>` : ""}</div><div class="group w-record-list">${contents}</div>${footer}</section>`;
   }
   const merge = (first, next) => [...new Map([...first, ...next].map((row) => [row.id, row])).values()];
   const packingRow = id => data?.orders?.find(order => order.id === id) || (data?.packingSelection?.id === id ? data.packingSelection : packingSheetRow?.id === id ? packingSheetRow : null);
 
   function orderQuery() {
-    const params = new URLSearchParams({ workspace: "1" });
+    const params = new URLSearchParams({ workspace: "1", fulfilment: "1" });
     if (orderQueue) params.set("queue", orderQueue);
     if (query.trim()) params.set("q", query.trim());
     if (status !== "all") params.set("status", status);
     if (dispatchScope !== "all") params.set("dispatch", dispatchScope);
+    if (deliveryMethod !== "all") params.set("method", deliveryMethod);
     if (sortChosen) params.set("sort", orderSort);
     return params;
   }
@@ -456,6 +460,27 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const accounting = await read(endpoint + "quickbooks/status?environment=sandbox");
     return ui.card("QuickBooks Online", ui.row("Accounting connection", accounting.activeEnvironment === "production" ? "Live environment" : "Sandbox environment", ui.action("Manage QuickBooks", "wh-invoice-quickbooks")));
   }
+  function selectWorkStage(key) {
+    if (!preparation?.workStages.some(([stage])=>stage===key)) return false;
+    clearTimeout(timer);
+    orderQueue = ["prepare","ready"].includes(key) ? key : "";
+    status = orderQueue ? "all" : key;
+    orderPages = 1;
+    previewOrder = packingOrder = "";
+    return true;
+  }
+  const currentWorkStage = () => tab === "orders" && (orderQueue.replace(/^due-/,"") || status);
+  function workNavigation(section) {
+    const selected = currentWorkStage();
+    return html`<section class="fulfil-workspace" aria-label="Fulfilment workspace">
+      <button type="button" class="fulfil-handover" data-act="wh-royal-mail-view" data-id="collection" aria-pressed="${section === "royal-mail" && shippingView === "collection"}">
+        <span class="fulfil-van" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 6h11v10H3zM14 10h4l3 3v3h-3"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></svg></span>
+        <span class="fulfil-strip-copy"><strong>Daily handover</strong><span>Review staff handovers and confirm collection by Royal Mail.</span></span><span class="fulfil-strip-link">View handover</span>
+      </button>
+      <div class="fulfil-controls"><div class="fulfil-stages" role="group" aria-label="Work stage">${preparation.workStages.map(([key,label])=>html`<button type="button" data-act="wh-queue" data-id="${key}" aria-pressed="${key===selected}">${label}</button>`)}</div>
+      ${section==="orders"?html`<div class="fulfil-tools"><button type="button" data-act="wh-royal-mail-view" data-id="queue">Postal stages</button><button type="button" data-act="wh-royal-mail-view" data-id="labels">Labels</button></div>`:""}</div>
+    </section>`;
+  }
   function workspace(section, content) {
     // The privacy preference can change while the section's data loads.
     const sensitive = section === "insights" || section === "invoices";
@@ -474,14 +499,13 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       custom: "Manage coffees reserved for selected wholesale customers.",
       insights: "Review wholesale sales and plan upcoming roasts.",
     };
-    const heading = section === "orders" ? "Wholesale orders" : sections.find(([id]) => id === section)[1];
-    const action = sensitive ? privacyToggle() : section === "orders" ? html`<button class="btn soft w-royal-mail-link" type="button" data-act="wh-tab" data-id="royal-mail">Royal Mail</button>`
-      : undefined;
-    const activeShippingTab = shippingView === "collection" ? "queue" : shippingView;
-    const shippingNav = section === "royal-mail" ? html`<nav class="w-rm-nav" aria-label="Royal Mail workspace" data-sc-slider="admin-royal-mail-view">${Object.entries(shippingViews).map(([id, label]) => html`<button type="button" data-act="wh-royal-mail-view" data-id="${id}" aria-current="${activeShippingTab === id ? "page" : "false"}">${label}</button>`)}</nav>` : "";
-    return html`<div class="w-workspace w-operations${section === "invoices" ? " w-invoicing" : ""}">${head(heading, captions[section], action)}
+    const operational = section === "orders" || section === "royal-mail";
+    const heading = operational ? "Orders & dispatch" : sections.find(([id]) => id === section)[1];
+    const action = sensitive ? privacyToggle() : undefined;
+    const shippingNav = section === "royal-mail" ? html`<nav class="w-rm-nav" aria-label="Royal Mail workspace" data-sc-slider="admin-royal-mail-view">${Object.entries(shippingViews).map(([id, label]) => html`<button type="button" data-act="wh-royal-mail-view" data-id="${id}" aria-current="${shippingView === id ? "page" : "false"}">${label}</button>`)}</nav>` : "";
+    return html`<div class="w-workspace w-operations${section === "invoices" ? " w-invoicing" : ""}">${head(heading, operational ? "Pack orders, prepare deliveries and confirm handovers." : captions[section], action)}
       <div id="wSectionsHost" class="w-sections-host" hidden></div>
-      <div class="w-content${sensitive ? " w-sensitive" : ""}">${shippingNav}${content}</div></div>`;
+      ${operational && preparation ? workNavigation(section) : ""}${shippingNav}<div class="w-content${sensitive ? " w-sensitive" : ""}">${content}</div></div>`;
   }
 
   function releaseDispatchQueue() {
@@ -648,12 +672,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const handover = shippingView === "collection";
     const panel = handover ? window.SCCollectionHandover ? html`<div id="wCollectionHandover"></div>` : unavailable("Daily collection") :
       window.SCDispatchQueue ? html`<div id="wDispatchQueue"></div>` : unavailable("Dispatch queue");
-    return html`<div class="w-dispatch-modes">
-      <div class="seg" role="group" id="wDispatchModes" aria-label="Dispatch mode" data-sc-slider="admin-dispatch-mode">
-        <button type="button" data-act="wh-royal-mail-view" data-id="queue" aria-pressed="${String(!handover)}">Single order</button>
-        <button type="button" data-act="wh-royal-mail-view" data-id="collection" aria-pressed="${String(handover)}">Daily collection</button>
-      </div>
-    </div>${panel}`;
+    return panel;
   }
   function royalMailSettings() {
     return html`<section id="wRoyalMailSettings" class="w-rm-settings" aria-label="Royal Mail setup" aria-busy="${String(royalMailBusy)}">${royalMailSettingsContent()}</section>`;
@@ -790,24 +809,22 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     (panel.querySelector(".w-more button") || panel.querySelector(`[data-act="wh-order"][data-id="${CSS.escape(next.orders[0]?.id || "")}"]`))?.focus({ preventScroll: true });
   }
   function orders() {
-    const rows = data.orders, filtered = !!query.trim() || status !== "all" || !!orderQueue || dispatchScope !== "all";
+    const rows = data.orders, filtered = !!query.trim() || status !== "all" || !!orderQueue || dispatchScope !== "all" || deliveryMethod !== "all";
     if (!packingRow(previewOrder)) { previewOrder = rows[0]?.id || ""; packingOrder = ""; }
     const canPrintShown = rows.length > 0 && rows.length <= 200;
     const counts = data.stats?.statusCounts;
     const allCount = counts ? Object.values(counts).reduce((sum, n) => sum + n, 0) : data.count;
     const hasNew = counts ? (counts.New || 0) > 0 : true;
     const hasPreparation = counts ? (counts.New || 0) + (counts.Preparing || 0) > 0 : true;
-    const fulfillmentQueues = [["prepare", "To pack", data.stats?.toPrepare || 0], ["ready", "Ready to dispatch", data.stats?.ready || 0]];
-    const queues = wideOrders.matches ? [["open", "Open orders", data.stats?.openOrders || 0], ...fulfillmentQueues] :
-      [...fulfillmentQueues, ["", "All orders", allCount]];
-    const queueControls = html`<div class="w-queue-controls" role="group" aria-label="Order queues">${queues.map(([value, label, count]) => html`<button class="btn sm soft" type="button" data-act="wh-queue" data-id="${value}" aria-pressed="${value === "open" ? status === "open" : orderQueue === value && status === "all"}">${label}${dispatchScope === "all" ? html` <span class="w-status-count">${count}</span>` : ""}</button>`)}${data.standingIssues?.length ? html`<button class="btn sm soft" type="button" data-act="wh-review-queue">Needs review</button>` : ""}</div>`;
+    const queueControls = data.standingIssues?.length ? html`<button class="btn sm soft" type="button" data-act="wh-review-queue">Needs review</button>` : "";
     const countStatus = value => value === "all" ? allCount : value === "open" ? data.stats?.openOrders : counts?.[value];
-    const statusChoices = ["all", ...(wideOrders.matches ? ["open"] : []), ...data.statuses];
+    const statusChoices = ["all", "open", ...data.statuses];
     const statusLabel = value => value === "all" ? "Any status" : value === "open" ? "Open orders" : value;
     const dispatch = html`<label class="w-dispatch-scope"><span>Dispatch date</span><select id="wDispatchScope" aria-label="Dispatch date">${[["all","All dates"],["today","Today"],["upcoming","Upcoming"]].map(([id,label]) => html`<option value="${id}" ${dispatchScope === id ? raw("selected") : ""}>${label}</option>`)}</select></label>`;
-    const tools = html`${queueControls}${data.standingIssues?.length ? html`<div class="w-order-feedback" id="wStandingIssues" role="status"><b>${data.standingIssues[0].count} standing ${data.standingIssues[0].count === 1 ? "delivery needs" : "deliveries need"} review</b><p>The next delivery is paused. Check the business account, saved delivery location and available coffee, size and grind before retrying.</p><div class="toolbar">${data.standingIssues.slice(0, 5).map(issue => html`<button class="btn sm soft" type="button" data-act="wh-standing-review" data-id="${issue.id}">Review ${issue.business || "standing order"}</button>`)}</div></div>` : ""}<div class="w-order-toolbar"><div class="toolbar">${search("Search wholesale orders", "Search orders")}${dispatch}</div>
+    const method = html`<label class="w-dispatch-scope"><span>Delivery method</span><select id="wDeliveryMethod" aria-label="Delivery method">${preparation.deliveryMethods.map(([value,label])=>html`<option value="${value}" ${value===deliveryMethod?raw("selected"):""}>${label}</option>`)}</select></label>`;
+    const tools = html`${queueControls}${data.standingIssues?.length ? html`<div class="w-order-feedback" id="wStandingIssues" role="status"><b>${data.standingIssues[0].count} standing ${data.standingIssues[0].count === 1 ? "delivery needs" : "deliveries need"} review</b><p>The next delivery is paused. Check the business account, saved delivery location and available coffee, size and grind before retrying.</p><div class="toolbar">${data.standingIssues.slice(0, 5).map(issue => html`<button class="btn sm soft" type="button" data-act="wh-standing-review" data-id="${issue.id}">Review ${issue.business || "standing order"}</button>`)}</div></div>` : ""}<div class="w-order-toolbar"><div class="toolbar">${search("Search wholesale orders", "Search customer, order or location")}${dispatch}${method}</div>
       <div class="segwrap w-filters"><div class="seg" role="group" aria-label="Order status">${statusChoices.map(value => html`<button type="button" data-act="wh-status" data-id="${value}" aria-pressed="${!orderQueue && status === value}">${statusLabel(value)}${dispatchScope === "all" && countStatus(value) > 0 ? html`<span class="w-status-count">${countStatus(value)}</span>` : ""}</button>`)}</div></div>
-      <select class="w-status-select" id="wOrderStatus" aria-label="Order status">${orderQueue ? html`<option value="" selected disabled>Filter by status</option>` : ""}${statusChoices.map(value => html`<option value="${value}" ${!orderQueue && status === value ? raw("selected") : ""}>${statusLabel(value)}</option>`)}</select>
+      <select class="w-status-select" id="wOrderStatus" aria-label="Order status">${orderQueue || ["history","attention"].includes(status) ? html`<option value="" selected disabled>Filter by status</option>` : ""}${statusChoices.map(value => html`<option value="${value}" ${!orderQueue && status === value ? raw("selected") : ""}>${statusLabel(value)}</option>`)}</select>
       ${picking ? html`<div class="w-print-bar w-picking" role="region" aria-label="Choose orders"><span class="w-picked-count" aria-live="polite">${picked.size ? `${picked.size} selected` : "Tap orders to select them"}</span><button class="btn sm soft" type="button" data-act="wh-pick-all">Select all shown</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && picked.size ? "" : raw("disabled")}>Bag totals</button><button class="btn sm" type="button" data-act="wh-print-picked" ${printUI && picked.size ? "" : raw("disabled")}>${svg("doc")}Print selected</button><button class="btn sm soft" type="button" data-act="wh-pick-done">Done</button><div class="w-batch" id="wBatch" role="group" aria-label="Change the selected orders">${batchControls()}</div></div>`
         : html`<div class="w-print-bar">${!printUI ? "" : hasNew || rows.length ? html`<details class="w-print-menu"><summary class="btn sm ${rows.length ? "" : "soft"}">${svg("doc")}Print<span aria-hidden="true">⌄</span></summary><div class="w-print-options"><button class="btn sm soft" type="button" data-act="wh-print-shown" ${canPrintShown ? "" : raw("disabled")}>${rows.length > 200 ? "Print up to 200 selected orders" : "Print shown orders"}</button><button class="btn sm soft" type="button" data-act="wh-print-new" ${hasNew ? "" : raw("disabled")}>Print new orders</button><button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select to print</button></div></details>` : html`<button class="btn sm" type="button" disabled>${svg("doc")}Print<span aria-hidden="true">⌄</span></button>`}<button class="btn sm soft" type="button" data-act="wh-pick-start" ${rows.length ? "" : raw("disabled")}>Select</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && hasPreparation ? "" : raw("disabled")}>Bag totals</button></div>`}</div>`;
     const list = listing("wOrdersTitle", "Order queue", resultCount(rows.length, data.count, "order"), wideOrders.matches ? html`` : tools,
@@ -963,9 +980,15 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       action => { if (action === "back") back(); });
     mountPacking($("#wPackSheet"));
   }
-  const orderActionLabel = (row) => canShipRoyalMail(row)
+  function orderWorkAction(row) {
+    const step = preparation.dispatchStep(row);
+    // Keep the per-order delivery options accessible while Admin can resolve setup or billing in Attention.
+    if (status !== "attention" && ["settings","account"].includes(step?.action)) return null;
+    return step;
+  }
+  const orderActionLabel = (row) => orderWorkAction(row)?.actionLabel || (canShipRoyalMail(row)
     ? ({New:"Open packing list", Preparing:"Continue packing", Ready:"Open delivery"}[row.status] || "View delivery")
-    : "Mark " + nextStatus(row)?.toLowerCase();
+    : "Mark " + nextStatus(row)?.toLowerCase());
   function orderRow(row) {
     const next = nextStatus(row), busy = quickBusy.has(row.id), problem = orderErrors.get(row.id);
     const chosen = picked.has(row.id);
@@ -1195,6 +1218,15 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     if (quickBusy.has(id) || orderErrors.has(id)) return;
     const row = packingRow(id), next = row && (backTo || nextStatus(row));
     if (!next) return;
+    const step = !backTo && orderWorkAction(row);
+    if (step?.action === "settings") return onShippingViewChange("settings");
+    if (step?.action === "handover") return onShippingViewChange("collection");
+    if (step?.action === "account" && row.customerId) {
+      const session = packingSession, route = location.hash;
+      const current = () => isActive() && session === packingSession && location.hash === route && packingRow(id)?.version === row.version;
+      if (await useInvoices() && current()) await invoiceUI.openBillingAccount(row.customerId, async () => {closeSheet();await reload();focusOrderList(id);}, current);
+      return;
+    }
     if (bikeOrder(row) && next === "Ready" && (!backTo || !row.bikeParcel)) {
       editOrder(id, {status: "Ready", requirePacked: fromChecklist && !backTo}, row);
       requestAnimationFrame(() => $("#wBikeBoxes")?.focus());
@@ -2323,7 +2355,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     refreshCollection,
     openNavigation,
     selectSection,
-    currentSection: () => tab,
+    currentSection: () => tab, currentWorkStage, selectWorkStage,
     selectShippingView,
     currentShippingView: () => shippingView,
     workspaceState, restoreWorkspace,
@@ -2340,7 +2372,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       if (name.startsWith("wh-ins-")) { await insightsUI?.act(name, id); return; }
       if (name.startsWith("wh-tabs-")) { await tabsUI?.act(name, id); return; }
       if (name === "wh-standing-review") { if (!preparation || !packing) return; selectSection("orders"); query = id; status = "all"; orderQueue = ""; await reload(); editOrder(id); return; }
-      if (name === "wh-queue") { clearTimeout(timer); orderQueue = ["prepare", "ready"].includes(id) ? id : ""; status = id === "open" ? "open" : "all"; orderPages = 1; previewOrder = packingOrder = ""; await reload(); return; }
+      if (name === "wh-method" && preparation.deliveryMethods.some(([key])=>key===id)) { deliveryMethod=id; orderPages=1; await reload(); $("#wDeliveryMethod")?.focus({preventScroll:true}); return; }
       if (name === "wh-review-queue") { $("#wStandingIssues")?.scrollIntoView({ block: "center" }); $("#wStandingIssues button")?.focus({ preventScroll: true }); return; }
       if (name === "wh-privacy") { setFiguresHidden(!figuresHidden()); return; }
       if (name === "wh-full-queue") { hideOrderPreview = !hideOrderPreview; drawOrderPreview(!hideOrderPreview); return; }
@@ -2395,7 +2427,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       if ((name === "wh-status" || name === "wh-status-select") && ["all", "open", ...data.statuses].includes(id)) { clearTimeout(timer); orderQueue = ""; packingOrder = ""; status = id; orderPages = 1; await reload(); if (name === "wh-status-select") $("#wOrderStatus")?.focus({ preventScroll:true }); }
       if (name === "wh-approval" && ["all", "pending"].includes(id)) { clearTimeout(timer); approval = id; customerPages = 1; await reload(); }
       if (name === "wh-pending") { selectSection("customers", { pending: true }); await reload(); }
-      if (name === "wh-clear") { clearTimeout(timer); query = ""; orderQueue = ""; status = approval = dispatchScope = "all"; orderPages = customerPages = 1; await reload(); $("#wq")?.focus({ preventScroll: true }); }
+      if (name === "wh-clear") { clearTimeout(timer); query = ""; orderQueue = ""; status = approval = dispatchScope = deliveryMethod = "all"; orderPages = customerPages = 1; await reload(); $("#wq")?.focus({ preventScroll: true }); }
       if (name === "wh-more" && id === tab && data.nextCursor && !loadingMore) {
         loadingMore = true;
         const button = $(".w-more button");

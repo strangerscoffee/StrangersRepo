@@ -7,7 +7,7 @@ import { startAutoInvoice } from "./autoInvoice";
 import type {User} from "./auth";
 import {ApiError,type Env,invalid,json,readJson} from "./http";
 import {customerOrdersUrl,handleOrderCollection,ordersToPrint,takeOrderFor,TAKEN_SOURCES,tellCustomerStandingChange,updateOrderStatus,updatePackingLine} from "./wholesale";
-import {dispatchFilter,orderSort,packingTotals} from "./wholesalePacking";
+import {deliveryMethodFilter,dispatchFilter,orderSort,packingTotals} from "./wholesalePacking";
 import {wholesaleCustomer} from "./wholesaleAccounts";
 import {catalogue,packsOf} from "./wholesaleCatalogue";
 import {catalogueFor} from "./wholesaleWhiteLabel";
@@ -17,7 +17,7 @@ import {audit} from "./audit";
 import {clearTab,listTabs,setOnTab} from "./wholesaleTabs";
 import {amendLines,skipRun} from "./wholesaleStanding";
 import {requireStaffOrders} from "./staffOrdersAccess";
-import {dispatchQueue} from "./wholesale/dispatchQueue";
+import {dispatchQueue,attentionWorkSteps,matchAttention,visibleWorkSteps} from "./wholesale/dispatchQueue";
 import {handleCollectionHandovers} from "./wholesale/collectionHandover";
 import {orderTrackingNumbers} from "./wholesale/orderTracking";
 import {wholesaleDeliveryProgress} from "./wholesale/customerParcels";
@@ -227,26 +227,33 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   if(route!=="orders")throw new ApiError(404,"not_found","Not available on the staff orders dashboard.");
   const query=new URL(req.url).searchParams,q=(query.get('q')||'').trim(),status=query.get('status')||'open';
   if(q.length>120)throw invalid("Search can be up to 120 characters.");
-  if(!['open','all','prepare','New','Preparing','Ready','Dispatched','Cancelled'].includes(status))throw invalid("Choose a listed order status.");
+  if(!['open','all','prepare','attention','history','New','Preparing','Ready','Dispatched','Cancelled'].includes(status))throw invalid("Choose a listed order status.");
   const queue = query.get('view') === 'queue';
   const detail = queue ? query.get('detail') : null;
   if (detail && detail !== 'first' && !/^WS-[A-F0-9]{32}$/.test(detail)) throw invalid("Choose an order for the packing desk.");
   const where = [REAL_ORDER], values: (number | string)[] = [];
-  const statuses = status === 'open' ? ['New', 'Preparing', 'Ready'] : status === 'prepare' ? ['New', 'Preparing'] : status === 'all' ? [] : [status];
+  const statuses = status === 'open' ? ['New', 'Preparing', 'Ready'] : status === 'prepare' ? ['New', 'Preparing'] : status === 'all' ? [] : status === 'history' ? ['Dispatched','Cancelled'] : status === 'attention' ? ['Ready'] : [status];
   const statusFilter = ' IN (' + statuses.map(() => '?').join(',') + ')';
   if (statuses.length) {
     where.push("json_extract(data,'$.status')" + statusFilter);
     values.push(...statuses);
   }
-  if(q){const pattern='%'+q.replace(/[\\%_]/g,'\\$&')+'%';where.push("(id LIKE ? ESCAPE '\\' OR json_extract(data,'$.business') LIKE ? ESCAPE '\\' OR json_extract(data,'$.reference') LIKE ? ESCAPE '\\')");values.push(pattern,pattern,pattern)}
+  if(q){const pattern='%'+q.replace(/[\\%_]/g,'\\$&')+'%';where.push("(id LIKE ? ESCAPE '\\' OR json_extract(data,'$.business') LIKE ? ESCAPE '\\' OR json_extract(data,'$.locationSnapshot.name') LIKE ? ESCAPE '\\' OR json_extract(data,'$.reference') LIKE ? ESCAPE '\\')");values.push(pattern,pattern,pattern,pattern)}
+  const method = deliveryMethodFilter(query);
+  const attention = status === 'attention' ? await attentionWorkSteps(env,'staff') : undefined;
+  if (attention) {
+    const match = matchAttention(attention);
+    where.push(match.sql);
+    values.push(match.value);
+  }
   const scope=dispatchFilter(query);
-  const base=where.join(' AND ')+scope.sql;
+  const base=where.join(' AND ')+scope.sql+method;
   values.push(...scope.args);
   // Dispatched orders are always newest dispatched first, on every screen.
   if(status==='Dispatched'&&!(query.get('sort')||'').startsWith('ordered'))query.set('sort','dispatched');
   const sort=orderSort(query);
   // The default open queues are already counted by the reporting triggers, across all cursor pages.
-  const count = queue && !q && !scope.sql && statuses.length && statuses.every(value => ['New', 'Preparing', 'Ready'].includes(value))
+  const count = queue && !q && !scope.sql && !method && !attention && statuses.length && statuses.every(value => ['New', 'Preparing', 'Ready'].includes(value))
     ? env.DB.prepare('SELECT COALESCE(SUM(orders),0) AS n FROM reporting_order_totals WHERE status' + statusFilter).bind(...statuses)
     : env.DB.prepare(`SELECT COUNT(*) AS n FROM wholesale_preview WHERE ${base}`).bind(...values);
   const [rows, total] = await Promise.all([
@@ -257,17 +264,19 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   ]);
   const records = rows.results.slice(0, 100).map(row => ({ ...row, order: JSON.parse(row.payload) }));
   const selected = detail && records.length ? records.find(row => row.id === detail) || records[0] : null;
-  const [flags, full, progress] = await Promise.all([
+  const [flags, full, progress, steps] = await Promise.all([
     paymentFlags(env, records.map(row => row.order.customerId).filter(id => typeof id === 'string' && id)),
     selected ? readStaffOrder(env, selected.id) : null,
     wholesaleDeliveryProgress(env, records.map(({ id, version, order }) => ({ id, version, status: order.status }))),
+    attention ?? (queue && query.get('fulfilment')==='1' ? visibleWorkSteps(env,'staff',records.map(({id,version,order})=>({id,version,status:order.status,delivery:order.delivery}))) : null),
   ]);
   const orders = records.map(({ id, version, order }) => {
     const account = flags.get(order.customerId);
     const deliveryProgress = progress.get(id);
     if (!queue) return staffView({ ...order, id, version }, account, deliveryProgress);
     const { customerId, onTab, hasCustomerNote, ...summary } = order;
-    return { id, version, ...summary,
+    const step = steps?.get(id);
+    return { id, version, ...summary, ...(step?.version===version ? {dispatchStep:step} : {}),
       deliveryProgress, onTab: !!onTab, hasCustomerNote: !!hasCustomerNote, account: account || { overdue: false, review: false } };
   });
   await requireStaffOrders(env, user);

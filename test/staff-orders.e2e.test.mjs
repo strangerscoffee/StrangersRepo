@@ -227,7 +227,7 @@ for(const viewport of [{width:320,height:650},{width:1512,height:900}]){
    await page.locator('body[data-page="leave"] #page[aria-busy=false]').waitFor();
    await workspace(page,'Wholesale').click();await current('Wholesale');
    await page.locator('#tabsView').waitFor();
-   await page.getByRole('button',{name:'Orders',exact:true}).click();
+   await page.getByRole('button',{name:'Orders & dispatch',exact:true}).click();
    assert.equal(await page.locator('#orderDispatchScope').inputValue(),'upcoming');
    await page.goto(srv.base+'/orders#customers');
    await page.locator('#customersView').waitFor();

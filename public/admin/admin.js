@@ -271,6 +271,7 @@
     if (section === "drafts") return { section, segmentId: /^[a-z0-9-]{1,80}$/.test(view || "") ? view : undefined };
     return { section: ["segments", "drafts", "messages", "activity", "followups", "health", "settings"].includes(section) ? section : "today" };
   }
+  const workPaths = new Map([["all","open"],["packing","prepare"],["dispatch","ready"],["attention","attention"],["history","history"]]);
   function routeHash(wholesaleRoute, crm) {
     if (S.page === "settings") return "#settings" + (settingsTopic ? "/" + settingsTopic : "");
     if (S.page === "crm") {
@@ -282,6 +283,13 @@
     if (S.page !== "wholesale") return "#" + S.page;
     const section = wholesaleRoute?.section || wholesale?.currentSection() || "orders";
     const view = section === "royal-mail" && (wholesaleRoute?.view || wholesale?.currentShippingView());
+    if (section === "royal-mail" && (!view || view === "queue" || view === "collection")) return "#wholesale/orders/" + (view === "collection" ? "handover" : "postal");
+    if (section === "orders") {
+      if (workPaths.has(wholesaleRoute?.view)) return "#wholesale/orders/" + wholesaleRoute.view;
+      const prefix = "#wholesale/orders/";
+      const path = location.hash.startsWith(prefix) && location.hash.slice(prefix.length);
+      if (!wholesaleRoute && workPaths.has(path) && workPaths.get(path) === wholesale?.currentWorkStage()) return location.hash;
+    }
     return "#wholesale/" + section + (view && view !== "queue" ? "/" + view : "");
   }
   function peoplePaneOffsets() {
@@ -303,6 +311,7 @@
     if (page === "crm" && section === "settings") return {page:"settings", section:"crm"};
     if (page === "consumer" && section === "collection") return {page:"settings", section:"collection"};
     if (page === "wholesale") {
+      if (section === "orders" && (view === "postal" || view === "handover")) return {page,section:"royal-mail",view:view==="handover"?"collection":"queue"};
       if (section === "bike-courier") return {page:"settings", section:"bike-courier"};
       if (section === "royal-mail" && (view === "settings" || view === "checks")) return {page:"settings", section:view === "checks" ? "carrier-checks" : "royal-mail"};
     }
@@ -337,7 +346,9 @@
   }
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
-    if (!route.workspace || route.section !== wholesale.currentSection()) wholesale.selectSection(route.section, route.options);
+    const workStage = route.section === "orders" && workPaths.get(route.view);
+    if (route.section !== wholesale.currentSection() || !route.workspace && !workStage) wholesale.selectSection(route.section, route.options);
+    if (workStage && !route.workspace) wholesale.selectWorkStage(workStage);
     if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view, { requestedOnly: route.requestedOnly });
     if (route.invoiceQueue) wholesale.openInvoiceQueue(route.invoiceQueue);
     if (route.roastPlan) wholesale.openRoastPlan?.();
@@ -426,8 +437,9 @@
       if (initial && nextPage === "wholesale") {
         const section = wholesaleRoute.section;
         if (section === "orders") {
-          const params = new URLSearchParams({ workspace: "1" });
-          if (wideWholesaleOrders.matches) params.set("status", "open");
+          const params = new URLSearchParams({ workspace: "1", fulfilment: "1" });
+          const stage = workPaths.get(wholesaleRoute.view) || "open";
+          if (["prepare","ready"].includes(stage)) params.set("queue",stage); else params.set("status",stage);
           warm(orderListPath(params));
         } else if (Object.hasOwn(initialWholesaleReads, section)) {
           for (const path of initialWholesaleReads[section]) warm(path);
@@ -1200,13 +1212,21 @@
       return;
     }
     if (name === "wh-sections") { wholesale?.openNavigation(el, (id) => act("wh-tab", id, el)); return; }
+    if (name === "wh-queue") {
+      const path = [...workPaths].find(([,key])=>key===id)?.[0];
+      if (!path) return;
+      saveRoute();
+      await show("wholesale",{wholesaleRoute:{section:"orders",view:path}});
+      $(`[data-act="wh-queue"][data-id="${id}"]`)?.focus({preventScroll:true});
+      return;
+    }
     if (name === "wh-royal-mail-view") {
       saveRoute();
-      if (S.page === "settings" || wholesale?.selectShippingView(id)) {
+      if (S.page === "settings" || wholesale?.currentSection() !== "royal-mail" || wholesale?.selectShippingView(id)) {
         await show("wholesale", {wholesaleRoute:{section:"royal-mail", view:id}});
         let activeControl = '#main [data-act="wh-royal-mail-view"][aria-current="page"]';
         if (id === "tracking") activeControl = "#wTrackingBack";
-        else if (el?.closest("#wDispatchModes")) activeControl = '#wDispatchModes [aria-pressed="true"]';
+        else if (id === "collection") activeControl = ".fulfil-handover";
         $(activeControl)?.focus({ preventScroll: true });
       }
       return;
@@ -1445,6 +1465,7 @@
       return;
     }
     if (event.target.id === "wOrderStatus") act("wh-status-select", event.target.value, event.target);
+    if (event.target.id === "wDeliveryMethod") act("wh-method", event.target.value, event.target);
     if (event.target.id === "wDispatchScope") act("wh-dispatch-scope", event.target.value, event.target);
     if (["activityFrom", "activityTo"].includes(event.target.id)) {
       const from = $("#activityFrom")?.value, to = $("#activityTo")?.value;

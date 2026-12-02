@@ -1,3 +1,5 @@
+import { isPostalDelivery } from "../../public/wholesale/shipping.js";
+import { handoversForReview } from "./collectionHandover";
 import "../../public/shared/wholesale-preparation.js";
 import { type Env, invalid, json } from "../http";
 import { loadRoyalMailConnections, readRoyalMailPolicy } from "../royalMailAppSettings";
@@ -9,7 +11,7 @@ import { bookingConnection } from "../royalMailRecovery";
 import { ambiguousRoyalMailBooking, royalMailCustodyJoin, royalMailDeliveredFields, type RoyalMailDeliveryEvidence } from "../royalMailScanState";
 import { joinRoyalMailDispatchCustody, parcelScanStage, dispatchIssue, publicTrackingEnabled } from "./royalMailDispatchView";
 import { currentRoyalMailConsignment } from "../royalMailShipmentOrder";
-import { DISPATCH_QUEUE_BATCH } from "./dispatchQueueCandidates";
+import { DISPATCH_QUEUE_BATCH, READY_DISPATCH_BATCH, READY_ORDER_SELECTION } from "./dispatchQueueCandidates";
 import { labelEligibilityClock, labelEligibilityQuery } from "./staffLabelEligibility";
 
 const labels = {
@@ -66,9 +68,9 @@ function parcelEvidence(alias: "s" | "box", publicEnabled: boolean) {
 
 // Only active deliveries are read. One D1 statement gathers all local shipment and finance
 // evidence for each slice. Whole orders, recipients and invoice metadata never leave the Worker.
-function candidates(env: Env, after: string, clock: (string | number)[], publicEnabled: boolean) {
+function candidates(env: Env, batch: string, args: (string | number)[], clock: (string | number)[], publicEnabled: boolean) {
   return env.DB.prepare(`
-    WITH batch AS MATERIALIZED (${DISPATCH_QUEUE_BATCH}),
+    WITH batch AS MATERIALIZED (${batch}),
     ${publicEnabled ? `public_checks AS MATERIALIZED (
       SELECT s.order_id shipment_id,p.last_result,CASE WHEN (p.status IN ('delivered','exception') OR p.returned_at IS NOT NULL OR s.carrier_event_at IS NOT NULL) AND ${currentRoyalMailConsignment}
         THEN ${royalMailDeliveredFields("s","p",true)} END entry
@@ -115,7 +117,7 @@ function candidates(env: Env, after: string, clock: (string | number)[], publicE
     FROM batch b LEFT JOIN eligibility e ON e.order_id=b.id
     LEFT JOIN wholesale_royal_mail_shipments s ON s.order_id=b.id
     LEFT JOIN wholesale_royal_mail_box_plans p ON p.order_id=b.id
-    ORDER BY b.sort_day,b.id`).bind(after, readSize, ...clock).all<Candidate>();
+    ORDER BY b.sort_day,b.id`).bind(...args, ...clock).all<Candidate>();
 }
 
 type Destination = Parameters<typeof shippingFingerprint>[0] & PackingOrder;
@@ -231,15 +233,66 @@ async function nextAction(
   return { stage: "weigh", action: "shipping", actionLabel: "Review parcel", reason: row.state === "failed" ? "The last booking failed. Review the parcel before trying again." : "Confirm the sealed parcel weight and destination." };
 }
 
+async function bookingContext(env: Env): Promise<Booking> {
+  const policy = await readRoyalMailPolicy(env);
+  const connections = await loadRoyalMailConnections(env, policy);
+  const account = connections.booking.key ? await bookingConnection(connections.booking.key) : null;
+  return { account, publicEnabled: !!account && publicTrackingEnabled(env), now: Date.now(), configured: connections.bookingConfigured, enabled: policy.enabled === 1, hasKey: !!connections.booking.key };
+}
+
+type VisibleOrder = { id: string; version: number; delivery: string; status: string };
+type WorkStep = { version: number; stage: Stage; stageLabel: string; action: Action | "handover"; actionLabel: string; reason: string };
+export type WorkSteps = Map<string, WorkStep>;
+
+export function matchAttention(steps: WorkSteps) {
+  return {
+    sql: "(id,version) IN (SELECT key,value FROM json_each(?))",
+    value: JSON.stringify(Object.fromEntries([...steps].map(([id,step]) => [id,step.version]))),
+  };
+}
+
+async function workSteps(env: Env, role: Role, visible?: VisibleOrder[]): Promise<WorkSteps> {
+  const result: WorkSteps = new Map();
+  const versions = visible && new Map(visible.filter(o => o.status === "Ready" && isPostalDelivery(o.delivery)).map(o => [o.id,o.version]));
+  if (versions && !versions.size) return result;
+  const booking = await bookingContext(env), clock = labelEligibilityClock();
+  let after = "";
+  for (;;) {
+    const page = versions
+      ? await candidates(env, READY_ORDER_SELECTION, [JSON.stringify([...versions.keys()])], clock, booking.publicEnabled)
+      : await candidates(env, READY_DISPATCH_BATCH, [after,readSize], clock, booking.publicEnabled);
+    for (const row of page.results) {
+      if ((versions && versions.get(row.id) !== row.version) || (row.retired_test && !row.box_stages) || row.consignment_stage === "archived") continue;
+      const next = await nextAction(row, JSON.parse(row.destination), role, booking);
+      if (versions || next.stage === "checking" || next.stage === "attention") {
+        result.set(row.id, {version:row.version,stage:next.stage,stageLabel:labels[next.stage],action:next.action,actionLabel:next.actionLabel,reason:next.reason});
+      }
+    }
+    if (versions || page.results.length < readSize) break;
+    const last = page.results[page.results.length-1];
+    after = last.sort_day + ":" + last.id;
+  }
+  return result;
+}
+
+// Reads are projected through the same carrier decision as the booking workspace. No carrier request is made.
+export function visibleWorkSteps(env: Env, role: Role, orders: VisibleOrder[]) {
+  return workSteps(env,role,orders);
+}
+export async function attentionWorkSteps(env: Env, role: Role): Promise<WorkSteps> {
+  const [steps, reports] = await Promise.all([workSteps(env,role),role === "admin" ? handoversForReview(env) : []]);
+  for (const {id,version} of reports) {
+    if (!steps.has(id)) steps.set(id,{version,stage:"attention",stageLabel:"Handover recorded",action:"handover",actionLabel:"Review handover",reason:"Staff recorded a physical collection for admin review."});
+  }
+  return steps;
+}
+
 export async function dispatchQueue(req: Request, env: Env, role: Role) {
   if (req.method !== "GET") {
     return json({ code: "method_not_allowed", message: "Use GET to read the dispatch queue." }, 405, { Allow: "GET" });
   }
   const { stage, limit, after } = readParams(new URL(req.url));
-  const policy = await readRoyalMailPolicy(env);
-  const connections = await loadRoyalMailConnections(env, policy);
-  const account = connections.booking.key ? await bookingConnection(connections.booking.key) : null;
-  const booking = { account, publicEnabled: !!account && publicTrackingEnabled(env), now: Date.now(), configured: connections.bookingConfigured, enabled: policy.enabled === 1, hasKey: !!connections.booking.key };
+  const booking = await bookingContext(env);
   const clock = labelEligibilityClock();
   const counts: Record<Stage, number> = { pack: 0, weigh: 0, print: 0, tracking: 0, attention: 0, checking: 0 };
   const orders = [];
@@ -249,7 +302,7 @@ export async function dispatchQueue(req: Request, env: Env, role: Role) {
   // Counts apply to the entire live queue, including stages filtered out on this page.
   // Hold only one bounded slice and the requested visible page in memory.
   for (;;) {
-    const { results } = await candidates(env, sliceEnd, clock, booking.publicEnabled);
+    const { results } = await candidates(env, DISPATCH_QUEUE_BATCH, [sliceEnd, readSize], clock, booking.publicEnabled);
     for (const row of results) {
       if (row.retired_test && !row.box_stages || row.consignment_stage === "archived") continue;
       const order: Destination = JSON.parse(row.destination);

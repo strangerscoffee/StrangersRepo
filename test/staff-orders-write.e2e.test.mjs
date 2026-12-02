@@ -290,7 +290,7 @@ test("wide Staff and Admin desks share packing and only dispatch after confirmat
   const admin=await browserPage(ADMIN,"/admin#wholesale/orders","light");
   try{
     const {page}=admin;
-    await page.getByRole("button",{name:/^To pack/}).click();
+    await page.getByRole("group",{name:"Work stage"}).getByRole("button",{name:"Packing",exact:true}).click();
     await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).click();
     const preview=page.getByRole("region",{name:"Order preview"});
     if(process.env.SHOT_DIR)await page.screenshot({path:`${process.env.SHOT_DIR}/admin-order-queue-desktop.png`,animations:"disabled"});

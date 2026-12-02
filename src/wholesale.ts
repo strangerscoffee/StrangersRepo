@@ -35,7 +35,7 @@ import { handleReconciliation } from "./invoicing/reconciliation";
 import { handleQuickBooksMatches } from "./invoicing/quickbooksMatches";
 import { handleRoyalMailSetupChecks } from "./royalMailSetupChecks";
 import { handleRoyalMailSettings } from "./royalMailAppSettings";
-import { dispatchQueue } from "./wholesale/dispatchQueue";
+import { dispatchQueue, visibleWorkSteps, attentionWorkSteps } from "./wholesale/dispatchQueue";
 import { handleCollectionHandovers, type CollectionDispatch } from "./wholesale/collectionHandover";
 import { customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } from "./wholesale/customerParcels";
 import { bikeCourierEvent, drainBikeCourier, listBikeCourierNotifications } from "./wholesale/bikeCourierOutbox";
@@ -685,14 +685,20 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   if ((route === "orders" || route === "customers") && req.method === "GET") {
     const query = new URL(req.url).searchParams;
     if (route === "orders") {
+      const attention = query.get("status") === "attention" ? await attentionWorkSteps(env, "admin") : undefined;
       const [page, workspace] = await Promise.all([
-        adminWholesalePage<Order>(env, "order", query),
+        adminWholesalePage<Order>(env, "order", query, attention),
         query.get("workspace") === "1" ? Promise.all([adminWholesaleStats(env), adminStandingIssues(env)]) : null,
       ]);
-      const [orders, references] = await Promise.all([
+      const [orders, references, steps] = await Promise.all([
         adminOrderViews(env, page.records), workspace ? adminOrderReferences(env, page.records) : null,
+        attention ?? (workspace && query.get("fulfilment") === "1" ? visibleWorkSteps(env, "admin", page.records) : null),
       ]);
-      const result = { orders, nextCursor: page.nextCursor, count: page.count };
+      const projected = steps ? orders.map(row => {
+        const step = steps.get(row.id);
+        return step?.version === row.version ? {...row, dispatchStep:step} : row;
+      }) : orders;
+      const result = { orders: projected, nextCursor: page.nextCursor, count: page.count };
       if (!workspace) return json(result);
       const [{ statusCounts, openOrders, toPrepare, ready, pendingAccounts }, standingIssues] = workspace;
       return json({ ...result, ...references, stats: { statusCounts, openOrders, toPrepare, ready, pendingAccounts },

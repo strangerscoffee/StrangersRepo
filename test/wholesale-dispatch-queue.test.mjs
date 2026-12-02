@@ -101,6 +101,38 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
   assert.equal(staff.orders.find(o=>o.id===id(9)).stage,"attention");
   assert.equal(staff.orders.find(o=>o.id===id(10)).stage,"weigh");
 
+  // The operational workspace includes non-postal work and resolves exceptions before counting or paging.
+  await db.batch([
+    seed(20,{delivery:"Local bike delivery",locationSnapshot:{...base.locationSnapshot,name:"Market Lane"}}),
+    seed(21,{status:"Cancelled",delivery:"Roastery collection"}),
+  ]);
+  for (const role of ["admin","staff"]) {
+    const list = async params => {
+      const response = await req(role,role,"orders?fulfilment=1&"+(role==="admin"?"workspace=1":"view=queue")+"&"+params);
+      assert.equal(response.status,200,await response.clone().text());
+      return response.json();
+    };
+    const parcels = await list("status=open&method=post");
+    const labelled = parcels.orders.find(row=>row.id===id(2));
+    assert.equal(labelled.dispatchStep.stage,"print");
+    assert.equal(labelled.dispatchStep.version,labelled.version);
+    assert.ok(parcels.orders.some(row=>row.id===id(16)), "legacy courier delivery remains postal");
+    const bike = await list("status=open&method=bike&q=Market%20Lane");
+    assert.equal(bike.count,1);
+    assert.deepEqual(bike.orders.map(row=>row.id),[id(20)]);
+    assert.equal(bike.orders[0].dispatchStep,undefined);
+    assert.deepEqual((await list("status=open&method=collection")).orders.map(row=>row.id),[id(13)]);
+    assert.deepEqual((await list("status=history")).orders.map(row=>row.id).sort(),[id(11),id(21)]);
+    const issues = await list("status=attention");
+    assert.equal(issues.count,expected.attention+expected.checking);
+    assert.deepEqual(issues.orders.map(row=>row.id).sort(),staff.orders.filter(row=>["attention","checking"].includes(row.stage)).map(row=>row.id).sort());
+    const hold=issues.orders.find(row=>row.id===id(6)).dispatchStep;
+    assert.equal(hold.action,role==="admin"?"account":"shipping");
+    if (role==="staff") assert.doesNotMatch(JSON.stringify(issues), /Private recipient|98765|10 Dove Street|customerId|TPS48|totalPence/);
+    assert.equal((await list("status=attention&method=bike")).count,0);
+    assert.equal((await req(role,role,"orders?method=unlisted")).status,400);
+  }
+
   await db.batch([seed(17),shipment(17,"review",null,null,0),
     query("UPDATE wholesale_royal_mail_shipments SET retired_operation=operation WHERE order_id=?",id(17))]);
   for (const role of ["admin","staff"]) {

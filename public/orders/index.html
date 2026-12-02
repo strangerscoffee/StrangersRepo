@@ -1,5 +1,5 @@
 <!doctype html><html lang="en-GB" data-sc-staff><head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><title>Strangers Coffee · Wholesale orders</title>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover"><meta name="robots" content="noindex,nofollow"><title>Strangers Coffee · Orders &amp; dispatch</title>
 <meta name="theme-color" content="#f4f3f8" media="(prefers-color-scheme: light)">
 <meta name="theme-color" content="#22212b" media="(prefers-color-scheme: dark)">
 <link rel="preload" href="/logo.svg" as="image" type="image/svg+xml" crossorigin="anonymous"><link rel="icon" type="image/png" href="/icon-192.png">
@@ -25,23 +25,31 @@
 <div id="ordersContent" hidden>
   <header class="heading" id="workspaceHeading">
     <div class="workspace-heading-main">
-      <h1 id="workspaceTitle">Wholesale orders</h1>
+      <h1 id="workspaceTitle">Orders &amp; dispatch</h1>
       <button type="button" class="btn" id="newOrder" data-new-order><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
       <button type="button" class="btn" id="sectionNewOrder" data-new-order hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
     </div>
     <nav id="viewTabs" class="filters view-tabs" aria-label="Wholesale sections" data-sc-slider>
-      <button type="button" data-view="orders" aria-controls="ordersView" aria-pressed="true">Orders</button>
-      <button type="button" data-view="dispatch" aria-controls="dispatchView" aria-pressed="false">Dispatch</button>
+      <button type="button" data-view="orders" aria-controls="ordersView" aria-pressed="true">Orders &amp; dispatch</button>
       <button type="button" data-view="tabs" aria-controls="tabsView" aria-pressed="false">Tabs</button>
       <button type="button" data-view="customers" aria-controls="customersView" aria-pressed="false">Customers</button>
     </nav>
   </header>
+  <section id="fulfilmentBar" aria-label="Fulfilment workspace">
+    <button type="button" id="dailyHandover" class="fulfil-handover" data-dispatch-mode="collection" aria-controls="staffDispatchCollection">
+      <span class="fulfil-van" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3 6h11v10H3zM14 10h4l3 3v3h-3"/><circle cx="7" cy="17" r="2"/><circle cx="17" cy="17" r="2"/></svg></span>
+      <span class="fulfil-strip-copy"><strong>Daily handover</strong><span>Record the boxes collected by Royal Mail.</span></span><span class="fulfil-strip-link">View handover</span>
+    </button>
+    <div class="fulfil-controls"><div id="workStages" class="fulfil-stages" role="group" aria-label="Work stage"></div>
+      <div class="fulfil-tools"><button type="button" data-view="dispatch" data-dispatch-mode="single" aria-controls="staffDispatchSingle">Postal stages</button><button type="button" id="workBagTotals">Bag totals</button></div>
+    </div>
+  </section>
   <div id="ordersView">
     <div class="desk-toolbar glass order-toolbar">
       <div class="toolbar-query">
         <label class="search">
           <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
-          <input id="search" type="search" maxlength="120" placeholder="Search orders" aria-label="Search wholesale orders by business or reference">
+          <input id="search" type="search" maxlength="120" placeholder="Search customer, order or location" aria-label="Search wholesale orders by business, reference or location">
         </label>
         <button type="button" id="orderToolsToggle" class="btn soft" aria-expanded="false" aria-controls="orderTools">
           <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h10m6 0h2"/><circle cx="10" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>Order tools<span id="appliedOrderTools" hidden></span>
@@ -50,6 +58,7 @@
       <div id="orderTools" class="order-tools" hidden>
         <div class="order-filters">
           <label class="field compact-status">Order status<select id="orderStatus" class="dispatch-scope"></select></label>
+          <label class="field">Delivery method<select id="orderMethod" class="dispatch-scope"></select></label>
           <label class="field">Dispatch date<select id="orderDispatchScope" class="dispatch-scope">
             <option value="all">All dates</option><option value="today">Due today</option><option value="upcoming">Upcoming</option>
           </select></label>
@@ -76,10 +85,6 @@
     </div>
   </div>
   <div id="dispatchView" hidden>
-    <div id="dispatchModes" class="filters staff-dispatch-modes" role="group" aria-label="Dispatch workflow" data-sc-slider>
-      <button type="button" data-dispatch-mode="single" aria-controls="staffDispatchSingle" aria-pressed="true">Single order</button>
-      <button type="button" data-dispatch-mode="collection" aria-controls="staffDispatchCollection" aria-pressed="false">Daily collection</button>
-    </div>
     <div id="staffDispatchSingle"></div>
     <div id="staffDispatchCollection" hidden></div>
   </div>

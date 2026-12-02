@@ -386,7 +386,7 @@ for (const [device, options] of [["desktop", desktop], ["phone", phone]]) {
     await page.route("**/api/staff-orders/orders/" + order.id + "/shipping", route => route.fulfill({json:state}));
     await page.route("**/api/staff-orders/orders/" + order.id, route => { if(route.request().method() !== 'PATCH')return route.continue();attemptedDispatch++;return route.abort(); });
     await page.goto(server.base + "/orders");
-    await page.getByRole("button", { name: "Dispatch", exact: true }).click();
+    await page.getByRole("button", { name: "Postal stages", exact: true }).click();
     const queue = page.getByRole("region", { name: "Dispatch queue" });
     const action = queue.locator('[data-queue-order="' + order.id + '"] button');
     await action.click();
@@ -409,7 +409,7 @@ for (const [device, options] of [["desktop", desktop], ["phone", phone]]) {
     assert.equal(await queue.getByRole("button",{name:"View tracking"}).count(),0);
     assert.equal(attemptedDispatch,0);
     // Return independently from the Staff order detail, including the desktop packing desk.
-    await page.getByRole("button",{name:"Orders",exact:true}).click();
+    await page.getByRole("button",{name:"Orders & dispatch",exact:true}).click();
     await page.locator('[data-order-id="'+order.id+'"]').click();
     const detail=page.locator(device==="phone"?"#orderDetail":"#packingDesk");
     await detail.getByRole("button",{name:"View tracking"}).waitFor();
@@ -748,7 +748,7 @@ for (const [description,device] of [["phone order",phone],["desktop inspector",d
     const queue = page.getByRole("region",{name:"Dispatch queue"});
     await queue.waitFor();
     await page.waitForFunction(() => document.querySelector('[data-queue-stage="work"]')?.getAttribute("aria-pressed")==="true");
-    assert.match(page.url(), /wholesale\/royal-mail/);
+    assert.equal(new URL(page.url()).hash, "#wholesale/orders/postal");
     assert.deepEqual(writes,[]);
   });
 }
@@ -783,7 +783,7 @@ test("a staff dispatch deep link opens the real queue and discards its rows when
   await page.goto(server.base + "/orders#dispatch");
   const queue = page.getByRole("region", { name: "Dispatch queue" });
   await queue.locator('[data-queue-order="' + order.id + '"]').waitFor();
-  assert.equal(await page.getByRole("button", { name: "Dispatch", exact: true }).getAttribute("aria-pressed"), "true");
+  assert.equal(await page.getByRole("button", { name: "Postal stages", exact: true }).getAttribute("aria-pressed"), "true");
   await page.route("**/api/staff-orders/dispatch-queue?**", route => route.fulfill({ status: 403, json: { code: "permission_denied" } }));
   await queue.getByRole("button", { name: "Refresh" }).click();
   await page.getByText("You no longer have access to wholesale orders.").waitFor();

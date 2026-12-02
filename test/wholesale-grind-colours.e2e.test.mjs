@@ -1,3 +1,4 @@
+import { showAllOrderStatuses } from "./wholesale-order-filters.fixture.mjs";
 // Saved order preparation remains readable, filterable and draft-safe on the real Admin page.
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
@@ -31,7 +32,7 @@ for(const [device,viewport]of[['phone',{width:393,height:852}],['iPad',{width:11
   await page.route('**/api/admin/wholesale/orders/**',async route=>{if(route.request().method()==='PATCH')patches++;await route.continue()});
   try{
    await page.goto(srv.base+'/admin#wholesale');
-   if(device==='desktop')await page.locator('[data-act="wh-status"][data-id="all"]').click();
+   await showAllOrderStatuses(page);
    await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).click();
    if(device==='desktop')await page.getByRole('region',{name:'Order preview'}).getByRole('button',{name:'Open order'}).click();
    await page.locator('#wPackingTitle').waitFor();
@@ -64,5 +65,5 @@ for(const [device,viewport]of[['phone',{width:393,height:852}],['iPad',{width:11
 test('legacy saved labels and retired/custom grinds remain visible without current catalogue metadata',{timeout:45000},async()=>{
  const context=await browser.newContext(),page=await context.newPage();const[name,value]=ADMIN.split('=');await context.addCookies([{name,value,url:srv.base}]);
  await page.route('**/api/admin/wholesale/orders?*',async route=>{const r=await route.fetch(),body=await r.json();const saved=body.orders.find(o=>o.id===order.id);if(saved){saved.lines=saved.lines.map(l=>{const {grindHint,decaf,...legacy}=l;return legacy});saved.lines[0].grind='moka';saved.lines[0].grindLabel='Moka Pot / Fine';}await route.fulfill({response:r,json:body})});
- try{await page.goto(srv.base+'/admin#wholesale');await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).click();await page.locator('#wPackingTitle').waitFor();assert.equal(await page.locator('.w-grind-badge').filter({hasText:'Moka Pot / Fine'}).count(),1);assert.equal(await page.locator('.w-grind-badge').filter({hasText:'V60 <custom>'}).count(),1);assert.equal(await page.locator('.w-decaf-label').count(),1,'legacy Decaf uses only its saved title/id, not current catalogue classification')}finally{await context.close()}
+ try{await page.goto(srv.base+'/admin#wholesale');await showAllOrderStatuses(page);await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).click();await page.locator('#wPackingTitle').waitFor();assert.equal(await page.locator('.w-grind-badge').filter({hasText:'Moka Pot / Fine'}).count(),1);assert.equal(await page.locator('.w-grind-badge').filter({hasText:'V60 <custom>'}).count(),1);assert.equal(await page.locator('.w-decaf-label').count(),1,'legacy Decaf uses only its saved title/id, not current catalogue classification')}finally{await context.close()}
 });

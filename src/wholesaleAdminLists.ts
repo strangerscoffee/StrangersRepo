@@ -1,19 +1,20 @@
 // Admin search and keyset pages use the existing (kind, updated_at DESC, id) index.
 import { type Env, invalid } from "./http";
+import { matchAttention, type WorkSteps } from "./wholesale/dispatchQueue";
 import { londonToday } from "./rota/util";
 import { decode, type Row, type Versioned } from "./wholesaleStore";
-import { dispatchFilter, orderSort } from "./wholesalePacking";
+import { deliveryMethodFilter, dispatchFilter, orderSort } from "./wholesalePacking";
 
 type ListKind = "order" | "customer";
 const PAGE_SIZE = 200;
 const ORDER_STATUSES = ["New", "Preparing", "Ready", "Dispatched", "Cancelled"];
 
-function filters(kind: ListKind, query: URLSearchParams) {
+function filters(kind: ListKind, query: URLSearchParams, attention?: WorkSteps) {
   const where = ["kind = ?"];
   const values: (string | number)[] = [kind];
   if (kind === "order") {
     const scope = dispatchFilter(query);
-    where.push("json_extract(data, '$.deletedAt') IS NULL" + scope.sql);
+    where.push("json_extract(data, '$.deletedAt') IS NULL" + scope.sql + deliveryMethodFilter(query));
     values.push(...scope.args);
   }
   const queue = query.get("queue");
@@ -30,15 +31,22 @@ function filters(kind: ListKind, query: URLSearchParams) {
   if (q.length > 120) throw invalid("Search can be up to 120 characters.");
   if (q) {
     const pattern = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
-    const fields = kind === "order" ? ["business", "reference", "createdName"] : ["business", "contact", "email", "phone"];
+    const fields = kind === "order" ? ["business", "reference", "createdName", "locationSnapshot.name"] : ["business", "contact", "email", "phone"];
     where.push("(id LIKE ? ESCAPE '\\' OR " + fields.map((field) => `COALESCE(json_extract(data, '$.${field}'), '') LIKE ? ESCAPE '\\'`).join(" OR ") + ")");
     values.push(...Array(fields.length + 1).fill(pattern));
   }
   const status = query.get("status") || "all";
   if (status !== "all") {
-    const choices = kind === "order" ? [...ORDER_STATUSES, "open"] : ["Active", "On hold"];
+    const choices = kind === "order" ? [...ORDER_STATUSES, "open", "history", "attention"] : ["Active", "On hold"];
     if (!choices.includes(status)) throw invalid("Choose a listed status.");
     if (status === "open") where.push("json_extract(data, '$.preview') = 0", "json_extract(data, '$.status') IN ('New','Preparing','Ready')");
+    else if (status === "history") where.push("json_extract(data,'$.preview')=0", "json_extract(data,'$.status') IN ('Dispatched','Cancelled')");
+    else if (status === "attention") {
+      if (!attention) throw invalid("Reload orders requiring attention.");
+      const match = matchAttention(attention);
+      where.push(match.sql);
+      values.push(match.value);
+    }
     else { where.push("json_extract(data, '$.status') = ?"); values.push(status); }
   }
   const approval = query.get("approval") || "all";
@@ -52,8 +60,8 @@ function filters(kind: ListKind, query: URLSearchParams) {
 
 // Admin order lists are newest order first unless another sort is asked for (the owner's request, 23 Nov 2026);
 // the Dispatched list newest dispatched first.
-export async function adminWholesalePage<T>(env: Env, kind: ListKind, query = new URLSearchParams()): Promise<{ records: (T & Versioned)[]; nextCursor: string | null; count: number }> {
-  const filter = filters(kind, query);
+export async function adminWholesalePage<T>(env: Env, kind: ListKind, query = new URLSearchParams(), attention?: WorkSteps): Promise<{ records: (T & Versioned)[]; nextCursor: string | null; count: number }> {
+  const filter = filters(kind, query, attention);
   const { key, direction, values, after } = orderSort(kind === "order" ? query : new URLSearchParams(query.has("cursor") ? { cursor: query.get("cursor")! } : {}), kind === "order" ? (query.get("status") === "Dispatched" ? "dispatched" : "ordered") : "updated");
   const [result, total] = await Promise.all([
     env.DB.prepare(`SELECT id, data, version, updated_at, ${key} AS sort_key FROM wholesale_preview WHERE ${filter.where}${after} ORDER BY sort_key ${direction}, id LIMIT ?`).bind(...filter.values, ...values, PAGE_SIZE + 1).all<Row & { sort_key: string | number }>(),

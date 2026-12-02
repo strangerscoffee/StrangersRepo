@@ -8,6 +8,19 @@ export function dispatchFilter(query: URLSearchParams) {
   return { sql: " AND json_extract(data,'$.dispatchDate')" + (scope === "today" ? "=?" : ">?"), args: [londonToday()] };
 }
 
+export function deliveryMethodFilter(query: URLSearchParams) {
+  const method = query.get("method") || "all";
+  const delivery = "lower(trim(coalesce(json_extract(data,'$.delivery'),'')))";
+  switch (method) {
+    case "all": return "";
+    case "post": return ` AND ${delivery} IN ('delivery','courier')`;
+    case "bike": return ` AND ${delivery}='local bike delivery'`;
+    case "collection": return ` AND ${delivery} IN ('roastery collection','collection')`;
+    case "other": return ` AND ${delivery} NOT IN ('delivery','courier','local bike delivery','roastery collection','collection')`;
+    default: throw invalid("Choose a listed delivery method.");
+  }
+}
+
 // Keep the default cursor compatible. The desktop views opt into a dispatch date or bag-count key.
 // "dispatched" (the owner's request, 18 Nov 2026): newest dispatched first, by when each was marked Dispatched
 // (`dispatchedAt`), else when its shipped email went, else its last update (orders dispatched before it was recorded).
