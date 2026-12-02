@@ -22,7 +22,7 @@
     const region = el('section', {class:'dq', 'aria-label':'Dispatch queue'});
     const heading = el('h2', {}, 'Dispatch queue');
     const reload = el('button', {class:'btn soft dq-refresh',type:'button',onclick:() => { if (!loading) request(); }}, 'Refresh');
-    const group = el('div', {class:'dq-stages',role:'group','aria-label':'Filter parcels by stage'});
+    const group = el('div', {class:'dq-stages',role:'group','aria-label':'Filter parcels by stage','data-sc-slider':''});
     const select = el('select', {'aria-label':'Filter parcels by stage',onchange:() => selectStage(select.value)});
     const compact = el('label', {class:'dq-compact'}, el('span', {}, 'Stage'), select);
     const list = el('ul', {class:'dq-list','aria-label':'Parcels'});
@@ -65,7 +65,7 @@
       cursor = null;
       list.replaceChildren();
       filters();
-      return request();
+      return request(false, false, true);
     }
 
     function scheduleRecoveryCheck() {
@@ -147,7 +147,7 @@
       otherStages.hidden = !otherStages.childElementCount;
     }
 
-    async function request(append = false, quiet = false) {
+    async function request(append = false, quiet = false, stageChanged = false) {
       if (!active || (append && (loading || !cursor))) return;
       const ticket = ++generation;
       const previousRows = rows.length;
@@ -184,6 +184,7 @@
         cursor = data.nextCursor || null;
         filters();
         renderRows();
+        if (stageChanged && rows.length) window.SC.reveal?.(list);
         showMessage(rows.length ? '' : empty[stage]);
         if (!rows.length && stage === 'work') showEmptyWorkActions();
         if (fromMore && (document.activeElement === more || document.activeElement === document.body)) {

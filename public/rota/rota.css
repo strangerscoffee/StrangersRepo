@@ -367,10 +367,19 @@ button.wstatus{border:0;cursor:pointer;min-height:32px;text-decoration:underline
 .period-nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
 .period-reset{min-height:44px;padding-inline:10px}
 .rwrap .wday.today .d{background:var(--accent-ink)}
+.rwrap .days[data-sc-slider]{--sc-slider-fill:var(--tint);--sc-slider-radius:14px;--sc-slider-shadow:inset 0 0 0 1px var(--accent)}
 .rwrap .wday.today:is(.ok,.part,.bad) .d{width:10px;height:10px;margin-block:-1px;border:1px solid var(--accent-ink);background:var(--day-indicator)}
 .rwrap .wday.ok{--day-indicator:var(--ok)}
 .rwrap .wday.part{--day-indicator:var(--warn)}
 .rwrap .wday.bad{--day-indicator:var(--bad)}
+@media (forced-colors:none){
+  .rwrap .days[data-sc-slider-ready] > .wday.today,.rwrap .days[data-sc-slider-ready] > .wday.today b{color:var(--accent)}
+  .rwrap .days[data-sc-slider-ready] > .wday.today:not(.ok,.part,.bad) .d{background:var(--accent)}
+  .rwrap .days[data-sc-slider-ready] > .wday.today:is(.ok,.part,.bad) .d{border-color:var(--accent)}
+}
+@media (forced-colors:active){
+  .rwrap .days[data-sc-slider] > .wday.today:not(:focus-visible){outline:1px solid Highlight;outline-offset:-1px}
+}
 .pubbtn svg.i{width:18px;height:18px}
 @media (max-width:760px){.rtool .rseg{flex:1 1 100%}.rtool .rseg button{flex:1}.rtool .grow{display:none}.rtool>.btn{flex:1 1 0;min-width:0;padding:0 10px;min-height:44px;white-space:normal}}
 @media (max-width:420px){

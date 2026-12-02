@@ -26,7 +26,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   const PERIODS = [["4", "4 weeks"], ["13", "3 months"], ["52", "12 months"], ["all", "All"]];
   let period = "13", measure = "pence", data = null, stock = {}, loadedAt = 0, loadedFor = null;
   // One customer at a time (their key from the customer list), or everyone.
-  let customer = null, workspace = "roast", generation = 0;
+  let customer = null, workspace = "roast", generation = 0, selection = 0;
   const roastExpanded = new Set();
   // Switching period or £/kg redraws from what's loaded; anything older than a minute, or changed here, loads afresh.
   async function load(force, read = path => api("GET", path)) {
@@ -48,6 +48,16 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     return data;
   }
   const refresh = async () => { loadedAt = 0; await reload(); };
+
+  async function showSelection({ focus, scroll = false } = {}) {
+    const current = ++selection;
+    if (!await reload() || current !== selection) return;
+    const results = $(".ins-results");
+    if (!results) return;
+    if (focus) $(focus)?.focus({ preventScroll: true });
+    if (scroll) $(".ins-workspace")?.scrollIntoView({ block: "start" });
+    SC.reveal(results, { offset: 4 });
+  }
 
   /* ---------- the selected period ---------- */
   function slice() {
@@ -118,7 +128,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   function overTime({ now }) {
     const fmt = measure === "pence" ? money : (g) => kg(g, 0);
     return html`<section class="ins-section glass" aria-labelledby="insTime"><header class="ins-head"><h3 id="insTime">${measure === "pence" ? "Sales" : "Coffee sold"} ${now.length <= 26 ? "by week" : "by month"}, by coffee</h3>
-      <div class="seg" role="group" aria-label="Show">${[["pence", "£ sales"], ["grams", "kg coffee"]].map(([v, l]) => html`<button type="button" data-act="wh-ins-measure" data-id="${v}" aria-pressed="${measure === v}">${l}</button>`)}</div></header>
+      <div class="seg" data-sc-slider="admin-insights-measure" role="group" aria-label="Show">${[["pence", "£ sales"], ["grams", "kg coffee"]].map(([v, l]) => html`<button type="button" data-act="wh-ins-measure" data-id="${v}" aria-pressed="${measure === v}">${l}</button>`)}</div></header>
       ${now.some((w) => w.grams || w.pence) ? mix(buckets(now), fmt, `${measure === "pence" ? "Sales" : "Coffee sold"} over the period, by coffee`, measure === "pence" ? 1 : 0) : html`<p class="hint">No sales in this period.</p>`}</section>`;
   }
 
@@ -265,8 +275,10 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     input.focus();
   }
   async function choose(key) {
-    customer = key || null; await reload();
-    $(".ins-workspace")?.scrollIntoView({ block: "start" });
+    const next = key || null;
+    if (customer === next) return;
+    customer = next;
+    await showSelection({ scroll: true });
   }
 
   /* ---------- the page ---------- */
@@ -281,8 +293,8 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       ${empty ? html`<div class="w-empty"><span class="ic mut">${svg("pulse")}</span><h3>No sales to show yet</h3><p>Insights fill in as customer orders arrive. Import your QuickBooks sales history to see past years and a seasonal forecast straight away.</p><button class="btn" type="button" data-act="wh-ins-import">Import QuickBooks history</button></div>` : html`
       <div class="w-queue-controls" role="group" aria-label="Insights views">${[["roast","Roast plan"],["forecast","Forecast"],["sales","Sales"]].map(([id,label]) => html`<button class="btn sm soft" type="button" data-act="wh-ins-view" data-id="${id}" aria-pressed="${workspace === id}">${label}</button>`)}</div>
       <div class="ins-filters"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? data.customer.name : "All customers"}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}</div>
-      ${workspace === "sales" ? html`<div class="segwrap ins-periods"><div class="seg" role="group" aria-label="Period">${PERIODS.map(([v, l]) => html`<button type="button" data-act="wh-ins-period" data-id="${v}" aria-pressed="${period === v}">${l}</button>`)}</div></div>
-      ${data.customer ? customerCard(data.customer) : ""}${tiles(cut)}${movers(cut)}${overTime(cut)}${byCoffee(cut)}${data.customer ? "" : customers()}` : workspace === "forecast" ? forecast() : roast()}`}</div>`;
+      ${workspace === "sales" ? html`<div class="segwrap ins-periods"><div class="seg" data-sc-slider="admin-insights-period" role="group" aria-label="Period">${PERIODS.map(([v, l]) => html`<button type="button" data-act="wh-ins-period" data-id="${v}" aria-pressed="${period === v}">${l}</button>`)}</div></div>` : ""}
+      <div class="ins-results">${workspace === "sales" ? html`${data.customer ? customerCard(data.customer) : ""}${tiles(cut)}${movers(cut)}${overTime(cut)}${byCoffee(cut)}${data.customer ? "" : customers()}` : workspace === "forecast" ? forecast() : roast()}</div>`}</div>`;
   }
 
   /* ---------- CSV ---------- */
@@ -417,9 +429,12 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     state: () => ({ workspace, period, measure, customer }),
     restore(saved) { if (saved) ({ workspace, period, measure, customer } = saved); },
     openRoastPlan() { workspace = "roast"; customer = null; },
-    clear() { generation++; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = "roast"; period = "13"; measure = "pence"; roastExpanded.clear(); },
+    clear() { generation++; selection++; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = "roast"; period = "13"; measure = "pence"; roastExpanded.clear(); },
     async act(name, id) {
-      if (name === "wh-ins-view" && ["roast","forecast","sales"].includes(id)) { workspace = id; await reload(); document.querySelector(`[data-act="wh-ins-view"][data-id="${id}"]`)?.focus({ preventScroll: true }); }
+      if (name === "wh-ins-view" && ["roast","forecast","sales"].includes(id) && workspace !== id) {
+        workspace = id;
+        await showSelection({ focus: `[data-act="wh-ins-view"][data-id="${id}"]` });
+      }
       if (name === "wh-ins-roast-details") {
         const row = document.querySelector(`[data-roast="${CSS.escape(id)}"]`);
         if (row) {
@@ -428,10 +443,10 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
           row.querySelector(".ins-roast-toggle").setAttribute("aria-expanded", String(open));
         }
       }
-      if (name === "wh-ins-period" && PERIODS.some(([v]) => v === id)) { period = id; await reload(); }
+      if (name === "wh-ins-period" && PERIODS.some(([v]) => v === id) && period !== id) { period = id; await showSelection(); }
       if (name === "wh-ins-pick" && data) openPicker();
       if (name === "wh-ins-customer") await choose(id);
-      if (name === "wh-ins-measure" && ["pence", "grams"].includes(id)) { measure = id; await reload(); }
+      if (name === "wh-ins-measure" && ["pence", "grams"].includes(id) && measure !== id) { measure = id; await showSelection(); }
       if (name === "wh-ins-import") openImport();
       if (name === "wh-ins-products") await openProducts();
       if (name === "wh-ins-csv" && data) downloadCsv();

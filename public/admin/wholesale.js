@@ -830,7 +830,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const track = row && canShipRoyalMail(row) ? packing.deliveryTrack(row) : packing.stageTrack(node.dataset.orderStage);
     if (track) node.replaceChildren(track);
   }
-  function drawOrderPreview() {
+  function drawOrderPreview(animate = false) {
     const pane = $("#wOrderPreview");
     if (!pane || !data) return;
     pane.hidden = hideOrderPreview;
@@ -852,6 +852,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       toggle.textContent = hideOrderPreview ? "Show preview" : "Full width";
       toggle.setAttribute("aria-pressed", String(hideOrderPreview));
     }
+    if (animate && !pane.hidden) SC.reveal(pane.firstElementChild, { offset: 4 });
   }
   function mountPacking(node) {
     const row = packingRow(node.dataset.id);
@@ -2288,7 +2289,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       if (name === "wh-queue") { clearTimeout(timer); orderQueue = ["prepare", "ready"].includes(id) ? id : ""; status = id === "open" ? "open" : "all"; orderPages = 1; previewOrder = packingOrder = ""; await reload(); return; }
       if (name === "wh-review-queue") { $("#wStandingIssues")?.scrollIntoView({ block: "center" }); $("#wStandingIssues button")?.focus({ preventScroll: true }); return; }
       if (name === "wh-privacy") { setFiguresHidden(!figuresHidden()); return; }
-      if (name === "wh-full-queue") { hideOrderPreview = !hideOrderPreview; drawOrderPreview(); return; }
+      if (name === "wh-full-queue") { hideOrderPreview = !hideOrderPreview; drawOrderPreview(!hideOrderPreview); return; }
       if (name === "wh-dispatch-scope" && ["all","today","upcoming"].includes(id)) {
         dispatchScope = id; packingOrder = ""; orderPages = 1; await reload(); $("#wDispatchScope")?.focus({ preventScroll:true }); return;
       }
@@ -2298,7 +2299,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         orderPages = 1; await reload(); $(`[data-act="wh-sort"][data-id="${id}"]`)?.focus({ preventScroll:true }); return;
       }
       if (name === "wh-pack" || name === "wh-exit-pack") {
-        packingOrder = name === "wh-pack" ? id : ""; drawOrderPreview();
+        const next = name === "wh-pack" ? id : "";
+        const changed = packingOrder !== next;
+        packingOrder = next; drawOrderPreview(changed);
         ($("#wPackChecklist [data-pack-line]:enabled:not(:checked)") || $("#wPackChecklist [data-pack-next]:enabled") || $('[data-act="wh-pack"]'))?.focus({ preventScroll:true });
         return;
       }
@@ -2355,7 +2358,11 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       if (name === "wh-refresh-orders") { orderErrors.delete(id); await reload(); (document.querySelector(`[data-act="wh-next"][data-id="${id}"]`) || document.querySelector(`[data-act="wh-order"][data-id="${id}"]`))?.focus({ preventScroll: true }); }
       if (name === "wh-order") {
         if (!wideOrders.matches || hideOrderPreview) editOrder(id);
-        else { if (previewOrder !== id) packingOrder = ""; previewOrder = id; hideOrderPreview = false; drawOrderPreview(); }
+        else {
+          const changed = previewOrder !== id;
+          if (changed) packingOrder = "";
+          previewOrder = id; drawOrderPreview(changed);
+        }
       }
       if (name === "wh-customer") editCustomer(id);
       if (name === "wh-coffee") editCoffee(id);

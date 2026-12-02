@@ -107,12 +107,16 @@
 
   // A short message in #toast. With an action (e.g. ["Undo", fn]) it stays longer and shows a button. ms: how long a
   // message without an action stays.
-  function makeToast(ms) {
-    let timer;
+  let toastTimer;
+  function makeToast(ms = 3200) {
     return function toast(m, action) {
-      const t = $("#toast"); t.hidden = true; void t.offsetWidth;
-      t.replaceChildren(el("span", { text: m }), action ? el("button", { type: "button", onclick: () => { t.hidden = true; action[1](); } }, action[0]) : "");
-      t.hidden = false; clearTimeout(timer); timer = setTimeout(() => (t.hidden = true), action ? 7000 : ms);
+      const t = $("#toast");
+      const hide = () => { clearTimeout(toastTimer); t.hidden = true; };
+      clearTimeout(toastTimer);
+      t.replaceChildren(el("span", { text: m }), action ? el("button", { type: "button", onclick: () => { hide(); action[1](); } }, action[0]) : "");
+      t.hidden = false;
+      playReveal(t, "sc-toast-reveal", [{ opacity: .55, translate: "0 4px" }, { opacity: 1, translate: "0 0" }], 180);
+      toastTimer = setTimeout(hide, action ? 7000 : ms);
     };
   }
 
@@ -138,15 +142,20 @@
   motionPreference.addEventListener("change", () => { if (motionPreference.matches) stopReveals(); });
   new MutationObserver(() => { if (motionLocked()) stopReveals(); })
     .observe(document.documentElement, { attributes: true, attributeFilter: ["data-sc-session-locked", "data-orders-locked"] });
-  function reveal(node, { offset = staffMotion ? 8 : 6 } = {}) {
+  function playReveal(node, id, frames, duration) {
     if (!node?.animate || document.hidden || motionPreference.matches || motionLocked()) return;
     revealFor.get(node)?.cancel();
+    const animation = node.animate(frames, { duration, easing: "cubic-bezier(.22,1,.36,1)" });
+    animation.id = id;
+    revealFor.set(node, animation);
+    reveals.add(animation);
+    animation.finished.then(() => reveals.delete(animation), () => reveals.delete(animation));
+  }
+  function reveal(node, { offset = staffMotion ? 8 : 6 } = {}) {
     const frames = [{ opacity: staffMotion ? .55 : .25, translate: `0 ${offset}px` }];
     if (staffMotion) frames.push({ opacity: 1, offset: .72 });
     frames.push({ opacity: 1, translate: "0 0" });
-    const animation = node.animate(frames, { duration: staffMotion ? 240 : 220, easing: "cubic-bezier(.22,1,.36,1)" });
-    animation.id = "sc-reveal"; revealFor.set(node, animation); reveals.add(animation);
-    animation.finished.then(() => reveals.delete(animation), () => reveals.delete(animation));
+    playReveal(node, "sc-reveal", frames, staffMotion ? 240 : 220);
   }
 
   // A thumb follows the existing selection. It never changes what is selected or how it receives focus.

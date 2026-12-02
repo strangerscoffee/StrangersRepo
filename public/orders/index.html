@@ -11,7 +11,7 @@
 <template data-orders-assets="dispatch"><link rel="stylesheet" href="/shared/dispatch-queue.css"><script src="/shared/dispatch-queue.js" data-export="SCDispatchQueue"></script></template>
 <template data-orders-assets="handover"><link rel="stylesheet" href="/shared/collection-handover.css"><script src="/shared/collection-handover.js" data-export="SCCollectionHandover"></script></template>
 <link rel="stylesheet" href="/orders/orders.css"><link rel="stylesheet" href="/shared/staff-navigation.css">
-<style>html[data-orders-locked] :is(#ordersContent,#signedInInitials,#signedIn,dialog:not(#sc-session-shield)){visibility:hidden!important;pointer-events:none!important}</style>
+<style>html[data-orders-locked] :is(#ordersContent,#signedInInitials,#signedIn,#toast,dialog:not(#sc-session-shield)){visibility:hidden!important;pointer-events:none!important}</style>
 <link rel="stylesheet" href="/shared/workspace-theme.css">
 </head><body class="staff-app staff-wholesale"><a class="staff-skip-link" href="#staffMain" data-staff-skip>Skip to content</a><div class="wrap staff-orders-wrap">
 <header class="top glass">
@@ -58,7 +58,7 @@
           </select></label>
         </div>
         <div class="orders-bar">
-          <nav id="statusFilters" class="filters" aria-label="Order status"></nav>
+          <nav id="statusFilters" class="filters" aria-label="Order status" data-sc-slider="staff-order-status"></nav>
           <div id="printBar"></div>
         </div>
       </div>

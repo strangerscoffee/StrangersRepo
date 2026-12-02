@@ -61,7 +61,7 @@
  const NEXT={New:['Preparing','Mark preparing'],Preparing:['Ready','Mark ready'],Ready:['Dispatched','Mark dispatched']};
  let rows=[],cursor=null,total=0,status='open',selected=null,sequence=0,timer=null,searchTimer=null,customerTimer=null,started=false;
  let view='orders',baseView='orders',pendingViewRoute=false,staffAccount=null,workspaceAccess=false,customers=[],customersMore=false,customerRequest=0,picking=false,busy=new Set(),editing=false;
- let ordersKey='',detailAction=0,dispatchGeneration=0,queueReads=0,queueStage='all';
+ let ordersKey='',renderedOrdersKey='',detailAction=0,dispatchGeneration=0,queueReads=0,queueStage='all';
  let dispatchQueue=null,queueAction=0;
  let dispatchMode='single',collectionHandover=null,settleCollection=null,collectionReads=0;
  let packing,ticks;
@@ -110,7 +110,7 @@
    activeOrder=heldOrder=null;mobilePacking=false;deskTotals=null;totalsSequence++;packProblems.clear();shippingSummaries.clear();labelRequests.clear();dispatchReview=null;shippingReview=null;
    for(const id of ['orderList','orderDetail','orderEdit','orderDialogAction','mobilePacking','packingDesk','deskBagTotals','deskDispatchBody','shippingBody','shippingPrimary','customerList','customerDetail','customerActions','customerCount','tabCount','totalsBody','newOrderForm','newOrderFoot'])$(id).replaceChildren();draft=null;
    for(const trigger of accountTriggers){trigger.textContent='';trigger.removeAttribute('aria-label');trigger.hidden=true;}
-   $('ordersContent').hidden=true;}
+   $('ordersContent').hidden=true;renderedOrdersKey='';}
  }
  const accountTriggers=[$('signedInInitials'),$('signedIn')];
  let accountOpening=0;
@@ -152,8 +152,11 @@
 
  // Orders: the list, with a quick next step on each, or ticking orders to print.
  function setOrderTools(open){
+  const tools=$('orderTools');
+  const opening=open&&tools.hidden;
   $('orderToolsToggle').setAttribute('aria-expanded',String(open));
-  $('orderTools').hidden=!open;
+  tools.hidden=!open;
+  if(opening)SC.reveal(tools,{offset:4});
  }
  function updateOrderTools(){
   const scope=[];
@@ -255,7 +258,12 @@
   const filter=active?.dataset.orderFilter;
   const orderId=active?.dataset.orderId,quickId=active?.dataset.quick,tool=active?.dataset.orderTool;
   $('orderStatus').value=status;
-  $('statusFilters').replaceChildren(...choices.map(([id,label])=>el('button',{type:'button','data-order-filter':id,'aria-pressed':String(status===id),onclick:()=>{status=id;saveNavigation();load()}},label)));
+  const statusFilters=$('statusFilters');
+  statusFilters.replaceChildren(...choices.map(([id,label])=>el('button',{type:'button','data-order-filter':id,'aria-pressed':String(status===id),onclick:()=>{
+   status=id;$('orderStatus').value=id;
+   for(const button of statusFilters.children)button.setAttribute('aria-pressed',String(button.dataset.orderFilter===id));
+   saveNavigation();load();
+  }},label)));
   $('printBar').replaceChildren();$('pickTools').replaceChildren();$('pickTools').hidden=!picking;
   $(picking?'pickTools':'printBar').append(printBar());batchBar();updateOrderTools();
   $('orderCount').textContent=rows.length<total?`${rows.length} of ${total} orders`:`${total} ${total===1?'order':'orders'}`;
@@ -286,14 +294,14 @@
    if(current())return action(row);
   }catch(error){if(current()&&!error.quiet)toast(error.message||'Order details could not be loaded. Open the order to try again.');}
  }
- function chooseDeskOrder(id){
+ function chooseDeskOrder(id,{animate=true}={}){
   if(heldOrder?.id!==id)heldOrder=null;
   activeOrder=id;
   for(const button of $('orderList').querySelectorAll('[data-order-id]'))button.setAttribute('aria-current',String(button.dataset.orderId===id));
   if(!Array.isArray(findOrder(id)?.lines))drawDesk();
   return withOrder(id,()=>{
    drawDesk();
-   SC.reveal($('packingDesk').querySelector('.desk-panel-body'));
+   if(animate)SC.reveal($('packingDesk').querySelector('.desk-panel-body'));
   });
  }
  // Ticks show at once and save in the background (packQueue in public/shared/wholesale-packing.js).
@@ -408,7 +416,10 @@
   if(!wideDesk.matches)return;
   const host=$('deskBagTotals'),current=deskTotals?.[totalsMode]||[];
   const focusedMode=host.contains(document.activeElement)?document.activeElement.dataset.totalsMode:null;
-  const toggle=el('div',{class:'filters desk-totals-switch',role:'group','aria-label':'Bag totals status'},...Object.entries({remaining:'To pack',packed:'Packed'}).map(([mode,label])=>el('button',{type:'button','data-totals-mode':mode,'aria-pressed':String(mode===totalsMode),onclick:()=>{totalsMode=mode;drawDeskTotals();}},label)));
+  const toggle=el('div',{class:'filters desk-totals-switch',role:'group','aria-label':'Bag totals status','data-sc-slider':'desk-bag-totals'},...Object.entries({remaining:'To pack',packed:'Packed'}).map(([mode,label])=>el('button',{type:'button','data-totals-mode':mode,'aria-pressed':String(mode===totalsMode),onclick:()=>{
+   if(totalsMode===mode)return;
+   totalsMode=mode;drawDeskTotals();
+  }},label)));
   const scope=$('orderDispatchScope').selectedOptions[0].textContent;
   const count=current.reduce((sum,line)=>sum+line.quantity,0);
   host.replaceChildren(el('header',{class:'panel-head'},el('h2',{},'Bag totals')),
@@ -445,6 +456,7 @@
   $('doneOrder').textContent=mobilePacking?'Back to details':prepared?(view==='dispatch'?'Back to dispatch queue':'Back to orders'):'Done';
  }
  function setMobilePacking(active){
+  const changed=mobilePacking!==active;
   mobilePacking=active;
   $('mobilePacking').hidden=!active;
   $('orderDetail').hidden=$('orderEdit').hidden=active;
@@ -453,6 +465,7 @@
   setOrderBackLabel();
   if(active)renderPackingProgress(selected);
   else $('mobilePacking').replaceChildren();
+  if(changed&&$('orderDialog').open)SC.reveal($(active?'mobilePacking':'orderDetail'),{offset:4});
  }
  async function saveDeskProgress(row,change,report,back=false){
   if(busy.has(row.id)||packProblems.has(row.id)||row.version!==findOrder(row.id)?.version)return false;
@@ -1059,7 +1072,7 @@
   const dialog=$('totalsDialog'),body=$('totalsBody'),printTotals=$('printTotals'),printSheets=$('printSheets');
   const scopes={New:{status:'New',label:'New orders'},open:{status:'New,Preparing',label:'New and preparing orders'},selected:{ids:selectedIds,label:`${selectedIds.length} selected ${selectedIds.length===1?'order':'orders'}`}};
   const choices=[['New','New'],['open','New & preparing'],...(selectedIds.length?[['selected','Selected']]:[])];
-  const segment=el('div',{class:'filters seg',role:'group','aria-label':'Which orders'});
+  const segment=el('div',{class:'filters seg',role:'group','aria-label':'Which orders','data-sc-slider':'staff-print-scope'});
   const options=new Map(choices.map(([key,label])=>[key,el('button',{type:'button','aria-pressed':String(current===key),onclick:()=>drawTotals(key)},label)]));
   segment.append(...options.values());
   async function drawTotals(key){
@@ -1706,8 +1719,10 @@
     if(heldOrder?.id===id)heldOrder=result.order?.id===id&&(OPEN_STATUSES.includes(result.order.status)||wasOpen&&wasSelected===id)?result.order:null;
    }
    rows=more&&!changed?[...new Map([...rows,...page].map(row=>[row.id,row])).values()]:page;cursor=data.nextCursor;total=data.count;
-   revealWorkspace();draw();if(changed||reverify||resumed)SC.reveal($('orderList'));
-   if(wideDesk.matches&&activeOrder&&!Array.isArray(findOrder(activeOrder)?.lines)&&!wasOpen)void chooseDeskOrder(activeOrder);
+   revealWorkspace();draw();
+   if(!more&&key!==renderedOrdersKey)SC.reveal($('orderList'));
+   renderedOrdersKey=key;
+   if(wideDesk.matches&&activeOrder&&!Array.isArray(findOrder(activeOrder)?.lines)&&!wasOpen)void chooseDeskOrder(activeOrder,{animate:false});
    loadDeskTotals();
    if(wasOpen&&wasSelected&&(reverify||resumed||orderDialog.open&&selected===wasSelected)){
     const row=findOrder(wasSelected);

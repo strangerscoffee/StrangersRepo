@@ -128,3 +128,172 @@ test('the staff Wholesale selection slides between sections and snaps in reduced
     await context.close();
   }
 });
+
+async function watchReveals(page, selector) {
+  await page.evaluate(target => {
+    const animate = Element.prototype.animate;
+    window.motionReveals = [];
+    Element.prototype.animate = function (...args) {
+      const animation = animate.apply(this, args);
+      if (this.matches(target)) window.motionReveals.push(animation);
+      return animation;
+    };
+  }, selector);
+  return () => page.evaluate(() => window.motionReveals.filter(animation => animation.id === 'sc-reveal').length);
+}
+
+async function captureReveal(page, label) {
+  const directory = process.env.MOTION_SCREENSHOT_DIR;
+  if (!directory) return;
+  await mkdir(directory, {recursive: true});
+  await page.evaluate(() => {
+    const animation = window.motionReveals.findLast(animation => animation.id === 'sc-reveal');
+    animation.pause();
+  });
+  for (const [frame, fraction] of [['start', 0], ['middle', 0.5], ['end', 1]]) {
+    await page.evaluate(at => {
+      const animation = window.motionReveals.findLast(animation => animation.id === 'sc-reveal');
+      if (at === 1) animation.finish();
+      else animation.currentTime = animation.effect.getTiming().duration * at;
+    }, fraction);
+    await page.screenshot({path: `${directory}/${label}-${frame}.png`});
+  }
+}
+
+test('staff toast replacement keeps the latest message and Undo available with reduced motion', async () => {
+  const {context, page, errors} = await screen({width: 393, height: 852}, 'dark');
+  try {
+    await page.goto(srv.base + '/orders');
+    await page.locator('#orderList[aria-busy="false"]').waitFor();
+    await page.clock.install();
+    const initial = await page.evaluate(() => {
+      document.querySelector('#newOrder').focus();
+      SC.makeToast(100)('Saving changes');
+      SC.makeToast(1000)('Changes saved', ['Undo', () => { document.body.dataset.toastUndone = 'yes'; }]);
+      const node = document.querySelector('#toast');
+      return {
+        text: node.querySelector('span').textContent,
+        animation: node.getAnimations().some(animation => animation.id === 'sc-toast-reveal'),
+      };
+    });
+    const toast = page.locator('#toast');
+    assert.deepEqual(initial, {text: 'Changes saved', animation: true});
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    await page.waitForFunction(() => !document.querySelector('#toast').getAnimations().length);
+    await page.clock.fastForward(250);
+    assert.equal(await toast.isVisible(), true, 'a replaced toast timer cannot dismiss the new message');
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'newOrder');
+    await toast.getByRole('button', {name: 'Undo', exact: true}).press('Enter');
+    assert.equal(await toast.isVisible(), false);
+    assert.equal(await page.locator('body').getAttribute('data-toast-undone'), 'yes');
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('Admin Activity animates a new inspection and preserves open reports during a redraw', async () => {
+  for (const message of ['Activity motion sample one', 'Activity motion sample two']) {
+    await api('/api/errors', {app: 'Admin', page: '/admin', message, detail: 'Synthetic report for the motion test'});
+  }
+  const {context, page, errors} = await screen({width: 1440, height: 900}, 'dark');
+  try {
+    await page.goto(srv.base + '/admin#activity');
+    await page.getByRole('button', {name: 'Errors', exact: true}).click();
+    await page.locator('#activityDetail .activity-detail-body').waitFor();
+    const readReveals = await watchReveals(page, '#activityDetail .activity-detail-body');
+    const inspect = page.getByRole('button', {name: /^Inspect event: Activity motion sample/})
+      .and(page.locator(':not([aria-pressed="true"])')).first();
+    const name = await inspect.getAttribute('aria-label');
+    const sameEvent = page.getByRole('button', {name, exact: true});
+    await inspect.press('Enter');
+    assert.equal(await sameEvent.getAttribute('aria-pressed'), 'true');
+    assert.equal(await readReveals(), 1);
+    await captureReveal(page, 'admin-activity');
+    await sameEvent.press('Enter');
+    assert.equal(await readReveals(), 1, 'the same selected event does not replay the entrance');
+    assert.equal(await sameEvent.evaluate(node => document.activeElement === node), true);
+
+    const message = name.replace('Inspect event: ', '');
+    const report = page.locator('.haserr').filter({hasText: message}).locator('details.errdetail');
+    const summary = report.locator('summary');
+    await summary.press('Enter');
+    assert.equal(await report.getAttribute('open'), '');
+    assert.equal(await report.evaluate(node => getComputedStyle(node, '::details-content').animationName), 'sc-disclose-enter');
+    const search = page.getByRole('searchbox', {name: 'Search activity'});
+    const original = await search.elementHandle();
+    await search.fill(message);
+    await page.waitForFunction(input => !input.isConnected, original);
+    await original.dispose();
+    assert.equal(await report.getAttribute('open'), '');
+    assert.equal(await report.evaluate(node => getComputedStyle(node, '::details-content').animationName), 'none');
+    assert.equal(await readReveals(), 1, 'preserving an open report does not replay the entrance');
+    await summary.press('Enter');
+    await page.waitForFunction(() => !document.querySelector('details.errdetail[data-sc-disclosure-restored]'));
+    await summary.press('Enter');
+    assert.equal(await report.evaluate(node => getComputedStyle(node, '::details-content').animationName), 'sc-disclose-enter');
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    assert.equal(await report.evaluate(node => getComputedStyle(node, '::details-content').animationName), 'none');
+    assert.equal(await summary.evaluate(node => document.activeElement === node), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('Rota reveals the chosen day without replacing its focused button', async () => {
+  const {context, page, errors} = await screen({width: 393, height: 852}, 'dark');
+  try {
+    await page.goto(srv.base + '/rota/#week');
+    const strip = page.getByRole('group', {name: 'Day', exact: true});
+    await strip.waitFor();
+    const next = strip.getByRole('button', {pressed: false}).first();
+    const key = await next.getAttribute('data-rota-focus');
+    const day = strip.locator(`[data-rota-focus="${key}"]`);
+    const original = await day.elementHandle();
+    const readReveals = await watchReveals(page, '[data-rota-day-content]');
+    await day.press('Enter');
+    assert.equal(await day.getAttribute('aria-pressed'), 'true');
+    assert.equal(await original.evaluate(node => node.isConnected && document.activeElement === node), true);
+    await original.dispose();
+    assert.equal(await readReveals(), 1);
+    await captureReveal(page, 'staff-rota-day');
+    await day.press('Enter');
+    assert.equal(await readReveals(), 1, 'reselecting the day keeps its content still');
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    await strip.getByRole('button', {pressed: false}).first().press('Enter');
+    assert.equal(await day.getAttribute('aria-pressed'), 'false');
+    assert.equal(await readReveals(), 1);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
+
+test('Diary date navigation only reveals a changed date when motion is enabled', async () => {
+  const {context, page, errors} = await screen({width: 393, height: 852}, 'light');
+  try {
+    await page.goto(srv.base + '/');
+    const day = page.locator('[data-panel="day"][aria-busy="false"]');
+    await day.waitFor();
+    const date = page.locator('#dayDate');
+    const start = await date.inputValue();
+    const readReveals = await watchReveals(page, '[data-panel="day"]');
+    const previous = page.getByRole('button', {name: 'Previous day', exact: true});
+    await previous.press('Enter');
+    assert.notEqual(await date.inputValue(), start);
+    assert.equal(await readReveals(), 1);
+    await captureReveal(page, 'staff-diary-day');
+    await date.dispatchEvent('change');
+    assert.equal(await readReveals(), 1, 'the same date does not replay the entrance');
+    await page.emulateMedia({reducedMotion: 'reduce'});
+    const next = page.getByRole('button', {name: 'Next day', exact: true});
+    await next.press('Enter');
+    assert.equal(await date.inputValue(), start);
+    assert.equal(await readReveals(), 1);
+    assert.equal(await day.evaluate(node => node.getAnimations().length), 0);
+    assert.deepEqual(errors, []);
+  } finally {
+    await context.close();
+  }
+});
