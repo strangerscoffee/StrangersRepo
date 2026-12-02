@@ -53,3 +53,15 @@
   .box-review-facts > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .box-review-facts dd { text-align: start; }
 }
+
+/* Replace label (shared/royal-mail-replace.js): staff orders, Admin's shipping sheet and the box desk. */
+.royal-mail-replace{display:grid;gap:.6rem;border:1px solid var(--line,#858b943e);border-radius:.9rem;padding:.9rem;margin-top:.6rem;background:var(--warn-bg,rgba(205,145,30,.12));overflow-wrap:anywhere}
+.royal-mail-replace h4,.royal-mail-replace p{margin:0}
+.royal-mail-replace .field{display:grid;gap:.3rem}
+.royal-mail-replace .field input{width:100%;min-height:44px;box-sizing:border-box}
+.royal-mail-replace-confirm{display:flex;gap:.55rem;align-items:flex-start;min-height:44px}
+.royal-mail-replace-confirm input{flex:none;width:1.2rem;height:1.2rem;margin-top:.15rem}
+.royal-mail-replace .royal-mail-actions{display:flex;flex-wrap:wrap;gap:.5rem}
+.royal-mail-replace .royal-mail-actions .btn{min-height:44px}
+.w-replace-label{margin-top:.6rem}
+.w-replace-label > .btn{min-height:44px}

@@ -13,6 +13,7 @@ import { boxBookingModeGuard, consignmentReference, consignmentService, readRoya
 import type { Customer } from "./wholesaleAccounts";
 import { bookedParcel, bookingAccountScope, bookingConnection, bookingRecovery, checkUnconfirmedBooking, REFERENCE_REFUSAL, REFRESH_INTERVAL } from "./royalMailRecovery";
 import { requireStaffOrders } from "./staffOrdersAccess";
+import { replaceable, replacementRows, replaceRoyalMailLabels, tellAdminsLabelReplaced } from "./royalMailReplace";
 import { canLinkRoyalMailOrder, linkRoyalMailOrder } from "./royalMailLinkOrder";
 import { staffLabelEligibility, staffLabelEligibilityGuard } from "./wholesale/staffLabelEligibility";
 import type { User } from "./auth";
@@ -91,7 +92,7 @@ const BOOKING_ALLOWED = "EXISTS (SELECT 1 FROM wholesale_royal_mail_settings WHE
 const CUSTOMER_SERVICE_CODES = ROYAL_MAIL_CUSTOMER_SERVICES.map(service => service.code);
 const CUSTOMER_SERVICE_GUARD = ` AND (SELECT CASE WHEN json_extract(data,'$.royalMailService') IN (${CUSTOMER_SERVICE_CODES.map(() => "?").join(",")})
   THEN json_extract(data,'$.royalMailService') END FROM wholesale_preview WHERE kind='customer' AND id=?) IS ?`;
-export const ROYAL_MAIL_ORDER_ROUTE = /^orders\/(WS-[A-F0-9]{32})\/shipping(?:\/(label|refresh|refresh-tracking|verify|location|preflight|service-check|reference-check|link-order|boxes(?:\/(?:[1-9][0-9]?|all)(?:\/(?:book|refresh|refresh-tracking|label|verify|link-order|preflight|service-check))?)?))?$/;
+export const ROYAL_MAIL_ORDER_ROUTE = /^orders\/(WS-[A-F0-9]{32})\/shipping(?:\/(label|refresh|refresh-tracking|verify|location|preflight|service-check|reference-check|link-order|replace|boxes(?:\/(?:[1-9][0-9]?|all)(?:\/(?:book|refresh|refresh-tracking|label|verify|link-order|preflight|service-check))?)?))?$/;
 
 function checkedPackedWeight(value: unknown, coffeeGrams: number) {
   if (typeof value !== "number" || !Number.isInteger(value) || !Number.isSafeInteger(coffeeGrams) || value < Math.max(1, coffeeGrams) || value > 30_000) {
@@ -435,7 +436,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
     if (staff || actor.role !== "admin") throw new ApiError(403, "permission_denied", "Only Admin can change a saved delivery location.");
     return royalMailAddressBook(req, env, order, actor.name);
   }
-  if (plan && !box && action !== "boxes" && action !== "refresh-tracking" && req.method !== "GET") throw boxPlanConflict();
+  if (plan && !box && action !== "boxes" && action !== "refresh-tracking" && action !== "replace" && req.method !== "GET") throw boxPlanConflict();
   const planChanged = !!plan && (plan.fingerprint !== await shippingFingerprint(order) || plan.packed?.basis !== packingBasis(order));
   if (box && planChanged && action !== "refresh" && (action || req.method !== "GET")) throw boxPlanConflict();
   const policy = await readRoyalMailPolicy(env);
@@ -457,6 +458,24 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
       throw new ApiError(409, "royal_mail_booking_policy_changed", "The business's Royal Mail service changed. Review the parcel and request the label again.");
     }
   };
+  if (action === "replace") {
+    // Replace label (src/royalMailReplace.ts): cancel every label on the order in Click & Drop so new ones can be made.
+    if (pieceRoute) throw new ApiError(404, "not_found", "Replace the order's labels from the order, not one box.");
+    if (req.method !== "POST") throw new ApiError(405, "method_not_allowed", "Confirm the replacement from the order.");
+    await checkEligibility(order);
+    const fingerprint = await shippingFingerprint(order);
+    const rows = await replacementRows(env, orderId);
+    let changed = planChanged;
+    for (const row of rows) {
+      if (!row.provider_id || changed) continue;
+      changed = row.shipping_fingerprint ? row.shipping_fingerprint !== fingerprint : await royalMailOrderChanged(row, order);
+    }
+    // A packed order's bags can't change while its boxes are booked, so staff may replace those to change them.
+    const result = await replaceRoyalMailLabels(req, env, { order, actor, staff, key: settings.key ?? null, changed: changed || !!plan });
+    if (result.cancelled.length) await tellAdminsLabelReplaced(env, req, actor, order, result);
+    return json(result.replaced ? result : { ...result, code: "royal_mail_replace_refused",
+      message: (result.problem || "Click & Drop didn't cancel the label.") + (result.cancelled.length ? " Some labels were cancelled; reopen the order." : "") }, result.replaced ? 200 : 409);
+  }
   if (action === "boxes" && req.method === "PUT") {
     if ((!staff && actor.role !== "admin") || !canUseShipment(order) || order.status !== "Ready") throw boxPlanConflict();
     await checkEligibility(order);
@@ -583,8 +602,12 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
         canDownloadLabel: !!(consignmentRow?.provider_id && consignmentLabelReady(consignmentRow,whole.count) && !consignmentRow.review_required && !view?.orderChanged &&
           !planChanged && current.booking.key && (!staff || eligibility?.eligible)) };
     }
+    // Replace label: every booked label still unscanned and not mid-request; staff only once the order changed (or it's in boxes).
+    const anyChanged = planChanged || !!view?.orderChanged || boxes.some(piece => piece.shipment?.orderChanged) || !!consignment?.shipment?.orderChanged;
+    const canReplaceLabel = ["New", "Preparing", "Ready"].includes(latest.status ?? "") && !latest.skipped && !!current.booking.key &&
+      (staff ? eligibility?.eligible === true && (anyChanged || !!latestPlan) : actor.role === "admin") && replaceable(await replacementRows(env, orderId));
     if (action === "boxes") {
-      return json({ ...summary, ...packingView(latest,staff), boxes, consignment, planVersion:latestPlan?.revision ?? null,
+      return json({ ...summary, canReplaceLabel, ...packingView(latest,staff), boxes, consignment, planVersion:latestPlan?.revision ?? null,
         bookAsConsignment: current.boxBooking?.consignment ?? consignmentService(current.booking.serviceCode),
         canChangePlan:allowed && canRequestRoyalMailPostage(shipment) && [...boxRows.values()].every(canRequestRoyalMailPostage) &&
           canRequestRoyalMailPostage(consignmentRow) && !current.boxBooking?.hasConsignment && !current.boxBooking?.hasIndependent,
@@ -596,7 +619,7 @@ export async function handleWholesaleRoyalMail(req: Request, env: Env, orderId: 
       view.trackingNumber = null;
       view.trackingUrl = null;
     }
-    return json({ ...summary, enabled: !!current.booking.key,
+    return json({ ...summary, canReplaceLabel, enabled: !!current.booking.key,
       bookingEnabled: latestPolicy.enabled === 1,
       bookingConfigured: current.bookingConfigured,
       canCreate: canBook && (!latestPlan || !!box && !planChanged && (box.weights ? consignmentReady : independentReady)) &&

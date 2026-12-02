@@ -138,6 +138,13 @@ window.SCStaffShipping = function ({
   const action=review.body.querySelector('[data-royal-mail-action="review"], [data-royal-mail-action="create"], [data-royal-mail-action="label"]:not(.soft)');
   primary.replaceChildren(...(action?[action]:[]));
  }
+ // Replace label (shared/royal-mail-replace.js): cancel the old label in Click & Drop, then request a new one.
+ function replaceSection(review,can){
+  return window.SCRoyalMailReplace?.section(review.replace??={},{can,busy:!!review.busy,
+   send:body=>staffJson('POST',shippingPath(review.row)+'/replace',{...body,ifVersion:review.result.orderVersion}),
+   redraw:()=>{if(shippingIsOpen(review))renderShipping(review);},
+   done:()=>{if(!shippingIsOpen(review))return;review.feedback='Old label cancelled in Click & Drop. Request a new label below.';void readShipping(review,false,true);}})??null;
+ }
  function renderShipping(review){
   if(review.boxesHost?.isConnected)return;
   const body=review.body,result=review.result,shipment=result?.shipment;
@@ -204,7 +211,7 @@ window.SCStaffShipping = function ({
    stale?el('p',{class:'edit-error',role:'status'},'The order changed while you were reviewing it. Reload the order before continuing.'):null,
    needsCheck?el('p',{class:'edit-error',role:'status'},request.pending?'This label request is still being sent. Check it before requesting another label.':'Sending the label request could not be confirmed. Check the request before trying again.'):null,
    labelNeedsReview?el('p',{class:'edit-error',role:'status'},shipment.orderChanged
-    ?'The order changed after booking. Ask an admin to review the label in Click & Drop before dispatch.'
+    ?(result?.canReplaceLabel?'The order changed after the label was made. Replace the label so it matches the order.':'The order changed after booking. Ask an admin to review the label in Click & Drop before dispatch.')
     :'The carrier record needs review. Ask an admin to check the label in Click & Drop.'):null,
    recovery&&shipment.requestProblem?el('p',{class:'edit-error',role:'status'},el('strong',{},'Postage request'),el('br',{}),shipment.requestProblem):null,
    checkMessage&&checkMessage!==review.error&&(!recovery||checkMessage!==shipment.requestProblem)?el('p',{class:'edit-error',role:'status'},
@@ -227,7 +234,8 @@ window.SCStaffShipping = function ({
     !stale&&!needsCheck&&canRefresh&&result.trackingEnabled&&shipment?.labelDownloadedAt&&number&&['labelled','dispatched'].includes(shipment.state)?el('button',{type:'button',class:'btn soft',disabled:!!review.busy,onclick:()=>readShipping(review,'tracking')},'Refresh tracking'):null,
     !stale&&!needsCheck&&canRefresh?el('button',{type:'button',class:'btn soft','data-royal-mail-action':'refresh',disabled:!!review.busy,onclick:()=>readShipping(review,true)},review.busy==='refresh'?'Checking…':refreshLabel):null,
     !stale&&!needsCheck&&result?.enabled&&labelReady&&!onHold?el('button',{type:'button',class:shipment?.labelDownloadedAt?'btn soft':'btn','data-royal-mail-action':'label',disabled:!!review.busy,onclick:()=>downloadShippingLabel(review)},review.busy==='label'?'Opening label…':shipment?.labelDownloadedAt?'Reprint label PDF':'Download label PDF'):null,
-    !stale&&tracking?el('a',{class:'btn soft',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track with Royal Mail'):null):null));
+    !stale&&tracking?el('a',{class:'btn soft',href:tracking,target:'_blank',rel:'noopener noreferrer'},'Track with Royal Mail'):null):null,
+   replaceSection(review,!stale&&!needsCheck&&!result?.multiBox&&result?.canReplaceLabel===true)));
   pinShippingAction(review);
   if(!review.busy&&review.focusedAction&&(document.activeElement===document.body||document.activeElement===review.dialog)){
    const action=review.focusedAction==='label'&&canLeavePreparedParcel(review.row,result)?$('doneShipping'):

@@ -44,6 +44,7 @@
     let plan = null, weights = [], typed = [], contents = [], goodsValues = [], editing = false, busy = false, error = '', note = '';
     let selected = null, review = null, posted = null, billing = null, addressOpen = false;
     let needsRead = false, pendingLabel = '', recovery = null, confirmAt = 0;
+    const replacing = {};
     host.addEventListener('keydown', event => {
       if (event.key === 'Enter' && event.target instanceof HTMLInputElement) event.preventDefault();
     });
@@ -376,7 +377,11 @@
             canManual ? el('details',{class:'box-group',...(plan.scanDispatch?.parcels?.some(parcel=>parcel.issue==='delivery_review') ? {open:true} : {})},el('summary',{},'All boxes gone but scans are incomplete?'),
               el('p',{class:'hint'},'Confirm after every box has left the Roastery. The dispatch email uses the tracking links saved for each box.'),
               button('Mark dispatched without a scan',dispatchManual,false,busy)) : null,
-            plan.planChanged ? el('p',{class:'box-check-issues',role:'alert'},'The order changed. Review the existing labels before dispatch.') : null,
+            plan.planChanged ? el('p',{class:'box-check-issues',role:'alert'},plan.canReplaceLabel ? 'The order changed. Replace the labels so they match the order.' : 'The order changed. Review the existing labels before dispatch.') : null,
+            plan.canReplaceLabel && window.SCRoyalMailReplace ? el('div',{class:'box-group'},SCRoyalMailReplace.section(replacing,{can:true,busy,boxes:true,redraw:draw,
+              send:body=>request('POST','/replace',{...body,ifVersion:plan.orderVersion}),
+              done:()=>run(async()=>{needsRead=true;clearReview();selected=null;await load();
+                note='Old labels cancelled in Click & Drop. Check the boxes, then request new labels.';},'h3')})) : null,
             admin && (plan.consignment?.canCreate || plan.boxes.some(b=>b.canCreate)) ? el('div',{class:'box-group'},
               button(addressOpen?'Done editing address':'Edit delivery address for postage',()=>{clearReview();selected=null;addressOpen=!addressOpen;draw();},false,busy),
               addressOpen ? addressEditor('Delivery address',destination) : null) : null,
