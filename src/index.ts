@@ -116,6 +116,12 @@ export default {
         .catch(() => console.error("Scheduled Royal Mail public tracking check failed")));
     }
     if (event.cron === "*/15 * * * *") {
+      if (env.CRM_SYNC_ENABLED !== "0") {
+        ctx.waitUntil(ensureSchema(env).then(async () => {
+          const { syncCrm } = await import("./crmSync");
+          await syncCrm(env, { maxPages: 3, onlyStarted: env.CRM_SYNC_ENABLED !== "1" });
+        }).catch(() => console.error("Scheduled CRM refresh did not complete")));
+      }
       ctx.waitUntil(ensureSchema(env).then(() => refreshInsights(env)).catch(error => {
         console.error("Insights snapshot refresh failed", error);
       }));
@@ -499,6 +505,12 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   if (p.startsWith("/api/admin/")) {
     if (user.role !== "admin") throw new ApiError(403, "permission_denied", "Only admins can do this.");
     const r = p.slice("/api/admin/".length);
+    if (r === "crm" || r.startsWith("crm/")) {
+      if (env.ADMIN_HOST && app !== "admin") throw new ApiError(404, "not_found", "Open CRM on the Admin address.");
+      if (!isGet) await limitWrites(req, env, ctx, user.id);
+      const { handleCrm } = await import("./crm");
+      return handleCrm(req, env, r.slice(4), user);
+    }
     if (r === "backups" || r.startsWith("backups/")) return handleBackups(req, env, r.slice("backups/".length), user.name);
     if (r === "consumer" || r.startsWith("consumer/")) {
       if (!isGet) await limitWrites(req, env, ctx, user.id);

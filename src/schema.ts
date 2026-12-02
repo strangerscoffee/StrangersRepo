@@ -1,4 +1,5 @@
 // The release applies the schema before activating a Worker. Local and legacy environments can initialise it on demand.
+import { CRM_SCHEMA } from "./crmSchema";
 import { BIKE_CONNECTION_SCHEMA } from "./bikeCourier/connectionSchema";
 import { BIKE_OUTBOX_SCHEMA } from "./wholesale/bikeCourierOutboxSchema";
 import { ApiError, type Env } from "./http";
@@ -866,6 +867,9 @@ const MIGRATIONS: Migration[] = [
     await env.DB.batch(statements.map(statement => env.DB.prepare(statement)));
   } },
   { id: 76, name: "Source attribution for Royal Mail tracking check history", run: ensureTrackingCheckHistorySources },
+  { id: 77, name: "Unified CRM projections, segments and drafts", run: async env => {
+    await env.DB.batch(CRM_SCHEMA.map(statement => env.DB.prepare(statement)));
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

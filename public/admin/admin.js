@@ -183,7 +183,7 @@
 
   /* ---------- navigation ---------- */
   const NAV_GROUPS = [
-    ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"]]],
+    ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customer CRM", "people"]]],
     ["Team and sites", [["people", "People", "people"], ["sites", "Sites", "house"], ["sickness", "Sickness", "heart"]]],
     ["System", [["activity", "Activity", "pulse"], ["security", "Security", "shield"], ["data", "Backups & exports", "db"]]],
   ];
@@ -252,14 +252,26 @@
     } catch (e) { /* keep the last count */ }
   }
 
-  let seq = 0, routeEntry = 0, consumerTool = "", toolSession, leavingTool, pageRequest;
+  let seq = 0, routeEntry = 0, consumerTool = "", toolSession, leavingTool, pageRequest, crmDispose;
   function closeConsumerTool() {
     toolSession?.destroy();
     toolSession = undefined;
     consumerTool = "";
   }
   const routeSnapshots = new Map();
-  function routeHash(wholesaleRoute) {
+  function crmRoute({ section, view }) {
+    if (section === "customers") {
+      let customerId;
+      try { if (view) customerId = decodeURIComponent(view); } catch { /* Fall back to the directory. */ }
+      return { section, customerId };
+    }
+    return { section: ["segments", "health"].includes(section) ? section : "today" };
+  }
+  function routeHash(wholesaleRoute, crm) {
+    if (S.page === "crm") {
+      const { section, customerId } = crm ?? crmRoute(parseRoute());
+      return section === "today" ? "#crm" : "#crm/" + section + (customerId ? "/" + encodeURIComponent(customerId) : "");
+    }
     if (consumerTool) return "#consumer/" + consumerTool;
     if (S.page !== "wholesale") return "#" + S.page;
     const section = wholesaleRoute?.section || wholesale?.currentSection() || "orders";
@@ -305,7 +317,7 @@
     }
     const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", workspace: saved?.wholesale } : undefined;
     closeSheet();
-    await show(page, { fromHistory: true, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined });
+    await show(page, { fromHistory: true, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, crm: page === "crm" ? crmRoute({ section, view }) : undefined, focusContent: page === "crm" });
   }
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
@@ -334,10 +346,13 @@
         closeConsumerTool();
       } finally { leavingTool = false; }
     }
+    crmDispose?.();
+    crmDispose = undefined;
+    const crm = nextPage === "crm" ? options.crm || crmRoute(keepScroll ? parseRoute() : {}) : undefined;
     consumerTool = nextTool;
     if (nextPage !== S.page) wholesaleExpanded = nextPage === "wholesale";
     S.page = nextPage;
-    const hash = routeHash(wholesaleRoute);
+    const hash = routeHash(wholesaleRoute, crm);
     if (!keepScroll) {
       routeEntry = Math.max(routeEntry, Number(history.state?.adminEntry) || 0);
       const entry = { adminEntry: fromHistory && history.state?.adminEntry ? history.state.adminEntry : ++routeEntry };
@@ -423,6 +438,16 @@
           pane.scrollTop = peoplePanes.get(pane.dataset.peoplePane) || 0;
         }
       }
+      if (crm) {
+        if (!window.AdminCrm?.mount) unavailable("crm");
+        crmDispose = window.AdminCrm.mount($("#crmWorkspace"), {
+          route: crm,
+          request: (path, { method, body, signal }) => {
+            if (!current()) throw new Error("This page changed before the request started.");
+            return api(method, path, body, signal);
+          },
+        });
+      }
       if (nextTool && consumer) {
         const mounted = await consumer.mountTool(nextTool, seoProduct);
         if (my !== seq) { mounted?.destroy(); return; }
@@ -490,7 +515,7 @@
   let cache = {};
   const initializedSections = new Set();
   const sectionGroups = {
-    overview: "overview", wholesale: "wholesale", consumer: "consumer", sickness: "sickness",
+    overview: "overview", wholesale: "wholesale", consumer: "consumer", sickness: "sickness", crm: "crm",
     people: "team", sites: "team", activity: "team", security: "team", data: "team",
   };
   const pageReadPaths = {
@@ -540,6 +565,7 @@
     }
     return true;
   }
+  VIEWS.crm = () => html`<div id="crmWorkspace"></div>`;
   VIEWS.wholesale = read => wholesale ? wholesale.view(read) : unavailable("wholesale");
   VIEWS.sickness = () => sickness ? sickness.view() : unavailable("sickness");
   VIEWS.consumer = () => consumer ? consumer.view() : unavailable("consumer");
@@ -1348,7 +1374,7 @@
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function watchAdminChanges() {
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
-      () => !!S.me && S.page !== "consumer" && $("#scrim").hidden && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
+      () => !!S.me && S.page !== "consumer" && S.page !== "crm" && $("#scrim").hidden && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
   }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {
@@ -1363,7 +1389,7 @@
     try {
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
-        seq++; pageRequest?.abort(); closeConsumerTool(); sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
+        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; closeConsumerTool(); sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.reports = {}; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();
@@ -1389,7 +1415,7 @@
       const route = startupRoute();
       const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue" } : undefined;
       history.scrollRestoration = "manual";
-      const shown = await show(route.page, { fromHistory: true, initial: true, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined });
+      const shown = await show(route.page, { fromHistory: true, initial: true, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined, crm: route.page === "crm" ? crmRoute(route) : undefined });
       if (S.me && (!shown || !["overview", "security"].includes(S.page))) refreshBadge();
     } catch (e) {
       checkingStartup = false;

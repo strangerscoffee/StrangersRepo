@@ -1,0 +1,208 @@
+import assert from "node:assert/strict";
+import { after, before, test } from "node:test";
+import { admin, retail, wholesale, startEditorFixture } from "./editor-integration-fixture.mjs";
+
+const base = "/api/admin/crm";
+const diary = "https://staffstrangerscoffee.com";
+const serviceName = "local-crm-source";
+const sourceStatus = "https://crm-fixture.invalid/status";
+const consumerId = "crm-consumer-a";
+const businessId = "crm-wholesale-a";
+const sharedAddress = "same-contact@example.invalid";
+const privateMarker = "fixture-address-never-copy";
+const orderedAt = Date.now() - 24 * 60 * 60 * 1000;
+const consumer = {
+  externalId: consumerId,
+  name: "Fixture Consumer",
+  email: sharedAddress,
+  status: "active",
+  orderCount: 1,
+  lastOrderAt: orderedAt,
+  netPaidPence: 2800,
+  outstandingPence: 400,
+  address: privateMarker,
+  orders: [{ reference: "SC-0000C001", at: orderedAt, status: "completed", totalPence: 2800,
+    netPaidPence: 2800, payment: "paid", test: false, shippingAddress: privateMarker }],
+};
+const sourceWorker = `
+const calls = [];
+let breakNextGeneration = false;
+export default { async fetch(request) {
+  const url = new URL(request.url);
+  if (url.href === ${JSON.stringify(sourceStatus)}) {
+    if (request.method === 'POST') breakNextGeneration = true;
+    return Response.json(calls);
+  }
+  const signed = Boolean(request.headers.get('x-strangers-service-signature'));
+  const forwardedCredentials = request.headers.has('cookie') || request.headers.has('authorization');
+  calls.push({method: request.method, path: url.pathname, limit: url.searchParams.get('limit'), signed, forwardedCredentials});
+  if (url.origin === 'https://strangers-coffee-retail-demo.magicloom512.chatgpt.site' &&
+      url.pathname === '/api/control/consumer/crm' && request.method === 'GET' && signed && !forwardedCredentials) {
+    if (breakNextGeneration && url.searchParams.has('after')) {
+      return Response.json({reason: 'fixture-upstream-private-error'}, {status: 503});
+    }
+    const profile = ${JSON.stringify(consumer)};
+    if (breakNextGeneration) profile.name = 'Partially refreshed name';
+    return Response.json({schemaVersion: 1, mode: "preview", profiles: [profile], nextCursor: breakNextGeneration ? profile.externalId : null});
+  }
+  return new Response(null, {status: 404});
+} };
+`;
+
+let fixture, manager, source;
+
+const cookieOf = response => response.headers.getSetCookie().find(value => /^sfbb_session=[\w-]/.test(value))?.split(";")[0];
+
+function request(path, method = "GET", body, cookie = fixture.cookie, origin = admin, headers) {
+  return fixture.request(origin, base + path, method, body, cookie, headers);
+}
+
+async function successful(response) {
+  const body = await response.text();
+  assert.ok(response.ok, `${response.status}: ${body}`);
+  return JSON.parse(body);
+}
+
+before(async () => {
+  fixture = await startEditorFixture({ retailWorker: { config: {
+    name: serviceName, compatibilityDate: "2026-10-01",
+    manifest: { mainModule: "crm-source.mjs", modules: { "crm-source.mjs": { type: "esm", contents: sourceWorker } } },
+  } } });
+  source = await fixture.runtime.getWorker(serviceName);
+  const account = { name: "CRM Test Manager", username: "crm.test.manager", role: "manager", password: "temporary-password" };
+  await successful(await fixture.request(admin, "/api/admin/users", "POST", account, fixture.cookie));
+  const login = await fixture.request(diary, "/api/auth/change", "POST", {
+    username: account.username, password: account.password, newPassword: "manager-fixture-password",
+  });
+  manager = cookieOf(login);
+  assert.ok(manager);
+
+  const db = await fixture.runtime.getD1Database("DB");
+  const seed = db.prepare("INSERT INTO wholesale_preview (kind,id,data,version,updated_at) VALUES (?,?,?,1,?)");
+  await db.batch([
+    seed.bind("customer", businessId, JSON.stringify({ business: "Fixture Wholesale", email: sharedAddress,
+      contact: "Business Contact", status: "Active", address: privateMarker, phone: privateMarker }), orderedAt),
+    seed.bind("order", "WS-0000000000000000000000000000C001", JSON.stringify({ customerId: businessId,
+      business: "Fixture Wholesale", status: "Dispatched", totalPence: 12000, createdAt: orderedAt, preview: false,
+      deliveryAddress: privateMarker }), orderedAt),
+    seed.bind("order", "WS-0000000000000000000000000000C002", JSON.stringify({ customerId: businessId,
+      business: "Fixture Wholesale", status: "Dispatched", totalPence: 990099, createdAt: orderedAt, preview: true }), orderedAt),
+  ]);
+});
+
+after(async () => fixture?.stop());
+
+test("CRM data and writes require an administrator on the admin host", async () => {
+  assert.equal((await request("/overview", "GET", undefined, "")).status, 401);
+  assert.equal((await request("/overview", "GET", undefined, manager)).status, 403);
+  assert.equal((await request("/sync", "POST", {}, manager)).status, 403);
+  for (const origin of [diary, retail, wholesale]) {
+    assert.equal((await request("/overview", "GET", undefined, fixture.cookie, origin)).status, 404, origin);
+  }
+  for (const origin of [retail, "https://untrusted.example.invalid", "null"]) {
+    assert.equal((await request("/sync", "POST", {}, fixture.cookie, admin, { origin })).status, 403, origin);
+  }
+  const overview = await request("/overview");
+  assert.match(overview.headers.get("cache-control"), /\bno-store\b/);
+  assert.equal(overview.status, 200);
+});
+
+test("source sync separates equal emails, strips unrelated data and preserves test payment status", async () => {
+  await successful(await request("/sync", "POST", {}));
+  const calls = await (await source.fetch(sourceStatus)).json();
+  assert.ok(calls.length > 0, "the consumer source was read");
+  for (const { limit, ...call } of calls) {
+    assert.deepEqual(call, {
+      method: "GET", path: "/api/control/consumer/crm", signed: true, forwardedCredentials: false,
+    });
+    assert.ok(Number(limit) > 0, "a batch limit is sent to the source");
+  }
+
+  const { customers } = await successful(await request("/customers"));
+  assert.equal(customers.length, 2, "the consumer and business with the same email are separate profiles");
+  const person = customers.find(row => row.source === "consumer");
+  const business = customers.find(row => row.source === "wholesale");
+  assert.ok(person && business);
+  assert.notEqual(person.id, business.id);
+  assert.equal(person.name, consumer.name);
+  assert.equal(business.name, "Fixture Wholesale");
+  assert.equal(business.orderCount, 1, "private test wholesale orders are excluded");
+
+  const personDetail = await successful(await request("/customers/" + encodeURIComponent(person.id)));
+  const businessDetail = await successful(await request("/customers/" + encodeURIComponent(business.id)));
+  assert.doesNotMatch(JSON.stringify({ customers, personDetail, businessDetail }), new RegExp(privateMarker));
+  const { customer } = personDetail;
+  assert.equal(customer.permissions.marketing, "unverified");
+  assert.equal(customer.netPaidPence, null);
+  assert.equal(customer.outstandingPence, null);
+  assert.equal(customer.insights.nextOrderAt, null);
+  assert.deepEqual(customer.orders.map(order => [order.reference, order.payment, order.netPaidPence, order.test]), [
+    ["SC-0000C001", "test", null, true],
+  ]);
+  assert.doesNotMatch(JSON.stringify(businessDetail), /990099|WS-0000000000000000000000000000C002/);
+});
+
+test("saved segments and drafts are durable, validated and isolated from commerce", async () => {
+  const db = await fixture.runtime.getD1Database("DB");
+  const commerce = () => db.prepare("SELECT kind,id,data,version FROM wholesale_preview ORDER BY kind,id").all();
+  const before = await commerce();
+  const assertList = async (path, key) => {
+    const { [key]: rows } = await successful(await request(path));
+    assert.ok(Array.isArray(rows));
+    return rows;
+  };
+  const segmentBody = { name: "Coffee reorders", source: "consumer", rule: "customers" };
+  assert.equal((await request("/segments", "POST", { ...segmentBody, rule: "anything-goes" })).status, 400);
+  await successful(await request("/segments", "POST", segmentBody));
+  const segment = (await assertList("/segments", "segments")).find(row => row.name === segmentBody.name);
+  assert.ok(segment?.id);
+  assert.equal(segment.source, "consumer");
+  assert.equal(segment.rule, "customers");
+
+  const draftBody = { segmentId: segment.id, subject: "Time to top up?", body: "Your usual coffee is ready when you are." };
+  const missingSegment = await request("/drafts", "POST", { ...draftBody, segmentId: "missing-segment" });
+  assert.equal(missingSegment.status, 404);
+  const callsBefore = await (await source.fetch(sourceStatus)).json();
+  const created = await successful(await request("/drafts", "POST", draftBody));
+  assert.equal(created.eligibleCount, 0, "customer activity alone confers no marketing eligibility");
+  const draft = (await assertList("/drafts", "drafts")).find(row => row.subject === draftBody.subject);
+  assert.ok(draft?.id);
+  assert.equal(draft.segmentId, segment.id);
+  assert.equal(draft.body, draftBody.body);
+  assert.equal(draft.eligibleCount, 0);
+  assert.deepEqual(await db.prepare("SELECT name,source,rule FROM crm_segments WHERE id=?").bind(segment.id).first(), segmentBody);
+  assert.deepEqual(await db.prepare("SELECT segment_id AS segmentId,subject,body FROM crm_drafts WHERE id=?")
+    .bind(draft.id).first(), draftBody);
+  assert.equal((await request("/drafts/" + encodeURIComponent(draft.id) + "/send", "POST", {})).status, 404);
+  assert.deepEqual((await commerce()).results, before.results);
+  assert.deepEqual(await (await source.fetch(sourceStatus)).json(), callsBefore, "drafting does not contact the commerce provider");
+});
+
+test("an incomplete source refresh leaves the completed directory available", async () => {
+  await successful(await request("/sync", "POST", {}));
+  await source.fetch(sourceStatus, { method: "POST" });
+  await successful(await request("/sync", "POST", {}));
+  const directory = await successful(await request("/customers"));
+  assert.equal(directory.customers.find(row => row.source === "consumer")?.name, consumer.name);
+  await successful(await request("/sync", "POST", {}));
+  const overview = await successful(await request("/overview"));
+  assert.equal(overview.sources.find(row => row.id === "consumer")?.state, "error");
+  assert.doesNotMatch(JSON.stringify(overview), /fixture-upstream-private-error/);
+  const after = await successful(await request("/customers"));
+  assert.equal(after.customers.find(row => row.source === "consumer")?.name, consumer.name);
+});
+
+test("turning off consumer live mode hides an older live snapshot", async () => {
+  const db = await fixture.runtime.getD1Database("DB");
+  const setMode = mode => db.prepare("UPDATE crm_sources SET mode=? WHERE id='consumer'").bind(mode).run();
+  await setMode("live");
+  try {
+    const directory = await successful(await request("/customers"));
+    assert.ok(directory.customers.every(row => row.source !== "consumer"));
+    assert.equal((await request("/customers/" + encodeURIComponent("consumer:" + consumerId))).status, 404);
+    const overview = await successful(await request("/overview"));
+    assert.equal(overview.sources.find(source => source.id === "consumer")?.count, 0);
+  } finally {
+    await setMode("preview");
+  }
+});

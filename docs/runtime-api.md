@@ -381,3 +381,15 @@ The Admin Labels tab at `#wholesale/royal-mail/labels` reads `GET /api/admin/who
 An admin can preview the original document through `GET /api/admin/wholesale/orders/:id/shipping/label?preview=1`. A successful preview is served inline with `no-store` and leaves the first download time unchanged. Print and Download use the existing label route without the preview flag. Both paths verify the booking identity in the active Click & Drop account and recheck the order before releasing the PDF. None creates a shipment.
 
 The browser loads Mozilla PDF.js 6.5.438 from same-origin release assets when a label is opened. The browser and worker files are the legacy minified builds from `pdfjs-dist`, accompanied by its JBIG2 and OpenJPEG JavaScript fallbacks. Distribution notices are in `docs/licenses/royal-mail-label-pdf.txt`.
+
+### Customer CRM
+
+Admin → Customer CRM combines the registered consumer preview and wholesale business directories. Its `/api/admin/crm/` endpoints use the existing Admin session, and require the Admin origin for changes. Responses are private and use `no-store`. The directory is searchable and cursor-paged. Customer IDs include the source, so a shared contact email never combines a person with a business.
+
+Data health can refresh one bounded page per source. After the first refresh, the existing 15-minute cron resumes the copy, up to three pages per source per run. Set `CRM_SYNC_ENABLED=1` to start without a manual refresh, or set it to `0` to pause background refreshes. The read model keeps the last complete copy visible while a new one is built. Source failures leave the usable copy in place. CRM projections are rebuildable from their sources. Saved segments and drafts are stored in D1 and should be retained in database recovery.
+
+The consumer connector uses the existing signed service to read `GET /api/control/consumer/crm`. Release the storefront feed before enabling background refreshes in Admin. The feed excludes guest orders and returns test order history for registered accounts. It never supplies paid value for preview orders. Wholesale activity and invoice balances use the existing business and Live accounting records.
+
+The consumer source keeps the same identifiers when real checkout is introduced. Future `mode: "live"` data requires a signed, versioned feed backed by actual payment and refund records, reconciliation of those records, and `CRM_CONSUMER_LIVE=1` in Admin. Mixed histories must keep original test flags. Consumer forecasts use paid purchase history. Wholesale timing uses fulfilled orders, and its invoice figures may include applied credits.
+
+Segments and message drafts are available without a delivery provider. Marketing permission is currently unverified for both sources, and drafts do not dispatch messages.

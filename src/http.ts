@@ -2,6 +2,8 @@ import type { RoyalMailPageBrowser } from "./royalMailPublicPage";
 import type { IntegrationSignal } from "./integrationSignals";
 
 export interface Env {
+  CRM_SYNC_ENABLED?: string;
+  CRM_CONSUMER_LIVE?: string;
   DB: D1Database;
   LIVE?: DurableObjectNamespace; // live updates (src/live.ts)
   CONSUMER_EDITOR?: DurableObjectNamespace; // Storefront content, revision history and photos only.
