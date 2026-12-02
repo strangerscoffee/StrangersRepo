@@ -442,6 +442,7 @@
       }
       if (consumerSection) consumer?.setSection(consumerSection);
       if (nextPage === "settings") {
+        if (options.settingsSearch) settingsUI.searchFor(options.settingsSearch);
         const valid = settingsUI.known(settingsTopic);
         if (valid !== settingsTopic) {
           settingsTopic = valid;
@@ -622,10 +623,12 @@
     const feature = { "carrier-checks":"wh-checks", "bike-courier":"wh-bike", invoices:"wh-invoices", quickbooks:"wh-invoices", roasting:"wh-insights" }[topic];
     return feature ? ["wholesale", feature] : ["wholesale"];
   }
-  const goSettings = (topic, edit) => {
+  const goSettings = (topic, edit, settingsSearch) => {
+    const fromInvoices = edit === "wh-invoice-quickbooks" && S.page === "wholesale" && wholesale?.currentSection() === "invoices";
     saveRoute();
-    return show("settings", {settingsSection:topic, focusContent:true}).then(async shown => {
+    return show("settings", {settingsSection:topic, settingsSearch, focusContent:true}).then(async shown => {
       if (shown && edit && S.page === "settings" && settingsTopic === topic) {
+        if (fromInvoices) history.replaceState({...history.state, quickBooksFromInvoices:true}, "");
         const control = document.querySelector(`.as-content [data-act="${CSS.escape(edit)}"]:enabled`);
         if (control) {
           control.focus({preventScroll:true});
@@ -1199,7 +1202,7 @@
     if (name === "wh-sections") { wholesale?.openNavigation(el, (id) => act("wh-tab", id, el)); return; }
     if (name === "wh-royal-mail-view") {
       saveRoute();
-      if (S.page === "settings" && id === "tracking" || wholesale?.selectShippingView(id)) {
+      if (S.page === "settings" || wholesale?.selectShippingView(id)) {
         await show("wholesale", {wholesaleRoute:{section:"royal-mail", view:id}});
         let activeControl = '#main [data-act="wh-royal-mail-view"][aria-current="page"]';
         if (id === "tracking") activeControl = "#wTrackingBack";
@@ -1372,7 +1375,7 @@
         saveRoute();
         if (history.state?.fromSettingsIndex) history.back();
         else show("settings", {fromHistory:true, focusContent:true});
-      } else goSettings(setting.hash.split("/")[1] || "");
+      } else goSettings(setting.hash.split("/")[1] || "", undefined, setting.dataset.settingsSearch);
       return;
     }
     const g = e.target.closest("[data-go]");

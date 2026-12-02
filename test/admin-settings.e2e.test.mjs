@@ -128,6 +128,11 @@ test("Desktop deep links open the same editors and only the selected function is
   await page.getByRole("heading",{name:"CRM settings",exact:true}).waitFor();
   assert.equal(new URL(page.url()).hash,"#settings/crm");
   assert.equal(await page.getByRole("switch",{checked:false}).count(),33);
+  await directory.getByRole("link",{name:"QuickBooks",exact:true}).click();
+  await page.getByRole("button",{name:"Manage QuickBooks",exact:true}).click();
+  await page.locator('#qbConnectionForm [data-sheet="wi-back"]').first().click();
+  await page.getByRole("button",{name:"Manage QuickBooks",exact:true}).waitFor();
+  assert.equal(new URL(page.url()).hash,"#settings/quickbooks");
   await directory.getByRole("link",{name:"Storefront checkout",exact:true}).click();
   await page.getByRole("button",{name:"Pause checkout",exact:true}).click();
   await page.getByRole("dialog").getByRole("button",{name:"Pause checkout",exact:true}).click();

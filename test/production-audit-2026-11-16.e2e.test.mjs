@@ -1,4 +1,4 @@
-import { selectWholesaleSection, revealAdminOptions } from "./admin-workspace-helpers.mjs";
+import { selectWholesaleSection, openWholesaleSetting } from "./admin-workspace-helpers.mjs";
 // Production audit regressions. Every account, database and provider here is local and synthetic.
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
@@ -73,7 +73,7 @@ for(const [screen,viewport,isMobile] of [['phone',{width:393,height:852},true],[
    await page.getByText('1 standing delivery needs review',{exact:true}).waitFor();
    if(process.env.SHOT_DIR)await page.screenshot({path:process.env.SHOT_DIR+`/standing-review-${screen}-${colorScheme}.png`,fullPage:true});
    await page.locator(`[data-act="wh-standing-review"][data-id="${blockedStanding.id}"]`).click();await page.locator('#sheet').getByText(blockedStanding.id,{exact:true}).waitFor();await page.getByRole('button',{name:'Close order details'}).click();
-   await revealAdminOptions(page, ".w-order-settings"); await page.locator('[data-act="wh-order-emails"]').click();
+   await openWholesaleSetting(page, "order-alerts", "wh-order-emails");
    await page.locator('#wOrderEmailsTo').fill('unsaved-draft@example.invalid');
    const sheet=page.locator('#sheet'),review=page.locator('[data-sheet="review-email"]'),confirm=page.locator('#wRetryConfirm');
    if(isMobile)await sheet.evaluate(e=>{

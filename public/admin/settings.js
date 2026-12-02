@@ -156,5 +156,10 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
       if (dest) { dest.tabIndex = -1; dest.focus({preventScroll:true}); }
     }
   }
-  return {view, navigating, mounted, updateSecurity, known, person: id => membersById.get(id), title: id => topics.get(id)?.[1], clear: () => { query = lastTopic = ""; railScroll = 0; membersById.clear(); }};
+  function searchFor(text) {
+    query = text;
+    lastTopic = "";
+    railScroll = 0;
+  }
+  return {view, navigating, mounted, updateSecurity, known, searchFor, person: id => membersById.get(id), title: id => topics.get(id)?.[1], clear: () => { searchFor(""); membersById.clear(); }};
 };

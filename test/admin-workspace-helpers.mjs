@@ -27,6 +27,12 @@ export async function revealAdminOptions(page, selector) {
   if (await details.getAttribute("open") === null) await details.locator("summary").click();
 }
 
+export async function openWholesaleSetting(page, topic, action) {
+  await page.getByRole("link", {name:"Wholesale settings", exact:true}).click();
+  await page.locator(`.as-index [data-setting="${topic}"]`).click();
+  await page.locator(`.as-content [data-act="${action}"]`).click();
+}
+
 export async function selectInvoiceView(page, id) {
   await page.locator('#iwView:visible, nav.iw-tabs:visible').first().waitFor();
   if (await page.locator('#iwView').isVisible()) await page.locator('#iwView').selectOption(id);
