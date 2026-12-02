@@ -574,6 +574,12 @@ button.cleared-row:hover{background:var(--sunk)}
 }
 .delivery-journey .royal-mail-summary-copy span { max-width: 54ch; font-size: 14px; line-height: 1.45; }
 .delivery-journey-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.order-parcel-references { display: grid; gap: 4px; min-width: 0; }
+.order-parcel-references strong { font-size: 14px; }
+.order-parcel-references ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.order-parcel-references code { font-size: .9375rem; overflow-wrap: anywhere; user-select: all; }
+.manual-handover-check { display: flex; align-items: center; gap: 10px; min-height: 44px; font-weight: 600; cursor: pointer; }
+.manual-handover-check input { flex: none; width: 20px; height: 20px; accent-color: var(--accent); }
 .delivery-journey-actions [hidden] { display: none; }
 .delivery-journey .btn { justify-self: start; min-height: 44px; }
 .delivery-journey[data-tone="warning"] { border-color: var(--warn); }
@@ -620,6 +626,8 @@ button.cleared-row:hover{background:var(--sunk)}
   #shippingPrimary { flex: 2; }
   #shippingPrimary > .btn { width: 100%; }
   #doneShipping { flex: 1; }
-  .delivery-journey-actions > :only-child,.delivery-journey-actions > [data-done-delivery]:not([hidden]) { flex: 1; }
-  .delivery-journey-actions > [data-done-delivery][hidden]+button { width: 100%; }
+  .delivery-journey-actions { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); }
+  .delivery-journey-actions:has([data-manual-handover]:not([hidden])) > [data-done-delivery],
+  .delivery-journey-actions:has([data-done-delivery][hidden]):has([data-manual-handover][hidden]) > [data-royal-mail] { grid-column: 1 / -1; }
+  .delivery-journey-actions > button { width: 100%; min-width: 0; padding-inline: 8px; }
 }

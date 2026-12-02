@@ -98,7 +98,11 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     if (isMobile) {
       for (const width of [320, viewport.width]) {
         await p.setViewportSize({ width, height: viewport.height });
-        await p.evaluate(() => document.fonts.ready);
+        await p.locator("#orderList").evaluate(async queue => {
+          await document.fonts.ready;
+          // A fractional translation during the entrance can round a 44px bounding box down.
+          await Promise.allSettled(queue.getAnimations().map(animation => animation.finished));
+        });
         const actions = await p.locator("#orderList [data-quick]").evaluateAll(buttons => buttons.map(button => {
           const box = button.getBoundingClientRect(), label = new Range();
           label.selectNodeContents(button);
@@ -109,7 +113,7 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
         for (const action of actions) {
           assert.equal(action.left, actions[0].left);
           assert.equal(action.width, actions[0].width);
-          assert.ok(action.height >= 44);
+          assert.ok(action.height >= 44, `${action.name} is ${action.height}px tall at ${width}px`);
           assert.equal(action.lines, 1, action.name);
         }
       }

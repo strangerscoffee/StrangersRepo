@@ -13,7 +13,7 @@ const remaining = { id: "WS-" + "2".repeat(32), name: "North Quay Kitchen", trac
 const staffHandover = "/api/staff-orders/handover";
 const adminHandover = "/api/admin/wholesale/handover";
 
-async function fixture(t) {
+async function fixture(t, { publicTracking = true } = {}) {
   const worker = await build({
     stdin: { resolveDir: ROOT, contents: `
       import site from "./src/index.ts";
@@ -39,7 +39,7 @@ async function fixture(t) {
         ASSETS: { type: "assets" }, DB: { type: "d1", name }, FILES: { type: "kv", id: name },
         LIVE: { type: "durable-object", worker: name, exportName: "LiveHub" }, SETUP_CODE: variable(SETUP_CODE),
         WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY: variable(bookingKey), WHOLESALE_ROYAL_MAIL_SERVICE_CODE: variable("TPS48"),
-        WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: variable("yes"),
+        WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: variable(publicTracking ? "yes" : "no"),
       },
     },
     dev: { outboundService: { type: "fetcher", handler(request) {
@@ -155,6 +155,55 @@ function approval({ id, version, token }) {
   return { confirmed: true, orders: [{ id, version, token }] };
 }
 
+test("per-order manual dispatch stores every booked tracking number for reloaded staff orders and history", async t => {
+  const { db, ok, request, staff, admin, outbound } = await fixture(t, { publicTracking: false });
+  const orders = "/api/staff-orders/orders";
+  const path = id => orders + "/" + id + "/handover";
+  const get = async (url, cookie) => (await ok(url, { cookie })).json();
+  const confirm = async (entry, cookie) => (await ok(path(entry.id), { cookie, method: "POST", body: approval(entry) })).json();
+  const fakeNumber = "PK741500001GB";
+  for (const sample of [remaining, collected]) {
+    const staffView = await get(path(sample.id), staff);
+    assert.equal(staffView.action, "report");
+    const review = expectOrder([staffView.order], sample);
+    const report = await confirm(review, staff);
+    assert.deepEqual(report.results, [{ id: sample.id, ok: true }]);
+    assert.deepEqual(await progress(db, sample.id), { status: "Ready", version: 1 });
+    const adminView = await get(path(sample.id), admin);
+    assert.equal(adminView.action, "dispatch");
+    assert.equal(adminView.order.request.by, "Roastery Packer");
+    assert.equal((await get(path(sample.id), staff)).order.request.by, "Staff");
+    const wrongOrder = sample === remaining ? collected : remaining;
+    assert.equal((await request(path(wrongOrder.id), { cookie: admin, method: "POST", body: approval(review) })).status, 400);
+    const stale = await confirm({ ...review, token: "0".repeat(64) }, admin);
+    assert.equal(stale.results[0].ok, false);
+    assert.deepEqual(await progress(db, sample.id), { status: "Ready", version: 1 });
+    const injected = { ...approval(review), trackingNumbers: [fakeNumber] };
+    const accepted = await (await ok(path(sample.id), { cookie: admin, method: "POST", body: injected })).json();
+    assert.deepEqual(accepted.results, [{ id: sample.id, ok: true }]);
+    assert.deepEqual((await confirm(review, admin)).results, accepted.results);
+    assert.deepEqual(await progress(db, sample.id), { status: "Dispatched", version: 2 });
+    const saved = JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(sample.id).first("data"));
+    assert.deepEqual(saved.trackingNumbers, sample.tracking);
+    if (sample.tracking.length > 1) assert.equal(saved.trackingUrl, "");
+    else assert.ok(saved.trackingUrl.endsWith(sample.tracking[0]));
+    assert.deepEqual((await get(orders + "/" + sample.id, staff)).order.trackingNumbers, sample.tracking);
+    for (const query of ["?status=Dispatched", "?status=Dispatched&view=queue"]) {
+      const history = await get(orders + query, staff);
+      assert.deepEqual(history.orders.find(order => order.id === sample.id).trackingNumbers, sample.tracking);
+    }
+    assert.equal(await db.prepare("SELECT count(*) AS n FROM wholesale_auto_invoices WHERE source=?").bind("order:" + sample.id).first("n"), 1);
+  }
+  // Older dispatches stored only the link. A later explicit change of courier must replace the saved reference.
+  await db.prepare("UPDATE wholesale_preview SET data=json_remove(data,'$.trackingNumbers') WHERE kind='order' AND id=?").bind(remaining.id).run();
+  assert.deepEqual((await get(orders + "/" + remaining.id, staff)).order.trackingNumbers, remaining.tracking);
+  const changed = await (await ok(orders + "/" + collected.id, { cookie: admin, method: "PATCH",
+    body: { ifVersion: 2, status: "Dispatched", trackingUrl: "https://courier.example.test/parcel/local" } })).json();
+  assert.equal(changed.order.trackingNumbers, undefined);
+  assert.equal((await get(orders + "/" + collected.id, staff)).order.trackingNumbers, undefined);
+  assert.deepEqual(outbound, []);
+});
+
 test("staff handover waits for Admin approval and dispatches only the selected order and its exact boxes", async t => {
   const { origin, db, admin, staff, user, request, ok, outbound, labelDownloadedAt } = await fixture(t);
   const initial = await (await ok(staffHandover, { cookie: staff })).json();
@@ -243,3 +292,75 @@ test("staff handover waits for Admin approval and dispatches only the selected o
   assert.equal((await request(staffHandover, { cookie: staff, method: "HEAD" })).status, 403);
   assert.deepEqual(outbound, []);
 });
+
+for (const [device, options] of [
+  ["narrow phone", { viewport: { width: 320, height: 740 }, isMobile: true, hasTouch: true }],
+  ["phone", { viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }],
+  ["desktop", { viewport: { width: 1440, height: 900 } }],
+]) {
+  test("manual handover from the Staff Orders " + device + " journey verifies the parcel and keeps its tracking number", async t => {
+    const { origin, db, admin, staff, outbound } = await fixture(t, { publicTracking: false });
+    const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+    t.after(() => browser.close());
+    const pageFor = cookie => openPage(t, browser, origin, cookie, "/orders", { ...options, colorScheme: "dark" });
+    async function selectOrder(page) {
+      await page.locator(`[data-order-id="${remaining.id}"]`).click();
+      return page.locator(options.isMobile ? "#orderDialog[open] .delivery-journey" : "#packingDesk .delivery-journey");
+    }
+    async function capture(page, journey, state) {
+      if (!process.env.STAFF_ORDERS_SCREENSHOT_DIR || device === "narrow phone") return;
+      if (options.isMobile) await journey.scrollIntoViewIfNeeded();
+      else await page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+      await page.evaluate(() => document.fonts.ready);
+      await page.screenshot({ path: process.env.STAFF_ORDERS_SCREENSHOT_DIR + "/" + state + "-" + device + ".png", animations: "disabled" });
+    }
+    const staffPage = await pageFor(staff);
+    const staffJourney = await selectOrder(staffPage);
+    await staffJourney.getByRole("button", { name: "Report handover" }).click();
+    const report = staffPage.getByRole("dialog", { name: "Report handover", exact: true });
+    await report.getByText(remaining.tracking[0], { exact: true }).waitFor();
+    await report.getByRole("checkbox").check();
+    await report.getByRole("button", { name: "Send to Admin" }).click();
+    await report.waitFor({ state: "hidden" });
+    assert.equal((await progress(db, remaining.id)).status, "Ready");
+
+    const page = await pageFor(admin);
+    const journey = await selectOrder(page);
+    const manual = journey.getByRole("button", { name: "Manual dispatch" });
+    await manual.waitFor();
+    await journey.getByText("Tracking needs attention", { exact: true }).waitFor();
+    const view = journey.getByRole("button", { name: "View tracking", exact: true });
+    await manual.click({ trial: true });
+    const [trackingButton, handoverButton] = await Promise.all([view.boundingBox(), manual.boundingBox()]);
+    assert.ok(Math.abs(trackingButton.y - handoverButton.y) <= 1);
+    assert.ok(trackingButton.x + trackingButton.width <= handoverButton.x);
+    assert.ok(handoverButton.x + handoverButton.width <= options.viewport.width);
+    assert.ok(Math.round(trackingButton.height) >= 44 && Math.round(handoverButton.height) >= 44,
+      "Both tracking and handover buttons must be at least 44 pixels tall");
+    await capture(page, journey, "manual-dispatch");
+    await manual.press("Enter");
+    const review = page.getByRole("dialog", { name: "Manual dispatch", exact: true });
+    const confirm = review.getByRole("button", { name: "Confirm dispatch" });
+    await review.getByText(remaining.tracking[0], { exact: true }).waitFor();
+    assert.equal(await confirm.isDisabled(), true);
+    await review.getByRole("button", { name: "Cancel" }).click();
+    assert.equal((await progress(db, remaining.id)).status, "Ready");
+    await manual.press("Enter");
+    await review.getByRole("checkbox").check();
+    await confirm.click();
+    await review.waitFor({ state: "hidden" });
+    assert.equal((await progress(db, remaining.id)).status, "Dispatched");
+
+    await page.reload();
+    await page.getByRole("button", { name: "Order tools", exact: true }).click();
+    if (options.isMobile) await page.locator("#orderStatus").selectOption("Dispatched");
+    else await page.locator('#statusFilters [data-order-filter="Dispatched"]').click();
+    await page.getByRole("button", { name: /Order tools/ }).click();
+    const installed = await selectOrder(page);
+    await installed.getByText(remaining.tracking[0], { exact: true }).waitFor();
+    await installed.getByRole("button", { name: "View tracking" }).waitFor();
+    assert.ok(await installed.getByRole("button", { name: "Manual dispatch" }).isHidden());
+    await capture(page, installed, "dispatched-order");
+    assert.deepEqual(outbound, []);
+  });
+}

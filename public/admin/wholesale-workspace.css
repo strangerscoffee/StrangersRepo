@@ -38,6 +38,7 @@
 .w-order-back>span{display:none}
 .w-order-editor-summary{display:grid;gap:8px;min-width:0;padding:14px;border:1px solid var(--line);border-radius:16px;background:var(--sunk)}
 .w-order-editor-summary .w-order-heading{flex-wrap:wrap}
+.w-dispatch-reference .link{display:inline-flex;align-items:center;min-height:44px;overflow-wrap:anywhere}
 .w-order-editor-summary .w-id{margin:0;overflow-wrap:anywhere}
 .w-order-editor-actions{display:flex;flex-wrap:wrap;gap:7px}
 .w-order-editor-actions:empty{display:none}

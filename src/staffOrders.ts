@@ -6,7 +6,7 @@ import { startAutoInvoice } from "./autoInvoice";
 // exemption or login details).
 import type {User} from "./auth";
 import {ApiError,type Env,invalid,json,readJson} from "./http";
-import {customerOrdersUrl,ordersToPrint,takeOrderFor,TAKEN_SOURCES,tellCustomerStandingChange,updateOrderStatus,updatePackingLine} from "./wholesale";
+import {customerOrdersUrl,handleOrderCollection,ordersToPrint,takeOrderFor,TAKEN_SOURCES,tellCustomerStandingChange,updateOrderStatus,updatePackingLine} from "./wholesale";
 import {dispatchFilter,orderSort,packingTotals} from "./wholesalePacking";
 import {wholesaleCustomer} from "./wholesaleAccounts";
 import {catalogue,packsOf} from "./wholesaleCatalogue";
@@ -19,6 +19,7 @@ import {amendLines,skipRun} from "./wholesaleStanding";
 import {requireStaffOrders} from "./staffOrdersAccess";
 import {dispatchQueue} from "./wholesale/dispatchQueue";
 import {handleCollectionHandovers} from "./wholesale/collectionHandover";
+import {orderTrackingNumbers} from "./wholesale/orderTracking";
 import {wholesaleDeliveryProgress} from "./wholesale/customerParcels";
 import {handleWholesaleRoyalMail,ROYAL_MAIL_ORDER_ROUTE} from "./wholesaleRoyalMail";
 import {LIVE_ACCOUNTING_JOIN,UNCONFIRMED_BALANCE_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
@@ -66,7 +67,8 @@ const QUEUE_DATA = `json_object(
   'onTab',COALESCE(json_extract(data,'$.tab') NOT IN ('',0),0) AND COALESCE(json_extract(data,'$.tabClearedId') IN ('',0),1),
   'packs',json_extract(data,'$.packs'), 'grams',json_extract(data,'$.grams'),
   'note',COALESCE(json_extract(data,'$.note'),''), 'hasCustomerNote',COALESCE(json_extract(data,'$.customerNote') != '',0),
-  'customerId',json_extract(data,'$.customerId')
+  'customerId',json_extract(data,'$.customerId'),
+  'trackingNumbers',json_extract(data,'$.trackingNumbers'), 'trackingUrl',json_extract(data,'$.trackingUrl')
 )`;
 
 async function readStaffOrder(env: Env, id: string) {
@@ -76,7 +78,9 @@ async function readStaffOrder(env: Env, id: string) {
 }
 /** What the staff orders page sees of an order: fulfilment details, never prices, invoices or who placed it. */
 function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: number; total: number }){
+  const trackingNumbers = orderTrackingNumbers(o);
   return {
+    ...(trackingNumbers.length ? { trackingNumbers } : {}),
     id:o.id,version:o.version,deliveryProgress,business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
     locationName:o.locationSnapshot?.name||'Main location',
     address:o.locationSnapshot?.address??o.customerSnapshot?.address??'',postcode:o.locationSnapshot?.postcode??o.customerSnapshot?.postcode??'',
@@ -108,6 +112,12 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   if(route==="handover"){
     if(req.method==="HEAD")return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
     const response=await handleCollectionHandovers(req,env,user);
+    await requireStaffOrders(env,user);
+    return response;
+  }
+  const orderHandover=/^orders\/(WS-[A-F0-9]{32})\/handover$/.exec(route);
+  if(orderHandover){
+    const response=await handleOrderCollection(req,env,user,links,ctx,orderHandover[1]);
     await requireStaffOrders(env,user);
     return response;
   }
@@ -257,8 +267,10 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     const account = flags.get(order.customerId);
     const deliveryProgress = progress.get(id);
     if (!queue) return staffView({ ...order, id, version }, account, deliveryProgress);
-    const { customerId, onTab, hasCustomerNote, ...summary } = order;
-    return { id, version, ...summary, deliveryProgress, onTab: !!onTab, hasCustomerNote: !!hasCustomerNote, account: account || { overdue: false, review: false } };
+    const { customerId, onTab, hasCustomerNote, trackingUrl, trackingNumbers, ...summary } = order;
+    const numbers = order.status === 'Dispatched' ? orderTrackingNumbers({ trackingUrl, trackingNumbers }) : [];
+    return { id, version, ...summary, ...(numbers.length ? { trackingNumbers: numbers } : {}),
+      deliveryProgress, onTab: !!onTab, hasCustomerNote: !!hasCustomerNote, account: account || { overdue: false, review: false } };
   });
   await requireStaffOrders(env, user);
   const last = records.at(-1);

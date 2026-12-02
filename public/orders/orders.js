@@ -373,6 +373,7 @@
   const headingFocused=host.contains(focused)&&focused.id==='deskBusiness';
   const nextFocused=host.contains(focused)&&focused.hasAttribute('data-pack-next');
   const shippingFocused=host.contains(focused)&&focused.hasAttribute('data-royal-mail');
+  const manualFocused=host.contains(focused)&&focused.hasAttribute('data-manual-handover');
   const doneFocused=host.contains(focused)&&focused.hasAttribute('data-done-delivery');
   host.replaceChildren(el('header',{class:'panel-head'},el('h2',{},'Active order'),next?el('button',{type:'button',class:'btn soft sm',onclick:async()=>{await chooseDeskOrder(next.id);$('deskBusiness')?.focus({preventScroll:true});}},'Next to pack'):null));
   if(Array.isArray(row?.lines)&&packing)host.append(packingOrderBody(row));
@@ -384,6 +385,7 @@
   if(line!==undefined)host.querySelector(`[data-pack-line="${line}"]:enabled`)?.focus({preventScroll:true});
   if(nextFocused)host.querySelector('[data-pack-next]:enabled')?.focus({preventScroll:true});
   if(shippingFocused||doneFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
+  if(manualFocused)queueMicrotask(()=>host.querySelector('[data-manual-handover]:not([hidden])')?.focus({preventScroll:true}));
   if(doneFocused)queueMicrotask(()=>host.querySelector('[data-done-delivery]:not([hidden])')?.focus({preventScroll:true}));
  }
  function drawDeskTotals(){
@@ -616,6 +618,9 @@
   const done=card.querySelector('[data-done-delivery]');
   done.hidden=!prepared;
   done.onclick=prepared?finishParcelPreparation:null;
+  const manual=card.querySelector('[data-manual-handover]');
+  const downloaded=result?.multiBox?result.readyForHandover:result?.shipment?.labelDownloadedAt;
+  manual.hidden=!(prepared&&downloaded&&['awaiting','overdue','unavailable','partial'].includes(result.scanDispatch?.state));
   action.classList.toggle('soft',prepared);
   if(selected===row.id&&$('orderDetail').contains(card))setOrderBackLabel();
   if(packing)drawDeliverySteps(card.querySelector('[data-delivery-steps]'),row,result);
@@ -639,15 +644,21 @@
   shippingSummaries.set(row.id,entry);
   return entry;
  }
+ function parcelReferences(numbers){
+  if(!Array.isArray(numbers)||!numbers.length)return null;
+  return el('div',{class:'order-parcel-references'},el('strong',{},numbers.length===1?'Tracking number':'Tracking numbers'),
+   el('ul',{'aria-label':'Parcel tracking numbers'},...numbers.map(number=>el('li',{},el('code',{},number)))));
+ }
  function shippingSummary(row,title,steps){
   if(!canViewShipping(row))return null;
   const checkStatus=['Ready','Dispatched'].includes(row.status);
   const copy=el('div',{class:'royal-mail-summary-copy','data-shipping-summary-copy':'','aria-live':'polite'},
    el('b',{},checkStatus?'Checking Royal Mail…':'Royal Mail shipping'));
   const card=el('section',{class:'delivery-journey','aria-label':'Delivery journey','data-shipping-summary':row.id,'data-order-version':row.version},
-   title,steps,copy,el('div',{class:'delivery-journey-actions'},
+   title,steps,copy,row.status==='Dispatched'?parcelReferences(row.trackingNumbers):null,el('div',{class:'delivery-journey-actions'},
     el('button',{type:'button',class:'btn sm','data-done-delivery':'',hidden:true},'Done'),
-    el('button',{type:'button',class:'btn sm','data-royal-mail':'',onclick:()=>openShipping(row.id)},deliveryAction(row))));
+    el('button',{type:'button',class:'btn sm','data-royal-mail':'',onclick:()=>openShipping(row.id)},deliveryAction(row)),
+    el('button',{type:'button',class:'btn sm soft','data-manual-handover':'',hidden:true,onclick:()=>reviewHandover(row)},staffAccount?.user.role==='admin'?'Manual dispatch':'Report handover')));
   if(checkStatus){
    const entry=getShippingSummary(row);
    const current=()=>card.isConnected&&orderingIdentity===entry.owner&&shippingSummaries.get(row.id)===entry;
@@ -732,6 +743,67 @@
  }
  function isRoyalMailUrl(url){
   return isRoyalMailTrackingHost(url?.hostname);
+ }
+ function liveHandover(review){
+  return dispatchReview===review&&$('dispatchDialog').open&&started&&workspaceAccess&&orderingIdentity===review.owner&&
+   !document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]');
+ }
+ async function reviewHandover(row){
+  if(busy.has(row.id)||row.status!=='Ready'||findOrder(row.id)?.version!==row.version)return;
+  const admin=staffAccount?.user.role==='admin',confirm=$('confirmDeskDispatch'),body=$('deskDispatchBody');
+  const review=dispatchReview={row,owner:orderingIdentity,manual:true,saving:false,selection:null};
+  $('deskDispatchTitle').textContent=admin?'Manual dispatch':'Report handover';
+  $('cancelDeskDispatch').textContent='Cancel';
+  confirm.textContent=admin?'Confirm dispatch':'Send to Admin';confirm.disabled=true;
+  body.replaceChildren(SC.skeleton({label:'Checking parcel tracking numbers…',rows:1}));
+  openDialog($('dispatchDialog'));
+  try{
+   const result=await staffJson('GET','orders/'+encodeURIComponent(row.id)+'/handover',undefined,{signal:AbortSignal.timeout(10000)});
+   if(!liveHandover(review))return;
+   const {order,action}=result;
+   const numbers=Array.isArray(order?.parcels)?order.parcels.map(parcel=>SCWholesalePreparation.royalMailTrackingNumber(parcel?.number)):[];
+   if(order?.id!==row.id||order.version!==row.version||findOrder(row.id)?.version!==row.version||typeof order.token!=='string'||!order.token||
+      action!==(admin?'dispatch':'report')||!numbers.length||numbers.some(number=>!number))throw new Error('Parcel details changed. Close this review and refresh the order.');
+   const pending=action==='report'&&order.request,confirmation=el('input',{type:'checkbox',id:'confirmParcelHandover'});
+   review.action=action;
+   if(!pending)review.selection={id:order.id,version:order.version,token:order.token};
+   confirmation.onchange=()=>{confirm.disabled=!review.selection||!confirmation.checked||review.saving;};
+   body.replaceChildren(el('div',{class:'desk-dispatch-details'},
+    el('h3',{},row.business),parcelReferences(numbers),
+    pending?el('p',{},'This handover has already been sent to Admin. The order stays Ready until an administrator confirms dispatch.'):
+     el('label',{class:'manual-handover-check'},confirmation,el('span',{},numbers.length===1?'I confirm the parcel was handed to the driver.':'I confirm every listed parcel was handed to the driver.')),
+    pending?null:el('p',{class:'hint'},admin?'Confirming marks the order Dispatched and saves the tracking numbers.':'An administrator will review the handover and confirm dispatch.'),
+    el('p',{id:'deskDispatchError',class:'edit-error',role:'alert',hidden:true})));
+   if(pending)$('cancelDeskDispatch').textContent='Close';
+  }catch(error){
+   if(liveHandover(review)&&!error.quiet)body.replaceChildren(el('p',{class:'edit-error',role:'alert'},error.message||'Could not verify the parcel tracking numbers. Close the review and try again.'));
+  }
+ }
+ async function submitHandover(review){
+  const confirm=$('confirmDeskDispatch'),error=$('deskDispatchError');
+  if(!liveHandover(review)||review.saving||!review.selection||!$('confirmParcelHandover')?.checked||confirm.disabled)return;
+  if(findOrder(review.row.id)?.version!==review.selection.version){
+   error.textContent='The order changed. Close this review and check the tracking numbers again.';error.hidden=false;confirm.disabled=true;return;
+  }
+  review.saving=true;confirm.disabled=true;$('closeDeskDispatch').disabled=$('cancelDeskDispatch').disabled=true;confirm.textContent='Recording…';$('deskDispatchForm').setAttribute('aria-busy','true');
+  try{
+   const response=await staffJson('POST','orders/'+encodeURIComponent(review.row.id)+'/handover',{confirmed:true,orders:[review.selection]},{signal:AbortSignal.timeout(15000)});
+   if(!liveHandover(review))return;
+   const result=response.results?.[0];
+   if(response.results?.length!==1||result?.id!==review.row.id||result.ok!==true)throw new Error(result?.message||'The handover could not be confirmed.');
+   shippingSummaries.delete(review.row.id);
+   $('dispatchDialog').close();
+   toast(review.action==='dispatch'?review.row.business+': dispatched':review.row.business+': handover sent to Admin');
+   await load();
+  }catch(problem){
+   if(liveHandover(review)&&!problem.quiet){
+    error.textContent=(problem.message||'The result could not be verified.')+' Close this review and reload the order before trying again.';
+    error.hidden=false;confirm.textContent=review.action==='dispatch'?'Confirm dispatch':'Send to Admin';
+    review.selection=null;confirm.disabled=true;
+   }
+  }finally{
+   if(liveHandover(review)){$('deskDispatchForm').removeAttribute('aria-busy');$('closeDeskDispatch').disabled=$('cancelDeskDispatch').disabled=false;review.saving=false;}
+  }
  }
  function reviewDispatch(row,changes={},otherCourier=false){
   if(busy.has(row.id))return;
@@ -1635,11 +1707,14 @@
   if($('shippingDialog').returnValue!=='to-prepare')refreshQueueAfterDetail();
  });
  $('closeDeskDispatch').onclick=$('cancelDeskDispatch').onclick=()=>$('dispatchDialog').close();
+ $('dispatchDialog').addEventListener('cancel',event=>{if(dispatchReview?.manual&&dispatchReview.saving)event.preventDefault();});
  $('dispatchDialog').addEventListener('close',()=>{if(!$('dispatchDialog').open){
+  $('closeDeskDispatch').disabled=$('cancelDeskDispatch').disabled=false;
   dispatchReview=null;$('deskDispatchForm').removeAttribute('aria-busy');$('deskDispatchBody').replaceChildren();refreshQueueAfterDetail();
  }});
  $('deskDispatchForm').onsubmit=async event=>{
   event.preventDefault();const review=dispatchReview;if(!review)return;
+  if(review.manual){await submitHandover(review);return;}
   const button=$('confirmDeskDispatch'),error=$('deskDispatchError');
   const report=message=>{if(dispatchReview===review){error.textContent=message;error.hidden=false;}};
   const {row,changes}=review;
