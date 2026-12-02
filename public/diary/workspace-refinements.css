@@ -29,110 +29,6 @@
     margin-block-start: 4px;
   }
 
-  #dayCtl, #weekCtl {
-    width: fit-content;
-    max-width: 100%;
-    box-sizing: border-box;
-    padding: 4px;
-    border: 1px solid var(--line);
-    border-radius: var(--workspace-radius-menu);
-    background: var(--sunk);
-  }
-
-  #dayCtl .iconbtn, #weekCtl .iconbtn {
-    width: 44px;
-    height: 44px;
-    flex: none;
-    border-radius: var(--workspace-radius-control);
-  }
-
-  #dayCtl:not([hidden]) {
-    display: grid;
-    grid-template-columns: 44px minmax(0, 1fr) 44px;
-    width: calc(9.75rem + 110px);
-  }
-
-  #dayCtl .diary-date {
-    position: relative;
-    min-width: 0;
-    height: 44px;
-    overflow: hidden;
-    box-sizing: border-box;
-    border-radius: var(--workspace-radius-control);
-    background: var(--surface);
-  }
-
-  #dayCtl .diary-date:focus-within {
-    outline: var(--focus-ring-width) solid var(--focus-ink);
-    outline-offset: 1px;
-  }
-
-  #dayCtl #dayDate {
-    /* Keep the native picker inside its own track even with intrinsic WebKit controls. */
-    position: absolute;
-    inset: 0;
-    box-sizing: border-box;
-    width: 100%;
-    min-width: 0;
-    max-width: 100%;
-    min-height: 0;
-    height: 100%;
-    margin: 0;
-    padding: 0 8px;
-    border: 1px solid var(--line);
-    border-radius: inherit;
-    appearance: none;
-    color: var(--fg);
-    background: var(--surface);
-    font-size: 1rem;
-    font-variant-numeric: tabular-nums;
-  }
-
-  #dayCtl #dayDate::-webkit-calendar-picker-indicator {
-    position: static;
-    width: revert;
-    height: revert;
-    opacity: 1;
-  }
-
-  #dayDateDisplay {
-    position: absolute;
-    inset: 1px;
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 6px;
-    padding-inline: 8px;
-    border-radius: inherit;
-    background: var(--surface);
-    color: var(--fg);
-    font-size: .9375rem;
-    font-weight: 650;
-    white-space: nowrap;
-    pointer-events: none;
-  }
-
-  #dayDateDisplay svg {
-    flex: none;
-    width: 18px;
-    height: 18px;
-    color: var(--accent);
-  }
-
-  #dayCtl .diary-date:focus-within #dayDateDisplay {
-    visibility: hidden;
-  }
-
-  /* Unfocused, the full date control can open the native picker. Focus restores native entry. */
-  #dayCtl .diary-date:not(:focus-within) #dayDate::-webkit-calendar-picker-indicator {
-    position: absolute;
-    inset: 0;
-    width: auto;
-    height: auto;
-    opacity: 0;
-    cursor: pointer;
-  }
-
   #main > :is([data-panel="day"], [data-panel="week"]) {
     gap: var(--diary-gap);
   }
@@ -490,6 +386,14 @@
     }
   }
 
+  @media (max-width: 760px) {
+    #pagehead .trow:has([data-calendar-switcher]:not([hidden])) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+    }
+  }
+
   @media (max-width: 520px) {
     #main :is(#inChips, #tlChips, #flChips) {
       grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -515,12 +419,6 @@
 
     #adList .pdfcard .t + .btn {
       grid-column: 2;
-    }
-
-    #pagehead .trow:has(#dayCtl:not([hidden])) {
-      display: grid;
-      grid-template-columns: minmax(0, 1fr);
-      gap: 10px;
     }
 
     #revQs .qa .row.spread {

@@ -599,7 +599,7 @@
         <div class="dbar" role="group" aria-label="Account actions for ${p.name}">
           <button class="btn sm soft" type="button" data-act="edit" data-id="${p.id}">${svg("pen")}Edit account</button>
           <button class="btn sm soft" type="button" data-act="order-access" data-id="${p.id}">${svg("coffee")}Wholesale orders access</button>
-          <details class="person-account-actions" data-preserve-open="person-${p.id}"><summary class="btn sm soft">Account actions${svg("chev")}</summary><div class="row">
+          <details class="person-account-actions" data-preserve-open="person-${p.id}"><summary class="btn sm soft">${svg("shield")}Account actions${svg("chev")}</summary><div class="row">
           ${p.active ? html`<button class="btn sm soft" type="button" data-act="password" data-id="${p.id}">${svg("key")}Temporary password</button>` : ""}
           ${p.locked ? html`<button class="btn sm soft" type="button" data-act="unlock" data-id="${p.id}">${svg("lock")}Unlock</button>` : ""}
           ${p.active ? html`<button class="btn sm soft" type="button" data-act="signout" data-id="${p.id}">${svg("out")}Sign out everywhere</button>` : ""}

@@ -178,6 +178,11 @@
  }
  // Dispatch day and standing order, set in Admin ("Dispatch Fri 20 Nov · Standing order, every 2 weeks").
  const dispatchText=(row)=>[row.dispatchDate?'Dispatch '+dispatchDay(row.dispatchDate):'',row.standingEvery?`Standing order, every ${row.standingEvery==='month'?'month':row.standingEvery===1?'week':row.standingEvery+' weeks'}`:''].filter(Boolean).join(' · ');
+ function queueActionLabel(row){
+  if(row.status!=='Ready')return 'Pack order';
+  if(row.delivery==='Roastery collection')return 'Collect order';
+  return canViewShipping(row)?'View delivery':'Dispatch order';
+ }
  function orderRow(row){
   const chosen=picked.has(row.id),next=NEXT[row.status],working=busy.has(row.id);
   const known=shippingSummaries.get(row.id);
@@ -190,7 +195,7 @@
    picking?el('span',{class:'pick '+(chosen?'on':'off'),'aria-hidden':'true'},chosen?svg('ok'):null):null,
    el('span',{class:'queue-label'},el('span',{class:'queue-title'},el('b',{},row.business),el('span',{class:'queue-inline-state'},orderPill(row))),el('span',{class:'row-desktop-meta'},deskMeta),el('span',{class:'row-meta'},`${row.locationName===row.business?'':row.locationName+' · '}${row.delivery} · ${bags}`),dispatchText(row)?el('span',{class:'row-meta row-dispatch'},dispatchText(row)):null,!dispatchText(row)||byOrdered?el('span',{class:'row-meta'},date(row.createdAt)):null,row.onTab?el('span',{class:'row-meta row-tab'},'On tab'):null,row.note?el('span',{class:'row-meta row-note'},'Note: '+row.note):null,warning(row.account)),
    el('span',{class:'row-end'},orderPill(row),canViewShipping(row)&&row.status==='Ready'?el('small',{class:'row-delivery-stage','data-delivery-order':row.id,hidden:!stage},stage||''):null,el('span',{class:'row-desktop-meta'},bags),picking?null:svg('chev')));
-  return el('div',{class:'order-entry'+(picking?' is-picking':''),'aria-busy':String(working)},main,!picking&&next?el('button',{type:'button',class:'btn soft quick','data-quick':row.id,'aria-describedby':'order-info-'+row.id,disabled:working,onclick:()=>quick(row.id)},working?'Saving…':row.status==='New'||row.status==='Preparing'?'Pack order':canViewShipping(row)?deliveryAction(row,delivery):next[1]):null);
+  return el('div',{class:'order-entry'+(picking?' is-picking':''),'aria-busy':String(working)},main,!picking&&next?el('button',{type:'button',class:'btn soft quick','data-quick':row.id,'aria-describedby':'order-info-'+row.id,disabled:working,onclick:()=>quick(row.id)},working?'Saving…':queueActionLabel(row)):null);
  }
  // Batch actions: mark every selected order preparing, ready or dispatched, one at a time against the version on
  // screen (the same save as a single order, so dispatch emails and standing orders work as usual). Orders only move
@@ -616,8 +621,6 @@
   if(packing)drawDeliverySteps(card.querySelector('[data-delivery-steps]'),row,result);
   const listStage=$('orderList').querySelector(`[data-delivery-order="${CSS.escape(row.id)}"]`);
   if(listStage){listStage.textContent=title;listStage.hidden=false;}
-  const quick=$('orderList').querySelector(`[data-quick="${CSS.escape(row.id)}"]`);
-  if(quick&&row.status==='Ready'&&!busy.has(row.id))quick.textContent=action.textContent;
  }
  function rememberShipping(row,result){
   if(result.orderVersion!==row.version)return;

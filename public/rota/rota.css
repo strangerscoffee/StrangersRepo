@@ -365,10 +365,6 @@ button.wstatus{border:0;cursor:pointer;min-height:32px;text-decoration:underline
 .chgtag.del{background:var(--bad-bg);color:var(--bad)}
 .chgtag.chg{background:var(--warn-bg);color:var(--warn)}
 .period-nav{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
-.period-step{display:flex;align-items:center;min-width:0;padding:3px;border:1px solid var(--line);border-radius:var(--workspace-radius-control,12px);background:var(--surface)}
-.period-step .iconbtn{width:44px;height:44px;border:0;background:transparent;box-shadow:none}
-.period-step .iconbtn:not(:disabled):hover{background:var(--tint)}
-.period-date{min-inline-size:90px;padding-inline:6px;text-align:center;font-size:14px;font-weight:650;font-variant-numeric:tabular-nums;white-space:nowrap}
 .period-reset{min-height:44px;padding-inline:10px}
 .rwrap .wday.today .d{background:var(--accent-ink)}
 .rwrap .wday.today:is(.ok,.part,.bad) .d{width:10px;height:10px;margin-block:-1px;border:1px solid var(--accent-ink);background:var(--day-indicator)}
@@ -381,9 +377,15 @@ button.wstatus{border:0;cursor:pointer;min-height:32px;text-decoration:underline
   .rtool>.btn{gap:4px;padding-inline:7px;font-size:14px;line-height:1.25}
   .rtool .pubbtn svg.i{width:15px;height:15px}
 }
-@media (max-width:600px){
+@media (max-width:760px){
   .rwrap .trow:has(.period-nav){flex-wrap:wrap;align-items:start}
   .rwrap .trow:has(.period-nav) .ptitle{flex:1 1 100%}
+  .rwrap #pageTitle:has(.wstatus){display:flex;flex-wrap:wrap;align-items:center;gap:4px 8px;text-wrap:wrap;font-size:clamp(1.6rem,7.35vw,2.125rem)}
+  .rwrap #pageAction:has(.period-nav),.rwrap .period-nav{width:100%}
+  .rwrap .period-nav{display:grid}
+  .rwrap .period-reset{justify-self:end}
+}
+@media (max-width:600px){
   .rwrap .days{gap:3px;padding:7px}
   .rwrap .wday{padding:8px 2px;min-height:44px}
   .rsheet .shead{grid-template-columns:minmax(44px,1fr) minmax(0,4fr) minmax(44px,1fr);gap:5px}

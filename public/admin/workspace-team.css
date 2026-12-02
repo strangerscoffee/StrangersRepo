@@ -156,6 +156,10 @@
   .team-toolbar :is(.search,.seg){width:100%}
   .team-toolbar .admin-filters>button{flex:1 1 calc((100% - 8px)/3);padding-inline:5px}
   .person-summary .dbar .btn,.person-workspace .card .btn{min-height:44px}
+  .person-summary .dbar,.person-account-actions .row{display:grid;grid-template-columns:minmax(0,1fr)}
+  .person-summary .dbar .btn{width:100%;justify-content:flex-start;gap:10px;text-align:start}
+  .person-account-actions summary>.i:last-child{margin-inline-start:auto}
+  .person-account-actions .row .btn{padding-inline-start:42px}
   .person-workspace .card{padding-inline:14px}
   .team-sites .site>summary{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;gap:5px 10px}
   .team-sites .site>summary>.ic{grid-row:1 / 3}

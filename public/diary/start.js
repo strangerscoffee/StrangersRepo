@@ -147,6 +147,7 @@ function show(tab,opts){
   if(focusTitle)$("#pageTitle").focus({preventScroll:true});
   try{localStorage.setItem("sfbb.tab",tab)}catch(e){}
 }
+const diaryDateFormat=new Intl.DateTimeFormat("en-GB",{day:"numeric",month:"short",year:"numeric"});
 // The large title, its subtitle and (on phones) a back link to Records or More.
 function renderHead(){
   const t=S.tab,n=navOf(t);
@@ -154,19 +155,27 @@ function renderHead(){
   if(t==="day"){
     const dateInput=$("#dayDate");dateInput.value=S.date;dateInput.max=currentDay;
     const dateLabel=$("#dayDateLabel");dateLabel.dateTime=S.date;
-    dateLabel.textContent=parse(S.date).toLocaleDateString("en-GB",{day:"numeric",month:"short",year:"numeric"});
+    dateLabel.textContent=diaryDateFormat.format(parse(S.date));
     $("#dayNext").disabled=S.date>=currentDay;
+  }else if(t==="week"){
+    const input=$("#weekDate");input.value=S.week;input.max=currentDay;
+    $("#weekDateLabel").textContent=diaryDateFormat.formatRange(parse(S.week),parse(addDays(S.week,6)));
+    $("#wkNext").disabled=S.week>=monday(currentDay);
   }
   const title=t==="records"?"Records":t==="more"?"More":t==="day"?(S.date===currentDay?"Today":S.date===addDays(currentDay,-1)?"Yesterday":"Diary"):t==="week"?(thisWk?"This week":"Week"):n?n.t:"";
-  const sub=t==="day"?parse(S.date).toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long"}):t==="week"?`${nice(S.week)} – ${nice(addDays(S.week,6))}`:t==="firelog"?"All sites":curSite().name;
-  $("#pageTitle").textContent=title;$("#pageSub").textContent=sub;
+  const sub=t==="day"?parse(S.date).toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long"}):t==="week"?"":t==="firelog"?"All sites":curSite().name;
+  $("#pageTitle").textContent=title;$("#pageSub").textContent=sub;$("#pageSub").hidden=!sub;
   const back=n&&n.grp==="records"?["records","Records"]:n&&(n.grp==="manage"||n.grp==="admin")?["more","More"]:null;
   const bb=$("#backBtn");bb.hidden=!back;
   if(back){bb.replaceChildren(svgi(ICON.chevL),el("span",{text:back[1]}));bb.onclick=()=>show(back[0])}
   document.title="Strangers Coffee - Staff"; // the same tab name on every section
 }
 function applyTabs(){if(S.tab&&!canTab(S.tab))show("day",{quiet:true});else renderNav()}
-$("#dayDateDisplay").append(svgi(ICON.today));
+for(const picker of document.querySelectorAll("[data-calendar-switcher]")){
+  picker.firstElementChild.append(svgi(ICON.chevL));
+  picker.querySelector("[data-calendar-display]").append(svgi(ICON.week));
+  picker.lastElementChild.append(svgi(ICON.chevR));
+}
 window.addEventListener("hashchange",()=>{const h=location.hash.slice(1);if(TABS.includes(h))show(h)});
 show((()=>{const h=location.hash.slice(1);if(TABS.includes(h))return h;try{const t=localStorage.getItem("sfbb.tab");return TABS.includes(t)?t:"day"}catch(e){return"day"}})(),{quiet:true});
 
@@ -345,13 +354,20 @@ window.addEventListener("diary:connection",event=>{
   diaryOffline=event.detail?.offline===true;updateDiaryLoading();
   if(S.tab==="records"||S.tab==="more")queueDiaryRender(renderNav);
 });
-$("#dayDate").addEventListener("change",e=>{if(e.target.value){S.date=e.target.value;renderDay();renderHead()}});
+$("#dayDate").addEventListener("change",e=>{
+  if(e.target.value&&e.target.validity.valid){S.date=e.target.value;renderDay()}
+  renderHead();
+});
+$("#weekDate").addEventListener("change",e=>{
+  if(e.target.value&&e.target.validity.valid){S.week=monday(e.target.value);diaryFeatures.week?.render()}
+  renderHead();
+});
 $("#todayBtn").addEventListener("click",()=>{S.date=today();renderDay();renderHead()});
 $("#dayPrev").addEventListener("click",()=>{S.date=addDays(S.date,-1);renderDay();renderHead()});
 $("#dayNext").addEventListener("click",()=>{if(S.date<today()){S.date=addDays(S.date,1);renderDay();renderHead()}});
 $("#saveProb").addEventListener("click",async()=>{if(await patchDay(S.date,{problems:{text:$("#problems").value.trim(),...stamp()}}))toast("Note saved")});
 $("#wkPrev").addEventListener("click",()=>{S.week=addDays(S.week,-7);diaryFeatures.week?.render();renderHead()});
-$("#wkNext").addEventListener("click",()=>{S.week=addDays(S.week,7);diaryFeatures.week?.render();renderHead()});
+$("#wkNext").addEventListener("click",()=>{if(S.week<monday(today())){S.week=addDays(S.week,7);diaryFeatures.week?.render();renderHead()}});
 $("#wkSaveNote").addEventListener("click",async()=>{if(await patchWeek(S.week,{notes:{text:$("#wkNotes").value.trim(),...stamp()}}))toast("Note saved")});
 $("#revSave").addEventListener("click",async()=>{
   if(ro())return;

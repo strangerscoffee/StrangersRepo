@@ -543,21 +543,30 @@
       min != null && min < max ? el("span", { class: "min", style: `left:${(min / scale) * 100}%` }) : null);
   }
 
-  const weekRange = (w) => {
-    const e = addDays(w, 6), sm = fmt(w, { month: "short" }) === fmt(e, { month: "short" });
-    return sm ? `${fmt(w, { day: "numeric" })}–${fmt(e, { day: "numeric", month: "short" })}` : `${fmt(w, { day: "numeric", month: "short" })}–${fmt(e, { day: "numeric", month: "short" })}`;
-  };
-  function periodNav(unit, date, prev, next, reset, resetLabel) {
+  const calendarDateFormat = new Intl.DateTimeFormat("en-GB", { timeZone: "UTC", day: "numeric", month: "short", year: "numeric" });
+  const weekRange = week => calendarDateFormat.formatRange(new Date(week + "T12:00:00Z"), new Date(addDays(week, 6) + "T12:00:00Z"));
+  function periodNav(unit, { label, value, select, min, max, previous, next, reset, resetLabel }) {
     const arrow = (direction, action, icon) => el("button", { type: "button", class: "iconbtn",
       "aria-label": `${direction} ${unit}`, "data-rota-focus": `${unit}:${direction}`, disabled: !action, onclick: action }, svgi(icon));
+    const picker = el("input", { type: "date", value, min, max, "aria-label": `Choose a ${unit} by date`,
+      "data-rota-focus": `${unit}:picker`, onchange: () => {
+        if (picker.validity.valid && /^\d{4}-\d{2}-\d{2}$/.test(picker.value)) select(picker.value);
+        else picker.value = value;
+      } });
+    const field = el("div", { "data-calendar-field": "" }, picker,
+      el("span", { "data-calendar-display": "", "aria-hidden": "true" }, el("span", { text: label }), svgi(ICON.week)));
     return el("div", { class: "period-nav", role: "group", "aria-label": `${unit === "week" ? "Week" : "Month"} navigation` },
-      el("div", { class: "period-step" }, arrow("Previous", prev, ICON.chevL), date ? el("span", { class: "period-date", text: date }) : null, arrow("Next", next, ICON.chevR)),
+      el("div", { "data-calendar-switcher": "" }, arrow("Previous", previous, ICON.chevL), field, arrow("Next", next, ICON.chevR)),
       reset ? el("button", { type: "button", class: "btn ghost period-reset", "data-rota-focus": `${unit}:reset`, onclick: reset }, resetLabel) : null);
   }
   function weekNav(cur, set, { min, max } = {}) {
     const thisWeek = monday(londonToday());
-    return [periodNav("week", weekRange(cur), min && cur <= min ? null : () => set(addDays(cur, -7)),
-      max && cur >= max ? null : () => set(addDays(cur, 7)), cur === thisWeek ? null : () => set(thisWeek), "This week")];
+    return [periodNav("week", {
+      label: weekRange(cur), value: cur, select: day => set(monday(day)), min, max: max && addDays(max, 6),
+      previous: min && cur <= min ? null : () => set(addDays(cur, -7)),
+      next: max && cur >= max ? null : () => set(addDays(cur, 7)),
+      reset: cur === thisWeek ? null : () => set(thisWeek), resetLabel: "This week",
+    })];
   }
 
   /* ---------- my shifts (everyone) ---------- */
@@ -1196,8 +1205,11 @@
     const setMonth = (value) => { R.hoursMonth = value; render(); };
     setHead("hours", "Hours", `${monthLabel(r.month)} · all sites · for payroll`, {
       back: ["More", "more"],
-      actions: [periodNav("month", null, () => setMonth(monthAdd(r.month, -1)),
-        () => setMonth(monthAdd(r.month, 1)), r.month === month ? null : () => setMonth(month), "This month")],
+      actions: [periodNav("month", {
+        label: monthLabel(r.month), value: r.month + "-01", select: day => setMonth(day.slice(0, 7)),
+        previous: () => setMonth(monthAdd(r.month, -1)), next: () => setMonth(monthAdd(r.month, 1)),
+        reset: r.month === month ? null : () => setMonth(month), resetLabel: "This month",
+      })],
     });
     const names = { roastery: "Roastery", cafe: "Cafe", asg: "ASG", factory: "Factory", office: "Office" };
     const stats = el("div", { class: "stat3 hstats" }, ...Object.entries(r.siteTotals).filter(([id, h]) => h || !["factory", "office"].includes(id)).map(([id, h]) => el("div", { class: "stat glass" }, el("b", { text: hrs(h) }), el("span", { text: names[id] }))));

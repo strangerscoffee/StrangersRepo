@@ -770,4 +770,104 @@
     border-radius: var(--workspace-radius-pill);
   }
 
+  /* Date selection in the Diary and Rota uses one track with independent hit targets. */
+  :root[data-sc-staff] [data-calendar-switcher]:not([hidden]) {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) 44px;
+    align-items: stretch;
+    gap: 4px;
+    width: 17rem;
+    max-width: 100%;
+    box-sizing: border-box;
+    padding: 4px;
+    border: 1px solid var(--line);
+    border-radius: var(--workspace-radius-menu);
+    background: var(--sunk);
+  }
+
+  :root[data-sc-staff] [data-calendar-switcher] > .iconbtn {
+    width: 44px;
+    height: auto;
+    min-height: 44px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--workspace-radius-control);
+    background: transparent;
+    color: var(--accent);
+    box-shadow: none;
+  }
+
+  :root[data-sc-staff] [data-calendar-switcher] > .iconbtn:not(:disabled):hover { background: var(--tint); }
+  :root[data-sc-staff] [data-calendar-switcher] > .iconbtn:disabled { opacity: .4; }
+
+  :root[data-sc-staff] [data-calendar-field] {
+    position: relative;
+    display: grid;
+    min-width: 0;
+    min-height: 46px;
+    box-sizing: border-box;
+    border: 1px solid var(--line);
+    border-radius: var(--workspace-radius-control);
+    background: var(--surface);
+  }
+  :root[data-sc-staff] [data-calendar-field]:focus-within {
+    outline: var(--focus-ring-width) solid var(--focus-ink);
+    outline-offset: 1px;
+  }
+  :root[data-sc-staff] [data-calendar-field] input[type="date"] {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+    height: 100%;
+    min-height: 0;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0 8px;
+    border: 0;
+    border-radius: inherit;
+    appearance: none;
+    background: var(--surface);
+    color: var(--fg);
+    font-size: 1rem;
+    cursor: pointer;
+  }
+  :root[data-sc-staff] [data-calendar-display] {
+    position: relative;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 4px 6px;
+    border-radius: inherit;
+    background: var(--surface);
+    color: var(--fg);
+    text-align: center;
+    font-size: .9375rem;
+    line-height: 1.2;
+    font-weight: 650;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+  :root[data-sc-staff] [data-calendar-display] svg {
+    flex: none;
+    width: 18px;
+    height: 18px;
+    color: var(--accent);
+  }
+  :root[data-sc-staff] [data-calendar-field]:focus-within [data-calendar-display] { visibility: hidden; }
+  :root[data-sc-staff] [data-calendar-field]:not(:focus-within) input::-webkit-calendar-picker-indicator {
+    position: absolute;
+    inset: 0;
+    width: auto;
+    height: auto;
+    opacity: 0;
+    cursor: pointer;
+  }
+  @media (max-width:760px) {
+    :root[data-sc-staff] [data-calendar-switcher]:not([hidden]) { width: 100%; }
+  }
+
 }

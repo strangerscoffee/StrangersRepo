@@ -2,16 +2,28 @@
 import assert from 'node:assert/strict';
 import {after, before, test} from 'node:test';
 import {chromium, webkit} from 'playwright';
-import {admin, openLocalBrowser, startEditorFixture} from './editor-integration-fixture.mjs';
+import {SETUP_CODE, startServer} from './harness.mjs';
 
-let fixture, browser;
+let fixture, browser, session;
+async function openPeople(viewport, hasTouch) {
+  const context = await browser.newContext({viewport,hasTouch,isMobile:hasTouch,reducedMotion:'reduce'});
+  await context.addCookies([session]);
+  return context;
+}
 before(async () => {
-  fixture = await startEditorFixture();
-  const db = await fixture.runtime.getD1Database('DB', 'consumer-editor-integration');
-  await db.prepare(`WITH RECURSIVE staff(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM staff WHERE i<22)
+  fixture = await startServer({vars:{COOKIE_DOMAIN:'',ROTA_HOST:''}});
+  const response = await fetch(fixture.base + '/api/auth/setup', {
+    method:'POST', headers:{'content-type':'application/json'},
+    body:JSON.stringify({name:'Pane Owner',username:'pane-owner',password:'pane-test-password',code:SETUP_CODE})
+  });
+  assert.equal(response.status,200);
+  const cookie = response.headers.getSetCookie().find(value => value.startsWith('sfbb_session='));
+  const [name,value] = cookie.split(';')[0].split('=');
+  session = {name,value,url:fixture.base};
+  fixture.sql(`WITH RECURSIVE staff(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM staff WHERE i<22)
     INSERT INTO users(id,name,name_key,username,role,pin_hash,pin_salt,created_at,updated_at)
     SELECT printf('staff-%02d', i), printf('Team member %02d', i), printf('team member %02d', i),
-      printf('team.%02d', i), 'staff', 'fixture', 'fixture', 1, 1 FROM staff`).run();
+      printf('team.%02d', i), 'staff', 'fixture', 'fixture', 1, 1 FROM staff`);
   const engine = process.env.UI_BROWSER || 'chromium';
   assert.ok(['chromium', 'webkit'].includes(engine), 'UI_BROWSER must be chromium or webkit');
   browser = engine === 'webkit' ? await webkit.launch() :
@@ -22,11 +34,11 @@ after(async () => { await browser?.close(); await fixture?.stop(); });
 for (const [width, height] of [[1280,800], [1440,900], [390,844]]) {
   test(`People keeps the selected profile in view at ${width}px`, async () => {
     const desktop = width >= 1150;
-    const context = await openLocalBrowser(fixture, browser, {width,height}, true, {hasTouch:!desktop});
+    const context = await openPeople({width,height}, !desktop);
     try {
       const page = await context.newPage();
       await page.emulateMedia({reducedMotion:'reduce'});
-      await page.goto(admin + '/#people');
+      await page.goto(fixture.base + '/admin#people');
       const directory = page.locator('.people-directory');
       const rows = directory.locator('[data-person]');
       await rows.last().waitFor();
@@ -79,3 +91,32 @@ for (const [width, height] of [[1280,800], [1440,900], [390,844]]) {
     } finally { await context.close(); }
   });
 }
+
+test('mobile profile actions share aligned edges and the disclosure opens with the keyboard', async () => {
+  for (const width of [320, 390, 440]) {
+    const context = await openPeople({width,height:844}, true);
+    try {
+      const page = await context.newPage();
+      await page.emulateMedia({reducedMotion:'reduce'});
+      await page.goto(fixture.base + '/admin#people');
+      await page.locator('[data-person="staff-01"]').click();
+      const bar = page.getByRole('group', {name:'Account actions for Team member 01'});
+      const actions = bar.locator(':scope > button, :scope > details > summary');
+      await actions.last().waitFor();
+      const bounds = await bar.boundingBox();
+      for (const action of await actions.all()) {
+        const button = await action.boundingBox();
+        assert.ok(Math.abs(button.x - bounds.x) <= 1 && Math.abs(button.width - bounds.width) <= 1, 'action spans the available width');
+        assert.ok(button.height >= 44);
+      }
+      const summary = bar.locator('summary');
+      await summary.focus();
+      await summary.press('Enter');
+      const nested = bar.getByRole('button', {name:'Temporary password'});
+      await nested.waitFor();
+      assert.ok(Math.abs((await nested.boundingBox()).width - bounds.width) <= 1);
+      await summary.press('Enter');
+      assert.equal(await nested.isVisible(), false);
+    } finally { await context.close(); }
+  }
+});

@@ -498,8 +498,8 @@ button.cleared-row:hover{background:var(--sunk)}
   #orderList .row-end { display: grid; justify-items: end; gap: 4px; max-inline-size: min(38%, 9rem); text-align: end; }
   #orderList .order-row .row-end>.i { display: none; }
   #orderList .order-entry { display: grid; gap: 0; padding: 0; }
-  #orderList .order-entry:has(.quick) { grid-template-columns: minmax(0, 1fr) auto; gap: 6px; align-items: center; padding-inline-end: 10px; }
-  #orderList .order-entry .quick { min-width: 0; min-height: 44px; max-width: 7.5rem; margin: 0; padding: 8px 10px; font-size: .8125rem; line-height: 1.25; }
+  #orderList .order-entry:has(.quick) { grid-template-columns: minmax(0, 1fr) min(7rem, 40%); gap: 6px; align-items: center; padding-inline-end: 10px; }
+  #orderList .order-entry .quick { min-width: 0; min-height: 44px; width: 100%; margin: 0; padding: 8px 10px; font-size: .8125rem; line-height: 1.25; }
   #orderList .order-entry:has(.quick) .order-row { display: block; padding-inline-end: 0; }
   #orderList .order-entry:has(.quick) .queue-title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 2px 7px; }
   #orderList .order-entry:has(.quick) .queue-inline-state { display: inline; }

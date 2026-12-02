@@ -95,6 +95,29 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await p.goto(srv.base + "/orders");
     await p.locator(`[data-order-id="${ids[0]}"]`).first().waitFor();
     const list = () => p.locator("#orderList [data-order-id]").evaluateAll((els, want) => els.map((e) => e.dataset.orderId).filter((id) => want.includes(id)), ids);
+    if (isMobile) {
+      for (const width of [320, viewport.width]) {
+        await p.setViewportSize({ width, height: viewport.height });
+        await p.evaluate(() => document.fonts.ready);
+        const actions = await p.locator("#orderList [data-quick]").evaluateAll(buttons => buttons.map(button => {
+          const box = button.getBoundingClientRect(), label = new Range();
+          label.selectNodeContents(button);
+          return { name: button.textContent, left: box.left, width: box.width, height: box.height, lines: label.getClientRects().length };
+        }));
+        assert.ok(actions.some(action => action.name === "Collect order"));
+        assert.ok(actions.some(action => action.name === "Pack order"));
+        for (const action of actions) {
+          assert.equal(action.left, actions[0].left);
+          assert.equal(action.width, actions[0].width);
+          assert.ok(action.height >= 44);
+          assert.equal(action.lines, 1, action.name);
+        }
+      }
+      const collect = p.locator(`[data-quick="${ids[1]}"]`);
+      await collect.press("Enter");
+      await p.getByRole("dialog", { name: "Confirm collection" }).waitFor();
+      await p.getByRole("button", { name: "Cancel", exact: true }).click();
+    }
     // Newest orders first is the default (the owner's request, 1 Dec 2026).
     assert.equal(await p.inputValue("#orderSort"), "ordered");
     await p.waitForFunction((first) => document.querySelector("#orderList [data-order-id]")?.dataset.orderId === first, ids[2]);

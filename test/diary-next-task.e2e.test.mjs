@@ -99,3 +99,66 @@ for (const [width, height] of [[390, 844], [1440, 900]]) {
     }
   });
 }
+
+test("Diary day and week calendars fill a phone and support direct date entry", async () => {
+  for (const width of [320, 390, 1440]) {
+    const context = await browser.newContext({
+      viewport: { width, height: 844 }, isMobile: width < 1024, hasTouch: width < 1024, reducedMotion: "reduce",
+    });
+    try {
+      const [name, value] = staff.split("=");
+      await context.addCookies([{ name, value, url: server.base }]);
+      const page = await context.newPage();
+      await page.clock.setFixedTime(stamp);
+      await serverTimeIs(page, stamp);
+      const checkLayout = async picker => {
+        const { track, input, previous, next, left, right } = await picker.evaluate(group => {
+          const rect = el => el.getBoundingClientRect().toJSON();
+          const head = rect(document.getElementById("pagehead"));
+          return { track: rect(group), input: rect(group.querySelector("input")), previous: rect(group.firstElementChild),
+            next: rect(group.lastElementChild), left: head.left, right: head.right };
+        });
+        assert.ok(previous.width >= 44 && previous.height >= 44 && next.width >= 44 && next.height >= 44);
+        assert.ok(previous.right < input.left && input.right < next.left && input.height >= 44);
+        if (width < 1024) {
+          assert.ok(Math.abs(track.left - left) <= 1 && Math.abs(track.right - right) <= 1,
+            `the complete switcher aligns with both content edges at ${width}px`);
+        } else assert.ok(track.width < right - left && track.right <= right + 1);
+      };
+
+      await page.goto(server.base + "/?site=roastery#day");
+      const dayGroup = page.locator("#dayCtl"), dayInput = dayGroup.locator("input");
+      await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
+      await checkLayout(dayGroup);
+      await dayGroup.getByRole("button", { name: "Previous day" }).click();
+      assert.equal(await dayInput.inputValue(), "2026-12-01");
+      await dayGroup.getByRole("button", { name: "Next day" }).click();
+      assert.equal(await dayInput.inputValue(), day);
+      assert.equal(await dayGroup.getByRole("button", { name: "Next day" }).isDisabled(), true);
+
+      await page.locator('[data-diary-nav="week"]:visible').first().click();
+      await page.locator('[data-panel="week"][aria-busy="false"]').waitFor();
+      const weekGroup = page.locator("#weekCtl"), weekInput = weekGroup.locator("input");
+      await checkLayout(weekGroup);
+      assert.equal(await weekInput.inputValue(), "2026-11-30");
+      await weekInput.fill("2025-12-31");
+      assert.equal(await weekInput.inputValue(), "2025-12-29");
+      await weekInput.blur();
+      assert.match(await page.locator("#weekDateLabel").innerText(), /29 Dec 2025.+4 Jan 2026/);
+      const label = await page.locator("#weekDateLabel").boundingBox(), icon = await weekGroup.locator("[data-calendar-display] svg").boundingBox();
+      const field = await weekGroup.locator("[data-calendar-field]").boundingBox();
+      assert.ok(label.x >= field.x && label.x + label.width <= field.x + field.width + 1);
+      assert.ok(label.y >= field.y && label.y + label.height <= field.y + field.height + 1);
+      assert.ok(icon.x + icon.width <= label.x + 1 || label.x + label.width <= icon.x + 1);
+      await weekGroup.getByRole("button", { name: "Next week" }).click();
+      assert.equal(await weekInput.inputValue(), "2026-01-05");
+      await weekGroup.getByRole("button", { name: "Previous week" }).click();
+      assert.equal(await weekInput.inputValue(), "2025-12-29");
+      await weekInput.fill(day);
+      assert.equal(await weekInput.inputValue(), "2026-11-30");
+      assert.equal(await weekGroup.getByRole("button", { name: "Next week" }).isDisabled(), true);
+    } finally {
+      await context.close();
+    }
+  }
+});

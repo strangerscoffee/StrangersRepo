@@ -121,9 +121,12 @@ export default function createLeaveUI(c) {
     const ruleTags = rules => [...(rules?.blackouts || []).map(t => el('span', { class: 'leave-tag blackout', text: t })), rules?.full ? el('span', { class: 'leave-tag full', text: rules.full.limit === 0 ? 'No holiday' : `Full · ${rules.full.off} off, limit ${rules.full.limit}` }) : null];
     function calendarView(data) {
         const mode = viewMode(), today = londonToday(), month = R.leaveMonth, thisMonth = month.slice(0, 7) === today.slice(0, 7);
-        const nav = periodNav('month', fmt(month, { month: 'long', year: 'numeric' }),
-            () => { earlier = false; changeMonth(-1); }, () => { earlier = false; changeMonth(1); },
-            !thisMonth || earlier ? () => { earlier = false; R.leaveMonth = today.slice(0, 7) + '-01'; render(); } : null, 'Today');
+        const selectMonth = day => { earlier = false; R.leaveMonth = day.slice(0, 7) + '-01'; render(); };
+        const nav = periodNav('month', {
+            label: fmt(month, { month: 'long', year: 'numeric' }), value: month, select: selectMonth,
+            previous: () => { earlier = false; changeMonth(-1); }, next: () => { earlier = false; changeMonth(1); },
+            reset: !thisMonth || earlier ? () => selectMonth(today) : null, resetLabel: 'Today',
+        });
         const switcher = el('div', { class: 'seg leave-views', role: 'group', 'aria-label': 'How to show leave', 'data-sc-slider': 'rota-leave-view' }, ...VIEWS.map(([v, t]) => el('button', { type: 'button', 'aria-pressed': String(v === mode), text: t, 'data-rota-focus': 'leave-view:' + v, onclick: () => setView(v) })));
         const heading = el('div', { class: 'leave-calendar-head' }, el('h2', { text: "Who's off" }), nav);
         if (mode === 'month')

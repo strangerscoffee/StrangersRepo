@@ -83,16 +83,20 @@
     <button class="back" type="button" id="backBtn" hidden></button>
     <div class="trow"><div class="ptitle"><h1 id="pageTitle" tabindex="-1">Today</h1><p id="pageSub"></p></div><div id="pageAction">
       <button class="addbtn" type="button" id="addBtn" hidden></button>
-      <div class="headctl" id="dayCtl" hidden>
+      <div class="headctl" id="dayCtl" data-calendar-switcher role="group" aria-label="Diary day" hidden>
         <button class="iconbtn" type="button" id="dayPrev" aria-label="Previous day"></button>
-        <div class="diary-date">
+        <div class="diary-date" data-calendar-field>
           <input type="date" id="dayDate" aria-label="Diary date">
-          <span id="dayDateDisplay" aria-hidden="true"><time id="dayDateLabel"></time></span>
+          <span id="dayDateDisplay" data-calendar-display aria-hidden="true"><time id="dayDateLabel"></time></span>
         </div>
         <button class="iconbtn" type="button" id="dayNext" aria-label="Next day"></button>
       </div>
-      <div class="headctl" id="weekCtl" hidden>
+      <div class="headctl" id="weekCtl" data-calendar-switcher role="group" aria-label="Diary week" hidden>
         <button class="iconbtn" type="button" id="wkPrev" aria-label="Previous week"></button>
+        <div class="diary-date" data-calendar-field>
+          <input type="date" id="weekDate" aria-label="Choose a date in the diary week">
+          <span id="weekDateDisplay" data-calendar-display aria-hidden="true"><span id="weekDateLabel"></span></span>
+        </div>
         <button class="iconbtn" type="button" id="wkNext" aria-label="Next week"></button>
       </div>
     </div></div>
