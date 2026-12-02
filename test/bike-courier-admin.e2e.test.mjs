@@ -69,7 +69,7 @@ for (const [screen, width, height] of [["phone",390,844], ["desktop",1440,900]])
       }
       await Promise.all([
         page.waitForResponse(r => new URL(r.url()).pathname === base + "/verify"),
-        page.getByRole("button", {name:"Verify templates"}).click(),
+        page.getByRole("button", {name:"Verify template"}).click(),
       ]);
       assert.equal(verifications, 1);
       await page.getByText("Templates verified.", {exact:true}).waitFor();

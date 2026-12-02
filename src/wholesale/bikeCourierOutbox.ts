@@ -17,11 +17,13 @@ function parameter(value: string, limit: number) {
   return cleaned.length > limit ? cleaned.slice(0, limit - 1) + "…" : cleaned;
 }
 
-/** Called before the order write, in the same transaction as its version check and optional email. */
+/** Called before the order write, in the same transaction as its version check and optional email.
+ * Only Ready tells the courier anything (the owner's decision, 2 Dec 2026): he knows when he's collected the parcel,
+ * so marking it Dispatched sends him nothing. */
 export async function bikeCourierEvent(env: Env, id: string, version: number, previous: string, order: BikeOrder) {
   const { bikeParcel: parcel } = order;
   if (order.delivery !== LOCAL_BIKE_DELIVERY || previous === order.status || order.preview !== false ||
-      order.skipped || !parcel || (order.status !== "Ready" && order.status !== "Dispatched")) return null;
+      order.skipped || !parcel || order.status !== "Ready") return null;
   const recipient = await bikeOptedRecipient(env);
   if (!recipient) return null;
   const place = order.locationSnapshot || order.customerSnapshot || {};
@@ -99,6 +101,9 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
   const now = Date.now();
   await env.DB.prepare(`UPDATE bike_courier_notifications SET state='unknown',claim=NULL,detail=?,updated_at=?
     WHERE state='sending' AND updated_at<?`).bind(uncertain.detail, now, now - 300_000).run();
+  // Dispatched messages are no longer sent; any still waiting from before are cancelled, never sent.
+  await env.DB.prepare(`UPDATE bike_courier_notifications SET state='cancelled',detail=?,updated_at=?
+    WHERE kind='dispatched' AND state='pending'`).bind("Dispatch messages are no longer sent to the courier.", now).run();
   const scoped = orderId ? " AND order_id=?" : "";
   const args = orderId ? [orderId] : [];
   const jobs = await env.DB.prepare(`SELECT order_id,kind FROM bike_courier_notifications

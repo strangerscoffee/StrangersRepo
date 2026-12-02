@@ -187,7 +187,8 @@ async function verify(env: Env, row: Row, c: Config, read: MetaFetch) {
   if (!connected(row,c)) throw invalid("Connect WhatsApp Business before verifying templates.");
   const token = await unseal<string>(row.token_data!,c.key,c.context,row.generation!,"bike-courier");
   const appProof = await proof(c.secret,token);
-  const results = await Promise.all([row.ready_template,row.dispatch_template].map(async name=>{
+  // Only the Ready for collection template is used (the owner's decision, 2 Dec 2026).
+  const results = await Promise.all([row.ready_template].map(async name=>{
     const url = new URL(GRAPH + "/" + c.account + "/message_templates");
     url.search = new URLSearchParams({name,language:row.language,status:"APPROVED",category:"UTILITY",appsecret_proof:appProof,
       fields:"name,language,status,category,parameter_format,components",limit:"100"}).toString();
@@ -198,7 +199,7 @@ async function verify(env: Env, row: Row, c: Config, read: MetaFetch) {
   const saved = await env.DB.prepare("UPDATE bike_courier_connection SET templates_verified=?,version=version+1 WHERE id=1 AND version=?")
     .bind(approved?1:0,row.version).run();
   if (!saved.meta.changes) throw conflict();
-  if (!approved) throw invalid("Both named templates must be approved utility templates in the selected language with six numbered body parameters.");
+  if (!approved) throw invalid("The Ready for collection template must be an approved utility template in the selected language with six numbered body parameters.");
 }
 
 async function settings(req: Request, env: Env, user: User, row: Row) {
@@ -208,12 +209,14 @@ async function settings(req: Request, env: Env, user: User, row: Row) {
   if (typeof body.courierNumber!=="string" || typeof body.optedIn!=="boolean") throw invalid("Supply a courier number and its opt-in status.");
   const number = body.courierNumber.replace(/[ ()-]/g,"");
   if ((number || body.optedIn) && !/^\+[1-9]\d{6,14}$/.test(number)) throw invalid("Use a mobile number with its international calling code.");
-  const {readyTemplate,dispatchTemplate,language} = body;
+  // The dispatch template is no longer used: a save that leaves it out keeps the stored name.
+  const {readyTemplate,language} = body;
+  const dispatchTemplate = body.dispatchTemplate === undefined ? row.dispatch_template : body.dispatchTemplate;
   if (![readyTemplate,dispatchTemplate].every(name=>typeof name==="string" && /^[a-z0-9_]{1,128}$/.test(name)) ||
-      readyTemplate===dispatchTemplate || typeof language!=="string" || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language))
-    throw invalid("Choose distinct template names and a Meta language code.");
+      typeof language!=="string" || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language))
+    throw invalid("Choose a template name and a Meta language code.");
   const renewed = number !== row.courier_number || body.optedIn !== !!row.opted_in;
-  const keepTemplates = row.ready_template===readyTemplate && row.dispatch_template===dispatchTemplate && row.language===language;
+  const keepTemplates = row.ready_template===readyTemplate && row.language===language;
   const saved = await env.DB.prepare(`UPDATE bike_courier_connection SET version=version+1,courier_number=?,opted_in=?,
     consent_at=CASE WHEN ? THEN ? ELSE consent_at END, consent_by=CASE WHEN ? THEN ? ELSE consent_by END,
     ready_template=?,dispatch_template=?,language=?,templates_verified=? WHERE id=1 AND version=?`)
