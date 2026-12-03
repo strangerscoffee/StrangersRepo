@@ -625,9 +625,15 @@ test("dragging a rota shift moves the original card, updates cover, and supports
     await page.getByRole("button", { name: "Undo", exact: true }).click();
     await source.locator("[data-shift-id]").waitFor();
     assert.equal(writes[1].ifUpdatedAt, moved.updatedAt);
-    await page.getByRole("button", { name: "By person", exact: true }).click();
+    // A person can pick up the card as soon as the view switch completes,
+    // including while a network read for a different view would still be pending.
+    const switched = await page.getByRole("button", { name: "By person", exact: true }).evaluate(button => {
+      button.click();
+      return button.getAttribute("aria-pressed") === "true" && Boolean(document.querySelector(".pgrid [data-shift-id]"));
+    });
+    assert.ok(switched, "the selected view and its actual draggable cards change together");
     const row = page.locator(`[data-move-person="${ALEX_ID}"][data-move-day="${tue}"]`);
-    await card.dragTo(row);
+    await page.locator(`.pgrid [data-shift-id="${shift.id}"]`).dragTo(row);
     await row.locator("[data-shift-id]").waitFor();
     await page.reload();
     await page.goto(srv.base + "/rota/#week/" + mon);

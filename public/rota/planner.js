@@ -327,10 +327,9 @@ export default function createPlanner({
     return box;
   }
 
-  let savingMove = false;
   async function moveOnBoard(d, shift, site, day, undo = false) {
-    if (savingMove || !Number.isSafeInteger(shift.updatedAt)) return;
-    savingMove = true;
+    if (R.savingShiftMove || !Number.isSafeInteger(shift.updatedAt)) return;
+    R.savingShiftMove = true;
     const account = R.auth?.user.id;
     const onWeek = () => account === R.auth?.user.id && R.tab === "week" && R.week === d.week;
     try {
@@ -350,7 +349,7 @@ export default function createPlanner({
         if (R.weekData) R.weekData._at = 0;
         await render({ preserveOverlay: true });
       }
-    } finally { savingMove = false; }
+    } finally { R.savingShiftMove = false; }
   }
 
   // Native dragging keeps the browser's drag image, edge scrolling and Escape behaviour.
@@ -369,7 +368,7 @@ export default function createPlanner({
       source = shift = null;
     }
     function destination(event) {
-      if (!source?.isConnected || !shift || !board.isConnected || R.weekData !== d || savingMove) return null;
+      if (!source?.isConnected || !shift || !board.isConnected || R.weekData !== d || R.savingShiftMove) return null;
       const cell = event.target.closest?.("[data-move-day]");
       if (!cell || !board.contains(cell)) return null;
       const { moveDay: day, moveSite: site = shift.site, movePerson } = cell.dataset;
@@ -381,7 +380,7 @@ export default function createPlanner({
       clear();
       source = e.target.closest("button[data-shift-id]");
       shift = source && d.shifts.find(s => s.id === source.dataset.shiftId);
-      if (!shift || savingMove || !e.dataTransfer || R.weekData !== d) { e.preventDefault(); clear(); return; }
+      if (!shift || R.savingShiftMove || !e.dataTransfer || R.weekData !== d) { e.preventDefault(); clear(); return; }
       e.dataTransfer.effectAllowed = "move";
       e.dataTransfer.setData("application/x-strangers-rota-shift", "move");
       source.classList.add("shift-dragging");
@@ -443,8 +442,18 @@ export default function createPlanner({
     const copy = d.shifts.length
       ? twoTap("Copy last week", `Replace ${plural(d.shifts.length, "shift")}?`, () => copyWeek(prevWeek, d.week, true), "btn soft")
       : btn("Copy last week", () => copyWeek(prevWeek, d.week, false), "btn soft");
-    const toolbar = el("div", { class: "rtool", role: "group", "aria-label": "Week planning" },
-      seg([["site", "By site"], ["person", "By person"]], R.view, (v) => { if (v === R.view) return; R.view = v; try { localStorage.setItem("rota.view", v); } catch (e) {} render({ animate: true }); }, "View"),
+    // Both views use the same authorised week. Switch the board in the click
+    // event, so the next pointer-down always belongs to the newly selected grid.
+    const viewOptions = [["site", "By site"], ["person", "By person"]];
+    const viewControl = seg(viewOptions, R.view, view => {
+      if (view === R.view) return;
+      R.view = view;
+      try { localStorage.setItem("rota.view", view); } catch {}
+      viewOptions.forEach(([value], i) => viewControl.children[i].setAttribute("aria-pressed", String(value === view)));
+      rerenderWeekBody();
+      SC.reveal(weekBody, { offset: 0 });
+    }, "View");
+    const toolbar = el("div", { class: "rtool", role: "group", "aria-label": "Week planning" }, viewControl,
       el("span", { class: "grow" }), copy, pub);
     weekBody = el("div", { class: "stack" }, ...weekBodyKids(d));
     enableShiftMoves(weekBody, d);
