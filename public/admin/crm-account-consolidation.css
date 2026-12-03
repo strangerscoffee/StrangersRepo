@@ -386,6 +386,52 @@
   padding-block: 8px;
 }
 
+.crm-account-page .ac-related-order {
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--sunk);
+  padding: 12px 15px;
+}
+
+.crm-account-page .ac-related-order .ac-panel-head {
+  align-items: center;
+  margin-bottom: 8px;
+}
+
+.crm-account-page .ac-related-order h3 {
+  margin: 0;
+  font-size: 1rem;
+}
+
+.crm-account-page .ac-related-facts {
+  display: grid;
+  gap: 7px;
+  margin: 0;
+}
+
+.crm-account-page .ac-related-facts > div {
+  display: grid;
+  grid-template-columns: minmax(78px, 32%) minmax(0, 1fr);
+  gap: 3px 12px;
+  font-size: .87rem;
+}
+
+.crm-account-page .ac-related-facts dt {
+  color: var(--muted);
+}
+
+.crm-account-page .ac-related-facts dd {
+  grid-column: 2;
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.crm-account-page [data-enquiry] > .ac-row-actions {
+  display: flex;
+  justify-content: start;
+  max-width: 100%;
+}
+
 .crm-account-page .ac-steps {
   margin-block: 4px;
 }
