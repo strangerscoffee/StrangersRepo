@@ -1,0 +1,178 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { mkdir } from 'node:fs/promises';
+import { chromium } from 'playwright';
+import { products } from '../src/wholesale/catalogue.js';
+import { admin, wholesale, startEditorFixture, openLocalBrowser } from './editor-integration-fixture.mjs';
+
+const business='north-quay', consumer='juniper', second='6b7fe45e-7727-42ea-8204-43a15cb58281', order='WS-'+'A'.repeat(32);
+const account='/api/admin/crm/customers/wholesale%3A'+business+'/account';
+const retail='/api/admin/crm/customers/consumer%3A'+consumer+'/account';
+const ukCalendar=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'});
+const dayAt=n=>new Date(Date.parse(ukCalendar.format(Date.now())+'T12:00:00Z')+n*86400000).toISOString().slice(0,10);
+
+test('Admin manages one branch-scoped account, previews schedule changes and keeps customer sources separate',async t=>{
+  const f=await startEditorFixture();
+  t.after(()=>f.stop());
+  const call=(p,m,b)=>f.request(admin,p,m,b,f.cookie);
+  const ok=async(p,m,b)=>{const r=await call(p,m,b);const value=await r.json();assert.ok(r.ok,p+' '+JSON.stringify(value));return value;};
+  const db=await f.runtime.getD1Database('DB');
+  assert.notEqual((await call(account)).status,200);
+  for(const k of ['workspace','customers','sources.wholesale','sources.consumer','activity','insights',...['tasks','prices','standing','billing','people','onboarding','service','preferences'].map(id=>'account.'+id)])await ok('/api/admin/crm/features/'+k,'PUT',{enabled:true});
+  await db.prepare('UPDATE crm_sources SET generation=1,active_generation=1,last_sync_at=?').bind(Date.now()).run();
+  const branch={id:second,name:'Market Hall',address:'18 Market Lane',postcode:'NR2 1AA',contact:'Jules Reed',phone:'',deliveryNotes:'Use the goods entrance before 10 am.'};
+  const b={business:'North Quay Coffee',status:'Active',note:'',contact:'Mara Ellis',email:'hello@northquay.example',accountsEmail:'accounts@northquay.example',address:'4 Quayside Walk',postcode:'NR1 1AA',paymentTerms:'net-30',deliveryNotes:'Ring the bell at the side entrance.',locations:[{...branch,id:'primary',name:'Riverside'},branch]};
+  const lines=[{productId:'brazil',title:'Brazil Fazenda Bom Jesus Natural',pack:'kilo',packLabel:'1 kg bag',grind:'beans',grindLabel:'Beans',quantity:12,price:1800,grams:1000}];
+  const upcoming={customerId:business,business:b.business,delivery:'Delivery',locationId:second,locationSnapshot:branch,dispatchDate:dayAt(4),date:dayAt(0),standing:{every:1,seriesId:order,run:3},status:'New',preview:false,lines,createdAt:Date.now(),totalPence:22344};
+  async function store(kind,id,data){await db.prepare('INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES(?,?,?,1,?)').bind(kind,id,JSON.stringify(data),Date.now()).run();}
+  await store('customer',business,b);await store('order',order,upcoming);
+  const privateCoffee={...products[0],id:'north-quay-espresso',name:'Quayside Espresso',title:'Quayside Espresso',whiteLabel:[business],customerOnly:true};
+  await store('catalogue',privateCoffee.id,{product:privateCoffee,prices:privateCoffee.prices,active:true});
+  const history={reference:'NQ-1042',status:'Dispatched',totalPence:21600,at:Date.now()-7*86400000,test:false,netPaidPence:null,payment:'unverified'};
+  for(const [source,id,name,email,net,orders] of [['wholesale',business,b.business,b.email,172800,[history]],['consumer',consumer,'Juniper Lane','juniper@example.test',null,[{...history,reference:'SC-821D',test:true,status:'Delivered',deliveredAt:Date.now()}]]]){
+    await db.prepare('INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,email,status,order_count,last_order_at,net_paid_pence,outstanding_pence,orders_json) VALUES(?,1,?,?,?,?,?,?,?,?,?,?)').bind(source,id,name,name.toLowerCase(),email,'active',source==='wholesale'?8:1,orders[0].at,net,source==='wholesale'?21600:null,JSON.stringify(orders)).run();
+  }
+  const previous='WS-'+'C'.repeat(32);
+  await store('order',previous,{...upcoming,standing:null,status:'Dispatched',dispatchDate:dayAt(-7),reference:history.reference});
+  const invoice={orderId:previous,customerId:business,orderReference:history.reference,invoiceDate:dayAt(-7),supplyDate:dayAt(-7),dueDate:dayAt(23),seller:{legalName:'Strangers Coffee Company',address:'Norwich',vatNumber:'',companyNumber:'',email:'',phone:''},billTo:{name:b.business,address:b.address,postcode:b.postcode,vatNumber:''},deliveryLocation:branch,priceBasis:'inclusive',paymentTerms:{id:'net-30',label:'30 days from invoice',note:''},paymentInstructions:'Pay by bank transfer.',totals:{netPence:21600,vatPence:0,grossPence:21600},lines:[{kind:'coffee',description:lines[0].title,quantity:12,unitPricePence:1800,rateId:'zero',rateLabel:'Zero rate',vatBasisPoints:0,netPence:21600,vatPence:0,grossPence:21600,packLabel:'1 kg',grindLabel:'Beans'}],vatBreakdown:[{rateId:'zero',label:'Zero rate',basisPoints:0,netPence:21600,vatPence:0,grossPence:21600}]};
+  await db.prepare('INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by) VALUES(?,?,?,?,?,?,?)').bind('SC-1042',previous,business,'fixture-invoice',JSON.stringify(invoice),Date.now(),'Local reviewer').run();
+  const ids={};
+  async function record(kind,title,details,path=account){
+    const id=kind==='preferences'?'preferences':crypto.randomUUID();ids[title]=id;
+    await ok(path+'/records/'+id,'PUT',{kind,title,branch:'all',revision:0,complete:false,...details});return id;
+  }
+  const task='Confirm the winter espresso order';
+  await record('task',task,{owner:'Mara Ellis',branch:second,due:dayAt(0),detail:'Confirm the opening-week volume with the buyer.'});
+  await record('contact','Mara Ellis',{role:'Purchasing',email:'mara@northquay.example',locations:['all']});
+  await record('contact','Jules Reed',{role:'Delivery',email:'jules@northquay.example',locations:[second]});
+  await record('contact','Robin Gray',{role:'Billing',email:b.accountsEmail,locations:['all']});
+  await record('onboarding','Market Hall espresso programme',{stage:'Tasting',sample:'Brazil Fazenda Bom Jesus Natural',feedback:'Sweet with milk. The team preferred the shorter espresso recipe.',owner:'Alex Hart',due:dayAt(3),branch:second,detail:'Agree the opening blend and weekly volume.'});
+  await record('equipment','La Marzocco Linea PB',{owner:'Alex Hart',due:dayAt(21),lastService:dayAt(-160),serial:'NQ-018',branch:second,detail:'Two-group espresso machine'});
+  await record('training','Dialling in the house espresso',{owner:'Fran Cole',trainee:'Opening team',due:dayAt(6),branch:second,detail:'Dose, yield and milk texture.'});
+  await record('preferences','Coffee preferences',{coffee:'Brazil Fazenda Bom Jesus Natural',grind:'Whole bean',bag:'250 g'},retail);
+  const unrelatedStage={kind:'onboarding',branch:'primary',title:'First delivery',owner:'Alex Hart',stage:'First order',due:dayAt(1),revision:0,complete:false};
+  assert.equal((await call(account+'/records/'+crypto.randomUUID(),'PUT',unrelatedStage)).ok,false);
+  const initial=await ok(account);
+  const agreement={revision:initial.wholesale.version,pack:'kilo',from:dayAt(0),pence:1690,productId:'brazil'};
+  await ok(account+'/price','PUT',agreement);
+  assert.equal((await call(account+'/price','PUT',agreement)).status,409);
+  const future={...agreement,revision:agreement.revision+1,from:dayAt(30),pence:1750};
+  await ok(account+'/price','PUT',future);
+  const fresh=await ok(account);
+  assert.equal(fresh.wholesale.coffees.find(c=>c.id==='brazil').prices.kilo,1690);
+  assert.equal(JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(order).first('data')).lines[0].price,1800);
+  assert.ok(fresh.wholesale.coffees.some(p=>p.id===privateCoffee.id&&p.privateLabel));
+  const wholesaleList=await ok('/api/admin/wholesale/customers');
+  assert.equal(wholesaleList.customers.find(c=>c.id===business).crmProfile,true);
+  assert.equal((await ok(retail)).lastFulfilled,null);
+  assert.equal((await call(retail+'/records/'+crypto.randomUUID(),'PUT',{kind:'contact',branch:'all'})).ok,false);
+  assert.equal((await call(account+'/standing','POST',{order,branch:'primary',revision:1,action:'skip'})).status,404);
+  assert.ok((await call('/api/admin/wholesale/invoices/'+fresh.wholesale.invoices[0].seq+'/pdf')).headers.get('content-type').includes('pdf'));
+  const expected=await ok(account+'/standing','POST',{order,branch:second,revision:1,action:'skip'});
+  assert.equal(expected.next,dayAt(11));
+  const overview=await ok('/api/admin/overview');assert.ok(overview.attention.some(r=>r.title===task&&r.detail.includes('Market Hall')));
+  const browser=await chromium.launch(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{});
+  t.after(()=>browser.close());
+  const output=process.env.CRM_REVIEW_SCREENSHOTS;
+  if(output) await mkdir(output,{recursive:true});
+  for(const [layout,width,height] of [['desktop',1440,980],['phone',390,844]]){
+    const context=await openLocalBrowser(f,browser,{width,height},true,{hasTouch:layout==='phone'});
+    const page=await context.newPage();page.setDefaultTimeout(10000);
+    await page.emulateMedia({colorScheme:layout==='phone'?'dark':'light'});
+    const jsErrors=[];page.on('pageerror',e=>jsErrors.push(e.message));
+    const go=(id)=>page.goto(admin+'/#crm/customers/'+encodeURIComponent(id));
+    const nav=page.getByRole('navigation',{name:'Account sections'});
+    const chooseTab=async label=>layout==='phone'?page.getByLabel('Account section',{exact:true}).selectOption(label):nav.getByRole('button',{name:label,exact:true}).click();
+    async function snap(name){
+      assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),layout+' '+name+' fits the viewport');
+      if(output){await page.evaluate(()=>window.scrollTo(0,0));await page.screenshot({path:output+'/'+layout+'-'+name+'.png',animations:'disabled'});}
+    }
+    await go('wholesale:'+business);await page.locator('.ac-workspace').waitFor();
+    await page.getByText(task,{exact:true}).waitFor();await snap('account');
+    for(const [label,name] of [['Coffee & orders','coffee'],['Billing & delivery','billing'],['People','people'],['Onboarding','onboarding'],['Service & training','service'],['History','history']]){
+      await chooseTab(label);await snap(name);
+      if(name==='coffee'){
+        await page.getByRole('button',{name:'Change this dispatch'}).click();
+        const d=page.getByRole('dialog');await d.getByLabel('Change',{exact:true}).selectOption('pause');await d.getByLabel('Reopens on').fill(dayAt(12));
+        await d.getByRole('button',{name:'Preview change'}).click();await d.getByRole('button',{name:'Confirm change'}).waitFor();
+        await snap('standing-preview');await d.getByRole('button',{name:'Cancel',exact:true}).click();
+      }
+      if(name==='people'){
+        await page.getByLabel('Location',{exact:true}).selectOption('primary');
+        assert.equal(await page.getByText('Jules Reed',{exact:true}).count(),0);
+        await page.getByLabel('Location',{exact:true}).selectOption('all');
+      }
+    }
+    await go('consumer:'+consumer);await chooseTab('Coffee preferences');
+    await page.getByText('Whole bean',{exact:true}).waitFor();await snap('consumer');
+    await page.goto(admin+'/#overview');await page.getByText(task,{exact:true}).waitFor();await snap('admin-today');
+    assert.deepEqual(jsErrors,[]);
+    if(layout==='phone'){
+      await page.getByText(task,{exact:true}).click();
+      const d=page.getByRole('dialog');await d.getByLabel('Mark complete').check();await d.getByRole('button',{name:'Save changes'}).click();
+      await page.getByText('Changes saved.',{exact:true}).waitFor();
+      assert.equal((await ok('/api/admin/overview')).attention.some(r=>r.title===task),false);
+      assert.ok((await ok(account)).records.find(r=>r.id===ids[task]).complete);
+    }
+    await context.close();
+  }
+  const once={order,branch:second,revision:1,action:'once',quantities:[14]};
+  const preview=await ok(account+'/standing','POST',once);await ok(account+'/standing','POST',{...once,...preview,confirm:true});
+  const changed=JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(order).first('data'));
+  assert.equal(changed.lines[0].quantity,14);assert.equal(changed.repeatLines[0].quantity,12);assert.equal(changed.lines[0].price,1800);
+  const pause={order,branch:second,revision:2,action:'pause',resume:dayAt(12)};
+  const afterPause=await ok(account+'/standing','POST',pause);
+  assert.equal(afterPause.next,dayAt(18));await ok(account+'/standing','POST',{...pause,...afterPause,confirm:true});
+  const skip={order,branch:second,revision:3,action:'skip'};
+  const afterSkip=await ok(account+'/standing','POST',skip);await ok(account+'/standing','POST',{...skip,...afterSkip,confirm:true});
+  const next=(await ok(account)).wholesale.standing[0];
+  assert.equal(next.date,afterSkip.next);assert.equal(next.lines[0].quantity,12);
+  const successor=JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(next.id).first('data'));
+  assert.equal(successor.lines[0].price,1690);
+  const commerce=(await ok(account)).wholesale;
+  await ok(account+'/billing','PUT',{revision:commerce.version,email:'newbilling@example.test',terms:'net-14',note:'',noInvoice:false});
+  await ok(account+'/address','PUT',{revision:commerce.version+1,branch:second,address:'21 Market Lane',postcode:'NR2 2AA',notes:'Side door',makeDefault:true});
+  assert.equal((await ok(account)).wholesale.defaultLocation,second);
+  const booked=JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(order).first('data'));
+  assert.equal(booked.locationSnapshot.address,branch.address);
+  assert.equal((await ok(account)).wholesale.locations.find(l=>l.id===second).address,'21 Market Lane');
+  assert.equal(await db.prepare('SELECT count(*) n FROM crm_delivery_outbox').first('n'),0);
+  await ok('/api/admin/crm/features/account.people','PUT',{enabled:false});
+  assert.equal((await ok(account)).records.some(r=>r.kind==='contact'),false);
+  assert.equal((await call(account+'/records/'+crypto.randomUUID(),'PUT',{kind:'contact',branch:'all',revision:0,complete:false,title:'Contact',role:'Billing',locations:['all']})).status,409);
+  await ok('/api/admin/crm/features/sources.wholesale','PUT',{enabled:false});
+  assert.equal((await call(account)).ok,false);
+});
+
+test('a wholesale buyer sees the agreed bag price in checkout and a live consumer retains confirmed fulfilment evidence',async t=>{
+  const f=await startEditorFixture({bindings:{CRM_CONSUMER_LIVE:{type:'text',value:'1'}}});t.after(()=>f.stop());
+  const db=await f.runtime.getD1Database('DB');
+  const request=(path,method,body)=>f.request(admin,path,method,body,f.cookie);
+  const shop=(path,method,body,session)=>f.request(wholesale,'/api/wholesale/'+path,method,body,session);
+  const credentials={username:'quay.reviewer',password:'local-wholesale-password'};
+  assert.ok((await shop('auth/register','POST',{...credentials,business:'Quay Espresso',contact:'Alex',email:'orders@quay.example'})).ok);
+  const a=await db.prepare('SELECT customer_id,version FROM wholesale_accounts WHERE username=?').bind(credentials.username).first();
+  assert.ok((await request('/api/admin/wholesale/customers/'+a.customer_id+'/account','PUT',{username:credentials.username,ifVersion:a.version,active:true,approvalStatus:'approved'})).ok);
+  const login=await shop('auth/login','POST',credentials);
+  const session=login.headers.getSetCookie().find(cookie=>cookie.startsWith('sf_wholesale_session='))?.split(';')[0];assert.ok(session);
+  for(const k of ['workspace','customers','sources.wholesale','sources.consumer','account.prices','account.preferences']){
+    assert.ok((await request('/api/admin/crm/features/'+k,'PUT',{enabled:true})).ok);
+  }
+  await db.prepare("UPDATE crm_sources SET mode='live',generation=1,active_generation=1,last_sync_at=?").bind(Date.now()).run();
+  const last={reference:'SC-1025',at:Date.now()-86400000,status:'Delivered',deliveredAt:Date.now()-1000,test:false,totalPence:1250,netPaidPence:1250,payment:'paid',coffee:{name:'House Blend',grams:250,grind:'Whole bean',availableForReorder:true}};
+  for(const [src,id,orders] of [['wholesale',a.customer_id,[]],['consumer',consumer,[last]]]){
+    await db.prepare("INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,status,order_count,orders_json) VALUES(?,1,?,'Reviewer','reviewer','active',?,?)").bind(src,id,orders.length,JSON.stringify(orders)).run();
+  }
+  assert.deepEqual((await (await request(retail)).json()).lastFulfilled,{reference:last.reference,at:last.deliveredAt,coffee:last.coffee});
+  const path='/api/admin/crm/customers/'+encodeURIComponent('wholesale:'+a.customer_id)+'/account';
+  const initial=(await (await request(path)).json()).wholesale;
+  assert.ok((await request(path+'/price','PUT',{productId:'brazil',pack:'kilo',pence:1650,from:dayAt(0),revision:initial.version})).ok);
+  const catalogue=await (await shop('catalogue','GET',undefined,session)).json();
+  assert.equal(catalogue.products.find(p=>p.id==='brazil').prices.kilo,1650);
+  assert.equal(catalogue.customer.priceAgreements,undefined);
+  const quote=price=>({requestId:crypto.randomUUID(),delivery:'Roastery collection',customerVersion:catalogue.customer.version,lines:[{productId:'brazil',pack:'kilo',grind:'beans',quantity:6,price}]});
+  assert.equal((await shop('orders','POST',quote(1800),session)).status,409);
+  const placed=await shop('orders','POST',quote(1650),session);
+  const result=await placed.json();assert.ok(placed.ok,JSON.stringify(result));assert.equal(result.order.lines[0].price,1650);
+  assert.notEqual((await f.request(admin,path,'GET',undefined,session)).status,200);
+});

@@ -114,7 +114,7 @@ async function overviewNotices(env: Env, now: number, today: string) {
 export async function overview(env: Env, links: { rota: string; diary: string }) {
   const now = Date.now(), today = londonToday(), week = mondayOf(today), next = addDays(week, 7);
   const paths = SITES.flatMap((s) => [`${s.prefix}settings/main`, `${s.prefix}days/${today}`]);
-  const [{ results: users }, thisW, nextW, docs, timeOff, backups, business, notices, quarter, holiday] = await Promise.all([
+  const [{ results: users }, thisW, nextW, docs, timeOff, backups, business, notices, quarter, holiday, customerTasks] = await Promise.all([
     env.DB.prepare(`SELECT id, name, role, active, must_change, locked_until, created_at, last_login_at,
       COALESCE(email, '') <> '' AS has_email FROM users ORDER BY active DESC, name_key`)
       .all<Pick<UserRow, "id" | "name" | "role" | "active" | "must_change" | "locked_until" | "created_at" | "last_login_at"> & { has_email: number }>(),
@@ -127,12 +127,13 @@ export async function overview(env: Env, links: { rota: string; diary: string })
     listBackups(env),
     dailyBusiness(env, today, next), overviewNotices(env, now, today),
     quarterAwaiting(env).catch(() => null), holidayStatus(env, today).catch(() => []),
+    import("./crmAccountAttention").then(m => m.accountAttention(env)),
   ]);
   const { dismissed, errs, profiles, clocks, mailFails, heldInvoices, slackFails, sentToday, serverErrors } = notices;
   const active = users.filter((u) => u.active);
   const diaryToday = SITES.map((s) => ({ id: s.id, name: s.name, ...dayProgress(docs.get(`${s.prefix}settings/main`) ?? null, docs.get(`${s.prefix}days/${today}`) ?? null, today) }));
 
-  const attention: any[] = [];
+  const attention: any[] = customerTasks.map(t=>({tone:"warn",icon:"coffee",title:t.title,detail:t.detail,action:{label:"Open customer",href:t.href}}));
   for (const u of active.filter((u) => u.locked_until > now)) {
     const until = new Date(u.locked_until).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" });
     attention.push({ tone: "bad", icon: "lock", title: `${u.name} is locked out`, detail: `Too many wrong tries. Unlocks by itself at ${until}.`, action: { label: "Unlock", act: "unlock", id: u.id } });

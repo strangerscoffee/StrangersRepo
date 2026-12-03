@@ -200,7 +200,7 @@ async function createDraft(req: Request, env: Env, actor: Actor) {
   return json({ id, matchedCount: (insert.results[0] as { matchedCount: number }).matchedCount, eligibleCount: null }, 201);
 }
 
-export async function handleCrm(req: Request, env: Env, route: string, actor: Actor): Promise<Response> {
+export async function handleCrm(req: Request, env: Env, route: string, actor: Actor, ctx?: ExecutionContext): Promise<Response> {
   const { origin, searchParams } = new URL(req.url);
   if (req.method !== "GET" && req.headers.get("origin") !== origin) {
     throw new ApiError(403, "bad_origin", "Make CRM changes from the Admin site.");
@@ -209,6 +209,11 @@ export async function handleCrm(req: Request, env: Env, route: string, actor: Ac
   const feature = /^features\/([a-z.-]+)$/.exec(route);
   if (req.method === "PUT" && feature) return updateCrmFeature(req, env, feature[1], actor);
   await requireCrmFeatures(env,"workspace");
+  const account = /^customers\/([^/]+)\/account(?:\/(records|price|billing|address|standing)(?:\/([a-z0-9-]+))?)?$/.exec(route);
+  if (account) {
+    const { handleAccountWorkspace } = await import("./crmAccountWorkspace");
+    return handleAccountWorkspace(req,env,account[1],account[2]||"",account[3]||"",actor,ctx);
+  }
   if (req.method==="POST" && route==="drafts/suggest") {
     await requireCrmFeatures(env,"drafts.assist","occasion.general");
     const data = await fields(req, ["segmentId","channel","occasion"]);

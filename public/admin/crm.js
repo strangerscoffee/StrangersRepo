@@ -368,11 +368,28 @@
       const delivery = enabled('messages') && enabled(`sources.${customer.source}`) ? el('div', { class: 'crm-stack' }) : null;
       const orderActivity = enabled('activity') ? card(heading('Order activity', 'Up to 10 of the most recent orders.'),
         timeline.length ? list('Customer orders', timeline) : empty('There are no recorded orders for this customer.')) : null;
-      content.replaceChildren(...kids(
+      const original = kids(
         el('div', { class: 'crm-actions' }, link('‹ All customers', '#crm/customers')),
         overview,
         orderActivity && forecast ? el('div', { class: 'crm-columns' }, orderActivity, forecast) : orderActivity || forecast,
-        customerActivity, delivery));
+        customerActivity, delivery);
+      const endpoint = '/customers/' + encodeURIComponent(customer.id) + '/account';
+      const accountRequest = (path = '', options) => fetchData(endpoint + path, options);
+      async function openAccount() {
+        try {
+          const [data] = await Promise.all([accountRequest(), window.SCAdminAssets.load('crm-account')]);
+          if (!current()) return;
+          content.closest('.admin-crm').classList.add('crm-account-page');
+          window.AdminCrmAccount.mount(content, { customer, data, accountRequest, signal: controller.signal,
+            item: route.item, history: kids(orderActivity, forecast, customerActivity, delivery) });
+        } catch (error) {
+          if (current()) content.replaceChildren(...original,card(heading('Account management unavailable'), sub(error.message),
+            button('Reload profile', () => location.reload())));
+        }
+      }
+      const accountTools = customer.source === 'wholesale' ? ['tasks','prices','standing','billing','people','onboarding','service'] : ['tasks','preferences'];
+      if (accountTools.some(id => enabled('account.' + id))) openAccount();
+      else content.replaceChildren(...original);
       if (customerActivity) customerFollowups(customer, customerActivity);
       if (delivery) customerDelivery(customer, delivery);
     }
