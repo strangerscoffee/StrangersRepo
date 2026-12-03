@@ -1,4 +1,5 @@
 // Versioned records shared by wholesale ordering and catalogue management.
+import { cleanEmail } from "./email/address";
 import { ApiError, type Env, invalid } from "./http";
 export type Kind = "order" | "customer" | "catalogue";
 export interface Row { id: string; data: string; version: number; updated_at: number }
@@ -26,14 +27,23 @@ export async function list<T>(env: Env, kind: Kind, limit = 200): Promise<(T & V
   const rows = await env.DB.prepare("SELECT id, data, version, updated_at FROM wholesale_preview WHERE kind = ? ORDER BY updated_at DESC, id LIMIT ?").bind(kind, limit).all<Row>();
   return rows.results.map((row) => decode<T>(row));
 }
-export async function save<T extends object>(env: Env, kind: Kind, id: string, data: T, expected: number): Promise<T & Versioned> {
+// Only admin input and trusted imports supply these addresses. A wholesale self-service
+// profile save can revoke the old address but cannot make its new address ownership evidence.
+export function recordAdminEmails(env: Env, id: string, emails: unknown[]) {
+  const valid = [...new Set(emails.map(cleanEmail).filter(Boolean))];
+  if (!valid.length) return [];
+  return [env.DB.prepare(`INSERT OR IGNORE INTO qb_history_admin_emails(local_id,email)
+    SELECT c.id,e.value FROM wholesale_preview c,json_each(?) e WHERE changes()=1 AND c.kind='customer'
+    AND c.id=? AND e.value IN (lower(trim(c.data->>'$.email')),lower(trim(c.data->>'$.accountsEmail')))`)
+    .bind(JSON.stringify(valid),id)];
+}
+export async function save<T extends object>(env: Env, kind: Kind, id: string, data: T, expected: number, adminEmails: unknown[] = []): Promise<T & Versioned> {
   const at = Date.now();
   const payload = JSON.stringify(data);
   const write = expected === 0
     ? env.DB.prepare("INSERT INTO wholesale_preview (kind, id, data, version, updated_at) VALUES (?, ?, ?, 1, ?) ON CONFLICT(kind, id) DO NOTHING").bind(kind, id, payload, at)
     : env.DB.prepare("UPDATE wholesale_preview SET data = ?, version = version + 1, updated_at = ? WHERE kind = ? AND id = ? AND version = ?").bind(payload, at, kind, id, expected);
-  const result = kind === "customer" && expected > 0
-    ? (await env.DB.batch([
+  const before = kind === "customer" && expected > 0 ? [
       // Bind outstanding links to the lifetime of the saved address, including a change away and back again.
       env.DB.prepare(`DELETE FROM wholesale_invites WHERE customer_id = ? AND used_at IS NULL AND EXISTS (
         SELECT 1 FROM wholesale_preview WHERE kind = 'customer' AND id = ? AND version = ?
@@ -44,9 +54,9 @@ export async function save<T extends object>(env: Env, kind: Kind, id: string, d
         WHERE c.id = ? AND c.version = ?
         AND lower(trim(COALESCE(json_extract(c.data, '$.email'), ''))) <> lower(trim(COALESCE(json_extract(?, '$.email'), '')))
       )`).bind(at, id, expected, payload),
-      write,
-    ]))[2]
-    : await write.run();
+  ] : [];
+  const after = kind === "customer" ? recordAdminEmails(env,id,adminEmails) : [];
+  const result = before.length || after.length ? (await env.DB.batch([...before,write,...after]))[before.length] : await write.run();
   if (!result.meta.changes) throw conflict();
   return { ...data, id, version: expected + 1, updatedAt: at };
 }

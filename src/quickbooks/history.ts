@@ -7,6 +7,7 @@ import { ukDay } from '../insightsMath';
 import { object, version } from '../wholesaleStore';
 import { connection, resourceReader } from './connection';
 import { confirmHistoryCustomerLink } from './mappings';
+import { readDirectoryPage, verifyDirectory, type Directory } from './historyDirectory';
 import { HISTORY_TYPES, readHistoryCount, readHistoryPage } from './historyProvider';
 import { HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID } from './historyRouting';
 import { changedHistory, historyState, matchedPage, reviewPage, scopedRun, type HistoryRun } from './historyState';
@@ -18,7 +19,7 @@ const captureId = (value:unknown) => {
   if(typeof value!=='string'||!/^[-0-9a-f]{36}$/.test(value))throw invalid('Choose a current history review.');
   return value;
 };
-function day(value:unknown) {
+export function historyDay(value:unknown) {
   if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))throw invalid('Choose valid dates for the history review.');
   const parsed=Date.parse(value+'T00:00:00Z');
   if(!Number.isFinite(parsed)||new Date(parsed).toISOString().slice(0,10)!==value)throw invalid('Choose a valid calendar date.');
@@ -26,7 +27,7 @@ function day(value:unknown) {
 }
 
 async function start(env:Env,body:Record<string,unknown>) {
-  const from=day(body.from),to=day(body.to);
+  const from=historyDay(body.from),to=historyDay(body.to);
   if(from>to||to>ukDay(Date.now()))throw invalid('Choose a period ending on or before today.');
   const company=await connection(env,'production');
   if(company.status!=='connected'||company.country!=='GB'||company.currency!=='GBP') {
@@ -39,7 +40,8 @@ async function start(env:Env,body:Record<string,unknown>) {
       LEFT JOIN quickbooks_environment_mappings m ON m.environment=c.environment AND m.realm_id=c.realm_id
       LEFT JOIN qb_history_link_versions v ON v.realm=c.realm_id AND v.generation=c.generation
       WHERE c.environment='production' AND c.status='connected' AND c.country='GB' AND c.currency='GBP'
-        AND c.realm_id=?5 AND c.generation=?6 AND c.version=?7`)
+        AND c.realm_id=?5 AND c.generation=?6 AND c.version=?7
+        AND NOT EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.enabled=1 AND a.realm=c.realm_id AND a.generation=c.generation)`)
       .bind(crypto.randomUUID(),from,to,Date.now(),company.realm_id,company.generation,company.version),
     env.DB.prepare(`SELECT r.from_day,r.to_day FROM qb_history_runs r WHERE ${draftState} AND ${HISTORY_SCOPE_VALID}`),
   ]);
@@ -61,6 +63,11 @@ async function verifyTotals(req:Request,env:Env,run:HistoryRun) {
   const cutoff=new Date(run.created_at).toISOString();
   const totals=await Promise.all(HISTORY_TYPES.map(kind=>readHistoryCount(reader.read,kind,run.from_day,run.to_day,cutoff)));
   if(totals.some((total,i)=>total!==saved[HISTORY_TYPES[i]])||totals.reduce((sum,n)=>sum+n,0)!==run.checked)throw replaced();
+  const directory=await env.DB.prepare('SELECT * FROM qb_history_directory WHERE run_id=?').bind(run.id).first<Directory>();
+  if(directory) {
+    if(!directory.complete)throw changedHistory();
+    await verifyDirectory(reader.read,directory);
+  }
   await reader.check();
 }
 
@@ -77,16 +84,21 @@ function finishStatements(env:Env,id:string) {
   ];
 }
 
-async function advance(req:Request,env:Env,run:HistoryRun) {
+export async function advance(req:Request,env:Env,run:HistoryRun,background=false) {
   if(run.state!=='reading')return;
   if(run.stage===HISTORY_TYPES.length) {
+    const directory=await env.DB.prepare('SELECT * FROM qb_history_directory WHERE run_id=?').bind(run.id).first<Directory>();
+    if(directory && !directory.complete) {
+      await readDirectoryPage(env,run.id,directory,await companyReader(req,env,run));
+      return;
+    }
     await verifyTotals(req,env,run);
     const result=await env.DB.batch(finishStatements(env,run.id));
     if(!result[1].meta.changes&&!(await scopedRun(env,run.id)))throw changedHistory();
     return;
   }
   const kind=HISTORY_TYPES[run.stage],reader=await companyReader(req,env,run);
-  const page=await readHistoryPage(reader.read,kind,run.from_day,run.to_day,run.cursor,new Date(run.created_at).toISOString());
+  const page=await readHistoryPage(reader.read,kind,run.from_day,run.to_day,run.cursor,new Date(run.created_at).toISOString(),background?60:undefined);
   const counts=JSON.parse(run.counts) as Record<string,number>;
   if(counts[kind]!==undefined&&counts[kind]!==page.totalCount)throw replaced();
   counts[kind]=page.totalCount;
@@ -114,16 +126,29 @@ async function advance(req:Request,env:Env,run:HistoryRun) {
   }
 }
 
-async function publish(req:Request,env:Env,run:HistoryRun) {
+export async function publish(req:Request,env:Env,run:HistoryRun,lease="") {
   if(run.state==='published')return false;
   if(run.state!=='ready')throw new ApiError(409,'quickbooks_history_incomplete','Finish the history review before publishing it.');
   await verifyTotals(req,env,run);
+  // Automatic refresh retains the two choices only within the same Live connection.
+  const keep = `?2<>'' AND EXISTS(SELECT 1 FROM qb_history_runs old JOIN qb_history_runs fresh
+    ON old.realm=fresh.realm AND old.generation=fresh.generation AND old.connection_version=fresh.connection_version
+    WHERE old.id=qb_history_settings.active_run AND fresh.id=?1)`;
   const result=await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare(HISTORY_ROUTING_CTE+` UPDATE qb_history_runs AS r SET state='published',published_at=?2,revision=revision+1
-      WHERE id=?1 AND state='ready' AND ${HISTORY_SCOPE_VALID} AND EXISTS(SELECT 1 FROM routed WHERE disposition='matched')`)
-      .bind(run.id,Date.now()),
-    env.DB.prepare(`UPDATE qb_history_settings SET active_run=?1,insights=0,customers=0,version=version+1
-      WHERE id=1 AND active_run<>?1 AND EXISTS(SELECT 1 FROM qb_history_runs r WHERE r.id=?1 AND r.state='published' AND ${HISTORY_SCOPE_VALID})`).bind(run.id),
+      WHERE id=?1 AND state='ready' AND ${HISTORY_SCOPE_VALID} AND
+        ((?3='' AND EXISTS(SELECT 1 FROM routed WHERE disposition='matched')
+          AND NOT EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.enabled=1 AND a.realm=r.realm AND a.generation=r.generation)) OR
+        (?3<>'' AND EXISTS(SELECT 1 FROM qb_history_automation a JOIN qb_history_directory q ON q.run_id=r.id
+          WHERE a.enabled=1 AND a.realm=r.realm AND a.generation=r.generation AND a.lease=?3 AND q.complete=1)))`)
+      .bind(run.id,Date.now(),lease),
+    env.DB.prepare(`UPDATE qb_history_settings SET active_run=?1,insights=CASE WHEN ${keep} THEN insights ELSE 0 END,
+      customers=CASE WHEN ${keep} THEN customers ELSE 0 END,version=version+1
+      WHERE id=1 AND active_run<>?1 AND changes()=1`).bind(run.id,lease),
+    env.DB.prepare(HISTORY_ROUTING_CTE+` INSERT OR IGNORE INTO qb_history_auto_owners(realm,generation,remote_id,local_id)
+      SELECT DISTINCT r.realm,r.generation,h.customer_ref,h.local_id FROM run_scope r JOIN routed h ON h.run_id=r.id
+      WHERE r.state='published' AND h.disposition='matched' AND h.method IN ('name','email','name-email')
+        AND EXISTS(SELECT 1 FROM qb_history_settings s WHERE s.active_run=r.id)`).bind(run.id),
     env.DB.prepare("DELETE FROM qb_history_runs WHERE state='published' AND id<>(SELECT active_run FROM qb_history_settings WHERE id=1)"),
   ]);
   if(!result[0].meta.changes&&(await scopedRun(env,run.id))?.state!=='published') {
@@ -181,6 +206,16 @@ export async function handleHistory(req:Request,env:Env,action:string,user:User)
     await audit(env,'quickbooks_history_link',user.name,`Confirmed wholesale business ${body.localId} for Live QuickBooks customer ${body.quickbooksId} in financial history.`);
   }else if(req.method==='POST'){
     const body=object(await readJson(req,4096));
+    if(action==='/history/automation') {
+      const {setAutomation}=await import('./historyAutomation');
+      await setAutomation(req,env,body,user);
+      return json(await historyState(env));
+    }
+    if(['/history/start','/history/next','/history/publish','/history/discard'].includes(action)) {
+      const automatic=await env.DB.prepare(`SELECT 1 FROM qb_history_automation a JOIN quickbooks_connections c
+        ON c.environment='production' AND c.realm_id=a.realm AND c.generation=a.generation WHERE a.enabled=1`).first();
+      if(automatic)throw new ApiError(409,'quickbooks_history_automatic','Automatic history is running. Refresh the status or turn it off to use manual previews.');
+    }
     if(action==='/history/start') {
       if(await start(env,body))await audit(env,'quickbooks_history_start',user.name,'Started a Live QuickBooks transaction history review.');
     }else{

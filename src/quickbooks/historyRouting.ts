@@ -21,6 +21,67 @@ const safeJson = (value: string) => `(CASE WHEN json_valid(${value}) THEN ${valu
 const siteGross = `json_extract(${safeJson("site.data")},'$.totals.grossPence')`;
 export const HISTORY_FROZEN_CUSTOMER_REF = `json_extract(${safeJson("e.payload")},'$.CustomerRef.value')`;
 
+// Use the same conservative key for the local record, the provider directory and older report files.
+const nameKey = (value: string) => {
+  const spaced = "lower(trim(replace(replace(replace(replace(COALESCE(" + value + ",''),char(160),' '),'.',''),'&',' and '),char(9),' ')))";
+  return `trim(replace(replace(replace(replace(' '||${spaced}||' ','  ',' '),'  ',' '),'  ',' '),' limited ',' ltd '))`;
+};
+const specific = (key: string) => `length(${key})>=3 AND ${key} NOT IN
+  ('unknown','unknown customer','unspecified','n/a','none','cash','cash sale','cash sales','cash customer','cash customers',
+   'retail','retail customer','walk in','walk-in','walk in customer','walk-in customer','misc','miscellaneous','general','online','other','customer','customers')`;
+
+// An eligible comparison must resolve to one business in both directions. Even an
+// ineligible/inactive QuickBooks customer can demonstrate that a name or inbox is shared.
+const smartIdentities = `smart_capture AS (
+  SELECT r.realm,r.generation,r.id FROM qb_history_runs r JOIN qb_history_directory q ON q.run_id=r.id
+  WHERE r.id=?1 AND q.complete=1
+), locals AS MATERIALIZED (
+  SELECT c.id, c.data->>'$.business' AS business,c.data->>'$.quickbooksName' AS alias,
+    lower(trim(COALESCE(c.data->>'$.email',''))) AS email,
+    lower(trim(COALESCE(c.data->>'$.accountsEmail',''))) AS billing, a.id IS NULL AS admin_only
+  FROM smart_capture CROSS JOIN wholesale_preview c LEFT JOIN wholesale_accounts a ON c.id=a.customer_id
+  WHERE c.kind='customer' AND (a.id IS NULL OR a.approval_status='approved')
+), local_names AS (
+  SELECT id,${nameKey('business')} AS value FROM locals UNION SELECT id,${nameKey('alias')} FROM locals
+), local_emails AS (
+  SELECT id,email AS value,admin_only FROM locals UNION SELECT id,billing,admin_only FROM locals
+), local_keys(id,kind,value,usable) AS MATERIALIZED (
+  SELECT id,'name',value,1 FROM local_names WHERE ${specific('value')}
+  UNION ALL SELECT id,'email',value,admin_only OR EXISTS(
+    SELECT 1 FROM wholesale_invites i WHERE i.customer_id=l.id AND i.used_at IS NOT NULL AND lower(trim(i.email))=l.value
+  ) OR EXISTS (SELECT 1 FROM qb_history_admin_emails a WHERE a.local_id=l.id AND a.email=l.value)
+  FROM local_emails l WHERE value<>''
+  UNION ALL SELECT h.local_id,'pin',h.remote_id,1 FROM smart_capture r
+    JOIN qb_history_auto_owners h ON h.realm=r.realm AND h.generation=r.generation JOIN locals l ON l.id=h.local_id
+), directory AS MATERIALIZED (
+  SELECT q.* FROM smart_capture r JOIN qb_history_identities q ON q.run_id=r.id
+), remote_names AS (
+  SELECT remote_id,eligible,${nameKey('qualified_name')} AS value FROM directory
+  UNION SELECT remote_id,eligible,${nameKey('display_name')} FROM directory WHERE child=0
+  UNION SELECT remote_id,eligible,${nameKey('company_name')} FROM directory WHERE child=0
+), remote_keys(id,kind,value,usable) AS MATERIALIZED (
+  SELECT remote_id,'name',value,eligible FROM remote_names WHERE ${specific('value')}
+  UNION ALL SELECT remote_id,'email',email,eligible AND child=0 FROM directory WHERE email<>''
+  UNION ALL SELECT remote_id,'pin',remote_id,eligible FROM directory
+), pairs AS MATERIALIZED (
+  SELECT q.id AS remote_id,l.id AS local_id,MAX(l.usable AND q.usable AND l.kind='name') AS by_name,
+    MAX(l.usable AND q.usable AND l.kind='email') AS by_email,
+    MAX(l.usable AND q.usable AND l.kind='pin') AS by_pin
+  FROM local_keys l JOIN remote_keys q ON q.kind=l.kind AND q.value=l.value GROUP BY q.id,l.id
+), candidates AS (
+  SELECT p.*,COUNT(*) OVER(PARTITION BY remote_id) AS locals,COUNT(*) OVER(PARTITION BY local_id) AS remotes FROM pairs p
+), smart_proofs AS (
+  SELECT p.remote_id,p.local_id,CASE WHEN by_name AND by_email THEN 'name-email' WHEN by_name THEN 'name' WHEN by_email THEN 'email' ELSE 'remembered' END AS method
+  FROM candidates p CROSS JOIN smart_capture r WHERE p.locals=1 AND p.remotes=1 AND (by_name OR by_email OR by_pin)
+    AND (by_pin OR by_email OR NOT EXISTS(SELECT 1 FROM qb_history_identities d WHERE d.run_id=r.id
+      AND d.remote_id=p.remote_id AND d.child=0 AND d.email<>'')
+      OR NOT EXISTS(SELECT 1 FROM local_keys l WHERE l.id=p.local_id AND l.kind='email' AND l.usable=1))
+    AND NOT EXISTS(SELECT 1 FROM qb_history_auto_owners h WHERE h.realm=r.realm AND h.generation=r.generation
+      AND ((h.remote_id=p.remote_id AND h.local_id<>p.local_id) OR (h.local_id=p.local_id AND h.remote_id<>p.remote_id)))
+    AND NOT EXISTS(SELECT 1 FROM recorded h WHERE
+      (h.local_id=p.local_id AND h.remote_id<>p.remote_id) OR (h.remote_id=p.remote_id AND h.local_id<>p.local_id))
+)`;
+
 // ?1 is a single run ID. Consumers can append a SELECT, or insert selected
 // rows in the same D1 statement as their publication/ownership checks.
 export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
@@ -39,15 +100,25 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
   FROM run_scope r JOIN quickbooks_exports e ON e.environment='production' AND e.realm_id=r.realm
     AND e.state='linked' AND e.remote_id<>''
   JOIN wholesale_invoices site ON site.seq=e.invoice_id
-), evidence AS (
+), recorded AS (
   SELECT local_id,remote_id,0 AS confirmed FROM outbound
   UNION ALL
   SELECT h.local_id,h.remote_id,1 FROM explicit_history h WHERE ${remoteRef("h.remote_id")}
   UNION ALL
   SELECT f.local_id,f.remote_id,0 FROM frozen_exports f WHERE ${localId("f.local_id")} AND ${remoteRef("f.remote_id")}
+  UNION ALL
+  -- An invoice already attributed by hand can contradict a proposed business
+  -- for other transactions on that same QuickBooks customer ID.
+  SELECT DISTINCT x.customer_id,d.customer_ref,0 FROM qb_history_docs d JOIN qb_history_directory q ON q.run_id=d.run_id AND q.complete=1
+    JOIN qb_history_runs r ON r.id=d.run_id JOIN wholesale_invoiced_elsewhere x ON x.environment='production' AND x.realm_id=r.realm
+    AND x.remote_id=d.remote_id WHERE d.run_id=?1 AND d.kind='Invoice' AND ${remoteRef("d.customer_ref")}
+), ${smartIdentities}, evidence AS (
+  SELECT local_id,remote_id,confirmed,'confirmed' AS method FROM recorded
+  UNION ALL SELECT local_id,remote_id,1,method FROM smart_proofs
 ), ownership AS (
   SELECT remote_id,COUNT(DISTINCT local_id) AS owners,MIN(local_id) AS first_owner,
-    MIN(local_id) FILTER (WHERE confirmed=1) AS confirmed_owner
+    MIN(local_id) FILTER (WHERE confirmed=1) AS confirmed_owner,
+    MIN(method) FILTER (WHERE confirmed=1) AS method
   FROM evidence GROUP BY remote_id
 ), elsewhere AS (
   SELECT x.remote_id,MIN(x.customer_id) AS local_id,COUNT(DISTINCT x.customer_id) AS owners
@@ -57,10 +128,24 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
   -- Typed lookup keys let SQLite index the overlap probe once per review.
   SELECT site.customer_id, ${siteGross} AS gross_raw, CAST(${siteGross} AS NUMERIC) AS gross,
     CAST(json_extract(${safeJson("site.data")},dates.path) AS TEXT) AS day
-  FROM explicit_history h JOIN wholesale_invoices site ON site.customer_id=h.local_id
+  FROM (SELECT DISTINCT confirmed_owner FROM ownership WHERE confirmed_owner IS NOT NULL) h JOIN wholesale_invoices site ON site.customer_id=h.confirmed_owner
   CROSS JOIN (SELECT '$.invoiceDate' AS path UNION ALL SELECT '$.supplyDate') dates
+), report_groups AS MATERIALIZED (
+  SELECT h.date,h.doc,${nameKey('h.customer')} AS customer,
+    CASE lower(h.kind) WHEN 'invoice' THEN 'Invoice' WHEN 'sales receipt' THEN 'SalesReceipt'
+      WHEN 'credit memo' THEN 'CreditMemo' WHEN 'credit note' THEN 'CreditMemo'
+      WHEN 'refund' THEN 'RefundReceipt' WHEN 'refund receipt' THEN 'RefundReceipt' END AS kind,SUM(h.pence) AS net
+  FROM run_scope r JOIN sales_history h ON h.date BETWEEN r.from_day AND r.to_day
+  WHERE h.doc<>'' GROUP BY h.date,h.doc,h.kind,h.customer
 ), decisions AS (
-  SELECT d.run_id,d.kind,d.remote_id,own.confirmed_owner AS owner,
+  SELECT d.run_id,d.kind,d.remote_id,own.confirmed_owner AS owner,own.method,
+    dir.remote_id IS NOT NULL AND EXISTS(SELECT 1 FROM report_groups g WHERE g.date=d.day AND g.doc=d.doc_number AND g.kind=d.kind AND g.net=d.net
+      AND ${specific('g.customer')} AND NOT EXISTS(SELECT 1 FROM local_names other
+        WHERE other.value=g.customer AND other.id<>own.confirmed_owner)
+      AND NOT EXISTS(SELECT 1 FROM remote_names other WHERE other.value=g.customer AND other.remote_id<>d.customer_ref)
+      AND g.customer IN (${nameKey("customer.data->>'$.business'")},${nameKey("customer.data->>'$.quickbooksName'")},
+        ${nameKey("dir.qualified_name")},${nameKey("CASE WHEN dir.child=0 THEN dir.display_name END")},
+        ${nameKey("CASE WHEN dir.child=0 THEN dir.company_name END")})) AS uploaded_report,
     CASE
       WHEN NOT r.current_scope THEN 'scope'
       WHEN d.kind='Invoice' AND e.id IS NOT NULL AND (e.state<>'linked' OR issued.seq IS NULL) THEN 'export-review'
@@ -85,8 +170,17 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
       WHEN own.confirmed_owner IS NOT NULL AND EXISTS (
         SELECT 1 FROM outbound l WHERE l.local_id=own.confirmed_owner AND l.remote_id<>d.customer_ref
       ) THEN 'outbound-conflict'
+      WHEN customer.id IS NULL AND EXISTS(SELECT 1 FROM candidates p WHERE p.remote_id=d.customer_ref AND (p.by_name OR p.by_email))
+        THEN 'identity-conflict'
       WHEN customer.id IS NULL THEN 'unconfirmed'
-      WHEN r.state IN ('ready','published') AND COALESCE(d.approved_owner,'')<>own.confirmed_owner THEN 'unreviewed-owner'
+      WHEN COALESCE(d.doc_number,'')<>'' AND EXISTS (SELECT 1 FROM qb_history_docs other
+        WHERE other.run_id=d.run_id AND other.kind=d.kind AND other.customer_ref=d.customer_ref
+          AND other.doc_number=d.doc_number AND other.remote_id<>d.remote_id) THEN 'reused-reference'
+      WHEN d.kind='Invoice' AND COALESCE(d.doc_number,'')<>'' AND EXISTS (
+        SELECT 1 FROM wholesale_invoices site WHERE site.invoice_number=d.doc_number AND site.customer_id=own.confirmed_owner
+          AND ${siteGross}=d.gross AND site.data->>'$.invoiceDate'=d.day
+          AND site.data->>'$.totals.netPence'=d.net
+      ) THEN 'same-invoice'
       WHEN d.kind='Invoice' AND COALESCE(d.doc_number,'')<>'' AND EXISTS (
         SELECT 1 FROM wholesale_invoices site WHERE site.invoice_number=d.doc_number
       ) THEN 'same-number'
@@ -96,9 +190,11 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
           -- Keep the original amount comparison for legacy values such as '1200.00' or '1200p'.
           AND site.gross_raw=d.gross
       ) THEN 'same-date-amount'
+      WHEN r.state IN ('ready','published') AND COALESCE(d.approved_owner,'')<>own.confirmed_owner THEN 'unreviewed-owner'
       ELSE 'matched'
     END AS decision
   FROM run_scope r JOIN qb_history_docs d ON d.run_id=r.id
+  LEFT JOIN qb_history_identities dir ON dir.run_id=d.run_id AND dir.remote_id=d.customer_ref
   LEFT JOIN ownership own ON own.remote_id=d.customer_ref
   LEFT JOIN wholesale_preview customer ON customer.kind='customer' AND customer.id=own.confirmed_owner
   LEFT JOIN quickbooks_exports e ON d.kind='Invoice' AND e.environment='production'
@@ -106,9 +202,9 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
   LEFT JOIN wholesale_invoices issued ON issued.seq=e.invoice_id
   LEFT JOIN elsewhere x ON d.kind='Invoice' AND x.remote_id=d.remote_id
 ), routed AS (
-  SELECT d.*,
+  SELECT d.*,c.method,c.uploaded_report,
     CASE WHEN c.decision='matched' THEN c.owner ELSE NULL END AS local_id,
-    CASE c.decision WHEN 'matched' THEN 'matched' WHEN 'represented' THEN 'duplicate'
+    CASE c.decision WHEN 'matched' THEN 'matched' WHEN 'represented' THEN 'duplicate' WHEN 'same-invoice' THEN 'duplicate'
       WHEN 'unsupported' THEN 'unsupported' WHEN 'unconfirmed' THEN 'unmatched' ELSE 'conflict' END AS disposition,
     CASE c.decision
       WHEN 'scope' THEN 'The Live company or mappings changed. Review a new import.'
@@ -119,7 +215,10 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
       WHEN 'unsupported' THEN COALESCE(NULLIF(d.issue,''),'QuickBooks did not confirm the customer, currency or reportable document values.')
       WHEN 'ambiguous' THEN 'This QuickBooks customer is linked to more than one wholesale business.'
       WHEN 'outbound-conflict' THEN 'The history link conflicts with the saved outbound customer.'
-      WHEN 'unconfirmed' THEN 'Confirm the exact QuickBooks customer for a saved wholesale business.'
+      WHEN 'same-invoice' THEN 'The website invoice has the same business, reference, date, net and gross amounts.'
+      WHEN 'identity-conflict' THEN 'The customer details are shared or conflict with a previously recorded business.'
+      WHEN 'reused-reference' THEN 'Two different QuickBooks records use this customer and document reference.'
+      WHEN 'unconfirmed' THEN 'No verified match to a saved wholesale business.'
       WHEN 'unreviewed-owner' THEN 'This business was not the reviewed owner. Review a new import.'
       WHEN 'same-number' THEN 'A website invoice already uses this number. Verify the original document.'
       WHEN 'same-date-amount' THEN 'An invoice for this business has the same amount and date. Verify both documents.'

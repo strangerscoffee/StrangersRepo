@@ -1,0 +1,124 @@
+// The five-minute Worker resumes a bounded slice. The previous complete capture
+// stays available while a replacement is being checked.
+import { audit } from '../audit';
+import type { User } from '../auth';
+import { ApiError, invalid, type Env } from '../http';
+import { ukDay } from '../insightsMath';
+import { version } from '../wholesaleStore';
+import { connection, ProviderError } from './connection';
+import { advance, historyDay, publish } from './history';
+import { HISTORY_SCOPE_VALID } from './historyRouting';
+import { changedHistory, type HistoryRun } from './historyState';
+import { machineRequest } from './jobs';
+
+const minute = 60_000;
+const day = 24 * 60 * minute;
+const connected = `EXISTS(SELECT 1 FROM quickbooks_connections c WHERE c.environment='production'
+  AND c.status='connected' AND c.country='GB' AND c.currency='GBP' AND c.realm_id=a.realm AND c.generation=a.generation)`;
+const ownsLease = `EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.id=1 AND a.enabled=1 AND a.lease=?1 AND ${connected})`;
+type Automation = {realm:string;generation:string;from_day:string;failures:number};
+
+export async function setAutomation(req:Request,env:Env,body:Record<string,unknown>,user:User) {
+  if(typeof body.enabled!=='boolean')throw invalid('Choose whether to check history automatically.');
+  const company=await connection(env,'production');
+  if(body.connectionVersion!==company.version || ((body.enabled || body.realmId) && body.realmId!==company.realm_id))throw changedHistory();
+  const expected=version(body.ifVersion);
+  if(!body.enabled) {
+    const [change]=await env.DB.batch([
+      env.DB.prepare(`UPDATE qb_history_automation SET enabled=0,lease='',lease_until=0,version=version+1
+        WHERE id=1 AND realm=? AND generation=? AND version=?`).bind(company.realm_id,company.generation,expected),
+      env.DB.prepare(`UPDATE qb_history_runs SET id=?,revision=revision+1 WHERE changes()=1 AND realm=? AND generation=?
+        AND state IN ('reading','ready') AND EXISTS(SELECT 1 FROM qb_history_directory WHERE run_id=qb_history_runs.id)`)
+        .bind(crypto.randomUUID(),company.realm_id,company.generation),
+    ]);
+    if(!change.meta.changes)throw changedHistory();
+  }else{
+    const from=historyDay(body.from);
+    if(from>ukDay(Date.now()))throw invalid('Choose a start date on or before today.');
+    const change=await env.DB.prepare(`UPDATE qb_history_automation SET enabled=1,realm=?1,generation=?2,from_day=?3,
+      next_at=0,lease='',lease_until=0,failures=0,last_error='',last_success=0,version=version+1
+      WHERE id=1 AND version=?4 AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production'
+        AND status='connected' AND country='GB' AND currency='GBP' AND realm_id=?1 AND generation=?2 AND version=?5)
+      AND NOT EXISTS(SELECT 1 FROM qb_history_runs r WHERE r.state IN ('reading','ready') AND ${HISTORY_SCOPE_VALID} AND r.from_day<>?3)`)
+      .bind(company.realm_id,company.generation,from,expected,company.version).run();
+    if(!change.meta.changes)throw changedHistory();
+  }
+  await audit(env,'quickbooks_history_automation',user.name,body.enabled?'Enabled automatic Live customer history checks.':'Stopped automatic Live customer history checks.');
+  if(body.enabled)await runHistoryAutomation(env,req);
+}
+
+async function capture(env:Env,settings:Automation,lease:string) {
+  const now=Date.now();
+  // Rotate an existing manual preview once. A stale tab cannot approve a set
+  // of owners calculated after it opened. Its staged documents follow the ID.
+  const id=crypto.randomUUID();
+  const results=await env.DB.batch([
+    env.DB.prepare(`DELETE FROM qb_history_runs AS r WHERE state IN ('reading','ready') AND NOT ${HISTORY_SCOPE_VALID} AND ${ownsLease}`).bind(lease),
+    env.DB.prepare(`UPDATE qb_history_runs AS r SET id=?2,state='reading',revision=revision+1
+      WHERE state IN ('reading','ready') AND from_day=?3 AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}
+      AND NOT EXISTS(SELECT 1 FROM qb_history_directory q WHERE q.run_id=r.id)`).bind(lease,id,settings.from_day),
+    env.DB.prepare(`INSERT OR IGNORE INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,link_version,from_day,to_day,created_at)
+      SELECT ?2,c.realm_id,c.generation,c.version,COALESCE(m.version,0),COALESCE(v.version,0),?3,?4,?5
+      FROM quickbooks_connections c
+      LEFT JOIN quickbooks_environment_mappings m ON m.environment=c.environment AND m.realm_id=c.realm_id
+      LEFT JOIN qb_history_link_versions v ON v.realm=c.realm_id AND v.generation=c.generation
+      WHERE c.environment='production' AND c.realm_id=?6 AND c.generation=?7 AND ${ownsLease}`)
+      .bind(lease,id,settings.from_day,ukDay(now),now,settings.realm,settings.generation),
+    env.DB.prepare(`INSERT OR IGNORE INTO qb_history_directory(run_id,captured_at)
+      SELECT id,?2 FROM qb_history_runs AS r WHERE state IN ('reading','ready') AND from_day=?3 AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}`)
+      .bind(lease,now,settings.from_day),
+    env.DB.prepare(`SELECT r.* FROM qb_history_runs r JOIN qb_history_directory q ON q.run_id=r.id
+      WHERE state IN ('reading','ready') AND from_day=?2 AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}`).bind(lease,settings.from_day),
+  ]);
+  return results[4].results[0] as unknown as HistoryRun | undefined;
+}
+
+export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
+  const now=Date.now(),lease=crypto.randomUUID();
+  const settings=await env.DB.prepare(`UPDATE qb_history_automation AS a SET lease=?1,lease_until=?2
+    WHERE id=1 AND enabled=1 AND lease_until<=?3 AND ${connected}
+      AND (next_at<=?3 OR (last_success>0 AND failures=0 AND NOT EXISTS (
+        SELECT 1 FROM qb_history_settings s JOIN qb_history_runs r ON r.id=s.active_run
+        WHERE s.id=1 AND r.state='published' AND ${HISTORY_SCOPE_VALID})))
+    RETURNING realm,generation,from_day,failures`)
+    .bind(lease,now+4*minute,now).first<Automation>();
+  if(!settings)return;
+  let runId:string|undefined;
+  try {
+    const initial=await capture(env,settings,lease);
+    if(!initial)throw changedHistory();
+    runId=initial.id;
+    let run:HistoryRun=initial;
+    for(let step=0;step<3;step++) {
+      if(run.state==='ready') {
+        await publish(req,env,run,lease);
+        const done=Date.now();
+        await env.DB.prepare(`UPDATE qb_history_automation SET lease='',lease_until=0,next_at=?,last_success=?,failures=0,last_error=''
+          WHERE id=1 AND lease=?`).bind(run.to_day<ukDay(done)?done:done+day,done,lease).run();
+        return;
+      }
+      await advance(req,env,run,true);
+      const latest:HistoryRun|null=await env.DB.prepare(`SELECT r.* FROM qb_history_runs r WHERE id=?2 AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}`)
+        .bind(lease,run.id).first<HistoryRun>();
+      if(!latest)throw changedHistory();
+      run=latest;
+    }
+    await env.DB.prepare("UPDATE qb_history_automation SET lease='',lease_until=0,next_at=0,last_error='' WHERE id=1 AND lease=?").bind(lease).run();
+  }catch(error){
+    const attempts=Math.min(8,settings.failures+1);
+    const changing=error instanceof ApiError && ['quickbooks_history_incomplete','quickbooks_history_source_changed','quickbooks_directory_changed'].includes(error.code);
+    const limited=error instanceof ProviderError && error.providerStatus===429;
+    const next=Math.max(limited?error.retryAt:0, Date.now()+Math.min(4*60*minute,5*minute*2**(attempts-1)));
+    const message=limited?'QuickBooks limited this check. It will retry automatically.':
+      changing?'The source records changed or a page was incomplete. The checks will retry automatically.':
+      'The Live company could not be checked. The last completed history is retained.';
+    const updates=[];
+    if(changing && attempts>=2 && runId) {
+      updates.push(env.DB.prepare(`DELETE FROM qb_history_runs AS r WHERE r.id=?2 AND r.state IN ('reading','ready')
+        AND EXISTS(SELECT 1 FROM qb_history_directory WHERE run_id=r.id) AND ${ownsLease}`).bind(lease,runId));
+    }
+    updates.push(env.DB.prepare(`UPDATE qb_history_automation SET lease='',lease_until=0,next_at=?,failures=?,last_error=?
+      WHERE id=1 AND lease=?`).bind(next,attempts,message,lease));
+    await env.DB.batch(updates);
+  }
+}
