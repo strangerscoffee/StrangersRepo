@@ -153,6 +153,17 @@
         <div class="row spread"><span class="by" id="probBy"></span><button class="btn ghost" id="saveProb">Save note</button></div>
       </div>
     </section>
+    <section class="scard glass" id="handCard" data-sec="handover">
+      <button class="sec" type="button" aria-expanded="false" aria-controls="handBody"></button>
+      <div class="secbody" id="handBody">
+        <p class="note">Leave a note for the next shift or tomorrow at this shop. It stays here every day until someone clears it.</p>
+        <ul class="handover" id="handList"></ul>
+        <form class="hand-add" id="handForm">
+          <input id="handText" type="text" maxlength="300" autocomplete="off" aria-label="New note for the next shift" placeholder="e.g. Running low on takeaway cups">
+          <button class="btn ghost" id="handAdd" type="submit">Add note</button>
+        </form>
+      </div>
+    </section>
     <section class="scard glass signcard" id="signCard"></section>
     <!-- Rarely needed, so it sits at the very bottom of the day. -->
     <div id="closeDay" hidden></div>

@@ -58,7 +58,7 @@ async function activateDiaryFeature(tab) {
 // First snapshots, including a legitimate empty result, determine when a section is ready.
 // Refreshes keep their current DOM, drafts and scroll. Nothing here caches employee data.
 const DIARY_DATA = {
-  day:["settings","days","extras","cleaning","fire","reviews","maintenance"], week:["settings","days","weeks"], history:["days"], templog:["days"],
+  day:["settings","days","extras","cleaning","fire","reviews","maintenance","handover"], week:["settings","days","weeks"], history:["days"], templog:["days"],
   deliveries:["deliveries","suppliers"], prove:["prove"], extras:["extras"], cleaning:["cleaning"], allergens:["allergens","allergenDocs"],
   maintenance:["maintenance"], fire:["fire"], accidents:["accidents"], eho:["inspections"], plans:["plans"], suppliers:["suppliers"],
   contacts:["contacts"], staff:["staff"], onboarding:["onboarding"], setup:["settings","shared"],
@@ -193,7 +193,7 @@ function switchSite(id){
   pendingMaintJob=null;
   subscribeRequestedRecords=undefined;queuedRenders.clear();
   S.site=id;S.rota=null;diaryLoading={ready:new Set(),failed:new Set()};updateDiaryLoading();try{localStorage.setItem("sfbb.site",id)}catch(e){}
-  Object.assign(S,{days:{},weeks:{},allergens:[],allergenDocs:[],reviews:[],extras:[],cleaning:[],deliveries:[],maintenance:[],fire:[],accidents:[],suppliers:[],contacts:[],plans:[],onboarding:[],inspections:[],staff:[],prove:[],rev:{}});
+  Object.assign(S,{days:{},weeks:{},handover:[],allergens:[],allergenDocs:[],reviews:[],extras:[],cleaning:[],deliveries:[],maintenance:[],fire:[],accidents:[],suppliers:[],contacts:[],plans:[],onboarding:[],inspections:[],staff:[],prove:[],rev:{}});
   S.settings=S.sum[id]&&S.sum[id].ready?S.sum[id].settings:normSettings(null);S.cfg=activeCfg(S.settings);
   diaryFeatures.setup?.clear();
   for(const tab of ["extras","cleaning","fire"])if(initializedForms.has(tab))editTask(tab,null);
@@ -304,7 +304,7 @@ function subscribeSite(){
     if(["day","review"].includes(S.tab))queueDiaryRender(renderActiveDiaryPanel);inspStale();
   },C("reviews",site).orderBy("date","desc").limit(50));
   // These current-site records feed the cross-page badges and maintenance notifications.
-  for(const key of ["extras","cleaning","fire","maintenance"]){
+  for(const key of ["extras","cleaning","fire","maintenance","handover"]){
     list(key,key,()=>{
       queueDiaryRender(renderSites,renderNav);
       if(key==="maintenance")queueDiaryRender(renderNotifs);
@@ -381,6 +381,7 @@ $("#weekDate").addEventListener("change",e=>{
 $("#todayBtn").addEventListener("click",()=>chooseDiaryDate("day",today()));
 $("#dayPrev").addEventListener("click",()=>chooseDiaryDate("day",addDays(S.date,-1)));
 $("#dayNext").addEventListener("click",()=>{if(S.date<today())chooseDiaryDate("day",addDays(S.date,1))});
+$("#handForm").addEventListener("submit",e=>{e.preventDefault();addHandover()});
 $("#saveProb").addEventListener("click",async()=>{if(await patchDay(S.date,{problems:{text:$("#problems").value.trim(),...stamp()}}))toast("Note saved")});
 $("#wkPrev").addEventListener("click",()=>chooseDiaryDate("week",addDays(S.week,-7)));
 $("#wkNext").addEventListener("click",()=>{if(S.week<monday(today()))chooseDiaryDate("week",addDays(S.week,7))});
