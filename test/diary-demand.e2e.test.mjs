@@ -60,9 +60,9 @@ test('Today reads its working set and ignores a deferred contact response after 
   await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
   const paths = new Set(queries.map(query => query.path));
   assert.ok(queries.some(query => query.kind === 'summary'), 'the site switcher and alerts still have their summary');
-  for (const path of ['days', 'settings/main', 'reviews', 'extras', 'cleaning', 'fire', 'maintenance']) assert.ok(paths.has(path), path);
+  for (const path of ['days', 'settings/main', 'reviews', 'extras', 'cleaning', 'fire', 'maintenance', 'handover']) assert.ok(paths.has(path), path);
   for (const path of ['config/shared', 'weeks', 'proveit', 'deliveries', 'contacts', 'onboarding', 'accidents', 'allergens', 'allergenDocs', 'suppliers', 'staff', 'plans', 'inspections']) assert.ok(!paths.has(path), path + ' should wait for its screen');
-  assert.equal(paths.size, 8, 'one cross-site summary and seven site-specific data sources');
+  assert.equal(paths.size, 9, 'one cross-site summary and eight site-specific data sources (with Shop notes & handover)');
   assert.equal(await page.locator('#weekDays > *').count(), 0, 'the hidden week grid stays unrendered');
   assert.deepEqual(sections, [], 'Today leaves Week, secondary logs and management code for the first visit');
   await page.locator('#dayAlerts').getByText('Roastery overdue clean', { exact: false }).first().waitFor();
