@@ -18,6 +18,7 @@ const remoteRef = (value: string) => `(typeof(${value})='text' AND length(${valu
 const localId = (value: string) => `(typeof(${value})='text' AND length(${value}) BETWEEN 1 AND 120
   AND ${value} NOT GLOB '*[^A-Za-z0-9:._-]*')`;
 const safeJson = (value: string) => `(CASE WHEN json_valid(${value}) THEN ${value} ELSE '{}' END)`;
+const siteGross = `json_extract(${safeJson("site.data")},'$.totals.grossPence')`;
 export const HISTORY_FROZEN_CUSTOMER_REF = `json_extract(${safeJson("e.payload")},'$.CustomerRef.value')`;
 
 // ?1 is a single run ID. Consumers can append a SELECT, or insert selected
@@ -52,6 +53,12 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
   SELECT x.remote_id,MIN(x.customer_id) AS local_id,COUNT(DISTINCT x.customer_id) AS owners
   FROM run_scope r JOIN wholesale_invoiced_elsewhere x ON x.environment='production' AND x.realm_id=r.realm
   GROUP BY x.remote_id
+), site_amount_dates AS MATERIALIZED (
+  -- Typed lookup keys let SQLite index the overlap probe once per review.
+  SELECT site.customer_id, ${siteGross} AS gross_raw, CAST(${siteGross} AS NUMERIC) AS gross,
+    CAST(json_extract(${safeJson("site.data")},dates.path) AS TEXT) AS day
+  FROM explicit_history h JOIN wholesale_invoices site ON site.customer_id=h.local_id
+  CROSS JOIN (SELECT '$.invoiceDate' AS path UNION ALL SELECT '$.supplyDate') dates
 ), decisions AS (
   SELECT d.run_id,d.kind,d.remote_id,own.confirmed_owner AS owner,
     CASE
@@ -84,9 +91,10 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
         SELECT 1 FROM wholesale_invoices site WHERE site.invoice_number=d.doc_number
       ) THEN 'same-number'
       WHEN d.kind IN ('Invoice','SalesReceipt') AND d.gross>0 AND EXISTS (
-        SELECT 1 FROM wholesale_invoices site WHERE site.customer_id=own.confirmed_owner
-          AND json_extract(${safeJson("site.data")},'$.totals.grossPence')=d.gross
-          AND d.day IN (json_extract(${safeJson("site.data")},'$.invoiceDate'),json_extract(${safeJson("site.data")},'$.supplyDate'))
+        SELECT 1 FROM site_amount_dates site
+        WHERE site.customer_id=own.confirmed_owner AND site.gross=d.gross AND site.day=d.day
+          -- Keep the original amount comparison for legacy values such as '1200.00' or '1200p'.
+          AND site.gross_raw=d.gross
       ) THEN 'same-date-amount'
       ELSE 'matched'
     END AS decision

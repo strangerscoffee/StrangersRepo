@@ -68,11 +68,10 @@ async function verifyTotals(req:Request,env:Env,run:HistoryRun) {
 // local account can hide a row. It cannot move the financial data to a new account.
 function finishStatements(env:Env,id:string) {
   return [
-    env.DB.prepare(HISTORY_ROUTING_CTE+`, eligible AS MATERIALIZED (
-      SELECT kind,remote_id,local_id FROM routed WHERE disposition='matched'
-    ) UPDATE qb_history_docs AS d SET approved_owner=COALESCE((
-      SELECT local_id FROM eligible e WHERE e.kind=d.kind AND e.remote_id=d.remote_id),'')
-      WHERE d.run_id=?1 AND EXISTS(SELECT 1 FROM run_scope WHERE current_scope AND state='reading' AND stage=4)`).bind(id),
+    env.DB.prepare(HISTORY_ROUTING_CTE+` UPDATE qb_history_docs AS d SET approved_owner=COALESCE(owner.local_id,'')
+      FROM routed owner WHERE d.run_id=?1 AND d.run_id=owner.run_id AND d.kind=owner.kind AND d.remote_id=owner.remote_id
+        AND d.approved_owner<>COALESCE(owner.local_id,'')
+        AND EXISTS(SELECT 1 FROM run_scope WHERE current_scope AND state='reading' AND stage=4)`).bind(id),
     env.DB.prepare(`UPDATE qb_history_runs AS r SET state='ready',revision=revision+1
       WHERE id=? AND state='reading' AND stage=4 AND ${HISTORY_SCOPE_VALID}`).bind(id),
   ];
