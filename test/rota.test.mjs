@@ -3,6 +3,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { startServer, SETUP_CODE } from "./harness.mjs";
+import { moveImpact } from "../public/rota/move-impact.js";
 
 // Asking for cover is switched off for staff and managers (src/rota/routes/requests.ts, 18 Nov 2026); cover requests
 // made before then can still be settled, so tests seed one directly.
@@ -51,6 +52,44 @@ const addShift = async (s, cookie = ADMIN) => {
   return r.body;
 };
 const kinds = (problems) => problems.map((p) => p.kind);
+
+test("move predictions count actual people at opening and exact handovers against the daily minimum", () => {
+  const dates = Array.from({ length: 7 }, (_, i) => day(i));
+  const site = { id: "cafe", name: "Cafe", open: dates.map(() => true), minPeople: 2,
+    hours: dates.map(() => ({ opensAt: "08:00", closesAt: "16:00" })) };
+  const shift = { id: "move", userId: "alex", site: "cafe", day: MON, start: "08:00", end: "12:00", hours: 4, breakMins: 0, job: "" };
+  const week = { week: MON, days: dates, sites: [site], people: [], shifts: [shift,
+    { ...shift, id: "amended", userId: "sam", actualStart: "09:00", actualEnd: "10:30" },
+    { ...shift, id: "handover", userId: "priya", start: "10:30" },
+    { ...shift, id: "second record for same worker", start: "11:00" },
+    { ...shift, id: "unassigned opener", userId: null, job: "opens" },
+    { ...shift, id: "tuesday", day: TUE, userId: "sam" }] };
+  const { warnings, gains } = moveImpact(week, week, shift, { day: TUE });
+  assert.equal(warnings.length, 2);
+  assert.match(warnings[0], /no one to open.*08:00–09:00/);
+  assert.match(warnings[1], /fall to 1 of 2.*09:00–11:00/);
+  assert.equal(gains.length, 1);
+  assert.match(gains[0], /meet its minimum cover.*08:00–12:00/);
+  assert.deepEqual(moveImpact(week, week, week.shifts[4], { day: TUE }), { warnings: [], gains: [] });
+  site.open[1] = false;
+  assert.match(moveImpact(week, week, shift, { day: TUE }).blocked, /Cafe is closed/);
+});
+
+test("cross-week move predictions compare overtime in both weeks using worked hours and unpaid breaks", () => {
+  const makeWeek = start => ({ week: day(start), days: Array.from({ length: 7 }, (_, i) => day(start + i)),
+    people: [{ id: "alex", name: "Alex", contractMax: 4 }], sites: [{ id: "office", open: Array(7).fill(true), minPeople: 0 }], shifts: [] });
+  const source = makeWeek(0), dest = makeWeek(7);
+  const shift = { id: "move", site: "office", day: MON, userId: "alex", start: "08:00", end: "16:00",
+    breakMins: 30, actualStart: "09:00", actualEnd: "12:00", actualBreakMins: 30, hours: 2.5 };
+  source.shifts = [shift, { ...shift, id: "other", day: WED, hours: 4 }];
+  dest.shifts = [{ ...shift, id: "next", day: day(8), hours: 3 }];
+  const edit = { day: day(7), end: "18:00" };
+  const { warnings, gains } = moveImpact(source, dest, shift, edit);
+  assert.match(warnings.join(), /Alex.*0h to 1.5h.*14 Jan/);
+  assert.match(gains.join(), /Alex.*2.5h to 0h.*7 Jan/);
+  assert.deepEqual(moveImpact(source, source, shift, { day: TUE }), { warnings: [], gains: [] });
+  assert.match(moveImpact(source, dest, shift, { ...edit, breakMins: 200 }).blocked, /unpaid break/);
+});
 
 before(async () => {
   srv = await startServer({ writeLimit: 2000 });

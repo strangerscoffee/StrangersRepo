@@ -696,3 +696,98 @@ test("By person keeps weekly hours, overtime and shift cards within their own co
     }
   } finally { await ctx.close(); }
 });
+
+test("dragging away the only opener shows the gap before drop and waits for the reviewed move", async () => {
+  const mon = "2036-02-04", tue = addDays(mon, 1);
+  await call("POST", "/api/db/set", { path: "sites/asg/settings/main", data: settings });
+  await call("PUT", "/api/rota/sites/asg", { opensAt: "08:00", closesAt: "17:00", minPeople: 1 });
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "asg", day: mon, start: "08:00", end: "13:00", userId: ALEX_ID });
+  const { ctx, page, errors } = await pageFor({ width: 1440, height: 900 });
+  try {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.goto(srv.base + "/rota/#week/" + mon);
+    const card = page.locator(`[data-shift-id="${shift.id}"]`);
+    const target = page.locator(`[data-move-site="office"][data-move-day="${tue}"]`);
+    const sheet = page.locator("#sheet");
+    await card.waitFor();
+    const writes = [];
+    page.on("request", r => { if (r.method() === "PATCH") writes.push(r.postDataJSON()); });
+    await page.evaluate(() => document.addEventListener("dragover", () => {
+      const preview = document.querySelector(".drag-impact:not([hidden])");
+      if (preview) window.lastRotaDragPreview = preview.innerText;
+    }));
+    await card.dragTo(target);
+    await sheet.getByRole("heading", { name: "Review shift move" }).waitFor();
+    assert.match(await page.evaluate(() => window.lastRotaDragPreview), /ASG would have no one to open.*08:00–13:00/);
+    assert.match(await sheet.locator(".move-impact").innerText(), /no one to open/);
+    assert.match(await sheet.locator(".kv").filter({ hasText: /^From/ }).innerText(), /ASG.*Monday 4 Feb/);
+    assert.match(await sheet.locator(".kv").filter({ hasText: /^To/ }).innerText(), /Office.*Tuesday 5 Feb/);
+    await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
+    assert.equal(writes.length, 0);
+    assert.equal((await call("GET", "/api/rota/week?start=" + mon)).shifts.find(s => s.id === shift.id).day, mon);
+    await card.dragTo(target);
+    await sheet.getByRole("button", { name: "Move shift", exact: true }).click();
+    await target.locator("[data-shift-id]").waitFor();
+    assert.deepEqual(writes.map(w => [w.site,w.day,w.ifUpdatedAt]), [["office",tue,shift.updatedAt]]);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await page.locator(`[data-move-site="asg"][data-move-day="${mon}"] [data-shift-id="${shift.id}"]`).waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("the mobile move sheet checks the chosen week's overtime, can retry, and ignores an old destination", async () => {
+  const mon = "2037-01-05", next = addDays(mon, 7), later = addDays(mon, 14);
+  await call("PUT", "/api/rota/people/" + ALEX_ID, { contractMax: 5 });
+  const base = { site: "office", start: "08:00", end: "12:00", breakMins: 30, userId: ALEX_ID };
+  const { shift } = await call("POST", "/api/rota/shifts", { ...base, day: mon });
+  await call("POST", "/api/rota/shifts", { ...base, day: addDays(next, 1) });
+  const { ctx, page, errors } = await pageFor({ width: 393, height: 852 });
+  let releaseLate;
+  const delayLate = new Promise(resolve => { releaseLate = resolve; });
+  try {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto(srv.base + "/rota/#week/" + mon);
+    await page.locator(`.wday[data-move-day="${mon}"]`).tap();
+    await page.locator(`[data-shift-id="${shift.id}"]`).tap();
+    const sheet = page.locator("#sheet");
+    await sheet.getByRole("button", { name: "Move shift…", exact: true }).tap();
+    const date = sheet.getByLabel("Day", { exact: true });
+    const preview = sheet.locator(".move-impact");
+    const move = sheet.getByRole("button", { name: "Move shift", exact: true });
+    const nextPath = "**/api/rota/week?start=" + next;
+    assert.equal(await sheet.getByLabel("Starts", { exact: true }).isVisible(), false);
+    await page.route(nextPath, route => route.fulfill({ status: 503, json: { message: "Try again" } }), { times: 1 });
+    await date.fill(next);
+    assert.ok(await move.isDisabled());
+    await preview.getByRole("button", { name: "Retry check" }).tap();
+    await preview.getByText(/overtime would rise from 0h to 2h/).waitFor();
+    await sheet.getByRole("button", { name: "Edit shift details" }).tap();
+    await sheet.getByLabel("Unpaid break (minutes)").fill("60");
+    await preview.getByText(/overtime would rise from 0h to 1.5h/).waitFor();
+    await sheet.getByLabel("Unpaid break (minutes)").fill("30");
+    await sheet.getByRole("button", { name: "Hide shift details" }).tap();
+    await page.route("**/api/rota/week?start=" + later, async route => { await delayLate; await route.continue(); }, { times: 1 });
+    const started = page.waitForRequest(r => r.url().endsWith("/api/rota/week?start=" + later));
+    await date.fill(later);
+    await started;
+    assert.ok(await move.isDisabled());
+    await date.fill(addDays(mon, 1));
+    const finished = page.waitForResponse(r => r.url().endsWith("/api/rota/week?start=" + later));
+    releaseLate();
+    await finished;
+    assert.match(await preview.innerText(), /No new warnings for cover or overtime/);
+    await date.fill(next);
+    await preview.getByText(/overtime would rise from 0h to 2h/).waitFor();
+    for (const width of [320, 768]) {
+      await page.setViewportSize({ width, height: 820 });
+      assert.ok(await preview.evaluate(e => {
+        const box = e.getBoundingClientRect(), button = e.closest(".shift-actions").querySelector(".sfoot button").getBoundingClientRect();
+        return box.width > 0 && box.left >= 0 && box.right <= innerWidth + 1 && box.bottom <= button.top + 1 && button.bottom <= innerHeight + 1;
+      }), "the warning and save action fit at " + width);
+    }
+    await move.press("Enter");
+    await sheet.waitFor({ state: "hidden" });
+    assert.ok((await call("GET", "/api/rota/week?start=" + next)).shifts.some(s => s.id === shift.id && s.day === next));
+    assert.deepEqual(errors, []);
+  } finally { releaseLate(); await ctx.close(); }
+});

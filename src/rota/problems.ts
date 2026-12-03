@@ -1,5 +1,6 @@
 // The rota's checks ("problems"): what's wrong with a week, and what giving someone a shift would cause.
 import { effEnd, effStart } from "./shift";
+import { coverBands } from "../../public/rota/staffing.js";
 import { BREAK_AFTER_MINS, BREAK_MINS, Ctx, DAY_KEYS, Hours, Person, Problem, REST_MINS, Shift, SiteInfo, TimeOff } from "./types";
 import { addDays, contractText, dateOf, dayName, dow, fmtH, hhmm, mins, round2, shortDay, siteName } from "./util";
 
@@ -157,24 +158,16 @@ export function computeProblems(ctx: Ctx): Problem[] {
       const here = inWeek.filter((s) => s.site === site.id && s.day === d);
       const { opensAt, closesAt } = hoursOn(site, d);
       if (opensAt && closesAt && mins(closesAt) > mins(opensAt) && site.minPeople > 0) {
-        // Who's actually there: a shift cut short on the day stops counting when they left.
-        const staffed = here.filter((s) => s.userId);
-        const short: [number, number][] = [];
-        // Check between every change: opening, closing, and each start and finish in between, so a handover at
-        // 12:30 isn't a gap.
-        const o = mins(opensAt), c = mins(closesAt);
-        const cuts = [...new Set([o, c, ...staffed.flatMap((s) => [mins(effStart(s)), mins(effEnd(s))]).filter((t) => t > o && t < c)])].sort((a, b) => a - b);
-        for (let i = 0; i + 1 < cuts.length; i++) {
-          const t = cuts[i], e = cuts[i + 1];
-          const n = staffed.filter((s) => mins(effStart(s)) <= t && mins(effEnd(s)) >= e).length;
-          if (n < site.minPeople) {
-            const last = short[short.length - 1];
-            if (last && last[1] === t) last[1] = e; else short.push([t, e]);
-          }
+        const short: [string, string][] = [];
+        for (const band of coverBands(here, opensAt, closesAt)) {
+          if (band.people >= site.minPeople) continue;
+          const last = short[short.length - 1];
+          if (last && last[1] === band.from) last[1] = band.until;
+          else short.push([band.from, band.until]);
         }
         for (const [a, b] of short) {
           out.push({ kind: "short_cover", severity: "warn", day: d, site: site.id, shiftIds: [],
-            message: `${site.name} has fewer than ${site.minPeople} ${site.minPeople === 1 ? "person" : "people"} on ${day(d)} ${hhmm(a)}–${hhmm(b)}` });
+            message: `${site.name} has fewer than ${site.minPeople} ${site.minPeople === 1 ? "person" : "people"} on ${day(d)} ${a}–${b}` });
         }
       }
     }
