@@ -21,6 +21,13 @@ test('the account History and Support follow-up queue share a single scoped supp
     const context=await openLocalBrowser(f,browser,{width,height},true,{hasTouch:layout==='mobile'});
     const page=await context.newPage();page.setDefaultTimeout(8000);
     const errors=[];page.on('pageerror',e=>errors.push(e.message));
+    const newerOrder = layout === 'desktop';
+    await db.prepare("UPDATE crm_profiles SET last_order_at=? WHERE source='consumer' AND external_id='alice'")
+      .bind(Date.parse(newerOrder ? '2026-11-28T12:00:00Z' : '2026-11-26T12:00:00Z')).run();
+    await page.goto(admin+'/#crm/customers?source=consumer');
+    const account=page.locator('.crm-directory-row').filter({hasText:'Maya Hart'});
+    await account.getByText('Open enquiry',{exact:true}).waitFor();
+    assert.match(await account.locator('.crm-directory-activity').textContent(),newerOrder ? /Last order.*28 Nov/ : /Support enquiry.*27 Nov/);
     await page.goto(admin+'/#crm/followups?category=support');
     const enquiry=page.getByRole('link').filter({hasText:'HELP-AABBCCDD'});
     await enquiry.click();

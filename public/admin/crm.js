@@ -409,10 +409,13 @@
         if (signal.aborted || !current()) return;
         const checked=new Set(data.checkedIds);
         for (const status of data.statuses) {
-          const entry=entries.get(status.customerId);
-          if (!entry || !checked.has(status.customerId)) continue;
+          const record=entries.get(status.customerId);
+          if (!record || !checked.has(status.customerId)) continue;
+          const {entry,lastOrderAt}=record;
           entry.querySelector('.crm-directory-status').replaceChildren(badge('Open enquiry','retail'));
-          entry.querySelector('.crm-directory-activity').replaceChildren('Support enquiry · ',date(status.createdAt));
+          if (!lastOrderAt || status.createdAt>=lastOrderAt) {
+            entry.querySelector('.crm-directory-activity').replaceChildren('Support enquiry · ',date(status.createdAt));
+          }
           const filters=new URLSearchParams(entry.hash.split('?')[1]);
           filters.set('tab','history');
           filters.set('item',status.reference);
@@ -448,7 +451,7 @@
             seen.add(customer.id);
             const entry = customerRow(customer);
             firstRow ||= entry;
-            if (customer.source==='consumer') consumers.set(customer.id,entry);
+            if (customer.source==='consumer') consumers.set(customer.id,{entry,lastOrderAt:customer.lastOrderAt});
             results.append(el('li', {}, entry));
           }
           const enquirySignal = enquiryChecks.signal;
