@@ -67,8 +67,11 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
     await list.getByText("3 of 6 complete").waitFor();
     assert.equal(await list.locator(".progress").getAttribute("aria-valuenow"), "3");
     assert.equal(await list.locator(".hand-item.done").count(), 3);
-    const strike = await list.locator(".hand-item.done span").first().evaluate((e) => getComputedStyle(e).textDecorationLine);
-    assert.equal(strike, "line-through");
+    // Read in one go in the page: the list can be redrawn between finding an element and reading it.
+    await page.waitForFunction(() => {
+      const done = [...document.querySelectorAll("#handCard .hand-item.done span")];
+      return done.length === 3 && done.every((e) => getComputedStyle(e).textDecorationLine === "line-through");
+    });
     // Staff can't clear it yet.
     assert.ok(await list.getByRole("button", { name: "Clear checklist: Stock run needed" }).isDisabled());
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "nothing spills sideways");
