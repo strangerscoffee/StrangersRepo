@@ -33,9 +33,27 @@ async function upstream(env: Env, suffix: string, search: URLSearchParams, metho
   throw unavailable();
 }
 
+type Line = {name:string; size:string|null; quantity:number|null};
+type OrderContext = {reference:string; method:"collection"|"delivery"|null; location:string|null;
+  collectionDate:string|null; items:Line[]; moreItems:number};
 type Message = { customerId: string; reference: string; createdAt: string; subject: string; message: string;
-  email: string; orderReference: string | null; resolved: boolean; revision: number };
+  email: string; orderReference: string | null; relatedOrder?: OrderContext|null; resolved: boolean; revision: number };
 const text = (s: unknown, len: number) => typeof s === "string" && s.length > 0 && s.length <= len;
+const label = (s: unknown, len: number) => typeof s === "string" && text(s,len) && !/[\u0000-\u001f\u007f]/.test(s);
+function orderContext(order:OrderContext|null|undefined, reference:string|null) {
+  if(order==null)return null; // Older bridges carry only the verified order reference.
+  if(!reference || order.reference!==reference || ![null,"delivery","collection"].includes(order.method) ||
+    (order.location!==null && (order.method!=="collection" || !label(order.location,180))) ||
+    (order.collectionDate!==null && (order.method!=="collection" || !/^\d{4}-\d\d-\d\d$/.test(order.collectionDate) ||
+      !validTime(order.collectionDate+"T00:00:00.000Z"))) || !Array.isArray(order.items) || order.items.length>5 ||
+    !Number.isSafeInteger(order.moreItems) || order.moreItems<0)throw unavailable();
+  const items=order.items.map(line=>{
+    if(!line || !label(line.name,180) || (line.size!==null && !label(line.size,48)) ||
+      (line.quantity!==null && (!Number.isSafeInteger(line.quantity) || line.quantity<1)))throw unavailable();
+    return {name:line.name,size:line.size,quantity:line.quantity};
+  });
+  return {reference,method:order.method,location:order.location,collectionDate:order.collectionDate,items,moreItems:order.moreItems};
+}
 function validatePage(data: any, id: string | null) {
   const open = id === null;
   if (data.customerId !== id || data.open !== open || !Array.isArray(data.messages) || data.messages.length > (open ? 40 : 20)) throw unavailable();
@@ -50,7 +68,8 @@ function validatePage(data: any, id: string | null) {
         !/^[^\s@,<>]+@[^\s@,<>]+\.[^\s@,<>]+$/.test(m.email) ||
         (m.orderReference !== null && (typeof m.orderReference !== "string" || !/^SC-[A-F0-9]{8}$/.test(m.orderReference))) ||
         typeof m.resolved !== "boolean" || !Number.isSafeInteger(m.revision) || m.revision < 1) throw unavailable();
-    return { ...item, subject:m.subject, message:m.message, email:m.email, orderReference:m.orderReference, resolved:m.resolved, revision:m.revision };
+    return { ...item, subject:m.subject, message:m.message, email:m.email, orderReference:m.orderReference,
+      relatedOrder:orderContext(m.relatedOrder,m.orderReference), resolved:m.resolved, revision:m.revision };
   });
   let nextCursor;
   try { nextCursor = cursor(data.nextCursor); } catch { throw unavailable(); }

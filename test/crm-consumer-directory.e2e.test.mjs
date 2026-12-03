@@ -12,18 +12,29 @@ const legacy = '#consumer/customers';
 const directory = '#crm/customers?source=consumer';
 
 const source = `
-let reads = 0;
+const reads = {overview:0,contacts:0};
+const olderProfile = {name:${JSON.stringify(previewCustomer)},phone:${JSON.stringify(phone)},email:'never-in-phone-lookup@fixture.invalid'};
+const profiles = [
+  {name:${JSON.stringify(otherCustomer)},phone:'01553 654 321'},
+  {name:'No Phone Contact',phone:''},
+  ...Array.from({length:54},(_,index)=>({name:'Newer customer '+index,phone:'01493 310 '+String(index).padStart(3,'0')})),
+  olderProfile,
+];
 export default { async fetch(request) {
   const url = new URL(request.url);
   if (url.href === ${JSON.stringify(statusUrl)}) return Response.json(reads);
-  if (url.pathname !== '/api/control/consumer' || request.method !== 'GET' ||
-      !request.headers.has('x-strangers-service-signature') || request.headers.has('cookie')) return new Response(null, {status:404});
-  reads += 1;
-  return Response.json({connected:true,settings:{acceptOrders:true},products:[],orders:[],readiness:[],customers:[
-    {name:${JSON.stringify(previewCustomer)},phone:${JSON.stringify(phone)},email:'never-in-phone-lookup@fixture.invalid'},
-    {name:${JSON.stringify(otherCustomer)},phone:'01553 654 321'},
-    {name:'No Phone Contact',phone:''},
-  ]});
+  if (request.method !== 'GET' || !request.headers.has('x-strangers-service-signature') || request.headers.has('cookie') ||
+      request.headers.has('authorization')) return new Response(null, {status:401});
+  if (url.pathname === '/api/control/consumer/contacts') {
+    reads.contacts += 1;
+    const q = (url.searchParams.get('q') || '').toLowerCase();
+    if (q === 'unavailable') return Response.json({error:'not_found'},{status:404});
+    const match = q === '01603456789' ? [olderProfile] : profiles.filter(row=>row.phone && row.name.toLowerCase().includes(q));
+    return Response.json({contacts:match.slice(0,20),more:match.length>20});
+  }
+  if (url.pathname !== '/api/control/consumer') return new Response(null, {status:404});
+  reads.overview += 1;
+  return Response.json({connected:true,settings:{acceptOrders:true},products:[],orders:[],readiness:[],customers:profiles.slice(0,50)});
 } };
 `;
 
@@ -55,7 +66,8 @@ test('Consumer Customers opens the matching preview directory and keeps a search
     await page.goto(admin + '/?visit=' + ++visits + legacy);
     await oldPanel.waitFor();
     await page.locator('.consumer-customer').first().waitFor();
-    assert.equal(await page.locator('.consumer-customer').count(),3);
+    assert.equal(await page.locator('.consumer-customer').count(),50);
+    assert.equal(await page.getByText(phone,{exact:true}).count(),0);
     assert.equal(new URL(page.url()).hash,legacy);
   };
 
@@ -80,7 +92,7 @@ test('Consumer Customers opens the matching preview directory and keeps a search
   await page.goto(admin + '/' + legacy);
   await page.waitForURL(inDirectory);
   await customerLink.waitFor();
-  assert.equal(await reads(),beforeBookmark,'opening a current directory bookmark uses local mode metadata');
+  assert.deepEqual(await reads(),beforeBookmark,'opening a current directory bookmark uses local mode metadata');
   await set('sources.consumer',false);
   await legacyPath();
   await set('sources.consumer',true);
@@ -88,10 +100,13 @@ test('Consumer Customers opens the matching preview directory and keeps a search
   const beforeLookup = await reads();
   assert.deepEqual(await (await request('consumer/contacts')).json(), {contacts:[],more:false});
   assert.deepEqual(await (await request('consumer/contacts?q=12')).json(), {contacts:[],more:false});
-  assert.equal(await reads(),beforeLookup);
+  assert.deepEqual(await reads(),beforeLookup);
   assert.equal((await fixture.request(admin, '/api/admin/consumer/contacts?q=robin')).status,401);
   const lookup = await (await request('consumer/contacts?q=01603456789')).json();
   assert.deepEqual(lookup,{contacts:[{name:previewCustomer,phone}],more:false});
+  assert.deepEqual(await reads(),{overview:beforeLookup.overview,contacts:beforeLookup.contacts+1});
+  assert.equal((await request('consumer/contacts?q=unavailable')).status,503);
+  assert.equal((await reads()).overview,beforeLookup.overview,'the Admin never substitutes the recent overview for a failed lookup');
 
   const mobile = await openLocalBrowser(fixture,browser,{width:390,height:844},true,{hasTouch:true});
   const phonePage = await mobile.newPage();
@@ -106,7 +121,7 @@ test('Consumer Customers opens the matching preview directory and keeps a search
   await phonePage.goto(admin + '/#consumer/contacts');
   await phonePage.getByRole('heading',{name:'Saved contact lookup',exact:true}).waitFor();
   assert.equal(new URL(phonePage.url()).hash,'#consumer/contacts');
-  assert.equal(await reads(),beforeScreen,'opening the lookup performs no storefront contact read. Browser requests: ' + requests.join(', '));
+  assert.deepEqual(await reads(),beforeScreen,'opening the lookup performs no storefront contact read. Browser requests: ' + requests.join(', '));
   assert.equal(await phonePage.locator('.consumer-customer').count(),0);
   const input = phonePage.getByRole('searchbox',{name:'Search saved contacts'});
   await input.fill('01603456789');

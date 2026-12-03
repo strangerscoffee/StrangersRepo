@@ -399,7 +399,7 @@
           rowBody(item.name,item.email?sub(item.email):null)),el('span',{class:'crm-directory-source'},sourceBadge(item.source,item.mode)),
           el('span',{class:'crm-directory-activity'},item.lastOrderAt?el('span',{},'Last order ',date(item.lastOrderAt)):
             item.accessStatus==='pending'?'Wholesale application':item.synced===false?'Awaiting order sync':'No recorded orders'),
-          el('span',{class:'crm-directory-status'},badge(rowStatus||'Unknown',tone)));
+          el('span',{class:'crm-directory-status'},badge(accountLabel(rowStatus),tone)));
       }
 
       async function lookupEnquiries(entries,signal) {

@@ -29,7 +29,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
 
   let data, section = "overview", orderFilter = "to-pack", message = "", updating = false, generation = 0;
   let queue = { orders: [], count: 0, nextCursor: null, summary: {} }, selectedReference = "", queueVersion = 0, searchTimer;
-  let queuePending = false, orderDrilledIn = false, browseScroll = 0;
+  let queuePending = false, orderDrilledIn = false, browseScroll = 0, linkedOrder = "";
   const orderCache = new Map(), packing = new Map(), trackingDrafts = new Map(), orderErrors = new Map(), blockedOrders = new Set();
   const orderReloads = new Map();
   let supportInbox, supportPending = false, supportVersion = 0;
@@ -63,7 +63,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     return html`<div class="seg consumer-tabs" id="consumerTabs" role="group" aria-label="Consumer sections" data-sc-slider="admin-consumer-section">
       ${tabs.map(([id, label]) => html`<button type="button" data-act="consumer-tab" data-id="${id}" aria-controls="${panelId}" aria-pressed="${String(active === id)}">${label}</button>`)}
     </div><label class="field consumer-section-picker"><span class="fl">Consumer section</span>
-      <select id="consumerSection" aria-controls="${panelId}">
+      <select id="consumerSection" aria-label="Consumer section" aria-controls="${panelId}">
         ${active === "contacts" ? html`<option value="contacts" selected>Saved contact lookup</option>` : ""}
         ${tabs.map(([id, label]) => html`<option value="${id}" ${active === id ? raw("selected") : ""}>${label}</option>`)}
       </select>
@@ -247,7 +247,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     if (!contactQuery()) return html`<p class="hint">Enter at least two letters of a name or four phone digits.</p>`;
     if (contactPending) return html`<p class="hint" role="status">Searching saved contacts…</p>`;
     if (contactError) return html`<p class="hint" role="status">${contactError}</p>`;
-    if (!contactResults?.contacts.length) return empty("people", "No recently saved phone numbers match your search.");
+    if (!contactResults?.contacts?.length) return empty("people", "No saved phone numbers match your search.");
     return html`${contactResults.more ? html`<p class="hint" role="status">Showing the first 20 matches. Enter more details to narrow the search.</p>` : ""}${customerRows(contactResults.contacts)}`;
   }
 
@@ -262,7 +262,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
 
   const lists = { customers, contacts, support };
   const listOptions = {
-    contacts: ["Saved contact lookup", "Find a phone number among the storefront’s recently saved contacts.", "Search saved contacts", "Search name or phone"],
+    contacts: ["Saved contact lookup", "Find the phone number saved on a consumer account.", "Search saved contacts", "Search name or phone"],
     customers: ["Customers", "Profiles saved by preview customers", "Search consumer customers", "Search name or phone"],
     support: ["Support", "Messages and order enquiries from the preview", "Search consumer support", "Search messages or order references"],
   };
@@ -330,8 +330,8 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     clearTimeout(searchTimer);
     const result = await load();
     if (started !== generation) return html``;
-    acceptData(result);
     message = "";
+    acceptData(result);
     updating = false;
     return html`<div class="consumer-workspace" id="consumerWorkspace">${workspace()}</div>`;
   }
@@ -343,6 +343,15 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     acceptQueue(result.orderQueue || { orders: result.orders || [], count: result.orderCount ?? result.orders.length, nextCursor: result.orderCursor, summary: result.orderSummary || {} });
   }
   function acceptQueue(result) {
+    if (linkedOrder && section === "orders") {
+      // The existing search also matches contacts. A linked visit may only
+      // select the exact reference returned by the current authorised request.
+      const exact = result.orders.filter(order => order.reference === linkedOrder);
+      result = { ...result, orders: exact, count: exact.length, nextCursor: null };
+      selectedReference = exact[0]?.reference || "";
+      orderDrilledIn = !!selectedReference;
+      if (!selectedReference && data?.connected) report("This linked order is unavailable.");
+    }
     queue = result;
     queue.orders.forEach(rememberOrder);
     if (!queue.orders.some(order => order.reference === selectedReference)) {
@@ -356,6 +365,26 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     if (orderFilter) query.set("status", orderFilter);
     if (cursor) query.set("cursor", cursor);
     return endpoint + "/orders" + (query.size ? "?" + query : "");
+  }
+  function setLinkedOrder(reference) {
+    if (linkedOrder && !reference) {
+      delete queries.orders;
+      orderFilter = "to-pack";
+      orderDrilledIn = false;
+    }
+    linkedOrder = reference || "";
+    if (linkedOrder) {
+      orderFilter = "";
+      queries.orders = linkedOrder;
+    }
+  }
+  function leaveOrderLink() {
+    if (!linkedOrder) return;
+    setLinkedOrder("");
+    const search = find("consumerSearch");
+    if (search) search.value = "";
+    onPanelChange?.("orders");
+    report("");
   }
   const supportQuery = () => (queries.support || "").trim();
   function supportPath(search, cursor) {
@@ -462,6 +491,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       return;
     }
     if (id === section || !data?.connected) return;
+    setLinkedOrder("");
     onPanelChange?.(id);
     section = id;
     supportVersion++;
@@ -534,9 +564,9 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     try {
       const result = await load();
       if (started !== generation || navigation !== queueVersion || inboxVersion !== supportVersion || lookupVersion !== contactVersion || section !== activeSection) return;
-      acceptData(result);
       updating = false;
       message = "";
+      acceptData(result);
       const focused = document.activeElement;
       const restoreFocus = focused === opener || focused === document.body;
       replaceWorkspace(restoreFocus ? refreshButton.id : focused.id);
@@ -626,6 +656,13 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     }
   }
   function backToOrders() {
+    if (linkedOrder) {
+      leaveOrderLink();
+      renderResults();
+      void loadOrders();
+      find("consumerSearch")?.focus({ preventScroll: true });
+      return;
+    }
     orderDrilledIn = false;
     find("consumerOrders").dataset.drilldown = "false";
     window.scrollTo(0, browseScroll);
@@ -678,7 +715,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       if (result.order?.reference !== reference || !Number.isSafeInteger(result.order.version)) throw new Error("The order change could not be confirmed. Reload its latest details.");
       rememberOrder(result.order); orderErrors.delete(reference);
       if (fields.tracking) trackingDrafts.delete(reference);
-      if (fields.status && section === "orders" && navigation === queueVersion && selectedReference === reference) orderFilter = ["placed", "preparing"].includes(result.order.status) ? "to-pack" : result.order.status;
+      if (fields.status && section === "orders" && !linkedOrder && navigation === queueVersion && selectedReference === reference) orderFilter = ["placed", "preparing"].includes(result.order.status) ? "to-pack" : result.order.status;
       if (section === "orders") await loadOrders();
       toast("Order updated.");
     } catch (error) { if (identity === generation) { blockedOrders.add(reference); orderErrors.set(reference, error.message + " Reload the latest order before trying again."); } }
@@ -787,8 +824,10 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   return {
     view, settingsView,
     currentSection: () => section,
+    currentOrderReference: () => section === "orders" ? linkedOrder : "",
     usesDirectory: () => data?.customerDirectory === true,
-    setSection(id) {
+    setSection(id, reference) {
+      setLinkedOrder(id === "orders" && typeof reference === "string" && /^SC-[A-F0-9]{8}$/.test(reference) ? reference : "");
       if (id === "contacts") {
         delete queries.contacts;
         section = id;
@@ -830,6 +869,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       contactError = "";
       contactPending = false;
       orderFilter = "to-pack";
+      linkedOrder = "";
       message = "";
       updating = false;
       queuePending = false;
@@ -839,6 +879,11 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       clearTimeout(searchTimer); queueVersion++; orderCache.clear(); packing.clear(); trackingDrafts.clear(); orderErrors.clear(); blockedOrders.clear(); orderReloads.clear(); selectedReference = "";
     },
     search(value) {
+      if (section === "orders" && linkedOrder) {
+        leaveOrderLink();
+        find("consumerSearch").value = value;
+        orderFilter = "";
+      }
       queries[section] = value;
       if (section === "contacts") {
         clearTimeout(searchTimer);
@@ -876,6 +921,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     filterOrders(value) {
       if (!["", "to-pack", ...statusById.keys()].includes(value)) return;
       clearTimeout(searchTimer);
+      leaveOrderLink();
       orderFilter = value;
       void loadOrders();
     },
@@ -888,6 +934,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       if (name === "consumer-save-theme") await saveTheme(opener);
       if (name === "consumer-queue") {
         clearTimeout(searchTimer);
+        leaveOrderLink();
         orderFilter = id;
         await loadOrders();
       }

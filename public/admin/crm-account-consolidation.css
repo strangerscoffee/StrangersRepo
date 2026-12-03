@@ -541,6 +541,28 @@
   line-height: 1.35;
 }
 
+.ac-tab-progress {
+  display: block;
+  width: 100%;
+  height: 8px;
+  margin: 8px 0 12px;
+  accent-color: var(--accent);
+}
+
+.ac-tab-breakdown > summary {
+  padding-block: 12px;
+  color: var(--accent);
+  font-weight: 650;
+  cursor: pointer;
+}
+
+.ac-ledger .ac-form-stack > a {
+  justify-self: start;
+  color: var(--accent);
+  font-weight: 600;
+  text-underline-offset: .18em;
+}
+
 .ac-tab-preview {
   display: grid;
   gap: 5px;
@@ -864,5 +886,95 @@
   .crm-account-page .ac-chip,
   .crm-account-page .ac-nav button[aria-current='page'] {
     border: 1px solid ButtonText;
+  }
+}
+
+.crm-account-page .ac-buying-trend {
+  margin: 12px 0;
+  padding: clamp(9px, 2cqw, 15px);
+  border-radius: 11px;
+  background: var(--sunk);
+}
+
+.crm-account-page .ac-buying-trend figcaption {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 9px;
+}
+
+.crm-account-page .ac-buying-trend figcaption span {
+  color: var(--muted);
+  font-size: .8rem;
+}
+
+.crm-account-page .ac-buying-trend-bars {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: clamp(3px, .8cqw, 8px);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+
+.crm-account-page .ac-buying-trend-bars li {
+  min-width: 0;
+}
+
+.crm-account-page .ac-buying-trend-description {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.crm-account-page .ac-buying-trend-height {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-direction: column;
+  height: clamp(72px, 22cqw, 118px);
+  gap: 2px;
+  border-bottom: 1px solid var(--line);
+  color: var(--fg);
+  font-size: clamp(.66rem, 1.55cqw, .81rem);
+  font-weight: 690;
+  line-height: 1.1;
+}
+
+.crm-account-page .ac-buying-trend-mark {
+  width: 85%;
+  max-width: 34px;
+  height: calc((100% - 1rem) * var(--ac-week-share));
+  min-height: 3px;
+  border-radius: 5px 5px 1px 1px;
+  background: color-mix(in srgb, var(--accent) 60%, var(--sunk));
+}
+
+.crm-account-page .ac-buying-trend-bars li:last-child .ac-buying-trend-mark {
+  background: var(--accent);
+}
+
+.crm-account-page .ac-buying-trend-bars .ac-buying-trend-mark[data-empty='true'] {
+  min-height: 0;
+}
+
+.crm-account-page .ac-buying-trend-date {
+  display: block;
+  margin-top: 5px;
+  color: var(--muted);
+  font-size: clamp(.64rem, 1.5cqw, .78rem);
+  line-height: 1.15;
+}
+
+@media (forced-colors: active) {
+  .crm-account-page .ac-buying-trend-bars .ac-buying-trend-mark {
+    forced-color-adjust: none;
+    background: CanvasText;
   }
 }

@@ -23,27 +23,35 @@ function phoneDigits(value: string) {
 }
 
 function contactSearch(req: Request) {
-  const query = (new URL(req.url).searchParams.get("q") || "").trim();
-  if (query.length > 120 || /[\u0000-\u001f\u007f]/.test(query)) throw new ApiError(400, "invalid_argument", "Check the contact search.");
+  const params = new URL(req.url).searchParams;
+  const query = (params.get("q") || "").trim();
+  if (params.getAll("q").length > 1 || [...params.keys()].some(key => key !== "q") ||
+      query.length > 120 || /[\u0000-\u001f\u007f]/.test(query)) throw new ApiError(400, "invalid_argument", "Check the contact search.");
   if (/^[+\d().\s-]+$/.test(query)) {
-    const phone = phoneDigits(query);
-    return phone.length >= 4 ? (row: { phone: string }) => phoneDigits(row.phone).includes(phone) : null;
+    return phoneDigits(query).length >= 4 ? query : "";
   }
-  const name = query.toLowerCase();
-  return (name.match(/\p{L}/gu)?.length ?? 0) >= 2 ? (row: { name: string }) => row.name.toLowerCase().includes(name) : null;
+  return (query.match(/\p{L}/gu)?.length ?? 0) >= 2 ? query : "";
 }
 
-type Contact = { name: string; phone: string; updatedAt?: number | string };
-function contactMatches(input: unknown, match: (contact: Contact) => boolean) {
-  const results: Contact[] = [];
-  for (const item of Array.isArray(input) ? input : []) {
-    if (!item || typeof item.name !== "string" || item.name.length > 150 || typeof item.phone !== "string" ||
-      item.phone.length > 60 || !/\d/.test(item.phone) || !match(item)) continue;
-    if (results.length === CONTACT_LIMIT) return { contacts: results, more: true };
-    const { name, phone, updatedAt } = item;
-    results.push({ name, phone, updatedAt: typeof updatedAt === "number" || typeof updatedAt === "string" && updatedAt.length <= 40 ? updatedAt : undefined });
+async function savedPhones(req: Request, env: Env) {
+  const q = contactSearch(req);
+  if (!q) return json({ contacts: [], more: false });
+  try {
+    const response = await retailServiceRequest(env, CONTROL_PATH + "/contacts?" + new URLSearchParams({ q }), { method: "GET" });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Saved contact lookup failed.");
+    }
+    const result = JSON.parse(new TextDecoder().decode(await readBytes(response, 16 * 1024, "The saved contact response was too large.")));
+    if (!Array.isArray(result?.contacts) || result.contacts.length > CONTACT_LIMIT || typeof result.more !== "boolean" ||
+      result.contacts.some((row: unknown) => !row || typeof row !== "object" || !("name" in row) || typeof row.name !== "string" || row.name.length > 150 ||
+        !("phone" in row) || typeof row.phone !== "string" || row.phone.length > 60 || !/\d/.test(row.phone))) {
+      throw new Error("The storefront did not return saved contacts.");
+    }
+    return json({ contacts: result.contacts.map(({ name, phone }: { name: string; phone: string }) => ({ name, phone })), more: result.more });
+  } catch {
+    throw new ApiError(503, "consumer_contacts_unavailable", "Saved contacts could not be searched. Try again.");
   }
-  return { contacts: results, more: false };
 }
 
 function offline(detail: string) {
@@ -129,8 +137,7 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
     }
   }
   if (navigation) return json({ customerDirectory: await hasCustomerDirectory(env) });
-  const contactMatch = contacts ? contactSearch(req) : null;
-  if (contacts && !contactMatch) return json({ contacts: [], more: false });
+  if (contacts) return savedPhones(req, env);
   if (photo && (req.method === "GET" || req.method === "HEAD")) return retailProductPhoto(env, photo, true, req.method);
   if (editor) {
     if ((req.method === "GET" || req.method === "HEAD") && (route === "editor/canvas" || route.startsWith("editor/assets/"))) {
@@ -139,7 +146,7 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
     return handleConsumerEditorAdmin(req, env, route.slice("editor".length) || "/");
   }
   const queue = route === "orders";
-  const reading = (route === "" || queue || route === "support" || products || collection || checkoutSettings || contacts) && req.method === "GET";
+  const reading = (route === "" || queue || route === "support" || products || collection || checkoutSettings) && req.method === "GET";
   const order = /^orders\/(SC-[A-F0-9]{8})$/.exec(route);
   const editingProduct = products && req.method === "POST" || product && (req.method === "PATCH" || req.method === "DELETE");
   const updatingSettings = route === "settings" && req.method === "PUT";
@@ -180,7 +187,7 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
 
   const query = queue ? queueSearch(req) : route === "support" ? supportSearch(req) : "";
   // The existing retail overview owns the checkout setting. Return only its availability to Admin Settings.
-  const destination = CONTROL_PATH + (route && !checkoutSettings && !contacts ? "/" + route : "") + query;
+  const destination = CONTROL_PATH + (route && !checkoutSettings ? "/" + route : "") + query;
   try {
     const response = await retailServiceRequest(env, destination, {
       method: req.method, body,
@@ -188,10 +195,6 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
     if (response.ok || [400, 404, 409, 413, 415, 422].includes(response.status)) {
       const bytes = await readBytes(response, MAX_OVERVIEW_BYTES, "The preview response was too large.");
       const result = JSON.parse(new TextDecoder().decode(bytes));
-      if (contacts) {
-        if (response.ok && result.connected === true && contactMatch) return json(contactMatches(result.customers, contactMatch));
-        throw new Error("The preview did not return recent contacts.");
-      }
       if (response.ok && checkoutSettings) {
         if (result.connected !== true || typeof result.settings?.acceptOrders !== "boolean") {
           return json({ connected: false });

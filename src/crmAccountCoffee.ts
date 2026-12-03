@@ -11,13 +11,17 @@ import type { CustomerRecord } from "./wholesaleAccounts";
 import { catalogue, handleCatalogueAdmin } from "./wholesaleCatalogue";
 import { customerLocations } from "./wholesaleCustomers";
 import { decode, object, save, version, type Row } from "./wholesaleStore";
-import { clearTab, TAB_GRAMS } from "./wholesaleTabs";
+import { clearTab, tabItems, TAB_GRAMS } from "./wholesaleTabs";
 import { isCustomCoffee } from "./wholesaleWhiteLabel";
 
 const missing = () => new ApiError(404, "not_found", "This wholesale account record is unavailable.");
 const stale = () => new ApiError(409, "conflict", "This record changed. Reload it before saving.");
 const TAB_LIMIT = 500;
 const DAY_MS = 86_400_000;
+const WEEK_DAYS = 7;
+const TREND_WEEKS = 8;
+const TREND_DAYS = WEEK_DAYS * TREND_WEEKS;
+const dateAt = (day: string) => Date.parse(day + "T12:00:00Z");
 const PACK_GRAMS: Record<string, number> = { quarter: 250, half: 500, kilo: 1000 };
 const orderLocation = "NULLIF(json_extract(data,'$.locationId'),'')";
 const bookedLocation = "NULLIF(json_extract(data,'$.locationSnapshot.id'),'')";
@@ -30,8 +34,8 @@ function buyingRange(url: URL, customer: CustomerRecord, today: string) {
       (branch !== "all" && !customerLocations(customer).some(location => location.id === branch))) {
     throw invalid("Select a location belonging to this account.");
   }
-  const range = url.searchParams.get("days") ?? "90";
-  if (!["30", "90", "365"].includes(range)) throw invalid("Choose the last 30, 90 or 365 days.");
+  const range = url.searchParams.get("days") ?? String(TREND_DAYS);
+  if (!["30", String(TREND_DAYS), "90", "365"].includes(range)) throw invalid("Choose the last 30 days, 8 weeks, 90 days or 365 days.");
   const days = Number(range);
   return { branch, days, from: addDays(today, 1 - days), to: today };
 }
@@ -40,6 +44,13 @@ type BoughtLine = { productId?: string; title?: string; quantity?: number; grams
 
 async function buyingPatterns(env: Env, customer: CustomerRecord, url: URL, now = Date.now()) {
   const range = buyingRange(url, customer, ukDay(now));
+  const firstDay = dateAt(range.from);
+  // The eight rolling weeks use consecutive London dates through today, including quiet weeks.
+  const weekly = range.days === TREND_DAYS ? Array.from({length: TREND_WEEKS}, (_, index) => ({
+    from: addDays(range.from, index * WEEK_DAYS),
+    to: addDays(range.from, (index + 1) * WEEK_DAYS - 1),
+    grams: 0,
+  })) : null;
   // Use a UTC margin for the indexed customer scan, then enforce the precise London calendar-day boundary.
   const from = Date.parse(addDays(range.from, -1) + "T00:00:00Z");
   const { results } = await env.DB.prepare(`SELECT json_extract(data,'$.createdAt') AS at, json_extract(data,'$.lines') AS lines
@@ -54,6 +65,7 @@ async function buyingPatterns(env: Env, customer: CustomerRecord, url: URL, now 
   for (const { at, lines } of results) {
     const day = ukDay(at);
     if (day < range.from || day > range.to) continue;
+    const week = weekly?.[Math.floor((dateAt(day) - firstDay) / (WEEK_DAYS * DAY_MS))];
     const items: BoughtLine[] | null = lines ? JSON.parse(lines) : null;
     if (!Array.isArray(items)) continue;
     let hasCoffee = false;
@@ -70,6 +82,7 @@ async function buyingPatterns(env: Env, customer: CustomerRecord, url: URL, now 
       coffees.set(key, product);
       bags += quantity;
       grams += weight;
+      if (week) week.grams += weight;
       hasCoffee = true;
     }
     if (hasCoffee) {
@@ -78,14 +91,15 @@ async function buyingPatterns(env: Env, customer: CustomerRecord, url: URL, now 
     }
   }
   const purchased = [...dates];
-  const daysAt = purchased.map(day => Date.parse(day + "T12:00:00Z"));
+  const daysAt = purchased.map(dateAt);
   const gaps = daysAt.slice(1).map((at, index) => (daysAt[index] - at) / DAY_MS).sort((a, b) => a - b);
   const middle = Math.floor(gaps.length / 2);
   const typicalDays = gaps.length ? (gaps[middle] + gaps[Math.floor((gaps.length - 1) / 2)]) / 2 : null;
   const estimate = crmInsights("wholesale", "live", daysAt.map(at => ({ reference: "", status: "Dispatched", at, test: false,
-    totalPence: null, payment: "unverified", netPaidPence: null })), Date.parse(range.to + "T12:00:00Z"));
+    totalPence: null, payment: "unverified", netPaidPence: null })), dateAt(range.to));
   return {
-    ...range, orders, bags, grams, lastOrder: purchased[0] ?? null, typicalDays, intervals: gaps.length,
+    ...range, orders, bags, grams, weekly, lastOrder: purchased[0] ?? null,
+    lastOrderDaysAgo: daysAt.length ? (dateAt(range.to) - daysAt[0]) / DAY_MS : null, typicalDays, intervals: gaps.length,
     nextOrder: estimate.nextOrderAt === null ? null : ukDay(estimate.nextOrderAt),
     nextWindow: estimate.nextOrderWindow ? { from: ukDay(estimate.nextOrderWindow.start), to: ukDay(estimate.nextOrderWindow.end) } : null,
     mix: [...coffees.values()].sort((a, b) => b.grams - a.grams || a.title.localeCompare(b.title))
@@ -95,20 +109,26 @@ async function buyingPatterns(env: Env, customer: CustomerRecord, url: URL, now 
 
 async function openTab(env: Env, customer: CustomerRecord) {
   // Read exactly the same open-tab membership that clearTab will version-check atomically.
-  const { results } = await env.DB.prepare(`SELECT id,data,version,updated_at,${orderBranch} AS branch FROM wholesale_preview WHERE kind='order'
-    AND json_extract(data,'$.customerId')=? AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL
-    AND json_extract(data,'$.tab') IS NOT NULL AND json_extract(data,'$.tabClearedId') IS NULL
-    ORDER BY json_extract(data,'$.createdAt'),id LIMIT ?`).bind(customer.id, TAB_LIMIT + 1).all<Row & {branch: string | null}>();
-  const config = { automatic: !!customer.autoTab, revision: customer.version, threshold: TAB_GRAMS };
-  if (results.length > TAB_LIMIT) return { ...config, oversize: true, orders: [], grams: 0, bags: 0, pence: 0 };
-  const orders = results.map(row => {
-    const o = decode<Record<string, any>>(row);
+  type ClearSummary = { at: number; by: string | null; orders: number; grams: number };
+  const [open, cleared] = await env.DB.batch([
+    env.DB.prepare(`SELECT id,data,version,updated_at,${orderBranch} AS branch FROM wholesale_preview WHERE kind='order'
+      AND json_extract(data,'$.customerId')=? AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL
+      AND json_extract(data,'$.tab') IS NOT NULL AND json_extract(data,'$.tabClearedId') IS NULL
+      ORDER BY json_extract(data,'$.createdAt'),id LIMIT ?`).bind(customer.id, TAB_LIMIT + 1),
+    env.DB.prepare(`SELECT cleared_at AS at,json_extract(data,'$.clearedBy') AS "by",
+      json_array_length(data,'$.orderIds') AS orders,json_extract(data,'$.grams') AS grams
+      FROM wholesale_tabs WHERE customer_id=? ORDER BY cleared_at DESC,id DESC LIMIT 1`).bind(customer.id),
+  ]) as [D1Result<Row & {branch: string | null}>, D1Result<ClearSummary>];
+  const config = { automatic: !!customer.autoTab, revision: customer.version, threshold: TAB_GRAMS, lastClear: cleared.results[0] ?? null };
+  if (open.results.length > TAB_LIMIT) return { ...config, oversize: true, orders: [], items: [], grams: 0, bags: 0, pence: 0 };
+  const records = open.results.map(row => decode<Record<string, any>>(row));
+  const orders = records.map((o, index) => {
     return { id: o.id, version: o.version, reference: o.reference || o.id, at: o.createdAt, status: o.status,
-      branch: row.branch, grams: o.grams || 0, bags: o.packs || 0, pence: o.pence || 0, counts: o.status !== "Cancelled" };
+      branch: open.results[index].branch, grams: o.grams || 0, bags: o.packs || 0, pence: o.pence || 0, counts: o.status !== "Cancelled" };
   });
   const totals = orders.filter(order => order.counts).reduce((total, order) => ({ grams: total.grams + order.grams,
     bags: total.bags + order.bags, pence: total.pence + order.pence }), { grams: 0, bags: 0, pence: 0 });
-  return { ...config, oversize: false, orders, ...totals };
+  return { ...config, oversize: false, orders, items: tabItems(records), ...totals };
 }
 
 type Actor = { id: string; name: string };

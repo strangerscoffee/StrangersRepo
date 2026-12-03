@@ -3,6 +3,21 @@
   'use strict';
   const shared = el => el('a', { href:'#consumer/support', class:'ac-button' }, 'Shared support inbox');
   const selectedReference = value => typeof value==='string' && /^HELP-[A-F0-9]{8}$/.test(value) ? value : '';
+  function relatedOrder({el,note,dayLabel,customer},reference,order) {
+    if(!reference)return null;
+    const fact=(label,...values)=>el('div',{},el('dt',{},label),...values.map(value=>el('dd',{},value)));
+    const fulfilment=order?.method==='collection' ? [order.location,'Collection'].filter(Boolean).join(' · ') :
+      order?.method==='delivery' ? 'Delivery' : null;
+    const details=el('dl',{class:'ac-related-facts'},fact('Order',reference));
+    if(fulfilment)details.append(fact('Fulfilment',fulfilment));
+    if(order?.collectionDate)details.append(fact('Collection date',dayLabel(order.collectionDate)));
+    if(order?.items.length)details.append(fact('Coffee',...order.items.map(item=>
+      [item.name,item.size,item.quantity>1?'× '+item.quantity:null].filter(Boolean).join(' · '))));
+    return el('section',{class:'ac-related-order'},el('header',{class:'ac-panel-head'},el('h3',{},'Related order'),
+      customer.mode==='preview' ? el('a',{class:'ac-button',href:'#consumer/orders?order='+encodeURIComponent(reference),'aria-label':'Open order '+reference},'Open order') : null),
+      details,!fulfilment && !order?.items.length ? note('No fulfilment or coffee details are available for this order.') : null,
+      order?.moreItems ? note('Open the order for the remaining items.') : null);
+  }
   function history(ui) {
     const { el, block, note, badge, action, dayLabel, accountRequest, signal }=ui;
     const wrapper=el('div', {class:'ac-history'}), body=el('div',{class:'ac-rows'});
@@ -16,9 +31,11 @@
         toggle.disabled=busy || !!failure;
         const stamp=dayLabel(Date.parse(m.createdAt));
         const reply=el('a',{class:'ac-button',href:'mailto:'+encodeURIComponent(m.email)+'?subject='+encodeURIComponent('Re: '+m.subject)},'Reply by email');
-        return el('section',{class:'ac-row', 'data-enquiry':m.reference,tabindex:'-1'},
-          el('div',{class:'ac-row-text'},el('strong',{},m.subject),el('small',{},[m.reference,stamp,m.orderReference].filter(Boolean).join(' · ')),
-            note(m.message),el('small',{},m.email),el('div',{class:'ac-row-actions'},reply,toggle)),badge(m.resolved?'Resolved':'Open',m.resolved?'neutral':'amber'));
+        return el('article',{class:'ac-case','data-enquiry':m.reference,tabindex:'-1'},
+          el('div',{class:'ac-row'},el('div',{class:'ac-row-text'},el('strong',{},m.subject),
+            el('small',{},[m.reference,stamp].join(' · ')),note(m.message),el('small',{},m.email)),
+            badge(m.resolved?'Resolved':'Open',m.resolved?'neutral':'amber')),
+          relatedOrder(ui,m.orderReference,m.relatedOrder),el('div',{class:'ac-row-actions'},reply,toggle));
       });
       if(!content.length && !busy && !failure) content.push(note('No linked enquiries.'));
       if(failure) content.push(action('Try again',()=>load(false)));

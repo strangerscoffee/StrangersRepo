@@ -80,6 +80,8 @@ test('wholesale Coffee & orders tools scope reads and protect canonical settings
   assert.equal(initial.buying.from,london.format(midday(-29)));
   assert.equal(initial.buying.to,london.format(Date.now()));
   assert.equal(initial.buying.lastOrder,london.format(midday(-5)));
+  assert.equal(initial.buying.lastOrderDaysAgo,5);
+  assert.equal(initial.buying.weekly,null);
   assert.deepEqual([initial.buying.orders,initial.buying.bags,initial.buying.grams],[4,12,10000]);
   assert.deepEqual(initial.buying.mix.map(({title,grams,share})=>[title,grams,share]),[['House espresso',8000,80],['House filter',2000,20]]);
   assert.equal(initial.buying.typicalDays,7);
@@ -99,6 +101,29 @@ test('wholesale Coffee & orders tools scope reads and protect canonical settings
   const primary = (await ok('/buying?days=365&branch=primary')).buying;
   assert.equal(primary.orders,3);
   assert.equal(primary.intervals,1,'count order intervals by UK dates rather than UTC date or timestamps');
+
+  const todayAt = Date.now();
+  await db.batch([
+    store('order',ref(17),order(midday(-56))),
+    store('order',ref(18),order(midday(-55))),
+    store('order',ref(19),order(midday(-49))),
+    store('order',ref(20),order(midday(-48))),
+    store('order',ref(21),order(todayAt)),
+  ]);
+  const trend = (await ok('/buying?branch='+branch)).buying;
+  const weekTotals = [5000,2500,0,5000,0,2500,2500,5000];
+  assert.equal(trend.days,56);
+  assert.equal(trend.lastOrder,london.format(todayAt));
+  assert.equal(trend.lastOrderDaysAgo,0);
+  assert.deepEqual(trend.weekly, weekTotals.map((grams,index) => ({
+    from:london.format(midday(-55 + index * 7)),
+    to:london.format(midday(-49 + index * 7)),
+    grams,
+  })));
+  assert.equal(trend.grams,weekTotals.reduce((total,grams) => total + grams,0));
+  const accountTrend = (await ok('/buying?days=56')).buying;
+  assert.equal(accountTrend.weekly[7].grams,trend.weekly[7].grams + 2500,'whole account includes unresolved location evidence');
+  assert.equal(accountTrend.weekly[6].grams,trend.weekly[6].grams + 2500,'whole account includes Primary');
 
   await toggle('account.rules');
   const {rules} = await ok();
@@ -129,6 +154,8 @@ test('wholesale Coffee & orders tools scope reads and protect canonical settings
   await toggle('account.tab');
   const {tab} = await ok('?branch=primary');
   assert.equal(tab.grams,5000);
+  assert.deepEqual(tab.items.map(item => [item.title,item.bags,item.grams]),[['House espresso',4,4000],['House filter',2,1000]]);
+  assert.equal(tab.lastClear,null);
   assert.deepEqual(tab.orders.map(o=>o.reference),['Branch 2','Branch 1']);
   assert.equal(tab.orders[1].branch,branch);
   const seen = tab.orders.map(o => o.id);
@@ -150,7 +177,10 @@ test('wholesale Coffee & orders tools scope reads and protect canonical settings
   assert.equal((await getRecord('order',ref(1))).tabClearedId,settled.id);
   assert.equal((await getRecord('order',ref(2))).tabClearedId,undefined);
   assert.equal((await getRecord('order',ref(13))).tabClearedId,undefined);
-  assert.equal((await ok()).tab.automatic,true);
+  const remaining = (await ok()).tab;
+  assert.equal(remaining.automatic,true);
+  assert.deepEqual(remaining.lastClear,{at:settledData.clearedAt,by:settledData.clearedBy,orders:1,grams:settledData.grams});
+  assert.deepEqual(remaining.items.map(item => item.bags),[2,1]);
   await toggle('account.rules',false);
   assert.equal((await ok()).rules,null);
   assert.equal((await call('/private-label','PUT',{productId:label.id,revision:3,assigned:true})).status,409);

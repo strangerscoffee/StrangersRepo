@@ -35,7 +35,9 @@ test('Admin account support and the retail contact form enforce source, mode, cu
   assert.equal((await submit(binding,'__Host-strangers_consumer_session='+randomBytes(32).toString('base64url'))).status,409);
   assert.deepEqual(await (await local.fetch('https://fixture.invalid/control')).json(),[false,true,false,false]);
   const h=await ok(account);
-  assert.equal(h.messages.length,1);assert.equal(h.messages[0].subject,'Parcel');assert.ok(!JSON.stringify(h).includes('private marker'));
+  assert.equal(h.messages.length,1);assert.equal(h.messages[0].subject,'Collection time');assert.ok(!JSON.stringify(h).includes('private marker'));
+  assert.deepEqual(h.messages[0].relatedOrder,{reference:'SC-DEADBEEF',method:'collection',location:'Market café',collectionDate:'2026-12-04',
+    items:[{name:'House Blend',size:'250 g',quantity:1}],moreItems:0});
   assert.deepEqual((await ok(account.replace('alice','other'))).messages,[]);
   assert.equal((await call(account.replace('consumer%3A','wholesale%3A'))).status,404);
   const statuses=ids=>base+'/support/statuses?ids='+encodeURIComponent(JSON.stringify(ids));
@@ -54,6 +56,8 @@ test('Admin account support and the retail contact form enforce source, mode, cu
   assert.equal((await call(detail,'PATCH',{resolved:true,revision:1})).status,409);
   assert.deepEqual((await ok(base+'/support/followups')).followUps,[]);assert.deepEqual((await ok(batch)).statuses,[]);
   await simulate('owner');assert.equal((await call(account)).status,503);assert.equal((await call(batch)).status,503);
+  await simulate('wrong-order');assert.equal((await call(account)).status,503);
+  await simulate('legacy');assert.equal((await ok(account)).messages[0].relatedOrder,null);
   await simulate('mode');assert.equal((await call(account)).status,503);
   await simulate('outage');assert.equal((await call(base+'/support/followups')).status,503);
   await flag('sources.consumer',false);assert.equal((await call(account)).status,409);

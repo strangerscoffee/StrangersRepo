@@ -286,7 +286,7 @@
     return { section: ["segments", "drafts", "messages", "activity", "health", "settings"].includes(section) ? section : "today" };
   }
   const workPaths = new Map([["all","open"],["packing","prepare"],["dispatch","ready"],["attention","attention"],["history","history"]]);
-  function routeHash(wholesaleRoute, crm, consumerSection = consumer?.currentSection()) {
+  function routeHash(wholesaleRoute, crm, consumerSection = consumer?.currentSection(), orderReference = consumer?.currentOrderReference?.()) {
     if (S.page === "settings") return "#settings" + (settingsTopic ? "/" + settingsTopic : "");
     if (S.page === "crm") {
       const target = crm ?? crmRoute(parseRoute());
@@ -299,6 +299,9 @@
       return section === "today" ? "#crm" : "#crm/" + section + (id ? "/" + encodeURIComponent(id) : "") + (params.size ? "?" + params : "");
     }
     if (consumerTool) return "#consumer/" + consumerTool;
+    if (S.page === "consumer" && consumerSection === "orders" && /^SC-[A-F0-9]{8}$/.test(orderReference || "")) {
+      return "#consumer/orders?order=" + orderReference;
+    }
     if (S.page === "consumer" && ["contacts", "customers", "orders", "support"].includes(consumerSection)) return "#consumer/" + consumerSection;
     if (S.page !== "wholesale") return "#" + S.page;
     const section = wholesaleRoute?.section || wholesale?.currentSection() || "orders";
@@ -337,7 +340,9 @@
       if (section === "bike-courier") return {page:"settings", section:"bike-courier"};
       if (section === "royal-mail" && (view === "settings" || view === "checks")) return {page:"settings", section:view === "checks" ? "carrier-checks" : "royal-mail"};
     }
-    return { page: PAGE_LABELS.has(page) ? page : "overview", section, view, query };
+    const references = page === "consumer" && section === "orders" ? new URLSearchParams(query).getAll("order") : [];
+    const consumerOrder = references.length === 1 && /^SC-[A-F0-9]{8}$/.test(references[0]) ? references[0] : undefined;
+    return { page: PAGE_LABELS.has(page) ? page : "overview", section, view, query, consumerOrder };
   }
   function startupRoute() {
     if (new URLSearchParams(location.search).get("quickbooks") === "review") {
@@ -356,7 +361,7 @@
   }
   async function restoreRoute() {
     if (!S.me) return;
-    const { page, section, view, query } = parseRoute();
+    const { page, section, view, query, consumerOrder } = parseRoute();
     const saved = routeSnapshots.get(history.state?.adminEntry);
     if (saved) {
       if (page !== "wholesale") wholesale?.restoreWorkspace(saved.wholesale);
@@ -364,7 +369,7 @@
     }
     const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", workspace: saved?.wholesale } : undefined;
     closeSheet();
-    await show(page, { fromHistory: true, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: page === "crm" || page === "settings" });
+    await show(page, { fromHistory: true, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: page === "crm" || page === "settings" });
   }
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
@@ -411,7 +416,8 @@
       if (nextPage === "crm") customersExpanded = true;
     }
     S.page = nextPage;
-    const hash = routeHash(wholesaleRoute, crm, consumerSection);
+    const consumerOrder = options.consumerOrder || (keepScroll ? consumer?.currentOrderReference?.() : null);
+    const hash = routeHash(wholesaleRoute, crm, consumerSection, consumerOrder);
     if (!keepScroll) {
       routeEntry = Math.max(routeEntry, Number(history.state?.adminEntry) || 0);
       const entry = { adminEntry: fromHistory && history.state?.adminEntry ? history.state.adminEntry : ++routeEntry };
@@ -480,7 +486,7 @@
         const selectedHash = routeHash();
         if (location.hash === hash && selectedHash !== hash) history.replaceState(history.state, "", selectedHash);
       }
-      if (consumerSection) consumer?.setSection(consumerSection);
+      if (consumerSection) consumer?.setSection(consumerSection, consumerOrder);
       if (nextPage === "settings") {
         if (options.settingsSearch) settingsUI.searchFor(options.settingsSearch);
         const valid = settingsUI.known(settingsTopic);
@@ -652,7 +658,7 @@
     } else if (page === "consumer") {
       consumer = install(window.AdminConsumer, { api, html, raw, svg, put, head, openSheet, closeSheet, toast, confirmSheet,
         onPanelChange(id) {
-          const target = routeHash(undefined, undefined, id);
+          const target = routeHash(undefined, undefined, id, null);
           if (S.page !== "consumer" || target === location.hash) return;
           saveRoute();
           history.pushState({adminEntry: ++routeEntry}, "", target);
@@ -1602,7 +1608,7 @@
       const route = startupRoute();
       const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue" } : undefined;
       history.scrollRestoration = "manual";
-      const shown = await show(route.page, { fromHistory: true, initial: true, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined, crm: route.page === "crm" ? crmRoute(route) : undefined });
+      const shown = await show(route.page, { fromHistory: true, initial: true, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined, consumerOrder: route.consumerOrder, crm: route.page === "crm" ? crmRoute(route) : undefined });
       if (S.me && (!shown || !["overview", "security"].includes(S.page))) refreshBadge();
     } catch (e) {
       checkingStartup = false;

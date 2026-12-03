@@ -5,6 +5,9 @@
   const bags = count => `${count} ${count === 1 ? 'bag' : 'bags'}`;
   const orders = count => `${count} ${count === 1 ? 'order' : 'orders'}`;
   const pack = size => size === 'kilo' ? '1 kg' : size === 'half' ? '500 g' : '250 g';
+  const weekDate = new Intl.DateTimeFormat('en-GB',{day:'numeric',month:'short',timeZone:'Europe/London'});
+  const chartWeight = new Intl.NumberFormat('en-GB',{maximumFractionDigits:2});
+  const compactWeight = new Intl.NumberFormat('en-GB',{notation:'compact',maximumFractionDigits:1});
 
   function render(ui) {
     const {state, branch, has, signal, accountRequest, el, block, row, rows, note, badge, action,
@@ -147,19 +150,46 @@
       panel.tools.replaceChildren(...[action('Automatic tabs',() => editAutomaticTab(tab)),
         tab.orders.length ? action('Clear orders',() => clearOrders(tab),true) : null].filter(Boolean));
       const status = tab.oversize ? 'This tab has too many orders to review here.' : tab.orders.length ? `${weight(tab.grams)} · ${bags(tab.bags)} · ${money(tab.pence)}` : 'No orders on the tab.';
+      const lastClear = tab.lastClear;
+      const breakdown = tab.items?.length ? el('details',{class:'ac-tab-breakdown'},
+        el('summary',{},'Coffee on this tab'),
+        rows(...tab.items.map(item => row(item.title,[bags(item.bags),item.size,item.grind,item.decaf?'Decaf':null].filter(Boolean).join(' · '),
+          item.grams ? badge(weight(item.grams)) : null)))) : null;
       panel.body.replaceChildren(...[row(status,'Whole account · ' + (tab.automatic ? 'Automatic tabs on' : 'Automatic tabs off'),
         tab.orders.length ? badge(tab.grams >= tab.threshold ? 'Ready to clear' : `${weight(tab.threshold - tab.grams)} to usual target`,tab.grams >= tab.threshold ? 'teal' : 'neutral') : null),
+        tab.orders.length ? el('progress',{class:'ac-tab-progress',max:tab.threshold,value:Math.min(tab.grams,tab.threshold),
+          'aria-label':'Progress towards ' + weight(tab.threshold), 'aria-valuetext':weight(tab.grams) + ' of ' + weight(tab.threshold)}) : null,
         tab.orders.length ? rows(...tab.orders.slice(0,3).map(order => row(order.reference,
           [orderLocation(order),dayLabel(order.at),order.status].filter(Boolean).join(' · '),order.counts ? badge(weight(order.grams)) : null))) : null,
-        tab.orders.length > 3 ? note(`${orders(tab.orders.length)} on this tab. Open Clear orders to review the full list.`) : null].filter(Boolean));
+        tab.orders.length > 3 ? note(`${orders(tab.orders.length)} on this tab. Open Clear orders to review the full list.`) : null,
+        breakdown, lastClear ? row('Last cleared', [dayLabel(lastClear.at),lastClear.by].filter(Boolean).join(' · '),
+          badge(orders(lastClear.orders) + ' · ' + weight(lastClear.grams))) : null].filter(Boolean));
     }
 
-    const periods = [['30','Last 30 days'],['90','Last 90 days'],['365','Last 365 days']];
-    const period = select(periods,'90');
+    const periods = [['30','Last 30 days'],['56','Last 8 weeks'],['90','Last 90 days'],['365','Last 365 days']];
+    const period = select(periods,'56');
     const buyingPanel = panels.get('buying');
     if (buyingPanel) buyingPanel.tools.append(field('Buying period',period));
     let buyingRead = 0;
     const buyingQuery = () => '?' + new URLSearchParams({branch,days:period.value});
+    function weeklyTrend(weeks) {
+      const peak = Math.max(1,...weeks.map(week => week.grams));
+      const bars = weeks.map(week => {
+        const kg = week.grams / 1000;
+        const value = (kg >= 100 ? compactWeight : chartWeight).format(kg);
+        const range = `${dayLabel(week.from)} to ${dayLabel(week.to)} · ${kg.toLocaleString('en-GB',{maximumFractionDigits:3})} kg`;
+        const mark = el('span',{class:'ac-buying-trend-mark', 'data-empty':String(week.grams === 0)});
+        mark.style.setProperty('--ac-week-share',String(week.grams / peak));
+        const start = weekDate.format(new Date(week.from+'T12:00:00Z'));
+        return el('li',{title:range},
+          el('span',{class:'ac-buying-trend-description'},range),
+          el('span',{class:'ac-buying-trend-height','aria-hidden':'true'},el('span',{},value),mark),
+          el('time',{class:'ac-buying-trend-date',dateTime:week.from,'aria-hidden':'true'},start));
+      });
+      return el('figure',{class:'ac-buying-trend'},
+        el('figcaption',{},el('strong',{},'Weekly volume'),el('span',{},'kg')),
+        el('ol',{class:'ac-buying-trend-bars',role:'list','aria-label':'Weekly fulfilled coffee volume'},...bars));
+    }
     function showBuying(buying) {
       if (!buying || !active(buyingPanel)) return;
       const next = buying.nextWindow ? `${dayLabel(buying.nextWindow.from)} to ${dayLabel(buying.nextWindow.to)}` : 'More recent orders are needed for an estimate.';
@@ -168,12 +198,15 @@
       const coffeeMix = el('ul',{class:'ac-coffee-mix','aria-label':'Coffee mix by weight'},...buying.mix.slice(0,6).map(coffee => el('li',{},
         row(coffee.title,`${bags(coffee.bags)} · ${weight(coffee.grams)}`,badge(`${coffee.share}%`)),
         el('meter',{value:coffee.share,min:0,max:100,'aria-label':coffee.title + ' share by weight'}))));
-      buyingPanel.body.replaceChildren(detail,buying.orders ? el('div',{},
-        el('dl',{class:'ac-buying-metrics'},metric('Fulfilled orders',String(buying.orders)),metric('Coffee ordered',weight(buying.grams)),
-          metric('Bags ordered',String(buying.bags)),metric('Last order',dayLabel(buying.lastOrder))),
+      const recent = buying.lastOrderDaysAgo === 0 ? 'Today' : `${buying.lastOrderDaysAgo} ${buying.lastOrderDaysAgo === 1 ? 'day' : 'days'} ago`;
+      const summary = buying.orders ? el('dl',{class:'ac-buying-metrics'},
+        metric('Coffee ordered',weight(buying.grams)),metric('Fulfilled orders',String(buying.orders)),
+        metric('Average order',weight(buying.grams / buying.orders)),metric('Bags ordered',String(buying.bags))) : null;
+      buyingPanel.body.replaceChildren(...[detail,summary,buying.weekly ? weeklyTrend(buying.weekly) : null,buying.orders ? el('div',{},
+        row('Last fulfilled order',`${dayLabel(buying.lastOrder)} · ${recent}`),
         row('Typical reorder gap',buying.typicalDays === null ? 'At least two order dates are needed.' : `${buying.typicalDays} ${buying.typicalDays === 1 ? 'day' : 'days'} across ${buying.intervals} ${buying.intervals === 1 ? 'interval' : 'intervals'}`),
         row('Estimated next order',next),el('h3',{},buying.mix.length > 6 ? 'Top coffees by weight' : 'Coffee mix by weight'),coffeeMix,
-      ) : note('No fulfilled orders for this period and location.'));
+      ) : note('No fulfilled orders for this period and location.')].filter(Boolean));
     }
     async function loadBuying() {
       const current = ++buyingRead;

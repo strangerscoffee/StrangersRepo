@@ -6,7 +6,7 @@ import {admin,startEditorFixture,openLocalBrowser} from './editor-integration-fi
 import {base,service,worker} from './crm-account-support-fixture.mjs';
 
 test('the account History and Support follow-up queue share a single scoped support record',async t=>{
-  const f=await startEditorFixture({retailWorker:{config:{name:service,compatibilityDate:'2026-10-01',
+  const f=await startEditorFixture({assetsDirectory:process.env.STRANGERS_TEST_ASSETS_DIRECTORY,retailWorker:{config:{name:service,compatibilityDate:'2026-10-01',
     manifest:{mainModule:'s.mjs',modules:{'s.mjs':{type:'esm',contents:worker}}}}}});
   t.after(()=>f.stop());
   for(const id of ['workspace','customers','followups','sources.consumer','account.support']){
@@ -25,7 +25,9 @@ test('the account History and Support follow-up queue share a single scoped supp
     const enquiry=page.getByRole('link').filter({hasText:'HELP-AABBCCDD'});
     await enquiry.click();
     const help=page.locator('[data-enquiry="HELP-AABBCCDD"]');await help.waitFor();
-    assert.match(await help.innerText(),/Customer enquiry/);
+    assert.match(await help.innerText(),/Can I collect my coffee on Friday/);
+    assert.match(await help.innerText(),/Market café · Collection/);assert.match(await help.innerText(),/4 Dec 2026/);
+    assert.match(await help.innerText(),/House Blend · 250 g/);
     assert.match(await help.getByRole('link',{name:'Reply by email'}).getAttribute('href'),/^mailto:alice(?:%40|@)example\.invalid/);
     assert.equal(await page.getByRole('link',{name:'Shared support inbox'}).getAttribute('href'),'#consumer/support');
     const output=process.env.CRM_SCREENSHOT_DIR;
@@ -33,6 +35,15 @@ test('the account History and Support follow-up queue share a single scoped supp
     await help.getByRole('button',{name:'Mark resolved'}).click();
     await help.getByRole('button',{name:'Reopen'}).click();
     await help.getByRole('button',{name:'Mark resolved'}).waitFor();
+    await help.getByRole('link',{name:'Open order SC-DEADBEEF'}).click();
+    const order=page.locator('#consumerDetailTitle');
+    await order.waitFor();assert.equal(await order.innerText(),'SC-DEADBEEF');
+    assert.match(page.url(),/#consumer\/orders\?order=SC-DEADBEEF$/);
+    assert.equal(await page.locator('[data-act="consumer-order"][data-id="SC-AAAAAAAA"]').count(),0);
+    await page.reload();await order.waitFor();assert.equal(await order.innerText(),'SC-DEADBEEF');
+    await page.goBack();await help.waitFor();
+    await page.goto(admin+'/#consumer/orders?order=SC-00000000');
+    await page.getByText('This linked order is unavailable.').waitFor();assert.equal(await order.count(),0);
     assert.deepEqual(errors,[]);
     await context.close();
   }
