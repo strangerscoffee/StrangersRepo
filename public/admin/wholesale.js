@@ -10,6 +10,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   const printUI = install(window.WholesalePrint, featureOptions);
   let invoiceUI, insightsUI, tabsUI, setupChecks, bikeCourierUI;
   let pendingInvoiceQueue = "", pendingRoastPlan = false;
+  let customerTools = false, customerDirectory = false;
 
   async function confirmAction({ opener, ...options }) {
     if (!packing?.confirmAction) {
@@ -218,19 +219,21 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       </div>`);
   }
   function workspaceState() {
-    return { tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, deliveryMethod, orderSort, sortChosen, shippingView, collectionRequestedOnly, labels: labelsLibrary?.state ?? labelsState, dispatchStage: dispatchQueue?.stage ?? dispatchStage, invoices: invoiceUI?.state(), insights: insightsUI?.state() };
+    return { tab, status, approval, query, customerTools, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, deliveryMethod, orderSort, sortChosen, shippingView, collectionRequestedOnly, labels: labelsLibrary?.state ?? labelsState, dispatchStage: dispatchQueue?.stage ?? dispatchStage, invoices: invoiceUI?.state(), insights: insightsUI?.state() };
   }
   function restoreWorkspace(saved) {
     if (!saved || !sections.some(([id]) => id === saved.tab)) return;
     clearTimeout(timer);
+    customerTools = saved.tab === "customers" && saved.customerTools === true;
     ({ tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, deliveryMethod = "all", orderSort, sortChosen = false } = saved);
     releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = saved.labels || null; shippingView = validShippingView(saved.shippingView) ? saved.shippingView : saved.shippingSettingsOpen ? "settings" : "queue"; dispatchStage = saved.dispatchStage || "all";
     collectionRequestedOnly = shippingView === "collection" && saved.collectionRequestedOnly === true;
     invoiceUI?.restore(saved.invoices); insightsUI?.restore(saved.insights);
   }
 
-  function selectSection(id, { pending = false, queue = "", resetStatus = false } = {}) {
+  function selectSection(id, { pending = false, queue = "", resetStatus = false, tools = false } = {}) {
     if (!sections.some(([value]) => value === id)) return false;
+    customerTools = id === "customers" && tools;
     if (tab !== id) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; shippingView = "queue"; dispatchStage = "all"; collectionRequestedOnly = false; }
     clearTimeout(timer); pendingInvoiceQueue = ""; pendingRoastPlan = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = deliveryMethod = "all"; invoiceUI?.resetList(); approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
     orderQueue = id === "orders" && ["prepare", "ready", "due-prepare", "due-ready"].includes(queue) ? queue : "";
@@ -371,6 +374,16 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
 
   async function view(read) {
     const current = ++sequence, section = tab, settingsGeneration = royalMailGeneration;
+    if (section === "customers") {
+      const route = location.hash;
+      const meta = await read(navigationPath).catch(() => null);
+      if (current !== sequence || !isActive() || location.hash !== route) return html``;
+      customerDirectory = meta?.customerDirectory === true;
+      if (customerDirectory && !customerTools) {
+        location.replace("#crm/customers?source=wholesale" + (approval === "pending" ? "&status=pending" : ""));
+        return html``;
+      }
+    }
     const dedicated = ["invoices", "insights", "tabs", "bike-courier"].includes(section);
     const feature = featureForRoute(section, shippingView);
     if (feature && (!await loadFeature(feature) || current !== sequence)) return html``;
@@ -1689,9 +1702,9 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   function customers() {
     const rows = [...data.customers].sort((a,b) => Number(accountFor(b.id)?.approvalStatus === "pending") - Number(accountFor(a.id)?.approvalStatus === "pending"));
     const filtered = !!query.trim() || approval !== "all";
-    const tools = html`<div class="toolbar">${search("Search wholesale customers by business, contact or email", "Business, contact, email")}<button class="btn" type="button" data-act="wh-customer">${svg("plus")}Add customer</button>${window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-import-customers">Import from QuickBooks</button><button class="btn soft" type="button" data-act="wh-accounts-emails">${svg("mail")}Accounts emails</button>` : ""}<button class="btn soft" type="button" data-act="wh-invite-customers">${svg("mail")}Invite to order online</button></div>
+    const tools = html`${customerTools && customerDirectory ? html`<a class="link" href="#crm/customers?source=wholesale">Back to customer directory</a>` : ""}<div class="toolbar">${search("Search wholesale customers by business, contact or email", "Business, contact, email")}<button class="btn" type="button" data-act="wh-customer">${svg("plus")}Add customer</button>${window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-import-customers">Import from QuickBooks</button><button class="btn soft" type="button" data-act="wh-accounts-emails">${svg("mail")}Accounts emails</button>` : ""}<button class="btn soft" type="button" data-act="wh-invite-customers">${svg("mail")}Invite to order online</button></div>
       <div class="segwrap w-filters"><div class="seg" role="group" aria-label="Customer access">${[["all", "All customers"], ["pending", "Awaiting review"]].map(([id, label]) => html`<button type="button" data-act="wh-approval" data-id="${id}" aria-pressed="${approval === id}">${label}</button>`)}</div></div>`;
-    return listing("wCustomersTitle", "Customers", resultCount(rows.length, data.matchingCount, "customer"), tools,
+    return listing("wCustomersTitle", customerTools && customerDirectory ? "Wholesale customer tools" : "Customers", resultCount(rows.length, data.matchingCount, "customer"), tools,
       rows.length ? rows.map((row) => html`<button class="item w-customer" type="button" data-act="wh-customer" data-id="${row.id}"><span class="ic ${accountFor(row.id)?.approvalStatus === "pending" ? "warn" : "ok"}">${svg("people")}</span><span class="tx"><b>${row.business}</b><span>${[row.contact, row.email].filter(Boolean).join(" · ") || "No contact details"}</span><span>${accountFor(row.id)?.approvalStatus === "pending" ? "Awaiting account approval" : accountFor(row.id) ? accountFor(row.id).active ? "Sign-in enabled" : "Sign-in disabled" : inviteText(row.id)} · ${termsFor(row)}${row.noMinimumOrder ? " · No minimum order" : ""}${row.hidePrices ? " · Prices hidden" : ""}${row.autoTab ? " · On a tab" : ""}${row.noInvoice ? " · Never invoiced" : ""}${row.freeDelivery ? " · Free delivery" : ""}${row.localBikeDelivery ? " · Local bike delivery" : ""}${!row.localBikeDelivery && row.royalMailService ? ` · Royal Mail ${row.royalMailService}` : ""}</span></span><span class="end">${pill(row.status)}<span class="chev">${svg("chev")}</span></span></button>`) : emptyState(filtered ? "search" : "people", filtered ? "No matching customers" : "No customers yet", filtered ? "Try another search or clear your filters to see all customers." : "Add a business, or review new registrations as they arrive.", filtered),
       html`${more("customers")}<p class="hint">Customers can access ordering after an admin approves their registration.</p>`);
   }
@@ -2028,7 +2041,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       draft.scrollTop = $("#sheet").scrollTop;
       return draft;
     };
-    openSheet(html`<form id="wCustomerForm" class="w-sheet"><header id="wCustomerHeader" class="w-customer-header"><div><h2 id="sheetTitle" tabindex="-1">${id ? "Edit customer" : "Add customer"}</h2><p>${state.business || "Business account and delivery locations"}</p>${row.crmProfile ? html`<a href="#crm/customers/${encodeURIComponent("wholesale:"+id)}" class="link">Open customer profile</a>` : ""}</div><button class="btn soft w-customer-close" type="button" data-sheet="close" aria-label="Close customer editor">${svg("x")}</button></header>
+    openSheet(html`<form id="wCustomerForm" class="w-sheet"><header id="wCustomerHeader" class="w-customer-header"><div><h2 id="sheetTitle" tabindex="-1">${id ? "Edit customer" : "Add customer"}</h2><p>${state.business || "Business account and delivery locations"}</p>${id && (row.crmProfile || customerTools && customerDirectory) ? html`<a href="#crm/customers/${encodeURIComponent("wholesale:"+id)}?source=wholesale" class="link">Open customer profile</a>` : ""}</div><button class="btn soft w-customer-close" type="button" data-sheet="close" aria-label="Close customer editor">${svg("x")}</button></header>
       <div class="w-customer-layout"><div class="w-customer-column"><section class="w-customer-card" aria-labelledby="wBusinessTitle"><h3 id="wBusinessTitle">Business details</h3>
       ${field("Business name", html`<input id="wBusiness" value="${state.business}" maxlength="120" required>`)}
       ${field("Contact name (optional)", html`<input id="wContact" value="${state.contact || ""}" maxlength="120">`)}
@@ -2073,9 +2086,15 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       const draft = capture();
       await saveForm(form, async () => {
         const { scrollTop, focusLocationIndex, focusChoiceId, ...body } = draft;
-        await api(id ? "PUT" : "POST", "/api/admin/wholesale/customers" + (id ? `/${id}` : ""), { ...body, ifVersion: row.version });
+        const saved = await api(id ? "PUT" : "POST", "/api/admin/wholesale/customers" + (id ? `/${id}` : ""), { ...body, ifVersion: row.version });
         const stillOpen = form.isConnected;
-        if (stillOpen) closeSheet(); await reload();
+        if (stillOpen) closeSheet();
+        if (stillOpen && action === "submit" && customerTools && customerDirectory && saved?.customer?.id) {
+          location.hash = "#crm/customers/" + encodeURIComponent("wholesale:"+saved.customer.id) + "?source=wholesale";
+          toast("Customer saved.");
+          return;
+        }
+        await reload();
         if (action === "account" && stillOpen) editAccount(id);
         else if (action === "invite") { const result = await sendInvites([id]); await reload(); toast(result.sent.length ? `Invite sent to ${body.email}.` : inviteSummary(result)); }
         else toast("Customer saved.");
@@ -2348,14 +2367,14 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     drawPhotos();
   }
   return {
-    clear() { pendingInvoiceQueue = ""; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
+    clear() { customerTools = customerDirectory = false; pendingInvoiceQueue = ""; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
     settingsView, mountSettingsChecks, syncNavigation,
     refreshCollection,
     openNavigation,
     selectSection,
-    currentSection: () => tab, currentWorkStage, selectWorkStage,
+    currentSection: () => tab, customerToolsActive: () => tab === "customers" && customerTools, currentWorkStage, selectWorkStage,
     selectShippingView,
     currentShippingView: () => shippingView,
     workspaceState, restoreWorkspace,

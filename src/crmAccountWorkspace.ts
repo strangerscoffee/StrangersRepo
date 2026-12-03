@@ -1,6 +1,7 @@
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, UNCONFIRMED_BALANCE_SQL, PAYMENT_DUE_SQL } from "./quickbooks/observations";
 import { ApiError, invalid, json, readJson, type Env } from "./http";
 import { crmView, parseCrmCustomer } from "./crmScope";
+import { crmDirectoryProfile } from "./crmAccountDirectory";
 import { crmDisabled, crmFeatureSQL, getCrmFeatures, requireCrmFeatures } from "./crmFeatures";
 import { audit } from "./audit";
 import { isDay } from "./rota/util";
@@ -42,32 +43,31 @@ function mail(value: unknown) {
 type RecordRow = {id:string;branch:string;kind:string;title:string;owner:string;due:string;complete:number;detail:string;extra:string;revision:number};
 const viewRow = (r:RecordRow) => ({...r,complete:!!r.complete,extra:JSON.parse(r.extra)});
 type Actor={id:string;name:string};
-type Scope={source:"consumer"|"wholesale";externalId:string;mode:string;orders:CrmOrder[];business:CustomerRecord|null};
-async function scopeFor(env:Env,encoded:string):Promise<Scope>{
+export type AccountScope={source:"consumer"|"wholesale";externalId:string;mode:string;orders:CrmOrder[];business:CustomerRecord|null};
+async function scopeFor(env:Env,encoded:string):Promise<AccountScope>{
   const {source,externalId}=parseCrmCustomer(encoded);
   await requireCrmFeatures(env,"customers","sources."+source);
-  const row=await env.DB.prepare(`SELECT s.mode,p.orders_json ${crmView(env)} WHERE p.source=? AND p.external_id=?`)
-    .bind(source,externalId).first<{mode:string;orders_json:string}>();
+  const row=await crmDirectoryProfile(env,source,externalId);
   if(!row)throw missing();
   const business=source==="wholesale"?await wholesaleCustomer(env,externalId):null;
   if(source==="wholesale"&&!business)throw missing();
   return {source,externalId,mode:row.mode,orders:JSON.parse(row.orders_json),business};
 }
-const scoped = (a:Scope) => [a.source,a.mode,a.externalId];
-function branches(a:Scope){return a.business?customerLocations(a.business).map(b=>b.id):[];}
-function branchId(a:Scope,value:unknown,allowAll=true){
+const scoped = (a:AccountScope) => [a.source,a.mode,a.externalId];
+function branches(a:AccountScope){return a.business?customerLocations(a.business).map(b=>b.id):[];}
+function branchId(a:AccountScope,value:unknown,allowAll=true){
   if(value==="all"&&allowAll)return "all";
   if(typeof value!=="string"||!branches(a).includes(value))throw invalid("Select a location belonging to this account.");
   return value;
 }
 const recordCols="id,branch,kind,title,owner,due,complete,detail,extra,revision";
 
-async function records(env:Env,a:Scope) {
+async function records(env:Env,a:AccountScope) {
   const r=await env.DB.prepare(`SELECT ${recordCols} FROM crm_account_records WHERE source=? AND mode=? AND customer=? ORDER BY complete,due='',due,title,id`)
     .bind(...scoped(a)).all<RecordRow>();
   return r.results.map(viewRow);
 }
-async function writeRecord(env:Env,a:Scope,id:string,value:unknown,actor:Actor) {
+async function writeRecord(env:Env,a:AccountScope,id:string,value:unknown,actor:Actor) {
   const b=object(value),kind=select(b.kind,kinds,"record type");
   await requireCrmFeatures(env,"account."+recordFeature[kind]);
   if(kind==="preferences"?(a.source!=="consumer"||id!=="preferences"):!uuid.test(id))throw invalid("Invalid account record.");
@@ -132,7 +132,7 @@ async function wholesaleFacts(env:Env,b:CustomerRecord,enabled:Set<string>){
       const v=JSON.parse(o.data);return {id:o.id,version:o.version,branch:v.locationId||"primary",date:v.dispatchDate,every:v.standing.every,status:v.status,
         next:nextDispatchDay(v.dispatchDate,v.standing.every),lines:v.lines.map((l:any)=>({productId:l.productId,title:l.title,pack:l.pack,grind:l.grind,quantity:l.quantity}))};})};
 }
-async function changeTermsOrPrice(env:Env,a:Scope,action:string,body:Record<string,any>,actor:Actor){
+async function changeTermsOrPrice(env:Env,a:AccountScope,action:string,body:Record<string,any>,actor:Actor){
   const c=a.business;if(!c)throw missing();const expected=version(body.revision);if(expected!==c.version)throw stale();
   if(action==="address"){
     const id=branchId(a,body.branch,false), locations=customerLocations(c).map(l=>l.id===id?{...l,address:text(body.address,"delivery address",500,true),postcode:text(body.postcode,"postcode",20,true),deliveryNotes:text(body.notes??"","delivery instructions",1000)}:l);
@@ -161,7 +161,7 @@ async function changeTermsOrPrice(env:Env,a:Scope,action:string,body:Record<stri
   await audit(env,"crm_account_commerce",actor.name,`Updated ${action} for wholesale account ${c.id}.`);
   return json({saved:true});
 }
-async function standing(req:Request,env:Env,a:Scope,b:Record<string,any>,actor:Actor,ctx?:ExecutionContext){
+async function standing(req:Request,env:Env,a:AccountScope,b:Record<string,any>,actor:Actor,ctx?:ExecutionContext){
   const c=a.business;if(!c||typeof b.order!=="string"||!/^WS-[A-F0-9]{32}$/.test(b.order))throw missing();
   const row=await get<Record<string,any>>(env,"order",b.order);
   if(!row||row.customerId!==c.id||(row.locationId||"primary")!==branchId(a,b.branch,false)||!row.standing||row.preview!==false||row.deletedAt||!["New","Preparing","Ready"].includes(row.status))throw missing();
@@ -191,10 +191,32 @@ async function standing(req:Request,env:Env,a:Scope,b:Record<string,any>,actor:A
 }
 export async function handleAccountWorkspace(req:Request,env:Env,encoded:string,action:string,id:string,actor:Actor,ctx?:ExecutionContext){
   const a=await scopeFor(env,encoded);
+  if (action === "ledger" || action === "shipping" || action === "coffee") {
+    if (!a.business) throw missing();
+    if (action === "coffee") {
+      const { handleAccountCoffee } = await import("./crmAccountCoffee");
+      return handleAccountCoffee(req, env, a, id, actor, ctx);
+    }
+    if (action === "shipping") {
+      await requireCrmFeatures(env, "account.shipping");
+      const { handleAccountShipping } = await import("./crmAccountShipping");
+      return handleAccountShipping(req, env, a, id, actor, ctx);
+    }
+    await requireCrmFeatures(env, "account.ledger");
+    const { handleAccountBilling } = await import("./crmAccountBilling");
+    return handleAccountBilling(req, env, a, id, actor, ctx);
+  }
+  if (action === "support") {
+    if (a.source !== "consumer") throw missing();
+    await requireCrmFeatures(env, "account.support");
+    const { handleAccountSupport } = await import("./crmAccountSupport");
+    return handleAccountSupport(req, env, a, id ? "support/" + id : "support", actor, ctx);
+  }
+  if (id && action !== "records") throw missing();
   if(!action&&req.method==="GET"){
     const {features}=await getCrmFeatures(env);
     const enabled=new Set(features.filter(f=>f.id.startsWith("account.")&&f.effective).map(f=>f.id.slice(8))
-      .filter(key=>a.business?key!=="preferences":key==="tasks"||key==="preferences"));
+      .filter(key=>a.business?!["preferences","support"].includes(key):["tasks","preferences","support"].includes(key)));
     if(!enabled.size)throw crmDisabled();
     const [items,wholesale]=await Promise.all([records(env,a),a.business?wholesaleFacts(env,a.business,enabled):null]);
     const last=a.mode==="live"?a.orders.filter(o=>!o.test&&o.deliveredAt).sort((x,y)=>y.deliveredAt!-x.deliveredAt!)[0]:undefined;

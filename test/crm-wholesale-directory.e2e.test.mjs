@@ -1,0 +1,62 @@
+import assert from 'node:assert/strict';
+import {test} from 'node:test';
+import {chromium} from 'playwright';
+import {admin,wholesale,startEditorFixture,openLocalBrowser} from './editor-integration-fixture.mjs';
+
+test('legacy Wholesale routes follow the live directory switch and keep company editing, imports and invitations reachable',async t=>{
+  const f=await startEditorFixture();
+  t.after(()=>f.stop());
+  const request=(path,method,body)=>f.request(admin,path,method,body,f.cookie);
+  const set=async(id,enabled)=>assert.ok((await request('/api/admin/crm/features/'+id,'PUT',{enabled})).ok);
+  const meta=async()=>await (await request('/api/admin/wholesale/navigation')).json();
+  const registration=await f.request(wholesale,'/api/wholesale/auth/register','POST',{username:'fixture.buyer',password:'fixture-buyer-password',
+    business:'New Market Coffee',contact:'Test Buyer',email:'buyer@fixture.invalid',phone:'01603 123456'});
+  assert.equal(registration.status,201,await registration.text());
+  assert.deepEqual(await meta(),{pendingAccounts:1});
+  const browser=await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(()=>browser.close());
+  const ctx=await openLocalBrowser(f,browser,{width:1440,height:940},true);
+  const page=await ctx.newPage();page.setDefaultTimeout(10000);
+  const legacy='#wholesale/customers',directory='#crm/customers?source=wholesale';
+  await page.goto(admin+'/'+legacy);
+  await page.locator('#wCustomersTitle').waitFor();
+  await page.getByRole('button',{name:'Add customer',exact:true}).waitFor();
+  for(const key of ['workspace','customers','sources.wholesale','account.people','account.access']) await set(key,true);
+  assert.deepEqual(await meta(),{pendingAccounts:1,customerDirectory:true});
+  await page.reload();
+  await page.waitForURL('**/'+directory);
+  await page.getByText('New Market Coffee',{exact:true}).first().waitFor();
+  await page.locator('summary').filter({hasText:'Directory tools'}).click();
+  await page.getByRole('link',{name:'Wholesale customer tools',exact:true}).click();
+  await page.getByRole('heading',{name:'Wholesale customer tools',exact:true}).waitFor();
+  assert.equal(new URL(page.url()).hash,legacy+'/tools');
+  for(const title of ['Add customer','Invite to order online','Import from QuickBooks'])
+    await page.getByRole('button',{name:title,exact:true}).waitFor();
+  const business=page.locator('.w-customer').filter({hasText:'New Market Coffee'});
+  await business.click();
+  await page.getByRole('heading',{name:'Edit customer',exact:true}).waitFor();
+  await page.getByRole('link',{name:'Open customer profile',exact:true}).waitFor();
+  await page.locator('#wBusiness').fill('New Market Coffee Roasters');
+  await page.getByRole('button',{name:'Save customer',exact:true}).click();
+  await page.waitForURL(/#crm\/customers\/wholesale%3A.*source=wholesale/);
+  await page.locator('.ac-workspace').waitFor();
+  // Opening the pending shortcut uses the same permission check as a bookmarked list.
+  await page.goto(admin+'/#wholesale/orders');
+  const pending=page.locator('#sideNav [data-act="wh-pending"]:visible');
+  await pending.click();
+  await page.waitForURL('**/'+directory+'&status=pending');
+  await page.getByText('New Market Coffee Roasters',{exact:true}).first().waitFor();
+  await page.goto(admin+'/'+legacy+'/tools');
+  await page.locator('#wCustomersTitle').waitFor();
+  await page.locator('#sideNav [data-act="wh-tab"][data-id="customers"]:visible').click();
+  await page.waitForURL('**/'+directory);
+  await set('account.access',false);
+  assert.deepEqual(await meta(),{pendingAccounts:1});
+  await set('account.access',true);
+  await set('sources.wholesale',false);
+  assert.deepEqual(await meta(),{pendingAccounts:1});
+  await page.goto(admin+'/'+legacy);
+  await page.locator('#wCustomersTitle').waitFor();
+  assert.equal(new URL(page.url()).hash,legacy);
+  await ctx.close();
+});

@@ -20,7 +20,8 @@ form.addEventListener('submit', async event => {
   try {
     const response = await fetch('/api/retail/support', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json', accept: 'application/json' },
+      headers: { 'Content-Type': 'application/json', accept: 'application/json',
+        'x-retail-profile-session': document.body.dataset.retailSupportSession || 'guest' },
       body: JSON.stringify({ ...details, idempotencyKey: attempt.key }),
       signal: AbortSignal.timeout(12_000),
     });

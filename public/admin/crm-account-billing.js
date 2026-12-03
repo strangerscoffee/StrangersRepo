@@ -1,0 +1,263 @@
+// Billing actions stay on the selected CRM business and branch.
+(() => {
+  'use strict';
+  const filters = [['all', 'All invoices'], ['outstanding', 'Outstanding'], ['overdue', 'Overdue'], ['review', 'Balance unconfirmed']];
+  const scheduleName = value => value === 'monthly' ? 'Monthly' : 'On dispatch';
+  const reminderStatus = { accepted: 'Accepted for delivery', failed: 'Unsent', unknown: 'Delivery unconfirmed', sending: 'Sending' };
+
+  function render(ui) {
+    const { branch, customer, signal, accountRequest, editor, el, action, field, select, block, rows, row, note, badge, money, dayLabel, locationName } = ui;
+    const stage = el('div', { class: 'ac-grid' });
+    const status = el('p', { class: 'ac-status', role: 'status' }, 'Loading billing…');
+    const host = el('div', { class: 'ac-ledger ac-form-stack' }, status, stage);
+    let data, filter = 'all', loadedFilter = 'all', sequence = 0;
+    const active = () => !signal.aborted && host.isConnected;
+    const route = (suffix = '', query = {}) => '/ledger' + suffix + '?' + new URLSearchParams({ branch, ...query });
+    const request = (suffix = '', options, query) => accountRequest(route(suffix, query), options);
+    const apiURL = (suffix, query) => '/api/admin/crm/customers/' + encodeURIComponent(customer.id) + '/account' + route(suffix, query);
+    const metric = (name, value) => el('div', {}, el('dt', {}, name), el('dd', {}, value));
+    const currency = value => Number.isFinite(value) ? money(value) : 'Unconfirmed';
+    const labelledDate = (prefix, date) => date ? prefix + ' ' + dayLabel(date) : '';
+    const countLabel = (count, one, many = one + 's') => count + ' ' + (count === 1 ? one : many);
+    const pdfLink = (label, path, query) => el('a', { class: 'ac-button', href: apiURL(path, query), target: '_blank', rel: 'noopener noreferrer' }, label);
+    const group = (...items) => el('div', { class: 'ac-row-actions ac-ledger-actions' }, ...items);
+
+    async function load(add = false, restoreFocus = false) {
+      const cursor = add ? data?.next : null;
+      if (add && (!cursor || filter !== loadedFilter)) return;
+      const ticket = ++sequence;
+      const selection = filter;
+      status.textContent = cursor ? 'Loading earlier invoices…' : 'Updating billing…';
+      try {
+        const next = await request('', undefined, { status: selection, ...(cursor ? { before: cursor } : {}) });
+        if (!active() || ticket !== sequence) return;
+        data = { ...next, invoices: cursor ? [...data.invoices, ...next.invoices] : next.invoices };
+        loadedFilter = selection;
+        status.textContent = '';
+        draw();
+        if (restoreFocus) stage.querySelector('[data-ledger-filter]')?.focus({ preventScroll: true });
+      } catch (error) {
+        if (!active() || ticket !== sequence) return;
+        status.textContent = error.message || 'Billing could not load.';
+        if (!data) stage.replaceChildren(block('Billing ledger', note('Reload the current account balance and invoice records.'), action('Retry', () => load(), true)));
+        else if (filter !== loadedFilter) {
+          filter = loadedFilter;
+          draw();
+          if (restoreFocus) stage.querySelector('[data-ledger-filter]')?.focus({ preventScroll: true });
+        }
+      }
+    }
+
+    function draw() {
+      const balance = data.balance || {};
+      const totals = el('dl', { class: 'ac-metrics' },
+        metric('Outstanding', currency(balance.balancePence)),
+        metric('Overdue', currency(balance.overduePence)),
+        metric('Balance unconfirmed', Number(balance.unconfirmed) || 0));
+      const policy = data.policy === 'never-invoice' ? 'This business is set to never invoice.'
+        : data.policy === 'prices-hidden' ? 'Prices are hidden on the wholesale portal.' : '';
+      const scopeNote = balance.sharedCount
+        ? note(countLabel(balance.sharedCount, 'invoice') + ' also covers other locations or has incomplete location records. Review in Whole account.')
+        : null;
+      const summary = block('Billing ledger', el('div', { class: 'ac-form-stack' },
+        note(data.scope.label), totals, scopeNote, policy ? note(policy) : null,
+        balance.unconfirmed ? note('Outstanding and overdue totals use confirmed balances. Review invoices with an unconfirmed balance separately.') : null,
+        data.billing ? rows(row('Billing schedule', scheduleName(data.billing.schedule.cadence),
+          branch === 'all' ? action('Change schedule', editSchedule) : null),
+        row(data.billing.recipientKind || 'Billing email', data.billing.recipient || 'No billing email saved')) : null,
+        el('a', { href: '#wholesale/invoices' }, 'Open invoicing tools')), data.billing ? action('Preview statement', openStatement, true) : null);
+      const switcher = select(filters, filter);
+      switcher.setAttribute('data-ledger-filter', '');
+      switcher.onchange = () => { filter = switcher.value; load(false, true); };
+      const invoices = block('Issued invoices', el('div', { class: 'ac-form-stack' },
+        field('Invoice status', switcher),
+        data.invoices.length ? rows(...data.invoices.map(invoiceRow)) : note('No invoices match this view.'),
+        data.next ? action('Load earlier invoices', event => {
+          const button = event.currentTarget;
+          button.disabled = true;
+          load(true).finally(() => { button.disabled = false; });
+        }) : null),
+      action('Refresh', () => load()));
+      const unbilled = data.unbilled || { orders: [], count: 0 };
+      const orders = block('Unbilled dispatches', el('div', { class: 'ac-form-stack' },
+        note(unbilled.count ? countLabel(unbilled.count, 'dispatched order') + ' awaiting invoicing.' : 'No unbilled dispatches in this view.'),
+        unbilled.orders.length ? rows(...unbilled.orders.map(item => row(item.reference || item.id,
+          [labelledDate('Dispatched', item.dispatchedAt), branch === 'all' ? locationName(item.branch) : ''].filter(Boolean).join(' · '),
+          group(item.tab ? badge('On a tab') : null,
+            item.href ? el('a', { class: 'ac-button', href: item.href, target: '_blank', rel: 'noopener noreferrer' }, 'View order') : null)))) : null,
+        unbilled.count > unbilled.orders.length ? note('Showing the latest ' + unbilled.orders.length + ' dispatches.') : null));
+      stage.replaceChildren(summary, orders, invoices);
+    }
+
+    function invoiceRow(item) {
+      const payment = item.voided ? badge('Voided') : item.overdue ? badge('Overdue', 'amber')
+        : item.balancePence === null ? badge('Unconfirmed', 'amber')
+        : item.balancePence > 0 ? badge('Outstanding') : badge('Settled', 'teal');
+      const details = [labelledDate('Issued', item.invoiceDate), labelledDate('Due', item.dueDate), item.source,
+        item.balancePence === null ? 'Balance unconfirmed' : currency(item.balancePence) + ' due'].filter(Boolean).join(' · ');
+      return row(item.number, details,
+        group(payment, pdfLink('Invoice PDF', '/invoices/' + item.id + '/pdf'),
+          item.canReviewReminder ? action('Payment reminders', () => openReminders(item)) : null),
+        item.checkedAt ? 'QuickBooks checked ' + dayLabel(item.checkedAt) : '');
+    }
+
+    function editSchedule() {
+      if (!active() || branch !== 'all' || !data?.billing) return;
+      const current = data.billing.schedule;
+      const cadence = select([['dispatch', 'Invoice on dispatch'], ['monthly', 'Monthly invoicing']], current.cadence);
+      editor('Billing schedule', [field('Invoice timing', cadence)],
+        () => request('/schedule', { method: 'PUT', body: { cadence: cadence.value, ifVersion: current.version } }),
+        { hint: 'Applies to all delivery locations for ' + customer.name + '.' });
+    }
+
+    function openDialog(title, populate) {
+      if (!active()) return;
+      const body = el('div', { class: 'ac-form-stack' });
+      const footer = el('footer', {});
+      const form = el('form', { method: 'dialog' }, el('header', {}, el('h2', {}, title)), body, footer);
+      const dialog = el('dialog', { class: 'ac-dialog', 'aria-label': title }, form);
+      let busy = false;
+      const notice = el('p', { class: 'ac-status', role: 'status' });
+      const done = action('Done', () => dialog.close());
+      const current = () => active() && dialog.open && dialog.isConnected;
+      const dispose = () => dialog.remove();
+      const remove = () => { signal.removeEventListener('abort', dispose); dispose(); };
+      dialog.addEventListener('close', remove, { once: true });
+      dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+      signal.addEventListener('abort', dispose, { once: true });
+      host.append(dialog);
+      dialog.showModal();
+      function paint(elements, buttons = []) {
+        if (!current()) return;
+        body.replaceChildren(...elements, notice);
+        footer.replaceChildren(...buttons, done);
+      }
+      async function wait(message, operation) {
+        if (!current() || busy) return;
+        busy = true;
+        notice.textContent = message;
+        const controls = [...dialog.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')];
+        controls.forEach(control => { control.disabled = true; });
+        try {
+          const result = await operation();
+          return current() ? result : undefined;
+        } catch (error) {
+          if (current()) notice.textContent = error.message || 'The request could not be completed.';
+          return undefined;
+        } finally {
+          busy = false;
+          controls.forEach(control => { control.disabled = false; });
+        }
+      }
+      populate({ paint, wait, notice, current });
+    }
+
+    function openStatement() {
+      openDialog('Account statement', async ({ paint, wait, notice }) => {
+        paint([note('Preparing the current statement…')]);
+        const statement = await wait('', () => request('/statement'));
+        if (!statement) return;
+        notice.textContent = '';
+        const summary = rows(row(statement.business, [statement.address, statement.postcode].filter(Boolean).join(', ')),
+          row('Statement date', dayLabel(statement.asAt)), row('Confirmed outstanding', currency(statement.balancePence)),
+          statement.unconfirmed ? row('Balance unconfirmed', countLabel(statement.unconfirmed, 'invoice')) : null);
+        const lines = statement.lines.length ? rows(...statement.lines.map(entry => row(entry.number,
+          [labelledDate('Issued', entry.invoiceDate), labelledDate('Due', entry.dueDate), entry.source,
+            !entry.voided && Number.isFinite(entry.totalPence) ? 'Total ' + currency(entry.totalPence) : '',
+            !entry.voided && entry.appliedPence > 0 ? 'Applied ' + currency(entry.appliedPence) : ''].filter(Boolean).join(' · '),
+          badge(entry.voided ? 'Voided' : entry.balancePence === null ? 'Unconfirmed' : currency(entry.balancePence), entry.balancePence === null ? 'amber' : 'neutral'))))
+          : note('No invoice activity for this statement.');
+        const document = el('div', { class: 'ac-statement-document ac-form-stack' }, summary,
+          branch !== 'all' ? note('This statement includes invoices allocated to this location. Use Whole account for shared invoices.') : null, lines);
+        paint([document], statement.downloadToken ? [pdfLink('Download statement PDF', '/statement/pdf', { review: statement.downloadToken })] : []);
+      });
+    }
+
+    function openReminders(invoice) {
+      const base = '/invoices/' + invoice.id + '/reminders';
+      openDialog('Payment reminders', ({ paint, wait, notice, current }) => {
+        let state;
+        const relevant = () => state.history.some(item => item.status === 'unknown' || item.status === 'sending');
+        const history = () => state.history.length ? rows(...state.history.map(item => row(reminderStatus[item.status] || 'Review status',
+          [item.to, currency(item.amountPence), dayLabel(item.at)].filter(Boolean).join(' · '),
+          item.status === 'unknown' ? action('Confirm outcome', () => confirmOutcome(item)) : null)))
+          : note('No payment reminders recorded.');
+        function show() {
+          const held = state.hold.reason;
+          paint([row(invoice.number, customer.name),
+            held ? row('Reminders on hold', held, action('Resume reminders', () => editHold(false))) : null,
+            !held && relevant() ? note('Check the previous attempt before preparing another reminder.') : null,
+            history()].filter(Boolean), [
+            !held && !relevant() ? action('Check QuickBooks', review, true) : null,
+            !held && !state.history.some(item => item.status === 'sending') ? action('Hold reminders', () => editHold(true)) : null,
+            action('Refresh status', () => refresh()),
+          ].filter(Boolean));
+        }
+        async function refresh(message = '') {
+          const saved = await wait('Loading reminder history…', () => request(base));
+          if (!saved) return;
+          state = saved;
+          show();
+          notice.textContent = message;
+        }
+        async function review() {
+          const preview = await wait('Checking the live balance…', () => request(base + '/preview', { method: 'POST', body: {} }));
+          if (!preview) return;
+          notice.textContent = '';
+          paint([rows(row(invoice.number, 'QuickBooks checked ' + dayLabel(preview.checkedAt)), row(preview.recipientLabel, preview.to),
+            row('Outstanding', currency(preview.amountPence)), row('Payment due', dayLabel(preview.dueDate)),
+            row('Email subject', preview.subject)),
+            el('div', { class: 'ac-form-stack ac-review' }, ...String(preview.text).split(/\n\s*\n/).map(paragraph => note(paragraph)))],
+          [action('Back', show), action('Send reminder', async () => {
+            const result = await wait('Sending reviewed reminder…', () => request(base + '/send', { method: 'POST', body: { token: preview.token } }));
+            if (!result || !current()) return;
+            const outcome = reminderStatus[result.reminder.status] || 'Check reminder status';
+            // Remove the send action even if the follow-up history read then fails.
+            paint([row('Reminder status', outcome)], [action('Refresh status', () => refresh(outcome))]);
+            await refresh(outcome);
+          }, true)]);
+        }
+        function editHold(held) {
+          notice.textContent = '';
+          const reason = held ? el('textarea', { rows: 3, maxlength: 300 }) : null;
+          paint([row(invoice.number, held ? 'Pause new reminders for this invoice.' : 'Allow reviewed reminders again.'),
+            reason ? field('Reason', reason) : null].filter(Boolean),
+          [action('Back', show), action(held ? 'Confirm hold' : 'Resume reminders', async () => {
+            const detail = reason?.value.trim() || '';
+            if (held && !detail) { notice.textContent = 'Enter a reason for the hold.'; reason.focus(); return; }
+            const saved = await wait('Saving reminder preference…', () => request(base + '/hold', {
+              method: 'PUT', body: { held, reason: detail, ifVersion: state.hold.version },
+            }));
+            if (!saved) return;
+            state = saved;
+            show();
+            notice.textContent = held ? 'Reminders are on hold.' : 'Reminders resumed.';
+          }, true)]);
+        }
+        function confirmOutcome(item) {
+          notice.textContent = '';
+          const choice = select([['', 'Choose an outcome'], ['accepted', 'Provider accepted'], ['failed', 'Provider did not send']]);
+          const checked = el('input', { type: 'checkbox' });
+          paint([row(invoice.number, 'Attempted ' + dayLabel(item.at) + ' · ' + item.to),
+            field('Email provider outcome', choice), field('I checked this attempt in the email provider', checked)],
+          [action('Back', show), action('Save confirmed outcome', async () => {
+            if (!choice.value || !checked.checked) { notice.textContent = 'Choose an outcome and confirm the provider check.'; return; }
+            const saved = await wait('Saving the reviewed outcome…', () => request(base + '/confirm', { method: 'POST',
+              body: { id: item.id, accepted: choice.value === 'accepted', reviewed: true } }));
+            if (!saved) return;
+            state = saved;
+            show();
+            notice.textContent = 'Reminder outcome recorded.';
+          }, true)]);
+        }
+        paint([note('Loading reminder history…')]);
+        void refresh();
+      });
+    }
+
+    queueMicrotask(() => { if (active()) void load(); });
+    return host;
+  }
+
+  window.AdminCrmAccountBilling = Object.freeze({ render });
+})();

@@ -1,5 +1,5 @@
 // The staff admin workspace for the separate consumer storefront.
-window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, openSection }) => {
+window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, openSection, onPanelChange }) => {
   const endpoint = "/api/admin/consumer";
   const previewUrl = "https://preview.staffstrangerscoffee.com/";
   const tabs = [
@@ -33,6 +33,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   const orderCache = new Map(), packing = new Map(), trackingDrafts = new Map(), orderErrors = new Map(), blockedOrders = new Set();
   const orderReloads = new Map();
   let supportInbox, supportPending = false, supportVersion = 0;
+  let contactResults, contactPending = false, contactError = "", contactVersion = 0;
   let queries = {};
   const writes = new Set();
   const find = id => document.getElementById(id);
@@ -63,6 +64,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       ${tabs.map(([id, label]) => html`<button type="button" data-act="consumer-tab" data-id="${id}" aria-controls="${panelId}" aria-pressed="${String(active === id)}">${label}</button>`)}
     </div><label class="field consumer-section-picker"><span class="fl">Consumer section</span>
       <select id="consumerSection" aria-controls="${panelId}">
+        ${active === "contacts" ? html`<option value="contacts" selected>Saved contact lookup</option>` : ""}
         ${tabs.map(([id, label]) => html`<option value="${id}" ${active === id ? raw("selected") : ""}>${label}</option>`)}
       </select>
     </label>`;
@@ -226,6 +228,30 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   function customers() {
     const rows = data.customers.filter(customer => matches(customer.name, customer.phone));
     if (!rows.length) return empty("people", data.customers.length ? "No customers match your search." : "No customer profiles saved yet.");
+    return customerRows(rows);
+  }
+
+  function contactQuery() {
+    const query = (queries.contacts || "").trim();
+    if (/^[+\d().\s-]+$/.test(query)) {
+      const digits = query.replace(/\D/g, "");
+      const national = /^(?:\+|00)44/.test(query) ? digits.replace(/^(?:00)?440?/, "0") : digits;
+      return national.length >= 4 ? query : "";
+    }
+    return (query.match(/\p{L}/gu)?.length || 0) >= 2 ? query : "";
+  }
+
+  const fetchContacts = query => api("GET", endpoint + "/contacts?" + new URLSearchParams({q: query}));
+
+  function contacts() {
+    if (!contactQuery()) return html`<p class="hint">Enter at least two letters of a name or four phone digits.</p>`;
+    if (contactPending) return html`<p class="hint" role="status">Searching saved contacts…</p>`;
+    if (contactError) return html`<p class="hint" role="status">${contactError}</p>`;
+    if (!contactResults?.contacts.length) return empty("people", "No recently saved phone numbers match your search.");
+    return html`${contactResults.more ? html`<p class="hint" role="status">Showing the first 20 matches. Enter more details to narrow the search.</p>` : ""}${customerRows(contactResults.contacts)}`;
+  }
+
+  function customerRows(rows) {
     return html`<ul class="consumer-list" role="list">
       ${rows.map(customer => html`<li class="item consumer-customer">
         <span class="tx"><b>${customer.name || "Name not provided"}</b><span>${customer.phone || "No phone number saved"}</span></span>
@@ -234,8 +260,9 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     </ul>`;
   }
 
-  const lists = { customers, support };
+  const lists = { customers, contacts, support };
   const listOptions = {
+    contacts: ["Saved contact lookup", "Find a phone number among the storefront’s recently saved contacts.", "Search saved contacts", "Search name or phone"],
     customers: ["Customers", "Profiles saved by preview customers", "Search consumer customers", "Search name or phone"],
     support: ["Support", "Messages and order enquiries from the preview", "Search consumer support", "Search messages or order references"],
   };
@@ -270,6 +297,14 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   }
 
   async function load() {
+    const target = section;
+    if (target === "contacts" || target === "customers") {
+      const query = target === "contacts" ? contactQuery() : "";
+      const [navigation, contacts] = await Promise.all([api("GET", endpoint + "/navigation"), query ? fetchContacts(query) : null]);
+      if (target === "contacts" || navigation.customerDirectory) {
+        return { connected: true, ...navigation, contacts, orders: [], customers: [], products: [], settings: {}, readiness: [] };
+      }
+    }
     const result = await api("GET", endpoint);
     if (result.connected && section === "orders") result.orderQueue = await api("GET", queuePath());
     if (result.connected && section === "collection") await collections.load();
@@ -290,6 +325,8 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     supportPending = false;
     queueVersion++;
     queuePending = false;
+    contactVersion++;
+    contactPending = false;
     clearTimeout(searchTimer);
     const result = await load();
     if (started !== generation) return html``;
@@ -300,6 +337,8 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   }
   function acceptData(result) {
     data = result;
+    contactResults = result.contacts;
+    contactError = "";
     supportInbox = result.support;
     acceptQueue(result.orderQueue || { orders: result.orders || [], count: result.orderCount ?? result.orders.length, nextCursor: result.orderCursor, summary: result.orderSummary || {} });
   }
@@ -415,7 +454,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
 
   async function selectSection(id, opener) {
     if (!tabs.some(([key]) => key === id)) return;
-    if (["editor", "products", "collection"].includes(id) || find("consumerToolWorkspace")) {
+    if (section === "contacts" || ["customers", "editor", "products", "collection"].includes(id) || find("consumerToolWorkspace")) {
       if (!await openSection(id)) {
         const picker = find("consumerSection");
         if (picker) picker.value = find("consumerToolWorkspace")?.dataset.tool || section;
@@ -423,6 +462,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       return;
     }
     if (id === section || !data?.connected) return;
+    onPanelChange?.(id);
     section = id;
     supportVersion++;
     supportPending = false;
@@ -484,8 +524,8 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   }
 
   async function refresh(opener) {
-    if (updating || queuePending || supportPending || writes.size || [...packing.values()].some(state => state.running)) return;
-    const started = generation, navigation = queueVersion, activeSection = section, inboxVersion = supportVersion;
+    if (updating || queuePending || supportPending || contactPending || writes.size || [...packing.values()].some(state => state.running)) return;
+    const started = generation, navigation = queueVersion, activeSection = section, inboxVersion = supportVersion, lookupVersion = contactVersion;
     updating = true;
     const refreshButton = find("consumerRefresh");
     refreshButton.disabled = true;
@@ -493,7 +533,7 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     find("consumerPanel").setAttribute("aria-busy", "true");
     try {
       const result = await load();
-      if (started !== generation || navigation !== queueVersion || inboxVersion !== supportVersion || section !== activeSection) return;
+      if (started !== generation || navigation !== queueVersion || inboxVersion !== supportVersion || lookupVersion !== contactVersion || section !== activeSection) return;
       acceptData(result);
       updating = false;
       message = "";
@@ -747,7 +787,13 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   return {
     view, settingsView,
     currentSection: () => section,
+    usesDirectory: () => data?.customerDirectory === true,
     setSection(id) {
+      if (id === "contacts") {
+        delete queries.contacts;
+        section = id;
+        return;
+      }
       if (tabs.some(([key]) => key === id && !["editor", "products"].includes(key))) section = id;
     },
     toolView(tool) {
@@ -779,6 +825,10 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
       supportInbox = null;
       supportVersion++;
       supportPending = false;
+      contactVersion++;
+      contactResults = null;
+      contactError = "";
+      contactPending = false;
       orderFilter = "to-pack";
       message = "";
       updating = false;
@@ -790,7 +840,28 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
     },
     search(value) {
       queries[section] = value;
-      if (section === "support") {
+      if (section === "contacts") {
+        clearTimeout(searchTimer);
+        const current = ++contactVersion;
+        const query = contactQuery();
+        contactResults = null;
+        contactError = "";
+        contactPending = !!query;
+        renderResults();
+        if (query) searchTimer = setTimeout(async () => {
+          try {
+            const result = await fetchContacts(query);
+            if (current === contactVersion) contactResults = result;
+          } catch {
+            if (current === contactVersion) contactError = "Saved contacts could not be searched. Try again.";
+          } finally {
+            if (current === contactVersion && section === "contacts") {
+              contactPending = false;
+              renderResults();
+            }
+          }
+        }, 250);
+      } else if (section === "support") {
         supportVersion++;
         supportInbox = null;
         supportPending = true;

@@ -198,7 +198,8 @@ export async function wholesaleAccounts(env: Env, customerIds?: readonly string[
   const result = await (customerIds ? query.bind(JSON.stringify(customerIds)) : query).all<{ id: string; customerId: string; username: string; active: number; approvalStatus: string; mustChange: number; version: number; lastLoginAt: number | null }>();
   return result.results.map((row) => ({ ...row, active: !!row.active, mustChange: !!row.mustChange }));
 }
-export async function manageWholesaleAccount(req: Request, env: Env, customerId: string, reset: boolean, by: string): Promise<Response> {
+export async function manageWholesaleAccount(req: Request, env: Env, customerId: string, reset: boolean, by: string,
+  writeGuard?: { sql: string; unavailable: () => ApiError }): Promise<Response> {
   if (!await wholesaleCustomer(env, customerId)) throw new ApiError(404, "not_found", "Customer not found.");
   const body = await readJson(req, 4096);
   if (!body || typeof body !== "object" || Array.isArray(body)) throw invalid("Send a JSON object.");
@@ -213,25 +214,40 @@ export async function manageWholesaleAccount(req: Request, env: Env, customerId:
   if (!["pending", "approved", "rejected"].includes(approval)) throw invalid("Choose Pending, Approved or Declined.");
   if (!creating && !reset && typeof body.active !== "boolean") throw invalid("Choose whether this sign-in is active.");
   const at = Date.now();
+  const guard = writeGuard ? ` AND (${writeGuard.sql})` : "";
+  async function checkChanged(changes: number) {
+    if (changes) return;
+    if (writeGuard && !await env.DB.prepare(`SELECT 1 WHERE ${writeGuard.sql}`).first()) throw writeGuard.unavailable();
+    throw conflict();
+  }
   try {
     if (creating) {
       const { hash, salt } = await hashPassword(password!);
       await env.DB.prepare("INSERT INTO wholesale_accounts(id, customer_id, username, password_hash, password_salt, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)").bind(crypto.randomUUID(), customerId, username, hash, salt, at, at).run();
     } else if (reset) {
       const { hash, salt } = await hashPassword(password!);
-      const result = await env.DB.prepare("UPDATE wholesale_accounts SET password_hash = ?, password_salt = ?, must_change = 1, session_ver = session_ver + 1, failed = 0, locked_until = 0, version = version + 1, updated_at = ? WHERE id = ? AND version = ?").bind(hash, salt, at, existing!.id, body.ifVersion).run();
-      if (!result.meta.changes) throw conflict();
+      const result = await env.DB.prepare(`UPDATE wholesale_accounts SET password_hash = ?, password_salt = ?, must_change = 1,
+        session_ver = session_ver + 1, failed = 0, locked_until = 0, version = version + 1, updated_at = ? WHERE id = ? AND version = ?${guard}`)
+        .bind(hash, salt, at, existing!.id, body.ifVersion).run();
+      await checkChanged(result.meta.changes);
     } else {
-      const result = await env.DB.prepare("UPDATE wholesale_accounts SET username = ?, active = ?, approval_status = ?, session_ver = session_ver + 1, version = version + 1, updated_at = ? WHERE id = ? AND version = ?").bind(username, body.active && approval === "approved" ? 1 : 0, approval, at, existing!.id, body.ifVersion).run();
-      if (!result.meta.changes) throw conflict();
-      if (approval === "approved" && existing!.approval_status === "pending") await env.DB.prepare("UPDATE wholesale_preview SET data = json_set(data, '$.status', 'Active'), version = version + 1, updated_at = ? WHERE kind = 'customer' AND id = ?").bind(at, customerId).run();
+      const update = env.DB.prepare(`UPDATE wholesale_accounts SET username = ?, active = ?, approval_status = ?,
+        session_ver = session_ver + 1, version = version + 1, updated_at = ? WHERE id = ? AND version = ?${guard}`)
+        .bind(username, body.active && approval === "approved" ? 1 : 0, approval, at, existing!.id, body.ifVersion);
+      const result = approval === "approved" && existing!.approval_status === "pending" ? (await env.DB.batch([update,
+        env.DB.prepare(`UPDATE wholesale_preview SET data = json_set(data, '$.status', 'Active'), version = version + 1, updated_at = ?
+          WHERE changes()=1 AND kind = 'customer' AND id = ?`).bind(at, customerId),
+      ]))[0] : await update.run();
+      await checkChanged(result.meta.changes);
     }
   } catch (error) {
     if (String(error).includes("UNIQUE")) throw new ApiError(409, "conflict", "That wholesale username or customer sign-in is already in use.");
     throw error;
   }
   if (existing) await env.DB.prepare("DELETE FROM wholesale_sessions WHERE account_id = ? AND session_ver <= ?").bind(existing.id, existing.session_ver).run();
-  await audit(env, "wholesale_account", by, `${by} ${creating ? "created" : reset ? "reset the password for" : "updated"} wholesale sign-in ${username}.`);
+  const change = creating ? "created" : reset ? "reset the password for" : !writeGuard ? "updated" :
+    existing?.approval_status === "pending" ? (approval === "approved" ? "approved" : "declined") : body.active ? "enabled" : "disabled";
+  await audit(env, "wholesale_account", by, `${by} ${change} wholesale sign-in ${username}.`);
   const [account] = await wholesaleAccounts(env, [customerId]);
   return json({ account, ...(password ? { temporaryPassword: password } : {}) }, creating ? 201 : 200);
 }

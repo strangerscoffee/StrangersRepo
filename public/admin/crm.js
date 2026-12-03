@@ -66,7 +66,19 @@
   const rowBody = (title, ...children) => el('div', { class: 'crm-row-body' }, el('strong', {}, title), ...children);
   const rowEnd = (...children) => el('div', { class: 'crm-row-end' }, ...children);
   const actions = (...controls) => el('div', { class: 'crm-actions' }, ...controls);
-  const profileUrl = id => `#crm/customers/${encodeURIComponent(id)}`;
+  const profileUrl = (id, params = {}) => {
+    const query=new URLSearchParams(Object.entries(params).filter(([,value])=>value));
+    return '#crm/customers/'+encodeURIComponent(id)+(query.size?'?'+query:'');
+  };
+  const profileBack = ({from, source, status, category}) => {
+    if (from==='today') return {href:'#crm',label:'Today'};
+    const followups=from==='followups';
+    const params=new URLSearchParams();
+    if (followups && category) params.set('category',category);
+    if (!followups && source) params.set('source',source);
+    if (!followups && status) params.set('status',status);
+    return {href:'#crm/'+(followups?'followups':'customers')+(params.size?'?'+params:''),label:followups?'Follow-ups':'Directory'};
+  };
   let fieldId = 0;
   const field = (title, element) => {
     const id = `crm-field-label-${++fieldId}`;
@@ -289,19 +301,35 @@
       const availableSources = (data.sources || []).filter(source => enabled(`sources.${source.id}`));
       const needsSync = availableSources.some(source => source.state === 'waiting' || source.state === 'error');
       const cohort = enabled('insights') && enabled('sources.consumer') ? data.cohort : null;
-      const attention = enabled('followups') ? el('section', {class:'crm-card crm-attention'},
-        el('header', {}, el('h2', {}, 'Needs attention'),
-          el('span', {class:'crm-attention-count'}, items.length === 8 ? '8 shown' : formatCount(items.length))),
-        items.length ? el('ul', {class:'crm-list crm-attention-list', 'aria-label':'Customers needing attention'},
-          items.map(item => el('li', {}, row(enabled('customers') ? profileUrl(item.id) : null, avatar(item.name),
-            rowBody(item.name, sub([item.reason, item.locationName].filter(Boolean).join(' · '))),
-            item.dueAt ? rowEnd(date(item.dueAt)) : null)))) : empty('No follow-ups need attention.'),
-        link('View all follow-ups', '#crm/followups', {class:'crm-all-followups'})) : null;
+      const supportEnabled = enabled('account.support') && enabled('followups');
+      const approvals = (data.pending?.items || []).map(person=>({...person, type:'application',reason:'New wholesale application',dueAt:person.appliedAt,status:'ready'}));
+      const attention = enabled('followups') || enabled('account.access') ? el('section', {class:'crm-card crm-attention'}) : null;
+      function drawAttention(supportRows=[], problem='') {
+        if (!attention) return;
+        const queue=[...items,...approvals,...supportRows];
+        queue.sort((left,right)=>(left.dueAt||0)-(right.dueAt||0));
+        const visible=queue.slice(0,8);
+        const destination=enabled('followups')?'#crm/followups':'#crm/customers?source=wholesale&status=pending';
+        attention.replaceChildren(...kids(
+          el('header',{},el('h2',{},'Needs attention'),el('span',{class:'crm-attention-count'},
+            visible.length===8?'8 shown':formatCount(visible.length))),
+          visible.length?list('Customers needing attention',visible.map(item=>row(accountCaseUrl(item,'today'),avatar(item.name),
+            rowBody(item.name,sub([item.reason,item.locationName].filter(Boolean).join(' · '))),
+            item.dueAt?rowEnd(date(item.dueAt)):null))):empty('No follow-ups need attention.'),
+          problem?el('p',{class:'crm-sub',role:'status'},'Support enquiries could not be checked. ',link('Open support inbox','#consumer/support')):null,
+          link(enabled('followups')?'View all follow-ups':'Review applications',destination,{class:'crm-all-followups'})));
+        attention.querySelector('.crm-list')?.classList.add('crm-attention-list');
+      }
+      drawAttention();
+      if (supportEnabled) fetchData('/support/followups').then(result=>{
+        if (current()) drawAttention(result.followUps||[]);
+      }).catch(error=>{if(current()) drawAttention([],error.message||'Unavailable');});
       const profiles = el('div', {class:'crm-number'}, el('dt', {}, 'Profiles'), el('dd', {class:'num'},
         enabled('customers') ? el('a', {class:'crm-stat-link', href:'#crm/customers', 'aria-label': 'Browse ' + formatCount(data.totalProfiles) + ' customer profiles'}, formatCount(data.totalProfiles))
           : formatCount(data.totalProfiles)));
       const overview = el('section', {class:'crm-card crm-overview'}, el('h2', {}, 'Customer overview'),
-        stats(profiles, stat('Live buyers · 30 days', formatCount(data.recentAccounts ?? data.recentOrders))));
+        stats(profiles, ...availableSources.map(source=>stat(sourceName(source.id,source.mode),formatCount(source.count))),
+          stat('Live buyers · 30 days', formatCount(data.recentAccounts ?? data.recentOrders))));
       const repeat = cohort ? el('details', {class:'crm-card crm-repeat', open:wide.matches},
         el('summary', {}, 'Second paid order'),
         cohort.eligibleCount ? sub(`First-time consumer buyers who returned within ${formatCount(cohort.windowDays)} days.`)
@@ -310,47 +338,102 @@
           stat('Repeat-purchase rate', cohort.eligibleCount && Number.isFinite(cohort.rate) ? percent.format(cohort.rate) : '—')),
         sub(`${formatCount(cohort.pendingCount)} still in the observation window · ${formatCount(cohort.incompleteCount)} excluded for incomplete histories.`)) : null;
       if (repeat) wide.addEventListener('change', () => { repeat.open = wide.matches; }, {signal:controller.signal});
+      const recent=enabled('activity')?el('div',{class:'crm-today-activity'}):null;
       content.replaceChildren(...kids(
         needsSync ? el('p', { class: 'crm-notice', 'data-tone': 'warn' }, 'Some source data may be missing or out of date. ', el('a', { href: '#crm/health' }, 'Review data health')) : null,
-        el('div', {class:'crm-today-grid'}, attention, overview), repeat));
+        el('div', {class:'crm-today-grid'}, attention, overview),recent, repeat));
+      if (recent) fetchData('/activity').then(({activity})=>{
+        if (!current()) return;
+        const items=activity.filter(item=>item.customerId).slice(0,4);
+        if (items.length) recent.append(card(heading('Recent customer activity',null,link('View activity','#crm/activity')),activityRows(items,true)));
+      }).catch(()=>{ /* Activity remains available in the customer menu with its own retry. */ });
     }
 
     function customers() {
       const input = el('input', { type: 'search', name: 'q', maxlength: 120, autocomplete: 'off', spellcheck: 'false', placeholder: 'Name or email address' });
-      const source = sourceSelect('all', enabled);
-      const search = el('button', { class: 'btn', type: 'submit' }, 'Search');
-      const form = el('form', { class: 'crm-search', role: 'search', 'aria-label': 'Find customers' }, field('Search customers', input), field('Source', source), search);
+      const access=enabled('account.access'), billing=enabled('account.billing');
+      let sourceValue=enabled('sources.'+route.source)?route.source:'all';
+      const sourceButtons=[['all','All'],['wholesale','Wholesale'],['consumer','Consumer']]
+        .filter(([id])=>id==='all'||enabled('sources.'+id)).map(([id,name])=>button(name,()=>{
+          sourceValue=id; sourceButtons.forEach(([value,b])=>b.setAttribute('aria-pressed',String(value===id)));
+          clearTimeout(timer);read();
+        },{class:'crm-filter-option','aria-pressed':String(sourceValue===id),'data-value':id})).map(b=>[b.dataset.value,b]);
+      const sourcePicker=el('div',{class:'crm-source-switch',role:'group','aria-label':'Source'},...sourceButtons.map(([,b])=>b));
+      const status=window.AdminCrmAccountDirectory.statusFilter({el,value:route.status,access,billing,onChange:()=>{clearTimeout(timer);read();}});
+      const statusControl=access||billing?field('Status',status):null;
+      input.setAttribute('aria-label','Search customers');
+      const form = el('form', { class:'crm-directory-controls crm-search',role:'search','aria-label':'Find customers' },
+        el('label',{class:'crm-directory-search'},icon('search'),input),el('div',{class:'crm-directory-filters'},sourcePicker,statusControl));
       const results = list('Customers');
+      results.classList.add('crm-directory-list');
       const feedback = message();
       const next = button('Load more customers', () => read(true), { hidden: true });
       const again = button('Try again', () => read(nextCursor !== null), { hidden: true });
-      content.replaceChildren(card(heading('Find a customer'), form, feedback, results, actions(next, again)));
+      const labels=el('div',{class:'crm-directory-columns','aria-hidden':'true'},
+        ...['Account','Source','Latest activity','Status'].map(name=>el('span',{},name)));
+      const supportNotice=message();
+      const directory=card(form,el('header',{class:'crm-directory-heading'},el('h2',{},'Accounts'),feedback),labels,results,supportNotice,actions(next,again));
+      const tools=el('details',{class:'crm-directory-tools'},el('summary',{},'Directory tools'),
+        enabled('account.access')?link('Wholesale customer tools','#wholesale/customers/tools'):null,
+        enabled('sources.consumer')?link('Find a saved consumer phone number','#consumer/contacts'):null);
+      if(enabled('account.access')||enabled('sources.consumer')) directory.append(tools);
+      directory.classList.add('crm-directory');
+      content.replaceChildren(directory);
       let nextCursor = null;
       let loading;
+      let enquiryChecks = new AbortController();
       let timer;
       const seen = new Set();
       controller.signal.addEventListener('abort', () => {
         clearTimeout(timer);
         loading?.abort();
+        enquiryChecks.abort();
       }, { once: true });
 
       function customerRow(item) {
-        return row(profileUrl(item.id), avatar(item.name), rowBody(item.name, item.email ? sub(item.email) : null,
-          el('div', { class: 'crm-row-tags' }, sourceBadge(item.source, item.mode))),
-          rowEnd(el('strong', { class: 'num' }, formatCount(item.orderCount)), sub(item.orderCount === 1 ? 'order' : 'orders')));
+        const rowStatus=item.overdue?'Invoice overdue':window.AdminCrmAccountDirectory.statusLabel(item);
+        const tone=item.overdue?'bad':item.accessStatus==='pending'?'warn':item.accessStatus==='active'?'ok':'';
+        const destination=profileUrl(item.id,{source:sourceValue!=='all'?sourceValue:null,status:status.value!=='all'?status.value:null,
+          tab:item.accessStatus==='pending'?'people':null});
+        return el('a',{href:destination,class:'crm-directory-row'},el('div',{class:'crm-directory-identity'},avatar(item.name),
+          rowBody(item.name,item.email?sub(item.email):null)),el('span',{class:'crm-directory-source'},sourceBadge(item.source,item.mode)),
+          el('span',{class:'crm-directory-activity'},item.lastOrderAt?el('span',{},'Last order ',date(item.lastOrderAt)):
+            item.accessStatus==='pending'?'Wholesale application':item.synced===false?'Awaiting order sync':'No recorded orders'),
+          el('span',{class:'crm-directory-status'},badge(rowStatus||'Unknown',tone)));
       }
 
+      async function lookupEnquiries(entries,signal) {
+        if (!enabled('account.support') || !entries.size) return;
+        const ids=[...entries.keys()];
+        const data=await fetchData('/support/statuses?'+new URLSearchParams({ids:JSON.stringify(ids)}),{signal});
+        if (signal.aborted || !current()) return;
+        const checked=new Set(data.checkedIds);
+        for (const status of data.statuses) {
+          const entry=entries.get(status.customerId);
+          if (!entry || !checked.has(status.customerId)) continue;
+          entry.querySelector('.crm-directory-status').replaceChildren(badge('Open enquiry','retail'));
+          entry.querySelector('.crm-directory-activity').replaceChildren('Support enquiry · ',date(status.createdAt));
+          const filters=new URLSearchParams(entry.hash.split('?')[1]);
+          filters.set('tab','history');
+          filters.set('item',status.reference);
+          entry.href='#crm/customers/'+encodeURIComponent(status.customerId)+'?'+filters;
+        }
+      }
       async function read(append = false) {
         loading?.abort();
         const { signal } = loading = new AbortController();
         if (!append) {
+          enquiryChecks.abort();
+          enquiryChecks = new AbortController();
           nextCursor = null;
           seen.clear();
+          supportNotice.textContent='';
           results.replaceChildren();
         }
         const query = new URLSearchParams();
         if (input.value.trim()) query.set('q', input.value.trim());
-        if (source.value !== 'all') query.set('source', source.value);
+        if (sourceValue !== 'all') query.set('source', sourceValue);
+        if ((access||billing) && status.value!=='all') query.set('status',status.value);
         if (append && nextCursor) query.set('cursor', nextCursor);
         next.hidden = again.hidden = true;
         results.setAttribute('aria-busy', 'true');
@@ -359,13 +442,19 @@
           const data = await fetchData(`/customers?${query}`, { signal });
           if (signal.aborted || !current()) return;
           let firstRow;
+          const consumers=new Map();
           for (const customer of data.customers) {
             if (seen.has(customer.id)) continue;
             seen.add(customer.id);
             const entry = customerRow(customer);
             firstRow ||= entry;
+            if (customer.source==='consumer') consumers.set(customer.id,entry);
             results.append(el('li', {}, entry));
           }
+          const enquirySignal = enquiryChecks.signal;
+          void lookupEnquiries(consumers,enquirySignal).catch(()=>{
+            if (!enquirySignal.aborted && current()) supportNotice.textContent='Open enquiries could not be checked.';
+          });
           nextCursor = data.nextCursor || null;
           next.hidden = !nextCursor;
           setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'} shown` : 'No customers match. Try another name or source.');
@@ -382,15 +471,16 @@
       input.addEventListener('input', () => {
         clearTimeout(timer);
         loading?.abort();
+        enquiryChecks.abort();
         next.hidden = again.hidden = true;
         timer = setTimeout(read, 220);
       });
-      source.addEventListener('change', () => { clearTimeout(timer); read(); });
       read();
     }
 
     function profile({ customer }) {
       const { insights } = customer;
+      const back=profileBack(route);
       const timeline = customer.orders.map(order => row(null,
         rowBody(order.reference || 'Order', sub(date(order.at)), el('div', { class: 'crm-row-tags' },
           badge(orderLabel(order.status)), order.test ? badge('Test order', 'warn') : badge(paymentLabel(order.payment), order.payment === 'paid' ? 'ok' : null))),
@@ -415,7 +505,7 @@
       const orderActivity = enabled('activity') ? card(heading('Order activity', 'Up to 10 of the most recent orders.'),
         timeline.length ? list('Customer orders', timeline) : empty('There are no recorded orders for this customer.')) : null;
       const original = kids(
-        el('div', { class: 'crm-actions' }, link('‹ Directory', '#crm/customers')),
+        el('div', { class: 'crm-actions' }, link('‹ '+back.label,back.href)),
         overview,
         orderActivity && forecast ? el('div', { class: 'crm-columns' }, orderActivity, forecast) : orderActivity || forecast,
         customerActivity, delivery);
@@ -427,23 +517,29 @@
           if (!current()) return;
           content.closest('.admin-crm').classList.add('crm-account-page');
           window.AdminCrmAccount.mount(content, { customer, data, accountRequest, signal: controller.signal,
-            item: route.item, history: kids(orderActivity, forecast, customerActivity, delivery) });
+            item: route.item, route, back, history: kids(orderActivity, forecast, customerActivity, delivery) });
         } catch (error) {
           if (current()) content.replaceChildren(...original,card(heading('Account management unavailable'), sub(error.message),
             button('Reload profile', () => location.reload())));
         }
       }
-      const accountTools = customer.source === 'wholesale' ? ['tasks','prices','standing','billing','people','onboarding','service'] : ['tasks','preferences'];
+      const accountTools = customer.source === 'wholesale' ? ['tasks','prices','standing','billing','people','onboarding','service','access','ledger','shipping','tab','rules','buying'] : ['tasks','preferences','support'];
       if (accountTools.some(id => enabled('account.' + id))) openAccount();
       else content.replaceChildren(...original);
       if (customerActivity) customerFollowups(customer, customerActivity);
       if (delivery) customerDelivery(customer, delivery);
     }
 
-    function followupRow(item, availableSources = []) {
-      const source = sourceBadge(item.source, item.mode || availableSources.find(source => source.id === item.source)?.mode);
+    function accountCaseUrl(item, from='followups', category) {
+      if (!enabled('customers')) return null;
+      const tab=item.type==='application'?'people':item.type==='invoice'&&enabled('account.billing')?'billing':
+        item.type==='support'||item.item?.startsWith('HELP-')?'history':null;
+      return profileUrl(item.id,{tab,from,branch:item.locationId,item:item.item,category});
+    }
+    function followupRow(item, category) {
+      const source = sourceBadge(item.source, item.mode);
       const tone = { ready: 'ok', held: 'warn', upcoming: '' };
-      return row(enabled('customers') ? profileUrl(item.id) : null, avatar(item.name),
+      return row(accountCaseUrl(item,'followups',category==='all'?null:category), avatar(item.name),
         rowBody(item.name, sub(item.locationName ? `${item.locationName} · ` : '', item.reason), item.detail ? sub(item.detail) : null,
           el('div', { class: 'crm-row-tags' }, source, item.status ? badge(label(item.status), tone[item.status]) : null)),
         item.dueAt ? rowEnd(sub('Due'), date(item.dueAt)) : item.lastOrderAt ? rowEnd(sub('Last order'), date(item.lastOrderAt)) : null);
@@ -451,16 +547,35 @@
 
     function followups(data) {
       const status = select('status', [['all', 'All statuses'], ['ready', 'Ready'], ['held', 'Held'], ['upcoming', 'Upcoming']]);
-      const results = el('div', { class: 'crm-stack' });
-      const feedback = message();
-      function draw() {
-        const items = (data.followUps || []).filter(item => status.value === 'all' || item.status === status.value);
-        results.replaceChildren(items.length ? list('Customer follow-ups', items.map(item => followupRow(item))) : empty('No follow-ups match this status.'));
-        setMessage(feedback, `${formatCount(items.length)} ${items.length === 1 ? 'follow-up' : 'follow-ups'}`);
+      const choices=[['all','All follow-ups'],['billing','Billing']];
+      if (enabled('account.access')) choices.push(['access','Applications']);
+      if (enabled('account.support')) choices.push(['support','Support']);
+      const category=select('category',choices,choices.some(([id])=>id===route.category)?route.category:'all');
+      const results = el('div', {class:'crm-stack'});
+      const supportArea=el('div',{class:'crm-stack'});
+      const feedback=message();
+      let generation=0;
+      async function draw() {
+        const ticket=++generation;
+        const kind=category.value;
+        supportArea.replaceChildren();
+        const showSupport=enabled('account.support')&&(kind==='all'||kind==='support')&&(status.value==='all'||status.value==='ready');
+        const candidates=[...(data.followUps||[]),...(data.applications||[]).map(person=>({...person,type:'application',status:'ready',reason:'New wholesale application',dueAt:person.appliedAt}))];
+        const items=candidates.filter(item=>(kind==='all'||kind==='access'&&item.type==='application'||kind==='billing'&&item.type==='invoice')&&(status.value==='all'||item.status===status.value));
+        const renderRow=item=>followupRow(item,kind);
+        results.replaceChildren(...kids(items.length?list('Customer follow-ups',items.map(renderRow)):!showSupport?empty('No follow-ups match this view.'):null));
+        setMessage(feedback,kind==='support'?'':formatCount(items.length)+' '+(items.length===1?'follow-up':'follow-ups'));
+        if (!showSupport) return;
+        try {
+          await window.SCAdminAssets.load('crm-support');
+          if(current()&&generation===ticket) supportArea.replaceChildren(window.AdminCrmAccountSupport.queue({el,request:fetchData,renderRow,signal:controller.signal}));
+        } catch(error) {if(current()&&generation===ticket) supportArea.replaceChildren(card(heading('Support enquiries unavailable'),sub(error.message),link('Open support inbox','#consumer/support')));}
       }
-      status.addEventListener('change', draw);
-      content.replaceChildren(card(heading('Customer follow-ups'),
-        el('div', { class: 'crm-form' }, field('Status', status), feedback, results)));
+      status.addEventListener('change',draw);
+      category.addEventListener('change',draw);
+      const allApplications=data.applicationCount>(data.applications||[]).length?
+        link('All pending applications','#crm/customers?source=wholesale&status=pending'):null;
+      content.replaceChildren(card(heading('Customer follow-ups'),el('div',{class:'crm-form'},field('Type',category),field('Status',status),feedback,results,allApplications)),supportArea);
       draw();
     }
 

@@ -583,7 +583,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       </div>${footer(null, "Done")}</div>`, async (action, element, current) => {
       if (action === "wi-payment" && !managed) paymentForm(invoice, reopen);
       if (action === "wi-quickbooks") await busy(current, () => quickbooks.openInvoice(invoice, refreshInvoice));
-      if (action === "wi-billing-account") await busy(current, () => workspace.openAccount(invoice.customerId, refreshInvoice));
+      if (action === "wi-billing-account") await busy(current, () => workspace.openAccount(invoice.customerId, refreshInvoice, () => current.isConnected));
       if (action === "wi-billing-review") await busy(current, () => workflows.openBilling(managed ? invoice.accounting.exportId : exception.exportId, managed ? "production" : exception.environment, refreshInvoice));
       if (action === "wi-reminders" && managed) await busy(current, () => workflows.openReminders(invoice, refreshInvoice));
       if (action === "wi-refresh-balance") await refreshLinkedBalance(current, invoice, reopen);

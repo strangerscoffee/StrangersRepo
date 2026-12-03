@@ -335,9 +335,16 @@ async function retailWriteApi(req: Request, env: Env, path: string, maxBytes: nu
     throw new ApiError(400, "invalid_json", "This request must use UTF-8.");
   }
   const expectedSession = req.headers.get("x-retail-profile-session");
-  const session = support || expectedSession === "guest" ? "" : cookie(req, SESSION_COOKIE);
-  if (!support && expectedSession !== "guest" && (!proof(session) || expectedSession !== await profileBinding(session))) {
-    return json({ error: "checkout_session_unverified", message: "Your account session changed. Review the checkout under the correct account." }, 409);
+  // Older contact pages and guests keep using the shared inbox. A signed-in
+  // form must match the same first-party session that rendered its page.
+  const bound = expectedSession !== "guest" && (!support || !!expectedSession);
+  let session = bound ? cookie(req, SESSION_COOKIE) : "";
+  if (bound && (!proof(session) || expectedSession !== await profileBinding(session))) {
+    return json({ error: "checkout_session_unverified", message: support ? "Your account session changed. Reload the contact page." : "Your account session changed. Review the checkout under the correct account." }, 409);
+  }
+  if (support && session) {
+    const { crmFeaturesEnabled } = await import("./crmFeatures");
+    if (!await crmFeaturesEnabled(env, "account.support").catch(() => false)) session = "";
   }
   try {
     const response = await retailServiceRequest(env, path, {
@@ -435,7 +442,12 @@ async function retailPage(req: Request, env: Env, url: URL, page = url.pathname,
             '<script type="module" src="/consumer-preview/assets/editor-presentation.js"></script>', {html: true});
         } });
     }
-    if (proof(cookie(req, SESSION_COOKIE))) html.on("body", {
+    const pageSession = cookie(req, SESSION_COOKIE);
+    if (page === "/contact/" && proof(pageSession)) {
+      const binding = await profileBinding(pageSession);
+      html.on("body", { element(element) { element.setAttribute("data-retail-support-session", binding); } });
+    }
+    if (proof(pageSession)) html.on("body", {
       element(element) { element.setAttribute("data-retail-signed-in", ""); },
     });
     if (catalogue) html.on("head", { element(element) {

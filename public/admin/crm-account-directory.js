@@ -1,0 +1,153 @@
+// Shared wholesale sign-in UI and the Customers directory labels.
+(() => {
+  'use strict';
+
+  const accessLabels = {
+    pending: 'Pending approval', active: 'Active', disabled: 'Sign-in disabled', declined: 'Declined', none: 'No sign-in',
+  };
+  const accessTones = { pending: 'amber', active: 'teal', disabled: 'neutral', declined: 'neutral' };
+
+  const modeLabel = customer => customer.source === 'wholesale' ? 'Wholesale' : customer.mode === 'preview' ? 'Consumer preview' : 'Consumer';
+  const statusLabel = customer => accessLabels[customer.accessStatus] || customer.status;
+
+  function statusFilter({el, value, onChange, access, billing}) {
+    const options = [['all', 'All statuses']];
+    if (access) options.push(...Object.entries(accessLabels));
+    if (billing) options.push(['overdue', 'Overdue invoice']);
+    const select = el('select', {'aria-label': 'Customer status', onchange: event => onChange(event.currentTarget.value)},
+      ...options.map(([id, label]) => el('option', {value: id}, label)));
+    select.value = options.some(([id]) => id === value) ? value : 'all';
+    return select;
+  }
+
+  function access(ui) {
+    const {customer, has, signal, accountRequest, el, block, row, rows, note, badge, action, dayLabel, editor} = ui;
+    if (customer.source !== 'wholesale' || !has('access')) return null;
+
+    const content = el('div', {}, el('p', {class: 'ac-note', role: 'status'}, 'Loading shared sign-in…'));
+    const panel = block('Wholesale sign-in', content);
+    const decisions = {
+      approve: ['Approve access', 'The business can sign in with the username and password from its registration.'],
+      decline: ['Decline registration', 'The business will be unable to sign in with this registration.'],
+      enable: ['Enable sign-in', 'The business can sign in again using its saved credentials.'],
+      disable: ['Disable sign-in', 'Everyone signed in to this business account will be signed out.'],
+    };
+
+    async function load() {
+      try {
+        const {account, application} = await accountRequest('/access', {signal});
+        if (!signal.aborted && content.isConnected) draw(account, application);
+      } catch (error) {
+        if (!signal.aborted && content.isConnected) {
+          content.replaceChildren(el('p', {class: 'ac-error', role: 'alert'}, error.message || 'Unable to load the shared sign-in.'),
+            action('Try again', load));
+        }
+      }
+    }
+
+    function confirmDecision(decision, account) {
+      const [label, prompt] = decisions[decision];
+      editor(label, [], () => accountRequest('/access', {method: 'PUT', body: {ifVersion: account.version, decision}, signal}),
+        {submit: label, hint: customer.name + '. ' + prompt});
+    }
+
+    function resetPassword(account) {
+      const title = 'Reset shared password';
+      const resultTitle = 'Temporary password';
+      const close = label => action(label, () => dialog.close());
+      const errorText = el('p', {class: 'ac-error', role: 'alert'});
+      const submit = el('button', {type: 'submit', class: 'ac-button ac-primary'}, 'Reset password');
+      const cancel = close('Cancel');
+      const form = el('form', {}, el('header', {}, el('h2', {}, title)),
+        note(customer.name + ' · ' + account.username),
+        note('This signs out everyone who uses this business account. Send the temporary password securely to the business. They will choose a new password when they sign in.'),
+        errorText, el('footer', {}, cancel, submit));
+      const dialog = el('dialog', {class: 'ac-dialog ac-access-dialog', 'aria-label': title}, form);
+
+      const dispose = () => {
+        signal.removeEventListener('abort', dispose);
+        dialog.replaceChildren();
+        dialog.remove();
+      };
+      signal.addEventListener('abort', dispose, {once: true});
+      dialog.addEventListener('close', () => {
+        dispose();
+        panel.querySelector('[data-reset-password]')?.focus({preventScroll: true});
+      }, {once: true});
+      dialog.addEventListener('cancel', event => {
+        if (submit.isConnected && submit.disabled) event.preventDefault();
+      });
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (submit.disabled) return;
+        errorText.textContent = '';
+        submit.disabled = true;
+        cancel.disabled = true;
+        try {
+          const {temporaryPassword} = await accountRequest('/access/reset-password', {
+            method: 'POST', body: {ifVersion: account.version}, signal,
+          });
+          if (signal.aborted || !dialog.open) return;
+          showPassword(temporaryPassword);
+          void load();
+        } catch (error) {
+          if (!signal.aborted && dialog.open) errorText.textContent = error.message || 'Unable to reset the shared password.';
+        } finally {
+          submit.disabled = false;
+          cancel.disabled = false;
+        }
+      };
+      // Keep the reset result in the current dialog and clear it when it closes.
+      function showPassword(password) {
+        const secret = el('code', {class: 'ac-temporary-password'}, password);
+        const copyStatus = el('p', {class: 'ac-note', role: 'status'});
+        const copy = action('Copy password', async () => {
+          try {
+            await navigator.clipboard.writeText(secret.textContent);
+            copyStatus.textContent = 'Copied.';
+          } catch {
+            copyStatus.textContent = 'Select the password to copy it.';
+          }
+        }, true);
+        dialog.setAttribute('aria-label', resultTitle);
+        form.replaceChildren(el('header', {}, el('h2', {}, resultTitle)), note(account.username), secret,
+          note('This password is shown once. Share it securely with the business.'), copyStatus,
+          el('footer', {}, close('Done'), copy));
+        copy.focus();
+      }
+
+      panel.append(dialog);
+      dialog.showModal();
+    }
+
+    function draw(account, application) {
+      if (!account) {
+        content.replaceChildren(note('This business has no wholesale sign-in.'));
+        return;
+      }
+      const status = account.accessStatus;
+      const pending = status === 'pending';
+      const actions = pending ? [action('Decline registration', () => confirmDecision('decline', account)),
+        action('Approve access', () => confirmDecision('approve', account), true)] : [];
+      if (status === 'active' || status === 'disabled') {
+        const decision = status === 'active' ? 'disable' : 'enable';
+        const reset = action('Reset shared password', () => resetPassword(account));
+        reset.dataset.resetPassword = '';
+        actions.push(action(decisions[decision][0], () => confirmDecision(decision, account)), reset);
+      }
+      const detail = pending ? 'Applied ' + dayLabel(account.appliedAt) : account.lastLoginAt
+        ? 'Last signed in ' + dayLabel(account.lastLoginAt) : 'No sign-in recorded';
+      content.replaceChildren(note('One shared sign-in for the whole business.'), rows(
+        row(account.username, detail, badge(accessLabels[status], accessTones[status]),
+          account.mustChange ? 'A password change is required at the next sign-in.' : null),
+        application && (application.contact || application.phone)
+          ? row('Application contact', [application.contact, application.phone].filter(Boolean).join(' · ')) : null,
+        actions.length ? el('div', {class: 'ac-row-actions ac-access-actions'}, ...actions) : null));
+    }
+
+    void load();
+    return panel;
+  }
+
+  window.AdminCrmAccountDirectory = Object.freeze({access, modeLabel, statusLabel, statusFilter});
+})();

@@ -1,4 +1,5 @@
 import { crmFeatureSQL, crmFeaturesEnabled, requireCrmFeatures, crmDisabled } from "./crmFeatures";
+import { crmPendingWholesale } from "./crmAccountDirectory";
 import { crmView, parseCrmCustomer } from "./crmScope";
 import type { CrmMode, CrmSource } from "./crmTypes";
 import { ApiError, invalid, json, readJson, type Env } from "./http";
@@ -184,7 +185,11 @@ export async function handleCrmFollowups(req:Request,env:Env,route:string,actor:
       .all<{id:number;at:number;actor:string;text:string}>()]);
     return json({activity:[...notes,...changes.results.map(r=>({id:"audit:"+r.id,at:r.at,title:r.text,detail:r.actor}))].sort((a,b)=>b.at-a.at).slice(0,60)});
   }
-  if(route==="followups" && req.method==="GET") return json({followUps:await listCrmFollowups(env)});
+  if (route==="followups" && req.method==="GET") {
+    const [followUps, pending] = await Promise.all([listCrmFollowups(env),
+      crmFeaturesEnabled(env,"account.access").then(on => on ? crmPendingWholesale(env) : null)]);
+    return json({followUps, applications:pending?.items || [], applicationCount:pending?.count || 0});
+  }
   const match=/^customers\/([^/]+)\/followups$/.exec(route);
   if(!match) throw new ApiError(404,"not_found","Unknown CRM action.");
   const target=parseCrmCustomer(match[1]), owner=await account(env,target);

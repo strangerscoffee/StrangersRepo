@@ -1,5 +1,6 @@
 import { audit } from "../audit";
 import { readToken, signToken, type User } from "../auth";
+import { crmFeatureSQL } from "../crmFeatures";
 import { ApiError, type Env, invalid, json, readJson } from "../http";
 import { billingAddressFor } from "../quickbooks/billingReviews";
 import { digest } from "../quickbooks/crypto";
@@ -52,19 +53,38 @@ export async function accountDetails(env: Env, id: string) {
     confirmed: !!address, schedule: cadence || { cadence: "dispatch", version: 0 } satisfies Schedule };
 }
 
+const billable = "c.kind='customer' AND COALESCE(json_extract(c.data,'$.hidePrices'),0)=0 AND COALESCE(json_extract(c.data,'$.noInvoice'),0)=0";
+const directoryProfile = (mode = "") => `SELECT 1 FROM crm_sources s JOIN crm_profiles p
+  ON p.source=s.id AND p.generation=s.active_generation WHERE s.id='wholesale' AND p.external_id=c.id${mode}`;
+// Match the CRM directory: the access feature admits live businesses before sync,
+// including those without portal sign-ins.
+const canOpenCrm = () => `(${crmFeatureSQL("account.ledger")} AND length(c.id) BETWEEN 1 AND 100
+  AND c.id NOT GLOB '*[^A-Za-z0-9_-]*' AND (EXISTS(${directoryProfile(" AND s.mode='live'")})
+    OR (${crmFeatureSQL("account.access")} AND NOT EXISTS(${directoryProfile()}))))`;
+
 async function accounts(req: Request, env: Env) {
   const params = new URL(req.url).searchParams, q = text(params.get("q") || "", "search", 120).toLowerCase();
   const after = text(params.get("after") || "", "next page", 400);
-  const { results } = await env.DB.prepare(`SELECT c.id,json_extract(c.data,'$.business') AS business,
+  const workspace = params.get("workspace") === "1";
+  const page = env.DB.prepare(`SELECT c.id,json_extract(c.data,'$.business') AS business,
     COALESCE(a.cadence,'dispatch') AS cadence,lower(COALESCE(json_extract(c.data,'$.business'),''))||'|'||c.id AS cursor
     FROM wholesale_preview c LEFT JOIN wholesale_invoice_accounts a ON a.customer_id=c.id
-    WHERE c.kind='customer' AND COALESCE(json_extract(c.data,'$.hidePrices'),0)=0 AND COALESCE(json_extract(c.data,'$.noInvoice'),0)=0
+    WHERE ${billable} ${workspace ? `AND NOT ${canOpenCrm()}` : ""}
       AND (instr(lower(COALESCE(json_extract(c.data,'$.business'),'')||' '||COALESCE(json_extract(c.data,'$.accountsEmail'),'')||' '||
         COALESCE(json_extract(c.data,'$.email'),'')||' '||COALESCE(json_extract(c.data,'$.postcode'),'')),?)>0 OR ?='')
       AND (lower(COALESCE(json_extract(c.data,'$.business'),''))||'|'||c.id)>?
-    ORDER BY cursor LIMIT 41`).bind(q, q, after).all<{ id: string; business: string; cadence: Schedule["cadence"]; cursor: string }>();
+    ORDER BY cursor LIMIT 41`).bind(q, q, after);
+  type Entry = { id: string; business: string; cadence: Schedule["cadence"]; cursor: string };
+  const [list, metadata] = workspace ? await env.DB.batch([
+    page, env.DB.prepare(`SELECT ${crmFeatureSQL("account.ledger")} AS customerDirectory,
+      EXISTS (SELECT 1 FROM wholesale_preview c WHERE ${billable} AND NOT ${canOpenCrm()}) AS legacyAccounts`),
+  ]) : [await page.all<Entry>()];
+  const results = list.results as Entry[];
   const rows = results.slice(0, 40);
-  return { accounts: rows.map(({ cursor, ...item }) => item), next: results.length > 40 ? rows.at(-1)!.cursor : null };
+  const options = metadata?.results[0] as { customerDirectory: number; legacyAccounts: number } | undefined;
+  return { accounts: rows.map(({ cursor, ...item }) => item), next: results.length > 40 ? rows.at(-1)!.cursor : null,
+    ...(options ? { customerDirectory: !!options.customerDirectory, legacyAccounts: !!options.legacyAccounts } : {}),
+  };
 }
 
 async function accountView(env: Env, id: string) {
@@ -102,7 +122,14 @@ export async function handleBillingAccounts(req: Request, env: Env, route: strin
   const match = /^accounts\/([A-Za-z0-9_-]{1,100})(?:\/(schedule|statement)(\/pdf)?)?$/.exec(route);
   if (!match) return null;
   const [, id, screen, pdf] = match;
-  if (!screen && req.method === "GET") return json(await accountView(env, id));
+  if (!screen && req.method === "GET") {
+    if (new URL(req.url).searchParams.get("workspace") === "1") {
+      const handoff = await env.DB.prepare(`SELECT ${canOpenCrm()} AS crmBilling FROM wholesale_preview c WHERE ${billable} AND c.id=?`)
+        .bind(id).first<{ crmBilling: number }>();
+      if (handoff?.crmBilling) return json({ id, crmBilling: true });
+    }
+    return json(await accountView(env, id));
+  }
   if (screen === "statement" && req.method === "GET") {
     const saved = await statement(env, id);
     const fingerprint = await digest(JSON.stringify({ ...saved, asAt: 0 }));

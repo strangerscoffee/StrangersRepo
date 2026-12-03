@@ -1,4 +1,5 @@
 import { ApiError, Env, json, readJson, readBytes } from "./http";
+import { crmFeatureSQL } from "./crmFeatures";
 import { BRANDED_RETAIL_ORIGIN } from "./brandedRetail";
 import { PRODUCT_UPLOAD_LIMIT, retailServiceRequest } from "./retailService";
 import { productPhotoUpload, retailProductPhoto } from "./consumerCatalogue";
@@ -9,6 +10,41 @@ import { handleConsumerEditorCanvas } from "./consumerEditorCanvas";
 const CONTROL_PATH = "/api/control/consumer";
 const MAX_OVERVIEW_BYTES = 2 * 1024 * 1024;
 const ORDER_STATES = new Set(["placed", "preparing", "ready", "dispatched", "completed", "cancelled"]);
+const CONTACT_LIMIT = 20;
+
+async function hasCustomerDirectory(env: Env) {
+  return env.CRM_CONSUMER_LIVE !== "1" && !!await env.DB.prepare(`SELECT 1 FROM crm_sources
+    WHERE id='consumer' AND mode='preview' AND active_generation>0 AND ${crmFeatureSQL("customers","sources.consumer")}`).first();
+}
+
+function phoneDigits(value: string) {
+  const digits = value.replace(/\D/g, "");
+  return /^(?:\+|00)44/.test(value) ? "0" + digits.replace(/^(?:00)?44/, "").replace(/^0/, "") : digits;
+}
+
+function contactSearch(req: Request) {
+  const query = (new URL(req.url).searchParams.get("q") || "").trim();
+  if (query.length > 120 || /[\u0000-\u001f\u007f]/.test(query)) throw new ApiError(400, "invalid_argument", "Check the contact search.");
+  if (/^[+\d().\s-]+$/.test(query)) {
+    const phone = phoneDigits(query);
+    return phone.length >= 4 ? (row: { phone: string }) => phoneDigits(row.phone).includes(phone) : null;
+  }
+  const name = query.toLowerCase();
+  return (name.match(/\p{L}/gu)?.length ?? 0) >= 2 ? (row: { name: string }) => row.name.toLowerCase().includes(name) : null;
+}
+
+type Contact = { name: string; phone: string; updatedAt?: number | string };
+function contactMatches(input: unknown, match: (contact: Contact) => boolean) {
+  const results: Contact[] = [];
+  for (const item of Array.isArray(input) ? input : []) {
+    if (!item || typeof item.name !== "string" || item.name.length > 150 || typeof item.phone !== "string" ||
+      item.phone.length > 60 || !/\d/.test(item.phone) || !match(item)) continue;
+    if (results.length === CONTACT_LIMIT) return { contacts: results, more: true };
+    const { name, phone, updatedAt } = item;
+    results.push({ name, phone, updatedAt: typeof updatedAt === "number" || typeof updatedAt === "string" && updatedAt.length <= 40 ? updatedAt : undefined });
+  }
+  return { contacts: results, more: false };
+}
 
 function offline(detail: string) {
   return json({
@@ -79,17 +115,22 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
   const products = route === "products";
   const collection = route === "collection";
   const checkoutSettings = route === "settings" && req.method === "GET";
+  const navigation = route === "navigation" && req.method === "GET";
+  const contacts = route === "contacts" && req.method === "GET";
   const cafe = /^collection\/[a-z0-9-]{1,40}$/.test(route);
   const product = /^products\/[a-z0-9][a-z0-9-]{0,99}$/.test(route);
   const upload = route === "product-photos" && req.method === "POST";
   const photo = /^product-photos\/([a-f0-9]{64})$/.exec(route)?.[1];
-  if (editor || products || product || upload || photo || collection || cafe || checkoutSettings) {
+  if (editor || products || product || upload || photo || collection || cafe || checkoutSettings || navigation || contacts) {
     const url = new URL(req.url);
     if (env.ADMIN_HOST && url.hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Consumer admin page not found.");
     if (req.method !== "GET" && req.method !== "HEAD" && req.headers.get("origin") !== url.origin) {
       throw new ApiError(403, "bad_origin", "Open the consumer dashboard on the admin site to make changes.");
     }
   }
+  if (navigation) return json({ customerDirectory: await hasCustomerDirectory(env) });
+  const contactMatch = contacts ? contactSearch(req) : null;
+  if (contacts && !contactMatch) return json({ contacts: [], more: false });
   if (photo && (req.method === "GET" || req.method === "HEAD")) return retailProductPhoto(env, photo, true, req.method);
   if (editor) {
     if ((req.method === "GET" || req.method === "HEAD") && (route === "editor/canvas" || route.startsWith("editor/assets/"))) {
@@ -98,7 +139,7 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
     return handleConsumerEditorAdmin(req, env, route.slice("editor".length) || "/");
   }
   const queue = route === "orders";
-  const reading = (route === "" || queue || route === "support" || products || collection || checkoutSettings) && req.method === "GET";
+  const reading = (route === "" || queue || route === "support" || products || collection || checkoutSettings || contacts) && req.method === "GET";
   const order = /^orders\/(SC-[A-F0-9]{8})$/.exec(route);
   const editingProduct = products && req.method === "POST" || product && (req.method === "PATCH" || req.method === "DELETE");
   const updatingSettings = route === "settings" && req.method === "PUT";
@@ -139,7 +180,7 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
 
   const query = queue ? queueSearch(req) : route === "support" ? supportSearch(req) : "";
   // The existing retail overview owns the checkout setting. Return only its availability to Admin Settings.
-  const destination = CONTROL_PATH + (route && !checkoutSettings ? "/" + route : "") + query;
+  const destination = CONTROL_PATH + (route && !checkoutSettings && !contacts ? "/" + route : "") + query;
   try {
     const response = await retailServiceRequest(env, destination, {
       method: req.method, body,
@@ -147,13 +188,20 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
     if (response.ok || [400, 404, 409, 413, 415, 422].includes(response.status)) {
       const bytes = await readBytes(response, MAX_OVERVIEW_BYTES, "The preview response was too large.");
       const result = JSON.parse(new TextDecoder().decode(bytes));
+      if (contacts) {
+        if (response.ok && result.connected === true && contactMatch) return json(contactMatches(result.customers, contactMatch));
+        throw new Error("The preview did not return recent contacts.");
+      }
       if (response.ok && checkoutSettings) {
         if (result.connected !== true || typeof result.settings?.acceptOrders !== "boolean") {
           return json({ connected: false });
         }
         return json({ connected: true, settings: { acceptOrders: result.settings.acceptOrders } });
       }
-      if (response.ok && route === "") result.previewUrl = BRANDED_RETAIL_ORIGIN + "/";
+      if (response.ok && route === "") {
+        result.previewUrl = BRANDED_RETAIL_ORIGIN + "/";
+        result.customerDirectory = await hasCustomerDirectory(env);
+      }
       if (response.ok && route === "support") result.supportGateway = 1;
       return json(result, response.status);
     }
