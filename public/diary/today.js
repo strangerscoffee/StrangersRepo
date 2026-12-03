@@ -369,7 +369,7 @@ function goDay(date){S.date=date;show("day");renderDay();renderHead()}
    Checklists (the owner's request, 3 Dec 2026): kind "checklist", text = the title, items = {<id>: {t, n, done}}
    (done null or {by, at}; a removed item is null). Each item is ticked, edited or removed on its own (a merge of just
    that item, so two devices never overwrite each other), progress carries over day to day, and the checklist can be
-   cleared once every item is ticked. */
+   cleared by anyone, ticked or not. */
 const HAND_SHOWN=3,HAND_ITEMS=40;
 const byName=by=>{const n=nameOf(by);return n==="you"?"You":n};
 let handMore=false,handMoreKey="",handKind="note",handEdit=null;
@@ -398,7 +398,7 @@ function renderHandover(R,ids){
       el("span",{class:"t"},el("span",{class:"hand-text",text:n.text}),
         el("span",{class:"s",text:`${byName(n.by)} · ${when(n.at)}`})),
       live?el("button",{class:"btn ghost sm",type:"button","aria-label":"Clear note: "+n.text,onclick:()=>clearHandover(n)},svgi(ICON.check),"Clear"):null);
-    const items=checkItems(n),done=items.filter(it=>it.done).length,all=items.length&&done===items.length,canClear=all||S.role!=="staff",editing=live&&handEdit===n.id;
+    const items=checkItems(n),done=items.filter(it=>it.done).length,all=items.length&&done===items.length,editing=live&&handEdit===n.id;
     const itemRow=it=>{
       if(editing)return el("li",{class:"hand-item editing"},
         el("input",{type:"text",value:it.t,maxlength:120,"aria-label":"Item",onchange:e=>editItem(n,it,e.target.value),
@@ -420,8 +420,8 @@ function renderHandover(R,ids){
         el("input",{type:"text",maxlength:120,autocomplete:"off","aria-label":"New item for "+n.text,placeholder:"Add an item"}),
         el("button",{class:"btn ghost sm",type:"submit"},"Add item")):null,
       live?el("div",{class:"hand-foot"},
-        el("button",{class:"btn ghost sm",type:"button",disabled:!canClear,"aria-label":"Clear checklist: "+n.text,onclick:()=>clearHandover(n)},svgi(ICON.check),"Clear checklist"),
-        all?null:el("span",{class:"s",text:canClear?"Not every item is ticked yet":"Tick every item to clear it"})):null);
+        el("button",{class:"btn ghost sm",type:"button","aria-label":"Clear checklist: "+n.text,onclick:()=>clearHandover(n)},svgi(ICON.check),"Clear checklist"),
+        all?null:el("span",{class:"s",text:"Not every item is ticked yet"})):null);
   });
   if(!typing){
     const hidden=handMore?0:Math.max(0,rows.length-HAND_SHOWN);

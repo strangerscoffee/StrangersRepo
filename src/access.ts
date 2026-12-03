@@ -92,7 +92,7 @@ export function requireOwnSignature(u: User, collection: string, data: unknown, 
     if (d.cleared != null && canon(d.cleared) !== canon(current?.cleared) && !(typeof d.cleared === "object" && d.cleared.by === recordId(u))) throw bad();
     if (d.text !== undefined && current?.text !== undefined && d.text !== current.text && current.by !== recordId(u))
       throw new ApiError(403, "permission_denied", "Only the person who left a note can change it. Clear it and add a new one instead.");
-    // Checklists: an item is ticked in the person's own name, and staff clear a checklist only once every item is ticked.
+    // Checklists: an item is ticked in the person's own name. Anyone can clear one, ticked or not (the owner's decision, 3 Dec 2026).
     if (d.kind !== undefined && current?.kind !== undefined && d.kind !== current.kind) throw new ApiError(403, "permission_denied", "A note can't change kind.");
     if (d.items && typeof d.items === "object") {
       const cur = (current?.items && typeof current.items === "object" ? current.items : {}) as Record<string, any>;
@@ -100,10 +100,6 @@ export function requireOwnSignature(u: User, collection: string, data: unknown, 
         const done = it && typeof it === "object" ? it.done : undefined;
         if (done != null && canon(done) !== canon(cur[k]?.done) && !(typeof done === "object" && done.by === recordId(u))) throw bad();
       }
-    }
-    if (current?.kind === "checklist" && d.cleared != null && current.cleared == null) {
-      const items = Object.values((current.items && typeof current.items === "object" ? current.items : {}) as Record<string, any>).filter((it) => it && typeof it.t === "string");
-      if (items.some((it) => !it.done)) throw new ApiError(403, "permission_denied", "Tick every item before clearing the checklist.");
     }
   }
   if (collection.split("/").pop() === "reviews") {
