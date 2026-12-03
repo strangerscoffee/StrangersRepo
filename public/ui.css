@@ -200,10 +200,31 @@ html{scroll-padding-top:calc(env(safe-area-inset-top,0px) + 72px);scroll-padding
 .hand-note .btn svg.i{width:15px;height:15px;stroke-width:2.6;margin-right:4px;vertical-align:-3px}
 .hand-empty{padding:8px 0}
 .hand-more{padding:6px 0 0}
-.hand-add{display:flex;gap:8px;margin:10px 16px 14px}
-.hand-add[hidden]{display:none}
-.hand-add input{flex:1;min-width:0;min-height:44px;box-sizing:border-box}
-.hand-add .btn{flex:none;min-height:44px}
+.hand-add{display:grid;gap:8px;margin:10px 16px 14px}
+.hand-add[hidden],.hand-add textarea[hidden]{display:none}
+.hand-kind{justify-self:start}
+.hand-kind button{min-height:36px}
+.hand-row{display:flex;gap:8px}
+.hand-row input{flex:1;min-width:0;min-height:44px;box-sizing:border-box}
+.hand-row .btn{flex:none;min-height:44px}
+.hand-add textarea{width:100%;box-sizing:border-box;min-height:96px;font:inherit;resize:vertical}
+/* Checklist notes: their own card inside the section, with a progress bar and ticks. */
+.hand-check{display:grid;gap:8px;padding:12px;margin:6px 0;border:1px solid var(--line);border-radius:14px;background:var(--sunk)}
+.hand-head{display:flex;align-items:flex-start;gap:10px}
+.hand-head .t{flex:1;min-width:0;display:grid;gap:2px}
+.hand-prog{display:grid;gap:4px}
+.hand-check .progress{background:var(--line)}
+.hand-items{list-style:none;margin:0;padding:0;display:grid;gap:2px}
+.hand-item label{display:flex;align-items:center;gap:12px;min-height:44px;padding:2px 0;cursor:pointer}
+.hand-item input.rc{appearance:none;-webkit-appearance:none;width:26px;height:26px;margin:0;border-radius:50%;flex:none;display:grid;place-items:center;cursor:pointer;border:2px solid var(--line);background:transparent}
+.hand-item input.rc:checked{background:var(--ok);border-color:var(--ok)}
+.hand-item input.rc:checked::after{content:"";width:6px;height:11px;border:solid #fff;border-width:0 2.6px 2.6px 0;transform:translateY(-1px) rotate(45deg)}
+.hand-item.done span{text-decoration:line-through;color:var(--muted)}
+.hand-item.editing{display:flex;gap:8px;align-items:center}
+.hand-item.editing input{flex:1;min-width:0;min-height:40px;box-sizing:border-box}
+.hand-newitem .btn{min-height:40px}
+.hand-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.hand-foot .btn[disabled]{opacity:.5}
 .secfoot{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 16px 14px;border-top:1px solid var(--line)}
 .secfoot .btn svg.i{width:16px;height:16px;stroke-width:2.6;margin-right:4px;vertical-align:-3px}
 .badge{width:30px;height:30px;border-radius:50%;display:grid;place-items:center;flex:none;border:1.8px solid color-mix(in srgb,var(--muted) 55%,transparent);color:var(--muted);box-sizing:border-box}

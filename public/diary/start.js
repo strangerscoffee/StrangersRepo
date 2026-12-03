@@ -382,6 +382,7 @@ $("#todayBtn").addEventListener("click",()=>chooseDiaryDate("day",today()));
 $("#dayPrev").addEventListener("click",()=>chooseDiaryDate("day",addDays(S.date,-1)));
 $("#dayNext").addEventListener("click",()=>{if(S.date<today())chooseDiaryDate("day",addDays(S.date,1))});
 $("#handForm").addEventListener("submit",e=>{e.preventDefault();addHandover()});
+for(const b of document.querySelectorAll("[data-hand-kind]"))b.addEventListener("click",()=>{setHandKind(b.dataset.handKind);$("#handText").focus()});
 $("#saveProb").addEventListener("click",async()=>{if(await patchDay(S.date,{problems:{text:$("#problems").value.trim(),...stamp()}}))toast("Note saved")});
 $("#wkPrev").addEventListener("click",()=>chooseDiaryDate("week",addDays(S.week,-7)));
 $("#wkNext").addEventListener("click",()=>{if(S.week<monday(today()))chooseDiaryDate("week",addDays(S.week,7))});
