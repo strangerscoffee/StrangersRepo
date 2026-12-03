@@ -737,8 +737,9 @@ test("dragging away the only opener shows the gap before drop and waits for the 
 
 test("the mobile move sheet checks the chosen week's overtime, can retry, and ignores an old destination", async () => {
   const mon = "2037-01-05", next = addDays(mon, 7), later = addDays(mon, 14);
-  await call("PUT", "/api/rota/people/" + ALEX_ID, { contractMax: 5 });
-  const base = { site: "office", start: "08:00", end: "12:00", breakMins: 30, userId: ALEX_ID };
+  const { user } = await call("POST", "/api/admin/users", { name: "Taylor Reed", username: "move-review", role: "staff", password: "temp-pass-1" });
+  await call("PUT", "/api/rota/people/" + user.id, { contractMax: 5 });
+  const base = { site: "office", start: "08:00", end: "12:00", breakMins: 30, userId: user.id };
   const { shift } = await call("POST", "/api/rota/shifts", { ...base, day: mon });
   await call("POST", "/api/rota/shifts", { ...base, day: addDays(next, 1) });
   const { ctx, page, errors } = await pageFor({ width: 393, height: 852 });
