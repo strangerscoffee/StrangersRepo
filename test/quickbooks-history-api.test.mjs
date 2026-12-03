@@ -149,7 +149,7 @@ test('QuickBooks history denies unauthorized, foreign-origin and Sandbox request
   const buyer = (await f.ok('POST', '/api/wholesale/auth/change-password', { username: 'history.buyer', password: account.temporaryPassword, newPassword: 'history-buyer-password' }, null)).cookie;
   for (const cookie of [null, ...staffCookies, buyer]) {
     for (const [method, path, body] of [
-      ['GET', f.url()], ['POST', f.url('/start'), period], ['PUT', f.url('/customer-link'), {}],
+      ['GET', f.url()], ['GET', f.url('/progress')], ['POST', f.url('/start'), period], ['PUT', f.url('/customer-link'), {}],
       ['POST', f.url('/automation'), { enabled:true }], ['POST', f.url('/next'), {}], ['POST', f.url('/publish'), {}], ['POST', f.url('/visibility'), {}], ['POST', f.url('/discard'), {}],
       ['GET', localHistory(customer.id)], ['GET', accounting],
     ]) {
@@ -163,6 +163,7 @@ test('QuickBooks history denies unauthorized, foreign-origin and Sandbox request
   assert.equal(status.connected, false);
   assert.deepEqual([status.insights, status.customers, status.active, status.draft], [false, false, null, null]);
   assert.ok([400, 409].includes((await f.call('POST', f.url('/start', 'sandbox'), period)).status));
+  assert.equal((await f.call('GET', f.url('/progress','sandbox'))).status,400);
   assert.ok([400, 409].includes((await f.call('POST', f.url('/start'), period)).status));
   assert.deepEqual(f.provider.state.calls, []);
 });
@@ -524,4 +525,85 @@ test('automatic history adopts the saved review, checks existing sales and compl
   const calls = f.provider.state.calls.length;
   await cron();
   assert.equal(providerQueries(f.provider,calls).filter(query=>query.includes('TxnDate >=')||query.includes('Active IN (true, false)')).length,0);
+});
+
+test('a changed directory retains 1,500 saved invoices and an interrupted publication retries atomically', {timeout:150000}, async t => {
+  const f=await fixture(t,{scheduled:true});
+  const business=await f.customer('Fixture Roasters',1,'accounts@fixture-roasters.example');
+  const company=await f.connect();
+  f.provider.state.customers[0].DisplayName='Fixture Roasters';
+  f.provider.state.customers[0].PrimaryEmailAddr={Address:'accounts@fixture-roasters.example'};
+  const invoices=Array.from({length:1500},(_,i)=>transaction('Invoice',String(2000+i),'1','INV-'+String(i).padStart(4,'0'),100,120));
+  f.provider.state.historyTransactions={production:{Invoice:invoices,SalesReceipt:[],CreditMemo:[],RefundReceipt:[]}};
+  const before=f.provider.state.calls.length;
+  const initial=await f.history();
+  let enabled;
+  await whileReading(f, () => {
+    enabled=f.history('POST','/automation',{enabled:true,from:period.from,realmId:realm,connectionVersion:company.version,ifVersion:initial.automation.version});
+    return enabled;
+  }, async () => {
+    await Promise.race([enabled,delay(3000).then(()=>{throw new Error('Enabling history waited for QuickBooks');})]);
+    const captured=f.server.sql('SELECT captured_at FROM qb_history_directory')[0].captured_at;
+    f.provider.state.customers[0].MetaData={CreateTime:timestamp,LastUpdatedTime:new Date(captured+1).toISOString()};
+  });
+  const cron=async()=>{
+    const response=await fetch(f.server.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'));
+    assert.equal(response.status,200,await response.text());
+  };
+  const progress=()=>f.history('GET','/progress');
+  let state;
+  for(let i=0;i<35;i++){
+    await cron();
+    state=await progress();
+    if(state.automation.error)break;
+    await delay(100);
+  }
+  assert.equal(state.draft.checked,1500);
+  assert.equal(state.draft.phase,'directory');
+  assert.equal(state.draft.savedInStage,100);
+  assert.equal(state.draft.stageTotal,101);
+  assert.ok(state.automation.lastAttempt && state.automation.lastProgress);
+  assert.equal(state.automation.summary,null);
+  assert.equal(Object.hasOwn(state.draft,'review'),false);
+  assert.match(state.automation.error,/customer directory/);
+  const oldId=state.draft.id, since=f.provider.state.calls.length;
+  await progress();
+  await cron();
+  assert.deepEqual(providerQueries(f.provider,since).filter(q=>q.includes('MetaData.CreateTime <=')),[], 'status and a tick before retry do not read from QuickBooks');
+  async function retryUntil(predicate) {
+    f.server.sql('UPDATE qb_history_automation SET next_at=0');
+    for(let n=0;n<18;n++){
+      await cron();
+      state=await progress();
+      if(predicate(state))return;
+      await delay(100);
+    }
+    assert.fail('The expected recovery checkpoint was not reached');
+  }
+  await retryUntil(s=>s.draft && s.draft.id!==oldId);
+  assert.equal(state.draft.checked,1500);
+  assert.equal(state.draft.savedInStage,0);
+  assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_docs')[0].n,1500);
+  assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_identities')[0].n,0);
+  assert.equal(state.active,null);
+  // A local failure saving the next schedule must also roll back publication.
+  f.server.sql("CREATE TRIGGER interrupt_history_commit BEFORE UPDATE OF last_success ON qb_history_automation WHEN NEW.last_success>0 BEGIN SELECT RAISE(ABORT,'test commit interruption'); END");
+  await retryUntil(s=>s.draft?.state==='ready' && /could not finish/.test(s.automation.error));
+  assert.equal(state.active,null);
+  assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_runs WHERE state='published'")[0].n,0);
+  f.server.sql('DROP TRIGGER interrupt_history_commit');
+  await retryUntil(s=>s.active && !s.draft);
+  assert.ok(state.automation.lastSuccess && state.automation.nextAt>state.automation.lastSuccess);
+  const full=await f.history();
+  assert.equal(full.automation.summary.checked,1500);
+  assert.equal(full.automation.summary.matched,1500);
+  assert.deepEqual([full.insights,full.customers],[false,false]);
+  assert.equal((await f.ok('GET',f.url('/matches')+'&id='+state.active.id+'&q=INV-0001')).data.matches[0].localId,business.id);
+  assert.deepEqual(providerQueries(f.provider,since).filter(q=>q.startsWith('SELECT * FROM Invoice WHERE TxnDate >=')),[], 'directory recovery does not download invoices again');
+  const late=Date.now()-20*60_000;
+  f.server.sql(`UPDATE qb_history_automation SET last_attempt=${late},last_progress=${late},next_at=${late}`);
+  assert.equal((await progress()).automation.overdue,true);
+  f.server.sql(`UPDATE qb_history_automation SET next_at=${Date.now()+600_000}`);
+  assert.equal((await progress()).automation.overdue,false,'a future provider retry is not overdue');
+  assertReadOnly(f.provider,before);
 });

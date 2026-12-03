@@ -255,6 +255,7 @@ Management routes below are under `/api/admin/wholesale/quickbooks` and require 
 | `POST /approve-live` | `{ifVersion,connectionVersion,fingerprint,reviewed:true,attestations:{company:true,vat:true,rounding:true,payments:true,fees:true}}`. Requires successful Sandbox evidence and complete Production setup; approval does not activate Live. |
 | `PUT /mode` | `{ifVersion,environment,reviewed:true}` chooses new-export environment. Live requires valid approval; active sends block switching. |
 | `GET /history?environment=production` | Returns the Live company's current preview, published history, visibility choices and automatic check status. |
+| `GET /history/progress?environment=production` | Reads the saved stage, page counts, last attempt, last progress and retry schedule. Skips transaction reconciliation and makes no QuickBooks requests. Admin only. |
 | `POST /history/automation?environment=production` | Admin supplies `enabled`, `ifVersion`, `connectionVersion`, `realmId` and the start date `from` when enabling. The scheduler checks and publishes verified history in the background. |
 | `POST /refresh-payments` | `{}` coalesces an environment/company reconciliation request; returns 202. |
 

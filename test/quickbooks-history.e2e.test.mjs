@@ -108,6 +108,7 @@ test("Live history preview stays recoverable and publishing never enables either
       try {
         const { state, requests } = await fixture(context);
         const page = await context.newPage(), errors = [];
+        await page.clock.install();
         page.on("pageerror", error => errors.push(error.message));
         await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
         await page.goto(admin + "/#settings/quickbooks");
@@ -195,8 +196,29 @@ test("Live history preview stays recoverable and publishing never enables either
         assert.equal(await dialog.getByRole("heading",{name:"Customer ownership"}).count(),0);
         await dialog.getByText("Also found in uploaded reports",{exact:true}).waitFor();
         assert.equal(await customers.getAttribute("aria-checked"),"false");
+        const beforePolling=requests.length;
+        state.draft={id:"daily-check",state:"reading",phase:"directory",stage:"Customer directory",checked:1500,
+          savedInStage:100,stageTotal:420,createdAt:Date.now()};
+        state.automation.lastProgress=Date.now();
+        await page.clock.fastForward(31_000);
+        await dialog.getByText("Reading the customer directory · 100 of 420 customers").waitFor();
+        await dialog.getByText(/1,500 documents saved/).waitFor();
+        assert.equal(await dialog.getByRole("progressbar").getAttribute("value"),"100");
+        assert.equal(await dialog.getByRole("progressbar").getAttribute("max"),"420");
+        assert.equal(await automatic.evaluate(el=>el===document.activeElement),true);
+        assert.ok(requests.slice(beforePolling).every(r=>r.method==="GET"));
+        state.active={...state.active,id:"automatically-published"};
+        state.draft=null;
+        state.version++;
+        await page.clock.fastForward(31_000);
+        await dialog.getByText("Last completed", {exact:false}).waitFor();
+        assert.equal(await automatic.evaluate(el=>el===document.activeElement),true);
         await fit(page);
         await page.keyboard.press("Escape");
+        await dialog.waitFor({state:"hidden"});
+        const closedCount=requests.filter(r=>r.path==="/progress").length;
+        await page.clock.fastForward(31_000);
+        assert.equal(requests.filter(r=>r.path==="/progress").length,closedCount);
         await page.getByRole("button",{name:"Live customer history"}).click();
         await dialog.getByText("Refresh status",{exact:true}).click();
         await dialog.getByText("Last completed", {exact:false}).waitFor();

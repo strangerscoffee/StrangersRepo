@@ -19,25 +19,51 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
   const countLabel = (number, singular, plural) => `${formatCount(number)} ${number === 1 ? singular : plural}`;
   const matchesButton = source => html`<button type="button" class="btn soft" data-sheet="qh-matches" data-source="${source}">Check matched transactions</button>`;
 
+  function progressCopy({ automation: sync, draft, connected }) {
+    const detail = [];
+    let heading = "First check queued";
+    if (!connected) return { heading: "Live QuickBooks connection needed", detail: "Open the Live connection to check its authorisation.", tone:"waiting" };
+    if (sync.error) heading = sync.error;
+    else if (draft?.phase === "directory") {
+      const read = formatCount(draft.savedInStage);
+      heading = draft.stageTotal == null ? `Reading the customer directory · ${read} read`
+        : `Reading the customer directory · ${read} of ${formatCount(draft.stageTotal)} customers`;
+    } else if (draft?.phase === "verify") heading = "Checking customer matches";
+    else if (draft?.state === "ready") heading = "Verifying totals before publication";
+    else if (draft) heading = `Reading ${draft.stage.toLowerCase()}` +
+      (draft.stageTotal == null ? "" : ` · ${formatCount(draft.savedInStage)} of ${formatCount(draft.stageTotal)}`);
+    else if (sync.lastSuccess) heading = `Last completed ${stamp(sync.lastSuccess)}`;
+    if (draft) detail.push(countLabel(draft.checked, "document saved", "documents saved") + ".");
+    if (sync.lastProgress && (draft || sync.error)) detail.push(`Last progress ${stamp(sync.lastProgress)}.`);
+    if (sync.error && sync.nextAt) detail.push(`Automatic retry due ${stamp(sync.nextAt)}.`);
+    else if (!draft && sync.lastSuccess && sync.nextAt) detail.push(`Next daily check due ${stamp(sync.nextAt)}.`);
+    if (sync.overdue) detail.push("The scheduled check is overdue.");
+    const measurable = !sync.error && ["directory","documents"].includes(draft?.phase) && draft.stageTotal > 0;
+    return { heading, detail: detail.join(" "), tone:sync.error || sync.overdue ? "waiting" : !draft && sync.lastSuccess ? "complete" : "checking",
+      total:measurable ? draft.stageTotal : 0, read:measurable ? draft.savedInStage : 0 };
+  }
+
   function automaticHistory(state) {
     const sync = state.automation;
     if (!sync) return "";
     const summary = sync.summary;
+    const progress = sync.enabled ? progressCopy(state) : null;
     return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbAutoTitle">
       <div class="wi-auto-row qb-history-switch">
         <h3 id="qbAutoTitle">Automatic history</h3>
-        <p class="hint" id="qbAutoHint">Match businesses by their QuickBooks identity, business name or verified email. Check for existing sales and publish eligible history daily.</p>
+        <p class="hint" id="qbAutoHint">Match wholesale accounts, check for duplicate sales and publish verified history daily.</p>
         <button class="wi-switch" role="switch" type="button" data-sheet="qh-automatic" aria-labelledby="qbAutoTitle" aria-describedby="qbAutoHint"
           aria-checked="${String(sync.enabled)}" ${!state.connected && !sync.enabled ? raw("disabled") : ""}>
           <span class="wi-switch-track" aria-hidden="true"><span class="wi-switch-thumb"></span></span><span class="wi-switch-label" aria-hidden="true">${sync.enabled ? "On" : "Off"}</span>
         </button>
       </div>
-      ${sync.enabled ? html`<p class="qb-history-period" role="status">${sync.error || (state.draft
-        ? `Checking history · ${formatCount(state.draft.checked)} documents read`
-        : sync.lastSuccess ? `Last completed ${stamp(sync.lastSuccess)}` : "First check queued")}</p>
-        <p class="hint">From ${formatDay(sync.from)} through today. ${sync.error && sync.nextAt && state.connected
-          ? `Next automatic attempt after ${stamp(sync.nextAt)}.` : "Checks continue when you close Settings."}</p>
-        ${summary ? html`<dl class="qb-history-counts">${[["Matched",summary.matched],["Already recorded",summary.duplicate],
+      ${sync.enabled ? html`<div class="qb-history-live" data-qh-tone="${progress.tone}">
+          <p class="qb-history-period" id="qbHistoryPhase" role="status" data-qh-phase>${progress.heading}</p>
+          <progress data-qh-meter aria-labelledby="qbHistoryPhase" max="${progress.total || 1}" value="${progress.read || 0}" ${progress.total ? "" : raw("hidden")}></progress>
+          <p class="hint" data-qh-detail ${progress.detail ? "" : raw("hidden")}>${progress.detail}</p>
+        </div>
+        <p class="hint">From ${formatDay(sync.from)} through today. Checks continue when you close Settings.</p>
+        ${summary ? html`<dl class="qb-history-counts qb-history-automatic-counts">${[["Matched",summary.matched],["Already recorded",summary.duplicate],
           ["Withheld",summary.withheld],["Also found in uploaded reports",summary.uploaded]].map(([name,value])=>html`<div><dt>${name}</dt><dd>${formatCount(value)}</dd></div>`)}</dl>
           ${summary.withheld ? html`<p class="hint">Uncertain records stay private and are checked again automatically.</p>` : ""}` : ""}
         ${action("Refresh status","qh-refresh")}` : ""}
@@ -51,7 +77,7 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
     ];
     return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryVisibility">
       <div class="wi-section-heading"><h3 id="qbHistoryVisibility">Visibility</h3><span class="pill ${state.active ? "ok" : ""}">${state.active ? "Snapshot published" : "Nothing published"}</span></div>
-      ${state.active ? html`<p class="qb-history-period">${period(state.active)}</p><p class="hint">Published ${stamp(state.active.publishedAt)}. ${state.automation?.enabled ? 'Your visibility choices carry forward on this connection.' : 'These controls apply to this snapshot.'}</p>${matchesButton("active")}` : html`<p class="hint">A completed history snapshot unlocks these two controls.</p>`}
+      ${state.active ? html`<p class="qb-history-period">${period(state.active)}</p><p class="hint">Published ${stamp(state.active.publishedAt)}. ${state.automation?.enabled ? 'Your visibility choices carry forward on this connection.' : 'These controls apply to this snapshot.'}</p>${matchesButton("active")}` : html`<p class="hint">When the first check finishes, choose where matched sales appear.</p>`}
       ${list.map(([key, label, description]) => html`<div class="wi-auto-row qb-history-switch">
         <h4 id="qbHistoryLabel-${key}">${label}</h4><p id="qbHistoryHint-${key}" class="hint">${description}</p>
         <button class="wi-switch" type="button" data-sheet="qh-visibility" data-setting="${key}" role="switch" aria-checked="${String(Boolean(state[key]))}"
@@ -146,8 +172,8 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
       <div class="wi-body"><p class="hint">Read historical sales from the connected Live company.${state.realmId ? html` <span class="qb-history-company-id">Live company #${state.realmId}</span>` : ""}</p>
       ${!state.connected ? html`<div class="wi-draft-banner"><strong>Live connection needed</strong><span>Connect the Live QuickBooks company to read or publish a preview.</span></div>` : ""}
       ${message ? html`<p class="qb-history-notice" role="status">${message}</p>` : ""}
-      ${automaticHistory(state)}
-      <div class="wi-settings-grid qb-history-main">${state.automation?.enabled ? "" : previewControls(state, range)}${visibility(state)}</div>
+      ${state.automation?.enabled ? "" : automaticHistory(state)}
+      <div class="wi-settings-grid qb-history-main">${state.automation?.enabled ? automaticHistory(state) : previewControls(state, range)}${visibility(state)}</div>
       ${state.automation?.enabled ? "" : reconciliation(state.draft, state.connected, reviewOpen)}
       ${state.connected && !state.automation?.enabled ? html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryLinks">
         <h3 id="qbHistoryLinks">Customer ownership</h3><p class="hint">Use an explicit link for a known trading name or unusual account. Automatic history checks other businesses for you.</p>
@@ -215,6 +241,50 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
     }, back);
     form.querySelector(".wi-body").scrollTop = scroll;
     form.querySelector(".wi-close")?.setAttribute("aria-label", "Close history review");
+    if (state.automation?.enabled) {
+      const available = () => form.isConnected && !form.dataset.wiBusy && !document.hidden;
+      const phase = form.querySelector("[data-qh-phase]"), detail = form.querySelector("[data-qh-detail]");
+      const setText = (node, value) => { if (node.textContent !== value) node.textContent = value; };
+      async function poll() {
+        try {
+          if (!available()) return;
+          const next = await history("GET", "/progress");
+          if (!available()) return;
+          if (next.active?.id !== state.active?.id || next.version !== state.version ||
+              next.automation.version !== state.automation.version || next.automation.enabled !== state.automation.enabled ||
+              next.connected !== state.connected || next.connectionVersion !== state.connectionVersion) {
+            const complete = await history("GET");
+            if (!available()) return;
+            const focused = document.activeElement, position = form.querySelector(".wi-body").scrollTop;
+            const nextForm = render(complete, back, { range, scroll:position });
+            if (form.contains(focused) && focused.dataset.sheet) {
+              Array.from(nextForm.querySelectorAll("[data-sheet]")).find(button => !button.disabled &&
+                button.dataset.sheet === focused.dataset.sheet && button.dataset.setting === focused.dataset.setting &&
+                button.dataset.source === focused.dataset.source && button.classList.contains("wi-close") === focused.classList.contains("wi-close"))
+                ?.focus({ preventScroll:true });
+            }
+            return;
+          }
+          const copy = progressCopy(next);
+          setText(phase, copy.heading);
+          setText(detail, copy.detail);
+          detail.hidden = !copy.detail;
+          phase.parentElement.dataset.qhTone = copy.tone;
+          const meter = form.querySelector("[data-qh-meter]");
+          meter.hidden = !copy.total;
+          meter.max = copy.total || 1;
+          meter.value = copy.read || 0;
+        } catch {
+          if (available()) {
+            setText(detail, "Live status could not be refreshed. This page will try again automatically.");
+            detail.hidden = false;
+          }
+        } finally {
+          if (form.isConnected) setTimeout(poll, 30_000);
+        }
+      }
+      setTimeout(poll, 30_000);
+    }
 
     async function continueReading() {
       if (!state.connected || state.draft?.state !== "reading") return;

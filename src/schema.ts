@@ -889,6 +889,17 @@ const MIGRATIONS: Migration[] = [
     const { SMART_HISTORY_SCHEMA } = await import("./quickbooks/historySmartSchema");
     await env.DB.batch(SMART_HISTORY_SCHEMA.map(sql => env.DB.prepare(sql)));
   } },
+  { id: 82, name: "QuickBooks history progress and retry checkpoints", run: async env => {
+    const existing = await columns(env, "qb_history_automation");
+    for (const [name, definition] of [
+      ["last_attempt", "INTEGER NOT NULL DEFAULT 0"], ["last_progress", "INTEGER NOT NULL DEFAULT 0"],
+      ["failure_kind", "TEXT NOT NULL DEFAULT ''"],
+    ]) {
+      if (existing.has(name)) continue;
+      try { await env.DB.prepare(`ALTER TABLE qb_history_automation ADD COLUMN ${name} ${definition}`).run(); }
+      catch (error) { if (!(await columns(env, "qb_history_automation")).has(name)) throw error; }
+    }
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

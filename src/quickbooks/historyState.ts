@@ -1,5 +1,6 @@
 import { type Env, ApiError } from '../http';
-import { connection } from './connection';
+import type { Connection } from './connection';
+import { HISTORY_TYPES } from './historyProvider';
 import { HISTORY_SCOPE_VALID, HISTORY_ROUTING_CTE } from './historyRouting';
 
 export type HistorySurface = 'insights' | 'customers';
@@ -67,14 +68,18 @@ export async function matchedPage(env:Env,id:string,offset:number,query:string) 
 }
 
 const stages=['Invoices','Sales receipts','Credit notes','Refund receipts','Final checks'];
-async function describe(env:Env, run:HistoryRun) {
+type HistoryDraft = HistoryRun & {directory_cursor:number|null;directory_expected:number|null;directory_complete:number|null};
+async function describe(env:Env, run:HistoryDraft, progressOnly:boolean) {
+  const readingCustomers=run.state==='reading' && run.stage===4 && run.directory_complete===0;
+  const phase=run.state==='ready' ? 'publish' : readingCustomers ? 'directory' : run.stage===4 ? 'verify' : 'documents';
+  const savedInStage=readingCustomers ? (run.directory_cursor??1)-1 : run.cursor-1;
   const base={id:run.id,from:run.from_day,to:run.to_day,state:run.state,createdAt:run.created_at,
-    publishedAt:run.published_at||null,stage:run.state==='reading'?stages[run.stage]:'Reviewed',checked:run.checked};
+    publishedAt:run.published_at||null,stage:readingCustomers?`Customer directory · ${savedInStage} customers read`:
+      run.state==='reading'?stages[run.stage]:'Reviewed',checked:run.checked,phase,savedInStage,
+    stageTotal:readingCustomers?run.directory_expected:JSON.parse(run.counts)[HISTORY_TYPES[run.stage]]??null};
+  if(progressOnly)return base;
   const emptyCounts={matched:0,unmatched:0,conflict:0,duplicate:0,unsupported:0};
   if(run.state==='reading') {
-    const directory=run.stage===4 ? await env.DB.prepare('SELECT cursor,complete FROM qb_history_directory WHERE run_id=?')
-      .bind(run.id).first<{cursor:number;complete:number}>() : null;
-    if(directory && !directory.complete)base.stage=`Customer directory · ${directory.cursor-1} customers read`;
     return {...base,counts:emptyCounts,matchedAccounts:0,unmatchedAccounts:0,firstDay:null,lastDay:null,
       netPence:0,headerPence:0,linePence:0,unreconciled:0,review:[],reviewTotal:0};
   }
@@ -102,10 +107,21 @@ async function describe(env:Env, run:HistoryRun) {
     reviewTotal:counts.unmatched+counts.conflict+counts.duplicate+counts.unsupported};
 }
 
-export async function historyState(env:Env) {
-  const [company,answers]=await Promise.all([connection(env,'production'),env.DB.batch<Record<string, unknown>>([
+export async function historyState(env:Env,progressOnly=false) {
+  try { return await readHistoryState(env,progressOnly); }
+  catch(error) {
+    // A scheduled batch can replace the draft between the settings and reconciliation reads.
+    if(!(error instanceof ApiError) || error.code!=='quickbooks_history_changed')throw error;
+    return readHistoryState(env,progressOnly);
+  }
+}
+
+async function readHistoryState(env:Env,progressOnly:boolean) {
+  const answers=await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare('SELECT * FROM qb_history_settings WHERE id=1'),
-    env.DB.prepare(`SELECT r.* FROM qb_history_runs r WHERE r.state IN ('reading','ready') AND ${HISTORY_SCOPE_VALID}`),
+    env.DB.prepare(`SELECT r.*,q.cursor AS directory_cursor,q.expected AS directory_expected,q.complete AS directory_complete
+      FROM qb_history_runs r LEFT JOIN qb_history_directory q ON q.run_id=r.id
+      WHERE r.state IN ('reading','ready') AND ${HISTORY_SCOPE_VALID}`),
     env.DB.prepare(`SELECT r.* FROM qb_history_runs r JOIN qb_history_settings s ON s.active_run=r.id
        WHERE s.id=1 AND r.state='published' AND ${HISTORY_SCOPE_VALID}`),
     env.DB.prepare(`SELECT m.version FROM quickbooks_environment_mappings m JOIN quickbooks_connections c
@@ -113,24 +129,30 @@ export async function historyState(env:Env) {
     env.DB.prepare(`SELECT v.version FROM qb_history_link_versions v JOIN quickbooks_connections c
       ON c.realm_id=v.realm AND c.generation=v.generation WHERE c.environment='production' AND c.status='connected'`),
     env.DB.prepare('SELECT * FROM qb_history_automation WHERE id=1'),
-  ])]);
+    env.DB.prepare(`SELECT status,country,currency,realm_id,generation,version,company_name FROM quickbooks_connections
+      WHERE environment='production'`),
+  ]);
+  const company=answers[6].results[0] as Pick<Connection,'status'|'country'|'currency'|'realm_id'|'generation'|'version'|'company_name'>|undefined;
   const settings=answers[0].results[0] as unknown as HistorySettings;
-  const draft=answers[1].results[0] as unknown as HistoryRun|undefined;
+  const draft=answers[1].results[0] as unknown as HistoryDraft|undefined;
   const active=answers[2].results[0] as unknown as HistoryRun|undefined;
   const connected=company?.status==='connected'&&company.country==='GB'&&company.currency==='GBP';
   const config=answers[5].results[0];
-  const same=config.realm===company.realm_id && config.generation===company.generation;
+  const same=!!company && config.realm===company.realm_id && config.generation===company.generation;
   const enabled=same && !!config.enabled;
-  const summary=active && enabled ? await env.DB.prepare(HISTORY_ROUTING_CTE+` SELECT COUNT(*) AS checked,
+  const dueSince=Math.max(Number(config.next_at),Number(config.last_attempt),Number(config.last_progress),draft?.created_at||0);
+  const overdue=!!(enabled && connected && dueSince && Date.now()-dueSince >= 15*60_000);
+  const summary=!progressOnly && active && enabled ? await env.DB.prepare(HISTORY_ROUTING_CTE+` SELECT COUNT(*) AS checked,
     COUNT(*) FILTER (WHERE disposition='matched') AS matched,COUNT(*) FILTER (WHERE disposition='duplicate') AS duplicate,
     COUNT(*) FILTER (WHERE disposition NOT IN ('matched','duplicate')) AS withheld,
     COUNT(*) FILTER (WHERE disposition='matched' AND uploaded_report=1) AS uploaded FROM routed`).bind(active.id).first() : null;
   return {automation:{enabled,version:Number(config.version),from:same?config.from_day:null,
       nextAt:enabled?Number(config.next_at):null,lastSuccess:same?Number(config.last_success):null,
-      error:enabled?config.last_error:'',summary},
+      lastAttempt:enabled?Number(config.last_attempt):null,lastProgress:enabled?Number(config.last_progress):null,
+      overdue,error:enabled?config.last_error:'',summary},
     company:company?.company_name||'',realmId:connected?company.realm_id:'',connected,
     connectionVersion:company?.version||0,mappingVersion:Number(answers[3].results[0]?.version||0),linkVersion:Number(answers[4].results[0]?.version||0),version:settings.version,
     insights:!!active&&!!settings.insights,customers:!!active&&!!settings.customers,
     active:active?{id:active.id,from:active.from_day,to:active.to_day,createdAt:active.created_at,publishedAt:active.published_at}:null,
-    draft:draft?await describe(env,draft):null};
+    draft:draft?await describe(env,draft,progressOnly):null};
 }

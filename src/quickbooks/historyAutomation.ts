@@ -12,13 +12,12 @@ import { changedHistory, type HistoryRun } from './historyState';
 import { machineRequest } from './jobs';
 
 const minute = 60_000;
-const day = 24 * 60 * minute;
 const connected = `EXISTS(SELECT 1 FROM quickbooks_connections c WHERE c.environment='production'
   AND c.status='connected' AND c.country='GB' AND c.currency='GBP' AND c.realm_id=a.realm AND c.generation=a.generation)`;
 const ownsLease = `EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.id=1 AND a.enabled=1 AND a.lease=?1 AND ${connected})`;
-type Automation = {realm:string;generation:string;from_day:string;failures:number};
+type Automation = {realm:string;generation:string;from_day:string;failures:number;failure_kind:string};
 
-export async function setAutomation(req:Request,env:Env,body:Record<string,unknown>,user:User) {
+export async function setAutomation(env:Env,body:Record<string,unknown>,user:User) {
   if(typeof body.enabled!=='boolean')throw invalid('Choose whether to check history automatically.');
   const company=await connection(env,'production');
   if(body.connectionVersion!==company.version || ((body.enabled || body.realmId) && body.realmId!==company.realm_id))throw changedHistory();
@@ -36,7 +35,7 @@ export async function setAutomation(req:Request,env:Env,body:Record<string,unkno
     const from=historyDay(body.from);
     if(from>ukDay(Date.now()))throw invalid('Choose a start date on or before today.');
     const change=await env.DB.prepare(`UPDATE qb_history_automation SET enabled=1,realm=?1,generation=?2,from_day=?3,
-      next_at=0,lease='',lease_until=0,failures=0,last_error='',last_success=0,version=version+1
+      next_at=0,lease='',lease_until=0,failures=0,failure_kind='',last_error='',last_success=0,last_attempt=0,last_progress=0,version=version+1
       WHERE id=1 AND version=?4 AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production'
         AND status='connected' AND country='GB' AND currency='GBP' AND realm_id=?1 AND generation=?2 AND version=?5)
       AND NOT EXISTS(SELECT 1 FROM qb_history_runs r WHERE r.state IN ('reading','ready') AND ${HISTORY_SCOPE_VALID} AND r.from_day<>?3)`)
@@ -44,7 +43,6 @@ export async function setAutomation(req:Request,env:Env,body:Record<string,unkno
     if(!change.meta.changes)throw changedHistory();
   }
   await audit(env,'quickbooks_history_automation',user.name,body.enabled?'Enabled automatic Live customer history checks.':'Stopped automatic Live customer history checks.');
-  if(body.enabled)await runHistoryAutomation(env,req);
 }
 
 async function capture(env:Env,settings:Automation,lease:string) {
@@ -75,15 +73,16 @@ async function capture(env:Env,settings:Automation,lease:string) {
 
 export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
   const now=Date.now(),lease=crypto.randomUUID();
-  const settings=await env.DB.prepare(`UPDATE qb_history_automation AS a SET lease=?1,lease_until=?2
+  const settings=await env.DB.prepare(`UPDATE qb_history_automation AS a SET lease=?1,lease_until=?2,last_attempt=?3
     WHERE id=1 AND enabled=1 AND lease_until<=?3 AND ${connected}
       AND (next_at<=?3 OR (last_success>0 AND failures=0 AND NOT EXISTS (
         SELECT 1 FROM qb_history_settings s JOIN qb_history_runs r ON r.id=s.active_run
         WHERE s.id=1 AND r.state='published' AND ${HISTORY_SCOPE_VALID})))
-    RETURNING realm,generation,from_day,failures`)
+    RETURNING realm,generation,from_day,failures,failure_kind`)
     .bind(lease,now+4*minute,now).first<Automation>();
   if(!settings)return;
   let runId:string|undefined;
+  let advanced=false;
   try {
     const initial=await capture(env,settings,lease);
     if(!initial)throw changedHistory();
@@ -92,33 +91,49 @@ export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
     for(let step=0;step<3;step++) {
       if(run.state==='ready') {
         await publish(req,env,run,lease);
-        const done=Date.now();
-        await env.DB.prepare(`UPDATE qb_history_automation SET lease='',lease_until=0,next_at=?,last_success=?,failures=0,last_error=''
-          WHERE id=1 AND lease=?`).bind(run.to_day<ukDay(done)?done:done+day,done,lease).run();
         return;
       }
       await advance(req,env,run,true);
-      const latest:HistoryRun|null=await env.DB.prepare(`SELECT r.* FROM qb_history_runs r WHERE id=?2 AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}`)
-        .bind(lease,run.id).first<HistoryRun>();
+      const [,checkpoint]=await env.DB.batch([
+        env.DB.prepare(`UPDATE qb_history_automation SET last_progress=?,failures=0,failure_kind='',last_error=''
+          WHERE id=1 AND enabled=1 AND lease=?`).bind(Date.now(),lease),
+        env.DB.prepare(`SELECT r.* FROM qb_history_runs r WHERE id=?2 AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}`).bind(lease,run.id),
+      ]);
+      const latest=checkpoint.results[0] as unknown as HistoryRun|undefined;
       if(!latest)throw changedHistory();
+      advanced=true;
       run=latest;
     }
     await env.DB.prepare("UPDATE qb_history_automation SET lease='',lease_until=0,next_at=0,last_error='' WHERE id=1 AND lease=?").bind(lease).run();
   }catch(error){
-    const attempts=Math.min(8,settings.failures+1);
-    const changing=error instanceof ApiError && ['quickbooks_history_incomplete','quickbooks_history_source_changed','quickbooks_directory_changed'].includes(error.code);
+    const kind=error instanceof ApiError ? error.code : 'unavailable';
     const limited=error instanceof ProviderError && error.providerStatus===429;
+    const attempts=!advanced && settings.failure_kind===kind ? Math.min(8,settings.failures+1) : 1;
     const next=Math.max(limited?error.retryAt:0, Date.now()+Math.min(4*60*minute,5*minute*2**(attempts-1)));
     const message=limited?'QuickBooks limited this check. It will retry automatically.':
-      changing?'The source records changed or a page was incomplete. The checks will retry automatically.':
-      'The Live company could not be checked. The last completed history is retained.';
+      kind==='quickbooks_directory_changed'?'Rechecking the QuickBooks customer directory. Saved sales are retained.':
+      kind==='quickbooks_history_source_changed'?'Sales changed in QuickBooks. A fresh capture is scheduled.':
+      kind==='quickbooks_history_incomplete'?'QuickBooks returned an incomplete sales page. It will retry from the saved position.':
+      'QuickBooks history could not finish this check. It will retry automatically.';
     const updates=[];
-    if(changing && attempts>=2 && runId) {
+    if(kind==='quickbooks_directory_changed' && attempts>=2 && runId) {
+      // Rotate the draft ID to fence any late reader of the previous directory.
+      // The staged documents follow it by foreign key; only customer evidence is reread.
+      const replacement=crypto.randomUUID();
+      updates.push(env.DB.prepare(`UPDATE qb_history_runs AS r SET id=?3,state='reading',revision=revision+1
+        WHERE id=?2 AND stage=4 AND state IN ('reading','ready') AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}`)
+        .bind(lease,runId,replacement),
+        env.DB.prepare('DELETE FROM qb_history_directory WHERE run_id=?').bind(replacement),
+        env.DB.prepare(`INSERT INTO qb_history_directory(run_id,captured_at)
+          SELECT id,?2 FROM qb_history_runs WHERE id=?1`).bind(replacement,Date.now()));
+    }else if(kind==='quickbooks_history_source_changed' && runId) {
+      // An observed transaction change invalidates the document cutoff, even when
+      // its count is unchanged. An incomplete response alone proves no such change.
       updates.push(env.DB.prepare(`DELETE FROM qb_history_runs AS r WHERE r.id=?2 AND r.state IN ('reading','ready')
         AND EXISTS(SELECT 1 FROM qb_history_directory WHERE run_id=r.id) AND ${ownsLease}`).bind(lease,runId));
     }
-    updates.push(env.DB.prepare(`UPDATE qb_history_automation SET lease='',lease_until=0,next_at=?,failures=?,last_error=?
-      WHERE id=1 AND lease=?`).bind(next,attempts,message,lease));
+    updates.push(env.DB.prepare(`UPDATE qb_history_automation SET lease='',lease_until=0,next_at=?,failures=?,failure_kind=?,last_error=?
+      WHERE id=1 AND lease=?`).bind(next,attempts,kind,message,lease));
     await env.DB.batch(updates);
   }
 }
