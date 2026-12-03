@@ -4,13 +4,16 @@
   const filters = [['all', 'All invoices'], ['outstanding', 'Outstanding'], ['overdue', 'Overdue'], ['review', 'Balance unconfirmed']];
   const scheduleName = value => value === 'monthly' ? 'Monthly' : 'On dispatch';
   const reminderStatus = { accepted: 'Accepted for delivery', failed: 'Unsent', unknown: 'Delivery unconfirmed', sending: 'Sending' };
+  const historyKinds = { Invoice: 'Invoice', SalesReceipt: 'Sales receipt', CreditMemo: 'Credit note', RefundReceipt: 'Refund receipt' };
 
   function render(ui) {
     const { branch, customer, signal, accountRequest, editor, el, action, field, select, block, rows, row, note, badge, money, dayLabel, locationName } = ui;
     const stage = el('div', { class: 'ac-grid' });
     const status = el('p', { class: 'ac-status', role: 'status' }, 'Loading billing…');
     const host = el('div', { class: 'ac-ledger ac-form-stack' }, status, stage);
+    const history = el('div', { class: 'ac-quickbooks-history' });
     let data, filter = 'all', loadedFilter = 'all', sequence = 0;
+    let historyData, historyLoading = false;
     const active = () => !signal.aborted && host.isConnected;
     const route = (suffix = '', query = {}) => '/ledger' + suffix + '?' + new URLSearchParams({ branch, ...query });
     const request = (suffix = '', options, query) => accountRequest(route(suffix, query), options);
@@ -99,6 +102,65 @@
         group(payment, pdfLink('Invoice PDF', '/invoices/' + item.id + '/pdf'),
           item.canReviewReminder ? action('Payment reminders', () => openReminders(item)) : null),
         item.checkedAt ? 'QuickBooks checked ' + dayLabel(item.checkedAt) : '');
+    }
+
+    function drawHistory() {
+      const { from, to, capturedAt, reviewedAt, summary, documents, items, next } = historyData;
+      const total = summary.salesCount + summary.creditCount;
+      const summaryRows = total ? el('dl', { class: 'ac-metrics ac-qb-history-metrics' },
+        metric('Sales before VAT', currency(summary.salesNet)),
+        metric('Credits before VAT', currency(summary.creditsNet)),
+        metric('Recorded invoice balances', currency(summary.recordedBalance))) : null;
+      const coverage = summary.invoiceCount === 1 ? (summary.knownBalanceCount ? 'The invoice has a recorded balance.' : 'The invoice balance is unconfirmed.')
+        : summary.invoiceCount > 1 ? summary.knownBalanceCount + ' of ' + summary.invoiceCount + ' invoices have a recorded balance.' : '';
+      const detail = documents.length ? el('details', { class: 'ac-qb-history-documents', open: !!history.querySelector('details[open]') },
+        el('summary', {}, 'Imported documents · ' + (next ? documents.length + ' of ' + total : total)),
+        rows(...documents.map(item => {
+          const label = historyKinds[item.kind];
+          return row(item.number ? label + ' ' + item.number : label,
+            [dayLabel(item.day), Number.isFinite(item.gross) ? currency(item.gross) + ' incl. VAT' : 'Amount unconfirmed'].join(' · '),
+            item.kind === 'Invoice' && Number.isFinite(item.balance) ? badge(currency(item.balance) + ' recorded balance') : null);
+        })), next ? action('Load earlier documents', () => loadHistory(true)) : null) : null;
+      const mapped = items.length ? el('div', { class: 'ac-form-stack' },
+        el('strong', {}, 'Mapped coffee items'),
+        note('Counts sales documents with a mapped coffee item. Check the order history for fulfilment.'),
+        rows(...items.map(item => row(item.name, countLabel(item.documents, 'sales document'))))) : null;
+      history.replaceChildren(block('QuickBooks history', el('div', { class: 'ac-form-stack' },
+        note(dayLabel(from) + ' to ' + dayLabel(to) + ' · Whole account'), summaryRows,
+        total ? note('Balances as at ' + dayLabel(capturedAt) + '. ' + (coverage ? coverage + ' ' : '') + 'Snapshot reviewed ' +
+          dayLabel(reviewedAt) + '. The Billing ledger shows current balances.')
+          : note('No matched transactions for this business in the reviewed period.'),
+        detail, mapped)));
+      if (!history.isConnected) host.append(history);
+    }
+
+    async function loadHistory(add = false) {
+      if (branch !== 'all' || historyLoading || signal.aborted) return;
+      const before = add ? historyData?.next : null;
+      if (add && !before) return;
+      historyLoading = true;
+      const button = add ? history.querySelector('details button') : null;
+      if (button) button.disabled = true;
+      try {
+        const { history: snapshot } = await request('/history', undefined, before ? { before } : {});
+        if (!active()) return;
+        if (!snapshot) {
+          historyData = null;
+          history.remove();
+          return;
+        }
+        historyData = before ? { ...snapshot, documents: [...historyData.documents, ...snapshot.documents] } : snapshot;
+        drawHistory();
+        if (add) (history.querySelector('details button') || history.querySelector('summary'))?.focus({ preventScroll: true });
+      } catch {
+        if (!active()) return;
+        historyData = null;
+        history.replaceChildren(block('QuickBooks history', note('The reviewed snapshot could not load.'), action('Retry history', () => loadHistory())));
+        if (!history.isConnected) host.append(history);
+      } finally {
+        historyLoading = false;
+        if (button) button.disabled = false;
+      }
     }
 
     function editSchedule() {
@@ -255,7 +317,11 @@
       });
     }
 
-    queueMicrotask(() => { if (active()) void load(); });
+    queueMicrotask(() => {
+      if (!active()) return;
+      void load();
+      if (branch === 'all') void loadHistory();
+    });
     return host;
   }
 

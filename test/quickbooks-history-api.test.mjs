@@ -1,0 +1,403 @@
+import assert from 'node:assert/strict';
+import { setTimeout as delay } from 'node:timers/promises';
+import { test } from 'node:test';
+import { startServer, SETUP_CODE } from './harness.mjs';
+import { startQuickBooksProvider, quickBooksVars } from './quickbooks-provider.mjs';
+
+const wholesale = '/api/admin/wholesale';
+const quickbooks = wholesale + '/quickbooks';
+const crm = '/api/admin/crm';
+const realm = '1234567890';
+const period = { from: '2025-01-01', to: '2025-12-31' };
+const date = '2025-06-15';
+const timestamp = date + 'T12:00:00Z';
+const secret = 'PRIVATE FIXTURE MEMO AND EMAIL';
+const localHistory = id => `${crm}/customers/${encodeURIComponent('wholesale:' + id)}/account/ledger/history`;
+const accounting = `${wholesale}/insights/accounting?year=2025`;
+const quoted = value => "'" + String(value).replaceAll("'", "''") + "'";
+
+function transaction(kind, id, customerRef, number, net, gross, extra = {}) {
+  return {
+    Id: id, TxnDate: date, DocNumber: number,
+    CustomerRef: { value: customerRef, name: 'North Roast Market' },
+    CurrencyRef: { value: 'GBP' }, GlobalTaxCalculation: 'TaxExcluded',
+    TotalAmt: gross / 100, TxnTaxDetail: { TotalTax: (gross - net) / 100 },
+    ...(kind === 'Invoice' ? { Balance: gross / 100 } : {}),
+    Line: [{ DetailType: 'SalesItemLineDetail', Amount: net / 100, SalesItemLineDetail: { Qty: 1, ItemRef: { value: '50' } } }],
+    MetaData: { CreateTime: timestamp, LastUpdatedTime: timestamp }, PrivateNote: secret, BillEmail: { Address: secret },
+    ...extra,
+  };
+}
+
+function forms() {
+  return {
+    Invoice: [
+      transaction('Invoice', '1100', '5', 'MARKET-INVOICE', 1000, 1200),
+      ...Array.from({ length: 24 }, (_, n) => transaction('Invoice', String(1200 + n), '5', `MARKET-COFFEE-${n}`, 100, 120)),
+      transaction('Invoice', '1300', '6', 'ANNEX-INVOICE', 20500, 24600),
+      transaction('Invoice', '1400', '7', 'UNLINKED-CUSTOMER', 83250, 99900),
+      transaction('Invoice', '1500', '9', 'AMBIGUOUS-CUSTOMER', 64750, 77700),
+      transaction('Invoice', '16', '5', 'PAST-PERIOD', 750, 900, { TxnDate: '2024-12-31' }),
+      transaction('Invoice', '1600', '5', 'CREATED-AFTER-CAPTURE', 750, 900, {
+        MetaData: { CreateTime: '2099-01-01T12:00:00Z', LastUpdatedTime: '2099-01-01T12:00:00Z' },
+      }),
+      transaction('Invoice', '1700', '5', 'SITE-LINKED', 5000, 6000),
+      transaction('Invoice', '1701', '5', 'SITE-OVERLAP', 7000, 8400),
+      transaction('Invoice', '1800', '5', 'BAD-HEADER-VAT', 100, 120, { TxnTaxDetail: { TotalTax: 800 } }),
+    ],
+    SalesReceipt: [transaction('SalesReceipt', '1100', '5', 'MARKET-RECEIPT', 500, 600)],
+    CreditMemo: [transaction('CreditMemo', '1100', '5', 'MARKET-CREDIT', 300, 360)],
+    RefundReceipt: [transaction('RefundReceipt', '1100', '5', 'MARKET-REFUND', 200, 240)],
+  };
+}
+
+function cookieOf(response) {
+  return response.headers.getSetCookie().find(value => /^sf(?:bb|_wholesale)_session=[\w-]/.test(value))?.split(';')[0];
+}
+
+async function fixture(t) {
+  const provider = await startQuickBooksProvider();
+  let server;
+  t.after(async () => { await server?.stop(); await provider.stop(); });
+  server = await startServer({ writeLimit: 5000, vars: ({ base }) => ({ ...quickBooksVars(provider.origin), QUICKBOOKS_REDIRECT_URI: base + quickbooks + '/callback' }) });
+  let admin;
+  async function call(method, path, body, cookie = admin, headers = {}) {
+    const response = await fetch(server.base + path, {
+      method, redirect: 'manual', headers: {
+        'content-type': 'application/json', ...(method !== 'GET' ? { origin: server.base } : {}),
+        ...(cookie ? { cookie } : {}), ...headers,
+      }, body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const text = await response.text();
+    let data;
+    try { data = JSON.parse(text); } catch { /* OAuth redirects have no response body. */ }
+    return { status: response.status, headers: response.headers, text, data, cookie: cookieOf(response) };
+  }
+  async function ok(method, path, body, cookie, headers) {
+    const reply = await call(method, path, body, cookie, headers);
+    assert.ok(reply.status >= 200 && reply.status < 300, `${method} ${path} ${reply.status}: ${reply.text}`);
+    return reply;
+  }
+  admin = (await ok('POST', '/api/auth/setup', { name: 'QuickBooks history owner', username: 'owner', password: 'fixture-admin-password', code: SETUP_CODE }, null)).cookie;
+  assert.ok(admin);
+  const url = (action = '', environment = 'production') => quickbooks + '/history' + action + '?environment=' + environment;
+  const history = async (method = 'GET', action = '', body) => (await ok(method, url(action), body)).data;
+  const connection = async () => (await ok('GET', quickbooks + '/status?environment=production')).data.connection;
+  async function connect() {
+    const { data } = await ok('POST', quickbooks + '/connect?environment=production', {});
+    const target = new URL(data.authorizeUrl);
+    assert.equal(target.origin, provider.origin);
+    const result = await call('GET', quickbooks + '/callback?' + new URLSearchParams({ code: 'test-code', realmId: provider.state.realmId || realm, state: target.searchParams.get('state') }));
+    assert.equal(result.status, 303, result.text);
+    const pending = await connection();
+    await ok('POST', quickbooks + '/confirm?environment=production', { ifVersion: pending.version, vatNumber: 'GB123456789', confirmed: true });
+    return connection();
+  }
+  async function customer(name, index) {
+    return (await ok('POST', wholesale + '/customers', {
+      business: name, contact: 'Fixture buyer', email: 'shared@example.test', address: `${index} Test Road`, postcode: 'NR1 1AA', status: 'Active',
+    })).data.customer;
+  }
+  return { provider, server, admin, call, ok, url, history, connection, connect, customer };
+}
+
+async function ready(f, state) {
+  assert.ok(state.draft?.id, JSON.stringify(state));
+  const id = state.draft.id;
+  for (let i = 0; i < 12 && state.draft.state !== 'ready'; i++) {
+    state = await f.history('POST', '/next', { id });
+    assert.equal(state.draft.id, id);
+  }
+  assert.equal(state.draft.state, 'ready', JSON.stringify(state));
+  return state;
+}
+
+function providerQueries(provider, since = 0) {
+  return provider.state.calls.slice(since).filter(call => call.path.endsWith('/query'))
+    .map(call => new URLSearchParams(call.query).get('query'));
+}
+
+function assertReadOnly(provider, since, until = provider.state.calls.length) {
+  const writes = provider.state.calls.slice(since, until).filter(call => call.method !== 'GET');
+  assert.ok(writes.every(call => call.method === 'POST' && call.path === '/token'), JSON.stringify(writes.map(({ path, method }) => ({ path, method }))));
+}
+
+async function whileReading(f, read, change) {
+  const { promise, resolve } = Promise.withResolvers();
+  f.provider.state.readGate = { path: '/query', once: true, wait: promise };
+  const before = f.provider.state.calls.length;
+  const result = read();
+  try {
+    for (let i = 0; i < 500 && !providerQueries(f.provider, before).length; i++) await delay(10);
+    assert.ok(providerQueries(f.provider, before).length, 'a provider GET was held in flight');
+    await change();
+  } finally {
+    f.provider.state.readGate = null;
+    resolve();
+  }
+  return result;
+}
+
+test('QuickBooks history denies unauthorized, foreign-origin and Sandbox requests before contacting the provider', { timeout: 90000 }, async t => {
+  const f = await fixture(t);
+  const staffCookies = await Promise.all(['staff', 'manager'].map(async role => {
+    await f.ok('POST', '/api/admin/users', { name: 'History ' + role, username: role, role, password: 'temporary-history-password' });
+    return (await f.ok('POST', '/api/auth/change', { username: role, password: 'temporary-history-password', newPassword: role + '-history-password' }, null)).cookie;
+  }));
+  const customer = await f.customer('Unprivileged Buyer Coffee', 1);
+  const { data: account } = await f.ok('POST', `${wholesale}/customers/${customer.id}/account`, { username: 'history.buyer' });
+  const buyer = (await f.ok('POST', '/api/wholesale/auth/change-password', { username: 'history.buyer', password: account.temporaryPassword, newPassword: 'history-buyer-password' }, null)).cookie;
+  for (const cookie of [null, ...staffCookies, buyer]) {
+    for (const [method, path, body] of [
+      ['GET', f.url()], ['POST', f.url('/start'), period], ['PUT', f.url('/customer-link'), {}],
+      ['POST', f.url('/next'), {}], ['POST', f.url('/publish'), {}], ['POST', f.url('/visibility'), {}], ['POST', f.url('/discard'), {}],
+      ['GET', localHistory(customer.id)], ['GET', accounting],
+    ]) {
+      const reply = await f.call(method, path, body, cookie);
+      assert.ok([401, 403].includes(reply.status), `${method} ${path} ${reply.status}: ${reply.text}`);
+    }
+  }
+  assert.equal((await f.call('POST', f.url('/start'), period, f.admin, { origin: 'https://untrusted.example' })).status, 403);
+  assert.equal((await f.call('GET', f.url(), undefined, f.admin, { 'x-expected-user-id': 'other' })).status, 409);
+  const status = await f.history();
+  assert.equal(status.connected, false);
+  assert.deepEqual([status.insights, status.customers, status.active, status.draft], [false, false, null, null]);
+  assert.ok([400, 409].includes((await f.call('POST', f.url('/start', 'sandbox'), period)).status));
+  assert.ok([400, 409].includes((await f.call('POST', f.url('/start'), period)).status));
+  assert.deepEqual(f.provider.state.calls, []);
+});
+
+test('QuickBooks history captures a reviewed Live snapshot and isolates customer visibility, identity and accounting', { timeout: 120000 }, async t => {
+  const f = await fixture(t);
+  const transactions = forms();
+  f.provider.state.historyTransactions = { production: transactions };
+  const customerRefs = { '5': 'North Roast Market', '6': 'North Roast Market Annex', '7': 'North Roast Market', '9': 'North Roast Market' };
+  for (const record of f.provider.state.customers) {
+    if (!customerRefs[record.Id]) continue;
+    record.DisplayName = customerRefs[record.Id];
+    record.PrimaryEmailAddr = { Address: 'shared@example.test' };
+  }
+  const [market, annex, oldLinkA, oldLinkB] = await Promise.all([
+    f.customer('North Roast Market', 1), f.customer('North Roast Market Annex', 2),
+    f.customer('Old North Roast Market', 3), f.customer('Old North Roast Annex', 4),
+  ]);
+  for (const key of ['workspace', 'customers', 'sources.wholesale', 'account.billing', 'account.ledger']) {
+    await f.ok('PUT', crm + '/features/' + key, { enabled: true });
+  }
+  await f.ok('POST', crm + '/sync', {});
+
+  const live = await f.connect();
+  const initial = await f.history();
+  assert.equal(initial.connected, true);
+  assert.equal(initial.connectionVersion, live.version);
+  assert.deepEqual([initial.insights, initial.customers, initial.active, initial.draft], [false, false, null, null]);
+  const link = (customer, quickbooksId, state) => ({ localId: customer.id, quickbooksId, ifVersion: state.mappingVersion, linkVersion: state.linkVersion,
+    connectionVersion: state.connectionVersion, confirmed: true });
+  const outbound = () => f.server.sql(`SELECT data,version FROM quickbooks_environment_mappings WHERE environment='production' AND realm_id=${quoted(realm)}`);
+  const linkedMarket = await f.history('PUT', '/customer-link', link(market, '5', initial));
+  assert.equal(linkedMarket.mappingVersion, initial.mappingVersion);
+  assert.ok(linkedMarket.linkVersion > initial.linkVersion);
+  assert.deepEqual(outbound(), [], 'a history confirmation leaves outbound accounting unconfigured');
+  assert.equal((await f.call('PUT', f.url('/customer-link'), link(annex, '6', initial))).status, 409, 'a stale version cannot replace a newer customer link');
+  assert.ok([400, 409].includes((await f.call('PUT', f.url('/customer-link'), link(annex, '5', linkedMarket))).status), 'the same remote customer cannot be linked to both businesses');
+
+  const generation = f.server.sql("SELECT generation FROM quickbooks_connections WHERE environment='production'")[0].generation;
+  const outboundData = JSON.stringify({ customerLinks: { [oldLinkB.id]: '9' }, coffeeItemId: '51', deliveryItemId: '50',
+    taxMappings: [{ rateId: 'standard', basisPoints: 2000, taxCodeId: '3' }], termLinks: { 'net-30': '30' } });
+  f.server.sql(`INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at)
+    VALUES ('production',${quoted(realm)},${quoted(outboundData)},1,${Date.now()});`);
+  const existing = await f.history();
+  const linked = await f.history('PUT', '/customer-link', link(annex, '6', existing));
+  assert.ok(linked.linkVersion > existing.linkVersion);
+  assert.equal(linked.mappingVersion, existing.mappingVersion);
+  assert.deepEqual(outbound(), [{ data: outboundData, version: 1 }], 'history confirmation preserves outbound mapping data and version');
+  const invoice = grossPence => quoted(JSON.stringify({ invoiceDate: date, totals: { grossPence } }));
+  // Reproduce a stale conflicting owner and two earlier site-issued documents, one exactly linked.
+  f.server.sql(`INSERT INTO qb_history_links(realm,generation,local_id,remote_id,confirmed_at) VALUES
+      (${quoted(realm)},${quoted(generation)},${quoted(oldLinkA.id)},'9',${Date.now()});
+    UPDATE qb_history_link_versions SET version=version+1 WHERE realm=${quoted(realm)} AND generation=${quoted(generation)};
+    INSERT INTO wholesale_invoices (invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by) VALUES
+      ('SITE-LINKED','site-order-1',${quoted(market.id)},'site-invoice-1',${invoice(6000)},${Date.now()},'Fixture admin'),
+      ('SITE-OVERLAP','site-order-2',${quoted(market.id)},'site-invoice-2',${invoice(8400)},${Date.now()},'Fixture admin');
+    INSERT INTO quickbooks_exports (environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,remote_id,created_at,updated_at)
+      SELECT 'production',${quoted(realm)},'Fixture','',seq,'site-existing-1','fixture','{}','fixture','fixture','Fixture admin','{}','[]',${quoted(generation)},1,'linked','1700',${Date.now()},${Date.now()}
+      FROM wholesale_invoices WHERE invoice_number='SITE-LINKED';`);
+
+  const first = await f.history('POST', '/start', period);
+  const id = first.draft.id;
+  assert.ok(id);
+  assert.equal((await f.history('POST', '/start', period)).draft.id, id);
+  assert.equal((await f.call('POST', f.url('/start'), { ...period, from: '2025-01-02' })).status, 409);
+  assert.deepEqual([first.active, first.insights, first.customers], [null, false, false]);
+  assert.deepEqual((await f.ok('GET', localHistory(market.id))).data, { history: null });
+  assert.deepEqual((await f.ok('GET', accounting)).data, { accounting: null });
+
+  const startedAt = f.provider.state.calls.length;
+  const progressed = await whileReading(f, () => f.call('POST', f.url('/next'), { id }), async () => {
+    const concurrent = await f.call('POST', f.url('/next'), { id });
+    assert.ok([200, 409].includes(concurrent.status), concurrent.text);
+  });
+  assert.equal(progressed.status, 200, progressed.text);
+  assert.equal(progressed.data.draft.checked, 20, 'concurrent reads commit the same incoming page only once');
+  const complete = await ready(f, progressed.data);
+  assert.equal(complete.draft.id, id);
+  assert.deepEqual(complete.draft.counts, { matched: 29, unmatched: 1, conflict: 2, duplicate: 1, unsupported: 1 });
+  const readyCalls = f.provider.state.calls.length;
+  assert.deepEqual(await f.history('POST', '/next', { id }), complete);
+  assert.equal(f.provider.state.calls.length, readyCalls, 'replaying Next on a ready draft uses the existing review');
+  const { data: review } = await f.ok('GET', f.url('/review') + '&id=' + id);
+  assert.equal(review.reviewTotal, 5);
+  assert.deepEqual(Object.fromEntries(review.review.map(row => [row.number, row.disposition])), {
+    'SITE-LINKED': 'duplicate', 'SITE-OVERLAP': 'conflict', 'UNLINKED-CUSTOMER': 'unmatched',
+    'AMBIGUOUS-CUSTOMER': 'conflict', 'BAD-HEADER-VAT': 'unsupported',
+  });
+  const matches = filter => f.ok('GET', f.url('/matches') + '&' + new URLSearchParams({ id, q: filter })).then(reply => reply.data);
+  const marketReview = await matches('5');
+  assert.equal(marketReview.total, 28);
+  assert.equal(marketReview.matches.length, 28);
+  assert.ok(marketReview.matches.every(row => row.remoteCustomer === '5' && row.localId === market.id && row.business === market.business));
+  const annexReview = await matches(annex.business);
+  assert.deepEqual(annexReview.matches, [{ kind: 'Invoice', number: 'ANNEX-INVOICE', documentId: '1300', day: date, remoteCustomer: '6',
+    localId: annex.id, business: annex.business, netPence: 20500 }]);
+  const heldReview = await matches('AMBIGUOUS-CUSTOMER');
+  assert.deepEqual(heldReview.matches, []);
+  const queries = providerQueries(f.provider, startedAt);
+  for (const kind of ['Invoice', 'SalesReceipt', 'CreditMemo', 'RefundReceipt']) {
+    assert.ok(queries.some(query => query.startsWith(`SELECT COUNT(*) FROM ${kind} WHERE`)), kind + ' counts');
+    assert.ok(queries.some(query => query.startsWith(`SELECT * FROM ${kind} WHERE`)), kind + ' pages');
+  }
+  assert.ok(queries.some(query => /STARTPOSITION (?:[2-9]|\d{2,}) MAXRESULTS (?:20|21)/.test(query)), 'more than one provider page');
+  assert.ok(queries.every(query => query.includes(`TxnDate >= '${period.from}' AND TxnDate <= '${period.to}'`) && query.includes('MetaData.CreateTime <=')));
+
+  const published = await f.history('POST', '/publish', { id });
+  assert.equal(published.active?.id, id);
+  assert.equal(published.draft, null);
+  assert.deepEqual([published.insights, published.customers], [false, false]);
+  const publishCalls = f.provider.state.calls.length;
+  assert.deepEqual(await f.history('POST', '/publish', { id }), published, 'repeated Publish returns the existing snapshot');
+  assert.equal(f.provider.state.calls.length, publishCalls);
+
+  const visible = await f.history('POST', '/visibility', { id, version: published.version, insights: true, customers: false });
+  assert.deepEqual([visible.insights, visible.customers], [true, false]);
+  assert.deepEqual((await f.ok('GET', localHistory(market.id))).data, { history: null });
+  assert.equal((await f.call('POST', f.url('/visibility'), { id, version: published.version, insights: false, customers: false })).status, 409);
+  const both = await f.history('POST', '/visibility', { id, version: visible.version, insights: true, customers: true });
+  assert.deepEqual([both.insights, both.customers], [true, true]);
+  const afterPublication = f.provider.state.calls.length;
+
+  const readMarket = await f.ok('GET', localHistory(market.id));
+  assert.ok(!readMarket.text.includes(secret));
+  const customerHistory = readMarket.data.history;
+  assert.equal(customerHistory.summary.salesCount, 26);
+  assert.equal(customerHistory.summary.creditCount, 2);
+  assert.deepEqual([customerHistory.summary.salesNet, customerHistory.summary.salesGross, customerHistory.summary.creditsNet, customerHistory.summary.creditsGross],
+    [3900, 4680, -500, -600]);
+  assert.equal(customerHistory.documents.length, 25);
+  assert.ok(customerHistory.next);
+  const older = (await f.ok('GET', localHistory(market.id) + '?before=' + encodeURIComponent(customerHistory.next))).data.history;
+  assert.equal(older.next, null);
+  const numbers = [...customerHistory.documents, ...older.documents].map(row => row.number).sort();
+  assert.deepEqual(numbers, ['MARKET-INVOICE', 'MARKET-RECEIPT', 'MARKET-CREDIT', 'MARKET-REFUND', ...Array.from({ length: 24 }, (_, n) => `MARKET-COFFEE-${n}`)].sort());
+  const beta = (await f.ok('GET', localHistory(annex.id))).data.history;
+  assert.deepEqual(beta.documents.map(row => row.number), ['ANNEX-INVOICE']);
+  for (const business of [oldLinkA, oldLinkB]) {
+    const data = (await f.ok('GET', localHistory(business.id))).data;
+    assert.deepEqual(data.history?.documents || [], [], 'ambiguous legacy mapping is held from both businesses');
+  }
+  assert.equal((await f.call('GET', localHistory(market.id) + '?branch=primary')).status, 404, 'history is a whole-account record');
+  assert.equal((await f.call('GET', localHistory(market.id) + '?before=broken')).status, 400);
+  const scoped = (await f.ok('GET', accounting + '&account=' + market.id)).data.accounting;
+  assert.equal(scoped.period.coverage, 'full');
+  assert.equal(scoped.prior.coverage, 'missing');
+  assert.deepEqual([scoped.period.netPence, scoped.period.grossPence, scoped.period.documents], [3400, 4080, 28]);
+  const all = (await f.ok('GET', accounting)).data.accounting;
+  assert.deepEqual([all.period.netPence, all.period.grossPence, all.period.documents], [23900, 28680, 29]);
+  assert.equal(f.provider.state.calls.length, afterPublication, 'published reports read the reviewed local snapshot');
+  const customersOnly = await f.history('POST', '/visibility', { id, version: both.version, insights: false, customers: true });
+  assert.deepEqual((await f.ok('GET', accounting)).data, { accounting: null });
+  assert.equal((await f.ok('GET', localHistory(market.id))).data.history.summary.salesCount, 26);
+  await f.history('POST', '/visibility', { id, version: customersOnly.version, insights: true, customers: true });
+
+  const replacement = await ready(f, await f.history('POST', '/start', period));
+  assert.equal(replacement.active?.id, id, 'a fresh draft leaves the reviewed active snapshot available');
+  const replacementId = replacement.draft.id;
+  assert.notEqual(replacementId, id);
+  transactions.Invoice[0].MetaData.LastUpdatedTime = '2099-01-01T12:00:00Z';
+  const changed = await f.call('POST', f.url('/publish'), { id: replacementId });
+  assert.ok(changed.status >= 400, changed.text);
+  assert.ok(!changed.text.includes(secret));
+  assert.equal((await f.history()).active?.id, id, 'changed provider documents cannot replace the prior reviewed results');
+  transactions.Invoice[0].MetaData.LastUpdatedTime = timestamp;
+  const discarded = await f.history('POST', '/discard', { id: replacementId });
+  assert.equal(discarded.draft, null);
+  assert.equal(discarded.active?.id, id);
+  const stale = await ready(f, await f.history('POST', '/start', period));
+  const changedLinks = await f.history('PUT', '/customer-link', link(annex, '8', stale));
+  assert.ok(changedLinks.draft?.id);
+  assert.notEqual(changedLinks.draft.id, stale.draft.id);
+  assert.equal(changedLinks.draft.checked, stale.draft.checked, 'a reviewed account link reuses the captured documents with a new review identity');
+  assert.equal((await f.call('POST', f.url('/publish'), { id: stale.draft.id })).status, 409);
+  assert.deepEqual((await f.ok('GET', accounting)).data, { accounting: null });
+  assert.deepEqual((await f.ok('GET', localHistory(market.id))).data, { history: null });
+  assertReadOnly(f.provider, 0);
+  assert.equal(f.server.sql('SELECT COUNT(*) AS count FROM wholesale_invoices')[0].count, 2);
+});
+
+test('QuickBooks history resumes provider failures and fences a publication racing a connected company change', { timeout: 90000 }, async t => {
+  const f = await fixture(t);
+  f.provider.state.historyTransactions = { production: forms() };
+  const connection = await f.connect();
+  const customer = await f.customer('Recovery Fixture Coffee', 1);
+  const initial = await f.history();
+  await f.history('PUT', '/customer-link', { localId: customer.id, quickbooksId: '5', ifVersion: initial.mappingVersion,
+    linkVersion: initial.linkVersion, connectionVersion: initial.connectionVersion, confirmed: true });
+  const draft = await f.history('POST', '/start', period);
+  const id = draft.draft.id;
+  const fail = async status => {
+    f.provider.state.fail = { path: '/query', status, retryAfter: '1' };
+    try { return await f.call('POST', f.url('/next'), { id }); } finally { f.provider.state.fail = null; }
+  };
+  const limited = await fail(429);
+  assert.deepEqual([limited.status, limited.data.code], [429, 'quickbooks_busy'], limited.text);
+  assert.ok(!limited.text.includes('FAKE-PROVIDER-SECRET'));
+  assert.deepEqual(await f.history(), draft, 'the rate limit cannot advance the draft');
+  const unavailable = await fail(502);
+  assert.deepEqual([unavailable.status, unavailable.data.code], [503, 'quickbooks_unavailable'], unavailable.text);
+  assert.ok(!unavailable.text.includes('FAKE-PROVIDER-SECRET'));
+  assert.deepEqual(await f.history(), draft, 'a provider failure cannot advance the draft');
+  const resumed = await f.history('POST', '/next', { id });
+  assert.equal(resumed.draft.id, id);
+  assert.equal(resumed.draft.checked, 20);
+  await ready(f, resumed);
+  const published = await f.history('POST', '/publish', { id });
+  await f.history('POST', '/visibility', { id, version: published.version, insights: true, customers: false });
+  assert.ok((await f.ok('GET', accounting)).data.accounting);
+
+  const replacement = await ready(f, await f.history('POST', '/start', period));
+  const replacementId = replacement.draft.id;
+  assert.equal(replacement.active.id, id);
+  const beforeDisconnect = f.provider.state.calls.length;
+  const rejected = await whileReading(f, () => f.call('POST', f.url('/publish'), { id: replacementId }), async () => {
+    // Use the actual disconnect route while publication is verifying the previous company.
+    await f.ok('POST', quickbooks + '/disconnect?environment=production', { ifVersion: connection.version });
+  });
+  assert.equal(rejected.status, 409, rejected.text);
+  assert.equal((await f.history()).connected, false);
+  assert.deepEqual((await f.ok('GET', accounting)).data, { accounting: null });
+  assertReadOnly(f.provider, 0, beforeDisconnect);
+  assert.deepEqual(f.provider.state.calls.slice(beforeDisconnect).filter(call => call.method !== 'GET').map(call => [call.method, call.path]), [['POST', '/revoke']]);
+
+  const reconnectAt = f.provider.state.calls.length;
+  f.provider.state.realmId = '9876543210';
+  f.provider.state.companyName = 'Another UK Live Company';
+  const next = await f.connect();
+  assert.equal(next.realmId, f.provider.state.realmId);
+  const status = await f.history();
+  assert.equal(status.connectionVersion, next.version);
+  assert.deepEqual([status.active, status.insights, status.customers], [null, false, false]);
+  assert.equal((await f.call('POST', f.url('/publish'), { id: replacementId })).status, 409);
+  assert.deepEqual((await f.ok('GET', accounting)).data, { accounting: null });
+  const newCompany = await f.history('POST', '/start', period);
+  assert.notEqual(newCompany.draft?.id, replacementId);
+  assertReadOnly(f.provider, reconnectAt);
+});

@@ -1,0 +1,210 @@
+// Live accounting history is fetched through the existing read-only provider client.
+// Cursor changes, source verification and approved ownership are fenced in D1.
+import { type User } from '../auth';
+import { audit } from '../audit';
+import { ApiError, type Env, invalid, json, readJson } from '../http';
+import { ukDay } from '../insightsMath';
+import { object, version } from '../wholesaleStore';
+import { connection, resourceReader } from './connection';
+import { confirmHistoryCustomerLink } from './mappings';
+import { HISTORY_TYPES, readHistoryCount, readHistoryPage } from './historyProvider';
+import { HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID } from './historyRouting';
+import { changedHistory, historyState, matchedPage, reviewPage, scopedRun, type HistoryRun } from './historyState';
+
+const replaced = () => new ApiError(409,'quickbooks_history_source_changed',
+  'The QuickBooks documents changed during this review. Discard it and read the period again.');
+const draftState = "state IN ('reading','ready')";
+const captureId = (value:unknown) => {
+  if(typeof value!=='string'||!/^[-0-9a-f]{36}$/.test(value))throw invalid('Choose a current history review.');
+  return value;
+};
+function day(value:unknown) {
+  if(typeof value!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(value))throw invalid('Choose valid dates for the history review.');
+  const parsed=Date.parse(value+'T00:00:00Z');
+  if(!Number.isFinite(parsed)||new Date(parsed).toISOString().slice(0,10)!==value)throw invalid('Choose a valid calendar date.');
+  return value;
+}
+
+async function start(env:Env,body:Record<string,unknown>) {
+  const from=day(body.from),to=day(body.to);
+  if(from>to||to>ukDay(Date.now()))throw invalid('Choose a period ending on or before today.');
+  const company=await connection(env,'production');
+  if(company.status!=='connected'||company.country!=='GB'||company.currency!=='GBP') {
+    throw new ApiError(409,'quickbooks_history_live','Confirm your Live UK QuickBooks company before reading transaction history.');
+  }
+  const result=await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare(`DELETE FROM qb_history_runs AS r WHERE ${draftState} AND NOT ${HISTORY_SCOPE_VALID}`),
+    env.DB.prepare(`INSERT OR IGNORE INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,link_version,from_day,to_day,created_at)
+      SELECT ?1,c.realm_id,c.generation,c.version,COALESCE(m.version,0),COALESCE(v.version,0),?2,?3,?4 FROM quickbooks_connections c
+      LEFT JOIN quickbooks_environment_mappings m ON m.environment=c.environment AND m.realm_id=c.realm_id
+      LEFT JOIN qb_history_link_versions v ON v.realm=c.realm_id AND v.generation=c.generation
+      WHERE c.environment='production' AND c.status='connected' AND c.country='GB' AND c.currency='GBP'
+        AND c.realm_id=?5 AND c.generation=?6 AND c.version=?7`)
+      .bind(crypto.randomUUID(),from,to,Date.now(),company.realm_id,company.generation,company.version),
+    env.DB.prepare(`SELECT r.from_day,r.to_day FROM qb_history_runs r WHERE ${draftState} AND ${HISTORY_SCOPE_VALID}`),
+  ]);
+  const current=result[2].results[0];
+  if(!current)throw changedHistory();
+  if(current.from_day!==from||current.to_day!==to)throw new ApiError(409,'quickbooks_history_in_progress','Finish or discard the current review before choosing another date range.');
+  return !!result[1].meta.changes;
+}
+
+async function companyReader(req:Request,env:Env,run:HistoryRun) {
+  const company=await connection(env,'production');
+  if(company.realm_id!==run.realm||company.generation!==run.generation||company.version!==run.connection_version)throw changedHistory();
+  return resourceReader(req,env,company,'production');
+}
+
+async function verifyTotals(req:Request,env:Env,run:HistoryRun) {
+  const reader=await companyReader(req,env,run);
+  const saved=JSON.parse(run.counts) as Record<string,number>;
+  const cutoff=new Date(run.created_at).toISOString();
+  const totals=await Promise.all(HISTORY_TYPES.map(kind=>readHistoryCount(reader.read,kind,run.from_day,run.to_day,cutoff)));
+  if(totals.some((total,i)=>total!==saved[HISTORY_TYPES[i]])||totals.reduce((sum,n)=>sum+n,0)!==run.checked)throw replaced();
+  await reader.check();
+}
+
+// Capture the owners presented to the reviewer. A later overlap or a deleted
+// local account can hide a row. It cannot move the financial data to a new account.
+function finishStatements(env:Env,id:string) {
+  return [
+    env.DB.prepare(HISTORY_ROUTING_CTE+`, eligible AS MATERIALIZED (
+      SELECT kind,remote_id,local_id FROM routed WHERE disposition='matched'
+    ) UPDATE qb_history_docs AS d SET approved_owner=COALESCE((
+      SELECT local_id FROM eligible e WHERE e.kind=d.kind AND e.remote_id=d.remote_id),'')
+      WHERE d.run_id=?1 AND EXISTS(SELECT 1 FROM run_scope WHERE current_scope AND state='reading' AND stage=4)`).bind(id),
+    env.DB.prepare(`UPDATE qb_history_runs AS r SET state='ready',revision=revision+1
+      WHERE id=? AND state='reading' AND stage=4 AND ${HISTORY_SCOPE_VALID}`).bind(id),
+  ];
+}
+
+async function advance(req:Request,env:Env,run:HistoryRun) {
+  if(run.state!=='reading')return;
+  if(run.stage===HISTORY_TYPES.length) {
+    await verifyTotals(req,env,run);
+    const result=await env.DB.batch(finishStatements(env,run.id));
+    if(!result[1].meta.changes&&!(await scopedRun(env,run.id)))throw changedHistory();
+    return;
+  }
+  const kind=HISTORY_TYPES[run.stage],reader=await companyReader(req,env,run);
+  const page=await readHistoryPage(reader.read,kind,run.from_day,run.to_day,run.cursor,new Date(run.created_at).toISOString());
+  const counts=JSON.parse(run.counts) as Record<string,number>;
+  if(counts[kind]!==undefined&&counts[kind]!==page.totalCount)throw replaced();
+  counts[kind]=page.totalCount;
+  await reader.check();
+
+  const token=crypto.randomUUID(),docs=JSON.stringify(page.documents);
+  const result=await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare(`UPDATE qb_history_runs AS r SET cursor=?2,stage=?3,counts=?4,checked=checked+?5,
+      revision=revision+1,page_token=?6 WHERE id=?1 AND revision=?7 AND state='reading' AND ${HISTORY_SCOPE_VALID}
+      AND NOT EXISTS(SELECT 1 FROM json_each(?8) j JOIN qb_history_docs d ON d.run_id=?1
+        AND d.kind=?9 AND d.remote_id=json_extract(j.value,'$.id'))`)
+      .bind(run.id,page.done?1:page.nextOffset,run.stage+(page.done?1:0),JSON.stringify(counts),
+        page.documents.length,token,run.revision,docs,kind),
+    env.DB.prepare(`INSERT INTO qb_history_docs(run_id,kind,remote_id,day,customer_ref,doc_number,net,gross,balance,issue,lines)
+      SELECT ?1,?2,j.value->>'$.id',j.value->>'$.day',j.value->>'$.customerRef',j.value->>'$.number',
+        j.value->>'$.net',j.value->>'$.gross',j.value->>'$.balance',j.value->>'$.issue',j.value->'$.lines'
+      FROM json_each(?3) j WHERE EXISTS(SELECT 1 FROM qb_history_runs WHERE id=?1 AND page_token=?4)`)
+      .bind(run.id,kind,docs,token),
+  ]);
+  if(!result[0].meta.changes) {
+    const current=await scopedRun(env,run.id);
+    if(!current)throw changedHistory();
+    if(current.revision===run.revision)throw replaced();
+    // A concurrent admin already saved this page.
+  }
+}
+
+async function publish(req:Request,env:Env,run:HistoryRun) {
+  if(run.state==='published')return false;
+  if(run.state!=='ready')throw new ApiError(409,'quickbooks_history_incomplete','Finish the history review before publishing it.');
+  await verifyTotals(req,env,run);
+  const result=await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare(HISTORY_ROUTING_CTE+` UPDATE qb_history_runs AS r SET state='published',published_at=?2,revision=revision+1
+      WHERE id=?1 AND state='ready' AND ${HISTORY_SCOPE_VALID} AND EXISTS(SELECT 1 FROM routed WHERE disposition='matched')`)
+      .bind(run.id,Date.now()),
+    env.DB.prepare(`UPDATE qb_history_settings SET active_run=?1,insights=0,customers=0,version=version+1
+      WHERE id=1 AND active_run<>?1 AND EXISTS(SELECT 1 FROM qb_history_runs r WHERE r.id=?1 AND r.state='published' AND ${HISTORY_SCOPE_VALID})`).bind(run.id),
+    env.DB.prepare("DELETE FROM qb_history_runs WHERE state='published' AND id<>(SELECT active_run FROM qb_history_settings WHERE id=1)"),
+  ]);
+  if(!result[0].meta.changes&&(await scopedRun(env,run.id))?.state!=='published') {
+    throw new ApiError(409,'quickbooks_history_review','Publishing requires a current review with at least one verified wholesale transaction.');
+  }
+  return !!result[1].meta.changes;
+}
+
+async function visibility(env:Env,body:Record<string,unknown>,id:string) {
+  if(typeof body.insights!=='boolean'||typeof body.customers!=='boolean')throw invalid('Set the reporting areas to on or off.');
+  const saved=await env.DB.prepare(`UPDATE qb_history_settings SET insights=?2,customers=?3,version=version+1
+    WHERE id=1 AND active_run=?1 AND version=?4 AND EXISTS(SELECT 1 FROM qb_history_runs r
+    WHERE r.id=?1 AND r.state='published' AND ${HISTORY_SCOPE_VALID})`)
+    .bind(id,Number(body.insights),Number(body.customers),version(body.version)).run();
+  if(!saved.meta.changes)throw changedHistory();
+}
+
+async function confirmLink(req:Request,env:Env,body:Record<string,any>) {
+  const previous=await env.DB.prepare(`SELECT r.* FROM qb_history_runs r WHERE ${draftState} AND ${HISTORY_SCOPE_VALID}`).first<HistoryRun>();
+  if(!previous||previous.link_version!==body.linkVersion||previous.mapping_version!==body.ifVersion||previous.connection_version!==body.connectionVersion) {
+    await confirmHistoryCustomerLink(req,env,body);
+    return;
+  }
+  const nextId=crypto.randomUUID();
+  // References cascade to the same evidence. Rotate the review ID so an old tab
+  // cannot publish a different set of owners. A partial read keeps its cursor.
+  const rotate=env.DB.prepare(`UPDATE qb_history_runs AS r SET id=?2,link_version=?3,state='reading',revision=revision+1
+    WHERE changes()=1 AND id=?1 AND ${draftState} AND link_version=?4 AND connection_version=?5 AND mapping_version=?6
+      AND EXISTS(SELECT 1 FROM quickbooks_connections c WHERE c.environment='production' AND c.status='connected'
+        AND c.realm_id=r.realm AND c.generation=r.generation AND c.version=r.connection_version)
+      AND COALESCE((SELECT m.version FROM quickbooks_environment_mappings m WHERE m.environment='production' AND m.realm_id=r.realm),0)=?6
+      AND EXISTS(SELECT 1 FROM qb_history_link_versions v WHERE v.realm=r.realm AND v.generation=r.generation AND v.version=?3)`)
+    .bind(previous.id,nextId,previous.link_version+1,previous.link_version,previous.connection_version,previous.mapping_version);
+  await confirmHistoryCustomerLink(req,env,body,previous.state==='ready'?[rotate,...finishStatements(env,nextId)]:[rotate]);
+}
+
+export async function handleHistory(req:Request,env:Env,action:string,user:User) {
+  const url=new URL(req.url);
+  if(url.searchParams.get('environment')!=='production')throw invalid('Transaction history uses the confirmed Live QuickBooks company.');
+  if(action==='/history'&&req.method==='GET')return json(await historyState(env));
+  if((action==='/history/review'||action==='/history/matches')&&req.method==='GET') {
+    const offset=Number(url.searchParams.get('offset')||0);
+    if(!Number.isSafeInteger(offset)||offset<0)throw invalid('Choose a valid review page.');
+    const id=captureId(url.searchParams.get('id'));
+    if(action==='/history/matches'){
+      const q=(url.searchParams.get('q')||'').trim();
+      if(q.length>120)throw invalid('Use a shorter account or transaction search.');
+      return json(await matchedPage(env,id,offset,q));
+    }
+    return json(await reviewPage(env,id,offset));
+  }
+  if(action==='/history/customer-link'&&req.method==='PUT') {
+    const body=object(await readJson(req,4096));
+    await confirmLink(req,env,body);
+    await audit(env,'quickbooks_history_link',user.name,`Confirmed wholesale business ${body.localId} for Live QuickBooks customer ${body.quickbooksId} in financial history.`);
+  }else if(req.method==='POST'){
+    const body=object(await readJson(req,4096));
+    if(action==='/history/start') {
+      if(await start(env,body))await audit(env,'quickbooks_history_start',user.name,'Started a Live QuickBooks transaction history review.');
+    }else{
+      const id=captureId(body.id);
+      const run=await scopedRun(env,id);
+      if(!run)throw changedHistory();
+      switch(action){
+        case '/history/next': await advance(req,env,run);break;
+        case '/history/publish':
+          if(await publish(req,env,run))await audit(env,'quickbooks_history_publish',user.name,'Published reviewed wholesale financial history. Both reporting areas are off until enabled.');
+          break;
+        case '/history/visibility':
+          await visibility(env,body,id);
+          await audit(env,'quickbooks_history_visibility',user.name,`Set QuickBooks history visibility. Insights ${body.insights?'on':'off'}, Customers ${body.customers?'on':'off'}.`);
+          break;
+        case '/history/discard': {
+          const discarded=await env.DB.prepare(`DELETE FROM qb_history_runs AS r WHERE id=? AND ${draftState} AND ${HISTORY_SCOPE_VALID}`).bind(id).run();
+          if(!discarded.meta.changes)throw changedHistory();
+          break;
+        }
+        default:throw new ApiError(404,'not_found','Unknown history action.');
+      }
+    }
+  }else throw new ApiError(405,'method_not_allowed','Choose a supported history action.');
+  return json(await historyState(env));
+}

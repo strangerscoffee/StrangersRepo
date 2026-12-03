@@ -196,6 +196,14 @@ The times are in `src/slackDiaryText.ts` (`SLACK_DIARY_TIMES`). To set up each c
 
 Delete a secret to stop that site's messages. If Slack refuses one, it's tried again on the next 5-minute runs (three times, within 45 minutes of its time), then Admin's Overview says so.
 
+## Reviewed QuickBooks history for Customers and Insights
+
+Admins can open **Settings → QuickBooks → Live customer history** and choose a date range using the existing confirmed UK company connection. The Worker reads invoices, sales receipts, credit notes and refund receipts in resumable batches. It checks signed line amounts against each document total less VAT. The review lists transactions eligible for each business, exact customer IDs and reasons for exclusions.
+
+Confirm the wholesale business ID and Live QuickBooks customer ID in the review. Reporting links have their own storage and version, independent of invoice export mappings. Conflicting identities, unsupported financial values and invoices already represented on the website stay out of the report. A disconnected or changed company requires a fresh review.
+
+Publishing stores a dated snapshot and starts both visibility switches off. **Insights** shows accounting periods and coffee volumes with verified pack mappings. **Customers** shows historical sales, credits and observed invoice balances under whole-account Billing & delivery, subject to the existing CRM ledger control. Reread the period and publish a new review to refresh it. Existing order-based reporting, statement balances and CSV imports have their own stated sources.
+
 ## Wholesale Insights and QuickBooks sales history
 
 Admin → Wholesale → **Insights** shows sales, coffee volumes, customers, an 8-week forecast and next week's roast plan from the site's customer orders. To add past years (and a seasonal forecast), import your QuickBooks sales once; no QuickBooks connection is needed:

@@ -1,0 +1,307 @@
+// The historical import is limited to the Live company, independently of the export destination.
+window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title, footer, field, busy, money, stamp, day, connect }) {
+  const root = "/api/admin/wholesale/quickbooks";
+  const live = "?environment=production";
+  const history = (method, path = "", body) => api(method, root + "/history" + path + live, body);
+  const formatCount = value => new Intl.NumberFormat("en-GB").format(value);
+  const formatDay = value => value ? day(value) : "—";
+  const period = run => `${formatDay(run.from)} to ${formatDay(run.to)}`;
+  const counts = { matched: "Eligible matched", unmatched: "Unmatched", conflict: "Ownership conflicts", duplicate: "Already represented", unsupported: "Unsupported" };
+  const kinds = { Invoice: "Invoice", SalesReceipt: "Sales receipt", CreditMemo: "Credit note", RefundReceipt: "Refund receipt" };
+  const context = state => state.company ? `Live · ${state.company}` : "Live QuickBooks company";
+  const remoteId = value => /^\d{1,32}$/.test(String(value ?? "")) ? String(value) : "";
+  const today = () => new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Europe/London" }).format(new Date());
+  const dateRange = () => {
+    const to = today();
+    return { from: `${Number(to.slice(0, 4)) - 1}-01-01`, to };
+  };
+  const action = (label, key) => html`<button type="button" class="btn soft" data-sheet="${key}">${label}</button>`;
+  const countLabel = (number, singular, plural) => `${formatCount(number)} ${number === 1 ? singular : plural}`;
+  const matchesButton = source => html`<button type="button" class="btn soft" data-sheet="qh-matches" data-source="${source}">Check matched transactions</button>`;
+
+  function visibility(state) {
+    const list = [
+      ["insights", "Include in wholesale Insights", "Use eligible history in Admin sales and customer reporting."],
+      ["customers", "Show in wholesale customer accounts", "Each business can see only its own confirmed historical records."],
+    ];
+    return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryVisibility">
+      <div class="wi-section-heading"><h3 id="qbHistoryVisibility">Visibility</h3><span class="pill ${state.active ? "ok" : ""}">${state.active ? "Snapshot published" : "Nothing published"}</span></div>
+      ${state.active ? html`<p class="qb-history-period">${period(state.active)}</p><p class="hint">Published ${stamp(state.active.publishedAt)}. These controls apply to this snapshot.</p>${matchesButton("active")}` : html`<p class="hint">Review and publish a snapshot to unlock these two controls.</p>`}
+      ${list.map(([key, label, description]) => html`<div class="wi-auto-row qb-history-switch">
+        <h4 id="qbHistoryLabel-${key}">${label}</h4><p id="qbHistoryHint-${key}" class="hint">${description}</p>
+        <button class="wi-switch" type="button" data-sheet="qh-visibility" data-setting="${key}" role="switch" aria-checked="${String(Boolean(state[key]))}"
+          aria-labelledby="qbHistoryLabel-${key}" aria-describedby="qbHistoryHint-${key}" ${!state.active || (!state.connected && !state[key]) ? raw("disabled") : ""}>
+          <span class="wi-switch-track" aria-hidden="true"><span class="wi-switch-thumb"></span></span><span class="wi-switch-label" aria-hidden="true">${state[key] ? "On" : "Off"}</span>
+        </button></div>`)}
+    </section>`;
+  }
+
+  function previewControls(state, range) {
+    const draft = state.draft;
+    return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryPreview">
+      <div class="wi-section-heading"><h3 id="qbHistoryPreview">History preview</h3>
+      <span class="pill ${draft?.state === "ready" ? "ok" : draft ? "warn" : ""}">${draft?.state === "ready" ? "Ready to review" : draft ? "In progress" : "New preview"}</span></div>
+      ${draft ? html`<p class="qb-history-period">${period(draft)}</p>
+        ${draft.state === "reading" ? html`<p class="qb-history-progress" data-qh-progress role="status">${draft.stage} · ${countLabel(draft.checked, "record checked", "records checked")}</p>
+        <p class="hint">The preview is saved in batches. You can close this window and continue from the same point.</p>` : html`<p class="hint">Check which records will be included and why any were withheld before publishing.</p>`}
+        <div class="wi-quick-actions">${draft.state === "reading" && state.connected ? html`<button class="btn" type="button" data-sheet="qh-continue">Continue reading</button>
+          <button class="btn soft" type="button" data-sheet="qh-pause" hidden>Pause reading</button>` : ""}
+          ${draft.state === "ready" && draft.counts.matched > 0 && state.connected ? html`<button class="btn" type="button" data-sheet="qh-publish">Review and publish</button>` : ""}
+          ${action("Refresh preview status", "qh-refresh")}${action("Discard preview", "qh-discard")}
+        </div>` : state.connected ? html`<p class="hint">Choose the dates you want to read from the Live company. Both dates are included.</p>
+        <div class="wi-field-row qb-history-dates">
+          ${field("Start date", html`<input id="qbHistoryFrom" type="date" required value="${range.from}" max="${today()}">`)}
+          ${field("End date", html`<input id="qbHistoryTo" type="date" required value="${range.to}" max="${today()}">`)}
+        </div><button class="btn" type="submit">Start preview</button>` : html`<p class="hint">Connect and confirm the Live company to read historical records.</p>`}
+    </section>`;
+  }
+
+  function reviewRows(review, locked) {
+    return html`<ul class="qb-history-review-rows group">${review.map(row => {
+      const id = remoteId(row.remoteCustomerId) || remoteId(row.remoteCustomer);
+      const remote = row.remoteCustomer && row.remoteCustomer !== id ? row.remoteCustomer : "";
+      return html`<li class="qb-history-review-row">
+        <div><strong>${kinds[row.kind] || row.kind} ${row.number || ""}</strong><span class="hint">${formatDay(row.day)}${remote ? " · " + remote : ""}${id ? " · Customer #" + id : ""}</span></div>
+        <p>${row.reason}</p><span class="pill ${row.disposition === "conflict" ? "warn" : ""}">${counts[row.disposition] || row.disposition}</span>
+        ${id && !locked && ["unmatched", "conflict"].includes(row.disposition) ? html`<button class="btn soft" type="button" data-sheet="qh-mapping" data-remote="${id}" data-name="${remote}">Review customer link</button>` : ""}
+      </li>`;
+    })}</ul>`;
+  }
+
+  function reconciliation(draft, connected, reviewOpen) {
+    if (draft?.state !== "ready") return "";
+    const total = draft.reviewTotal ?? draft.review?.length ?? 0;
+    const review = draft.review || [];
+    return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryReconciliation">
+      <div class="wi-section-heading"><h3 id="qbHistoryReconciliation">Preview reconciliation</h3><span class="pill">${countLabel(draft.checked, "document checked", "documents checked")}</span></div>
+      <dl class="qb-history-counts">${Object.entries(counts).map(([key, label]) => html`<div><dt>${label}</dt><dd>${formatCount(draft.counts[key])}</dd></div>`)}</dl>
+      <div class="wi-settings-grid qb-history-review-grid">
+        <section class="wi-section"><h3>Eligible to publish</h3><dl class="iw-pairs">
+          <div><dt>Matched wholesale businesses</dt><dd>${formatCount(draft.matchedAccounts)}</dd></div>
+          <div><dt>Eligible matched net sales</dt><dd>${money(draft.netPence)}</dd></div>
+        </dl>${!draft.counts.matched ? html`<p class="hint">Confirm any missing customer links and run a new preview to find eligible records.</p>` : ""}</section>
+        <section class="wi-section"><h3>Document checks</h3><dl class="iw-pairs">
+          <div><dt>First and last document dates</dt><dd>${draft.firstDay && draft.lastDay ? period({ from: draft.firstDay, to: draft.lastDay }) : "—"}</dd></div>
+          <div><dt>Unmatched QuickBooks accounts</dt><dd>${formatCount(draft.unmatchedAccounts)}</dd></div>
+          <div><dt>Reconciled document headers (net)</dt><dd>${money(draft.headerPence)}</dd></div>
+          <div><dt>Reconciled document lines (net)</dt><dd>${money(draft.linePence)}</dd></div>
+          <div><dt>Unreconciled documents withheld</dt><dd>${formatCount(draft.unreconciled)}</dd></div>
+        </dl><p class="hint">Header and line totals cover reconciled supported documents across every outcome in this preview.</p></section>
+      </div>
+      ${draft.counts.matched > 0 ? matchesButton("draft") : ""}
+      ${total ? html`<details class="qb-review qb-history-review" ${reviewOpen ? raw("open") : ""}><summary>${countLabel(total, "record withheld", "records withheld")}</summary>
+        <p class="hint" role="status">${review.length < total ? `Showing ${formatCount(review.length)} of ${formatCount(total)} withheld records. ` : ""}Only eligible matched records can be published.</p>
+        ${review.length ? reviewRows(review, !connected) : ""}
+        ${review.length < total ? action("Load more withheld records", "qh-more") : ""}</details>` : html`<p class="hint">No withheld records in this date range.</p>`}
+    </section>`;
+  }
+
+  function confirm(state, back, publish) {
+    const draft = state.draft;
+    if (!draft || (publish && (!state.connected || draft.state !== "ready" || !draft.counts.matched))) return;
+    return show(html`<form class="wi-sheet wi-choice">${title(publish ? "Publish reviewed history" : "Discard history preview", context(state))}
+      <div class="wi-body wi-section"><p class="qb-history-period">${period(draft)}</p>
+        ${publish ? html`<p>Publish ${countLabel(draft.counts.matched, "eligible record", "eligible records")} for ${countLabel(draft.matchedAccounts, "confirmed wholesale business", "confirmed wholesale businesses")}.</p>
+        <p class="hint">${state.active ? "This replaces the current snapshot and switches both visibility settings off. " : "Both visibility settings start off. "}Turn them on separately when you’re ready.</p>
+        <label class="wi-check"><input id="qbHistoryPublishReview" type="checkbox" required><span>I’ve reviewed the dates, customer links and records withheld.</span></label>` : html`<p>Remove this saved preview and its review results? Any published snapshot stays available.</p>`}
+      </div>${footer(publish ? "Publish snapshot" : "Discard preview", "Back to preview")}</form>`, async (pressed, element, form) => {
+      if (pressed !== "submit") return;
+      await busy(form, async () => {
+        if (publish && !form.querySelector("#qbHistoryPublishReview").checked) return;
+        const result = await history("POST", publish ? "/publish" : "/discard", { id: draft.id });
+        render(result, back, { range: { from: draft.from, to: draft.to }, message: publish ? "History published. Choose its visibility below." : "Preview discarded." });
+      });
+    }, () => open(back));
+  }
+
+  function render(state, back, { range = dateRange(), message = "", reviewOpen = false, scroll = 0 } = {}) {
+    let running = false;
+    let paused = false;
+    const form = show(html`<form id="qbCustomerHistory" class="wi-sheet wi-wide qb-history-sheet">${title("QuickBooks customer history", context(state))}
+      <div class="wi-body"><p class="hint">Preview historical sales from the Live company. This reads QuickBooks without changing sales, customer details or current invoice exports.${state.realmId ? html` <span class="qb-history-company-id">Live company #${state.realmId}</span>` : ""}</p>
+      ${!state.connected ? html`<div class="wi-draft-banner"><strong>Live connection needed</strong><span>Connect the Live QuickBooks company to read or publish a preview.</span></div>` : ""}
+      ${message ? html`<p class="qb-history-notice" role="status">${message}</p>` : ""}
+      <div class="wi-settings-grid qb-history-main">${previewControls(state, range)}${visibility(state)}</div>
+      ${reconciliation(state.draft, state.connected, reviewOpen)}
+      ${state.connected ? html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryLinks">
+        <h3 id="qbHistoryLinks">Customer ownership</h3><p class="hint">Confirm each Live QuickBooks customer ID against the correct wholesale business before its records can be included. Reconfirm existing links here before creating a preview.</p>
+        ${action("Confirm customer link", "qh-mapping")}</section>` : action("Open Live connection", "qh-connect")}
+      </div>${footer(null, "Back to QuickBooks")}</form>`, async (pressed, element, current) => {
+      if (pressed === "qh-pause") { paused = true; return; }
+      if (running) return;
+      if (pressed === "qh-continue") { await continueReading(); return; }
+      if (pressed === "qh-publish" || pressed === "qh-discard") { confirm(state, back, pressed === "qh-publish"); return; }
+      await busy(current, async () => {
+        if (pressed === "qh-connect") await connect(() => open(back));
+        if (pressed === "qh-mapping") editLink(state, back, { remote: element.dataset.remote ? { id: element.dataset.remote, name: element.dataset.name } : null });
+        if (pressed === "qh-refresh") await open(back);
+        if (pressed === "qh-matches") {
+          const source = element.dataset.source;
+          const run = source === "active" ? state.active : state.draft?.state === "ready" ? state.draft : null;
+          if (!run) return;
+          const restore = { range, reviewOpen: current.querySelector(".qb-history-review")?.open, scroll: current.querySelector(".wi-body").scrollTop };
+          await openMatches(state, run, () => {
+            render(state, back, restore).querySelector(`[data-sheet="qh-matches"][data-source="${source}"]`)?.focus({ preventScroll: true });
+          });
+        }
+        if (pressed === "qh-more" && state.draft?.state === "ready") {
+          const draft = state.draft;
+          const offset = draft.review?.length || 0;
+          const params = new URLSearchParams({ id: draft.id, offset, environment: "production" });
+          const page = await api("GET", root + "/history/review?" + params);
+          if (!page.review.length && page.reviewTotal > offset) throw new Error("Couldn’t load more withheld records. Refresh the preview and try again.");
+          const updated = render({ ...state, draft: { ...draft, review: [...draft.review, ...page.review], reviewTotal: page.reviewTotal } }, back,
+            { range, reviewOpen: true, scroll: current.querySelector(".wi-body").scrollTop });
+          const firstNew = updated.querySelectorAll(".qb-history-review-row")[offset];
+          if (firstNew) { firstNew.tabIndex = -1; firstNew.focus(); }
+        }
+        if (pressed === "submit") {
+          const from = current.querySelector("#qbHistoryFrom")?.value, to = current.querySelector("#qbHistoryTo")?.value;
+          if (!from || !to) return;
+          if (from > to) throw new Error("Choose an end date on or after the start date.");
+          const result = await history("POST", "/start", { from, to });
+          const nextForm = render(result, back, { range: { from, to } });
+          if (nextForm.isConnected && !document.hidden) nextForm.querySelector('[data-sheet="qh-continue"]')?.click();
+        }
+        if (pressed === "qh-visibility") {
+          const key = element.dataset.setting;
+          if (!state.active || !["insights", "customers"].includes(key)) return;
+          const settings = { insights: Boolean(state.insights), customers: Boolean(state.customers), [key]: !state[key] };
+          try {
+            const result = await history("POST", "/visibility", { id: state.active.id, version: state.version, ...settings });
+            const updated = render(result, back, { range, message: "History visibility updated.", reviewOpen: current.querySelector(".qb-history-review")?.open,
+              scroll: current.querySelector(".wi-body").scrollTop });
+            updated.querySelector(`[data-setting="${key}"]`)?.focus({ preventScroll: true });
+          } catch (error) {
+            if (error.status !== 409) throw error;
+            render(await history("GET"), back, { message: "History changed in another window. Review the current settings before changing them again." });
+          }
+        }
+      });
+    }, back);
+    form.querySelector(".wi-body").scrollTop = scroll;
+    form.querySelector(".wi-close")?.setAttribute("aria-label", "Close history review");
+
+    async function continueReading() {
+      if (!state.connected || state.draft?.state !== "reading") return;
+      const progress = form.querySelector("[data-qh-progress]");
+      const pause = form.querySelector('[data-sheet="qh-pause"]');
+      const more = form.querySelector('[data-sheet="qh-continue"]');
+      const error = form.querySelector("#wiError");
+      const controls = Array.from(form.querySelectorAll('[data-sheet]:not([data-sheet="wi-back"], [data-sheet="qh-pause"], [data-sheet="qh-continue"])')).map(button => [button, button.disabled]);
+      let previous = state.draft;
+      running = true;
+      paused = false;
+      error.textContent = "";
+      more.hidden = true;
+      pause.hidden = false;
+      controls.forEach(([button]) => { button.disabled = true; });
+      const returnFocus = document.activeElement === more || document.activeElement === document.body;
+      if (returnFocus) pause.focus({ preventScroll: true });
+      try {
+        while (!paused && form.isConnected && !document.hidden) {
+          const result = await history("POST", "/next", { id: previous.id });
+          if (!form.isConnected) return;
+          const draft = result.draft;
+          if (draft?.id !== previous.id || draft.state !== "reading" || !result.connected) { render(result, back); return; }
+          state = result;
+          progress.textContent = `${draft.stage} · ${countLabel(draft.checked, "record checked", "records checked")}`;
+          if (previous.checked === draft.checked && previous.stage === draft.stage) {
+            error.textContent = "No new progress yet. Wait a moment and continue reading or refresh the preview status.";
+            return;
+          }
+          previous = draft;
+          await new Promise(resolve => setTimeout(resolve, 250));
+        }
+        if (form.isConnected) progress.textContent = `Paused · ${previous.stage} · ${countLabel(previous.checked, "record checked", "records checked")}`;
+      } catch (problem) {
+        if (form.isConnected) {
+          error.textContent = problem.status === 409 ? problem.message : `${problem.message} Continue reading or refresh the preview status.`;
+        }
+      } finally {
+        running = false;
+        pause.hidden = true;
+        more.hidden = false;
+        controls.forEach(([button, disabled]) => { button.disabled = disabled; });
+        if (form.isConnected && returnFocus && (document.activeElement === pause || document.activeElement === document.body)) more.focus({ preventScroll: true });
+      }
+    }
+    return form;
+  }
+
+  async function openMatches(state, run, back, offset = 0, query = "") {
+    const params = new URLSearchParams({ environment: "production", id: run.id, offset });
+    if (query) params.set("q", query);
+    const page = await api("GET", root + "/history/matches?" + params);
+    const shown = page.matches.length ? `${formatCount(offset + 1)}–${formatCount(offset + page.matches.length)} of ${formatCount(page.total)} matched transactions` : "No matched transactions found";
+    const form = show(html`<form id="qbHistoryMatches" class="wi-sheet wi-wide qb-history-sheet">${title("Matched transactions", context(state))}
+      <div class="wi-body"><section class="wi-section" aria-label="Search matched transactions">
+        <p class="qb-history-period">${period(run)}</p><p class="hint">Check the business and both customer IDs against the original QuickBooks transaction.</p>
+        <div class="qb-history-match-search">${field("Search matches", html`<input id="qbHistoryMatchSearch" type="search" value="${query}" maxlength="120" placeholder="Business, reference or customer ID">`)}<button class="btn" type="submit">Search</button></div>
+        <p class="hint" role="status">${shown}</p>
+      </section>
+      ${page.matches.length ? html`<ul class="qb-history-review-rows group">${page.matches.map(row => html`<li class="qb-history-match-row">
+        <div><strong>${row.business}</strong><span class="hint">${kinds[row.kind] || row.kind}${row.number ? " · " + row.number : ""} · ${formatDay(row.day)}</span>
+          <dl><div><dt>Strangers ID</dt><dd>${row.localId}</dd></div><div><dt>QuickBooks customer ID</dt><dd>${row.remoteCustomer}</dd></div></dl>
+        </div><div class="qb-history-match-amount"><strong>${money(row.netPence)}</strong><span class="hint">Net</span></div>
+      </li>`)}</ul>` : ""}
+      ${offset > 0 || page.nextOffset != null ? html`<div class="wi-quick-actions" role="group" aria-label="Matched transaction pages">${offset > 0 ? action("Previous page", "qh-match-previous") : ""}${page.nextOffset != null ? action("Next page", "qh-match-next") : ""}</div>` : ""}
+      </div>${footer(null, "Back to history")}</form>`, async (pressed, element, current) => {
+      await busy(current, async () => {
+        if (pressed === "submit") await openMatches(state, run, back, 0, current.querySelector("#qbHistoryMatchSearch").value.trim());
+        if (pressed === "qh-match-previous") await openMatches(state, run, back, Math.max(0, offset - 30), query);
+        if (pressed === "qh-match-next" && page.nextOffset != null) await openMatches(state, run, back, page.nextOffset, query);
+      });
+    }, back);
+    form.querySelector(".wi-close")?.setAttribute("aria-label", "Close matched transactions");
+    return form;
+  }
+
+  function editLink(state, back, selection = {}) {
+    const { local, remote } = selection;
+    return show(html`<form id="qbHistoryCustomerLink" class="wi-sheet wi-choice">${title("Confirm customer ownership", context(state))}
+      <div class="wi-body wi-section"><p>Check these IDs belong to the same business. A matching preview is recalculated when you save.</p>
+      ${state.active ? html`<p class="hint">Saving a new link pauses the current published history until a new snapshot is reviewed and enabled.</p>` : ""}
+      <div class="group qb-link-group">
+        <button class="item qb-reference-row" type="button" data-sheet="qh-choose-local"><span class="tx"><b>${local?.name || "Choose a wholesale business"}</b>${local ? html`<span>Strangers ID ${local.id}</span>` : ""}</span>${svg("chev")}</button>
+        <button class="item qb-reference-row" type="button" data-sheet="qh-choose-remote"><span class="tx"><b>${remote?.name || "Choose a Live QuickBooks customer"}</b>${remote ? html`<span>QuickBooks customer #${remote.id}</span>` : ""}</span>${svg("chev")}</button>
+      </div>
+      ${local && remote ? html`<label class="wi-check"><input id="qbHistoryLinkReview" type="checkbox" required><span>I confirm these records belong to the same business.</span></label>` : ""}
+      </div>${footer(local && remote ? "Save confirmed link" : null, "Back to preview")}</form>`, async (pressed, element, form) => {
+      await busy(form, async () => {
+        if (pressed === "qh-choose-local") await pickLink(state, back, selection, "local");
+        if (pressed === "qh-choose-remote") await pickLink(state, back, selection, "remote");
+        if (pressed === "submit" && local && remote && form.querySelector("#qbHistoryLinkReview").checked) {
+          const result = await history("PUT", "/customer-link", { localId: local.id, quickbooksId: remote.id,
+            ifVersion: state.mappingVersion, connectionVersion: state.connectionVersion, linkVersion: state.linkVersion, confirmed: true });
+          render(result, back, { range: state.draft || dateRange(), message: result.draft ? "Customer link confirmed. Review the updated preview." : "Customer link confirmed. Start a preview to check eligible records." });
+        }
+      });
+    }, () => open(back));
+  }
+
+  async function pickLink(state, back, selection, side, { query = "", cursor = "" } = {}) {
+    const isLocal = side === "local";
+    const params = new URLSearchParams(isLocal ? { q: query } : { kind: "customer", environment: "production" });
+    if (cursor) params.set("cursor", cursor);
+    const results = await api("GET", (isLocal ? "/api/admin/wholesale/customers" : root + "/references") + "?" + params);
+    const options = isLocal ? results.customers.map(customer => ({ id: customer.id, name: customer.business })) : results.items;
+    const heading = isLocal ? "Choose a wholesale business" : "Choose a QuickBooks customer";
+    return show(html`<form class="wi-sheet wi-choice qb-history-picker">${title(heading, context(state))}
+      <div class="wi-body">${isLocal ? html`<div class="wi-section">${field("Search by business or contact", html`<input id="qbHistoryCustomerSearch" type="search" value="${query}" maxlength="120">`)}<button class="btn soft" type="submit">Search</button></div>` : html`<p class="hint">Compare the account name and QuickBooks customer ID. Only Live customers are shown.</p>`}
+      <div class="group qb-link-group">${options.length ? options.map(option => html`<button class="item qb-reference-row" type="button" data-sheet="qh-pick" data-id="${option.id}" aria-pressed="${String(selection[side]?.id === option.id)}">
+        <span class="tx"><b>${option.name || "Unnamed business"}</b><span>${isLocal ? "Strangers ID " : "QuickBooks customer #"}${option.id}</span></span>${svg("chev")}</button>`) : html`<p class="hint">No customers on this page.</p>`}</div>
+      <div class="wi-quick-actions">${cursor ? action("First page", "qh-first") : ""}${results.nextCursor ? action("Next page", "qh-next") : ""}</div>
+      </div>${footer(null, "Back to customer link")}</form>`, async (pressed, element, form) => {
+      if (pressed === "qh-pick") {
+        const option = options.find(item => item.id === element.dataset.id);
+        if (option) editLink(state, back, { ...selection, [side]: option });
+      }
+      if (pressed === "submit" && isLocal) await busy(form, () => pickLink(state, back, selection, side, { query: form.querySelector("#qbHistoryCustomerSearch").value.trim() }));
+      if (pressed === "qh-first" || pressed === "qh-next") await busy(form, () => pickLink(state, back, selection, side, { query, cursor: pressed === "qh-next" ? results.nextCursor : "" }));
+    }, () => editLink(state, back, selection));
+  }
+
+  async function open(back) { return render(await history("GET"), back); }
+  return { open };
+};

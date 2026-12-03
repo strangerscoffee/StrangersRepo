@@ -115,6 +115,14 @@ async function rowId(r: ReturnType<typeof cleanRow>) {
 
 export async function handleInsights(req: Request, env: Env, route: string, actor: string): Promise<Response | null> {
   if (!route.startsWith("insights")) return null;
+  if (req.method === "GET" && route === "insights/accounting/status") {
+    const { publishedHistory } = await import("./quickbooks/historyState");
+    return json({ available: !!await publishedHistory(env, "insights") });
+  }
+  if (req.method === "GET" && (route === "insights/accounting" || route === "insights/accounting/accounts")) {
+    const { handleHistoryInsights } = await import("./quickbooks/historyInsights");
+    return handleHistoryInsights(req, env, route.endsWith("/accounts") ? "accounts" : "report");
+  }
   if (route === "insights" && req.method === "GET") {
     const only = new URL(req.url).searchParams.get("customer");
     if (only !== null && (only.length > 200 || !only.trim())) throw invalid("Choose a customer.");

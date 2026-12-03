@@ -6,6 +6,7 @@ import { ApiError, invalid, json, type Env } from "./http";
 import { accountDetails, handleBillingAccounts, type AccountStatement } from "./invoicing/accounts";
 import { day, DISPATCHED, UNBILLED_ORDERS } from "./invoicing/billingData";
 import { digest } from "./quickbooks/crypto";
+import { readCustomerQuickBooksHistory } from "./quickbooks/historyCustomer";
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, UNCONFIRMED_BALANCE_SQL } from "./quickbooks/observations";
 import { accountStatementPdf } from "./wholesaleInvoicePdf";
 import { handleInvoiceReminders } from "./wholesaleInvoiceReminders";
@@ -192,6 +193,10 @@ export async function handleAccountBilling(req: Request, env: Env, account: Acco
   }
   const scope = requestScope(account, url.searchParams);
   const user: User = { ...actor, role: "admin" };
+  if (path === "history" && req.method === "GET") {
+    if (scope.location) throw missing();
+    return json(await readCustomerQuickBooksHistory(env, scope.customer.id, url.searchParams));
+  }
   if (path === "" && req.method === "GET") return json(await ledger(env, scope, url));
   if ((path === "statement" || path === "statement/pdf") && req.method === "GET") {
     return scope.location ? branchStatement(req, env, scope, path === "statement/pdf", user) : billingAccount(req, env, scope, path, user);
