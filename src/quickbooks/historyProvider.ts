@@ -53,13 +53,25 @@ async function query(read: Reader, sql: string) {
   return result;
 }
 
+// Pagination metadata may be encoded as a JSON integer or decimal digits.
+function pageNumber(value: unknown): number {
+  const n = typeof value === 'string' && /^\d{1,8}$/.test(value) ? Number(value) : value;
+  return typeof n === 'number' && Number.isSafeInteger(n) && n >= 0 ? n : NaN;
+}
+
+function completeEnvelope(data: Record<string, unknown>, entity?: HistoryKind) {
+  return (data.sparse === undefined || data.sparse === false || data.sparse === 'false') &&
+    Object.entries(data).every(([key, value]) => key === entity || ['totalCount','startPosition','maxResults','sparse'].includes(key) ||
+      (['time','domain'].includes(key) && typeof value === 'string'));
+}
+
 async function count(read: Reader, predicate: string) {
   const data = await query(read, 'SELECT COUNT(*) ' + predicate);
-  if (Object.keys(data).some(key => !['totalCount','startPosition','maxResults','sparse'].includes(key)) || (data.sparse !== undefined && data.sparse !== false) ||
-      !Number.isSafeInteger(data.totalCount) || data.totalCount < 0 || data.totalCount > DOCUMENT_LIMIT) {
+  const total = pageNumber(data.totalCount);
+  if (!completeEnvelope(data) || !Number.isFinite(total) || total > DOCUMENT_LIMIT) {
     throw unavailable('QuickBooks could not confirm the number of documents in this period.');
   }
-  return data.totalCount as number;
+  return total;
 }
 
 // Repeat at publication using a fresh reader. A previously read document may
@@ -201,15 +213,36 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
   let singleCurrencyGBP: boolean | undefined;
   // Id is filterable but not a documented sort key on all four forms.
   // Keep a group of identical sort keys together when advancing STARTPOSITION.
+  const collected: any[] = [];
   async function readWindow(size: number) {
-    const data = await query(read, `SELECT * ${filter} ORDERBY MetaData.CreateTime ASC, TxnDate ASC, DocNumber ASC STARTPOSITION ${offset} MAXRESULTS ${size}`);
-    const rows = data[kind] === undefined && totalCount === 0 ? [] : data[kind];
-    if (Object.keys(data).some(key => ![kind,'startPosition','maxResults','totalCount','sparse'].includes(key)) ||
-        (data.sparse !== undefined && data.sparse !== false) || !Array.isArray(rows) || rows.length !== Math.min(size,remaining) ||
-        (data.startPosition !== undefined && data.startPosition !== offset) || (data.maxResults !== undefined && data.maxResults !== rows.length) ||
-        (data.totalCount !== undefined && data.totalCount !== totalCount)) {
-      throw unavailable('QuickBooks returned an incomplete or inconsistent history page.');
-    }
+    const wanted = Math.min(size, remaining);
+    // A response can be shorter than MAXRESULTS. Advance only by rows actually
+    // received. A lookahead for tied sort keys extends the same verified prefix.
+    do {
+      const start = offset + collected.length;
+      const limit = Math.max(1, wanted - collected.length);
+      const data = await query(read, `SELECT * ${filter} ORDERBY MetaData.CreateTime ASC, TxnDate ASC, DocNumber ASC STARTPOSITION ${start} MAXRESULTS ${limit}`);
+      const records = data[kind] === undefined && remaining === 0 ? [] : data[kind];
+      const failed = (why: string) => unavailable(`QuickBooks history stopped at ${kind} record ${start}. ${why} Your saved preview is unchanged.`);
+      if (!completeEnvelope(data, kind) || !Array.isArray(records)) throw failed('The reply did not contain a complete record list.');
+      if (records.length > wanted - collected.length || (!records.length && wanted > collected.length)) {
+        throw failed('The number of records returned does not agree with the separate count for this period.');
+      }
+      if (data.startPosition !== undefined && pageNumber(data.startPosition) !== start &&
+          !(remaining === 0 && pageNumber(data.startPosition) === 0)) throw failed('The reply began at a different position.');
+      // Some envelopes echo the requested maximum, others report the number
+      // returned. Neither can prove the period complete; COUNT(*) does that.
+      if (data.maxResults !== undefined) {
+        const maximum = pageNumber(data.maxResults);
+        if (!(maximum >= records.length && maximum <= limit)) throw failed('The reported page size does not match this request.');
+      }
+      if (data.totalCount !== undefined) {
+        const reported = pageNumber(data.totalCount);
+        if (reported !== totalCount && reported !== records.length) throw failed('The reported total disagrees with both the page and the period.');
+      }
+      collected.push(...records);
+    } while (collected.length < wanted);
+    const rows = collected;
     if (singleCurrencyGBP === undefined && rows.some(row => needsCompanyCurrency(kind,row))) {
       const reply = await read('/preferences?minorversion=75');
       const prefs = reply?.Preferences?.CurrencyPrefs;
@@ -218,7 +251,7 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
     const seen = new Set<string>();
     let previousCreated = -Infinity, previousDay = '';
     return rows.map((row: any) => {
-      if (!row || row.sparse === true || !id(row.Id) || seen.has(row.Id) || !day(row.TxnDate) || row.TxnDate < from || row.TxnDate > to) {
+      if (!row || (row.sparse !== undefined && row.sparse !== false && row.sparse !== 'false') || !id(row.Id) || seen.has(row.Id) || !day(row.TxnDate) || row.TxnDate < from || row.TxnDate > to) {
         throw unavailable('QuickBooks returned a partial, invalid, repeated or out-of-period document.');
       }
       const created = timestamp(row.MetaData?.CreateTime), updated = timestamp(row.MetaData?.LastUpdatedTime);

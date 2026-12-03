@@ -1,7 +1,7 @@
 // Loopback simulator. It exercises transport and state handling; it does not prove real Intuit VAT behaviour.
 import {createServer} from 'node:http';
 
-function historyQuery(query, rowsByType) {
+function historyQuery(query, rowsByType, pageLimit) {
   const entity = /\bFROM (Invoice|SalesReceipt|CreditMemo|RefundReceipt)\b/i.exec(query)?.[1];
   if (!entity) return null;
   const name = Object.keys(rowsByType).find(type => type.toLowerCase() === entity.toLowerCase()) || entity;
@@ -30,7 +30,8 @@ function historyQuery(query, rowsByType) {
   }
   const position = Number(/\bSTARTPOSITION (\d+)/i.exec(query)?.[1] || 1);
   const size = Number(/\bMAXRESULTS (\d+)/i.exec(query)?.[1] || 100);
-  return { [name]: rows.slice(position - 1, position - 1 + size), startPosition: position, maxResults: Math.min(size, Math.max(0, rows.length - position + 1)) };
+  const records = rows.slice(position - 1, position - 1 + Math.min(size, pageLimit ?? size));
+  return { [name]: records, startPosition: position, maxResults: pageLimit ? size : records.length };
 }
 
 export async function startQuickBooksProvider(){
@@ -72,7 +73,7 @@ export async function startQuickBooksProvider(){
     const payment=/\/payment\/(\d+)$/.exec(url.pathname);if(payment){const row=state.payments[environment].get(payment[1]);reply(row?200:404,row?{Payment:row}:{});return;}
     if(url.pathname.endsWith('/query')){
       const query=url.searchParams.get('query')||'';
-      const imported=state.historyTransactions?.[environment]&&historyQuery(query,state.historyTransactions[environment]);
+      const imported=state.historyTransactions?.[environment]&&historyQuery(query,state.historyTransactions[environment],state.historyPageLimit);
       if(imported){reply(200,{QueryResponse:imported});return;}
       const name=/FROM (Customer|Item|TaxCode|Term|Invoice|SalesReceipt|CreditMemo)\b/.exec(query)?.[1],position=Number(/STARTPOSITION (\d+)/.exec(query)?.[1]||1),document=/DocNumber\s*=\s*'([^']*)'/.exec(query)?.[1];
       const named=/WHERE (DisplayName|Name) = '((?:[^'\\]|\\.)*)'/.exec(query),wanted=named?named[2].replace(/\\(.)/g,'$1').toLowerCase():null;
