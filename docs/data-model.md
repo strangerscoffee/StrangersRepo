@@ -17,7 +17,7 @@ The Roastery's records were recorded before sites existed, so they sit at the to
 
 Under each site prefix:
 
-`settings` · `days` · `weeks` · `extras` · `cleaning` · `proveit` · `allergens` · `allergenDocs` · `suppliers` · `contacts` · `staff` · `reviews` · `plans` · `onboarding` · `inspections` · `deliveries` · `maintenance` · `fire` · `accidents`
+`settings` · `days` · `weeks` · `extras` · `cleaning` · `proveit` · `allergens` · `allergenDocs` · `suppliers` · `contacts` · `staff` · `reviews` · `plans` · `onboarding` · `inspections` · `deliveries` · `maintenance` · `fire` · `accidents` · `handover`
 
 Plus two single documents: `config/shared` (the shared setup, below) and `config/people` (read-only: names for people who recorded in the earlier Claude version of the diary, see below).
 
@@ -81,6 +81,8 @@ The page writes these with nested `update`s such as `{temps:{u1:{am:{v:3.2,by,at
 **`extras/<id>`**, **`cleaning/<id>`**: `name, how, freq ("after use"|"daily"|"weekly"|"fortnightly"|"monthly"|"quarterly"|"six-monthly"|"yearly"), who, createdAt, lastAt?, lastBy?, lastSet?, log:[{at,by,note,set?}] (newest first, max 30), importedAt?, importedFrom?`
 
 `lastSet: true` (and `set: true` on its log entry) means the last-done date was entered by hand ("Last done on" → Save date) rather than ticked off at the time: `lastAt` is then midday on that date (or the moment it was saved, if it was today) and the page shows it as a date only. `lastBy` is whoever entered it. Ticking the task done sets `lastSet: false`.
+
+**`handover/<id>`**: `text (up to 300 characters), day (YYYY-MM-DD it was left), by, at, cleared (null, or {by, at} when someone dealt with it)`. Shop notes & handover on Today (the owner's request, 3 Dec 2026): a note shows on its day and every day after at that site until cleared; an earlier day shows the notes open then. Staff add and clear notes in their own name, change only their own note's text and can't delete one (managers and admins can). 
 
 **`deliveries/<id>`**: `date (YYYY-MM-DD), at, supplier, supplierId (suppliers/<id> at that site, or null if typed), items, chilled (°C or null), frozen (°C or null), noTemp, packaging ("ok"|"no"), order ("ok"|"no"), outcome ("accepted"|"rejected"), note, by`. Chilled passes at 8°C or below (5°C ideal), frozen at −15°C or below (−18°C ideal). A rejection, or accepting despite a failed check, needs a `note`. Staff can write.
 

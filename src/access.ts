@@ -63,7 +63,7 @@ export function canWrite(u: User, path: string): boolean {
 
 /* The diary's own records: day pages, end-of-week pages and the 4-weekly reviews. The page never deletes them, so only
    managers and admins can (to tidy up a mistake); staff can't wipe a day's checks or a signed review. */
-const RECORD_COLLECTIONS = new Set(["days", "weeks", "reviews"]);
+const RECORD_COLLECTIONS = new Set(["days", "weeks", "reviews", "handover"]);
 export const isRecordPath = (path: unknown) => typeof path === "string" && RECORD_COLLECTIONS.has(path.split("/").slice(-2, -1)[0]);
 
 export function requireDelete(u: User, path: unknown): void {
@@ -85,6 +85,13 @@ export function requireOwnSignature(u: User, collection: string, data: unknown, 
     for (const [k, t] of Object.entries(d.topics as Record<string, any>)) {
       if (t && typeof t === "object" && t.by !== undefined && t.by !== recordId(u) && canon(t) !== canon((current?.topics as any)?.[k])) throw bad();
     }
+  }
+  // Shop notes & handover: staff leave notes and clear them in their own name, and change only their own note's text.
+  if (collection.split("/").pop() === "handover") {
+    if (d.by !== undefined && d.by !== current?.by && d.by !== recordId(u)) throw bad();
+    if (d.cleared != null && canon(d.cleared) !== canon(current?.cleared) && !(typeof d.cleared === "object" && d.cleared.by === recordId(u))) throw bad();
+    if (d.text !== undefined && current?.text !== undefined && d.text !== current.text && current.by !== recordId(u))
+      throw new ApiError(403, "permission_denied", "Only the person who left a note can change it. Clear it and add a new one instead.");
   }
   if (collection.split("/").pop() === "reviews") {
     if (d.by !== undefined && d.by !== current?.by && d.by !== recordId(u)) throw bad();

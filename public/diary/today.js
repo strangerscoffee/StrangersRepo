@@ -237,6 +237,7 @@ function renderDayInner(focus){
   if(d.problems&&d.problems.by)ids.push(d.problems.by);
   $("#probBy").textContent=d.problems&&d.problems.at?`Saved ${time(d.problems.at)} by ${nameOf(d.problems.by)}`:"";
   secCard($("#probCard"),"problems",true,badgeEl("acc","pen"),"Problems & changes (Corrective actions)",pt?pt.split("\n")[0]:bad.length?"Note what you did about the reading":"Optional · nothing noted");
+  renderHandover(R,ids);
   // sign off
   const sc=$("#signCard");sc.replaceChildren();
   const missing=steps.slice(0,3).filter(x=>!x[1]).map(x=>x[0].toLowerCase().replace("temps","temperatures")+(x[0]==="Temps"?"":" checks"));
@@ -360,3 +361,45 @@ function renderCloseDay(d){
 }
 function dueDate(t){const n=FREQ[t.freq],b=t.lastAt||t.importedAt;if(!b||!n)return"";return addDays(dayOf(b),n)}
 function goDay(date){S.date=date;show("day");renderDay();renderHead()}
+
+/* ---------- Shop notes & handover (the owner's request, 3 Dec 2026) ----------
+   Notes for the next shift or tomorrow at this shop (handover/<id>: text, day, by, at, cleared). A note shows on its day
+   and every day after until someone clears it; looking back at an earlier day shows the notes that were open then.
+   Only a few show at first so the card never takes over the page ("Show n more"). */
+const HAND_SHOWN=3;
+const byName=by=>{const n=nameOf(by);return n==="you"?"You":n};
+let handMore=false,handMoreKey="";
+function handoverOn(date){
+  return (S.handover||[]).filter(n=>n&&n.text&&n.at&&dayOf(n.at)<=date&&(!n.cleared||!n.cleared.at||(date!==today()&&dayOf(n.cleared.at)>date)))
+    .sort((a,b)=>b.at-a.at);
+}
+function renderHandover(R,ids){
+  const card=$("#handCard"),list=$("#handList"),isToday=S.date===today(),notes=handoverOn(S.date),key=S.site+":"+S.date;
+  if(handMoreKey!==key){handMore=false;handMoreKey=key}
+  const when=ts=>(dayOf(ts)===today()?"Today":dayOf(ts)===addDays(today(),-1)?"Yesterday":short(dayOf(ts)))+", "+time(ts);
+  const rows=notes.map(n=>{
+    ids.push(n.by);
+    return el("li",{class:"hand-note","data-note":n.id},
+      el("span",{class:"t"},el("span",{class:"hand-text",text:n.text}),
+        el("span",{class:"s",text:`${byName(n.by)} · ${when(n.at)}`})),
+      R||!isToday?null:el("button",{class:"btn ghost sm",type:"button","aria-label":"Clear note: "+n.text,onclick:()=>clearHandover(n)},svgi(ICON.check),"Clear"));
+  });
+  const hidden=handMore?0:Math.max(0,rows.length-HAND_SHOWN);
+  list.replaceChildren(...(hidden?rows.slice(0,HAND_SHOWN):rows));
+  if(rows.length>HAND_SHOWN)list.append(el("li",{class:"hand-more"},el("button",{class:"btn ghost sm",type:"button","aria-expanded":String(handMore),
+    onclick:()=>{handMore=!handMore;renderDay()}},handMore?"Show fewer":`Show ${hidden} more`)));
+  if(!rows.length)list.append(el("li",{class:"hand-empty s",text:isToday?"Nothing to pass on.":"No notes were open on this day."}));
+  const form=$("#handForm");form.hidden=R||!isToday;
+  const n=notes.length;
+  secCard(card,"handover",!n,badgeEl(n?"acc":"","pen"),"Shop notes & handover",
+    n?`${n} note${n===1?"":"s"} to pass on · ${notes[0].text}`:isToday?"Nothing to pass on · Add a note":"No notes open");
+}
+async function addHandover(){
+  const box=$("#handText"),text=box.value.replace(/\s+/g," ").trim().slice(0,300);
+  if(!text){box.focus();return}
+  if(await save(()=>C("handover").add({text,day:today(),...stamp(),cleared:null}))){box.value="";toast("Note added")}
+}
+async function clearHandover(n){
+  if(await save(()=>D("handover",n.id).update({cleared:stamp()})))
+    toast("Note cleared",["Undo",()=>save(()=>D("handover",n.id).update({cleared:null}))]);
+}
