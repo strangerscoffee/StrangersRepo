@@ -216,7 +216,11 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
         if (form.isConnected) progress.textContent = `Paused · ${previous.stage} · ${countLabel(previous.checked, "record checked", "records checked")}`;
       } catch (problem) {
         if (form.isConnected) {
-          error.textContent = problem.status === 409 ? problem.message : `${problem.message} Continue reading or refresh the preview status.`;
+          if (problem.code === "quickbooks_history_incomplete") {
+            error.textContent = problem.message;
+          } else {
+            error.textContent = problem.status === 409 ? problem.message : `${problem.message} Continue reading or refresh the preview status.`;
+          }
         }
       } finally {
         running = false;

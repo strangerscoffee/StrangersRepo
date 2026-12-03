@@ -104,7 +104,10 @@ button.shc:hover{border-color:var(--accent)}
 .gcell:hover .gadd,.gadd:focus-visible{opacity:1}
 .gperson{display:flex;align-items:center;gap:10px}
 .gperson .t{display:grid;min-width:0}.gperson .t b{font-size:15px}.gperson .t .s{font-size:12.5px;color:var(--muted)}
-.ghours{display:grid;gap:6px;align-content:center;font-size:14.5px}
+.ghours{display:grid;grid-template-columns:minmax(0,1fr);gap:6px;align-content:center;font-size:14.5px;font-variant-numeric:tabular-nums}
+.ghours>.otag{max-inline-size:100%;box-sizing:border-box;white-space:normal;overflow-wrap:anywhere}
+.ghours .contract-range{display:inline-block;max-inline-size:100%;overflow-wrap:anywhere}
+.ghours .hbar{min-width:0}
 .ghours.over b{color:var(--ot)}
 .ghours .shortx{font-size:12.5px;color:var(--muted);font-weight:600}
 .offcell{border:0;border-top:1px solid var(--line);border-left:1px solid var(--line);background:none;font:inherit;color:var(--muted);font-size:13.5px;text-align:left;cursor:copy;align-content:center}
@@ -130,9 +133,16 @@ button.shc:hover{border-color:var(--accent)}
 .shlist .shc{grid-template-columns:auto 1fr auto;align-items:center;gap:10px;padding:10px 12px;min-height:48px}
 .addshift{justify-self:start;display:inline-flex;align-items:center;gap:4px}
 .addshift svg.i{width:16px;height:16px}
-.prow{flex-wrap:wrap}
+.lrow.prow{display:grid;grid-template-columns:auto minmax(0,1fr) auto}
+.prow .t{grid-template-columns:minmax(0,1fr);overflow-wrap:anywhere}
 .prow .t .hbar{margin-top:4px;max-width:180px}
-.prow .pshifts{display:grid;gap:6px;min-width:120px}
+.prow .pshifts{display:grid;gap:6px;min-width:0;max-width:13rem}
+@media(max-width:540px){
+  .lrow.prow{grid-template-columns:auto minmax(0,1fr);row-gap:8px}
+  .prow .pshifts,.prow>.btn{grid-column:2}
+  .prow>.btn{justify-self:start}
+  .prow .pshifts{max-width:none}
+}
 .overtx{color:var(--ot)!important;font-weight:650}
 
 /* The shift sheet and other sheets */
@@ -407,9 +417,9 @@ button.wstatus{border:0;cursor:pointer;min-height:32px;text-decoration:underline
 .gridwrap{overflow-x:auto;overscroll-behavior-x:contain}
 :is(.gridwrap,.tablepanel,.mweek-scroll):focus-visible{outline-offset:-3px}
 .rgrid.sgrid{grid-template-columns:118px repeat(7,minmax(96px,1fr));min-width:800px;border-radius:0}
-.rgrid.pgrid{grid-template-columns:160px 100px repeat(7,minmax(104px,1fr));min-width:1000px;border-radius:0}
+.rgrid.pgrid{grid-template-columns:10rem clamp(8.75rem,10vw,10rem) repeat(7,minmax(104px,1fr));min-width:1000px;border-radius:0}
 .pgrid .gcell{padding:6px}.pgrid .offcell{padding:8px}
-.pgrid .gperson .t b{font-size:14.5px}
+.pgrid .gperson .t b{font-size:14.5px;overflow-wrap:anywhere}
 .rgrid>.gh.td,.gcell.td,.gtot.td{background:color-mix(in srgb,var(--accent) 7%,transparent)}
 .gcell.closed.td{background:color-mix(in srgb,var(--sunk) 60%,transparent)}
 .rgrid>.gh span{font-size:12px;font-weight:600}

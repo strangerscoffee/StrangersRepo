@@ -266,7 +266,7 @@ test('QuickBooks history captures a reviewed Live snapshot and isolates customer
     assert.ok(queries.some(query => query.startsWith(`SELECT COUNT(*) FROM ${kind} WHERE`)), kind + ' counts');
     assert.ok(queries.some(query => query.startsWith(`SELECT * FROM ${kind} WHERE`)), kind + ' pages');
   }
-  assert.ok(queries.some(query => /STARTPOSITION (?:[2-9]|\d{2,}) MAXRESULTS (?:20|21)/.test(query)), 'more than one provider page');
+  assert.ok(queries.some(query => /STARTPOSITION (?:[2-9]|\d{2,}) MAXRESULTS [1-9]\d*/.test(query)), 'more than one provider page');
   assert.ok(queries.every(query => query.includes(`TxnDate >= '${period.from}' AND TxnDate <= '${period.to}'`) && query.includes('MetaData.CreateTime <=')));
 
   const published = await f.history('POST', '/publish', { id });
@@ -365,6 +365,7 @@ test('QuickBooks history resumes provider failures and fences a publication raci
   assert.deepEqual([unavailable.status, unavailable.data.code], [503, 'quickbooks_unavailable'], unavailable.text);
   assert.ok(!unavailable.text.includes('FAKE-PROVIDER-SECRET'));
   assert.deepEqual(await f.history(), draft, 'a provider failure cannot advance the draft');
+  f.provider.state.historyPageLimit = 6;
   const resumed = await f.history('POST', '/next', { id });
   assert.equal(resumed.draft.id, id);
   assert.equal(resumed.draft.checked, 20);

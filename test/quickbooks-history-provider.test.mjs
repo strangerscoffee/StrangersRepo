@@ -179,3 +179,46 @@ test('only allowed reads, no silent early termination on a malformed or unstable
   await assert.rejects(page(reader('Invoice',[example()]),'Invoice',21),/count changed/);
   await assert.rejects(page(async()=>({Fault:{},QueryResponse:{}})));
 });
+
+test('short provider pages resume at the next unread row and reconcile against the independent count', async () => {
+  const docs = Array.from({length:25}, (_,i) => example({ Id:String(i+1), DocNumber:String(i+1).padStart(3,'0') }));
+  for (const kind of HISTORY_TYPES) {
+    const calls = [];
+    const read = reader(kind, docs, calls, (q,sql) => {
+      if (sql.startsWith('SELECT COUNT')) { q.totalCount = String(q.totalCount); return; }
+      const limit = Number(/MAXRESULTS (\d+)$/.exec(sql)[1]);
+      q[kind] = q[kind].slice(0,6);
+      q.startPosition = String(q.startPosition);
+      q.maxResults = String(limit);
+      q.totalCount = q[kind].length;
+    });
+    const first = await page(read, kind);
+    const last = await page(read, kind, first.nextOffset);
+    assert.equal(first.totalCount,25);
+    assert.equal(first.done,false);
+    assert.equal(last.done,true);
+    assert.deepEqual([...first.documents,...last.documents].map(d=>d.id),docs.map(d=>d.Id));
+    assert.match(calls.at(-1), /STARTPOSITION 21 MAXRESULTS 5$/);
+  }
+  const empty = reader('SalesReceipt',[],[],(q,sql) => {
+    if (!sql.startsWith('SELECT COUNT')) Object.assign(q,{startPosition:0,maxResults:1,totalCount:0});
+  });
+  assert.equal((await page(empty,'SalesReceipt')).done,true);
+});
+
+test('a gap, a repeated ID across short pages or an incorrect position never advances a history page', async () => {
+  const docs = [example(),example({Id:'2'}),example({Id:'3'})];
+  for (const failure of ['empty','duplicate','position']) {
+    const read = reader('Invoice', docs, [], (q,sql) => {
+      if (!q.Invoice) return;
+      q.Invoice = q.Invoice.slice(0,1);
+      q.maxResults = q.Invoice.length;
+      if (sql.includes('STARTPOSITION 2 ')) {
+        if (failure === 'empty') q.Invoice=[];
+        if (failure === 'duplicate') q.Invoice=[docs[0]];
+        if (failure === 'position') q.startPosition=1;
+      }
+    });
+    await assert.rejects(page(read), e => e.code === 'quickbooks_history_incomplete');
+  }
+});
