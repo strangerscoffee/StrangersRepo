@@ -83,7 +83,16 @@ function quantity(value: unknown): number | null {
   return actual > 0 ? actual : null;
 }
 
-function normalize(kind: HistoryKind, doc: any): HistoryDocument {
+function homeRate(doc:any) {
+  return !Object.hasOwn(doc,'ExchangeRate') || doc.ExchangeRate === 1 ||
+    (typeof doc.ExchangeRate === 'string' && /^1(?:\.0{1,16})?$/.test(doc.ExchangeRate));
+}
+
+function needsCompanyCurrency(kind:HistoryKind, doc:any) {
+  return kind === 'Invoice' && doc != null && !Object.hasOwn(doc,'CurrencyRef') && homeRate(doc);
+}
+
+function normalize(kind: HistoryKind, doc: any, singleCurrencyGBP: boolean): HistoryDocument {
   const text = doc.DocNumber;
   const document: HistoryDocument = {id: doc.Id, day: doc.TxnDate, customerRef: id(doc.CustomerRef?.value) ? doc.CustomerRef.value : '',
     number: typeof text === 'string' && text.length <= 100 && !/[\u0000-\u001f\u007f]/.test(text) ? text : '',
@@ -99,7 +108,8 @@ function normalize(kind: HistoryKind, doc: any): HistoryDocument {
       /^sc-qbo-invoice-v1\r?\nStrangers request: sc-inv-[a-f0-9]{40}(?:\r?\n|$)/.test(doc.PrivateNote)) {
     return review('Strangers invoice reference needs review');
   }
-  if (doc.CurrencyRef?.value !== 'GBP') return review('Currency is not confirmed as GBP');
+  const explicitGBP = doc.CurrencyRef?.value === 'GBP' && homeRate(doc);
+  if (!explicitGBP && !(singleCurrencyGBP && needsCompanyCurrency(kind,doc))) return review('Currency is not confirmed as GBP');
   const gross = pence(doc.TotalAmt);
   const reportedBalance = kind === 'Invoice' && doc.Balance != null;
   const balance = reportedBalance ? pence(doc.Balance) : null;
@@ -138,8 +148,12 @@ function normalize(kind: HistoryKind, doc: any): HistoryDocument {
         const detail = line.SalesItemLineDetail;
         // Intuit uses a reserved item, usually without Qty, for its shipping charge.
         const shipping = detail?.ItemRef?.value === 'SHIPPING_ITEM_ID';
-        const qty = shipping ? 0 : quantity(detail?.Qty);
-        if (amount === null || (!shipping && !id(detail?.ItemRef?.value)) || qty === null) return review('Sales item, quantity or line amount is unconfirmed');
+        if (amount === null || (!shipping && !id(detail?.ItemRef?.value))) return review('Sales item or line amount is unconfirmed');
+        // An item amount can be recorded without Qty. Preserve its financial
+        // value without turning an absent unit count into product evidence.
+        const qty = Object.hasOwn(detail,'Qty') ? quantity(detail.Qty) : 0;
+        if (qty === null) return review('Sales item quantity is unconfirmed');
+        const product = !shipping && qty > 0;
         if (detail.TaxInclusiveAmt != null) {
           const inclusive = pence(detail.TaxInclusiveAmt);
           if (inclusive === null || inclusive < amount) return review('Check the VAT-inclusive line amount');
@@ -147,7 +161,7 @@ function normalize(kind: HistoryKind, doc: any): HistoryDocument {
         } else completeInclusive = false;
         saleTotal += amount;
         saleLines++;
-        lines.push({item: shipping ? '' : detail.ItemRef.value, qty: sign * qty || 0, net: sign * amount || 0});
+        lines.push({item: product ? detail.ItemRef.value : '', qty: product ? sign * qty : 0, net: sign * amount || 0});
         break;
       }
       case 'DiscountLineDetail':
@@ -184,6 +198,7 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
   if (offset > Math.max(1, totalCount)) throw unavailable('The QuickBooks history count changed during pagination.');
   const remaining = totalCount - offset + 1;
   const cutoff = timestamp(asOf);
+  let singleCurrencyGBP: boolean | undefined;
   // Id is filterable but not a documented sort key on all four forms.
   // Keep a group of identical sort keys together when advancing STARTPOSITION.
   async function readWindow(size: number) {
@@ -194,6 +209,11 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
         (data.startPosition !== undefined && data.startPosition !== offset) || (data.maxResults !== undefined && data.maxResults !== rows.length) ||
         (data.totalCount !== undefined && data.totalCount !== totalCount)) {
       throw unavailable('QuickBooks returned an incomplete or inconsistent history page.');
+    }
+    if (singleCurrencyGBP === undefined && rows.some(row => needsCompanyCurrency(kind,row))) {
+      const reply = await read('/preferences?minorversion=75');
+      const prefs = reply?.Preferences?.CurrencyPrefs;
+      singleCurrencyGBP = !reply?.Fault && prefs?.MultiCurrencyEnabled === false && prefs?.HomeCurrency?.value === 'GBP';
     }
     const seen = new Set<string>();
     let previousCreated = -Infinity, previousDay = '';
@@ -211,7 +231,7 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
       seen.add(row.Id);
       previousCreated = created;
       previousDay = row.TxnDate;
-      const doc = normalize(kind,row);
+      const doc = normalize(kind,row,singleCurrencyGBP === true);
       return {doc, created};
     });
   }

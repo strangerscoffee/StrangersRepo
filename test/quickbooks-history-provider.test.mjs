@@ -67,7 +67,7 @@ test('unconfirmed amounts, currencies, ownership, tax and ambiguous groups remai
     {TotalAmt:0,TxnStatus:'Voided',Balance:1},{TxnStatus:'Pending'},{status:'Deleted'},{GlobalTaxCalculation:'NotApplicable'},
     {GlobalTaxCalculation:'TaxInclusive',Line:[line(10,2,11.50)]},{Line:[line(10,0)]},{Line:[line(10),{DetailType:'DescriptionOnly',Amount:1}]},
     {Line:[{DetailType:'GroupLineDetail',Amount:10,GroupLineDetail:{Line:[line(10)]}}]},
-    {Line:[{DetailType:'SalesItemLineDetail',Amount:10,SalesItemLineDetail:{ItemRef:{value:'10'}}}]},
+    {Line:[{DetailType:'SalesItemLineDetail',Amount:10,SalesItemLineDetail:{ItemRef:{value:'not-an-item'}}}]},
     {TotalAmt:100000000.01},{Line:Array(101).fill(line(0.1))},
   ]){
     const r=await normalized(example(input));
@@ -79,6 +79,63 @@ test('unconfirmed amounts, currencies, ownership, tax and ambiguous groups remai
   const marker='sc-qbo-invoice-v1\nStrangers request: sc-inv-'+'a'.repeat(40);
   assert.equal((await normalized(example({PrivateNote:marker+'\nPrivate instructions'}))).issue,'Strangers invoice reference needs review');
   assert.equal((await normalized(example({PrivateNote:'Someone mentioned '+marker}))).issue,'');
+});
+
+test('only invoices with omitted currency can use the same confirmed single-currency GBP company',async()=>{
+  const confirmed={Preferences:{CurrencyPrefs:{MultiCurrencyEnabled:false,HomeCurrency:{value:'GBP'}}}};
+  const historic=(extra={})=>{const doc=example();delete doc.CurrencyRef;return {...doc,...extra};};
+  async function readWithPrefs(rows,prefs,kind='Invoice'){
+    let preferenceReads=0;
+    const provider=reader(kind,rows);
+    const result=await page(async path=>{
+      if(path==='/preferences?minorversion=75'){preferenceReads++;return prefs;}
+      return provider(path);
+    },kind);
+    return {documents:result.documents,preferenceReads};
+  }
+  const aliases=Array.from({length:26},(_,i)=>historic({Id:String(i+1),ExchangeRate:'1.0000'}));
+  const confirmedPage=await readWithPrefs(aliases,confirmed);
+  assert.equal(confirmedPage.preferenceReads,1,'a second read window for a tie reuses the same company evidence');
+  assert.equal(confirmedPage.documents.length,26);
+  assert.ok(confirmedPage.documents.every(doc=>doc.gross===1200 && doc.issue===''));
+  for(const prefs of [null,{}, {Fault:{},...confirmed},{Preferences:{CurrencyPrefs:{HomeCurrency:{value:'GBP'}}}},
+    {Preferences:{CurrencyPrefs:{MultiCurrencyEnabled:'false',HomeCurrency:{value:'GBP'}}}},
+    {Preferences:{CurrencyPrefs:{MultiCurrencyEnabled:true,HomeCurrency:{value:'GBP'}}}},
+    {Preferences:{CurrencyPrefs:{MultiCurrencyEnabled:false,HomeCurrency:{value:'EUR'}}}}]){
+    const {documents,preferenceReads}=await readWithPrefs([historic()],prefs);
+    assert.equal(preferenceReads,1);assert.match(documents[0].issue,/Currency/);assert.equal(documents[0].gross,null);
+  }
+  for(const extra of [{CurrencyRef:null},{CurrencyRef:{}},{CurrencyRef:'GBP'},{CurrencyRef:{value:'USD'}},
+    {ExchangeRate:1.4},{ExchangeRate:null},{ExchangeRate:'unknown'},{CurrencyRef:{value:'GBP'},ExchangeRate:1.4}]){
+    const {documents,preferenceReads}=await readWithPrefs([historic(extra)],confirmed);
+    assert.equal(preferenceReads,0);assert.equal(documents[0].gross,null);assert.match(documents[0].issue,/Currency/);
+  }
+  const mixed=await readWithPrefs([historic(),historic({Id:'2',CurrencyRef:null}),historic({Id:'3',CurrencyRef:{value:'EUR'}})],confirmed);
+  assert.deepEqual(mixed.documents.map(doc=>doc.gross),[1200,null,null]);
+  for(const kind of ['SalesReceipt','CreditMemo','RefundReceipt']){
+    const r=await readWithPrefs([historic()],confirmed,kind);
+    assert.equal(r.preferenceReads,0);assert.equal(r.documents[0].gross,null);
+  }
+  assert.equal((await readWithPrefs([example()],confirmed)).preferenceReads,0);
+});
+
+test('a confirmed item with no quantity is financial evidence only, including on credits and mixed invoices',async()=>{
+  const unquantified=line(8);
+  delete unquantified.SalesItemLineDetail.Qty;
+  for(const kind of HISTORY_TYPES) {
+    const sign=kind==='Invoice'||kind==='SalesReceipt'?1:-1;
+    const doc=await normalized(example({Line:[unquantified,line(2,1)]}),kind);
+    assert.equal(doc.issue,'');assert.equal(doc.net,sign*1000);assert.equal(doc.gross,sign*1200);
+    assert.deepEqual(doc.lines,[{item:'',qty:0,net:sign*800},{item:'10',qty:sign,net:sign*200}]);
+  }
+  const alone=await normalized(example({TotalAmt:10,Line:[unquantified]}));assert.equal(alone.net,800);
+  const mismatch=await normalized(example({Line:[unquantified]}));assert.ok(mismatch.issue);assert.deepEqual(mismatch.lines,[]);
+  for(const qty of [-1,'-0.5',null,'',0,'2 cases',false,{},'1.0000001']){
+    for(const item of ['10','SHIPPING_ITEM_ID']){
+      const invalid=line(10,qty);invalid.SalesItemLineDetail.ItemRef.value=item;
+      const d=await normalized(example({Line:[invalid]}));assert.ok(d.issue);assert.equal(d.net,null);assert.deepEqual(d.lines,[]);
+    }
+  }
 });
 
 test('counted pages, exact boundary, empty collection and final change detection',async()=>{

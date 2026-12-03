@@ -11,11 +11,12 @@ const qb='/api/admin/wholesale/quickbooks';
 const cookieOf=r=>(r.headers.getSetCookie().find(v=>/^sf(?:bb|_wholesale)_session=[\w-]/.test(v))||'').split(';')[0];
 async function call(method,path,body,cookie=ADMIN){
  const url=srv.base+path+(path.startsWith(qb)?(path.includes('?')?'&':'?')+'environment=sandbox':'');
- const res=await fetch(url,{method,redirect:'manual',headers:{'content-type':'application/json',...(cookie?{cookie}:{})},body:body===undefined?undefined:JSON.stringify(body)}),text=await res.text();let data;try{data=JSON.parse(text);}catch{}
+ // Synchronous local D1 inspections can outlast Wrangler's idle HTTP socket between requests.
+ const res=await fetch(url,{method,redirect:'manual',headers:{connection:'close','content-type':'application/json',...(cookie?{cookie}:{})},body:body===undefined?undefined:JSON.stringify(body)}),text=await res.text();let data;try{data=JSON.parse(text);}catch{}
  return{status:res.status,body:data,text,cookie:cookieOf(res)};
 }
 async function ok(method,path,body,cookie=ADMIN){const r=await call(method,path,body,cookie);assert.ok(r.status>=200&&r.status<300,method+' '+path+': '+r.status+' '+r.text);return r;}
-const cron=async()=>{const r=await fetch(srv.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'));assert.equal(r.status,200);await new Promise(r=>setTimeout(r,60));};
+const cron=async()=>{const r=await fetch(srv.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'),{headers:{connection:'close'}});assert.equal(r.status,200);await new Promise(r=>setTimeout(r,60));};
 // Work starts straight away; the five-minute job is run now and then too, as it would be, for when the machine is slow.
 async function until(check,what){for(let i=0;i<200;i++){const v=await check();if(v)return v;if(i%8===7)await cron();await new Promise(r=>setTimeout(r,100));}throw new Error('Timed out: '+what);}
 const auto=async()=>(await ok('GET',root+'/auto-invoicing')).body;
