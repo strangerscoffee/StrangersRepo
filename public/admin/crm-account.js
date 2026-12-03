@@ -74,7 +74,7 @@
       const switcher=select(tabs,tab);
       switcher.onchange=()=>{tab=switcher.value;draw();shell.querySelector('.ac-mobile-nav select').focus({preventScroll:true});};
       const mobileNav=el('div',{class:'ac-mobile-nav'},field('Account section',switcher));
-      shell.replaceChildren(el('div',{class:'ac-top'},el('a',{href:'#crm/customers'},'‹  All customers'),chooser?field('Location',chooser):null),hero,nav,mobileNav,status,stage);
+      shell.replaceChildren(el('div',{class:'ac-top'},el('a',{href:'#crm/customers'},'‹  Directory'),chooser?field('Location',chooser):null),hero,nav,mobileNav,status,stage);
       const views={'Overview':overview,'Coffee & orders':coffeeOrders,'Billing & delivery':billing,'People':people,'Onboarding':onboarding,'Service & training':service,'Coffee preferences':preferences,'History':()=>history.length?el('div',{class:'ac-history'},...history):block('Account history',note('Order activity and insights appear here when enabled in CRM settings.'))};
       stage.replaceChildren(views[tab]());
     }

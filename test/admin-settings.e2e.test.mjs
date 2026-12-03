@@ -125,7 +125,7 @@ test("Desktop deep links open the same editors and only the selected function is
   assert.equal((await fixture.request(admin,teamPath)).status,401);
   assert.equal((await fixture.request(retail,teamPath,"GET",undefined,fixture.cookie)).status,404);
   await page.goto(admin + "/#crm/settings");
-  await page.getByRole("heading",{name:"CRM settings",exact:true}).waitFor();
+  await page.getByRole("heading",{name:"Customer settings",exact:true}).waitFor();
   assert.equal(new URL(page.url()).hash,"#settings/crm");
   const {features} = await (await fixture.request(admin,"/api/admin/crm/features","GET",undefined,fixture.cookie)).json();
   const switches = page.getByRole("switch",{checked:false});

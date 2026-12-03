@@ -28,7 +28,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
       ["bike-courier", "Bike courier", "external", "green", "WhatsApp connection, courier details and templates", "local delivery meta phone sender collection hours"],
     ]],
     ["Customer relationships", [
-      ["crm", "Customer CRM", "people", "indigo", "Customer sources, channels and contact permissions", "crm settings email sms rcs whatsapp mobile push campaigns toggles switches marketing"],
+      ["crm", "Customers", "people", "indigo", "Customer sources, channels and contact permissions", "crm settings email sms rcs whatsapp mobile push campaigns toggles switches marketing"],
     ]],
     ["System", [
       ["security", "Security", "lock", "orange", "Sign-ins, account lockouts and sessions", "reset pins sign everyone out protections"],

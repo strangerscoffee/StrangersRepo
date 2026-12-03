@@ -12,7 +12,7 @@ test("the native Admin CRM starts off, persists keyboard switch changes and rend
   const page = await context.newPage();
   page.setDefaultTimeout(12_000);
   await page.goto(admin + "/#crm/messages");
-  await page.getByRole("heading",{name:"CRM settings",exact:true}).waitFor();
+  await page.getByRole("heading",{name:"Customer settings",exact:true}).waitFor();
   assert.equal(await page.getByRole("switch",{checked:false}).count(),41);
   for (const id of ["workspace","messages","channel.email","occasion.general"]) {
     const control=page.locator('[id="crm-switch-' + id + '"]');
@@ -21,7 +21,7 @@ test("the native Admin CRM starts off, persists keyboard switch changes and rend
     await page.locator('[id="crm-switch-' + id + '"][aria-checked="true"]').waitFor();
   }
   await page.reload();
-  await page.getByRole("heading",{name:"CRM settings",exact:true}).waitFor();
+  await page.getByRole("heading",{name:"Customer settings",exact:true}).waitFor();
   assert.equal(await page.getByRole("switch",{checked:true}).count(),4);
   await page.goto(admin + "/#crm/messages");
   const email = page.frameLocator('iframe[title="Email preview"]');

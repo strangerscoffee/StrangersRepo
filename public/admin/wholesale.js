@@ -1080,7 +1080,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       <div class="w-email-messages" id="wEmailMessages">${health.messages.length ? health.messages.map(message => html`<article>
         <b>${message.name || message.recipient}</b><span>${message.recipient}</span><span>${message.subject}</span>
         ${message.orderReference ? html`<span class="hint">${message.orderReference}</span>` : ""}
-        <span class="hint">${message.stream === "wholesale" ? "Wholesale" : message.stream === "crm" ? "Customer CRM" : "Staff rota"} · ${date(message.acceptedAt)}</span>
+        <span class="hint">${message.stream === "wholesale" ? "Wholesale" : message.stream === "crm" ? "Customers" : "Staff rota"} · ${date(message.acceptedAt)}</span>
         <strong>${labels[message.status] || "Awaiting feedback"}</strong>${message.detail ? html`<span class="hint">${message.detail}</span>` : ""}
       </article>`) : html`<p class="hint">Messages appear here after Resend accepts them.</p>`}</div></section>
       <section><h3>Suppressed addresses</h3><p class="hint">Further sends to these addresses are blocked. Correct the address or resolve the issue in Resend; only verified provider feedback removes the block.</p>${health.suppressed.length ? health.suppressed.map(row=>html`<p class="hint">${row.email} · ${row.source}</p>`) : html`<p class="hint">No verified suppressions recorded.</p>`}</section>
@@ -2028,7 +2028,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       draft.scrollTop = $("#sheet").scrollTop;
       return draft;
     };
-    openSheet(html`<form id="wCustomerForm" class="w-sheet"><header id="wCustomerHeader" class="w-customer-header"><div><h2 id="sheetTitle" tabindex="-1">${id ? "Edit customer" : "Add customer"}</h2><p>${state.business || "Business account and delivery locations"}</p>${row.crmProfile ? html`<a href="#crm/customers/${encodeURIComponent("wholesale:"+id)}" class="link">Open CRM profile</a>` : ""}</div><button class="btn soft w-customer-close" type="button" data-sheet="close" aria-label="Close customer editor">${svg("x")}</button></header>
+    openSheet(html`<form id="wCustomerForm" class="w-sheet"><header id="wCustomerHeader" class="w-customer-header"><div><h2 id="sheetTitle" tabindex="-1">${id ? "Edit customer" : "Add customer"}</h2><p>${state.business || "Business account and delivery locations"}</p>${row.crmProfile ? html`<a href="#crm/customers/${encodeURIComponent("wholesale:"+id)}" class="link">Open customer profile</a>` : ""}</div><button class="btn soft w-customer-close" type="button" data-sheet="close" aria-label="Close customer editor">${svg("x")}</button></header>
       <div class="w-customer-layout"><div class="w-customer-column"><section class="w-customer-card" aria-labelledby="wBusinessTitle"><h3 id="wBusinessTitle">Business details</h3>
       ${field("Business name", html`<input id="wBusiness" value="${state.business}" maxlength="120" required>`)}
       ${field("Contact name (optional)", html`<input id="wContact" value="${state.contact || ""}" maxlength="120">`)}
