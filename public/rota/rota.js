@@ -95,7 +95,7 @@
   const R = {
     auth: null, links: { rota: "/rota/", diary: "/" }, approvers: [], tab: "", week: monday(londonToday()), leaveMonth: "",
     view: (() => { try { return localStorage.getItem("rota.view") || "site"; } catch (e) { return "site"; } })(),
-    pday: dow(londonToday()), weekData: null, everyone: false, offline: false, badge: 0,
+    pday: dow(londonToday()), weekData: null, everyone: false, offline: false, badge: 0, savingShiftMove: false,
   };
   // Employee planning and private records are for admins; site operations are a separate capability.
   const isAdmin = () => R.auth?.user.role === "admin";
@@ -1453,7 +1453,7 @@
     });
     // Coming back to the tab (after a while) or back online refreshes the page, but never over something
     // half typed or an open sheet or menu.
-    const busy = () => !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
+    const busy = () => R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
       (document.activeElement && document.activeElement.closest?.("#page") && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) || !!$("#page [data-dirty]");
     let hiddenAt = 0;
     document.addEventListener("visibilitychange", () => {
