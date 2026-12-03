@@ -58,7 +58,7 @@ test("staff leave and clear handover notes in their own name, per site", async (
   assert.equal(wrong.body.code, "invalid_data");
 });
 
-test("checklist notes: items ticked one at a time in your own name, cleared once all are ticked", async () => {
+test("checklist notes: items ticked one at a time in your own name, cleared by anyone", async () => {
   const path = "sites/cafe/handover/c1";
   const items = { a: { t: "Oat milk (6 cartons)", n: 0, done: null }, b: { t: "Takeaway lids", n: 1, done: null } };
   assert.equal((await db("set", { path, data: { kind: "checklist", text: "Stock run needed", items, day: "2026-12-03", by: A.me, at: Date.now(), cleared: null } }, A.cookie)).status, 200);
@@ -79,9 +79,6 @@ test("checklist notes: items ticked one at a time in your own name, cleared once
   saved = (await db("get", { path }, A.cookie)).body.data;
   assert.equal(saved.items.c.t, "Kitchen roll (2 packs)");
   assert.equal(saved.items.b.done, null);
-  // Staff can't clear it while items are unticked.
-  const early = await db("update", { path, patch: { cleared: { by: A.me, at: Date.now() } } }, A.cookie);
-  assert.equal(early.status, 403, JSON.stringify(early.body));
   assert.equal((await db("update", { path, patch: { items: { c: null } } }, A.cookie)).status, 200);
   assert.equal((await db("update", { path, patch: { items: { b: { done: { by: A.me, at: Date.now() } } } } }, A.cookie)).status, 200);
   assert.equal((await db("update", { path, patch: { cleared: { by: A.me, at: Date.now() } } }, A.cookie)).status, 200);

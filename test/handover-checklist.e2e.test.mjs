@@ -1,6 +1,6 @@
 // Checklist notes in Shop notes & handover (the owner's request, 3 Dec 2026): a title and items, each ticked on its own
 // (green tick, struck through), "n of m complete" with a progress bar, items added, edited and removed later, progress
-// carried over to later days, and staff clear it only once every item is ticked. Text notes work as before.
+// carried over to later days, and anyone can clear it, ticked or not. Text notes work as before.
 // Phone and iPad, light and dark. Run with `npm run test:e2e`.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -73,8 +73,9 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
       const done = card ? [...card.querySelectorAll(".hand-item.done span")] : [];
       return done.length === 3 && done.every((e) => getComputedStyle(e).textDecorationLine === "line-through");
     });
-    // Staff can't clear it yet.
-    assert.ok(await list.getByRole("button", { name: "Clear checklist: Stock run needed" }).isDisabled());
+    // Anyone can clear it, ticked or not; it says what's left.
+    await list.getByText("Not every item is ticked yet").waitFor();
+    assert.ok(await list.getByRole("button", { name: "Clear checklist: Stock run needed" }).isEnabled());
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "nothing spills sideways");
     await list.scrollIntoViewIfNeeded();
     if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `handover-checklist-${label}-${scheme}-${viewport.width}.png`) });
