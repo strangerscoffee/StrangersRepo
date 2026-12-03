@@ -50,7 +50,7 @@ export async function matchedPage(env:Env,id:string,offset:number,query:string) 
   const name="COALESCE(NULLIF(TRIM(json_extract(c.data,'$.business')),''),c.id)";
   const filtered=HISTORY_ROUTING_CTE+`, matched AS (
     SELECT h.kind,h.doc_number AS number,h.remote_id AS documentId,h.day,h.customer_ref AS remoteCustomer,
-      h.local_id AS localId,${name} AS business,h.net AS netPence
+      h.local_id AS localId,${name} AS business,h.net AS netPence,h.method,h.uploaded_report AS uploadedReport
     FROM routed h JOIN wholesale_preview c ON c.kind='customer' AND c.id=h.local_id
     WHERE h.disposition='matched' AND h.approved_owner=h.local_id AND (?2='' OR h.customer_ref=?2 OR h.local_id=?2
       OR h.remote_id=?2 OR instr(lower(h.doc_number),lower(?2))>0 OR instr(lower(${name}),lower(?2))>0)
@@ -71,8 +71,13 @@ async function describe(env:Env, run:HistoryRun) {
   const base={id:run.id,from:run.from_day,to:run.to_day,state:run.state,createdAt:run.created_at,
     publishedAt:run.published_at||null,stage:run.state==='reading'?stages[run.stage]:'Reviewed',checked:run.checked};
   const emptyCounts={matched:0,unmatched:0,conflict:0,duplicate:0,unsupported:0};
-  if(run.state==='reading')return {...base,counts:emptyCounts,matchedAccounts:0,unmatchedAccounts:0,
-    firstDay:null,lastDay:null,netPence:0,headerPence:0,linePence:0,unreconciled:0,review:[],reviewTotal:0};
+  if(run.state==='reading') {
+    const directory=run.stage===4 ? await env.DB.prepare('SELECT cursor,complete FROM qb_history_directory WHERE run_id=?')
+      .bind(run.id).first<{cursor:number;complete:number}>() : null;
+    if(directory && !directory.complete)base.stage=`Customer directory · ${directory.cursor-1} customers read`;
+    return {...base,counts:emptyCounts,matchedAccounts:0,unmatchedAccounts:0,firstDay:null,lastDay:null,
+      netPence:0,headerPence:0,linePence:0,unreconciled:0,review:[],reviewTotal:0};
+  }
   const [buckets,totals,review,fence] = await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare(HISTORY_ROUTING_CTE+' SELECT disposition,COUNT(*) AS count FROM routed GROUP BY disposition').bind(run.id),
     env.DB.prepare(HISTORY_ROUTING_CTE+` SELECT
@@ -107,12 +112,23 @@ export async function historyState(env:Env) {
       ON c.environment=m.environment AND c.realm_id=m.realm_id WHERE c.environment='production' AND c.status='connected'`),
     env.DB.prepare(`SELECT v.version FROM qb_history_link_versions v JOIN quickbooks_connections c
       ON c.realm_id=v.realm AND c.generation=v.generation WHERE c.environment='production' AND c.status='connected'`),
+    env.DB.prepare('SELECT * FROM qb_history_automation WHERE id=1'),
   ])]);
   const settings=answers[0].results[0] as unknown as HistorySettings;
   const draft=answers[1].results[0] as unknown as HistoryRun|undefined;
   const active=answers[2].results[0] as unknown as HistoryRun|undefined;
   const connected=company?.status==='connected'&&company.country==='GB'&&company.currency==='GBP';
-  return {company:company?.company_name||'',realmId:connected?company.realm_id:'',connected,
+  const config=answers[5].results[0];
+  const same=config.realm===company.realm_id && config.generation===company.generation;
+  const enabled=same && !!config.enabled;
+  const summary=active && enabled ? await env.DB.prepare(HISTORY_ROUTING_CTE+` SELECT COUNT(*) AS checked,
+    COUNT(*) FILTER (WHERE disposition='matched') AS matched,COUNT(*) FILTER (WHERE disposition='duplicate') AS duplicate,
+    COUNT(*) FILTER (WHERE disposition NOT IN ('matched','duplicate')) AS withheld,
+    COUNT(*) FILTER (WHERE disposition='matched' AND uploaded_report=1) AS uploaded FROM routed`).bind(active.id).first() : null;
+  return {automation:{enabled,version:Number(config.version),from:same?config.from_day:null,
+      nextAt:enabled?Number(config.next_at):null,lastSuccess:same?Number(config.last_success):null,
+      error:enabled?config.last_error:'',summary},
+    company:company?.company_name||'',realmId:connected?company.realm_id:'',connected,
     connectionVersion:company?.version||0,mappingVersion:Number(answers[3].results[0]?.version||0),linkVersion:Number(answers[4].results[0]?.version||0),version:settings.version,
     insights:!!active&&!!settings.insights,customers:!!active&&!!settings.customers,
     active:active?{id:active.id,from:active.from_day,to:active.to_day,createdAt:active.created_at,publishedAt:active.published_at}:null,

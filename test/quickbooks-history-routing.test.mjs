@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID } from "../src/quickbooks/historyRouting.ts";
+import { SMART_HISTORY_SCHEMA } from "../src/quickbooks/historySmartSchema.ts";
 import { HISTORY_SCHEMA } from "../src/quickbooks/historySchema.ts";
 
 const day = "2026-09-18";
@@ -24,9 +25,13 @@ function setup(t) {
     CREATE INDEX wholesale_invoices_customer ON wholesale_invoices(customer_id,seq DESC);
     CREATE TABLE wholesale_invoiced_elsewhere(order_id TEXT PRIMARY KEY,customer_id TEXT,environment TEXT,realm_id TEXT,remote_id TEXT);
     CREATE INDEX wholesale_invoiced_elsewhere_remote ON wholesale_invoiced_elsewhere(environment,realm_id,remote_id);
+    CREATE TABLE wholesale_accounts(id TEXT PRIMARY KEY,customer_id TEXT UNIQUE,approval_status TEXT);
+    CREATE TABLE wholesale_invites(customer_id TEXT,email TEXT,used_at INTEGER);
+    CREATE TABLE sales_history(date TEXT,doc TEXT,kind TEXT,customer TEXT,pence INTEGER);
     CREATE TABLE quickbooks_settings(id INTEGER PRIMARY KEY,active_environment TEXT);
     INSERT INTO quickbooks_settings VALUES(1,'sandbox');
   `);
+  for (const statement of SMART_HISTORY_SCHEMA) db.exec(statement);
   db.prepare("INSERT INTO quickbooks_connections VALUES('production','connected','GB','GBP',?,?,?)")
     .run(connection.realm, connection.generation, connection.version);
   const map = data => db.prepare(`INSERT INTO quickbooks_environment_mappings VALUES('production',?,?,?)
@@ -176,4 +181,135 @@ test("approval keeps only the same exact reviewed owner and rechecks later billi
   confirm("another-confirmed", 101);
   confirm("history-only", 103);
   assert(rows().every(row => row.disposition === "conflict" && row.owner === null), "restoring data under the same versions cannot reassign approved ownership");
+});
+
+function smartDirectory(db) {
+  db.exec("INSERT INTO qb_history_directory(run_id,captured_at,complete) VALUES('run',1,1)");
+  return {
+    local(id, business, email = '', extra = {}) {
+      db.prepare("INSERT INTO wholesale_preview VALUES('customer',?,?)").run(id, JSON.stringify({ business,email,...extra }));
+    },
+    remote(id, display, email = '', { company = '', qualified = display, child = 0, eligible = 1 } = {}) {
+      db.prepare("INSERT INTO qb_history_identities VALUES('run',?,?,?,?,?,?,?)")
+        .run(String(id), display, company, qualified, email, child, eligible);
+    },
+    results() {
+      const rows = db.prepare(HISTORY_ROUTING_CTE + ' SELECT remote_id,local_id,method,disposition,uploaded_report FROM routed').all('run');
+      return Object.fromEntries(rows.map(row => [row.remote_id,row]));
+    },
+  };
+}
+
+test('automatic customer matching uses whole names, trusted inboxes and the full directory in both directions', t => {
+  const { db,stage } = setup(t);
+  const { local,remote,results } = smartDirectory(db);
+  local('Mill', 'Mill & Wharf Limited','accounts@mill.example');
+  remote(201,'Mill and Wharf Ltd.','accounts@mill.example');
+  local('Books', 'Book Room','new@books.example',{quickbooksName:'Book Room Norwich'});
+  remote(202,'Book Room Norwich');
+  local('Legume', 'Beanery','buyer@beans.example');
+  remote(203,'Beanery Trading UK','buyer@beans.example');
+  local('East','Eastern Coffee','joint@example.test');
+  local('West','Western Coffee','joint@example.test');
+  remote(204,'Holding company','joint@example.test');
+  local('parent','The Gables');
+  local('branch','The Gables:Barrow');
+  remote(205,'Barrow','',{company:'The Gables',qualified:'The Gables:Barrow',child:1});
+  local('self','A separate buyer','self@example.test');
+  db.exec("INSERT INTO wholesale_accounts VALUES('portal','self','approved')");
+  remote(206,'Different organisation','self@example.test');
+  local('pending','Potential buyer','pending@example.test');
+  db.exec("INSERT INTO wholesale_accounts VALUES('application','pending','pending')");
+  remote(207,'Potential buyer','pending@example.test');
+  local('first','North Pier','pier@example.test');
+  local('second','South Pier','elsewhere@example.test');
+  remote(208,'South Pier','pier@example.test');
+  local('arch','Arch Roasters','shared@arch.example');
+  remote(209,'Arch Roasters','shared@arch.example');
+  remote(210,'Retired Arch','shared@arch.example',{eligible:0});
+  local('generic','Cash Sales');
+  remote(211,'Cash Sales');
+  local('ownership-change','Exchange Yard','original@exchange.example');
+  remote(212,'Exchange Yard','new-operator@other.example');
+  for(let ref=201;ref<=212;ref++)stage(ref,ref);
+  let found=results();
+  const matched = Object.entries(found).filter(([,r])=>r.local_id).map(([id,r])=>[id,r.local_id,r.method]);
+  assert.deepEqual(matched, [['201','Mill','name-email'],['202','Books','name'],['203','Legume','email'],['205','branch','name']]);
+  assert.equal(found['208'].disposition,'conflict');
+  assert.equal(found['212'].disposition,'conflict','a name alone cannot overrule a different verified inbox');
+  db.exec("INSERT INTO wholesale_invites VALUES('self','self@example.test',90)");
+  assert.equal(results()['206'].local_id,'self');
+  db.exec("DELETE FROM wholesale_invites; INSERT INTO qb_history_admin_emails VALUES('self','self@example.test')");
+  assert.equal(results()['206'].method,'email');
+  db.exec(`UPDATE wholesale_preview SET data=json_set(data,'$.email','new@example.test') WHERE id='self';
+    UPDATE wholesale_preview SET data=json_set(data,'$.email','self@example.test') WHERE id='self'`);
+  assert.equal(results()['206'].local_id,null, 'changing the address back does not restore admin verification');
+});
+
+test('a remembered customer ID survives a rename and cannot move transactions to a different buyer', t => {
+  const { db,stage } = setup(t);
+  const { local,remote,results } = smartDirectory(db);
+  local('old','The Courtyard');
+  remote(301,'New trading name');
+  stage(401,301,{approved:'old'});
+  db.prepare("INSERT INTO qb_history_auto_owners VALUES(?,?,?,?)").run(connection.realm,connection.generation,'301','old');
+  db.exec("UPDATE qb_history_runs SET state='published'");
+  assert.equal(results()['401'].method,'remembered');
+  local('other','New trading name');
+  assert.equal(results()['401'].local_id,null,'another account cannot inherit a pinned ID');
+  db.exec("DELETE FROM wholesale_preview WHERE id='other'; UPDATE qb_history_identities SET eligible=0");
+  assert.equal(results()['401'].local_id,null,'an inactive QuickBooks record cannot use an old automatic link');
+});
+
+test('the same uploaded report is identified once and repeated provider references are held', t => {
+  const { db,stage } = setup(t);
+  const { local,remote,results } = smartDirectory(db);
+  local('yard','Yard Coffee');remote(401,'Yard Coffee');
+  stage(501,401,{number:'FILE-100'});
+  stage(502,401,{number:'FILE-OTHER'});
+  stage(503,401,{number:'REPEATED'});
+  stage(504,401,{number:'REPEATED'});
+  db.prepare("INSERT INTO sales_history VALUES(?,'FILE-100','Invoice','Yard Coffee',400),(?,'FILE-100','Invoice','Yard Coffee',600),(?,'FILE-OTHER','Invoice','Another company',1000)").run(day,day,day);
+  let found=results();
+  assert.equal(found[501].uploaded_report,1);
+  assert.equal(found[501].disposition,'matched','keep the only canonical invoice in the account ledger');
+  assert.equal(found[502].uploaded_report,0,'date and total alone do not identify a report');
+  for(const id of [503,504])assert.equal(found[id].disposition,'conflict');
+  db.prepare("INSERT INTO wholesale_invoices VALUES(7,'FILE-100','yard',?)").run(JSON.stringify({invoiceDate:day,totals:{netPence:1000,grossPence:1200}}));
+  assert.equal(results()[501].disposition,'duplicate','a matching site invoice is already the canonical ledger entry');
+});
+
+test('a 1,500-document preview reconciles each transaction and each report line group exactly once', t => {
+  const { db,stage }=setup(t);
+  const { local,remote }=smartDirectory(db);
+  const report=db.prepare("INSERT INTO sales_history VALUES(?,?,'Invoice',?,?)");
+  db.exec('BEGIN');
+  for(let account=1;account<=125;account++) {
+    const name='Norwich Wholesale '+account;
+    local('business-'+account,name);
+    remote(1000+account,name);
+    for(let n=0;n<12;n++) {
+      const id=10000+account*12+n,number='BOOK-'+id;
+      stage(id,1000+account,{number});
+      if(n%2===0) {
+        report.run(day,number,name,800);
+        report.run(day,number,name,200);
+      }
+    }
+  }
+  db.exec('COMMIT');
+  const row=db.prepare(HISTORY_ROUTING_CTE+` SELECT COUNT(*) AS documents,COUNT(DISTINCT local_id) AS owners,
+    SUM(uploaded_report) AS files,SUM(net) AS total FROM routed WHERE disposition='matched'`).get('run');
+  assert.deepEqual({...row},{documents:1500,owners:125,files:750,total:1500000});
+});
+
+test('a conflicting manual invoice attribution holds other documents on the same QuickBooks customer', t=>{
+  const { db,stage }=setup(t);
+  const { local,remote,results }=smartDirectory(db);
+  local('quays','The Quays');local('old-quays','Former Quays operator');
+  remote(600,'The Quays');stage(601,600);stage(602,600);
+  db.prepare("INSERT INTO wholesale_invoiced_elsewhere VALUES('manual','old-quays','production',?,'601')").run(connection.realm);
+  const found=results();
+  assert.equal(found[602].disposition,'conflict');
+  assert.equal(found[602].local_id,null);
 });

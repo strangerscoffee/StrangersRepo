@@ -157,6 +157,10 @@ export default {
         const domain = env.COOKIE_DOMAIN || "staffstrangerscoffee.com";
         const at = env.SLACK_TEST_HOOKS === "1" && env.HOLIDAY_NOW ? new Date(env.HOLIDAY_NOW) : new Date();
         await Promise.all([
+          run("QuickBooks customer history", async () => {
+            const {runHistoryAutomation}=await import("./quickbooks/historyAutomation");
+            await runHistoryAutomation(env);
+          }),
           run("Standing-order recovery", () => repairStandingRuns(env)),
           run("Wholesale Slack notifications", () => deliverSlackPosts(env)),
           run("Royal Mail dispatch recovery", () => retryScannedRoyalMailOrders(env)),

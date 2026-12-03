@@ -55,11 +55,11 @@ function cookieOf(response) {
   return response.headers.getSetCookie().find(value => /^sf(?:bb|_wholesale)_session=[\w-]/.test(value))?.split(';')[0];
 }
 
-async function fixture(t) {
+async function fixture(t, { scheduled = false } = {}) {
   const provider = await startQuickBooksProvider();
   let server;
   t.after(async () => { await server?.stop(); await provider.stop(); });
-  server = await startServer({ writeLimit: 5000, vars: ({ base }) => ({ ...quickBooksVars(provider.origin), QUICKBOOKS_REDIRECT_URI: base + quickbooks + '/callback' }) });
+  server = await startServer({ scheduled, writeLimit: 5000, vars: ({ base }) => ({ ...quickBooksVars(provider.origin), QUICKBOOKS_REDIRECT_URI: base + quickbooks + '/callback' }) });
   let admin;
   async function call(method, path, body, cookie = admin, headers = {}) {
     const response = await fetch(server.base + path, {
@@ -93,9 +93,9 @@ async function fixture(t) {
     await ok('POST', quickbooks + '/confirm?environment=production', { ifVersion: pending.version, vatNumber: 'GB123456789', confirmed: true });
     return connection();
   }
-  async function customer(name, index) {
+  async function customer(name, index, email = 'shared@example.test') {
     return (await ok('POST', wholesale + '/customers', {
-      business: name, contact: 'Fixture buyer', email: 'shared@example.test', address: `${index} Test Road`, postcode: 'NR1 1AA', status: 'Active',
+      business: name, contact: 'Fixture buyer', email, address: `${index} Test Road`, postcode: 'NR1 1AA', status: 'Active',
     })).data.customer;
   }
   return { provider, server, admin, call, ok, url, history, connection, connect, customer };
@@ -150,7 +150,7 @@ test('QuickBooks history denies unauthorized, foreign-origin and Sandbox request
   for (const cookie of [null, ...staffCookies, buyer]) {
     for (const [method, path, body] of [
       ['GET', f.url()], ['POST', f.url('/start'), period], ['PUT', f.url('/customer-link'), {}],
-      ['POST', f.url('/next'), {}], ['POST', f.url('/publish'), {}], ['POST', f.url('/visibility'), {}], ['POST', f.url('/discard'), {}],
+      ['POST', f.url('/automation'), { enabled:true }], ['POST', f.url('/next'), {}], ['POST', f.url('/publish'), {}], ['POST', f.url('/visibility'), {}], ['POST', f.url('/discard'), {}],
       ['GET', localHistory(customer.id)], ['GET', accounting],
     ]) {
       const reply = await f.call(method, path, body, cookie);
@@ -258,7 +258,7 @@ test('QuickBooks history captures a reviewed Live snapshot and isolates customer
   assert.ok(marketReview.matches.every(row => row.remoteCustomer === '5' && row.localId === market.id && row.business === market.business));
   const annexReview = await matches(annex.business);
   assert.deepEqual(annexReview.matches, [{ kind: 'Invoice', number: 'ANNEX-INVOICE', documentId: '1300', day: date, remoteCustomer: '6',
-    localId: annex.id, business: annex.business, netPence: 20500 }]);
+    localId: annex.id, business: annex.business, netPence: 20500, method: 'confirmed', uploadedReport: 0 }]);
   const heldReview = await matches('AMBIGUOUS-CUSTOMER');
   assert.deepEqual(heldReview.matches, []);
   const queries = providerQueries(f.provider, startedAt);
@@ -401,4 +401,127 @@ test('QuickBooks history resumes provider failures and fences a publication raci
   const newCompany = await f.history('POST', '/start', period);
   assert.notEqual(newCompany.draft?.id, replacementId);
   assertReadOnly(f.provider, reconnectAt);
+});
+
+test('automatic history adopts the saved review, checks existing sales and completes future captures with Settings closed', {timeout:150000}, async t => {
+  const f = await fixture(t,{ scheduled:true });
+  const market = await f.customer('Market & Mill Limited',1,'mill@example.test');
+  const annex = await f.customer('Annex Coffee',2,'accounts@annex.example');
+  const west = await f.customer('West Rooms',3,'group@example.test');
+  await f.customer('East Rooms',4,'group@example.test');
+  const company = await f.connect();
+  const people = [
+    {Id:'5',DisplayName:'Market and Mill Ltd.',PrimaryEmailAddr:{Address:'mill@example.test'}},
+    {Id:'6',DisplayName:'Annex Trading',PrimaryEmailAddr:{Address:'accounts@annex.example'}},
+    {Id:'7',DisplayName:'Rooms Group',PrimaryEmailAddr:{Address:'group@example.test'}},
+  ].map(r=>({...r,Active:true,CurrencyRef:{value:'GBP'}}));
+  const otherCustomers = Array.from({length:101},(_,i)=>({Id:String(200+i),Active:true,DisplayName:'ZZ archived reference '+i}));
+  delete otherCustomers[0].Active; // An unknown active status can rule out a name, but cannot establish ownership.
+  f.provider.state.customers.splice(0, f.provider.state.customers.length,...people,...otherCustomers);
+  const invoices = [
+    transaction('Invoice','100','5','PAPER-1',1000,1200),
+    transaction('Invoice','101','6','ANNEX-2',3000,3600),
+    transaction('Invoice','102','7','SHARED-3',1500,1800),
+    transaction('Invoice','103','5','SITE-1',4000,4800),
+  ];
+  f.provider.state.historyTransactions = {production:{Invoice:invoices,SalesReceipt:[],CreditMemo:[],RefundReceipt:[]}};
+  f.server.sql(`INSERT INTO sales_history(id,import_id,date,customer,product,qty,pence,doc,kind) VALUES
+    ('l1','file','${date}','Market & Mill Limited','Coffee',1,750,'PAPER-1','Invoice'),
+    ('l2','file','${date}','Market & Mill Limited','Delivery',1,250,'PAPER-1','Invoice')`);
+  f.server.sql(`INSERT INTO wholesale_invoices(invoice_number,order_id,request_key,customer_id,data,issued_at,issued_by)
+    VALUES('SITE-1','order-site-1','key-site-1',${quoted(market.id)},${quoted(JSON.stringify({invoiceDate:date,totals:{netPence:4000,grossPence:4800}}))},1,'fixture')`);
+  const cron = async () => {
+    const response = await fetch(f.server.base + '/__scheduled?cron=' + encodeURIComponent('*/5 * * * *'));
+    assert.equal(response.status,200,await response.text());
+  };
+  const finish = async (previousId) => {
+    for(let n=0;n<8;n++) {
+      await cron();
+      const data = await f.history();
+      if(data.active && data.active.id!==previousId && !data.draft)return data;
+      if(data.automation.nextAt>Date.now() && data.automation.error)assert.fail(data.automation.error);
+      await delay(100);
+    }
+    assert.fail('automatic refresh did not publish');
+  };
+  const before = f.provider.state.calls.length;
+  const throughToday = {...period,to:new Date().toISOString().slice(0,10)};
+  const preview = await ready(f,await f.history('POST','/start',throughToday));
+  assert.equal(preview.draft.checked,4);
+  assert.equal(preview.draft.counts.matched,0);
+  assert.equal(preview.automation.enabled,false);
+  const beforeAdoption=f.provider.state.calls.length;
+  const enabled = await f.history('POST','/automation',{enabled:true,realmId:realm,connectionVersion:company.version,
+    ifVersion:preview.automation.version,from:period.from});
+  assert.equal(enabled.automation.enabled,true);
+  const published = enabled.active ? enabled : await finish(null);
+  assert.notEqual(published.active.id,preview.draft.id);
+  assert.deepEqual(published.automation.summary,{checked:4,matched:2,duplicate:1,withheld:1,uploaded:1});
+  assert.deepEqual([published.insights,published.customers],[false,false]);
+  const adoptionQueries=providerQueries(f.provider,beforeAdoption);
+  assert.ok(adoptionQueries.some(sql=>sql.includes('FROM Customer') && sql.includes('STARTPOSITION 101')));
+  assert.deepEqual(adoptionQueries.filter(sql=>/^SELECT \* FROM (Invoice|SalesReceipt|CreditMemo|RefundReceipt)/.test(sql)
+    && sql.includes('MetaData.CreateTime <=')),[], 'the stored preview is verified without downloading its transaction pages again');
+  const matches = (await f.ok('GET', f.url('/matches')+'&id='+published.active.id)).data.matches;
+  assert.deepEqual(Object.fromEntries(matches.map(m=>[m.number,[m.localId,m.method,m.uploadedReport]])),{
+    'PAPER-1':[market.id,'name-email',1], 'ANNEX-2':[annex.id,'email',0],
+  });
+  assert.ok(!JSON.stringify(published).includes('accounts@annex.example'));
+  await f.history('POST','/visibility',{id:published.active.id,version:published.version,insights:true,customers:false});
+  assert.equal((await f.call('POST',f.url('/publish'),{id:preview.draft.id})).status,409);
+  const original = published.active.id;
+  // A company rename and an updated amount retain the IDs of the customer and document.
+  people[0].DisplayName='Mill Trading Group';
+  delete people[0].PrimaryEmailAddr;
+  people[2].DisplayName='West Rooms';
+  delete people[2].PrimaryEmailAddr;
+  invoices[0]=transaction('Invoice','100','5','PAPER-1',1200,1440);
+  invoices.push(transaction('Invoice','104','6','ANNEX-3',2000,2400));
+  f.server.sql('UPDATE qb_history_automation SET next_at=0');
+  f.provider.state.fail={path:'/query',status:429,retryAfter:'3600'};
+  await cron();
+  let retry = await f.history();
+  for(let i=0;i<40 && !retry.automation.error;i++) {
+    await delay(50);
+    retry=await f.history();
+  }
+  assert.equal(retry.active.id,original);
+  assert.equal(retry.insights,true);
+  assert.match(retry.automation.error,/limited/);
+  assert.ok(retry.automation.nextAt>Date.now()+55*60_000,'honour the provider retry time');
+  f.provider.state.fail=null;
+  f.server.sql('UPDATE qb_history_automation SET next_at=0');
+  const updated = await finish(original);
+  assert.deepEqual([updated.insights,updated.customers],[true,false]);
+  assert.deepEqual(updated.automation.summary,{checked:5,matched:4,duplicate:1,withheld:0,uploaded:0});
+  const next = (await f.ok('GET',f.url('/matches')+'&id='+updated.active.id+'&q=PAPER-1')).data;
+  assert.equal(next.total,1);
+  assert.deepEqual([next.matches[0].method,next.matches[0].localId,next.matches[0].netPence],['remembered',market.id,1200]);
+  const recovered = (await f.ok('GET',f.url('/matches')+'&id='+updated.active.id+'&q=SHARED-3')).data.matches;
+  assert.equal(recovered[0].localId,west.id,'a formerly ambiguous record is rechecked automatically');
+  assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_runs WHERE state='published'")[0].n,1);
+  assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM wholesale_invoices')[0].n,1,'reporting must not create invoices');
+  assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM quickbooks_exports')[0].n,0);
+  // A changed mapping prompts a fresh verification on the next tick, even though the daily
+  // check is not due. An empty source removes the previous sales without manual publication.
+  f.provider.state.historyTransactions.production.Invoice=[];
+  f.server.sql(`INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at)
+    VALUES('production',${quoted(realm)},'{}',1,1)`);
+  const empty = await finish(updated.active.id);
+  assert.deepEqual(empty.automation.summary,{checked:0,matched:0,duplicate:0,withheld:0,uploaded:0});
+  assert.equal(empty.insights,true);
+  assert.equal(empty.customers,false);
+  assertReadOnly(f.provider,before);
+  // Stopping during an in-flight check fences publication and further scheduled reads.
+  f.server.sql('UPDATE qb_history_automation SET next_at=0');
+  await whileReading(f, cron, async () => {
+    const stopped = await f.history('POST','/automation',{enabled:false,realmId:realm,
+      connectionVersion:company.version,ifVersion:empty.automation.version});
+    assert.equal(stopped.automation.enabled,false);
+  });
+  const stopped = await f.history();
+  assert.equal(stopped.active.id,empty.active.id);
+  const calls = f.provider.state.calls.length;
+  await cron();
+  assert.equal(providerQueries(f.provider,calls).filter(query=>query.includes('TxnDate >=')||query.includes('Active IN (true, false)')).length,0);
 });

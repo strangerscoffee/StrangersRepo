@@ -78,6 +78,14 @@ export async function startQuickBooksProvider(){
       const name=/FROM (Customer|Item|TaxCode|Term|Invoice|SalesReceipt|CreditMemo)\b/.exec(query)?.[1],position=Number(/STARTPOSITION (\d+)/.exec(query)?.[1]||1),document=/DocNumber\s*=\s*'([^']*)'/.exec(query)?.[1];
       const named=/WHERE (DisplayName|Name) = '((?:[^'\\]|\\.)*)'/.exec(query),wanted=named?named[2].replace(/\\(.)/g,'$1').toLowerCase():null;
       let rows=name==='Customer'?customers:name==='Item'?items:name==='TaxCode'?taxes:name==='Term'?terms:name==='SalesReceipt'||name==='CreditMemo'?(state.otherForms?.[environment]?.[name]||[]):[...state.invoices[environment].values()].filter(invoice=>!document||invoice.DocNumber===document);
+      if(name==='Customer' && query.includes('Active IN (true, false)')) {
+        const changed=/MetaData\.LastUpdatedTime > '([^']+)'/.exec(query);
+        const created=/MetaData\.CreateTime <= '([^']+)'/.exec(query);
+        if(created)rows=rows.filter(row=>!row.MetaData?.CreateTime || Date.parse(row.MetaData.CreateTime)<=Date.parse(created[1]));
+        if(changed)rows=rows.filter(row=>Date.parse(row.MetaData?.LastUpdatedTime)>Date.parse(changed[1]));
+        if(/COUNT\(\*\)/i.test(query)){reply(200,{QueryResponse:{totalCount:rows.length}});return;}
+        rows=[...rows].sort((a,b)=>a.DisplayName.localeCompare(b.DisplayName));
+      }
       if(named)rows=rows.filter(row=>String(row[named[1]]||'').toLowerCase()===wanted);
       const from=/TxnDate >= '(\d{4}-\d{2}-\d{2})'/.exec(query)?.[1],to=/TxnDate <= '(\d{4}-\d{2}-\d{2})'/.exec(query)?.[1];
       if(from)rows=rows.filter(row=>row.TxnDate>=from);

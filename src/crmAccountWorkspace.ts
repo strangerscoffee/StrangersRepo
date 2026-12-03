@@ -11,7 +11,7 @@ import { customerLocations, editedCustomerLocations } from "./wholesaleCustomers
 import { catalogue, packsOf } from "./wholesaleCatalogue";
 import { canOrder, isCustomCoffee } from "./wholesaleWhiteLabel";
 import { agreedCatalogue, type PriceAgreement } from "./wholesaleAgreements";
-import { get, object, text, version, save } from "./wholesaleStore";
+import { get, object, text, version, save, recordAdminEmails } from "./wholesaleStore";
 import { nextDispatchDay, amendLines, skipRun, postponeStanding } from "./wholesaleStanding";
 import { accountDetails } from "./invoicing/accounts";
 import { appLinks } from "./hosts";
@@ -157,7 +157,9 @@ async function changeTermsOrPrice(env:Env,a:AccountScope,action:string,body:Reco
     if(terms==="custom"&&!note||typeof body.noInvoice!=="boolean")throw invalid("Check the payment terms and invoice policy.");
     query=env.DB.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.paymentTerms',?,'$.paymentNote',?,'$.accountsEmail',?,'$.noInvoice',json(?)),version=version+1,updated_at=? WHERE kind='customer' AND id=? AND version=?").bind(terms,note,email,JSON.stringify(body.noInvoice),Date.now(),c.id,expected);
   }
-  if(!(await query.run()).meta.changes)throw stale();
+  const proof=action==="billing" && mail(body.email)!==c.accountsEmail ? recordAdminEmails(env,c.id,[body.email]) : [];
+  const saved=proof.length ? (await env.DB.batch([query,...proof]))[0] : await query.run();
+  if(!saved.meta.changes)throw stale();
   await audit(env,"crm_account_commerce",actor.name,`Updated ${action} for wholesale account ${c.id}.`);
   return json({saved:true});
 }

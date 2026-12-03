@@ -20,7 +20,7 @@ const withheld = Array.from({ length: 33 }, (_, index) => ({
 async function fixture(context) {
   const requests = [];
   const state = { company: "Strangers Coffee Live", connected: true, connectionVersion: 5, mappingVersion: 2, linkVersion: 3,
-    active: null, version: 8, insights: false, customers: false, draft: null };
+    realmId:'1234567890', automation:{enabled:false,version:0}, active: null, version: 8, insights: false, customers: false, draft: null };
   let interrupted = false;
   const respond = (route, response, status = 200) => route.fulfill({ status, json: response });
   await context.route(`**${historyPath}**`, async route => {
@@ -29,7 +29,14 @@ async function fixture(context) {
     const payload = request.postDataJSON();
     requests.push({ method, path, scope: url.searchParams.get("environment"), payload });
     if (url.searchParams.get("environment") !== "production") return respond(route, { message: "Live required" }, 400);
-    if (path === "/start") {
+    if (path === "/automation") {
+      assert.equal(method,"POST");
+      assert.equal(payload.realmId,state.realmId);
+      assert.equal(payload.connectionVersion,state.connectionVersion);
+      assert.equal(payload.ifVersion,state.automation.version);
+      state.automation = {enabled:payload.enabled,version:state.automation.version+1,from:payload.from,
+        lastSuccess:now,summary:{matched:30,duplicate:6,withheld:2,uploaded:4}};
+    } else if (path === "/start") {
       state.draft = { id: "preview", ...payload, createdAt: now, state: "reading", checked: 0, stage: "Invoices" };
     } else if (path === "/next" && !interrupted) {
       interrupted = true;
@@ -180,6 +187,23 @@ test("Live history preview stays recoverable and publishing never enables either
         assert.equal(await insights.getAttribute("aria-checked"), "true");
         assert.equal(await customers.getAttribute("aria-checked"), "false");
         assert.equal(state.customers, false);
+        const automatic = dialog.getByRole("switch",{name:"Automatic history"});
+        await automatic.focus();
+        await page.keyboard.press("Space");
+        await dialog.getByText("Automatic history enabled.").waitFor();
+        assert.equal(await automatic.getAttribute("aria-checked"),"true");
+        assert.equal(await dialog.getByRole("heading",{name:"Customer ownership"}).count(),0);
+        await dialog.getByText("Also found in uploaded reports",{exact:true}).waitFor();
+        assert.equal(await customers.getAttribute("aria-checked"),"false");
+        await fit(page);
+        await page.keyboard.press("Escape");
+        await page.getByRole("button",{name:"Live customer history"}).click();
+        await dialog.getByText("Refresh status",{exact:true}).click();
+        await dialog.getByText("Last completed", {exact:false}).waitFor();
+        await automatic.click();
+        await dialog.getByText("Automatic history stopped.").waitFor();
+        assert.equal(await automatic.getAttribute("aria-checked"),"false");
+        await dialog.getByRole("heading",{name:"Customer ownership"}).waitFor();
         state.version++;
         await customers.click();
         await dialog.getByText("History changed in another window.", { exact: false }).waitFor();

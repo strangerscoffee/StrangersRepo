@@ -885,6 +885,10 @@ const MIGRATIONS: Migration[] = [
     const { HISTORY_SCHEMA } = await import("./quickbooks/historySchema");
     await env.DB.batch(HISTORY_SCHEMA.map(sql => env.DB.prepare(sql)));
   } },
+  { id: 81, name: "Unattended Live QuickBooks history and customer identity evidence", run: async env => {
+    const { SMART_HISTORY_SCHEMA } = await import("./quickbooks/historySmartSchema");
+    await env.DB.batch(SMART_HISTORY_SCHEMA.map(sql => env.DB.prepare(sql)));
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

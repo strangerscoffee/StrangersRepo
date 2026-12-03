@@ -60,13 +60,13 @@ export async function importCustomers(env: Env, value: unknown, actor: string) {
       (["contact", "email", "phone", "address", "postcode"] as const).forEach(fill);
       if (!c.quickbooksName) next.quickbooksName = row.quickbooksName;
       if (JSON.stringify(next) === JSON.stringify(c)) { results.push({ business: c.business, id: match.id, action: "unchanged" }); continue; }
-      const saved = await save(env, "customer", match.id, next, match.version);
+      const saved = await save(env, "customer", match.id, next, match.version, next.email !== c.email ? [row.email] : []);
       match.version = saved.version; match.c = next;
       results.push({ business: c.business, id: match.id, action: "updated" });
     } else {
       const id = crypto.randomUUID();
       const customer: Customer & { quickbooksName: string } = { business: row.business, contact: row.contact, email: row.email, phone: row.phone, address: row.address, postcode: row.postcode, deliveryNotes: "", note: "", status: "Active", paymentTerms: "to-agree", quickbooksName: row.quickbooksName };
-      const saved = await save(env, "customer", id, customer, 0);
+      const saved = await save(env, "customer", id, customer, 0, [row.email]);
       const entry = { id, data: JSON.stringify(customer), version: saved.version, c: customer };
       byName.set(customerKey(row.business), entry); byQb.set(key, entry);
       results.push({ business: row.business, id, action: "created" });
@@ -217,7 +217,7 @@ export async function matchAccountsEmails(env: Env, value: unknown, actor: strin
     if (versions[c.id] !== c.version) { results.push({ ...base, status: "changed", accountsEmail: pick }); continue; }
     const { id, version, ...data } = c;
     try {
-      await save(env, "customer", id, { ...data, accountsEmail: pick }, version);
+      await save(env, "customer", id, { ...data, accountsEmail: pick }, version, [pick]);
       results.push({ ...base, status: "updated", accountsEmail: pick });
       updated++;
     } catch (error) {

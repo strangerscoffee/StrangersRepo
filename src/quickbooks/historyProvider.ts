@@ -203,7 +203,7 @@ function normalize(kind: HistoryKind, doc: any, singleCurrencyGBP: boolean): His
   return {...document, net: sign * net || 0, gross: sign * gross || 0, balance, lines};
 }
 
-export async function readHistoryPage(read: Reader, kind: HistoryKind, from: string, to: string, offset: number, asOf: string) {
+export async function readHistoryPage(read: Reader, kind: HistoryKind, from: string, to: string, offset: number, asOf: string, pageSize = PAGE_SIZE) {
   const filter = period(kind, from, to, asOf);
   if (!Number.isSafeInteger(offset) || offset < 1 || offset > DOCUMENT_LIMIT + 1) throw new ApiError(400, 'invalid_history_offset', 'Invalid QuickBooks history position.');
   const totalCount = await count(read, filter);
@@ -278,9 +278,9 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
     while (end && end < rows.length && sameGroup(rows[end-1],rows[end])) end--;
     return end;
   }
-  let rows = await readWindow(PAGE_SIZE + 1), end = boundary(rows,PAGE_SIZE);
+  let rows = await readWindow(pageSize + 1), end = boundary(rows,pageSize);
   if (!end && remaining) {
-    if (rows.length < remaining) rows = await readWindow(PAGE_SIZE * 2);
+    if (rows.length < remaining) rows = await readWindow(pageSize * 2);
     end = rows.length === remaining ? rows.length : boundary(rows,rows.length-1);
     if (!end) throw unavailable('QuickBooks could not give these documents a stable page boundary.');
   }

@@ -19,14 +19,39 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
   const countLabel = (number, singular, plural) => `${formatCount(number)} ${number === 1 ? singular : plural}`;
   const matchesButton = source => html`<button type="button" class="btn soft" data-sheet="qh-matches" data-source="${source}">Check matched transactions</button>`;
 
+  function automaticHistory(state) {
+    const sync = state.automation;
+    if (!sync) return "";
+    const summary = sync.summary;
+    return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbAutoTitle">
+      <div class="wi-auto-row qb-history-switch">
+        <h3 id="qbAutoTitle">Automatic history</h3>
+        <p class="hint" id="qbAutoHint">Match businesses by their QuickBooks identity, business name or verified email. Check for existing sales and publish eligible history daily.</p>
+        <button class="wi-switch" role="switch" type="button" data-sheet="qh-automatic" aria-labelledby="qbAutoTitle" aria-describedby="qbAutoHint"
+          aria-checked="${String(sync.enabled)}" ${!state.connected && !sync.enabled ? raw("disabled") : ""}>
+          <span class="wi-switch-track" aria-hidden="true"><span class="wi-switch-thumb"></span></span><span class="wi-switch-label" aria-hidden="true">${sync.enabled ? "On" : "Off"}</span>
+        </button>
+      </div>
+      ${sync.enabled ? html`<p class="qb-history-period" role="status">${sync.error || (state.draft
+        ? `Checking history · ${formatCount(state.draft.checked)} documents read`
+        : sync.lastSuccess ? `Last completed ${stamp(sync.lastSuccess)}` : "First check queued")}</p>
+        <p class="hint">From ${formatDay(sync.from)} through today. ${sync.error && sync.nextAt && state.connected
+          ? `Next automatic attempt after ${stamp(sync.nextAt)}.` : "Checks continue when you close Settings."}</p>
+        ${summary ? html`<dl class="qb-history-counts">${[["Matched",summary.matched],["Already recorded",summary.duplicate],
+          ["Withheld",summary.withheld],["Also found in uploaded reports",summary.uploaded]].map(([name,value])=>html`<div><dt>${name}</dt><dd>${formatCount(value)}</dd></div>`)}</dl>
+          ${summary.withheld ? html`<p class="hint">Uncertain records stay private and are checked again automatically.</p>` : ""}` : ""}
+        ${action("Refresh status","qh-refresh")}` : ""}
+    </section>`;
+  }
+
   function visibility(state) {
     const list = [
       ["insights", "Include in wholesale Insights", "Use eligible history in Admin sales and customer reporting."],
-      ["customers", "Show in wholesale customer accounts", "Each business can see only its own confirmed historical records."],
+      ["customers", "Show in wholesale customer accounts", "Include matched transactions on each business’s customer record in Admin."],
     ];
     return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryVisibility">
       <div class="wi-section-heading"><h3 id="qbHistoryVisibility">Visibility</h3><span class="pill ${state.active ? "ok" : ""}">${state.active ? "Snapshot published" : "Nothing published"}</span></div>
-      ${state.active ? html`<p class="qb-history-period">${period(state.active)}</p><p class="hint">Published ${stamp(state.active.publishedAt)}. These controls apply to this snapshot.</p>${matchesButton("active")}` : html`<p class="hint">Review and publish a snapshot to unlock these two controls.</p>`}
+      ${state.active ? html`<p class="qb-history-period">${period(state.active)}</p><p class="hint">Published ${stamp(state.active.publishedAt)}. ${state.automation?.enabled ? 'Your visibility choices carry forward on this connection.' : 'These controls apply to this snapshot.'}</p>${matchesButton("active")}` : html`<p class="hint">A completed history snapshot unlocks these two controls.</p>`}
       ${list.map(([key, label, description]) => html`<div class="wi-auto-row qb-history-switch">
         <h4 id="qbHistoryLabel-${key}">${label}</h4><p id="qbHistoryHint-${key}" class="hint">${description}</p>
         <button class="wi-switch" type="button" data-sheet="qh-visibility" data-setting="${key}" role="switch" aria-checked="${String(Boolean(state[key]))}"
@@ -114,24 +139,33 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
     }, () => open(back));
   }
 
-  function render(state, back, { range = dateRange(), message = "", reviewOpen = false, scroll = 0 } = {}) {
+  function render(state, back, { range = { ...dateRange(), ...(state.active ? { from:state.active.from } : {}) }, message = "", reviewOpen = false, scroll = 0 } = {}) {
     let running = false;
     let paused = false;
     const form = show(html`<form id="qbCustomerHistory" class="wi-sheet wi-wide qb-history-sheet">${title("QuickBooks customer history", context(state))}
-      <div class="wi-body"><p class="hint">Preview historical sales from the Live company. This reads QuickBooks without changing sales, customer details or current invoice exports.${state.realmId ? html` <span class="qb-history-company-id">Live company #${state.realmId}</span>` : ""}</p>
+      <div class="wi-body"><p class="hint">Read historical sales from the connected Live company.${state.realmId ? html` <span class="qb-history-company-id">Live company #${state.realmId}</span>` : ""}</p>
       ${!state.connected ? html`<div class="wi-draft-banner"><strong>Live connection needed</strong><span>Connect the Live QuickBooks company to read or publish a preview.</span></div>` : ""}
       ${message ? html`<p class="qb-history-notice" role="status">${message}</p>` : ""}
-      <div class="wi-settings-grid qb-history-main">${previewControls(state, range)}${visibility(state)}</div>
-      ${reconciliation(state.draft, state.connected, reviewOpen)}
-      ${state.connected ? html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryLinks">
-        <h3 id="qbHistoryLinks">Customer ownership</h3><p class="hint">Confirm each Live QuickBooks customer ID against the correct wholesale business before its records can be included. Reconfirm existing links here before creating a preview.</p>
-        ${action("Confirm customer link", "qh-mapping")}</section>` : action("Open Live connection", "qh-connect")}
+      ${automaticHistory(state)}
+      <div class="wi-settings-grid qb-history-main">${state.automation?.enabled ? "" : previewControls(state, range)}${visibility(state)}</div>
+      ${state.automation?.enabled ? "" : reconciliation(state.draft, state.connected, reviewOpen)}
+      ${state.connected && !state.automation?.enabled ? html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryLinks">
+        <h3 id="qbHistoryLinks">Customer ownership</h3><p class="hint">Use an explicit link for a known trading name or unusual account. Automatic history checks other businesses for you.</p>
+        ${action("Confirm customer link", "qh-mapping")}</section>` : state.connected ? "" : action("Open Live connection", "qh-connect")}
       </div>${footer(null, "Back to QuickBooks")}</form>`, async (pressed, element, current) => {
       if (pressed === "qh-pause") { paused = true; return; }
       if (running) return;
       if (pressed === "qh-continue") { await continueReading(); return; }
       if (pressed === "qh-publish" || pressed === "qh-discard") { confirm(state, back, pressed === "qh-publish"); return; }
       await busy(current, async () => {
+        if (pressed === "qh-automatic") {
+          const enabled = !state.automation.enabled;
+          const from = state.draft?.from || current.querySelector("#qbHistoryFrom")?.value || state.active?.from || range.from;
+          const result = await history("POST","/automation",{enabled,from,realmId:state.realmId,
+            connectionVersion:state.connectionVersion,ifVersion:state.automation.version});
+          const updated = render(result,back,{range,message:enabled?"Automatic history enabled.":"Automatic history stopped."});
+          updated.querySelector('[data-sheet="qh-automatic"]')?.focus({preventScroll:true});
+        }
         if (pressed === "qh-connect") await connect(() => open(back));
         if (pressed === "qh-mapping") editLink(state, back, { remote: element.dataset.remote ? { id: element.dataset.remote, name: element.dataset.name } : null });
         if (pressed === "qh-refresh") await open(back);
@@ -245,7 +279,7 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
         <p class="hint" role="status">${shown}</p>
       </section>
       ${page.matches.length ? html`<ul class="qb-history-review-rows group">${page.matches.map(row => html`<li class="qb-history-match-row">
-        <div><strong>${row.business}</strong><span class="hint">${kinds[row.kind] || row.kind}${row.number ? " · " + row.number : ""} · ${formatDay(row.day)}</span>
+        <div><strong>${row.business}</strong>${row.method ? html`<span class="hint">${({"name":"Business name","email":"Verified email","name-email":"Business name and verified email","confirmed":"Confirmed customer ID","remembered":"Previously matched customer ID"})[row.method] || ""}${row.uploadedReport ? " · Also in an uploaded report" : ""}</span>` : ""}<span class="hint">${kinds[row.kind] || row.kind}${row.number ? " · " + row.number : ""} · ${formatDay(row.day)}</span>
           <dl><div><dt>Strangers ID</dt><dd>${row.localId}</dd></div><div><dt>QuickBooks customer ID</dt><dd>${row.remoteCustomer}</dd></div></dl>
         </div><div class="qb-history-match-amount"><strong>${money(row.netPence)}</strong><span class="hint">Net</span></div>
       </li>`)}</ul>` : ""}

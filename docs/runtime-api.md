@@ -254,6 +254,8 @@ Management routes below are under `/api/admin/wholesale/quickbooks` and require 
 | `GET /readiness` | Live checklist/fingerprint/connection+mode versions, webhook configuration and approved/ready state. |
 | `POST /approve-live` | `{ifVersion,connectionVersion,fingerprint,reviewed:true,attestations:{company:true,vat:true,rounding:true,payments:true,fees:true}}`. Requires successful Sandbox evidence and complete Production setup; approval does not activate Live. |
 | `PUT /mode` | `{ifVersion,environment,reviewed:true}` chooses new-export environment. Live requires valid approval; active sends block switching. |
+| `GET /history?environment=production` | Returns the Live company's current preview, published history, visibility choices and automatic check status. |
+| `POST /history/automation?environment=production` | Admin supplies `enabled`, `ifVersion`, `connectionVersion`, `realmId` and the start date `from` when enabling. The scheduler checks and publishes verified history in the background. |
 | `POST /refresh-payments` | `{}` coalesces an environment/company reconciliation request; returns 202. |
 
 The service route `POST /api/quickbooks/webhook/sandbox|production` is public on the configured Admin host, outside staff authentication. It requires the corresponding verifier secret and valid `intuit-signature` HMAC-SHA256 of exact raw bytes. Size-bounded current CloudEvents arrays/legacy notifications are filtered to known environment/realm and Invoice/Payment entities, deduplicated and durably queued before acknowledgement. No raw financial/employee notification body is retained. Five-minute scheduled work reads authoritative records and uses CDC/owned-link sweeps to recover missed changes.
