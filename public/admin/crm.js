@@ -31,15 +31,20 @@
   ];
   const sections = [
     ['today', 'Today', '#crm', 'overview'],
-    ['customers', 'Customers', '#crm/customers', 'customers'],
+    ['customers', 'Directory', '#crm/customers', 'customers'],
     ['followups', 'Follow-ups', '#crm/followups', 'followups'],
-    ['activity', 'Activity', '#crm/activity', 'activity'],
+    ['activity', 'Customer activity', '#crm/activity', 'activity'],
     ['segments', 'Segments', '#crm/segments', 'segments'],
     ['drafts', 'Drafts', '#crm/drafts', 'drafts'],
     ['messages', 'Messages', '#crm/messages', 'messages'],
     ['health', 'Data health', '#crm/health', 'workspace'],
-    ['settings', 'Settings', '#settings/crm'],
+    ['settings', 'Customer settings', '#settings/crm'],
   ];
+  const secondarySections = [
+    ['Campaigns', ['segments', 'drafts', 'messages']],
+    ['Tools', ['activity', 'health', 'settings']],
+  ];
+  const menuIcons = { segments: 'people', drafts: 'pen', messages: 'mail', activity: 'pulse', health: 'db', settings: 'tune' };
   const ruleName = rule => rules.find(([value]) => value === rule)?.[1] || label(rule);
   const stateInfo = {
     waiting: ['Awaiting first sync', 'warn'], syncing: ['Syncing', ''], current: ['Current', 'ok'], error: ['Needs attention', 'bad'],
@@ -84,7 +89,7 @@
   }
   const message = () => el('p', { class: 'crm-feedback', role: 'status' });
 
-  function mount(host, { request, route = {}, replaceRoute, settingsOnly = false }) {
+  function mount(host, { request, route = {}, replaceRoute, setSidebar, icon, settingsOnly = false }) {
     const controller = new AbortController();
     const current = () => !controller.signal.aborted;
     const fetchData = (path, { method = 'GET', body, signal = controller.signal } = {}) => request(`${base}${path}`, { method, body, signal });
@@ -96,14 +101,49 @@
     let savingFeature = false;
     let refreshingFeatures = false;
     const content = el('div', { class: 'crm-view' });
-    const tabs = el('nav', { class: 'crm-nav', 'aria-label': 'Strangers CRM' });
+    const compactNav = el('nav', { class: 'crm-nav', 'aria-label': 'Customer sections', hidden: true });
+    const wide = matchMedia('(min-width: 1024px)');
+    const menu = el('dialog', { id: 'customerMenu', class: 'crm-menu-dialog', 'aria-labelledby': 'customerMenuTitle' });
+    const menuButton = button('Customer menu', () => {
+      menuButton.setAttribute('aria-expanded', 'true');
+      menu.showModal();
+    }, { class: 'btn soft crm-menu-toggle', 'aria-haspopup': 'dialog', 'aria-expanded':'false', 'aria-controls': menu.id, hidden: true });
+    menu.addEventListener('close', () => menuButton.setAttribute('aria-expanded', 'false'));
+    menuButton.prepend(icon('more'));
+    menu.addEventListener('click', event => {
+      if (event.target.closest('a[href]')) { menu.close(); return; }
+      if (event.target !== menu) return;
+      const r = menu.getBoundingClientRect();
+      if (event.clientX < r.left || event.clientX > r.right || event.clientY < r.top || event.clientY > r.bottom) menu.close();
+    });
+    wide.addEventListener('change', () => { if (wide.matches && menu.open) menu.close(); }, { signal: controller.signal });
+    const title = route.customerId ? 'Customer account' : requested[1];
+    const todayDate = new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'Europe/London' });
     host.replaceChildren(el('div', { class: 'admin-crm' },
-      settingsOnly ? null : el('header', { class: 'crm-heading' }, el('h1', {}, 'Strangers CRM'), el('p', {}, 'Know your customers and see who needs a follow-up.')),
-      settingsOnly ? null : tabs, content));
+      settingsOnly ? null : el('header', { class: 'crm-heading' }, el('div', {}, el('h1', {}, title),
+        requested[0] === 'today' ? el('p', {}, todayDate.format(new Date())) : null), menuButton),
+      settingsOnly ? null : compactNav, content, settingsOnly ? null : menu));
 
     function renderTabs() {
-      tabs.replaceChildren(...sections.filter(visible).map(([id, name, href]) =>
-        el('a', { href, 'aria-current': section === id ? 'page' : undefined }, name)));
+      if (settingsOnly) return;
+      const allowed = sections.filter(visible);
+      const daily = allowed.filter(([id]) => !Object.hasOwn(menuIcons, id));
+      const groups = secondarySections.map(([name, ids]) => [name, ids.map(id => allowed.find(([key]) => key === id)).filter(Boolean)])
+        .filter(([, entries]) => entries.length);
+      const navLink = ([id, name, href], className, withIcon = false) =>
+        el('a', { href, class: className, 'aria-current': section === id ? 'page' : undefined },
+          withIcon ? icon(menuIcons[id]) : null, name, withIcon ? arrow() : null);
+      compactNav.replaceChildren(...daily.map(entry => navLink(entry, 'crm-direct')));
+      compactNav.hidden = !daily.length;
+      menuButton.hidden = !groups.length;
+      menu.replaceChildren(el('header', { class: 'crm-menu-head' }, el('h2', {id:'customerMenuTitle'}, 'Customer menu'),
+        button(icon('x'), () => menu.close(), {'aria-label':'Close customer menu', autofocus:true})),
+        ...groups.map(([name, entries]) => el('section', {class:'crm-menu-group'},
+          el('h3', {}, name), el('div', {}, entries.map(entry => navLink(entry, 'crm-menu-link', true))))));
+      setSidebar(el('nav', { class: 'crm-sidebar', 'aria-label': 'Customer sections' },
+        daily.map(entry => navLink(entry, 'crm-side-link')),
+        groups.map(([name, entries]) => el('details', {open: entries.some(([id]) => section === id)},
+          el('summary', {}, name), entries.map(entry => navLink(entry, 'crm-side-link'))))));
     }
 
     function updateFeatures(data) {
@@ -124,8 +164,7 @@
       refreshingFeatures = true;
       section = 'settings';
       features.clear();
-      renderTabs();
-      content.replaceChildren(skeleton({ rows: 3, label: 'Loading CRM settings…' }));
+      content.replaceChildren(skeleton({ rows: 3, label: 'Loading customer settings…' }));
       try {
         const data = await fetchData('/features');
         if (!current()) return;
@@ -138,8 +177,8 @@
       } catch (error) {
         if (!current()) return;
         const note = message();
-        setMessage(note, error.message || 'Couldn’t load CRM settings.', true);
-        content.replaceChildren(card(heading('CRM settings unavailable'), note, button('Try again', () => readFeatures(entry))));
+        setMessage(note, error.message || 'Couldn’t load customer settings.', true);
+        content.replaceChildren(card(heading('Customer settings unavailable'), note, button('Try again', () => readFeatures(entry))));
       } finally { refreshingFeatures = false; }
     }
 
@@ -172,7 +211,7 @@
           }))));
       const switchGroups = el('div', { class: 'crm-feature-groups' }, ...cards);
       const workspacePage = settingsOnly && sections.find(item => item[0] !== 'settings' && visible(item));
-      content.replaceChildren(heading('CRM settings', 'Switch features on or off for all Admin users. An enabled feature becomes active when its requirements are on.',
+      content.replaceChildren(heading('Customer settings', 'Switch features on or off for all Admin users. An enabled feature becomes active when its requirements are on.',
         workspacePage ? link('Open customer CRM', workspacePage[2]) : null),
         feedback, switchGroups);
       if (focused) switches.get(focused)?.focus({ preventScroll: true });
@@ -249,24 +288,31 @@
       const items = enabled('followups') && Array.isArray(data.followUps) ? data.followUps : [];
       const availableSources = (data.sources || []).filter(source => enabled(`sources.${source.id}`));
       const needsSync = availableSources.some(source => source.state === 'waiting' || source.state === 'error');
-      const sources = availableSources.map(source => row('#crm/health', rowBody(source.label, sub(`${formatCount(source.count)} profiles`)),
-        badge(...(stateInfo[source.state] || ['Unknown', 'warn']))));
       const cohort = enabled('insights') && enabled('sources.consumer') ? data.cohort : null;
+      const attention = enabled('followups') ? el('section', {class:'crm-card crm-attention'},
+        el('header', {}, el('h2', {}, 'Needs attention'),
+          el('span', {class:'crm-attention-count'}, items.length === 8 ? '8 shown' : formatCount(items.length))),
+        items.length ? el('ul', {class:'crm-list crm-attention-list', 'aria-label':'Customers needing attention'},
+          items.map(item => el('li', {}, row(enabled('customers') ? profileUrl(item.id) : null, avatar(item.name),
+            rowBody(item.name, sub([item.reason, item.locationName].filter(Boolean).join(' · '))),
+            item.dueAt ? rowEnd(date(item.dueAt)) : null)))) : empty('No follow-ups need attention.'),
+        link('View all follow-ups', '#crm/followups', {class:'crm-all-followups'})) : null;
+      const profiles = el('div', {class:'crm-number'}, el('dt', {}, 'Profiles'), el('dd', {class:'num'},
+        enabled('customers') ? el('a', {class:'crm-stat-link', href:'#crm/customers', 'aria-label': 'Browse ' + formatCount(data.totalProfiles) + ' customer profiles'}, formatCount(data.totalProfiles))
+          : formatCount(data.totalProfiles)));
+      const overview = el('section', {class:'crm-card crm-overview'}, el('h2', {}, 'Customer overview'),
+        stats(profiles, stat('Live buyers · 30 days', formatCount(data.recentAccounts ?? data.recentOrders))));
+      const repeat = cohort ? el('details', {class:'crm-card crm-repeat', open:wide.matches},
+        el('summary', {}, 'Second paid order'),
+        cohort.eligibleCount ? sub(`First-time consumer buyers who returned within ${formatCount(cohort.windowDays)} days.`)
+          : sub(`No eligible buyers have reached the ${formatCount(cohort.windowDays)}-day window.`),
+        stats(stat('Eligible buyers', formatCount(cohort.eligibleCount)), stat('Placed a second order', formatCount(cohort.secondOrderCount)),
+          stat('Repeat-purchase rate', cohort.eligibleCount && Number.isFinite(cohort.rate) ? percent.format(cohort.rate) : '—')),
+        sub(`${formatCount(cohort.pendingCount)} still in the observation window · ${formatCount(cohort.incompleteCount)} excluded for incomplete histories.`)) : null;
+      if (repeat) wide.addEventListener('change', () => { repeat.open = wide.matches; }, {signal:controller.signal});
       content.replaceChildren(...kids(
-        el('section', { class: 'crm-card crm-hero' }, el('div', {}, el('h2', {}, 'Customer overview'),
-          sub('Review the customer records from your active sources.'), enabled('customers') ? link('Browse customers', '#crm/customers', { class: 'btn' }) : null),
-          stats(stat('Customer profiles', formatCount(data.totalProfiles)), stat('Live buyers · 30 days', formatCount(data.recentAccounts ?? data.recentOrders)),
-            enabled('followups') ? stat('Follow-ups shown', formatCount(items.length)) : null)),
         needsSync ? el('p', { class: 'crm-notice', 'data-tone': 'warn' }, 'Some source data may be missing or out of date. ', el('a', { href: '#crm/health' }, 'Review data health')) : null,
-        cohort ? card(heading('Second paid order', `First-time consumer buyers who returned within ${formatCount(cohort.windowDays)} days.`),
-          stats(stat('Eligible buyers', formatCount(cohort.eligibleCount)), stat('Placed a second order', formatCount(cohort.secondOrderCount)),
-            stat('Rate', Number.isFinite(cohort.rate) ? percent.format(cohort.rate) : '—')),
-          sub(`${formatCount(cohort.pendingCount)} still in the observation window · ${formatCount(cohort.incompleteCount)} excluded for incomplete histories.`)) : null,
-        el('div', { class: 'crm-columns' },
-          enabled('followups') ? card(heading('Follow-ups', 'Recent customer activity to review.', link('Open follow-ups', '#crm/followups')),
-            items.length ? list('Customers to follow up', items.map(item => followupRow(item, availableSources))) : empty('There are no follow-ups to review.')) : null,
-          el('div', { class: 'crm-stack' }, card(heading('Sources'), sources.length ? list('Customer sources', sources) : empty('No customer sources are active.')),
-            enabled('segments') ? card(heading('Plan a campaign', 'Build an audience to use again.', link('Open segments', '#crm/segments'))) : null))));
+        el('div', {class:'crm-today-grid'}, attention, overview), repeat));
     }
 
     function customers() {
@@ -278,7 +324,7 @@
       const feedback = message();
       const next = button('Load more customers', () => read(true), { hidden: true });
       const again = button('Try again', () => read(nextCursor !== null), { hidden: true });
-      content.replaceChildren(card(heading('Customers', 'Find customer profiles, their orders and payment records.'), form, feedback, results, actions(next, again)));
+      content.replaceChildren(card(heading('Find a customer'), form, feedback, results, actions(next, again)));
       let nextCursor = null;
       let loading;
       let timer;
@@ -369,7 +415,7 @@
       const orderActivity = enabled('activity') ? card(heading('Order activity', 'Up to 10 of the most recent orders.'),
         timeline.length ? list('Customer orders', timeline) : empty('There are no recorded orders for this customer.')) : null;
       const original = kids(
-        el('div', { class: 'crm-actions' }, link('‹ All customers', '#crm/customers')),
+        el('div', { class: 'crm-actions' }, link('‹ Directory', '#crm/customers')),
         overview,
         orderActivity && forecast ? el('div', { class: 'crm-columns' }, orderActivity, forecast) : orderActivity || forecast,
         customerActivity, delivery);
@@ -413,7 +459,7 @@
         setMessage(feedback, `${formatCount(items.length)} ${items.length === 1 ? 'follow-up' : 'follow-ups'}`);
       }
       status.addEventListener('change', draw);
-      content.replaceChildren(card(heading('Follow-ups', 'See the accounts and locations that need a conversation.'),
+      content.replaceChildren(card(heading('Customer follow-ups'),
         el('div', { class: 'crm-form' }, field('Status', status), feedback, results)));
       draw();
     }
@@ -425,7 +471,7 @@
     }
 
     function activity(data) {
-      content.replaceChildren(card(heading('Activity', 'Review changes across the customer workspace.'), activityRows(data.activity || [], true)));
+      content.replaceChildren(card(heading('Recent changes'), activityRows(data.activity || [], true)));
     }
 
     function customerFollowups(customer, panel) {
@@ -544,7 +590,7 @@
       let entries = initial;
       let updating = false;
       content.replaceChildren(el('div', { class: 'crm-columns' },
-        card(heading('Segments', 'Audience counts reflect the latest customer data.'), rows, savedNote),
+        card(heading('Saved audiences', 'Audience counts reflect the latest customer data.'), rows, savedNote),
         card(heading('New segment', 'Save a customer group to use again.'), newSegment, formNote)));
 
       function draw() {
@@ -929,9 +975,9 @@
       const channelLabels = new Map(channels.map(item => [item.id, item.label]));
       const choices = occasions.filter(item => item.channels.some(id => channelLabels.has(id)));
       if (!choices.length) {
-        content.replaceChildren(card(heading('Messages', 'Preview copy for customer occasions.'),
+        content.replaceChildren(card(heading('Message templates', 'Preview copy for customer occasions.'),
           empty('There are no enabled occasions with an enabled channel.'),
-          link('Open CRM settings', '#settings/crm')));
+          link('Open Customer settings', '#settings/crm')));
         return;
       }
 
@@ -949,7 +995,7 @@
         sub('Leave the override fields blank to use the template.'), subjectField,
         field('Message override (optional)', body), actions(submit));
       content.replaceChildren(el('div', { class: 'crm-columns crm-message-workspace' },
-        card(heading('Messages', 'Review the copy a customer would see.'), form),
+        card(heading('Message templates', 'Review the copy a customer would see.'), form),
         card(heading('Message preview', 'Previewing does not send a message.'), feedback, output)));
 
       const pictures = [
@@ -1432,7 +1478,10 @@
       if (section === 'health') return load('/health', health);
     }
     void readFeatures();
-    return () => controller.abort();
+    return () => {
+      controller.abort();
+      if (menu.open) menu.close();
+    };
   }
 
   window.AdminCrm = Object.freeze({ mount });

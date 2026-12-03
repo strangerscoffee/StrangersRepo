@@ -12,7 +12,7 @@ const feature = (id: string, label: string, group: string, description: string, 
   ({ id, label, group, description, requires });
 
 const definitions: Definition[] = [
-  feature("workspace", "Customer CRM", "Workspace", "Allow the CRM to run the features you have switched on."),
+  feature("workspace", "Customers", "Workspace", "Allow the Customers workspace to run the features you have switched on."),
   feature("sources.consumer", "Consumer accounts", "Customer data", "Import registered shop accounts from the signed consumer source.", "workspace"),
   feature("sources.wholesale", "Wholesale accounts", "Customer data", "Import wholesale businesses and their order history.", "workspace"),
   feature("sync.schedule", "Scheduled refresh", "Customer data", "Refresh enabled sources every 15 minutes.", "workspace"),
@@ -75,7 +75,7 @@ export async function crmFeaturesEnabled(env: Env, ...ids: string[]): Promise<bo
 }
 
 export function crmDisabled() {
-  return new ApiError(409, "crm_feature_off", "This CRM feature is off. An administrator can enable it in CRM settings.");
+  return new ApiError(409, "crm_feature_off", "This CRM feature is off. An administrator can enable it in Customer settings.");
 }
 
 export async function requireCrmFeatures(env: Env, ...ids: string[]) {

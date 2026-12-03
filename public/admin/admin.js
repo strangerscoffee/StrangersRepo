@@ -183,7 +183,7 @@
 
   /* ---------- navigation ---------- */
   const NAV_GROUPS = [
-    ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customer CRM", "people"]]],
+    ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customers", "people"]]],
     ["Team and sites", [["people", "People", "people"], ["sickness", "Sickness", "heart"]]],
     ["System", [["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
   ];
@@ -194,6 +194,7 @@
   const splitPeople = matchMedia("(min-width:1150px)");
   const wideWholesaleOrders = matchMedia("(min-width:1340px)");
   let wholesaleExpanded = false;
+  let customerSidebar, customersExpanded = true;
   const navMarkup = new WeakMap();
   function updateNav(root, content) {
     if (navMarkup.get(root) === content[RAW] && root.hasChildNodes()) return;
@@ -223,6 +224,7 @@
     $("#workspaceContext").hidden = false;
     const badge = (limit = Infinity) => S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > limit ? limit + "+" : S.locked}</span>` : "";
     const sideButton = ([id, title, icon]) => {
+      if (id === "crm" && S.page === "crm") return html`<div class="nav-customers"><button class="nav" type="button" data-go="crm" aria-current="location" aria-expanded="${String(customersExpanded)}" aria-controls="crmSidebarHost">${svg(icon)}${title}</button><div id="crmSidebarHost" ${customersExpanded ? "" : raw("hidden")}></div></div>`;
       if (id !== "wholesale") return html`<button class="nav" type="button" data-go="${id}" aria-current="${S.page === id ? "page" : "false"}">${svg(icon)}${title}${id === "settings" ? badge() : ""}</button>`;
       const current = S.page === "wholesale";
       if (initializedSections.has("wholesale") && !wholesale) return html`<button class="nav" type="button" data-go="wholesale" aria-current="${current ? "page" : "false"}">${svg(icon)}${title}</button>`;
@@ -235,6 +237,10 @@
       </div>`;
     };
     updateNav($("#sideNav"), html`${NAV_GROUPS.map(([title, items]) => html`<div class="side-group" role="group" aria-label="${title}"><p class="side-label" aria-hidden="true">${title}</p>${items.map(sideButton)}</div>`)}`);
+    const customerHost = $("#crmSidebarHost");
+    if (customerHost && customerHost.firstElementChild !== (customerSidebar || null)) {
+      customerHost.replaceChildren(...(customerSidebar ? [customerSidebar] : []));
+    }
     const tab = TABS.some(([id]) => id === S.page) ? S.page : "more";
     updateNav($("#tabBar"), html`${TABS.map(([id, title, icon]) => html`
       <button type="button" data-go="${id}" aria-current="${tab === id ? (S.page === id ? "page" : "location") : "false"}">
@@ -381,9 +387,13 @@
     else { settingsTopic = ""; settingsUI?.clear(); }
     crmDispose?.();
     crmDispose = undefined;
+    customerSidebar = undefined;
     const crm = nextPage === "crm" ? options.crm || crmRoute(keepScroll ? parseRoute() : {}) : undefined;
     consumerTool = nextTool;
-    if (nextPage !== S.page) wholesaleExpanded = nextPage === "wholesale";
+    if (nextPage !== S.page) {
+      wholesaleExpanded = nextPage === "wholesale";
+      if (nextPage === "crm") customersExpanded = true;
+    }
     S.page = nextPage;
     const hash = routeHash(wholesaleRoute, crm);
     if (!keepScroll) {
@@ -490,6 +500,12 @@
         if (!window.AdminCrm?.mount) unavailable("crm");
         crmDispose = window.AdminCrm.mount($("#crmWorkspace"), {
           route: crm || {section:"settings"}, settingsOnly: !crm,
+          icon: name => SC.svgi(P[name]),
+          setSidebar(navigation) {
+            if (!current() || !crm) return;
+            customerSidebar = navigation;
+            $("#crmSidebarHost")?.replaceChildren(navigation);
+          },
           replaceRoute(section) {
             if (!current()) return;
             if (section === "settings" && S.page !== "settings") {
@@ -1404,6 +1420,11 @@
     if (g) {
       e.preventDefault();
       if (g.dataset.go === S.page && g.closest("#tabBar,#sideNav")) {
+        if (S.page === "crm" && g.closest("#sideNav")) {
+          customersExpanded = !customersExpanded;
+          renderNav();
+          return;
+        }
         if (S.page === "settings" && settingsTopic) { goSettings(""); return; }
         if (S.page === "wholesale" && wholesale && !wholesaleExpanded && g.closest("#sideNav")) {
           wholesaleExpanded = true; renderNav(); SC.reveal($("#wholesaleSubnav"), { offset: -4 });
@@ -1530,7 +1551,7 @@
     try {
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
-        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
+        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.reports = {}; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();
