@@ -112,12 +112,13 @@ export async function activeUser(env: Env, id: unknown): Promise<string> {
 }
 
 /** Marks a week changed; once published, each change counts towards "N changes since publishing". */
-export function touchWeek(env: Env, week: string) {
+export function touchWeek(env: Env, week: string, shift?: { id: string; updatedAt: number }) {
+  const unchanged = shift ? " WHERE EXISTS (SELECT 1 FROM rota_shifts WHERE id = ? AND updated_at = ?)" : " WHERE 1";
   return env.DB.prepare(
-    `INSERT INTO rota_weeks (week, changed_at, changes) VALUES (?, ?, 0)
+    `INSERT INTO rota_weeks (week, changed_at, changes) SELECT ?, ?, 0${unchanged}
      ON CONFLICT (week) DO UPDATE SET changed_at = excluded.changed_at,
        changes = rota_weeks.changes + CASE WHEN rota_weeks.published_at IS NULL THEN 0 ELSE 1 END`,
-  ).bind(week, nowMs());
+  ).bind(week, nowMs(), ...(shift ? [shift.id, shift.updatedAt] : []));
 }
 
 export async function getShift(env: Env, id: string): Promise<Shift> {

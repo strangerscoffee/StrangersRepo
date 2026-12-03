@@ -598,3 +598,95 @@ test("availability time controls announce their expanded state after keyboard ac
     assert.equal(await times.isVisible(), false);
   } finally { await ctx.close(); }
 });
+
+test("dragging a rota shift moves the original card, updates cover, and supports a versioned Undo", async () => {
+  const mon = "2034-04-03", tue = addDays(mon, 1);
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "roastery", day: mon, start: "08:15", end: "14:45", breakMins: 20,
+    job: "opens", note: "Keep these duties", userId: ALEX_ID });
+  const { ctx, page, errors } = await pageFor({ width: 1440, height: 900 });
+  try {
+    await page.emulateMedia({ colorScheme: "dark" });
+    await page.goto(srv.base + "/rota/#week/" + mon);
+    const source = page.locator(`[data-move-site="roastery"][data-move-day="${mon}"]`);
+    const target = page.locator(`[data-move-site="cafe"][data-move-day="${tue}"]`);
+    const card = page.locator(`[data-shift-id="${shift.id}"]`);
+    const writes = [];
+    page.on("request", r => { if (r.method() === "PATCH" && r.url().includes("/api/rota/shifts/")) writes.push(r.postDataJSON()); });
+    await card.dragTo(source);
+    assert.equal(writes.length, 0);
+    await card.dragTo(target);
+    await target.locator("[data-shift-id]").waitFor();
+    assert.deepEqual(writes, [{ site: "cafe", day: tue, ifUpdatedAt: shift.updatedAt }]);
+    assert.match(await source.locator(".num").innerText(), /^0/);
+    assert.match(await target.locator(".num").innerText(), /^1/);
+    const week = await call("GET", "/api/rota/week?start=" + mon);
+    const moved = week.shifts.find(s => s.id === shift.id);
+    for (const field of ["id","userId","start","end","breakMins","job","note"]) assert.equal(moved[field], shift[field], field);
+    await page.getByRole("button", { name: "Undo", exact: true }).click();
+    await source.locator("[data-shift-id]").waitFor();
+    assert.equal(writes[1].ifUpdatedAt, moved.updatedAt);
+    await page.getByRole("button", { name: "By person", exact: true }).click();
+    const row = page.locator(`[data-move-person="${ALEX_ID}"][data-move-day="${tue}"]`);
+    await card.dragTo(row);
+    await row.locator("[data-shift-id]").waitFor();
+    await page.reload();
+    await page.goto(srv.base + "/rota/#week/" + mon);
+    await row.locator("[data-shift-id]").waitFor();
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("touch and keyboard can move an open shift while keeping it open", async () => {
+  const mon = "2034-05-01", tue = addDays(mon, 1);
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "roastery", day: mon, start: "11:00", end: "13:00" });
+  const { ctx, page, errors } = await pageFor({ width: 393, height: 852 });
+  try {
+    await page.emulateMedia({ colorScheme: "light" });
+    await page.goto(srv.base + "/rota/#week/" + mon);
+    await page.locator(`.wday[data-move-day="${mon}"]`).tap();
+    await page.locator(`[data-shift-id="${shift.id}"]`).tap();
+    await page.getByRole("button", { name: "Move shift…", exact: true }).press("Enter");
+    assert.ok(await page.getByLabel("Site", { exact: true }).evaluate(e => e === document.activeElement));
+    const save = page.getByRole("button", { name: "Move shift", exact: true });
+    assert.ok(await save.isDisabled());
+    await page.getByLabel("Site", { exact: true }).selectOption("cafe");
+    await page.locator("#sheet").getByLabel("Day", { exact: true }).fill(tue);
+    await save.press("Enter");
+    await page.locator("#sheet").waitFor({ state: "hidden" });
+    const { shifts } = await call("GET", "/api/rota/week?start=" + mon);
+    assert.deepEqual(shifts.map(s => [s.id,s.userId,s.day,s.site]), [[shift.id,null,tue,"cafe"]]);
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("By person keeps weekly hours, overtime and shift cards within their own columns on desktop and phone", async () => {
+  const mon = "2035-01-01";
+  await call("POST", "/api/admin/users", { name: "Alexandra Longfellow-Purcell", username: "layout-employee", role: "staff", password: "temp-pass-1" });
+  const id = (await call("GET", "/api/rota/week?start=" + mon)).people.find(p => p.name === "Alexandra Longfellow-Purcell").id;
+  await call("PUT", "/api/rota/people/" + id, { contractMin: 31.5, contractMax: 34 });
+  for (let i = 0; i < 5; i++) await call("POST", "/api/rota/shifts", { site:"roastery", day:addDays(mon,i), userId:id, start:"08:00", end:"17:00", breakMins:30 });
+  const { ctx, page } = await pageFor({ width: 1440, height: 900 });
+  try {
+    await page.goto(srv.base + "/rota/#week/" + mon);
+    await page.getByRole("button", { name:"By person", exact:true }).click();
+    for (const width of [1440,1024,768,393,320]) {
+      await page.setViewportSize({ width, height: 850 });
+      await page.emulateMedia({ colorScheme: width % 2 ? "light" : "dark" });
+      if (width < 1024) await page.locator(`.wday[data-move-day="${mon}"]`).tap();
+      const summary = width >= 1024 ? page.locator(".ghours.over").filter({ hasText:"8.5h overtime" }) : page.locator(".prow").filter({ hasText:"Alexandra Longfellow-Purcell" });
+      await summary.waitFor();
+      const bounds = await summary.evaluate(node => {
+        const cell = node.getBoundingClientRect();
+        const spills = [...node.querySelectorAll("b, .s, .otag, .hbar, .pshifts, .shc")].filter(el => {
+          const rect = el.getBoundingClientRect();
+          return rect.x < cell.x - 1 || rect.right > cell.right + 1 || el.scrollWidth > el.clientWidth + 1;
+        }).map(el => el.className);
+        const text = node.querySelector(".t")?.getBoundingClientRect();
+        const actions = node.querySelector(".pshifts, :scope > .btn")?.getBoundingClientRect();
+        const overlaps = text && actions && text.right > actions.left + 1 && text.bottom > actions.top + 1;
+        return { spills, overlaps: Boolean(overlaps), pageFits: document.documentElement.scrollWidth <= innerWidth + 1 };
+      });
+      assert.deepEqual(bounds, { spills:[], overlaps:false, pageFits:true }, String(width));
+    }
+  } finally { await ctx.close(); }
+});

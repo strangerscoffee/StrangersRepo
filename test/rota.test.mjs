@@ -914,3 +914,24 @@ test("contract history rolls back with the saved rota person and concurrent patc
     [12, 32, 32, "asg", ["cafe"], { mon: "off" }]);
   assert.deepEqual(history(), { contract_min: 12, contract_max: 32 });
 });
+
+test("two rota moves from the same shift version commit once and touch just the winning published week", async () => {
+  const date = "2034-04-03";
+  const { shift } = await addShift({ site: "roastery", day: date, start: "08:00", end: "14:00", userId: ids.Alex, note: "Opening" });
+  assert.equal((await rota("POST", "week/publish", { week: date })).status, 200);
+  const move = (day, cookie) => rota("PATCH", "shifts/" + shift.id, { site: "cafe", day, ifUpdatedAt: shift.updatedAt }, cookie);
+  assert.equal((await move("2034-04-04", MGR)).status, 403);
+  assert.equal((await move("2034-04-04", ALEX)).status, 403);
+  const answers = await Promise.all([move("2034-04-04", ADMIN), move("2034-04-05", ADMIN)]);
+  assert.deepEqual(answers.map(r => r.status).sort(), [200,409]);
+  const saved = answers.find(r => r.status === 200).body.shift;
+  assert.ok(saved.updatedAt > shift.updatedAt);
+  assert.equal(saved.userId, ids.Alex);
+  const week = (await rota("GET", "week?start=" + date)).body;
+  assert.equal(week.shifts.length, 1);
+  assert.equal(week.shifts[0].day, saved.day);
+  assert.equal(week.changesSincePublish, 1);
+  const closed = await move("2034-04-09", ADMIN);
+  assert.equal(closed.status, 409);
+  assert.equal((await rota("PATCH", "shifts/" + shift.id, { site: "cafe", day: "2034-04-09", ifUpdatedAt: saved.updatedAt })).status, 400);
+});

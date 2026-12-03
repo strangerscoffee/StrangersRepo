@@ -93,3 +93,8 @@
 .pubemail input{width:20px;height:20px;margin:2px 0 0;flex:none;accent-color:var(--accent)}
 .pubemail .t{display:grid;gap:2px}
 .pubemail .s{font-size:13.5px;color:var(--muted)}
+
+.shc[draggable=true]{cursor:grab}
+.shc.shift-dragging{opacity:.55;cursor:grabbing}
+.shift-drop-target{outline:2px solid var(--accent);outline-offset:-3px;background-color:var(--accent-soft,var(--sunk))}
+@media(forced-colors:active){.shift-drop-target{outline-color:Highlight}}
