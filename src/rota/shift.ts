@@ -1,8 +1,9 @@
 // A shift as stored and as the API sends it: paid hours, when someone is actually there, and overtime.
 import { Person, Shift, ShiftRow } from "./types";
-import { mins, mondayOf, round2 } from "./util";
+import { mondayOf, round2 } from "./util";
+import { paidHours } from "../../public/rota/staffing.js";
 
-export const paidHours = (s: { start: string; end: string; breakMins: number }) => round2(Math.max(0, mins(s.end) - mins(s.start) - s.breakMins) / 60);
+export { paidHours };
 export const toShift = (r: ShiftRow): Shift => {
   const adjusted = r.actual_start != null && r.actual_end != null;
   const s: Shift = {

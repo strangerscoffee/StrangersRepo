@@ -1372,7 +1372,7 @@
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
     amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs, r2,
-    hoursOn, hoursBar, contractLabel, loadWeek,
+    hoursOn, hoursBar, contractLabel, loadWeek, readWeek,
   }));
 
   async function leaveAction(trigger, action) {

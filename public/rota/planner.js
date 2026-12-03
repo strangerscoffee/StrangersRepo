@@ -1,11 +1,13 @@
 // Week planning, shift editing and the day view. Loaded on demand by the rota shell.
+import { moveImpact } from "./move-impact.js";
+
 export default function createPlanner({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
     api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus,
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
     amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs, r2,
-    hoursOn, hoursBar, contractLabel, loadWeek
+    hoursOn, hoursBar, contractLabel, loadWeek, readWeek
 }) {
   const { $, el, svgi, initials, addDays, dow, londonToday, monday } = SC;
   const AMEND_REASONS = ["Late", "Left early", "Went home sick", "Off sick", "Stayed late"];
@@ -352,18 +354,49 @@ export default function createPlanner({
     } finally { R.savingShiftMove = false; }
   }
 
+  function showMoveImpact(node, impact, compact = false) {
+    node.replaceChildren();
+    node.hidden = !impact;
+    if (!impact) return;
+    const warnings = impact.warnings || [], gains = impact.gains || [];
+    const problem = impact.blocked || impact.error || warnings[0];
+    node.classList.toggle("attention", Boolean(problem));
+    if (compact && !problem && !gains.length) { node.hidden = true; return; }
+    const lines = compact ? [problem || gains[0]] : [impact.blocked || impact.error || impact.pending, ...warnings, ...gains].filter(Boolean);
+    node.append(svgi(problem ? ICON.warn : impact.pending ? ICON.avail : ICON.check),
+      el("div", {}, ...(lines.length ? lines : ["No new warnings for cover or overtime."]).map(text => el("p", { text })),
+        compact && warnings.length ? el("small", { text: "Drop to review this move" }) : null));
+  }
+
+  function reviewBoardMove(d, shift, to, impact, trigger) {
+    const preview = el("div", { class: "move-impact" });
+    showMoveImpact(preview, impact);
+    const location = (site, day) => d.sites.find(s => s.id === site).name + " · " + longD(day);
+    const row = (name, value) => el("div", { class: "kv" }, el("span", { text: name }), el("b", { text: value }));
+    openSheet("Review shift move", el("div", { class: "stack" },
+      el("div", { class: "kvs" }, row("Shift", (nameOf(d, shift.userId) || "Open shift") + " · " + span(shift)),
+        row("From", location(shift.site, shift.day)), row("To", location(to.site, to.day))),
+      preview, btn("Move shift", () => { closeSheets(); return moveOnBoard(d, shift, to.site, to.day); })),
+      { left: cancelLink(), trigger });
+  }
+
   // Native dragging keeps the browser's drag image, edge scrolling and Escape behaviour.
   // Keep the source inside this board. A drop from another window or app has no shift to move.
   function enableShiftMoves(board, d) {
-    let source, shift, target;
-    function highlight(next) {
-      if (target === next) return;
+    let source, shift, target, impact;
+    const preview = el("div", { class: "move-impact drag-impact", role: "status", "aria-atomic": "true", hidden: true });
+    function highlight(to) {
+      if (target === (to?.cell || null)) return;
       target?.classList.remove("shift-drop-target");
-      next?.classList.add("shift-drop-target");
-      target = next;
+      target = to?.cell || null;
+      target?.classList.add("shift-drop-target");
+      impact = target ? moveImpact(d, d, shift, { site: to.site, day: to.day }) : null;
+      showMoveImpact(preview, impact, true);
+      if (target && !preview.isConnected) board.append(preview);
     }
     function clear() {
       highlight(null);
+      preview.remove();
       source?.classList.remove("shift-dragging");
       source = shift = null;
     }
@@ -387,17 +420,21 @@ export default function createPlanner({
     });
     board.addEventListener("dragover", e => {
       const to = destination(e);
-      highlight(to?.cell);
+      highlight(to);
       if (to) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }
     });
     board.addEventListener("dragleave", e => { if (!target?.contains(e.relatedTarget)) highlight(null); });
     board.addEventListener("dragend", clear);
     board.addEventListener("drop", e => {
-      const to = destination(e), original = shift;
+      const to = destination(e), original = shift, trigger = source;
+      highlight(to);
+      const review = impact;
       clear();
       if (!to || e.dataTransfer.getData("application/x-strangers-rota-shift") !== "move") return;
       e.preventDefault();
-      moveOnBoard(d, original, to.site, to.day);
+      if (review?.blocked) { toast(review.blocked); return; }
+      if (review?.warnings?.length) reviewBoardMove(d, original, to, review, trigger);
+      else moveOnBoard(d, original, to.site, to.day);
     });
   }
 
@@ -560,7 +597,8 @@ export default function createPlanner({
     drawJob();
     f.job = () => job;
     f.note = el("input", { type: "text", id: "f_note", value: s.note, maxlength: 500, placeholder: "e.g. Training with Priya" });
-    const fld = (id, t, input) => el("div", { class: "field" }, el("label", { class: "label", for: id, text: t }), input);
+    const fld = (id, t, input) => el("div", { class: "field", "data-destination": id === "f_site" || id === "f_day" ? "" : null },
+      el("label", { class: "label", for: id, text: t }), input);
     f.box = el("div", { class: "sfields" },
       fld("f_site", "Site", f.site), fld("f_day", "Day", f.day), fld("f_start", "Starts", f.start), fld("f_end", "Ends", f.end),
       fld("f_break", "Unpaid break (minutes)", f.breakMins), el("div", { class: "field wide" }, el("span", { class: "label", text: "Job" }), f.jobBox),
@@ -575,13 +613,40 @@ export default function createPlanner({
     const msg = el("p", { class: "smsg", role: "alert" });
     const who = el("div", { class: "who" });
     const foot = el("div", { class: "sfoot" });
+    const preview = el("div", { class: "move-impact", role: "status", "aria-atomic": "true", hidden: true });
     let pick = null; // chosen person from the suggestions
     let changing = !s.userId;
     let moving = false;
+    let otherWeek, previewTimer;
+    const account = R.auth?.user.id;
+    const sheetOpen = () => account === R.auth?.user.id && f.box.isConnected && !f.box.closest("[hidden]");
+
+    function checkMove(userId) {
+      if (isNew || (f.day.value === s.day && f.site.value === s.site)) return null;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(f.day.value)) return { blocked: "Choose a valid destination date." };
+      const week = monday(f.day.value);
+      if (week === d.week) return moveImpact(d, d, s, { ...f.values(), userId });
+      if (otherWeek?.week !== week) {
+        clearTimeout(previewTimer);
+        const request = otherWeek = { week };
+        const current = () => request === otherWeek && sheetOpen();
+        previewTimer = setTimeout(async () => {
+          if (!current()) return;
+          try { request.data = await readWeek(week); }
+          catch { request.error = "Couldn’t check the destination week."; }
+          if (current()) drawFoot();
+        }, 150);
+      }
+      if (otherWeek.error) return { error: otherWeek.error };
+      if (!otherWeek.data) return { pending: "Checking cover and overtime for the destination week…" };
+      return moveImpact(d, otherWeek.data, s, { ...f.values(), userId });
+    }
 
     async function save(extra = {}, okText) {
       msg.textContent = "";
       const body = { ...f.values(), ...extra };
+      const impact = checkMove(Object.hasOwn(extra, "userId") ? extra.userId : s.userId);
+      if (impact?.pending || impact?.error || impact?.blocked) { drawFoot(); return; }
       try {
         const before = isNew ? null : { site: s.site, day: s.day, start: s.start, end: s.end, breakMins: s.breakMins, job: s.job, note: s.note, userId: s.userId };
         // Sent with the version this sheet opened, so a change someone else made meanwhile isn't overwritten.
@@ -598,7 +663,19 @@ export default function createPlanner({
       } catch (e) {
         msg.textContent = e.message;
         // Someone else changed it: show the shift as it is now (the sheet reopens with it).
-        if (e.code === "conflict" && e.shift) { if (R.weekData) R.weekData._at = 0; setTimeout(() => { closeSheets(); openShift(e.shift, R.weekData || d); toast(e.message); }, 50); }
+        if (e.code === "conflict" && e.shift && sheetOpen()) {
+          if (R.weekData) R.weekData._at = 0;
+          try {
+            const fresh = await readWeek(monday(e.shift.day));
+            if (sheetOpen()) {
+              const shift = fresh.shifts.find(row => row.id === s.id);
+              closeSheets();
+              if (shift) openShift(shift, fresh);
+              else render();
+              toast(e.message);
+            }
+          } catch { if (sheetOpen()) msg.textContent = e.message + " Reopen the rota for the latest cover."; }
+        }
         return null;
       }
     }
@@ -641,27 +718,50 @@ export default function createPlanner({
     }
 
     function drawFoot(pickName) {
+      const impact = checkMove(moving || !changing ? s.userId : pick);
+      showMoveImpact(preview, impact);
+      if (impact?.error) preview.append(el("button", { type: "button", class: "linkbtn", text: "Retry check",
+        onclick: () => { otherWeek = null; drawFoot(); } }));
+      const unavailable = Boolean(impact?.pending || impact?.error || impact?.blocked);
       foot.replaceChildren();
       if (isNew) {
         foot.append(btn(pick ? "Add shift" : "Add open shift", () => save({ userId: pick || null })));
         return;
       }
       if (moving) {
-        foot.append(btn("Move shift", () => save({}, "Shift moved"), "btn", { disabled: f.site.value === s.site && f.day.value === s.day }));
+        foot.append(btn("Move shift", () => save({}, "Shift moved"), "btn", { disabled: !impact || unavailable }));
         return;
       }
       if (changing || !s.userId) {
         const nm = pickName || (pick ? nameOf(d, pick) : null);
-        foot.append(ghost(s.userId ? "Make it open" : "Offer to everyone", () => save({ userId: null }, s.userId ? "Shift is open now" : "Left open. Staff who could take it see it once the week is published.")),
-          btn(nm ? `Give to ${first(nm)}` : "Choose someone", () => pick && save({ userId: pick }, `Given to ${first(nm)}`), "btn", { disabled: !pick }));
+        const previewOpen = impact && pick != null;
+        const openAction = s.userId ? "Make it open" : "Offer to everyone";
+        foot.append(ghost(previewOpen ? "Preview as open shift" : openAction, () => {
+          if (!previewOpen) return save({ userId: null }, s.userId ? "Shift is open now" : "Left open. Staff who could take it see it once the week is published.");
+          pick = null;
+          who.querySelector('[aria-checked="true"]')?.setAttribute("aria-checked", "false");
+          drawFoot();
+          foot.firstChild.focus();
+        }),
+          btn(nm ? `Give to ${first(nm)}` : "Choose someone", () => pick && save({ userId: pick }, `Given to ${first(nm)}`), "btn", { disabled: !pick || unavailable }));
+        if (unavailable) foot.firstChild.disabled = true;
       } else {
-        foot.append(btn("Save changes", () => save()));
+        foot.append(btn("Save changes", () => save(), "btn", { disabled: unavailable }));
       }
     }
 
-    for (const field of [f.site, f.day]) field.addEventListener("input", () => { if (moving) drawFoot(); });
+    for (const field of [f.site, f.day, f.start, f.end, f.breakMins]) field.addEventListener("input", () => { if (!isNew) drawFoot(); });
+    const origin = !isNew && el("div", { class: "move-origin" },
+      el("span", { class: "label", text: "Moving from" }),
+      el("b", { text: (d.sites.find(site => site.id === s.site)?.name || s.site) + " · " + longD(s.day) }),
+      el("span", { text: shownSpan(s) }),
+      el("button", { type: "button", class: "linkbtn", "aria-expanded": "false", text: "Edit shift details", onclick: e => {
+        const expanded = f.box.classList.toggle("show-details");
+        e.currentTarget.setAttribute("aria-expanded", String(expanded));
+        e.currentTarget.textContent = expanded ? "Hide shift details" : "Edit shift details";
+      } }));
     const tools = isNew ? null : el("div", { class: "row stools" },
-      ghost("Move shift…", () => { moving = true; who.hidden = true; drawFoot(); f.site.focus(); f.box.classList.add("flash"); setTimeout(() => f.box.classList.remove("flash"), 900); }, { class: "btn ghost sm" }),
+      ghost("Move shift…", () => { moving = true; editor.classList.add("moving-shift"); drawFoot(); f.site.focus(); }, { class: "btn ghost sm" }),
       ghost("Duplicate", async () => {
         const r = await act(() => api("POST", "/api/rota/shifts", { ...f.values(), userId: null }), "Duplicated as an open shift. Change its day or person.");
         if (r) { closeSheets(); if (R.weekData) R.weekData._at = 0; const nd = await loadWeek(mondayOfDay(r.shift.day), true); openShift(r.shift, nd); rerenderSoon(); }
@@ -680,9 +780,10 @@ export default function createPlanner({
       ? el("div", { class: "stack amendbox" }, label("On the day"), el("div", { class: "list glass" }, amendRow(d, s, { onSaved: () => { closeSheets(); render(); } })))
       : null;
     const title = isNew ? "New shift" : !s.userId ? "Open shift" : `${first(nameOf(d, s.userId))}'s shift`;
-    openSheet(title, el("div", { class: "shift-editor" },
-      el("div", { class: "sbody shift-fields" }, onDay, f.box, who, tools),
-      el("div", { class: "shift-actions" }, msg, foot)), { left: cancelLink() });
+    const editor = el("div", { class: "shift-editor" },
+      el("div", { class: "sbody shift-fields" }, onDay, origin, f.box, who, tools),
+      el("div", { class: "shift-actions" }, preview, msg, foot));
+    openSheet(title, editor, { left: cancelLink() });
     drawFoot();
     drawWho();
   }

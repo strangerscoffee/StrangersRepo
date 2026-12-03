@@ -36,6 +36,8 @@ The rota (`public/rota/`) shares the system typography, materials, sidebar, phon
 - Site/person colours accompany visible labels; a colour must not expose a hidden colleague. Every private list/count, empty state, accessibility label, calendar and sheet obeys the same scope as the server.
 - Offline or suspended pages cover private content until the expected stable account ID and role have been verified. Identity changes clear cached private lists/editors. Private training/contact/onboarding saves require an online verified session; operational queues continue, while older private queues remain owner-bound and held for authorized recovery.
 
+While an admin drags a shift, the planner shows how the destination affects cover and overtime. Dropping a shift that leaves a staffing gap, worsens an existing gap or adds overtime opens a review with the original and proposed assignments. Other drops save immediately. In the shift editor, the same preview appears beside the save button. Moving between weeks checks both weeks. Cover uses each site's opening hours and the time each assigned person will actually be there.
+
 The designs it was built from are in `docs/rota-designs/`.
 
 ## The admin section
