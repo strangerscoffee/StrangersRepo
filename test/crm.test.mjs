@@ -96,7 +96,9 @@ const switchFeature = (id, enabled, revision) => request("/features/" + id, "PUT
 
 test("every CRM switch starts off and only an Admin on the Admin origin can change it", async () => {
   const { features } = await successful(await request("/features"));
-  assert.equal(features.length, 41);
+  const extensions = ["access","ledger","shipping","tab","rules","buying","support"];
+  for (const id of extensions) assert.ok(features.some(f => f.id === "account." + id), id);
+  assert.equal(features.length, 48);
   assert.ok(features.every(f => !f.enabled && !f.effective && f.revision === 0 && f.changedAt === null));
   assert.equal(new Set(features.map(f => f.id)).size, features.length);
   const path = "/features/workspace", body = { enabled: true };

@@ -1,4 +1,4 @@
-import { crmFeatureSQL } from "./crmFeatures";
+import { crmFeatureSQL, crmFeaturesEnabled } from "./crmFeatures";
 import { agreedCatalogue } from "./wholesaleAgreements";
 import { handleBikeConnection } from "./bikeCourier/connection";
 import { ROYAL_MAIL_CUSTOMER_SERVICES, isCustomerRoyalMailService } from "./royalMailServices";
@@ -633,7 +633,12 @@ async function adminCustomerLinks(env: Env, customers: (Customer & Versioned)[])
 export async function handleWholesaleAdmin(req: Request, env: Env, route: string, user: User, links: Links, ctx?:ExecutionContext): Promise<Response> {
   const quickbooks = await handleQuickBooks(req, env, route, user, ctx); if (quickbooks) return quickbooks;
   if (user.role !== "admin") throw denied();
-  if (route === "navigation" && req.method === "GET") return json({ pendingAccounts: await pendingWholesaleAccounts(env) });
+  if (route === "navigation" && req.method === "GET") {
+    const [pendingAccounts, customerDirectory] = await Promise.all([
+      pendingWholesaleAccounts(env), crmFeaturesEnabled(env, "account.access", "sources.wholesale"),
+    ]);
+    return json({ pendingAccounts, ...(customerDirectory && { customerDirectory: true }) });
+  }
   if (route === "bike-courier/notifications" && req.method === "GET") return listBikeCourierNotifications(env);
   if (route === "bike-courier" || route.startsWith("bike-courier/")) {
     return handleBikeConnection(req, env, route.slice("bike-courier/".length), user);

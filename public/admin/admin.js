@@ -268,28 +268,44 @@
     consumerTool = "";
   }
   const routeSnapshots = new Map();
-  function crmRoute({ section, view }) {
+  function crmRoute({ section, view, query = "" }) {
+    const params = new URLSearchParams(query);
     if (section === "customers") {
       let customerId;
-      const [encoded, query] = (view || "").split("?");
-      const item = new URLSearchParams(query).get("item");
-      try { if (encoded) customerId = decodeURIComponent(encoded); } catch { /* Fall back to the directory. */ }
-      return { section, customerId, item: /^[0-9a-f-]{36}$/.test(item || "") ? item : undefined };
+      try { if (view) customerId = decodeURIComponent(view); } catch { /* Open the directory for a malformed account link. */ }
+      const get = (key, pattern) => { const value = params.get(key); return value && pattern.test(value) ? value : undefined; };
+      return { section, customerId, item: get("item", /^(?:[0-9a-f-]{36}|HELP-[A-Z0-9-]{1,80})$/i),
+        tab: get("tab", /^(overview|coffee|billing|people|onboarding|service|preferences|history)$/),
+        order: get("order", /^WS-[a-f0-9]{32}$/i), branch: get("branch", /^[a-z0-9_-]{1,80}$/i),
+        from: get("from", /^(today|followups)$/), source: get("source", /^(wholesale|consumer)$/),
+        status: get("status", /^(pending|active|disabled|declined|none|overdue)$/),
+        category: get("category", /^(support|billing|access)$/) };
     }
     if (section === "drafts") return { section, segmentId: /^[a-z0-9-]{1,80}$/.test(view || "") ? view : undefined };
-    return { section: ["segments", "drafts", "messages", "activity", "followups", "health", "settings"].includes(section) ? section : "today" };
+    if (section === "followups") return {section, category: ["support","billing","access"].includes(params.get("category")) ? params.get("category") : undefined};
+    return { section: ["segments", "drafts", "messages", "activity", "health", "settings"].includes(section) ? section : "today" };
   }
   const workPaths = new Map([["all","open"],["packing","prepare"],["dispatch","ready"],["attention","attention"],["history","history"]]);
-  function routeHash(wholesaleRoute, crm) {
+  function routeHash(wholesaleRoute, crm, consumerSection = consumer?.currentSection(), orderReference = consumer?.currentOrderReference?.()) {
     if (S.page === "settings") return "#settings" + (settingsTopic ? "/" + settingsTopic : "");
     if (S.page === "crm") {
-      const { section, customerId, segmentId, item } = crm ?? crmRoute(parseRoute());
+      const target = crm ?? crmRoute(parseRoute());
+      const { section, customerId, segmentId } = target;
       const id = customerId || segmentId;
-      return section === "today" ? "#crm" : "#crm/" + section + (id ? "/" + encodeURIComponent(id) : "") + (item ? "?item=" + encodeURIComponent(item) : "");
+      const params = new URLSearchParams();
+      for (const key of ["item","tab","order","branch","from","source","status","category"]) {
+        if (target[key]) params.set(key, target[key]);
+      }
+      return section === "today" ? "#crm" : "#crm/" + section + (id ? "/" + encodeURIComponent(id) : "") + (params.size ? "?" + params : "");
     }
     if (consumerTool) return "#consumer/" + consumerTool;
+    if (S.page === "consumer" && consumerSection === "orders" && /^SC-[A-F0-9]{8}$/.test(orderReference || "")) {
+      return "#consumer/orders?order=" + orderReference;
+    }
+    if (S.page === "consumer" && ["contacts", "customers", "orders", "support"].includes(consumerSection)) return "#consumer/" + consumerSection;
     if (S.page !== "wholesale") return "#" + S.page;
     const section = wholesaleRoute?.section || wholesale?.currentSection() || "orders";
+    if (section === "customers" && (wholesaleRoute?.view === "tools" || !wholesaleRoute && wholesale?.customerToolsActive?.())) return "#wholesale/customers/tools";
     const view = section === "royal-mail" && (wholesaleRoute?.view || wholesale?.currentShippingView());
     if (section === "royal-mail" && (!view || view === "queue" || view === "collection")) return "#wholesale/orders/" + (view === "collection" ? "handover" : "postal");
     if (section === "orders") {
@@ -314,7 +330,8 @@
     if (routeSnapshots.size > 60) routeSnapshots.delete(routeSnapshots.keys().next().value);
   }
   function parseRoute() {
-    const [page, section, view] = location.hash.slice(1).split("/");
+    const [path, query] = location.hash.slice(1).split("?");
+    const [page, section, view] = path.split("/");
     if (formerPages.has(page)) return {page:"settings", section:formerPages.get(page)};
     if (page === "crm" && section === "settings") return {page:"settings", section:"crm"};
     if (page === "consumer" && section === "collection") return {page:"settings", section:"collection"};
@@ -323,7 +340,9 @@
       if (section === "bike-courier") return {page:"settings", section:"bike-courier"};
       if (section === "royal-mail" && (view === "settings" || view === "checks")) return {page:"settings", section:view === "checks" ? "carrier-checks" : "royal-mail"};
     }
-    return { page: PAGE_LABELS.has(page) ? page : "overview", section, view };
+    const references = page === "consumer" && section === "orders" ? new URLSearchParams(query).getAll("order") : [];
+    const consumerOrder = references.length === 1 && /^SC-[A-F0-9]{8}$/.test(references[0]) ? references[0] : undefined;
+    return { page: PAGE_LABELS.has(page) ? page : "overview", section, view, query, consumerOrder };
   }
   function startupRoute() {
     if (new URLSearchParams(location.search).get("quickbooks") === "review") {
@@ -342,7 +361,7 @@
   }
   async function restoreRoute() {
     if (!S.me) return;
-    const { page, section, view } = parseRoute();
+    const { page, section, view, query, consumerOrder } = parseRoute();
     const saved = routeSnapshots.get(history.state?.adminEntry);
     if (saved) {
       if (page !== "wholesale") wholesale?.restoreWorkspace(saved.wholesale);
@@ -350,12 +369,14 @@
     }
     const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", workspace: saved?.wholesale } : undefined;
     closeSheet();
-    await show(page, { fromHistory: true, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, crm: page === "crm" ? crmRoute({ section, view }) : undefined, focusContent: page === "crm" || page === "settings" });
+    await show(page, { fromHistory: true, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: page === "crm" || page === "settings" });
   }
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
     const workStage = route.section === "orders" && workPaths.get(route.view);
-    if (route.section !== wholesale.currentSection() || !route.workspace && !workStage) wholesale.selectSection(route.section, route.options);
+    if (route.section !== wholesale.currentSection() || !route.workspace && !workStage || route.section==="customers" && route.view==="tools") {
+      wholesale.selectSection(route.section, route.section==="customers" ? {...route.options,tools:route.view==="tools"} : route.options);
+    }
     if (workStage && !route.workspace) wholesale.selectWorkStage(workStage);
     if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view, { requestedOnly: route.requestedOnly });
     if (route.invoiceQueue) wholesale.openInvoiceQueue(route.invoiceQueue);
@@ -395,7 +416,8 @@
       if (nextPage === "crm") customersExpanded = true;
     }
     S.page = nextPage;
-    const hash = routeHash(wholesaleRoute, crm);
+    const consumerOrder = options.consumerOrder || (keepScroll ? consumer?.currentOrderReference?.() : null);
+    const hash = routeHash(wholesaleRoute, crm, consumerSection, consumerOrder);
     if (!keepScroll) {
       routeEntry = Math.max(routeEntry, Number(history.state?.adminEntry) || 0);
       const entry = { adminEntry: fromHistory && history.state?.adminEntry ? history.state.adminEntry : ++routeEntry };
@@ -464,7 +486,7 @@
         const selectedHash = routeHash();
         if (location.hash === hash && selectedHash !== hash) history.replaceState(history.state, "", selectedHash);
       }
-      if (consumerSection) consumer?.setSection(consumerSection);
+      if (consumerSection) consumer?.setSection(consumerSection, consumerOrder);
       if (nextPage === "settings") {
         if (options.settingsSearch) settingsUI.searchFor(options.settingsSearch);
         const valid = settingsUI.known(settingsTopic);
@@ -478,6 +500,9 @@
       if (!current()) return;
       const openDetails = keepScroll ? [...main.querySelectorAll("details[open][data-preserve-open]")].map(el => el.dataset.preserveOpen) : [];
       // Only restore the same result set and person. A different profile starts at its heading.
+      if (nextPage==="consumer" && !nextTool && consumer?.currentSection()==="customers" && consumer.usesDirectory()) {
+        return show("crm",{crm:{section:"customers",source:"consumer"},fromHistory:true,focusContent:true});
+      }
       const peoplePanes = keepScroll ? peoplePaneOffsets() : options.peoplePanes;
       put(main, view);
       for (const id of openDetails) {
@@ -632,6 +657,12 @@
       sickness = install(window.AdminSickness, { api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, links: () => S.links || {} });
     } else if (page === "consumer") {
       consumer = install(window.AdminConsumer, { api, html, raw, svg, put, head, openSheet, closeSheet, toast, confirmSheet,
+        onPanelChange(id) {
+          const target = routeHash(undefined, undefined, id, null);
+          if (S.page !== "consumer" || target === location.hash) return;
+          saveRoute();
+          history.pushState({adminEntry: ++routeEntry}, "", target);
+        },
         openSection(id, seoProduct) {
           if (id === "collection") return goSettings("collection");
           saveRoute();
@@ -1250,7 +1281,7 @@
       return;
     }
     if (name === "wh-tab" || name === "wh-pending") {
-      if (name === "wh-tab" && S.page === "wholesale" && id === wholesale?.currentSection()) return;
+      if (name === "wh-tab" && S.page === "wholesale" && id === wholesale?.currentSection() && !(id==="customers" && wholesale?.customerToolsActive?.())) return;
       const fromPicker = el?.closest("#wSectionsHost,.more-grid") || document.activeElement?.id === "wSection";
       saveRoute();
       const section = name === "wh-pending" ? "customers" : id;
@@ -1577,7 +1608,7 @@
       const route = startupRoute();
       const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue" } : undefined;
       history.scrollRestoration = "manual";
-      const shown = await show(route.page, { fromHistory: true, initial: true, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined, crm: route.page === "crm" ? crmRoute(route) : undefined });
+      const shown = await show(route.page, { fromHistory: true, initial: true, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined, consumerOrder: route.consumerOrder, crm: route.page === "crm" ? crmRoute(route) : undefined });
       if (S.me && (!shown || !["overview", "security"].includes(S.page))) refreshBadge();
     } catch (e) {
       checkingStartup = false;

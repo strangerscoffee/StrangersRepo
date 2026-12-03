@@ -1,4 +1,5 @@
 import { ApiError, Env, json, readJson, readBytes } from "./http";
+import { crmFeatureSQL } from "./crmFeatures";
 import { BRANDED_RETAIL_ORIGIN } from "./brandedRetail";
 import { PRODUCT_UPLOAD_LIMIT, retailServiceRequest } from "./retailService";
 import { productPhotoUpload, retailProductPhoto } from "./consumerCatalogue";
@@ -9,6 +10,49 @@ import { handleConsumerEditorCanvas } from "./consumerEditorCanvas";
 const CONTROL_PATH = "/api/control/consumer";
 const MAX_OVERVIEW_BYTES = 2 * 1024 * 1024;
 const ORDER_STATES = new Set(["placed", "preparing", "ready", "dispatched", "completed", "cancelled"]);
+const CONTACT_LIMIT = 20;
+
+async function hasCustomerDirectory(env: Env) {
+  return env.CRM_CONSUMER_LIVE !== "1" && !!await env.DB.prepare(`SELECT 1 FROM crm_sources
+    WHERE id='consumer' AND mode='preview' AND active_generation>0 AND ${crmFeatureSQL("customers","sources.consumer")}`).first();
+}
+
+function phoneDigits(value: string) {
+  const digits = value.replace(/\D/g, "");
+  return /^(?:\+|00)44/.test(value) ? "0" + digits.replace(/^(?:00)?44/, "").replace(/^0/, "") : digits;
+}
+
+function contactSearch(req: Request) {
+  const params = new URL(req.url).searchParams;
+  const query = (params.get("q") || "").trim();
+  if (params.getAll("q").length > 1 || [...params.keys()].some(key => key !== "q") ||
+      query.length > 120 || /[\u0000-\u001f\u007f]/.test(query)) throw new ApiError(400, "invalid_argument", "Check the contact search.");
+  if (/^[+\d().\s-]+$/.test(query)) {
+    return phoneDigits(query).length >= 4 ? query : "";
+  }
+  return (query.match(/\p{L}/gu)?.length ?? 0) >= 2 ? query : "";
+}
+
+async function savedPhones(req: Request, env: Env) {
+  const q = contactSearch(req);
+  if (!q) return json({ contacts: [], more: false });
+  try {
+    const response = await retailServiceRequest(env, CONTROL_PATH + "/contacts?" + new URLSearchParams({ q }), { method: "GET" });
+    if (!response.ok) {
+      await response.body?.cancel();
+      throw new Error("Saved contact lookup failed.");
+    }
+    const result = JSON.parse(new TextDecoder().decode(await readBytes(response, 16 * 1024, "The saved contact response was too large.")));
+    if (!Array.isArray(result?.contacts) || result.contacts.length > CONTACT_LIMIT || typeof result.more !== "boolean" ||
+      result.contacts.some((row: unknown) => !row || typeof row !== "object" || !("name" in row) || typeof row.name !== "string" || row.name.length > 150 ||
+        !("phone" in row) || typeof row.phone !== "string" || row.phone.length > 60 || !/\d/.test(row.phone))) {
+      throw new Error("The storefront did not return saved contacts.");
+    }
+    return json({ contacts: result.contacts.map(({ name, phone }: { name: string; phone: string }) => ({ name, phone })), more: result.more });
+  } catch {
+    throw new ApiError(503, "consumer_contacts_unavailable", "Saved contacts could not be searched. Try again.");
+  }
+}
 
 function offline(detail: string) {
   return json({
@@ -79,17 +123,21 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
   const products = route === "products";
   const collection = route === "collection";
   const checkoutSettings = route === "settings" && req.method === "GET";
+  const navigation = route === "navigation" && req.method === "GET";
+  const contacts = route === "contacts" && req.method === "GET";
   const cafe = /^collection\/[a-z0-9-]{1,40}$/.test(route);
   const product = /^products\/[a-z0-9][a-z0-9-]{0,99}$/.test(route);
   const upload = route === "product-photos" && req.method === "POST";
   const photo = /^product-photos\/([a-f0-9]{64})$/.exec(route)?.[1];
-  if (editor || products || product || upload || photo || collection || cafe || checkoutSettings) {
+  if (editor || products || product || upload || photo || collection || cafe || checkoutSettings || navigation || contacts) {
     const url = new URL(req.url);
     if (env.ADMIN_HOST && url.hostname !== env.ADMIN_HOST) throw new ApiError(404, "not_found", "Consumer admin page not found.");
     if (req.method !== "GET" && req.method !== "HEAD" && req.headers.get("origin") !== url.origin) {
       throw new ApiError(403, "bad_origin", "Open the consumer dashboard on the admin site to make changes.");
     }
   }
+  if (navigation) return json({ customerDirectory: await hasCustomerDirectory(env) });
+  if (contacts) return savedPhones(req, env);
   if (photo && (req.method === "GET" || req.method === "HEAD")) return retailProductPhoto(env, photo, true, req.method);
   if (editor) {
     if ((req.method === "GET" || req.method === "HEAD") && (route === "editor/canvas" || route.startsWith("editor/assets/"))) {
@@ -153,7 +201,10 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
         }
         return json({ connected: true, settings: { acceptOrders: result.settings.acceptOrders } });
       }
-      if (response.ok && route === "") result.previewUrl = BRANDED_RETAIL_ORIGIN + "/";
+      if (response.ok && route === "") {
+        result.previewUrl = BRANDED_RETAIL_ORIGIN + "/";
+        result.customerDirectory = await hasCustomerDirectory(env);
+      }
       if (response.ok && route === "support") result.supportGateway = 1;
       return json(result, response.status);
     }

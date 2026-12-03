@@ -1,6 +1,7 @@
 import { handleCrmCampaign } from "./crmCampaigns";
 import { builtInSegments, sourceNames, segmentFilter, findSegment, onePaidOrderSQL, type Segment, type SegmentRule } from "./crmSegments";
 import { crmView } from "./crmScope";
+import { crmAccountDirectory, crmDirectoryProfile, crmDirectoryCustomerSummary, crmPendingWholesale, handleWholesaleCrmAccess } from "./crmAccountDirectory";
 import { crmDisabled, crmFeatureSQL, crmFeaturesEnabled, getCrmFeatures, requireCrmFeatures, updateCrmFeature } from "./crmFeatures";
 import { crmChannels, crmOccasions, crmExampleContext, crmDraftSuggestion, renderCrmMessage } from "./crmMessages";
 import { handleCrmFollowups, listCrmFollowups, paidCohort } from "./crmFollowups";
@@ -8,82 +9,19 @@ import { handleCrmDelivery } from "./crmDelivery";
 import { crmInsights } from "./crmInsights";
 import { crmExternalId } from "./crmRetail";
 import { crmSources, syncCrm } from "./crmSync";
-import type { CrmMode, CrmOrder, CrmSource } from "./crmTypes";
+import type { CrmOrder, CrmSource } from "./crmTypes";
 import { ApiError, invalid, json, readJson, type Env } from "./http";
 
 type Actor = { id: string; name: string };
-type DbProfile = {
-  source: CrmSource; mode: CrmMode; external_id: string; name: string; sort_name: string; email: string | null;
-  status: string; order_count: number; last_order_at: number | null; net_paid_pence: number | null;
-  outstanding_pence: number | null; orders_json: string;
-};
-
 const DAY = 86_400_000;
-const directoryPageSize = 30;
-const columns = `p.source,s.mode,p.external_id,p.name,p.sort_name,p.email,p.status,
-  p.order_count,p.last_order_at,p.net_paid_pence,p.outstanding_pence`;
 const missing = () => new ApiError(404, "not_found", "This CRM record could not be found.");
-const customerId = (row: DbProfile) => row.source + ":" + row.external_id;
-const customerSummary = (row: DbProfile) => ({
-  id: customerId(row), source: row.source, mode: row.mode, name: row.name, email: row.email,
-  status: row.status, orderCount: row.order_count, lastOrderAt: row.last_order_at,
-  netPaidPence: row.net_paid_pence, outstandingPence: row.outstanding_pence,
-});
-
-function encodeCursor(value: { name: string; source: string; id: string }) {
-  const bytes = new TextEncoder().encode(JSON.stringify(value));
-  return btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
-}
-function decodeCursor(value: string | null) {
-  if (!value) return null;
-  if (!/^[A-Za-z0-9_-]{1,2400}$/.test(value)) throw invalid("Check the customer list cursor.");
-  try {
-    const bytes = Uint8Array.from(atob(value.replaceAll("-", "+").replaceAll("_", "/")), character => character.charCodeAt(0));
-    const row = JSON.parse(new TextDecoder().decode(bytes));
-    if (row && typeof row.name === "string" && row.name.length <= 480 && /^[a-z]+$/.test(row.source)
-      && ["consumer", "wholesale"].includes(row.source) && crmExternalId.test(row.id) && typeof row.id === "string") {
-      return row as { name: string; source: CrmSource; id: string };
-    }
-  } catch { /* A malformed cursor is a bad request. */ }
-  throw invalid("Check the customer list cursor.");
-}
-
-async function customerDirectory(env: Env, query: URLSearchParams) {
-  const source = query.get("source") || "all";
-  const q = (query.get("q") || "").trim().toLowerCase();
-  if (!sourceNames.has(source) || q.length > 120 || /[\u0000-\u001f\u007f]/.test(q)) throw invalid("Check the customer search filters.");
-  const cursor = decodeCursor(query.get("cursor"));
-  const where: string[] = [];
-  const values: Array<string | number> = [];
-  if (source !== "all") { where.push("p.source=?"); values.push(source); }
-  if (q) {
-    where.push("(instr(p.sort_name,?)>0 OR instr(lower(p.email),?)>0 OR instr(lower(p.external_id),?)>0)");
-    values.push(q, q, q);
-  }
-  if (cursor) {
-    where.push("(p.sort_name,p.source,p.external_id)>(?,?,?)");
-    values.push(cursor.name, cursor.source, cursor.id);
-  }
-  const { results } = await env.DB.prepare(`
-    SELECT ${columns} ${crmView(env)} ${where.length ? "WHERE " + where.join(" AND ") : ""}
-    ORDER BY p.sort_name,p.source,p.external_id LIMIT ?
-  `).bind(...values, directoryPageSize + 1).all<DbProfile>();
-  const visible = results.slice(0, directoryPageSize);
-  const last = visible.at(-1);
-  return {
-    customers: visible.map(customerSummary),
-    nextCursor: results.length > directoryPageSize && last
-      ? encodeCursor({ name: last.sort_name, source: last.source, id: last.external_id }) : null,
-  };
-}
 
 async function customerDetail(env: Env, id: string) {
   const separator = id.indexOf(":");
   if (separator < 1) throw missing();
   const source = id.slice(0, separator), externalId = id.slice(separator + 1);
-  if (!["consumer", "wholesale"].includes(source) || !crmExternalId.test(externalId)) throw missing();
-  const row = await env.DB.prepare(`SELECT ${columns},p.orders_json ${crmView(env)}
-    WHERE p.source=? AND p.external_id=?`).bind(source, externalId).first<DbProfile>();
+  if ((source !== "consumer" && source !== "wholesale") || !crmExternalId.test(externalId)) throw missing();
+  const row = await crmDirectoryProfile(env, source, externalId);
   if (!row) throw missing();
   const orders: CrmOrder[] = JSON.parse(row.orders_json);
   const [insights, recordedPermission] = await Promise.all([
@@ -96,18 +34,19 @@ async function customerDetail(env: Env, id: string) {
       AND EXISTS(SELECT 1 FROM crm_features WHERE id='occasion.'||c.occasion AND enabled=1) LIMIT 1`)
       .bind(row.source,row.external_id,row.email).first() : null,
   ]);
-  return { customer: { ...customerSummary(row), orders, insights, permissions: { marketing: recordedPermission ? "scoped" : "unverified" } } };
+  return { customer: { ...crmDirectoryCustomerSummary(row), orders, insights, permissions: { marketing: recordedPermission ? "scoped" : "unverified" } } };
 }
 
 async function overview(env: Env) {
   const now = Date.now();
-  const [sources, recent, followUps, cohort] = await Promise.all([
+  const [sources, recent, followUps, cohort, pending] = await Promise.all([
     crmSources(env),
     env.DB.prepare(`SELECT COUNT(*) AS count ${crmView(env)} WHERE s.mode='live' AND p.last_order_at>=?`).bind(now-30*DAY).first<{count:number}>(),
     crmFeaturesEnabled(env,"followups").then(on=>on ? listCrmFollowups(env) : []),
     crmFeaturesEnabled(env,"insights","sources.consumer").then(on=>on ? paidCohort(env) : null),
+    crmFeaturesEnabled(env,"account.access").then(on => on ? crmPendingWholesale(env) : null),
   ]);
-  return { sources, totalProfiles:sources.reduce((n,s)=>n+s.count,0), recentAccounts:recent?.count ?? 0, cohort,
+  return { sources, pending, totalProfiles:sources.reduce((n,s)=>n+s.count,0), recentAccounts:recent?.count ?? 0, cohort,
     followUps:followUps.filter(row=>row.status==="ready").slice(0,8) };
 }
 
@@ -209,10 +148,25 @@ export async function handleCrm(req: Request, env: Env, route: string, actor: Ac
   const feature = /^features\/([a-z.-]+)$/.exec(route);
   if (req.method === "PUT" && feature) return updateCrmFeature(req, env, feature[1], actor);
   await requireCrmFeatures(env,"workspace");
-  const account = /^customers\/([^/]+)\/account(?:\/(records|price|billing|address|standing)(?:\/([a-z0-9-]+))?)?$/.exec(route);
+  const account = /^customers\/([^/]+)\/account(?:\/(records|price|billing|address|standing|access|ledger|coffee|shipping|support)(?:\/([A-Za-z0-9/-]+))?)?$/.exec(route);
   if (account) {
+    const [, encoded, section = "", path = ""] = account;
+    if (section === "access") {
+      if (path && path !== "reset-password") throw missing();
+      return handleWholesaleCrmAccess(req, env, encoded, path === "reset-password" ? "reset-password" : "access", actor.name);
+    }
     const { handleAccountWorkspace } = await import("./crmAccountWorkspace");
-    return handleAccountWorkspace(req,env,account[1],account[2]||"",account[3]||"",actor,ctx);
+    return handleAccountWorkspace(req, env, encoded, section, path, actor, ctx);
+  }
+  if (route === "support/statuses" && req.method === "GET") {
+    await requireCrmFeatures(env, "account.support");
+    const { handleCrmSupportStatuses } = await import("./crmAccountSupport");
+    return handleCrmSupportStatuses(req,env);
+  }
+  if (route === "support/followups" && req.method === "GET") {
+    await requireCrmFeatures(env, "account.support", "followups");
+    const { handleCrmSupportFollowups } = await import("./crmAccountSupport");
+    return handleCrmSupportFollowups(req, env);
   }
   if (req.method==="POST" && route==="drafts/suggest") {
     await requireCrmFeatures(env,"drafts.assist","occasion.general");
@@ -245,7 +199,7 @@ export async function handleCrm(req: Request, env: Env, route: string, actor: Ac
   const draft = /^drafts\/([0-9a-f-]{36})$/.exec(route);
   if (req.method === "GET") {
     if (route === "overview" || route === "") return json(await overview(env));
-    if (route === "customers") return json(await customerDirectory(env, searchParams));
+    if (route === "customers") return json(await crmAccountDirectory(env, searchParams));
     if (customer) {
       let id: string;
       try { id = decodeURIComponent(customer[1]); } catch { throw missing(); }

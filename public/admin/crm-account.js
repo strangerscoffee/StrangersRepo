@@ -5,7 +5,7 @@
   const money = p => Number.isFinite(p) ? (p / 100).toLocaleString('en-GB', {style:'currency',currency:'GBP'}) : 'Unconfirmed';
   const dayLabel = d => d ? new Date(typeof d === 'number' ? d : d + 'T12:00:00Z').toLocaleDateString('en-GB', {day:'numeric',month:'short',year:'numeric',timeZone:'Europe/London'}) : 'No date';
   const day = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).format(ms);
-  const pack = p => p === 'kilo' ? '1 kg' : '250 g';
+  const pack = p => ({kilo:'1 kg',half:'500 g',quarter:'250 g'}[p] || p);
   const note = s => el('p',{class:'ac-note'},s);
   const badge = (s,tone='neutral') => el('span',{class:'ac-chip','data-tone':tone},s);
   const action = (s,fn,primary=false) => el('button',{type:'button',class:primary?'ac-button ac-primary':'ac-button',onclick:fn},s);
@@ -32,14 +32,18 @@
   const names = {task:'Task',contact:'Contact',onboarding:'Onboarding',equipment:'Equipment',training:'Training',preferences:'Coffee preferences'};
   const stageNames = ['Enquiry','Sample sent','Tasting','Pricing agreed','First order'];
   const roles = ['Purchasing','Delivery','Billing','Manager'];
-  function mount(host,{customer,data,accountRequest,signal,item,history}) {
-    let state=data, tab='Overview', branch='all';
+  function mount(host,{customer,data,accountRequest,signal,item,history,back,route={}}) {
+    const tabNames={overview:'Overview',coffee:'Coffee & orders',billing:'Billing & delivery',people:data.features.includes('access')?'People & access':'People',
+      onboarding:'Onboarding',service:'Service & training',preferences:'Coffee preferences',history:'History'};
+    let state=data, tab=tabNames[route.tab] || 'Overview', branch='all', orderId=route.order, viewController;
+    if (data.wholesale?.locations.some(l=>l.id===route.branch)) branch=route.branch;
+    signal.addEventListener('abort',()=>viewController?.abort(),{once:true});
     const wholesale=!!state.wholesale;
     const has = key => state.features.includes(key);
     const sections = () => [
-      'Overview', (has('standing')||has('prices')) && 'Coffee & orders', has('billing') && 'Billing & delivery',
-      has('people') && 'People', has('onboarding') && 'Onboarding', has('service') && 'Service & training',
-      has('preferences') && 'Coffee preferences', history.length && 'History',
+      'Overview', (has('standing')||has('prices')||has('tab')||has('rules')||has('buying')) && 'Coffee & orders', has('billing') && 'Billing & delivery',
+      has('people') && tabNames.people, has('onboarding') && 'Onboarding', has('service') && 'Service & training',
+      has('preferences') && 'Coffee preferences', (history.length||has('shipping')||has('support')) && 'History',
     ].filter(Boolean);
     const company=()=>state.wholesale;
     const locs=()=>company()?.locations || [];
@@ -49,7 +53,7 @@
     const visibleLocations=()=>locs().filter(l=>branch==='all'||l.id===branch);
     const schedule=()=>company().standing.filter(o=>branch==='all'||o.branch===branch);
     const dueRecords=()=>saved().filter(r=>!r.complete&&r.due&&r.due<=day(Date.now()+7*86400000)&&['task','equipment','onboarding','training'].includes(r.kind));
-    const shell=el('article',{class:'ac-workspace'});
+    const shell=el('article',{class:'ac-workspace ac-consolidated','data-source':customer.source});
     const stage=el('div',{class:'ac-stage'});
     const status=el('p',{class:'ac-status',role:'status'});
     host.replaceChildren(shell);
@@ -57,13 +61,45 @@
     const choices=()=>[['all','Whole account'],...locs().map(l=>[l.id,l.name])];
     const showStatus=s=>{status.textContent=s;};
     async function refresh() {const fresh=await accountRequest();if (!signal.aborted){state=fresh;draw();}}
+    function openSection(next, options={}) {
+      tab=tabNames[next]||next;
+      orderId=typeof options==='string'?options:options.orderId||options.order;
+      draw();
+      const target=shell.querySelector('.ac-nav [aria-current], .ac-mobile-nav select');
+      if (target?.getClientRects().length) target.focus({preventScroll:true});
+    }
+    // Fetch the account tool only when its section is opened. Each view owns its
+    // requests so changing location cannot paint a previous branch's result.
+    function extension(group, name, method) {
+      const holder=el('div',{class:'ac-section-panels','data-account-tool':group,'aria-busy':'true'});
+      const viewSignal=viewController.signal;
+      const context={customer,state,branch,has,signal:viewSignal,item,orderId,
+        accountRequest:(path='',options={})=>accountRequest(path,{signal:viewSignal,...options}),
+        refresh,showStatus,el,block,row,rows,note,badge,action,field,input,select,money,dayLabel,locationName,editor,openSection};
+      async function load() {
+        holder.setAttribute('aria-busy','true');
+        try {
+          if (!window[name]) await window.SCAdminAssets.load(group);
+          if (viewSignal.aborted) return;
+          holder.replaceChildren(window[name][method](context));
+        } catch(error) {
+          if (!viewSignal.aborted) holder.replaceChildren(block('Account details unavailable',note(error.message||'Could not load this section.'),action('Try again',load)));
+        } finally {
+          if (!viewSignal.aborted) holder.removeAttribute('aria-busy');
+        }
+      }
+      void load();
+      return holder;
+    }
     function draw() {
+      viewController?.abort();
+      viewController=new AbortController();
       const tabs=sections();
       if(!tabs.includes(tab))tab='Overview';
       shell.dataset.overview=String(tab==='Overview');
       const identity = wholesale?'Wholesale account':customer.mode==='preview'?'Consumer preview':'Consumer account';
       const chooser=wholesale?select(choices(),branch):null;
-      if (chooser) chooser.onchange=()=>{branch=chooser.value;draw();shell.querySelector('.ac-top select')?.focus({preventScroll:true});};
+      if (chooser) chooser.onchange=()=>{branch=chooser.value;orderId=undefined;draw();shell.querySelector('.ac-top select')?.focus({preventScroll:true});};
       const hero=el('header',{class:'ac-hero'},el('div',{class:'ac-hero-main'},
         el('span',{class:'ac-monogram','aria-hidden':'true'},initials(customer.name)),
         el('div',{},el('div',{class:'ac-eyebrow'},identity),el('h1',{},customer.name),
@@ -74,8 +110,10 @@
       const switcher=select(tabs,tab);
       switcher.onchange=()=>{tab=switcher.value;draw();shell.querySelector('.ac-mobile-nav select').focus({preventScroll:true});};
       const mobileNav=el('div',{class:'ac-mobile-nav'},field('Account section',switcher));
-      shell.replaceChildren(el('div',{class:'ac-top'},el('a',{href:'#crm/customers'},'‹  Directory'),chooser?field('Location',chooser):null),hero,nav,mobileNav,status,stage);
-      const views={'Overview':overview,'Coffee & orders':coffeeOrders,'Billing & delivery':billing,'People':people,'Onboarding':onboarding,'Service & training':service,'Coffee preferences':preferences,'History':()=>history.length?el('div',{class:'ac-history'},...history):block('Account history',note('Order activity and insights appear here when enabled in CRM settings.'))};
+      shell.replaceChildren(el('div',{class:'ac-top'},el('a',{href:back.href},'‹  '+back.label),chooser?field('Location',chooser):null),hero,nav,mobileNav,status,stage);
+      const views={'Overview':overview,'Coffee & orders':coffeeOrders,'Billing & delivery':billing,[tabNames.people]:people,'Onboarding':onboarding,'Service & training':service,'Coffee preferences':preferences,'History':()=>el('div',{class:'ac-history'},
+        has('shipping')?extension('crm-shipping','AdminCrmAccountShipping','history'):null,
+        has('support')?extension('crm-support','AdminCrmAccountSupport','history'):null,...history)};
       stage.replaceChildren(views[tab]());
     }
     function listOr(items,empty){return items.length?rows(...items):note(empty);}
@@ -101,26 +139,32 @@
     }
     function coffeeOrders(){
       const c=company();
+      const extended=has('tab')||has('rules')||has('buying');
       return el('div',{class:'ac-grid'},
+        extended?extension('crm-coffee','AdminCrmAccountCoffee','render'):null,
         has('standing')?block('Standing orders',listOr(schedule().map(standingRow),'No upcoming standing orders.')):null,
         has('prices')?block('Price agreements',listOr([...c.prices].sort((a,b)=>b.from.localeCompare(a.from)).map(p=>row(c.coffees.find(k=>k.id===p.productId)?.name||p.productId,
           pack(p.pack)+' · From '+dayLabel(p.from),badge(money(p.pence),p.from>day()?'amber':'teal'))),'Catalogue prices apply to every bag.'),c.coffees.length?action('Add price',priceForm,true):null):null,
-        has('prices')?block('Coffee range',listOr(c.coffees.map(p=>row(p.name,p.packs.map(s=>pack(s)+'  '+money(p.prices[s])).join('  ·  '),p.privateLabel?badge('Private label','teal'):null)),'No available coffees.')):null);
+        has('prices')&&!extended?block('Coffee range',listOr(c.coffees.map(p=>row(p.name,p.packs.map(s=>pack(s)+'  '+money(p.prices[s])).join('  ·  '),p.privateLabel?badge('Private label','teal'):null)),'No available coffees.')):null);
     }
     function billing() {
       const c=company();
       const invoices=c.invoices.filter(i=>branch==='all'||(i.branches||'').split(',').includes(branch));
       return el('div',{class:'ac-grid'},
+        has('ledger')?extension('crm-ledger','AdminCrmAccountBilling','render'):null,
+        has('shipping')?extension('crm-shipping','AdminCrmAccountShipping','delivery'):null,
         block('Payment terms',rows(row(c.terms.label,'Company-wide',badge(c.hidePrices||c.noInvoice?'Never invoice':c.billing?.schedule.cadence==='monthly'?'Monthly invoicing':'Invoice on dispatch','neutral')),row('Billing email',c.billingEmail||'No billing email recorded'),c.billing?row('Billing address',[c.billing.address,c.billing.postcode].filter(Boolean).join(', ')):null,c.terms.note?note(c.terms.note):null),action('Edit billing',billingForm)),
         block('Delivery locations',listOr(visibleLocations().map(l=>row(l.name,[l.address,l.postcode].filter(Boolean).join(', '),
           action('Edit',()=>addressForm(l)),[l.id===c.defaultLocation?'Default location':'',l.deliveryNotes].filter(Boolean).join(' · '))),'No locations.')),
-        block('Invoices',listOr(invoices.map(i=>row(i.invoice_number||String(i.seq),[i.due_date?'Due '+dayLabel(i.due_date):'',i.outstanding==null?'Balance unconfirmed':'Balance '+money(i.outstanding)].filter(Boolean).join(' · '),
-          el('a',{class:'ac-button',href:'/api/admin/wholesale/invoices/'+i.seq+'/pdf',target:'_blank',rel:'noopener'},'Open PDF'))),'No recorded invoices for this view.'),branch==='all'&&Number.isFinite(customer.outstandingPence)?badge('Recorded balance '+money(customer.outstandingPence)):null));
+        !has('ledger')?block('Invoices',listOr(invoices.map(i=>row(i.invoice_number||String(i.seq),[i.due_date?'Due '+dayLabel(i.due_date):'',i.outstanding==null?'Balance unconfirmed':'Balance '+money(i.outstanding)].filter(Boolean).join(' · '),
+          el('a',{class:'ac-button',href:'/api/admin/wholesale/invoices/'+i.seq+'/pdf',target:'_blank',rel:'noopener'},'Open PDF'))),'No recorded invoices for this view.'),branch==='all'&&Number.isFinite(customer.outstandingPence)?badge('Recorded balance '+money(customer.outstandingPence)):null):null);
     }
     function people() {
       const contacts=saved().filter(r=>r.kind==='contact');
-      return block('People',el('div',{},note('Responsibilities by location. The business uses its existing wholesale login.'),
-        listOr(contacts.map(r=>row(r.title,r.extra.locations.map(locationName).join(' · '),el('div',{class:'ac-row-actions'},badge(r.extra.role,'teal'),action('Edit',()=>recordForm('contact',r))),r.extra.email)),'No contacts recorded.')),action('Add contact',()=>recordForm('contact'),true));
+      return el('div',{class:'ac-grid'},
+        has('access')?extension('crm','AdminCrmAccountDirectory','access'):null,
+        block('People',el('div',{},note('Responsibilities by location. The business uses its existing wholesale login.'),
+        listOr(contacts.map(r=>row(r.title,r.extra.locations.map(locationName).join(' · '),el('div',{class:'ac-row-actions'},badge(r.extra.role,'teal'),action('Edit',()=>recordForm('contact',r))),r.extra.email)),'No contacts recorded.')),action('Add contact',()=>recordForm('contact'),true)));
     }
     function onboarding(){
       const items=saved().filter(r=>r.kind==='onboarding');

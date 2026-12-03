@@ -13,6 +13,10 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
   let picker = null;
   const done = async () => { closeSheet(); await reload(); };
   const accountEndpoint = (id) => root + "/accounts/" + encodeURIComponent(id);
+  const crmBillingPath = (id) => "#crm/customers/" + encodeURIComponent("wholesale:" + id) + "?tab=billing&source=wholesale";
+  const crmDirectory = "#crm/customers?source=wholesale";
+  const workspaceAccountsPath = (search, after = "") => root + "/accounts?workspace=1&q=" + encodeURIComponent(search) +
+    (after ? "&after=" + encodeURIComponent(after) : "");
   const batchEndpoint = (id) => root + "/batches/" + encodeURIComponent(id);
   const query = (value) => encodeURIComponent(value || "");
   const countLabel = (number, label) => number + " " + label + (number === 1 ? "" : "s");
@@ -88,9 +92,15 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
 
   async function accountsView() {
     const search = accountSearch;
-    const results = directory || await api("GET", root + "/accounts?q=" + query(search));
+    const results = directory || await api("GET", workspaceAccountsPath(search));
     if (search !== accountSearch) return accountsView();
     directory = results;
+    const customers = results.customerDirectory ? panel("Wholesale customer directory", html`<div class="iw-panel-body">
+      ${note("Open a wholesale customer’s Billing & delivery section to review their balance, statement and invoice schedule.")}
+      <a href="${crmDirectory}" class="btn">Open Customers</a>
+    </div>`) : "";
+    const header = heading("Billing accounts", "Addresses, payment terms and account statements.");
+    if (results.customerDirectory && !results.legacyAccounts) return html`${header}${customers}`;
     const entries = results.accounts;
     const selected = entries.find(value => value.id === accountId) || entries[0];
     accountId = selected?.id || "";
@@ -101,15 +111,20 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
         : note("No matching billing accounts.")}
       ${results.next ? action("More accounts", "accounts-more") : ""}
     </div>`;
-    return html`${heading("Billing accounts", "Addresses, payment terms and account statements.")}
-      ${split(panel("Accounts", directoryView, tag(countLabel(entries.length, "account") + (results.next ? " shown" : ""))), account ? html`${heading(html`<span class="num">${account.business}</span>`, "", action("Preview statement", "statement", account.id, true))}
+    return html`${header}${customers}
+      ${split(panel(results.customerDirectory ? "Other billing accounts" : "Accounts", directoryView, tag(countLabel(entries.length, "account") + (results.next ? " shown" : ""))), account ? html`${heading(html`<span class="num">${account.business}</span>`, "", action("Preview statement", "statement", account.id, true))}
         ${accountContent(account)}` : "", "iw-accounts")}`;
   }
 
-  async function openAccount(id, back, stillOpen = () => true) {
+  async function openAccount(id, back, stillOpen = () => true, { handoff = false } = {}) {
     const opened = ++accountSheetRequest, route = location.hash, view = active;
-    const account = await api("GET", accountEndpoint(id));
+    const account = await api("GET", accountEndpoint(id) + (handoff ? "?workspace=1" : ""));
     if (opened !== accountSheetRequest || route !== location.hash || view !== active || !stillOpen()) return;
+    if (account.crmBilling) {
+      closeSheet();
+      location.hash = crmBillingPath(account.id);
+      return;
+    }
     const reopen = () => openAccount(id, back);
     show(html`<div class="wi-sheet wi-workflow w-sensitive">${title("Billing account", account.business)}<div class="wi-body">${accountContent(account, true)}</div>${footer(null, "Back")}</div>`,
       async (name, element, form) => {
@@ -408,6 +423,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
   }
 
   function select(id) {
+    if (id === "accounts" && active !== id) directory = null;
     if (tabs.some(([key]) => key === id)) active = id;
   }
   function searchAccounts(value) {
@@ -436,12 +452,12 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
       else await reload();
       return true;
     }
-    if (name === "account-sheet") { await openAccount(id, done); return true; }
+    if (name === "account-sheet") { await openAccount(id, done, undefined, { handoff: true }); return true; }
     if (name === "accounts-more" && directory?.next) {
       const previous = directory, search = accountSearch;
-      const page = await api("GET", root + "/accounts?q=" + query(search) + "&after=" + query(previous.next));
+      const page = await api("GET", workspaceAccountsPath(search, previous.next));
       if (directory !== previous || accountSearch !== search) return true;
-      directory = { accounts: [...previous.accounts, ...page.accounts], next: page.next };
+      directory = previous.customerDirectory === page.customerDirectory ? { ...page, accounts: [...previous.accounts, ...page.accounts] } : null;
       await reload(); return true;
     }
     if (name === "statement") { await openStatement(id); return true; }
