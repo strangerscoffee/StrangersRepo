@@ -21,7 +21,7 @@ const SHAPES: Record<string, Shape> = {
   // Accident book (private: admins and whoever recorded it, src/employeePrivacy.ts).
   accidents: { date: "date", time: "string", place: "string", person: "string", personType: "string", contact: "string", what: "string", injury: "string", firstAid: "string", hospital: "string", timeOff: "string", riddor: "string", riddorDate: "date", riddorRef: "string", witnesses: "string", action: "string", by: "string", byName: "string", at: "number", ownerUserId: "string" },
   // Shop notes & handover (Today): a note for the next shift, shown every day until someone clears it.
-  handover: { text: "string", day: "date", by: "string", at: "number", cleared: "object" },
+  handover: { text: "string", kind: "string", items: "object", day: "date", by: "string", at: "number", cleared: "object" },
   maintenance: { title: "string", area: "string", details: "string", priority: "string", status: "string", reportedBy: "string", reportedAt: "number", doneAt: "number", at: "number", log: "array" },
   proveit: { date: "date", method: "string", food: "string", reading: "numberish", unit: "string", pass: "boolean", by: "string", at: "number" },
   allergens: { name: "string", contains: "array", notes: "string", by: "string", at: "number", sites: "array" },
