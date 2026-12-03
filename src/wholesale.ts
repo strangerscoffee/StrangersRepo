@@ -1,3 +1,5 @@
+import { crmFeatureSQL } from "./crmFeatures";
+import { agreedCatalogue } from "./wholesaleAgreements";
 import { handleBikeConnection } from "./bikeCourier/connection";
 import { ROYAL_MAIL_CUSTOMER_SERVICES, isCustomerRoyalMailService } from "./royalMailServices";
 import { handleQuickBooks } from "./quickbooks/index";
@@ -240,7 +242,7 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
   if (customer && !takenFor && submitted.customerVersion !== customer.version) throw new ApiError(409, "account_changed", "Your business details or payment terms changed. Close this review and review your basket again.");
   if (customer && !location) throw invalid("Choose a location saved to your business.");
   if (!customer && body.locationId !== undefined) throw invalid("Saved locations are available for wholesale customer accounts.");
-  const coffees = await catalogue(env);
+  const coffees = agreedCatalogue(await catalogue(env), customer?.priceAgreements);
   const lines = body.lines.map((line): Line => {
     const product = coffees.find((product) => product.id === line.productId);
     if (!product || !canOrder(product, customer?.id || null)) throw invalid("Choose a listed coffee.");
@@ -340,7 +342,7 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
   const invoiceResponse = await handleInvoiceCustomer(req, env, route, user);
   if (invoiceResponse) return invoiceResponse;
   const customer = user.role === "wholesale" ? await wholesaleCustomer(env, user.customerId) : null;
-  if ((route === "catalogue" || route === "session") && req.method === "GET") return json({ ...(route === "catalogue" ? { products: catalogueFor(await catalogue(env), user.role === "wholesale" ? user.customerId : null), sourceDate: catalogueRetrievedAt } : {}), stage: "beta", invoices: !customer?.hidePrices && await customersSeeInvoices(env), minimumOrderGrams: minimumOrderGrams(env, customer), showPrices: !customer?.hidePrices, ...(customer?.freeDelivery ? { freeDelivery: true } : {}), announcement: await activeAnnouncement(env), me: user, customer: customer ? publicCustomer(customer) : null, links: { ...(user.role === "wholesale" ? {} : links), preview: links.preview || "/wholesale/" }, preview: user.role !== "wholesale" });
+  if ((route === "catalogue" || route === "session") && req.method === "GET") return json({ ...(route === "catalogue" ? { products: catalogueFor(agreedCatalogue(await catalogue(env), customer?.priceAgreements), user.role === "wholesale" ? user.customerId : null), sourceDate: catalogueRetrievedAt } : {}), stage: "beta", invoices: !customer?.hidePrices && await customersSeeInvoices(env), minimumOrderGrams: minimumOrderGrams(env, customer), showPrices: !customer?.hidePrices, ...(customer?.freeDelivery ? { freeDelivery: true } : {}), announcement: await activeAnnouncement(env), me: user, customer: customer ? publicCustomer(customer) : null, links: { ...(user.role === "wholesale" ? {} : links), preview: links.preview || "/wholesale/" }, preview: user.role !== "wholesale" });
   if (route === "account" && req.method === "PUT" && customer) {
     const body = object(await readJson(req, 64 * 1024));
     if (body.orderingIdentity !== undefined && body.orderingIdentity !== user.id) throw new ApiError(409, "account_changed", "The signed-in account changed. Reload ordering before saving business details.");
@@ -618,6 +620,16 @@ export function handleOrderCollection(req: Request, env: Env, user: User, links:
   return handleCollectionHandovers(req, env, user, user.role === "admin" ? dispatch : undefined, orderId);
 }
 
+async function adminCustomerLinks(env: Env, customers: (Customer & Versioned)[]) {
+  if (!customers.length) return [];
+  const { results } = await env.DB.prepare(`SELECT external_id FROM crm_profiles p JOIN crm_sources s
+    ON s.id=p.source AND s.active_generation=p.generation WHERE p.source='wholesale'
+    AND p.external_id IN (SELECT value FROM json_each(?)) AND ${crmFeatureSQL("customers","sources.wholesale")}`)
+    .bind(JSON.stringify(customers.map(customer=>customer.id))).all<{external_id:string}>();
+  const synced = new Set(results.map(row=>row.external_id));
+  return customers.map(customer=>({...locationDefaults(customer), ...(synced.has(customer.id)?{crmProfile:true}:{})}));
+}
+
 export async function handleWholesaleAdmin(req: Request, env: Env, route: string, user: User, links: Links, ctx?:ExecutionContext): Promise<Response> {
   const quickbooks = await handleQuickBooks(req, env, route, user, ctx); if (quickbooks) return quickbooks;
   if (user.role !== "admin") throw denied();
@@ -668,7 +680,8 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
       adminWholesaleStats(env),
       wholesaleAccounts(env),
     ]);
-    return json({ standingIssues, minimumOrderGrams: standardMinimum(env), orders: await adminOrderViews(env, orderPage.records), customers: customerPage.records.map(locationDefaults), orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts, products, paymentTermChoices: PAYMENT_TERMS, royalMailServiceChoices: ROYAL_MAIL_CUSTOMER_SERVICES, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
+    const [orderViews,linkedCustomers] = await Promise.all([adminOrderViews(env,orderPage.records),adminCustomerLinks(env,customerPage.records)]);
+    return json({ standingIssues, minimumOrderGrams: standardMinimum(env), orders: orderViews, customers: linkedCustomers, orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts, products, paymentTermChoices: PAYMENT_TERMS, royalMailServiceChoices: ROYAL_MAIL_CUSTOMER_SERVICES, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
   }
   // Orders to print (packing sheets and bag totals): customer orders by status, or the orders an admin picked.
   if (route === "orders/print" && req.method === "GET") {
@@ -705,8 +718,8 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
         standingIssues, statuses: STATUSES, links: { diary: links.diary, preview: links.preview || "/wholesale/" } });
     }
     const page = await adminWholesalePage<Customer>(env, "customer", query);
-    const accounts = await wholesaleAccounts(env, page.records.map((customer) => customer.id));
-    return json({ customers: page.records.map(locationDefaults), accounts, nextCursor: page.nextCursor, count: page.count });
+    const [accounts,customers] = await Promise.all([wholesaleAccounts(env, page.records.map(customer=>customer.id)),adminCustomerLinks(env,page.records)]);
+    return json({ customers, accounts, nextCursor: page.nextCursor, count: page.count });
   }
   const catalogueResponse = await handleCatalogueAdmin(req, env, route, user.name);
   if (catalogueResponse) return catalogueResponse;
@@ -771,6 +784,7 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     const royalMailService = body.royalMailService === undefined ? oldCustomer?.royalMailService : body.royalMailService;
     if (royalMailService !== undefined && royalMailService !== "" && !isCustomerRoyalMailService(royalMailService)) throw invalid("Choose a listed Royal Mail service.");
     if (royalMailService) data.royalMailService = royalMailService;
+    if (oldCustomer?.priceAgreements) data.priceAgreements = oldCustomer.priceAgreements;
     if (oldCustomer?.quickbooksName) data.quickbooksName = oldCustomer.quickbooksName;
     data.paymentNote = body.paymentNote === undefined ? oldCustomer?.paymentNote || "" : text(body.paymentNote, "payment instructions", 500);
     if (paymentTerms === "custom" && !data.paymentNote.trim()) throw invalid("Add the agreed custom payment terms in payment instructions.");

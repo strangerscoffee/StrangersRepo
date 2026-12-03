@@ -265,8 +265,10 @@
   function crmRoute({ section, view }) {
     if (section === "customers") {
       let customerId;
-      try { if (view) customerId = decodeURIComponent(view); } catch { /* Fall back to the directory. */ }
-      return { section, customerId };
+      const [encoded, query] = (view || "").split("?");
+      const item = new URLSearchParams(query).get("item");
+      try { if (encoded) customerId = decodeURIComponent(encoded); } catch { /* Fall back to the directory. */ }
+      return { section, customerId, item: /^[0-9a-f-]{36}$/.test(item || "") ? item : undefined };
     }
     if (section === "drafts") return { section, segmentId: /^[a-z0-9-]{1,80}$/.test(view || "") ? view : undefined };
     return { section: ["segments", "drafts", "messages", "activity", "followups", "health", "settings"].includes(section) ? section : "today" };
@@ -275,9 +277,9 @@
   function routeHash(wholesaleRoute, crm) {
     if (S.page === "settings") return "#settings" + (settingsTopic ? "/" + settingsTopic : "");
     if (S.page === "crm") {
-      const { section, customerId, segmentId } = crm ?? crmRoute(parseRoute());
+      const { section, customerId, segmentId, item } = crm ?? crmRoute(parseRoute());
       const id = customerId || segmentId;
-      return section === "today" ? "#crm" : "#crm/" + section + (id ? "/" + encodeURIComponent(id) : "");
+      return section === "today" ? "#crm" : "#crm/" + section + (id ? "/" + encodeURIComponent(id) : "") + (item ? "?item=" + encodeURIComponent(item) : "");
     }
     if (consumerTool) return "#consumer/" + consumerTool;
     if (S.page !== "wholesale") return "#" + S.page;

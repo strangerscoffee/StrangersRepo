@@ -13,7 +13,7 @@ test("the native Admin CRM starts off, persists keyboard switch changes and rend
   page.setDefaultTimeout(12_000);
   await page.goto(admin + "/#crm/messages");
   await page.getByRole("heading",{name:"CRM settings",exact:true}).waitFor();
-  assert.equal(await page.getByRole("switch",{checked:false}).count(),33);
+  assert.equal(await page.getByRole("switch",{checked:false}).count(),41);
   for (const id of ["workspace","messages","channel.email","occasion.general"]) {
     const control=page.locator('[id="crm-switch-' + id + '"]');
     await control.focus();

@@ -45,3 +45,13 @@ export const CRM_SCHEMA = [
   )`,
   `CREATE INDEX IF NOT EXISTS crm_drafts_recent ON crm_drafts (created_at DESC,id)`,
 ];
+
+export const ACCOUNT_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS crm_account_records (
+    source TEXT NOT NULL, mode TEXT NOT NULL, customer TEXT NOT NULL, id TEXT NOT NULL,
+    branch TEXT NOT NULL, kind TEXT NOT NULL, title TEXT NOT NULL, owner TEXT NOT NULL,
+    due TEXT NOT NULL, complete INTEGER NOT NULL, detail TEXT NOT NULL,
+    extra TEXT NOT NULL, revision INTEGER NOT NULL, changed_at INTEGER NOT NULL,
+    PRIMARY KEY(source,mode,customer,id))`,
+  "CREATE INDEX IF NOT EXISTS crm_account_due ON crm_account_records(complete,due,source,mode,customer) WHERE due<>''",
+];

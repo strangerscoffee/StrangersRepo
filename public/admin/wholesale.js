@@ -2028,7 +2028,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       draft.scrollTop = $("#sheet").scrollTop;
       return draft;
     };
-    openSheet(html`<form id="wCustomerForm" class="w-sheet"><header id="wCustomerHeader" class="w-customer-header"><div><h2 id="sheetTitle" tabindex="-1">${id ? "Edit customer" : "Add customer"}</h2><p>${state.business || "Business account and delivery locations"}</p></div><button class="btn soft w-customer-close" type="button" data-sheet="close" aria-label="Close customer editor">${svg("x")}</button></header>
+    openSheet(html`<form id="wCustomerForm" class="w-sheet"><header id="wCustomerHeader" class="w-customer-header"><div><h2 id="sheetTitle" tabindex="-1">${id ? "Edit customer" : "Add customer"}</h2><p>${state.business || "Business account and delivery locations"}</p>${row.crmProfile ? html`<a href="#crm/customers/${encodeURIComponent("wholesale:"+id)}" class="link">Open CRM profile</a>` : ""}</div><button class="btn soft w-customer-close" type="button" data-sheet="close" aria-label="Close customer editor">${svg("x")}</button></header>
       <div class="w-customer-layout"><div class="w-customer-column"><section class="w-customer-card" aria-labelledby="wBusinessTitle"><h3 id="wBusinessTitle">Business details</h3>
       ${field("Business name", html`<input id="wBusiness" value="${state.business}" maxlength="120" required>`)}
       ${field("Contact name (optional)", html`<input id="wContact" value="${state.contact || ""}" maxlength="120">`)}

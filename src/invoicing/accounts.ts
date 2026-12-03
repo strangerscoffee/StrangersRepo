@@ -40,7 +40,7 @@ async function customerAccount(env: Env, id: string) {
   if (!customer || customer.hidePrices || customer.noInvoice) throw new ApiError(404, "not_found", "Billing account not found.");
   return customer;
 }
-async function accountDetails(env: Env, id: string) {
+export async function accountDetails(env: Env, id: string) {
   const customer = await customerAccount(env, id);
   const [address, cadence] = await Promise.all([
     billingAddressFor(env, id),

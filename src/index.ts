@@ -532,7 +532,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
       if (env.ADMIN_HOST && app !== "admin") throw new ApiError(404, "not_found", "Open CRM on the Admin address.");
       if (!isGet) await limitWrites(req, env, ctx, user.id);
       const { handleCrm } = await import("./crm");
-      return handleCrm(req, env, r.slice(4), user);
+      return handleCrm(req, env, r.slice(4), user, ctx);
     }
     if (r === "backups" || r.startsWith("backups/")) return handleBackups(req, env, r.slice("backups/".length), user.name);
     if (r === "consumer" || r.startsWith("consumer/")) {

@@ -1,3 +1,4 @@
+import { agreedCatalogue } from "./wholesaleAgreements";
 // Standing orders and dispatch days (Admin only). A customer order can be given a dispatch day and ticked as a standing
 // order that repeats every 1, 2 or 4 weeks, or monthly on the same date. When a run is marked Dispatched (or Cancelled, to skip one) the next run is
 // made at once as a New order with the next dispatch day, so it can be prepared and amended ahead of time. Admins can
@@ -75,8 +76,8 @@ export async function rollStanding(env: Env, saved: AnyOrder, actor: string, ctx
   if (saved.nextRunId && await get(env, "order", saved.nextRunId)) return null; // Includes intentionally deleted runs.
   const id = saved.nextRunId || "WS-" + crypto.randomUUID().replaceAll("-", "").toUpperCase();
   if (!/^WS-[A-F0-9]{32}$/.test(id)) throw invalid("This standing order's next delivery reference needs admin review.");
-  const coffees = await catalogue(env, true);
-  const customer = saved.customerId ? await wholesaleCustomer(env, saved.customerId) : null;
+  const [available, customer] = await Promise.all([catalogue(env, true), saved.customerId ? wholesaleCustomer(env, saved.customerId) : null]);
+  const coffees = agreedCatalogue(available, customer?.priceAgreements);
   const usual = Array.isArray(saved.repeatLines) && saved.repeatLines.length ? saved.repeatLines : saved.lines;
   // A new delivery must still be eligible for this business. Validate before reading any new private price.
   if (!customer || customer.status === "On hold" || !Array.isArray(usual) || !usual.length || usual.some((line: any) => {
@@ -162,16 +163,17 @@ export async function repairStandingRuns(env: Env, limit = 3) {
 /** Who is changing an order: Strangers (admins, staff with wholesale orders access) or the customer themselves, who
  *  may change and skip only their own standing deliveries, and until it's dispatched (New, Preparing or Ready). */
 export interface Changer { customerId?: string; minimumGrams?: number }
-async function saveChange(env: Env, order: AnyOrder, data: Record<string, any>, expected: number, by: Changer, packingChanged = false) {
+async function saveChange(env: Env, order: AnyOrder, data: Record<string, any>, expected: number, by: Changer, packingChanged = false, customerVersion?: number) {
   if (expected !== order.version) throw new ApiError(409, "conflict", "This order changed. Reload it before saving.");
   const at = Date.now();
-  const heldBox = "SELECT 1 FROM wholesale_royal_mail_shipments WHERE order_id GLOB ? AND " + HELD_ROYAL_MAIL_OPERATION;
+  const heldBox = "SELECT 1 FROM wholesale_royal_mail_shipments WHERE (order_id=? OR order_id GLOB ?) AND " + HELD_ROYAL_MAIL_OPERATION;
   const boxRefs = order.id + "-[BC]*";
   const result = await env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=? WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.status') IN ('New','Preparing','Ready') AND (? IS NULL OR json_extract(data,'$.customerId')=?) AND NOT EXISTS(SELECT 1 FROM wholesale_billed_orders WHERE order_id=?)
+    ${customerVersion !== undefined ? " AND EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=?)" : ""}
     ${packingChanged ? " AND NOT EXISTS (" + heldBox + ")" : ""}`)
-    .bind(JSON.stringify(data), at, order.id, expected, by.customerId || null, by.customerId || null, order.id, ...(packingChanged ? [boxRefs] : [])).run();
+    .bind(JSON.stringify(data), at, order.id, expected, by.customerId || null, by.customerId || null, order.id, ...(customerVersion !== undefined ? [order.customerId, customerVersion] : []), ...(packingChanged ? [order.id,boxRefs] : [])).run();
   if (!result.meta.changes) {
-    if (packingChanged && await env.DB.prepare(heldBox).bind(boxRefs).first()) {
+    if (packingChanged && await env.DB.prepare(heldBox).bind(order.id,boxRefs).first()) {
       throw new ApiError(409, "royal_mail_boxes_committed", by.customerId
         ? "Postage is already being arranged for the boxes on this delivery. Contact Strangers to change the bags."
         : "A box already has a postage request. Replace the labels in Royal Mail shipping first, then change the bags.");
@@ -198,12 +200,19 @@ export async function bagOptions(env: Env, id: string) {
     .map(({ id, name, title, grindOptions, packs }) => ({ id, name, title, grindOptions, packs }));
 }
 
+export async function postponeStanding(env:Env, id:string, expected:number, date:string, actor:string) {
+  const order = await changeable(env,id,{});
+  if (!order.standing || !isDay(date) || date <= order.dispatchDate) throw invalid("Choose a later standing delivery.");
+  await saveChange(env,order,{...strip(order),dispatchDate:date},expected,{},true);
+  await audit(env,"wholesale_standing_pause",actor, `Moved wholesale delivery ${id} to ${date} for a closure.`);
+}
+
 /** Skip one delivery of a standing order: the run is Cancelled (marked who skipped it) and the next run is made. */
 export async function skipRun(env: Env, id: string, value: unknown, actor: string, by: Changer, ctx?: ExecutionContext): Promise<AnyOrder> {
   const body = object(value);
   const order = await changeable(env, id, by);
   if (!order.standing) throw invalid("Only a standing order's delivery can be skipped. To stop a one-off order, cancel it.");
-  const marked = await saveChange(env, order, { ...strip(order), status: "Cancelled", skipped: { by: by.customerId ? order.business || "The customer" : actor, customer: !!by.customerId, at: Date.now() } }, version(body.ifVersion), by);
+  const marked = await saveChange(env, order, { ...strip(order), status: "Cancelled", skipped: { by: by.customerId ? order.business || "The customer" : actor, customer: !!by.customerId, at: Date.now() } }, version(body.ifVersion), by, true);
   await audit(env, "wholesale_preview_status", actor, `${actor} skipped wholesale standing delivery ${id}.`);
   await rollStanding(env, marked, actor, ctx);
   return (await get(env, "order", id)) || marked;
@@ -219,7 +228,8 @@ export async function amendLines(env: Env, id: string, value: unknown, actor: st
   if (body.scope !== undefined && body.scope !== "once" && body.scope !== "ongoing") throw invalid("Choose this delivery only, or every delivery from now on.");
   const once = body.scope === "once" && !!order.standing;
   if (!Array.isArray(body.lines) || !body.lines.length || body.lines.length > 150) throw invalid("Keep from 1 to 150 coffee lines on the order.");
-  const coffees = await catalogue(env, true), lines: any[] = [];
+  const [available, owner] = await Promise.all([catalogue(env, true), order.customerId ? wholesaleCustomer(env, order.customerId) : null]);
+  const coffees = agreedCatalogue(available, owner?.priceAgreements), lines: any[] = [];
   for (const raw of body.lines) {
     const line = object(raw);
     if (typeof line.productId !== "string" || typeof line.pack !== "string" || !Object.hasOwn(GRAMS, line.pack) || typeof line.grind !== "string" || !validGrindId(line.grind)) throw invalid("Choose a listed coffee, bag size and grind.");
@@ -266,7 +276,7 @@ export async function amendLines(env: Env, id: string, value: unknown, actor: st
     ...(!packingChanged && bikeParcel ? { bikeParcel } : {}),
     amendedBy: by.customerId ? order.business || "The customer" : actor, ...(by.customerId ? { amendedByCustomer: true } : { amendedByCustomer: false }),
     ...(once ? { repeatLines: repeatLines || order.lines } : {}),
-  }, version(body.ifVersion), by, shipmentChanged);
+  }, version(body.ifVersion), by, shipmentChanged, owner?.version);
   await audit(env, "wholesale_order_amended", actor, `${actor} amended the bags on wholesale order ${id}${order.standing ? (once ? " (this delivery only)" : " (every delivery from now on)") : ""}.`);
   return updated as AnyOrder;
 }

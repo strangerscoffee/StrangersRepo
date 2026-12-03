@@ -1,0 +1,249 @@
+// Admin account workspace. All reads and changes use the signed-in CRM request client.
+(() => {
+  'use strict';
+  const { el, initials } = window.SC;
+  const money = p => Number.isFinite(p) ? (p / 100).toLocaleString('en-GB', {style:'currency',currency:'GBP'}) : 'Unconfirmed';
+  const dayLabel = d => d ? new Date(typeof d === 'number' ? d : d + 'T12:00:00Z').toLocaleDateString('en-GB', {day:'numeric',month:'short',year:'numeric',timeZone:'Europe/London'}) : 'No date';
+  const day = (ms = Date.now()) => new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'}).format(ms);
+  const pack = p => p === 'kilo' ? '1 kg' : '250 g';
+  const note = s => el('p',{class:'ac-note'},s);
+  const badge = (s,tone='neutral') => el('span',{class:'ac-chip','data-tone':tone},s);
+  const action = (s,fn,primary=false) => el('button',{type:'button',class:primary?'ac-button ac-primary':'ac-button',onclick:fn},s);
+  const field = (s,control) => {
+    control.setAttribute('aria-label',s);
+    return el('label',{class:'ac-field'},el('span',{},s),control);
+  };
+  const input = (value='',type='text',attrs={}) => el('input',{type,value,...attrs});
+  const area = (value='') => el('textarea',{rows:3,maxlength:1400,value});
+  function select(options,value) {
+    const e = el('select',{},...options.map(item => {
+      const [id,label] = Array.isArray(item) ? item : [item,item];
+      return el('option',{value:id},label);
+    }));
+    if (value != null) e.value=value;
+    return e;
+  }
+  const block = (title,body,button) => el('section',{class:'ac-panel'},
+    el('header',{class:'ac-panel-head'},el('h2',{},title),button),body);
+  const row = (title,detail,end,description) => el('div',{class:'ac-row'},
+    el('div',{class:'ac-row-text'},el('strong',{},title),detail ? el('small',{},detail) : null,description ? note(description) : null),end);
+  const rows = (...items) => el('div',{class:'ac-rows'},...items);
+  const metric = (title,value) => el('div',{},el('dt',{},title),el('dd',{},value));
+  const names = {task:'Task',contact:'Contact',onboarding:'Onboarding',equipment:'Equipment',training:'Training',preferences:'Coffee preferences'};
+  const stageNames = ['Enquiry','Sample sent','Tasting','Pricing agreed','First order'];
+  const roles = ['Purchasing','Delivery','Billing','Manager'];
+  function mount(host,{customer,data,accountRequest,signal,item,history}) {
+    let state=data, tab='Overview', branch='all';
+    const wholesale=!!state.wholesale;
+    const has = key => state.features.includes(key);
+    const sections = () => [
+      'Overview', (has('standing')||has('prices')) && 'Coffee & orders', has('billing') && 'Billing & delivery',
+      has('people') && 'People', has('onboarding') && 'Onboarding', has('service') && 'Service & training',
+      has('preferences') && 'Coffee preferences', history.length && 'History',
+    ].filter(Boolean);
+    const company=()=>state.wholesale;
+    const locs=()=>company()?.locations || [];
+    const locationName=id=>id==='all'?'Whole account':locs().find(l=>l.id===id)?.name || 'Former location';
+    const saved=()=>state.records.filter(r=>branch==='all'||(r.kind==='contact'?
+      r.extra.locations.includes('all')||r.extra.locations.includes(branch):r.branch==='all'||r.branch===branch));
+    const visibleLocations=()=>locs().filter(l=>branch==='all'||l.id===branch);
+    const schedule=()=>company().standing.filter(o=>branch==='all'||o.branch===branch);
+    const dueRecords=()=>saved().filter(r=>!r.complete&&r.due&&r.due<=day(Date.now()+7*86400000)&&['task','equipment','onboarding','training'].includes(r.kind));
+    const shell=el('article',{class:'ac-workspace'});
+    const stage=el('div',{class:'ac-stage'});
+    const status=el('p',{class:'ac-status',role:'status'});
+    host.replaceChildren(shell);
+    const dueBadge=r=>badge(r.due===day()?'Due today':r.due<day()?'Overdue':dayLabel(r.due),r.due<=day()?'amber':'neutral');
+    const choices=()=>[['all','Whole account'],...locs().map(l=>[l.id,l.name])];
+    const showStatus=s=>{status.textContent=s;};
+    async function refresh() {const fresh=await accountRequest();if (!signal.aborted){state=fresh;draw();}}
+    function draw() {
+      const tabs=sections();
+      if(!tabs.includes(tab))tab='Overview';
+      shell.dataset.overview=String(tab==='Overview');
+      const identity = wholesale?'Wholesale account':customer.mode==='preview'?'Consumer preview':'Consumer account';
+      const chooser=wholesale?select(choices(),branch):null;
+      if (chooser) chooser.onchange=()=>{branch=chooser.value;draw();shell.querySelector('.ac-top select')?.focus({preventScroll:true});};
+      const hero=el('header',{class:'ac-hero'},el('div',{class:'ac-hero-main'},
+        el('span',{class:'ac-monogram','aria-hidden':'true'},initials(customer.name)),
+        el('div',{},el('div',{class:'ac-eyebrow'},identity),el('h1',{},customer.name),
+          el('p',{},[customer.email,wholesale?locs().length+' '+(locs().length===1?'location':'locations'):null].filter(Boolean).join(' · ')))),
+        el('dl',{class:'ac-metrics'},metric('Recorded orders',String(customer.orderCount)),
+          metric(wholesale?'Applied to invoices':'Recorded net paid',Number.isFinite(customer.netPaidPence)?money(customer.netPaidPence):'—'),has('tasks')?metric('Open tasks',String(state.records.filter(r=>r.kind==='task'&&!r.complete).length)):null));
+      const nav=el('nav',{class:'ac-nav','aria-label':'Account sections'},...tabs.map(t=>el('button',{type:'button','aria-current':t===tab?'page':null,onclick:()=>{tab=t;draw();shell.querySelector('.ac-nav [aria-current]').focus({preventScroll:true});}},t)));
+      const switcher=select(tabs,tab);
+      switcher.onchange=()=>{tab=switcher.value;draw();shell.querySelector('.ac-mobile-nav select').focus({preventScroll:true});};
+      const mobileNav=el('div',{class:'ac-mobile-nav'},field('Account section',switcher));
+      shell.replaceChildren(el('div',{class:'ac-top'},el('a',{href:'#crm/customers'},'‹  All customers'),chooser?field('Location',chooser):null),hero,nav,mobileNav,status,stage);
+      const views={'Overview':overview,'Coffee & orders':coffeeOrders,'Billing & delivery':billing,'People':people,'Onboarding':onboarding,'Service & training':service,'Coffee preferences':preferences,'History':()=>history.length?el('div',{class:'ac-history'},...history):block('Account history',note('Order activity and insights appear here when enabled in CRM settings.'))};
+      stage.replaceChildren(views[tab]());
+    }
+    function listOr(items,empty){return items.length?rows(...items):note(empty);}
+    function recordRow(r) {
+      const meta = [names[r.kind],r.owner,wholesale?locationName(r.branch):'',r.due&&dayLabel(r.due)].filter(Boolean).join(' · ');
+      return row(r.title,meta,action(r.complete?'View':'Review',()=>recordForm(r.kind,r)),r.detail);
+    }
+    function overview() {
+      const due=dueRecords();
+      const attention=block('Needs attention',listOr(due.map(r=>row(r.title,[r.owner,wholesale?locationName(r.branch):null].filter(Boolean).join(' · '),
+        el('div',{class:'ac-row-actions'},dueBadge(r),action('Review',()=>recordForm(r.kind,r))))),'Nothing due in the next seven days.'),has('tasks')?action('Add task',()=>recordForm('task'),true):null);
+      const tasks=saved().filter(r=>r.kind==='task'&&(r.complete||!due.includes(r)));
+      const other=has('standing')?block('Next dispatch',schedule().length?standingRow(schedule()[0]):note('No upcoming standing order for this location.')):
+        has('preferences')?block('Last fulfilled purchase',lastPurchase()):null;
+      const overviewCards=[due.length||has('tasks')?attention:null,other,tasks.length?block('Other tasks',rows(...tasks.map(recordRow))):null].filter(Boolean);
+      if (!overviewCards.length) overviewCards.push(block('Account sections',rows(...sections().filter(t=>t!=='Overview').map(t=>row(t,'',action('Open',()=>{tab=t;draw();}))))));
+      return el('div',{class:'ac-grid'},...overviewCards);
+    }
+    function standingRow(o) {
+      const cadence=o.every==='month'?'Monthly':Number(o.every)===1?'Weekly':'Every '+o.every+' weeks';
+      return el('div',{class:'ac-schedule'},el('div',{},badge(cadence,'teal'),el('h3',{},dayLabel(o.date)),note(locationName(o.branch))),
+        note(o.lines.map(l=>l.quantity+' × '+pack(l.pack)+' '+l.title).join(' · ')),action('Change this dispatch',()=>standingForm(o)));
+    }
+    function coffeeOrders(){
+      const c=company();
+      return el('div',{class:'ac-grid'},
+        has('standing')?block('Standing orders',listOr(schedule().map(standingRow),'No upcoming standing orders.')):null,
+        has('prices')?block('Price agreements',listOr([...c.prices].sort((a,b)=>b.from.localeCompare(a.from)).map(p=>row(c.coffees.find(k=>k.id===p.productId)?.name||p.productId,
+          pack(p.pack)+' · From '+dayLabel(p.from),badge(money(p.pence),p.from>day()?'amber':'teal'))),'Catalogue prices apply to every bag.'),c.coffees.length?action('Add price',priceForm,true):null):null,
+        has('prices')?block('Coffee range',listOr(c.coffees.map(p=>row(p.name,p.packs.map(s=>pack(s)+'  '+money(p.prices[s])).join('  ·  '),p.privateLabel?badge('Private label','teal'):null)),'No available coffees.')):null);
+    }
+    function billing() {
+      const c=company();
+      const invoices=c.invoices.filter(i=>branch==='all'||(i.branches||'').split(',').includes(branch));
+      return el('div',{class:'ac-grid'},
+        block('Payment terms',rows(row(c.terms.label,'Company-wide',badge(c.hidePrices||c.noInvoice?'Never invoice':c.billing?.schedule.cadence==='monthly'?'Monthly invoicing':'Invoice on dispatch','neutral')),row('Billing email',c.billingEmail||'No billing email recorded'),c.billing?row('Billing address',[c.billing.address,c.billing.postcode].filter(Boolean).join(', ')):null,c.terms.note?note(c.terms.note):null),action('Edit billing',billingForm)),
+        block('Delivery locations',listOr(visibleLocations().map(l=>row(l.name,[l.address,l.postcode].filter(Boolean).join(', '),
+          action('Edit',()=>addressForm(l)),[l.id===c.defaultLocation?'Default location':'',l.deliveryNotes].filter(Boolean).join(' · '))),'No locations.')),
+        block('Invoices',listOr(invoices.map(i=>row(i.invoice_number||String(i.seq),[i.due_date?'Due '+dayLabel(i.due_date):'',i.outstanding==null?'Balance unconfirmed':'Balance '+money(i.outstanding)].filter(Boolean).join(' · '),
+          el('a',{class:'ac-button',href:'/api/admin/wholesale/invoices/'+i.seq+'/pdf',target:'_blank',rel:'noopener'},'Open PDF'))),'No recorded invoices for this view.'),branch==='all'&&Number.isFinite(customer.outstandingPence)?badge('Recorded balance '+money(customer.outstandingPence)):null));
+    }
+    function people() {
+      const contacts=saved().filter(r=>r.kind==='contact');
+      return block('People',el('div',{},note('Responsibilities by location. The business uses its existing wholesale login.'),
+        listOr(contacts.map(r=>row(r.title,r.extra.locations.map(locationName).join(' · '),el('div',{class:'ac-row-actions'},badge(r.extra.role,'teal'),action('Edit',()=>recordForm('contact',r))),r.extra.email)),'No contacts recorded.')),action('Add contact',()=>recordForm('contact'),true));
+    }
+    function onboarding(){
+      const items=saved().filter(r=>r.kind==='onboarding');
+      return block('Wholesale onboarding',listOr(items.map(r=>el('div',{class:'ac-case'},
+        row(r.title,[locationName(r.branch),r.owner,r.due&&dayLabel(r.due)].filter(Boolean).join(' · '),action('Update',()=>recordForm('onboarding',r))),
+        el('ol',{class:'ac-steps'},...stageNames.map((s,i)=>el('li',{'data-state':i===stageNames.indexOf(r.extra.stage)?'current':i<stageNames.indexOf(r.extra.stage)?'done':'next'},s))),
+        r.extra.sample?row('Sample coffee',r.extra.sample):null,r.extra.feedback?row('Tasting feedback',r.extra.feedback):null,r.detail?note(r.detail):null)),'No onboarding in progress.'),action('Add onboarding',()=>recordForm('onboarding'),true));
+    }
+    function service(){
+      return el('div',{class:'ac-grid'},...['equipment','training'].map(kind=>block(kind==='equipment'?'Equipment register':'Team training',
+        listOr(saved().filter(r=>r.kind===kind).map(r=>row(r.title,[locationName(r.branch),kind==='equipment'?r.extra.serial:r.extra.trainee].filter(Boolean).join(' · '),
+          action('Edit',()=>recordForm(kind,r)),[r.complete?'Completed':r.due?'Due '+dayLabel(r.due):'',r.owner,r.extra.lastService?'Last serviced '+dayLabel(r.extra.lastService):'',r.detail].filter(Boolean).join(' · '))),'No '+(kind==='equipment'?'equipment':'training')+' recorded.'),action('Add '+kind,()=>recordForm(kind),true))));
+    }
+    function lastPurchase(){
+      const last=state.lastFulfilled;
+      return last?row(last.reference,dayLabel(last.at),null,last.coffee?[last.coffee.name,last.coffee.grams+' g',last.coffee.grind].join(' · '):''):note('No confirmed delivery in this account’s recent order history.');
+    }
+    function preferences(){
+      const r=saved().find(r=>r.kind==='preferences');
+      return el('div',{class:'ac-grid'},block('Coffee preferences',r?rows(row('Favourite coffee',r.extra.coffee||'Unspecified'),row('Grind',r.extra.grind),row('Bag size',r.extra.bag)):note('No coffee preferences recorded.'),action('Edit preferences',()=>recordForm('preferences',r),true)),
+        block('Last fulfilled purchase',lastPurchase()),block('Marketing permission',note(customer.permissions?.marketing==='scoped'?'Permission is recorded for specific channels and occasions.':'No verified marketing permission is recorded.')));
+    }
+    // Native dialogs contain form focus and return it to the initiating action.
+    function editor(title,fields,save,{submit='Save changes',hint}={}) {
+      const error=el('p',{class:'ac-error',role:'alert'});
+      const button=el('button',{type:'submit',class:'ac-button ac-primary'},submit);
+      const form=el('form',{},el('header',{},el('h2',{},title)),hint?note(hint):null,...fields,error,
+        el('footer',{},action('Cancel',()=>dialog.close()),button));
+      const dialog=el('dialog',{class:'ac-dialog','aria-label':title},form);
+      shell.append(dialog);
+      const dispose=()=>dialog.remove();
+      signal.addEventListener('abort',dispose,{once:true});
+      dialog.addEventListener('close',()=>{signal.removeEventListener('abort',dispose);dispose();},{once:true});
+      form.onsubmit=async e=>{
+        e.preventDefault();if(button.disabled)return;
+        button.disabled=true;error.textContent='';
+        const controls=[...form.querySelectorAll('input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')];
+        controls.forEach(control=>{control.disabled=true;});
+        try{
+          const result=await save(button);
+          if(result===false)return;
+          dialog.close();
+          try {await refresh();showStatus(result?.warning||'Changes saved.');}
+          catch {showStatus('Changes saved. Reload the profile to view them.');}
+        }catch(err){if(!signal.aborted)error.textContent=err.message||'Could not save your changes.';}
+        finally{button.disabled=false;controls.forEach(control=>{control.disabled=false;});}
+      };
+      dialog.showModal();
+      return dialog;
+    }
+    function recordForm(kind,r) {
+      const extra=r?.extra||{}, fields=[],inputs={};
+      function add(key,title,control){inputs[key]=control;fields.push(field(title,control));}
+      if(kind==='preferences'){
+        add('coffee','Favourite coffee',input(extra.coffee));
+        add('grind','Grind',select(['Unspecified','Whole bean','Espresso','Filter','Cafetière'],extra.grind));
+        add('bag','Bag size',select(['Unspecified','250 g','500 g','1 kg'],extra.bag));
+      }else{
+        add('title',{contact:'Full name',task:'Task',onboarding:'Opportunity',equipment:'Equipment name',training:'Training session'}[kind],input(r?.title,'text',{required:true,maxlength:120}));
+        if(wholesale&&kind!=='contact') {
+          const only=['equipment','training'].includes(kind);
+          add('branch','Location',select(only?choices().slice(1):choices(),r?.branch||(only&&branch==='all'?locs()[0]?.id:branch)));
+        }
+        if(kind==='contact'){
+          add('role','Responsibility',select(roles,extra.role));add('email','Contact email',input(extra.email,'email'));
+          const options=choices(),checks=options.map(([id,label])=>{const box=input(id,'checkbox',{checked:(extra.locations||[branch]).includes(id)});return [box,el('label',{},box,label)];});
+          fields.push(el('fieldset',{class:'ac-checks'},el('legend',{},'Locations'),...checks.map(x=>x[1])));
+          inputs.locations=()=>checks.filter(x=>x[0].checked).map(x=>x[0].value);
+        }else{
+          if(kind==='onboarding'){add('stage','Stage',select(stageNames,extra.stage));add('sample','Sample coffee',input(extra.sample));add('feedback','Tasting feedback',area(extra.feedback));}
+          if(kind==='equipment'){add('serial','Asset or serial number',input(extra.serial));add('lastService','Last serviced',input(extra.lastService,'date'));}
+          if(kind==='training')add('trainee','Trainee or team',input(extra.trainee,'text',{required:true}));
+          add('owner','Owner',input(r?.owner));
+          add('due',kind==='equipment'?'Next service':'Due date',input(r?.due,'date'));
+          add('complete','Mark complete',input('on','checkbox',{checked:!!r?.complete}));
+        }
+        add('detail','Notes',area(r?.detail));
+      }
+      const id=r?.id||(kind==='preferences'?'preferences':crypto.randomUUID());
+      editor((r?'Edit ':'Add ')+names[kind].toLowerCase(),fields,()=>{
+        const changes=Object.fromEntries(Object.entries(inputs).map(([k,c])=>[k,typeof c==='function'?c():c.type==='checkbox'?c.checked:c.value]));
+        return accountRequest('/records/'+id,{method:'PUT',body:{kind,branch:'all',complete:false,revision:r?.revision||0,...changes}});
+      });
+    }
+    function priceForm(){
+      const c=company(), product=select(c.coffees.map(p=>[p.id,p.name])),size=select([]),amount=input('','number',{min:'0.01',max:'10000',step:'0.01',required:true}),from=input(day(),'date',{min:day(),required:true});
+      function bags(){const p=c.coffees.find(k=>k.id===product.value);size.replaceChildren(...p.packs.map(s=>el('option',{value:s},pack(s))));amount.value=(p.prices[size.value]/100).toFixed(2);}
+      bags();product.onchange=bags;size.onchange=()=>{amount.value=(c.coffees.find(p=>p.id===product.value).prices[size.value]/100).toFixed(2);};
+      editor('Add price agreement',[field('Coffee',product),field('Bag size',size),field('Price per bag (£)',amount),field('Effective from',from)],()=>accountRequest('/price',{method:'PUT',body:{revision:c.version,productId:product.value,pack:size.value,pence:Math.round(Number(amount.value)*100),from:from.value}}),{hint:'This company price applies to orders placed from the effective date. Booked prices are preserved.'});
+    }
+    function billingForm(){
+      const c=company(),terms=select(c.termsOptions.map(t=>[t.id,t.label]),c.terms.id),email=input(c.accountsEmail,'email',{placeholder:customer.email||'',maxlength:150}),notes=area(c.terms.note),never=input('on','checkbox',{checked:c.noInvoice});
+      editor('Edit billing',[field('Payment terms',terms),field('Accounts email',email),field('Payment instructions',notes),field('Never raise an invoice',never)],()=>accountRequest('/billing',{method:'PUT',body:{revision:c.version,terms:terms.value,email:email.value,note:notes.value,noInvoice:never.checked}}),{hint:'Applies across every location on this account.'});
+    }
+    function addressForm(l){
+      const c=company(),address=area(l.address),postcode=input(l.postcode,'text',{required:true}),notes=area(l.deliveryNotes),primary=input('on','checkbox',{checked:l.id===c.defaultLocation,disabled:l.id===c.defaultLocation});
+      editor('Edit delivery location',[field('Address',address),field('Postcode',postcode),field('Delivery instructions',notes),field('Default delivery location',primary)],()=>accountRequest('/address',{method:'PUT',body:{revision:c.version,branch:l.id,address:address.value,postcode:postcode.value,notes:notes.value,makeDefault:primary.checked}}),{hint:l.name+' · Existing order and label addresses retain their booked details.'});
+    }
+    function standingForm(o){
+      const actionType=select([['skip','Skip this dispatch'],['once','Change bags once'],['pause','Pause for a closure']]);
+      const resume=input('','date',{required:true});
+      const quantities=o.lines.map(l=>input(l.quantity,'number',{min:1,max:company().maxBags,required:true,step:1}));
+      const options=el('div',{class:'ac-form-stack'}),review=el('div',{class:'ac-review',role:'status'});
+      let approved=null;
+      function choicesForAction(){
+        approved=null;review.replaceChildren();
+        options.replaceChildren(...(actionType.value==='pause'?[field('Reopens on',resume)]:actionType.value==='once'?o.lines.map((l,i)=>field(l.title+' · '+pack(l.pack),quantities[i])):[]));
+      }
+      choicesForAction();
+      const dialog=editor('Change this dispatch',[field('Change',actionType),options,review],async button=>{
+        if(approved)return accountRequest('/standing',{method:'POST',body:{...approved,confirm:true}});
+        const body={action:actionType.value,order:o.id,branch:o.branch,revision:o.version,...(actionType.value==='pause'?{resume:resume.value}:{}),...(actionType.value==='once'?{quantities:quantities.map(i=>Number(i.value))}:{})};
+        const result=await accountRequest('/standing',{method:'POST',body});
+        approved={...body,next:result.next};
+        review.replaceChildren(el('strong',{},'Next dispatch · '+dayLabel(result.next)),note(body.action==='once'?'The usual quantities resume on the following run.':'The usual delivery schedule resumes from this date.'));
+        button.textContent='Confirm change';return false;
+      },{submit:'Preview change',hint:locationName(o.branch)+' · Scheduled '+dayLabel(o.date)});
+      actionType.onchange=choicesForAction;
+      dialog.addEventListener('input',()=>{approved=null;review.replaceChildren();dialog.querySelector('[type=submit]').textContent='Preview change';});
+    }
+    draw();
+    const target=item&&state.records.find(r=>r.id===item);
+    if(target)recordForm(target.kind,target);
+  }
+  window.AdminCrmAccount=Object.freeze({mount});
+})();

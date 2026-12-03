@@ -10,6 +10,8 @@ export interface Customer {
   business: string; contact: string; email: string; status: "Active" | "On hold"; note: string;
   /** Where invoices and statements go, when it isn't the order email. */
   accountsEmail?: string;
+  /** Negotiated prices are private to this business. Orders retain their booked price. */
+  priceAgreements?: import("./wholesaleAgreements").PriceAgreement[];
   phone?: string; address?: string; postcode?: string; deliveryNotes?: string;
   paymentTerms?: string; paymentNote?: string;
   locations?: CustomerLocation[]; defaultLocationId?: string;
