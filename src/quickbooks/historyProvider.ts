@@ -1,0 +1,265 @@
+// Read-only import of sales documents. Header controls and item evidence are
+// retained separately so customer history can reject an uncorroborated sale.
+import { decimalPence, isVoided } from './preview';
+import { ApiError } from '../http';
+
+export const HISTORY_TYPES = ['Invoice', 'SalesReceipt', 'CreditMemo', 'RefundReceipt'] as const;
+export type HistoryKind = typeof HISTORY_TYPES[number];
+export interface HistoryDocument {
+  id: string;
+  day: string;
+  customerRef: string;
+  number: string;
+  net: number | null;
+  gross: number | null;
+  balance: number | null;
+  issue: string;
+  voided?: boolean;
+  lines: {item: string; qty: number; net: number}[];
+}
+
+type Reader = (path: string) => Promise<any>;
+const PAGE_SIZE = 20;
+const DOCUMENT_LIMIT = 100_000;
+const MAX_PENCE = 10_000_000_000;
+const LINE_LIMIT = 100;
+const id = (value: unknown): value is string => typeof value === 'string' && /^\d{1,32}$/.test(value);
+const unavailable = (message: string) => new ApiError(503, 'quickbooks_history_incomplete', message);
+
+function day(value: unknown): value is string {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const time = Date.parse(value + 'T00:00:00Z');
+  return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === value;
+}
+
+function timestamp(value: unknown): number {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d{1,3})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.test(value) || !day(value.slice(0, 10))) return NaN;
+  return Date.parse(value);
+}
+
+function period(kind: HistoryKind, from: string, to: string, asOf: string) {
+  if (!HISTORY_TYPES.includes(kind) || !day(from) || !day(to) || from > to || !Number.isFinite(timestamp(asOf))) {
+    throw new ApiError(400, 'invalid_history_period', 'Choose a valid QuickBooks history period.');
+  }
+  return `FROM ${kind} WHERE TxnDate >= '${from}' AND TxnDate <= '${to}' AND MetaData.CreateTime <= '${asOf}'`;
+}
+
+async function query(read: Reader, sql: string) {
+  const reply = await read('/query?minorversion=75&query=' + encodeURIComponent(sql));
+  const result = reply?.QueryResponse;
+  if (!result || typeof result !== 'object' || Array.isArray(result) || reply.Fault || result.Fault) {
+    throw unavailable('QuickBooks did not return a complete history query.');
+  }
+  return result;
+}
+
+async function count(read: Reader, predicate: string) {
+  const data = await query(read, 'SELECT COUNT(*) ' + predicate);
+  if (Object.keys(data).some(key => !['totalCount','startPosition','maxResults','sparse'].includes(key)) || (data.sparse !== undefined && data.sparse !== false) ||
+      !Number.isSafeInteger(data.totalCount) || data.totalCount < 0 || data.totalCount > DOCUMENT_LIMIT) {
+    throw unavailable('QuickBooks could not confirm the number of documents in this period.');
+  }
+  return data.totalCount as number;
+}
+
+// Repeat at publication using a fresh reader. A previously read document may
+// have changed during pagination, even when the number of documents is stable.
+export async function readHistoryCount(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string) {
+  const predicate = period(kind, from, to, asOf);
+  const total = await count(read, predicate);
+  const changed = await count(read, predicate + ` AND MetaData.LastUpdatedTime > '${asOf}'`);
+  if (changed) throw unavailable('QuickBooks documents changed during the history read. Start a fresh capture.');
+  return total;
+}
+
+function pence(value: unknown) {
+  const amount = decimalPence(value);
+  return amount !== null && amount <= MAX_PENCE ? amount : null;
+}
+
+function quantity(value: unknown): number | null {
+  if ((typeof value !== 'number' && typeof value !== 'string') || !/^(?:0|[1-9]\d{0,8})(?:\.\d{1,6})?$/.test(String(value))) return null;
+  const actual = Number(value);
+  return actual > 0 ? actual : null;
+}
+
+function homeRate(doc:any) {
+  return !Object.hasOwn(doc,'ExchangeRate') || doc.ExchangeRate === 1 ||
+    (typeof doc.ExchangeRate === 'string' && /^1(?:\.0{1,16})?$/.test(doc.ExchangeRate));
+}
+
+function needsCompanyCurrency(kind:HistoryKind, doc:any) {
+  return kind === 'Invoice' && doc != null && !Object.hasOwn(doc,'CurrencyRef') && homeRate(doc);
+}
+
+function normalize(kind: HistoryKind, doc: any, singleCurrencyGBP: boolean): HistoryDocument {
+  const text = doc.DocNumber;
+  const document: HistoryDocument = {id: doc.Id, day: doc.TxnDate, customerRef: id(doc.CustomerRef?.value) ? doc.CustomerRef.value : '',
+    number: typeof text === 'string' && text.length <= 100 && !/[\u0000-\u001f\u007f]/.test(text) ? text : '',
+    net: null, gross: null, balance: null, issue: '', lines: []};
+  const review = (issue: string) => ({...document, issue});
+  if ([doc.status, doc.TxnStatus].some(status => typeof status === 'string' && status.trim().toLowerCase() === 'deleted')) {
+    return review('Deleted in QuickBooks');
+  }
+  if ([doc.status, doc.TxnStatus, doc.invoiceStatus].some(status => typeof status === 'string' && /^(?:draft|pending|cancelled|canceled)$/i.test(status.trim()))) {
+    return review('Document is not confirmed as posted in QuickBooks');
+  }
+  if (kind === 'Invoice' && typeof doc.PrivateNote === 'string' &&
+      /^sc-qbo-invoice-v1\r?\nStrangers request: sc-inv-[a-f0-9]{40}(?:\r?\n|$)/.test(doc.PrivateNote)) {
+    return review('Strangers invoice reference needs review');
+  }
+  const explicitGBP = doc.CurrencyRef?.value === 'GBP' && homeRate(doc);
+  if (!explicitGBP && !(singleCurrencyGBP && needsCompanyCurrency(kind,doc))) return review('Currency is not confirmed as GBP');
+  const gross = pence(doc.TotalAmt);
+  const reportedBalance = kind === 'Invoice' && doc.Balance != null;
+  const balance = reportedBalance ? pence(doc.Balance) : null;
+  if (gross === null || (reportedBalance && (balance === null || balance > gross))) return review('Check the QuickBooks total or invoice balance');
+  const basis = doc.GlobalTaxCalculation;
+  if (basis != null && !['TaxInclusive','TaxExcluded','NotApplicable'].includes(basis)) return review('Unrecognised QuickBooks tax treatment');
+  const taxDetail = doc.TxnTaxDetail;
+  if (taxDetail != null && (typeof taxDetail !== 'object' || Array.isArray(taxDetail))) return review('Check the QuickBooks VAT breakdown');
+  const tax = taxDetail?.TotalTax === undefined && basis === 'NotApplicable' ? 0 : pence(taxDetail?.TotalTax);
+  if (isVoided(doc)) {
+    if (gross !== 0 || (taxDetail?.TotalTax != null && tax !== 0) || (reportedBalance && balance !== 0)) return review('Voided QuickBooks document has conflicting totals');
+    return {...document, voided: true, issue: 'Voided in QuickBooks', net: 0, gross: 0, balance};
+  }
+  if (!document.customerRef) return review('QuickBooks customer reference is missing');
+  if (tax === null || tax > gross || (basis === 'NotApplicable' && tax !== 0)) return review('VAT control is missing or inconsistent');
+  if (taxDetail?.TaxLine != null) {
+    const taxLines = taxDetail.TaxLine;
+    if (!Array.isArray(taxLines) || taxLines.length > LINE_LIMIT) return review('Check the QuickBooks VAT breakdown');
+    let taxSum = 0;
+    for (const entry of taxLines) {
+      const amount = pence(entry?.Amount);
+      if (amount === null) return review('Check the QuickBooks VAT breakdown');
+      taxSum += amount;
+    }
+    if (taxSum !== tax) return review('The VAT breakdown differs from the QuickBooks VAT control');
+  }
+  if (!Array.isArray(doc.Line) || !doc.Line.length || doc.Line.length > LINE_LIMIT) return review('Order lines are missing or exceed the history limit');
+
+  const sign = kind === 'CreditMemo' || kind === 'RefundReceipt' ? -1 : 1;
+  const lines: HistoryDocument['lines'] = [];
+  let saleTotal = 0, saleLines = 0, discounts = 0, inclusiveTax = 0, completeInclusive = true;
+  for (const line of doc.Line) {
+    const amount = pence(line?.Amount);
+    switch (line?.DetailType) {
+      case 'SalesItemLineDetail': {
+        const detail = line.SalesItemLineDetail;
+        // Intuit uses a reserved item, usually without Qty, for its shipping charge.
+        const shipping = detail?.ItemRef?.value === 'SHIPPING_ITEM_ID';
+        if (amount === null || (!shipping && !id(detail?.ItemRef?.value))) return review('Sales item or line amount is unconfirmed');
+        // An item amount can be recorded without Qty. Preserve its financial
+        // value without turning an absent unit count into product evidence.
+        const qty = Object.hasOwn(detail,'Qty') ? quantity(detail.Qty) : 0;
+        if (qty === null) return review('Sales item quantity is unconfirmed');
+        const product = !shipping && qty > 0;
+        if (detail.TaxInclusiveAmt != null) {
+          const inclusive = pence(detail.TaxInclusiveAmt);
+          if (inclusive === null || inclusive < amount) return review('Check the VAT-inclusive line amount');
+          inclusiveTax += inclusive - amount;
+        } else completeInclusive = false;
+        saleTotal += amount;
+        saleLines++;
+        lines.push({item: product ? detail.ItemRef.value : '', qty: product ? sign * qty : 0, net: sign * amount || 0});
+        break;
+      }
+      case 'DiscountLineDetail':
+        // Amount is the recorded discount in currency, including for percentage discounts.
+        // It is a reduction in sales value and buys no units of any coffee.
+        if (amount === null || !line.DiscountLineDetail || typeof line.DiscountLineDetail !== 'object') return review('Discount amount is unconfirmed');
+        discounts += amount;
+        lines.push({item: '', qty: 0, net: -sign * amount || 0});
+        break;
+      case 'SubTotalLineDetail':
+        if (amount === null) return review('Subtotal line is incomplete');
+        break; // A printed subtotal repeats earlier lines; it is never a sale.
+      case 'DescriptionOnly':
+        if (line.Amount != null && amount !== 0) return review('Description-only line carries a financial amount');
+        break;
+      default:
+        // Group quantities can be per bundle or per component. The document
+        // stays in review until those line types have a verified adapter.
+        return review('Unrecognised or grouped QuickBooks line needs review');
+    }
+  }
+  const net = gross - tax;
+  if (!saleLines || saleTotal > MAX_PENCE || discounts > saleTotal || saleTotal - discounts !== net) {
+    return review('Sales and discount lines do not reconcile to the header less VAT');
+  }
+  if (inclusiveTax > tax || (completeInclusive && inclusiveTax !== tax)) return review('VAT-inclusive lines do not reconcile to the VAT control');
+  return {...document, net: sign * net || 0, gross: sign * gross || 0, balance, lines};
+}
+
+export async function readHistoryPage(read: Reader, kind: HistoryKind, from: string, to: string, offset: number, asOf: string) {
+  const filter = period(kind, from, to, asOf);
+  if (!Number.isSafeInteger(offset) || offset < 1 || offset > DOCUMENT_LIMIT + 1) throw new ApiError(400, 'invalid_history_offset', 'Invalid QuickBooks history position.');
+  const totalCount = await count(read, filter);
+  if (offset > Math.max(1, totalCount)) throw unavailable('The QuickBooks history count changed during pagination.');
+  const remaining = totalCount - offset + 1;
+  const cutoff = timestamp(asOf);
+  let singleCurrencyGBP: boolean | undefined;
+  // Id is filterable but not a documented sort key on all four forms.
+  // Keep a group of identical sort keys together when advancing STARTPOSITION.
+  async function readWindow(size: number) {
+    const data = await query(read, `SELECT * ${filter} ORDERBY MetaData.CreateTime ASC, TxnDate ASC, DocNumber ASC STARTPOSITION ${offset} MAXRESULTS ${size}`);
+    const rows = data[kind] === undefined && totalCount === 0 ? [] : data[kind];
+    if (Object.keys(data).some(key => ![kind,'startPosition','maxResults','totalCount','sparse'].includes(key)) ||
+        (data.sparse !== undefined && data.sparse !== false) || !Array.isArray(rows) || rows.length !== Math.min(size,remaining) ||
+        (data.startPosition !== undefined && data.startPosition !== offset) || (data.maxResults !== undefined && data.maxResults !== rows.length) ||
+        (data.totalCount !== undefined && data.totalCount !== totalCount)) {
+      throw unavailable('QuickBooks returned an incomplete or inconsistent history page.');
+    }
+    if (singleCurrencyGBP === undefined && rows.some(row => needsCompanyCurrency(kind,row))) {
+      const reply = await read('/preferences?minorversion=75');
+      const prefs = reply?.Preferences?.CurrencyPrefs;
+      singleCurrencyGBP = !reply?.Fault && prefs?.MultiCurrencyEnabled === false && prefs?.HomeCurrency?.value === 'GBP';
+    }
+    const seen = new Set<string>();
+    let previousCreated = -Infinity, previousDay = '';
+    return rows.map((row: any) => {
+      if (!row || row.sparse === true || !id(row.Id) || seen.has(row.Id) || !day(row.TxnDate) || row.TxnDate < from || row.TxnDate > to) {
+        throw unavailable('QuickBooks returned a partial, invalid, repeated or out-of-period document.');
+      }
+      const created = timestamp(row.MetaData?.CreateTime), updated = timestamp(row.MetaData?.LastUpdatedTime);
+      if (!Number.isFinite(created) || !Number.isFinite(updated) || created > updated || updated > cutoff) {
+        throw unavailable('QuickBooks document timestamps are missing or changed since the capture.');
+      }
+      if (previousCreated > created || (previousCreated === created && previousDay > row.TxnDate)) {
+        throw unavailable('QuickBooks returned documents out of their requested order.');
+      }
+      seen.add(row.Id);
+      previousCreated = created;
+      previousDay = row.TxnDate;
+      const doc = normalize(kind,row,singleCurrencyGBP === true);
+      return {doc, created};
+    });
+  }
+  const collator = new Intl.Collator('en-GB', {sensitivity:'base',numeric:true});
+  type Entry = {doc:HistoryDocument; created:number};
+  function sameGroup(a:Entry,b:Entry) {
+    return a.created === b.created && a.doc.day === b.doc.day && collator.compare(a.doc.number,b.doc.number) === 0;
+  }
+  function boundary(rows:Entry[], target:number) {
+    let end = Math.min(target, rows.length);
+    while (end && end < rows.length && sameGroup(rows[end-1],rows[end])) end--;
+    return end;
+  }
+  let rows = await readWindow(PAGE_SIZE + 1), end = boundary(rows,PAGE_SIZE);
+  if (!end && remaining) {
+    if (rows.length < remaining) rows = await readWindow(PAGE_SIZE * 2);
+    end = rows.length === remaining ? rows.length : boundary(rows,rows.length-1);
+    if (!end) throw unavailable('QuickBooks could not give these documents a stable page boundary.');
+  }
+  // QBO can choose any order inside a tie. Emit each complete tied group in
+  // immutable ID order, without imposing the browser's collation on QBO.
+  const documents:HistoryDocument[] = [];
+  for (let start=0; start<end;) {
+    let stop=start+1;
+    while(stop<end && sameGroup(rows[start],rows[stop]))stop++;
+    documents.push(...rows.slice(start,stop).map((entry:Entry)=>entry.doc)
+      .sort((a:HistoryDocument,b:HistoryDocument)=>a.id.localeCompare(b.id,'en')));
+    start=stop;
+  }
+  return {documents, done:documents.length===remaining, nextOffset:offset+documents.length, totalCount};
+}

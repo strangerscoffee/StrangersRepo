@@ -27,6 +27,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   let period = "13", measure = "pence", data = null, stock = {}, loadedAt = 0, loadedFor = null;
   // One customer at a time (their key from the customer list), or everyone.
   let customer = null, workspace = "roast", generation = 0, selection = 0;
+  let accountingYear = "", accountingAccount = "", viewRevision = 0;
   const roastExpanded = new Set();
   // Switching period or £/kg redraws from what's loaded; anything older than a minute, or changed here, loads afresh.
   async function load(force, read = path => api("GET", path)) {
@@ -281,17 +282,131 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     await showSelection({ scroll: true });
   }
 
+  /* ---------- reviewed QuickBooks accounting ---------- */
+  const accountingRoot = root + "/accounting";
+  const accountingPath = () => accountingRoot + "?" + new URLSearchParams({
+    ...(accountingYear ? { year: accountingYear } : {}),
+    ...(accountingAccount ? { account: accountingAccount } : {}),
+  });
+  const accountingMoney = new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" });
+  const amount = pence => accountingMoney.format(pence / 100);
+  const periodLabel = value => `${longDay(value.coveredFrom)} to ${longDay(value.coveredTo)}`;
+  function openAccountingPicker() {
+    openSheet(html`<div class="w-sheet ins-picker w-sensitive"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Find a wholesale account</h2><p class="hint">Search accounts with reviewed QuickBooks transactions.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
+      <label class="search">${svg("search")}<input id="insAccountingSearch" type="search" aria-label="Search reviewed accounts" placeholder="Business name" maxlength="120"></label>
+      <div id="insAccountingAccounts" class="ins-pick-list" aria-live="polite"></div></div>`, async (action, element) => {
+      if (action !== "accounting-account") return;
+      accountingAccount = element.dataset.id || "";
+      closeSheet();
+      await showSelection({ focus: "#insAccountingAccount" });
+    });
+    const search = $("#insAccountingSearch"), list = $("#insAccountingAccounts");
+    let check = 0, timer;
+    const all = html`<button class="item ins-pick-row" type="button" data-sheet="accounting-account" data-id=""><span class="tx"><b>All matched accounts</b></span></button>`;
+    async function find() {
+      if (!list.isConnected) return;
+      const current = ++check;
+      list.setAttribute("aria-busy", "true");
+      put(list, html`${all}<p class="hint">Finding accounts…</p>`);
+      try {
+        const result = await api("GET", accountingRoot + "/accounts?" + new URLSearchParams({ q: search.value.trim() }));
+        if (!list.isConnected || current !== check) return;
+        const accounts = result.accounts || [];
+        const counts = new Map();
+        for (const account of accounts) counts.set(account.name, (counts.get(account.name) || 0) + 1);
+        put(list, html`${all}${accounts.map(account => html`<button class="item ins-pick-row" type="button" data-sheet="accounting-account" data-id="${account.id}">
+          <span class="tx"><b>${account.name}</b>${counts.get(account.name) > 1 ? html`<span>Account reference ${account.id}</span>` : ""}</span></button>`)}
+          ${result.more ? html`<p class="hint">Narrow the search to see more matching accounts.</p>` :
+            !result.accounts?.length ? html`<p class="hint">No reviewed accounts match.</p>` : ""}`);
+      } catch (error) {
+        if (list.isConnected && current === check) put(list, html`${all}<p role="alert">${error.message || "Could not find accounts."}</p>`);
+      } finally {
+        if (list.isConnected && current === check) list.removeAttribute("aria-busy");
+      }
+    }
+    search.addEventListener("input", () => {
+      check++;
+      clearTimeout(timer);
+      timer = setTimeout(find, 200);
+    });
+    search.focus();
+    void find();
+  }
+
+  function accountingReport(report, issue) {
+    if (issue) return html`<section class="ins-section glass"><h3>QuickBooks accounting</h3><p role="alert">${issue}</p>
+      <div><button class="btn soft" type="button" data-act="wh-ins-accounting-reset">Reset report filters</button></div></section>`;
+    if (!report) return html`<section class="ins-section glass"><h3>QuickBooks accounting</h3>
+      <p class="hint">No reviewed QuickBooks history is available for Insights. Review and publish eligible Live data in QuickBooks settings.</p>
+      <div><a class="btn soft" href="#settings/quickbooks">Open QuickBooks settings</a></div></section>`;
+    const { period: current, prior, changePence, products } = report;
+    const monthTicks = current.months.map(value => day(value.from, { month: "short" }));
+    const peak = Math.max(1, ...[...current.months, ...prior.months].map(value => Math.abs(value.netPence ?? 0)));
+    const cell = value => value.coverage === "missing" ? html`<td class="num muted">Outside review</td>` : html`<td class="num">
+      <div class="ins-accounting-value">${amount(value.netPence)}${value.coverage === "partial" ? html`<small>Partial · ${day(value.coveredFrom)} to ${day(value.coveredTo)}</small>` : ""}
+      <span class="ins-accounting-bar" aria-hidden="true"><span class="${value.netPence < 0 ? "negative" : ""}" style="width:${Math.abs(value.netPence) * 50 / peak}%"></span></span></div></td>`;
+    const card = (label, value, detail) => html`<div class="stat glass"><span class="k">${label}</span><span class="v">${value}</span><span class="s">${detail}</span></div>`;
+    const comparable = changePence !== null;
+    const reviewDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", year: "numeric", hour: "numeric", minute: "2-digit", timeZone: "Europe/London" });
+    const volume = packs => packs.toLocaleString("en-GB", { maximumFractionDigits: 3 });
+    const packName = { quarter: "250 g", half: "500 g", kilo: "1 kg" };
+    return html`<section class="ins-section glass"><header class="ins-head"><h3>Reviewed QuickBooks accounting</h3>
+      <button class="btn soft ins-pick" id="insAccountingAccount" type="button" data-act="wh-ins-accounting-pick" aria-haspopup="dialog">${svg("search")}${report.account ? html`<span class="num">${report.account.name}</span>` : "All matched accounts"}</button></header>
+      <p class="hint">Reviewed dates ${longDay(report.reviewedFrom)} to ${longDay(report.reviewedTo)} · Captured ${reviewDate.format(report.capturedAt)} · Published ${reviewDate.format(report.publishedAt)} (UK time)</p>
+      <p class="hint">Uses QuickBooks transaction dates and matched wholesale accounts. Net sales include credits and refunds and exclude VAT. Site exports are excluded. This report is separate from site orders and CSV imports.</p>
+      <div class="ins-accounting-year"><button class="btn soft" type="button" data-act="wh-ins-accounting-year" data-id="${current.year - 1}" aria-label="Previous reviewed year" ${current.year <= report.firstYear ? raw("disabled") : ""}>‹</button>
+      <strong>${current.year}</strong><button class="btn soft" type="button" data-act="wh-ins-accounting-year" data-id="${current.year + 1}" aria-label="Next reviewed year" ${current.year >= report.lastYear ? raw("disabled") : ""}>›</button></div>
+      <div class="stats ins-tiles ins-accounting-totals" role="group" aria-label="Accounting totals">
+        ${card("Net sales", amount(current.netPence), current.coverage === "full" ? `${current.year} · Excluding VAT` : `Partial · ${periodLabel(current)}`)}
+        ${card("Gross sales", amount(current.grossPence), "Including VAT")}
+        ${card("Transactions", n(current.documents), "Matched accounting documents")}
+        ${card("Year on year", comparable ? (changePence > 0 ? "+" : "") + amount(changePence) : "Unavailable",
+          comparable ? `${prior.year} net sales ${amount(prior.netPence)}` : "Both calendar years need full review coverage")}</div>
+    </section>
+    <section class="ins-section glass"><header class="ins-head"><h3 id="insAccountingMonths">Net sales by transaction month</h3></header>
+      <p class="hint">Partial months show the reviewed dates only. Months outside the reviewed dates have no total.</p>
+      <div class="ins-table-wrap" role="region" aria-labelledby="insAccountingMonths" tabindex="0"><table class="ins-table ins-accounting-months">
+        <thead><tr><th scope="col">Month</th><th class="num" scope="col">${current.year}</th><th class="num" scope="col">${prior.year}</th></tr></thead>
+        <tbody>${monthTicks.map((label, index) => html`<tr><th scope="row">${label}</th>${cell(current.months[index])}${cell(prior.months[index])}</tr>`)}</tbody></table></div>
+    </section>
+    <section class="ins-section glass"><h3 id="insAccountingProducts">Confirmed coffee products</h3>
+      <p class="hint">Only exact QuickBooks item and bag-size matches count. The rest of the accounting totals still include eligible transactions with unmapped items.</p>
+      ${products.length ? html`<div class="ins-table-wrap" role="region" aria-labelledby="insAccountingProducts" tabindex="0"><table class="ins-table ins-accounting-products">
+        <thead><tr><th scope="col">Coffee</th><th class="num" scope="col">Net bags</th><th class="num" scope="col">Net volume</th><th class="num" scope="col">Net sales</th></tr></thead>
+        <tbody>${products.map(product => html`<tr><th scope="row">${product.name}<small>${packName[product.pack]}</small></th>
+          <td class="num">${volume(product.bags)}</td><td class="num">${kg(product.grams, 3)}</td><td class="num">${amount(product.netPence)}</td></tr>`)}</tbody></table></div>` :
+        html`<p class="hint">No exact coffee and bag-size matches for this period.</p>`}
+    </section>`;
+  }
+
   /* ---------- the page ---------- */
-  async function view(read) {
-    if (!await load(false, read)) return html``;
+  async function view(read = path => api("GET", path)) {
+    const reading = ++viewRevision;
+    const [loaded, options] = await Promise.all([
+      load(false, read),
+      read(accountingRoot + "/status").catch(() => null),
+    ]);
+    if (!loaded || reading !== viewRevision) return html``;
+    const accountingAvailable = options?.available === true;
+    if (!accountingAvailable && workspace === "accounting") workspace = "roast";
     const s = data.sources, cut = slice();
     const sourceText = [s.siteOrders ? `${n(s.siteOrders)} site ${s.siteOrders === 1 ? "order" : "orders"} since ${longDay(s.firstSiteOrder)}` : "no site orders yet", s.historyRows ? `QuickBooks history ${longDay(s.historyFirst)} to ${longDay(s.historyUntil && s.historyUntil <= s.historyLast ? s.historyUntil : s.historyLast)}` : "no QuickBooks history imported"].join(" · ");
     const empty = !data.weekly.length && !data.roast.rows.length;
-    return html`<div class="ins-workspace"><div class="toolbar"><p class="hint">${sourceText}</p>
+    let accounting, issue;
+    if (workspace === "accounting") {
+      const path = accountingPath();
+      try { ({ accounting } = await read(path)); }
+      catch (error) { issue = error.message || "Could not load reviewed QuickBooks history."; }
+      if (reading !== viewRevision || workspace !== "accounting" || path !== accountingPath()) return html``;
+    }
+    const views = empty && workspace !== "accounting" ? [] : [["roast","Roast plan"],["forecast","Forecast"],["sales","Sales"]];
+    if (accountingAvailable) views.push(["accounting","QuickBooks accounting"]);
+    return html`<div class="ins-workspace">${workspace === "accounting" ? "" : html`<div class="toolbar"><p class="hint">${sourceText}</p>
       <details class="ins-tools"><summary class="btn soft">Data &amp; export ${svg("chev")}</summary><div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge">${s.unreviewedProducts}</span>` : ""}</button>` : ""}${empty ? "" : html`<button class="btn soft" type="button" data-act="wh-ins-csv">${svg("dl")}Download CSV</button>`}</div></details></div>
-      ${s.unreviewedProducts ? html`<div class="ins-note group"><p><b>${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</b> The site guessed which coffee and bag size each one is; check them so the history counts the right coffee.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}
-      ${empty ? html`<div class="w-empty"><span class="ic mut">${svg("pulse")}</span><h3>No sales to show yet</h3><p>Insights fill in as customer orders arrive. Import your QuickBooks sales history to see past years and a seasonal forecast straight away.</p><button class="btn" type="button" data-act="wh-ins-import">Import QuickBooks history</button></div>` : html`
-      <div class="w-queue-controls" role="group" aria-label="Insights views">${[["roast","Roast plan"],["forecast","Forecast"],["sales","Sales"]].map(([id,label]) => html`<button class="btn sm soft" type="button" data-act="wh-ins-view" data-id="${id}" aria-pressed="${workspace === id}">${label}</button>`)}</div>
+      ${s.unreviewedProducts ? html`<div class="ins-note group"><p><b>${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</b> The site guessed which coffee and bag size each one is; check them so the history counts the right coffee.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}`}
+      ${views.length ? html`<div class="w-queue-controls" role="group" aria-label="Insights views">${views.map(([id,label]) => html`<button class="btn sm soft" type="button" data-act="wh-ins-view" data-id="${id}" aria-pressed="${workspace === id}">${label}</button>`)}</div>` : ""}
+      ${workspace === "accounting" ? html`<div class="ins-results">${accountingReport(accounting, issue)}</div>` :
+      empty ? html`<div class="w-empty"><span class="ic mut">${svg("pulse")}</span><h3>No sales to show yet</h3><p>Insights fill in as customer orders arrive. Import your QuickBooks sales history to see past years and a seasonal forecast straight away.</p><button class="btn" type="button" data-act="wh-ins-import">Import QuickBooks history</button></div>` : html`
       <div class="ins-filters"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? data.customer.name : "All customers"}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}</div>
       ${workspace === "sales" ? html`<div class="segwrap ins-periods"><div class="seg" data-sc-slider="admin-insights-period" role="group" aria-label="Period">${PERIODS.map(([v, l]) => html`<button type="button" data-act="wh-ins-period" data-id="${v}" aria-pressed="${period === v}">${l}</button>`)}</div></div>` : ""}
       <div class="ins-results">${workspace === "sales" ? html`${data.customer ? customerCard(data.customer) : ""}${tiles(cut)}${movers(cut)}${overTime(cut)}${byCoffee(cut)}${data.customer ? "" : customers()}` : workspace === "forecast" ? forecast() : roast()}</div>`}</div>`;
@@ -435,15 +550,18 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
 
   return {
     view, settingsView,
-    state: () => ({ workspace, period, measure, customer }),
-    restore(saved) { if (saved) ({ workspace, period, measure, customer } = saved); },
+    state: () => ({ workspace, period, measure, customer, accountingYear, accountingAccount }),
+    restore(saved) { if (saved) ({ workspace, period, measure, customer, accountingYear = "", accountingAccount = "" } = saved); },
     openRoastPlan() { workspace = "roast"; customer = null; },
-    clear() { generation++; selection++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = "roast"; period = "13"; measure = "pence"; roastExpanded.clear(); },
+    clear() { generation++; selection++; viewRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = "roast"; period = "13"; measure = "pence"; accountingYear = accountingAccount = ""; roastExpanded.clear(); },
     async act(name, id) {
-      if (name === "wh-ins-view" && ["roast","forecast","sales"].includes(id) && workspace !== id) {
+      if (name === "wh-ins-view" && ["roast","forecast","sales","accounting"].includes(id) && workspace !== id) {
         workspace = id;
         await showSelection({ focus: `[data-act="wh-ins-view"][data-id="${id}"]` });
       }
+      if (name === "wh-ins-accounting-year" && /^\d{4}$/.test(id)) { accountingYear = id; await showSelection(); }
+      if (name === "wh-ins-accounting-pick") openAccountingPicker();
+      if (name === "wh-ins-accounting-reset") { accountingYear = accountingAccount = ""; await showSelection(); }
       if (name === "wh-ins-roast-details") {
         const row = document.querySelector(`[data-roast="${CSS.escape(id)}"]`);
         if (row) {

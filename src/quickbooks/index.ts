@@ -21,6 +21,7 @@ export async function handleQuickBooks(req:Request,env:Env,route:string,user:Use
   if(route!=='quickbooks'&&!route.startsWith('quickbooks/'))return null;
   if(user.role!=='admin')throw new ApiError(403,'permission_denied','Only admins can manage QuickBooks.');
   const action=route.slice('quickbooks'.length),url=new URL(req.url),mode=environment(url.searchParams.get('environment')||'sandbox');
+  if(action==='/history'||action.startsWith('/history/'))return (await import('./history')).handleHistory(req,env,action,user);
   if(action==='/app-settings'&&req.method==='GET'){
     const saved=await publicAppSettings(env,mode),company=await connection(env,mode),setup=await configuration(req,env,mode);
     const fallback=env.ADMIN_HOST?'https://'+env.ADMIN_HOST+QB_ROOT+'/callback':new URL(QB_ROOT+'/callback',req.url).href;

@@ -62,6 +62,7 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       <p class="hint">Last payment reconciliation: ${stamp(state.health.sync?.updated_at)}${state.health.sync?.last_error?" · "+state.health.sync.last_error:""}</p>
       <div class="wi-quick-actions"><button class="btn soft" type="button" data-sheet="qb-history">Export history</button>
       ${connection.status==="connected"?html`<button class="btn soft" type="button" data-sheet="qb-payments">${refreshIcon()}Check payment updates</button>`:""}</div>
+      <button class="btn soft" type="button" data-sheet="qb-customer-history">Live customer history ${svg("chev")}</button>
       <div class="wi-quick-actions"><button class="btn soft" type="button" data-sheet="qb-readiness">${state.live.ready?"Review Live readiness":"Set up Live"}</button>
       <button class="btn soft" type="button" data-sheet="qb-scope">View ${modeName(scope==="sandbox"?"production":"sandbox")} connection</button></div>
       <p class="hint">Automatic sends follow your invoicing settings. Payment records are managed in QuickBooks.</p></section></div></div>
@@ -72,6 +73,11 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
         if(action==="qb-app-settings")await appSettings(scope,()=>open(back,scope));
         if(action==="qb-browse")await references(scope,element.dataset.kind,()=>open(back,scope));
         if(action==="qb-history")await history(scope,()=>open(back,scope));
+        if(action==="qb-customer-history"){
+          await window.SCAdminAssets.load("qb-customer-history");
+          await window.WholesaleQuickBooksHistory({api,html,raw,svg,show,title,footer,field,busy,money,stamp,day,
+            connect:returnToHistory=>open(returnToHistory,"production")}).open(()=>open(back,scope));
+        }
         if(action==="qb-map-invoice")await invoicePicker(scope,()=>open(back,scope));
         if(action==="qb-readiness")await liveReview(()=>open(back,scope));
         if(action==="qb-scope")await open(back,scope==="sandbox"?"production":"sandbox");

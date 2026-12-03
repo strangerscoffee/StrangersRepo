@@ -480,6 +480,22 @@
   grid-template-columns: repeat(3, minmax(0, 1fr));
 }
 
+.crm-account-page .ac-ledger .ac-qb-history-metrics {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+}
+
+.ac-qb-history-documents > summary {
+  min-block-size: 44px;
+  padding-block: 11px;
+  color: var(--accent);
+  cursor: pointer;
+  font-weight: 650;
+}
+
+.ac-qb-history-documents > button {
+  margin-block-start: 10px;
+}
+
 .crm-account-page .ac-buying-metrics {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   margin-block: 10px;

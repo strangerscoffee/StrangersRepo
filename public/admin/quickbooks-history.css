@@ -1,0 +1,202 @@
+.qb-history-main {
+  align-items: start;
+}
+
+.qb-history-panel {
+  padding: clamp(12px, 2.5cqw, 20px);
+  overflow-wrap: anywhere;
+}
+
+.qb-history-period {
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+
+.qb-history-company-id {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.qb-history-dates input[type="date"] {
+  inline-size: 100%;
+  min-block-size: 44px;
+  font-size: 16px;
+}
+
+.qb-history-switch h4 {
+  margin: 0;
+}
+
+.qb-history-switch .wi-switch-label {
+  display: inline;
+  text-align: start;
+}
+
+.qb-history-progress,
+.qb-history-notice {
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: var(--sunk);
+  color: var(--fg);
+  font-variant-numeric: tabular-nums;
+}
+
+.qb-history-counts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 128px), 1fr));
+  gap: 8px;
+  margin: 0;
+}
+
+.qb-history-counts > div {
+  display: grid;
+  gap: 3px;
+  align-content: start;
+  padding: 10px;
+  border-radius: 10px;
+  background: var(--sunk);
+}
+
+.qb-history-counts dt {
+  font-size: 13px;
+  color: var(--muted);
+}
+
+.qb-history-counts dd {
+  margin: 0;
+  font-size: 19px;
+  font-variant-numeric: tabular-nums;
+  font-weight: 650;
+}
+
+.qb-history-review-grid {
+  margin-block: 4px;
+  gap: 12px 20px;
+}
+
+.qb-history-review-grid > section {
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+}
+
+.qb-history-review {
+  border-block-start: 1px solid var(--line);
+}
+
+.qb-history-review-rows {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.qb-history-review-row {
+  display: grid;
+  grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr) auto;
+  align-items: start;
+  gap: 8px 12px;
+  padding: 12px;
+}
+
+:is(.qb-history-review-row, .qb-history-match-row) + :is(.qb-history-review-row, .qb-history-match-row) {
+  border-block-start: 1px solid var(--line);
+}
+
+.qb-history-review-row > div {
+  display: grid;
+  gap: 3px;
+}
+
+.qb-history-review-row > button {
+  justify-self: start;
+  grid-column: 1/-1;
+}
+
+.qb-history-match-search {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 8px;
+}
+
+.qb-history-match-search input {
+  min-block-size: 44px;
+  font-size: 16px;
+}
+
+.qb-history-match-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(min-content, 22%);
+  align-items: start;
+  gap: 8px 12px;
+  padding: 12px;
+  overflow-wrap: anywhere;
+}
+
+.qb-history-match-row > div {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+}
+
+.qb-history-match-row dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin: 4px 0 0;
+  font-size: 13px;
+}
+
+.qb-history-match-row dt {
+  color: var(--muted);
+}
+
+.qb-history-match-row dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.qb-history-match-amount {
+  text-align: end;
+  font-variant-numeric: tabular-nums;
+}
+
+.qb-history-picker .qb-reference-row .tx {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.qb-history-picker .group > p {
+  padding: 10px 12px;
+}
+
+.qb-history-sheet .btn,
+.qb-history-picker .btn {
+  min-block-size: 44px;
+  white-space: normal;
+}
+
+@container invoice-sheet (max-width: 600px) {
+  .qb-history-main, .qb-history-review-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .qb-history-review-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .qb-history-review-row > p {
+    grid-column: 1/-1;
+    grid-row: 2;
+  }
+}
+
+@container invoice-sheet (max-width: 360px) {
+  .qb-history-dates {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  .qb-history-sheet .wi-close {
+    min-inline-size: 44px;
+  }
+}

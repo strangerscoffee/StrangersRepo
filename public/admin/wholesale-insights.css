@@ -170,3 +170,75 @@
   #insRoastTable tfoot td:nth-child(n+2):nth-child(-n+4) { display:none; }
   #insRoastTable .ins-stock { max-width:84px; }
 }
+.ins-accounting-year {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.ins-accounting-year .btn {
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.ins-accounting-totals {
+  margin: 0;
+}
+
+#insAccountingAccounts .tx span {
+  overflow-wrap: anywhere;
+}
+
+.ins-accounting-months {
+  table-layout: fixed;
+}
+
+.ins-accounting-months th:first-child {
+  width: 19%;
+  min-width: 0;
+}
+
+.ins-accounting-months .num {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.ins-accounting-value {
+  display: grid;
+  gap: 4px;
+}
+
+.ins-accounting-bar {
+  position: relative;
+  display: block;
+  height: 5px;
+  background: var(--sunk);
+  border-radius: 99px;
+}
+
+.ins-accounting-bar::after {
+  position: absolute;
+  inset: 0 50% 0 auto;
+  width: 1px;
+  background: var(--muted);
+  content: "";
+}
+
+.ins-accounting-bar span {
+  position: absolute;
+  inset: 0 auto 0 50%;
+  border-radius: 99px;
+  background: var(--accent);
+}
+
+.ins-accounting-bar span.negative {
+  inset: 0 50% 0 auto;
+  background: var(--bad);
+}
+
+@media (max-width: 550px) {
+  .ins-accounting-products th:first-child {
+    min-width: 100px;
+  }
+}

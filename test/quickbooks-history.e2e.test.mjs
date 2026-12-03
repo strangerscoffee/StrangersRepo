@@ -1,0 +1,204 @@
+import assert from "node:assert/strict";
+import { cp, mkdtemp, rm } from "node:fs/promises";
+import { createRequire } from "node:module";
+import { test } from "node:test";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import { ROOT } from "./harness.mjs";
+import { admin, openLocalBrowser, startEditorFixture } from "./editor-integration-fixture.mjs";
+
+const { chromium } = createRequire(import.meta.url)("playwright");
+const root = "/api/admin/wholesale/quickbooks";
+const historyPath = root + "/history";
+const id = "09042c14-1de7-48d1-8808-97098bcf56cc";
+const now = Date.UTC(2026, 11, 1, 9);
+const withheld = Array.from({ length: 33 }, (_, index) => ({
+  kind: "Invoice", number: `REVIEW-${index + 1}`, day: "2025-01-25", remoteCustomer: `${197 + index}`,
+  reason: "No confirmed Live customer link for this business", disposition: "unmatched",
+}));
+
+async function fixture(context) {
+  const requests = [];
+  const state = { company: "Strangers Coffee Live", connected: true, connectionVersion: 5, mappingVersion: 2, linkVersion: 3,
+    active: null, version: 8, insights: false, customers: false, draft: null };
+  let interrupted = false;
+  const respond = (route, response, status = 200) => route.fulfill({ status, json: response });
+  await context.route(`**${historyPath}**`, async route => {
+    const request = route.request(), url = new URL(request.url());
+    const path = url.pathname.slice(historyPath.length), method = request.method();
+    const payload = request.postDataJSON();
+    requests.push({ method, path, scope: url.searchParams.get("environment"), payload });
+    if (url.searchParams.get("environment") !== "production") return respond(route, { message: "Live required" }, 400);
+    if (path === "/start") {
+      state.draft = { id: "preview", ...payload, createdAt: now, state: "reading", checked: 0, stage: "Invoices" };
+    } else if (path === "/next" && !interrupted) {
+      interrupted = true;
+      state.draft.checked = 12;
+      return respond(route, { message: "QuickBooks paused the read." }, 503);
+    } else if (path === "/next") {
+      state.draft = { ...state.draft, state: "ready", stage: "Reviewed", checked: 39,
+        counts: { matched: 3, unmatched: 33, conflict: 1, duplicate: 1, unsupported: 1 },
+        matchedAccounts: 2, unmatchedAccounts: 33, firstDay: "2025-01-08", lastDay: "2025-12-15",
+        netPence: 8000, headerPence: 12000, linePence: 12000, unreconciled: 1, review: withheld.slice(0, 30), reviewTotal: 33 };
+    } else if (path === "/review") {
+      assert.equal(url.searchParams.get("id"), state.draft.id);
+      assert.equal(url.searchParams.get("offset"), "30");
+      return respond(route, { review: withheld.slice(30), reviewTotal: 33, nextOffset: null });
+    } else if (path === "/matches") {
+      assert.equal(method, "GET");
+      const run = state.draft || state.active;
+      assert.equal(url.searchParams.get("id"), run.id);
+      const query = url.searchParams.get("q") || "";
+      const offset = Number(url.searchParams.get("offset"));
+      const rows = Array.from({ length: 31 }, (_, index) => ({ kind: "SalesReceipt", number: `MATCH-${index + 1}`, day: "2025-02-05",
+        remoteCustomer: "794", localId: id, business: "Market Hall Coffee and Kitchen", netPence: 3250 }));
+      const matches = rows.filter(row => !query || [row.remoteCustomer, row.localId, row.business, row.number].some(value => value === query));
+      return respond(route, { matches: matches.slice(offset, offset + 30), total: matches.length, nextOffset: offset + 30 < matches.length ? offset + 30 : null });
+    } else if (path === "/customer-link") {
+      assert.equal(method, "PUT");
+      assert.deepEqual(payload, { localId: id, quickbooksId: "197", ifVersion: 2, connectionVersion: 5, linkVersion: 3, confirmed: true });
+      state.linkVersion++;
+      state.draft = { ...state.draft, id: "recalculated", counts: { ...state.draft.counts, matched: 4, unmatched: 32 }, matchedAccounts: 3,
+        netPence: 10000, review: withheld.slice(1, 31), reviewTotal: 32 };
+    } else if (path === "/publish") {
+      assert.deepEqual(payload, { id: "recalculated" });
+      state.active = { ...state.draft, publishedAt: now };
+      state.draft = null;
+      state.insights = false;
+      state.customers = false;
+      state.version++;
+    } else if (path === "/visibility") {
+      assert.equal(payload.id, state.active.id);
+      if (payload.version !== state.version) return respond(route, { message: "Visibility has changed" }, 409);
+      state.insights = payload.insights;
+      state.customers = payload.customers;
+      state.version++;
+    }
+    return respond(route, state);
+  });
+  await context.route("**/api/admin/wholesale/customers?*", route => respond(route, {
+    customers: [{ id, business: "Market Hall Coffee and Kitchen" }], nextCursor: null,
+  }));
+  return { state, requests };
+}
+
+async function fit(page) {
+  const fits = await page.locator("#sheet").evaluate(node => [node, node.querySelector(".wi-body")].every(el => el.scrollWidth <= el.clientWidth + 1)
+    && document.documentElement.scrollWidth <= innerWidth + 1);
+  assert.ok(fits, "history dialog and viewport fit without horizontal overflow");
+}
+
+test("Live history preview stays recoverable and publishing never enables either surface", { timeout: 90000 }, async () => {
+  const source = join(ROOT, "public"), assetsDirectory = await mkdtemp(join(tmpdir(), "qb-history-ui-"));
+  let server, browser;
+  try {
+    // Exercise the current source even if a previous release was built in this checkout.
+    await cp(source, assetsDirectory, { recursive: true, filter: path => path !== join(source, "_releases") && path !== join(source, "._releases-build") });
+    server = await startEditorFixture({ assetsDirectory });
+    browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
+    for (const [width, colorScheme] of [[320, "dark"], [1440, "light"]]) {
+      const context = await openLocalBrowser(server, browser, { width, height: 900 }, true, { hasTouch: width === 320 });
+      try {
+        const { state, requests } = await fixture(context);
+        const page = await context.newPage(), errors = [];
+        page.on("pageerror", error => errors.push(error.message));
+        await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+        await page.goto(admin + "/#settings/quickbooks");
+        await page.getByRole("button", { name: "Manage QuickBooks" }).click();
+        await page.locator("#qbConnectionForm").waitFor();
+        assert.match(await page.locator("#qbConnectionForm .wi-head").innerText(), /Sandbox active for new exports/);
+        assert.equal(await page.evaluate(() => typeof window.WholesaleQuickBooksHistory), "undefined");
+        await page.getByRole("button", { name: "Live customer history" }).click();
+        const dialog = page.getByRole("dialog", { name: "QuickBooks customer history", exact: true });
+        await dialog.waitFor();
+        assert.match(await dialog.locator(".wi-head").innerText(), /Live · Strangers Coffee Live/);
+        assert.ok(await page.evaluate(() => [...document.styleSheets].some(sheet => sheet.href && new URL(sheet.href).pathname.endsWith("/admin/quickbooks-history.css"))));
+        const insights = dialog.getByRole("switch", { name: "Include in wholesale Insights" });
+        const customers = dialog.getByRole("switch", { name: "Show in wholesale customer accounts" });
+        assert.equal(await insights.isDisabled(), true);
+        assert.equal(await customers.getAttribute("aria-checked"), "false");
+        await fit(page);
+
+        await dialog.getByLabel("Start date").fill("2025-01-01");
+        await dialog.getByLabel("End date").fill("2025-12-31");
+        await dialog.getByRole("button", { name: "Start preview" }).click();
+        await dialog.getByText("QuickBooks paused the read.", { exact: false }).waitFor();
+        await page.keyboard.press("Escape");
+        await page.getByRole("button", { name: "Live customer history" }).click();
+        await dialog.getByText("Invoices · 12 records checked").waitFor();
+        await dialog.getByRole("button", { name: "Continue reading" }).click();
+        await dialog.getByRole("heading", { name: "Preview reconciliation" }).waitFor();
+        assert.match(await dialog.locator(".qb-history-review-grid").innerText(), /Eligible matched net sales\s+£80\.00/);
+        const previewMatches = dialog.getByRole("region", { name: "Preview reconciliation" }).getByRole("button", { name: "Check matched transactions" });
+        await previewMatches.click();
+        const matches = page.getByRole("dialog", { name: "Matched transactions" });
+        const firstMatch = matches.locator(".qb-history-match-row").first();
+        assert.match(await firstMatch.innerText(), /Sales receipt · MATCH-1 · 5 Feb 2025/);
+        assert.match(await firstMatch.innerText(), /QuickBooks customer ID\s+794/);
+        assert.match(await firstMatch.innerText(), /Strangers ID\s+09042c14-1de7-48d1-8808-97098bcf56cc/);
+        assert.match(await firstMatch.innerText(), /£32\.50/);
+        await fit(page);
+        await matches.getByRole("button", { name: "Next page" }).click();
+        await matches.getByText(/MATCH-31/).waitFor();
+        await matches.getByLabel("Search matches").fill("MATCH-4");
+        await matches.getByRole("button", { name: "Search", exact: true }).click();
+        await matches.getByText("1–1 of 1 matched transactions", { exact: true }).waitFor();
+        await matches.getByText(/MATCH-4/).waitFor();
+        await matches.getByRole("button", { name: "Back to history" }).click();
+        assert.equal(await previewMatches.evaluate(button => button === document.activeElement), true);
+        await dialog.getByText("33 records withheld", { exact: true }).click();
+        await dialog.getByRole("button", { name: "Load more withheld records" }).click();
+        await dialog.getByText("Invoice REVIEW-33", { exact: true }).waitFor();
+        await fit(page);
+
+        const first = dialog.locator(".qb-history-review-row").first();
+        await first.getByText(/Customer #197/).waitFor();
+        await first.getByRole("button", { name: "Review customer link" }).click();
+        await page.getByRole("button", { name: "Choose a wholesale business" }).click();
+        await page.getByLabel("Search by business or contact").fill("Market Hall");
+        await page.getByRole("button", { name: "Search", exact: true }).click();
+        await page.getByRole("button", { name: /Market Hall Coffee and Kitchen/ }).click();
+        await page.getByText("QuickBooks customer #197", { exact: true }).waitFor();
+        await page.getByLabel("I confirm these records belong to the same business.").check();
+        await page.getByRole("button", { name: "Save confirmed link" }).click();
+        await dialog.getByText("Customer link confirmed. Review the updated preview.").waitFor();
+        await dialog.getByRole("button", { name: "Review and publish" }).click();
+        await page.getByLabel("I’ve reviewed the dates, customer links and records withheld.").check();
+        await page.getByRole("button", { name: "Publish snapshot" }).click();
+        await dialog.getByText("Snapshot published", { exact: true }).waitFor();
+        assert.equal(await customers.getAttribute("aria-checked"), "false");
+        assert.equal(await insights.getAttribute("aria-checked"), "false");
+        const publishedMatches = dialog.getByRole("region", { name: "Visibility" }).getByRole("button", { name: "Check matched transactions" });
+        await publishedMatches.click();
+        await matches.getByText(/Sales receipt · MATCH-1 ·/).first().waitFor();
+        await page.keyboard.press("Escape");
+        assert.equal(await publishedMatches.evaluate(button => button === document.activeElement), true);
+
+        await insights.focus();
+        await page.keyboard.press("Space");
+        await dialog.getByText("History visibility updated.").waitFor();
+        assert.equal(await insights.getAttribute("aria-checked"), "true");
+        assert.equal(await customers.getAttribute("aria-checked"), "false");
+        assert.equal(state.customers, false);
+        state.version++;
+        await customers.click();
+        await dialog.getByText("History changed in another window.", { exact: false }).waitFor();
+        assert.equal(await customers.getAttribute("aria-checked"), "false");
+        await customers.click();
+        await dialog.getByText("History visibility updated.").waitFor();
+        assert.equal(await customers.getAttribute("aria-checked"), "true");
+        assert.equal(await insights.getAttribute("aria-checked"), "true");
+        await fit(page);
+        assert.ok(requests.every(row => row.scope === "production"));
+        assert.equal(requests.filter(row => row.path === "/publish").length, 1);
+        assert.deepEqual(errors, []);
+      } finally {
+        await context.close();
+      }
+    }
+  } finally {
+    await browser?.close();
+    await server?.stop();
+    await rm(assetsDirectory, { recursive: true, force: true });
+  }
+});

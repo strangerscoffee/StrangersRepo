@@ -1,5 +1,38 @@
 // Loopback simulator. It exercises transport and state handling; it does not prove real Intuit VAT behaviour.
 import {createServer} from 'node:http';
+
+function historyQuery(query, rowsByType) {
+  const entity = /\bFROM (Invoice|SalesReceipt|CreditMemo|RefundReceipt)\b/i.exec(query)?.[1];
+  if (!entity) return null;
+  const name = Object.keys(rowsByType).find(type => type.toLowerCase() === entity.toLowerCase()) || entity;
+  let rows = [...(rowsByType[name] || [])];
+  for (const [, field, op, expected] of query.matchAll(/(TxnDate|MetaData\.(?:LastUpdatedTime|CreateTime))\s*(<=|>=|<|>|=)\s*'([^']+)'/gi)) {
+    const property = field.toLowerCase() === 'txndate' ? 'TxnDate' : field.toLowerCase().endsWith('createtime') ? 'CreateTime' : 'LastUpdatedTime';
+    rows = rows.filter(row => {
+      const value = property === 'TxnDate' ? row.TxnDate : row.MetaData?.[property];
+      if (!value) return false;
+      const comparison = Date.parse(value) - Date.parse(expected);
+      return op === '<=' ? comparison <= 0 : op === '>=' ? comparison >= 0 : op === '<' ? comparison < 0 : op === '>' ? comparison > 0 : comparison === 0;
+    });
+  }
+  if (/\bCOUNT\s*\(\s*\*\s*\)/i.test(query)) return { totalCount: rows.length };
+  const order = /\bORDERBY (.+?)(?= STARTPOSITION| MAXRESULTS|$)/i.exec(query)?.[1];
+  if (order) {
+    const columns = order.split(',').map(column => column.trim().split(/\s+/, 2));
+    const property = (row, key) => key.split('.').reduce((value, member) => value?.[member], row) || '';
+    rows.sort((a, b) => {
+      for (const [key, direction] of columns) {
+        const difference = property(a, key).localeCompare(property(b, key));
+        if (difference) return direction?.toUpperCase() === 'DESC' ? -difference : difference;
+      }
+      return 0;
+    });
+  }
+  const position = Number(/\bSTARTPOSITION (\d+)/i.exec(query)?.[1] || 1);
+  const size = Number(/\bMAXRESULTS (\d+)/i.exec(query)?.[1] || 100);
+  return { [name]: rows.slice(position - 1, position - 1 + size), startPosition: position, maxResults: Math.min(size, Math.max(0, rows.length - position + 1)) };
+}
+
 export async function startQuickBooksProvider(){
   const state={calls:[],country:'GB',currency:'GBP',expires:3600,refreshes:0,sequence:0,refreshGate:null,readGate:null,fail:null,code:'test-code',customNumbers:true,serviceDates:true,invoices:{sandbox:new Map(),production:new Map()},payments:{sandbox:new Map(),production:new Map()},requests:{sandbox:new Map(),production:new Map()},dropCreateResponse:false,createTransform:null,rateLimitNext:false};
   const tokenEnvironment=new Map(),revoked=new Set();
@@ -20,7 +53,7 @@ export async function startQuickBooksProvider(){
       reply(state.resendStatus||200,{id:'test-mail-'+state.calls.length});return;
     }
     if(state.fail&&url.pathname.includes(state.fail.path)){if(state.fail.location)res.setHeader('location',state.fail.location);if(state.fail.retryAfter)res.setHeader('retry-after',state.fail.retryAfter);if(state.fail.tid)res.setHeader('intuit_tid',state.fail.tid);reply(state.fail.status,state.fail.faultCode?{Fault:{Error:[{code:state.fail.faultCode,Message:'FAKE-PROVIDER-SECRET-DO-NOT-EXPOSE'}]}}:{secret:'FAKE-PROVIDER-SECRET-DO-NOT-EXPOSE'});return;}
-    if(url.pathname==='/authorize'){const target=new URL(url.searchParams.get('redirect_uri'));target.searchParams.set('state',url.searchParams.get('state'));target.searchParams.set('code',state.code);target.searchParams.set('realmId','1234567890');res.writeHead(302,{location:target.href});res.end();return;}
+    if(url.pathname==='/authorize'){const target=new URL(url.searchParams.get('redirect_uri'));target.searchParams.set('state',url.searchParams.get('state'));target.searchParams.set('code',state.code);target.searchParams.set('realmId',state.realmId||'1234567890');res.writeHead(302,{location:target.href});res.end();return;}
     if(url.pathname==='/token'){
       const client=Buffer.from((req.headers.authorization||'').slice(6),'base64').toString(),environment=client.startsWith('test-production-client:')?'production':'sandbox';
       const form=new URLSearchParams(body);if(form.get('grant_type')==='refresh_token'){state.refreshes++;if(tokenEnvironment.get(form.get('refresh_token'))!==environment){reply(400,{error:'invalid_grant'});return;}if(state.refreshGate)await state.refreshGate;}
@@ -32,12 +65,16 @@ export async function startQuickBooksProvider(){
     if(!/^fake-access-\d+$/.test(access)||tokenEnvironment.get(access)!==environment||revoked.has(access)){reply(401,{});return;}
     if(state.readGate&&url.pathname.includes(state.readGate.path)&&state.readGate.skip>0)state.readGate.skip--;
     else if(state.readGate&&url.pathname.includes(state.readGate.path)){const gate=state.readGate;if(gate.once)state.readGate=null;await gate.wait;if(gate.response){reply(200,gate.response);return;}}
-    if(url.pathname.endsWith('/companyinfo/1234567890')){reply(200,{CompanyInfo:{Id:'1234567890',CompanyName:'Example UK '+environment,LegalName:environment==='sandbox'?'Example UK Sandbox Ltd':'Example UK Live Ltd',Country:state.country}});return;}
+    const realmId=state.realmId||'1234567890';
+    if(url.pathname.endsWith('/companyinfo/'+realmId)){reply(200,{CompanyInfo:{Id:realmId,CompanyName:'Example UK '+environment,LegalName:state.companyName||(environment==='sandbox'?'Example UK Sandbox Ltd':'Example UK Live Ltd'),Country:state.country}});return;}
     if(url.pathname.endsWith('/preferences')){reply(200,{Preferences:{CurrencyPrefs:{HomeCurrency:{value:state.currency}},SalesFormsPrefs:{CustomTxnNumbers:state.customNumbers,AllowServiceDate:state.serviceDates}}});return;}
     if(url.pathname.endsWith('/cdc')){reply(200,{CDCResponse:[{QueryResponse:[{Invoice:[...state.invoices[environment].values()]}]}],time:new Date().toISOString()});return;}
     const payment=/\/payment\/(\d+)$/.exec(url.pathname);if(payment){const row=state.payments[environment].get(payment[1]);reply(row?200:404,row?{Payment:row}:{});return;}
     if(url.pathname.endsWith('/query')){
-      const query=url.searchParams.get('query'),name=/FROM (Customer|Item|TaxCode|Term|Invoice|SalesReceipt|CreditMemo)\b/.exec(query)?.[1],position=Number(/STARTPOSITION (\d+)/.exec(query)?.[1]||1),document=/DocNumber\s*=\s*'([^']*)'/.exec(query)?.[1];
+      const query=url.searchParams.get('query')||'';
+      const imported=state.historyTransactions?.[environment]&&historyQuery(query,state.historyTransactions[environment]);
+      if(imported){reply(200,{QueryResponse:imported});return;}
+      const name=/FROM (Customer|Item|TaxCode|Term|Invoice|SalesReceipt|CreditMemo)\b/.exec(query)?.[1],position=Number(/STARTPOSITION (\d+)/.exec(query)?.[1]||1),document=/DocNumber\s*=\s*'([^']*)'/.exec(query)?.[1];
       const named=/WHERE (DisplayName|Name) = '((?:[^'\\]|\\.)*)'/.exec(query),wanted=named?named[2].replace(/\\(.)/g,'$1').toLowerCase():null;
       let rows=name==='Customer'?customers:name==='Item'?items:name==='TaxCode'?taxes:name==='Term'?terms:name==='SalesReceipt'||name==='CreditMemo'?(state.otherForms?.[environment]?.[name]||[]):[...state.invoices[environment].values()].filter(invoice=>!document||invoice.DocNumber===document);
       if(named)rows=rows.filter(row=>String(row[named[1]]||'').toLowerCase()===wanted);
