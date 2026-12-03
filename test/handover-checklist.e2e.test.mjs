@@ -69,7 +69,8 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
     assert.equal(await list.locator(".hand-item.done").count(), 3);
     // Read in one go in the page: the list can be redrawn between finding an element and reading it.
     await page.waitForFunction(() => {
-      const done = [...document.querySelectorAll("#handCard .hand-item.done span")];
+      const card = [...document.querySelectorAll("#handCard .hand-check")].find((c) => c.textContent.includes("Stock run needed"));
+      const done = card ? [...card.querySelectorAll(".hand-item.done span")] : [];
       return done.length === 3 && done.every((e) => getComputedStyle(e).textDecorationLine === "line-through");
     });
     // Staff can't clear it yet.
