@@ -105,11 +105,12 @@ test('signed history changes and daily catch-up protect customer ownership acros
     await f.request('/api/admin/crm/features/' + feature, { method: 'PUT', body: { enabled: true } });
   }
   await f.request('/api/admin/crm/sync', { body: {} });
-  async function ledger(business) {
+  async function accountHistory(business) {
     const path = '/api/admin/crm/customers/' + encodeURIComponent('wholesale:' + local[business]) + '/account/ledger/history';
     const { data } = await f.request(path);
-    return (data.history?.documents || []).map(row => row.number).sort();
+    return data.history;
   }
+  const ledger = async business => ((await accountHistory(business))?.documents || []).map(row => row.number).sort();
 
   const authorization = new URL((await f.live('/connect', { body: {} })).data.authorizeUrl);
   assert.equal(authorization.origin, provider.origin);
@@ -229,6 +230,32 @@ test('signed history changes and daily catch-up protect customer ownership acros
   assert.deepEqual(await ledger('Acorn Mill'), ['C-71']);
   assert.deepEqual(await ledger('Juniper Coffee'), ['I-71', 'R-71']);
   assert.deepEqual([verified.customers, verified.insights], [true, false]);
+
+  // QuickBooks erases a payment's invoice links on void. Both the payment and its reversal
+  // must reread the same invoice and affect the recorded balance exactly once.
+  let latest = verified;
+  for (const [action, balance, linked] of [['created', 11, true], ['voided', 29, false]]) {
+    const at = new Date().toISOString();
+    provider.state.payments.production.set('95', { Id: '95', TxnDate: saleDay, TotalAmt: linked ? 18 : 0,
+      CustomerRef: { value: '6' }, MetaData: { LastUpdatedTime: at },
+      Line: linked ? [{ Amount: 18, LinkedTxn: [{ TxnId: '71', TxnType: 'Invoice' }] }] : [],
+    });
+    Object.assign(current.Invoice[0], { Balance: balance, MetaData: { ...current.Invoice[0].MetaData, LastUpdatedTime: at } });
+    const begin = provider.state.calls.length;
+    assert.equal(await f.webhook([{ ...event, id: 'payment-95-' + action, intuitentityid: '95', time: at, type: 'qbo.payment.' + action + '.v1' }]), 200);
+    const paths = ['/payment/95', '/invoice/71'];
+    for (let i = 0; i < 20 && paths.some(path => !provider.state.calls.slice(begin).some(c => c.path.endsWith(path))); i++) {
+      await f.tick(15);
+      await delay(60);
+    }
+    assert.ok(paths.every(path => provider.state.calls.slice(begin).some(c => c.path.endsWith(path))), 'the ' + action + ' payment reread its linked invoice');
+    await server.sqlAsync('UPDATE qb_history_automation SET next_at=0');
+    latest = await f.publishedAfter(latest.active.id);
+    await f.comparePublished(latest.active);
+    const { summary } = await accountHistory('Juniper Coffee');
+    assert.deepEqual([summary.salesCount, summary.salesNet, summary.recordedBalance], [2, 4400, balance * 100]);
+    assert.deepEqual(await ledger('Acorn Mill'), ['C-71']);
+  }
   assert.ok(provider.state.calls.every(call => call.method === 'GET' || (call.method === 'POST' && call.path === '/token')), 'the history flow issued only reads to accounting');
   const gate = Promise.withResolvers();
   const lateAt = new Date().toISOString();
