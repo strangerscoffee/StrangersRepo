@@ -212,6 +212,10 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
         THEN 'document-owner'
       WHEN d.kind='Invoice' AND (e.id IS NOT NULL OR x.remote_id IS NOT NULL) THEN 'represented'
       WHEN history_alias.enabled=0 THEN 'withdrawn-alias'
+      WHEN r.state='published' AND history_alias.source IN ('invoice','merge') AND history_alias.verified_at>=r.created_at
+        AND NOT EXISTS(SELECT 1 FROM qb_history_links l WHERE l.realm=r.realm AND l.generation=r.generation
+          AND l.remote_id=d.customer_ref AND l.local_id=history_alias.local_id)
+        THEN 'new-alias'
       WHEN d.issue='Strangers invoice reference needs review' THEN 'site-marker'
       WHEN COALESCE(d.issue,'')<>'' OR d.kind NOT IN ('Invoice','SalesReceipt','CreditMemo','RefundReceipt')
         OR typeof(d.day)<>'text' OR d.day NOT BETWEEN r.from_day AND r.to_day OR date(d.day,'+0 days') IS NOT d.day
@@ -291,6 +295,7 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
       WHEN 'ambiguous' THEN 'This QuickBooks customer is linked to more than one wholesale business.'
       WHEN 'merged-customer' THEN 'QuickBooks moved this record in a customer merge. Ownership across the original and surviving businesses has not been verified.'
       WHEN 'source-changed' THEN 'QuickBooks changed this record. It is being checked against the current source.'
+      WHEN 'new-alias' THEN 'The next complete history check will verify this newly linked billing ID.'
       WHEN 'withdrawn-alias' THEN 'An admin withdrew this historical customer ID.'
       WHEN 'outbound-conflict' THEN 'The history link conflicts with the saved outbound customer.'
       WHEN 'same-invoice' THEN 'The website invoice has the same business, reference, date, net and gross amounts.'

@@ -465,4 +465,9 @@ test('legacy, verified and withdrawn historic billing IDs retain branch and docu
   }
   db.exec("UPDATE qb_history_delta_merges SET state='confirmed'");
   assert.equal(byId()[9504].owner,'south','a fully confirmed identity can use the reviewed owner');
+  db.exec("UPDATE qb_history_aliases SET source='invoice',verified_at=2 WHERE remote_id='504'");
+  assert.match(byId()[9504].reason,/next complete history check/,'a freshly inferred ID cannot restore access on an old capture');
+  db.exec("UPDATE qb_history_runs SET created_at=3");
+  assert.equal(byId()[9504].owner,'south','a later verified capture may approve the historical owner');
+
 });

@@ -176,10 +176,10 @@ async function visibility(env:Env,body:Record<string,unknown>,id:string) {
   if(!saved.meta.changes)throw changedHistory();
 }
 
-async function confirmLink(req:Request,env:Env,body:Record<string,any>) {
+async function confirmLink(req:Request,env:Env,body:Record<string,any>,adminId:string) {
   const previous=await env.DB.prepare(`SELECT r.* FROM qb_history_runs r WHERE ${draftState} AND ${HISTORY_SCOPE_VALID}`).first<HistoryRun>();
   if(!previous||previous.link_version!==body.linkVersion||previous.mapping_version!==body.ifVersion||previous.connection_version!==body.connectionVersion) {
-    await confirmHistoryCustomerLink(req,env,body);
+    await confirmHistoryCustomerLink(req,env,body,adminId);
     return;
   }
   const nextId=crypto.randomUUID();
@@ -192,7 +192,7 @@ async function confirmLink(req:Request,env:Env,body:Record<string,any>) {
       AND COALESCE((SELECT m.version FROM quickbooks_environment_mappings m WHERE m.environment='production' AND m.realm_id=r.realm),0)=?6
       AND EXISTS(SELECT 1 FROM qb_history_link_versions v WHERE v.realm=r.realm AND v.generation=r.generation AND v.version=?3)`)
     .bind(previous.id,nextId,previous.link_version+1,previous.link_version,previous.connection_version,previous.mapping_version);
-  await confirmHistoryCustomerLink(req,env,body,previous.state==='ready'?[rotate,...finishStatements(env,nextId)]:[rotate]);
+  await confirmHistoryCustomerLink(req,env,body,adminId,previous.state==='ready'?[rotate,...finishStatements(env,nextId)]:[rotate]);
 }
 
 export async function handleHistory(req:Request,env:Env,action:string,user:User,ctx?:ExecutionContext) {
@@ -221,7 +221,7 @@ export async function handleHistory(req:Request,env:Env,action:string,user:User,
   }
   if(action==='/history/customer-link'&&req.method==='PUT') {
     const body=object(await readJson(req,4096));
-    await confirmLink(req,env,body);
+    await confirmLink(req,env,body,user.id);
     await audit(env,'quickbooks_history_link',user.name,`Confirmed wholesale business ${body.localId} for Live QuickBooks customer ${body.quickbooksId} in financial history.`);
   }else if(req.method==='POST'){
     const body=object(await readJson(req,4096));

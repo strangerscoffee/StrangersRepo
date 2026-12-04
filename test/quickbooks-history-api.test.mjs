@@ -662,14 +662,20 @@ test('Admin can verify and withdraw additional active or archived history IDs wi
   assert.deepEqual(JSON.parse(f.server.sql("SELECT data FROM quickbooks_environment_mappings WHERE environment='production'")[0].data),mapping);
   const gate=Promise.withResolvers(),logCount=()=>f.server.sql("SELECT COUNT(*) AS n FROM audit_log WHERE kind='quickbooks_history_alias'")[0].n;
   const recorded=logCount();
-  f.provider.state.readGate={path:'/customer/28',once:true,wait:gate.promise};
+  f.provider.state.readGate={path:'/customer/',wait:gate.promise};
+  const from=f.provider.state.calls.length;
   const pending=f.call('PUT',f.url('/aliases'),body(final,'28'));
+  const {realmId:unused,...legacy}=body(final,'21',second);
+  const earlierClient=f.call('PUT',f.url('/customer-link'),legacy);
+  const inFlight=()=>['21','28'].every(id=>f.provider.state.calls.slice(from).some(call=>call.path.endsWith('/customer/'+id)));
   try {
-    for(let i=0;i<500&&!f.provider.state.calls.some(call=>call.path.endsWith('/customer/28'));i++)await delay(10);
-    assert.ok(f.provider.state.calls.some(call=>call.path.endsWith('/customer/28')),'an Admin lookup is in flight');
+    for(let i=0;i<500&&!inFlight();i++)await delay(10);
+    assert.ok(inFlight(),'both Admin lookups are in flight');
     f.server.sql("UPDATE users SET active=0 WHERE username='owner'");
-  }finally{gate.resolve();}
+  }finally{gate.resolve();f.provider.state.readGate=null;}
   assert.ok([403,409].includes((await pending).status));
+  assert.ok([403,409].includes((await earlierClient).status));
+  assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_links")[0].n,0);
   assert.equal(logCount(),recorded,'a rejected write creates no success audit');
   assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_aliases WHERE remote_id='28'")[0].n,0);
   assert.equal(f.server.sql('SELECT version FROM qb_history_link_versions')[0].version,final.linkVersion);

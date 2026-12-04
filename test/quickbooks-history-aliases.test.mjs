@@ -4,9 +4,9 @@ import {build} from 'esbuild';
 import {startEditorFixture} from './editor-integration-fixture.mjs';
 import {accountA,accountB,seedAccountingInsights} from './quickbooks-history-insights-fixture.mjs';
 
-const bundle=await build({entryPoints:[new URL('../src/quickbooks/historyAliases.ts',import.meta.url).pathname],
-  bundle:true,write:false,format:'esm',platform:'browser'});
-const {discoverInvoiceAliases,historyAliasCount,rememberVerifiedCustomerMerge}=await import('data:text/javascript;base64,'+
+const bundle=await build({stdin:{contents:"export * from './src/quickbooks/historyAliases'; export {latestHistoryReportMonth} from './src/quickbooks/historyReportPeriod';",
+  resolveDir:new URL('..',import.meta.url).pathname,loader:'ts'},bundle:true,write:false,format:'esm',platform:'browser'});
+const {discoverInvoiceAliases,historyAliasCount,rememberVerifiedCustomerMerge,latestHistoryReportMonth}=await import('data:text/javascript;base64,'+
   Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 const realm='701',generation='verified-live-generation',runId='insights-history-run';
 const company={realm_id:realm,generation,version:3};
@@ -18,7 +18,7 @@ async function setup(t){
   await seedAccountingInsights(db);
   const now=Date.now(),cutoff=now-300_000;
   const through=new Date(cutoff).toISOString().slice(0,10);
-  const priorMonth=new Date(Date.UTC(Number(through.slice(0,4)),Number(through.slice(5,7))-1,0)).toISOString().slice(0,7);
+  const priorMonth=latestHistoryReportMonth({from_day:'2023-03-15',to_day:through,created_at:cutoff},now).from.slice(0,7);
   const write=(sql,...args)=>db.prepare(sql).bind(...args).run();
   const first=(sql,...args)=>db.prepare(sql).bind(...args).first();
   await db.batch([
@@ -121,4 +121,32 @@ test('a signed merge needs exact transferred documents, current approval and unc
   assert.equal((await f.first('SELECT version FROM qb_history_link_versions')).version,1);
   await f.write("UPDATE qb_history_aliases SET enabled=0 WHERE remote_id='81'");
   assert.equal(await apply({linkVersion:1,runRevision:1}),false,'a withdrawal blocks even a valid replayed merge');
+});
+
+test('a bounded discovery pass resumes after revalidation and remembers a spent or empty capture',async t=>{
+  const f=await setup(t);
+  const docs=[];
+  for(let i=0;i<31;i++){
+    const customer=String(1000+i),invoice='1'+customer,number='OLD-'+invoice;
+    docs.push(
+      f.db.prepare(`INSERT INTO qb_history_identities(run_id,remote_id,display_name,company_name,qualified_name,email,child,eligible)
+        VALUES(?,?,'Former city address','','','',0,1)`).bind(runId,customer),
+      f.db.prepare(`INSERT INTO qb_history_docs(run_id,kind,remote_id,day,customer_ref,doc_number,net,gross,balance,issue,lines)
+        VALUES(?,'Invoice',?,?,?,?,1000,1200,0,'','[]')`).bind(runId,invoice,amountDay,customer,number),
+      f.db.prepare(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,remote_customer_id,
+        doc_number,txn_date,total_pence,order_total_pence,actor,created_at) VALUES(?,?,'production',?,?,?,?,?,1200,1200,'fixture',0)`)
+        .bind('manual-'+invoice,accountA,realm,invoice,customer,number,amountDay));
+  }
+  await f.db.batch(docs);
+  assert.equal(await discoverInvoiceAliases(f.env,runId),30);
+  assert.equal(await f.first('SELECT 1 FROM qb_history_alias_checks'),null,'more evidence can still arrive in the next bounded pass');
+  assert.equal(await discoverInvoiceAliases(f.env,runId),0,'the accounting control must validate the new link version first');
+  await f.write('UPDATE qb_history_report_months SET link_version=1');
+  assert.equal(await discoverInvoiceAliases(f.env,runId),1);
+  assert.equal((await f.links()).length,31);
+  assert.equal((await f.first('SELECT run_id FROM qb_history_alias_checks')).run_id,runId);
+  await f.write('DELETE FROM qb_history_alias_checks');
+  await f.write('UPDATE qb_history_report_months SET link_version=2');
+  assert.equal(await discoverInvoiceAliases(f.env,runId),0,'a capture with no remaining eligible candidates ends normally');
+  assert.equal((await f.first('SELECT run_id FROM qb_history_alias_checks')).run_id,runId,'zero discoveries also record completion');
 });
