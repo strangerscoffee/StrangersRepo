@@ -91,7 +91,7 @@ async function start(t) {
   return { provider, server, request, cookie, live, history, tick, publishedAfter, comparePublished, webhook, providerReadsAfter };
 }
 
-test('signed history changes and daily catch-up protect customer ownership across private and verified reads', { timeout: 180000 }, async t => {
+async function establishAccounts(t, confirmAliases = false) {
   const f = await start(t);
   const { provider, server } = f;
   const names = ['Acorn Mill', 'Juniper Coffee'];
@@ -132,6 +132,15 @@ test('signed history changes and daily catch-up protect customer ownership acros
   })));
   provider.state.historyTransactions = { production: docs };
   provider.state.historyCdc = { production: {} };
+  if (confirmAliases) {
+    for (const [index, name] of names.entries()) {
+      const scope = (await f.live('/history/reliability')).data;
+      await f.live('/history/aliases', { method: 'PUT', body: {
+        localId: local[name], quickbooksId: String(5 + index), realmId: realm,
+        connectionVersion: scope.connectionVersion, ifVersion: scope.mappingVersion, linkVersion: scope.linkVersion, confirmed: true,
+      } });
+    }
+  }
   const initial = await f.history();
   await f.live('/history/automation', { body: { enabled: true, realmId: realm, connectionVersion: company.version, ifVersion: initial.automation.version, from } });
   const baseline = await f.publishedAfter(null);
@@ -146,7 +155,11 @@ test('signed history changes and daily catch-up protect customer ownership acros
   await f.live('/history/visibility', { body: { id: baseline.active.id, version: baseline.version, insights: false, customers: true } });
   assert.deepEqual(await ledger('Acorn Mill'), ['R-71']);
   assert.deepEqual(await ledger('Juniper Coffee'), ['I-71']);
+  return { f, provider, server, names, local, docs, baseline, matches, initialRows, accountHistory, ledger };
+}
 
+test('signed history changes and daily catch-up protect customer ownership across private and verified reads', { timeout: 180000 }, async t => {
+  const { f, provider, server, names, local, docs, baseline, matches, initialRows, accountHistory, ledger } = await establishAccounts(t);
   provider.state.historyReports = { production: { CustomerSales: params => ({
     Header: { ReportName: 'CustomerSales', Currency: 'GBP', ReportBasis: 'Accrual',
       StartPeriod: params.get('start_date'), EndPeriod: params.get('end_date'), SummarizeColumnsBy: 'Total' },
@@ -301,4 +314,32 @@ test('signed history changes and daily catch-up protect customer ownership acros
   assert.equal(disconnected.connected, false);
   assert.ok(!JSON.stringify(disconnected).includes('R-71'));
   assert.equal((await f.history()).active, null);
+});
+
+test('a signed Intuit merge between two confirmed businesses keeps transferred sales private across later full captures', { timeout: 150000 }, async t => {
+  const { f, provider, server, docs, baseline, ledger } = await establishAccounts(t, true);
+  await f.comparePublished(baseline.active);
+  const mergedAt = new Date().toISOString();
+  for (const customer of provider.state.customers) customer.MetaData = { LastUpdatedTime: mergedAt };
+  provider.state.customers[0].Active = false;
+  docs.SalesReceipt[0] = transaction('SalesReceipt', 'R-71', '6', 12, mergedAt);
+  const event = { specversion: '1.0', id: 'two-confirmed-businesses-merge', type: 'qbo.customer.merged.v1',
+    source: 'intuit.fixture', intuitaccountid: realm, intuitentityid: '6', time: mergedAt, data: { deletedid: '5' } };
+  const begin = provider.state.calls.length;
+  assert.equal(await f.webhook([event]), 200);
+  await f.providerReadsAfter(begin, ['/customer/5', '/customer/6']);
+  const [merge] = await server.sqlAsync('SELECT source_id,survivor_id FROM qb_history_delta_merges');
+  assert.deepEqual(merge, { source_id: '5', survivor_id: '6' });
+
+  let active = baseline.active;
+  for (let pass = 0; pass < 3; pass++) {
+    await server.sqlAsync('UPDATE qb_history_automation SET next_at=0');
+    active = (await f.publishedAfter(active.id)).active;
+    await f.comparePublished(active);
+    await f.tick(15);
+    assert.ok(!(await ledger('Juniper Coffee')).includes('R-71'), 'a transferred receipt still belongs to two contradictory local billing identities');
+    assert.equal(await f.webhook([event]), 200, 'repeated notification retains the original set of affected sales');
+  }
+  assert.deepEqual(await ledger('Juniper Coffee'), ['I-71'], 'the unrelated invoice with the same ID remains visible');
+  assert.deepEqual(await server.sqlAsync("SELECT remote_id FROM qb_history_aliases WHERE source='merge'"), []);
 });
