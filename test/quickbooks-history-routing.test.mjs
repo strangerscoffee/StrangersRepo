@@ -349,6 +349,10 @@ test('1,500 reviewed documents reconcile and paginate with indexed customer look
   const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail);
   assert.ok(plan.some(step=>/SEARCH c USING .*\(kind=\? AND id=\?\)/.test(step)),
     'the transaction lookup must use the full customer key rather than compare each transaction with every business');
+  assert.ok(plan.some(step=>step.includes('qb_history_delta_merged_document (realm=? AND generation=? AND entity=? AND remote_id=?)')),
+    'an affected-document check must seek one typed provider ID');
+  assert.ok(plan.some(step=>step.includes('qb_history_delta_open_survivor (realm=? AND generation=? AND survivor_id=? AND event_day>?')),
+    'an unknown-origin check must seek the specific surviving customer and event date');
   assert.ok(plan.some(step=>step.includes('qb_history_alias_business (realm=? AND generation=? AND local_id=?)')),
     'the remote ID lookup seeks the exact wholesale business');
   assert.ok(plan.some(step=>step.includes('qb_history_alias_document_ref (run_id=? AND kind=? AND doc_number=? AND day=? AND gross=?)')),
@@ -440,16 +444,24 @@ test('legacy, verified and withdrawn historic billing IDs retain branch and docu
   db.exec("UPDATE qb_history_delta_mirror SET entity='Customer',remote_id='504',provider_void=1");
   assert.equal(byId()[9504].owner,null,'an independently observed inactive customer stays private');
   db.exec('DELETE FROM qb_history_delta_mirror');
-  db.prepare(`INSERT INTO qb_history_delta_merges(realm,generation,event_key,source_id,survivor_id,source_child,seen_at,source_run)
-    VALUES(?,?,'transferred','503','504',0,2,'prior')`).run(connection.realm,connection.generation);
+  db.prepare(`INSERT INTO qb_history_delta_merges(realm,generation,event_key,source_id,survivor_id,source_child,seen_at,source_run,event_day,event_at)
+    VALUES(?,?,'transferred','503','504',0,2,'prior','2026-09-18',10)`).run(connection.realm,connection.generation);
   db.prepare("INSERT INTO qb_history_delta_merge_docs VALUES(?,?,'transferred','Invoice','9504')").run(connection.realm,connection.generation);
   stage(9505,504,{number:'UNRELATED',approved:'south'});
+  stage(9506,504,{number:'UNSEEN-BEFORE-MERGE',approved:'south'});
+  stage(9507,504,{number:'NEW-SALE',date:'2026-09-19',approved:'south'});
+  db.prepare("INSERT INTO qb_history_delta_associations(realm,generation,entity,remote_id,customer_ref,first_seen) VALUES(?,?,'Invoice','9505','504',9)")
+    .run(connection.realm,connection.generation);
+  db.prepare("INSERT INTO qb_history_delta_associations(realm,generation,entity,remote_id,customer_ref,first_seen) VALUES(?,?,'Invoice','9506','504',10)")
+    .run(connection.realm,connection.generation);
   for(const outcome of ['pending','proved','unproven']){
     db.prepare("UPDATE qb_history_delta_merges SET state=? WHERE event_key='transferred'").run(outcome);
     const after=byId();
     assert.match(after[9504].reason,/moved this record in a customer merge/);
     assert.equal(after[9504].owner,null,'a transferred document never moves to a different customer record on a provider event alone');
     assert.equal(after[9505].owner,'south','the surviving business retains its independently owned documents');
+    assert.equal(after[9506].owner,null,'an older sale first observed on the survivor at or after the merge has unknown origin');
+    assert.equal(after[9507].owner,'south','a new post-merge sale follows the ordinary ownership rules');
   }
   db.exec("UPDATE qb_history_delta_merges SET state='confirmed'");
   assert.equal(byId()[9504].owner,'south','a fully confirmed identity can use the reviewed owner');

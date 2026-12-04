@@ -5,7 +5,7 @@ import { cleanEmail } from '../email/address';
 import { ApiError, type Env, invalid, json, readJson } from '../http';
 import { object, version } from '../wholesaleStore';
 import { connection, id, ProviderError, resourceReader, type Connection } from './connection';
-import { HISTORY_FROZEN_CUSTOMER_REF, HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID, historyNameKey, historyPointContradiction, historySpecificName } from './historyRouting';
+import { HISTORY_FROZEN_CUSTOMER_REF, HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID, historyNameKey, historyPointContradiction, historySpecificName, historyUnverifiedMerge } from './historyRouting';
 import { eligibleMonthEnd } from './historyDeltaPeriod';
 import { latestHistoryReportMonth } from './historyReportPeriod';
 import { changedHistory } from './historyState';
@@ -51,7 +51,9 @@ async function lookup(req:Request,env:Env,company:Connection,quickbooksId:string
     !(q.sparse==null||q.sparse===false||q.sparse==='false')||typeof q.DisplayName!=='string'||!q.DisplayName.trim()||
     (q.CurrencyRef!=null&&q.CurrencyRef.value!=='GBP'))throw invalid('Choose a verified QuickBooks customer using GBP.');
   const qualified=typeof q.FullyQualifiedName==='string'?q.FullyQualifiedName.trim():'';
-  const child=!!q.ParentRef?.value||q.Job===true||qualified.includes(':');
+  if((q.Job!=null&&typeof q.Job!=='boolean')||(q.ParentRef!=null&&
+    (typeof q.ParentRef.value!=='string'||!/^\d{1,32}$/.test(q.ParentRef.value))))throw invalid('QuickBooks did not confirm this customer’s branch identity.');
+  const child=!!q.ParentRef?.value||q.Job===true||qualified.includes(':')||q.DisplayName.includes(':');
   if(child&&!qualified.includes(':'))throw invalid('QuickBooks did not confirm the full customer and branch name.');
   const displayName=qualified||q.DisplayName.trim();
   if(displayName.length>600)throw invalid('The QuickBooks customer name could not be verified.');
@@ -289,14 +291,14 @@ export async function discoverInvoiceAliases(env:Env,runId:string):Promise<numbe
     AND r.revision=?10 AND EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.id=1 AND a.enabled=1
       AND a.realm=r.realm AND a.generation=r.generation AND a.version=?11 AND a.from_day=r.from_day) AND ${readyForAliases('?9','?7','?12','?13','?11')}`;
   const args=[runId,...scopeValues(s),at,token,period.from.slice(0,7),s.revision,s.automationVersion,s.cleanFrom,eligibleMonthEnd(s.cleanFrom)] as const;
-  const invoiceEvidence=`SELECT i.customer_id AS business,d.customer_ref AS ref,d.remote_id AS invoice
+  const invoiceEvidence=`SELECT i.customer_id AS business,d.customer_ref AS ref,d.remote_id AS invoice,d.day
     FROM run_scope r JOIN qb_history_docs d ON d.run_id=r.id AND d.kind='Invoice'
     JOIN quickbooks_exports e ON e.environment='production' AND e.realm_id=r.realm AND e.connection_generation=r.generation
       AND e.remote_id=d.remote_id AND e.remote_id<>'' AND e.state='linked' AND ${HISTORY_FROZEN_CUSTOMER_REF}=d.customer_ref
     JOIN wholesale_invoices i ON i.seq=e.invoice_id AND i.invoice_number=d.doc_number
       AND i.data->>'$.invoiceDate'=d.day AND i.data->>'$.totals.grossPence'=d.gross AND i.data->>'$.totals.netPence'=d.net
     WHERE d.issue IN ('','Strangers invoice reference needs review')
-    UNION ALL SELECT x.customer_id,d.customer_ref,d.remote_id FROM run_scope r JOIN qb_history_docs d ON d.run_id=r.id AND d.kind='Invoice'
+    UNION ALL SELECT x.customer_id,d.customer_ref,d.remote_id,d.day FROM run_scope r JOIN qb_history_docs d ON d.run_id=r.id AND d.kind='Invoice'
     JOIN wholesale_invoiced_elsewhere x ON x.environment='production' AND x.realm_id=r.realm AND x.remote_id=d.remote_id
       AND x.remote_customer_id=d.customer_ref AND x.remote_customer_id<>'' AND x.doc_number=d.doc_number AND x.txn_date=d.day AND x.total_pence=d.gross
     WHERE d.issue IN ('','Strangers invoice reference needs review')`;
@@ -322,6 +324,7 @@ export async function discoverInvoiceAliases(env:Env,runId:string):Promise<numbe
       AND NOT EXISTS(SELECT 1 FROM qb_history_delta_holds h WHERE h.realm=r.realm AND h.generation=r.generation
         AND ((h.entity='Invoice' AND h.remote_id=p.invoice) OR (h.entity='Customer' AND h.remote_id=p.ref)))
       AND NOT (${historyPointContradiction("'Invoice'",'p.invoice','p.ref')})
+      AND NOT (${historyUnverifiedMerge("'Invoice'",'p.invoice','p.ref','p.day')})
     GROUP BY p.ref,p.business ORDER BY p.ref LIMIT 30`)
     .bind(...args);
   // A complete, unchanged capture is checked once. A full batch leaves the cursor open for another pass.

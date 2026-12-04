@@ -635,6 +635,7 @@ test('Admin can verify and withdraw additional active or archived history IDs wi
   const local=await f.customer('Branch records',301),second=await f.customer('Second site',302);
   Object.assign(f.provider.state.customers.find(row=>row.Id==='25'),{DisplayName:'Former wholesale identity',Active:false});
   Object.assign(f.provider.state.customers.find(row=>row.Id==='27'),{DisplayName:'Wrong customer',Job:true,ParentRef:{value:'1'},FullyQualifiedName:'Another business:Wrong customer'});
+  Object.assign(f.provider.state.customers.find(row=>row.Id==='29'),{Job:'true',ParentRef:{},FullyQualifiedName:''});
   const state=()=>f.history('GET','/aliases');
   const body=(s,remote,owner=local)=>({localId:owner.id,quickbooksId:remote,realmId:s.realmId,connectionVersion:s.connectionVersion,
     ifVersion:s.mappingVersion,linkVersion:s.linkVersion,confirmed:true});
@@ -652,6 +653,7 @@ test('Admin can verify and withdraw additional active or archived history IDs wi
   assert.equal((await f.call('PUT',f.url('/aliases'),body(both,'21'))).status,409,'another current invoice owner cannot become an alias');
   assert.equal((await f.call('PUT',f.url('/aliases'),body(both,'27'))).status,409,'unverified branch must match the exact branch name');
   assert.equal((await f.call('PUT',f.url('/aliases'),body(both,'25',second))).status,409);
+  assert.ok([400,422].includes((await f.call('PUT',f.url('/aliases'),body(both,'29'))).status),'malformed branch information is rejected');
   assert.equal((await f.call('DELETE',f.url('/aliases'),{...body(both,'25'),realmId:'another-company'})).status,409);
   const [a,b]=await Promise.all(['25','26'].map(remote=>f.call('DELETE',f.url('/aliases'),body(both,remote))));
   assert.deepEqual([a.status,b.status].sort(),[200,409],'only one operation on the same revision can succeed');

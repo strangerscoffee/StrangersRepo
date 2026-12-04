@@ -54,12 +54,14 @@ async function setup(t){
 test('complete source and accounting checks recover distinct frozen and manually recorded invoice IDs once',async t=>{
   const f=await setup(t);
   const before=(await f.first("SELECT data FROM quickbooks_environment_mappings WHERE environment='production'")).data;
-  for(const id of ['70','71','72','73','74','75'])await f.remote(id,{child:Number(id==='74')});
-  for(const id of ['70','71','72','73','74','75'])await f.invoice('9'+id,id);
+  for(const id of ['70','71','72','73','74','75','76'])await f.remote(id,{child:Number(id==='74')});
+  for(const id of ['70','71','72','73','74','75','76'])await f.invoice('9'+id,id);
   await f.localExport(901,'970','70');await f.manual('971','71');await f.manual('973','73',accountA,1100);
   await f.manual('974','74');
   await f.write('INSERT INTO qb_history_aliases VALUES(?,?,?,?,0,\'reviewed\',\'withdrawn\',\'\',1,\'old\')',realm,generation,'75',accountA);
-  await f.manual('975','75');
+  await f.manual('975','75');await f.manual('976','76');
+  await f.write(`INSERT INTO qb_history_delta_merges(realm,generation,event_key,source_id,survivor_id,source_child,seen_at,source_run,event_at,event_day,state)
+    VALUES(?,?,'late-merge','80','76',0,1,'earlier',2,?,'proved')`,realm,generation,amountDay);
   await f.write('UPDATE qb_history_report_months SET verified=0');
   assert.equal(await discoverInvoiceAliases(f.env,runId),0,'disagreement in report controls defers learning');
   assert.equal(await f.first('SELECT 1 AS done FROM qb_history_alias_checks'),null,'an unverified capture remains eligible for a retry');
@@ -74,6 +76,7 @@ test('complete source and accounting checks recover distinct frozen and manually
     {remote_id:'75',local_id:accountA,source:'reviewed',enabled:0}]);
   assert.equal(await historyAliasCount(f.env,realm,generation),4,'two earlier explicit and two additional IDs');
   assert.equal(await historyAliasCount(f.env,realm,'previous-generation'),0);
+  assert.equal((await f.first("SELECT 1 FROM qb_history_aliases WHERE remote_id='76'")),null,'an ambiguous historical transfer cannot prove a new alias');
   const touched=[];
   const spy={DB:{prepare(sql){touched.push(sql);return f.db.prepare(sql);}}};
   assert.equal(await discoverInvoiceAliases(spy,runId),0);
