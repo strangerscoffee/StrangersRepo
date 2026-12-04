@@ -99,7 +99,7 @@ window.WholesaleQuickBooksHistoryChecks = function ({api, html, raw, svg, show, 
     const controlAmounts = control && [control.comparedPence,control.differencePence,control.absoluteDifferencePence].every(Number.isSafeInteger);
     return html`<section class="qb-comparison">
       <div class="wi-section-heading"><h4>${titleText}</h4>${hasAmounts ? balanced ? pill("Balanced","ok") : pill("Difference","warn") : pill("Incomplete","warn")}</div>
-      ${hasAmounts && difference && Number.isSafeInteger(absolute) ? html`<p class="qb-check-amount">${money(absolute)} <span>in customer differences</span></p>` : ""}
+      ${hasAmounts && difference && Number.isSafeInteger(absolute) && absolute > 0 ? html`<p class="qb-check-amount">${money(absolute)} <span>in customer differences</span></p>` : ""}
       ${comparison.explanation ? html`<p class="hint">${comparison.explanation}</p>` : ""}
       ${hasAmounts ? html`<details class="qb-history-reasons" data-check-details="${sales ? "sales" : "balances"}"><summary>View amounts</summary>
         <dl class="qb-history-outcomes">

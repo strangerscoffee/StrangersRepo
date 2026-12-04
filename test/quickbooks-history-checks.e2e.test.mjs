@@ -46,7 +46,9 @@ async function records(context) {
       if (address.searchParams.get("month") === "2026-09") {
         result = {...status,reports:{...status.reports,period:{from:"2026-09-01",to:"2026-09-30"},sales:{...sales,status:"balanced",
           providerPence:1000,comparedPence:1000,excludedPence:0,differencePence:0,absoluteDifferencePence:0,differenceCustomers:0,
-          explanation:"Customer totals agree for September."},differences:[]}};
+          explanation:"Customer totals agree for September."},receivables:{...receivables,status:"difference",providerPence:5000,
+          comparedPence:5000,excludedPence:0,differencePence:0,absoluteDifferencePence:0,differenceCustomers:0,providerControl:undefined,
+          explanation:"2 captured document values differ from the dated QuickBooks detail."},differences:[]}};
       } else result = status;
     } else if (sub === "/aliases" && method === "GET") result = {...company,rows:[...aliases],nextOffset:null};
     else if (sub === "/alias-customer" && method === "GET") {
@@ -118,6 +120,9 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
       await checkFit(page);
       await view.getByLabel("Reporting month").selectOption("2026-09");
       await sales.getByText("Balanced",{exact:true}).waitFor();
+      await balances.getByText("Difference",{exact:true}).waitFor();
+      await balances.getByText(/2 captured document values differ/).waitFor();
+      assert.equal(await balances.getByText(/in customer differences/).count(),0,"offsetting invoice values are explained without a £0 discrepancy headline");
       assert.equal(await view.getByLabel("Reporting month").inputValue(),"2026-09");
       issues.set("/reliability",503);
       await view.getByLabel("Reporting month").selectOption({label:"Latest check"});
@@ -158,6 +163,14 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
       await list.getByRole("status").getByText("Historical link removed.").waitFor();
       await list.getByRole("button",{name:"Back to history checks"}).click();
       await view.getByText("0 verified links").waitFor();
+      const completedReport = status.reports;
+      status.reports = {...completedReport,state:"retrying",checkedAt:null,retryAt:at+60000,availablePeriods:[],
+        sales:null,receivables:null,differences:[],message:"QuickBooks could not complete the first month-end check. Strangers will try again automatically."};
+      await view.getByRole("button",{name:"Refresh checks"}).click();
+      await view.getByText(/could not complete the first month-end check/).waitFor();
+      await view.getByText(/Next retry 28 Nov 2026/).waitFor();
+      assert.equal(await view.locator(".qb-comparison").count(),0,"a first failed month cannot show previous figures");
+      status.reports = completedReport;
       const pending=Promise.withResolvers();
       issues.set("/reliability",pending.promise);
       const started=page.waitForRequest(req=>req.url().includes("/history/reliability"));
