@@ -203,7 +203,11 @@ export default {
       return;
     }
     if (event.cron === "17 3 * * *") {
-      ctx.waitUntil(afterSchema(() => Promise.all([makeBackup(env, "daily"), pruneTrackingCheckHistory(env)])));
+      ctx.waitUntil(afterSchema(() => Promise.all([
+        makeBackup(env, "daily"),
+        pruneTrackingCheckHistory(env),
+        import("./quickbooks/historyFeedStore").then(({pruneHistoryEvents}) => pruneHistoryEvents(env,event.scheduledTime)),
+      ])));
     }
   },
 } satisfies ExportedHandler<Env, IntegrationSignal>;
