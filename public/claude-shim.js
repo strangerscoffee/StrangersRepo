@@ -34,7 +34,7 @@
   function clearIdentityData() {
     identityInvalid = true;
     for (const subscription of subs.values()) { subscription.raw = undefined; subscription.last = undefined; }
-    subs.clear(); vers.clear(); clearTimeout(timer); clearTimeout(retryTimer);
+    subs.clear(); vers.clear(); clearTimeout(timer); clearTimeout(retryTimer); line?.dispose();
     // Keep the owner's unsent queue in its existing key; never replay it as the replacement account.
   }
 
@@ -332,7 +332,8 @@
   const VISIBLE_MS = 5000;
   const HIDDEN_MS = 30000;
   const subs = new Map();
-  let nextKey = 1, seq = null, timer = null, inflight = false, again = false;
+  let nextKey = 1, seq = null, timer = null, inflight = false, again = false, pushedDocs = null;
+  let wakeChangeCheck = null;
 
   // A poll may have started before a save or queue replay finished. Keep the acknowledged edit on top of
   // each active snapshot until that snapshot actually contains the saved version or a later one.
@@ -365,7 +366,7 @@
     subs.set(key, { spec, deliver, onError, ver: undefined, last: undefined, raw, confirmed });
     // An in-flight poll has already captured its queries. Remember to fetch this one as soon as it finishes.
     refresh();
-    return () => { subs.delete(key); };
+    return () => { subs.delete(key); if (!subs.size) clearTimeout(timer); };
   }
 
   function schedule(ms) {
@@ -374,7 +375,7 @@
   }
 
   function refresh() {
-    if (inflight) again = true;
+    if (inflight) { again = true; wakeChangeCheck?.(); }
     else schedule(0);
   }
 
@@ -402,19 +403,25 @@
     try {
       // When every subscription is up to date, first ask the tiny "has anything changed?" (GET /api/changes, one
       // number) rather than sending every query (a few KB, every few seconds, on every open device).
-      if (seq != null && !queue.length && entries.every(([, s]) => s.ver !== undefined)) {
-        const c = await call("/api/changes");
-        if (c && c.docs === seq) {
-          setOffline(false);
-          inflight = false;
-          if (again) { again = false; schedule(0); } else schedule(idleMs());
+      if (seq != null && pushedDocs === null && !queue.length && entries.every(([, s]) => s.ver !== undefined)) {
+        let c;
+        // A new subscriber or a confirmed push can require a document read while the
+        // small counter request is still waiting for the network.
+        const changed = new Promise(resolve => { wakeChangeCheck = () => resolve(null); });
+        try { c = await Promise.race([SC.readChanges(), changed]); }
+        catch { throw { code: OFFLINE }; }
+        finally { wakeChangeCheck = null; }
+        if ((!c || c.docs === seq) && pushedDocs === null) {
+          if (c) setOffline(false);
           return;
         }
       }
       const now = Date.now();
+      const pushedAtStart = pushedDocs;
       const r = await api("poll", { since: seq, queries: entries.map(([key, s]) => Object.assign({ key, ver: s.ver }, s.spec,
         s.spec.kind !== "doc" && s.raw && s.raw.docs && now - (s.fullAt || 0) < FULL_EVERY_MS ? { delta: true } : null)) });
       seq = r.seq;
+      if (pushedDocs === pushedAtStart || pushedDocs === seq) pushedDocs = null;
       if (!queue.length) setOffline(false);
       for (const [key, res] of Object.entries(r.results || {})) {
         const s = subs.get(key);
@@ -428,12 +435,13 @@
       }
       if (queue.length) flush();
     } catch (e) {
-      if (e && e.code === OFFLINE) setOffline(true);
+      if (!identityInvalid && e && e.code === OFFLINE) setOffline(true);
       if (e && e.code === "invalid_argument") for (const [, s] of entries) if (s.onError) try { s.onError(e); } catch (_) {}
+    } finally {
+      inflight = false;
+      if (!identityInvalid && subs.size) schedule(again ? 0 : idleMs());
+      again = false;
     }
-    inflight = false;
-    if (again) { again = false; schedule(0); }
-    else if (subs.size) schedule(idleMs());
   }
 
   document.addEventListener("visibilitychange", () => { if (!document.hidden && subs.size && !inflight) schedule(0); });
@@ -448,7 +456,11 @@
     line = SC.live(m => {
       if (m.open === true) { if (subs.size) refresh(); }
       else if (m.open === false) { if (subs.size && !inflight) schedule(document.hidden ? HIDDEN_MS : VISIBLE_MS); }
-      else if (typeof m.docs === "number" && m.docs !== seq && subs.size) refresh();
+      else if (typeof m.docs === "number" && m.docs !== seq && subs.size) {
+        // A real revision can fetch the changed subscriptions during a cooldown on /api/changes.
+        pushedDocs = m.docs;
+        if (wakeChangeCheck) wakeChangeCheck(); else refresh();
+      }
     });
   });
   const idleMs = () => (offline ? 4000 : line && line.open() && !queue.length ? LIVE_MS : document.hidden ? HIDDEN_MS : VISIBLE_MS);

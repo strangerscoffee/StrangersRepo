@@ -582,16 +582,50 @@
    * stop asking every few seconds and only check now and then; when it drops (no signal, the phone locked, a
    * deploy), they ask as before until it's back. Listeners get the counters, or {open: true|false}. */
   const liveFns = new Set();
-  let liveEnabled = false;
-  let ws = null, wsOpen = false, retries = 0, retryT = null, lastPong = 0;
+  const keepLive = () => {};
+  let ws = null, wsOpen = false, retries = 0, retryT = null, lastPong = 0, heartbeat = null;
+  let changesRequest = null, changesController = null, changesRetryAt = 0;
+  // The diary and every revision watcher in this tab share the request, including the body
+  // read and any server cooldown. null means the server asked us to wait.
+  async function readChanges(signal) {
+    if (sessionInvalid || signal?.aborted || performance.now() < changesRetryAt) return null;
+    if (changesController?.signal.aborted) {
+      await changesRequest.catch(() => {});
+      return readChanges(signal);
+    }
+    if (!changesRequest) {
+      const controller = new AbortController();
+      changesController = controller;
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      changesRequest = (async () => {
+        if (sessionIdentity && !(await ensureSession())) throw sessionError();
+        if (controller.signal.aborted) return null;
+        const response = await fetch("/api/changes", { signal: controller.signal, headers: sessionHeaders(), cache: "no-store" });
+        if (response.status === 429 || response.status === 503) {
+          changesRetryAt = performance.now() + retryAfterMs(response, 5000);
+          await response.body?.cancel();
+          return null;
+        }
+        if (response.status === 401 && sessionIdentity) invalidateSession(true);
+        if (!response.ok) throw new Error("Couldn't check for updates.");
+        return response.json();
+      })().finally(() => {
+        clearTimeout(timeout);
+        changesController = null;
+        changesRequest = null;
+      });
+    }
+    return changesRequest;
+  }
   const tell = (m) => { for (const f of liveFns) try { f(m); } catch (e) { console.error(e); } };
   function liveConnect() {
-    if (!liveEnabled || ws || document.hidden || !("WebSocket" in window)) return;
+    if (!liveFns.size || sessionInvalid || ws || document.hidden || !("WebSocket" in window)) return;
     clearTimeout(retryT);
     try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live"); } catch (e) { ws = null; return; }
     const me = ws;
-    me.onopen = () => { wsOpen = true; retries = 0; lastPong = Date.now(); tell({ open: true }); };
+    me.onopen = () => { if (ws !== me) return; wsOpen = true; retries = 0; lastPong = Date.now(); tell({ open: true }); };
     me.onmessage = (e) => {
+      if (ws !== me) return;
       if (e.data === "pong") { lastPong = Date.now(); return; }
       let c = null;
       try { c = JSON.parse(e.data); } catch (_) {}
@@ -602,30 +636,43 @@
       const was = wsOpen;
       ws = null; wsOpen = false;
       if (was) tell({ open: false });
-      if (!document.hidden) retryT = setTimeout(liveConnect, Math.min(30000, 1000 * 2 ** retries++));
+      if (!document.hidden && liveFns.size) retryT = setTimeout(liveConnect, Math.min(30000, 1000 * 2 ** retries++));
     };
     me.onerror = () => {};
   }
   // A keep-alive every 25 s (answered by the server without waking it); no answer for a while means the line is dead.
-  setInterval(() => {
+  function pingLive() {
     if (!ws || !wsOpen) return;
     if (Date.now() - lastPong > 70000) { ws.close(); return; }
     try { ws.send("ping"); } catch (e) {}
-  }, 25000);
+  }
+  function stopLive() {
+    clearTimeout(retryT); clearInterval(heartbeat);
+    heartbeat = null; retries = 0; wsOpen = false;
+    const socket = ws;
+    ws = null;
+    socket?.close();
+    changesController?.abort();
+  }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) liveConnect(); });
   addEventListener("online", () => { retries = 0; liveConnect(); });
+  addEventListener("sc:session-invalid", () => { liveFns.clear(); stopLive(); });
   /** Listens for live changes; returns whether the line is open right now. */
   function live(fn) {
-    liveEnabled = true;
-    if (fn) liveFns.add(fn);
+    const listener = fn || (!liveFns.size ? keepLive : null);
+    if (listener) liveFns.add(listener);
+    if (!heartbeat) heartbeat = setInterval(pingLive, 25000);
     liveConnect();
-    return { open: () => wsOpen };
+    return { open: () => wsOpen, dispose() {
+      if (liveFns.delete(listener) && !liveFns.size) stopLive();
+    } };
   }
 
   // While the live line is open, checks only this often anyway (in case a message was missed).
   const LIVE_CHECK_MS = 60000;
   function watchChanges(ms, keyOf, canRedraw, redraw, now) {
-    let known = null, pending = false, last = 0;
+    const lifetime = new AbortController();
+    let known = null, pending = false, last = -Infinity, checking = false, pushed = null;
     const seen = (c) => {
       const key = keyOf(c);
       if (known !== null && key !== known) pending = true;
@@ -633,24 +680,33 @@
       if (pending && canRedraw()) { pending = false; redraw(); }
     };
     const check = async () => {
-      if (document.hidden) return;
-      last = Date.now();
+      if (document.hidden || checking || lifetime.signal.aborted) return;
+      checking = true;
+      const before = pushed;
       try {
-        const c = await fetch("/api/changes").then((r) => (r.ok ? r.json() : null));
-        if (c) seen(c);
-      } catch (e) { /* offline: try again next time */ }
+        const c = await readChanges(lifetime.signal);
+        last = c ? performance.now() : -Infinity;
+        // A delayed HTTP response mustn't roll back a newer WebSocket revision.
+        if (c && !document.hidden && !lifetime.signal.aborted &&
+            (pushed === before || (c.docs >= pushed.docs && c.accounts >= pushed.accounts && c.rota >= pushed.rota))) seen(c);
+      } catch { last = -Infinity; }
+      finally { checking = false; }
     };
     const line = live((m) => {
       if (m.open === true) check(); // anything missed while it was down
-      else if (typeof m.docs === "number" && !document.hidden) seen(m);
+      else if (typeof m.docs === "number" && !document.hidden) { pushed = m; seen(m); }
     });
-    setInterval(() => { if (!line.open() || Date.now() - last >= LIVE_CHECK_MS) check(); }, ms);
+    const timer = setInterval(() => { if (!line.open() || performance.now() - last >= LIVE_CHECK_MS) check(); }, ms);
+    document.addEventListener("visibilitychange", check, { signal: lifetime.signal });
+    function dispose() { lifetime.abort(); clearInterval(timer); line.dispose(); }
+    addEventListener("sc:session-invalid", dispose, { signal: lifetime.signal });
     if (now) check();
+    return dispose;
   }
 
   window.SC = Object.freeze({
     $, el, kids, svgi, initials, makeToast,
     dOf, isoOf, addDays, dow, monday, londonToday, londonNow,
-    goSignIn, signOut, switchStaffAccount, recheckOnPageshow, bindSession, startSession, loadingView, skeleton, reveal, ensureSession, sessionHeaders, notifyAuthChange, watchChanges, live, clockOffset,
+    goSignIn, signOut, switchStaffAccount, recheckOnPageshow, bindSession, startSession, loadingView, skeleton, reveal, ensureSession, sessionHeaders, notifyAuthChange, readChanges, watchChanges, live, clockOffset,
   });
 })();

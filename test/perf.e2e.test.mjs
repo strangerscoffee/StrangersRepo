@@ -5,6 +5,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { fileURLToPath } from "node:url";
 import { startServer, SETUP_CODE } from "./harness.mjs";
 
 const require = createRequire(import.meta.url);
@@ -45,11 +46,28 @@ test("opening the diary again fetches no scripts or styles; an idle diary only a
   const api = seen.filter((p) => p.startsWith("/api/"));
   assert.deepEqual(api.filter(path => path !== "/api/auth/me"), [], "an idle live diary makes no operational requests");
   assert.ok(api.length <= 1, "at most one scheduled identity verification in twelve idle seconds: " + api.join(", "));
-  // A change from another device arrives straight away, pushed (well inside the 5 s a poll would have taken).
+  // The change-counter endpoint is busy, but an actual write still arrives through the socket.
+  let limitedReads = 0;
+  const releaseCheck = Promise.withResolvers();
+  await page.route("**/api/changes", async route => {
+    limitedReads++;
+    await releaseCheck.promise;
+    return route.fulfill({ status: 503, headers: { "Retry-After": "60" }, json: {} });
+  });
+  const checking = page.waitForRequest(r => new URL(r.url()).pathname === "/api/changes");
+  const limited = page.waitForResponse(r => new URL(r.url()).pathname === "/api/changes" && r.status() === 503);
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await checking;
   const t0 = Date.now();
   await fetch(srv.base + "/api/db/update", { method: "POST", headers: { "content-type": "application/json", cookie: ADMIN }, body: JSON.stringify({ path: "settings/main", patch: { opening: [{ id: "o1", t: "Hands washed" }, { id: "o2", t: "Fridges checked" }] } }) });
-  await page.locator("#openList label", { hasText: "Fridges checked" }).waitFor({ timeout: 15000 });
+  try {
+    await page.locator("#openList label", { hasText: "Fridges checked" }).waitFor({ timeout: 10000 });
+  } finally { releaseCheck.resolve(); }
   assert.ok(Date.now() - t0 < 4000, `arrived in ${Date.now() - t0} ms`);
+  await limited;
+  await fetch(srv.base + "/api/db/update", { method: "POST", headers: { "content-type": "application/json", cookie: ADMIN }, body: JSON.stringify({ path: "settings/main", patch: { opening: [{ id: "o1", t: "Hands washed" }, { id: "o2", t: "Fridge temperature recorded" }] } }) });
+  await page.getByText("Fridge temperature recorded", { exact: true }).waitFor({ timeout: 10000 });
+  assert.equal(limitedReads, 1, "a pushed revision fetches the affected subscriptions directly");
   // Without the live line (say it's blocked, or the server is restarting), a page asks every few seconds as before,
   // and still gets changes.
   const ctx2 = await browser.newContext({ viewport: { width: 1180, height: 820 } });
@@ -67,4 +85,75 @@ test("opening the diary again fetches no scripts or styles; an idle diary only a
   await p2.locator("#openList label", { hasText: "Floors swept" }).waitFor({ timeout: 15000 });
   await ctx2.close();
   await ctx.close();
+});
+
+test("change watchers share slow reads, respect Retry-After and release a closed subscription", async t => {
+  const context = await browser.newContext();
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.clock.install({ time: new Date("2026-12-04T10:00:00Z") });
+  await page.route("**/poll-test", route => route.fulfill({ contentType: "text/html", body: "<!DOCTYPE html><title>Polling</title>" }));
+  await page.goto(srv.base + "/poll-test");
+  await page.clock.pauseAt(new Date("2026-12-04T10:01:00Z"));
+  await page.evaluate(() => {
+    window.polls = [];
+    window.fetch = (url, { signal }) => new Promise((resolve, reject) => {
+      if (url !== "/api/changes") throw new Error("Unexpected request: " + url);
+      polls.push({ resolve, signal });
+      signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+    window.WebSocket = class {
+      constructor() { window.socket = this; }
+      open() { this.onopen(); }
+      push(docs) { this.onmessage({ data: JSON.stringify({ docs, accounts: 0, rota: 0 }) }); }
+      close() { this.closed = true; this.onclose(); }
+      send() {}
+    };
+  });
+  await page.addScriptTag({ path: fileURLToPath(new URL("../public/shared/core.js", import.meta.url)) });
+  await page.evaluate(() => {
+    window.observed = [[], []];
+    window.stopWatching = observed.map(log => SC.watchChanges(1000, c => { log.push(c.docs); return c.docs; }, () => true, () => {}, true));
+    socket.open();
+    window.dispatchEvent(new Event("online"));
+    document.dispatchEvent(new Event("visibilitychange"));
+    polls[0].resolve(new Response(new ReadableStream({ start(controller) { window.body = controller; } })));
+  });
+  await page.clock.runFor(4000);
+  assert.equal(await page.evaluate(() => polls.length), 1, "startup, two watchers, timer and wake share even a slow body");
+  await page.evaluate(() => {
+    socket.push(4); socket.push(5);
+    body.enqueue(new TextEncoder().encode('{"docs":3,"accounts":0,"rota":0}')); body.close();
+  });
+  assert.deepEqual(await page.evaluate(() => observed), [[4, 5], [4, 5]], "a late HTTP revision cannot undo a pushed revision");
+
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  for (const [status, headers, wait] of [
+    [503, { "Retry-After": "4" }, 4000],
+    [429, { Date: "Thu, 01 Jan 2026 00:00:00 GMT", "Retry-After": "Thu, 01 Jan 2026 00:00:06 GMT" }, 6000],
+    [503, { "Retry-After": "invalid" }, 5000],
+    [429, {}, 5000],
+  ]) {
+    const count = await page.evaluate(([status, headers]) => {
+      polls.at(-1).resolve(new Response(null, { status, headers }));
+      return polls.length;
+    }, [status, headers]);
+    await page.evaluate(() => {
+      socket.close(); window.dispatchEvent(new Event("online")); socket.open();
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    await page.clock.runFor(wait - 1);
+    assert.equal(await page.evaluate(() => polls.length), count, `${status} pauses even on reconnect`);
+    await page.clock.runFor(1);
+    assert.equal(await page.evaluate(() => polls.length), count + 1, "one request resumes at the next eligible tick");
+  }
+  await page.evaluate(() => { stopWatching[0](); socket.push(6); });
+  assert.deepEqual(await page.evaluate(() => observed), [[4, 5], [4, 5, 6]], "the remaining watcher still receives pushes");
+  const count = await page.evaluate(() => {
+    stopWatching[1](); stopWatching[1]();
+    window.dispatchEvent(new Event("online")); document.dispatchEvent(new Event("visibilitychange"));
+    return polls.length;
+  });
+  await page.clock.runFor(65000);
+  assert.deepEqual(await page.evaluate(() => [polls.length, polls.at(-1).signal.aborted, socket.closed]), [count, true, true]);
 });
