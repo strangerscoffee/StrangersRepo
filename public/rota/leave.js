@@ -672,6 +672,7 @@ export default function createLeaveUI(c) {
         const from = monday(addDays(t.from, -7)), last = addDays(monday(addDays(t.to, 7)), 6);
         const off = d => t.teamOff.filter(o => o.from <= d && o.to >= d);
         const inReq = d => d >= t.from && d <= t.to;
+        const mark = clash => el('b', { class: 'tcal-mark', 'aria-hidden': 'true', text: clash ? '!' : '•' });
         const detail = el('div', { class: 'tcal-detail', 'aria-live': 'polite' });
         const show = d => {
             const people = off(d);
@@ -689,6 +690,7 @@ export default function createLeaveUI(c) {
                 onclick: () => show(d) },
                 el('span', { class: 'tcal-num' }, el('b', { text: String(Number(d.slice(8))) }), Number(d.slice(8)) === 1 || d === from ? el('small', { text: fmt(d, { month: 'short' }) }) : null),
                 req ? el('span', { class: 'tcal-req', text: opts.short || 'Request' }) : null,
+                req ? mark(clash) : null,
                 ...people.slice(0, 2).map(o => el('span', { class: 'leave-person ' + (o.kind === 'unpaid' ? 'unpaid' : 'holiday'), text: o.name, title: o.name })),
                 people.length > 2 ? el('span', { class: 'leave-more', text: `+${people.length - 2}` }) : null);
             cells.push(cell);
@@ -696,7 +698,7 @@ export default function createLeaveUI(c) {
         const firstClash = cells.find(c => c.classList.contains('clash'))?.dataset.day;
         show(firstClash || t.from);
         return el('div', { class: 'tcal' },
-            el('div', { class: 'tcal-legend', 'aria-hidden': 'true' }, el('span', {}, el('i', { class: 'req' }), Word), el('span', {}, el('i', { class: 'clash' }), `${Word}, others off`), el('span', {}, el('i', { class: 'leave-dot holiday' }), 'Holiday'), el('span', {}, el('i', { class: 'leave-dot unpaid' }), 'Unpaid leave')),
+            el('div', { class: 'tcal-legend', 'aria-hidden': 'true' }, el('span', {}, el('i', { class: 'req' }, mark(false)), Word), el('span', {}, el('i', { class: 'clash' }, mark(true)), `${Word}, others off`), el('span', {}, el('i', { class: 'leave-dot holiday' }), 'Holiday'), el('span', {}, el('i', { class: 'leave-dot unpaid' }), 'Unpaid leave')),
             el('div', { class: 'tcal-grid' }, ...['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(w => el('span', { class: 'tcal-dow', text: w })), ...cells),
             detail);
     }

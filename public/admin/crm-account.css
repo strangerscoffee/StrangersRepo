@@ -46,6 +46,9 @@
 .ac-button {display:inline-flex;align-items:center;justify-content:center;border:1px solid var(--line);border-radius:12px;min-height:44px;padding:8px 13px;background:var(--sunk);color:var(--fg);text-decoration:none;text-align:center;flex:none}
 .ac-button.ac-primary {color:var(--accent-ink);border-color:transparent;background:var(--accent)}
 .ac-button:disabled {opacity:.65}
+.ac-history-pager:not([hidden]) {margin-top:12px}
+.ac-history-pager button[aria-disabled="true"] {opacity:.65;cursor:wait}
+.ac-history .ac-case:focus-visible {outline:2px solid var(--muted);outline-offset:3px;border-radius:6px}
 .ac-workspace :where(button,a,select,input):focus-visible,.ac-dialog :focus-visible {outline:3px solid var(--accent);outline-offset:2px}
 .ac-status:empty,.ac-error:empty,.ac-review:empty {display:none}
 .ac-status,.ac-error {font-size:.9rem}
