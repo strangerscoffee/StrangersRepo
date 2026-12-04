@@ -3,7 +3,7 @@ import { connection, ProviderError, resourceReader } from './connection';
 import { machineRequest } from './jobs';
 import { applyHistoryChange } from './historyDelta';
 import { readHistoryCdc } from './historyFeedCdc';
-import { ACTIVE_FEED, DAY, EVENT_RETENTION, MINUTE, activeHistoryFeed, feedInserts, pruneHistoryEvents, scheduleHistoryCapture, settleHistoryCaptures, type FeedScope } from './historyFeedStore';
+import { ACTIVE_FEED, DAY, EVENT_RETENTION, MINUTE, activeHistoryFeed, feedInserts, scheduleHistoryCapture, settleHistoryCaptures, type FeedScope } from './historyFeedStore';
 import type { HistoryFeedChange, HistoryFeedEntity, HistoryOperation } from './historyFeedTypes';
 export { historyFeedStatus } from './historyFeedStore';
 
@@ -129,8 +129,6 @@ async function pollOneEntity(env:Env,req:Request,scope:FeedScope,now:number) {
 }
 
 export async function runHistoryFeed(env:Env,req=machineRequest(env)) {
-  const start=new Date();
-  if(start.getUTCHours()===3 && start.getUTCMinutes()<15) await pruneHistoryEvents(env,start.getTime());
   const scope=await activeHistoryFeed(env);
   if (!scope) return;
   await settleHistoryCaptures(env,scope,Date.now());
