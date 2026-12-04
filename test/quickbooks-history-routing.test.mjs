@@ -3,6 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID } from "../src/quickbooks/historyRouting.ts";
+import { HISTORY_ALIAS_SCHEMA } from "../src/quickbooks/historyAliasesSchema.ts";
+import { HISTORY_DELTA_SCHEMA } from "../src/quickbooks/historyDeltaSchema.ts";
 import { SMART_HISTORY_SCHEMA } from "../src/quickbooks/historySmartSchema.ts";
 import { HISTORY_SCHEMA } from "../src/quickbooks/historySchema.ts";
 
@@ -32,7 +34,7 @@ function setup(t) {
     CREATE TABLE quickbooks_settings(id INTEGER PRIMARY KEY,active_environment TEXT);
     INSERT INTO quickbooks_settings VALUES(1,'sandbox');
   `);
-  for (const statement of SMART_HISTORY_SCHEMA) db.exec(statement);
+  for (const statement of [...SMART_HISTORY_SCHEMA,...HISTORY_ALIAS_SCHEMA,...HISTORY_DELTA_SCHEMA]) db.exec(statement);
   db.prepare("INSERT INTO quickbooks_connections VALUES('production','connected','GB','GBP',?,?,?)")
     .run(connection.realm, connection.generation, connection.version);
   const map = data => db.prepare(`INSERT INTO quickbooks_environment_mappings VALUES('production',?,?,?)
@@ -384,4 +386,40 @@ test('a conflicting manual invoice attribution holds other documents on the same
   const found=results();
   assert.equal(found[602].disposition,'conflict');
   assert.equal(found[602].local_id,null);
+});
+
+test('legacy, verified and withdrawn historic billing IDs retain branch and document ownership', t => {
+  const {db,stage,rows,map}=setup(t);
+  const {local,remote}=smartDirectory(db);
+  local('north','Quay:North');
+  local('south','Quay:South');
+  local('group','Quay');
+  map({customerLinks:{north:'501',south:'502'}});
+  for (const [id,name] of [[501,'Quay:North'],[503,'Quay:North old'],[502,'Quay:South'],[504,'Quay:South old']]) {
+    remote(id,name.split(':')[1],'billing@quay.example',{company:'Quay',qualified:name,child:1,eligible:1});
+  }
+  const add=(localId,remoteId,enabled=1) => db.prepare(`INSERT INTO qb_history_aliases VALUES(?,?,?,?,?,'reviewed','Historical account','',1,'changes')`)
+    .run(connection.realm,connection.generation,String(remoteId),localId,enabled);
+  add('north',503);add('south',504);
+  db.prepare("INSERT INTO qb_history_links VALUES(?,?,?,?,1)").run(connection.realm,connection.generation,'north','501');
+  stage(9501,501,{number:'SAME',approved:'north'});
+  stage(9502,503,{number:'SAME',approved:'north'});
+  stage(9503,503,{number:'OTHER',approved:'north'});
+  stage(9504,504,{number:'OTHER',approved:'south'});
+  const byId=()=>Object.fromEntries(rows().map(r=>[r.id,r]));
+  let result=byId();
+  assert.match(result[9501].reason,/Two billing IDs/);
+  assert.match(result[9502].reason,/Two billing IDs/);
+  assert.equal(result[9503].owner,'north');
+  assert.equal(result[9504].owner,'south','a different branch may use the same amount and reference');
+  db.exec("UPDATE qb_history_runs SET state='published'; UPDATE qb_history_aliases SET enabled=0 WHERE remote_id='503'");
+  assert.match(byId()[9503].reason,/withdrew/);
+  db.exec("UPDATE qb_history_aliases SET enabled=1 WHERE remote_id='503'; INSERT INTO qb_history_auto_owners VALUES('live-realm','confirmed-generation','503','south')");
+  assert.equal(byId()[9503].owner,null,'an older contrary owner holds the sale');
+  db.exec("DELETE FROM qb_history_auto_owners; INSERT INTO qb_history_delta_holds VALUES('live-realm','confirmed-generation','Invoice','9504',0)");
+  assert.equal(byId()[9504].owner,null,'a newer snapshot cannot clear a validated hold by age');
+  db.exec("DELETE FROM qb_history_delta_holds; INSERT INTO qb_history_delta_holds VALUES('live-realm','confirmed-generation','Customer','504',0)");
+  assert.equal(byId()[9504].owner,null,'a customer reparent/merge also holds its documents');
+  db.exec("UPDATE qb_history_delta_holds SET generation='historical-generation'");
+  assert.equal(byId()[9504].owner,'south');
 });

@@ -150,6 +150,7 @@ test('QuickBooks history denies unauthorized, foreign-origin and Sandbox request
   const buyer = (await f.ok('POST', '/api/wholesale/auth/change-password', { username: 'history.buyer', password: account.temporaryPassword, newPassword: 'history-buyer-password' }, null)).cookie;
   for (const cookie of [null, ...staffCookies, buyer]) {
     for (const [method, path, body] of [
+      ['GET', f.url('/aliases')], ['GET', f.url('/alias-customer')+'&quickbooksId=25'], ['PUT', f.url('/aliases'), {}], ['DELETE', f.url('/aliases'), {}],
       ['GET', f.url()], ['GET', f.url('/progress')], ['POST', f.url('/start'), period], ['PUT', f.url('/customer-link'), {}],
       ['POST', f.url('/automation'), { enabled:true }], ['POST', f.url('/next'), {}], ['POST', f.url('/publish'), {}], ['POST', f.url('/visibility'), {}], ['POST', f.url('/discard'), {}],
       ['GET', localHistory(customer.id)], ['GET', accounting],
@@ -621,4 +622,35 @@ test('a changed directory retains 1,500 saved invoices and an interrupted public
   f.server.sql(`UPDATE qb_history_automation SET next_at=${Date.now()+600_000}`);
   assert.equal((await progress()).automation.overdue,false,'a future provider retry is not overdue');
   assertReadOnly(f.provider,before);
+});
+
+test('Admin can verify and withdraw additional active or archived history IDs without rerouting invoices', async t=>{
+  const f=await fixture(t); await f.connect();
+  const local=await f.customer('Branch records',301),second=await f.customer('Second site',302);
+  Object.assign(f.provider.state.customers.find(row=>row.Id==='25'),{DisplayName:'Former wholesale identity',Active:false});
+  Object.assign(f.provider.state.customers.find(row=>row.Id==='27'),{DisplayName:'Wrong customer',Job:true,ParentRef:{value:'1'},FullyQualifiedName:'Another business:Wrong customer'});
+  const state=()=>f.history('GET','/aliases');
+  const body=(s,remote,owner=local)=>({localId:owner.id,quickbooksId:remote,realmId:s.realmId,connectionVersion:s.connectionVersion,
+    ifVersion:s.mappingVersion,linkVersion:s.linkVersion,confirmed:true});
+  const mapping={customerLinks:{[local.id]:'4',[second.id]:'21'}};
+  f.server.sql(`INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at) VALUES('production',${quoted(realm)},${quoted(JSON.stringify(mapping))},2,0)`);
+  const initial=await state(),sourceStart=f.provider.state.calls.length;
+  const archived=(await f.ok('GET',f.url('/alias-customer')+'&quickbooksId=25')).data;
+  assert.equal(archived.active,false);assert.equal(archived.realmId,realm);assert.ok(!JSON.stringify(archived).includes('private@example'));
+  const put=async(s,q)=>(await f.ok('PUT',f.url('/aliases'),body(s,q))).data;
+  assert.equal((await put(initial,'25')).linkVersion,initial.linkVersion+1);
+  assert.equal((await f.call('DELETE',f.url('/aliases'),body(initial,'25'))).status,409);
+  const after=await state();assert.equal(after.rows[0].source,'reviewed');
+  await put(after,'26');const both=await state();
+  assert.deepEqual(both.rows.map(row=>row.quickbooksId),['25','26']);
+  assert.equal((await f.call('PUT',f.url('/aliases'),body(both,'21'))).status,409,'another current invoice owner cannot become an alias');
+  assert.equal((await f.call('PUT',f.url('/aliases'),body(both,'27'))).status,409,'unverified branch must match the exact branch name');
+  assert.equal((await f.call('PUT',f.url('/aliases'),body(both,'25',second))).status,409);
+  assert.equal((await f.call('DELETE',f.url('/aliases'),{...body(both,'25'),realmId:'another-company'})).status,409);
+  const [a,b]=await Promise.all(['25','26'].map(remote=>f.call('DELETE',f.url('/aliases'),body(both,remote))));
+  assert.deepEqual([a.status,b.status].sort(),[200,409],'only one operation on the same revision can succeed');
+  const final=await state();assert.equal(final.rows.length,1);
+  assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_aliases WHERE enabled=0")[0].n,1,'revocation is remembered');
+  assert.deepEqual(JSON.parse(f.server.sql("SELECT data FROM quickbooks_environment_mappings WHERE environment='production'")[0].data),mapping);
+  assertReadOnly(f.provider,sourceStart);
 });

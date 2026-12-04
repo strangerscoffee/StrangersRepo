@@ -115,9 +115,10 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
   if ((savedLocal && savedLocal !== remoteId) || Object.entries(links).some(([key, remote]) => key !== localId && remote === remoteId)) {
     throw new ApiError(409, "quickbooks_history_link_conflict", "This customer conflicts with an existing accounting link. Review QuickBooks Mappings first.");
   }
-  const conflictingLink = `SELECT 1 FROM qb_history_links WHERE realm=? AND generation=? AND remote_id=? AND local_id<>?`;
+  const conflictingLink = `SELECT 1 FROM qb_history_links WHERE realm=? AND generation=? AND remote_id=? AND local_id<>?
+    UNION ALL SELECT 1 FROM qb_history_aliases WHERE realm=? AND generation=? AND remote_id=? AND (local_id<>? OR enabled=0)`;
   const identity = [row.realm_id, row.generation, remoteId, localId] as const;
-  if (await env.DB.prepare(conflictingLink).bind(...identity).first()) {
+  if (await env.DB.prepare(conflictingLink).bind(...identity,...identity).first()) {
     throw new ApiError(409, "quickbooks_history_link_conflict", "This QuickBooks customer is already confirmed for a different wholesale business.");
   }
   const frozenConflict = `SELECT 1 FROM quickbooks_exports e JOIN wholesale_invoices i ON i.seq=e.invoice_id
@@ -139,7 +140,7 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
     AND NOT EXISTS(${conflictingLink})
     AND NOT EXISTS(${frozenConflict})`;
   const scope = [row.realm_id, row.generation, row.version, localId, customer.version,
-    row.realm_id, expected, ...identity, ...reviewedRef] as const;
+    row.realm_id, expected, ...identity, ...identity, ...reviewedRef] as const;
   const [updated, linked] = await env.DB.batch([
     env.DB.prepare(`INSERT INTO qb_history_link_versions(realm,generation,version)
       SELECT ?,?,? WHERE COALESCE((SELECT version FROM qb_history_link_versions WHERE realm=? AND generation=?),0)=?

@@ -198,6 +198,10 @@ async function confirmLink(req:Request,env:Env,body:Record<string,any>) {
 export async function handleHistory(req:Request,env:Env,action:string,user:User,ctx?:ExecutionContext) {
   const url=new URL(req.url);
   if(url.searchParams.get('environment')!=='production')throw invalid('Transaction history uses the confirmed Live QuickBooks company.');
+  if(action==='/history/aliases'||action==='/history/alias-customer') {
+    const { handleHistoryAliases } = await import('./historyAliases');
+    return handleHistoryAliases(req,env,action,user);
+  }
   if(action==='/history'&&req.method==='GET')return json(await historyState(env));
   if(action==='/history/progress'&&req.method==='GET')return json(await historyState(env,true));
   if(action==='/history/reliability'&&req.method==='GET') {
