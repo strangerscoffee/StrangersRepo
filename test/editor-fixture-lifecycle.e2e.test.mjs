@@ -12,6 +12,7 @@ test('closing a local account test drains an intercepted browser request before 
   const dispose = fixture.runtime.dispose.bind(fixture.runtime);
   let disposing = false, served = false;
   fixture.runtime.dispatchFetch = async (...args) => {
+    if (new URL(args[0]).pathname !== '/theme.css') return dispatch(...args);
     entered.resolve();
     await release.promise;
     const response = await dispatch(...args);
@@ -22,14 +23,17 @@ test('closing a local account test drains an intercepted browser request before 
   try {
     const context = await openLocalBrowser(fixture, browser, { width: 390, height: 844 }, true);
     const page = await context.newPage();
-    const load = page.goto(admin + '/theme.css').catch(error => {
-      if (!page.isClosed()) throw error;
+    await page.route(admin + '/fixture-lifecycle', route => route.fulfill({ contentType: 'text/html', body: '<title>Local account</title>' }));
+    await page.goto(admin + '/fixture-lifecycle');
+    await page.evaluate(() => {
+      // The page may close before Chromium delivers the reply to its JavaScript.
+      void fetch('/theme.css').catch(() => {});
     });
     await entered.promise;
     const stopped = fixture.stop();
     try { assert.equal(disposing, false, 'the browser still has a request in the Worker'); }
     finally { release.resolve(); }
-    await Promise.all([load, stopped]);
+    await stopped;
     assert.equal(served, true);
     assert.equal(disposing, true);
     assert.equal(page.isClosed(), true);
