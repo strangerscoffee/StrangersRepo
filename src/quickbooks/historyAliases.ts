@@ -5,7 +5,8 @@ import { cleanEmail } from '../email/address';
 import { ApiError, type Env, invalid, json, readJson } from '../http';
 import { object, version } from '../wholesaleStore';
 import { connection, id, ProviderError, resourceReader, type Connection } from './connection';
-import { HISTORY_FROZEN_CUSTOMER_REF, HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID, historyNameKey } from './historyRouting';
+import { HISTORY_FROZEN_CUSTOMER_REF, HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID, historyNameKey, historyPointContradiction, historySpecificName } from './historyRouting';
+import { eligibleMonthEnd } from './historyDeltaPeriod';
 import { latestHistoryReportMonth } from './historyReportPeriod';
 import { changedHistory } from './historyState';
 
@@ -133,15 +134,15 @@ function updateSnapshots(env:Env,s:Scope,mutation:string) {
 
 const eligibleLocal = (alias:string) => `NOT EXISTS(SELECT 1 FROM wholesale_accounts account
   WHERE account.customer_id=${alias}.id AND account.approval_status<>'approved')`;
-const noOtherStrongDirectoryIdentity = `NOT EXISTS(SELECT 1 FROM wholesale_preview other
-  WHERE other.kind='customer' AND other.id<>?7 AND ${eligibleLocal('other')} AND (
-    ${historyNameKey("other.data->>'$.business'")}=${historyNameKey('?8')}
-    OR ${historyNameKey("other.data->>'$.quickbooksName'")}=${historyNameKey('?8')}
-    OR (?10=0 AND ?9<>'' AND EXISTS(
+const noOtherStrongDirectoryIdentity = (business:string,name:string,email:string,child:string) => `NOT EXISTS(SELECT 1 FROM wholesale_preview other
+  WHERE other.kind='customer' AND other.id<>${business} AND ${eligibleLocal('other')} AND (
+    ${historyNameKey("other.data->>'$.business'")}=${historyNameKey(name)}
+    OR ${historyNameKey("other.data->>'$.quickbooksName'")}=${historyNameKey(name)}
+    OR (${child}=0 AND ${email}<>'' AND EXISTS(
       SELECT 1 FROM (SELECT lower(trim(other.data->>'$.email')) AS email UNION SELECT lower(trim(other.data->>'$.accountsEmail'))) em
-      WHERE em.email=?9 AND (NOT EXISTS(SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=other.id)
-      OR EXISTS(SELECT 1 FROM qb_history_admin_emails a WHERE a.local_id=other.id AND a.email=?9)
-      OR EXISTS(SELECT 1 FROM wholesale_invites i WHERE i.customer_id=other.id AND i.used_at IS NOT NULL AND lower(trim(i.email))=?9))))
+      WHERE em.email=${email} AND (NOT EXISTS(SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=other.id)
+      OR EXISTS(SELECT 1 FROM qb_history_admin_emails a WHERE a.local_id=other.id AND a.email=${email})
+      OR EXISTS(SELECT 1 FROM wholesale_invites i WHERE i.customer_id=other.id AND i.used_at IS NOT NULL AND lower(trim(i.email))=${email}))))
   ))`;
 
 async function edit(req:Request,env:Env,user:User,remove:boolean) {
@@ -168,7 +169,7 @@ async function edit(req:Request,env:Env,user:User,remove:boolean) {
       INSERT INTO qb_history_aliases(realm,generation,remote_id,local_id,enabled,source,display_name,evidence_id,verified_at,mutation)
       SELECT s.realm,s.generation,?6,c.id,1,'reviewed',?8,'',?11,?12 FROM scope s JOIN wholesale_preview c
       WHERE c.kind='customer' AND c.id=?7 AND ${eligibleLocal('c')} AND ${activeAdmin('?13')}
-        AND NOT EXISTS(SELECT 1 FROM proof WHERE local_id<>?7) AND ${noOtherStrongDirectoryIdentity}
+        AND NOT EXISTS(SELECT 1 FROM proof WHERE local_id<>?7) AND ${noOtherStrongDirectoryIdentity('?7','?8','?9','?10')}
         AND (?10=0 OR ${historyNameKey('?8')} IN (${historyNameKey("c.data->>'$.business'")},${historyNameKey("c.data->>'$.quickbooksName'")})
           OR EXISTS(SELECT 1 FROM proof WHERE local_id=?7 AND strong=1))
       ON CONFLICT(realm,generation,remote_id) DO UPDATE SET local_id=excluded.local_id,enabled=1,
@@ -198,16 +199,17 @@ export async function handleHistoryAliases(req:Request,env:Env,action:string,use
 
 type ConfirmedMerge = {
   eventId:string;sourceId:string;survivorId:string;sourceChild:boolean;survivorChild:boolean;survivorName:string;
-  runId:string;runRevision:number;mappingVersion:number;linkVersion:number;automationVersion:number;reportMonth:string;
+  runId:string;runRevision:number;mappingVersion:number;linkVersion:number;automationVersion:number;reportMonth:string;lease:string;
 };
 type MergeCompany = Pick<Connection,'realm_id'|'generation'|'version'>;
 
 // The orchestration verifies a whole accounting cycle. Recheck its mutable conditions atomically with the grant.
-const readyForAliases = (month:string,now:string) => `r.state='published' AND r.stage=4
+const readyForAliases = (month:string,now:string,cleanFrom:string,eligibleAt:string,automationVersion:string) => `r.state='published' AND r.stage=4
   AND EXISTS(SELECT 1 FROM qb_history_directory q WHERE q.run_id=r.id AND q.complete=1)
   AND EXISTS(SELECT 1 FROM qb_history_delta_state d WHERE d.realm=r.realm AND d.generation=r.generation
     AND d.run_id=r.id AND d.complete_run=r.id AND d.checked_at=r.created_at AND d.checked_at>=${now}-172800000
-    AND d.clean_from>0 AND d.last_different=0 AND d.last_deferred=0)
+    AND d.clean_from=${cleanFrom} AND d.checked_at>=${eligibleAt} AND d.from_day=r.from_day
+    AND d.automation_version=${automationVersion} AND d.last_different=0 AND d.last_deferred=0)
   AND NOT EXISTS(SELECT 1 FROM qb_history_delta_mirror h WHERE h.realm=r.realm AND h.generation=r.generation AND h.pending=1)
   AND NOT EXISTS(SELECT 1 FROM qb_history_feed_events f WHERE f.realm=r.realm AND f.generation=r.generation
     AND f.state IN ('queued','capture') AND f.event_at<=${now})
@@ -224,36 +226,40 @@ const readyForAliases = (month:string,now:string) => `r.state='published' AND r.
 export async function rememberVerifiedCustomerMerge(env:Env,company:MergeCompany,change:ConfirmedMerge):Promise<boolean> {
   if(change.sourceChild!==false||change.survivorChild!==false||!/^\d{1,32}$/.test(change.sourceId)||
     !/^\d{1,32}$/.test(change.survivorId)||change.sourceId===change.survivorId||typeof change.eventId!=='string'||
-    !change.eventId||change.eventId.length>255||typeof change.survivorName!=='string'||!change.survivorName.trim()||
+    !change.eventId||change.eventId.length>255||typeof change.lease!=='string'||!change.lease||change.lease.length>128||typeof change.survivorName!=='string'||!change.survivorName.trim()||
     change.survivorName.length>600||change.survivorName.includes(':')||
     !/^(?:19|20|21)\d{2}-(0[1-9]|1[0-2])$/.test(change.reportMonth))return false;
   const s:Scope={realm:company.realm_id,generation:company.generation,connectionVersion:company.version,
     mappingVersion:change.mappingVersion,linkVersion:change.linkVersion};
   const token=crypto.randomUUID(),at=Date.now();
+  const cleanFrom=await env.DB.prepare(`SELECT clean_from FROM qb_history_delta_state WHERE realm=? AND generation=?
+    AND run_id=? AND complete_run=? AND automation_version=?`)
+    .bind(s.realm,s.generation,change.runId,change.runId,change.automationVersion).first<number>('clean_from');
+  if(!cleanFrom||at<eligibleMonthEnd(cleanFrom))return false;
   const eligibility=`WITH ${scope},wanted(id) AS (VALUES(?6),(?7)),${ownership},
     owner AS (SELECT MIN(local_id) AS business FROM proof HAVING COUNT(DISTINCT local_id)=1 AND MAX(strong)=1),
-    receipt AS (SELECT r.id FROM scope s JOIN qb_history_settings app ON app.id=1 JOIN qb_history_runs r ON r.id=app.active_run
+    receipt AS MATERIALIZED (SELECT r.id FROM scope s JOIN qb_history_settings app ON app.id=1 JOIN qb_history_runs r ON r.id=app.active_run
       JOIN qb_history_automation a ON a.id=1 AND a.realm=s.realm AND a.generation=s.generation AND a.enabled=1
       JOIN qb_history_delta_merges m ON m.realm=s.realm AND m.generation=s.generation AND m.event_key=?9 AND m.source_id=?6 AND m.survivor_id=?7
       WHERE r.realm=s.realm AND r.generation=s.generation AND r.connection_version=s.connectionVersion AND r.mapping_version=s.mappingVersion
-        AND r.link_version=s.linkVersion AND r.id=?12 AND r.revision=?13 AND a.version=?14 AND ${readyForAliases('?15','?10')}
-        AND m.source_child=0 AND m.state IN ('pending','proved') AND m.seen_at<r.created_at
+        AND r.link_version=s.linkVersion AND r.id=?12 AND r.revision=?13 AND a.version=?14 AND a.from_day=r.from_day AND ${readyForAliases('?15','?10','?16','?17','?14')}
+        AND m.source_child=0 AND m.lease=?18 AND m.next_at>?10 AND m.state IN ('pending','proved') AND m.seen_at<r.created_at
         AND EXISTS(SELECT 1 FROM qb_history_delta_merge_docs d WHERE d.realm=s.realm AND d.generation=s.generation AND d.event_key=m.event_key)
         AND NOT EXISTS(SELECT 1 FROM qb_history_delta_merge_docs d LEFT JOIN qb_history_docs seen
           ON seen.run_id=r.id AND seen.kind=d.entity AND seen.remote_id=d.remote_id
-          WHERE d.realm=s.realm AND d.generation=s.generation AND d.event_key=m.event_key AND seen.customer_ref IS NOT m.survivor_id)),
-    inventory AS (SELECT d.* FROM receipt r JOIN qb_history_identities d ON d.run_id=r.id JOIN wanted w ON w.id=d.remote_id),
+          WHERE d.realm=s.realm AND d.generation=s.generation AND d.event_key=m.event_key AND
+            (seen.customer_ref IS NOT m.survivor_id OR ${historyPointContradiction('d.entity','d.remote_id','m.survivor_id')}))),
+    inventory AS MATERIALIZED (SELECT d.* FROM receipt r JOIN qb_history_identities d ON d.run_id=r.id JOIN wanted w ON w.id=d.remote_id),
     permitted AS (SELECT r.id AS capture,s.realm,s.generation,c.id AS owner FROM scope s JOIN receipt r JOIN owner o
       JOIN wholesale_preview c ON c.kind='customer' AND c.id=o.business
-      WHERE ${eligibleLocal('c')} AND NOT EXISTS(SELECT 1 FROM inventory WHERE child<>0 OR (remote_id=?6 AND eligible<>0))
-        AND EXISTS(SELECT 1 FROM inventory WHERE remote_id=?7 AND eligible=1)
+      JOIN inventory survivor ON survivor.remote_id=?7 AND survivor.eligible=1
+      WHERE ${eligibleLocal('c')} AND ${historySpecificName(historyNameKey('?8'))}
+        AND NOT EXISTS(SELECT 1 FROM inventory WHERE child<>0 OR (remote_id=?6 AND eligible<>0))
         AND NOT EXISTS(SELECT 1 FROM wanted v JOIN qb_history_aliases a ON a.realm=s.realm AND a.generation=s.generation
           AND a.remote_id=v.id WHERE a.enabled=0)
-        AND NOT EXISTS(SELECT 1 FROM wholesale_preview other WHERE other.kind='customer' AND other.id<>c.id
-          AND ${eligibleLocal('other')} AND (${historyNameKey("other.data->>'$.business'")}=${historyNameKey('?8')}
-          OR ${historyNameKey("other.data->>'$.quickbooksName'")}=${historyNameKey('?8')})))`;
+        AND ${noOtherStrongDirectoryIdentity('c.id','?8','survivor.email','0')})`;
   const args=[...scopeValues(s),change.sourceId,change.survivorId,change.survivorName,change.eventId,at,token,
-    change.runId,change.runRevision,change.automationVersion,change.reportMonth] as const;
+    change.runId,change.runRevision,change.automationVersion,change.reportMonth,cleanFrom,eligibleMonthEnd(cleanFrom),change.lease] as const;
   const write=env.DB.prepare(eligibility+` INSERT OR IGNORE INTO qb_history_aliases(realm,generation,remote_id,local_id,enabled,source,display_name,evidence_id,verified_at,mutation)
     SELECT p.realm,p.generation,w.id,p.owner,1,'merge',CASE WHEN w.id=?7 THEN ?8 ELSE COALESCE(
         (SELECT COALESCE(NULLIF(qualified_name,''),display_name) FROM inventory WHERE remote_id=w.id),'') END,?9,?10,?11
@@ -268,20 +274,21 @@ export async function rememberVerifiedCustomerMerge(env:Env,company:MergeCompany
  * The scheduler calls this after an independently checked shadow cycle. An ordinary name match cannot make an alias. */
 export async function discoverInvoiceAliases(env:Env,runId:string):Promise<number> {
   if(await env.DB.prepare('SELECT 1 FROM qb_history_alias_checks WHERE run_id=?').bind(runId).first())return 0;
-  const s=await env.DB.prepare(`SELECT v.*,r.revision,r.from_day,r.to_day,r.created_at,a.version AS automationVersion
+  const s=await env.DB.prepare(`SELECT v.*,r.revision,r.from_day,r.to_day,r.created_at,a.version AS automationVersion,d.clean_from AS cleanFrom
     FROM (${versions}) v JOIN qb_history_settings app ON app.id=1 JOIN qb_history_runs r ON r.id=app.active_run AND r.id=?1
-    JOIN qb_history_automation a ON a.id=1 AND a.enabled=1 AND a.realm=v.realm AND a.generation=v.generation
+    JOIN qb_history_automation a ON a.id=1 AND a.enabled=1 AND a.realm=v.realm AND a.generation=v.generation AND a.from_day=r.from_day
+    JOIN qb_history_delta_state d ON d.realm=v.realm AND d.generation=v.generation AND d.run_id=r.id AND d.automation_version=a.version
     WHERE r.state='published' AND r.realm=v.realm AND r.generation=v.generation AND r.connection_version=v.connectionVersion
       AND r.mapping_version=v.mappingVersion AND r.link_version=v.linkVersion`)
-    .bind(runId).first<Scope & {revision:number;from_day:string;to_day:string;created_at:number;automationVersion:number}>();
+    .bind(runId).first<Scope & {cleanFrom:number;revision:number;from_day:string;to_day:string;created_at:number;automationVersion:number}>();
   if(!s)return 0;
   const at=Date.now(),period=latestHistoryReportMonth(s,at);
-  if(!period)return 0;
+  if(!period||!s.cleanFrom||at<eligibleMonthEnd(s.cleanFrom))return 0;
   const token=crypto.randomUUID();
   const canLearn=`r.realm=?2 AND r.generation=?3 AND r.connection_version=?4 AND r.mapping_version=?5 AND r.link_version=?6
     AND r.revision=?10 AND EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.id=1 AND a.enabled=1
-      AND a.realm=r.realm AND a.generation=r.generation AND a.version=?11) AND ${readyForAliases('?9','?7')}`;
-  const args=[runId,...scopeValues(s),at,token,period.from.slice(0,7),s.revision,s.automationVersion] as const;
+      AND a.realm=r.realm AND a.generation=r.generation AND a.version=?11 AND a.from_day=r.from_day) AND ${readyForAliases('?9','?7','?12','?13','?11')}`;
+  const args=[runId,...scopeValues(s),at,token,period.from.slice(0,7),s.revision,s.automationVersion,s.cleanFrom,eligibleMonthEnd(s.cleanFrom)] as const;
   const invoiceEvidence=`SELECT i.customer_id AS business,d.customer_ref AS ref,d.remote_id AS invoice
     FROM run_scope r JOIN qb_history_docs d ON d.run_id=r.id AND d.kind='Invoice'
     JOIN quickbooks_exports e ON e.environment='production' AND e.realm_id=r.realm AND e.connection_generation=r.generation
@@ -302,6 +309,7 @@ export async function discoverInvoiceAliases(env:Env,runId:string):Promise<numbe
       JOIN directory dir ON dir.remote_id=p.ref AND dir.child=0 AND dir.eligible=1
       JOIN wholesale_preview c ON c.kind='customer' AND c.id=p.business
     WHERE r.current_scope AND ${canLearn} AND ${eligibleLocal('c')}
+      AND ${historySpecificName(historyNameKey("COALESCE(NULLIF(dir.qualified_name,''),dir.display_name)"))}
       AND EXISTS(SELECT 1 FROM recorded prior WHERE prior.local_id=p.business AND prior.remote_id<>p.ref)
       AND NOT EXISTS(SELECT 1 FROM outbound cur WHERE cur.local_id=p.business AND cur.remote_id=p.ref)
       AND NOT EXISTS(SELECT 1 FROM explicit_history e WHERE e.remote_id=p.ref)
@@ -313,6 +321,7 @@ export async function discoverInvoiceAliases(env:Env,runId:string):Promise<numbe
         AND x.remote_customer_id=p.ref AND x.remote_customer_id<>'' AND x.customer_id<>p.business)
       AND NOT EXISTS(SELECT 1 FROM qb_history_delta_holds h WHERE h.realm=r.realm AND h.generation=r.generation
         AND ((h.entity='Invoice' AND h.remote_id=p.invoice) OR (h.entity='Customer' AND h.remote_id=p.ref)))
+      AND NOT (${historyPointContradiction("'Invoice'",'p.invoice','p.ref')})
     GROUP BY p.ref,p.business ORDER BY p.ref LIMIT 30`)
     .bind(...args);
   // A complete, unchanged capture is checked once. A full batch leaves the cursor open for another pass.

@@ -27,9 +27,16 @@ export const historyNameKey = (value: string) => {
   return `trim(replace(replace(replace(replace(' '||${spaced}||' ','  ',' '),'  ',' '),'  ',' '),' limited ',' ltd '))`;
 };
 const nameKey = historyNameKey;
-const specific = (key: string) => `length(${key})>=3 AND ${key} NOT IN
+export const historySpecificName = (key: string) => `length(${key})>=3 AND ${key} NOT IN
   ('unknown','unknown customer','unspecified','n/a','none','cash','cash sale','cash sales','cash customer','cash customers',
    'retail','retail customer','walk in','walk-in','walk in customer','walk-in customer','misc','miscellaneous','general','online','other','customer','customers')`;
+
+const specific = historySpecificName;
+
+export const historyPointContradiction = (entity:string,id:string,customer:string) => `EXISTS(SELECT 1 FROM qb_history_delta_mirror h WHERE h.realm=r.realm AND h.generation=r.generation AND h.entity=${entity}
+          AND h.remote_id=${id} AND h.provider_at>0 AND (h.provider_conflict=1 OR h.provider_present=0 OR h.provider_void=1 OR h.provider_ref<>${customer})) OR
+        EXISTS(SELECT 1 FROM qb_history_delta_mirror h WHERE h.realm=r.realm AND h.generation=r.generation AND h.entity='Customer'
+          AND h.remote_id=${customer} AND h.provider_at>0 AND (h.provider_conflict=1 OR h.provider_present=0 OR h.provider_void=1))`;
 
 // An eligible comparison must resolve to one business in both directions. Even an
 // ineligible/inactive QuickBooks customer can demonstrate that a name or inbox is shared.
@@ -84,7 +91,7 @@ const smartIdentities = `smart_capture AS (
   SELECT p.remote_id,p.local_id,CASE WHEN by_name AND by_email THEN 'name-email' WHEN by_name THEN 'name' WHEN by_email THEN 'email' ELSE 'remembered' END AS method
   FROM candidates p JOIN local_candidates other ON other.local_id=p.local_id CROSS JOIN smart_capture r
   WHERE p.local_id=p.last_local AND (other.first_remote=other.last_remote OR (by_pin AND EXISTS (
-    SELECT 1 FROM qb_history_aliases a WHERE a.realm=r.realm AND a.generation=r.generation AND a.enabled=1 AND a.local_id=p.local_id AND a.remote_id<>p.remote_id
+    SELECT 1 FROM qb_history_aliases a INDEXED BY qb_history_alias_business WHERE a.realm=r.realm AND a.generation=r.generation AND a.enabled=1 AND a.local_id=p.local_id AND a.remote_id<>p.remote_id
   ))) AND (by_name OR by_email OR by_pin)
     AND (by_pin OR by_email OR NOT EXISTS(SELECT 1 FROM qb_history_identities d WHERE d.run_id=r.id
       AND d.remote_id=p.remote_id AND d.child=0 AND d.email<>'')
@@ -179,6 +186,13 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
         ${nameKey("CASE WHEN dir.child=0 THEN dir.company_name END")})) AS uploaded_report,
     CASE
       WHEN NOT r.current_scope THEN 'scope'
+      WHEN r.state='published' AND (
+        EXISTS(SELECT 1 FROM qb_history_delta_holds b WHERE b.realm=r.realm AND b.generation=r.generation AND b.entity=d.kind
+          AND b.remote_id=d.remote_id) OR
+        EXISTS(SELECT 1 FROM qb_history_delta_holds b WHERE b.realm=r.realm AND b.generation=r.generation AND b.entity='Customer'
+          AND b.remote_id=d.customer_ref) OR
+        (${historyPointContradiction('d.kind','d.remote_id','d.customer_ref')})
+      ) THEN 'source-changed'
       WHEN d.kind='Invoice' AND e.id IS NOT NULL AND (e.state<>'linked' OR issued.seq IS NULL) THEN 'export-review'
       WHEN d.kind='Invoice' AND e.id IS NOT NULL AND x.remote_id IS NOT NULL
         AND (x.owners<>1 OR x.local_id<>issued.customer_id) THEN 'document-owner'
@@ -188,16 +202,6 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
         THEN 'document-owner'
       WHEN d.kind='Invoice' AND (e.id IS NOT NULL OR x.remote_id IS NOT NULL) THEN 'represented'
       WHEN history_alias.enabled=0 THEN 'withdrawn-alias'
-      WHEN r.state='published' AND (
-        EXISTS(SELECT 1 FROM qb_history_delta_holds b WHERE b.realm=r.realm AND b.generation=r.generation AND b.entity=d.kind
-          AND b.remote_id=d.remote_id) OR
-        EXISTS(SELECT 1 FROM qb_history_delta_holds b WHERE b.realm=r.realm AND b.generation=r.generation AND b.entity='Customer'
-          AND b.remote_id=d.customer_ref) OR
-        EXISTS(SELECT 1 FROM qb_history_delta_mirror h WHERE h.realm=r.realm AND h.generation=r.generation AND h.entity=d.kind
-          AND h.remote_id=d.remote_id AND h.provider_at>0 AND (h.provider_conflict=1 OR h.provider_present=0 OR h.provider_void=1 OR h.provider_ref<>d.customer_ref)) OR
-        EXISTS(SELECT 1 FROM qb_history_delta_mirror h WHERE h.realm=r.realm AND h.generation=r.generation AND h.entity='Customer'
-          AND h.remote_id=d.customer_ref AND h.provider_at>0 AND (h.provider_conflict=1 OR h.provider_present=0 OR h.provider_void=1))
-      ) THEN 'source-changed'
       WHEN d.issue='Strangers invoice reference needs review' THEN 'site-marker'
       WHEN COALESCE(d.issue,'')<>'' OR d.kind NOT IN ('Invoice','SalesReceipt','CreditMemo','RefundReceipt')
         OR typeof(d.day)<>'text' OR d.day NOT BETWEEN r.from_day AND r.to_day OR date(d.day,'+0 days') IS NOT d.day
@@ -224,8 +228,8 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
       WHEN COALESCE(d.doc_number,'')<>'' AND EXISTS (SELECT 1 FROM qb_history_docs other
         WHERE other.run_id=d.run_id AND other.kind=d.kind AND other.customer_ref=d.customer_ref
           AND other.doc_number=d.doc_number AND other.remote_id<>d.remote_id) THEN 'reused-reference'
-      WHEN d.doc_number<>'' AND EXISTS(SELECT 1 FROM qb_history_aliases a WHERE a.realm=r.realm AND a.generation=r.generation AND a.local_id=own.confirmed_owner AND a.enabled=1)
-        AND EXISTS(SELECT 1 FROM qb_history_docs other
+      WHEN d.doc_number<>'' AND EXISTS(SELECT 1 FROM qb_history_aliases a INDEXED BY qb_history_alias_business WHERE a.realm=r.realm AND a.generation=r.generation AND a.local_id=own.confirmed_owner AND a.enabled=1)
+        AND EXISTS(SELECT 1 FROM qb_history_docs other INDEXED BY qb_history_alias_document_ref
           WHERE other.run_id=d.run_id AND other.kind=d.kind AND other.doc_number=d.doc_number AND other.doc_number<>''
             AND other.day=d.day AND other.gross=d.gross AND other.net=d.net AND other.remote_id<>d.remote_id
             AND other.customer_ref<>d.customer_ref AND (other.approved_owner=own.confirmed_owner OR

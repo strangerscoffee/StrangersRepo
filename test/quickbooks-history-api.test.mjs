@@ -658,5 +658,18 @@ test('Admin can verify and withdraw additional active or archived history IDs wi
   const final=await state();assert.equal(final.rows.length,1);
   assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_aliases WHERE enabled=0")[0].n,1,'revocation is remembered');
   assert.deepEqual(JSON.parse(f.server.sql("SELECT data FROM quickbooks_environment_mappings WHERE environment='production'")[0].data),mapping);
+  const gate=Promise.withResolvers(),logCount=()=>f.server.sql("SELECT COUNT(*) AS n FROM audit_log WHERE kind='quickbooks_history_alias'")[0].n;
+  const recorded=logCount();
+  f.provider.state.readGate={path:'/customer/28',once:true,wait:gate.promise};
+  const pending=f.call('PUT',f.url('/aliases'),body(final,'28'));
+  try {
+    for(let i=0;i<500&&!f.provider.state.calls.some(call=>call.path.endsWith('/customer/28'));i++)await delay(10);
+    assert.ok(f.provider.state.calls.some(call=>call.path.endsWith('/customer/28')),'an Admin lookup is in flight');
+    f.server.sql("UPDATE users SET active=0 WHERE username='owner'");
+  }finally{gate.resolve();}
+  assert.ok([403,409].includes((await pending).status));
+  assert.equal(logCount(),recorded,'a rejected write creates no success audit');
+  assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_aliases WHERE remote_id='28'")[0].n,0);
+  assert.equal(f.server.sql('SELECT version FROM qb_history_link_versions')[0].version,final.linkVersion);
   assertReadOnly(f.provider,sourceStart);
 });

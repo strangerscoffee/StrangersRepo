@@ -317,6 +317,8 @@ test('1,500 reviewed documents reconcile and paginate with indexed customer look
     const name='Norwich Wholesale '+account;
     local('business-'+account,name);
     remote(1000+account,name);
+    db.prepare("INSERT INTO qb_history_aliases VALUES(?,?,?,?,1,'reviewed','','',1,'scale')")
+      .run(connection.realm,connection.generation,String(1000+account),'business-'+account);
     for(let n=0;n<12;n++) {
       const id=10000+account*12+n,number='BOOK-'+id;
       stage(id,1000+account,{number,approved:'business-'+account});
@@ -347,6 +349,10 @@ test('1,500 reviewed documents reconcile and paginate with indexed customer look
   const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail);
   assert.ok(plan.some(step=>/SEARCH c USING .*\(kind=\? AND id=\?\)/.test(step)),
     'the transaction lookup must use the full customer key rather than compare each transaction with every business');
+  assert.ok(plan.some(step=>step.includes('qb_history_alias_business (realm=? AND generation=? AND local_id=?)')),
+    'the remote ID lookup seeks the exact wholesale business');
+  assert.ok(plan.some(step=>step.includes('qb_history_alias_document_ref (run_id=? AND kind=? AND doc_number=? AND day=? AND gross=?)')),
+    'each duplicate check among linked historical IDs seeks the exact document facts');
   assert.deepEqual([first.total,first.matches.length,first.nextOffset],[1500,30,30]);
   const second=await matchedPage(env,'run',first.nextOffset,'');
   assert.equal(new Set([...first.matches,...second.matches].map(row=>row.documentId)).size,60);
@@ -422,4 +428,15 @@ test('legacy, verified and withdrawn historic billing IDs retain branch and docu
   assert.equal(byId()[9504].owner,null,'a customer reparent/merge also holds its documents');
   db.exec("UPDATE qb_history_delta_holds SET generation='historical-generation'");
   assert.equal(byId()[9504].owner,'south');
+  // A pre-correction bulk response cannot override the last independently observed association.
+  db.prepare(`INSERT INTO qb_history_delta_mirror(realm,generation,entity,remote_id,facts,customer_ref,owner,present,
+    source_at,seen_at,pending,provider_at,provider_ref,provider_present) VALUES(?,?,'Invoice','9504','','','',1,2,2,0,2,'503',1)`)
+    .run(connection.realm,connection.generation);
+  assert.match(byId()[9504].reason,/changed this record/);
+  db.exec("UPDATE qb_history_delta_mirror SET provider_ref='504',provider_conflict=1");
+  assert.equal(byId()[9504].owner,null,'conflicting point reads at one provider version stay private');
+  db.exec("UPDATE qb_history_delta_mirror SET provider_conflict=0");
+  assert.equal(byId()[9504].owner,'south');
+  db.exec("UPDATE qb_history_delta_mirror SET entity='Customer',remote_id='504',provider_void=1");
+  assert.equal(byId()[9504].owner,null,'an independently observed inactive customer stays private');
 });
