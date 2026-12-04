@@ -4,6 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import { SETUP_CODE, startServer } from './harness.mjs';
 import { quickBooksVars, startQuickBooksProvider } from './quickbooks-provider.mjs';
+import { quarterHourJobs } from '../src/scheduledJobs.ts';
 
 const wholesale = '/api/admin/wholesale';
 const qb = wholesale + '/quickbooks';
@@ -49,12 +50,20 @@ async function start(t) {
   assert.ok(ownerCookie);
   const live = (path, options) => request(qb + path + (path.includes('?') ? '&' : '?') + 'environment=production', options);
   const history = async () => (await live('/history')).data;
-  async function tick(minutes) {
-    await request('/__scheduled?cron=' + encodeURIComponent('*/' + minutes + ' * * * *'));
+  const quarterHour = 15 * 60 * 1000;
+  let scheduledAt = Math.floor(Date.now() / quarterHour) * quarterHour - 7 * 24 * 60 * 60 * 1000 + 2 * 60 * 1000;
+  async function advanceVerificationCycle() {
+    // Without a queue, four successive cron events cover the four verification jobs.
+    for (let stage = 0; stage < 4; stage++) {
+      scheduledAt += quarterHour;
+      const params = new URLSearchParams({ cron: quarterHourJobs, time: String(scheduledAt), format: 'json' });
+      const result = await request('/cdn-cgi/local/scheduled?' + params);
+      assert.equal(result.data.outcome, 'ok');
+    }
   }
   async function publishedAfter(previous) {
     for (let i = 0; i < 12; i++) {
-      await tick(5);
+      await request('/__scheduled?cron=' + encodeURIComponent('*/5 * * * *'));
       const state = await history();
       if (state.active && state.active.id !== previous && !state.draft) return state;
       assert.ok(!state.automation.error, state.automation.error);
@@ -64,7 +73,7 @@ async function start(t) {
   }
   async function comparePublished(run) {
     for (let i = 0; i < 5; i++) {
-      await tick(15);
+      await advanceVerificationCycle();
       const state = await server.sqlAsync('SELECT complete_run FROM qb_history_delta_state');
       if (state.some(row => row.complete_run === run.id)) return;
     }
@@ -83,15 +92,15 @@ async function start(t) {
   async function providerReadsAfter(begin, paths) {
     const read = path => provider.state.calls.slice(begin).some(call => call.method === 'GET' && call.path.endsWith(path));
     for (let i = 0; i < 20 && paths.some(path => !read(path)); i++) {
-      await tick(15);
+      await advanceVerificationCycle();
       await delay(60);
     }
     for (const path of paths) assert.ok(read(path), 'the notification caused a source read for ' + path);
   }
-  return { provider, server, request, cookie, live, history, tick, publishedAfter, comparePublished, webhook, providerReadsAfter };
+  return { provider, server, request, cookie, live, history, advanceVerificationCycle, publishedAfter, comparePublished, webhook, providerReadsAfter };
 }
 
-async function establishAccounts(t, confirmAliases = false) {
+async function establishAccounts(t, { confirmAliases = false, mergeBeforeCapture = false } = {}) {
   const f = await start(t);
   const { provider, server } = f;
   const names = ['Acorn Mill', 'Juniper Coffee'];
@@ -141,6 +150,13 @@ async function establishAccounts(t, confirmAliases = false) {
       } });
     }
   }
+  let earlyMergeTime;
+  if (mergeBeforeCapture) {
+    earlyMergeTime = new Date().toISOString();
+    provider.state.customers[0].Active = false;
+    for (const customer of provider.state.customers) customer.MetaData = { LastUpdatedTime: earlyMergeTime };
+    docs.SalesReceipt[0] = transaction('SalesReceipt', 'R-71', '6', 12, earlyMergeTime);
+  }
   const initial = await f.history();
   await f.live('/history/automation', { body: { enabled: true, realmId: realm, connectionVersion: company.version, ifVersion: initial.automation.version, from } });
   const baseline = await f.publishedAfter(null);
@@ -148,14 +164,14 @@ async function establishAccounts(t, confirmAliases = false) {
     const rows = (await f.live('/history/matches?id=' + encodeURIComponent(id))).data.matches;
     return Object.fromEntries(rows.map(row => [row.kind + ':' + row.documentId, [row.localId, row.netPence]]));
   }
-  const initialRows = { 'Invoice:71': [local['Juniper Coffee'], 2900], 'SalesReceipt:71': [local['Acorn Mill'], 1200] };
+  const initialRows = { 'Invoice:71': [local['Juniper Coffee'], 2900], 'SalesReceipt:71': [local[mergeBeforeCapture ? 'Juniper Coffee' : 'Acorn Mill'], 1200] };
   assert.deepEqual(await matches(baseline.active.id), initialRows);
   assert.deepEqual([baseline.customers, baseline.insights], [false, false]);
   assert.deepEqual(await ledger('Acorn Mill'), []);
   await f.live('/history/visibility', { body: { id: baseline.active.id, version: baseline.version, insights: false, customers: true } });
-  assert.deepEqual(await ledger('Acorn Mill'), ['R-71']);
-  assert.deepEqual(await ledger('Juniper Coffee'), ['I-71']);
-  return { f, provider, server, names, local, docs, baseline, matches, initialRows, accountHistory, ledger };
+  assert.deepEqual(await ledger('Acorn Mill'), mergeBeforeCapture ? [] : ['R-71']);
+  assert.deepEqual(await ledger('Juniper Coffee'), mergeBeforeCapture ? ['I-71', 'R-71'] : ['I-71']);
+  return { f, provider, server, names, local, docs, baseline, matches, initialRows, accountHistory, ledger, earlyMergeTime };
 }
 
 test('signed history changes and daily catch-up protect customer ownership across private and verified reads', { timeout: 180000 }, async t => {
@@ -209,7 +225,7 @@ test('signed history changes and daily catch-up protect customer ownership acros
 
   // Only the 15-minute integration job runs here. The existing full capture is checked separately below.
   for (let i = 0; i < 15; i++) {
-    await f.tick(15);
+    await f.advanceVerificationCycle();
     const reads = provider.state.calls;
     if (['/salesreceipt/71', '/creditmemo/71'].every(path => reads.some(c => c.path.endsWith(path)))) break;
     await delay(60);
@@ -296,7 +312,7 @@ test('signed history changes and daily catch-up protect customer ownership acros
   current.SalesReceipt.push(late);
   provider.state.readGate = { path: '/salesreceipt/88', once: true, wait: gate.promise };
   const delivery = f.webhook([{ ...event, id: 'in-flight-at-revocation', intuitentityid: '88', time: lateAt }]);
-  const work = f.tick(15);
+  const work = f.advanceVerificationCycle();
   try {
     for (let i = 0; i < 120 && provider.state.readGate; i++) await delay(25);
     assert.equal(provider.state.readGate, null, 'the provider read reached the old company before it was disconnected');
@@ -307,7 +323,7 @@ test('signed history changes and daily catch-up protect customer ownership acros
     await work;
     assert.equal(await delivery, 200);
   }
-  await f.tick(15);
+  await f.advanceVerificationCycle();
   assert.deepEqual(await server.sqlAsync("SELECT remote_id FROM qb_history_delta_mirror WHERE remote_id='88'"), [],
     'a provider response received after revocation cannot populate the private mirror');
   const disconnected = (await f.live('/history/reliability')).data;
@@ -317,7 +333,7 @@ test('signed history changes and daily catch-up protect customer ownership acros
 });
 
 test('a signed Intuit merge between two confirmed businesses keeps transferred sales private across later full captures', { timeout: 150000 }, async t => {
-  const { f, provider, server, docs, baseline, ledger } = await establishAccounts(t, true);
+  const { f, provider, server, docs, baseline, ledger } = await establishAccounts(t, { confirmAliases: true });
   await f.comparePublished(baseline.active);
   const mergedAt = new Date().toISOString();
   for (const customer of provider.state.customers) customer.MetaData = { LastUpdatedTime: mergedAt };
@@ -336,10 +352,24 @@ test('a signed Intuit merge between two confirmed businesses keeps transferred s
     await server.sqlAsync('UPDATE qb_history_automation SET next_at=0');
     active = (await f.publishedAfter(active.id)).active;
     await f.comparePublished(active);
-    await f.tick(15);
+    await f.advanceVerificationCycle();
     assert.ok(!(await ledger('Juniper Coffee')).includes('R-71'), 'a transferred receipt still belongs to two contradictory local billing identities');
     assert.equal(await f.webhook([event]), 200, 'repeated notification retains the original set of affected sales');
   }
   assert.deepEqual(await ledger('Juniper Coffee'), ['I-71'], 'the unrelated invoice with the same ID remains visible');
   assert.deepEqual(await server.sqlAsync("SELECT remote_id FROM qb_history_aliases WHERE source='merge'"), []);
+});
+
+test('a delayed customer merge protects a historical sale first seen under the surviving customer', { timeout: 150000 }, async t => {
+  const { f, server, baseline, ledger, earlyMergeTime } = await establishAccounts(t, { confirmAliases: true, mergeBeforeCapture: true });
+  await f.comparePublished(baseline.active);
+  const event = { specversion: '1.0', id: 'merge-before-first-capture', type: 'qbo.customer.merged.v1', source: 'intuit.fixture',
+    intuitaccountid: realm, intuitentityid: '6', time: earlyMergeTime, data: { deletedid: '5' } };
+  assert.equal(await f.webhook([event]), 200);
+  assert.ok(!(await ledger('Juniper Coffee')).includes('R-71'), 'receiving the late notification immediately withdraws the unproven sale');
+  await server.sqlAsync('UPDATE qb_history_automation SET next_at=0');
+  const next = await f.publishedAfter(baseline.active.id);
+  await f.comparePublished(next.active);
+  assert.ok(!(await ledger('Juniper Coffee')).includes('R-71'), 'another capture after the merger cannot prove earlier ownership');
+  assert.ok(!(await ledger('Acorn Mill')).includes('R-71'));
 });

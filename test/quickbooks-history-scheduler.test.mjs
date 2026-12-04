@@ -1,8 +1,24 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
+import { readFileSync } from 'node:fs';
+import ts from 'typescript';
 import { build } from 'esbuild';
 import { HISTORY_SCHEDULER_SCHEMA } from '../src/quickbooks/historySchedulerSchema.ts';
+import { quarterHourJobs, scheduledJob } from '../src/scheduledJobs.ts';
+
+test('the deployed cron gives QuickBooks its own invocation and retains the original operations schedule', () => {
+  const source = readFileSync(new URL('../wrangler.jsonc', import.meta.url), 'utf8');
+  const { config, error } = ts.parseConfigFileTextToJson('wrangler.jsonc', source);
+  assert.ifError(error);
+  assert.ok(config.triggers.crons.includes(quarterHourJobs));
+  const configuredMinutes = quarterHourJobs.split(' ')[0].split(',').map(Number);
+  const jobs = configuredMinutes.map(minute => scheduledJob(quarterHourJobs, Date.UTC(2026, 6, 1, 23, minute)));
+  assert.deepEqual(configuredMinutes.filter((_, i) => jobs[i] === '*/15 * * * *'), [0, 15, 30, 45]);
+  assert.deepEqual(configuredMinutes.filter((_, i) => jobs[i] === 'quickbooks-history'), [2, 17, 32, 47]);
+  assert.equal(scheduledJob('*/15 * * * *', Date.now()), '*/15 * * * *');
+  for (const cron of config.triggers.crons.filter(value => value !== quarterHourJobs)) assert.equal(scheduledJob(cron, Date.now()), cron);
+});
 
 // This fixture counts real scheduler SQL executions, and records which independently
 // bounded job received a wake. The individual job suites exercise their real D1 work.

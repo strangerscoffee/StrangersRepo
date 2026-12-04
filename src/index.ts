@@ -26,6 +26,7 @@ import { WRITE_OPS, handleDb } from "./docs";
 import { ApiError, Env, errorResponse, json, readJson } from "./http";
 import { handleRota } from "./rota";
 import { ensureSchema } from "./schema";
+import { scheduledJob } from "./scheduledJobs";
 import { browserMessagingNoise, codeFor, deviceOf, FILE_SERVED, recordError, redactErrorText, whereOf } from "./errors";
 import { audit } from "./audit";
 import { handleUnsubscribe } from "./email/unsubscribe";
@@ -125,16 +126,20 @@ export default {
       schema ??= ensureSchema(env);
       return schema.then(task);
     };
-    if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && env.ROYAL_MAIL_BROWSER &&
-        event.cron === publicTrackingSchedule(env).cron) {
-      ctx.waitUntil(afterSchema(() => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime))
-        .catch(() => console.error("Scheduled Royal Mail public tracking check failed")));
-    }
-    if (event.cron === "*/15 * * * *") {
+    const job = scheduledJob(event.cron, event.scheduledTime);
+    if (job === 'quickbooks-history') {
       ctx.waitUntil(afterSchema(async () => {
         const { runHistoryReliability } = await import("./quickbooks/historyReliability");
         await runHistoryReliability(env,event.scheduledTime);
       }).catch(error => console.error("QuickBooks historical verification failed", redactErrorText(String(error)))));
+      return;
+    }
+    if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && env.ROYAL_MAIL_BROWSER &&
+        job === publicTrackingSchedule(env).cron) {
+      ctx.waitUntil(afterSchema(() => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime))
+        .catch(() => console.error("Scheduled Royal Mail public tracking check failed")));
+    }
+    if (job === "*/15 * * * *") {
       ctx.waitUntil(afterSchema(async () => {
         const {crmFeaturesEnabled}=await import("./crmFeatures");
         if (!await crmFeaturesEnabled(env,"workspace")) return;
