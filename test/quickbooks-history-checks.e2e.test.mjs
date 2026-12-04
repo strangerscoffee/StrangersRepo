@@ -25,8 +25,8 @@ async function records(context) {
     feed:{pending:3,lastEventAt:at,lastProcessedAt:at-60000,waitingForCapture:true,retryAt:null,
       checkpoints:[{entity:"Invoice",checkedThrough:at-86400000,lastCheckedAt:at,retryAt:null,awaitingCapture:false},
         {entity:"Customer",checkedThrough:null,lastCheckedAt:null,retryAt:null,awaitingCapture:true}]},
-    shadow:{phase:"observing",baselineAt:at,checkedAt:at,cleanFrom:at-86400000,eligibleAt:Date.UTC(2027,0,1),
-      checked:132,different:0,deferred:2,pending:1},
+    shadow:{phase:"difference",baselineAt:at-8*86400000,checkedAt:at,cleanFrom:null,eligibleAt:null,
+      checked:132,different:0,deferred:2,pending:1,mergeCases:1,mergeDocuments:3},
     reports:{state:"ready",period:{from:"2026-10-01",to:"2026-10-31"},checkedAt:at,retryAt:null,message:"",sales,receivables,
       availablePeriods:["2026-10","2026-09"],differences:[{customerRef:"199",metric:"sales",differencePence:1000},{customerRef:"700",metric:"sales",differencePence:-1000}]}
   };
@@ -116,10 +116,16 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
       await catcher.click();
       await view.getByText("Waiting for a complete history check",{exact:true}).waitFor();
       await view.getByText("Private verification",{exact:true}).click();
-      await view.getByText("Observing a full reporting month",{exact:true}).waitFor();
+      await view.getByText("Awaiting the next complete comparison",{exact:true}).waitFor();
+      await view.getByText("1 QuickBooks customer merge is awaiting ownership verification.",{exact:true}).waitFor();
+      await view.getByText(/3 known sales documents stay private/).waitFor();
+      await view.getByText(/Automatic links require proof of ownership, a full month of checks and reconciled sales and receivables/).waitFor();
       await checkFit(page);
+      status.shadow.mergeDocuments=0;
       await view.getByLabel("Reporting month").selectOption("2026-09");
       await sales.getByText("Balanced",{exact:true}).waitFor();
+      await view.getByText(/Earlier sales with uncertain ownership stay private/).waitFor();
+      assert.equal(await view.getByText(/0 known sales documents/).count(),0);
       await balances.getByText("Difference",{exact:true}).waitFor();
       await balances.getByText(/2 captured document values differ/).waitFor();
       assert.equal(await balances.getByText(/in customer differences/).count(),0,"offsetting invoice values are explained without a £0 discrepancy headline");
@@ -128,6 +134,7 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
       await view.getByLabel("Reporting month").selectOption({label:"Latest check"});
       await view.getByRole("alert").getByText(/temporarily unavailable/).waitFor();
       assert.equal(await view.getByLabel("Reporting month").inputValue(),"2026-09","the visible month stays paired with its amounts on failure");
+      status.shadow.mergeDocuments=3;
       await view.getByLabel("Reporting month").selectOption({label:"Latest check"});
       await sales.getByText("Difference",{exact:true}).waitFor();
       if (process.env.QB_SETTINGS_SCREENSHOTS) {
@@ -135,6 +142,9 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
         await view.locator(".wi-body").evaluate(node=>node.scrollTop=0);
         await mkdir(process.env.QB_SETTINGS_SCREENSHOTS,{recursive:true});
         await page.screenshot({path:join(process.env.QB_SETTINGS_SCREENSHOTS,width===390 ? "phone.png" : "desktop.png")});
+        await view.getByText("Private verification",{exact:true}).click();
+        await view.locator('[data-check-details="verification"]').evaluate(node=>node.scrollIntoView({block:"start"}));
+        await page.screenshot({path:join(process.env.QB_SETTINGS_SCREENSHOTS,width===390 ? "phone-verification.png" : "desktop-verification.png")});
       }
       await view.getByRole("button",{name:"Manage historical links"}).click();
       const list = page.getByRole("dialog",{name:"Historical customer links",exact:true});

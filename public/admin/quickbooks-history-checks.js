@@ -78,6 +78,9 @@ window.WholesaleQuickBooksHistoryChecks = function ({api, html, raw, svg, show, 
     return html`<div class="wi-section">
       <p class="qb-history-period">${names[shadow.phase] || "Verification pending"}</p>
       <p class="hint">Published customer history comes from complete snapshots. In the background, incoming updates are compared with those snapshots.</p>
+      ${Number.isSafeInteger(shadow.mergeCases) && shadow.mergeCases > 0 ? html`<p class="hint">
+        <strong>${count(shadow.mergeCases,"QuickBooks customer merge is","QuickBooks customer merges are")} awaiting ownership verification.</strong>
+        ${Number.isSafeInteger(shadow.mergeDocuments) && shadow.mergeDocuments > 0 ? count(shadow.mergeDocuments,"known sales document stays private.","known sales documents stay private.") : "Earlier sales with uncertain ownership stay private."}</p>` : ""}
       <dl class="qb-history-outcomes">
         ${line("First complete snapshot",dateText(shadow.baselineAt))}
         ${line("Latest snapshot compared",dateText(shadow.checkedAt))}
@@ -152,7 +155,7 @@ window.WholesaleQuickBooksHistoryChecks = function ({api, html, raw, svg, show, 
     const content = data ? html`${reportPanel(data.reports,data.automationEnabled,requestedMonth)}
       <div class="wi-settings-grid qb-history-main">${feedPanel(data.feed,data.automationEnabled)}
         <section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbAliasTitle"><h3 id="qbAliasTitle">Historical customer links</h3>
-          <p class="hint">Connect a business’s earlier QuickBooks customer IDs to its sales history.</p>
+          <p class="hint">Verified invoices or customer merges can identify a business’s earlier QuickBooks IDs. Automatic links require proof of ownership, a full month of checks and reconciled sales and receivables.</p>
           ${Number.isSafeInteger(links) ? html`<p class="qb-history-period">${count(links,"verified link","verified links")}</p>` : ""}
           ${button("qh-aliases","Manage historical links")}</section></div>
       <details class="wi-form-section qb-history-panel qb-history-reasons" data-check-details="verification"><summary>Private verification</summary>${shadowPanel(data.shadow)}</details>` : "";
