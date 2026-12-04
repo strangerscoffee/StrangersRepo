@@ -7,7 +7,7 @@ import { HISTORY_DELTA_SCHEMA } from '../src/quickbooks/historyDeltaSchema.ts';
 import { HISTORY_FEED_SCHEMA } from '../src/quickbooks/historyFeedSchema.ts';
 
 const load = async entry => {
-  const out = await build({entryPoints:[entry],bundle:true,platform:'node',format:'esm',write:false});
+  const out = await build({entryPoints:[entry],bundle:true,preserveSymlinks:true,platform:'node',format:'esm',write:false});
   return import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
 };
 const comparison=await load('src/quickbooks/historyDeltaCompare.ts');
@@ -23,6 +23,7 @@ function fixture(t) {
       async run(){return /^\s*SELECT|\bRETURNING\b/i.test(sql)?{results:call('all')}:{meta:call('run')};}};
   };
   const env={DB:{prepare:statement,async batch(stmts){
+    if(env.DB.beforeBatch){const before=env.DB.beforeBatch;delete env.DB.beforeBatch;await before();}
     sqlite.exec('BEGIN');
     try{const results=[];for(const stmt of stmts)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}
     catch(error){sqlite.exec('ROLLBACK');throw error;}
@@ -87,8 +88,9 @@ test('a lagging complete capture cannot overwrite verified customer reassignment
   const change={realm:'123',generation:'g',key:'event',lease:'lease'};
   const target=await comparison.documentProjection({id:'99',day:'2025-01-01',customerRef:'2',number:'R-1',
     net:1000,gross:1200,balance:1200,issue:'',lines:[]},'');
+  const proof=(p,time,seq)=>({projection:{...p},proof:p,sourceAt:time,providerAt:time,providerSeq:seq,unavailable:false,voided:false,confirmedMissing:false});
   const guard=observations.feedGuard(run,change);
-  await observations.saveObservation(env,run,'Invoice',{projection:target,sourceAt:at+1000,unavailable:false,voided:false},guard,at+1000);
+  await observations.saveObservation(env,run,'Invoice',proof(target,at+1000,3),guard,at+1000);
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_holds').get().n,1);
   assert.equal(sqlite.prepare("SELECT customer_ref FROM qb_history_docs WHERE run_id='original'").get().customer_ref,'1');
   for(let i=1;i<=2;i++){
@@ -101,7 +103,61 @@ test('a lagging complete capture cannot overwrite verified customer reassignment
   await comparison.reconcileHistoryDelta(env);
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_holds').get().n,0);
   assert.equal(sqlite.prepare('SELECT owner FROM qb_history_delta_mirror').get().owner,'wholesale-2');
+  const acceptedAt=at+1000;
+  const original=await comparison.documentProjection({id:'99',day:'2025-01-01',customerRef:'1',number:'R-1',
+    net:1000,gross:1200,balance:1200,issue:'',lines:[]},'wholesale-1');
+  const confirmed=await comparison.activeDeltaCapture(env);
+  const confirmedGuard=observations.feedGuard(confirmed,change);
+  await observations.saveObservation(env,confirmed,'Invoice',proof(original,acceptedAt-100,2),confirmedGuard,at+3*dayMs+100);
+  assert.equal(sqlite.prepare('SELECT provider_ref FROM qb_history_delta_mirror').get().provider_ref,'2','a late point read cannot regress an accepted version');
+  publish('replayed-old',at+3*dayMs+1000);await comparison.reconcileHistoryDelta(env);
+  assert.deepEqual({...sqlite.prepare('SELECT provider_ref,provider_at FROM qb_history_delta_mirror').get()},
+    {provider_ref:'2',provider_at:acceptedAt});
+  const replay=await comparison.activeDeltaCapture(env),replayGuard=observations.feedGuard(replay,change);
+  await observations.saveObservation(env,replay,'Invoice',proof(original,acceptedAt,3),replayGuard,at+3*dayMs+2000);
+  assert.equal(sqlite.prepare('SELECT provider_conflict FROM qb_history_delta_mirror').get().provider_conflict,1,'equal versions with different facts are withheld');
+  await observations.saveObservation(env,replay,'Invoice',proof(original,at+3*dayMs+3000,4),replayGuard,at+3*dayMs+4000);
+  publish('legitimate-return',at+3*dayMs+5000);await comparison.reconcileHistoryDelta(env);
+  assert.deepEqual({...sqlite.prepare('SELECT provider_ref,provider_conflict,owner FROM qb_history_delta_mirror').get()},
+    {provider_ref:'1',provider_conflict:0,owner:'wholesale-1'});
+  sqlite.exec('UPDATE qb_history_automation SET version=version+1');
+  await assert.rejects(observations.saveObservation(env,replay,'Invoice',proof(original,Date.now(),6),replayGuard,Date.now()));
+  assert.equal(await comparison.verifiedHistoryDeltaRun(env),null);
   sqlite.exec("UPDATE quickbooks_connections SET generation='different'");
-  await assert.rejects(observations.saveObservation(env,run,'Invoice',{projection:target,sourceAt:Date.now(),unavailable:false,voided:false},guard,Date.now()));
+  await assert.rejects(observations.saveObservation(env,run,'Invoice',proof(target,Date.now(),7),guard,Date.now()));
   assert.equal((await status()).phase,'waiting');
+});
+
+test('large captures resume at their stable cursor, including a change on the last page',async t=>{
+  const {env,sqlite,publish,status}=fixture(t);
+  const docs=Array.from({length:1603},(_,i)=>['Invoice',String(10000+i),'1',1000,1200,1200,'wholesale-1']);
+  const now=Date.now();
+  publish('large',now-2*dayMs,docs);
+  await comparison.reconcileHistoryDelta(env);
+  assert.notEqual(sqlite.prepare('SELECT complete_run FROM qb_history_delta_state').get().complete_run,'large');
+  for(let i=0;i<4;i++)await comparison.reconcileHistoryDelta(env);
+  assert.equal((await status()).checked,1603);
+  docs[1602][5]=0;
+  publish('large-late-change',now-dayMs,docs);
+  for(let i=0;i<4;i++)await comparison.reconcileHistoryDelta(env);
+  assert.equal((await status()).different,1);
+  assert.deepEqual({...sqlite.prepare('SELECT remote_id,reason FROM qb_history_delta_differences').get()},{remote_id:'11602',reason:'source-values'});
+});
+test('a point read between the comparison select and batch keeps its newer private evidence',async t=>{
+  const {env,sqlite,publish}=fixture(t);
+  const now=Date.now();
+  publish('original',now-2*dayMs);await comparison.reconcileHistoryDelta(env);
+  publish('new',now-dayMs);
+  const run=await comparison.activeDeltaCapture(env);
+  sqlite.exec(`INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,source,created_at,lease_owner,lease_until)
+    VALUES('123','g','event','Invoice','99','update',1,'webhook',1,'lease',9999999999999)`);
+  const guard=observations.feedGuard(run,{key:'event',lease:'lease'});
+  const projection=await comparison.documentProjection({id:'99',day:'2025-01-01',customerRef:'2',number:'R-1',
+    net:1000,gross:1200,balance:0,issue:'',lines:[]},'');
+  env.DB.beforeBatch=async()=>observations.saveObservation(env,run,'Invoice',
+    {projection,proof:projection,sourceAt:now,providerAt:now,providerSeq:4,unavailable:false,voided:false,confirmedMissing:false},guard,now);
+  await comparison.reconcileHistoryDelta(env);
+  assert.deepEqual({...sqlite.prepare('SELECT provider_ref,customer_ref,pending FROM qb_history_delta_mirror').get()},
+    {provider_ref:'2',customer_ref:'2',pending:1});
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_holds').get().n,1);
 });

@@ -2,8 +2,9 @@ import { type Env } from '../http';
 import { machineRequest } from './jobs';
 import { HISTORY_TYPES } from './historyProvider';
 import { ProviderError } from './connection';
-import { activeDeltaCapture, deltaScope, reconcileHistoryDelta, type Capture, type Scope } from './historyDeltaCompare';
-import { deltaReader, numeric, observeSource, saveObservation, validDay, verifyMerge, type Guard } from './historyDeltaObservations';
+import {historyReadsPaused,rememberHistoryReadBackoff} from './historyReadBackoff';
+import { activeDeltaCapture, deltaScope, observationScope, scopeProof, reconcileHistoryDelta, type Capture, type Scope } from './historyDeltaCompare';
+import { deltaReader, numeric, validDay, verifyMerge, type Guard } from './historyDeltaObservations';
 
 export {historyDeltaStatus,reconcileHistoryDelta,verifiedHistoryDeltaRun} from './historyDeltaCompare';
 export {applyHistoryChange} from './historyDeltaObservations';
@@ -25,7 +26,8 @@ async function periodCheck(env:Env,req:Request,run:Capture){
   const now=Date.now(),lease=crypto.randomUUID();
   const task=await env.DB.prepare(`UPDATE qb_history_delta_periods SET lease=?3,next_at=?4 WHERE (realm,generation,customer_ref,from_day,to_day)=
     (SELECT realm,generation,customer_ref,from_day,to_day FROM qb_history_delta_periods
-      WHERE realm=?1 AND generation=?2 AND stage<4 AND next_at<=?5 AND ${deltaScope} ORDER BY next_at,requested LIMIT 1)
+      WHERE realm=?1 AND generation=?2 AND stage<4 AND next_at<=?5 AND ${deltaScope}
+        AND NOT EXISTS(SELECT 1 FROM qb_history_feed_state WHERE realm=?1 AND generation=?2 AND retry_at>?5) ORDER BY next_at,requested LIMIT 1)
     RETURNING realm,generation,customer_ref AS customerRef,from_day AS "from",to_day AS "to",requested,stage,cursor,attempts,lease`)
     .bind(run.realm,run.generation,lease,now+3*minute,now).first<Task>();
   if(!task)return;
@@ -42,13 +44,17 @@ async function periodCheck(env:Env,req:Request,run:Capture){
       (page.startPosition!==undefined&&Number(page.startPosition)!==task.cursor&&!(Number(page.startPosition)===0&&!rows.length))||
       !Array.isArray(rows)||rows.length>size||rows.some(row=>!numeric(row?.Id)||row.CustomerRef?.value!==task.customerRef||
       !validDay(row.TxnDate)||row.TxnDate<task.from||row.TxnDate>task.to))throw new Error('Incomplete scoped QuickBooks query');
-    const observations=await Promise.all(rows.map(row=>observeSource(reader.read,run,kind,row.Id,row,now)));
     await reader.check();
     const guard:Guard={sql:`${deltaScope} AND EXISTS(SELECT 1 FROM qb_history_delta_periods
-      WHERE realm=?1 AND generation=?2 AND lease=?3 AND customer_ref=?6 AND next_at>?5)
-      AND EXISTS(SELECT 1 FROM qb_history_settings WHERE active_run=?4)`,
-      args:[task.realm,task.generation,task.lease,run.id,Date.now(),task.customerRef]};
-    for(const item of observations)await saveObservation(env,run,kind,item,guard,now);
+      WHERE realm=?1 AND generation=?2 AND lease=?3 AND customer_ref=?4 AND next_at>MAX(?5,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)))
+      AND ${observationScope}`,
+      args:[task.realm,task.generation,task.lease,task.customerRef,Date.now(),scopeProof(run)]};
+    // A filtered list nominates IDs. Only independent point reads can change ownership evidence.
+    const ids=JSON.stringify([...new Set(rows.map(row=>row.Id))]);
+    await env.DB.prepare(`INSERT OR IGNORE INTO qb_history_feed_events
+      (realm,generation,event_key,entity,entity_id,operation,event_at,source,created_at)
+      SELECT ?1,?2,'period:'||?7||':'||?8||':'||?9||':'||value,?9,value,'update',?5,'recheck',?5
+      FROM json_each(?10) WHERE ${guard.sql}`).bind(...guard.args,task.from,task.requested,kind,ids).run();
     // Always request one more page after a nonempty one; some provider pages are shorter than MAXRESULTS.
     const done=rows.length===0,stage=task.stage+Number(done);
     await env.DB.batch([
@@ -60,6 +66,7 @@ async function periodCheck(env:Env,req:Request,run:Capture){
         AND failures=0 AND changes()=1 AND ?4=4`).bind(run.realm,run.generation,now,stage),
     ]);
   }catch(error){
+    await rememberHistoryReadBackoff(env,run.realm,run.generation,error);
     const retry=Date.now()+Math.min(24*60*minute,15*minute*2**Math.min(7,task.attempts));
     await env.DB.batch([
       env.DB.prepare(`UPDATE qb_history_delta_periods SET attempts=attempts+1,lease='',next_at=?7 WHERE ${owner}`)
@@ -75,7 +82,7 @@ async function periodCheck(env:Env,req:Request,run:Capture){
 export async function runHistoryDelta(env:Env,req=machineRequest(env)){
   await reconcileHistoryDelta(env);
   const run=await activeDeltaCapture(env);
-  if(!run)return;
-  await verifyMerge(env,req,run);
-  await periodCheck(env,req,run);
+  if(!run||await historyReadsPaused(env,run.realm,run.generation))return;
+  try{await verifyMerge(env,req,run);}
+  finally{if(!await historyReadsPaused(env,run.realm,run.generation))await periodCheck(env,req,run);}
 }

@@ -5,6 +5,8 @@ import { ukDay } from '../insightsMath';
 import { HISTORY_TYPES, type HistoryDocument, type HistoryKind } from './historyProvider';
 import { HISTORY_SCOPE_VALID } from './historyRouting';
 import { historyIdentity } from './historyDirectory';
+import { eligibleMonthEnd } from './historyDeltaPeriod';
+export {eligibleMonthEnd} from './historyDeltaPeriod';
 
 export type MirrorEntity = HistoryKind | 'Customer';
 export type Scope = {realm:string; generation:string};
@@ -22,12 +24,18 @@ export async function activeDeltaCapture(env:Env) {
     r.from_day,r.to_day ${captureFrom}`).first<Capture>();
   return run&&run.to_day>=ukDay(run.created_at)?run:null;
 }
+export function scopeProof(run:Capture){
+  return JSON.stringify([run.id,run.revision,run.connection_version,run.mapping_version,run.link_version,run.automation_version]);
+}
+export const observationScope=`EXISTS(SELECT 1 ${captureFrom} AND r.realm=?1 AND r.generation=?2
+  AND r.id=(?6->>0) AND r.revision=(?6->>1) AND r.connection_version=(?6->>2)
+  AND r.mapping_version=(?6->>3) AND r.link_version=(?6->>4) AND a.version=(?6->>5))`;
 export type Projection = {id:string;facts:string;ref:string;owner:string;present:number};
-export type Mirror = Projection & {source_at:number;seen_at:number;pending:number};
+export type Mirror = Projection & {source_at:number;seen_at:number;pending:number;provider_conflict:number;provider_at:number};
 type StoredDoc = {remote_id:string;customer_ref:string;doc_number:string;approved_owner:string;
   day:string;net:number|null;gross:number|null;balance:number|null;issue:string;lines:string};
 type StoredIdentity = {remote_id:string;display_name:string;company_name:string;qualified_name:string;email:string;child:number;eligible:number};
-type DeltaState = Scope & {from_day:string;run_id:string;complete_run:string;stage:number;cursor:string;revision:number;checked:number;
+type DeltaState = Scope & {from_day:string;run_id:string;complete_run:string;automation_version:number;stage:number;cursor:string;revision:number;checked:number;
   different:number;deferred:number;baseline_at:number;clean_from:number;checked_at:number;last_checked:number;last_different:number;last_deferred:number};
 const types:MirrorEntity[] = [...HISTORY_TYPES,'Customer'];
 const dayMs = 86_400_000;
@@ -60,13 +68,6 @@ export async function storedPage(env:Env,runId:string,entity:MirrorEntity,id:str
   return Promise.all(results.map(d=>documentProjection({id:d.remote_id,day:d.day,customerRef:d.customer_ref,
     number:d.doc_number,net:d.net,gross:d.gross,balance:d.balance,issue:d.issue,lines:JSON.parse(d.lines)},d.approved_owner)));
 }
-// A full UK calendar month must elapse after the first comparison in a continuous clean sequence.
-export function eligibleMonthEnd(start:number):number {
-  const [year,month,day]=ukDay(start).split('-').map(Number);
-  const endMonth=new Date(Date.UTC(year,month-1+(day===1&&ukDay(start-1)!==ukDay(start)?1:2),1));
-  const utc=endMonth.getTime();
-  return ukDay(utc-1)===ukDay(utc)?utc-3_600_000:utc;
-}
 async function feedCovered(env:Env,realm:string,generation:string,cutoff:number) {
   // The baseline can be complete even when push/CDC stopped. Require each of the six
   // independent change streams to have been read within one daily interval plus scheduling slack.
@@ -83,7 +84,7 @@ export async function historyDeltaStatus(env:Env,realm:string,generation:string)
   const row=await env.DB.prepare(`SELECT d.*,s.active_run,
     (SELECT COUNT(*) FROM qb_history_delta_mirror m WHERE m.realm=?1 AND m.generation=?2 AND pending=1) AS pending
     FROM qb_history_delta_state d JOIN qb_history_settings s ON s.id=1
-    WHERE d.realm=?1 AND d.generation=?2 AND ${deltaScope}`).bind(realm,generation).first<DeltaState & {pending:number;active_run:string}>();
+    WHERE d.realm=?1 AND d.generation=?2 AND EXISTS(SELECT 1 ${captureFrom} AND r.realm=?1 AND r.generation=?2 AND a.version=d.automation_version)`).bind(realm,generation).first<DeltaState & {pending:number;active_run:string}>();
   const due=row?.clean_from?eligibleMonthEnd(row.clean_from):null;
   const ready=!!(row&&due&&row.checked_at>=due&&row.complete_run===row.active_run&&row.clean_from>0&&
     Date.now()-row.checked_at<=2*dayMs&&await feedCovered(env,realm,generation,Date.now()));
@@ -100,23 +101,24 @@ export async function verifiedHistoryDeltaRun(env:Env) {
   return state.phase==='verified'&&state.checkedAt===run.created_at&&Date.now()-run.created_at<=2*dayMs?run.id:null;
 }
 
-const runGuard=`EXISTS(SELECT 1 ${captureFrom} AND r.id=?3 AND r.realm=?1 AND r.generation=?2)`;
+const currentRun=`${captureFrom} AND r.id=?3 AND r.realm=?1 AND r.generation=?2`;
+const runGuard=`EXISTS(SELECT 1 ${currentRun} AND a.version=qb_history_delta_state.automation_version)`;
 // If automation is disabled, the company changes, or a newer capture replaces this one in flight,
 // a stale worker cannot write an audit or grant data visibility for its old capture.
 async function startComparison(env:Env,run:Capture) {
-  await env.DB.prepare(`INSERT INTO qb_history_delta_state(realm,generation,from_day,run_id)
-    SELECT ?1,?2,?4,?3 WHERE ${runGuard}
-    ON CONFLICT(realm,generation) DO UPDATE SET run_id=excluded.run_id,stage=0,cursor='',checked=0,different=0,deferred=0,
-      baseline_at=CASE WHEN from_day=excluded.from_day THEN baseline_at ELSE 0 END,
-      clean_from=CASE WHEN from_day=excluded.from_day THEN clean_from ELSE 0 END,
-      from_day=excluded.from_day,revision=revision+1,batch_token=''
-      WHERE qb_history_delta_state.run_id<>excluded.run_id`).bind(run.realm,run.generation,run.id,run.from_day).run();
+  await env.DB.prepare(`INSERT INTO qb_history_delta_state(realm,generation,from_day,run_id,automation_version)
+    SELECT ?1,?2,?4,?3,?5 WHERE EXISTS(SELECT 1 ${currentRun} AND a.version=?5)
+    ON CONFLICT(realm,generation) DO UPDATE SET run_id=excluded.run_id,complete_run=CASE WHEN automation_version=excluded.automation_version THEN complete_run ELSE '' END,stage=0,cursor='',checked=0,different=0,deferred=0,
+      baseline_at=CASE WHEN from_day=excluded.from_day AND automation_version=excluded.automation_version THEN baseline_at ELSE 0 END,
+      clean_from=CASE WHEN from_day=excluded.from_day AND automation_version=excluded.automation_version AND complete_run=run_id THEN clean_from ELSE 0 END,
+      from_day=excluded.from_day,automation_version=excluded.automation_version,revision=revision+1,batch_token=''
+      WHERE qb_history_delta_state.run_id<>excluded.run_id OR qb_history_delta_state.automation_version<>excluded.automation_version`).bind(run.realm,run.generation,run.id,run.from_day,run.automation_version).run();
 }
 async function comparePage(env:Env,run:Capture,state:DeltaState) {
   const entity=types[state.stage];
   const {realm,generation}=run;
   const [source, mirror]=await Promise.all([storedPage(env,run.id,entity,state.cursor,false),
-    env.DB.prepare(`SELECT remote_id AS id,customer_ref AS ref,owner,facts,present,source_at,seen_at,pending
+    env.DB.prepare(`SELECT remote_id AS id,customer_ref AS ref,owner,facts,present,source_at,seen_at,pending,provider_conflict,provider_at
       FROM qb_history_delta_mirror WHERE realm=? AND generation=? AND entity=? AND remote_id>? ORDER BY remote_id LIMIT ?`)
       .bind(realm,generation,entity,state.cursor,pageSize).all<Mirror>()]);
   const captured=new Map(source.map(d=>[d.id,d]));
@@ -128,6 +130,11 @@ async function comparePage(env:Env,run:Capture,state:DeltaState) {
   for(const id of ids){
     const expected=captured.get(id)||absentProjection(id), shadow=observed.get(id);
     if(expected.present||shadow?.present||shadow?.pending)checked++;
+    if(shadow?.provider_conflict){
+      different++;
+      differences.push({id,reason:'conflicting-provider-revision'});recheck.push(id);
+      continue;
+    }
     const matches=shadow?equal(shadow,expected):!expected.present;
     // A change read after this capture's watermark belongs to the next comparison.
     if(!matches&&shadow&&shadow.source_at>cutoff){deferred++;continue;}
@@ -138,7 +145,7 @@ async function comparePage(env:Env,run:Capture,state:DeltaState) {
         shadow.ref!==expected.ref?'customer-reference':shadow.facts!==expected.facts?'source-values':'reviewed-owner';
       differences.push({id,reason});
     }
-    if(!sourceAgrees&&((state.baseline_at&&!matches)||shadow?.pending)){
+    if(!sourceAgrees&&((state.baseline_at&&!matches)||shadow?.pending||shadow?.provider_at)){
       // Keep independent evidence. A stale full query must never overwrite a verified point
       // read and then "agree" with its own previous result on the next daily capture.
       if(!shadow||shadow.source_at<=cutoff)recheck.push(id);
@@ -161,7 +168,7 @@ async function comparePage(env:Env,run:Capture,state:DeltaState) {
       ON CONFLICT(realm,generation,entity,remote_id) DO UPDATE SET facts=excluded.facts,customer_ref=excluded.customer_ref,owner=excluded.owner,
         present=1,source_at=MAX(source_at,excluded.source_at),seen_at=MAX(seen_at,excluded.seen_at),pending=0`)
       .bind(realm,generation,token,entity,cutoff,JSON.stringify(update)),
-    env.DB.prepare(`DELETE FROM qb_history_delta_mirror WHERE realm=?1 AND generation=?2 AND entity=?4
+    env.DB.prepare(`DELETE FROM qb_history_delta_mirror WHERE realm=?1 AND generation=?2 AND entity=?4 AND provider_at=0
       AND remote_id IN(SELECT value->>'$.id' FROM json_each(?5) WHERE value->>'$.present'=0)
       AND NOT EXISTS(SELECT 1 FROM qb_history_delta_holds h WHERE h.realm=?1 AND h.generation=?2
         AND h.entity=?4 AND h.remote_id=qb_history_delta_mirror.remote_id)
@@ -214,7 +221,7 @@ export async function reconcileHistoryDelta(env:Env,runId?:string) {
   for(let page=0;page<8;page++){
     const state=await env.DB.prepare('SELECT * FROM qb_history_delta_state WHERE realm=? AND generation=?')
       .bind(run.realm,run.generation).first<DeltaState>();
-    if(!state||state.run_id!==run.id){await startComparison(env,run);continue;}
+    if(!state||state.run_id!==run.id||state.automation_version!==run.automation_version){await startComparison(env,run);continue;}
     if(state.complete_run===run.id)return;
     if(state.stage===types.length){await finishComparison(env,run,state);return;}
     if(!await comparePage(env,run,state))return;

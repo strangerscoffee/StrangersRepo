@@ -4,6 +4,9 @@ export const HISTORY_DELTA_SCHEMA = [
     realm TEXT NOT NULL,generation TEXT NOT NULL,entity TEXT NOT NULL,remote_id TEXT NOT NULL,
     facts TEXT NOT NULL,customer_ref TEXT NOT NULL,owner TEXT NOT NULL,present INTEGER NOT NULL,
     source_at INTEGER NOT NULL,seen_at INTEGER NOT NULL,pending INTEGER NOT NULL,
+    provider_at INTEGER NOT NULL DEFAULT 0,provider_versioned INTEGER NOT NULL DEFAULT 0,provider_seq INTEGER NOT NULL DEFAULT -1,
+    provider_present INTEGER NOT NULL DEFAULT 0,provider_ref TEXT NOT NULL DEFAULT '',provider_void INTEGER NOT NULL DEFAULT 0,
+    provider_facts TEXT NOT NULL DEFAULT '',provider_conflict INTEGER NOT NULL DEFAULT 0,provider_token TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(realm,generation,entity,remote_id)) WITHOUT ROWID`,
   `CREATE INDEX IF NOT EXISTS qb_history_delta_pending ON qb_history_delta_mirror(realm,generation)
     WHERE pending=1`,
@@ -12,7 +15,7 @@ export const HISTORY_DELTA_SCHEMA = [
     PRIMARY KEY(realm,generation,entity,remote_id)) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS qb_history_delta_state (
     realm TEXT NOT NULL,generation TEXT NOT NULL,from_day TEXT NOT NULL,run_id TEXT NOT NULL,
-    complete_run TEXT NOT NULL DEFAULT '',stage INTEGER NOT NULL DEFAULT 0,cursor TEXT NOT NULL DEFAULT '',
+    automation_version INTEGER NOT NULL,complete_run TEXT NOT NULL DEFAULT '',stage INTEGER NOT NULL DEFAULT 0,cursor TEXT NOT NULL DEFAULT '',
     checked INTEGER NOT NULL DEFAULT 0,different INTEGER NOT NULL DEFAULT 0,deferred INTEGER NOT NULL DEFAULT 0,
     revision INTEGER NOT NULL DEFAULT 0,batch_token TEXT NOT NULL DEFAULT '',baseline_at INTEGER NOT NULL DEFAULT 0,
     clean_from INTEGER NOT NULL DEFAULT 0,checked_at INTEGER NOT NULL DEFAULT 0,
@@ -37,6 +40,7 @@ export const HISTORY_DELTA_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS qb_history_delta_merges (
     realm TEXT NOT NULL,generation TEXT NOT NULL,event_key TEXT NOT NULL,source_id TEXT NOT NULL,survivor_id TEXT NOT NULL,
     source_child INTEGER NOT NULL,seen_at INTEGER NOT NULL,source_run TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',
+    last_run TEXT NOT NULL DEFAULT '',next_at INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,lease TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(realm,generation,event_key)) WITHOUT ROWID`,
   `CREATE TABLE IF NOT EXISTS qb_history_delta_merge_docs (
     realm TEXT NOT NULL,generation TEXT NOT NULL,event_key TEXT NOT NULL,entity TEXT NOT NULL,remote_id TEXT NOT NULL,
