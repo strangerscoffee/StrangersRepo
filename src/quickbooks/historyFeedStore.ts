@@ -35,6 +35,17 @@ export function feedInserts(env:Env, scope:FeedScope, notices:FeedNotice[], sour
   return result;
 }
 
+// Called only after signature, company and payload validation. One receipt can contain
+// multiple changes of the same type, or be a redelivery with no new inbox work.
+export function signedHistoryDelivery(env:Env, scope:FeedScope, notices:FeedNotice[], receivedAt:number) {
+  const entities = [...new Set(notices.map(notice => notice.entity))];
+  if (!entities.length) return null;
+  return env.DB.prepare(`INSERT INTO qb_history_feed_health(realm,generation,entity,signed_received_at)
+    SELECT ?1,?2,value,?3 FROM json_each(?4) WHERE ${ACTIVE_FEED}
+    ON CONFLICT(realm,generation,entity) DO UPDATE SET signed_received_at=excluded.signed_received_at
+    WHERE excluded.signed_received_at>signed_received_at`).bind(scope.realm,scope.generation,receivedAt,JSON.stringify(entities));
+}
+
 export async function settleHistoryCaptures(env:Env,scope:FeedScope,now:number) {
   const args = [scope.realm,scope.generation] as const;
   const inventory = `FROM qb_history_settings s JOIN qb_history_runs r ON r.id=s.active_run
@@ -86,27 +97,69 @@ export async function pruneHistoryEvents(env:Env,now:number) {
       ORDER BY processed_at LIMIT 500) AND state='done' AND processed_at<?1`).bind(now-EVENT_RETENTION).run();
 }
 
-interface Checkpoint { entity:HistoryFeedEntity; through_at:number; last_checked_at:number; capture_after:number; retry_at:number; attempts:number }
-export async function historyFeedStatus(env:Env,realm:string,generation:string) {
+interface Checkpoint {
+  entity:HistoryFeedEntity; through_at:number|null; last_checked_at:number|null; capture_after:number|null;
+  retry_at:number|null; attempts:number|null; signed_received_at:number|null; catchup_at:number|null; catchup_through:number|null;
+  pending_count:number; oldest_pending_at:number|null; pending_retry_at:number|null; waiting:number|null;
+}
+const catchupLimit = 36 * 60 * MINUTE;
+const millis = (value:unknown) => typeof value === 'number' && value > 0 ? value : null;
+
+export async function historyFeedStatus(env:Env,realm:string,generation:string,now=Date.now()) {
   const bind = [realm,generation] as const;
-  const company=`EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production' AND status='connected'
+  const company = `EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production' AND status='connected'
     AND country='GB' AND currency='GBP' AND realm_id=?1 AND generation=?2)`;
-  const [summary,cursors] = await env.DB.batch<Record<string, unknown>>([
+  const [summary, records] = await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare(`SELECT
-      (SELECT COUNT(*) FROM qb_history_feed_events WHERE realm=?1 AND generation=?2 AND state IN ('queued','capture')) AS pending,
+      (SELECT enabled FROM qb_history_automation WHERE id=1 AND realm=?1 AND generation=?2) AS enabled,
+      (SELECT enabled_since FROM qb_history_feed_watch WHERE realm=?1 AND generation=?2) AS enabledSince,
       (SELECT MAX(event_at) FROM qb_history_feed_events WHERE realm=?1 AND generation=?2 AND source='webhook') AS lastEventAt,
       (SELECT MAX(processed_at) FROM qb_history_feed_events WHERE realm=?1 AND generation=?2) AS lastProcessedAt,
-      EXISTS(SELECT 1 FROM qb_history_feed_events WHERE realm=?1 AND generation=?2 AND state='capture') AS waiting,
       (SELECT retry_at FROM qb_history_feed_state WHERE realm=?1 AND generation=?2) AS retryAt WHERE ${company}`).bind(...bind),
-    env.DB.prepare(`SELECT entity,through_at,last_checked_at,capture_after,retry_at,attempts FROM qb_history_feed_cursors
-      WHERE realm=?1 AND generation=?2 AND ${company} ORDER BY entity`).bind(...bind),
+    env.DB.prepare(`WITH pending AS (
+        SELECT entity,COUNT(*) AS pending_count,MIN(created_at) AS oldest_pending_at,MAX(state='capture') AS waiting,
+          MIN(CASE WHEN state='queued' AND retry_at>?4 THEN retry_at END) AS pending_retry_at
+        FROM qb_history_feed_events WHERE realm=?1 AND generation=?2 AND state IN ('queued','capture') GROUP BY entity)
+      SELECT types.value AS entity,c.through_at,c.last_checked_at,c.capture_after,c.retry_at,c.attempts,
+        h.signed_received_at,h.catchup_at,h.catchup_through,p.pending_count,p.oldest_pending_at,p.pending_retry_at,p.waiting
+      FROM json_each(?3) types
+      LEFT JOIN qb_history_feed_cursors c ON c.realm=?1 AND c.generation=?2 AND c.entity=types.value
+      LEFT JOIN qb_history_feed_health h ON h.realm=?1 AND h.generation=?2 AND h.entity=types.value
+      LEFT JOIN pending p ON p.entity=types.value WHERE ${company}`).bind(...bind,JSON.stringify(HISTORY_FEED_ENTITIES),now),
   ]);
-  const item=summary.results[0], now=Date.now(), millis=(v:unknown)=>typeof v==='number' && v>0 ? v : null;
-  const checkpoints=(cursors.results as unknown as Checkpoint[]).map(check=>({
-    entity:check.entity,checkedThrough:millis(check.through_at),lastCheckedAt:millis(check.last_checked_at),
-    awaitingCapture:!!check.capture_after,retryAt:check.attempts && check.retry_at>now ? millis(check.retry_at) : null,
-  }));
-  return {pending:Number(item?.pending)||0,lastEventAt:millis(item?.lastEventAt),lastProcessedAt:millis(item?.lastProcessedAt),
-    waitingForCapture:!!item?.waiting||checkpoints.some(check=>check.awaitingCapture),
-    retryAt:Number(item?.retryAt)>now ? millis(item?.retryAt) : null, checkpoints};
+  const item = summary.results[0];
+  const active = !!item?.enabled;
+  const retryAt = active && Number(item?.retryAt)>now ? millis(item?.retryAt) : null;
+  const checkpoints = (records.results as unknown as Checkpoint[]).map(row => {
+    const checkedThrough = millis(row.through_at), lastCatchupAt = millis(row.catchup_at);
+    const lastCatchupThrough = millis(row.catchup_through);
+    const oldestPendingAt = millis(row.oldest_pending_at);
+    const oldestPendingAgeMs = oldestPendingAt ? Math.max(0,now-oldestPendingAt) : null;
+    const catchupFrom = lastCatchupThrough || checkedThrough || millis(item?.enabledSince);
+    const overdue = !!(active && catchupFrom && now-catchupFrom>=catchupLimit);
+    const cursorRetryAt = active && row.attempts && Number(row.retry_at)>now ? millis(row.retry_at) : null;
+    const awaitingCapture = !!row.capture_after;
+    let catchupStatus = 'waiting';
+    if (!active) catchupStatus = 'paused';
+    else if (awaitingCapture) catchupStatus = 'capture';
+    else if (cursorRetryAt || retryAt) catchupStatus = 'backoff';
+    else if (row.attempts) catchupStatus = 'retry_due';
+    else if (overdue) catchupStatus = 'overdue';
+    else if (lastCatchupAt) catchupStatus = 'current';
+    return {
+      entity:row.entity, checkedThrough, lastCheckedAt:millis(row.last_checked_at), awaitingCapture, retryAt:cursorRetryAt,
+      lastSignedReceivedAt:millis(row.signed_received_at), lastCatchupAt, lastCatchupThrough, catchupStatus, overdue,
+      pending:Number(row.pending_count)||0, oldestPendingAt, oldestPendingAgeMs, pendingRetryAt:active ? millis(row.pending_retry_at) : null,
+      pendingOverdue:active && oldestPendingAgeMs!==null && oldestPendingAgeMs>=catchupLimit, pendingCapture:!!row.waiting,
+    };
+  });
+  const oldest = checkpoints.flatMap(row => row.oldestPendingAt ? [row.oldestPendingAt] : []);
+  const oldestPendingAt = oldest.length ? Math.min(...oldest) : null;
+  return {
+    pending:checkpoints.reduce((total,row) => total+row.pending,0), oldestPendingAt,
+    oldestPendingAgeMs:oldestPendingAt ? Math.max(0,now-oldestPendingAt) : null,
+    lastSignedReceivedAt:millis(Math.max(0,...checkpoints.map(row => row.lastSignedReceivedAt || 0))),
+    lastEventAt:millis(item?.lastEventAt), lastProcessedAt:millis(item?.lastProcessedAt),
+    waitingForCapture:checkpoints.some(row => row.awaitingCapture || row.pendingCapture), retryAt, checkpoints,
+  };
 }

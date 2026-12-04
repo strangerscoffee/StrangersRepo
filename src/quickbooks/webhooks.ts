@@ -7,7 +7,7 @@ import {digest} from './crypto';
 import {appCredentials} from './appSettings';
 import type {Environment} from './preview';
 import { HISTORY_FEED_ENTITIES, type FeedNotice, type HistoryOperation } from './historyFeedTypes';
-import { feedInserts } from './historyFeedStore';
+import { feedInserts, signedHistoryDelivery } from './historyFeedStore';
 export interface Notification extends FeedNotice {environment:Environment;realmId:string}
 const numeric=(value:unknown)=>typeof value==='string'&&/^\d{1,32}$/.test(value)?value:typeof value==='number'&&Number.isSafeInteger(value)&&value>=0?String(value):null;
 const operations:Record<string,HistoryOperation>={merge:'merge',merged:'merge',create:'create',created:'create',update:'update',updated:'update',delete:'delete',deleted:'delete',void:'void',voided:'void',email:'email',emailed:'email'};
@@ -82,6 +82,9 @@ export async function handleWebhook(req:Request,env:Env,ctx:ExecutionContext,pro
   }
   const ledgerWrites=writes.length;
   writes.push(...feedInserts(env,scope,history,'webhook',now));
+  const inboxEnd=writes.length;
+  const delivery=signedHistoryDelivery(env,scope,history,now);
+  if(delivery)writes.push(delivery);
   if(!writes.length)return json({accepted:true});
   // The two inboxes commit together before acknowledging Intuit. Only normalized
   // identifiers are persisted, and duplicated notifications create no history drain.
@@ -90,7 +93,7 @@ export async function handleWebhook(req:Request,env:Env,ctx:ExecutionContext,pro
     const keys=ledger.map(row=>row.key);
     ctx.waitUntil(wakeIntegration(env.QUICKBOOKS_QUEUE,{eventKeys:keys.slice(0,100)},()=>process(req,env,2,keys)));
   }
-  if(committed.slice(ledgerWrites).some(result=>result.meta.changes>0)){
+  if(committed.slice(ledgerWrites,inboxEnd).some(result=>result.meta.changes>0)){
     ctx.waitUntil(import('./historyFeed').then(({drainHistoryEvents})=>drainHistoryEvents(env,req)));
   }
   return json({accepted:true});

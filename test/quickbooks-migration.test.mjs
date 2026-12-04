@@ -1,8 +1,11 @@
 // Upgrade the deployed singleton storage without losing its authenticated Sandbox context.
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
+import { Miniflare } from 'miniflare';
+import { loadSchemaModule } from '../scripts/migrate-d1.mjs';
 import {startServer,SETUP_CODE} from './harness.mjs';
 import {HISTORY_SCHEMA} from '../src/quickbooks/historySchema.ts';
+import {SMART_HISTORY_SCHEMA} from '../src/quickbooks/historySmartSchema.ts';
 import {migrateQuickBooks} from '../src/quickbooks/schema.ts';
 import {seal,unseal} from '../src/quickbooks/crypto.ts';
 import {quickBooksVars} from './quickbooks-provider.mjs';
@@ -40,9 +43,11 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
     WITH RECURSIVE versions(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM versions WHERE id<82)
     INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
     ${HISTORY_SCHEMA.join(';')};
+    ${SMART_HISTORY_SCHEMA[0]};
+    ${SMART_HISTORY_SCHEMA[1]};
     INSERT INTO qb_history_links VALUES('123','original','c-82','500',1234);
     UPDATE qb_history_settings SET customers=1 WHERE id=1;
-    CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER);
+    CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER,country TEXT,currency TEXT);
     CREATE TABLE wholesale_invoiced_elsewhere(order_id TEXT PRIMARY KEY,customer_id TEXT NOT NULL,environment TEXT NOT NULL,
       realm_id TEXT NOT NULL,remote_id TEXT NOT NULL,doc_number TEXT NOT NULL,txn_date TEXT NOT NULL,total_pence INTEGER NOT NULL,
       order_total_pence INTEGER NOT NULL,actor TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -53,8 +58,9 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
     INSERT INTO quickbooks_matched_observations VALUES('production','123','456','unpaid',600,'2026-10-02','7',10,10);`;
   const old = await startServer({preSql});
   t.after(()=>old.stop());
-  await fetch(old.base+'/api/auth/me');
-  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id>=83 ORDER BY id'),[{id:83},{id:84}]);
+  const session = await fetch(old.base+'/api/auth/me');
+  assert.equal(session.status, 200, await session.text() + old.log());
+  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id>=83 ORDER BY id'),[{id:83},{id:84},{id:85}]);
   assert.deepEqual(old.sql('SELECT local_id,remote_id,confirmed_at FROM qb_history_links'),[{local_id:'c-82',remote_id:'500',confirmed_at:1234}]);
   assert.deepEqual(old.sql('SELECT insights,customers FROM qb_history_settings'),[{insights:0,customers:1}]);
   assert.deepEqual(old.sql('SELECT remote_id FROM qb_history_aliases'),[]);
@@ -64,4 +70,51 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
     [{status:'review',outstanding_pence:null,due_date:null,sync_token:'7',ownership_issue:'unverified',observed_at:0}]);
   old.sql("DELETE FROM wholesale_invoiced_elsewhere WHERE order_id='order-82'");
   assert.deepEqual(old.sql('SELECT * FROM quickbooks_matched_observations'),[]);
+});
+
+test('upgrading a published v84 history preserves its accounting owner, visibility and dated results across a retry', async t => {
+  const runtime = new Miniflare({ host: '127.0.0.1', port: 0, cf: false, telemetry: { enabled: false }, workers: [{ config: {
+    name: 'history-upgrade', compatibilityDate: '2026-10-01',
+    manifest: { mainModule: 'index.js', modules: { 'index.js': { type: 'esm', contents: 'export default { fetch() { return new Response(); } };' } } },
+    env: { DB: { type: 'd1', name: 'history-upgrade' } },
+  } }] });
+  t.after(() => runtime.dispose());
+  const DB = await runtime.getD1Database('DB');
+  const schema = await loadSchemaModule();
+  // Build the previous release with the application's real migrations before adding its saved records.
+  await DB.prepare('CREATE TABLE schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)').run();
+  const laterMigrations = schema.MIGRATION_LIST().filter(row => row.id > 84);
+  await DB.batch(laterMigrations.map(row => DB.prepare("INSERT INTO schema_migrations VALUES (?, 'reserved for upgrade test', 1)").bind(row.id)));
+  await schema.applySchema({DB});
+  const billing = JSON.stringify({customerLinks:{'local-roastery':'outbound-42'}});
+  const savedReport = JSON.stringify({sales:{status:'balanced',providerPence:10000}});
+  await DB.batch([
+    DB.prepare("UPDATE quickbooks_connections SET status='connected', realm_id='100', generation='previous', version=2, country='GB', currency='GBP' WHERE environment='production'"),
+    DB.prepare("INSERT INTO quickbooks_environment_mappings VALUES ('production','100',?,3,1)").bind(billing),
+    DB.prepare("INSERT INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,from_day,to_day,created_at,state,published_at) VALUES ('published-84','100','previous',2,3,'2025-01-01','2025-06-30',10,'published',20)"),
+    DB.prepare("UPDATE qb_history_settings SET active_run='published-84', customers=1, insights=0 WHERE id=1"),
+    DB.prepare("INSERT INTO qb_history_aliases VALUES ('100','previous','retired-77','local-roastery',0,'reviewed','Old name','reviewed',15,'withdrawn')"),
+    DB.prepare("INSERT INTO qb_history_report_months(realm,generation,month,connection_version,mapping_version,link_version,run_id,checked_at,verified,result) VALUES ('100','previous','2025-03',2,3,0,'published-84',19,1,?)").bind(savedReport),
+    DB.prepare("INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,source,state,created_at) VALUES ('100','previous','old-hook','Invoice','1','update',11,'webhook','done',18), ('100','previous','old-poll','Payment','7','update',12,'cdc','done',19)"),
+    DB.prepare("INSERT INTO qb_history_feed_cursors(realm,generation,entity,through_at,last_checked_at,retry_at) VALUES ('100','previous','Payment',17,19,86400019)"),
+    DB.prepare('DELETE FROM schema_migrations WHERE id>84'),
+  ]);
+  for (let attempt=0; attempt<2; attempt++) {
+    // D1 can commit the DDL before the separate migration receipt is written.
+    if (attempt) await DB.prepare('DELETE FROM schema_migrations WHERE id=85').run();
+    assert.equal(await schema.schemaCurrent({DB}), false);
+    await schema.applySchema({DB});
+    assert.equal(await schema.schemaCurrent({DB}), true);
+    assert.deepEqual(await DB.prepare('SELECT active_run,customers,insights FROM qb_history_settings').first(),
+      {active_run:'published-84',customers:1,insights:0});
+    assert.equal(await DB.prepare("SELECT data FROM quickbooks_environment_mappings WHERE environment='production' AND realm_id='100'").first('data'), billing);
+    assert.deepEqual(await DB.prepare("SELECT local_id,enabled,mutation FROM qb_history_aliases WHERE remote_id='retired-77'").first(),
+      {local_id:'local-roastery',enabled:0,mutation:'withdrawn'});
+    assert.deepEqual(await DB.prepare("SELECT checked_at,result,verified FROM qb_history_report_months WHERE month='2025-03'").first(),
+      {checked_at:19,result:savedReport,verified:0});
+    assert.equal(await DB.prepare("SELECT COUNT(*) AS n FROM qb_history_report_dirty WHERE month='2025-03'").first('n'), 1);
+    assert.equal(await DB.prepare("SELECT COUNT(*) AS n FROM qb_history_publication_checks WHERE run_id='published-84'").first('n'), 0);
+    assert.deepEqual((await DB.prepare("SELECT entity,signed_received_at,catchup_through FROM qb_history_feed_health WHERE realm='100' AND generation='previous' ORDER BY entity").all()).results,
+      [{entity:'Invoice',signed_received_at:18,catchup_through:0},{entity:'Payment',signed_received_at:0,catchup_through:17}]);
+  }
 });

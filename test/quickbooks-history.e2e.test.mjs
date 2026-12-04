@@ -48,7 +48,7 @@ async function fixture(context) {
       assert.equal(payload.connectionVersion,state.connectionVersion);
       assert.equal(payload.ifVersion,state.automation.version);
       state.automation = {enabled:payload.enabled,version:state.automation.version+1,from:payload.from,
-        lastSuccess:now,summary:{checked:38,matched:30,duplicate:6,withheld:2,unmatched:1,conflict:1,unsupported:0,uploaded:4}};
+        lastSuccess:now,release:{count:1,previousPublishedAt:now-86400000},summary:{checked:38,matched:30,duplicate:6,withheld:2,unmatched:1,conflict:1,unsupported:0,uploaded:4}};
     } else if (path === "/start") {
       state.draft = { id: "preview", ...payload, createdAt: now, state: "reading", checked: 0, stage: "Invoices" };
     } else if (path === "/next" && !interrupted) {
@@ -64,6 +64,20 @@ async function fixture(context) {
       assert.equal(url.searchParams.get("id"), state.draft.id);
       assert.equal(url.searchParams.get("offset"), "30");
       return respond(route, { review: excluded.slice(30), reviewTotal: excluded.length, nextOffset: null });
+    } else if (path === "/withheld") {
+      assert.equal(method,"GET");
+      assert.equal(url.searchParams.get("id"),state.active.id);
+      const release={count:1,previousPublishedAt:now-86400000};
+      const group={businessId:null,business:null,customerName:"North Street:Market",customerRef:"797",
+        reasonCode:"unconfirmed",reason:"No verified match to a saved wholesale business.",count:1,knownNetPence:-4250,unknownAmounts:0};
+      const unpriced={...group,reasonCode:"unsupported:Unverified total",reason:"Unverified total",knownNetPence:null,unknownAmounts:1};
+      if (url.searchParams.get("view")==="documents") {
+        assert.equal(url.searchParams.get("customerRef"),"797");
+        const credit=url.searchParams.get("reasonCode")===group.reasonCode;
+        return respond(route,{release,total:1,nextOffset:null,withheldCount:1,knownNetPence:credit?-4250:null,unknownAmounts:credit?0:1,
+          documents:[{kind:credit?"CreditMemo":"Invoice",id:"302",number:"N-302",day:"2025-02-05",customerRef:"797",netPence:credit?-4250:null}]});
+      }
+      return respond(route,{release,total:2,nextOffset:null,withheldCount:2,knownNetPence:-4250,unknownAmounts:1,groups:[group,unpriced]});
     } else if (path === "/matches") {
       assert.equal(method, "GET");
       const run = state.draft || state.active;
@@ -229,6 +243,28 @@ test("Live history preview stays recoverable and publishing never enables either
         await results.getByText("38 documents checked").waitFor();
         assert.equal(await results.locator(".qb-history-outcomes").first().locator("div").count(), 3);
         await results.getByText("4 of the 30 matched documents also appear in uploaded reports.").waitFor();
+        await results.getByText("1 previously withheld document matched in the latest automatic check.").waitFor();
+        const withheldButton=results.getByRole("button",{name:"Withheld",exact:true});
+        await withheldButton.click();
+        const held=page.getByRole("dialog",{name:"Withheld documents",exact:true});
+        await held.getByText("2 documents withheld").waitFor();
+        await fit(page);
+        const credit=held.getByRole("button",{name:/No verified match/});
+        await credit.click();
+        const detail=page.getByRole("dialog",{name:"North Street:Market",exact:true});
+        await detail.getByText("Credit note · N-302").waitFor();
+        await fit(page);
+        const amount=detail.getByText("−£42.50",{exact:true}).or(detail.getByText("-£42.50",{exact:true}));
+        assert.equal(await amount.evaluate(el=>getComputedStyle(el).whiteSpace),"nowrap");
+        await detail.getByRole("button",{name:"Back to accounts and reasons",exact:true}).last().click();
+        await held.waitFor();
+        await held.getByRole("button",{name:/Unverified total/}).click();
+        await detail.getByText("Amount unavailable",{exact:true}).waitFor();
+        await fit(page);
+        await detail.getByRole("button",{name:"Back to accounts and reasons",exact:true}).last().click();
+        await held.getByRole("button",{name:"Back to history",exact:true}).click();
+        await dialog.waitFor();
+        assert.equal(await withheldButton.evaluate(el=>el===document.activeElement),true);
         await results.getByText("Why records were withheld").click();
         assert.match(await results.locator("details").innerText(), /No verified customer match\s+1\s+Conflicting records\s+1/);
         await fit(page);

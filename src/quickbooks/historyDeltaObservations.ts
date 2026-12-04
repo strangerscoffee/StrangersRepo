@@ -1,10 +1,12 @@
 import { ApiError, type Env } from '../http';
+import { currentHistoryObject as currentObject } from './historyCurrentObject';
 import { ukDay } from '../insightsMath';
 import { connection, resourceReader, ProviderError } from './connection';
 import { HISTORY_TYPES, historyHomeCurrency, normalizeHistoryDocument, type HistoryKind } from './historyProvider';
 import { historyIdentity } from './historyDirectory';
 import { paymentInvoiceIds } from './paymentLinks';
 import {isVoided} from './preview';
+import { recordReportPostingDate } from './historyReportRefresh';
 import { latestHistoryReportMonth } from './historyReportPeriod';
 import {historyMergeIntake} from './historyDeltaMergeIntake';
 import {rememberHistoryReadBackoff} from './historyReadBackoff';
@@ -34,19 +36,6 @@ export async function deltaReader(req:Request,env:Env,run:Capture){
   return resourceReader(req,env,company,'production');
 }
 
-async function currentObject(read:Read,entity:HistoryFeedChange['entity'],id:string) {
-  try{
-    const reply=await read('/'+entity.toLowerCase()+'/'+id+'?minorversion=75');
-    const row=reply?.[entity];
-    if(reply?.Fault||!row||typeof row!=='object'||Array.isArray(row)||row.Id!==id||!(!('sparse' in row)||row.sparse===false||row.sparse==='false'))throw invalidReply();
-    return row;
-  }catch(error){
-    // Intuit fault 610 is the confirmed object-not-found response. Plain 404s, permissions
-    // errors, missing bodies and oversized payloads do not prove a financial document was deleted.
-    if(error instanceof ProviderError&&[400,404].includes(error.providerStatus)&&error.faultCode==='610')return null;
-    throw error;
-  }
-}
 export async function observeSource(read:Read,run:Capture,entity:MirrorEntity,id:string,row:any,now:number):Promise<Observation>{
   const time=Date.parse(row?.MetaData?.LastUpdatedTime);
   const providerAt=Number.isFinite(time)&&time>0&&time<=now+300_000?time:0;
@@ -208,7 +197,7 @@ export async function applyHistoryChange(req:Request,env:Env,change:HistoryFeedC
     if(change.entity==='Customer'&&change.operation==='merge'&&change.source==='webhook'&&numeric(change.mergedId)&&change.mergedId!==change.id)
       oldRow=await currentObject(reader.read,'Customer',change.mergedId);
   }catch(error){
-    if(error instanceof ProviderError&&error.providerStatus===404)return signedMerge?'retry-after-capture':'full-capture';
+    if(error instanceof ProviderError&&error.providerStatus===404)return signedMerge||change.entity==='Payment'?'retry-after-capture':'full-capture';
     throw error;
   }
   const item=change.entity==='Payment'?null:await observeSource(reader.read,run,change.entity,change.id,row,started);
@@ -222,8 +211,15 @@ export async function applyHistoryChange(req:Request,env:Env,change:HistoryFeedC
   // A webhook's delivery time can legitimately postdate a change.
   if(change.source==='cdc'&&behind&&Number.isFinite(modified))return 'retry-after-capture';
   if(change.entity==='Payment'&&behind)return 'retry-after-capture';
-  if(change.entity==='Payment')return payment(env,run,change,row,guard);
+  if(change.entity==='Payment'){
+    if(!row || validDay(row.TxnDate))await recordReportPostingDate(env,change,row?.TxnDate?.slice(0,7)||'',guard);
+    return payment(env,run,change,row,guard);
+  }
   const changed=await saveObservation(env,run,change.entity,item!,guard,started);
+  // A conflicting/older point observation cannot narrow the affected periods. The
+  // independent publication supplies the replacement posting date after convergence.
+  if(change.entity!=='Customer' && !changed && !behind)
+    await recordReportPostingDate(env,change,row?.TxnDate?.slice(0,7)||'',guard);
   if(change.entity==='Customer'&&change.operation==='merge'){
     if(oldRow!==undefined&&change.mergedId){
       const absorbed=await observeSource(reader.read,run,'Customer',change.mergedId,oldRow,started);

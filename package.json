@@ -5,6 +5,7 @@
   "scripts": {
     "build": "node scripts/build-assets.mjs",
     "dev": "wrangler dev --var ADMIN_HOST:",
+    "preview:worker": "node scripts/worker-branch-preview.mjs",
     "deploy": "wrangler deploy",
     "deploy:production": "node scripts/deploy-production.mjs",
     "migrations:apply": "node scripts/migrate-d1.mjs",

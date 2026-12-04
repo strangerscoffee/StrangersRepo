@@ -150,6 +150,8 @@ test('QuickBooks history denies unauthorized, foreign-origin and Sandbox request
   const buyer = (await f.ok('POST', '/api/wholesale/auth/change-password', { username: 'history.buyer', password: account.temporaryPassword, newPassword: 'history-buyer-password' }, null)).cookie;
   for (const cookie of [null, ...staffCookies, buyer]) {
     for (const [method, path, body] of [
+      ['GET', f.url('/withheld')+'&id='+crypto.randomUUID()],
+      ['GET', f.url('/withheld')+'&view=documents&customerRef=25&reasonCode=unconfirmed&id='+crypto.randomUUID()],
       ['GET', f.url('/aliases')], ['GET', f.url('/alias-customer')+'&quickbooksId=25'], ['PUT', f.url('/aliases'), {}], ['DELETE', f.url('/aliases'), {}],
       ['GET', f.url()], ['GET', f.url('/progress')], ['POST', f.url('/start'), period], ['PUT', f.url('/customer-link'), {}],
       ['POST', f.url('/automation'), { enabled:true }], ['POST', f.url('/next'), {}], ['POST', f.url('/publish'), {}], ['POST', f.url('/visibility'), {}], ['POST', f.url('/discard'), {}],
@@ -166,6 +168,7 @@ test('QuickBooks history denies unauthorized, foreign-origin and Sandbox request
   assert.deepEqual([status.insights, status.customers, status.active, status.draft], [false, false, null, null]);
   assert.ok([400, 409].includes((await f.call('POST', f.url('/start', 'sandbox'), period)).status));
   assert.equal((await f.call('GET', f.url('/progress','sandbox'))).status,400);
+  assert.equal((await f.call('GET', f.url('/withheld','sandbox')+'&id='+crypto.randomUUID())).status,400);
   assert.ok([400, 409].includes((await f.call('POST', f.url('/start'), period)).status));
   assert.deepEqual(f.provider.state.calls, []);
 });
@@ -680,4 +683,104 @@ test('Admin can verify and withdraw additional active or archived history IDs wi
   assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_aliases WHERE remote_id='28'")[0].n,0);
   assert.equal(f.server.sql('SELECT version FROM qb_history_link_versions')[0].version,final.linkVersion);
   assertReadOnly(f.provider,sourceStart);
+});
+
+test('a payment and a corrected invoice during a 1,500-sale automatic capture preserve verified pages and reroute the correction', {timeout:150000}, async t=>{
+  const f=await fixture(t,{scheduled:true});
+  const original=await f.customer('River Coffee',1,'orders@river.example');
+  const corrected=await f.customer('Norwich Bakery',2,'finance@norwich-bakery.example');
+  const company=await f.connect();
+  f.provider.state.customers.splice(0,f.provider.state.customers.length,...[original,corrected].map((customer,i)=>({
+    Id:String(i+1),DisplayName:customer.business,PrimaryEmailAddr:{Address:customer.email},Active:true,CurrencyRef:{value:'GBP'},
+  })));
+  const invoices=Array.from({length:1500},(_,i)=>transaction('Invoice',String(2000+i),'1','INV-'+String(i).padStart(4,'0'),100,120));
+  f.provider.state.historyTransactions={production:{Invoice:invoices,SalesReceipt:[],CreditMemo:[],RefundReceipt:[]}};
+  f.provider.state.historyCdc={production:{Invoice:[]}};
+  const calls=f.provider.state.calls.length;
+  const initial=await f.history();
+  await f.history('POST','/automation',{enabled:true,from:period.from,realmId:realm,connectionVersion:company.version,ifVersion:initial.automation.version});
+  async function until(predicate) {
+    for(const deadline=Date.now()+65_000;Date.now()<deadline;) {
+      const state=await f.history('GET','/progress');
+      if(predicate(state))return state;
+      assert.ok(!state.automation.error || state.automation.nextAt<=Date.now(),state.automation.error);
+      const response=await fetch(f.server.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'),{headers:{connection:'close'}});
+      assert.equal(response.status,200,await response.text());
+      await delay(150);
+    }
+    assert.fail('The expected checkpoint was not reached.');
+  }
+  const {draft}=await until(state=>state.draft?.checked>=180);
+  const modified=new Date().toISOString();
+  invoices[0]={...invoices[0],Balance:0,SyncToken:'1',MetaData:{CreateTime:timestamp,LastUpdatedTime:modified}};
+  invoices[1499]=transaction('Invoice','3499','2','INV-1499',520,624,{
+    SyncToken:'2',MetaData:{CreateTime:timestamp,LastUpdatedTime:modified},
+  });
+  f.provider.state.historyCdc.production.Invoice=[invoices[0],invoices[1499]];
+  f.provider.state.fail={path:'/invoice/2000',status:429,retryAfter:'3600'};
+  const paused=await until(state=>state.automation.error);
+  assert.equal(paused.draft.id,draft.id);
+  assert.equal(paused.draft.checked,1500);
+  assert.equal(paused.draft.phase,'repair');
+  assert.ok(paused.automation.nextAt>Date.now()+55*60_000,'respect Intuit’s delay during a repair');
+  assert.equal(paused.active,null);
+  f.provider.state.fail=null;
+  f.server.sql('UPDATE qb_history_feed_state SET retry_at=0');
+  f.server.sql('UPDATE qb_history_automation SET next_at=0');
+  const resumedCalls=f.provider.state.calls.length;
+  const end=await until(state=>state.active&&!state.draft);
+  assert.equal(end.active.id,draft.id,'the original 1,500-sale draft published');
+  const rows=f.server.sql("SELECT remote_id,customer_ref,approved_owner,net,gross,balance FROM qb_history_docs WHERE remote_id IN ('2000','3499') ORDER BY remote_id");
+  assert.deepEqual(rows,[
+    {remote_id:'2000',customer_ref:'1',approved_owner:original.id,net:100,gross:120,balance:0},
+    {remote_id:'3499',customer_ref:'2',approved_owner:corrected.id,net:520,gross:624,balance:624},
+  ]);
+  assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_docs')[0].n,1500);
+  assert.equal(providerQueries(f.provider,calls).filter(q=>q.includes('ORDERBY MetaData.CreateTime ASC')&&q.includes('FROM Invoice ')&&q.includes('STARTPOSITION 1 ')).length,1,'the full invoice cursor never restarted');
+  const revisedQueries=providerQueries(f.provider,resumedCalls).filter(q=>q.startsWith('SELECT * FROM Invoice')&&q.includes('LastUpdatedTime >='));
+  assert.equal(revisedQueries.length,1);
+  assert.match(revisedQueries[0],/MAXRESULTS 2$/,'only the two changed invoices were fetched');
+  assertReadOnly(f.provider,calls);
+});
+
+test('a late invoice deletion keeps the published snapshot until a fresh inventory verifies membership', {timeout:90000}, async t=>{
+  const f=await fixture(t,{scheduled:true});
+  await f.customer('Mill Bakery',1,'mill@example.test');
+  const company=await f.connect();
+  f.provider.state.customers.splice(0,f.provider.state.customers.length,
+    {Id:'1',DisplayName:'Mill Bakery',PrimaryEmailAddr:{Address:'mill@example.test'},Active:true,CurrencyRef:{value:'GBP'}});
+  const forms={Invoice:[transaction('Invoice','300','1','KEEP',100,120),transaction('Invoice','301','1','REMOVE',200,240)],
+    SalesReceipt:[],CreditMemo:[],RefundReceipt:[]};
+  f.provider.state.historyTransactions={production:forms};
+  f.provider.state.historyCdc={production:{Invoice:[]}};
+  const status=()=>f.history('GET','/progress');
+  async function tick() {
+    const response=await fetch(f.server.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'),{headers:{connection:'close'}});
+    assert.equal(response.status,200,await response.text());
+    return status();
+  }
+  async function until(predicate) {
+    for(let i=0;i<15;i++){
+      const state=await tick();
+      if(predicate(state))return state;
+      await delay(50);
+    }
+    assert.fail('Expected capture checkpoint was not reached.');
+  }
+  const initial=await f.history();
+  await f.history('POST','/automation',{enabled:true,from:period.from,realmId:realm,connectionVersion:company.version,ifVersion:initial.automation.version});
+  const first=await until(s=>s.active&&!s.draft);
+  f.server.sql('UPDATE qb_history_automation SET next_at=0');
+  const reading=await until(s=>s.draft?.checked===2);
+  const old=first.active.id;
+  assert.equal(reading.active.id,old);
+  forms.Invoice.pop();
+  f.provider.state.historyCdc.production.Invoice=[{Id:'301',status:'Deleted',MetaData:{LastUpdatedTime:new Date().toISOString()}}];
+  const incomplete=await until(s=>!s.draft&&s.automation.error);
+  assert.equal(incomplete.active.id,old);
+  assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_docs WHERE run_id='+quoted(old))[0].n,2);
+  f.server.sql('UPDATE qb_history_automation SET next_at=0');
+  const recovered=await until(s=>s.active&&s.active.id!==old&&!s.draft);
+  assert.notEqual(recovered.active.id,reading.draft.id);
+  assert.deepEqual(f.server.sql('SELECT remote_id FROM qb_history_docs'),[{remote_id:'300'}]);
 });

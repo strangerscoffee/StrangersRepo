@@ -23,7 +23,7 @@ type Reader = (path: string) => Promise<any>;
 const PAGE_SIZE = 20;
 const MAX_TIED_DOCUMENTS = 1000;
 const DOCUMENT_LIMIT = 100_000;
-const MAX_PENCE = 10_000_000_000;
+export const HISTORY_MAX_PENCE = 10_000_000_000;
 const LINE_LIMIT = 100;
 const id = (value: unknown): value is string => typeof value === 'string' && /^\d{1,32}$/.test(value);
 const unavailable = (message: string) => new ApiError(503, 'quickbooks_history_incomplete', message);
@@ -79,17 +79,77 @@ async function count(read: Reader, predicate: string) {
 
 // Repeat at publication using a fresh reader. A previously read document may
 // have changed during pagination, even when the number of documents is stable.
-export async function readHistoryCount(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string) {
+export async function readHistoryCount(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string, verifiedThrough = asOf) {
   const predicate = period(kind, from, to, asOf);
+  if (!Number.isFinite(timestamp(verifiedThrough)) || timestamp(verifiedThrough) < timestamp(asOf)) throw changed('The QuickBooks revision checkpoint is invalid.');
   const total = await count(read, predicate);
-  const changedCount = await count(read, predicate + ` AND MetaData.LastUpdatedTime > '${asOf}'`);
+  const changedCount = await count(read, predicate + ` AND MetaData.LastUpdatedTime > '${verifiedThrough}'`);
   if (changedCount) throw changed('QuickBooks documents changed during the history read. Start a fresh capture.');
   return total;
 }
 
+// Independent count and query for the fixed creation cohort. CDC alone can omit a
+// record or report a tombstone without its old transaction date.
+export async function readHistoryEdits(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string, since: number, limit: number) {
+  const predicate = period(kind, from, to, asOf) + ` AND MetaData.LastUpdatedTime >= '${new Date(since).toISOString()}'`;
+  const size = await count(read, predicate);
+  if (size > limit) throw changed('Too many changed documents for a bounded repair.');
+  if (!size) return [];
+  const data = await query(read, `SELECT * ${predicate} STARTPOSITION 1 MAXRESULTS ${size}`);
+  const rows = data[kind];
+  if (!completeEnvelope(data, kind) || !Array.isArray(rows) || rows.length !== size ||
+      (data.totalCount !== undefined && pageNumber(data.totalCount) !== size) ||
+      (data.startPosition !== undefined && pageNumber(data.startPosition) !== 1) ||
+      (data.maxResults !== undefined && pageNumber(data.maxResults) !== size)) throw changed('The edits list did not agree with the separate count.');
+  return rows;
+}
+
+// QBO supports COUNT(*) and Id IN (...), but does not support projecting just
+// Id. A count equal to the size of a disjoint set proves every staged ID in it
+// still exists in the period, including when a deletion is absent from CDC.
+export async function verifyHistoryMemberIds(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string,
+    verifiedAt: string, ids: string[], requestBudget: number) {
+  const filter = period(kind, from, to, asOf) + ` AND MetaData.LastUpdatedTime <= '${verifiedAt}' AND Id IN (`;
+  // HTTPS serialisation escapes apostrophes, including the SQL string quotes.
+  // 1,700 path/query bytes leave room under 1,800 for Intuit's host, /v3/company/
+  // and a full 32-digit realm ID.
+  const encodedQuery=encodeURIComponent('SELECT COUNT(*) '+filter+')').replaceAll("'",'%27');
+  const baseBytes='/query?minorversion=75&query='.length+encodedQuery.length;
+  let calls=0, start=0;
+  while (start<ids.length) {
+    if (++calls>requestBudget) throw changed('This cohort needs a full capture to verify its membership within the provider budget.');
+    let end=start, bytes=baseBytes;
+    while (end<ids.length && end-start<200) {
+      const value=ids[end];
+      if (!id(value)) throw changed('A staged document identity was invalid.');
+      const next=bytes+value.length+6+(end>start ? 3 : 0); // two %27s and a %2C separator
+      if (next>1700) break;
+      bytes=next;
+      end++;
+    }
+    if (end===start) throw changed('A membership check exceeded the provider URL limit.');
+    const values=ids.slice(start,end).map(value=>"'"+value+"'").join(',');
+    if (await count(read,filter+values+')')!==end-start) throw changed('The QuickBooks sales in this period no longer have the same identities.');
+    start=end;
+  }
+  return calls;
+}
+
+export function historyRevision(row: any) {
+  if (!row || !id(row.Id) || !day(row.TxnDate) || (row.sparse !== undefined && row.sparse !== false && row.sparse !== 'false')) {
+    throw changed('The changed document could not be verified.');
+  }
+  const created = timestamp(row.MetaData?.CreateTime), updated = timestamp(row.MetaData?.LastUpdatedTime);
+  if (!Number.isFinite(created) || !Number.isFinite(updated) || created > updated ||
+      (row.SyncToken !== undefined && (typeof row.SyncToken !== 'string' || !/^\d{1,32}$/.test(row.SyncToken)))) {
+    throw changed('The revision of a changed document could not be verified.');
+  }
+  return {created, updated, token:row.SyncToken ?? ''};
+}
+
 function pence(value: unknown) {
   const amount = decimalPence(value);
-  return amount !== null && amount <= MAX_PENCE ? amount : null;
+  return amount !== null && amount <= HISTORY_MAX_PENCE ? amount : null;
 }
 
 function quantity(value: unknown): number | null {
@@ -199,7 +259,7 @@ export function normalizeHistoryDocument(kind: HistoryKind, doc: any, singleCurr
     }
   }
   const net = gross - tax;
-  if (!saleLines || saleTotal > MAX_PENCE || discounts > saleTotal || saleTotal - discounts !== net) {
+  if (!saleLines || saleTotal > HISTORY_MAX_PENCE || discounts > saleTotal || saleTotal - discounts !== net) {
     return review('Sales and discount lines do not reconcile to the header less VAT');
   }
   if (inclusiveTax > tax || (completeInclusive && inclusiveTax !== tax)) return review('VAT-inclusive lines do not reconcile to the VAT control');
@@ -214,7 +274,7 @@ export async function historyHomeCurrency(read: Reader, kind: HistoryKind, rows:
   return !reply?.Fault && prefs?.MultiCurrencyEnabled === false && prefs?.HomeCurrency?.value === 'GBP';
 }
 
-export async function readHistoryPage(read: Reader, kind: HistoryKind, from: string, to: string, offset: number, asOf: string, pageSize = PAGE_SIZE) {
+export async function readHistoryPage(read: Reader, kind: HistoryKind, from: string, to: string, offset: number, asOf: string, pageSize = PAGE_SIZE, unattended = false) {
   const filter = period(kind, from, to, asOf);
   if (!Number.isSafeInteger(offset) || offset < 1 || offset > DOCUMENT_LIMIT + 1) throw new ApiError(400, 'invalid_history_offset', 'Invalid QuickBooks history position.');
   const totalCount = await count(read, filter);
@@ -222,6 +282,7 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
   const remaining = totalCount - offset + 1;
   const cutoff = timestamp(asOf);
   let singleCurrencyGBP: boolean | undefined;
+  let needsRepair = false;
   // Id is filterable but not a documented sort key on all four forms.
   // Keep a group of identical sort keys together when advancing STARTPOSITION.
   type Entry = {doc:HistoryDocument; created:number};
@@ -268,7 +329,10 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
         const created = timestamp(row.MetaData?.CreateTime), updated = timestamp(row.MetaData?.LastUpdatedTime);
         if (!Number.isFinite(created) || !Number.isFinite(updated) || created > updated || created > cutoff)
           throw unavailable('QuickBooks document timestamps are missing or inconsistent with the capture.');
-        if (updated > cutoff) throw changed('A QuickBooks document changed since the capture. Start a fresh capture.');
+        if (updated > cutoff) {
+          if (!unattended) throw changed('A QuickBooks document changed since the capture. Start a fresh capture.');
+          needsRepair = true;
+        }
         if (previousCreated > created || (previousCreated === created && previousDay > row.TxnDate)) {
           throw unavailable('QuickBooks returned documents out of their requested order.');
         }
@@ -314,5 +378,5 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
       .sort((a:HistoryDocument,b:HistoryDocument)=>a.id.localeCompare(b.id,'en')));
     start=stop;
   }
-  return {documents, done:documents.length===remaining, nextOffset:offset+documents.length, totalCount};
+  return {documents, done:documents.length===remaining, nextOffset:offset+documents.length, totalCount, ...(needsRepair ? {needsRepair:true} : {})};
 }

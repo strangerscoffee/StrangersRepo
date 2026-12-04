@@ -964,6 +964,13 @@ const MIGRATIONS: Migration[] = [
     const steps = [...HISTORY_ALIAS_SCHEMA, ...HISTORY_DELTA_SCHEMA, ...HISTORY_FEED_SCHEMA, ...HISTORY_REPORT_SCHEMA, ...HISTORY_SCHEDULER_SCHEMA];
     await env.DB.batch(steps.map(sql => env.DB.prepare(sql)));
   } },
+  { id: 85, name: "QuickBooks history corrections, withheld sales and notification health", run: async env => {
+    const { HISTORY_REPORT_REFRESH_SCHEMA } = await import("./quickbooks/historyReportRefreshSchema");
+    const { HISTORY_WITHHELD_SCHEMA } = await import("./quickbooks/historyWithheldSchema");
+    const { HISTORY_FEED_HEALTH_SCHEMA } = await import("./quickbooks/historyFeedHealthSchema");
+    const steps = [...HISTORY_REPORT_REFRESH_SCHEMA, ...HISTORY_WITHHELD_SCHEMA, ...HISTORY_FEED_HEALTH_SCHEMA];
+    await env.DB.batch(steps.map(sql => env.DB.prepare(sql)));
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

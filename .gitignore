@@ -3,6 +3,7 @@ dist/
 /public/_releases/
 /public/._releases-build/
 /.wrangler.production-*.json
+/.wrangler.branch-preview-*.json
 .wrangler/
 .dev.vars
 .dev.vars.*

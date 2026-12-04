@@ -214,7 +214,7 @@ const readyForAliases = (month:string,now:string,cleanFrom:string,eligibleAt:str
     AND d.automation_version=${automationVersion} AND d.last_different=0 AND d.last_deferred=0)
   AND NOT EXISTS(SELECT 1 FROM qb_history_delta_mirror h WHERE h.realm=r.realm AND h.generation=r.generation AND h.pending=1)
   AND NOT EXISTS(SELECT 1 FROM qb_history_feed_events f WHERE f.realm=r.realm AND f.generation=r.generation
-    AND f.state IN ('queued','capture') AND f.event_at<=${now})
+    AND f.state IN ('queued','capture'))
   AND NOT EXISTS(SELECT 1 FROM qb_history_feed_state f WHERE f.realm=r.realm AND f.generation=r.generation AND f.retry_at>${now})
   AND (SELECT COUNT(*) FROM qb_history_feed_cursors f WHERE f.realm=r.realm AND f.generation=r.generation
     AND f.entity IN ('Customer','Invoice','SalesReceipt','CreditMemo','RefundReceipt','Payment') AND f.last_checked_at>0
@@ -222,7 +222,8 @@ const readyForAliases = (month:string,now:string,cleanFrom:string,eligibleAt:str
   AND EXISTS(SELECT 1 FROM qb_history_report_months m WHERE m.realm=r.realm AND m.generation=r.generation AND m.month=${month}
     AND m.verified_run=r.id AND m.verified=1 AND m.connection_version=r.connection_version
     AND m.mapping_version=r.mapping_version AND m.link_version=r.link_version AND m.checked_at>0 AND m.next_at>${now}
-    AND m.lease='' AND m.last_error='')`;
+    AND m.lease='' AND m.last_error='' AND NOT EXISTS(SELECT 1 FROM qb_history_report_dirty affected
+      WHERE affected.realm=m.realm AND affected.generation=m.generation AND affected.month=m.month))`;
 
 /** The caller has re-read the surviving Customer and the affected transactions after a signed merge notification. */
 export async function rememberVerifiedCustomerMerge(env:Env,company:MergeCompany,change:ConfirmedMerge):Promise<boolean> {

@@ -47,26 +47,65 @@ window.WholesaleQuickBooksHistoryChecks = function ({api, html, raw, svg, show, 
     }
   }
 
+  function signedDelivery(value, withLabel = false) {
+    if (value === undefined) return "Notification time unavailable";
+    if (!value) return withLabel ? "No signed notification observed" : "None observed";
+    return (withLabel ? "Last signed notification " : "") + dateText(value);
+  }
+
+  function waitTime(ms) {
+    if (!Number.isFinite(ms) || ms < 0) return "";
+    const minutes = Math.floor(ms / 60000);
+    if (!minutes) return "less than a minute";
+    if (minutes < 60) return count(minutes,"minute","minutes");
+    const hours = Math.floor(minutes / 60);
+    return hours < 48 ? count(hours,"hour","hours") : count(Math.floor(hours / 24),"day","days");
+  }
+
+  function feedBadge(feed, enabled, rows) {
+    if (!enabled) return pill("Paused");
+    if (!feed) return pill("Unavailable");
+    if (rows.some(row => row.overdue)) return pill("Catch-up overdue","warn");
+    if (rows.some(row => row.pendingOverdue)) return pill("Updates delayed","warn");
+    if (feed.waitingForCapture) return pill("Full check needed","warn");
+    if (feed.retryAt || rows.some(row => row.retryAt)) return pill("Retry scheduled","warn");
+    if (rows.some(row => row.catchupStatus === "retry_due")) return pill("Catch-up retry due","warn");
+    if (feed.pending) return pill("Updates queued");
+    if (rows.length && rows.every(row => row.catchupStatus === "current")) return pill("Catch-up current","ok");
+    return pill("Awaiting catch-up");
+  }
+
   function feedPanel(feed, enabled) {
-    const queued = feed?.pending || 0;
-    const condition = !enabled ? pill("Paused") : !feed ? pill("Unavailable") :
-      feed.waitingForCapture ? pill("Full check needed","warn") : feed.retryAt ? pill("Retry scheduled","warn") :
-      queued ? pill("Updates queued") : feed.lastProcessedAt ? pill("Watching for changes") : pill("Awaiting updates");
+    const queued = feed?.pending || 0, rows = feed?.checkpoints || [];
+    const overdue = rows.filter(row => row.overdue);
+    const states = {paused:"Paused", capture:"Waiting for a complete history check", backoff:"Waiting to retry", retry_due:"Retry due",
+      overdue:"Catch-up overdue", current:"Catch-up current", waiting:"First catch-up pending"};
     return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbChangeTitle">
-      <div class="wi-section-heading"><h3 id="qbChangeTitle">QuickBooks updates</h3>${condition}</div>
+      <div class="wi-section-heading"><h3 id="qbChangeTitle">QuickBooks updates</h3>${feedBadge(feed,enabled,rows)}</div>
       ${!enabled ? html`<p class="hint">Automatic history is off.</p>` : ""}
       ${feed ? html`<dl class="qb-history-outcomes">
-        ${line("Last QuickBooks event", feed.lastEventAt ? dateText(feed.lastEventAt) : "None received")}
-        ${line("Last update processed", feed.lastProcessedAt ? dateText(feed.lastProcessedAt) : "None processed")}
-        ${queued > 0 ? line("Updates queued",queued.toLocaleString("en-GB")) : ""}
-        ${feed.retryAt ? line("Next retry",dateText(feed.retryAt)) : ""}
+        ${line("Last signed notification",signedDelivery(feed.lastSignedReceivedAt))}
+        ${queued ? line("Waiting to process",count(queued,"update","updates")) : ""}
+        ${queued && waitTime(feed.oldestPendingAgeMs) ? line("Oldest update waiting",waitTime(feed.oldestPendingAgeMs)) : ""}
+        ${enabled && feed.retryAt ? line("Next provider retry",dateText(feed.retryAt)) : ""}
       </dl>
-      ${feed.waitingForCapture ? html`<p class="hint">A complete history check is needed to cover changes since the last checkpoint.</p>` : ""}
-      ${feed.checkpoints?.length ? html`<details class="qb-history-reasons" data-check-details="catchup"><summary>Daily catch-up checks</summary>
-        <ul class="qb-check-list">${feed.checkpoints.map(check => html`<li><strong>${entityNames[check.entity] || check.entity}</strong>
-          <span>${check.awaitingCapture ? "Waiting for a complete history check" : check.checkedThrough ? "Changes read through " + dateText(check.checkedThrough) : "First check pending"}</span>
-          ${check.lastCheckedAt ? html`<small>Last checked ${dateText(check.lastCheckedAt)}</small>` : ""}
-          ${check.retryAt ? html`<small>Retry due ${dateText(check.retryAt)}</small>` : ""}</li>`)}</ul></details>` : ""}` :
+      ${enabled && overdue.length ? html`<p class="hint">${count(overdue.length,"record type has","record types have")} gone 36 hours without current catch-up coverage.</p>` : ""}
+      ${enabled && feed.waitingForCapture ? html`<p class="hint">A complete history check is needed to cover changes since the last checkpoint.</p>` : ""}
+      ${rows.length ? html`<details class="qb-history-reasons" data-check-details="catchup"><summary>Daily catch-up checks</summary>
+        <p class="hint">Daily checks read QuickBooks directly, including record types with no signed notifications.</p>
+        <ul class="qb-check-list">${rows.map(check => html`<li>
+          <strong>${entityNames[check.entity] || check.entity}</strong>
+          <span>${states[check.catchupStatus] || (check.awaitingCapture ? states.capture : check.checkedThrough ? "Coverage recorded" : states.waiting)}</span>
+          <small>${signedDelivery(check.lastSignedReceivedAt,true)}</small>
+          ${check.overdue && check.catchupStatus !== "overdue" ? html`<small>Catch-up coverage is overdue</small>` : ""}
+          ${check.lastCatchupAt && Math.floor(check.lastCatchupAt/60000) !== Math.floor(check.lastCatchupThrough/60000) ? html`<small>Last successful check ${dateText(check.lastCatchupAt)}</small>` : ""}
+          ${check.lastCatchupThrough ? html`<small>Catch-up covers changes through ${dateText(check.lastCatchupThrough)}</small>` : ""}
+          ${check.checkedThrough > (check.lastCatchupThrough || 0) ? html`<small>Verified coverage through ${dateText(check.checkedThrough)}</small>` : ""}
+          ${check.pending ? html`<small>${count(check.pending,"update waiting","updates waiting")}${waitTime(check.oldestPendingAgeMs) ? " · oldest " + waitTime(check.oldestPendingAgeMs) : ""}</small>` : ""}
+          ${check.pendingCapture && !check.awaitingCapture ? html`<small>Updates await the full history check</small>` : ""}
+          ${check.retryAt ? html`<small>Catch-up retry due ${dateText(check.retryAt)}</small>` : ""}
+          ${check.pendingRetryAt ? html`<small>Queued update retry due ${dateText(check.pendingRetryAt)}</small>` : ""}
+        </li>`)}</ul></details>` : ""}` :
         html`<p class="hint">Update history is unavailable.</p>`}
     </section>`;
   }
@@ -127,23 +166,28 @@ window.WholesaleQuickBooksHistoryChecks = function ({api, html, raw, svg, show, 
     const saved = dates?.from?.slice(0,7) || "";
     const months = (report?.availablePeriods || []).filter(month => /^\d{4}-(?:0[1-9]|1[0-2])$/.test(month));
     const showMonths = months.length > 1 || (months.length === 1 && (months[0] !== saved || requestedMonth));
-    const progress = {waiting:enabled ? "Awaiting comparison" : "Paused",checking:"Checking reports",retrying:"Retry scheduled"};
+    const progress = {waiting:enabled ? "Awaiting comparison" : "Paused",checking:"Checking reports",retrying:"Retry scheduled",rechecking:"Rechecking"};
+    const stale = report?.state === "rechecking", affected = report?.recheckingPeriods || [];
+    const amounts = report && (report.sales || report.receivables) ? html`<div class="qb-comparisons">
+      ${comparison("Accrual sales · excluding VAT",report.sales,true)}
+      ${comparison("Receivables at month end",report.receivables,false)}</div>` : null;
     return html`<section class="wi-section wi-form-section qb-history-panel qb-monthly" aria-labelledby="qbMonthlyTitle">
       <div class="wi-section-heading"><h3 id="qbMonthlyTitle">Monthly comparison</h3>
-        ${report && progress[report.state] ? pill(progress[report.state],report.state === "retrying" ? "warn" : "") : ""}</div>
+        ${report && progress[report.state] ? pill(progress[report.state],report.state === "retrying" || stale ? "warn" : "") : ""}</div>
       ${showMonths ? field("Reporting month", html`<select class="wi-picker" id="qbHistoryReportMonth">
         ${!months.includes(saved) ? html`<option value="${saved}" selected>${saved ? "Current comparison" : "Latest check"}</option>` :
           requestedMonth ? html`<option value="">Latest check</option>` : ""}
-        ${months.map(month => html`<option value="${month}" ${saved === month ? raw("selected") : ""}>${new Intl.DateTimeFormat("en-GB",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(month + "-01T12:00:00Z"))}</option>`)}</select>`) : ""}
+        ${months.map(month => html`<option value="${month}" ${saved === month ? raw("selected") : ""}>${new Intl.DateTimeFormat("en-GB",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(month + "-01T12:00:00Z"))}${affected.includes(month) ? " · Rechecking" : ""}</option>`)}</select>`) : ""}
       ${dates ? html`<p class="qb-history-period">${periodText(dates)}</p>` : ""}
-      ${report?.checkedAt ? html`<p class="hint">Compared ${dateText(report.checkedAt)} · GBP</p>` : ""}
+      ${affected.length && !stale && showMonths ? html`<p class="hint">${count(affected.length,"month is being rechecked","months are being rechecked")}.</p>` : ""}
+      ${report?.checkedAt && !stale ? html`<p class="hint">Compared ${dateText(report.checkedAt)} · GBP</p>` : ""}
       ${report?.message && (report.state !== "ready" || !report.checkedAt) ? html`<p class="hint">${report.message}</p>` : ""}
+      ${stale && report.changedAt ? html`<p class="hint">Recheck pending since ${dateText(report.changedAt)}.</p>` : ""}
       ${report?.retryAt ? html`<p class="hint">Next retry ${dateText(report.retryAt)}.</p>` : ""}
-      ${report && (report.sales || report.receivables) ? html`<div class="qb-comparisons">
-        ${comparison("Accrual sales · excluding VAT",report.sales,true)}
-        ${comparison("Receivables at month end",report.receivables,false)}</div>` :
+      ${amounts ? (stale ? html`<details class="qb-history-reasons" data-check-details="previous-comparison">
+        <summary>Previous comparison · ${dateText(report.checkedAt)}</summary>${amounts}</details>` : amounts) :
         html`<p class="hint">Monthly checks compare sales and closing balances with QuickBooks. Results appear after a closed month is checked.</p>`}
-      ${report?.differences?.length ? html`<details class="qb-history-reasons" data-check-details="differences"><summary>Customer differences</summary>
+      ${report?.differences?.length ? html`<details class="qb-history-reasons" data-check-details="differences"><summary>${stale ? "Previous customer differences" : "Customer differences"}</summary>
         ${report.differenceCount > report.differences.length ? html`<p class="hint">Showing the ${report.differences.length} largest of ${count(report.differenceCount,"customer difference","customer differences")}.</p>` : ""}
         <ul class="qb-check-list">${report.differences.filter(item => Number.isSafeInteger(item.differencePence)).map(item => html`<li><strong>QuickBooks customer #${item.customerRef}</strong>
           <span>${({sales:"Sales",receivables:"Receivables",receivablesControl:"QuickBooks balance check"})[item.metric] || "Difference"} · ${money(item.differencePence)}</span></li>`)}</ul></details>` : ""}
