@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
+import { HISTORY_DELTA_SCHEMA } from '../src/quickbooks/historyDeltaSchema.ts';
 import { HISTORY_FEED_SCHEMA } from '../src/quickbooks/historyFeedSchema.ts';
 
 let runtime, db, feed;
@@ -36,12 +37,13 @@ before(async()=>{
     'CREATE TABLE quickbooks_connections(environment TEXT,realm_id TEXT,generation TEXT,status TEXT,country TEXT,currency TEXT,version INTEGER)',
     'CREATE TABLE qb_history_automation(id INTEGER,enabled INTEGER,realm TEXT,generation TEXT,from_day TEXT,next_at INTEGER,last_success INTEGER,lease_until INTEGER,failures INTEGER)',
     'CREATE TABLE qb_history_settings(id INTEGER,active_run TEXT)',
-    'CREATE TABLE qb_history_runs(id TEXT,realm TEXT,generation TEXT,from_day TEXT,to_day TEXT,state TEXT,created_at INTEGER,connection_version INTEGER,mapping_version INTEGER,link_version INTEGER,stage INTEGER DEFAULT 4)',
+    'CREATE TABLE qb_history_runs(id TEXT,realm TEXT,generation TEXT,from_day TEXT,to_day TEXT,state TEXT,created_at INTEGER,connection_version INTEGER,mapping_version INTEGER,link_version INTEGER,stage INTEGER DEFAULT 4,published_at INTEGER DEFAULT 0)',
     'CREATE TABLE qb_history_directory(run_id TEXT,complete INTEGER)',
-    'CREATE TABLE qb_history_docs(run_id TEXT,kind TEXT,remote_id TEXT,PRIMARY KEY(run_id,kind,remote_id))',
+    'CREATE TABLE qb_history_identities(run_id TEXT,remote_id TEXT,child INTEGER,eligible INTEGER,PRIMARY KEY(run_id,remote_id))',
+    "CREATE TABLE qb_history_docs(run_id TEXT,kind TEXT,remote_id TEXT,customer_ref TEXT NOT NULL DEFAULT '',PRIMARY KEY(run_id,kind,remote_id))",
     'CREATE TABLE quickbooks_environment_mappings(environment TEXT,realm_id TEXT,version INTEGER)',
     'CREATE TABLE qb_history_link_versions(realm TEXT,generation TEXT,version INTEGER)',
-    ...HISTORY_FEED_SCHEMA,
+    ...HISTORY_FEED_SCHEMA,...HISTORY_DELTA_SCHEMA,
     "INSERT INTO quickbooks_connections VALUES('production','100','gen','connected','GB','GBP',2)",
     "INSERT INTO qb_history_automation VALUES(1,1,'100','gen','2025-01-01',0,0,0,0)",
     "INSERT INTO qb_history_settings VALUES(1,'active')",
@@ -55,10 +57,10 @@ const run=(sql,...args)=>db.prepare(sql).bind(...args).run();
 const first=(sql,...args)=>db.prepare(sql).bind(...args).first();
 const notice=(key,entity='Invoice',id='78')=>({key,entity,entityId:id,at:Date.now(),operation:'update'});
 async function reset(){
-  for(const table of ['qb_history_feed_state','qb_history_feed_cursors','qb_history_feed_events','qb_history_runs','qb_history_docs'])
+  for(const table of ['qb_history_feed_state','qb_history_feed_cursors','qb_history_feed_events','qb_history_delta_merge_docs','qb_history_delta_merges','qb_history_delta_associations','qb_history_identities','qb_history_runs','qb_history_docs'])
     await run('DELETE FROM '+table);
   await run("UPDATE qb_history_automation SET enabled=1,lease_until=0,failures=0,last_success=?,next_at=?",Date.now(),Date.now()+86400000);
-  await run("INSERT INTO qb_history_runs VALUES('active','100','gen','2025-01-01','2099-12-31','published',?,2,0,0,4)",Date.now()-3600000);
+  await run("INSERT INTO qb_history_runs VALUES('active','100','gen','2025-01-01','2099-12-31','published',?,2,0,0,4,?)",Date.now()-3600000,Date.now()-3500000);
   fixture.reads.length=0;fixture.observed.length=0;
   fixture.read=async()=>({CDCResponse:[{QueryResponse:[{}]}],time:new Date().toISOString()});
   fixture.apply=async()=>{};
@@ -243,7 +245,7 @@ test('a shorter manual history period cannot establish a checkpoint for the curr
 
 test('new sales coalesce while rechecks, updates, deletes and late creates for known invoices retain independent checks',async()=>{
   await reset();
-  await run("INSERT INTO qb_history_docs VALUES('active','Invoice','500')");
+  await run("INSERT INTO qb_history_docs(run_id,kind,remote_id) VALUES('active','Invoice','500')");
   const notices=Array.from({length:36},(_,i)=>({...notice('sale'+i,'Invoice',String(500+i)),operation:'create'}));
   await db.batch(feed.feedInserts(env,scope,notices,'webhook',Date.now()));
   const rechecks=Array.from({length:32},(_,i)=>[String(i+600),'check:'+i]);
