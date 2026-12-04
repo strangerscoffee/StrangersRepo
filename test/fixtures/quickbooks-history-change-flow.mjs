@@ -3,6 +3,7 @@ import { createHmac } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { SETUP_CODE, startServer } from '../harness.mjs';
 import { quickBooksVars, startQuickBooksProvider } from '../quickbooks-provider.mjs';
+import { ukDay } from '../../src/insightsMath.ts';
 import { quarterHourJobs } from '../../src/scheduledJobs.ts';
 
 const wholesale = '/api/admin/wholesale';
@@ -10,7 +11,7 @@ const qb = wholesale + '/quickbooks';
 export const realm = '1234567890';
 const verifier = 'fixture-only-change-flow-signature';
 export const privateNote = 'Fixture memo must stay in the simulated books';
-const now = new Date();
+const now = new Date(ukDay(Date.now()) + 'T12:00:00Z');
 export const saleDay = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 15)).toISOString().slice(0, 10);
 export const from = saleDay.slice(0, 7) + '-01';
 
