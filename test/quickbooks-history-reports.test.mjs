@@ -156,7 +156,7 @@ async function compiled(entry,plugins=[]) {
 }
 const fakeProvider={name:'report-reader',setup(build) {
   build.onResolve({filter:/^\.\/(jobs|connection)$/},args=>{
-    if(['/historyReports.ts','/historyReadBackoff.ts','/historyDeltaObservations.ts'].some(file=>args.importer.endsWith(file)))return {path:args.path,namespace:'test-provider'};
+    if(['/historyReports.ts','/historyReadBackoff.ts','/historyDeltaObservations.ts','/historyCurrentObject.ts'].some(file=>args.importer.endsWith(file)))return {path:args.path,namespace:'test-provider'};
   });
   build.onLoad({filter:/.*/,namespace:'test-provider'},args=>({contents:args.path==='./jobs'?
     'export const machineRequest=()=>new Request("https://internal.example");':
