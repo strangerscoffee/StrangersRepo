@@ -471,3 +471,119 @@ test('legacy, verified and withdrawn historic billing IDs retain branch and docu
   assert.equal(byId()[9504].owner,'south','a later verified capture may approve the historical owner');
 
 });
+
+async function withheldFixture(t) {
+  const {HISTORY_WITHHELD_SCHEMA}=await import('../src/quickbooks/historyWithheldSchema.ts');
+  const {outputFiles}=await build({stdin:{contents:
+    "export {publicationEvidence} from './src/quickbooks/historyPublication'; export {withheldPage} from './src/quickbooks/historyWithheld';",
+    resolveDir:process.cwd()},bundle:true,write:false,format:'esm',platform:'browser'});
+  const {withheldPage,publicationEvidence}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'));
+  const {db,stage}=setup(t);
+  for(const sql of HISTORY_WITHHELD_SCHEMA)db.exec(sql);
+  const statements=[];
+  const env={DB:{prepare(sql){return {bind:(...args)=>{
+    statements.push({sql,args});
+    return {run:()=>db.prepare(sql).run(...args),all:()=>({results:db.prepare(sql).all(...args)})};
+  }};}}};
+  const read=(run,values={})=>withheldPage(env,run,new URLSearchParams(values));
+  const mark=(id,at,lease='owned')=>{for(const statement of publicationEvidence(env,id,at,lease))statement.run();};
+  return {db,stage,read,mark,statements};
+}
+
+test('withheld groups retain uncertain identities, signed and unavailable amounts, paging and immutable release history', async t=>{
+  const {db,stage,read,mark}=await withheldFixture(t);
+  const directory=smartDirectory(db);
+  directory.remote(850,'Unknown parent:Norwich');
+  for(let i=0;i<31;i++)stage(600+i,850);
+  stage(600,850,{kind:'CreditMemo',number:'C-1',gross:-1200,net:-1000});
+  stage(901,'',{issue:'QuickBooks customer reference is missing',net:null,gross:null});
+  stage(902,850,{issue:'Voided in QuickBooks',net:0,gross:0,balance:0});
+  stage(950,101,{number:'CONFLICT'});stage(951,101,{number:'CONFLICT'});
+  db.prepare("INSERT INTO qb_history_aliases VALUES(?,?,?,?,1,'reviewed','','',1,'branch')")
+    .run(connection.realm,connection.generation,'851','reviewed');
+  for (const [id,customer] of [[970,101],[971,851],[972,104]]) stage(id,customer,{issue:'Currency is not confirmed as GBP',net:null,gross:null});
+
+  await assert.rejects(read('run'),e=>e.status===409);
+  db.exec("UPDATE qb_history_runs SET state='published',published_at=10; UPDATE qb_history_settings SET active_run='run'; UPDATE qb_history_automation SET enabled=1,realm='live-realm',generation='confirmed-generation',lease='owned',version=1");
+  let groups=await read('run');
+  assert.deepEqual(groups.release,{count:null,previousPublishedAt:null},'legacy publications do not invent a comparison');
+  assert.deepEqual([groups.withheldCount,groups.knownNetPence,groups.unknownAmounts],[39,32000,4]);
+  const group=groups.groups.find(g=>g.reasonCode==='unconfirmed');
+  assert.deepEqual([group.count,group.knownNetPence,group.customerRef,group.customerName,group.business],[32,30000,'850','Unknown parent:Norwich',null]);
+  assert.equal(groups.groups.find(g=>g.reasonCode==='reused-reference').businessId,'reviewed');
+  const branches=groups.groups.find(g=>g.reason.includes('Currency') && g.businessId==='reviewed');
+  assert.deepEqual([branches.customerRef,branches.count,branches.unknownAmounts,branches.knownNetPence],['',2,2,null]);
+  const branchDocs=await read('run',{view:'documents',businessId:branches.businessId,reasonCode:branches.reasonCode});
+  assert.deepEqual(branchDocs.documents.map(d=>d.customerRef),['101','851']);
+  assert.equal(groups.groups.find(g=>g.customerRef==='104').business,null,'an unsupported sale with conflicting owners never gets a local business label');
+  assert.equal(groups.groups.find(g=>g.reason.includes('Voided')).knownNetPence,0);
+  assert.equal(groups.groups.find(g=>g.reason.includes('missing')).knownNetPence,null);
+  const filter={view:'documents',customerRef:'850',reasonCode:group.reasonCode};
+  const first=await read('run',filter),second=await read('run',{...filter,offset:'30'});
+  assert.deepEqual([first.documents.length,first.nextOffset,second.documents.length,second.nextOffset],[30,30,2,null]);
+  assert.equal(new Set([...first.documents,...second.documents].map(d=>d.kind+':'+d.id)).size,32);
+  assert.equal((await read('run',{...filter,reasonCode:'reused-reference'})).total,0);
+  assert.equal((await read('run',{view:'documents',reasonCode:'reused-reference',businessId:'reviewed'})).total,2);
+  await assert.rejects(read('run',{...filter,customerRef:'850 OR 1=1'}),e=>e.status===400);
+
+  mark('run',10,'lost-lease');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM qb_history_publication_checks').get().n,0);
+  mark('run',10);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM qb_history_publication_marks').get().n,39);
+  assert.deepEqual((await read('run')).release,{count:null,previousPublishedAt:null});
+  db.exec("UPDATE qb_history_automation SET last_success=10; UPDATE quickbooks_environment_mappings SET version=4");
+  await assert.rejects(read('run'),e=>e.status===409,'a stale mapping cannot list the old accounts');
+  const next=(id,start,at,prior)=>{
+    db.prepare(`INSERT INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,link_version,from_day,to_day,state,published_at,created_at)
+      SELECT ?,realm,generation,connection_version,4,link_version,?,to_day,'published',?,? FROM qb_history_runs WHERE id=?`).run(id,start,at,at-1,prior);
+    db.prepare('UPDATE qb_history_settings SET active_run=?').run(id);
+  };
+  next('next','2026-01-01',20,'run');
+  db.prepare("INSERT INTO qb_history_directory(run_id,captured_at,complete) VALUES('next',2,1)").run();
+  db.prepare("INSERT INTO qb_history_identities SELECT 'next',remote_id,display_name,company_name,qualified_name,email,child,eligible FROM qb_history_identities WHERE run_id='run'").run();
+  directory.local('new-wholesale','Unknown parent:Norwich');
+  db.exec(`INSERT INTO qb_history_docs SELECT 'next',kind,remote_id,day,customer_ref,doc_number,net,gross,balance,issue,lines,
+    CASE WHEN remote_id='600' THEN 'new-wholesale' ELSE '' END FROM qb_history_docs WHERE run_id='run' AND kind='Invoice' AND remote_id IN ('600','602');
+    INSERT INTO qb_history_docs(run_id,kind,remote_id,day,customer_ref,doc_number,net,gross,issue,lines,approved_owner)
+    VALUES ('next','SalesReceipt','601','2026-09-18','850','NEW',1000,1200,'','[]','new-wholesale');`);
+  mark('next',20);
+  assert.deepEqual((await read('next')).release,{count:1,previousPublishedAt:10},
+    'only the exact previously withheld typed document that now matches counts, even when mapping version changes');
+  assert.equal(db.prepare("SELECT local_id FROM qb_history_auto_owners WHERE remote_id='850'").get().local_id,'new-wholesale');
+  db.exec("DELETE FROM qb_history_runs WHERE id='run'; UPDATE qb_history_automation SET last_success=20");
+  mark('next',20,'lost-lease');
+  assert.deepEqual((await read('next')).release,{count:1,previousPublishedAt:10});
+  next('changed-period','2026-06-01',30,'next');
+  mark('changed-period',30);
+  assert.deepEqual((await read('changed-period')).release,{count:null,previousPublishedAt:null},'shortening the period starts a new baseline');
+  db.exec("UPDATE quickbooks_connections SET generation='another'");
+  await assert.rejects(read('changed-period'),e=>e.status===409);
+});
+
+test('1,500-document publication shares one routing pass with pinning and pages withheld accounts locally',async t=>{
+  const {db,stage,read,mark,statements}=await withheldFixture(t);
+  const {local,remote}=smartDirectory(db);
+  db.exec('BEGIN');
+  for(let i=0;i<125;i++){
+    const reference=1000+i,business='account-'+i,name='Wholesale Account '+i;
+    remote(reference,name);
+    if(i<80)local(business,name);
+    for(let d=0;d<12;d++)stage(15000+i*12+d,reference,{approved:i<80?business:''});
+  }
+  db.exec("COMMIT; UPDATE qb_history_runs SET state='published',published_at=10; UPDATE qb_history_settings SET active_run='run'; UPDATE qb_history_automation SET enabled=1,realm='live-realm',generation='confirmed-generation',lease='owned',version=1");
+  mark('run',10);
+  assert.equal(statements.filter(({sql})=>sql.includes('WITH capture AS')).length,1,'pinning and baseline creation share one live classification');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM qb_history_publication_marks').get().n,540,'only withheld typed IDs persist');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM qb_history_auto_owners').get().n,80);
+  const first=await read('run'),second=await read('run',{offset:first.nextOffset});
+  assert.deepEqual([first.withheldCount,first.total,first.groups.length,first.nextOffset,second.groups.length,second.nextOffset],
+    [540,45,30,30,15,null]);
+  assert.equal(new Set([...first.groups,...second.groups].map(g=>g.customerRef)).size,45);
+  const docs=await read('run',{view:'documents',customerRef:first.groups[0].customerRef,reasonCode:first.groups[0].reasonCode});
+  assert.equal(docs.total,12);
+  const {sql,args}=statements.at(-1);
+  const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail);
+  for(const key of ['qb_history_delta_merged_document','qb_history_delta_open_survivor','qb_history_alias_document_ref']){
+    assert.ok(plan.some(line=>line.includes('SEARCH')&&line.includes(key)),key+' uses a keyed lookup');
+  }
+});

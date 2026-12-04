@@ -114,6 +114,22 @@ const smartIdentities = `smart_capture AS (
     AND NOT EXISTS(SELECT 1 FROM recorded h WHERE h.remote_id=p.remote_id AND h.local_id<>p.local_id)
 )`;
 
+// A financial exception can be grouped under a business only if the independent
+// customer evidence passes the same checks used when routing an eligible sale.
+const identityChecks = `WHEN own.owners>1 THEN 'ambiguous'
+      WHEN history_alias.enabled=1 AND (EXISTS(SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=history_alias.local_id
+        AND a.approval_status<>'approved') OR candidate.local_id<>history_alias.local_id OR candidate.last_local<>history_alias.local_id
+        OR EXISTS(SELECT 1 FROM qb_history_auto_owners a WHERE a.realm=r.realm AND a.generation=r.generation
+          AND a.remote_id=d.customer_ref AND a.local_id<>history_alias.local_id)
+        OR EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.environment='production' AND x.realm_id=r.realm
+          AND x.remote_customer_id=d.customer_ref AND x.remote_customer_id<>'' AND x.customer_id<>history_alias.local_id)) THEN 'identity-conflict'
+      WHEN own.confirmed_owner IS NOT NULL AND COALESCE(history_alias.enabled=1 AND history_alias.local_id=own.confirmed_owner,0)=0 AND EXISTS (
+        SELECT 1 FROM outbound l WHERE l.local_id=own.confirmed_owner AND l.remote_id<>d.customer_ref
+      ) THEN 'outbound-conflict'
+      WHEN customer.id IS NULL AND (candidate.by_name OR candidate.by_email)
+        THEN 'identity-conflict'
+      WHEN customer.id IS NULL THEN 'unconfirmed'`;
+
 // ?1 is a single run ID. Consumers can append a SELECT, or insert selected
 // rows in the same D1 statement as their publication/ownership checks.
 export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_runs WHERE id=?1), run_scope AS MATERIALIZED (
@@ -185,6 +201,7 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
   WHERE h.doc<>'' GROUP BY h.date,h.doc,h.kind,h.customer
 ), decisions AS (
   SELECT d.run_id,d.kind,d.remote_id,own.confirmed_owner AS owner,
+    CASE ${identityChecks} END AS identity_problem,
     CASE WHEN history_alias.enabled=1 AND history_alias.local_id=own.confirmed_owner THEN 'alias-'||history_alias.source ELSE own.method END AS method,
     dir.remote_id IS NOT NULL AND EXISTS(SELECT 1 FROM report_groups g WHERE g.date=d.day AND g.doc=d.doc_number AND g.kind=d.kind AND g.net=d.net
       AND ${specific('g.customer')} AND NOT EXISTS(SELECT 1 FROM local_names other
@@ -226,19 +243,7 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
         OR (d.kind='Invoice' AND d.balance IS NOT NULL AND (typeof(d.balance)<>'integer' OR d.balance<0 OR d.balance>d.gross))
         OR (d.kind<>'Invoice' AND d.balance IS NOT NULL)
         OR json_type(${safeJson("d.lines")})<>'array' THEN 'unsupported'
-      WHEN own.owners>1 THEN 'ambiguous'
-      WHEN history_alias.enabled=1 AND (EXISTS(SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=history_alias.local_id
-        AND a.approval_status<>'approved') OR candidate.local_id<>history_alias.local_id OR candidate.last_local<>history_alias.local_id
-        OR EXISTS(SELECT 1 FROM qb_history_auto_owners a WHERE a.realm=r.realm AND a.generation=r.generation
-          AND a.remote_id=d.customer_ref AND a.local_id<>history_alias.local_id)
-        OR EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.environment='production' AND x.realm_id=r.realm
-          AND x.remote_customer_id=d.customer_ref AND x.remote_customer_id<>'' AND x.customer_id<>history_alias.local_id)) THEN 'identity-conflict'
-      WHEN own.confirmed_owner IS NOT NULL AND COALESCE(history_alias.enabled=1 AND history_alias.local_id=own.confirmed_owner,0)=0 AND EXISTS (
-        SELECT 1 FROM outbound l WHERE l.local_id=own.confirmed_owner AND l.remote_id<>d.customer_ref
-      ) THEN 'outbound-conflict'
-      WHEN customer.id IS NULL AND (candidate.by_name OR candidate.by_email)
-        THEN 'identity-conflict'
-      WHEN customer.id IS NULL THEN 'unconfirmed'
+      ${identityChecks}
       WHEN COALESCE(d.doc_number,'')<>'' AND EXISTS (SELECT 1 FROM qb_history_docs other
         WHERE other.run_id=d.run_id AND other.kind=d.kind AND other.customer_ref=d.customer_ref
           AND other.doc_number=d.doc_number AND other.remote_id<>d.remote_id) THEN 'reused-reference'
@@ -281,7 +286,10 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
   LEFT JOIN wholesale_invoices issued ON issued.seq=e.invoice_id
   LEFT JOIN elsewhere x ON d.kind='Invoice' AND x.remote_id=d.remote_id
 ), routed AS (
-  SELECT d.*,c.method,c.uploaded_report,
+  SELECT d.*,c.method,c.uploaded_report,c.decision AS reason_code,
+    CASE WHEN (c.decision IN ('reused-reference','same-number','same-date-amount','alias-overlap') OR
+      (c.decision='unsupported' AND c.identity_problem IS NULL))
+      AND (d.approved_owner='' OR d.approved_owner=c.owner) THEN c.owner END AS verified_business,
     CASE WHEN c.decision='matched' THEN c.owner ELSE NULL END AS local_id,
     CASE c.decision WHEN 'matched' THEN 'matched' WHEN 'represented' THEN 'duplicate' WHEN 'same-invoice' THEN 'duplicate'
       WHEN 'unsupported' THEN 'unsupported' WHEN 'unconfirmed' THEN 'unmatched' ELSE 'conflict' END AS disposition,

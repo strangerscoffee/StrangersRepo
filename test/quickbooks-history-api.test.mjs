@@ -150,6 +150,8 @@ test('QuickBooks history denies unauthorized, foreign-origin and Sandbox request
   const buyer = (await f.ok('POST', '/api/wholesale/auth/change-password', { username: 'history.buyer', password: account.temporaryPassword, newPassword: 'history-buyer-password' }, null)).cookie;
   for (const cookie of [null, ...staffCookies, buyer]) {
     for (const [method, path, body] of [
+      ['GET', f.url('/withheld')+'&id='+crypto.randomUUID()],
+      ['GET', f.url('/withheld')+'&view=documents&customerRef=25&reasonCode=unconfirmed&id='+crypto.randomUUID()],
       ['GET', f.url('/aliases')], ['GET', f.url('/alias-customer')+'&quickbooksId=25'], ['PUT', f.url('/aliases'), {}], ['DELETE', f.url('/aliases'), {}],
       ['GET', f.url()], ['GET', f.url('/progress')], ['POST', f.url('/start'), period], ['PUT', f.url('/customer-link'), {}],
       ['POST', f.url('/automation'), { enabled:true }], ['POST', f.url('/next'), {}], ['POST', f.url('/publish'), {}], ['POST', f.url('/visibility'), {}], ['POST', f.url('/discard'), {}],
@@ -166,6 +168,7 @@ test('QuickBooks history denies unauthorized, foreign-origin and Sandbox request
   assert.deepEqual([status.insights, status.customers, status.active, status.draft], [false, false, null, null]);
   assert.ok([400, 409].includes((await f.call('POST', f.url('/start', 'sandbox'), period)).status));
   assert.equal((await f.call('GET', f.url('/progress','sandbox'))).status,400);
+  assert.equal((await f.call('GET', f.url('/withheld','sandbox')+'&id='+crypto.randomUUID())).status,400);
   assert.ok([400, 409].includes((await f.call('POST', f.url('/start'), period)).status));
   assert.deepEqual(f.provider.state.calls, []);
 });

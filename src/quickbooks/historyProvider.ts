@@ -23,7 +23,7 @@ type Reader = (path: string) => Promise<any>;
 const PAGE_SIZE = 20;
 const MAX_TIED_DOCUMENTS = 1000;
 const DOCUMENT_LIMIT = 100_000;
-const MAX_PENCE = 10_000_000_000;
+export const HISTORY_MAX_PENCE = 10_000_000_000;
 const LINE_LIMIT = 100;
 const id = (value: unknown): value is string => typeof value === 'string' && /^\d{1,32}$/.test(value);
 const unavailable = (message: string) => new ApiError(503, 'quickbooks_history_incomplete', message);
@@ -118,7 +118,7 @@ export function historyRevision(row: any) {
 
 function pence(value: unknown) {
   const amount = decimalPence(value);
-  return amount !== null && amount <= MAX_PENCE ? amount : null;
+  return amount !== null && amount <= HISTORY_MAX_PENCE ? amount : null;
 }
 
 function quantity(value: unknown): number | null {
@@ -228,7 +228,7 @@ export function normalizeHistoryDocument(kind: HistoryKind, doc: any, singleCurr
     }
   }
   const net = gross - tax;
-  if (!saleLines || saleTotal > MAX_PENCE || discounts > saleTotal || saleTotal - discounts !== net) {
+  if (!saleLines || saleTotal > HISTORY_MAX_PENCE || discounts > saleTotal || saleTotal - discounts !== net) {
     return review('Sales and discount lines do not reconcile to the header less VAT');
   }
   if (inclusiveTax > tax || (completeInclusive && inclusiveTax !== tax)) return review('VAT-inclusive lines do not reconcile to the VAT control');

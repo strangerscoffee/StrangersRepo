@@ -35,7 +35,7 @@ export async function scopedRun(env:Env,id:string) {
 export const reviewPageSize = 30;
 // A valid empty page still returns its exact total. A missing or retired run returns no
 // row at all. Counts, pages, and the connection fence all see the same SQLite snapshot.
-const activePublication = `r.state='published' AND EXISTS (
+export const activePublication = `r.state='published' AND EXISTS (
   SELECT 1 FROM qb_history_settings s WHERE s.id=1 AND s.active_run=r.id
 )`;
 const reviewFields='kind,doc_number AS number,day,customer_ref AS remoteCustomer,reason,disposition';
@@ -157,19 +157,22 @@ async function readHistoryState(env:Env,progressOnly:boolean) {
   const dueSince=Math.max(Number(config.next_at),Number(config.last_attempt),Number(config.last_progress),draft?.created_at||0);
   const overdue=!!(enabled && connected && dueSince && Date.now()-dueSince >= 15*60_000);
   const showSummary=!progressOnly && active && enabled;
-  const summary=showSummary ? await env.DB.prepare(HISTORY_ROUTING_CTE+`, reviewed AS MATERIALIZED (
+  const outcomes=showSummary ? await env.DB.prepare(HISTORY_ROUTING_CTE+`, reviewed AS MATERIALIZED (
       SELECT disposition,uploaded_report FROM routed
     ), totals AS (
       SELECT COUNT(*) AS checked,${dispositionCounts},
         COUNT(*) FILTER (WHERE disposition='matched' AND uploaded_report=1) AS uploaded FROM reviewed
     )
-    SELECT totals.*,unmatched+conflict+unsupported AS withheld FROM run_scope r CROSS JOIN totals
-    WHERE r.current_scope AND ${activePublication}`).bind(active.id).first() : null;
-  if(showSummary && !summary)throw changedHistory();
+    SELECT totals.*,unmatched+conflict+unsupported AS withheld,p.released AS autoReleased,p.previous_at AS previousPublishedAt
+    FROM run_scope r CROSS JOIN totals LEFT JOIN qb_history_publication_checks p ON p.run_id=r.id
+    WHERE r.current_scope AND ${activePublication}`).bind(active.id).first<Record<string,number|null>>() : null;
+  if(showSummary && !outcomes)throw changedHistory();
+  const {autoReleased,previousPublishedAt,...counts}=outcomes??{};
+  const release=outcomes?{count:autoReleased,previousPublishedAt}:null;
   return {automation:{enabled,version:Number(config.version),from:same?config.from_day:null,
       nextAt:enabled?Number(config.next_at):null,lastSuccess:same?Number(config.last_success):null,
       lastAttempt:enabled?Number(config.last_attempt):null,lastProgress:enabled?Number(config.last_progress):null,
-      overdue,error:enabled?config.last_error:'',summary},
+      overdue,error:enabled?config.last_error:'',summary:outcomes?counts:null,release},
     company:company?.company_name||'',realmId:connected?company.realm_id:'',connected,
     connectionVersion:company?.version||0,mappingVersion:Number(answers[3].results[0]?.version||0),linkVersion:Number(answers[4].results[0]?.version||0),version:settings.version,
     insights:!!active&&!!settings.insights,customers:!!active&&!!settings.customers,

@@ -10,6 +10,7 @@ import { confirmHistoryCustomerLink } from './mappings';
 import { readDirectoryPage, verifyDirectory, type Directory } from './historyDirectory';
 import { HISTORY_TYPES, readHistoryCount, readHistoryPage } from './historyProvider';
 import { HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID } from './historyRouting';
+import { publicationEvidence } from './historyPublication';
 import { changedHistory, historyState, matchedPage, reviewPage, scopedRun, type HistoryRun } from './historyState';
 
 const replaced = () => new ApiError(409,'quickbooks_history_source_changed',
@@ -159,10 +160,7 @@ export async function publish(req:Request,env:Env,run:HistoryRun,lease="") {
     env.DB.prepare(`UPDATE qb_history_settings SET active_run=?1,insights=CASE WHEN ${keep} THEN insights ELSE 0 END,
       customers=CASE WHEN ${keep} THEN customers ELSE 0 END,version=version+1
       WHERE id=1 AND active_run<>?1 AND changes()=1`).bind(run.id,lease),
-    env.DB.prepare(HISTORY_ROUTING_CTE+` INSERT OR IGNORE INTO qb_history_auto_owners(realm,generation,remote_id,local_id)
-      SELECT DISTINCT r.realm,r.generation,h.customer_ref,h.local_id FROM run_scope r JOIN routed h ON h.run_id=r.id
-      WHERE r.state='published' AND h.disposition='matched' AND h.method IN ('name','email','name-email')
-        AND EXISTS(SELECT 1 FROM qb_history_settings s WHERE s.active_run=r.id)`).bind(run.id),
+    ...publicationEvidence(env,run.id,publishedAt,lease),
     env.DB.prepare("DELETE FROM qb_history_runs WHERE state='published' AND id<>(SELECT active_run FROM qb_history_settings WHERE id=1)"),
     ...(lease ? [env.DB.prepare(`UPDATE qb_history_automation SET lease='',lease_until=0,next_at=?1,last_success=?2,
       last_progress=?2,failures=0,failure_kind='',last_error=''
@@ -215,6 +213,10 @@ export async function handleHistory(req:Request,env:Env,action:string,user:User,
   if(action==='/history/reliability'&&req.method==='GET') {
     const {historyReliability}=await import('./historyReliability');
     return json(await historyReliability(env,url.searchParams.get('month')));
+  }
+  if(action==='/history/withheld'&&req.method==='GET') {
+    const {withheldPage}=await import('./historyWithheld');
+    return json(await withheldPage(env,captureId(url.searchParams.get('id')),url.searchParams));
   }
   if((action==='/history/review'||action==='/history/matches')&&req.method==='GET') {
     const offset=Number(url.searchParams.get('offset')||0);

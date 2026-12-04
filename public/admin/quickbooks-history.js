@@ -21,6 +21,12 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
   const matchesButton = source => html`<button type="button" class="btn soft" data-sheet="qh-matches" data-source="${source}">Check matched transactions</button>
     <p class="hint" data-qh-loading="${source}" role="status" hidden>Loading matched transactions…</p>`;
   const matchReads = new WeakMap();
+  function cancelHistoryRead(form) {
+    const controller=matchReads.get(form);
+    matchReads.delete(form);
+    controller?.abort();
+  }
+  const withheldLoading = () => html`<p class="hint" data-qh-loading="withheld" role="status" hidden>Loading withheld documents…</p>`;
 
   function progressCopy({ automation: sync, draft, connected }) {
     const detail = [];
@@ -47,7 +53,7 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
       total:measurable ? draft.stageTotal : 0, read:measurable ? draft.savedInStage : 0 };
   }
 
-  function publishedResults(summary) {
+  function publishedResults(summary, release) {
     if (!summary) return "";
     const checked = summary.checked ?? (summary.matched + summary.duplicate + summary.withheld);
     const reasons = [["No verified customer match", summary.unmatched], ["Conflicting records", summary.conflict],
@@ -57,8 +63,12 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
     return html`<section class="qb-history-results" aria-labelledby="qbHistoryResults">
       <h4 id="qbHistoryResults">Published history</h4>
       <p class="hint">${countLabel(checked, "document checked", "documents checked")}</p>
-      <dl class="qb-history-outcomes">${[["Matched to a business", summary.matched], ["Already recorded", summary.duplicate], ["Withheld", summary.withheld]]
-        .map(([label, value]) => html`<div><dt>${label}</dt><dd>${formatCount(value)}</dd></div>`)}</dl>
+      <dl class="qb-history-outcomes">${[["Matched to a business", summary.matched], ["Already recorded", summary.duplicate]]
+        .map(([label, value]) => html`<div><dt>${label}</dt><dd>${formatCount(value)}</dd></div>`)}
+        <div class="qb-withheld-link"><dt><button type="button" data-sheet="qh-withheld" data-source="withheld">Withheld</button></dt>
+          <dd>${formatCount(summary.withheld)} ${svg("chev")}</dd></div></dl>
+      ${withheldLoading()}
+      ${Number.isSafeInteger(release?.count) ? html`<p class="hint">${countLabel(release?.count, "previously withheld document matched", "previously withheld documents matched")} in the latest automatic check.</p>` : ""}
       ${summary.uploaded > 0 ? html`<p class="hint">${summary.matched === 1 ? "The matched document also appears in an uploaded report." :
         `${formatCount(summary.uploaded)} of the ${formatCount(summary.matched)} matched documents also ${summary.uploaded === 1 ? "appears" : "appear"} in uploaded reports.`}</p>` : ""}
       ${summary.withheld && reasonsKnown ? html`<details class="qb-history-reasons"><summary>Why records were withheld</summary>
@@ -88,7 +98,7 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
           <p class="hint" data-qh-retry role="status" hidden></p>
         </div>
         <p class="hint">From ${formatDay(sync.from)} through today. Checks continue when you close Settings.</p>
-        ${publishedResults(summary)}
+        ${publishedResults(summary, sync.release)}
         ${action("Refresh status","qh-refresh")}` : ""}
     </section>`;
   }
@@ -100,7 +110,8 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
     ];
     return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryVisibility">
       <div class="wi-section-heading"><h3 id="qbHistoryVisibility">Visibility</h3><span class="pill ${state.active ? "ok" : ""}">${state.active ? "Snapshot published" : "Nothing published"}</span></div>
-      ${state.active ? html`<p class="qb-history-period">${period(state.active)}</p><p class="hint">Published ${stamp(state.active.publishedAt)}. ${state.automation?.enabled ? 'Your visibility choices carry forward on this connection.' : 'These controls apply to this snapshot.'}</p>${matchesButton("active")}` : html`<p class="hint">When the first check finishes, choose where matched sales appear.</p>`}
+      ${state.active ? html`<p class="qb-history-period">${period(state.active)}</p><p class="hint">Published ${stamp(state.active.publishedAt)}. ${state.automation?.enabled ? 'Your visibility choices carry forward on this connection.' : 'These controls apply to this snapshot.'}</p>${matchesButton("active")}
+        ${state.automation?.enabled ? "" : html`<button type="button" class="btn soft" data-sheet="qh-withheld" data-source="withheld">Review withheld documents</button>${withheldLoading()}`}` : html`<p class="hint">When the first check finishes, choose where matched sales appear.</p>`}
       ${list.map(([key, label, description]) => html`<div class="wi-auto-row qb-history-switch">
         <h4 id="qbHistoryLabel-${key}">${label}</h4><p id="qbHistoryHint-${key}" class="hint">${description}</p>
         <button class="wi-switch" type="button" data-sheet="qh-visibility" data-setting="${key}" role="switch" aria-checked="${String(Boolean(state[key]))}"
@@ -206,12 +217,25 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
       </div>${footer(null, "Back to QuickBooks")}</form>`, async (pressed, element, current) => {
       if (pressed === "qh-pause") { paused = true; return; }
       if (running) return;
-      if (pressed === "qh-matches") {
+      if (pressed === "qh-matches" || pressed === "qh-withheld") {
         const source = element.dataset.source;
-        const run = source === "active" ? state.active : state.draft?.state === "ready" ? state.draft : null;
+        const run = source === "active" || source === "withheld" ? state.active : state.draft?.state === "ready" ? state.draft : null;
         if (!run) return;
         const restore = { range, reviewOpen: current.querySelector(".qb-history-review")?.open,
           reasonsOpen: current.querySelector(".qb-history-reasons")?.open, scroll: current.querySelector(".wi-body").scrollTop };
+        if (pressed === "qh-withheld") {
+          try {
+            await window.SCAdminAssets.load("qb-history-withheld");
+            if (!current.isConnected) return;
+            const overview = async () => (await open(back,restore))?.querySelector('[data-sheet="qh-withheld"]')?.focus({preventScroll:true});
+            const read = (origin, params) => readHistoryPage(origin, {source,back}, "withheld", params);
+            await window.WholesaleQuickBooksWithheld({html,svg,show,title,footer,money,stamp,formatDay,formatCount,countLabel,kinds,
+              period,action,read,cancel:cancelHistoryRead})(current,run,context(state),overview);
+          } catch (error) {
+            if (current.isConnected) current.querySelector("#wiError").textContent=error.message;
+          }
+          return;
+        }
         const overview = () => {
           render(state, back, restore).querySelector(`[data-sheet="qh-matches"][data-source="${source}"]`)?.focus({ preventScroll: true });
         };
@@ -422,7 +446,7 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
       denied ? () => location.reload() : back);
   }
 
-  async function openMatches(origin, run, navigation, offset = 0, query = "") {
+  async function readHistoryPage(origin, navigation, path, params) {
     if (matchReads.has(origin)) return;
     const controller = new AbortController();
     matchReads.set(origin, controller);
@@ -432,23 +456,37 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
     feedback.textContent = "";
     loading.hidden = false;
     if (search) search.readOnly = true;
-    const params = new URLSearchParams({ environment: "production", id: run.id, offset });
-    if (query) params.set("q", query);
     let page;
-    try { page = await api("GET", root + "/history/matches?" + params, undefined, controller.signal); }
+    try { page = await api("GET", root + "/history/" + path + "?" + params, undefined, controller.signal); }
     catch (error) {
       if (!origin.isConnected || controller.signal.aborted) return;
-      if (error.status === 403 || error.status === 409) return historyNotice(navigation.back, error.status === 403);
+      if (error.status === 401 || error.status === 403 || error.status === 409) {
+        historyNotice(navigation.back, error.status !== 409);
+        return;
+      }
+      if (path === "withheld" && error.status === 503) {
+        feedback.textContent = "Withheld documents are temporarily unavailable. Try again shortly.";
+        return;
+      }
       feedback.textContent = error.status === 503 ? (search
         ? "Matched transactions are temporarily unavailable. The previous results are still shown. Try the search or page again shortly."
         : "Matched transactions are temporarily unavailable. Try opening them again shortly.") : error.message;
       return;
     } finally {
-      matchReads.delete(origin);
-      loading.hidden = true;
-      if (search) search.readOnly = false;
+      if (matchReads.get(origin) === controller) {
+        matchReads.delete(origin);
+        loading.hidden = true;
+        if (search) search.readOnly = false;
+      }
     }
-    if (!origin.isConnected || controller.signal.aborted) return;
+    if (origin.isConnected && !controller.signal.aborted) return page;
+  }
+
+  async function openMatches(origin, run, navigation, offset = 0, query = "") {
+    const params = new URLSearchParams({ environment: "production", id: run.id, offset });
+    if (query) params.set("q", query);
+    const page = await readHistoryPage(origin, navigation, "matches", params);
+    if (!page) return;
     const shown = page.matches.length ? `${formatCount(offset + 1)}–${formatCount(offset + page.matches.length)} of ${countLabel(page.total, "matched transaction", "matched transactions")}` : "No matched transactions found";
     const form = show(html`<form id="qbHistoryMatches" class="wi-sheet wi-wide qb-history-sheet">${title("Matched transactions", navigation.company)}
       <div class="wi-body"><section class="wi-section" aria-label="Search matched transactions">
