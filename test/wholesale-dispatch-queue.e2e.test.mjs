@@ -138,6 +138,25 @@ test("Staff and Admin share the destination and queue as an uncertain purchase i
     assert.ok(await root.evaluate(node => node.scrollWidth <= node.clientWidth + 1), "queue fits viewport");
     return row;
   }
+  async function assertHandoverActionRow(page) {
+    // Closing the dialog can replace the queue. Resolve the visible row and read both controls in one frame.
+    const sample = await page.waitForFunction(orderId => {
+      const rows = document.querySelectorAll(`[data-queue-order="${CSS.escape(orderId)}"][data-stage="tracking"]`);
+      const row = Array.from(rows).find(node => node.getClientRects().length && !node.closest('[aria-busy="true"]'));
+      if (!row) return null;
+      return Array.from(row.querySelectorAll("button"), button => {
+        const {top, left, right, width, height} = button.getBoundingClientRect();
+        return {label: button.textContent.trim(), top, left, right, width, height};
+      });
+    }, id);
+    const bounds = await sample.jsonValue();
+    await sample.dispose();
+    assert.deepEqual(bounds.map(button => button.label), ["View tracking", "Manual dispatch"]);
+    const [tracking, handover] = bounds;
+    assert.ok(Math.abs(tracking.top - handover.top) < 1 && tracking.right < handover.left,
+      "Dispatch actions must share a row with a gap: " + JSON.stringify(bounds));
+    assert.ok(bounds.every(button => button.width >= 44 && button.height >= 44), "Both dispatch actions must be usable tap targets");
+  }
   const staffRow = await rowAt(staff, "weigh");
   const adminRow = await rowAt(admin, "weigh");
   await adminRow.getByRole("button").click();
@@ -210,20 +229,23 @@ test("Staff and Admin share the destination and queue as an uncertain purchase i
   await admin.reload();
   const ready = await rowAt(admin, "tracking");
   const manual = ready.getByRole("button", {name:"Manual dispatch", exact:true});
+  await assertHandoverActionRow(admin);
   await manual.click();
   await adminSheet.getByText(tracking, {exact:true}).waitFor();
   await adminSheet.getByRole("button", {name:"Cancel", exact:true}).click();
-  await manual.waitFor();
+  await assertHandoverActionRow(admin);
 
   const adminPhone = await open("/orders#dispatch", adminCookie, {viewport:{width:390,height:844}, isMobile:true, hasTouch:true});
   const phoneRow = await rowAt(adminPhone, "tracking");
-  const openTracking = phoneRow.getByRole("button", {name:"View tracking",exact:true});
   const handover = phoneRow.getByRole("button", {name:"Manual dispatch",exact:true});
-  const [left, right] = await Promise.all([openTracking.boundingBox(),handover.boundingBox()]);
-  assert.ok(left && right && Math.abs(left.y-right.y)<1 && left.x+left.width<right.x);
+  await assertHandoverActionRow(adminPhone);
   await handover.click();
   const review = adminPhone.getByRole("dialog", {name:"Manual dispatch",exact:true});
   await review.getByText(tracking, {exact:true}).waitFor();
+  await review.getByRole("button", {name:"Cancel",exact:true}).click();
+  await review.waitFor({state:"hidden"});
+  await assertHandoverActionRow(adminPhone);
+  await handover.click();
   await review.getByRole("checkbox").check();
   await review.getByRole("button", {name:"Confirm dispatch",exact:true}).click();
   await review.waitFor({state:"hidden"});
