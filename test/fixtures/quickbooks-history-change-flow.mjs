@@ -153,7 +153,8 @@ export async function establishAccounts(t, { confirmAliases = false, mergeBefore
   if (prepareCapture) prepareCapture(provider.state, docs);
   let earlyMergeTime;
   if (mergeBeforeCapture) {
-    earlyMergeTime = new Date().toISOString();
+    // This merger had already occurred when the initial capture began.
+    earlyMergeTime = new Date(Date.now() - 60_000).toISOString();
     provider.state.customers[0].Active = false;
     for (const customer of provider.state.customers) customer.MetaData = { LastUpdatedTime: earlyMergeTime };
     docs.SalesReceipt[0] = transaction('SalesReceipt', 'R-71', '6', 12, earlyMergeTime);
