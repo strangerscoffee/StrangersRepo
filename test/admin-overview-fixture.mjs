@@ -16,7 +16,12 @@ export async function seedOverview(srv, cookie, { history = 0 } = {}) {
     const order = {status,grams,preview,...(deleted?{deletedAt:now}:{}),...('ACDE'.includes(key)?{dispatchDate:today}:{}),business:'Overview test customer',customerId:'overview-customer',createdAt:now-864e5,createdName:'Overview Admin',delivery:'Collect',packs:grams/1000,pence:1000,totalPence:1000,lines:[]};
     return `('order',${quoted(id)},${quoted(JSON.stringify(order))},1,${now})`;
   });
-  const statements = [`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES ${orderRows.join(',')}`];
+  const statements = [];
+  // Larger histories still fit D1's 100 KB limit per SQL statement.
+  const rowsPerInsert = 250;
+  for (let first = 0; first < orderRows.length; first += rowsPerInsert) {
+    statements.push(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES ${orderRows.slice(first, first + rowsPerInsert).join(',')}`);
+  }
   const customer={business:'Overview test customer',contact:'Test contact',email:'overview@example.invalid',status:'Active',phone:'',address:'',postcode:'',note:''};
   statements.push(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)VALUES('customer','overview-customer',${quoted(JSON.stringify(customer))},1,${now})`);
   statements.push(`INSERT INTO wholesale_accounts(id,customer_id,username,password_hash,password_salt,approval_status,created_at,updated_at)VALUES('overview-account','overview-customer','overview.customer','unused-test-hash','unused-test-salt','pending',${now},${now})`);
