@@ -69,7 +69,34 @@ export async function startQuickBooksProvider(){
     const realmId=state.realmId||'1234567890';
     if(url.pathname.endsWith('/companyinfo/'+realmId)){reply(200,{CompanyInfo:{Id:realmId,CompanyName:'Example UK '+environment,LegalName:state.companyName||(environment==='sandbox'?'Example UK Sandbox Ltd':'Example UK Live Ltd'),Country:state.country}});return;}
     if(url.pathname.endsWith('/preferences')){reply(200,{Preferences:{CurrencyPrefs:{HomeCurrency:{value:state.currency}},SalesFormsPrefs:{CustomTxnNumbers:state.customNumbers,AllowServiceDate:state.serviceDates}}});return;}
+    if(req.method==='GET'&&url.pathname.endsWith('/cdc')&&state.historyCdc?.[environment]){
+      const requested=(url.searchParams.get('entities')||'').split(',');
+      const since=Date.parse(url.searchParams.get('changedSince'));
+      if(!Number.isFinite(since)){reply(400,{Fault:{Error:[{code:'2010'}]}});return;}
+      const query=[];
+      for(const kind of requested){
+        const changed=(state.historyCdc[environment][kind]||[]).filter(row=>Date.parse(row.MetaData.LastUpdatedTime)>=since);
+        if(changed.length)query.push({[kind]:changed.slice(0,1000),startPosition:1,maxResults:Math.min(changed.length,1000)});
+      }
+      reply(200,{CDCResponse:[{QueryResponse:query.length?query:[{}]}],time:new Date().toISOString()});return;
+    }
     if(url.pathname.endsWith('/cdc')){reply(200,{CDCResponse:[{QueryResponse:[{Invoice:[...state.invoices[environment].values()]}]}],time:new Date().toISOString()});return;}
+    const reportName=/\/reports\/(CustomerSales|CustomerBalance|CustomerBalanceDetail|AgedReceivables)$/.exec(url.pathname)?.[1];
+    if(req.method==='GET'&&reportName&&state.historyReports?.[environment]){
+      const build=state.historyReports[environment][reportName];
+      if(build)reply(200,build(url.searchParams));
+      else reply(404,{Fault:{Error:[{code:'610'}]}});
+      return;
+    }
+    const historyForm=/\/(invoice|salesreceipt|creditmemo|refundreceipt)\/(\d+)$/.exec(url.pathname);
+    if(req.method==='GET'&&historyForm&&state.historyCdc?.[environment]){
+      const kind={invoice:'Invoice',salesreceipt:'SalesReceipt',creditmemo:'CreditMemo',refundreceipt:'RefundReceipt'}[historyForm[1]];
+      const current=state.historyCurrent?.[environment]||state.historyTransactions?.[environment];
+      const row=(current?.[kind]||[]).find(item=>item.Id===historyForm[2]);
+      if(row)reply(200,{[kind]:row});
+      else reply(400,{Fault:{type:'ValidationFault',Error:[{code:'610',Message:'Object Not Found'}]}});
+      return;
+    }
     const payment=/\/payment\/(\d+)$/.exec(url.pathname);if(payment){const row=state.payments[environment].get(payment[1]);reply(row?200:404,row?{Payment:row}:{});return;}
     if(url.pathname.endsWith('/query')){
       const query=url.searchParams.get('query')||'';
