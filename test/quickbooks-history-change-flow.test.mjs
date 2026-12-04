@@ -80,7 +80,15 @@ async function start(t) {
     assert.ok(!text.includes(privateNote));
     return reply.status;
   }
-  return { provider, server, request, cookie, live, history, tick, publishedAfter, comparePublished, webhook };
+  async function providerReadsAfter(begin, paths) {
+    const read = path => provider.state.calls.slice(begin).some(call => call.method === 'GET' && call.path.endsWith(path));
+    for (let i = 0; i < 20 && paths.some(path => !read(path)); i++) {
+      await tick(15);
+      await delay(60);
+    }
+    for (const path of paths) assert.ok(read(path), 'the notification caused a source read for ' + path);
+  }
+  return { provider, server, request, cookie, live, history, tick, publishedAfter, comparePublished, webhook, providerReadsAfter };
 }
 
 test('signed history changes and daily catch-up protect customer ownership across private and verified reads', { timeout: 180000 }, async t => {
@@ -243,18 +251,30 @@ test('signed history changes and daily catch-up protect customer ownership acros
     Object.assign(current.Invoice[0], { Balance: balance, MetaData: { ...current.Invoice[0].MetaData, LastUpdatedTime: at } });
     const begin = provider.state.calls.length;
     assert.equal(await f.webhook([{ ...event, id: 'payment-95-' + action, intuitentityid: '95', time: at, type: 'qbo.payment.' + action + '.v1' }]), 200);
-    const paths = ['/payment/95', '/invoice/71'];
-    for (let i = 0; i < 20 && paths.some(path => !provider.state.calls.slice(begin).some(c => c.path.endsWith(path))); i++) {
-      await f.tick(15);
-      await delay(60);
-    }
-    assert.ok(paths.every(path => provider.state.calls.slice(begin).some(c => c.path.endsWith(path))), 'the ' + action + ' payment reread its linked invoice');
+    await f.providerReadsAfter(begin, ['/payment/95', '/invoice/71']);
     await server.sqlAsync('UPDATE qb_history_automation SET next_at=0');
     latest = await f.publishedAfter(latest.active.id);
     await f.comparePublished(latest.active);
     const { summary } = await accountHistory('Juniper Coffee');
     assert.deepEqual([summary.salesCount, summary.salesNet, summary.recordedBalance], [2, 4400, balance * 100]);
     assert.deepEqual(await ledger('Acorn Mill'), ['C-71']);
+  }
+
+  // A delayed event and a lagging paged inventory both briefly report the retired assignment.
+  // Later a new edit genuinely transfers the receipt back to the original business.
+  for (const delayed of [true, false]) {
+    const at = delayed ? new Date(Date.parse(changedAt) - 10_000).toISOString() : new Date().toISOString();
+    current.SalesReceipt[0] = transaction('SalesReceipt', 'R-71', '5', delayed ? 12 : 15, at);
+    const begin = provider.state.calls.length;
+    assert.equal(await f.webhook([{ ...event, id: delayed ? 'delayed-old-copy' : 'new-transfer-back', time: at }]), 200);
+    await f.providerReadsAfter(begin, ['/salesreceipt/71']);
+    await server.sqlAsync('UPDATE qb_history_automation SET next_at=0');
+    latest = await f.publishedAfter(latest.active.id);
+    if (delayed) assert.deepEqual(await ledger('Acorn Mill'), ['C-71'], 'a stale published owner is private immediately');
+    await f.comparePublished(latest.active);
+    assert.deepEqual(await ledger('Acorn Mill'), delayed ? ['C-71'] : ['C-71', 'R-71'],
+      'only newer source evidence can transfer the same receipt back to its former owner');
+    if (!delayed) assert.deepEqual(await ledger('Juniper Coffee'), ['I-71']);
   }
   assert.ok(provider.state.calls.every(call => call.method === 'GET' || (call.method === 'POST' && call.path === '/token')), 'the history flow issued only reads to accounting');
   const gate = Promise.withResolvers();
