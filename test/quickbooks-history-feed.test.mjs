@@ -4,6 +4,7 @@ import { build } from 'esbuild';
 import { Miniflare } from 'miniflare';
 import { HISTORY_DELTA_SCHEMA } from '../src/quickbooks/historyDeltaSchema.ts';
 import { HISTORY_FEED_SCHEMA } from '../src/quickbooks/historyFeedSchema.ts';
+import { HISTORY_FEED_HEALTH_SCHEMA } from '../src/quickbooks/historyFeedHealthSchema.ts';
 
 let runtime, db, feed;
 const env={};
@@ -43,7 +44,7 @@ before(async()=>{
     "CREATE TABLE qb_history_docs(run_id TEXT,kind TEXT,remote_id TEXT,customer_ref TEXT NOT NULL DEFAULT '',PRIMARY KEY(run_id,kind,remote_id))",
     'CREATE TABLE quickbooks_environment_mappings(environment TEXT,realm_id TEXT,version INTEGER)',
     'CREATE TABLE qb_history_link_versions(realm TEXT,generation TEXT,version INTEGER)',
-    ...HISTORY_FEED_SCHEMA,...HISTORY_DELTA_SCHEMA,
+    ...HISTORY_FEED_SCHEMA,...HISTORY_DELTA_SCHEMA,...HISTORY_FEED_HEALTH_SCHEMA,
     "INSERT INTO quickbooks_connections VALUES('production','100','gen','connected','GB','GBP',2)",
     "INSERT INTO qb_history_automation VALUES(1,1,'100','gen','2025-01-01',0,0,0,0)",
     "INSERT INTO qb_history_settings VALUES(1,'active')",
@@ -57,7 +58,7 @@ const run=(sql,...args)=>db.prepare(sql).bind(...args).run();
 const first=(sql,...args)=>db.prepare(sql).bind(...args).first();
 const notice=(key,entity='Invoice',id='78')=>({key,entity,entityId:id,at:Date.now(),operation:'update'});
 async function reset(){
-  for(const table of ['qb_history_feed_state','qb_history_feed_cursors','qb_history_feed_events','qb_history_delta_merge_docs','qb_history_delta_merges','qb_history_delta_associations','qb_history_identities','qb_history_runs','qb_history_docs'])
+  for(const table of ['qb_history_feed_health','qb_history_feed_state','qb_history_feed_cursors','qb_history_feed_events','qb_history_delta_merge_docs','qb_history_delta_merges','qb_history_delta_associations','qb_history_identities','qb_history_runs','qb_history_docs'])
     await run('DELETE FROM '+table);
   await run("UPDATE qb_history_automation SET enabled=1,lease_until=0,failures=0,last_success=?,next_at=?",Date.now(),Date.now()+86400000);
   await run("INSERT INTO qb_history_runs VALUES('active','100','gen','2025-01-01','2099-12-31','published',?,2,0,0,4,?)",Date.now()-3600000,Date.now()-3500000);
@@ -298,4 +299,158 @@ test('a signed relationship received before a usable baseline is replayed in ful
   await feed.drainHistoryEvents(env,req);
   assert.deepEqual(fixture.observed.map(c=>[c.source,c.key,c.mergedId]),[['webhook','signed-merge','35'],['webhook','signed-merge','35']]);
   assert.equal((await first("SELECT state FROM qb_history_feed_events WHERE event_key='signed-merge'")).state,'done');
+});
+
+
+test('a signed delivery uses local receipt time, preserves retries after pruning, and never crosses a company or generation',async()=>{
+  await reset();
+  const now=Date.now(), old=now-feed.EVENT_RETENTION-feed.DAY;
+  const invoice={...notice('same-delivery'),at:old};
+  const signed=async (target,rows,at)=>db.batch([...feed.feedInserts(env,target,rows,'webhook',at),feed.signedHistoryDelivery(env,target,rows,at)]);
+  await signed(scope,[invoice,invoice],old+1000);
+  await signed(scope,[invoice],old+2000);
+  await signed(scope,[invoice],old+1500);
+  await signed({realm:'101',generation:'gen'},[notice('other','Customer')],now);
+  await signed({realm:'100',generation:'previous'},[notice('previous','Payment')],now);
+  let status=await feed.historyFeedStatus(env,'100','gen',now);
+  const entity=(type)=>status.checkpoints.find(check=>check.entity===type);
+  assert.equal(status.checkpoints.length,6);
+  assert.equal(status.pending,1);
+  assert.equal(status.lastEventAt,old);
+  assert.equal(status.lastSignedReceivedAt,old+2000,'redelivery advances the local receipt clock without a new job');
+  assert.equal(entity('Invoice').oldestPendingAt,old+1000,'redelivery keeps the original wait');
+  assert.equal(entity('Invoice').oldestPendingAgeMs,now-old-1000);
+  assert.equal(entity('Invoice').pendingOverdue,true);
+  assert.equal(entity('Customer').lastSignedReceivedAt,null);
+  assert.equal(entity('Payment').lastSignedReceivedAt,null);
+  assert.equal((await first('SELECT COUNT(*) AS n FROM qb_history_feed_health')).n,1);
+  await run("UPDATE qb_history_feed_events SET state='done',processed_at=?",old+3000);
+  await feed.pruneHistoryEvents(env,now);
+  status=await feed.historyFeedStatus(env,'100','gen',now);
+  assert.equal(status.pending,0);
+  assert.equal(status.oldestPendingAt,null);
+  assert.equal(status.lastEventAt,null);
+  assert.equal(entity('Invoice').lastSignedReceivedAt,old+2000,'signed receipt survives inbox retention');
+  await run('UPDATE qb_history_automation SET enabled=0');
+  await signed(scope,[invoice],now);
+  status=await feed.historyFeedStatus(env,'100','gen',now);
+  assert.equal(entity('Invoice').lastSignedReceivedAt,old+2000);
+  assert.equal(entity('Invoice').catchupStatus,'paused');
+  assert.equal(status.pending,0);
+  await run("UPDATE quickbooks_connections SET generation='replacement'");
+  const retired=await feed.historyFeedStatus(env,'100','gen',now), replacement=await feed.historyFeedStatus(env,'100','replacement',now);
+  assert.deepEqual(retired.checkpoints,[]);assert.equal(retired.lastSignedReceivedAt,null);
+  assert.equal(replacement.checkpoints.length,6);assert.ok(replacement.checkpoints.every(c=>!c.lastSignedReceivedAt));
+  await run("UPDATE quickbooks_connections SET generation='gen'");
+});
+
+test('a quiet entity shows its successful CDC coverage independently of signed deliveries, failures and full captures',async()=>{
+  await reset();
+  const now=Date.now(), hour=60*feed.MINUTE;
+  await feed.settleHistoryCaptures(env,scope,now);
+  const invoice=async at=>(await feed.historyFeedStatus(env,'100','gen',at)).checkpoints.find(check=>check.entity==='Invoice');
+  assert.equal((await invoice(now)).catchupStatus,'waiting','a baseline is not a successful catch-up');
+  await run('UPDATE qb_history_feed_cursors SET retry_at=?',now+7*feed.DAY);
+  await run("UPDATE qb_history_feed_cursors SET retry_at=0 WHERE entity='Invoice'");
+  await feed.runHistoryFeed(env,req); // successful, empty provider page
+  const success=await invoice(Date.now());
+  assert.equal(success.catchupStatus,'current');
+  assert.equal(success.lastSignedReceivedAt,null);assert.ok(success.lastCatchupAt>=now);assert.ok(success.lastCatchupThrough>=now);
+  assert.equal((await invoice(success.lastCatchupThrough+36*hour-1)).overdue,false);
+  assert.equal((await invoice(success.lastCatchupThrough+36*hour)).catchupStatus,'overdue');
+  await run("UPDATE qb_history_feed_cursors SET retry_at=0 WHERE entity='Invoice'");
+  const retryAt=Date.now()+hour;
+  fixture.read=async()=>{throw {status:429,retry:retryAt};};
+  await feed.runHistoryFeed(env,req);
+  const failed=await invoice(Date.now());
+  assert.equal(failed.catchupStatus,'backoff');assert.equal(failed.lastCatchupAt,success.lastCatchupAt);
+  assert.equal(failed.lastCatchupThrough,success.lastCatchupThrough);assert.equal(failed.retryAt,retryAt);
+  assert.equal((await invoice(retryAt)).catchupStatus,'retry_due','an expired delay does not clear a failed attempt');
+  await run("UPDATE qb_history_feed_state SET retry_at=0");
+  await run("UPDATE qb_history_feed_cursors SET retry_at=0 WHERE entity='Invoice'");
+  fixture.read=async()=>({time:new Date().toISOString(),CDCResponse:[{QueryResponse:[{Invoice:[],totalCount:1000}]}]});
+  await feed.runHistoryFeed(env,req);
+  assert.equal((await invoice(Date.now())).catchupStatus,'capture');
+  await run("UPDATE qb_history_runs SET created_at=? WHERE id='active'",Date.now());
+  await feed.settleHistoryCaptures(env,scope,Date.now());
+  const baseline=await invoice(Date.now());
+  assert.equal(baseline.awaitingCapture,false);assert.equal(baseline.lastCatchupAt,success.lastCatchupAt);
+  fixture.read=async()=>({time:new Date().toISOString(),CDCResponse:[{QueryResponse:[{}]}]});
+  await feed.runHistoryFeed(env,req);
+  const recovered=await invoice(Date.now());
+  assert.ok(recovered.lastCatchupAt>success.lastCatchupAt);assert.equal(recovered.catchupStatus,'current');
+  assert.equal(recovered.pending,0);assert.equal(recovered.pendingOverdue,false);assert.equal(recovered.lastSignedReceivedAt,null);
+});
+
+test('a missing first check becomes overdue after its own observation window; a re-enable starts a new one',async()=>{
+  await reset();
+  const now=Date.now();
+  await run("UPDATE qb_history_feed_watch SET enabled_since=? WHERE realm='100' AND generation='gen'",now-36*60*feed.MINUTE);
+  const read=()=>feed.historyFeedStatus(env,'100','gen');
+  assert.ok((await read()).checkpoints.every(check=>check.catchupStatus==='overdue'));
+  await run('UPDATE qb_history_automation SET enabled=0');
+  assert.ok((await read()).checkpoints.every(check=>check.catchupStatus==='paused' && !check.overdue));
+  await run('UPDATE qb_history_automation SET enabled=1');
+  assert.ok((await read()).checkpoints.every(check=>check.catchupStatus==='waiting' && !check.overdue));
+});
+
+test('migration recovers only evidenced legacy timestamps and cannot overwrite newer observations on replay',async()=>{
+  await reset();
+  const delivered=Date.now()-feed.DAY, occurred=delivered-10000, checked=delivered+60000;
+  await db.batch(feed.feedInserts(env,scope,[{...notice('legacy'),at:occurred}],'webhook',delivered));
+  await db.batch(feed.feedInserts(env,scope,[notice('polled','Customer')],'cdc',delivered+100));
+  await feed.settleHistoryCaptures(env,scope,Date.now());
+  await run("UPDATE qb_history_feed_cursors SET through_at=?,last_checked_at=?,retry_at=? WHERE entity='Invoice'",checked-5000,checked,checked+feed.DAY);
+  await run("UPDATE qb_history_feed_cursors SET last_checked_at=?,retry_at=?,attempts=1 WHERE entity='Payment'",checked,checked+feed.DAY);
+  await db.batch(HISTORY_FEED_HEALTH_SCHEMA.map(sql=>db.prepare(sql)));
+  const get=async type=>(await feed.historyFeedStatus(env,'100','gen')).checkpoints.find(row=>row.entity===type);
+  assert.equal((await get('Invoice')).lastSignedReceivedAt,delivered);
+  assert.equal((await get('Invoice')).lastCatchupAt,checked);assert.equal((await get('Invoice')).lastCatchupThrough,checked-5000);
+  assert.equal((await get('Customer')).lastSignedReceivedAt,null);
+  assert.equal((await get('Payment')).lastCatchupAt,null);
+  await run("UPDATE qb_history_feed_health SET signed_received_at=?,catchup_at=?,catchup_through=? WHERE entity='Invoice'",checked+200,checked+300,checked+225);
+  await db.batch(HISTORY_FEED_HEALTH_SCHEMA.map(sql=>db.prepare(sql)));
+  const fresh=await get('Invoice');
+  assert.equal(fresh.lastSignedReceivedAt,checked+200);assert.equal(fresh.lastCatchupAt,checked+300);assert.equal(fresh.lastCatchupThrough,checked+225);
+});
+
+test('the Admin status reads the pending queue and latest event timestamps from scoped indexes',async()=>{
+  await reset();
+  const prepared=[];
+  const recording={DB:{batch:statements=>db.batch(statements),prepare:sql=>({bind:(...args)=>{
+    prepared.push({sql,args});return db.prepare(sql).bind(...args);
+  }})}};
+  await feed.historyFeedStatus(recording,'100','gen');
+  const plan=[];
+  for(const {sql,args} of prepared){
+    const rows=await db.prepare('EXPLAIN QUERY PLAN '+sql).bind(...args).all();
+    plan.push(...rows.results.map(row=>row.detail));
+  }
+  assert.ok(plan.some(detail=>detail.includes('qb_feed_pending_by_entity')),plan.join('\n'));
+  assert.ok(plan.some(detail=>detail.includes('qb_feed_received')),plan.join('\n'));
+  assert.ok(plan.some(detail=>detail.includes('qb_feed_processed')),plan.join('\n'));
+  assert.ok(!plan.some(detail=>detail.startsWith('SCAN qb_history_feed_events')),plan.join('\n'));
+});
+
+test('a completed provider read cannot attest coverage after the connection changes in flight',async()=>{
+  await reset();
+  const now=Date.now();
+  await feed.settleHistoryCaptures(env,scope,now);
+  await run('UPDATE qb_history_feed_cursors SET retry_at=?',now+feed.DAY);
+  await run("UPDATE qb_history_feed_cursors SET retry_at=0 WHERE entity='Invoice'");
+  const starting=(await first("SELECT through_at FROM qb_history_feed_cursors WHERE entity='Invoice'")).through_at;
+  let notify,finish;
+  const reading=new Promise(resolve=>{notify=resolve;});
+  fixture.read=()=>new Promise(resolve=>{finish=()=>resolve({time:new Date().toISOString(),CDCResponse:[{QueryResponse:[{}]}]});notify();});
+  const polling=feed.runHistoryFeed(env,req);
+  await reading;
+  try{
+    await run("UPDATE quickbooks_connections SET generation='replacement'");
+    finish();
+    await polling;
+    assert.equal((await first('SELECT COUNT(*) AS n FROM qb_history_feed_health WHERE catchup_at>0')).n,0);
+    assert.equal((await first("SELECT through_at FROM qb_history_feed_cursors WHERE entity='Invoice'")).through_at,starting);
+  }finally{
+    await run("UPDATE quickbooks_connections SET generation='gen'");
+  }
 });

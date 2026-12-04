@@ -22,9 +22,14 @@ async function records(context) {
     explanation:"A dated local balance is unavailable for this period.",providerControl:{status:"balanced",comparedPence:52500,
     differencePence:0,absoluteDifferencePence:0,differenceCustomers:0}};
   const status = { ...scope,connected:true,automationEnabled:true,aliases:{total:0},
-    feed:{pending:3,lastEventAt:at,lastProcessedAt:at-60000,waitingForCapture:true,retryAt:null,
-      checkpoints:[{entity:"Invoice",checkedThrough:at-86400000,lastCheckedAt:at,retryAt:null,awaitingCapture:false},
-        {entity:"Customer",checkedThrough:null,lastCheckedAt:null,retryAt:null,awaitingCapture:true}]},
+    feed:{pending:3,lastSignedReceivedAt:at,lastEventAt:at-172800000,lastProcessedAt:at-60000,
+      oldestPendingAgeMs:39*3600000,waitingForCapture:true,retryAt:null,checkpoints:[
+        {entity:"Invoice",catchupStatus:"overdue",overdue:true,lastSignedReceivedAt:at,lastCatchupAt:at-2*86400000,
+          lastCatchupThrough:at-2*86400000,pending:3,pendingOverdue:true,oldestPendingAgeMs:39*3600000},
+        {entity:"SalesReceipt",catchupStatus:"current",lastCatchupAt:at,lastCatchupThrough:at,lastSignedReceivedAt:null},
+        {entity:"Customer",catchupStatus:"capture",awaitingCapture:true},
+        {entity:"Payment",catchupStatus:"backoff",retryAt:at+3600000},
+        {entity:"CreditMemo",catchupStatus:"waiting"},{entity:"RefundReceipt",catchupStatus:"waiting"}]},
     shadow:{phase:"difference",baselineAt:at-8*86400000,checkedAt:at,cleanFrom:null,eligibleAt:null,
       checked:132,different:0,deferred:2,pending:1,mergeCases:1,mergeDocuments:3},
     reports:{state:"ready",period:{from:"2026-10-01",to:"2026-10-31"},checkedAt:at,retryAt:null,message:"",sales,receivables,
@@ -115,6 +120,17 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
       const catcher = view.getByText("Daily catch-up checks",{exact:true});
       await catcher.click();
       await view.getByText("Waiting for a complete history check",{exact:true}).waitFor();
+      const feed = view.getByRole("region",{name:"QuickBooks updates",exact:true});
+      const invoice = feed.getByRole("listitem").filter({has:page.getByText("Invoices",{exact:true})});
+      const receipts = feed.getByRole("listitem").filter({has:page.getByText("Sales receipts",{exact:true})});
+      await invoice.getByText("Catch-up overdue",{exact:true}).waitFor();
+      await invoice.getByText(/3 updates waiting · oldest 39 hours/).waitFor();
+      assert.match(await invoice.innerText(),/Last signed notification.+28 Nov/);
+      await receipts.getByText("Catch-up current",{exact:true}).waitFor();
+      await receipts.getByText("No signed notification observed",{exact:true}).waitFor();
+      await receipts.getByText(/Catch-up covers changes through/).waitFor();
+      await feed.getByText("Waiting to retry",{exact:true}).waitFor();
+      assert.equal(await feed.getByRole("listitem").count(),6);
       await view.getByText("Private verification",{exact:true}).click();
       await view.getByText("Awaiting the next complete comparison",{exact:true}).waitFor();
       await view.getByText("1 QuickBooks customer merge is awaiting ownership verification.",{exact:true}).waitFor();

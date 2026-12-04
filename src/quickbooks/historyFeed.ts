@@ -111,6 +111,10 @@ async function pollOneEntity(env:Env,req:Request,scope:FeedScope,now:number) {
     // Advance the enumeration watermark only in the transaction that stores every ID.
     // Per-event leases independently acknowledge verified work; an outage cannot skip it.
     await env.DB.batch([...feedInserts(env,scope,page.notices,'cdc',finished,{entity:cursor.entity,lease}),
+      env.DB.prepare(`INSERT INTO qb_history_feed_health(realm,generation,entity,catchup_at,catchup_through)
+        SELECT realm,generation,entity,?5,?6 FROM qb_history_feed_cursors WHERE ${guard}
+        ON CONFLICT(realm,generation,entity) DO UPDATE SET catchup_at=excluded.catchup_at,catchup_through=excluded.catchup_through
+        WHERE excluded.catchup_at>=catchup_at`).bind(...key,finished,page.through),
       env.DB.prepare(`UPDATE qb_history_feed_cursors SET through_at=?6,last_checked_at=?5,retry_at=?7,attempts=0,
         lease_owner='',lease_until=0 WHERE ${guard}`).bind(...key,finished,page.through,finished+DAY)]);
   } catch(error) {
