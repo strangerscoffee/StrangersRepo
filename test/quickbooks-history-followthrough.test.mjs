@@ -59,7 +59,7 @@ test('a backdated correction and a newly matched wholesale credit reconcile acro
   assert.equal(before.release.previousPublishedAt, null);
   const group = before.groups.find(row => row.customerRef === '7');
   assert.ok(group?.reasonCode);
-  const detail = await withheld(baseline.active, { view: 'documents', customerRef: '7', reasonCode: group.reasonCode });
+  const detail = await withheld(baseline.active, { view: 'documents', customerRef: group.customerRef, businessId: group.businessId || '', reasonCode: group.reasonCode });
   assert.deepEqual(detail.documents.map(row => [row.kind, row.id, row.number, row.netPence]), [['CreditMemo', '71', 'C-71', -600]]);
   assert.ok(!JSON.stringify(detail).includes(privateNote));
 
@@ -87,7 +87,13 @@ test('a backdated correction and a newly matched wholesale credit reconcile acro
   const start = provider.state.calls.length;
   assert.equal(await f.webhook([event]), 200);
   assert.equal(await f.webhook([event]), 200);
+  const rechecking = (await f.live('/history/reliability?month=' + olderMonth)).data.reports;
+  assert.equal(rechecking.state, 'rechecking');
+  assert.deepEqual([rechecking.checkedAt, rechecking.sales.providerPence], [historical.checkedAt, 1900]);
   await f.providerReadsAfter(start, ['/invoice/71']);
+  const feed = (await f.live('/history/reliability')).data.feed;
+  assert.ok(feed.checkpoints.find(row => row.entity === 'Invoice').lastSignedReceivedAt > 0);
+  assert.equal(feed.checkpoints.find(row => row.entity === 'CreditMemo').lastSignedReceivedAt, null);
   await server.sqlAsync('UPDATE qb_history_automation SET next_at=0');
   const current = await f.publishedAfter(baseline.active.id);
   await f.comparePublished(current.active);
@@ -96,6 +102,7 @@ test('a backdated correction and a newly matched wholesale credit reconcile acro
   assert.deepEqual([nowWithheld.withheldCount, nowWithheld.knownNetPence], [1, -400]);
   assert.deepEqual(nowWithheld.groups.map(row => row.customerRef), ['8']);
   assert.equal(nowWithheld.release.count, 1);
+  assert.deepEqual(current.automation.release, nowWithheld.release);
   assert.ok(nowWithheld.release.previousPublishedAt > 0);
   assert.deepEqual(await matches(current.active.id), {
     'Invoice:71': [local['Juniper Coffee'], 3100],
