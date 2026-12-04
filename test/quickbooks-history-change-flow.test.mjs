@@ -130,6 +130,31 @@ test('signed history changes and daily catch-up protect customer ownership acros
   assert.deepEqual(await ledger('Acorn Mill'), ['R-71']);
   assert.deepEqual(await ledger('Juniper Coffee'), ['I-71']);
 
+  provider.state.historyReports = { production: { CustomerSales: params => ({
+    Header: { ReportName: 'CustomerSales', Currency: 'GBP', ReportBasis: 'Accrual',
+      StartPeriod: params.get('start_date'), EndPeriod: params.get('end_date'), SummarizeColumnsBy: 'Total' },
+    Columns: { Column: [{ ColType: 'Customer', ColTitle: 'Customer' }, { ColType: 'Money', ColTitle: 'Total' }] },
+    Rows: { Row: [
+      { type: 'Data', ColData: [{ value: names[0], id: '5' }, { value: '12.00' }] },
+      { type: 'Data', ColData: [{ value: names[1], id: '6' }, { value: '29.00' }] },
+      { type: 'Section', group: 'GrandTotal', Summary: { ColData: [{ value: 'TOTAL' }, { value: '41.00' }] } },
+    ] },
+  }) } };
+  await f.tick(15);
+  const closedMonth = (await f.live('/history/reliability?month=' + from.slice(0, 7))).data.reports;
+  assert.equal(closedMonth.period.from, from);
+  assert.equal(closedMonth.sales.status, 'balanced');
+  assert.deepEqual([closedMonth.sales.providerPence, closedMonth.sales.comparedPence, closedMonth.sales.differencePence], [4100, 4100, 0]);
+  assert.equal(closedMonth.receivables.status, 'incomplete', 'an unavailable month-end control cannot be presented as a zero balance');
+  assert.equal(closedMonth.receivables.providerPence, null);
+  const reportCalls = provider.state.calls.filter(call => call.path.includes('/reports/'));
+  assert.deepEqual(new Set(reportCalls.map(call => call.path.split('/').at(-1))),
+    new Set(['CustomerSales', 'CustomerBalance', 'AgedReceivables', 'CustomerBalanceDetail']));
+  assert.ok(reportCalls.every(call => call.method === 'GET' && call.path.includes('/' + realm + '/')));
+  const salesRequest = new URLSearchParams(reportCalls.find(call => call.path.endsWith('/CustomerSales')).query);
+  assert.equal(salesRequest.get('accounting_method'), 'Accrual');
+  assert.equal(salesRequest.get('end_date'), closedMonth.period.to);
+
   const changedAt = new Date().toISOString();
   // The individual resource knows the new owner before QuickBooks' query service catches up.
   const current = structuredClone(docs);
@@ -190,10 +215,11 @@ test('signed history changes and daily catch-up protect customer ownership acros
   assert.deepEqual([verified.customers, verified.insights], [true, false]);
   assert.ok(provider.state.calls.every(call => call.method === 'GET' || (call.method === 'POST' && call.path === '/token')), 'the history flow issued only reads to accounting');
   const gate = Promise.withResolvers();
-  const late = { ...current.SalesReceipt[0], Id: '88', DocNumber: 'LATE-88' };
+  const lateAt = new Date().toISOString();
+  const late = { ...transaction('SalesReceipt', 'LATE-88', '6', 15, lateAt), Id: '88' };
   current.SalesReceipt.push(late);
   provider.state.readGate = { path: '/salesreceipt/88', once: true, wait: gate.promise };
-  const delivery = f.webhook([{ ...event, id: 'in-flight-at-revocation', intuitentityid: '88', time: new Date().toISOString() }]);
+  const delivery = f.webhook([{ ...event, id: 'in-flight-at-revocation', intuitentityid: '88', time: lateAt }]);
   const work = f.tick(15);
   try {
     for (let i = 0; i < 120 && provider.state.readGate; i++) await delay(25);
