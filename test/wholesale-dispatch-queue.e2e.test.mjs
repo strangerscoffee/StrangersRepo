@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { mkdir } from "node:fs/promises";
 import { build } from "esbuild";
 import { Miniflare, Response as WorkerResponse } from "miniflare";
 import { chromium } from "playwright";
@@ -456,6 +457,8 @@ test("Orders & dispatch keeps all methods, history and handover in one role-awar
     JSON.stringify({...order,business,delivery,status,locationSnapshot:{...order.locationSnapshot,name:"City branch"}}),Date.now())));
   for (const [role,width,cookie,path] of [
     ["staff",390,staffCookie,"/orders#orders/all"],
+    ["admin",320,adminCookie,"/admin#wholesale/orders/all"],
+    ["admin",393,adminCookie,"/admin#wholesale/orders/all"],
     ["admin",1440,adminCookie,"/admin#wholesale/orders/all"],
   ]) {
     const page = await open(path,cookie,{viewport:{width,height:860},isMobile:width<600,hasTouch:width<600});
@@ -478,9 +481,27 @@ test("Orders & dispatch keeps all methods, history and handover in one role-awar
     await row(id).waitFor();
     const method = page.getByRole("combobox",{name:"Delivery method",exact:true});
     if (role==="staff" && !(await method.isVisible())) await page.getByRole("button",{name:/Order tools/}).click();
+    if (role==="admin" && width<=600) {
+      const date = page.getByRole("combobox",{name:"Dispatch date",exact:true});
+      const status = page.getByRole("combobox",{name:"Order status",exact:true});
+      for (const filter of [date,method]) {
+        assert.equal(await filter.locator("..").locator("span").isVisible(),true);
+      }
+      const [d,m,s,q] = await Promise.all([date,method,status,page.locator(".w-order-toolbar .search")].map(locator=>locator.boundingBox()));
+      assert.ok(Math.abs(d.y-m.y)<=1 && Math.abs(d.width-m.width)<=1 && d.x+d.width<m.x,"date and method are balanced side by side");
+      assert.ok([d,m,s].every(rect=>rect.height>=44),"filters have at least 44px targets");
+      assert.ok(Math.abs(s.width-q.width)<=1 && Math.abs(s.x-q.x)<=1,"status spans the full search width");
+    } else if (role==="admin") {
+      assert.equal(await page.getByRole("group",{name:"Order status",exact:true}).isVisible(),true);
+    }
     await method.selectOption("bike");
     await row(id).waitFor({state:"detached"});
     assert.match(await row(sampleId("1")).innerText(),/Market Lane/);
+    if (role==="admin" && process.env.SHOT_DIR && width!==320) {
+      await mkdir(process.env.SHOT_DIR,{recursive:true});
+      await page.evaluate(()=>window.scrollTo(0,0));
+      await page.screenshot({path:`${process.env.SHOT_DIR}/admin-dispatch-filters-${width}.png`,animations:"disabled"});
+    }
     await method.selectOption("all");
     await row(id).waitFor();
     await change("History","history");

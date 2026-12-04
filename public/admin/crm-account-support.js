@@ -23,42 +23,82 @@
     const wrapper=el('div', {class:'ac-history'}), body=el('div',{class:'ac-rows'});
     const feedback=el('p',{class:'ac-note',role:'status'}), wanted=selectedReference(ui.item || ui.route?.item);
     let messages=[], cursor=null, busy=false, failure=null;
-    wrapper.append(block('Support enquiries',el('div',{},body,feedback),shared(el)));
+    const pager=action('Load earlier enquiries',()=>void load(failure?.more ?? true,true));
+    const pagerRow=el('div',{class:'ac-history-pager'},pager);
+    const section=block('Support enquiries',el('div',{},body,pagerRow,feedback),shared(el));
+    wrapper.append(section);
     const request=(p,opts={})=>accountRequest('/support'+p,{...opts,signal});
-    function draw() {
-      const content=messages.map(m=>{
-        const toggle=action(m.resolved?'Reopen':'Mark resolved',()=>change(m));
-        toggle.disabled=busy || !!failure;
-        const stamp=dayLabel(Date.parse(m.createdAt));
-        const reply=el('a',{class:'ac-button',href:'mailto:'+encodeURIComponent(m.email)+'?subject='+encodeURIComponent('Re: '+m.subject)},'Reply by email');
-        return el('article',{class:'ac-case','data-enquiry':m.reference,tabindex:'-1'},
-          el('div',{class:'ac-row'},el('div',{class:'ac-row-text'},el('strong',{},m.subject),
-            el('small',{},[m.reference,stamp].join(' · ')),note(m.message),el('small',{},m.email)),
-            badge(m.resolved?'Resolved':'Open',m.resolved?'neutral':'amber')),
-          relatedOrder(ui,m.orderReference,m.relatedOrder),el('div',{class:'ac-row-actions'},reply,toggle));
-      });
-      if(!content.length && !busy && !failure) content.push(note('No linked enquiries.'));
-      if(failure) content.push(action('Try again',()=>load(false)));
-      if(cursor && !failure) { const more=action('Load earlier enquiries',()=>load(true)); more.disabled=busy;content.push(more); }
-      body.replaceChildren(...content);
+    function article(m,saving=false) {
+      const toggle=action(m.resolved?'Reopen':'Mark resolved',()=>change(m));
+      toggle.disabled=saving || (!!failure && !failure.more);
+      const stamp=dayLabel(Date.parse(m.createdAt));
+      const reply=el('a',{class:'ac-button',href:'mailto:'+encodeURIComponent(m.email)+'?subject='+encodeURIComponent('Re: '+m.subject)},'Reply by email');
+      return el('article',{class:'ac-case','data-enquiry':m.reference,tabindex:'-1'},
+        el('div',{class:'ac-row'},el('div',{class:'ac-row-text'},el('strong',{},m.subject),
+          el('small',{},[m.reference,stamp].join(' · ')),note(m.message),el('small',{},m.email)),
+          badge(m.resolved?'Resolved':'Open',m.resolved?'neutral':'amber')),
+        relatedOrder(ui,m.orderReference,m.relatedOrder),el('div',{class:'ac-row-actions'},reply,toggle));
     }
-    async function load(more) {
+    function syncPager() {
+      pagerRow.hidden=!(failure||cursor);
+      pager.textContent=failure?'Try again':'Load earlier enquiries';
+      pager.setAttribute('aria-disabled',String(busy));
+    }
+    function draw() {
+      const content=messages.map(m=>article(m,busy));
+      if(!content.length && !busy && !failure) content.push(note('No linked enquiries.'));
+      body.replaceChildren(...content);
+      syncPager();
+    }
+    async function load(more,fromPager=false) {
       if(busy || signal?.aborted)return;
-      busy=true;failure=null;feedback.textContent='Loading enquiries…';draw();
+      busy=true;
+      feedback.textContent='Loading enquiries…';
+      syncPager();
+      let loaded=false, firstNew;
       try {
         const data=await request(more?'?cursor='+encodeURIComponent(cursor):'');
         if(signal?.aborted)return;
-        const combined=more?[...messages,...data.messages]:data.messages;
+        const combined=Array.from(data.messages);
         if(!more && wanted && !combined.some(m=>m.reference===wanted)){
           // The linked enquiry may be older than the first history page.
           try{const exact=await request('/'+wanted);combined.unshift(...exact.messages);}
           catch{if(!signal?.aborted)feedback.textContent='The selected enquiry is unavailable.';}
         }
         if(signal?.aborted)return;
-        messages=[...new Map(combined.map(m=>[m.reference,m])).values()];cursor=data.nextCursor;
+        const unique=[...new Map(combined.map(m=>[m.reference,m])).values()];
+        if(more) {
+          const previous=new Set(messages.map(m=>m.reference));
+          const fresh=unique.filter(m=>!previous.has(m.reference));
+          messages.push(...fresh);
+          const rows=fresh.map(m=>article(m));
+          firstNew=rows[0];
+          body.append(...rows);
+        } else messages=unique;
+        cursor=data.nextCursor;
+        failure=null;
+        loaded=true;
         if(feedback.textContent==='Loading enquiries…')feedback.textContent='';
-      } catch(e) { if(!signal?.aborted){failure=e;feedback.textContent=e.message || 'Support enquiries could not be loaded.';} }
-      finally { busy=false;if(!signal?.aborted){draw();if(!more && wanted)body.querySelector('[data-enquiry="'+wanted+'"]')?.focus({preventScroll:false});} }
+      } catch(e) {
+        if(!signal?.aborted){failure={more};feedback.textContent=e.message || 'Support enquiries could not be loaded.';}
+      } finally {
+        busy=false;
+        if(!signal?.aborted) {
+          const focusMoved=fromPager && document.activeElement!==pager;
+          if(!more && loaded) draw();
+          else syncPager();
+          if(fromPager && !focusMoved && loaded) {
+            const target=firstNew || (!more ? body.firstElementChild : null) ||
+              (pagerRow.hidden ? body.lastElementChild || section.querySelector('h2') : null);
+            if(target) {
+              target.tabIndex=-1;
+              target.focus();
+            }
+          } else if(!fromPager && !more && loaded && wanted) {
+            body.querySelector('[data-enquiry="'+wanted+'"]')?.focus({preventScroll:false});
+          }
+        }
+      }
     }
     async function change(m) {
       if(busy || signal?.aborted)return;
@@ -68,7 +108,7 @@
         if(signal?.aborted)return;
         m.resolved=saved.resolved;m.revision=saved.revision;
         feedback.textContent=m.resolved?'Enquiry marked resolved.':'Enquiry reopened.';
-      } catch(e) {if(!signal?.aborted){failure=e;feedback.textContent=e.message || 'The enquiry could not be updated.';}}
+      } catch(e) {if(!signal?.aborted){failure={more:false};feedback.textContent=e.message || 'The enquiry could not be updated.';}}
       finally {busy=false;if(!signal?.aborted){draw();body.querySelector('[data-enquiry="'+m.reference+'"]')?.focus({preventScroll:true});}}
     }
     void load(false);

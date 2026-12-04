@@ -31,7 +31,7 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
 
-const runs = [["phone", { width: 390, height: 844 }, "light"], ["phone", { width: 390, height: 844 }, "dark"], ["iPad", { width: 820, height: 1180 }, "light"], ["iPad", { width: 1180, height: 820 }, "dark"]];
+const runs = [["compact-phone", { width: 320, height: 740 }, "light"], ["phone", { width: 390, height: 844 }, "light"], ["phone", { width: 390, height: 844 }, "dark"], ["iPad", { width: 820, height: 1180 }, "light"], ["iPad", { width: 1180, height: 820 }, "dark"], ["desktop", { width: 1440, height: 900 }, "light"]];
 for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label} (${scheme})`, { timeout: 90000 }, async () => {
   const listing = await call("POST", "/api/db/query", { path: "handover" });
   for (const doc of listing.body.docs || []) await call("POST", "/api/db/delete", { path: "handover/" + doc.id });
@@ -39,7 +39,7 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
   await call("POST", "/api/db/set", { path: "handover/old", data: { kind: "checklist", text: "Bake list", day: "2026-01-01", by: "web:Will Owner", at: Date.now() - DAY, cleared: null,
     items: { x: { t: "Scones", n: 0, done: { by: "web:Will Owner", at: Date.now() - DAY } }, y: { t: "Flapjacks", n: 1, done: null } } } });
   await call("POST", "/api/db/set", { path: "handover/plain", data: { text: "Delivery expected tomorrow", day: "2026-01-01", by: "web:Will Owner", at: Date.now() - DAY - 1000, cleared: null } });
-  const ctx = await browser.newContext({ viewport, colorScheme: scheme, hasTouch: true, isMobile: viewport.width < 1024 });
+  const ctx = await browser.newContext({ viewport, colorScheme: scheme, hasTouch: label !== "desktop", isMobile: viewport.width < 1024 });
   const [name, value] = STAFF.split("=");
   await ctx.addCookies([{ name, value, url: srv.base }]);
   const page = await ctx.newPage(), errors = [];
@@ -55,8 +55,30 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
 
     // Make the owner's example checklist without leaving Today.
     await card.getByRole("button", { name: "Checklist", exact: true }).click();
-    await page.locator("#handText").fill("Stock run needed");
-    await page.locator("#handItems").fill("Oat milk (6 cartons)\nWhole milk (4 bottles)\nTakeaway cups (12oz)\nTakeaway lids\nCleaning tablets\nKitchen roll");
+    const form = card.locator("#handForm");
+    const title = form.locator("#handText"), items = form.locator("#handItems"), add = form.locator("#handAdd");
+    await title.focus();
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "handItems");
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(() => document.activeElement.id), "handAdd");
+    const [f, t, i, a, picker] = await Promise.all([form, title, items, add, form.locator(".hand-kind")].map(el => el.boundingBox()));
+    assert.ok([f, t, i, a, picker].every(Boolean));
+    assert.ok(t.y + t.height <= i.y && i.y + i.height <= a.y, "title, items and submit appear in entry order");
+    assert.ok([t, i, a].every(box => box.x >= f.x - 1 && box.x + box.width <= f.x + f.width + 1), "composer fits its card");
+    assert.ok(a.height >= 44);
+    if (viewport.width <= 520) {
+      assert.ok(Math.abs(picker.width - f.width) <= 1 && Math.abs(a.width - f.width) <= 1, "mode switcher and submit fill the phone composer");
+      for (const option of await form.locator(".hand-kind button").all()) assert.ok((await option.boundingBox()).height >= 44);
+    }
+    await title.fill("Stock run needed");
+    await items.fill("Oat milk (6 cartons)\nWhole milk (4 bottles)\nTakeaway cups (12oz)\nTakeaway lids\nCleaning tablets\nKitchen roll");
+    if (process.env.SHOT_DIR) {
+      await items.blur();
+      await items.evaluate(element => { element.scrollTop = 0; });
+      await form.scrollIntoViewIfNeeded();
+      await page.screenshot({ path: join(process.env.SHOT_DIR, `handover-composer-${label}-${scheme}-${viewport.width}.png`), animations: "disabled" });
+    }
     await page.getByRole("button", { name: "Add checklist" }).click();
     const list = card.locator(".hand-check", { hasText: "Stock run needed" });
     await list.getByText("0 of 6 complete").waitFor();

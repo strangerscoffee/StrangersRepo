@@ -160,6 +160,55 @@
     min-height: 44px;
   }
 
+  #handForm {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 10px;
+  }
+
+  #handForm .hand-kind,
+  #handForm #handItems,
+  #handForm:has(#handItems:not([hidden])) #handText {
+    grid-column: 1 / -1;
+  }
+
+  #handForm #handText {
+    min-width: 0;
+    min-height: 44px;
+  }
+
+  #handForm #handAdd {
+    grid-column: 2;
+    justify-self: end;
+    min-height: 44px;
+  }
+
+  #handForm .hand-kind button,
+  #handList .btn,
+  #handList .hand-item.editing input {
+    min-height: 44px;
+  }
+
+  #handList .hand-item label span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  #handForm .hand-kind button:focus-visible {
+    outline-offset: -2px;
+  }
+
+  #dvFormPanel .qa {
+    padding-block-end: 8px;
+  }
+
+  #dvFormPanel .qa .seg > button {
+    min-height: 44px;
+  }
+
+  #dvFormPanel .qa .seg > button:focus-visible {
+    outline-offset: -2px;
+  }
+
   #closeDay .closeday {
     padding: 0 14px;
   }
@@ -282,6 +331,12 @@
     text-decoration: none;
   }
 
+  #main :is(#recordsHub, #moreHub) .lrow:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ink);
+    outline-offset: -4px;
+    border-radius: 9px;
+  }
+
   #main :is(#recordsHub, #moreHub) .lrow .s,
   :is(#siteSheet, #peopleSheet, #notifSheet) .lrow .s {
     font-size: .875rem;
@@ -386,15 +441,63 @@
     }
   }
 
-  @media (max-width: 760px) {
+  @media (max-width: 1023px) {
     #pagehead .trow:has([data-calendar-switcher]:not([hidden])) {
       display: grid;
       grid-template-columns: minmax(0, 1fr);
       gap: 10px;
     }
+
   }
 
+  #mList :is(.assign,.maint-complete) > :is(input,select,button) { min-height: 44px; }
+  #mList .maint-complete > input { flex: 1 1 200px; width: auto; min-width: 0; max-width: 420px; }
+
   @media (max-width: 520px) {
+    #mList :is(.assign,.maint-complete) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+    }
+
+    #mList :is(.assign,.maint-complete) > :is(input,select,button) {
+      width: 100%;
+      max-width: none;
+      min-width: 0;
+    }
+
+    #dvFormPanel .qa {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+    }
+
+    #dvFormPanel .qa .seg {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      min-width: 0;
+    }
+
+    #dvFormPanel .qa .seg > button {
+      min-width: 0;
+      padding-inline: 8px;
+    }
+
+    #handForm {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    #handForm .hand-kind {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      justify-self: stretch;
+    }
+
+    #handForm #handAdd {
+      grid-column: 1;
+      justify-self: stretch;
+    }
+
     #main :is(#inChips, #tlChips, #flChips) {
       grid-template-columns: repeat(2, minmax(0, 1fr));
     }

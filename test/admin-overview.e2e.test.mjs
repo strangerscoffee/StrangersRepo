@@ -457,3 +457,41 @@ test("A preview order can be linked to a customer outside the loaded queue witho
     srv.sql(`DELETE FROM wholesale_preview WHERE kind='customer' AND id=${quoted(customerId)}`);
   }
 });
+
+test("Admin Sites actions are aligned, touch-sized and keyboard reachable on phones", async () => {
+ for (const width of [320,393,1440]) {
+  const {ctx,page,errors}=await open(width,"light");
+  try {
+   await page.goto(srv.base+"/admin#sites");
+   const check=async (card,labels) => {
+    const summary=card.locator("summary");
+    await summary.press("Enter");
+    assert.equal(await card.getAttribute("open"),"");
+    const actions=card.locator(".acts").first(), bounds=await actions.boundingBox();
+    const buttons=labels.map(text=>actions.getByText(text,{exact:true}));
+    const rects=await Promise.all(buttons.map(control=>control.boundingBox()));
+    if(width<=600) {
+     assert.ok(rects.every(b=>b && Math.abs(b.x-bounds.x)<=1 && Math.abs(b.width-bounds.width)<=1 && b.height>=44),"actions share full-width edges and touch targets");
+     assert.ok(rects[1].y>=rects[0].y+rects[0].height,"actions stack in listed order");
+    } else {
+     assert.equal(await actions.evaluate(el=>getComputedStyle(el).display),"flex","desktop keeps the compact wrapping layout");
+     assert.ok(rects.every(b=>b.x>=bounds.x-1 && b.x+b.width<=bounds.x+bounds.width+1));
+     if(labels[0]==="Diary Setup") assert.ok(Math.abs(rects[1].y-rects[0].y)<=1,"the shorter desktop actions stay inline");
+    }
+    await page.keyboard.press("Tab");
+    assert.equal(await buttons[0].evaluate(el=>document.activeElement===el),true);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+   };
+   const setUp=page.locator('.team-sites .site[data-preserve-open="site-roastery"]');
+   await check(setUp,["Diary Setup","Rota settings"]);
+   if(process.env.SHOT_DIR && width!==320) {
+    await mkdir(process.env.SHOT_DIR,{recursive:true});
+    await page.evaluate(()=>scrollTo(0,0));
+    await page.screenshot({path:`${process.env.SHOT_DIR}/admin-sites-actions-${width}.png`,animations:"disabled"});
+   }
+   const notSetUp=page.locator(".team-sites .site").filter({hasText:"Not set up"}).first();
+   await check(notSetUp,["Copy setup from another site","Open Setup"]);
+   assert.deepEqual(errors,[]);
+  } finally { await ctx.close(); }
+ }
+});

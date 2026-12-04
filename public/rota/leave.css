@@ -78,7 +78,16 @@
 .tcal-detail{margin-top:10px;padding:12px 14px;border:1px solid var(--line);border-radius:14px;background:var(--sunk)}
 .tcal-detail .list{display:grid;margin-top:6px}
 .tcal-detail .note{margin:6px 0 0}
-@media (max-width:420px){.tcal-day{min-height:64px;padding:4px}.tcal-day .leave-person{font-size:9.5px;padding:1px 3px}.tcal-req{display:none}}
+.tcal-mark{display:none}
+@media (max-width:420px){
+  .tcal-day{min-height:64px;padding:4px}
+  .tcal-day .leave-person{font-size:9.5px;padding:1px 3px}
+  .tcal-req{display:none}
+  .tcal-day>.tcal-mark,.tcal-legend i>.tcal-mark{display:grid;place-items:center;width:14px;height:14px;max-width:100%;font:800 12px/1 system-ui;color:var(--fg)}
+  .tcal-day>.tcal-mark{border:1px solid currentColor;border-radius:4px;align-self:start}
+  .tcal-legend i:is(.req,.clash){display:grid;place-items:center}
+  .tcal-legend i>.tcal-mark{width:100%;height:100%}
+}
 .leave-notice.override .btn { margin-top:10px; }
 .leave-check { display:flex;align-items:center;gap:10px;min-height:44px;font-size:14px; }
 .leave-check input { width:20px;height:20px;min-height:0;flex:0 0 20px; }

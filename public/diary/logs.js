@@ -120,7 +120,13 @@ function delivForm(){
   // The saved value is always "ok" (fine) or "no" (a problem). "Any damage to packaging?" is asked the other way
   // round, so its Yes records a problem.
   const yn=(key,box)=>{box.replaceChildren();
-    for(const[v,l]of key==="packaging"?[["no","Yes"],["ok","No"]]:[["ok","Yes"],["no","No"]]){const b=el("button",{type:"button","aria-pressed":String(DV[key]===v),onclick:()=>{DV[key]=v;yn(key,box);dlvVerdict()}},l);box.append(b)}};
+    for(const[v,l]of key==="packaging"?[["no","Yes"],["ok","No"]]:[["ok","Yes"],["no","No"]]){
+      const b=el("button",{type:"button","aria-pressed":String(DV[key]===v),onclick:()=>{
+        DV[key]=v;
+        for(const option of box.querySelectorAll("button"))option.setAttribute("aria-pressed",String(option===b));
+        dlvVerdict();
+      }},l);box.append(b)
+    }};
   yn("packaging",$("#dvPack"));yn("order",$("#dvOrder"));
   for(const k of["chilled","frozen"])$("#dv_"+k).addEventListener("input",dlvVerdict);
   $("#dvNoTemp").addEventListener("change",()=>{for(const k of["chilled","frozen"]){$("#dv_"+k).disabled=$("#dvNoTemp").checked;if($("#dvNoTemp").checked)$("#dv_"+k).value=""}dlvVerdict()});

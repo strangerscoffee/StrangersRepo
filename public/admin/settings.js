@@ -122,6 +122,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     if (!root) return;
     updateSecurity();
     const input = root.querySelector("#adminSettingsSearch");
+    const nav = root.querySelector(".as-index nav");
     const apply = () => {
       query = input.value;
       const words = normalise(query.trim()).split(/\s+/).filter(Boolean);
@@ -140,8 +141,12 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
       root.querySelector(".as-empty").hidden = matches > 0;
     };
     apply();
-    root.querySelector(".as-index nav").scrollTop = railScroll;
-    input.addEventListener("input", apply);
+    nav.scrollTop = railScroll;
+    input.addEventListener("input", () => {
+      apply();
+      railScroll = 0;
+      nav.scrollTop = 0;
+    });
     input.addEventListener("keydown", event => {
       if (event.key === "ArrowDown") {
         const first = root.querySelector("a[data-setting]:not([hidden])");
@@ -153,7 +158,10 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
       const previous = !detail && compact.matches && lastTopic && root.querySelector(`[data-setting="${lastTopic}"]:not([hidden])`);
       const dest = previous || (detail ? root.querySelector(".as-detail-head h2, .as-content .pagehead h1") || root.querySelector(".as-detail") : root.querySelector(".as-index-head h1"));
       if (previous) previous.scrollIntoView({block:"nearest"});
-      if (dest) { dest.tabIndex = -1; dest.focus({preventScroll:true}); }
+      if (dest) {
+        if (!previous) dest.tabIndex = -1;
+        dest.focus({preventScroll:true});
+      }
     }
   }
   function searchFor(text) {

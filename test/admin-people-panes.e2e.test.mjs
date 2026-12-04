@@ -1,5 +1,6 @@
 // Rebuilding People must keep the directory at the selected row while opening the profile at its start.
 import assert from 'node:assert/strict';
+import {mkdir} from 'node:fs/promises';
 import {after, before, test} from 'node:test';
 import {chromium, webkit} from 'playwright';
 import {SETUP_CODE, startServer} from './harness.mjs';
@@ -120,3 +121,42 @@ test('mobile profile actions share aligned edges and the disclosure opens with t
     } finally { await context.close(); }
   }
 });
+
+for (const [width,height] of [[320,700],[390,844],[1440,900]]) {
+  test(`People can clear an empty search without changing the role filter at ${width}px`, async () => {
+    const context=await openPeople({width,height},width<1150);
+    try {
+      const page=await context.newPage();
+      await page.goto(fixture.base+'/admin#people');
+      const staffFilter=page.getByRole('button',{name:'Staff',exact:true});
+      const managerFilter=page.getByRole('button',{name:'Managers',exact:true});
+      const search=page.getByRole('searchbox',{name:'Search people'});
+      const directory=page.getByRole('region',{name:'Team directory'});
+      const row=directory.locator('[data-person]');
+      await staffFilter.click();
+      await page.waitForFunction(()=>document.querySelector('[data-filter="staff"]')?.getAttribute('aria-pressed')==='true');
+      await search.fill('no-such-nickname');
+      await directory.getByText('No people match your search.').waitFor();
+      const clear=directory.getByRole('button',{name:'Clear search'});
+      await clear.focus();
+      const [box,panel]=await Promise.all([clear.boundingBox(),directory.boundingBox()]);
+      assert.ok(box.height>=44 && box.x>=panel.x && box.x+box.width<=panel.x+panel.width+1);
+      assert.equal(await row.count(),0);
+      if(process.env.SHOT_DIR && width!==320) {
+        await mkdir(process.env.SHOT_DIR,{recursive:true});
+        await clear.scrollIntoViewIfNeeded();
+        await page.screenshot({path:`${process.env.SHOT_DIR}/admin-people-empty-${width}.png`,animations:'disabled'});
+      }
+      await page.keyboard.press('Enter');
+      await row.first().waitFor();
+      assert.equal(await row.count(),22);
+      assert.equal(await staffFilter.getAttribute('aria-pressed'),'true');
+      assert.equal(await search.inputValue(),'');
+      assert.equal(await search.evaluate(input=>input===document.activeElement),true);
+      assert.equal(await directory.getByText('Pane Owner').count(),0);
+      await managerFilter.click();
+      await directory.getByText('No people match this filter.').waitFor();
+      assert.equal(await clear.count(),0);
+    } finally { await context.close(); }
+  });
+}

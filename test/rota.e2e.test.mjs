@@ -4,6 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { mkdir } from "node:fs/promises";
 import { startServer, SETUP_CODE, serverTimeIs } from "./harness.mjs";
 
 const require = createRequire(import.meta.url);
@@ -140,6 +141,35 @@ test("the Rota week picker spans the phone header, jumps to the chosen week and 
     await group.getByRole("button", { name: "This week" }).waitFor({ state: "hidden" });
   } finally { await ctx.close(); }
 });
+
+for (const width of [390, 768, 820, 1024, 1440]) {
+  test(`Rota staff week and holiday navigation match the content width at ${width}px`, async () => {
+    const { ctx, page } = await pageFor({ width, height: width===820 ? 1000 : 844 }, ALEX_COOKIES);
+    try {
+      for (const [route, unit, header] of [["mine", "Week", ".trow"], ["leave", "Month", ".leave-calendar-head"]]) {
+        await page.goto(srv.base + "/rota/#" + route);
+        const track = page.getByRole("group", { name: unit+" navigation", exact:true }).locator("[data-calendar-switcher]");
+        await track.waitFor();
+        const { left, right, target, separate } = await track.evaluate((el,container)=>{
+          const box = n => n.getBoundingClientRect();
+          const area = box(el.closest(container)), t = box(el);
+          const p = box(el.firstElementChild), f = box(el.querySelector("input")), n = box(el.lastElementChild);
+          return { left:t.left-area.left, right:area.right-t.right,
+            target:Math.min(p.width,p.height,f.height,n.width,n.height),
+            separate:p.right<f.left && f.right<n.left };
+        },header);
+        assert.ok(target>=44 && separate,"navigation controls remain distinct touch targets");
+        assert.ok(right>=-1 && left>=-1,"picker fits inside its header");
+        if(width<1024) assert.ok(left<=1 && right<=1,`${unit} fills the compact header at ${width}px: ${left}, ${right}`);
+        else assert.ok(left>10 || right>10,`${unit} stays compact at ${width}px`);
+        if(process.env.SHOT_DIR && unit==="Week" && [390,820,1440].includes(width)) {
+          await mkdir(process.env.SHOT_DIR,{recursive:true});
+          await page.screenshot({path:`${process.env.SHOT_DIR}/staff-rota-calendar-${width}.png`,animations:"disabled"});
+        }
+      }
+    } finally { await ctx.close(); }
+  });
+}
 
 test("rotating the Rota keeps the open shift draft and returns focus to the page after dismissal", async () => {
   const { ctx, page } = await pageFor({ width: 1180, height: 820 });

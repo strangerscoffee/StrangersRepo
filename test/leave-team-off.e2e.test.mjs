@@ -24,7 +24,7 @@ async function user(name, role = 'staff') {
     return cookie(c);
 }
 async function book(session, from, to, extra = {}) {
-    const body = { kind: 'annual', from, to, reason: 'PRIVATE REASON ' + from, ...extra };
+    const body = { kind: 'annual', from, to, reason: 'Fixture note: planned leave', ...extra };
     const p = await ok('POST', 'preview', body, session);
     return (await ok('POST', 'requests', { ...body, requestKey: crypto.randomUUID(), expectedCharges: p.days }, session)).absence;
 }
@@ -43,8 +43,32 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
 
+const layouts = [['compact', { width: 320, height: 680 }], ['phone', { width: 393, height: 852 }],
+    ['iPad', { width: 1180, height: 820 }], ['desktop', { width: 1440, height: 950 }]];
+async function checkCalendarMarkers(cal, width, word) {
+    const legend = cal.locator('.tcal-legend');
+    const clear = cal.locator('.tcal-day.req:not(.clash)').first();
+    const clash = cal.locator('.tcal-day.clash').first();
+    assert.match(await clear.getAttribute('aria-label'), new RegExp(word + ': nobody else off'));
+    assert.match(await clash.getAttribute('aria-label'), new RegExp(word + ': Beth'));
+    assert.equal(await cal.locator('.tcal-day:not(.req) .tcal-mark').count(), 0);
+    for (const [cell, swatch, symbol] of [[clear,'req','•'],[clash,'clash','!']]) {
+        const marker = cell.locator('.tcal-mark'), key = legend.locator(`i.${swatch} .tcal-mark`);
+        assert.equal(await marker.isVisible(), width <= 420);
+        assert.equal(await key.isVisible(), width <= 420);
+        assert.equal(await marker.getAttribute('aria-hidden'), 'true');
+        assert.equal(await marker.textContent(), symbol);
+        assert.equal(await key.textContent(), symbol);
+        assert.equal(await cell.locator('.tcal-req').isVisible(), width > 420);
+        if (width <= 420) {
+            const [m,b] = await Promise.all([marker.boundingBox(),cell.boundingBox()]);
+            assert.ok(m.x>=b.x && m.x+m.width<=b.x+b.width+1 && m.y+m.height<=b.y+b.height+1, 'marker fits cell');
+        }
+    }
+}
+
 let asked;
-for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['iPad', { width: 1180, height: 820 }]]) for (const scheme of ['light', 'dark']) test(`who else is off on a ${label} (${scheme})`, { timeout: 90000 }, async () => {
+for (const [label, viewport] of layouts) for (const scheme of ['light', 'dark']) test(`who else is off on a ${label} (${scheme})`, { timeout: 90000 }, async () => {
     if (!asked) {
         asked = await book(S.Alice, '2031-01-15', '2031-01-17');
         await book(ADMIN, '2031-01-16', '2031-01-20', { userId: ids.Beth, approved: true });
@@ -75,7 +99,7 @@ for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['iPad'
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         // The decision buttons are still there.
         await page.locator('#sheet').getByRole('button', { name: 'Approve', exact: true }).waitFor();
-        if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `team-off-${label}-${scheme}.png`) });
+        if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `team-off-${label}-${scheme}.png`), animations: 'disabled' });
         // The same people as a calendar: the request outlined, a week either side, tap a day for who's off.
         await panel.getByRole('button', { name: 'Calendar', exact: true }).click();
         const cal = panel.locator('.tcal');
@@ -83,13 +107,18 @@ for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['iPad'
         assert.equal(await panel.locator('.team-off-list').isHidden(), true);
         assert.equal(await cal.locator('.tcal-day.req').count(), 3, 'Wed 15 – Fri 17 Jan requested');
         assert.equal(await cal.locator('.tcal-day.clash').count(), 2, 'Beth is off on two of them');
+        await checkCalendarMarkers(cal, viewport.width, 'requested');
         assert.match(await cal.locator('.tcal-detail').innerText(), /Thursday 16 January · requested[\s\S]*Beth/);
+        if (process.env.SHOT_DIR && scheme==='light' && ['phone','desktop'].includes(label)) {
+            await cal.scrollIntoViewIfNeeded();
+            await page.screenshot({ path: join(process.env.SHOT_DIR, `leave-clash-${label}.png`), animations: 'disabled' });
+        }
         await cal.locator('.tcal-day[data-day="2031-01-09"]').click();
         assert.match(await cal.locator('.tcal-detail').innerText(), /Thursday 9 January[\s\S]*Carol[\s\S]*Unpaid leave/);
         assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
         await cal.scrollIntoViewIfNeeded();
         await page.waitForTimeout(250);
-        if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `team-off-calendar-${label}-${scheme}.png`) });
+        if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `team-off-calendar-${label}-${scheme}.png`), animations: 'disabled' });
         // Back to the list for the next run (the choice is remembered on the device).
         await panel.getByRole('button', { name: 'List', exact: true }).click();
         assert.deepEqual(errors, []);
@@ -98,7 +127,7 @@ for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['iPad'
 
 // Recording an absence for someone (the owner's request, 25 Nov 2026): the same who-else-is-off calendar, starting on
 // the calendar and following the dates as they're chosen, before anything is saved.
-for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['iPad', { width: 1180, height: 820 }]]) for (const scheme of ['light', 'dark']) test(`who else is off while recording an absence on a ${label} (${scheme})`, { timeout: 90000 }, async () => {
+for (const [label, viewport] of layouts) for (const scheme of ['light', 'dark']) test(`who else is off while recording an absence on a ${label} (${scheme})`, { timeout: 90000 }, async () => {
     if (!asked) {
         asked = await book(S.Alice, '2031-01-15', '2031-01-17');
         await book(ADMIN, '2031-01-16', '2031-01-20', { userId: ids.Beth, approved: true });
@@ -118,15 +147,16 @@ for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['iPad'
         await page.getByRole('button', { name: 'Record absence', exact: true }).first().click();
         const sheet = page.locator('#sheet');
         await sheet.getByText('Record employee absence').first().waitFor();
-        await sheet.locator('input[type="date"]').nth(0).fill('2031-01-16');
+        await sheet.locator('input[type="date"]').nth(0).fill('2031-01-15');
         await sheet.locator('input[type="date"]').nth(0).dispatchEvent('change');
         await sheet.locator('input[type="date"]').nth(1).fill('2031-01-17');
         await sheet.locator('input[type="date"]').nth(1).dispatchEvent('change');
         const cal = sheet.locator('.team-off-box .tcal');
         await cal.waitFor();
-        await page.waitForFunction(() => document.querySelectorAll('#sheet .team-off-box .tcal-day.req').length === 2);
+        await page.waitForFunction(() => document.querySelectorAll('#sheet .team-off-box .tcal-day.req').length === 3);
         assert.equal(await sheet.locator('.team-off-box .team-off-list').isHidden(), true, 'starts on the calendar');
-        assert.equal(await cal.locator('.tcal-day.clash').count(), 2, 'Beth is off on both chosen days');
+        assert.equal(await cal.locator('.tcal-day.clash').count(), 2, 'Beth is off on two of the three chosen days');
+        await checkCalendarMarkers(cal, viewport.width, 'chosen');
         assert.match(await cal.locator('.tcal-detail').innerText(), /Thursday 16 January · chosen[\s\S]*Beth[\s\S]*Holiday/);
         assert.match(await cal.locator('.tcal-day[data-day="2031-01-09"]').innerText(), /Carol/);
         assert.match(await cal.locator('.tcal-legend').innerText(), /Chosen[\s\S]*Chosen, others off[\s\S]*Holiday[\s\S]*Unpaid leave/);
@@ -142,7 +172,7 @@ for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['iPad'
         assert.ok(box.x >= sheetBox.x - 1 && box.x + box.width <= sheetBox.x + sheetBox.width + 1, 'the calendar fits the sheet');
         await cal.scrollIntoViewIfNeeded();
         await page.waitForTimeout(250);
-        if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `record-team-off-${label}-${scheme}.png`) });
+        if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `record-team-off-${label}-${scheme}.png`), animations: 'disabled' });
         assert.deepEqual(errors, []);
     } finally { await ctx.close(); }
 });

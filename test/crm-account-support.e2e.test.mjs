@@ -3,7 +3,7 @@ import {test} from 'node:test';
 import {mkdir} from 'node:fs/promises';
 import {chromium} from 'playwright';
 import {admin,startEditorFixture,openLocalBrowser} from './editor-integration-fixture.mjs';
-import {base,service,worker} from './crm-account-support-fixture.mjs';
+import {account as supportPath,base,service,worker} from './crm-account-support-fixture.mjs';
 
 test('the account History and Support follow-up queue share a single scoped support record',async t=>{
   const f=await startEditorFixture({assetsDirectory:process.env.STRANGERS_TEST_ASSETS_DIRECTORY,retailWorker:{config:{name:service,compatibilityDate:'2026-10-01',
@@ -49,6 +49,89 @@ test('the account History and Support follow-up queue share a single scoped supp
     assert.equal(await page.locator('[data-act="consumer-order"][data-id="SC-AAAAAAAA"]').count(),0);
     await page.reload();await order.waitFor();assert.equal(await order.innerText(),'SC-DEADBEEF');
     await page.goBack();await help.waitFor();
+    // Serve all pages through fixtures, including the simulated failure.
+    const initial=await f.request(admin,supportPath,'GET',undefined,f.cookie);
+    assert.ok(initial.ok);
+    const first=await initial.json(), message=first.messages[0];
+    const middle={...message,reference:'HELP-11223344',createdAt:'2026-11-26T12:00:00.000Z',
+      subject:'Earlier enquiry: delivery address',message:'Can you confirm the address on my order?',orderReference:null,relatedOrder:null};
+    const older={...middle,reference:'HELP-55667788',createdAt:'2026-11-25T12:00:00.000Z',subject:'Earlier enquiry: bag size'};
+    const last={...middle,reference:'HELP-1122AABB',createdAt:'2026-11-24T12:00:00.000Z',subject:'Earlier enquiry: grind'};
+    const pending=Array.from({length:3},()=>({arrived:Promise.withResolvers(),release:Promise.withResolvers()}));
+    const attempts=[];
+    await page.route(url=>url.origin===admin && decodeURIComponent(url.pathname)===decodeURIComponent(supportPath),async route=>{
+      const cursor=new URL(route.request().url()).searchParams.get('cursor');
+      if(!cursor)return route.fulfill({json:{...first,nextCursor:'test-page-one'}});
+      attempts.push(cursor);
+      if(attempts.length===1){
+        pending[0].arrived.resolve();
+        await pending[0].release.promise;
+        return route.fulfill({status:503,json:{message:'Could not load this fixture page.'}}).catch(()=>{});
+      }
+      if(attempts.length===2)return route.fulfill({json:{messages:[message,middle],nextCursor:'test-page-two'}});
+      if(attempts.length===3){
+        pending[1].arrived.resolve();
+        await pending[1].release.promise;
+        return route.fulfill({json:{messages:[older],nextCursor:'test-page-three'}}).catch(()=>{});
+      }
+      if(attempts.length===4)return route.fulfill({json:{messages:[last],nextCursor:null}});
+      pending[2].arrived.resolve();
+      await pending[2].release.promise;
+      return route.fulfill({json:{messages:[middle],nextCursor:null}}).catch(()=>{});
+    });
+    try {
+      await page.reload();
+      const more=page.getByRole('button',{name:'Load earlier enquiries',exact:true});
+      const retry=page.getByRole('button',{name:'Try again',exact:true});
+      await more.focus();
+      const button=await more.elementHandle();
+      const focusIs = element=>element.evaluate(e=>e===document.activeElement);
+      await page.keyboard.press('Enter');
+      await pending[0].arrived.promise;
+      assert.equal(await focusIs(button),true,'paging keeps focus while pending');
+      assert.equal(await button.getAttribute('aria-disabled'),'true');
+      await page.keyboard.press('Enter');
+      pending[0].release.resolve();
+      await retry.waitFor();
+      assert.equal(await focusIs(button),true,'failure keeps the same button focused');
+      assert.equal(await help.count(),1,'failure retains loaded enquiries');
+      await page.keyboard.press('Enter');
+      const appended=page.locator('[data-enquiry="HELP-11223344"]');
+      await appended.waitFor();
+      await page.waitForFunction(()=>document.activeElement?.dataset.enquiry==='HELP-11223344');
+      assert.deepEqual(attempts,['test-page-one','test-page-one'],'retry requests the same cursor, without a duplicate in flight');
+      assert.equal(await help.count(),1,'a repeated boundary record is not duplicated');
+      if(output)await page.screenshot({path:output+'/support-history-pagination-'+layout+'.png',animations:'disabled'});
+
+      await more.focus();
+      await page.keyboard.press('Enter');
+      await pending[1].arrived.promise;
+      await page.keyboard.press('Shift+Tab');
+      const statusAction=appended.getByRole('button',{name:'Mark resolved'});
+      assert.equal(await focusIs(statusAction),true);
+      pending[1].release.resolve();
+      await page.locator('[data-enquiry="HELP-55667788"]').waitFor();
+      assert.equal(await focusIs(statusAction),true,'keeps focus on an existing row if the user tabs away while waiting');
+
+      await more.focus();
+      await page.keyboard.press('Enter');
+      await page.waitForFunction(()=>document.activeElement?.dataset.enquiry==='HELP-1122AABB');
+      assert.equal(await more.isVisible(),false);
+      assert.equal(await page.locator('.ac-history [data-enquiry]').count(),4);
+
+      await page.reload();
+      await more.focus();
+      await page.keyboard.press('Enter');
+      await pending[2].arrived.promise;
+      if(layout==='mobile')await page.getByLabel('Account section',{exact:true}).selectOption('Overview');
+      else await page.locator('.ac-nav').getByRole('button',{name:'Overview',exact:true}).click();
+      const nav=layout==='mobile'?page.getByLabel('Account section',{exact:true}):page.locator('.ac-nav').getByRole('button',{name:'Overview',exact:true});
+      pending[2].release.resolve();
+      await help.waitFor({state:'detached'});
+      assert.equal(await focusIs(nav),true,'leaving the section keeps navigation focus');
+    } finally {
+      for(const gate of pending)gate.release.resolve();
+    }
     await page.goto(admin+'/#consumer/orders?order=SC-00000000');
     await page.getByText('This linked order is unavailable.').waitFor();assert.equal(await order.count(),0);
     assert.deepEqual(errors,[]);
