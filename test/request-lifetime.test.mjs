@@ -340,6 +340,60 @@ test('session database failures retry safe reads and return unavailable without 
  await Promise.all(jobs);
 });
 
+test('D1 capacity errors back off and keep both sign-in and write outcomes intact', async t => {
+ workerCrypto(t);
+ const logs = [];
+ t.mock.method(console, 'error', value => logs.push(value));
+ const worker = (await load('../src/index.ts')).default;
+ let fail;
+ const {env, sqlite} = sqliteBinding(t, sql => fail?.(sql));
+ const cookie = cookieOf(await setupAccount(env));
+ const jobs = [], ctx = {waitUntil(promise) { jobs.push(promise); }};
+ const send = (path, body) => worker.fetch(request(path, body, cookie), env, ctx);
+ const cpu = 'D1 DB exceeded its CPU time limit and was reset.';
+ let attempts = 0;
+ fail = sql => {
+   if (sql.startsWith('SELECT COUNT(*) AS n FROM docs')) {
+     attempts++;
+     throw new Error('D1_ERROR: internal', {cause: new Error(cpu)});
+   }
+ };
+ const read = await send('/api/admin/status');
+ assert.equal(read.status, 503);
+ assert.deepEqual(read.headers.getSetCookie(), []);
+ assert.equal(read.headers.get('retry-after'), '15');
+ assert.equal(read.headers.get('cache-control'), 'no-store');
+ const {code, ref} = await read.json();
+ assert.equal(code, 'database_busy');
+ assert.equal(attempts, 1, 'a wrapper marked internal must not replay an expensive query');
+ assert.ok(logs.some(entry => entry.event === 'd1_capacity' && entry.limit === 'cpu' && entry.ref === ref));
+
+ attempts = 0;
+ fail = sql => {
+   if (sql.includes('AS revoked FROM users')) { attempts++; throw new Error('D1_ERROR: ' + cpu); }
+ };
+ const session = await send('/api/auth/me');
+ assert.equal(session.status, 503);
+ assert.equal((await session.json()).code, 'session_unavailable');
+ assert.equal(session.headers.get('retry-after'), '15');
+ assert.deepEqual(session.headers.getSetCookie(), []);
+ assert.equal(attempts, 1);
+
+ attempts = 0;
+ fail = sql => {
+   if (sql.startsWith('INSERT INTO users')) { attempts++; throw new Error('D1_ERROR: D1 DB is overloaded. Too many requests queued.'); }
+ };
+ const write = await send('/api/admin/users', {name:'Example', username:'example', role:'staff', password:'example-password'});
+ assert.equal(write.status, 503);
+ assert.equal(write.headers.get('retry-after'), null);
+ assert.equal((await write.json()).code, 'database_busy');
+ assert.equal(attempts, 1);
+ fail = undefined;
+ assert.equal((await (await send('/api/auth/me')).json()).user.role, 'admin');
+ await Promise.all(jobs);
+ assert.ok(sqlite.prepare("SELECT 1 FROM errors WHERE page='GET /api/admin/status'").get());
+});
+
 test('the Worker retries a failed read without replaying a one-use callback or a committed write',async t=>{
  workerCrypto(t);
  t.mock.method(console,'error',()=>{});

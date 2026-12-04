@@ -26,7 +26,7 @@ import { WRITE_OPS, handleDb } from "./docs";
 import { ApiError, Env, errorResponse, json, readJson } from "./http";
 import { handleRota } from "./rota";
 import { ensureSchema } from "./schema";
-import { browserMessagingNoise, codeFor, deviceOf, FILE_SERVED, recordError, redactErrorText } from "./errors";
+import { browserMessagingNoise, codeFor, deviceOf, FILE_SERVED, recordError, redactErrorText, whereOf } from "./errors";
 import { audit } from "./audit";
 import { handleUnsubscribe } from "./email/unsubscribe";
 import { notifyLive, openLive } from "./live";
@@ -84,13 +84,20 @@ export default {
       else {
         const report = { source: "server" as const, app: "worker", page: `${req.method} ${url.pathname}`, message: String((e as Error)?.message || e),
           detail: String((e as Error)?.stack || ""), ua: req.headers.get("user-agent") || "" };
-        console.error(redactErrorText(report.detail || report.message));
-        ctx.waitUntil(recordError(env, report));
         const ref = codeFor(report);
+        const capacity = d1CapacityLimit(e);
+        // Workers Logs still records the route and reference if the database cannot save the Activity entry.
+        if (capacity) console.error({ event: "d1_capacity", limit: capacity, route: report.page, where: whereOf(report.detail.slice(0, 1000)), ref });
+        else console.error(redactErrorText(report.detail || report.message));
+        ctx.waitUntil(recordError(env, report));
         const msg = String((e as Error)?.message || e);
+        const retryHeaders = readOnly ? { "retry-after": "15" } : undefined;
         // D1 reports a full database as SQLITE_FULL; the page shows a specific message for quota_exceeded.
         if (e instanceof SessionUnavailableError) {
-          res = json({ code: "session_unavailable", ref, message: "Sign-in could not be checked. Try again shortly." }, 503);
+          res = json({ code: "session_unavailable", ref, message: "Sign-in could not be checked. Try again shortly." }, 503, retryHeaders);
+        } else if (capacity) {
+          const message = readOnly ? "The database is busy. Try again shortly." : "The result could not be confirmed. Refresh the page to check before trying again.";
+          res = json({ code: "database_busy", ref, message }, 503, retryHeaders);
         } else if (/SQLITE_FULL|database or disk is full/i.test(msg)) {
           res = json({ code: "quota_exceeded", message: "The database is full." }, 507);
         } else {
@@ -212,9 +219,21 @@ async function flagClock(env: Env, user: { name: string }, diffMs: number, ua: s
 /** The writes that move a change counter (diary saves, the rota, accounts and sites, stored files). */
 const LIVE_WRITES = /^\/api\/(db\/(set|update|delete)$|rota\/|admin\/(?!consumer(?:\/|$))|wholesale\/|staff-orders\/|assets)/;
 
-/** A database error that's worth one more try: the connection dropped or D1 was busy restarting. */
+/** D1 can wrap the storage message in a generic D1_ERROR or a session verification error. */
+function d1CapacityLimit(error: unknown): "cpu" | "memory" | "queue" | "storage_timeout" | undefined {
+  for (let depth = 0; error && depth < 4; depth++) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/\bD1 DB exceeded its CPU time limit and was reset\b/i.test(message)) return "cpu";
+    if (/\bD1 DB's isolate exceeded its memory limit and was reset\b/i.test(message)) return "memory";
+    if (/\b(?:D1 DB is overloaded|D1_ERROR: overloaded)\b/i.test(message)) return "queue";
+    if (/\bD1 DB storage operation exceeded timeout which caused object to be reset\b/i.test(message)) return "storage_timeout";
+    error = error instanceof Error ? error.cause : undefined;
+  }
+}
+
+/** A connection blip can recover immediately. Repeating work that exhausted D1 adds pressure. */
 function isTransient(e: unknown): boolean {
-  return /network connection lost|connection reset|storage caused object to be reset|object to be reset|D1_ERROR: (internal|overloaded)|timed? ?out|Durable Object reset|try again/i.test(String((e as Error)?.message || e));
+  return !d1CapacityLimit(e) && /network connection lost|connection reset|storage caused object to be reset|object to be reset|D1_ERROR: internal|timed? ?out|Durable Object reset|try again/i.test(String((e as Error)?.message || e));
 }
 
 function sideEffectingRead(path: string): boolean {
