@@ -34,7 +34,7 @@ before(async()=>{
     'CREATE TABLE quickbooks_connections(environment TEXT,realm_id TEXT,generation TEXT,status TEXT,country TEXT,currency TEXT,version INTEGER)',
     'CREATE TABLE qb_history_automation(id INTEGER,enabled INTEGER,realm TEXT,generation TEXT,from_day TEXT,next_at INTEGER,last_success INTEGER,lease_until INTEGER,failures INTEGER)',
     'CREATE TABLE qb_history_settings(id INTEGER,active_run TEXT)',
-    'CREATE TABLE qb_history_runs(id TEXT,realm TEXT,generation TEXT,from_day TEXT,state TEXT,created_at INTEGER,connection_version INTEGER,mapping_version INTEGER,link_version INTEGER)',
+    'CREATE TABLE qb_history_runs(id TEXT,realm TEXT,generation TEXT,from_day TEXT,to_day TEXT,state TEXT,created_at INTEGER,connection_version INTEGER,mapping_version INTEGER,link_version INTEGER)',
     'CREATE TABLE qb_history_directory(run_id TEXT,complete INTEGER)',
     'CREATE TABLE quickbooks_environment_mappings(environment TEXT,realm_id TEXT,version INTEGER)',
     'CREATE TABLE qb_history_link_versions(realm TEXT,generation TEXT,version INTEGER)',
@@ -55,7 +55,7 @@ async function reset(){
   for(const table of ['qb_history_feed_state','qb_history_feed_cursors','qb_history_feed_events','qb_history_runs'])
     await run('DELETE FROM '+table);
   await run("UPDATE qb_history_automation SET enabled=1,lease_until=0,failures=0,last_success=?,next_at=?",Date.now(),Date.now()+86400000);
-  await run("INSERT INTO qb_history_runs VALUES('active','100','gen','2025-01-01','published',?,2,0,0)",Date.now()-3600000);
+  await run("INSERT INTO qb_history_runs VALUES('active','100','gen','2025-01-01','2099-12-31','published',?,2,0,0)",Date.now()-3600000);
   fixture.reads.length=0;fixture.observed.length=0;
   fixture.read=async()=>({CDCResponse:[{QueryResponse:[{}]}],time:new Date().toISOString()});
   fixture.apply=async()=>{};
@@ -195,4 +195,21 @@ test('a burst of sales shares a verified full capture while a signed merge still
   await run("UPDATE qb_history_runs SET created_at=? WHERE id='active'",Date.now());
   await feed.settleHistoryCaptures(env,scope,Date.now());
   assert.equal((await first("SELECT COUNT(*) AS n FROM qb_history_feed_events WHERE state='done'")).n,41);
+});
+
+test('a shorter manual history period cannot establish a checkpoint for the current company',async()=>{
+  await reset();
+  await run("UPDATE qb_history_runs SET to_day='2025-02-01'");
+  await feed.runHistoryFeed(env,req);
+  assert.deepEqual(fixture.reads,[]);
+  assert.equal((await first('SELECT MAX(through_at) AS throughAt FROM qb_history_feed_cursors')).throughAt,0);
+  assert.ok((await feed.historyFeedStatus(env,'100','gen')).waitingForCapture);
+  await run("UPDATE qb_history_runs SET to_day='2099-12-31'");
+  await feed.runHistoryFeed(env,req);
+  assert.equal(fixture.reads.length,1);
+  await run("UPDATE quickbooks_connections SET generation='replacement'");
+  const retired=await feed.historyFeedStatus(env,'100','gen');
+  assert.deepEqual(retired.checkpoints,[]);
+  assert.equal(retired.lastProcessedAt,null);
+  await run("UPDATE quickbooks_connections SET generation='gen'");
 });

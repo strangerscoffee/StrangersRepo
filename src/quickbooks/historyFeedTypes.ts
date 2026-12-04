@@ -12,7 +12,7 @@ export interface HistoryFeedChange {
   eventAt: number;
   /** For a signed Customer merge, id survives and mergedId was deleted. */
   mergedId?: string;
-  source: 'webhook' | 'cdc';
+  source: 'webhook' | 'cdc' | 'recheck';
   key: string;
   lease: string;
 }

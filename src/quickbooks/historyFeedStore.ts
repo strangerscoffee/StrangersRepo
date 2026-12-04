@@ -1,4 +1,5 @@
 import type { Env } from '../http';
+import { ukDay } from '../insightsMath';
 import { HISTORY_SCOPE_VALID } from './historyRouting';
 import { HISTORY_FEED_ENTITIES, type FeedNotice, type HistoryFeedEntity } from './historyFeedTypes';
 
@@ -32,24 +33,29 @@ export function feedInserts(env:Env, scope:FeedScope, notices:FeedNotice[], sour
 
 export async function settleHistoryCaptures(env:Env,scope:FeedScope,now:number) {
   const args = [scope.realm,scope.generation] as const;
-  const verified = `SELECT r.created_at FROM qb_history_settings s JOIN qb_history_runs r ON r.id=s.active_run
+  const inventory = `FROM qb_history_settings s JOIN qb_history_runs r ON r.id=s.active_run
     JOIN qb_history_directory dir ON dir.run_id=r.id AND dir.complete=1
     JOIN qb_history_automation a ON a.id=1 AND a.enabled=1 AND a.from_day=r.from_day AND a.realm=r.realm AND a.generation=r.generation
     WHERE s.id=1 AND r.state='published' AND r.realm=?1 AND r.generation=?2 AND ${HISTORY_SCOPE_VALID}`;
-  const snapshot=await env.DB.prepare(verified).bind(...args).first<{created_at:number}>();
-  const baseline = snapshot?.created_at ?? 0;
+  const snapshot=await env.DB.prepare(`SELECT r.created_at,r.to_day ${inventory}`).bind(...args).first<{created_at:number;to_day:string}>();
+  const validCutoff=!!snapshot && Number.isSafeInteger(snapshot.created_at) && snapshot.created_at>0 && snapshot.created_at<=now;
+  const cutoffDay=validCutoff ? ukDay(snapshot.created_at) : '';
+  // An existing shorter manual preview can be adopted by automation. It covers only
+  // its chosen dates and cannot close a later gap or certify absent transactions.
+  const baseline=validCutoff && snapshot.to_day>=cutoffDay ? snapshot.created_at : 0;
+  const verified=`SELECT r.created_at ${inventory} AND r.to_day>=?5`;
   const statements = [
     env.DB.prepare(`INSERT INTO qb_history_feed_cursors(realm,generation,entity,through_at,capture_after)
       SELECT ?1,?2,j.value,?3,CASE WHEN ?3=0 THEN 1 ELSE 0 END FROM json_each(?4) j WHERE ${ACTIVE_FEED} AND (?3=0 OR ?3=(${verified}))
-      ON CONFLICT(realm,generation,entity) DO NOTHING`).bind(...args,baseline,JSON.stringify(HISTORY_FEED_ENTITIES)),
+      ON CONFLICT(realm,generation,entity) DO NOTHING`).bind(...args,baseline,JSON.stringify(HISTORY_FEED_ENTITIES),cutoffDay),
   ];
   if (baseline) {
     statements.push(
       env.DB.prepare(`UPDATE qb_history_feed_events SET state='done',processed_at=?3,lease_owner='',lease_until=0
         WHERE realm=?1 AND generation=?2 AND event_key IN (SELECT event_key FROM qb_history_feed_events
-          WHERE realm=?1 AND generation=?2 AND state='capture' AND capture_after<=?4 ORDER BY capture_after LIMIT 300) AND ?4=(${verified})`).bind(...args,now,baseline),
+          WHERE realm=?1 AND generation=?2 AND state='capture' AND capture_after<=?4 ORDER BY capture_after LIMIT 300) AND ?4=(${verified})`).bind(...args,now,baseline,cutoffDay),
       env.DB.prepare(`UPDATE qb_history_feed_cursors SET through_at=MAX(through_at,?3),capture_after=0,retry_at=0,attempts=0
-        WHERE realm=?1 AND generation=?2 AND capture_after BETWEEN 1 AND ?3 AND lease_until<=?4 AND ?3=(${verified})`).bind(...args,baseline,now),
+        WHERE realm=?1 AND generation=?2 AND capture_after BETWEEN 1 AND ?3 AND lease_until<=?4 AND ?3=(${verified})`).bind(...args,baseline,now,cutoffDay),
     );
   }
   await env.DB.batch(statements);

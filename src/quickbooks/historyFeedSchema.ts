@@ -7,7 +7,7 @@ export const HISTORY_FEED_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS qb_history_feed_events (
     realm TEXT NOT NULL, generation TEXT NOT NULL, event_key TEXT NOT NULL, entity TEXT NOT NULL, entity_id TEXT NOT NULL,
     operation TEXT NOT NULL, event_at INTEGER NOT NULL, merged_id TEXT NOT NULL DEFAULT '',
-    source TEXT NOT NULL CHECK(source IN ('webhook','cdc')), state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','capture','done')),
+    source TEXT NOT NULL CHECK(source IN ('webhook','cdc','recheck')), state TEXT NOT NULL DEFAULT 'queued' CHECK(state IN ('queued','capture','done')),
     created_at INTEGER NOT NULL, processed_at INTEGER NOT NULL DEFAULT 0, capture_after INTEGER NOT NULL DEFAULT 0,
     attempts INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0, lease_owner TEXT NOT NULL DEFAULT '',
     lease_until INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(realm,generation,event_key)
