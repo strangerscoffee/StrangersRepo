@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { test } from 'node:test';
 import { build } from 'esbuild';
 import { compareReceivables, compareSales, parseHistoryReport } from '../src/quickbooks/historyReportControl.ts';
+import { HISTORY_FEED_SCHEMA } from '../src/quickbooks/historyFeedSchema.ts';
 import { HISTORY_REPORT_SCHEMA } from '../src/quickbooks/historyReportSchema.ts';
 
 const period={from:'2024-11-01',to:'2024-11-30'};
@@ -154,7 +155,7 @@ async function compiled(entry,plugins=[]) {
 }
 const fakeProvider={name:'report-reader',setup(build) {
   build.onResolve({filter:/^\.\/(jobs|connection)$/},args=>{
-    if(args.importer.endsWith('/historyReports.ts'))return {path:args.path,namespace:'test-provider'};
+    if(args.importer.endsWith('/historyReports.ts') || args.importer.endsWith('/historyReadBackoff.ts'))return {path:args.path,namespace:'test-provider'};
   });
   build.onLoad({filter:/.*/,namespace:'test-provider'},args=>({contents:args.path==='./jobs'?
     'export const machineRequest=()=>new Request("https://internal.example");':
@@ -199,7 +200,7 @@ async function setup(t) {
     return summary(name,[['1',totals[field]]]);
   }};
   await migrations.ensureSchema(env);
-  for(const sql of HISTORY_REPORT_SCHEMA)db.exec(sql);
+  for(const sql of [...HISTORY_REPORT_SCHEMA,...HISTORY_FEED_SCHEMA])db.exec(sql);
   db.exec(`UPDATE quickbooks_connections SET status='connected',realm_id='realm',generation='connected',country='GB',currency='GBP',version=7
     WHERE environment='production';
     UPDATE qb_history_automation SET enabled=1,realm='realm',generation='connected',version=3,from_day='2024-01-01';
@@ -285,10 +286,13 @@ test('temporary Intuit limits retain the saved figures and respect Retry-After; 
   assert.equal(blocked.retryAt,after);
   assert.equal(blocked.checkedAt,completed.checkedAt);
   assert.deepEqual(blocked.sales,completed.sales);
+  assert.equal(db.prepare("SELECT retry_at FROM qb_history_feed_state WHERE realm='realm' AND generation='connected'").get().retry_at,after);
   const reads=calls.length;
+  due();
   await engine.runHistoryReports(env);
   assert.equal(calls.length,reads);
   assert.equal(await engine.historyReportsVerifiedForRun(env,'run-1'),false);
+  db.exec("UPDATE qb_history_feed_state SET retry_at=0 WHERE realm='realm' AND generation='connected'");
   env.intercept=name=>{
     if(name==='CustomerBalance')db.exec("UPDATE quickbooks_connections SET version=8 WHERE environment='production'");
   };

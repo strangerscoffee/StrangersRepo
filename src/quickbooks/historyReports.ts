@@ -3,6 +3,7 @@ import { ukDay } from '../insightsMath';
 import { monthOf, latestHistoryReportMonth } from './historyReportPeriod';
 import { connection, ProviderError, resourceReader } from './connection';
 import { digest } from './crypto';
+import { historyReadsPaused, rememberHistoryReadBackoff } from './historyReadBackoff';
 import { HISTORY_FROZEN_CUSTOMER_REF, HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID } from './historyRouting';
 import { machineRequest } from './jobs';
 import { compareSales, compareReceivables, incomplete, numericId, parseHistoryReport, reportDocumentKeys,
@@ -156,7 +157,7 @@ export async function runHistoryReports(env:Env,req=machineRequest(env),enqueue?
   const month=period.from.slice(0,7), keys=scopeArgs(run,month);
   const already=await env.DB.prepare(`SELECT 1 FROM qb_history_report_months WHERE realm=?1 AND generation=?2 AND month=?3
     AND (lease_until>?7 OR (${matchesVersion} AND next_at>?7))`).bind(...keys,now).first();
-  if(already)return;
+  if(already || await historyReadsPaused(env,run.realm,run.generation))return;
   const lease=crypto.randomUUID();
   const claim=await env.DB.prepare(`INSERT INTO qb_history_report_months(${columns},lease,lease_until)
     SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE EXISTS(SELECT 1 ${scope} AND r.id=?9 AND r.revision=?10 AND a.version=?11)
@@ -206,9 +207,11 @@ export async function runHistoryReports(env:Env,req=machineRequest(env),enqueue?
     const retryAt=Math.max(Date.now()+elapsed,error instanceof ProviderError?error.retryAt:0);
     const message=claim.checked_at?'QuickBooks could not complete the month-end check. The last completed comparison is retained.':
       'QuickBooks could not complete the first month-end check. Strangers will try again automatically.';
-    await env.DB.prepare(`UPDATE qb_history_report_months SET lease='',lease_until=0,failures=failures+1,last_error=?8,next_at=?9
-      WHERE ${owns}`)
-      .bind(...fence,message,retryAt).run();
+    await Promise.all([
+      rememberHistoryReadBackoff(env,run.realm,run.generation,error),
+      env.DB.prepare(`UPDATE qb_history_report_months SET lease='',lease_until=0,failures=failures+1,last_error=?8,next_at=?9
+        WHERE ${owns}`).bind(...fence,message,retryAt).run(),
+    ]);
   }
 }
 
