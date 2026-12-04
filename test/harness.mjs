@@ -1,14 +1,16 @@
 // Starts `wrangler dev` on a fresh local D1/R2 (in a temp dir) for the tests.
-import { spawn, execFileSync } from "node:child_process";
+import { spawn, execFile, execFileSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 import { createServer } from "node:net";
 
 export const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
 export const SETUP_CODE = "test-setup-code-0123456789abcdef0123456789abcdef";
 const WRANGLER = join(ROOT, "node_modules", ".bin", "wrangler");
+const execFileAsync = promisify(execFile);
 
 function freePort() {
   return new Promise((resolve) => {
@@ -70,15 +72,20 @@ export async function startServer({ writeLimit, preSql, scheduled, vars = {}, ho
       rmSync(state, { recursive: true, force: true });
       throw error;
     }
+    const sqlArgs = command => ["d1", "execute", "kitchen-diary", "--local", "--persist-to", state, "--json", "--command", command];
+    const sqlOptions = () => ({ cwd: ROOT, env: { ...process.env, CI: "1" } });
     return {
       base,
       log: () => log,
       /** Runs SQL on this server's local database and returns the rows (for checking schema and query plans). */
       sql(command) {
-        const out = execFileSync(WRANGLER, ["d1", "execute", "kitchen-diary", "--local", "--persist-to", state, "--json", "--command", command], {
-          cwd: ROOT, stdio: "pipe", env: { ...process.env, CI: "1" },
-        }).toString();
+        const out = execFileSync(WRANGLER, sqlArgs(command), { ...sqlOptions(), stdio: "pipe" }).toString();
         return JSON.parse(out)[0].results;
+      },
+      /** Longer seed operations can keep the HTTP client’s socket timers and close events running. */
+      async sqlAsync(command) {
+        const { stdout } = await execFileAsync(WRANGLER, sqlArgs(command), sqlOptions());
+        return JSON.parse(stdout)[0].results;
       },
       async stop() {
         proc.kill("SIGINT");

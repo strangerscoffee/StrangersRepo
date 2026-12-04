@@ -11,15 +11,20 @@ export async function seedOverview(srv, cookie, { history = 0 } = {}) {
   }
   const orders=[['A','New',1000,false,false],['B','Preparing',2000,false,false],['C','Ready',1000,false,false],['D','New',900000,true,false],['E','Preparing',800000,false,true]];
   for(let i=0;i<history;i++)orders.push([(i+16).toString(16).padStart(32,'0').toUpperCase(),'Dispatched',1000,false,false]);
-  const statements=[];
-  for(const [key,status,grams,preview,deleted]of orders){const id='WS-'+key.padStart(32,key);const order={status,grams,preview,...(deleted?{deletedAt:now}:{}),...('ACDE'.includes(key)?{dispatchDate:today}:{}),business:'Overview test customer',customerId:'overview-customer',createdAt:now-864e5,createdName:'Overview Admin',delivery:'Collect',packs:grams/1000,pence:1000,totalPence:1000,lines:[]};statements.push(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)VALUES('order',${quoted(id)},${quoted(JSON.stringify(order))},1,${now})`);}
+  const orderRows = orders.map(([key,status,grams,preview,deleted]) => {
+    const id = 'WS-' + key.padStart(32,key);
+    const order = {status,grams,preview,...(deleted?{deletedAt:now}:{}),...('ACDE'.includes(key)?{dispatchDate:today}:{}),business:'Overview test customer',customerId:'overview-customer',createdAt:now-864e5,createdName:'Overview Admin',delivery:'Collect',packs:grams/1000,pence:1000,totalPence:1000,lines:[]};
+    return `('order',${quoted(id)},${quoted(JSON.stringify(order))},1,${now})`;
+  });
+  const statements = [`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES ${orderRows.join(',')}`];
   const customer={business:'Overview test customer',contact:'Test contact',email:'overview@example.invalid',status:'Active',phone:'',address:'',postcode:'',note:''};
   statements.push(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)VALUES('customer','overview-customer',${quoted(JSON.stringify(customer))},1,${now})`);
   statements.push(`INSERT INTO wholesale_accounts(id,customer_id,username,password_hash,password_salt,approval_status,created_at,updated_at)VALUES('overview-account','overview-customer','overview.customer','unused-test-hash','unused-test-salt','pending',${now},${now})`);
   statements.push(`INSERT INTO rota_weeks(week,published_at)VALUES(${quoted(week)},${now}) ON CONFLICT(week)DO UPDATE SET published_at=excluded.published_at`);
   statements.push(`INSERT INTO rota_shifts(id,site,day,start,end,updated_at,updated_by)VALUES('overview-open','cafe',${quoted(today)},'00:00','23:59',${now},'test-admin')`);
   statements.push("INSERT INTO rota_sites(site,opens_at,closes_at)VALUES('cafe','00:00','23:59'),('asg','00:00','00:00') ON CONFLICT(site)DO UPDATE SET opens_at=excluded.opens_at,closes_at=excluded.closes_at");
-  const owner=srv.sql("SELECT id FROM users WHERE role='admin' LIMIT 1")[0].id;
+  const [ownerRow] = await srv.sqlAsync("SELECT id FROM users WHERE role='admin' LIMIT 1");
+  const owner = ownerRow.id;
   for(const [id,kind,status,from]of [['overview-annual','annual','requested',next],['overview-legacy','legacy','requested',next],['overview-approved','annual','approved',next],['overview-sick','sick','approved',next]])statements.push(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,status,created_at,kind)VALUES(${quoted(id)},${quoted(owner)},${quoted(from)},${quoted(from)},${quoted(status)},${now},${quoted(kind)})`);
   const totals = {netPence:124000, vatPence:0, grossPence:124000};
   const invoice = {
@@ -34,6 +39,6 @@ export async function seedOverview(srv, cookie, { history = 0 } = {}) {
     vatBreakdown:[{rateId:'zero', label:'Zero rate', basisPoints:0, ...totals}],
   };
   statements.push(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)VALUES('OV-1','overview-invoiced','overview-customer','overview-invoice',${quoted(JSON.stringify(invoice))},${now},'test-admin')`);
-  srv.sql(statements.join(';'));
+  await srv.sqlAsync(statements.join(';'));
   return {today,week,next,owner};
 }
