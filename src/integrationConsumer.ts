@@ -20,6 +20,11 @@ export async function deliverIntegrationBatch(batch: MessageBatch<IntegrationSig
           await deliverSlackPosts(env, signal.key);
           break;
         case "strangers-quickbooks": {
+          if (Object.hasOwn(signal,'history')) {
+            const { runQueuedHistoryStage } = await import('./quickbooks/historyReliability');
+            await runQueuedHistoryStage(env,signal.history);
+            break;
+          }
           const req = machineRequest(env);
           if (signal.key?.startsWith("auto:")) await processAutoInvoice(env, signal.key.slice(5), req);
           else if (signal.exportId !== undefined) await processExport(req, env, signal.exportId);

@@ -49,7 +49,7 @@ async function processNotice(env:Env, req:Request, scope:FeedScope) {
   return true;
 }
 
-async function drain(env:Env,req:Request,scope:FeedScope) {
+async function drain(env:Env,req:Request,scope:FeedScope,limit:number) {
   const now=Date.now(), lease=crypto.randomUUID();
   const locked=await env.DB.prepare(`INSERT INTO qb_history_feed_state(realm,generation,lease_owner,lease_until)
     SELECT ?1,?2,?3,?4 WHERE ${ACTIVE_FEED} ON CONFLICT(realm,generation) DO UPDATE SET
@@ -69,7 +69,7 @@ async function drain(env:Env,req:Request,scope:FeedScope) {
         ORDER BY created_at,event_key LIMIT 200)
       AND EXISTS(SELECT 1 FROM qb_history_feed_events WHERE ${bulk} LIMIT 1 OFFSET 31) AND ${ACTIVE_FEED}`)
       .bind(scope.realm,scope.generation,now,now-EVENT_RETENTION).run();
-    for(let n=0;n<2;n++) if(!await processNotice(env,req,scope)) break;
+    for(let n=0;n<limit;n++) if(!await processNotice(env,req,scope)) break;
     await scheduleHistoryCapture(env,scope,Date.now());
   } finally {
     await env.DB.prepare(`UPDATE qb_history_feed_state SET lease_owner='',lease_until=0
@@ -80,7 +80,7 @@ async function drain(env:Env,req:Request,scope:FeedScope) {
 /** Called in waitUntil after a signed webhook's durable insert (and on cron for missed wakes). */
 export async function drainHistoryEvents(env:Env,req=machineRequest(env)) {
   const scope=await activeHistoryFeed(env);
-  if(scope) await drain(env,req,scope);
+  if(scope) await drain(env,req,scope,2);
 }
 
 interface Cursor { entity:HistoryFeedEntity; through_at:number; attempts:number }
@@ -128,7 +128,7 @@ export async function runHistoryFeed(env:Env,req=machineRequest(env)) {
   const scope=await activeHistoryFeed(env);
   if (!scope) return;
   await settleHistoryCaptures(env,scope,Date.now());
-  await drain(env,req,scope);
+  await drain(env,req,scope,1);
   await pollOneEntity(env,req,scope,Date.now());
   await scheduleHistoryCapture(env,scope,Date.now());
 }
