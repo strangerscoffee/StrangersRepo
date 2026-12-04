@@ -494,6 +494,11 @@ test('automatic history adopts the saved review, checks existing sales and compl
   assert.ok(retry.automation.nextAt>Date.now()+55*60_000,'honour the provider retry time');
   f.provider.state.fail={path:'/query',status:503,retryAfter:'7200'};
   f.server.sql('UPDATE qb_history_automation SET next_at=0');
+  const beforeSharedPause=f.provider.state.calls.length;
+  await cron();
+  assert.deepEqual(providerQueries(f.provider,beforeSharedPause),[],'a due full capture still respects the company-wide Retry-After');
+  // Advance both independent persisted clocks to simulate the end of the first provider wait.
+  f.server.sql('UPDATE qb_history_feed_state SET retry_at=0');
   await cron();
   for(let i=0;i<40 && retry.automation.nextAt<Date.now()+115*60_000;i++) {
     await delay(50);
@@ -505,6 +510,7 @@ test('automatic history adopts the saved review, checks existing sales and compl
   await cron();
   assert.ok(!providerQueries(f.provider,beforeEarlyTick).some(sql=>sql.includes('MetaData.CreateTime <=')));
   f.provider.state.fail=null;
+  f.server.sql('UPDATE qb_history_feed_state SET retry_at=0');
   f.server.sql('UPDATE qb_history_automation SET next_at=0');
   const updated = await finish(original);
   assert.deepEqual([updated.insights,updated.customers],[true,false]);

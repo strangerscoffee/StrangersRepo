@@ -3,6 +3,7 @@ import { connection, ProviderError, resourceReader } from './connection';
 import { machineRequest } from './jobs';
 import { applyHistoryChange } from './historyDelta';
 import { readHistoryCdc } from './historyFeedCdc';
+import { rememberHistoryReadBackoff } from './historyReadBackoff';
 import { ACTIVE_FEED, DAY, EVENT_RETENTION, MINUTE, activeHistoryFeed, feedInserts, scheduleHistoryCapture, settleHistoryCaptures, type FeedScope } from './historyFeedStore';
 import type { HistoryFeedChange, HistoryFeedEntity, HistoryOperation } from './historyFeedTypes';
 export { historyFeedStatus } from './historyFeedStore';
@@ -12,11 +13,6 @@ const cooldown = (error:unknown, attempts:number, now:number) => Math.max(
   error instanceof ProviderError && (error.providerStatus === 429 || error.providerStatus >= 500) ? error.retryAt : 0,
   now + Math.min(4*60*MINUTE, 5*MINUTE*2**Math.min(attempts-1,6)),
 );
-async function observeBackoff(env:Env, scope:FeedScope,error:unknown,next:number) {
-  if (!(error instanceof ProviderError) || (error.providerStatus !== 429 && error.providerStatus < 500)) return;
-  await env.DB.prepare(`UPDATE qb_history_feed_state SET retry_at=MAX(retry_at,?3) WHERE realm=?1 AND generation=?2 AND ${ACTIVE_FEED}`)
-    .bind(scope.realm,scope.generation,next).run();
-}
 
 interface Pending {
   event_key:string; entity:HistoryFeedEntity; entity_id:string; event_at:number; merged_id:string;
@@ -46,7 +42,7 @@ async function processNotice(env:Env, req:Request, scope:FeedScope) {
       .bind(...args,now,waiting?'capture':'done',waiting?now+delay:0,waiting?0:now,Number(replay)).run();
   } catch(error) {
     const now=Date.now(), retry=cooldown(error,row.attempts,now);
-    await observeBackoff(env,scope,error,retry);
+    await rememberHistoryReadBackoff(env,scope.realm,scope.generation,error);
     await env.DB.prepare(`UPDATE qb_history_feed_events SET retry_at=?6,lease_owner='',lease_until=0 WHERE ${owned}`).bind(...args,now,retry).run();
     return !(error instanceof ProviderError && (error.providerStatus===429 || error.providerStatus>=500));
   }
@@ -119,7 +115,7 @@ async function pollOneEntity(env:Env,req:Request,scope:FeedScope,now:number) {
         lease_owner='',lease_until=0 WHERE ${guard}`).bind(...key,finished,page.through,finished+DAY)]);
   } catch(error) {
     const finished=Date.now(), retry=cooldown(error,cursor.attempts+1,finished);
-    await observeBackoff(env,scope,error,retry);
+    await rememberHistoryReadBackoff(env,scope.realm,scope.generation,error);
     // A large response may exceed the shared read client's byte limit before it can be
     // classified as saturated. Repeated incomplete reads recover via the paged inventory.
     const capture=error instanceof ApiError && error.code==='quickbooks_read_too_large' || cursor.attempts>=2 && (error instanceof ProviderError ? error.providerStatus>=500 : error instanceof ApiError && error.code==='quickbooks_history_cdc_incomplete');

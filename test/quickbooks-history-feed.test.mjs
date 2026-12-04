@@ -11,10 +11,12 @@ before(async()=>{
   // Use real D1 SQL and transactions. The two doubles stand in for an authorised provider
   // read and the downstream comparison. Neither is allowed to write to QuickBooks.
   const compiled=await build({stdin:{contents:`export * from './src/quickbooks/historyFeed';export * from './src/quickbooks/historyFeedStore';
-    export * from './src/quickbooks/historyFeedCdc';export {notifications} from './src/quickbooks/webhooks';`,resolveDir:process.cwd()},
+    export * from './src/quickbooks/historyFeedCdc';export * from './src/quickbooks/historyReadBackoff';
+    export {ProviderError} from 'test-history-provider';export {notifications} from './src/quickbooks/webhooks';`,resolveDir:process.cwd()},
     bundle:true,write:false,platform:'node',format:'esm',plugins:[{name:'read-only-provider',setup(b){
       b.onResolve({filter:/^\.\/historyDelta$/},()=>({path:'delta',namespace:'mock-qb'}));
-      b.onResolve({filter:/^\.\/connection$/},args=>/historyFeed\.ts$/.test(args.importer)?{path:'connection',namespace:'mock-qb'}:undefined);
+      b.onResolve({filter:/^test-history-provider$/},()=>({path:'connection',namespace:'mock-qb'}));
+      b.onResolve({filter:/^\.\/connection$/},args=>/history(?:Feed|ReadBackoff)\.ts$/.test(args.importer)?{path:'connection',namespace:'mock-qb'}:undefined);
       b.onLoad({filter:/.*/,namespace:'mock-qb'},args=>({contents:args.path==='delta'?
         'export async function applyHistoryChange(req,env,event){return env.mock.apply(event)}':
         `export class ProviderError extends Error {constructor(status,retry){super();this.providerStatus=status;this.retryAt=retry;}}
@@ -187,6 +189,24 @@ test('a provider cooldown blocks immediate wakes and future CDC data while retai
   await feed.runHistoryFeed(env,req);
   assert.equal(fixture.reads.length,1);assert.equal(fixture.observed.length,0);
   status=await feed.historyFeedStatus(env,'100','gen');assert.equal(status.pending,1);
+});
+
+test('a company shares only actual provider read delays and concurrent signals never shorten them',async()=>{
+  await reset();
+  const short=Date.now()+60000,long=short+300000;
+  const remember=(status,until,realm='100',gen='gen')=>feed.rememberHistoryReadBackoff(env,realm,gen,new feed.ProviderError(status,until));
+  await Promise.all([remember(403,long),remember(503,0),remember(429,short,'101'),remember(429,long,'100','obsolete')]);
+  assert.equal(await feed.historyReadsPaused(env,'100','gen'),false);
+  assert.equal((await first('SELECT COUNT(*) AS n FROM qb_history_feed_state')).n,0);
+  await Promise.all([remember(503,long),remember(429,short)]);
+  assert.equal(await feed.historyReadsPaused(env,'100','gen'),true);
+  assert.equal(await feed.historyReadsPaused(env,'101','gen'),false);
+  assert.equal(await feed.historyReadsPaused(env,'100','obsolete'),false);
+  assert.equal((await first('SELECT retry_at FROM qb_history_feed_state')).retry_at,long);
+  await run('UPDATE qb_history_automation SET enabled=0');
+  await remember(429,long+900000);assert.equal((await first('SELECT retry_at FROM qb_history_feed_state')).retry_at,long);
+  await run('UPDATE qb_history_feed_state SET retry_at=?',Date.now()-1);
+  assert.equal(await feed.historyReadsPaused(env,'100','gen'),false);
 });
 
 test('a burst of sales shares a verified full capture while a signed merge still gets its own comparison',async()=>{
