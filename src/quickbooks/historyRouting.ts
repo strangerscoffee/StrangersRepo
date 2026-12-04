@@ -63,23 +63,35 @@ const smartIdentities = `smart_capture AS (
   SELECT remote_id,'name',value,eligible FROM remote_names WHERE ${specific('value')}
   UNION ALL SELECT remote_id,'email',email,eligible AND child=0 FROM directory WHERE email<>''
   UNION ALL SELECT remote_id,'pin',remote_id,eligible FROM directory
-), pairs AS MATERIALIZED (
-  SELECT q.id AS remote_id,l.id AS local_id,MAX(l.usable AND q.usable AND l.kind='name') AS by_name,
-    MAX(l.usable AND q.usable AND l.kind='email') AS by_email,
-    MAX(l.usable AND q.usable AND l.kind='pin') AS by_pin
-  FROM local_keys l JOIN remote_keys q ON q.kind=l.kind AND q.value=l.value GROUP BY q.id,l.id
-), candidates AS (
-  SELECT p.*,COUNT(*) OVER(PARTITION BY remote_id) AS locals,COUNT(*) OVER(PARTITION BY local_id) AS remotes FROM pairs p
+), local_values AS MATERIALIZED (
+  SELECT kind,value,MIN(id) AS first_id,MAX(id) AS last_id,MAX(usable) AS usable
+  FROM local_keys GROUP BY kind,value
+), remote_values AS MATERIALIZED (
+  SELECT kind,value,MIN(id) AS first_id,MAX(id) AS last_id FROM remote_keys GROUP BY kind,value
+), candidates AS MATERIALIZED (
+  -- If the smallest and largest connected IDs agree, there is exactly one owner.
+  -- Shared names and inboxes retain all their ambiguity without constructing every pair.
+  SELECT q.id AS remote_id,MIN(l.first_id) AS local_id,MAX(l.last_id) AS last_local,
+    MAX(l.usable AND q.usable AND q.kind='name') AS by_name,
+    MAX(l.usable AND q.usable AND q.kind='email') AS by_email,
+    MAX(l.usable AND q.usable AND q.kind='pin') AS by_pin
+  FROM remote_keys q JOIN local_values l ON l.kind=q.kind AND l.value=q.value GROUP BY q.id
+), local_candidates AS MATERIALIZED (
+  SELECT l.id AS local_id,MIN(q.first_id) AS first_remote,MAX(q.last_id) AS last_remote
+  FROM local_keys l JOIN remote_values q ON q.kind=l.kind AND q.value=l.value GROUP BY l.id
 ), smart_proofs AS (
   SELECT p.remote_id,p.local_id,CASE WHEN by_name AND by_email THEN 'name-email' WHEN by_name THEN 'name' WHEN by_email THEN 'email' ELSE 'remembered' END AS method
-  FROM candidates p CROSS JOIN smart_capture r WHERE p.locals=1 AND p.remotes=1 AND (by_name OR by_email OR by_pin)
+  FROM candidates p JOIN local_candidates other ON other.local_id=p.local_id CROSS JOIN smart_capture r
+  WHERE p.local_id=p.last_local AND other.first_remote=other.last_remote AND (by_name OR by_email OR by_pin)
     AND (by_pin OR by_email OR NOT EXISTS(SELECT 1 FROM qb_history_identities d WHERE d.run_id=r.id
       AND d.remote_id=p.remote_id AND d.child=0 AND d.email<>'')
       OR NOT EXISTS(SELECT 1 FROM local_keys l WHERE l.id=p.local_id AND l.kind='email' AND l.usable=1))
     AND NOT EXISTS(SELECT 1 FROM qb_history_auto_owners h WHERE h.realm=r.realm AND h.generation=r.generation
-      AND ((h.remote_id=p.remote_id AND h.local_id<>p.local_id) OR (h.local_id=p.local_id AND h.remote_id<>p.remote_id)))
-    AND NOT EXISTS(SELECT 1 FROM recorded h WHERE
-      (h.local_id=p.local_id AND h.remote_id<>p.remote_id) OR (h.remote_id=p.remote_id AND h.local_id<>p.local_id))
+      AND h.remote_id=p.remote_id AND h.local_id<>p.local_id)
+    AND NOT EXISTS(SELECT 1 FROM qb_history_auto_owners h WHERE h.realm=r.realm AND h.generation=r.generation
+      AND h.local_id=p.local_id AND h.remote_id<>p.remote_id)
+    AND NOT EXISTS(SELECT 1 FROM recorded h WHERE h.local_id=p.local_id AND h.remote_id<>p.remote_id)
+    AND NOT EXISTS(SELECT 1 FROM recorded h WHERE h.remote_id=p.remote_id AND h.local_id<>p.local_id)
 )`;
 
 // ?1 is a single run ID. Consumers can append a SELECT, or insert selected
@@ -100,7 +112,7 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS MATERIALIZED (
   FROM run_scope r JOIN quickbooks_exports e ON e.environment='production' AND e.realm_id=r.realm
     AND e.state='linked' AND e.remote_id<>''
   JOIN wholesale_invoices site ON site.seq=e.invoice_id
-), recorded AS (
+), recorded AS MATERIALIZED (
   SELECT local_id,remote_id,0 AS confirmed FROM outbound
   UNION ALL
   SELECT h.local_id,h.remote_id,1 FROM explicit_history h WHERE ${remoteRef("h.remote_id")}
@@ -125,11 +137,18 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS MATERIALIZED (
     MIN(NULLIF(x.remote_customer_id,'')) AS expected_customer,COUNT(DISTINCT NULLIF(x.remote_customer_id,'')) AS customer_refs
   FROM run_scope r JOIN wholesale_invoiced_elsewhere x ON x.environment='production' AND x.realm_id=r.realm
   GROUP BY x.remote_id
+), possible_site_owners AS (
+  -- Explicit links and unique local candidates cover all possible confirmed owners.
+  -- This only narrows the invoice index build; decisions still require live ownership.
+  SELECT DISTINCT p.local_id FROM (
+    SELECT local_id,remote_id FROM explicit_history
+    UNION ALL SELECT local_id,remote_id FROM candidates WHERE local_id=last_local
+  ) p WHERE EXISTS (SELECT 1 FROM qb_history_docs doc WHERE doc.run_id=?1 AND doc.customer_ref=p.remote_id)
 ), site_amount_dates AS MATERIALIZED (
   -- Typed lookup keys let SQLite index the overlap probe once per review.
   SELECT site.customer_id, ${siteGross} AS gross_raw, CAST(${siteGross} AS NUMERIC) AS gross,
     CAST(json_extract(${safeJson("site.data")},dates.path) AS TEXT) AS day
-  FROM (SELECT DISTINCT confirmed_owner FROM ownership WHERE confirmed_owner IS NOT NULL) h JOIN wholesale_invoices site ON site.customer_id=h.confirmed_owner
+  FROM possible_site_owners h JOIN wholesale_invoices site ON site.customer_id=h.local_id
   CROSS JOIN (SELECT '$.invoiceDate' AS path UNION ALL SELECT '$.supplyDate') dates
 ), report_groups AS MATERIALIZED (
   SELECT h.date,h.doc,${nameKey('h.customer')} AS customer,

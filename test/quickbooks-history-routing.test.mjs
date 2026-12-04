@@ -247,6 +247,26 @@ test('automatic customer matching uses whole names, trusted inboxes and the full
   assert.equal(results()['206'].local_id,null, 'changing the address back does not restore admin verification');
 });
 
+test('shared billing inboxes produce at most one candidate row per remote customer and never assign an ambiguous sale', t => {
+  const {db,stage}=setup(t);
+  const {local,remote}=smartDirectory(db);
+  for(let i=1;i<=200;i++){
+    const name='Independent branch '+i;
+    local('branch-'+i,name,'shared@billing.example');
+    remote(4000+i,name,'shared@billing.example');
+    stage(6000+i,4000+i);
+  }
+  local('independent','Independent buyer','single@billing.example');
+  remote(4500,'Independent buyer','single@billing.example');
+  stage(6500,4500);
+  const keys=db.prepare(HISTORY_ROUTING_CTE+' SELECT COUNT(*) AS entries,COUNT(DISTINCT remote_id) AS customers FROM candidates').get('run');
+  assert.deepEqual({...keys},{entries:201,customers:201});
+  const groups=db.prepare(HISTORY_ROUTING_CTE+' SELECT disposition,COUNT(*) AS n,SUM(net) AS net FROM routed GROUP BY disposition ORDER BY disposition').all('run');
+  assert.deepEqual(groups.map(row=>({...row})),[
+    {disposition:'conflict',n:200,net:200000},{disposition:'matched',n:1,net:1000},
+  ]);
+});
+
 test('a remembered customer ID survives a rename and cannot move transactions to a different buyer', t => {
   const { db,stage } = setup(t);
   const { local,remote,results } = smartDirectory(db);
@@ -278,6 +298,12 @@ test('the same uploaded report is identified once and repeated provider referenc
   for(const id of [503,504])assert.equal(found[id].disposition,'conflict');
   db.prepare("INSERT INTO wholesale_invoices VALUES(7,'FILE-100','yard',?)").run(JSON.stringify({invoiceDate:day,totals:{netPence:1000,grossPence:1200}}));
   assert.equal(results()[501].disposition,'duplicate','a matching site invoice is already the canonical ledger entry');
+  stage(505,401,{number:'NEW-REFERENCE',date:'2026-08-08'});
+  const amount=JSON.stringify({supplyDate:'2026-08-08',totals:{grossPence:'1200.00'}});
+  db.prepare("INSERT INTO wholesale_invoices VALUES(8,'LEGACY','yard',?)").run(amount);
+  assert.equal(results()[505].disposition,'conflict','automatic ownership still checks a legacy invoice amount and supply date');
+  db.prepare("UPDATE wholesale_invoices SET data=json_set(data,'$.totals.grossPence','1200p') WHERE seq=8").run();
+  assert.equal(results()[505].disposition,'matched','a nonnumeric amount cannot establish an overlap');
 });
 
 test('1,500 reviewed documents reconcile and paginate with indexed customer lookups', async t => {
