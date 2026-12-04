@@ -40,10 +40,14 @@ async function periodCheck(env:Env,req:Request,run:Capture){
     const query=`SELECT * FROM ${kind} WHERE CustomerRef = '${task.customerRef}' AND TxnDate >= '${task.from}' AND TxnDate <= '${task.to}' ORDERBY MetaData.CreateTime STARTPOSITION ${task.cursor} MAXRESULTS ${size}`;
     const reply=await reader.read('/query?minorversion=75&query='+encodeURIComponent(query));
     const page=reply?.QueryResponse,rows=page?.[kind]??[];
-    if(reply?.Fault||!page||typeof page!=='object'||Array.isArray(page)||page.Fault||page.sparse===true||
+    const envelope=page&&typeof page==='object'&&!Array.isArray(page)&&[false,'false',undefined].includes(page.sparse)
+      &&Object.keys(page).every(key=>key===kind||['sparse','startPosition','maxResults','totalCount','time','domain'].includes(key));
+    if(reply?.Fault||!envelope||!Array.isArray(rows)||rows.length>size||
       (page.startPosition!==undefined&&Number(page.startPosition)!==task.cursor&&!(Number(page.startPosition)===0&&!rows.length))||
-      !Array.isArray(rows)||rows.length>size||rows.some(row=>!numeric(row?.Id)||row.CustomerRef?.value!==task.customerRef||
-      !validDay(row.TxnDate)||row.TxnDate<task.from||row.TxnDate>task.to))throw new Error('Incomplete scoped QuickBooks query');
+      (page.maxResults!==undefined&&(!Number.isSafeInteger(Number(page.maxResults))||Number(page.maxResults)<rows.length))||
+      new Set(rows.map(row=>row?.Id)).size!==rows.length||rows.some(row=>!numeric(row?.Id)||![false,'false',undefined].includes(row.sparse)||
+        row.CustomerRef?.value!==task.customerRef||!validDay(row.TxnDate)||row.TxnDate<task.from||row.TxnDate>task.to))
+      throw new Error('Incomplete scoped QuickBooks query');
     await reader.check();
     const guard:Guard={sql:`${deltaScope} AND EXISTS(SELECT 1 FROM qb_history_delta_periods
       WHERE realm=?1 AND generation=?2 AND lease=?3 AND customer_ref=?4 AND next_at>MAX(?5,CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)))

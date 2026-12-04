@@ -4,6 +4,7 @@ import { connection, resourceReader, ProviderError } from './connection';
 import { HISTORY_TYPES, historyHomeCurrency, normalizeHistoryDocument, type HistoryKind } from './historyProvider';
 import { historyIdentity } from './historyDirectory';
 import { paymentInvoiceIds } from './paymentLinks';
+import {isVoided} from './preview';
 import { latestHistoryReportMonth } from './historyReportPeriod';
 import {rememberHistoryReadBackoff} from './historyReadBackoff';
 import type { HistoryFeedChange } from './historyFeedTypes';
@@ -63,7 +64,7 @@ export async function observeSource(read:Read,run:Capture,entity:MirrorEntity,id
   const doc=normalizeHistoryDocument(entity,row,await historyHomeCurrency(read,entity,[row]));
   const proof=await documentProjection(doc,'');
   const outside=row.TxnDate<run.from_day||row.TxnDate>ukDay(now);
-  return {...provenance,proof,projection:outside?absentProjection(id):proof,unavailable:outside,voided:!!doc.voided,confirmedMissing:false};
+  return {...provenance,proof,projection:outside?absentProjection(id):proof,unavailable:outside,voided:isVoided(row),confirmedMissing:false};
 }
 // Keep the provider's version separately from capture, event and local read times. After a
 // convergence, delayed notifications can still see an older replica. Equal modification times
@@ -210,7 +211,11 @@ export async function applyHistoryChange(req:Request,env:Env,change:HistoryFeedC
   const modified=Date.parse(row?.MetaData?.LastUpdatedTime);
   const behind=change.source!=='recheck'&&row&&change.operation!=='merge'&&
     (!Number.isFinite(modified)||modified+(change.source==='cdc'?2000:60_000)<change.eventAt);
-  if(change.entity==='Payment'&&behind)return 'full-capture';
+  // CDC carries Intuit's actual object update time. An older point response is an
+  // eventually consistent replica: retain the original hint for a later independent read.
+  // A webhook's delivery time can legitimately postdate a change.
+  if(change.source==='cdc'&&behind&&Number.isFinite(modified))return 'retry-after-capture';
+  if(change.entity==='Payment'&&behind)return 'retry-after-capture';
   if(change.entity==='Payment')return payment(env,run,change,row,guard);
   const changed=await saveObservation(env,run,change.entity,item!,guard,started);
   if(change.entity==='Customer'&&change.operation==='merge'){
@@ -266,7 +271,7 @@ export async function verifyMerge(env:Env,req:Request,run:Capture){
           if(home){
             const {rememberVerifiedCustomerMerge}=await import('./historyAliases');
             const proof={eventId:merge.event_key,sourceId:merge.source_id,survivorId:merge.survivor_id,
-              survivorName:historyIdentity(row).display,sourceChild:false,survivorChild:false,reportMonth:month,
+              survivorName:historyIdentity(row).display,sourceChild:false,survivorChild:false,reportMonth:month,lease,
               runId:run.id,runRevision:run.revision,mappingVersion:run.mapping_version,linkVersion:run.link_version,automationVersion:run.automation_version};
             const linked=await rememberVerifiedCustomerMerge(env,{realm_id:run.realm,generation:run.generation,version:run.connection_version},proof);
             if(linked)state='confirmed';

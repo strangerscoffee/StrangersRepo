@@ -161,3 +161,32 @@ test('a point read between the comparison select and batch keeps its newer priva
     {provider_ref:'2',customer_ref:'2',pending:1});
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_holds').get().n,1);
 });
+
+test('invalid void totals and confirmed tombstones suppress a stale sale across later publications',async t=>{
+  const {env,sqlite,publish}=fixture(t);
+  const now=Date.now(),before=now-3*dayMs;
+  const read=async()=>{throw new Error('explicit currency requires no extra reads');};
+  publish('before',before);await comparison.reconcileHistoryDelta(env);
+  const run=await comparison.activeDeltaCapture(env);
+  sqlite.exec(`INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,source,created_at,lease_owner,lease_until)
+    VALUES('123','g','event','Invoice','99','update',1,'webhook',1,'lease',9999999999999)`);
+  const notice={key:'event',lease:'lease'};
+  const guard=observations.feedGuard(run,notice);
+  const doc={Id:'99',TxnDate:'2025-01-01',CustomerRef:{value:'1'},DocNumber:'R-1',CurrencyRef:{value:'GBP'},
+    TotalAmt:12,Balance:12,TxnStatus:'Voided',TxnTaxDetail:{TotalTax:2},MetaData:{LastUpdatedTime:new Date(before+1000).toISOString()},SyncToken:'4'};
+  const suspect=await observations.observeSource(read,run,'Invoice','99',doc,before+2000);
+  assert.equal(suspect.voided,true);
+  await observations.saveObservation(env,run,'Invoice',suspect,guard,before+2000);
+  assert.equal(sqlite.prepare('SELECT provider_void FROM qb_history_delta_mirror').get().provider_void,1);
+  const missing=await observations.observeSource(read,run,'Invoice','99',null,before+3000);
+  await observations.saveObservation(env,run,'Invoice',missing,guard,before+3000);
+  publish('removed',before+dayMs,[]);await comparison.reconcileHistoryDelta(env);
+  assert.deepEqual({...sqlite.prepare('SELECT provider_present,provider_at,pending FROM qb_history_delta_mirror').get()},
+    {provider_present:0,provider_at:before+3000,pending:0});
+  publish('stale-inventory',before+2*dayMs);await comparison.reconcileHistoryDelta(env);
+  assert.equal(sqlite.prepare('SELECT provider_present FROM qb_history_delta_mirror').get().provider_present,0);
+  const current=await comparison.activeDeltaCapture(env),currentGuard=observations.feedGuard(current,notice);
+  const late=await observations.observeSource(read,current,'Invoice','99',doc,now);
+  await observations.saveObservation(env,current,'Invoice',late,currentGuard,now);
+  assert.equal(sqlite.prepare('SELECT provider_present FROM qb_history_delta_mirror').get().provider_present,0);
+});
