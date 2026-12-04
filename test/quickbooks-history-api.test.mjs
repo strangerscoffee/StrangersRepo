@@ -491,6 +491,18 @@ test('automatic history adopts the saved review, checks existing sales and compl
   assert.equal(retry.insights,true);
   assert.match(retry.automation.error,/limited/);
   assert.ok(retry.automation.nextAt>Date.now()+55*60_000,'honour the provider retry time');
+  f.provider.state.fail={path:'/query',status:503,retryAfter:'7200'};
+  f.server.sql('UPDATE qb_history_automation SET next_at=0');
+  await cron();
+  for(let i=0;i<40 && retry.automation.nextAt<Date.now()+115*60_000;i++) {
+    await delay(50);
+    retry=await f.history();
+  }
+  assert.equal(retry.active.id,original);
+  assert.ok(retry.automation.nextAt>Date.now()+115*60_000,'respect an outage Retry-After beyond the local backoff');
+  const beforeEarlyTick=f.provider.state.calls.length;
+  await cron();
+  assert.ok(!providerQueries(f.provider,beforeEarlyTick).some(sql=>sql.includes('MetaData.CreateTime <=')));
   f.provider.state.fail=null;
   f.server.sql('UPDATE qb_history_automation SET next_at=0');
   const updated = await finish(original);
