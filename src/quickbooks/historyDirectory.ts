@@ -33,11 +33,16 @@ export function historyIdentity(customer: any) {
   if (!customer || !field(customer.DisplayName) || typeof customer.Id !== 'string' || !/^\d{1,32}$/.test(customer.Id) ||
       (customer.sparse != null && customer.sparse !== false && customer.sparse !== 'false')) throw incomplete();
   const qualified = field(customer.FullyQualifiedName);
-  const child = !!(customer.ParentRef?.value || customer.Job === true || qualified.includes(':'));
+  const hasParent=customer.ParentRef!=null;
+  const parentValid=!hasParent||(typeof customer.ParentRef==='object'&&!Array.isArray(customer.ParentRef)&&
+    typeof customer.ParentRef.value==='string'&&/^\d{1,32}$/.test(customer.ParentRef.value)&&customer.ParentRef.value!==customer.Id);
+  const jobValid=customer.Job===undefined||typeof customer.Job==='boolean';
+  const child=hasParent||customer.Job===true||!jobValid||qualified.includes(':');
+  const qualifiedBranch=qualified.includes(':')&&qualified.split(':').every((part:string)=>part.trim());
   return { id: customer.Id, display: field(customer.DisplayName), company: field(customer.CompanyName), qualified,
     email: cleanEmail(customer.PrimaryEmailAddr?.Address) || '', child: Number(child),
-    eligible: Number(customer.Active === true && (!customer.CurrencyRef || customer.CurrencyRef.value === 'GBP') &&
-      (!child || qualified.includes(':'))) };
+    eligible: Number(parentValid&&jobValid&&customer.Active === true && (!customer.CurrencyRef || customer.CurrencyRef.value === 'GBP') &&
+      (!child || qualifiedBranch)) };
 }
 
 export async function readDirectoryPage(env: Env, id: string, directory: Directory, reader: { read: Read; check(): Promise<void> }) {

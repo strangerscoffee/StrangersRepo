@@ -12,13 +12,17 @@ const load = async entry => {
 };
 const comparison=await load('src/quickbooks/historyDeltaCompare.ts');
 const observations=await load('src/quickbooks/historyDeltaObservations.ts');
+const feed=await load('src/quickbooks/historyFeedStore.ts');
+const scheduler=await load('src/quickbooks/historyDelta.ts');
+const directory=await load('src/quickbooks/historyDirectory.ts');
 const dayMs=86400000;
 const forms=['Customer','Invoice','Payment','CreditMemo','SalesReceipt','RefundReceipt'];
 function fixture(t) {
   const sqlite=new DatabaseSync(':memory:');
   t.after(()=>sqlite.close());
+  const dbCost={queries:0};
   const statement=(sql,args=[])=>{
-    const call=method=>sqlite.prepare(sql)[method](...args);
+    const call=method=>{dbCost.queries++;return sqlite.prepare(sql)[method](...args);};
     return {bind:(...args)=>statement(sql,args),all:async()=>({results:call('all')}),first:async()=>call('get')??null,
       async run(){return /^\s*SELECT|\bRETURNING\b/i.test(sql)?{results:call('all')}:{meta:call('run')};}};
   };
@@ -49,7 +53,7 @@ function fixture(t) {
       .run(entity,at,at);
   }
   const status=()=>comparison.historyDeltaStatus(env,'123','g');
-  return {sqlite,env,publish,status};
+  return {sqlite,env,publish,status,dbCost};
 }
 test('shadow compares every typed ID, amount, balance and owner; it requires one continuously covered UK calendar month',async t=>{
   const {env,sqlite,publish,status}=fixture(t);
@@ -129,11 +133,12 @@ test('a lagging complete capture cannot overwrite verified customer reassignment
 });
 
 test('large captures resume at their stable cursor, including a change on the last page',async t=>{
-  const {env,sqlite,publish,status}=fixture(t);
+  const {env,sqlite,publish,status,dbCost}=fixture(t);
   const docs=Array.from({length:1603},(_,i)=>['Invoice',String(10000+i),'1',1000,1200,1200,'wholesale-1']);
   const now=Date.now();
   publish('large',now-2*dayMs,docs);
-  await comparison.reconcileHistoryDelta(env);
+  dbCost.queries=0;await scheduler.runHistoryComparison(env,40);
+  assert.ok(dbCost.queries<=34,'a scheduled stage leaves budget for the rest of a free Worker invocation');
   assert.notEqual(sqlite.prepare('SELECT complete_run FROM qb_history_delta_state').get().complete_run,'large');
   for(let i=0;i<4;i++)await comparison.reconcileHistoryDelta(env);
   assert.equal((await status()).checked,1603);
@@ -189,4 +194,52 @@ test('invalid void totals and confirmed tombstones suppress a stale sale across 
   const late=await observations.observeSource(read,current,'Invoice','99',doc,now);
   await observations.saveObservation(env,current,'Invoice',late,currentGuard,now);
   assert.equal(sqlite.prepare('SELECT provider_present FROM qb_history_delta_mirror').get().provider_present,0);
+});
+
+test('a signed merge is quarantined at intake and deduplicated across notification IDs, startup, and connection changes',async t=>{
+  const {env,publish,sqlite,status}=fixture(t);
+  const now=Date.now(),old=now-2*dayMs,occurred=old+dayMs;
+  const sales=[['SalesReceipt','30','5',1000,1200,null,'acorn'],['Invoice','30','6',200,240,240,'juniper']];
+  publish('original',old,sales);
+  sqlite.prepare("INSERT INTO qb_history_identities VALUES('original',?,'Business','','','',0,1)").run('5');
+  const scope={realm:'123',generation:'g'};
+  const notice={key:'signed-merge',entity:'Customer',entityId:'6',operation:'merge',mergedId:'5',at:occurred};
+  const plain={...notice,operation:'update',mergedId:undefined};
+  assert.equal(feed.feedInserts(env,scope,[plain],'webhook',now).length,1,'ordinary events have only the inbox write');
+  assert.equal(feed.feedInserts(env,scope,[notice],'cdc',now).length,1,'CDC can never introduce a merge pair');
+  const intake=()=>env.DB.batch(feed.feedInserts(env,scope,[notice],'webhook',now));
+  await intake();
+  assert.deepEqual({...sqlite.prepare('SELECT event_key,source_id,survivor_id,source_run,source_child,state,event_at FROM qb_history_delta_merges').get()},
+    {event_key:'signed-merge',source_id:'5',survivor_id:'6',source_run:'original',source_child:0,state:'observed',event_at:occurred});
+  assert.deepEqual({...sqlite.prepare('SELECT entity,remote_id FROM qb_history_delta_merge_docs').get()},{entity:'SalesReceipt',remote_id:'30'});
+  assert.equal(sqlite.prepare("SELECT first_seen FROM qb_history_delta_associations WHERE entity='Invoice' AND customer_ref='6'").get().first_seen,old+1000);
+  await comparison.reconcileHistoryDelta(env);
+  assert.equal((await status()).mergeCases,1);assert.equal((await status()).mergeDocuments,1);
+  await env.DB.batch(feed.feedInserts(env,scope,[{...notice,key:'duplicate-id'}],'webhook',now+1));
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_merges').get().n,1);
+  assert.equal(sqlite.prepare('SELECT source_run FROM qb_history_delta_merges').get().source_run,'original');
+  const moved=[['SalesReceipt','30','6',1000,1200,null,'juniper'],sales[1],['Invoice','42','6',100,120,120,'juniper']];
+  publish('after',now,moved);await comparison.reconcileHistoryDelta(env);
+  const provenance=sqlite.prepare("SELECT first_seen FROM qb_history_delta_associations WHERE entity='Invoice' AND remote_id=? AND customer_ref='6'");
+  assert.ok(provenance.get('30').first_seen<occurred,'existing typed survivor sale has distinct, pre-merge evidence');
+  assert.ok(provenance.get('42').first_seen>occurred,'newly surfaced old sale does not qualify for automatic grandfathering');
+  await env.DB.batch(feed.feedInserts(env,scope,[{...notice,entityId:'9'}],'webhook',now+1));
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_merges').get().n,1,'a repeated signed delivery ID cannot change the logical pair');
+  sqlite.exec('UPDATE qb_history_automation SET enabled=0');
+  await env.DB.batch(feed.feedInserts(env,scope,[{...notice,key:'off',entityId:'7'}],'webhook',now+2));
+  sqlite.exec("UPDATE qb_history_automation SET enabled=1; UPDATE quickbooks_connections SET generation='new'");
+  await env.DB.batch(feed.feedInserts(env,scope,[{...notice,key:'reconnected',entityId:'8'}],'webhook',now+3));
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_merges').get().n,1);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM qb_history_feed_events WHERE source='webhook'").get().n,2);
+});
+
+test('malformed or ambiguous QuickBooks branch metadata cannot establish a root customer identity',()=>{
+  const base={Id:'5',DisplayName:'Customer',Active:true,CurrencyRef:{value:'GBP'}};
+  assert.equal(directory.historyIdentity(base).eligible,1);
+  for(const shape of [{Job:'true'},{Job:'no'},{ParentRef:{}},{ParentRef:{value:'5'}},{Job:true},{FullyQualifiedName:'Parent:'}]){
+    const result=directory.historyIdentity({...base,...shape});
+    assert.equal(result.eligible,0);assert.equal(result.child,1);
+  }
+  const branch=directory.historyIdentity({...base,ParentRef:{value:'7'},FullyQualifiedName:'Parent:Norwich'});
+  assert.equal(branch.eligible,1);assert.equal(branch.child,1);
 });

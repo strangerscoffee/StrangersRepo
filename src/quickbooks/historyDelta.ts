@@ -83,10 +83,19 @@ async function periodCheck(env:Env,req:Request,run:Capture){
     ]);
   }
 }
-export async function runHistoryDelta(env:Env,req=machineRequest(env)){
-  await reconcileHistoryDelta(env);
+/** Scheduled invocations share a conservative budget with queue receipt and acknowledgement. */
+export function runHistoryComparison(env:Env,maxPages=4){
+  const limit=Number.isSafeInteger(maxPages)?Math.max(1,Math.min(4,maxPages)):4;
+  return reconcileHistoryDelta(env,undefined,limit,34);
+}
+export async function runHistoryFollowup(env:Env,kind:'merge'|'period',req=machineRequest(env)){
   const run=await activeDeltaCapture(env);
   if(!run||await historyReadsPaused(env,run.realm,run.generation))return;
-  try{await verifyMerge(env,req,run);}
-  finally{if(!await historyReadsPaused(env,run.realm,run.generation))await periodCheck(env,req,run);}
+  if(kind==='merge')await verifyMerge(env,req,run);
+  else await periodCheck(env,req,run);
+}
+export async function runHistoryDelta(env:Env,req=machineRequest(env)){
+  await reconcileHistoryDelta(env);
+  try{await runHistoryFollowup(env,'merge',req);}
+  finally{await runHistoryFollowup(env,'period',req);}
 }

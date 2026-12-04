@@ -6,6 +6,7 @@ import { historyIdentity } from './historyDirectory';
 import { paymentInvoiceIds } from './paymentLinks';
 import {isVoided} from './preview';
 import { latestHistoryReportMonth } from './historyReportPeriod';
+import {historyMergeIntake} from './historyDeltaMergeIntake';
 import {rememberHistoryReadBackoff} from './historyReadBackoff';
 import type { HistoryFeedChange } from './historyFeedTypes';
 import { absentProjection, activeDeltaCapture, deltaScope, documentProjection, identityProjection, storedPage, verifiedHistoryDeltaRun, observationScope, scopeProof,
@@ -130,6 +131,18 @@ export async function saveObservation(env:Env,run:Capture,entity:MirrorEntity,it
     upsert,
     env.DB.prepare(`UPDATE qb_history_delta_state SET revision=revision+1 WHERE realm=?1 AND generation=?2 AND changes()=1`).bind(run.realm,run.generation),
   ];
+  if(entity!=='Customer'&&!conflict&&item.proof.ref){
+    records.push(
+      env.DB.prepare(`INSERT INTO qb_history_delta_associations(realm,generation,entity,remote_id,customer_ref,first_seen)
+        SELECT ?1,?2,?3,?4,?5,?6 WHERE EXISTS(SELECT 1 FROM qb_history_delta_mirror WHERE realm=?1 AND generation=?2 AND entity=?3
+          AND remote_id=?4 AND provider_token=?7) ON CONFLICT(realm,generation,entity,remote_id,customer_ref)
+        DO UPDATE SET first_seen=excluded.first_seen WHERE first_seen>excluded.first_seen`).bind(run.realm,run.generation,entity,p.id,item.proof.ref,started,claimed),
+      env.DB.prepare(`INSERT OR IGNORE INTO qb_history_delta_merge_docs(realm,generation,event_key,entity,remote_id)
+        SELECT ?1,?2,m.event_key,?3,?4 FROM qb_history_delta_merges m WHERE m.realm=?1 AND m.generation=?2 AND m.source_id=?5
+          AND m.state<>'confirmed' AND EXISTS(SELECT 1 FROM qb_history_delta_mirror WHERE realm=?1 AND generation=?2 AND entity=?3
+          AND remote_id=?4 AND provider_token=?6)`).bind(run.realm,run.generation,entity,p.id,item.proof.ref,claimed)
+    );
+  }
   if(hold&&!conflict)records.push(holdStatement(env,guard,entity,p.id,started,claimed));
   const [result]=await env.DB.batch(records);
   if(!result.meta.changes)throw stale();
@@ -172,27 +185,20 @@ async function mergeHomeCustomer(read:Read,row:any){
   const p=reply?.Preferences?.CurrencyPrefs;
   return !reply?.Fault&&p?.MultiCurrencyEnabled===false&&p?.HomeCurrency?.value==='GBP';
 }
-async function recordMerge(env:Env,run:Capture,change:HistoryFeedChange,row:any,guard:Guard,started:number) {
-  const old=change.mergedId;
-  if(!numeric(old)||old===change.id||!row)return;
-  const survivor=historyIdentity(row);
-  // Both the signed pair and a current survivor must be present. Branches require independent ownership.
-  if(change.source!=='webhook'||!survivor.eligible||survivor.child)return;
-  await env.DB.batch([
-    env.DB.prepare(`INSERT OR IGNORE INTO qb_history_delta_merges(realm,generation,event_key,source_id,survivor_id,source_child,seen_at,source_run)
-      SELECT ?1,?2,?3,?7,?8,i.child,?9,(?6->>0) FROM qb_history_identities i WHERE i.run_id=(?6->>0) AND i.remote_id=?7 AND ${guard.sql}`)
-      .bind(...guard.args,old,change.id,started),
-    env.DB.prepare(`INSERT OR IGNORE INTO qb_history_delta_merge_docs(realm,generation,event_key,entity,remote_id)
-      SELECT ?1,?2,?3,d.kind,d.remote_id FROM qb_history_docs d JOIN qb_history_delta_merges m ON m.realm=?1 AND m.generation=?2
-        AND m.event_key=?3 AND m.source_run=d.run_id AND m.state='pending'
-      WHERE d.run_id=(?6->>0) AND d.customer_ref=?7 AND ${guard.sql}`).bind(...guard.args,old),
-    holdStatement(env,guard,'Customer',old,started),holdStatement(env,guard,'Customer',change.id,started),
-  ]);
+async function validateMergeReceipt(env:Env,change:HistoryFeedChange,guard:Guard,home:boolean){
+  await env.DB.prepare(`UPDATE qb_history_delta_merges SET state=?9 WHERE realm=?1 AND generation=?2 AND source_id=?7 AND survivor_id=?8
+    AND state='observed' AND ${guard.sql}`).bind(...guard.args,change.mergedId!,change.id,home?'pending':'unproven').run();
 }
 export async function applyHistoryChange(req:Request,env:Env,change:HistoryFeedChange):Promise<void|'full-capture'|'retry-after-capture'> {
   if(!numeric(change.id)||!['Customer','Payment',...HISTORY_TYPES].includes(change.entity))throw invalidReply();
   const run=await activeDeltaCapture(env);
   const signedMerge=change.entity==='Customer'&&change.operation==='merge'&&change.source==='webhook'&&numeric(change.mergedId)&&change.mergedId!==change.id;
+  if(signedMerge){
+    // Safe to replay after a deployment or an earlier capture: dedup by the signed source/survivor pair.
+    const evidence=historyMergeIntake(env,change,[{entity:'Customer',entityId:change.id,operation:'merge',key:change.key,at:change.eventAt,
+      mergedId:change.mergedId}],Date.now(),change.lease);
+    await env.DB.batch(evidence);
+  }
   if(!run||run.realm!==change.realm||run.generation!==change.generation)
     return signedMerge||change.entity==='Payment'?'retry-after-capture':'full-capture';
   const reader=await deltaReader(req,env,run),started=Date.now();
@@ -222,10 +228,9 @@ export async function applyHistoryChange(req:Request,env:Env,change:HistoryFeedC
     if(oldRow!==undefined&&change.mergedId){
       const absorbed=await observeSource(reader.read,run,'Customer',change.mergedId,oldRow,started);
       await saveObservation(env,run,'Customer',absorbed,guard,started);
-      if(row&&await mergeHomeCustomer(reader.read,row)){
-        await reader.check();
-        await recordMerge(env,run,change,row,guard,started);
-      }
+      const eligible=row&&await mergeHomeCustomer(reader.read,row);
+      await reader.check();
+      await validateMergeReceipt(env,change,guard,!!eligible);
     }
     return 'full-capture';
   }

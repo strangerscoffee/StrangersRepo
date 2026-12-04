@@ -37,13 +37,22 @@ export const HISTORY_DELTA_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS qb_history_delta_payments (
     realm TEXT NOT NULL,generation TEXT NOT NULL,payment_id TEXT NOT NULL,invoice_id TEXT NOT NULL,
     PRIMARY KEY(realm,generation,payment_id,invoice_id)) WITHOUT ROWID`,
+  `CREATE TABLE IF NOT EXISTS qb_history_delta_associations (
+    realm TEXT NOT NULL,generation TEXT NOT NULL,entity TEXT NOT NULL,remote_id TEXT NOT NULL,customer_ref TEXT NOT NULL,first_seen INTEGER NOT NULL,
+    PRIMARY KEY(realm,generation,entity,remote_id,customer_ref)) WITHOUT ROWID`,
+  'CREATE INDEX IF NOT EXISTS qb_history_delta_association_customer ON qb_history_delta_associations(realm,generation,customer_ref,entity,remote_id)',
   `CREATE TABLE IF NOT EXISTS qb_history_delta_merges (
     realm TEXT NOT NULL,generation TEXT NOT NULL,event_key TEXT NOT NULL,source_id TEXT NOT NULL,survivor_id TEXT NOT NULL,
     source_child INTEGER NOT NULL,seen_at INTEGER NOT NULL,source_run TEXT NOT NULL,state TEXT NOT NULL DEFAULT 'pending',
+    event_at INTEGER NOT NULL DEFAULT 0,event_day TEXT NOT NULL DEFAULT '',
     last_run TEXT NOT NULL DEFAULT '',next_at INTEGER NOT NULL DEFAULT 0,attempts INTEGER NOT NULL DEFAULT 0,lease TEXT NOT NULL DEFAULT '',
     PRIMARY KEY(realm,generation,event_key)) WITHOUT ROWID`,
+  'CREATE UNIQUE INDEX IF NOT EXISTS qb_history_delta_merge_pair ON qb_history_delta_merges(realm,generation,source_id,survivor_id)',
+  "CREATE INDEX IF NOT EXISTS qb_history_delta_open_source ON qb_history_delta_merges(realm,generation,source_id,event_key) WHERE state<>'confirmed'",
+  "CREATE INDEX IF NOT EXISTS qb_history_delta_open_survivor ON qb_history_delta_merges(realm,generation,survivor_id,event_day,event_at) WHERE state<>'confirmed'",
   `CREATE TABLE IF NOT EXISTS qb_history_delta_merge_docs (
     realm TEXT NOT NULL,generation TEXT NOT NULL,event_key TEXT NOT NULL,entity TEXT NOT NULL,remote_id TEXT NOT NULL,
     PRIMARY KEY(realm,generation,event_key,entity,remote_id),
     FOREIGN KEY(realm,generation,event_key) REFERENCES qb_history_delta_merges(realm,generation,event_key) ON DELETE CASCADE) WITHOUT ROWID`,
+  'CREATE INDEX IF NOT EXISTS qb_history_delta_merged_document ON qb_history_delta_merge_docs(realm,generation,entity,remote_id,event_key)',
 ];
