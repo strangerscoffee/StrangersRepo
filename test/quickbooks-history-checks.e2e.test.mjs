@@ -18,7 +18,7 @@ async function records(context) {
   const company = { ...scope,company:"Strangers Demo Coffee Ltd",connected:true,version:5,active:null,draft:null,automation:{version:2,enabled:false} };
   const sales = {status:"difference",providerPence:30000,comparedPence:27500,excludedPence:2500,differencePence:0,absoluteDifferencePence:2000,
     differenceCustomers:2,unknownDocuments:0,explanation:"The individual customer amounts differ by £10 in each direction."};
-  const receivables = {status:"incomplete",providerPence:null,comparedPence:null,excludedPence:null,differencePence:null,
+  const receivables = {status:"incomplete",providerPence:52500,comparedPence:null,excludedPence:null,differencePence:null,
     explanation:"A dated local balance is unavailable for this period.",providerControl:{status:"balanced",comparedPence:52500,
     differencePence:0,absoluteDifferencePence:0,differenceCustomers:0}};
   const status = { ...scope,connected:true,automationEnabled:true,aliases:{total:0},
@@ -109,6 +109,7 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
       await balances.getByText("Incomplete",{exact:true}).waitFor();
       await balances.getByText("QuickBooks balance check",{exact:true}).click();
       assert.match(await balances.innerText(),/Customer Balance and A\/R Ageing agree/);
+      assert.equal(await balances.getByText("£525.00",{exact:true}).count(),2,"both QuickBooks reports show their own closing balance");
       const catcher = view.getByText("Daily catch-up checks",{exact:true});
       await catcher.click();
       await view.getByText("Waiting for a complete history check",{exact:true}).waitFor();
@@ -119,10 +120,10 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
       await sales.getByText("Balanced",{exact:true}).waitFor();
       assert.equal(await view.getByLabel("Reporting month").inputValue(),"2026-09");
       issues.set("/reliability",503);
-      await view.getByLabel("Reporting month").selectOption("2026-10");
+      await view.getByLabel("Reporting month").selectOption({label:"Latest check"});
       await view.getByRole("alert").getByText(/temporarily unavailable/).waitFor();
       assert.equal(await view.getByLabel("Reporting month").inputValue(),"2026-09","the visible month stays paired with its amounts on failure");
-      await view.getByLabel("Reporting month").selectOption("2026-10");
+      await view.getByLabel("Reporting month").selectOption({label:"Latest check"});
       await sales.getByText("Difference",{exact:true}).waitFor();
       if (process.env.QB_SETTINGS_SCREENSHOTS) {
         await view.locator("details[open]").evaluateAll(items=>items.forEach(item=>item.open=false));

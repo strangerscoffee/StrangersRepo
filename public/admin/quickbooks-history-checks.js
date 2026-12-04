@@ -130,7 +130,7 @@ window.WholesaleQuickBooksHistoryChecks = function ({api, html, raw, svg, show, 
         ${report && progress[report.state] ? pill(progress[report.state],report.state === "retrying" ? "warn" : "") : ""}</div>
       ${showMonths ? field("Reporting month", html`<select class="wi-picker" id="qbHistoryReportMonth">
         ${!months.includes(saved) ? html`<option value="${saved}" selected>${saved ? "Current comparison" : "Latest check"}</option>` :
-          requestedMonth && months.length === 1 ? html`<option value="">Latest check</option>` : ""}
+          requestedMonth ? html`<option value="">Latest check</option>` : ""}
         ${months.map(month => html`<option value="${month}" ${saved === month ? raw("selected") : ""}>${new Intl.DateTimeFormat("en-GB",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(month + "-01T12:00:00Z"))}</option>`)}</select>`) : ""}
       ${dates ? html`<p class="qb-history-period">${periodText(dates)}</p>` : ""}
       ${report?.checkedAt ? html`<p class="hint">Compared ${dateText(report.checkedAt)} · GBP</p>` : ""}
