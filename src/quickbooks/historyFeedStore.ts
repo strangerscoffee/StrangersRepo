@@ -5,6 +5,7 @@ import { HISTORY_FEED_ENTITIES, type FeedNotice, type HistoryFeedEntity } from '
 
 export const MINUTE = 60_000;
 export const DAY = 24 * 60 * MINUTE;
+export const EVENT_RETENTION = 90 * DAY;
 export interface FeedScope { realm:string; generation:string }
 // Recheck this condition at commit time as well as before any remote read.
 export const ACTIVE_FEED = `EXISTS(SELECT 1 FROM qb_history_automation a JOIN quickbooks_connections c
@@ -36,7 +37,7 @@ export async function settleHistoryCaptures(env:Env,scope:FeedScope,now:number) 
   const inventory = `FROM qb_history_settings s JOIN qb_history_runs r ON r.id=s.active_run
     JOIN qb_history_directory dir ON dir.run_id=r.id AND dir.complete=1
     JOIN qb_history_automation a ON a.id=1 AND a.enabled=1 AND a.from_day=r.from_day AND a.realm=r.realm AND a.generation=r.generation
-    WHERE s.id=1 AND r.state='published' AND r.realm=?1 AND r.generation=?2 AND ${HISTORY_SCOPE_VALID}`;
+    WHERE s.id=1 AND r.state='published' AND r.stage=4 AND r.realm=?1 AND r.generation=?2 AND ${HISTORY_SCOPE_VALID}`;
   const snapshot=await env.DB.prepare(`SELECT r.created_at,r.to_day ${inventory}`).bind(...args).first<{created_at:number;to_day:string}>();
   const validCutoff=!!snapshot && Number.isSafeInteger(snapshot.created_at) && snapshot.created_at>0 && snapshot.created_at<=now;
   const cutoffDay=validCutoff ? ukDay(snapshot.created_at) : '';
@@ -51,7 +52,9 @@ export async function settleHistoryCaptures(env:Env,scope:FeedScope,now:number) 
   ];
   if (baseline) {
     statements.push(
-      env.DB.prepare(`UPDATE qb_history_feed_events SET state='done',processed_at=?3,lease_owner='',lease_until=0
+      env.DB.prepare(`UPDATE qb_history_feed_events SET state=CASE replay_after_capture WHEN 1 THEN 'queued' ELSE 'done' END,
+        processed_at=CASE replay_after_capture WHEN 1 THEN 0 ELSE ?3 END,capture_after=0,replay_after_capture=0,
+        lease_owner='',lease_until=0,retry_at=0
         WHERE realm=?1 AND generation=?2 AND event_key IN (SELECT event_key FROM qb_history_feed_events
           WHERE realm=?1 AND generation=?2 AND state='capture' AND capture_after<=?4 ORDER BY capture_after LIMIT 300) AND ?4=(${verified})`).bind(...args,now,baseline,cutoffDay),
       env.DB.prepare(`UPDATE qb_history_feed_cursors SET through_at=MAX(through_at,?3),capture_after=0,retry_at=0,attempts=0
@@ -67,9 +70,17 @@ export async function scheduleHistoryCapture(env:Env,scope:FeedScope,now:number)
   await env.DB.prepare(`UPDATE qb_history_automation SET next_at=MAX(?3,last_success+?4) WHERE id=1 AND enabled=1
     AND realm=?1 AND generation=?2 AND lease_until<=?3 AND failures=0 AND next_at>MAX(?3,last_success+?4)
     AND EXISTS(SELECT 1 FROM qb_history_feed_state WHERE realm=?1 AND generation=?2 AND retry_at<=?3)
-    AND (EXISTS(SELECT 1 FROM qb_history_feed_events WHERE realm=?1 AND generation=?2 AND state='capture')
+    AND (EXISTS(SELECT 1 FROM qb_history_feed_events WHERE realm=?1 AND generation=?2 AND state='capture' AND capture_after<=?3)
       OR EXISTS(SELECT 1 FROM qb_history_feed_cursors WHERE realm=?1 AND generation=?2 AND capture_after>0))
     AND ${ACTIVE_FEED}`).bind(scope.realm,scope.generation,now,60*MINUTE).run();
+}
+
+export async function pruneHistoryEvents(env:Env,now:number) {
+  // The partial index covers this bounded sweep for retired companies as well as the
+  // active one. Identity and merge evidence have their own durable, scoped records.
+  await env.DB.prepare(`DELETE FROM qb_history_feed_events WHERE (realm,generation,event_key) IN (
+    SELECT realm,generation,event_key FROM qb_history_feed_events WHERE state='done' AND processed_at>0 AND processed_at<?1
+      ORDER BY processed_at LIMIT 500) AND state='done' AND processed_at<?1`).bind(now-EVENT_RETENTION).run();
 }
 
 interface Checkpoint { entity:HistoryFeedEntity; through_at:number; last_checked_at:number; capture_after:number; retry_at:number; attempts:number }

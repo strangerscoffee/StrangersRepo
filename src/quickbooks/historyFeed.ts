@@ -3,7 +3,7 @@ import { connection, ProviderError, resourceReader } from './connection';
 import { machineRequest } from './jobs';
 import { applyHistoryChange } from './historyDelta';
 import { readHistoryCdc } from './historyFeedCdc';
-import { ACTIVE_FEED, DAY, MINUTE, activeHistoryFeed, feedInserts, scheduleHistoryCapture, settleHistoryCaptures, type FeedScope } from './historyFeedStore';
+import { ACTIVE_FEED, DAY, EVENT_RETENTION, MINUTE, activeHistoryFeed, feedInserts, pruneHistoryEvents, scheduleHistoryCapture, settleHistoryCaptures, type FeedScope } from './historyFeedStore';
 import type { HistoryFeedChange, HistoryFeedEntity, HistoryOperation } from './historyFeedTypes';
 export { historyFeedStatus } from './historyFeedStore';
 
@@ -20,7 +20,7 @@ async function observeBackoff(env:Env, scope:FeedScope,error:unknown,next:number
 
 interface Pending {
   event_key:string; entity:HistoryFeedEntity; entity_id:string; event_at:number; merged_id:string;
-  operation:HistoryOperation; source:'webhook'|'cdc'; attempts:number;
+  operation:HistoryOperation; source:HistoryFeedChange['source']; attempts:number;
 }
 async function processNotice(env:Env, req:Request, scope:FeedScope) {
   const start=Date.now(), lease=crypto.randomUUID(), due=`realm=?1 AND generation=?2 AND state='queued' AND retry_at<=?3 AND lease_until<=?3`;
@@ -37,9 +37,13 @@ async function processNotice(env:Env, req:Request, scope:FeedScope) {
     eventAt:row.event_at,operation:row.operation,source:row.source,...(row.merged_id?{mergedId:row.merged_id}:{})};
   try {
     const outcome=await applyHistoryChange(req,env,change), now=Date.now();
+    const replay=outcome==='retry-after-capture',waiting=replay||outcome==='full-capture';
+    // A signed merge carries relationship evidence absent from a broad inventory. If the
+    // baseline is unavailable, keep that original event for an independent point read.
+    const delay=replay&&row.attempts>1?Math.min(DAY,60*MINUTE*2**Math.min(row.attempts-2,5)):0;
     await env.DB.prepare(`UPDATE qb_history_feed_events SET state=?6,capture_after=?7,processed_at=?8,
-      lease_owner='',lease_until=0,retry_at=0 WHERE ${owned}`)
-      .bind(...args,now,outcome==='full-capture'?'capture':'done',outcome==='full-capture'?now:0,outcome==='full-capture'?0:now).run();
+      replay_after_capture=?9,lease_owner='',lease_until=0,retry_at=0 WHERE ${owned}`)
+      .bind(...args,now,waiting?'capture':'done',waiting?now+delay:0,waiting?0:now,Number(replay)).run();
   } catch(error) {
     const now=Date.now(), retry=cooldown(error,row.attempts,now);
     await observeBackoff(env,scope,error,retry);
@@ -58,15 +62,17 @@ async function drain(env:Env,req:Request,scope:FeedScope) {
     RETURNING lease_owner`).bind(scope.realm,scope.generation,lease,now+leaseFor,now).first();
   if (!locked) return;
   try {
-    // Large CDC/notification bursts are cheaper to verify together in the next complete
-    // inventory. Merges, customers and payments keep their individual evidence checks.
-    const bulk=`realm=?1 AND generation=?2 AND state='queued' AND lease_until<=?3 AND retry_at<=?3
-      AND entity IN ('Invoice','SalesReceipt','CreditMemo','RefundReceipt')`;
+    // Imported new sales can share a full capture. Any possible change to a known sale,
+    // and every independent discrepancy check, still needs its own verified point read.
+    const bulk=`realm=?1 AND generation=?2 AND state='queued' AND lease_until<=?3 AND retry_at<=?3 AND event_at>=?4
+      AND source IN ('webhook','cdc') AND operation='create' AND entity IN ('Invoice','SalesReceipt','CreditMemo','RefundReceipt')
+      AND NOT EXISTS(SELECT 1 FROM qb_history_docs d WHERE d.run_id=(SELECT active_run FROM qb_history_settings WHERE id=1)
+        AND d.kind=qb_history_feed_events.entity AND d.remote_id=qb_history_feed_events.entity_id)`;
     await env.DB.prepare(`UPDATE qb_history_feed_events SET state='capture',capture_after=?3,lease_owner='',lease_until=0
       WHERE realm=?1 AND generation=?2 AND event_key IN (SELECT event_key FROM qb_history_feed_events WHERE ${bulk}
         ORDER BY created_at,event_key LIMIT 200)
       AND EXISTS(SELECT 1 FROM qb_history_feed_events WHERE ${bulk} LIMIT 1 OFFSET 31) AND ${ACTIVE_FEED}`)
-      .bind(scope.realm,scope.generation,now).run();
+      .bind(scope.realm,scope.generation,now,now-EVENT_RETENTION).run();
     for(let n=0;n<2;n++) if(!await processNotice(env,req,scope)) break;
     await scheduleHistoryCapture(env,scope,Date.now());
   } finally {
@@ -123,6 +129,8 @@ async function pollOneEntity(env:Env,req:Request,scope:FeedScope,now:number) {
 }
 
 export async function runHistoryFeed(env:Env,req=machineRequest(env)) {
+  const start=new Date();
+  if(start.getUTCHours()===3 && start.getUTCMinutes()<15) await pruneHistoryEvents(env,start.getTime());
   const scope=await activeHistoryFeed(env);
   if (!scope) return;
   await settleHistoryCaptures(env,scope,Date.now());

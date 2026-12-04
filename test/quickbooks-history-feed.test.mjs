@@ -34,8 +34,9 @@ before(async()=>{
     'CREATE TABLE quickbooks_connections(environment TEXT,realm_id TEXT,generation TEXT,status TEXT,country TEXT,currency TEXT,version INTEGER)',
     'CREATE TABLE qb_history_automation(id INTEGER,enabled INTEGER,realm TEXT,generation TEXT,from_day TEXT,next_at INTEGER,last_success INTEGER,lease_until INTEGER,failures INTEGER)',
     'CREATE TABLE qb_history_settings(id INTEGER,active_run TEXT)',
-    'CREATE TABLE qb_history_runs(id TEXT,realm TEXT,generation TEXT,from_day TEXT,to_day TEXT,state TEXT,created_at INTEGER,connection_version INTEGER,mapping_version INTEGER,link_version INTEGER)',
+    'CREATE TABLE qb_history_runs(id TEXT,realm TEXT,generation TEXT,from_day TEXT,to_day TEXT,state TEXT,created_at INTEGER,connection_version INTEGER,mapping_version INTEGER,link_version INTEGER,stage INTEGER DEFAULT 4)',
     'CREATE TABLE qb_history_directory(run_id TEXT,complete INTEGER)',
+    'CREATE TABLE qb_history_docs(run_id TEXT,kind TEXT,remote_id TEXT,PRIMARY KEY(run_id,kind,remote_id))',
     'CREATE TABLE quickbooks_environment_mappings(environment TEXT,realm_id TEXT,version INTEGER)',
     'CREATE TABLE qb_history_link_versions(realm TEXT,generation TEXT,version INTEGER)',
     ...HISTORY_FEED_SCHEMA,
@@ -52,10 +53,10 @@ const run=(sql,...args)=>db.prepare(sql).bind(...args).run();
 const first=(sql,...args)=>db.prepare(sql).bind(...args).first();
 const notice=(key,entity='Invoice',id='78')=>({key,entity,entityId:id,at:Date.now(),operation:'update'});
 async function reset(){
-  for(const table of ['qb_history_feed_state','qb_history_feed_cursors','qb_history_feed_events','qb_history_runs'])
+  for(const table of ['qb_history_feed_state','qb_history_feed_cursors','qb_history_feed_events','qb_history_runs','qb_history_docs'])
     await run('DELETE FROM '+table);
   await run("UPDATE qb_history_automation SET enabled=1,lease_until=0,failures=0,last_success=?,next_at=?",Date.now(),Date.now()+86400000);
-  await run("INSERT INTO qb_history_runs VALUES('active','100','gen','2025-01-01','2099-12-31','published',?,2,0,0)",Date.now()-3600000);
+  await run("INSERT INTO qb_history_runs VALUES('active','100','gen','2025-01-01','2099-12-31','published',?,2,0,0,4)",Date.now()-3600000);
   fixture.reads.length=0;fixture.observed.length=0;
   fixture.read=async()=>({CDCResponse:[{QueryResponse:[{}]}],time:new Date().toISOString()});
   fixture.apply=async()=>{};
@@ -86,11 +87,17 @@ test('CDC verifies Intuit empty, deleted, partial and saturated responses',()=>{
   const row={Id:'13',status:'Deleted',MetaData:{LastUpdatedTime:time}};
   const page=read({Invoice:[row],startPosition:1,maxResults:1,totalCount:1});
   assert.equal(page.notices[0].operation,'delete');assert.equal(page.notices[0].entityId,'13');
-  for(const invalid of [{Other:[]},{maxResults:2},{Invoice:[{}]},{Invoice:[row],startPosition:2},{Invoice:[row],maxResults:3},
+  const newInvoice={Id:'14',MetaData:{CreateTime:time,LastUpdatedTime:time},SyncToken:'0'};
+  assert.equal(read({Invoice:[newInvoice]}).notices[0].operation,'create');
+  assert.equal(read({Invoice:[{...newInvoice,SyncToken:'1'}]}).notices[0].operation,'update');
+  for(const invalid of [{Other:[]},{maxResults:2},{Invoice:[{}]},{Invoice:[row,row]},{Invoice:[row],startPosition:2},{Invoice:[row],maxResults:3},
+    {Invoice:[{...row,MetaData:{LastUpdatedTime:new Date(now-3600000).toISOString()}}]},
     {Invoice:[{...row,MetaData:{LastUpdatedTime:new Date(now+3600000).toISOString()}}]}])assert.throws(()=>read(invalid));
   for(const capped of [{Invoice:Array(1000).fill(row)},{Invoice:[row],totalCount:3},{Invoice:[row],maxResults:1000}])
     assert.equal(read(capped).complete,false);
   assert.throws(()=>feed.readHistoryCdc({...data({}),time:'not a timestamp'},'Invoice',now-1000,now));
+  assert.throws(()=>feed.readHistoryCdc({...data({}),Fault:{}},'Invoice',now-1000,now));
+  assert.throws(()=>feed.readHistoryCdc({time,CDCResponse:[{QueryResponse:[{}],Fault:{}}]},'Invoice',now-1000,now));
 });
 
 test('an enabled current capture seeds entity checkpoints, and an overlap durably deduplicates a missed update',async()=>{
@@ -184,7 +191,7 @@ test('a provider cooldown blocks immediate wakes and future CDC data while retai
 
 test('a burst of sales shares a verified full capture while a signed merge still gets its own comparison',async()=>{
   await reset();
-  const events=Array.from({length:40},(_,i)=>notice('item'+i,'Invoice',String(300+i)));
+  const events=Array.from({length:40},(_,i)=>({...notice('item'+i,'Invoice',String(300+i)),operation:'create'}));
   const merge={...notice('merge','Customer','55'),operation:'merge',mergedId:'54'};
   await db.batch(feed.feedInserts(env,scope,[...events,merge],'webhook',Date.now()));
   await feed.drainHistoryEvents(env,req);
@@ -212,4 +219,61 @@ test('a shorter manual history period cannot establish a checkpoint for the curr
   assert.deepEqual(retired.checkpoints,[]);
   assert.equal(retired.lastProcessedAt,null);
   await run("UPDATE quickbooks_connections SET generation='gen'");
+});
+
+test('new sales coalesce while rechecks, updates, deletes and late creates for known invoices retain independent checks',async()=>{
+  await reset();
+  await run("INSERT INTO qb_history_docs VALUES('active','Invoice','500')");
+  const notices=Array.from({length:36},(_,i)=>({...notice('sale'+i,'Invoice',String(500+i)),operation:'create'}));
+  await db.batch(feed.feedInserts(env,scope,notices,'webhook',Date.now()));
+  const rechecks=Array.from({length:32},(_,i)=>[String(i+600),'check:'+i]);
+  await run(`INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,source,created_at)
+    SELECT '100','gen',value->>1,'Invoice',value->>0,'update',1,'recheck',1 FROM json_each(?)`,JSON.stringify(rechecks));
+  await db.batch(feed.feedInserts(env,scope,[{...notice('removed','CreditMemo','90'),operation:'delete'},notice('reassigned','Invoice','501')],'webhook',Date.now()));
+  await feed.drainHistoryEvents(env,req);
+  assert.equal((await first("SELECT COUNT(*) AS n FROM qb_history_feed_events WHERE source='recheck' AND state='done'")).n,2);
+  assert.equal((await first("SELECT COUNT(*) AS n FROM qb_history_feed_events WHERE source='recheck' AND state='capture'")).n,0);
+  assert.equal((await first("SELECT COUNT(*) AS n FROM qb_history_feed_events WHERE event_key IN ('removed','reassigned','sale0') AND state='queued'")).n,3);
+  assert.equal((await first("SELECT COUNT(*) AS n FROM qb_history_feed_events WHERE state='capture'")).n,35);
+});
+
+test('retention deletes only a bounded page of old completed work and an old redelivery gets a point read',async()=>{
+  await reset();
+  const now=Date.now(),old=now-feed.EVENT_RETENTION-86400000;
+  await run(`WITH RECURSIVE nums(x) AS (SELECT 0 UNION ALL SELECT x+1 FROM nums WHERE x<504)
+    INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,source,created_at,processed_at,state)
+    SELECT '100','gen','old'||x,'Invoice',CAST(x AS TEXT),'create',?1,'webhook',?1,?1,'done' FROM nums`,old);
+  await run("UPDATE qb_history_feed_events SET state='queued' WHERE event_key='old0'");
+  await run("UPDATE qb_history_feed_events SET state='capture' WHERE event_key='old1'");
+  await run("UPDATE qb_history_feed_events SET processed_at=? WHERE event_key='old2'",now);
+  await feed.pruneHistoryEvents(env,now);
+  assert.equal((await first('SELECT COUNT(*) AS n FROM qb_history_feed_events')).n,5);
+  await feed.pruneHistoryEvents(env,now);
+  assert.equal((await first('SELECT COUNT(*) AS n FROM qb_history_feed_events')).n,3);
+  const replay={...notice('old3','Invoice','3'),at:old,operation:'create'};
+  const sales=Array.from({length:35},(_,i)=>({...notice('new'+i,'Invoice',String(700+i)),operation:'create'}));
+  await db.batch(feed.feedInserts(env,scope,[...sales,replay],'webhook',now));
+  await feed.drainHistoryEvents(env,req);
+  assert.deepEqual(fixture.observed.map(o=>o.key),['old0','old3']);
+  assert.equal((await first("SELECT state FROM qb_history_feed_events WHERE event_key='old1'")).state,'capture');
+});
+
+test('a signed relationship received before a usable baseline is replayed in full after the verified capture',async()=>{
+  await reset();
+  const change={...notice('signed-merge','Customer','71'),operation:'merge',mergedId:'35'};
+  await db.batch(feed.feedInserts(env,scope,[change],'webhook',Date.now()));
+  fixture.apply=async()=>'retry-after-capture';
+  await feed.drainHistoryEvents(env,req);
+  await feed.settleHistoryCaptures(env,scope,Date.now());
+  assert.equal((await first("SELECT replay_after_capture FROM qb_history_feed_events WHERE event_key='signed-merge'")).replay_after_capture,1);
+  await run("UPDATE qb_history_runs SET created_at=?,stage=3 WHERE id='active'",Date.now());
+  await feed.settleHistoryCaptures(env,scope,Date.now());
+  assert.equal((await first("SELECT state FROM qb_history_feed_events WHERE event_key='signed-merge'")).state,'capture');
+  await run("UPDATE qb_history_runs SET stage=4 WHERE id='active'");
+  await feed.settleHistoryCaptures(env,scope,Date.now());
+  assert.equal((await first("SELECT state FROM qb_history_feed_events WHERE event_key='signed-merge'")).state,'queued');
+  fixture.apply=async()=>{};
+  await feed.drainHistoryEvents(env,req);
+  assert.deepEqual(fixture.observed.map(c=>[c.source,c.key,c.mergedId]),[['webhook','signed-merge','35'],['webhook','signed-merge','35']]);
+  assert.equal((await first("SELECT state FROM qb_history_feed_events WHERE event_key='signed-merge'")).state,'done');
 });

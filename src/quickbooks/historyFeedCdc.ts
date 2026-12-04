@@ -8,9 +8,9 @@ function object(value:unknown): value is Record<string,unknown> {
 }
 const milliseconds = (value:unknown) => typeof value === 'string' ? Date.parse(value) : NaN;
 export function readHistoryCdc(data:unknown, entity:HistoryFeedEntity, since:number, started:number) {
-  if (!object(data) || !Array.isArray(data.CDCResponse) || data.CDCResponse.length !== 1) throw broken();
+  if (!object(data) || Object.hasOwn(data,'Fault') || !Array.isArray(data.CDCResponse) || data.CDCResponse.length !== 1) throw broken();
   const envelope = data.CDCResponse[0], remoteTime = milliseconds(data.time);
-  if (!object(envelope) || !Array.isArray(envelope.QueryResponse) || envelope.QueryResponse.length !== 1 ||
+  if (!object(envelope) || Object.hasOwn(envelope,'Fault') || !Array.isArray(envelope.QueryResponse) || envelope.QueryResponse.length !== 1 ||
       !Number.isFinite(remoteTime) || remoteTime < since || remoteTime > Date.now() + 120_000) throw broken();
   const query = envelope.QueryResponse[0];
   if (!object(query)) throw broken();
@@ -29,15 +29,19 @@ export function readHistoryCdc(data:unknown, entity:HistoryFeedEntity, since:num
   }
   if ((query.maxResults !== undefined && Number(query.maxResults) !== records.length) ||
       (query.totalCount !== undefined && Number(query.totalCount) < records.length)) throw broken();
-  const notices:FeedNotice[] = [];
+  const notices:FeedNotice[] = [],seen=new Set<string>();
   for (const record of records) {
-    if (!object(record) || typeof record.Id !== 'string' || !/^\d{1,32}$/.test(record.Id) || !object(record.MetaData)) throw broken();
+    if (!object(record) || typeof record.Id !== 'string' || !/^\d{1,32}$/.test(record.Id) || seen.has(record.Id) || !object(record.MetaData)) throw broken();
+    seen.add(record.Id);
     const at = milliseconds(record.MetaData.LastUpdatedTime);
-    if (!Number.isFinite(at) || at <= 0 || at > Math.max(remoteTime,started) + 120_000) throw broken();
-    const operation = record.status === 'Deleted' ? 'delete' : 'update';
+    // Timestamps can be rounded to seconds. A record outside this overlapping request
+    // indicates a different or incomplete response, and cannot move our watermark.
+    if (!Number.isFinite(at) || at <= 0 || at < since-2000 || at > Math.max(remoteTime,started) + 120_000) throw broken();
     // The same response (including the deliberate checkpoint overlap) arrives at most once
     // per entity revision. SyncToken distinguishes updates within the same timestamp.
     const token = typeof record.SyncToken === 'string' && /^\d{1,32}$/.test(record.SyncToken) ? record.SyncToken : '';
+    const initialRevision=token==='0' && milliseconds(record.MetaData.CreateTime)===at;
+    const operation = record.status === 'Deleted' ? 'delete' : initialRevision ? 'create' : 'update';
     notices.push({ entity, entityId:record.Id, operation, at, key:`cdc:${entity}:${record.Id}:${at}:${operation}:${token}` });
   }
   return { through, complete:true, notices };
