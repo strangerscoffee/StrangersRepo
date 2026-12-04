@@ -33,3 +33,27 @@ test('Legacy ciphertext is never accepted for Live; v2 encryption binds identica
  const current=await seal(tokens,vars.QUICKBOOKS_TOKEN_KEY,realm,generation,'production');assert.deepEqual(await unseal(current,vars.QUICKBOOKS_TOKEN_KEY,realm,generation,'production'),tokens);
  await assert.rejects(()=>unseal(current,vars.QUICKBOOKS_TOKEN_KEY,realm,generation,'sandbox'));await assert.rejects(()=>unseal(current,vars.QUICKBOOKS_TOKEN_KEY,realm,'another-generation','production'));
 });
+
+test('migration 83 withholds unverified balance caches from a v82 database and preserves order matches', async t => {
+  const preSql = `CREATE TABLE schema_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);
+    WITH RECURSIVE versions(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM versions WHERE id<82)
+    INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
+    CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER);
+    CREATE TABLE wholesale_invoiced_elsewhere(order_id TEXT PRIMARY KEY,customer_id TEXT NOT NULL,environment TEXT NOT NULL,
+      realm_id TEXT NOT NULL,remote_id TEXT NOT NULL,doc_number TEXT NOT NULL,txn_date TEXT NOT NULL,total_pence INTEGER NOT NULL,
+      order_total_pence INTEGER NOT NULL,actor TEXT NOT NULL,created_at INTEGER NOT NULL);
+    CREATE TABLE quickbooks_matched_observations(environment TEXT NOT NULL,realm_id TEXT NOT NULL,remote_id TEXT NOT NULL,status TEXT NOT NULL,
+      outstanding_pence INTEGER,due_date TEXT,sync_token TEXT NOT NULL DEFAULT '',read_started_at INTEGER NOT NULL,observed_at INTEGER NOT NULL,
+      PRIMARY KEY(environment,realm_id,remote_id));
+    INSERT INTO wholesale_invoiced_elsewhere VALUES('order-82','c-82','production','123','456','INV-82','2026-09-02',600,600,'Owner',1);
+    INSERT INTO quickbooks_matched_observations VALUES('production','123','456','unpaid',600,'2026-10-02','7',10,10);`;
+  const old = await startServer({preSql});
+  t.after(()=>old.stop());
+  await fetch(old.base+'/api/auth/me');
+  assert.deepEqual(old.sql("SELECT order_id,remote_id,remote_customer_id,total_pence FROM wholesale_invoiced_elsewhere"),
+    [{order_id:'order-82',remote_id:'456',remote_customer_id:'',total_pence:600}]);
+  assert.deepEqual(old.sql("SELECT status,outstanding_pence,due_date,sync_token,ownership_issue,observed_at FROM quickbooks_matched_observations"),
+    [{status:'review',outstanding_pence:null,due_date:null,sync_token:'7',ownership_issue:'unverified',observed_at:0}]);
+  old.sql("DELETE FROM wholesale_invoiced_elsewhere WHERE order_id='order-82'");
+  assert.deepEqual(old.sql('SELECT * FROM quickbooks_matched_observations'),[]);
+});

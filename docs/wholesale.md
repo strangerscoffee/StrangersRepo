@@ -4,6 +4,8 @@ Wholesale customers order at **https://strangerscoffee.trade/**. `www.strangersc
 
 ## Registration and approval
 
+New invitation and password-reset emails put the single-use proof in the URL fragment. The wholesale sign-in page clears it from the address bar and verifies it with an Authorization header. Previously issued query links still open. Both forms issue a session only for the account version that accepted the invitation or changed its password.
+
 Customers request an account on the wholesale sign-in page with their business, contact name, email, username and password. Registration creates a pending sign-in and an On hold customer record; it issues no session. An admin reviews it under **Wholesale → Customers → the customer → Review sign-in**, selects Approved and leaves Allow sign-in checked. Approval activates the customer. Pending and declined accounts cannot access ordering or change their password through a session. No registration or approval email is sent automatically.
 
 Admins may also create a customer and use Create sign-in, which generates an approved account with a one-time temporary password. The customer chooses their own password on first sign-in. Manage sign-in lets admins change usernames, disable access, decline applications, or reset passwords and unlock accounts. Resets return a temporary password once and invalidate existing sessions. Customers change their own password in My account; that signs out their other devices.

@@ -24,7 +24,11 @@ async function person(role, username) {
 const order = (fields = {}) => ({ requestId: crypto.randomUUID(), customerId: C.id, source: "Email", lines: [{ productId: "brazil", pack: "kilo", grind: "beans", quantity: 2 }], delivery: "Roastery collection", ...fields });
 
 before(async () => {
-  mock = createServer((rq, rs) => { let b = ""; rq.on("data", (d) => (b += d)); rq.on("end", () => { try { sent.push(JSON.parse(b)); } catch {} rs.writeHead(200, { "content-type": "application/json" }).end('{"id":"x"}'); }); });
+  mock = createServer((rq, rs) => { let b = ""; rq.on("data", (d) => (b += d)); rq.on("end", () => {
+    try { sent.push(JSON.parse(b)); } catch {}
+    if (rq.url === "/slack") rs.writeHead(200).end("ok");
+    else rs.writeHead(200, { "content-type": "application/json" }).end('{"id":"x"}');
+  }); });
   await new Promise((r) => mock.listen(0, "127.0.0.1", r));
   srv = await startServer({ writeLimit: 3000, vars: { WHOLESALE_MINIMUM_ORDER_GRAMS: "6000", RESEND_API_KEY: "re_test_key", RESEND_API_URL: `http://127.0.0.1:${mock.address().port}/emails`, SLACK_TEST_HOOKS: "1", SLACK_ORDERS_WEBHOOK_URL: `http://127.0.0.1:${mock.address().port}/slack` } });
   ADMIN = (await ok("POST", "/api/auth/setup", { name: "Owner", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
@@ -122,4 +126,11 @@ test("the same checks as the ordering site; only staff with access and admins", 
   // Revoking access stops it.
   await ok("PUT", `/api/admin/users/${staffId}/orders-access`, { ifVersion: 1, enabled: false });
   assert.equal((await call("POST", "/api/staff-orders/orders", order(), STAFF)).status, 403);
+  const taken = (await ok('GET', '/api/admin/wholesale')).body.orders.find(o => o.takenFor && o.createdBy === staffId);
+  assert.ok(taken);
+  assert.equal((await ok('GET', '/api/wholesale/orders', undefined, STAFF)).body.count, 0);
+  assert.deepEqual((await ok('GET', '/api/wholesale/orders/repeat', undefined, STAFF)).body, { order: null });
+  assert.equal((await call('GET', '/api/wholesale/orders/' + taken.id, undefined, STAFF)).status, 404);
+  assert.equal((await call('GET', '/api/wholesale/orders/' + taken.id, undefined, CUSTOMER)).status, 200);
+  assert.equal((await call('GET', '/api/wholesale/orders/' + taken.id, undefined, ADMIN)).status, 200);
 });

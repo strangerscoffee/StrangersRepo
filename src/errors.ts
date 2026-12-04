@@ -9,9 +9,15 @@ export const FILE_RECHECK_NOTE = "The file was available when the server checked
 
 export interface ErrorReport { source: "page" | "server"; app: string; page: string; message: string; detail?: string; ua?: string; who?: string | null }
 
-const clip = (v: unknown, n: number) => String(v ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, n);
+// Stack frames can contain the full URL of a sign-in, invitation, or OAuth callback.
+// Keep these replacements in step with the standalone browser reporter in public/errors.js.
+export const redactErrorText = (value: unknown): string => String(value ?? "")
+  .replace(/([?#&](?:invite|reset|token|access_token|refresh_token|id_token|client_secret|code|state|t)=)[^&#\s"'<>)]*/gi, "$1[redacted]")
+  .replace(/(\bBearer\s+)[a-z0-9._~+\/=-]+/gi, "$1[redacted]");
+
+const clip = (v: unknown, n: number) => redactErrorText(v).replace(/[\u0000-\u001f\u007f]+/g, " ").trim().slice(0, n);
 // The details keep their line breaks (a stack trace is one call per line).
-const clipLines = (v: unknown, n: number) => String(v ?? "").replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ").trim().slice(0, n);
+const clipLines = (v: unknown, n: number) => redactErrorText(v).replace(/\r\n?/g, "\n").replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, " ").trim().slice(0, n);
 
 // Each error has a short code (E- and six letters or digits) worked out from what it is and where, so the same error
 // always has the same code: the page shows it to the person (public/errors.js, which works it out the same way, so it
@@ -26,9 +32,13 @@ export function errorCode(key: string): string {
   return "E-" + s;
 }
 
-function normalize(e: ErrorReport) {
-  const r = { source: e.source, app: clip(e.app, 20) || "?", page: clip(e.page, 200), message: clip(e.message, 300) || "Unknown error",
+export function safeErrorReport(e: ErrorReport) {
+  return { source: e.source, app: clip(e.app, 20) || "?", page: clip(e.page, 200), message: clip(e.message, 300) || "Unknown error",
     detail: clipLines(e.detail, 2000), ua: clip(e.ua, 200), who: e.who ? clip(e.who, 60) : null };
+}
+
+function normalize(e: ErrorReport) {
+  const r = safeErrorReport(e);
   const key = [r.source, r.app, r.page.split("#")[0], r.message].join("|").slice(0, 600);
   return { r, key, code: errorCode(key) };
 }
@@ -77,6 +87,6 @@ export function deviceOf(ua: string): string {
 
 export async function recentErrors(env: Env, limit = 60) {
   const { results } = await env.DB.prepare("SELECT key, source, app, page, message, detail, ua, who, first_at, last_at, count FROM errors ORDER BY last_at DESC LIMIT ?")
-    .bind(limit).all<{ key: string; source: string; app: string; page: string; message: string; detail: string; ua: string; who: string | null; first_at: number; last_at: number; count: number }>();
-  return results;
+    .bind(limit).all<ErrorReport & { key: string; first_at: number; last_at: number; count: number }>();
+  return results.map(row => ({ ...row, ...safeErrorReport(row), key: redactErrorText(row.key) }));
 }

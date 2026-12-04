@@ -11,15 +11,15 @@ import { startServer, SETUP_CODE } from "./harness.mjs";
 let srv, mock, ADMIN, STAFF;
 const sent = [];
 const cookieOf = (r) => (r.headers.getSetCookie().find((v) => /^sf(?:bb|_wholesale)_session=[\w-]/.test(v)) || "").split(";")[0];
-async function call(method, path, body, cookie = ADMIN) {
-  const r = await fetch(srv.base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
+async function call(method, path, body, cookie = ADMIN, headers = {}) {
+  const r = await fetch(srv.base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}), ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
   const text = await r.text(); let data; try { data = JSON.parse(text); } catch {}
   return { status: r.status, body: data, cookie: cookieOf(r), text };
 }
 async function settle(n, ms = 5000) { const end = Date.now() + ms; while (sent.length < n && Date.now() < end) await new Promise((r) => setTimeout(r, 100)); return sent.length; }
 const take = () => sent.splice(0, sent.length);
 const customers = async () => (await call("GET", "/api/admin/wholesale")).body.customers;
-const tokenOf = (mail) => /invite=([a-f0-9]+)/.exec(mail.text)[1];
+const tokenOf = (mail) => /#invite=([a-f0-9]+)/.exec(mail.text)[1];
 
 before(async () => {
   mock = createServer((rq, rs) => { let b = ""; rq.on("data", (d) => (b += d)); rq.on("end", () => { try { sent.push(JSON.parse(b)); } catch {} rs.writeHead(200, { "content-type": "application/json" }).end('{"id":"x"}'); }); });
@@ -94,7 +94,7 @@ test("invites email a one-time link; accepting it makes an approved account and 
   assert.deepEqual(newInvite.to, ["current@olddairy.example"]);
   const token2 = tokenOf(newInvite);
   assert.equal((await call("GET", "/api/wholesale/auth/invite?token=" + token, undefined, null)).status, 404, "the old link no longer works");
-  const info = await call("GET", "/api/wholesale/auth/invite?token=" + token2, undefined, null);
+  const info = await call("GET", "/api/wholesale/auth/invite", undefined, null, { authorization: "Bearer " + token2 });
   assert.deepEqual(info.body, { business: "The Old Dairy", contact: "Sam Hall" });
   assert.equal((await call("POST", "/api/wholesale/auth/invite", { token: token2, username: "x", password: "short" }, null)).status, 400);
   const accepted = await call("POST", "/api/wholesale/auth/invite", { token: token2, username: "olddairy", password: "dairy-own-password" }, null);
@@ -124,6 +124,13 @@ test("a taken username keeps the invite usable; the daily email limit stops send
   const r = await call("POST", "/api/admin/wholesale/customers/invites", { customerIds: extra });
   assert.deepEqual(Object.values(r.body.results), ["sent", "sent", "sent", "limit"]);
   assert.equal(r.body.invites[extra[3]], undefined, "no invite kept when it couldn't be sent");
+  // Model an administrator revoking this account after the invite is consumed but before cookie issuance.
+  const invited = take().find(mail => mail.to.includes("extra1@x.example"));
+  srv.sql("CREATE TRIGGER revoke_invite_session AFTER INSERT ON audit_log WHEN NEW.kind='wholesale_invite_accepted' BEGIN UPDATE wholesale_accounts SET session_ver=session_ver+1 WHERE username='fixture.invite'; END");
+  const changed = await call("POST", "/api/wholesale/auth/invite", { token: tokenOf(invited), username: "fixture.invite", password: "different-invite-password" }, null);
+  assert.equal(changed.body.code, "session_changed");
+  assert.equal(changed.cookie, "");
+  assert.deepEqual(srv.sql("SELECT s.hash FROM wholesale_sessions s JOIN wholesale_accounts a ON a.id=s.account_id WHERE a.username='fixture.invite'"), []);
 });
 
 test("only admins import or invite", async () => {

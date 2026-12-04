@@ -26,7 +26,7 @@ import { WRITE_OPS, handleDb } from "./docs";
 import { ApiError, Env, errorResponse, json, readJson } from "./http";
 import { handleRota } from "./rota";
 import { ensureSchema } from "./schema";
-import { browserMessagingNoise, codeFor, deviceOf, FILE_SERVED, recordError } from "./errors";
+import { browserMessagingNoise, codeFor, deviceOf, FILE_SERVED, recordError, redactErrorText } from "./errors";
 import { audit } from "./audit";
 import { handleUnsubscribe } from "./email/unsubscribe";
 import { notifyLive, openLive } from "./live";
@@ -82,9 +82,9 @@ export default {
     } catch (e) {
       if (e instanceof ApiError) res = errorResponse(e);
       else {
-        console.error(e);
         const report = { source: "server" as const, app: "worker", page: `${req.method} ${url.pathname}`, message: String((e as Error)?.message || e),
           detail: String((e as Error)?.stack || ""), ua: req.headers.get("user-agent") || "" };
+        console.error(redactErrorText(report.detail || report.message));
         ctx.waitUntil(recordError(env, report));
         const ref = codeFor(report);
         const msg = String((e as Error)?.message || e);
@@ -110,15 +110,21 @@ export default {
 
   queue: deliverIntegrationBatch,
 
-  // The daily backup, and the managers' Monday summary (crons in wrangler.jsonc).
+  // Cron triggers are configured in wrangler.jsonc.
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
+    // Each cron invocation owns its D1 work, including the one readiness check its parallel jobs share.
+    let schema: Promise<void> | undefined;
+    const afterSchema = (task: () => Promise<unknown>) => {
+      schema ??= ensureSchema(env);
+      return schema.then(task);
+    };
     if (env.WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING === "yes" && env.ROYAL_MAIL_BROWSER &&
         event.cron === publicTrackingSchedule(env).cron) {
-      ctx.waitUntil(ensureSchema(env).then(() => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime))
+      ctx.waitUntil(afterSchema(() => refreshRoyalMailPublicTracking(env, undefined, undefined, event.scheduledTime))
         .catch(() => console.error("Scheduled Royal Mail public tracking check failed")));
     }
     if (event.cron === "*/15 * * * *") {
-      ctx.waitUntil(ensureSchema(env).then(async () => {
+      ctx.waitUntil(afterSchema(async () => {
         const {crmFeaturesEnabled}=await import("./crmFeatures");
         if (!await crmFeaturesEnabled(env,"workspace")) return;
         if (env.CRM_SYNC_ENABLED !== "0" && await crmFeaturesEnabled(env,"sync.schedule")) {
@@ -130,19 +136,19 @@ export default {
           await runCrmTriggers(env);
         }
       }).catch(() => console.error("Scheduled CRM refresh did not complete")));
-      ctx.waitUntil(ensureSchema(env).then(() => refreshInsights(env)).catch(error => {
+      ctx.waitUntil(afterSchema(() => refreshInsights(env)).catch(error => {
         console.error("Insights snapshot refresh failed", error);
       }));
       return;
     }
     if(event.cron === "*/5 * * * *"){
-      ctx.waitUntil(ensureSchema(env).then(async () => {
+      ctx.waitUntil(afterSchema(async () => {
         const {crmFeaturesEnabled}=await import("./crmFeatures");
         if (!await crmFeaturesEnabled(env,"delivery")) return;
         const {runCrmDelivery}=await import("./crmDelivery");
         await runCrmDelivery(env);
       }).catch(()=>console.error("CRM message delivery check did not complete")));
-      ctx.waitUntil(ensureSchema(env).then(async()=>{
+      ctx.waitUntil(afterSchema(async()=>{
         // Each job is tried again once if the database dropped out for a moment (it runs again in five minutes anyway);
         // a failure that's left is recorded with what went wrong, so it can be fixed.
         const run = async (name: string, task: () => Promise<unknown>) => {
@@ -182,10 +188,12 @@ export default {
     if (event.cron === "30 6,7 * * 1") {
       const domain = env.COOKIE_DOMAIN || "staffstrangerscoffee.com";
       const base = { diary: `https://${domain}/`, rota: env.ROTA_HOST ? `https://${env.ROTA_HOST}/` : `https://${domain}/rota/` };
-      ctx.waitUntil(ensureSchema(env).then(() => sendWeeklySummaries(env, base, { anyTime: env.WEEKLY_ANY_TIME === "1" })));
+      ctx.waitUntil(afterSchema(() => sendWeeklySummaries(env, base, { anyTime: env.WEEKLY_ANY_TIME === "1" })));
       return;
     }
-    ctx.waitUntil(ensureSchema(env).then(() => Promise.all([makeBackup(env, "daily"), pruneTrackingCheckHistory(env)])));
+    if (event.cron === "17 3 * * *") {
+      ctx.waitUntil(afterSchema(() => Promise.all([makeBackup(env, "daily"), pruneTrackingCheckHistory(env)])));
+    }
   },
 } satisfies ExportedHandler<Env, IntegrationSignal>;
 
@@ -276,7 +284,11 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     const target = new URL(url); target.pathname = canonical;
     // Redirect old document links, retaining reset/invite/order queries. Serve old asset URLs directly so
     // cached module imports keep their relative base, conditional headers and fingerprint query intact.
-    if (WHOLESALE_PAGES.has(canonical) || canonical === "/wholesale/signin" || canonical === "/wholesale/signin.html") return redirect(target.pathname + target.search);
+    if (WHOLESALE_PAGES.has(canonical) || canonical === "/wholesale/signin" || canonical === "/wholesale/signin.html") {
+      const response = redirect(target.pathname + target.search);
+      response.headers.set("referrer-policy", "no-referrer");
+      return response;
+    }
     req = new Request(target, req); url = target;
   }
   const p = url.pathname;
@@ -324,8 +336,10 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   const wholesaleHost = app === "preview" || app === "diary";
   const wholesaleSignin = app === "preview" ? "/signin" : "/wholesale/signin";
   if (wholesaleHost && isGet && (p === "/wholesale/signin" || p === "/wholesale/signin.html" || (app === "preview" && (p === "/signin" || p === "/signin.html")))) {
-    const response = await env.ASSETS.fetch(pageRequest(req,new URL("/wholesale/signin", url)));
-    return withFingerprints(noStore(response), env, url);
+    const response = noStore(await env.ASSETS.fetch(pageRequest(req,new URL("/wholesale/signin", url))));
+    // Previously issued email links can carry their proof in the initial page query.
+    response.headers.set("referrer-policy", "no-referrer");
+    return withFingerprints(response, env, url);
   }
   // The privacy policy is public (QuickBooks and anyone signing up need to read it before having an account).
   for (const page of ["privacy", "terms"]) if (wholesaleHost && isGet && (p === `/wholesale/${page}` || p === `/wholesale/${page}.html` || (app === "preview" && (p === `/${page}` || p === `/${page}.html`)))) {
@@ -375,7 +389,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   // A page/queued write belongs to the identity that opened it. Shared cookies may change in another tab
   // between its session check and this request; reject before reading any private data or returning a CAS body.
   const expectedId = req.headers.get("x-expected-user-id"), expectedRole = req.headers.get("x-expected-user-role");
-  const identityBound = /^\/api\/(?:db\/|admin\/|rota\/|staff-orders\/|assets(?:\/|$))/.test(p) || ["/api/auth/logout", "/api/auth/pin", "/api/auth/people", "/api/auth/switch", "/api/auth/notifications/seen"].includes(p) || (passkeyRoute && !passkeyLogin);
+  const identityBound = /^\/api\/(?:db\/|admin\/|rota\/|staff-orders\/|assets(?:\/|$))/.test(p) || ["/api/auth/logout", "/api/auth/pin", "/api/auth/people", "/api/auth/team", "/api/auth/switch", "/api/auth/notifications/seen"].includes(p) || (passkeyRoute && !passkeyLogin);
   if (identityBound && (expectedId || expectedRole) && (caller.kind !== "user" || (expectedId && caller.user.id !== expectedId) || (expectedRole && caller.user.role !== expectedRole))) {
     throw new ApiError(409, "session_changed", "The signed-in account changed. Reload to continue.");
   }

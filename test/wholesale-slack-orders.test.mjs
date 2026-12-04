@@ -44,6 +44,8 @@ test("the post: business name, bags and sizes, each line, collection or delivery
 });
 
 let srv, mock, ADMIN, A, failNext = 0;
+let redirectPosts = false, redirected = 0;
+let replyAfterReceipt = 0;
 const posts = [];
 const cookieOf = (r) => (r.headers.getSetCookie().find((v) => /^sf(?:bb|_wholesale)_session=[\w-]/.test(v)) || "").split(";")[0];
 // Local D1 CLI reads block Node long enough for Wrangler to close idle keep-alive sockets.
@@ -70,8 +72,11 @@ async function deliver(id) {
 
 before(async () => {
   mock = createServer((rq, rs) => { let b = ""; rq.on("data", (d) => (b += d)); rq.on("end", () => {
-    if (failNext > 0) { failNext--; rs.writeHead(500).end("no_service"); return; }
-    try { posts.push(JSON.parse(b)); } catch {} rs.writeHead(200).end("ok"); }); });
+    if (rq.url === "/moved") { redirected++; rs.writeHead(200).end("ok"); return; }
+    if (redirectPosts) { rs.writeHead(307, { location: "/moved" }).end(); return; }
+    if (failNext > 0) { failNext--; rs.writeHead(404).end("no_service"); return; }
+    try { posts.push(JSON.parse(b)); } catch {}
+    rs.writeHead(replyAfterReceipt || 200).end(replyAfterReceipt ? "timeout" : "ok"); }); });
   await new Promise((r) => mock.listen(0, "127.0.0.1", r));
   srv = await startServer({ writeLimit: 2000, scheduled: true, vars: { SLACK_TEST_HOOKS: "1", SLACK_ORDERS_WEBHOOK_URL: `http://127.0.0.1:${mock.address().port}/services/T000/B000/xyz` } });
   ADMIN = (await call("POST", "/api/auth/setup", { name: "Admin", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
@@ -110,7 +115,7 @@ test("when Slack refuses, the cron tries again; after six tries Admin's Overview
   const { order } = await place();
   srv.sql(`UPDATE slack_order_posts SET send_after = 0 WHERE order_id = '${order.id}'`);
   if (row(order.id).attempts === 0) await cron();
-  assert.equal(row(order.id).sent_at, null); assert.match(row(order.id).last_error, /500/);
+  assert.equal(row(order.id).sent_at, null); assert.match(row(order.id).last_error, /404/);
   await cron(); assert.equal(await settle(1), 1, "sent on the next run"); posts.splice(0);
 
   failNext = 99;
@@ -120,7 +125,7 @@ test("when Slack refuses, the cron tries again; after six tries Admin's Overview
   assert.equal(row(second.order.id).attempts, 6, "stops after six tries");
   failNext = 0;
   const overview = await call("GET", "/api/admin/overview");
-  assert.match(JSON.stringify(overview.body), /new-order Slack post didn't send/);
+  assert.equal(overview.body.attention.find(notice => notice.dismiss === "slack_failed")?.title, "1 Slack notification needs attention");
 });
 
 test("admins can send a test post; nobody else can", async () => {
@@ -131,4 +136,39 @@ test("admins can send a test post; nobody else can", async () => {
   assert.equal(await settle(1), 1); assert.match(posts[0].text, /Test order \(no action needed\)/);
   assert.notEqual((await call("POST", "/api/admin/wholesale/order-emails/slack-test", {}, A)).status, 200, "not a customer");
   assert.notEqual((await call("POST", "/api/admin/wholesale/order-emails/slack-test", {}, null)).status, 200, "not signed out");
+});
+
+test("test and queued order posts stay at the configured Slack endpoint", async () => {
+  redirectPosts = true;
+  try {
+    const testPost = await call("POST", "/api/admin/wholesale/order-emails/slack-test", {});
+    assert.equal(testPost.status, 502);
+    assert.match(testPost.body.message, /Couldn't confirm the Slack test post.*Check the channel/);
+    const { order } = await place();
+    await deliver(order.id);
+    const queued = row(order.id);
+    assert.match(queued.last_error, /307/);
+    assert.equal(queued.sent_at, null);
+    assert.equal(srv.sql(`SELECT state FROM slack_order_delivery WHERE order_id='${order.id}'`)[0].state, "unknown");
+    assert.equal(redirected, 0);
+  } finally {
+    redirectPosts = false;
+  }
+});
+
+test("a provider timeout after receipt holds the order post for review across further runs", async () => {
+  try {
+    for (const status of [504, 408]) {
+      replyAfterReceipt = status;
+      const { order } = await place();
+      await deliver(order.id);
+      await cron();
+      assert.equal(posts.filter(post => post.text.includes(order.id)).length, 1);
+      assert.equal(row(order.id).attempts, 1);
+      assert.equal(row(order.id).sent_at, null);
+      assert.equal(srv.sql(`SELECT state FROM slack_order_delivery WHERE order_id='${order.id}'`)[0].state, "unknown");
+    }
+  } finally {
+    replyAfterReceipt = 0;
+  }
 });

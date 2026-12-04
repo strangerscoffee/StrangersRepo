@@ -4,7 +4,7 @@
 import { quarterAwaiting } from "./rota/leave/accrual";
 import { holidayStatus } from "./rota/leave/notify";
 import { audit } from "./audit";
-import { browserMessagingNoise, deviceOf, errorCode, FILE_RECHECK_NOTE, FILE_SERVED, whereOf } from "./errors";
+import { browserMessagingNoise, deviceOf, errorCode, type ErrorReport, FILE_RECHECK_NOTE, FILE_SERVED, redactErrorText, safeErrorReport, whereOf } from "./errors";
 import { emailReady, prefsOf, weeklySitesOf } from "./email/send";
 import { User, nameKey } from "./auth";
 import { listBackups } from "./backup";
@@ -104,7 +104,9 @@ async function overviewNotices(env: Env, now: number, today: string) {
       env.DB.prepare(`SELECT COUNT(*) OVER() AS n, text AS t FROM audit_log
         WHERE kind IN ('email_failed','wholesale_email_failed','email_delivery_problem') AND at > ? ORDER BY at DESC,id DESC LIMIT 1`)
         .bind(since("email_failed")).first<{ n: number; t: string }>().catch(() => null),
-      env.DB.prepare("SELECT COUNT(*) AS n, MAX(text) AS t FROM audit_log WHERE kind = 'slack_failed' AND at > ?").bind(since("slack_failed")).first<{ n: number; t: string }>().catch(() => null),
+      env.DB.prepare(`SELECT COUNT(*) OVER() AS n, text AS t FROM audit_log
+        WHERE kind = 'slack_failed' AND at > ? ORDER BY at DESC,id DESC LIMIT 1`)
+        .bind(since("slack_failed")).first<{ n: number; t: string }>().catch(() => null),
       env.DB.prepare("SELECT COUNT(*) AS n FROM errors WHERE source='server' AND last_at>?").bind(Math.max(now - 3600000, dismissed.get("errors") || 0)).first<{ n: number }>(),
     ]),
   ]);
@@ -192,7 +194,7 @@ export async function overview(env: Env, links: { rota: string; diary: string })
       detail: String(heldInvoices.reason || "").replace(/^QuickBooks: /, "").slice(0, 220), action: { label: "Open Invoicing", href: "#wholesale/invoices" } });
   }
   if (slackFails && slackFails.n) {
-    attention.push({ tone: "warn", icon: "warn", title: `${slackFails.n} new-order Slack post${slackFails.n === 1 ? "" : "s"} didn't send`,
+    attention.push({ tone: "warn", icon: "warn", title: `${slackFails.n} Slack ${slackFails.n === 1 ? "notification needs" : "notifications need"} attention`,
       detail: String(slackFails.t || "").slice(0, 160), action: { label: "See activity", go: "activity" }, dismiss: "slack_failed" });
   }
   for (const u of active.filter((u) => u.must_change && !u.last_login_at && now - u.created_at > 2 * 864e5)) {
@@ -404,7 +406,7 @@ export async function activity(env: Env, kind: string, query = new URLSearchPara
       : l.kind.startsWith("email_") && l.kind !== "email_changed" ? "Rota emails"
       : l.kind === "backup" ? "Backups" : l.kind === "setup_copied" ? "Kitchen Diary"
       : l.kind === "clock_off" ? "Devices" : l.kind.startsWith("profile_") ? "Staff profiles" : "Accounts";
-    let text = l.text;
+    let text = redactErrorText(l.text);
     if (l.kind === "wholesale_preview_status") text = text.replace(/ No fulfilment action was sent\.$/, "");
     if (l.kind === "email_sent") text = text.replace(/^Emailed (.+?): /, "Resend accepted email for $1 — ");
     items.push({ kind: "account", at: l.at, text, where });
@@ -422,8 +424,10 @@ export async function activity(env: Env, kind: string, query = new URLSearchPara
     }
     const match = reference ? " AND key IN (SELECT value FROM json_each(?))" : q ? " AND instr(lower(message || ' ' || app || ' ' || page || ' ' || COALESCE(who,'') || ' ' || ua),?)>0" : "";
     const result = await env.DB.prepare(`SELECT key,source,app,page,message,detail,ua,who,first_at,last_at,count FROM errors WHERE last_at>=? AND last_at<?${match} ORDER BY last_at DESC LIMIT 120`)
-      .bind(floor, until, ...(reference ? [JSON.stringify(codes)] : q ? [q] : [])).all<{key:string;source:string;app:string;page:string;message:string;detail:string;ua:string;who:string|null;first_at:number;last_at:number;count:number}>();
-    for (const e of result.results) {
+      .bind(floor, until, ...(reference ? [JSON.stringify(codes)] : q ? [q] : [])).all<ErrorReport & {key:string;first_at:number;last_at:number;count:number}>();
+    for (const row of result.results) {
+      // Existing reports may predate credential redaction. Preserve their original reference codes.
+      const e = { ...row, ...safeErrorReport(row) };
       const code = errorCode(e.key), at = e.detail === FILE_SERVED ? "" : whereOf(e.detail), device = e.ua ? deviceOf(e.ua) : "";
       const browserMessage = e.source === "page" && browserMessagingNoise(e.message, e.detail);
       // Everything needed to find and fix it, laid out to be read from a screenshot or pasted as text.

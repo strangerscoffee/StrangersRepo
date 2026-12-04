@@ -156,7 +156,37 @@ test('equal provider sort keys stay on one page and use immutable IDs within the
   assert.equal(first.documents.length,18);assert.deepEqual(next.documents.map(row=>row.id),['19','20','21','22','23','24']);
   const tied=Array.from({length:27},(_,i)=>example({Id:String(27-i).padStart(2,'0')}));
   const whole=await page(reader('Invoice',tied));assert.equal(whole.documents.length,27);assert.equal(whole.documents[0].id,'01');assert.ok(whole.done);
-  await assert.rejects(page(reader('Invoice',Array.from({length:41},(_,i)=>example({Id:String(i+1)})))),/stable page boundary/);
+});
+
+test('dense bulk imports retain every immutable ID across short pages, up to a 1,000-document tie',async()=>{
+  const bulk=Array.from({length:1000},(_,i)=>example({Id:String(1000-i),DocNumber:''}));
+  const sentinel=example({Id:'1001',DocNumber:'NEXT'});
+  const calls=[];
+  const read=reader('Invoice',[...bulk,sentinel],calls,(q,sql)=>{
+    if(!q.Invoice)return;
+    q.Invoice=q.Invoice.slice(0,33);
+    q.maxResults=Number(/MAXRESULTS (\d+)$/.exec(sql)[1]);
+  });
+  const first=await page(read);
+  assert.equal(first.done,false);
+  assert.equal(first.nextOffset,1001);
+  assert.deepEqual(first.documents.map(d=>d.id),bulk.map(d=>d.Id).sort((a,b)=>a.localeCompare(b,'en')));
+  assert.ok(calls.length<=45,'fits the company reader request budget');
+  assert.deepEqual((await page(read,'Invoice',first.nextOffset)).documents.map(d=>d.id),[sentinel.Id]);
+  const repeated=reader('Invoice',[...bulk,sentinel],[],(q,sql)=>{
+    const offset=Number(/STARTPOSITION (\d+)/.exec(sql)?.[1]);
+    if(q.Invoice && offset>120)q.Invoice[0]=bulk[0];
+  });
+  await assert.rejects(page(repeated),/repeated/);
+  const oversized=reader('Invoice',[...bulk,sentinel],[],(q,sql)=>{
+    const offset=Number(/STARTPOSITION (\d+)/.exec(sql)?.[1]);
+    if(q.Invoice && offset>120 && q.Invoice.length===40) {
+      q.Invoice.push(bulk[offset+39]);
+      delete q.maxResults;
+    }
+  });
+  await assert.rejects(page(oversized),/number of records returned/);
+  await assert.rejects(page(reader('Invoice',[...bulk,{...sentinel,DocNumber:''}])),/stable page boundary/);
 });
 
 test('only allowed reads, no silent early termination on a malformed or unstable collection',async()=>{

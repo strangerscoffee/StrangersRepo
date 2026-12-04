@@ -21,6 +21,27 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
 
+test("the sign-in reporter keeps account proofs out of its on-screen card and network report", async () => {
+  const page = await browser.newPage();
+  try {
+    await page.goto(srv.base + "/signin");
+    const reported = page.waitForRequest(request => new URL(request.url()).pathname === "/api/errors");
+    await page.route("**/api/errors", route => route.fulfill({ status: 204 }));
+    await page.evaluate(() => {
+      history.replaceState(null, "", "/signin#reset=browser-fixture-proof");
+      const message = "Unable to check /signin?invite=browser-fixture-proof";
+      const error = new Error(message);
+      error.stack = "at " + location.origin + "/signin.js?v=123:10:4\nat /signin#token=browser-fixture-proof";
+      window.dispatchEvent(new ErrorEvent("error", { message, error, filename: location.origin + "/signin.js" }));
+    });
+    const payload = (await reported).postDataJSON();
+    assert.equal(payload.page, "/signin");
+    assert.doesNotMatch(JSON.stringify(payload), /browser-fixture-proof/);
+    assert.match(payload.detail, /signin\.js\?v=123:10:4/);
+    assert.doesNotMatch(await page.locator("#sc-error").innerText(), /browser-fixture-proof/);
+  } finally { await page.close(); }
+});
+
 test('sign-in branding retries once; a persistent logo or favicon failure stays non-blocking and is reported', {timeout:45000}, async()=>{
   for(const asset of ['/mark.svg','/favicon.ico','/wholesale/images/logo.svg']) for(const kind of ['image','icon']) for(const recover of [true,false]){
     const context=await browser.newContext(),page=await context.newPage();let requests=0;const reports=[];

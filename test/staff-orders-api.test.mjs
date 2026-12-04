@@ -66,6 +66,27 @@ test('overdue warnings distinguish manual payments, live partial balances and un
  srv.sql("UPDATE quickbooks_observations SET status='paid',outstanding_pence=0,paid_pence=12000,invoice_issue='QuickBooks address differs.' WHERE export_id=7001");
  const paid=await ok('GET','/api/staff-orders/orders',undefined,STAFF);assert.deepEqual(paid.body.orders.find(o=>o.id===B.order.id).account,{overdue:false,review:false});assert.ok(!paid.text.includes('PRIVATE_INVOICE_ACTOR'));
 });
+test('staff order and queue flags use only the currently connected company for hand-matched invoices',async()=>{
+ const account=await customer('realm.fixture');
+ const details=async()=>{
+  const path='/api/staff-orders/orders';
+  const single=(await ok('GET',path+'/'+account.order.id,undefined,STAFF)).body.order.account;
+  const queue=(await ok('GET',path+'?view=queue&detail='+account.order.id,undefined,STAFF)).body;
+  assert.deepEqual(queue.orders.find(row=>row.id===account.order.id).account,single);
+  assert.deepEqual(queue.detail.account,single);
+  return single;
+ };
+ srv.sql(`UPDATE quickbooks_connections SET status='connected',realm_id='previous-company' WHERE environment='production';
+  INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at,remote_customer_id)
+  VALUES('${account.order.id}','${account.customer.id}','production','previous-company','775','STAFF-775','2020-01-01',2000,2000,'owner',1,'701');
+  INSERT INTO quickbooks_matched_observations(environment,realm_id,remote_id,status,outstanding_pence,due_date,read_started_at,observed_at,observed_customer_id)
+  VALUES('production','previous-company','775','unpaid',2000,'2020-01-01',1,1,'701'),('production','new-company','775','paid',0,'2020-01-01',1,1,'702')`);
+ assert.deepEqual(await details(),{overdue:true,review:false});
+ srv.sql("UPDATE quickbooks_connections SET realm_id='new-company' WHERE environment='production'");
+ assert.deepEqual(await details(),{overdue:false,review:true});
+ srv.sql("UPDATE quickbooks_connections SET realm_id='previous-company',status='disconnected' WHERE environment='production'");
+ assert.deepEqual(await details(),{overdue:false,review:true});
+});
 test('read filters and cursor validation cannot reveal staff previews or modify orders',async()=>{
  const found=await ok('GET','/api/staff-orders/orders?q=orders.a',undefined,STAFF);assert.equal(found.body.count,1);assert.equal(found.body.orders[0].id,A.order.id);
  assert.equal((await ok('GET','/api/staff-orders/orders?q=STAFF_PREVIEW_MUST_NOT_LEAK',undefined,STAFF)).body.count,0);

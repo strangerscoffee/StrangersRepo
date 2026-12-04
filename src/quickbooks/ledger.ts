@@ -4,7 +4,7 @@ import {audit} from '../audit';
 import {ApiError,type Env,invalid} from '../http';
 import {version} from '../wholesaleStore';
 import {issuedInvoice,type InvoiceDocument} from '../wholesaleInvoices';
-import {connection,ProviderError,resourceReader} from './connection';
+import {connection,ProviderError,RefusedWriteRecoveryError,resourceReader,writeWasRefused} from './connection';
 import {mapping,mappingStillMatches,productLinks,verifiedMapping,verifyFrozenReferences,changed} from './mappings';
 import {buildPayload,matchesInvoice,withOnlinePayment} from './payload';
 import {previewInvoice,type Environment,type ExportPreview} from './preview';
@@ -190,15 +190,16 @@ export async function processExport(req:Request,env:Env,id:number){
     if(/^\d{1,32}$/.test(remote?.Id||''))await saveRemote(env,id,owner,remote.Id);
     const match=matchesInvoice(preview,JSON.parse(row.payload),remote,true);if(!match.matches){await env.DB.prepare('UPDATE quickbooks_exports SET sandbox_eligible=0 WHERE id=? AND lease_owner=?').bind(id,owner).run();return finish(env,id,owner,'review',match.reason);}
     return link(env,row,owner,remote,true,startedAt);
-  }catch(error){
+  }catch(failure){
+    const error=failure instanceof RefusedWriteRecoveryError?failure.recovery:failure;
     const known=error instanceof ApiError,message=known?error.message:'The saved export needs review. Try refreshing its status.';
     // Unlock local payment only if Live definitively rejected its first create. Older attempts could still have succeeded.
-    if(row.environment==='production'&&writeStarted&&!hadWriteStarted&&error instanceof ProviderError
-      &&[400,401,403,404,422,429].includes(error.providerStatus)&&error.code!=='quickbooks_duplicate'){
+    if(row.environment==='production'&&writeStarted&&!hadWriteStarted&&writeWasRefused(failure)
+      &&!(failure instanceof ProviderError&&failure.code==='quickbooks_duplicate')){
       await env.DB.prepare('UPDATE quickbooks_exports SET write_started_at=0 WHERE id=? AND lease_owner=? AND lease_until>?').bind(id,owner,Date.now()).run();
       writeStarted=false;row.write_started_at=0;
     }
-    if(error instanceof ProviderError&&(error.providerStatus===429||error.providerStatus>=500||error.code==='quickbooks_duplicate')){
+    if(error instanceof ProviderError&&(error.accessRenewed||error.providerStatus===429||error.providerStatus>=500||error.code==='quickbooks_duplicate')){
       const delay=Math.min(21600000,60000*2**Math.min(row.attempts-1,8));return finish(env,id,owner,writeStarted||row.write_started_at?'uncertain':'queued',message,Math.max(Date.now()+delay,error.retryAt||0));
     }
     if(known&&error.code==='quickbooks_busy')return finish(env,id,owner,'queued',message,Date.now()+5000);

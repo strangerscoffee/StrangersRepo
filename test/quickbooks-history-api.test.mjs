@@ -61,10 +61,11 @@ async function fixture(t, { scheduled = false } = {}) {
   t.after(async () => { await server?.stop(); await provider.stop(); });
   server = await startServer({ scheduled, writeLimit: 5000, vars: ({ base }) => ({ ...quickBooksVars(provider.origin), QUICKBOOKS_REDIRECT_URI: base + quickbooks + '/callback' }) });
   let admin;
+  // Synchronous Wrangler D1 fixture commands can outlast a pooled HTTP socket's keep-alive.
   async function call(method, path, body, cookie = admin, headers = {}) {
     const response = await fetch(server.base + path, {
       method, redirect: 'manual', headers: {
-        'content-type': 'application/json', ...(method !== 'GET' ? { origin: server.base } : {}),
+        'content-type': 'application/json', connection: 'close', ...(method !== 'GET' ? { origin: server.base } : {}),
         ...(cookie ? { cookie } : {}), ...headers,
       }, body: body === undefined ? undefined : JSON.stringify(body),
     });
@@ -432,7 +433,7 @@ test('automatic history adopts the saved review, checks existing sales and compl
   f.server.sql(`INSERT INTO wholesale_invoices(invoice_number,order_id,request_key,customer_id,data,issued_at,issued_by)
     VALUES('SITE-1','order-site-1','key-site-1',${quoted(market.id)},${quoted(JSON.stringify({invoiceDate:date,totals:{netPence:4000,grossPence:4800}}))},1,'fixture')`);
   const cron = async () => {
-    const response = await fetch(f.server.base + '/__scheduled?cron=' + encodeURIComponent('*/5 * * * *'));
+    const response = await fetch(f.server.base + '/__scheduled?cron=' + encodeURIComponent('*/5 * * * *'),{headers:{connection:'close'}});
     assert.equal(response.status,200,await response.text());
   };
   const finish = async (previousId) => {
@@ -533,7 +534,8 @@ test('a changed directory retains 1,500 saved invoices and an interrupted public
   const company=await f.connect();
   f.provider.state.customers[0].DisplayName='Fixture Roasters';
   f.provider.state.customers[0].PrimaryEmailAddr={Address:'accounts@fixture-roasters.example'};
-  const invoices=Array.from({length:1500},(_,i)=>transaction('Invoice',String(2000+i),'1','INV-'+String(i).padStart(4,'0'),100,120));
+  const invoices=Array.from({length:1500},(_,i)=>transaction('Invoice',String(2000+i),'1',
+    i>=100 && i<280 ? '' : 'INV-'+String(i).padStart(4,'0'),100,120));
   f.provider.state.historyTransactions={production:{Invoice:invoices,SalesReceipt:[],CreditMemo:[],RefundReceipt:[]}};
   const before=f.provider.state.calls.length;
   const initial=await f.history();
@@ -547,7 +549,7 @@ test('a changed directory retains 1,500 saved invoices and an interrupted public
     f.provider.state.customers[0].MetaData={CreateTime:timestamp,LastUpdatedTime:new Date(captured+1).toISOString()};
   });
   const cron=async()=>{
-    const response=await fetch(f.server.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'));
+    const response=await fetch(f.server.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'),{headers:{connection:'close'}});
     assert.equal(response.status,200,await response.text());
   };
   const progress=()=>f.history('GET','/progress');
@@ -584,6 +586,7 @@ test('a changed directory retains 1,500 saved invoices and an interrupted public
   assert.equal(state.draft.checked,1500);
   assert.equal(state.draft.savedInStage,0);
   assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_docs')[0].n,1500);
+  assert.equal(f.server.sql("SELECT COUNT(DISTINCT remote_id) AS n FROM qb_history_docs WHERE doc_number=''")[0].n,180);
   assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_identities')[0].n,0);
   assert.equal(state.active,null);
   // A local failure saving the next schedule must also roll back publication.

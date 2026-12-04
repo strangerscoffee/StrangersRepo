@@ -106,20 +106,23 @@ export async function advance(req:Request,env:Env,run:HistoryRun,background=fals
   counts[kind]=page.totalCount;
   await reader.check();
 
-  const token=crypto.randomUUID(),docs=JSON.stringify(page.documents);
-  const result=await env.DB.batch<Record<string, unknown>>([
-    env.DB.prepare(`UPDATE qb_history_runs AS r SET cursor=?2,stage=?3,counts=?4,checked=checked+?5,
+  const token=crypto.randomUUID(),ids=JSON.stringify(page.documents.map(document=>document.id));
+  const statements=[env.DB.prepare(`UPDATE qb_history_runs AS r SET cursor=?2,stage=?3,counts=?4,checked=checked+?5,
       revision=revision+1,page_token=?6 WHERE id=?1 AND revision=?7 AND state='reading' AND ${HISTORY_SCOPE_VALID}
       AND NOT EXISTS(SELECT 1 FROM json_each(?8) j JOIN qb_history_docs d ON d.run_id=?1
-        AND d.kind=?9 AND d.remote_id=json_extract(j.value,'$.id'))`)
+        AND d.kind=?9 AND d.remote_id=j.value)`)
       .bind(run.id,page.done?1:page.nextOffset,run.stage+(page.done?1:0),JSON.stringify(counts),
-        page.documents.length,token,run.revision,docs,kind),
-    env.DB.prepare(`INSERT INTO qb_history_docs(run_id,kind,remote_id,day,customer_ref,doc_number,net,gross,balance,issue,lines)
+        page.documents.length,token,run.revision,ids,kind)];
+  // A whole tied group shares one checkpoint. Bound each D1 binding even for
+  // documents with the maximum line count, and commit all groups atomically.
+  for(let start=0;start<page.documents.length;start+=60){
+    statements.push(env.DB.prepare(`INSERT INTO qb_history_docs(run_id,kind,remote_id,day,customer_ref,doc_number,net,gross,balance,issue,lines)
       SELECT ?1,?2,j.value->>'$.id',j.value->>'$.day',j.value->>'$.customerRef',j.value->>'$.number',
         j.value->>'$.net',j.value->>'$.gross',j.value->>'$.balance',j.value->>'$.issue',j.value->'$.lines'
       FROM json_each(?3) j WHERE EXISTS(SELECT 1 FROM qb_history_runs WHERE id=?1 AND page_token=?4)`)
-      .bind(run.id,kind,docs,token),
-  ]);
+      .bind(run.id,kind,JSON.stringify(page.documents.slice(start,start+60)),token));
+  }
+  const result=await env.DB.batch<Record<string, unknown>>(statements);
   if(!result[0].meta.changes) {
     const current=await scopedRun(env,run.id);
     if(!current)throw changedHistory();

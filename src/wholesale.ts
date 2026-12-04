@@ -341,7 +341,8 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
   if(route==='session'&&req.method==='GET'&&req.headers.get('x-sc-session-check')==='1')return json({user:{id:user.id,role:user.role},...(user.role!=='wholesale'&&env.COOKIE_DOMAIN?{cookieDomain:env.COOKIE_DOMAIN}:{})});
   const invoiceResponse = await handleInvoiceCustomer(req, env, route, user);
   if (invoiceResponse) return invoiceResponse;
-  const customer = user.role === "wholesale" ? await wholesaleCustomer(env, user.customerId) : null;
+  const needsProfile = route === "catalogue" || route === "session" || route === "account" || (route === "orders" && req.method === "GET");
+  const customer = needsProfile && user.role === "wholesale" ? await wholesaleCustomer(env, user.customerId) : null;
   if ((route === "catalogue" || route === "session") && req.method === "GET") return json({ ...(route === "catalogue" ? { products: catalogueFor(agreedCatalogue(await catalogue(env), customer?.priceAgreements), user.role === "wholesale" ? user.customerId : null), sourceDate: catalogueRetrievedAt } : {}), stage: "beta", invoices: !customer?.hidePrices && await customersSeeInvoices(env), minimumOrderGrams: minimumOrderGrams(env, customer), showPrices: !customer?.hidePrices, ...(customer?.freeDelivery ? { freeDelivery: true } : {}), announcement: await activeAnnouncement(env), me: user, customer: customer ? publicCustomer(customer) : null, links: { ...(user.role === "wholesale" ? {} : links), preview: links.preview || "/wholesale/" }, preview: user.role !== "wholesale" });
   if (route === "account" && req.method === "PUT" && customer) {
     const body = object(await readJson(req, 64 * 1024));
@@ -358,11 +359,18 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
     await audit(env, "wholesale_profile", user.name, `${user.name} updated their wholesale business details.`);
     return json({ customer: publicCustomer(saved) });
   }
-  if (route === "orders" && req.method === "GET") {
+  if ((route === "orders" || route === "orders/repeat") && req.method === "GET") {
     const owner = user.role === "wholesale" ? user.customerId : user.id;
     const scope = user.role === "wholesale"
       ? "kind = 'order' AND json_extract(data, '$.deletedAt') IS NULL AND json_extract(data, '$.customerId') = ? AND json_extract(data, '$.preview') = 0"
-      : "kind = 'order' AND json_extract(data, '$.deletedAt') IS NULL AND json_extract(data, '$.createdBy') = ?";
+      : "kind = 'order' AND json_extract(data, '$.deletedAt') IS NULL AND id GLOB 'PREVIEW-*' AND json_extract(data, '$.preview') IS NOT 0 AND json_extract(data, '$.createdBy') = ?";
+    if (route === "orders/repeat") {
+      const order = await env.DB.prepare(`SELECT id, COALESCE(json_extract(data,'$.createdAt'),updated_at) AS createdAt,
+        json_extract(data,'$.packs') AS packs FROM wholesale_preview WHERE ${scope}
+        AND json_extract(data,'$.status') IS NOT 'Cancelled' AND json_array_length(data,'$.lines') > 0
+        ORDER BY createdAt DESC, id LIMIT 1`).bind(owner).first<{ id: string; createdAt: number; packs: number }>();
+      return json({ order });
+    }
     const cursor = new URL(req.url).searchParams.get("cursor");
     let after = "";
     const values: (string | number)[] = [owner];
@@ -416,7 +424,8 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
   const match = /^orders\/((?:PREVIEW|WS)-[A-F0-9]{32})$/.exec(route);
   if (match && req.method === "GET") {
     const order = await get<Order>(env, "order", match[1]);
-    const permitted = order && (user.role === "wholesale" ? order.customerId === user.customerId && order.preview === false : order.createdBy === user.id || user.role === "admin");
+    const permitted = order && (user.role === "wholesale" ? order.customerId === user.customerId && order.preview === false
+      : user.role === "admin" || (order.createdBy === user.id && order.preview !== false && order.id.startsWith("PREVIEW-")));
     if (!order || order.deletedAt != null || !permitted) throw new ApiError(404, "not_found", "Order not found.");
     const shown = visibleOrder(order, user.role === "admin");
     const parcels = user.role === "wholesale" ? (await customerParcelDeliveries(env, user.customerId, [order])).get(order.id) : undefined;

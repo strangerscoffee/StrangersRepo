@@ -97,6 +97,7 @@ export async function startQuickBooksProvider(){
       reply(200,{QueryResponse:{[name]:rows.slice(position-1,position-1+size)}});return;
     }
     if(url.pathname.endsWith('/invoice')&&req.method==='POST'){
+      if(state.rejectNextInvoiceToken){state.rejectNextInvoiceToken=false;reply(401,{});return;}
       if(state.rateLimitNext){state.rateLimitNext=false;res.setHeader('retry-after','1');reply(429,{});return;}
       const value=JSON.parse(body),request=url.searchParams.get('requestid'),known=state.requests[environment].get(request);
       if(known){if(state.dropCreateResponse){req.socket.destroy();return;}reply(200,{Invoice:state.invoices[environment].get(known)});return;}

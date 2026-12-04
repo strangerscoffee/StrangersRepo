@@ -108,7 +108,7 @@ test("provider refusals and uncertain acknowledgements are classified without lo
   for (const [response, status, state] of [
     [() => new Response("Blocked recipient", { status: 400 }), 422, "rejected"],
     [() => new Response("Bad credentials", { status: 401 }), 403, "rejected"],
-    [() => new Response("Throttle", { status: 429 }), 422, "rejected"],
+    [() => new Response("Throttle", { status: 429 }), 429, "rejected"],
     [() => new Response(null, { status: 503 }), undefined, "unknown"],
     [() => Response.json({ sid: "unexpected data" }, { status: 200 }), undefined, "unknown"],
     [() => { throw new Error("connection lost"); }, undefined, "unknown"],
@@ -116,7 +116,9 @@ test("provider refusals and uncertain acknowledgements are classified without lo
     let calls = 0;
     const outcome = await sendTwilio(transport, async () => { calls++; return response(); });
     assert.equal(calls, 1);
-    assert.deepEqual(outcome, { state, ...(status ? { status } : {}) });
+    assert.equal(outcome.state, state);
+    assert.equal(outcome.status, status);
+    if (status === 429) assert.ok(outcome.retryAt > Date.now());
   }
 });
 
@@ -186,7 +188,8 @@ test("SQLite Durable Object holds one provider send through concurrency and rest
   } finally { await runtime.dispose(); }
 });
 
-test("documented provider auth refusal can resume the same command after settings change", async () => {
+test("auth and quota refusals resume only the same reviewed command after the provider permits it", async t => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const entries = new Map();
   const storage = {
     get: async key => entries.get(key),
@@ -196,8 +199,21 @@ test("documented provider auth refusal can resume the same command after setting
   };
   const refusal = await serveAttempt(request(from()), configured, storage, async () => new Response(null, { status: 403 }));
   assert.equal(refusal.status, 403);
+  const changed = request({ ...from(), destination: "+441234567891" });
+  const unplanned = () => assert.fail("should not submit this request");
+  assert.equal((await serveAttempt(changed, configured, storage, unplanned)).status, 409);
+  const limited = await serveAttempt(request(from()), configured, storage, async () =>
+    new Response(null, { status: 429, headers: { "retry-after": "900" } }));
+  assert.equal(limited.status, 429);
+  assert.equal(limited.headers.get("retry-after"), "900");
+  t.mock.timers.tick(899_000);
+  const waiting = await serveAttempt(request(from()), configured, storage, unplanned);
+  assert.equal(waiting.status, 429);
+  assert.equal(waiting.headers.get("retry-after"), "1");
+  t.mock.timers.tick(1000);
   const retry = await serveAttempt(request(from()), configured, storage, async () => Response.json({ sid: providerId }));
   assert.deepEqual(await retry.json(), { accepted: true, providerId });
+  assert.equal((await serveAttempt(request(from()), configured, storage, unplanned)).status, 200);
   const persisted = JSON.stringify([...entries]);
   assert.doesNotMatch(persisted, /Strangers Coffee|recipient-token|payload\.signature|\+441234567890/);
 });

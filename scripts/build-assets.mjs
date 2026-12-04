@@ -4,6 +4,7 @@ import { mkdir, mkdtemp, readdir, readFile, rename, rm, writeFile } from 'node:f
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { Script } from 'node:vm';
 
 const workersBuild = process.argv.includes('--workers-ci');
 const root = resolve(process.env.STRANGERS_ASSETS_DIRECTORY || 'public');
@@ -21,15 +22,25 @@ const retained = new Set();
 const retainedContent = new Set();
 // These standalone startup helpers don't import modules or resolve URLs relative to their own script.
 const independentScripts = new Set([
+  'errors.js', 'claude-shim.js', 'diary/core.js', 'diary/today.js', 'diary/records.js', 'diary/maintenance.js', 'diary/shell.js',
+  'admin/boot.js', 'admin/admin.js', 'orders/orders.js', 'shared/wholesale-preparation.js', 'wholesale/terms.js',
   'pinpad.js', 'shared/core.js', 'shared/focus.js', 'shared/passkeys.js', 'shared/staff-navigation.js',
 ]);
 const staffStylesheet = /^(?:(?:app|theme|ui)|(?:admin|diary|orders|rota|shared|wholesale)\/[-\w]+)\.css$/;
 
 function isIndependent(path, body) {
-  if (independentScripts.has(path)) return !/\b(?:import|export|currentScript)\b/.test(body);
+  if (independentScripts.has(path)) {
+    if (/\b(?:import|currentScript)\b/.test(body)) return false;
+    // A classic script can contain labels such as "export" and /export/ links. ES module exports cannot use this URL.
+    try { new Script(body); return true; } catch { return false; }
+  }
   // Keep stylesheets with imports or relative resource URLs alongside the release they were built with.
   return staffStylesheet.test(path) &&
     !/@import\b|\b(?:image-set|src)\s*\(|\burl\s*\((?!\s*["']?(?:\/(?!\/)|data:))/i.test(body);
+}
+
+function isBrowserAsset(path) {
+  return /^(?![._])[-\w/]+\.(?:css|js)$/.test(path) && path !== 'wholesale/source-prices.js';
 }
 
 await rm(staged, { recursive: true, force: true });
@@ -39,7 +50,7 @@ async function release(source) {
   const paths = (await readdir(source, { recursive: true, withFileTypes: true }))
     .filter(file => file.isFile())
     .map(file => relative(source, join(file.parentPath, file.name)).split(sep).join('/'))
-    .filter(path => /^(?![._])[-\w/]+\.(?:css|js)$/.test(path) && path !== 'wholesale/source-prices.js')
+    .filter(isBrowserAsset)
     .sort();
   const assets = new Map(await Promise.all(paths.map(async path => [path, await readFile(join(source, path), 'utf8')])));
   if (assets.has('shop/shop.js') && assets.has('theme.css')) assets.set('shop/theme.css', assets.get('theme.css'));
@@ -75,8 +86,14 @@ async function archivedRelease(commit) {
   const source = await mkdtemp(join(work, 'source-'));
   const archive = join(source, 'public.tar');
   try {
-    execFileSync('git', ['archive', '--format=tar', '-o', archive, commit, 'public']);
-    execFileSync('tar', ['-xf', archive, '-C', source]);
+    // Historical graphs contain only JavaScript and CSS. Leave images, fonts and other retail files in Git.
+    const paths = execFileSync('git', ['ls-tree', '-r', '--name-only', commit + ':public'], { encoding: 'utf8' })
+      .split('\n').filter(isBrowserAsset);
+    await mkdir(join(source, 'public'));
+    if (paths.length) {
+      execFileSync('git', ['archive', '--format=tar', '-o', archive, commit, '--', ...paths.map(path => 'public/' + path)]);
+      execFileSync('tar', ['-xf', archive, '-C', source]);
+    }
     return await release(join(source, 'public'));
   } finally {
     await rm(source, { recursive: true, force: true });

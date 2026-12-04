@@ -421,7 +421,7 @@ export async function handleOrderEmailsAdmin(req: Request, env: Env, route: stri
   }
   if (route === "order-emails/slack-test" && req.method === "POST") {
     if (!slackReady(env)) throw new ApiError(409, "slack_off", "Slack isn't set up on this site (no SLACK_ORDERS_WEBHOOK_URL).");
-    try { await sendSlackTest(env, diaryBase); } catch (error) { throw new ApiError(502, "slack_failed", `Slack didn't accept the test post. ${String((error as Error)?.message || "").slice(0, 120)}`); }
+    try { await sendSlackTest(env, diaryBase); } catch (error) { throw new ApiError(502, "slack_failed", `Couldn't confirm the Slack test post. ${String((error as Error)?.message || "").slice(0, 120)}`); }
     return json({ sent: true });
   }
   if (route === "order-emails/test" && req.method === "POST") {

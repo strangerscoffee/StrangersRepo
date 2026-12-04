@@ -88,12 +88,16 @@ export async function wholesaleSession(req: Request, env: Env): Promise<Wholesal
   const customer: Customer = JSON.parse(row.data);
   return { id: "wholesale:" + row.id, accountId: row.id, customerId: row.customer_id, username: row.username, name: customer.contact || customer.business, role: "wholesale" };
 }
-async function newSession(env: Env, account: Account): Promise<string> {
+async function newSession(env: Env, accountId: string, sessionVersion: number): Promise<string> {
   const token = newId(32);
-  await env.DB.batch([
+  const [, issued] = await env.DB.batch([
     env.DB.prepare("DELETE FROM wholesale_sessions WHERE expires_at <= ?").bind(Date.now()),
-    env.DB.prepare("INSERT INTO wholesale_sessions(hash, account_id, session_ver, expires_at) VALUES (?, ?, ?, ?)").bind(await digest(token), account.id, account.session_ver, Date.now() + SESSION_MS),
+    env.DB.prepare(`INSERT INTO wholesale_sessions(hash,account_id,session_ver,expires_at)
+      SELECT ?,id,session_ver,? FROM wholesale_accounts
+      WHERE id=? AND session_ver=? AND active=1 AND must_change=0 AND approval_status='approved'`)
+      .bind(await digest(token), Date.now() + SESSION_MS, accountId, sessionVersion),
   ]);
+  if (!issued.meta.changes) throw new ApiError(409, "session_changed", "This sign-in changed. Sign in again.");
   return cookie(token, SESSION_MS / 1000);
 }
 async function credentials(req: Request, env: Env, body: any): Promise<Account> {
@@ -158,11 +162,12 @@ export async function handleWholesaleAuth(req: Request, env: Env, route: string,
   if(expected||role){const current=await wholesaleSession(req,env);if(!current||(expected&&current.id!==expected)||(role&&current.role!==role))throw new ApiError(409,'session_changed','The signed-in account changed. Reload to continue.');}
   if (route === "register" && req.method === "POST") return register(req, env);
   // An invite from Strangers: see what it's for, then choose a username and password (src/wholesaleImport.ts).
-  if (route === "invite") return handleInvite(req, env, async (accountId) => newSession(env, (await env.DB.prepare("SELECT * FROM wholesale_accounts WHERE id = ?").bind(accountId).first<Account>())!));
+  const startSession = (accountId: string, version: number) => newSession(env, accountId, version);
+  if (route === "invite") return handleInvite(req, env, startSession);
   // Forgotten password: a one-time link emailed to the business (src/wholesaleReset.ts), and how to contact Strangers.
   if (route === "forgot" || route === "reset" || route === "contact") {
     const signinUrl = env.PREVIEW_HOST ? `https://${env.PREVIEW_HOST}/signin` : new URL("/wholesale/signin", req.url).href;
-    return handleReset(req, env, route, { signinUrl, startSession: async (accountId) => newSession(env, (await env.DB.prepare("SELECT * FROM wholesale_accounts WHERE id = ?").bind(accountId).first<Account>())!), waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined });
+    return handleReset(req, env, route, { signinUrl, startSession, waitUntil: ctx ? (p) => ctx.waitUntil(p) : undefined });
   }
   if (route === "me" && req.method === "GET") return json({ user: await wholesaleSession(req, env) });
   if (route === "logout" && req.method === "POST") {
@@ -184,9 +189,10 @@ export async function handleWholesaleAuth(req: Request, env: Env, route: string,
       account = result;
       await env.DB.prepare("DELETE FROM wholesale_sessions WHERE account_id = ? AND session_ver < ?").bind(account.id, account.session_ver).run();
     }
-    await env.DB.prepare("UPDATE wholesale_accounts SET last_login_at = ? WHERE id = ?").bind(Date.now(), account.id).run();
+    const session = await startSession(account.id, account.session_ver);
+    await env.DB.prepare("UPDATE wholesale_accounts SET last_login_at = ? WHERE id = ? AND session_ver = ?").bind(Date.now(), account.id, account.session_ver).run();
     await audit(env, "wholesale_signin", account.username, `Wholesale account ${account.username} signed in.`);
-    return json({ ok: true }, 200, { "set-cookie": await newSession(env, account) });
+    return json({ ok: true }, 200, { "set-cookie": session });
   }
   throw new ApiError(404, "not_found", "Unknown wholesale sign-in route.");
 }

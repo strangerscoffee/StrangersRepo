@@ -150,5 +150,17 @@ test('customer order history shows partial delivery and a separate tracking link
       assert.ok((await link.boundingBox()).height >=44);
     }
     assert.ok(await panel.evaluate(el => el.scrollWidth === el.clientWidth));
+    await complete.locator('summary').click();
+    await page.route('**/api/wholesale/orders', route => route.fulfill({status:503, json:{message:'Temporary outage'}}), {times:1});
+    const failed = page.waitForResponse(response => response.url().endsWith('/api/wholesale/orders') && response.status() === 503);
+    await page.locator('#refresh-orders').click();
+    await failed;
+    await page.locator('#order-history[aria-busy="false"]').waitFor();
+    assert.equal(await complete.count(), 1, 'a failed refresh preserves the verified history already on screen');
+    assert.equal(await complete.locator('details').evaluate(node => node.open), true);
+    assert.match(await page.locator('#history-count').innerText(), /last loaded orders/i);
+    await page.locator('#refresh-orders').click();
+    await page.locator('#history-count').getByText('Showing 3 of 3 orders').waitFor();
+    assert.equal(await complete.locator('details').evaluate(node => node.open), true);
   } finally { await context.close(); }
 });

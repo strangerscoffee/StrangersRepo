@@ -2,7 +2,7 @@ interface AssetEnv { ASSETS: Fetcher }
 
 // Existing pages retain their release's module graph. Independent files keep their URL across unrelated deploys.
 // Local builds without a release manifest use the asset binding's ETag as a fingerprint.
-const fingerprints = new Map<string, string>();
+const fingerprints = new WeakMap<Fetcher, Map<string, string>>();
 type ReleaseAssets = { source: string; current: string; files: string[]; byContent?: Record<string, string> };
 type PublishedAssets = { id: string; source: string; files: Set<string>; byContent: Map<string, string> };
 const releases = new WeakMap<Fetcher, PublishedAssets | null>();
@@ -16,16 +16,19 @@ async function currentRelease(env: AssetEnv, url: URL) {
     id: release.current, source: release.source, files: new Set(release.files),
     byContent: new Map(Object.entries(release.byContent ?? {})),
   } : null;
-  releases.set(env.ASSETS, result);
+  // Local development has no manifest. A temporary binding failure should be retried on the next page.
+  if (result || manifest.status === 404) releases.set(env.ASSETS, result);
   return result;
 }
 async function fingerprint(env: AssetEnv, url: URL, path: string): Promise<string | null> {
-  if (fingerprints.has(path)) return fingerprints.get(path)!;
-  const res = await env.ASSETS.fetch(new Request(new URL(path, url)));
+  let cache = fingerprints.get(env.ASSETS);
+  if (!cache) fingerprints.set(env.ASSETS, cache = new Map());
+  if (cache.has(path)) return cache.get(path)!;
+  const res = await env.ASSETS.fetch(new Request(new URL(path, url), { method: "HEAD" }));
   const tag = res.ok ? (res.headers.get("etag") || "").replace(/[^A-Za-z0-9]/g, "").slice(0, 16) : "";
   await res.body?.cancel();
   if (!tag) return null;
-  fingerprints.set(path, tag);
+  cache.set(path, tag);
   return tag;
 }
 /** A page (HTML) with its own scripts and stylesheets linked by fingerprint. */
@@ -37,12 +40,14 @@ export function withFingerprints(res: Response, env: AssetEnv, url: URL, aliases
       const v = e.getAttribute(attr);
       if (!v || !/^\/[^/?#]*(\/[^/?#]+)*\.(js|css)$/.test(v)) return;
       const published = await release;
-      // Keep the standalone reporter on its own URL with a fresh fingerprint.
-      if (v !== "/errors.js" && published?.files.has(v)) {
+      if (published?.files.has(v)) {
         const contentId = published.byContent.get(v);
-        const id = contentId && /^[a-f0-9]{20}$/.test(contentId) ? contentId : published.id;
-        e.setAttribute(attr, "/_releases/" + id + v);
-        return;
+        const stableId = contentId && /^[a-f0-9]{20}$/.test(contentId) ? contentId : null;
+        // The standalone reporter stays reachable when a page outlives its archived module graph.
+        if (v !== "/errors.js" || stableId) {
+          e.setAttribute(attr, v === "/errors.js" ? v + "?v=" + stableId : "/_releases/" + (stableId ?? published.id) + v);
+          return;
+        }
       }
       const tag = await fingerprint(env, url, aliases?.get(v) ?? v);
       if (tag) e.setAttribute(attr, `${v}?v=${tag}`);

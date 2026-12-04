@@ -60,6 +60,10 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       <section class="wi-section wi-form-section"><div class="wi-section-heading"><h3>Accounting activity</h3>${refreshButton("qb-refresh-status","Refresh accounting status")}</div>
       <dl class="iw-pairs qb-meta"><div><dt>Pending exports</dt><dd>${state.health.exports.pending}</dd></div><div><dt>Exports to review</dt><dd>${state.health.exports.review}</dd></div><div><dt>Payment updates queued</dt><dd>${state.health.events.pending}</dd></div></dl>
       <p class="hint">Last payment reconciliation: ${stamp(state.health.sync?.updated_at)}${state.health.sync?.last_error?" · "+state.health.sync.last_error:""}</p>
+      ${state.health.ownership?.length?html`<details><summary>Matched invoices awaiting customer verification</summary>
+        <p class="hint">These balances are withheld. Check the invoice’s customer in QuickBooks and its wholesale account link, then check payment updates again.</p>
+        <ul>${state.health.ownership.slice(0,5).map(x=>html`<li><strong>${x.invoiceNumber||"Invoice"}</strong> · ${x.orderId} · ${x.reason==="changed"?"Customer changed in QuickBooks":x.reason==="ambiguous"?"Conflicting account links":"Customer link unverified"}</li>`)}</ul>
+        ${state.health.ownership.length>5?html`<p class="hint">Showing the five most recently checked.</p>`:""}</details>`:""}
       <div class="wi-quick-actions"><button class="btn soft" type="button" data-sheet="qb-history">Export history</button>
       ${connection.status==="connected"?html`<button class="btn soft" type="button" data-sheet="qb-payments">${refreshIcon()}Check payment updates</button>`:""}</div>
       <button class="btn soft" type="button" data-sheet="qb-customer-history">Live customer history ${svg("chev")}</button>

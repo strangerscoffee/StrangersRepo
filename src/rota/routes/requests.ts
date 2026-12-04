@@ -1,7 +1,7 @@
 // Rota routes for shift requests (pickups of open shifts and covers) and the open shifts someone could take.
 import { newId } from "../../auth";
 import { invalid, json } from "../../http";
-import { activeUser, getShift, loadCtx, touchWeek, weekRow } from "../load";
+import { activeUser, getShift, loadCtx, weekRow } from "../load";
 import { blocking, effectsFor } from "../problems";
 import { visibleShift } from "../privacy";
 import { describeRequests, visibleRequests } from "../requests";
@@ -9,6 +9,19 @@ import { toShift } from "../shift";
 import { ReqRow, RotaRequest, Shift, ShiftRow } from "../types";
 import { addDays, conflict, denied, londonToday, mondayOf, notFound, nowMs, siteName, text } from "../util";
 import { actor, requestDecided } from "../../email/rota";
+
+const publishedShifts = `FROM rota_shifts s JOIN rota_weeks w
+  ON w.week = date(s.day, '-6 days', 'weekday 1') AND w.published_at IS NOT NULL`;
+// Use the same clash and part-day leave rules when listing, claiming and assigning a shift.
+const availableTo = (person: "?2" | "?3") => `NOT EXISTS (
+    SELECT 1 FROM rota_shifts mine WHERE mine.user_id=${person} AND mine.day=s.day
+      AND mine.start<s.end AND s.start<mine.end)
+  AND NOT EXISTS (
+    SELECT 1 FROM rota_time_off t INDEXED BY rota_time_off_user WHERE t.user_id=${person} AND t.status='approved'
+      AND t.from_day<=s.day AND t.to_day>=s.day
+      AND (COALESCE(t.from_time,'')='' OR COALESCE(t.to_time,'')='' OR s.start='' OR s.end=''
+        OR (t.from_time<s.end AND t.to_time>s.start)))`;
+const changedRequest = () => conflict("The shift or request changed. Refresh the rota before trying again.");
 
 export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
   const { env, exec, user, route, seg, m, mgr, needMgr, body, mailLinks } = r;
@@ -36,15 +49,9 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
     const rows = await env.DB.prepare(`SELECT s.*,
       (SELECT MAX(CASE WHEN r.from_user = ?3 THEN 1 ELSE 0 END) FROM rota_requests r
        WHERE r.shift_id = s.id AND r.kind = 'claim' AND r.status IN ('open', 'accepted')) AS own_claim
-      FROM rota_shifts s JOIN rota_weeks w ON w.week = date(s.day, '-6 days', 'weekday 1')
+      ${publishedShifts}
       WHERE ((s.user_id IS NULL AND s.day BETWEEN ?1 AND ?2) OR (s.user_id = '' AND s.day BETWEEN ?1 AND ?2))
-        AND w.published_at IS NOT NULL
-        AND NOT EXISTS (SELECT 1 FROM rota_shifts mine WHERE mine.user_id = ?3 AND mine.day = s.day
-          AND mine.start < s.end AND s.start < mine.end)
-        AND NOT EXISTS (SELECT 1 FROM rota_time_off t INDEXED BY rota_time_off_user WHERE t.user_id = ?3 AND t.status = 'approved'
-          AND t.from_day <= s.day AND t.to_day >= s.day
-          AND (COALESCE(t.from_time, '') = '' OR COALESCE(t.to_time, '') = '' OR s.start = '' OR s.end = ''
-            OR (t.from_time < s.end AND t.to_time > s.start)))
+        AND ${availableTo("?3")}
       ORDER BY s.day, s.start, s.site, s.rowid`).bind(from, to, user.id).all<ShiftRow & { own_claim: number | null }>();
     const list = rows.results.map(row => ({
       ...visibleShift(toShift(row), user)!, siteName: siteName(row.site),
@@ -74,20 +81,24 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
       const ctxW = await loadCtx(env, mondayOf(shift.day));
       const stop = blocking(effectsFor(ctxW, shift, user.id).problems);
       if (stop) throw conflict(stop.message);
-      // Only if no one else asked in the meantime.
+      // The request must still refer to the published shift the employee reviewed.
       const ins = await env.DB.prepare(`INSERT INTO rota_requests (id, kind, shift_id, from_user, to_user, taker, message, status, created_at)
-          SELECT ?, 'claim', ?, ?, NULL, ?, ?, 'open', ? WHERE NOT EXISTS (SELECT 1 FROM rota_requests WHERE shift_id = ? AND status IN ('open', 'accepted'))`)
-        .bind(id, shift.id, user.id, user.id, message, nowMs(), shift.id).run();
-      if (!ins.meta.changes) throw conflict("Someone has already asked for this shift.");
+          SELECT ?1, 'claim', s.id, ?3, NULL, ?3, ?4, 'open', ?5 ${publishedShifts}
+          WHERE s.id=?2 AND s.updated_at=?6 AND COALESCE(s.user_id,'')='' AND ${availableTo("?3")}
+          AND NOT EXISTS (SELECT 1 FROM rota_requests WHERE shift_id=s.id AND status IN ('open','accepted'))`)
+        .bind(id, shift.id, user.id, message, nowMs(), shift.updatedAt!).run();
+      if (!ins.meta.changes) throw changedRequest();
     } else if (b.kind === "cover") {
       if (shift.userId !== user.id) throw denied("You can only ask for cover for your own shifts.");
       if (pending.results.some((p) => p.kind === "cover")) throw conflict("You've already asked for cover for this shift.");
       const to = b.toUserId == null || b.toUserId === "" ? null : await activeUser(env, b.toUserId);
       if (to === user.id) throw invalid("Choose someone else to cover it.");
       const ins = await env.DB.prepare(`INSERT INTO rota_requests (id, kind, shift_id, from_user, to_user, taker, message, status, created_at)
-          SELECT ?, 'cover', ?, ?, ?, NULL, ?, 'open', ? WHERE NOT EXISTS (SELECT 1 FROM rota_requests WHERE shift_id = ? AND kind = 'cover' AND status IN ('open', 'accepted'))`)
-        .bind(id, shift.id, user.id, to, message, nowMs(), shift.id).run();
-      if (!ins.meta.changes) throw conflict("You've already asked for cover for this shift.");
+          SELECT ?, 'cover', s.id, ?, ?, NULL, ?, 'open', ? ${publishedShifts}
+          WHERE s.id=? AND s.updated_at=? AND NOT EXISTS (
+            SELECT 1 FROM rota_requests WHERE shift_id=s.id AND kind='cover' AND status IN ('open','accepted'))`)
+        .bind(id, user.id, to, message, nowMs(), shift.id, shift.updatedAt!).run();
+      if (!ins.meta.changes) throw changedRequest();
     } else throw invalid("Choose claim or cover.");
     const out = await env.DB.prepare("SELECT * FROM rota_requests WHERE id = ?").bind(id).all<ReqRow>();
     return json({ request: (await describeRequests(env, out.results, user))[0] });
@@ -108,9 +119,13 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
       if (shift.day < londonToday()) throw conflict("That shift has already happened.");
       if (!(await weekRow(env, mondayOf(shift.day)))?.published_at) throw conflict("That week isn't published any more. Check the rota.");
     };
-    const set = (status: string, extra: { taker?: string | null; decided?: boolean } = {}) =>
-      env.DB.prepare("UPDATE rota_requests SET status = ?, taker = ?, decided_by = ?, decided_at = ? WHERE id = ?")
-        .bind(status, extra.taker !== undefined ? extra.taker : r.taker, extra.decided ? user.id : r.decided_by, extra.decided ? nowMs() : r.decided_at, r.id);
+    const set = (status: string, extra: { taker?: string; decided?: boolean; shift?: Shift }) =>
+      env.DB.prepare(`UPDATE rota_requests SET status=?1,taker=?2,decided_by=?3,decided_at=?4
+        WHERE id=?5 AND status=?6 AND taker IS ?7 ${extra.shift ? `AND EXISTS (
+          SELECT 1 ${publishedShifts} JOIN users u ON u.id=?2 AND u.active=1
+          WHERE s.id=rota_requests.shift_id AND s.updated_at=?8 AND ${availableTo("?2")})` : ""}`)
+        .bind(status, extra.taker ?? r.taker, extra.decided ? user.id : r.decided_by, extra.decided ? nowMs() : r.decided_at,
+          r.id, r.status, r.taker, ...(extra.shift ? [extra.shift.updatedAt!] : []));
     switch (b.action) {
       case "accept": {
         settled();
@@ -121,20 +136,20 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
         await stillTakeable(shift);
         const stop = blocking(effectsFor(await loadCtx(env, mondayOf(shift.day)), shift, user.id).problems);
         if (stop) throw conflict(stop.message);
-        await set("accepted", { taker: user.id }).run();
+        if (!(await set("accepted", { taker: user.id, shift }).run()).meta.changes) throw changedRequest();
         break;
       }
       case "decline":
         settled();
         needMgr();
-        await set("declined", { decided: true }).run();
+        if (!(await set("declined", { decided: true }).run()).meta.changes) throw changedRequest();
         // An admin's decision is emailed to the employees involved.
         if (mgr && r.to_user !== user.id) await requestDecided(env, exec, mailLinks, r, false, await getShift(env, r.shift_id).catch(() => null) as Shift, await actor(env, user)).catch(() => {});
         break;
       case "cancel":
         settled();
         if (r.from_user !== user.id && !mgr) throw denied("Only the person who asked can cancel it.");
-        await set("cancelled", { decided: true }).run();
+        if (!(await set("cancelled", { decided: true }).run()).meta.changes) throw changedRequest();
         break;
       case "approve": {
         needMgr();
@@ -149,13 +164,16 @@ export async function requestRoutes(r: RotaRequest): Promise<Response | null> {
         if (!taker) throw conflict(`${(await describeRequests(env, [r], user))[0]?.takerName || "That person"}'s account is switched off, so they can't take it.`);
         const stop = blocking(effectsFor(await loadCtx(env, mondayOf(shift.day)), shift, r.taker).problems);
         if (stop) throw conflict(stop.message);
-        await env.DB.batch([
+        // Each statement runs only when the preceding write won. Competing approvals
+        // for this person see the winning assignment inside the database transaction.
+        const [decision] = await env.DB.batch([
+          set("approved", { decided: true, shift }),
           // Notes, worked hours and amendment attribution belong to the previous assignee, not the new one.
-          env.DB.prepare("UPDATE rota_shifts SET user_id = ?, note = '', actual_start = NULL, actual_end = NULL, actual_break = NULL, adjust_note = '', adjusted_by = NULL, adjusted_at = NULL, updated_at = MAX(updated_at+1,?), updated_by = ? WHERE id = ?").bind(r.taker, nowMs(), user.id, shift.id),
-          set("approved", { decided: true }),
-          env.DB.prepare("UPDATE rota_requests SET status = 'cancelled', decided_by = ?, decided_at = ? WHERE shift_id = ? AND id <> ? AND status IN ('open', 'accepted')").bind(user.id, nowMs(), shift.id, r.id),
-          touchWeek(env, mondayOf(shift.day)),
+          env.DB.prepare("UPDATE rota_shifts SET user_id = ?, note = '', actual_start = NULL, actual_end = NULL, actual_break = NULL, adjust_note = '', adjusted_by = NULL, adjusted_at = NULL, updated_at = MAX(updated_at+1,?), updated_by = ? WHERE id = ? AND changes()=1").bind(r.taker, nowMs(), user.id, shift.id),
+          env.DB.prepare("UPDATE rota_weeks SET changed_at=?,changes=changes+1 WHERE week=? AND changes()=1").bind(nowMs(), mondayOf(shift.day)),
+          env.DB.prepare("UPDATE rota_requests SET status='cancelled',decided_by=?,decided_at=? WHERE shift_id=? AND id<>? AND status IN ('open','accepted') AND changes()=1").bind(user.id, nowMs(), shift.id, r.id),
         ]);
+        if (!decision.meta.changes) throw changedRequest();
         await requestDecided(env, exec, mailLinks, r, true, shift, await actor(env, user)).catch(() => {});
         break;
       }

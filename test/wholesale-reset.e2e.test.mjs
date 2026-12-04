@@ -72,13 +72,13 @@ test("forgotten password: ask for a link, open it, choose a new password, signed
     await shot("sent");
     const mail = await nextMail();
     assert.ok(mail, "emailed");
-    const link = /(\/wholesale\/signin\?reset=[a-f0-9]+)/.exec(mail.text)[1];
+    const link = /(\/wholesale\/signin#reset=[a-f0-9]+)/.exec(mail.text)[1];
     await p.getByRole("button", { name: "Back to sign-in" }).click();
     await p.locator("#wholesale-login").waitFor();
 
     await p.goto(srv.base + link);
     await p.locator("#reset-intro", { hasText: "Your username is reset.buyer" }).waitFor();
-    assert.equal(new URL(p.url()).search, "", "the link is taken out of the address bar");
+    assert.equal(new URL(p.url()).hash, "", "the proof is taken out of the address bar");
     assert.match(await p.locator("#login-intro").innerText(), /Choose a new password for Café Reset/);
     await shot("choose");
     const pw = `new-password-${++n}`;
@@ -156,7 +156,8 @@ test('temporary passwords still require a new password before opening the catalo
 test('leaving reset-link verification prevents its late response from reopening the form', async () => {
   const ctx = await b.newContext({ viewport: { width: 820, height: 1000 } }), p = await ctx.newPage();
   let release; const pending = new Promise(resolve => { release = resolve; });
-  await p.route('**/api/wholesale/auth/reset?token=*', async route => {
+  await p.route('**/api/wholesale/auth/reset', async route => {
+    assert.equal(await route.request().headerValue('authorization'), 'Bearer ' + 'a'.repeat(64));
     await pending;
     await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ username: 'late.username', business: 'Late Business' }) });
   });

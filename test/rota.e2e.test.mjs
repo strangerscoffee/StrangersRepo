@@ -800,3 +800,54 @@ test("the mobile move sheet checks the chosen week's overtime, can retry, and ig
     assert.deepEqual(errors, []);
   } finally { releaseLate(); await ctx.close(); }
 });
+
+test("a background week response preserves an in-progress drag and its review", async () => {
+  const mon = "2036-03-03", tue = addDays(mon, 1);
+  await call("POST", "/api/db/set", { path: "sites/asg/settings/main", data: settings });
+  await call("PUT", "/api/rota/sites/asg", { opensAt: "08:00", closesAt: "17:00", minPeople: 1 });
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "asg", day: mon, start: "08:00", end: "13:00", userId: ALEX_ID });
+  const { ctx, page } = await pageFor({ width: 1440, height: 900 });
+  const release = Promise.withResolvers(), reading = Promise.withResolvers();
+  const week = "**/api/rota/week?start=" + mon;
+  const reconnect = () => page.evaluate(() => window.dispatchEvent(new Event("online")));
+  try {
+    await page.goto(srv.base + "/rota/#week/" + mon);
+    const card = page.locator(`[data-shift-id="${shift.id}"]`);
+    const target = page.locator(`[data-move-site="office"][data-move-day="${tue}"]`);
+    await card.waitFor();
+    const warmed = page.waitForResponse(week);
+    await reconnect();
+    await (await warmed).finished();
+    await page.locator("#page[aria-busy=false]").waitFor();
+    await page.route(week, async route => {
+      const response = await route.fetch();
+      reading.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await reconnect();
+    await reading.promise;
+    await target.evaluate(node => node.scrollIntoView({ block: "center", behavior: "instant" }));
+    const origin = await card.elementHandle();
+    const [source, destination] = await Promise.all([card.boundingBox(), target.boundingBox()]);
+    const x = source.x + source.width / 2, y = source.y + source.height / 2;
+    const endX = destination.x + destination.width / 2, endY = destination.y + destination.height / 2;
+    await page.mouse.move(x, y);
+    await page.mouse.down();
+    const completed = page.waitForResponse(week);
+    release.resolve();
+    await (await completed).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await origin.evaluate(node => node.isConnected), true, "the card under the pointer survived the refresh");
+    await page.mouse.move(x + 10, y, { steps: 4 });
+    await page.mouse.move(endX, endY, { steps: 10 });
+    await page.mouse.move(endX + 1, endY);
+    await page.mouse.up();
+    const review = page.getByRole("heading", { name: "Review shift move" });
+    await review.waitFor();
+    const refreshed = page.waitForResponse(week);
+    await page.getByRole("button", { name: "Cancel", exact: true }).click();
+    await (await refreshed).finished();
+    assert.equal((await call("GET", "/api/rota/week?start=" + mon)).shifts.find(s => s.id === shift.id).day, mon);
+  } finally { release.resolve(); await ctx.close(); }
+});

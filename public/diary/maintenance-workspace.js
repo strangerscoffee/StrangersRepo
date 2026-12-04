@@ -11,12 +11,13 @@ function maintForm(){
 }
 // "Assigned to": one tap on a name (everyone with an account), or Not assigned. Stored as their record id and name.
 function renderMtWho(){
-  const box=$("#mWho");if(!box)return;const cur=box.dataset.v||"";box.replaceChildren();
+  const box=$("#mWho");if(!box)return;const cur=box.dataset.v||"",focused=box.contains(document.activeElement);box.replaceChildren();
   const people=[...S.team];if(cur&&!people.some(p=>p.id===cur))people.push({id:cur,name:box.dataset.name||nameOf(cur)});
   for(const[id,label]of[["","Not assigned"],...people.map(p=>[p.id,p.id===S.me?`${p.name} (you)`:p.name])])
-    box.append(el("button",{type:"button",role:"radio","aria-checked":String(cur===id),class:cur===id?"on":"",onclick:()=>{box.dataset.v=id;box.dataset.name=label.replace(/ \(you\)$/,"");renderMtWho()}},label));
+    box.append(el("button",{type:"button",role:"radio","data-assignee":id,onclick:()=>{box.dataset.v=id;box.dataset.name=label.replace(/ \(you\)$/,"");renderMtWho()}},label));
+  selectDiaryRadio(box,button=>button.dataset.assignee===cur,focused);
 }
-function setMtPri(k){for(const b of document.querySelectorAll("#mPri button")){const on=b.dataset.pri===k;b.classList.toggle("on",on);b.setAttribute("aria-checked",String(on))}$("#mPri").dataset.v=k}
+function setMtPri(k){const box=$("#mPri");box.dataset.v=k;selectDiaryRadio(box,button=>button.dataset.pri===k)}
 function editMaint(m){
   editMt=m?m.id:null;beginEdit("maintenance",editMt);
   $("#mFormTitle").textContent=m?"Edit "+m.title:"Report a maintenance job";

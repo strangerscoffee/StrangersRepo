@@ -20,6 +20,9 @@ test('asset builds reuse independent files and retain earlier release graphs', a
     await mkdir(assets);
     await mkdir(join(assets, 'shared'));
     await mkdir(join(assets, 'diary'));
+    await mkdir(join(assets, 'admin'));
+    await writeFile(join(assets, 'admin', 'admin.js'), 'window.exportPath = "/export/people.csv";');
+    await writeFile(join(assets, 'diary', 'core.js'), 'export { item } from "./dependency.js";');
     await writeFile(join(assets, 'shared', 'core.js'), 'window.SC = {};');
     await writeFile(join(assets, 'shared', 'sibling.css'), 'div { background: url("./image.svg"); }');
     const entry = join(assets, 'diary', 'start.js');
@@ -41,7 +44,7 @@ test('asset builds reuse independent files and retain earlier release graphs', a
     assert.equal(retained.length, 3);
     assert.deepEqual(await Promise.all(retained.map(id => readFile(join(assets, '_releases', id, 'theme.css'), 'utf8'))),
       ['/* new */', '/* middle */', '/* old */']);
-    assert.deepEqual(Object.keys(byContent).sort(), ['/shared/core.js', '/theme.css']);
+    assert.deepEqual(Object.keys(byContent).sort(), ['/admin/admin.js', '/shared/core.js', '/theme.css']);
 
     await writeFile(entry, 'import "/shared/core.js";\nconsole.debug("updated");');
     const unrelated = await build('HEAD');

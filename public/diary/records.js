@@ -158,7 +158,7 @@ async function saveReading(date,u,raw,note){
 }
 function renderTempLog(){
   const box=$("#tlList");if(!box||S.tab!=="templog")return;
-  for(const b of document.querySelectorAll("#tlChips button")){const on=b.dataset.r===TL.range;b.classList.toggle("on",on);b.setAttribute("aria-checked",String(on))}
+  selectDiaryRadio($("#tlChips"),button=>button.dataset.r===TL.range);
   const units=S.settings.units,R=ro(),t=today(),ids=[];
   box.replaceChildren();
   if(!units.length){box.append(el("div",{class:"empty glass",text:`No fridges or freezers are set up at the ${curSite().name}.${canTab("setup")?" Add them in Setup.":""}`}));$("#tlStats").replaceChildren();return}

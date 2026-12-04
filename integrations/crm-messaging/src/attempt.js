@@ -7,7 +7,10 @@ const settled = result => {
   if (result?.state === "accepted" && typeof result.providerId === "string" && safeProviderId.test(result.providerId)) {
     return accepted(result.providerId);
   }
-  if (result?.state === "rejected") return failure(result.status === 403 ? 403 : 422);
+  if (result?.state === "rejected") {
+    if (result.status === 429 && Number.isFinite(result.retryAt)) return { ...failure(429), retryAt: result.retryAt };
+    return failure(result.status === 403 ? 403 : 422);
+  }
   return failure(409);
 };
 const previousResult = (previous, digest) => previous.digest === digest && previous.result ? previous.result : failure(409);
@@ -22,15 +25,16 @@ async function fingerprint(item) {
 // any IO, so a deploy, timeout or lost reply never opens a second provider attempt.
 export async function deliverOnce(storage, item, prepare) {
   const digest = await fingerprint(item);
+  const eligible = entry => entry.digest === digest && Number.isFinite(entry.retryAt) && entry.retryAt <= Date.now();
   const previous = await storage.get(slot);
-  if (previous) return previousResult(previous, digest);
+  if (previous && !eligible(previous)) return previousResult(previous, digest);
 
   const send = prepare(item);
   if (typeof send !== "function") return failure(send.status);
 
   const competing = await storage.transaction(async txn => {
     const existing = await txn.get(slot);
-    if (existing) return existing;
+    if (existing && !eligible(existing)) return existing;
     await txn.put(slot, { digest });
     return null;
   });
@@ -39,9 +43,9 @@ export async function deliverOnce(storage, item, prepare) {
   let outcome;
   try { outcome = settled(await send()); }
   catch { outcome = failure(409); }
-  // A documented authentication refusal never creates a provider message.
-  // Once credentials are fixed, the primary can resume the same item.
-  if (outcome.status === 403) await storage.delete(slot);
-  else await storage.put(slot, { digest, result: outcome });
+  // Providers refuse authentication and quota errors before accepting a message.
+  // Keep the content pinned even while the same reviewed item waits to retry.
+  const retryAt = outcome.status === 403 ? 0 : outcome.retryAt;
+  await storage.put(slot, { digest, result: outcome, ...(retryAt !== undefined ? { retryAt } : {}) });
   return outcome;
 }

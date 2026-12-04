@@ -59,6 +59,33 @@ test('a failed schema request can retry without caching the failure',async()=>{
  await assert.rejects(first,/Temporary database failure/);
  await promptly(schema.ensureSchema(env));await promptly(schema.ensureSchema(env));assert.equal(calls.batch,2);
 });
+test('each cron event shares one schema check across its jobs and owns its own pending I/O', async t => {
+ const worker = (await load('../src/index.ts')).default;
+ const gate = deferred();
+ let checks = 0;
+ const env = {
+   DB: {prepare(sql) {
+     assert.match(sql, /SELECT COUNT\(\*\) AS applied FROM schema_migrations/);
+     checks++;
+     return {first: () => gate.promise};
+   }},
+   SCHEMA_DEPLOY_ONLY: '1', WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: 'yes',
+   WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE: 'busy', ROYAL_MAIL_BROWSER: {},
+ };
+ t.mock.method(console, 'error', () => {});
+ const tick = async () => {
+   const jobs = [];
+   await worker.scheduled({cron: '*/5 * * * *', scheduledTime: Date.now()}, env, {
+     waitUntil(promise) { jobs.push(promise.catch(error => error.code)); },
+   });
+   return jobs;
+ };
+ const first = await tick(), second = await tick();
+ gate.resolve({applied: 0});
+ const outcomes = await Promise.all([Promise.all(first), Promise.all(second)]);
+ assert.deepEqual(outcomes, [[undefined, undefined, 'schema_pending'], [undefined, undefined, 'schema_pending']]);
+ assert.equal(checks, 2, 'one readiness read for each of the two overlapping events');
+});
 test('a token request can recover while an earlier key lookup belongs to an ended request',async()=>{
  const abandoned=deferred(),{env,calls}=database({firstKeyRead:abandoned});
  const first=auth.signToken(env,'test.',{user:'example'}).catch(e=>e);
@@ -499,4 +526,31 @@ test("standing rollover compares catalogue revisions before claiming even a pend
   assert.equal(JSON.parse(row(nextRunId).data).lines[0].price, 1900);
   assert.equal(JSON.parse(row(id).data).standingIssue, undefined);
   assert.equal(await repairStandingRuns(env), 0);
+});
+
+test("amending an order rechecks stock and prices for new or increased bags and preserves historical reductions", async t => {
+  const { amendLines } = await load("../src/wholesaleStanding.ts");
+  let duringSave;
+  const { env, sqlite } = sqliteBinding(t, sql => {
+    if (duringSave && sql.startsWith("UPDATE wholesale_preview SET data=")) {
+      const change = duringSave;
+      duringSave = null;
+      sqlite.exec(change);
+    }
+  });
+  await schema.ensureSchema(env);
+  const id = "WS-" + "A".repeat(32);
+  const line = { productId: "campo", pack: "kilo", grind: "beans", quantity: 6, grams: 1000, price: 1800 };
+  const order = { preview: false, status: "New", customerId: "shop", delivery: "Roastery collection", lines: [line] };
+  sqlite.exec(`INSERT INTO wholesale_preview VALUES ('customer','shop','{"business":"Test Business","status":"Active"}',1,1)`);
+  sqlite.prepare("INSERT INTO wholesale_preview VALUES ('order',?,?,1,1)").run(id, JSON.stringify(order));
+  const amend = lines => amendLines(env, id, { ifVersion: 1, lines }, "Fixture admin");
+  duringSave = `INSERT INTO wholesale_preview VALUES ('catalogue','campo','{"active":true,"inStock":false,"prices":{"quarter":500,"kilo":1900}}',1,1)`;
+  await assert.rejects(amend([{ ...line, quantity: 7 }]), { status: 409, code: "conflict" });
+  duringSave = `INSERT INTO wholesale_preview VALUES ('catalogue','rosalina','{"active":true,"inStock":true,"prices":{"quarter":500,"kilo":4000}}',1,1)`;
+  await assert.rejects(amend([line, { ...line, productId: "rosalina" }]), { status: 409, code: "conflict" });
+  assert.equal(sqlite.prepare("SELECT version FROM wholesale_preview WHERE kind='order' AND id=?").get(id).version, 1);
+  duringSave = "UPDATE wholesale_preview SET version=2 WHERE kind='catalogue' AND id='campo'";
+  const reduced = await amend([{ ...line, quantity: 4 }]);
+  assert.deepEqual([reduced.lines[0].quantity, reduced.lines[0].price, reduced.pence], [4, 1800, 7200]);
 });

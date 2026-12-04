@@ -12,6 +12,9 @@ import { SLACK_DIARY_SITES, SiteData, Slot, addDays, buildReminder, dueSlots, lo
 
 const PREFIX: Record<string, string> = { roastery: "", cafe: "sites/cafe/", asg: "sites/asg/" };
 const MAX_ATTEMPTS = 3;
+const AWAITING_ACK = "Awaiting Slack acknowledgement.";
+const UNCONFIRMED = "Slack delivery could not be confirmed. Check the site's Slack channel before sending again.";
+const PREPARATION_ERROR = "Couldn't prepare the diary reminder. Check the site's diary data.";
 
 function hookOf(env: Env, site: string): string | null {
   const s = SLACK_DIARY_SITES.find((x) => x.id === site);
@@ -52,9 +55,19 @@ async function siteData(env: Env, site: string, today: string): Promise<SiteData
 
 const diaryUrl = (env: Env) => `https://${env.COOKIE_DOMAIN || "staffstrangerscoffee.com"}/`;
 
+class SlackRefusal extends Error {}
+
 async function post(url: string, text: string) {
-  const res = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, unfurl_links: false, unfurl_media: false }) });
-  if (!res.ok) throw new Error(`Slack answered ${res.status}: ${(await res.text().catch(() => "")).slice(0, 120)}`);
+  const res = await fetch(url, {
+    method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ text, unfurl_links: false, unfurl_media: false }),
+    redirect: "manual", signal: AbortSignal.timeout(10000),
+  });
+  if (!res.ok) {
+    if (res.status < 400 || res.status === 408 || res.status >= 500) throw new Error(UNCONFIRMED);
+    const code = (await res.text().catch(() => "")).trim();
+    throw new SlackRefusal(`Slack answered ${res.status}${/^[a-z0-9_]{1,50}$/.test(code) ? ": " + code : ""}`);
+  }
+  if ((await res.text()).trim() !== "ok") throw new Error(UNCONFIRMED);
 }
 
 /** The message a site would get now (or at `slot`), without sending it. */
@@ -68,6 +81,9 @@ export async function diaryReminder(env: Env, site: string, slot: Slot, now = no
 /** The 5-minute cron: each site's morning and end-of-day message, once, at its time. */
 export async function deliverDiaryReminders(env: Env) {
   const now = nowOf(env);
+  const interrupted = await env.DB.prepare("UPDATE slack_diary_posts SET last_error = ? WHERE last_error = ? AND sent_at <= ? RETURNING site, slot")
+    .bind(UNCONFIRMED, AWAITING_ACK, Date.now() - 60000).all<{ site: string; slot: Slot }>();
+  for (const row of interrupted.results) await logFailure(env, row.site, row.slot, UNCONFIRMED);
   for (const s of SLACK_DIARY_SITES) {
     const url = hookOf(env, s.id);
     if (!url) continue;
@@ -75,21 +91,39 @@ export async function deliverDiaryReminders(env: Env) {
       await env.DB.prepare("INSERT OR IGNORE INTO slack_diary_posts (site, day, slot, created_at, attempts) VALUES (?, ?, ?, ?, 0)").bind(s.id, date, slot, Date.now()).run();
       const row = await env.DB.prepare("SELECT attempts, sent_at FROM slack_diary_posts WHERE site = ? AND day = ? AND slot = ?").bind(s.id, date, slot).first<{ attempts: number; sent_at: number | null }>();
       if (!row || row.sent_at != null || row.attempts >= MAX_ATTEMPTS) continue;
-      const claimed = await env.DB.prepare("UPDATE slack_diary_posts SET sent_at = ?, attempts = attempts + 1 WHERE site = ? AND day = ? AND slot = ? AND sent_at IS NULL AND attempts = ?")
-        .bind(Date.now(), s.id, date, slot, row.attempts).run();
-      if (!claimed.meta.changes) continue;
+      let reminder;
       try {
-        const r = await diaryReminder(env, s.id, slot, now);
-        if (r.closed) { await env.DB.prepare("UPDATE slack_diary_posts SET last_error = 'closed' WHERE site = ? AND day = ? AND slot = ?").bind(s.id, date, slot).run(); continue; }
-        await post(url, r.text);
-      } catch (error) {
-        const message = String((error as Error)?.message || error).slice(0, 200);
-        await env.DB.prepare("UPDATE slack_diary_posts SET sent_at = NULL, last_error = ? WHERE site = ? AND day = ? AND slot = ?").bind(message, s.id, date, slot).run();
-        if (row.attempts + 1 >= MAX_ATTEMPTS) await audit(env, "slack_failed", null, `Couldn't post the ${s.name}'s ${slot === "morning" ? "morning" : "end-of-day"} diary reminder to Slack: ${message}`).catch(() => {});
+        reminder = await diaryReminder(env, s.id, slot, now);
+      } catch {
+        const recorded = await env.DB.prepare("UPDATE slack_diary_posts SET last_error = ? WHERE site = ? AND day = ? AND slot = ? AND sent_at IS NULL AND attempts = ? AND last_error IS NOT ?")
+          .bind(PREPARATION_ERROR, s.id, date, slot, row.attempts, PREPARATION_ERROR).run();
+        if (recorded.meta.changes) await logFailure(env, s.id, slot, PREPARATION_ERROR);
+        continue;
       }
+      // Only consume an attempt once the local work is complete. A non-null sent_at also
+      // keeps older Workers from replaying a post whose acknowledgement was interrupted.
+      const sentAt = Date.now();
+      const claimed = await env.DB.prepare("UPDATE slack_diary_posts SET sent_at = ?, attempts = attempts + ?, last_error = ? WHERE site = ? AND day = ? AND slot = ? AND sent_at IS NULL AND attempts = ?")
+        .bind(sentAt, reminder.closed ? 0 : 1, reminder.closed ? "closed" : AWAITING_ACK, s.id, date, slot, row.attempts).run();
+      if (!claimed.meta.changes || reminder.closed) continue;
+      let message: string | null = null, refused = false;
+      try {
+        await post(url, reminder.text);
+      } catch (error) {
+        refused = error instanceof SlackRefusal;
+        message = error instanceof SlackRefusal ? error.message : UNCONFIRMED;
+      }
+      const finished = await env.DB.prepare("UPDATE slack_diary_posts SET sent_at = ?, last_error = ? WHERE site = ? AND day = ? AND slot = ? AND sent_at = ? AND last_error = ?")
+        .bind(refused ? null : sentAt, message, s.id, date, slot, sentAt, AWAITING_ACK).run();
+      if (finished.meta.changes && message && (!refused || row.attempts + 1 >= MAX_ATTEMPTS)) await logFailure(env, s.id, slot, message);
     }
   }
   if (Math.random() < 0.02) await env.DB.prepare("DELETE FROM slack_diary_posts WHERE created_at < ?").bind(Date.now() - 60 * 864e5).run().catch(() => {});
+}
+
+function logFailure(env: Env, site: string, slot: Slot, message: string) {
+  const name = SLACK_DIARY_SITES.find(s => s.id === site)?.name || site;
+  return audit(env, "slack_failed", null, `${name} ${slot === "morning" ? "morning" : "end-of-day"} diary reminder. ${message}`);
 }
 
 /** Admin → Sites: sends the site's message as it stands now to its channel, marked as a test. */
@@ -98,6 +132,7 @@ export async function sendDiaryReminderTest(env: Env, site: string, slot: Slot) 
   if (!url) throw new ApiError(409, "slack_not_configured", "This site's Slack channel isn't connected yet.");
   const r = await diaryReminder(env, site, slot);
   const text = r.closed ? `:test_tube: Test: the ${SLACK_DIARY_SITES.find((x) => x.id === site)!.name} is closed today (or not set up), so no reminder would be sent.` : `:test_tube: _Test of the ${slot === "morning" ? "morning" : "end-of-day"} reminder_\n${r.text}`;
-  await post(url, text);
+  try { await post(url, text); }
+  catch (error) { throw new ApiError(502, "slack_failed", error instanceof SlackRefusal ? error.message : UNCONFIRMED); }
   return { sent: true, closed: r.closed, allClear: r.allClear };
 }

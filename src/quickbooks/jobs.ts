@@ -66,7 +66,7 @@ export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:s
           // An invoice raised by hand in QuickBooks and matched to an order: only its balance is kept.
           const resources=await resourceReader(req,env,company),startedAt=Date.now();let remote:any=null;
           try{remote=(await resources.read('/invoice/'+row.entity_id+'?minorversion=75')).Invoice;}catch(error){if(!(error instanceof ProviderError&&error.providerStatus===404))throw error;}
-          await resources.check();await observeMatched(env,{environment:row.environment,realmId:row.realm_id},row.entity_id,remote,startedAt);
+          await resources.check();await observeMatched(env,company,row.entity_id,remote,startedAt);
         }
       }else if(row.entity==='Payment'){
         const ids=await paymentEventInvoices(req,env,company,row);
@@ -85,17 +85,23 @@ export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:s
       }
       await completeEvent(env,row,owner);
     }catch(error){
-      const retryable=error instanceof ProviderError&&(error.providerStatus===429||error.providerStatus>=500)||error instanceof ApiError&&error.code==='quickbooks_busy',message=error instanceof ApiError?error.message:'Payment reconciliation needs review.';
+      const retryable=!(error instanceof ApiError)||error instanceof ProviderError&&(error.providerStatus===429||error.providerStatus>=500)||error.code==='quickbooks_busy';
+      const message=error instanceof ApiError?error.message:'The payment check could not be saved. It will retry automatically.';
       await completeEvent(env,row,owner,retryable?'queued':'paused',message,retryable?Math.max(Date.now()+Math.min(21600000,60000*2**Math.min(locked.attempts-1,8)),error instanceof ProviderError?error.retryAt:0):0);
     }
   }
 }
 export async function health(env:Env,mode:Environment,realm:string){
-  const [queue,events,sync]=await Promise.all([
+  const [queue,events,sync,ownership]=await Promise.all([
     env.DB.prepare("SELECT COALESCE(SUM(CASE WHEN state IN ('queued','sending','uncertain') THEN 1 ELSE 0 END),0) AS pending,COALESCE(SUM(CASE WHEN state IN ('review','paused') THEN 1 ELSE 0 END),0) AS review FROM quickbooks_exports WHERE environment=? AND realm_id=?").bind(mode,realm).first(),
     env.DB.prepare("SELECT COUNT(*) AS pending FROM quickbooks_events WHERE environment=? AND realm_id=? AND state<>'done'").bind(mode,realm).first(),
     env.DB.prepare('SELECT updated_at,last_error,checkpoint FROM quickbooks_reconciliation WHERE environment=? AND realm_id=?').bind(mode,realm).first(),
-  ]);return{exports:queue,events,sync};
+    env.DB.prepare(`SELECT x.order_id AS orderId,x.doc_number AS invoiceNumber,m.ownership_issue AS reason
+      FROM wholesale_invoiced_elsewhere x JOIN quickbooks_matched_observations m
+        ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
+      WHERE x.environment=? AND x.realm_id=? AND m.ownership_issue<>''
+      ORDER BY m.observed_at DESC,x.order_id LIMIT 6`).bind(mode,realm).all(),
+  ]);return{exports:queue,events,sync,ownership:ownership.results};
 }
 
 async function pollChanges(req:Request,env:Env){
@@ -130,7 +136,7 @@ async function pollChanges(req:Request,env:Env){
     // Invoices matched by hand that haven't been read yet (new matches, and those made before their balances were kept).
     const unseen=(await env.DB.prepare(`SELECT DISTINCT x.remote_id FROM wholesale_invoiced_elsewhere x LEFT JOIN quickbooks_matched_observations m
       ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
-      WHERE x.environment=? AND x.realm_id=? AND m.remote_id IS NULL LIMIT 100`).bind(row.environment,row.realm_id).all<{remote_id:string}>()).results.map(r=>r.remote_id);
+      WHERE x.environment=? AND x.realm_id=? AND (m.remote_id IS NULL OR m.observed_at=0) LIMIT 100`).bind(row.environment,row.realm_id).all<{remote_id:string}>()).results.map(r=>r.remote_id);
     if(unseen.length)await enqueueInvoices(env,row.environment,row.realm_id,'matched:'+row.environment+':'+row.realm_id+':'+Math.floor(Date.now()/60000),unseen);
     await env.DB.prepare('UPDATE quickbooks_reconciliation SET checkpoint=?,updated_at=?,last_full_at=?,last_error=?,retry_at=?,lease_owner=NULL,lease_until=0 WHERE environment=? AND realm_id=? AND lease_owner=?').bind(checkpoint,Date.now(),fullAt,lastError,retryAt,row.environment,row.realm_id,owner).run();
   }catch(error){await env.DB.prepare('UPDATE quickbooks_reconciliation SET lease_owner=NULL,lease_until=0 WHERE environment=? AND realm_id=? AND lease_owner=?').bind(row.environment,row.realm_id,owner).run();throw error;}

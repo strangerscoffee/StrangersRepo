@@ -44,3 +44,31 @@ test("cached reporters ignore the browser messaging error while preserving one a
   assert.match(items[0].detail, /fetchOrder/);
   assert.doesNotMatch(items[0].where, /browser extension/);
 });
+
+test("account-link and OAuth proofs are removed before storage and when showing older diagnostics", async () => {
+  const fixture = "sensitive-fixture-value";
+  const report = { app: "signin", page: "/signin#invite=" + fixture, message: "Link check /signin?reset=" + fixture,
+    detail: "Authorization: Bearer " + fixture + "\nat /callback?code=" + fixture + "&state=" + fixture + "\nat /signin.js?v=abc123:8:9" };
+  assert.equal((await send(report)).status, 200);
+  const stored = srv.sql("SELECT key,page,message,detail FROM errors WHERE message LIKE 'Link check %'");
+  assert.equal(stored.length, 1);
+  assert.doesNotMatch(JSON.stringify(stored), /sensitive-fixture-value/);
+  assert.match(stored[0].detail, /signin\.js\?v=abc123:8:9/);
+
+  // A row that predates the repair, still inside the retention window.
+  const now = Date.now();
+  srv.sql("INSERT INTO errors (key,source,app,page,message,detail,ua,first_at,last_at,count) VALUES (" +
+    "'old-fixture','page','wholesale','/signin?invite=sensitive-fixture-value','Legacy account link','/signin#token=sensitive-fixture-value',''," + now + "," + now + ",1)");
+  const response = await fetch(srv.base + "/api/admin/activity?kind=errors", { headers: { cookie: ADMIN } });
+  const entries = (await response.json()).items.filter(row => /Link check|Legacy account link/.test(row.text));
+  assert.equal(entries.length, 2);
+  assert.doesNotMatch(JSON.stringify(entries), /sensitive-fixture-value/);
+  assert.ok(entries.every(entry => entry.report.includes("[redacted]")));
+
+  const recovery = await fetch(srv.base + "/api/auth/recover", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ username: "will", code: "staff-recovery-fixture", password: "unused-fixture-password" }) });
+  assert.equal(recovery.status, 403);
+  const events = srv.sql("SELECT text FROM audit_log WHERE kind='signin_failed'");
+  assert.ok(events.some(row => row.text === "Wrong setup code"));
+  assert.doesNotMatch(JSON.stringify(events), /staff-recovery-fixture|unused-fixture-password/);
+});

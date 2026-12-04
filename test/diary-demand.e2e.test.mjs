@@ -174,6 +174,163 @@ test('opening Contacts while a poll completes requests its first snapshot immedi
   await page.getByText('Coffee engineer', {exact:true}).waitFor({timeout:3500});
 });
 
+test('Diary radio groups have one tab stop and keep keyboard focus when choices are redrawn', {timeout: 60000}, async t => {
+  const {server,seed,openPage} = await fixture(t);
+  await seed('suppliers/milk', {name:'Milk supplier',at:1});
+  const page=await openPage();
+  const current=group=>group.getByRole('radio',{checked:true});
+  async function focusIsSelected(group) {
+    assert.equal(await group.locator('[role=radio]').evaluateAll(nodes=>nodes.filter(n=>n.tabIndex===0).length),1);
+    assert.ok(await current(group).evaluate(node=>node===document.activeElement));
+  }
+  await page.goto(server.base+'/#templog');
+  const period=page.getByRole('radiogroup',{name:'Period'});
+  await current(period).press('ArrowRight');
+  assert.equal(await current(period).innerText(),'Last 3 months');
+  await focusIsSelected(period);
+  await page.keyboard.press('Home');
+  assert.equal(await current(period).innerText(),'Last 7 days');
+  await page.keyboard.press('ArrowLeft');
+  assert.equal(await current(period).innerText(),'Last 12 months');
+  await page.keyboard.press('Tab');
+  assert.equal(await period.evaluate(group=>group.contains(document.activeElement)),false);
+
+  await page.goto(server.base+'/#prove');
+  const methods=page.getByRole('radiogroup',{name:'What are you proving?'});
+  await current(methods).press('ArrowDown');
+  assert.match(await current(methods).innerText(),/Reheating/);
+  await focusIsSelected(methods);
+  await methods.getByRole('radio',{name:'Hot holding'}).press('Space');
+  assert.equal(await current(methods).innerText(),'Hot holding');
+  await focusIsSelected(methods);
+
+  await page.goto(server.base+'/#deliveries');
+  const suppliers=page.getByRole('radiogroup',{name:'Supplier'});
+  const milk=suppliers.getByRole('radio',{name:'Milk supplier'});
+  await milk.focus();
+  assert.equal(await milk.getAttribute('aria-checked'),'false');
+  assert.equal(await milk.evaluate(node=>node.tabIndex),0,'first option can be reached before a supplier is selected');
+  await milk.press('End');
+  assert.equal(await current(suppliers).innerText(),'Other supplier');
+  await focusIsSelected(suppliers);
+  await page.keyboard.press('Tab');
+  assert.ok(await page.locator('#dvOther').evaluate(node=>node===document.activeElement));
+});
+
+test('Inspection pauses a failed report read and recovers the same period without repeated queries', {timeout: 60000}, async t => {
+  const {server, seed, openPage} = await fixture(t);
+  await seed('suppliers/local', {name: 'Report test supplier', at: 1});
+  const page = await openPage();
+  let attempts = 0, failNext = true;
+  await page.route('**/api/db/query', async route => {
+    const query = route.request().postDataJSON();
+    if (query.path === 'days' && query.inspectionPeriod) {
+      attempts++;
+      if (failNext) {
+        failNext = false;
+        return route.fulfill({status: 503, json: {message: 'Report records temporarily unavailable'}});
+      }
+    }
+    return route.continue();
+  });
+  const firstRead = page.waitForRequest(request => request.url().endsWith('/api/db/query') &&
+    request.postDataJSON().path === 'days' && !!request.postDataJSON().inspectionPeriod);
+  await page.goto(server.base + '/#inspect');
+  await firstRead;
+  const retry = page.getByRole('button', {name: 'Retry report'});
+  await retry.waitFor();
+  await page.evaluate(() => { renderDiaryFeature(); renderDiaryFeature(); });
+  assert.equal(attempts, 1);
+  assert.equal(await page.locator('#inPdf').isDisabled(), true);
+
+  await retry.press('Enter');
+  await page.locator('#inReport').getByText('Report test supplier', {exact: true}).waitFor();
+  assert.equal(attempts, 2);
+  assert.equal(await page.locator('#inPdf').isEnabled(), true);
+
+  failNext = true;
+  await page.evaluate(() => diaryFeatures.inspect.markStale());
+  await retry.waitFor();
+  assert.equal(attempts, 3);
+  assert.equal(await page.locator('#inPdf').isDisabled(), true);
+  await page.locator('#inReport').getByText('Report test supplier', {exact: true}).waitFor();
+  await page.evaluate(() => window.dispatchEvent(new Event('online')));
+  await page.waitForFunction(() => !document.getElementById('inPdf').disabled);
+  assert.equal(attempts, 4);
+});
+
+test('Old inspection records are complete across pages, site-scoped and safe to export', {timeout:90000}, async t => {
+  const {server,seed,openPage}=await fixture(t);
+  const day='2025-01-08', later='2025-01-10';
+  await seed('settings/main',{startDate:day,startSet:true,weekly:[{id:'clean',t:'Clean the grinder'}],closedDays:[]});
+  await seed('weeks/2025-01-06',{items:{clean:true},notes:{text:'Week spanning the selected Wednesday'}});
+  await seed('sites/cafe/proveit/private-site',{date:day,food:'Other cafe batch',method:'cook',pass:true});
+  server.sql(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<5202)
+    INSERT INTO docs(path,collection,doc_id,data,source,updated_at)
+    SELECT 'proveit/check-'||i,'proveit','check-'||i,
+      json_object('date',CASE WHEN i<=201 THEN '${day}' ELSE '${later}' END,'at',i,
+        'method','cook','food','Checked batch '||i,'pass',json('true')),'web',i FROM n`);
+  const page=await openPage();
+  await page.goto(server.base+'/#inspect');
+  await page.getByRole('radio',{name:'Choose dates'}).click();
+  async function choose(date) {
+    await page.evaluate(date=>{
+      document.getElementById('inFrom').value=date;
+      const until=document.getElementById('inTo');
+      until.value=date;until.dispatchEvent(new Event('change'));
+    },date);
+  }
+  await choose(day);
+  await page.locator('#in-prove').getByText('Checked batch 201',{exact:true}).waitFor();
+  assert.equal(await page.locator('#in-prove tbody tr').count(),201);
+  assert.equal(await page.getByText('Other cafe batch',{exact:true}).count(),0);
+  await page.locator('#in-weekly').getByText('Week spanning the selected Wednesday').waitFor();
+  await page.locator('#inPdf:enabled').waitFor();
+  const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#inPdf').click()]);
+  const pdf=await readFile(await download.path(),'latin1');
+  assert.ok(pdf.includes(Buffer.from('Checked batch 201','latin1').toString('hex')));
+  const read=(path,inspectionPeriod)=>page.request.post(server.base+'/api/db/query',{data:{path,inspectionPeriod}});
+  for (const path of ['staff','accidents','sites/cafe/contacts','config']) {
+    assert.equal((await read(path,{from:day,to:day})).status(),400,path);
+  }
+  const period={from:day,to:day};
+  const first=await (await read('proveit',period)).json();
+  assert.equal(first.docs.length,200);
+  assert.ok(first.next);
+  const last=await (await read('proveit',{...period,after:first.next})).json();
+  assert.equal(last.docs.length,1);
+  assert.equal(last.next,null);
+  const largeDay='2025-01-09';
+  server.sql(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<10)
+    INSERT INTO docs(path,collection,doc_id,data,source,updated_at)
+    SELECT 'proveit/large-'||i,'proveit','large-'||i,
+      json_object('date','${largeDay}','food',hex(zeroblob(100000))),'web',i FROM n`);
+  const largePeriod={from:largeDay,to:largeDay};
+  const largeFirst=await (await read('proveit',largePeriod)).json();
+  assert.equal(largeFirst.docs.length,5,'the byte limit cuts a page before the row limit');
+  assert.ok(largeFirst.bytes<=1024*1024);
+  const largeLast=await (await read('proveit',{...largePeriod,after:largeFirst.next})).json();
+  assert.equal(largeLast.docs.length,5);
+  assert.equal(largeLast.next,null);
+  assert.equal(new Set([...largeFirst.docs,...largeLast.docs].map(item=>item.id)).size,10);
+  await seed('proveit/new-check',{date:day,at:1,method:'cook',food:'New check',pass:true});
+  assert.equal((await read('proveit',{...period,after:first.next})).status(),409,'changing the collection invalidates the continuation');
+  await choose(later);
+  await page.locator('#inMsg').getByText(/choose a shorter period/i).waitFor();
+  assert.equal(await page.locator('#inPdf').isDisabled(),true);
+  assert.equal(await page.locator('#in-prove tbody tr').count(),0,'an incomplete period cannot be mistaken for a complete report');
+  await choose('2099-01-01');
+  await page.getByText('Choose a start and end date up to today.').waitFor();
+  assert.equal(await page.locator('#inPdf').isDisabled(),true);
+  server.sql(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<2001)
+    INSERT INTO docs(path,collection,doc_id,data,source,updated_at)
+    SELECT 'suppliers/site-'||i,'suppliers','site-'||i,json_object('name','Supplier '||i),'web',i FROM n`);
+  await page.reload();
+  await page.locator('#inMsg').getByText(/site list for suppliers reached 2,000/).waitFor();
+  assert.equal(await page.locator('#inPdf').isDisabled(),true);
+  assert.equal(await page.locator('#in-suppliers').count(),0,'a capped supplementary list is not passed off as complete');
+});
+
 test('Inspection waits for scoped records and a newly opened offline section waits for its first snapshot', { timeout: 60000 }, async t => {
   const {server, post, seed, openPage} = await fixture(t);
   async function staff(name, username) {
@@ -229,7 +386,7 @@ test('Inspection waits for scoped records and a newly opened offline section wai
   await report.getByText('Inspection tea supplier', {exact: true}).waitFor();
   await report.getByText(owner.name, {exact: true}).first().waitFor();
   assert.equal(await report.getByText(colleague.name, {exact: true}).count(), 0);
-  assert.equal(await page.locator('#inPdf').isEnabled(), true);
+  await page.locator('#inPdf:enabled').waitFor();
   const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#inPdf').click()]);
   const pdf = await readFile(await download.path(), 'latin1');
   const pdfText = [...pdf.matchAll(/<([0-9a-f]+)>\s*Tj/g)].map(match => Buffer.from(match[1], 'hex').toString('latin1')).join(' ');

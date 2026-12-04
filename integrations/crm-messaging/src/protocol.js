@@ -15,6 +15,13 @@ const boundedString = (value, max, badCharacters) =>
 export const occasionsFor = channel => messageTemplates.filter(item => item.channels.includes(channel));
 export const purposeOf = item => item.marketing ? "marketing" : "service";
 
+export function throttled(response) {
+  const header = response.headers.get("retry-after") ?? "";
+  const delay = /^\d+$/.test(header) ? Number(header) * 1000 : Date.parse(header) - Date.now();
+  const wait = Number.isFinite(delay) ? Math.max(300_000, Math.min(7 * 86400_000, delay)) : 300_000;
+  return { state: "rejected", status: 429, retryAt: Date.now() + wait };
+}
+
 export async function readJson(message, limit) {
   const length = message.headers.get("content-length");
   if (length && /^\d+$/.test(length) && Number(length) > limit) throw new RangeError("Message is too large.");

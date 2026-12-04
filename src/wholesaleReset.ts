@@ -13,6 +13,7 @@ import { audit } from "./audit";
 import { ApiError, type Env, json, readJson } from "./http";
 import { cleanEmail, emailReady, send } from "./email/send";
 import { DEFAULT_ORDER_EMAIL, orderEmailSettings } from "./email/orderSettings";
+import { wholesaleAccountLink, wholesaleLinkToken } from "./wholesaleLinks";
 
 const RESET_MS = 60 * 60000;
 const digest = async (token: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(token)))].map((n) => n.toString(16).padStart(2, "0")).join("");
@@ -91,7 +92,7 @@ async function sendReset(env: Env, m: Match, signinUrl: string, replyTo: string)
     env.DB.prepare("UPDATE wholesale_resets SET used_at = ? WHERE account_id = ? AND hash <> ? AND used_at IS NULL AND changes() = 1").bind(now, m.id, hash),
   ]);
   if (!results[0].meta.changes) return;
-  const link = `${signinUrl}${signinUrl.includes("?") ? "&" : "?"}reset=${token}`;
+  const link = wholesaleAccountLink(signinUrl, "reset", token);
   const result = await send(env, { to: { id: "customer", name: m.business, email: m.email, email_prefs: "{}", active: 1 }, kind: "order", mail: resetEmail(m.business, m.contact, m.username, link), about: `wholesale password reset for ${m.business}`, from: orderSender(env), replyTo });
   if (result !== "sent") await env.DB.prepare("DELETE FROM wholesale_resets WHERE hash = ?").bind(hash).run();
   else await audit(env, "wholesale_reset_sent", m.username, `A password reset link was emailed for wholesale sign-in ${m.username} (${m.business}).`);
@@ -112,7 +113,7 @@ async function liveReset(env: Env, token: unknown) {
 }
 
 /** The sign-in page's routes: forgot (ask for a link), reset (GET: who it's for; POST: the new password) and contact. */
-export async function handleReset(req: Request, env: Env, route: string, opts: { signinUrl: string; startSession: (accountId: string) => Promise<string>; waitUntil?: (p: Promise<unknown>) => void }): Promise<Response> {
+export async function handleReset(req: Request, env: Env, route: string, opts: { signinUrl: string; startSession: (accountId: string, sessionVersion: number) => Promise<string>; waitUntil?: (p: Promise<unknown>) => void }): Promise<Response> {
   const ip = req.headers.get("cf-connecting-ip") || "local";
   if (route === "contact" && req.method === "GET") return json({ email: await contactEmail(env) });
   if (route === "forgot" && req.method === "POST") {
@@ -141,7 +142,7 @@ export async function handleReset(req: Request, env: Env, route: string, opts: {
   if (route === "reset") {
     if (!await limit(env, "wholesale-reset:" + ip, 3600000, 30)) throw new ApiError(429, "rate_limited", "Too many tries. Try again later.");
     if (req.method === "GET") {
-      const { row, business } = await liveReset(env, new URL(req.url).searchParams.get("token"));
+      const { row, business } = await liveReset(env, wholesaleLinkToken(req));
       return json({ username: row.username, business });
     }
     if (req.method !== "POST") throw new ApiError(405, "method_not_allowed", "Use GET or POST.");
@@ -150,25 +151,24 @@ export async function handleReset(req: Request, env: Env, route: string, opts: {
     const password = checkPassword(body?.password);
     const { hash, salt } = await hashPassword(password);
     const at = Date.now();
-    const results = await env.DB.batch([
+    const results = await env.DB.batch<{session_ver: number}>([
       env.DB.prepare(`UPDATE wholesale_resets SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ? AND EXISTS (
         SELECT 1 FROM wholesale_accounts a JOIN wholesale_preview c ON c.kind = 'customer' AND c.id = a.customer_id
         WHERE a.id = wholesale_resets.account_id AND a.active = 1 AND a.approval_status = 'approved' AND a.session_ver = ?
         AND json_extract(c.data, '$.email') = ?
       )`).bind(at, row.hash, at, row.session_ver, savedAddress),
-      env.DB.prepare("UPDATE wholesale_accounts SET password_hash = ?, password_salt = ?, must_change = 0, failed = 0, locked_until = 0, session_ver = session_ver + 1, version = version + 1, updated_at = ? WHERE id = ? AND session_ver = ? AND active = 1 AND changes() = 1")
+      env.DB.prepare("UPDATE wholesale_accounts SET password_hash = ?, password_salt = ?, must_change = 0, failed = 0, locked_until = 0, session_ver = session_ver + 1, version = version + 1, updated_at = ? WHERE id = ? AND session_ver = ? AND active = 1 AND changes() = 1 RETURNING session_ver")
         .bind(hash, salt, at, row.account_id, row.session_ver),
-    ]);
-    if (!results[1].meta.changes) {
-      throw new ApiError(409, "conflict", "This sign-in changed while you were choosing a password. Ask for a new link.");
-    }
-    await env.DB.batch([
-      env.DB.prepare("DELETE FROM wholesale_sessions WHERE account_id = ?").bind(row.account_id),
-      env.DB.prepare("UPDATE wholesale_resets SET used_at = ? WHERE account_id = ? AND used_at IS NULL").bind(at, row.account_id),
+      env.DB.prepare("UPDATE wholesale_resets SET used_at = ? WHERE account_id = ? AND used_at IS NULL AND changes() = 1").bind(at, row.account_id),
+      env.DB.prepare("DELETE FROM wholesale_sessions WHERE account_id = ? AND session_ver < (SELECT session_ver FROM wholesale_accounts WHERE id = ?)").bind(row.account_id, row.account_id),
       env.DB.prepare("DELETE FROM wholesale_resets WHERE created_at < ?").bind(at - 30 * 86400000),
     ]);
+    const updated = results[1].results[0];
+    if (!updated) {
+      throw new ApiError(409, "conflict", "This sign-in changed while you were choosing a password. Ask for a new link.");
+    }
     await audit(env, "wholesale_reset", row.username, `Wholesale sign-in ${row.username} (${business}) chose a new password from a reset link.`);
-    return json({ ok: true }, 200, { "set-cookie": await opts.startSession(row.account_id) });
+    return json({ ok: true }, 200, { "set-cookie": await opts.startSession(row.account_id, updated.session_ver) });
   }
   throw new ApiError(404, "not_found", "Unknown wholesale sign-in route.");
 }

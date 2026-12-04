@@ -12,6 +12,11 @@
   const p = location.pathname, h = location.hostname;
   const app = document.documentElement.dataset.scApp === "wholesale" ? "wholesale" : h.startsWith("rota.") || p.startsWith("/rota") ? "rota" : h.startsWith("admin.") || p.startsWith("/admin") ? "admin" : p.startsWith("/signin") ? "signin" : "diary";
   const APP = { diary: "Kitchen Diary", rota: "Rota", admin: "Admin", signin: "Staff Login", wholesale: "Strangers Wholesale" };
+  // Only a navigation tab belongs in a report. Account setup links can carry a private proof in the fragment.
+  const reportPage = () => p + (/^#[a-z][\w-]{0,39}(?=\/|$)/i.exec(location.hash)?.[0] || "");
+  const redact = value => String(value ?? "")
+    .replace(/([?#&](?:invite|reset|token|access_token|refresh_token|id_token|client_secret|code|state|t)=)[^&#\s"'<>)]*/gi, "$1[redacted]")
+    .replace(/(\bBearer\s+)[a-z0-9._~+\/=-]+/gi, "$1[redacted]");
   const seen = new Set();
   let sent = 0;
 
@@ -54,7 +59,7 @@
       mk("div", { font: "700 20px/1.3 ui-monospace, SFMono-Regular, Menlo, monospace", margin: "6px 0 4px", letterSpacing: ".04em", color: dark ? "#ff8a80" : "#c62828" }, code),
       mk("div", { wordBreak: "break-word" }, message.slice(0, 200)),
       where ? mk("div", { font: "12px/1.4 ui-monospace, SFMono-Regular, Menlo, monospace", color: muted, marginTop: "4px", wordBreak: "break-all" }, where) : "",
-      mk("div", { fontSize: "12px", color: muted, marginTop: "4px" }, `${APP[app] || app} · ${(p + location.hash).slice(0, 60)} · ${when}`),
+      mk("div", { fontSize: "12px", color: muted, marginTop: "4px" }, `${APP[app] || app} · ${reportPage().slice(0, 60)} · ${when}`),
       mk("div", { fontSize: "13px", marginTop: "8px" }, "Take a screenshot of this and send it to whoever looks after the site. Reloading usually gets you going again."),
     );
     const more = mk("div", { fontSize: "12px", color: muted, marginTop: "4px" }, "");
@@ -89,13 +94,13 @@
   if (app === "admin") window.SCAdminStartupFailed = showStartupFailure;
 
   function report(message, detail, opts) {
-    const m = String(message || "Unknown error").slice(0, 300);
+    const m = redact(message || "Unknown error").slice(0, 300);
     if (sent >= 10 || seen.has(m)) return;
     seen.add(m); sent++;
-    const page = p + (location.hash.split("/")[0] || "");
+    const page = reportPage();
     const code = codeOf(page, m);
     if (!(opts && opts.quiet)) show(code, m, whereOf(detail));
-    const body = JSON.stringify({ app, page, message: m, detail: String(detail || "").slice(0, 2000) });
+    const body = JSON.stringify({ app, page, message: m, detail: redact(detail).slice(0, 2000) });
     try { fetch("/api/errors", { method: "POST", headers: { "content-type": "application/json" }, body, keepalive: true }).catch(() => {}); } catch (e) { /* nothing more to do */ }
     return code;
   }

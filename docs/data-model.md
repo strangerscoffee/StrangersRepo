@@ -286,7 +286,7 @@ Custom coffees remain in the existing versioned wholesale catalogue JSON. `white
 
 ## Diary Slack reminders (migration 27)
 
-`slack_diary_posts (site, day, slot, created_at, sent_at, attempts, last_error)`, primary key `(site, day, slot)`: one row per site (`cafe`, `asg`, `roastery`), UK date and slot (`morning` | `evening`) once its time comes, so each message is sent once (`src/slackDiary.ts`). `last_error` is Slack's refusal, or `closed` when the site was closed that day. Rows older than 60 days are removed. Not in backups.
+`slack_diary_posts` records one reminder per site, UK date and morning or evening slot. The Worker prepares the message before claiming it with `sent_at`. An acknowledged post clears `last_error`. An explicit refusal releases the claim for another attempt within the send window. A closed site or an unconfirmed send retains the claim and records the reason in `last_error`. Interrupted sends appear in Admin Activity for staff to check against the site's Slack channel. Rows expire after 60 days and are excluded from backups.
 
 - `wholesale_announcement` (migration 29): one row (`id` 1), `data` JSON `{enabled, title, message, tone: info|important, from, until}`, `version`, `updated_at`. The ordering page's announcement bar.
 

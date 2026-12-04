@@ -20,6 +20,7 @@ export interface HistoryDocument {
 
 type Reader = (path: string) => Promise<any>;
 const PAGE_SIZE = 20;
+const MAX_TIED_DOCUMENTS = 1000;
 const DOCUMENT_LIMIT = 100_000;
 const MAX_PENCE = 10_000_000_000;
 const LINE_LIMIT = 100;
@@ -221,12 +222,12 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
     // received. A lookahead for tied sort keys extends the same verified prefix.
     do {
       const start = offset + collected.length;
-      const limit = Math.max(1, wanted - collected.length);
+      const limit = Math.max(1, Math.min(pageSize * 2, wanted - collected.length));
       const data = await query(read, `SELECT * ${filter} ORDERBY MetaData.CreateTime ASC, TxnDate ASC, DocNumber ASC STARTPOSITION ${start} MAXRESULTS ${limit}`);
       const records = data[kind] === undefined && remaining === 0 ? [] : data[kind];
       const failed = (why: string) => unavailable(`QuickBooks history stopped at ${kind} record ${start}. ${why} Your saved preview is unchanged.`);
       if (!completeEnvelope(data, kind) || !Array.isArray(records)) throw failed('The reply did not contain a complete record list.');
-      if (records.length > wanted - collected.length || (!records.length && wanted > collected.length)) {
+      if (records.length > limit || records.length > wanted - collected.length || (!records.length && wanted > collected.length)) {
         throw failed('The number of records returned does not agree with the separate count for this period.');
       }
       if (data.startPosition !== undefined && pageNumber(data.startPosition) !== start &&
@@ -281,9 +282,17 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
   }
   let rows = await readWindow(pageSize + 1), end = boundary(rows,pageSize);
   if (!end && remaining) {
-    if (rows.length < remaining) rows = await readWindow(pageSize * 2);
-    end = rows.length === remaining ? rows.length : boundary(rows,rows.length-1);
-    if (!end) throw unavailable('QuickBooks could not give these documents a stable page boundary.');
+    // A bulk import can give hundreds of forms the same creation time, date and
+    // reference. Extend the verified prefix until the first distinct key or EOF.
+    // One lookahead distinguishes a complete 1,000-row tie from a larger group.
+    const ceiling = Math.min(remaining, MAX_TIED_DOCUMENTS + 1);
+    while (!end && rows.length < ceiling) {
+      rows = await readWindow(Math.min(ceiling, rows.length * 2));
+      const different = rows.findIndex(entry => !sameGroup(rows[0],entry));
+      if (different > 0) end = different;
+    }
+    if (!end && rows.length === remaining && remaining <= MAX_TIED_DOCUMENTS) end = remaining;
+    if (!end) throw unavailable('QuickBooks could not give these documents a stable page boundary within 1,000 tied records.');
   }
   // QBO can choose any order inside a tie. Emit each complete tied group in
   // immutable ID order, without imposing the browser's collation on QBO.

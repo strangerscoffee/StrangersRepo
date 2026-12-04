@@ -8,6 +8,7 @@ interface Tokens {access:string;refresh:string;expiresAt:number;refreshExpiresAt
 export interface Config {appVersion:number;environment:Environment;clientId:string;clientSecret:string;key:string;redirect:string;authorize:string;token:string;revoke:string;api:string}
 export function environment(value:unknown):Environment {if(value!=='sandbox'&&value!=='production')throw invalid('Choose Sandbox or Live.');return value;}
 export class ProviderError extends ApiError {
+  accessRenewed = false;
   // tid: Intuit's reference for the request (the intuit_tid reply header), shown with the message so their support can trace it.
   constructor(public providerStatus:number,public faultCode='',public retryAt=0,oauth=false,public tid=''){
     const duplicate=['600','6140'].includes(faultCode),auth=providerStatus===401||(oauth&&providerStatus===400);
@@ -17,6 +18,13 @@ export class ProviderError extends ApiError {
   }
 }
 export const qbError=()=>new ProviderError(503);
+// A POST already returned 401. Its independent token recovery may fail for a different reason.
+export class RefusedWriteRecoveryError extends ApiError {
+  constructor(readonly recovery: ApiError) { super(recovery.status, recovery.code, recovery.message); }
+}
+export function writeWasRefused(error: unknown) {
+  return error instanceof RefusedWriteRecoveryError || error instanceof ProviderError && [400,401,403,404,422,429].includes(error.providerStatus);
+}
 export const id=(value:unknown):string=>{if(typeof value!=='string'||!/^\d{1,32}$/.test(value))throw invalid('Choose a valid QuickBooks reference.');return value;};
 export async function connection(env:Env,mode:Environment='sandbox'):Promise<Connection>{return (await env.DB.prepare('SELECT * FROM quickbooks_connections WHERE environment=?').bind(mode).first<Connection>())!;}
 export async function configuration(req:Request,env:Env,mode:Environment='sandbox'):Promise<{config:Config|null;missing:string[]}>{
@@ -53,13 +61,17 @@ export async function current(env:Env,row:Connection,confirmed=true):Promise<voi
 async function credentials(env:Env,config:Config,row:Connection):Promise<Tokens>{
   try{if(!row.token_data)throw 0;return await unseal<Tokens>(row.token_data,config.key,row.realm_id,row.generation,row.environment);}catch{await env.DB.prepare("UPDATE quickbooks_connections SET status='needs-reconnect',token_data=NULL,version=version+1 WHERE environment=? AND generation=? AND version=?").bind(row.environment,row.generation,row.version).run();throw new ApiError(409,'quickbooks_reconnect','Reconnect QuickBooks. Its stored credentials cannot be opened.');}
 }
-async function token(env:Env,config:Config,row:Connection):Promise<{access:string;version:number}>{
-  let data=await credentials(env,config,row);if(data.expiresAt>Date.now()+60000)return{access:data.access,version:row.token_version};
+async function token(env:Env,config:Config,row:Connection,rejectedVersion?:number):Promise<{access:string;version:number}>{
+  if(rejectedVersion===undefined){
+    const data=await credentials(env,config,row);
+    if(data.expiresAt>Date.now()+60000)return{access:data.access,version:row.token_version};
+  }
   const owner=crypto.randomUUID(),locked=await env.DB.prepare("UPDATE quickbooks_connections SET lease_owner=?,lease_until=? WHERE environment=? AND generation=? AND version=? AND status='connected' AND (lease_owner IS NULL OR lease_until<?)").bind(owner,Date.now()+30000,row.environment,row.generation,row.version,Date.now()).run();
   if(!locked.meta.changes)throw new ApiError(409,'quickbooks_busy','QuickBooks is refreshing its connection. Try again shortly.');
   try{
-    const latest=await connection(env,row.environment);await current(env,row);data=await credentials(env,config,latest);
-    if(data.expiresAt>Date.now()+60000)return{access:data.access,version:latest.token_version};
+    const latest=await connection(env,row.environment);await current(env,row);
+    const data=await credentials(env,config,latest);
+    if(data.expiresAt>Date.now()+60000 && latest.token_version!==rejectedVersion)return{access:data.access,version:latest.token_version};
     if(data.refreshExpiresAt!==null&&data.refreshExpiresAt<=Date.now())throw new ApiError(409,'quickbooks_authorisation','Reconnect the expired QuickBooks connection.');
     const fresh=await exchange(config,{grant_type:'refresh_token',refresh_token:data.refresh}),encrypted=await seal(fresh,config.key,row.realm_id,row.generation,row.environment);
     const saved=await env.DB.prepare("UPDATE quickbooks_connections SET token_data=?,token_version=token_version+1 WHERE environment=? AND generation=? AND version=? AND status='connected' AND lease_owner=? AND lease_until>? RETURNING token_version").bind(encrypted,row.environment,row.generation,row.version,owner,Date.now()).first<{token_version:number}>();
@@ -74,16 +86,48 @@ export async function readCompany(config:Config,realm:string,access:string){
   if(typeof name!=='string'||!name.trim()||name.length>180)throw qbError();
   return{name,country:['GB','GBR','UK','UNITED KINGDOM'].includes(country)?'GB':country,currency:typeof currency==='string'?currency:'',customNumbers:prefs.Preferences?.SalesFormsPrefs?.CustomTxnNumbers===true};
 }
-// All reads in one logical request share a fixed connection/token and finite provider budget.
+// All reads in one logical request share a fixed company and finite provider budget.
 // Call check() before returning results or saving. Writes are used only by the durable export worker.
 export async function resourceReader(req:Request,env:Env,expected?:Connection,mode:Environment='sandbox'){
   const row=expected||await connection(env,mode),config=await configured(req,env,row.environment);if(row.status!=='connected')throw new ApiError(409,'quickbooks_reconnect','Connect and confirm this QuickBooks company first.');
-  const used=await token(env,config,row);await current(env,row);const reads=new Map<string,Promise<any>>();let calls=0;
-  const request=async(path:string,init:RequestInit={},beforeSend?:()=>Promise<void>)=>{
+  let used=await token(env,config,row);
+  await current(env,row);
+  const reads=new Map<string,Promise<any>>();
+  let calls=0,renewal:Promise<typeof used>|undefined;
+  const send=async(path:string,init:RequestInit,access:string,beforeSend?:()=>Promise<void>)=>{
     if(++calls>45)throw invalid('This review needs too many distinct QuickBooks records. Review a smaller set of VAT mappings.');
     if(beforeSend)await beforeSend();
-    try{return await provider(config.api+'/v3/company/'+id(row.realm_id)+path,{...init,headers:{authorization:'Bearer '+used.access,accept:'application/json',...(init.headers||{})}});}
-    catch(error){if(error instanceof ProviderError&&error.providerStatus===401)await env.DB.prepare("UPDATE quickbooks_connections SET status='needs-reconnect',token_data=NULL,version=version+1 WHERE environment=? AND generation=? AND version=? AND token_version=?").bind(row.environment,row.generation,row.version,used.version).run();throw error;}
+    return provider(config.api+'/v3/company/'+id(row.realm_id)+path,{...init,headers:{authorization:'Bearer '+access,accept:'application/json',...(init.headers||{})}});
+  };
+  const disconnectRejected=(version:number)=>env.DB.prepare("UPDATE quickbooks_connections SET status='needs-reconnect',token_data=NULL,version=version+1 WHERE environment=? AND generation=? AND version=? AND token_version=? AND status='connected'")
+    .bind(row.environment,row.generation,row.version,version).run();
+  const request=async(path:string,init:RequestInit={},beforeSend?:()=>Promise<void>)=>{
+    const attempted=used;
+    try{return await send(path,init,attempted.access,beforeSend);}
+    catch(error){
+      if(!(error instanceof ProviderError) || error.providerStatus!==401)throw error;
+      // A resource server can expire an access token before its advertised lifetime.
+      // Share one rotation across parallel reads, including any rotation another worker finished.
+      renewal??=token(env,config,row,attempted.version);
+      try{
+        used=await renewal;
+        if(used.version===attempted.version){await disconnectRejected(used.version);throw error;}
+        await current(env,row);
+      }catch(recovery){
+        if(init.method==='POST' && recovery!==error)throw new RefusedWriteRecoveryError(recovery instanceof ApiError ? recovery : qbError());
+        throw recovery;
+      }
+      if(init.method==='POST'){
+        // Only the durable owner can authorise another attempt against the refreshed connection.
+        error.accessRenewed=true;
+        throw error;
+      }
+      try{return await send(path,init,used.access);}
+      catch(retryError){
+        if(retryError instanceof ProviderError && retryError.providerStatus===401)await disconnectRejected(used.version);
+        throw retryError;
+      }
+    }
   };
   const read=(path:string)=>{const old=reads.get(path);if(old)return old;const result=request(path);reads.set(path,result);return result;};
   return{row,read,write:async(path:string,payload:unknown,contentType='application/json',beforeSend?:()=>Promise<void>)=>{

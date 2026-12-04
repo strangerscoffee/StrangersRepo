@@ -127,7 +127,7 @@ async function remoteInvoices(req: Request, env: Env, company: Awaited<ReturnTyp
       found.push({
         id, date, currency, number: String(row.DocNumber || ""),
         totalPence: Math.round(Number(row.TotalAmt ?? 0) * 100), balancePence: row.Balance != null && Number.isSafeInteger(balance) ? balance : null,
-        customerId: String(row.CustomerRef?.value || ""), customerName: String(row.CustomerRef?.name || ""),
+        customerId: REMOTE_ID.test(String(row.CustomerRef?.value ?? "")) ? String(row.CustomerRef.value) : "", customerName: String(row.CustomerRef?.name || ""),
       });
     }
     if (list.length < size) {
@@ -202,14 +202,14 @@ async function apply(req: Request, env: Env, user: User) {
   const customerVersions = new Map(orders.map(order => [order.id, order.customerVersion]));
   const rows = recorded.map(entry => ({
     order: entry.orderId, orderVersion: entry.version, customer: entry.customerId, customerVersion: customerVersions.get(entry.orderId),
-    remote: entry.invoice!.id, number: entry.invoice!.number, date: entry.invoice!.date, total: entry.invoice!.totalPence, orderTotal: entry.totalPence,
+    remote: entry.invoice!.id, remoteCustomer: entry.invoice!.customerId, number: entry.invoice!.number, date: entry.invoice!.date, total: entry.invoice!.totalPence, orderTotal: entry.totalPence,
   }));
   // Recheck the eligible peer set and selected invoices before recording any of the matches.
   const result = await env.DB.prepare(`
     WITH picked AS MATERIALIZED (
       SELECT json_extract(value,'$.order') AS order_id,json_extract(value,'$.orderVersion') AS order_version,
         json_extract(value,'$.customer') AS customer_id,json_extract(value,'$.customerVersion') AS customer_version,
-        json_extract(value,'$.remote') AS remote_id,json_extract(value,'$.number') AS doc_number,
+        json_extract(value,'$.remote') AS remote_id,json_extract(value,'$.remoteCustomer') AS remote_customer_id,json_extract(value,'$.number') AS doc_number,
         json_extract(value,'$.date') AS txn_date,json_extract(value,'$.total') AS total_pence,
         json_extract(value,'$.orderTotal') AS order_total_pence FROM json_each(?1)
     ), current_context AS MATERIALIZED (
@@ -221,8 +221,8 @@ async function apply(req: Request, env: Env, user: User) {
       WHERE NOT EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere m WHERE m.environment='production' AND m.realm_id=?2 AND m.remote_id=p.remote_id)
         AND NOT EXISTS(SELECT 1 FROM quickbooks_exports x WHERE x.environment='production' AND x.realm_id=?2 AND x.remote_id<>'' AND x.remote_id=p.remote_id)
     )
-    INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
-    SELECT order_id,customer_id,'production',?2,remote_id,doc_number,txn_date,total_pence,order_total_pence,?3,?4
+    INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,remote_customer_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
+    SELECT order_id,customer_id,'production',?2,remote_id,remote_customer_id,doc_number,txn_date,total_pence,order_total_pence,?3,?4
     FROM picked
     WHERE (SELECT count(*) FROM eligible) = ?5
       AND (SELECT count(*) FROM current_context) = ?12

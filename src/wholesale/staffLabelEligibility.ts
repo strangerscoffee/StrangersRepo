@@ -84,6 +84,7 @@ export function labelEligibilityQuery(ordersSql: string) {
     FROM customers JOIN wholesale_invoiced_elsewhere x ON x.customer_id=customers.customer_id AND x.environment='production'
     CROSS JOIN clock
     LEFT JOIN quickbooks_matched_observations m ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
+      AND x.remote_customer_id<>'' AND m.observed_customer_id=x.remote_customer_id AND m.ownership_issue=''
     WHERE NOT EXISTS (SELECT 1 FROM quickbooks_exports own WHERE own.environment=x.environment AND own.realm_id=x.realm_id
       AND own.remote_id=x.remote_id AND own.state='linked')
   ),

@@ -58,7 +58,7 @@ describe("branded retail routes on the Worker", () => {
       if (path === "/account/") {
         assert.match(text, /My account/i);
         assert.doesNotMatch(text, /<body[^>]*\bdata-retail-signed-in/);
-        appPath = text.match(/src="([^"\s]*\/consumer-preview\/assets\/app\.js[^"\s]*)"/)?.[1];
+        appPath = text.match(/src="([^"\s]*\/consumer-preview\/assets\/account-page\.js[^"\s]*)"/)?.[1];
       }
     }
 
@@ -66,7 +66,7 @@ describe("branded retail routes on the Worker", () => {
     assert.equal(page.status, 200);
     assert.equal(await page.text(), "");
     assert.ok(appPath, "the account loads its branded app module");
-    for (const path of new Set([appPath, "/consumer-preview/assets/app.js"])) {
+    for (const path of new Set([appPath, "/consumer-preview/assets/account-page.js", "/consumer-preview/assets/app.js"])) {
       const script = await request(branded.base, path);
       assert.equal(script.status, 200, path);
       assert.match(script.headers.get("content-type"), /javascript/, path);

@@ -334,6 +334,32 @@ const algSectionsOn=(s,site)=>{s=s||S.settings;return s.allergenSections!=null?!
 const normT=t=>String(t||"").trim().toLowerCase().replace(/\s+/g," ");
 function storable(s){const o={...s};delete o.fresh;return o}
 
+/* ---------- diary form choices ---------- */
+function selectDiaryRadio(group,isSelected,restoreFocus=false){
+  const choices=[...group.querySelectorAll('button[role=radio]')];
+  const selected=choices.find(isSelected),tabstop=selected||choices[0];
+  for(const choice of choices){
+    choice.setAttribute("aria-checked",String(choice===selected));
+    choice.classList.toggle("on",choice===selected);
+    choice.tabIndex=choice===tabstop?0:-1;
+  }
+  if(restoreFocus)tabstop?.focus({preventScroll:true});
+}
+document.addEventListener("keydown",event=>{
+  const key=event.key;
+  if(!["ArrowLeft","ArrowRight","ArrowUp","ArrowDown","Home","End"].includes(key)||event.altKey||event.ctrlKey||event.metaKey)return;
+  const group=event.target.closest?.('[role=radiogroup]');
+  if(!group||!event.target.matches('button[role=radio]'))return;
+  const choices=[...group.querySelectorAll('button[role=radio]:enabled')];
+  const index=choices.indexOf(event.target),step=key==="ArrowLeft"||key==="ArrowUp"?-1:1;
+  const next=key==="Home"?0:key==="End"?choices.length-1:(index+step+choices.length)%choices.length;
+  event.preventDefault();
+  choices[next].focus();
+  choices[next].click();
+  // Some choices rebuild the group or open a text field. Arrow keys stay within the group.
+  group.querySelector('[role=radio][aria-checked=true]')?.focus({preventScroll:true});
+});
+
 /* ---------- checklist helper ---------- */
 function checklist(box,checks,items,prefix,onToggle){
   const ctx=JSON.stringify([S.site,prefix==="wk"?S.week:S.date,checks.map(c=>[c.id,c.t])]);

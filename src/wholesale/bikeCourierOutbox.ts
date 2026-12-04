@@ -18,6 +18,8 @@ function parameter(value: string, limit: number) {
   return cleaned.length > limit ? cleaned.slice(0, limit - 1) + "…" : cleaned;
 }
 
+const heldUntil = (at: number) => "Held until the courier's hours: sends " + bikeSendLabel(at) + ".";
+
 /** Called before the order write, in the same transaction as its version check and optional email.
  * Only Ready tells the courier anything (the owner's decision, 2 Dec 2026): he knows when he's collected the parcel,
  * so marking it Dispatched sends him nothing. */
@@ -39,7 +41,7 @@ export async function bikeCourierEvent(env: Env, id: string, version: number, pr
   const now = Date.now();
   // Outside the courier's hours the message waits until they next start (bikeCourierHours.ts).
   const sendAt = bikeSendTime(now);
-  const detail = sendAt > now ? "Held until the courier's hours: sends " + bikeSendLabel(sendAt) + "." : "";
+  const detail = sendAt > now ? heldUntil(sendAt) : "";
   return env.DB.prepare(`INSERT INTO bike_courier_notifications(order_id,kind,recipient,parameters,next_at,created_at,updated_at,detail)
     SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM bike_courier_connection
       WHERE id=1 AND opted_in=1 AND courier_number=?) AND EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=?
@@ -72,7 +74,7 @@ async function send(job: Job, sender: NonNullable<Awaited<ReturnType<typeof bike
     const url = new URL(`https://graph.facebook.com/${sender.graphVersion}/${sender.phoneId}/messages`);
     url.searchParams.set("appsecret_proof", sender.appSecretProof);
     response = await fetcher(url, {
-      method:"POST", redirect:"error", signal:AbortSignal.timeout(10000),
+      method:"POST", redirect:"manual", signal:AbortSignal.timeout(10000),
       headers:{"content-type":"application/json", authorization:"Bearer " + sender.token},
       body:JSON.stringify({messaging_product:"whatsapp", to:sender.courierNumber.replace(/^\+/, ""), type:"template",
         template:{name:job.kind === "ready" ? sender.readyTemplate : sender.dispatchTemplate,
@@ -85,19 +87,19 @@ async function send(job: Job, sender: NonNullable<Awaited<ReturnType<typeof bike
     const id = body?.messages?.[0]?.id;
     return typeof id === "string" && id ? {state:"accepted",detail:"Accepted by WhatsApp.",id} : uncertain;
   }
+  if (response.status < 400 || response.status === 408 || response.status >= 500) return uncertain;
   const body = await response.json<{error?: {code?: number}}>().catch(() => null);
   const code = body?.error?.code;
   if (response.status === 401 || code === 190) {
     return {state:"pending",detail:"Meta rejected the sender credentials. Reconnect WhatsApp.",delay:30 * 60_000};
   }
-  if (response.status === 429 || (response.status < 500 && [4, 613, 80007, 130429, 131056].includes(Number(code)))) {
+  if (response.status === 429 || [4, 613, 80007, 130429, 131056].includes(Number(code))) {
     if (job.attempts >= 8) return {state:"failed",detail:"WhatsApp repeatedly rate-limited this message."};
     const retry = response.headers.get("retry-after");
     const requested = retry && /^\d+$/.test(retry) ? Number(retry) * 1000 : retry ? Date.parse(retry) - Date.now() : 0;
     return {state:"pending",detail:"WhatsApp rate limit. Retry scheduled.",delay:Math.max(60_000 * 2 ** (job.attempts - 1), Number.isFinite(requested) ? requested : 0)};
   }
-  return response.status >= 500 || response.status === 408 ? uncertain :
-    {state:"failed",detail:`WhatsApp rejected the message (HTTP ${response.status}${Number.isInteger(code) ? ", code " + code : ""}).`};
+  return {state:"failed",detail:`WhatsApp rejected the message (HTTP ${response.status}${Number.isInteger(code) ? ", code " + code : ""}).`};
 }
 
 /** A terminated worker may already have sent its claimed message. Such claims need review, never an automatic replay. */
@@ -135,6 +137,14 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
       RETURNING order_id,kind,recipient,parameters,attempts`)
       .bind(claim,at,order_id,kind,at,sender.courierNumber).first<Job>();
     if (!job) continue;
+    // An overdue pickup or a slow batch can cross closing time after it was queued.
+    const beforeSend = Date.now(), sendAt = bikeSendTime(beforeSend);
+    if (sendAt > beforeSend) {
+      await env.DB.prepare(`UPDATE bike_courier_notifications SET state='pending',claim=NULL,attempts=attempts-1,
+        detail=?,updated_at=?,next_at=? WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
+        .bind(heldUntil(sendAt),beforeSend,sendAt,order_id,kind,claim).run();
+      continue;
+    }
     const result = await send(job,sender,fetcher);
     const finished = Date.now();
     await env.DB.prepare(`UPDATE bike_courier_notifications SET state=?,claim=NULL,detail=?,updated_at=?,next_at=?,provider_id=?

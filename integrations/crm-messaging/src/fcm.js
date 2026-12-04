@@ -1,4 +1,4 @@
-import { checkedUnsubscribe, readJson } from "./protocol.js";
+import { checkedUnsubscribe, readJson, throttled } from "./protocol.js";
 
 const OAUTH_URL = "https://oauth2.googleapis.com/token";
 const FCM_ORIGIN = "https://fcm.googleapis.com";
@@ -6,7 +6,7 @@ const FCM_SCOPE = "https://www.googleapis.com/auth/firebase.messaging";
 const STEP_TIMEOUT_MS = 4_000;
 const MAX_MESSAGE_BYTES = 4_096;
 const SIGNING_ALGORITHM = { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" };
-const CLEAR_REJECTIONS = new Set([400, 401, 403, 404, 410, 413, 422, 429]);
+const CLEAR_REJECTIONS = new Set([400, 404, 410, 413, 422]);
 const encode = new TextEncoder();
 
 function configuration(env) {
@@ -53,7 +53,7 @@ async function accessToken(config, fetcher) {
   });
   if (!response.ok) {
     await response.body?.cancel().catch(() => {});
-    return null;
+    return response.status === 429 ? throttled(response) : null;
   }
   const data = await readJson(response, 16_384);
   const token = data?.access_token;
@@ -61,7 +61,7 @@ async function accessToken(config, fetcher) {
     typeof token === "string" && token.length <= 4_096 && /^[A-Za-z0-9._~+/-]+={0,2}$/.test(token) ? token : null;
 }
 
-const rejected = reason => ({ state: "rejected", reason });
+const rejected = (reason, status = 422) => ({ state: "rejected", reason, status });
 const unknown = () => ({ state: "unknown", reason: "Push acceptance could not be confirmed." });
 
 export async function sendFcm(env, item, fetcher = fetch) {
@@ -88,7 +88,8 @@ export async function sendFcm(env, item, fetcher = fetch) {
   } catch {
     // Authentication happens before any notification submission and cannot deliver a message.
   }
-  if (!token) return rejected("Push authentication could not be completed.");
+  if (!token) return rejected("Push authentication could not be completed.", 403);
+  if (typeof token !== "string") return token;
 
   try {
     const response = await fetcher(`${FCM_ORIGIN}/v1/projects/${config.projectId}/messages:send`, {
@@ -97,6 +98,8 @@ export async function sendFcm(env, item, fetcher = fetch) {
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
+      if (response.status === 429) return throttled(response);
+      if ([401, 403].includes(response.status)) return rejected("Push authentication was refused.", 403);
       return CLEAR_REJECTIONS.has(response.status) ? rejected("The push provider refused the notification.") : unknown();
     }
     const data = await readJson(response, 16_384);

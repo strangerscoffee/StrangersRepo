@@ -63,12 +63,22 @@ export async function shiftRoutes(r: RotaRequest): Promise<Response | null> {
   if (seg[0] === "shifts" && seg.length === 2 && (m === "PATCH" || m === "DELETE")) {
     needMgr();
     const cur = await getShift(env, seg[1]);
+    const version = { id: cur.id, updatedAt: cur.updatedAt! };
+    const cancelRequests = () => env.DB.prepare(`UPDATE rota_requests SET status='cancelled', decided_by=?, decided_at=?
+      WHERE shift_id=? AND status IN ('open','accepted') AND EXISTS (SELECT 1 FROM rota_shifts WHERE id=? AND updated_at=?)`)
+      .bind(user.id, nowMs(), cur.id, cur.id, version.updatedAt);
     if (m === "DELETE") {
-      await env.DB.batch([
-        env.DB.prepare("DELETE FROM rota_shifts WHERE id = ?").bind(cur.id),
-        env.DB.prepare("UPDATE rota_requests SET status = 'cancelled', decided_by = ?, decided_at = ? WHERE shift_id = ? AND status IN ('open', 'accepted')").bind(user.id, nowMs(), cur.id),
-        touchWeek(env, mondayOf(cur.day)),
+      const reviewed = q("ifUpdatedAt");
+      const message = "This shift changed. Reopen it before deleting it.";
+      if (reviewed !== null && reviewed !== String(version.updatedAt)) {
+        throw new ApiError(409, "conflict", message, { shift: visibleShift(cur, user) });
+      }
+      const [, , deleted] = await env.DB.batch([
+        touchWeek(env, mondayOf(cur.day), version),
+        cancelRequests(),
+        env.DB.prepare("DELETE FROM rota_shifts WHERE id=? AND updated_at=?").bind(cur.id, version.updatedAt),
       ]);
+      if (!deleted.meta.changes) throw new ApiError(409, "conflict", message);
       return json({ ok: true, ...(await afterWrite(env, cur.day, withProblems, user)) });
     }
     const b = await body();
@@ -85,14 +95,11 @@ export async function shiftRoutes(r: RotaRequest): Promise<Response | null> {
     });
     // Guard every statement in the transaction against the version that passed validation.
     // A racing edit must not cancel cover requests or increment a published week's change count.
-    const version = { id: cur.id, updatedAt: cur.updatedAt! };
     const stmts = [touchWeek(env, mondayOf(cur.day), version)];
     if (mondayOf(v.day) !== mondayOf(cur.day)) stmts.push(touchWeek(env, mondayOf(v.day), version));
     const reassigned = v.userId !== cur.userId;
     if (reassigned || v.site !== cur.site || v.day !== cur.day || v.start !== cur.start || v.end !== cur.end) {
-      stmts.push(env.DB.prepare(`UPDATE rota_requests SET status = 'cancelled', decided_by = ?, decided_at = ?
-        WHERE shift_id = ? AND status IN ('open', 'accepted') AND EXISTS (SELECT 1 FROM rota_shifts WHERE id = ? AND updated_at = ?)`)
-        .bind(user.id, nowMs(), cur.id, cur.id, version.updatedAt));
+      stmts.push(cancelRequests());
     }
     // Actual hours belong to the original person. Moving a shift without reassigning it keeps them.
     const clearActual = reassigned ? ", actual_start=NULL, actual_end=NULL, actual_break=NULL, adjust_note='', adjusted_by=NULL, adjusted_at=NULL" : "";

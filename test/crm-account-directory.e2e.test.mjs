@@ -68,19 +68,54 @@ test('Review a wholesale application from Today, then reset its shared sign-in o
   const approve = page.getByRole('button', {name: 'Approve access', exact: true});
   await approve.click();
   const confirm = page.getByRole('dialog', {name: 'Approve access'});
-  await confirm.getByRole('button', {name: 'Approve access'}).click();
+  const decision = Promise.withResolvers(), pending = Promise.withResolvers();
+  const interceptDecision = async route => {
+    pending.resolve();
+    await decision.promise;
+    await route.fulfill({status: 503, json: {message: 'Approval is temporarily unavailable.'}});
+  };
+  const accessUrl = /\/api\/admin\/crm\/[^?]+\/access$/;
+  await page.route(accessUrl, interceptDecision);
+  const submit = confirm.getByRole('button', {name: 'Approve access'});
+  try {
+    await submit.click();
+    await pending.promise;
+    await page.keyboard.press('Escape');
+    assert.ok(await confirm.isVisible(), 'a submitted approval is still pending');
+    assert.ok(await confirm.getByRole('button', {name: 'Cancel'}).isDisabled());
+  } finally {
+    decision.resolve();
+  }
+  await confirm.getByRole('alert').getByText('Approval is temporarily unavailable.').waitFor();
+  assert.ok(await confirm.getByRole('button', {name: 'Cancel'}).isEnabled());
+  assert.ok(await submit.evaluate(button => button === document.activeElement));
+  await page.keyboard.press('Escape');
+  await confirm.waitFor({state: 'hidden'});
+  assert.ok(await approve.evaluate(button => button === document.activeElement));
+  await page.unroute(accessUrl, interceptDecision);
+  await approve.press('Enter');
+  await submit.press('Enter');
   await confirm.waitFor({state: 'hidden'});
   await page.getByText('Active', {exact: true}).waitFor();
+  assert.ok(await page.getByLabel('Account section', {exact: true}).evaluate(node => node === document.activeElement));
   const resetButton = page.getByRole('button', {name: 'Reset shared password', exact: true});
   await resetButton.click();
   const resetDialog = page.getByRole('dialog', {name: 'Reset shared password'});
   await fit('reset-confirm');
+  // Let the dialog close before the refreshed account replaces its original action buttons.
+  const refresh = Promise.withResolvers();
+  await page.route(url => url.pathname.startsWith('/api/admin/crm/') && url.pathname.endsWith('/access'), async route => {
+    await refresh.promise;
+    await route.fallback();
+  });
   await resetDialog.getByRole('button', {name: 'Reset password', exact: true}).click();
   const result = page.getByRole('dialog', {name: 'Temporary password'});
   const password = await result.locator('code').textContent();
   assert.ok(password);
   await result.getByRole('button', {name: 'Done', exact: true}).click();
   await result.waitFor({state: 'hidden'});
+  await page.waitForFunction(() => document.activeElement?.matches('[data-reset-password]'));
+  refresh.resolve();
   await page.getByText('A password change is required at the next sign-in.', {exact: true}).waitFor();
   assert.equal(await page.getByText(password, {exact: true}).count(), 0, 'secret is removed from the document on close');
   assert.equal(await resetButton.evaluate(button => button === document.activeElement), true);

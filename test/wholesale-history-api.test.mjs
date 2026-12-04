@@ -21,7 +21,7 @@ before(async () => {
   }
   srv.sql(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<205)
     INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
-    SELECT 'order','WS-' || printf('%032d',x),json_object('customerId','${customerA.id}','preview',json('false'),'createdBy','wholesale:fixture','business','History partner a','status','New','pence',3700,'grams',1000,'packs',1,'lines',json('[]'),'note','Internal order note','requestKey','private-digest'),1,1700000000000 FROM n;
+    SELECT 'order','WS-' || printf('%032d',x),json_object('customerId','${customerA.id}','preview',json('false'),'createdBy','wholesale:fixture','business','History partner a','status',CASE WHEN x=205 THEN 'Cancelled' ELSE 'New' END,'createdAt',1700000000000+x,'pence',3700,'grams',1000,'packs',1,'lines',json('[{"productId":"brazil","quantity":1}]'),'note','Internal order note','requestKey','private-digest'),1,1700000000000 FROM n;
     INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES
     ('order','WS-FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',json_object('customerId','${customerB.id}','preview',json('false'),'createdBy','wholesale:other','business','History partner b','lines',json('[]'),'note','Other private note'),1,1700000000000),
     ('order','PREVIEW-FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF',json_object('customerId','${customerA.id}','createdBy','${admin.id}','preview',json('true'),'business','Staff test','lines',json('[]'),'note','Staff note'),1,1700000000000);`);
@@ -36,6 +36,17 @@ test("wholesale history: customers can page beyond 200 orders without duplicates
   const all = [...first.body.orders, ...next.body.orders];
   assert.equal(new Set(all.map(row => row.id)).size, 205);
   for (const row of all) { assert.equal(row.customerId, customerA.id); assert.equal(row.preview, false); assert.equal(row.note, undefined); assert.equal(row.requestKey, undefined); }
+});
+
+test('the catalogue repeat shortcut reads one summary across every page and respects the ordering identity', async () => {
+  const latest = 'WS-' + '204'.padStart(32, '0');
+  const first = await api('GET', '/api/wholesale/orders', undefined, A);
+  assert.equal(first.body.orders.some(order => order.id === latest), false);
+  const summary = await api('GET', '/api/wholesale/orders/repeat', undefined, A);
+  assert.equal(summary.status, 200);
+  assert.deepEqual(summary.body, { order: { id: latest, createdAt: 1700000000204, packs: 1 } });
+  assert.deepEqual((await api('GET', '/api/wholesale/orders/repeat', undefined, B)).body, { order: null });
+  assert.equal((await api('GET', '/api/wholesale/orders/repeat', undefined, null)).status, 401);
 });
 
 test("wholesale history: cursors never change business ownership or reveal staff tests", async () => {

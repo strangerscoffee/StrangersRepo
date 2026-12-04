@@ -655,7 +655,7 @@ export default function createPlanner({
         closeSheets();
         if (R.weekData) R.weekData._at = 0;
         if (moving && R.tab === "week") { R.week = monday(r.shift.day); R.pday = dow(r.shift.day); }
-        const undo = isNew ? ["Undo", async () => { await act(() => api("DELETE", "/api/rota/shifts/" + r.shift.id)); render(); }]
+        const undo = isNew ? ["Undo", async () => { await act(() => api("DELETE", "/api/rota/shifts/" + r.shift.id + "?ifUpdatedAt=" + r.shift.updatedAt)); render(); }]
           : ["Undo", async () => { await act(() => api("PATCH", "/api/rota/shifts/" + s.id, { ...before, ifUpdatedAt: r.shift.updatedAt })); render(); }];
         toast(okText || (isNew ? "Shift added" : "Shift saved"), undo);
         render();
@@ -768,7 +768,7 @@ export default function createPlanner({
       }, { class: "btn ghost sm" }),
       ghost("Day view", () => { closeSheets(); go(`day/${s.site}/${s.day}`); }, { class: "btn ghost sm" }),
       twoTap("Delete", "Delete this shift?", async () => {
-        const r = await act(() => api("DELETE", "/api/rota/shifts/" + s.id));
+        const r = await act(() => api("DELETE", "/api/rota/shifts/" + s.id + "?ifUpdatedAt=" + s.updatedAt));
         if (!r) return;
         closeSheets(); if (R.weekData) R.weekData._at = 0;
         toast("Shift deleted", ["Undo", async () => { await act(() => api("POST", "/api/rota/shifts", { site: s.site, day: s.day, start: s.start, end: s.end, breakMins: s.breakMins, job: s.job, userId: s.userId, note: s.note })); render(); }]);

@@ -79,6 +79,10 @@ OAuth state is hashed, single-use, ten-minute, and tied to the initiating admin/
 
 Provider bodies are size/time bounded, redirects refused and errors redacted. Paged reference DTOs omit provider addresses, notes and emails. Mapping/export reads cache repeated references and have a 45-distinct-read budget; each queued operation rechecks its source, references, approval, original company and currently active admin before writing. Browser polling stops after a short interval or leaving its window. No token or accounting draft is put into browser storage.
 
+Admin’s Accounting activity lists hand-matched invoices whose QuickBooks customer changed or could not be verified. The order stays recorded as invoiced and its balance stays private. Existing matches can recover automatically when a confirmed company link, document number, transaction date and amount agree. New matches retain the reviewed QuickBooks customer ID. Checking payment updates reads the current balance again.
+
+During a Worker upgrade, a check from the previous version schedules fresh ownership verification. A newer invoice revision with unverified ownership puts the balance into review until an ownership-checked read catches up. Disconnecting or replacing the company also retires its cached balances.
+
 ## Storage and recovery
 
 Migration **17** adds the encrypted `quickbooks_app_settings` table, with a separate versioned record for each environment. App credentials and verifier tokens are omitted entirely from JSON backups; after a JSON restore, re-enter them through Admin or retain the existing hosting fallback. The encryption key stays in Cloudflare.

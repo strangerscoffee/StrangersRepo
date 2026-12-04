@@ -60,13 +60,22 @@
     const dueBadge=r=>badge(r.due===day()?'Due today':r.due<day()?'Overdue':dayLabel(r.due),r.due<=day()?'amber':'neutral');
     const choices=()=>[['all','Whole account'],...locs().map(l=>[l.id,l.name])];
     const showStatus=s=>{status.textContent=s;};
-    async function refresh() {const fresh=await accountRequest();if (!signal.aborted){state=fresh;draw();}}
+    function focusSection() {
+      const current=[...shell.querySelectorAll('.ac-nav [aria-current], .ac-mobile-nav select')].find(node=>node.getClientRects().length);
+      current?.focus({preventScroll:true});
+    }
+    async function refresh() {
+      const fresh=await accountRequest();
+      if(signal.aborted)return;
+      const hadFocus=shell.contains(document.activeElement);
+      state=fresh;draw();
+      if(hadFocus&&document.activeElement===document.body)focusSection();
+    }
     function openSection(next, options={}) {
       tab=tabNames[next]||next;
       orderId=typeof options==='string'?options:options.orderId||options.order;
       draw();
-      const target=shell.querySelector('.ac-nav [aria-current], .ac-mobile-nav select');
-      if (target?.getClientRects().length) target.focus({preventScroll:true});
+      focusSection();
     }
     // Fetch the account tool only when its section is opened. Each view owns its
     // requests so changing location cannot paint a previous branch's result.
@@ -198,10 +207,12 @@
       const dispose=()=>dialog.remove();
       signal.addEventListener('abort',dispose,{once:true});
       dialog.addEventListener('close',()=>{signal.removeEventListener('abort',dispose);dispose();},{once:true});
+      dialog.addEventListener('cancel',event=>{if(button.disabled)event.preventDefault();});
       form.onsubmit=async e=>{
         e.preventDefault();if(button.disabled)return;
-        button.disabled=true;error.textContent='';
-        const controls=[...form.querySelectorAll('input:not(:disabled),select:not(:disabled),textarea:not(:disabled)')];
+        const focused=document.activeElement;
+        const controls=[...form.querySelectorAll('button:enabled,input:enabled,select:enabled,textarea:enabled')];
+        form.setAttribute('aria-busy','true');error.textContent='';
         controls.forEach(control=>{control.disabled=true;});
         try{
           const result=await save(button);
@@ -210,7 +221,11 @@
           try {await refresh();showStatus(result?.warning||'Changes saved.');}
           catch {showStatus('Changes saved. Reload the profile to view them.');}
         }catch(err){if(!signal.aborted)error.textContent=err.message||'Could not save your changes.';}
-        finally{button.disabled=false;controls.forEach(control=>{control.disabled=false;});}
+        finally{
+          form.removeAttribute('aria-busy');
+          controls.forEach(control=>{control.disabled=false;});
+          if(dialog.open&&controls.includes(focused)&&!form.contains(document.activeElement))focused.focus({preventScroll:true});
+        }
       };
       dialog.showModal();
       return dialog;

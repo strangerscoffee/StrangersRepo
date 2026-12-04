@@ -230,7 +230,7 @@
   }
 
   let renderSeq = 0, renderKey = "";
-  async function render({ animate = false, preserveOverlay = false } = {}) {
+  async function render({ animate = false, preserveOverlay = false, loadedWeek } = {}) {
     if (!R.auth) return;
     let { page, args } = parseHash();
     page = effectivePage(page, R.auth.user.role);
@@ -254,7 +254,7 @@
     }
     box.setAttribute("aria-busy", "true");
     try {
-      const out = await PAGE_RENDER[page](args, () => seq === renderSeq);
+      const out = await PAGE_RENDER[page](args, () => seq === renderSeq, page === "week" ? loadedWeek : undefined);
       if (seq !== renderSeq) return;
       box.replaceChildren(...[out].flat().filter(Boolean));
       if (changed || animate) SC.reveal(box);
@@ -1384,10 +1384,10 @@
   }
 
   function featurePage(feature, method, read) {
-    return async (args, isCurrent) => {
+    return async (args, isCurrent, loaded) => {
       const owner = R.auth;
       const prefetched = read && !feature.ready();
-      const [ui, data] = await Promise.all([feature.load(), read?.(args)]);
+      const [ui, data] = await Promise.all([feature.load(), loaded ?? read?.(args)]);
       if (!isCurrent() || R.auth !== owner) return [];
       // A role or session can change while the public feature is still downloading.
       if (prefetched && !(await SC.ensureSession({ force: true, afterPending: true }))) {
@@ -1453,19 +1453,50 @@
     });
     // Coming back to the tab (after a while) or back online refreshes the page, but never over something
     // half typed or an open sheet or menu.
-    const busy = () => R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
+    let shiftPointer = null;
+    $("#page").addEventListener("pointerdown", event => {
+      if (event.isPrimary && event.button === 0 && event.target.closest?.("button[draggable=true][data-shift-id]")) shiftPointer = event.pointerId;
+    }, true);
+    const releasePointer = event => { if (event.pointerId === shiftPointer) shiftPointer = null; };
+    window.addEventListener("pointerup", releasePointer, true);
+    window.addEventListener("pointercancel", releasePointer, true);
+    window.addEventListener("dragend", () => { shiftPointer = null; }, true);
+    window.addEventListener("blur", () => { shiftPointer = null; });
+    const busy = () => shiftPointer !== null || R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
       (document.activeElement && document.activeElement.closest?.("#page") && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) || !!$("#page [data-dirty]");
+    // An admin can pick up a card while a live read is in flight. Keep this board
+    // until the gesture and its review finish, then reread the latest week.
+    let refreshRequest = 0;
+    async function refreshPage() {
+      const request = ++refreshRequest, seq = renderSeq, week = R.week, owner = R.auth;
+      if (R.tab !== "week" || R.weekData?.week !== week) return render();
+      const current = () => request === refreshRequest && seq === renderSeq && R.tab === "week" && R.week === week && R.auth === owner;
+      let data;
+      try { data = await readWeek(week); }
+      catch {
+        if (current() && !busy() && !R.offline) toast("Couldn't refresh the rota. Showing the last loaded week.");
+        return;
+      }
+      if (!current()) return;
+      if (!busy()) return render({ preserveOverlay: true, loadedWeek: data });
+      const retry = () => {
+        if (!current()) return;
+        if (busy()) setTimeout(retry, 1000);
+        else refreshPage();
+      };
+      setTimeout(retry, 1000);
+    }
     let hiddenAt = 0;
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) { hiddenAt = Date.now(); return; }
-      if (Date.now() - hiddenAt > 30000 && !busy()) { refreshBadge(); render(); }
+      if (Date.now() - hiddenAt > 30000 && !busy()) { refreshBadge(); refreshPage(); }
     });
     window.addEventListener("online", async () => {
-      if (await SC.ensureSession() && !busy()) render();
+      if (await SC.ensureSession() && !busy()) refreshPage();
     });
     // Several devices at once: every 10 seconds while the page is in view, ask whether the rota (or anyone's
     // account) has changed elsewhere, and if so redraw, unless someone is in the middle of something here.
-    SC.watchChanges(10000, (c) => `${c.rota}.${c.accounts}`, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); render(); }, true);
+    SC.watchChanges(10000, (c) => `${c.rota}.${c.accounts}`, () => !busy(), () => { if (R.weekData) R.weekData._at = 0; refreshBadge(); refreshPage(); }, true);
     // Typing into a page's form marks it, so a refresh doesn't throw it away.
     $("#page").addEventListener("input", (e) => { if (e.target.matches("input,select,textarea")) e.target.setAttribute("data-dirty", ""); });
     render();

@@ -2,9 +2,10 @@
   const $ = selector => document.querySelector(selector);
   const home = new URL(location.pathname.startsWith('/wholesale/') ? '/wholesale/' : '/', location.origin);
   const params = new URLSearchParams(location.search);
+  const link = new URLSearchParams(location.hash.slice(1));
   if (params.has('order')) home.searchParams.set('order', params.get('order'));
   if (location.hash === '#orders') home.hash = 'orders';
-  let invite = params.get('invite'), reset = params.get('reset');
+  let invite = link.get('invite') || params.get('invite'), reset = link.get('reset') || params.get('reset');
   let mode = 'login', busy = false, checkingLink = false, generation = 0;
   let linkBusiness = '', resetUsername = '';
   const say = (selector, message) => { $(selector).textContent = message; $(selector).hidden = !message; };
@@ -199,7 +200,8 @@
     const started = ++generation;
     checkingLink = true; render(kind);
     try {
-      const result = await resultOf(await fetch('/api/wholesale/auth/' + kind + '?token=' + encodeURIComponent(token), { cache: 'no-store' }), 'This link could not be opened. Ask for a new one.');
+      const response = await fetch('/api/wholesale/auth/' + kind, { cache: 'no-store', headers: { authorization: 'Bearer ' + token } });
+      const result = await resultOf(response, 'This link could not be opened. Ask for a new one.');
       if (generation !== started) return;
       linkBusiness = result.business || 'your business'; resetUsername = result.username || '';
       checkingLink = false; render(kind);
@@ -212,6 +214,11 @@
   }
   window.addEventListener('pagehide', () => hidePasswords());
   window.addEventListener('pageshow', () => hidePasswords());
+  // Opening an email in an existing sign-in tab can be a same-document navigation.
+  // Start the new account flow with fresh fields and requests, just as opening it in a new tab would.
+  window.addEventListener('hashchange', () => {
+    if (/^#(?:invite|reset)=/.test(location.hash)) location.reload();
+  });
   render('login');
   $('#signin-startup')?.setAttribute('hidden', '');
   if (invite || reset) {

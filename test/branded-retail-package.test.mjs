@@ -35,7 +35,7 @@ test('packages every production storefront file byte for byte into a fresh direc
   assert.deepEqual(manifest.files, paths.filter(path => path !== marker));
   for (const path of [
     'account/index.html', 'checkout/index.html', 'coffee/index.html', 'product/index.html',
-    'assets/account.js', 'assets/app.js', 'assets/availability.js', 'assets/beta-orders.js',
+    'assets/account-page.js', 'assets/account.js', 'assets/app.js', 'assets/availability.js', 'assets/beta-orders.js',
     'assets/checkout-page.js', 'assets/product-page.js', 'assets/product-paths.js', 'assets/store.js',
   ]) assert.ok(paths.includes(path), `Missing active storefront source ${path}`);
 

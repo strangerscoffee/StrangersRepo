@@ -87,3 +87,24 @@ test('Overview keeps the latest five profile and clock events when dismissing no
       DELETE FROM audit_log WHERE text LIKE 'Overview sample %'`);
   }
 });
+
+test('Overview shows the latest Slack issue across diary reminders and wholesale posts after dismissal', async () => {
+  const at = Date.now() - 2000;
+  const dismissed = 'Wholesale notification WS-OLD could not be posted.';
+  const earlier = 'Wholesale notification WS-READY needs delivery review after an interrupted send.';
+  const latest = 'Cafe morning diary reminder. Delivery could not be confirmed. Check the Slack channel.';
+  try {
+    await srv.sqlAsync(`INSERT INTO admin_dismissed (key,at) VALUES ('slack_failed',${at - 1});
+      INSERT INTO audit_log (at,kind,text) VALUES (${at - 1},'slack_failed',${quoted(dismissed)}),
+        (${at},'slack_failed',${quoted(earlier)}),(${at},'slack_failed',${quoted(latest)})`);
+    const {status, body} = await get('/api/admin/overview');
+    assert.equal(status, 200);
+    const notice = body.attention.find(item => item.dismiss === 'slack_failed');
+    assert.equal(notice?.title, '2 Slack notifications need attention');
+    assert.equal(notice.detail, latest, 'the later event ID wins when two reports share a timestamp');
+    assert.deepEqual(notice.action, {label: 'See activity', go: 'activity'});
+  } finally {
+    await srv.sqlAsync(`DELETE FROM admin_dismissed WHERE key='slack_failed';
+      DELETE FROM audit_log WHERE kind='slack_failed' AND text IN (${[dismissed, earlier, latest].map(quoted).join(',')})`);
+  }
+});

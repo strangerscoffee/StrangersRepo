@@ -137,12 +137,15 @@
       }
       const detail = pending ? 'Applied ' + dayLabel(account.appliedAt) : account.lastLoginAt
         ? 'Last signed in ' + dayLabel(account.lastLoginAt) : 'No sign-in recorded';
+      // A refresh can finish after the dialog hands focus back to the previous button.
+      const restoreResetFocus = content.querySelector('[data-reset-password]') === document.activeElement;
       content.replaceChildren(note('One shared sign-in for the whole business.'), rows(
         row(account.username, detail, badge(accessLabels[status], accessTones[status]),
           account.mustChange ? 'A password change is required at the next sign-in.' : null),
         application && (application.contact || application.phone)
           ? row('Application contact', [application.contact, application.phone].filter(Boolean).join(' · ')) : null,
         actions.length ? el('div', {class: 'ac-row-actions ac-access-actions'}, ...actions) : null));
+      if (restoreResetFocus) content.querySelector('[data-reset-password]')?.focus({preventScroll: true});
     }
 
     void load();
