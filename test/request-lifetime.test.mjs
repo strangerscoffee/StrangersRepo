@@ -625,6 +625,9 @@ test('staff identity and change polls each take one indexed statement with a cur
   sqlite.prepare("UPDATE users SET role='staff', notif_seen=73, quick_hash='enrolled' WHERE id=?").run(id);
   sqlite.prepare("INSERT INTO staff_order_access(user_id, enabled, updated_at, updated_by) VALUES (?,1,1,'test')").run(id);
   sqlite.exec("UPDATE meta SET v=19 WHERE k='seq'; UPDATE meta SET v=7 WHERE k='accounts'; DELETE FROM meta WHERE k='rota'");
+  const priorRole = await fetch('/api/changes', { 'x-expected-user-id': id, 'x-expected-user-role': 'admin' });
+  assert.equal(priorRole.status, 409);
+  assert.equal((await priorRole.json()).code, 'session_changed');
   for (const [path, headers, tables, check] of [
     ['/api/auth/me', {}, ['users', 'revoked_sessions', 'staff_order_access'], data => {
       assert.equal(data.user.quickPin, true);

@@ -629,6 +629,7 @@
           return null;
         }
         if (response.status === 401 && sessionIdentity) invalidateSession(true);
+        if (response.status === 409 && sessionIdentity && (await response.json().catch(() => null))?.code === "session_changed") invalidateSession();
         if (!response.ok) throw new Error("Couldn't check for updates.");
         return response.json();
       })().finally(() => {
