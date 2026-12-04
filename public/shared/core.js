@@ -38,7 +38,9 @@
     // The device's own clock goes with requests to the site, so the server can flag a device that's far out.
     if (own) { init = Object.assign({}, init); const h = new Headers(init.headers || (typeof input !== "string" && input.headers) || {}); h.set("x-device-time", String(RealDate.now())); init.headers = h; }
     const t0 = RealDate.now();
-    const res = await (/^\/api\/auth\/(?:me|logout)$/.test(path) ? authRequest(input, init) : realFetch(input, init));
+    const send = /^\/api\/auth\/(?:me|logout)$/.test(path) ? authRequest : realFetch;
+    const sessionRead = path === "/api/auth/me" || path === "/api/wholesale/session";
+    const res = await (sessionRead ? readSession(input, init, send) : send(input, init));
     if (path === "/api/auth/me" && res.ok) {
       const me = await res.clone().json().catch(() => null);
       rememberCookieDomain(me && me.cookieDomain);
@@ -254,6 +256,7 @@
   let sessionCheck = null, sessionCheckedAt = 0, sessionEnabled = false, sessionSignedOut = goSignIn, logoutTask = null, cookieDomain = "";
   const sessionClearers = new Set(), sessionWaiters = new Set();
   let startupTask = null, wakeStartup = null, retryTimer = null, retryAttempt = 0, resumeTimer = null;
+  let sessionRetryAt = 0;
   let quietResume = false, sessionAway = false, indicatorTimer = null;
   let sessionScope = "staff";
   let switchDestination = null;
@@ -269,6 +272,20 @@
       await response.clone().arrayBuffer(); // Bound the whole reply, including a stalled response body.
       return response;
     } finally { clearTimeout(timeout); outer?.removeEventListener("abort", abort); }
+  }
+  const sessionRetryRemaining = () => Math.max(0, Math.ceil(sessionRetryAt - performance.now()));
+  function sessionRetryTimeout(attempt) {
+    return Math.min(2_147_483_647, Math.max(sessionRetryRemaining(), Math.min(1000 * 2 ** attempt, 15000)));
+  }
+  async function readSession(input, init, send = authRequest) {
+    // Bootstrap, identity proofs and the staff navigation read share the same server limit.
+    if (sessionRetryRemaining()) throw sessionError();
+    const response = await send(input, init);
+    if (response.status === 429 || response.status === 503) {
+      const delay = retryAfterMs(response);
+      if (delay > 0) sessionRetryAt = Math.max(sessionRetryAt, performance.now() + delay);
+    }
+    return response;
   }
   function guardResponse(response, generation) {
     for (const method of ["json", "text", "blob", "arrayBuffer", "formData"]) {
@@ -334,10 +351,13 @@
   }
   function waitForVerification() { return new Promise(resolve => sessionWaiters.add(resolve)); }
   function settleSessionWaiters(value) { for (const resolve of sessionWaiters) resolve(value); sessionWaiters.clear(); }
+  function showSessionRecovery() {
+    if (sessionRetryRemaining()) sessionShield("Sign-in is temporarily unavailable. Retrying automatically…");
+    else sessionShield("Couldn't verify your sign-in. Reconnect, then try again.", true);
+  }
   function scheduleSessionRetry() {
-    clearTimeout(retryTimer);
-    if (sessionInvalid || !sessionLocked || sessionAway || document.hidden || navigator.onLine === false || logoutIntent()) return;
-    retryTimer = setTimeout(() => { retryTimer = null; if (!document.hidden) ensureSession({ force: true }); }, Math.min(1000 * 2 ** retryAttempt++, 15000));
+    if (retryTimer !== null || sessionInvalid || !sessionLocked || sessionAway || document.hidden || navigator.onLine === false || logoutIntent()) return;
+    retryTimer = setTimeout(() => { retryTimer = null; if (!document.hidden) ensureSession({ force: true }); }, sessionRetryTimeout(retryAttempt++));
   }
   function unlockSession() {
     if (sessionInvalid || sessionAway || logoutIntent()) return;
@@ -394,11 +414,12 @@
           return await bindSession(me.user, { clear }) ? me : null;
         } catch (_) {
           if (sessionInvalid) return null;
-          sessionShield("Couldn't verify your sign-in. Reconnect, then try again.", true);
+          showSessionRecovery();
           await new Promise(resolve => {
-            const timer = setTimeout(finish, Math.min(1000 * 2 ** attempt, 15000));
-            function finish() { clearTimeout(timer); if (wakeStartup === finish) wakeStartup = null; resolve(); }
-            wakeStartup = finish;
+            const timer = setTimeout(finish, sessionRetryTimeout(attempt));
+            function finish() { clearTimeout(timer); if (wakeStartup === wake) wakeStartup = null; resolve(); }
+            function wake() { if (sessionInvalid || !sessionRetryRemaining()) finish(); }
+            wakeStartup = wake;
           });
         }
       }
@@ -418,6 +439,7 @@
     }
     if (sessionAway) return waitForVerification();
     if (!force && !sessionLocked && RealDate.now() - sessionCheckedAt < 15000) return true;
+    if (sessionRetryRemaining()) { showSessionRecovery(); scheduleSessionRetry(); return false; }
     clearTimeout(retryTimer); retryTimer = null;
     if (sessionLocked && document.getElementById("sc-session-shield")?.dataset.phase === "error") sessionShield();
     sessionCheck = (async () => {
@@ -428,7 +450,7 @@
           const generation = sessionGeneration;
           let response, me;
           try {
-            response = await authRequest(sessionUrl(), { cache: "no-store", headers: { "x-sc-session-check": "1" } });
+            response = await readSession(sessionUrl(), { cache: "no-store", headers: { "x-sc-session-check": "1" } });
             if (response.ok) me = sessionData(await response.json());
           } catch (error) {
             if (generation !== sessionGeneration) continue;
@@ -443,7 +465,7 @@
           if (me.user.id !== sessionIdentity.id || me.user.role !== sessionIdentity.role) { invalidateSession(); return false; }
           sessionCheckedAt = RealDate.now(); unlockSession(); return !sessionInvalid && !logoutIntent();
         }
-      } catch (_) { if (!sessionInvalid) { sessionShield("Couldn't verify your sign-in. Reconnect, then try again.", true); scheduleSessionRetry(); } return false; }
+      } catch (_) { if (!sessionInvalid) { showSessionRecovery(); scheduleSessionRetry(); } return false; }
       finally { sessionCheck = null; }
     })();
     return sessionCheck;
