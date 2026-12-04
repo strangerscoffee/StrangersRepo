@@ -960,7 +960,8 @@ const MIGRATIONS: Migration[] = [
     const { HISTORY_DELTA_SCHEMA } = await import("./quickbooks/historyDeltaSchema");
     const { HISTORY_FEED_SCHEMA } = await import("./quickbooks/historyFeedSchema");
     const { HISTORY_REPORT_SCHEMA } = await import("./quickbooks/historyReportSchema");
-    const steps = [...HISTORY_ALIAS_SCHEMA, ...HISTORY_DELTA_SCHEMA, ...HISTORY_FEED_SCHEMA, ...HISTORY_REPORT_SCHEMA];
+    const { HISTORY_SCHEDULER_SCHEMA } = await import("./quickbooks/historySchedulerSchema");
+    const steps = [...HISTORY_ALIAS_SCHEMA, ...HISTORY_DELTA_SCHEMA, ...HISTORY_FEED_SCHEMA, ...HISTORY_REPORT_SCHEMA, ...HISTORY_SCHEDULER_SCHEMA];
     await env.DB.batch(steps.map(sql => env.DB.prepare(sql)));
   } },
 ];
