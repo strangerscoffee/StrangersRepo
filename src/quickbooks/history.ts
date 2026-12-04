@@ -92,7 +92,9 @@ export async function advance(req:Request,env:Env,run:HistoryRun,background=fals
       await readDirectoryPage(env,run.id,directory,await companyReader(req,env,run));
       return;
     }
-    await verifyTotals(req,env,run);
+    // For unattended work the fresh verification in publish() is authoritative.
+    // A manual preview also needs verification before an admin can review it.
+    if(!background)await verifyTotals(req,env,run);
     const result=await env.DB.batch(finishStatements(env,run.id));
     if(!result[1].meta.changes&&!(await scopedRun(env,run.id)))throw changedHistory();
     return;
@@ -134,6 +136,7 @@ export async function publish(req:Request,env:Env,run:HistoryRun,lease="") {
   const keep = `?2<>'' AND EXISTS(SELECT 1 FROM qb_history_runs old JOIN qb_history_runs fresh
     ON old.realm=fresh.realm AND old.generation=fresh.generation AND old.connection_version=fresh.connection_version
     WHERE old.id=qb_history_settings.active_run AND fresh.id=?1)`;
+  const publishedAt=Date.now();
   const result=await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare(HISTORY_ROUTING_CTE+` UPDATE qb_history_runs AS r SET state='published',published_at=?2,revision=revision+1
       WHERE id=?1 AND state='ready' AND ${HISTORY_SCOPE_VALID} AND
@@ -141,7 +144,7 @@ export async function publish(req:Request,env:Env,run:HistoryRun,lease="") {
           AND NOT EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.enabled=1 AND a.realm=r.realm AND a.generation=r.generation)) OR
         (?3<>'' AND EXISTS(SELECT 1 FROM qb_history_automation a JOIN qb_history_directory q ON q.run_id=r.id
           WHERE a.enabled=1 AND a.realm=r.realm AND a.generation=r.generation AND a.lease=?3 AND q.complete=1)))`)
-      .bind(run.id,Date.now(),lease),
+      .bind(run.id,publishedAt,lease),
     env.DB.prepare(`UPDATE qb_history_settings SET active_run=?1,insights=CASE WHEN ${keep} THEN insights ELSE 0 END,
       customers=CASE WHEN ${keep} THEN customers ELSE 0 END,version=version+1
       WHERE id=1 AND active_run<>?1 AND changes()=1`).bind(run.id,lease),
@@ -150,6 +153,10 @@ export async function publish(req:Request,env:Env,run:HistoryRun,lease="") {
       WHERE r.state='published' AND h.disposition='matched' AND h.method IN ('name','email','name-email')
         AND EXISTS(SELECT 1 FROM qb_history_settings s WHERE s.active_run=r.id)`).bind(run.id),
     env.DB.prepare("DELETE FROM qb_history_runs WHERE state='published' AND id<>(SELECT active_run FROM qb_history_settings WHERE id=1)"),
+    ...(lease ? [env.DB.prepare(`UPDATE qb_history_automation SET lease='',lease_until=0,next_at=?1,last_success=?2,
+      last_progress=?2,failures=0,failure_kind='',last_error=''
+      WHERE id=1 AND enabled=1 AND lease=?3 AND EXISTS(SELECT 1 FROM qb_history_settings WHERE id=1 AND active_run=?4)`)
+      .bind(run.to_day<ukDay(publishedAt)?publishedAt:publishedAt+86_400_000,publishedAt,lease,run.id)] : []),
   ]);
   if(!result[0].meta.changes&&(await scopedRun(env,run.id))?.state!=='published') {
     throw new ApiError(409,'quickbooks_history_review','Publishing requires a current review with at least one verified wholesale transaction.');
@@ -185,10 +192,11 @@ async function confirmLink(req:Request,env:Env,body:Record<string,any>) {
   await confirmHistoryCustomerLink(req,env,body,previous.state==='ready'?[rotate,...finishStatements(env,nextId)]:[rotate]);
 }
 
-export async function handleHistory(req:Request,env:Env,action:string,user:User) {
+export async function handleHistory(req:Request,env:Env,action:string,user:User,ctx?:ExecutionContext) {
   const url=new URL(req.url);
   if(url.searchParams.get('environment')!=='production')throw invalid('Transaction history uses the confirmed Live QuickBooks company.');
   if(action==='/history'&&req.method==='GET')return json(await historyState(env));
+  if(action==='/history/progress'&&req.method==='GET')return json(await historyState(env,true));
   if((action==='/history/review'||action==='/history/matches')&&req.method==='GET') {
     const offset=Number(url.searchParams.get('offset')||0);
     if(!Number.isSafeInteger(offset)||offset<0)throw invalid('Choose a valid review page.');
@@ -207,8 +215,17 @@ export async function handleHistory(req:Request,env:Env,action:string,user:User)
   }else if(req.method==='POST'){
     const body=object(await readJson(req,4096));
     if(action==='/history/automation') {
-      const {setAutomation}=await import('./historyAutomation');
-      await setAutomation(req,env,body,user);
+      const {setAutomation,runHistoryAutomation}=await import('./historyAutomation');
+      await setAutomation(env,body,user);
+      if(body.enabled) {
+        if(ctx) {
+          // Capture the response before the first batch adopts and rotates a saved preview.
+          const response=json(await historyState(env));
+          ctx.waitUntil(runHistoryAutomation(env,req));
+          return response;
+        }
+        await runHistoryAutomation(env,req);
+      }
       return json(await historyState(env));
     }
     if(['/history/start','/history/next','/history/publish','/history/discard'].includes(action)) {

@@ -208,7 +208,11 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     assert.equal(w.shifts[0].job, "opens");
 
     // ...and publishes.
-    if (viewport.width >= 1024) assert.match(await m.page.locator(".cover").nth((new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7).innerText(), /^1/, "the cover row counts Alex");
+    if (viewport.width >= 1024) {
+      const cell = m.page.locator(`[data-move-site="roastery"][data-move-day="${today}"]`);
+      await cell.getByRole("button", { name: /Alex Brown/ }).waitFor();
+      assert.match(await cell.locator(".cover").innerText(), /^1/, "the cover row counts Alex");
+    }
     await m.page.locator(".rtool .pubbtn", { hasText: /^Publish (week|\d+ changes?)$/ }).click();
     await m.page.locator("#sheet h2", { hasText: /^Publish (the week of|\d+ changes?)/ }).waitFor();
     assert.match(await m.page.locator("#sheet .kvs").innerText(), /Shifts\s+1 · 22\.5 hours/);
@@ -716,6 +720,9 @@ test("dragging away the only opener shows the gap before drop and waits for the 
       const preview = document.querySelector(".drag-impact:not([hidden])");
       if (preview) window.lastRotaDragPreview = preview.innerText;
     }));
+    // Keep both cells visible before pressing the mouse. Scrolling to the destination
+    // during pointerdown can cancel a native Chromium drag before dragstart.
+    await target.scrollIntoViewIfNeeded();
     await card.dragTo(target);
     await sheet.getByRole("heading", { name: "Review shift move" }).waitFor();
     assert.match(await page.evaluate(() => window.lastRotaDragPreview), /ASG would have no one to open.*08:00–13:00/);
@@ -725,6 +732,7 @@ test("dragging away the only opener shows the gap before drop and waits for the 
     await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
     assert.equal(writes.length, 0);
     assert.equal((await call("GET", "/api/rota/week?start=" + mon)).shifts.find(s => s.id === shift.id).day, mon);
+    await target.scrollIntoViewIfNeeded();
     await card.dragTo(target);
     await sheet.getByRole("button", { name: "Move shift", exact: true }).click();
     await target.locator("[data-shift-id]").waitFor();

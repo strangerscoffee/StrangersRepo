@@ -34,12 +34,12 @@ test('Overview counts all pending time off, shows three requests and only counts
   const existing = before.daily.leave.annual + before.daily.leave.other;
   const days = ['2018-02-01', '2018-02-02', '2018-02-03', '2018-02-04'];
   const rows = days.map(day => `('sample-${day}', '${fixture.owner}', '${day}', '${day}', 'requested', 0, 'legacy')`);
-  srv.sql(`INSERT INTO rota_time_off (id,user_id,from_day,to_day,status,created_at,kind) VALUES ${rows.join(',')}`);
   try {
     const shifts = [['claim', 'open'], ['claim', 'approved'], ['cover', 'open'], ['cover', 'accepted']];
     const requests = shifts.map(([kind, status], index) => `('overview-request-${index}', ${quoted(kind)}, 'overview-open', ${quoted(fixture.owner)}, ${quoted(status)}, 0)`);
-    srv.sql(`INSERT INTO rota_requests (id,kind,shift_id,from_user,status,created_at) VALUES ${requests.join(',')}`);
-    srv.sql(`UPDATE users SET email='overview-hidden@example.invalid',phone='private-phone-marker',home_address='private-address-marker'
+    await srv.sqlAsync(`INSERT INTO rota_time_off (id,user_id,from_day,to_day,status,created_at,kind) VALUES ${rows.join(',')};
+      INSERT INTO rota_requests (id,kind,shift_id,from_user,status,created_at) VALUES ${requests.join(',')};
+      UPDATE users SET email='overview-hidden@example.invalid',phone='private-phone-marker',home_address='private-address-marker'
       WHERE id='${fixture.owner}'`);
     const { status, body } = await get('/api/admin/overview');
     assert.equal(status, 200);
@@ -51,7 +51,7 @@ test('Overview counts all pending time off, shows three requests and only counts
     assert.equal(body.emails.withAddress, before.emails.withAddress + 1);
     assert.doesNotMatch(JSON.stringify(body), /overview-hidden@example\.invalid|private-phone-marker|private-address-marker/);
   } finally {
-    srv.sql(`DELETE FROM rota_time_off WHERE id LIKE 'sample-2018-%';
+    await srv.sqlAsync(`DELETE FROM rota_time_off WHERE id LIKE 'sample-2018-%';
       DELETE FROM rota_requests WHERE id LIKE 'overview-request-%';
       UPDATE users SET email=NULL,phone=NULL,home_address=NULL WHERE id='${fixture.owner}'`);
   }
@@ -62,7 +62,7 @@ test('Overview keeps the latest five profile and clock events when dismissing no
   const now = Date.now();
   const rows = kinds.flatMap(([kind]) => Array.from({ length: 6 }, (_, index) =>
     `(${now - index * 1000}, ${quoted(kind)}, ${quoted(`Overview sample ${kind} ${index}. More details.`)})`));
-  srv.sql(`INSERT INTO audit_log (at,kind,text) VALUES ${rows.join(',')}`);
+  await srv.sqlAsync(`INSERT INTO audit_log (at,kind,text) VALUES ${rows.join(',')}`);
   const notices = (body, prefix) => body.attention.filter(a => a.dismiss?.startsWith(prefix + ':'));
   try {
     const initial = await get('/api/admin/overview');
@@ -82,7 +82,7 @@ test('Overview keeps the latest five profile and clock events when dismissing no
       assert.deepEqual(notices(after.body, prefix), notices(initial.body, prefix).slice(1));
     }
   } finally {
-    srv.sql(`DELETE FROM admin_dismissed WHERE key IN (SELECT 'profile:' || id FROM audit_log WHERE text LIKE 'Overview sample profile_changed %')
+    await srv.sqlAsync(`DELETE FROM admin_dismissed WHERE key IN (SELECT 'profile:' || id FROM audit_log WHERE text LIKE 'Overview sample profile_changed %')
       OR key IN (SELECT 'clock:' || id FROM audit_log WHERE text LIKE 'Overview sample clock_off %');
       DELETE FROM audit_log WHERE text LIKE 'Overview sample %'`);
   }

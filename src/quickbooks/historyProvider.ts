@@ -25,6 +25,7 @@ const MAX_PENCE = 10_000_000_000;
 const LINE_LIMIT = 100;
 const id = (value: unknown): value is string => typeof value === 'string' && /^\d{1,32}$/.test(value);
 const unavailable = (message: string) => new ApiError(503, 'quickbooks_history_incomplete', message);
+const changed = (message: string) => new ApiError(409, 'quickbooks_history_source_changed', message);
 
 function day(value: unknown): value is string {
   if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
@@ -79,8 +80,8 @@ async function count(read: Reader, predicate: string) {
 export async function readHistoryCount(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string) {
   const predicate = period(kind, from, to, asOf);
   const total = await count(read, predicate);
-  const changed = await count(read, predicate + ` AND MetaData.LastUpdatedTime > '${asOf}'`);
-  if (changed) throw unavailable('QuickBooks documents changed during the history read. Start a fresh capture.');
+  const changedCount = await count(read, predicate + ` AND MetaData.LastUpdatedTime > '${asOf}'`);
+  if (changedCount) throw changed('QuickBooks documents changed during the history read. Start a fresh capture.');
   return total;
 }
 
@@ -207,7 +208,7 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
   const filter = period(kind, from, to, asOf);
   if (!Number.isSafeInteger(offset) || offset < 1 || offset > DOCUMENT_LIMIT + 1) throw new ApiError(400, 'invalid_history_offset', 'Invalid QuickBooks history position.');
   const totalCount = await count(read, filter);
-  if (offset > Math.max(1, totalCount)) throw unavailable('The QuickBooks history count changed during pagination.');
+  if (offset > Math.max(1, totalCount)) throw changed('The QuickBooks history count changed during pagination.');
   const remaining = totalCount - offset + 1;
   const cutoff = timestamp(asOf);
   let singleCurrencyGBP: boolean | undefined;
@@ -255,9 +256,9 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
         throw unavailable('QuickBooks returned a partial, invalid, repeated or out-of-period document.');
       }
       const created = timestamp(row.MetaData?.CreateTime), updated = timestamp(row.MetaData?.LastUpdatedTime);
-      if (!Number.isFinite(created) || !Number.isFinite(updated) || created > updated || updated > cutoff) {
-        throw unavailable('QuickBooks document timestamps are missing or changed since the capture.');
-      }
+      if (!Number.isFinite(created) || !Number.isFinite(updated) || created > updated || created > cutoff)
+        throw unavailable('QuickBooks document timestamps are missing or inconsistent with the capture.');
+      if (updated > cutoff) throw changed('A QuickBooks document changed since the capture. Start a fresh capture.');
       if (previousCreated > created || (previousCreated === created && previousDay > row.TxnDate)) {
         throw unavailable('QuickBooks returned documents out of their requested order.');
       }
