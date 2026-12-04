@@ -62,6 +62,14 @@ async function start(t) {
     }
     assert.fail('The updated complete history did not publish');
   }
+  async function comparePublished(run) {
+    for (let i = 0; i < 5; i++) {
+      await tick(15);
+      const state = await server.sqlAsync('SELECT complete_run FROM qb_history_delta_state');
+      if (state.some(row => row.complete_run === run.id)) return;
+    }
+    assert.fail('The shadow did not finish comparing the complete capture');
+  }
   async function webhook(events, signedBytes = JSON.stringify(events)) {
     const reply = await fetch(server.base + '/api/quickbooks/webhook/production', {
       method: 'POST', headers: { connection: 'close', 'content-type': 'application/json',
@@ -72,7 +80,7 @@ async function start(t) {
     assert.ok(!text.includes(privateNote));
     return reply.status;
   }
-  return { provider, server, request, cookie, live, history, tick, publishedAfter, webhook };
+  return { provider, server, request, cookie, live, history, tick, publishedAfter, comparePublished, webhook };
 }
 
 test('signed history changes and daily catch-up protect customer ownership across private and verified reads', { timeout: 180000 }, async t => {
@@ -140,8 +148,14 @@ test('signed history changes and daily catch-up protect customer ownership acros
       { type: 'Section', group: 'GrandTotal', Summary: { ColData: [{ value: 'TOTAL' }, { value: '41.00' }] } },
     ] },
   }) } };
-  await f.tick(15);
-  const closedMonth = (await f.live('/history/reliability?month=' + from.slice(0, 7))).data.reports;
+  await f.comparePublished(baseline.active);
+  let closedMonth;
+  for (let i = 0; i < 80; i++) {
+    closedMonth = (await f.live('/history/reliability?month=' + from.slice(0, 7))).data.reports;
+    if (closedMonth?.state === 'ready') break;
+    await delay(50);
+  }
+  assert.equal(closedMonth.state, 'ready');
   assert.equal(closedMonth.period.from, from);
   assert.equal(closedMonth.sales.status, 'balanced');
   assert.deepEqual([closedMonth.sales.providerPence, closedMonth.sales.comparedPence, closedMonth.sales.differencePence], [4100, 4100, 0]);
@@ -162,6 +176,8 @@ test('signed history changes and daily catch-up protect customer ownership acros
   current.CreditMemo.push(transaction('CreditMemo', 'C-71', '5', 3, changedAt));
   provider.state.historyCurrent = { production: current };
   provider.state.historyCdc.production.CreditMemo = current.CreditMemo;
+  // Bring the next daily check forward while retaining the real checkpoint and overlap.
+  await server.sqlAsync("UPDATE qb_history_feed_cursors SET retry_at=0 WHERE realm='1234567890' AND entity='CreditMemo'");
   const event = { specversion: '1.0', id: 'receipt-change-71', source: 'intuit.fixture', type: 'qbo.salesreceipt.updated.v1',
     intuitaccountid: realm, intuitentityid: '71', time: changedAt, datacontenttype: 'application/json', data: {} };
   assert.equal(await f.webhook([event], JSON.stringify([event]) + ' '), 401);
@@ -199,14 +215,14 @@ test('signed history changes and daily catch-up protect customer ownership acros
   // A successful read of an older copy cannot give the former owner access again.
   await server.sqlAsync('UPDATE qb_history_automation SET next_at=0');
   const lagged = await f.publishedAfter(baseline.active.id);
-  await f.tick(15);
+  await f.comparePublished(lagged.active);
   assert.deepEqual(await ledger('Acorn Mill'), [], 'an older bulk read cannot overrule newer ownership evidence');
   assert.deepEqual(await ledger('Juniper Coffee'), ['I-71']);
 
   provider.state.historyTransactions.production = current;
   await server.sqlAsync('UPDATE qb_history_automation SET next_at=0');
   const verified = await f.publishedAfter(lagged.active.id);
-  await f.tick(15);
+  await f.comparePublished(verified.active);
   assert.deepEqual(await matches(verified.active.id), {
     'Invoice:71': [local['Juniper Coffee'], 2900], 'SalesReceipt:71': [local['Juniper Coffee'], 1500], 'CreditMemo:71': [local['Acorn Mill'], -300],
   });
