@@ -881,13 +881,19 @@
 
   const KIND = { diary: ["ok", "cal", "Diary"], rota: ["acc", "clock", "Rota"], account: ["warn", "user", "Accounts"], error: ["bad", "warn", "Errors"] };
   const activityIdentity = ({ kind, at, code, text, where }) => code || JSON.stringify([kind, at, text, where]);
-  function activityDetail({ kind, at, text, where, atLine, code }) {
+  async function copyActivityReport(id) {
+    const text = (S.reports || {})[id] || "";
+    try { await navigator.clipboard.writeText(text); toast("Copied the report for " + id); }
+    catch { toast("Couldn't copy here: take a screenshot of the report instead."); }
+  }
+  function activityDetail({ kind, at, text, where, atLine, code }, compact = false) {
     const [tone, icon, label] = KIND[kind] || ["mut", "pulse", "Activity"];
-    return html`<header class="team-panel-head"><div><h2>Event details</h2></div></header>
+    return html`${compact ? html`<header class="account-sheet-header"><h2 id="sheetTitle">Event details</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close event details">${svg("x")}</button></header>` : html`<header class="team-panel-head"><div><h2>Event details</h2></div></header>`}
       <div class="activity-detail-body"><div class="activity-detail-title"><span class="ic ${tone}">${svg(icon)}</span><h3>${text}</h3></div>
         ${kv("Type", label)}${kv("Date and time", `${dmy(Number(at))} · ${hm(Number(at))}`)}${where ? kv("Source", where) : ""}
+        ${code ? kv("Reference", code) : ""}
         ${atLine ? html`<div class="kv stack"><span>Code location</span><code class="errat">${atLine}</code></div>` : ""}
-        ${code ? html`<button class="btn sm soft" type="button" data-act="copyerr" data-id="${code}">${svg("copy")}Copy report</button>` : ""}
+        ${code ? html`<button class="btn sm soft" type="button" ${compact ? raw('data-sheet="copyerr"') : raw('data-act="copyerr"')} data-id="${code}">${svg("copy")}Copy report</button>` : ""}
       </div>`;
   }
   VIEWS.activity = async () => {
@@ -919,6 +925,7 @@
             return html`<div class="item activity-event${i.report ? " haserr" : ""}" data-kind="${i.kind}" data-at="${i.at}" data-text="${i.text}" data-where="${i.where}" data-at-line="${i.at_line}" data-code="${i.code}">
               <span class="ic ${tone}">${svg(icon)}</span><span class="tx"><b class="plain">${i.text}</b><span>${i.where}</span>${i.at_line ? html`<span class="errat">${i.at_line}</span>` : ""}</span><span class="end time">${hm(i.at)}</span>
               <button class="btn soft activity-view" type="button" data-act="activity-view" data-id="${activityIdentity(i)}" aria-label="Inspect event: ${i.text}" aria-pressed="${i === selected}" aria-controls="activityDetail">${svg("chev")}</button>
+              <button class="btn soft activity-open" type="button" data-act="activity-open" aria-label="Inspect event: ${i.text}" aria-haspopup="dialog">${svg("chev")}</button>
               ${i.report ? html`<details class="errdetail" data-preserve-open="report-${i.code}"><summary>Report</summary><pre>${i.report}</pre><div class="errfoot"><button class="btn sm soft" type="button" data-act="copyerr" data-id="${i.code}">Copy report</button></div></details>` : ""}
             </div>`;
           })}</div></section>`)
@@ -1317,6 +1324,14 @@
         catch (e) { toast(e.message); }
         return;
       case "activity-clear": S.activityFrom = S.activityTo = ""; await reload(); return;
+      case "activity-open": {
+        const row = el.closest(".activity-event");
+        if (!row) return;
+        openSheet(activityDetail(row.dataset, true), (act, button) => {
+          if (act === "copyerr") return copyActivityReport(button.dataset.id);
+        }, el);
+        return;
+      }
       case "activity-view": {
         const row = el.closest(".activity-event"), detail = $("#activityDetail");
         const selected = $(".activity-view[aria-pressed=true]");
@@ -1327,12 +1342,7 @@
         SC.reveal(detail.querySelector(".activity-detail-body"), { offset: 3 });
         return;
       }
-      case "copyerr": {
-        const text = (S.reports || {})[id] || "";
-        try { await navigator.clipboard.writeText(text); toast("Copied the report for " + id); }
-        catch (e) { toast("Couldn't copy here: take a screenshot of the report instead."); }
-        return;
-      }
+      case "copyerr": await copyActivityReport(id); return;
       case "person-back": {
         const id = S.open;
         S.open = null; S.local = true;

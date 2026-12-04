@@ -12,6 +12,7 @@ How the Kitchen Diary looks and why, for anyone changing it. The style follows A
 ## Patterns
 
 - **Today** leads with a progress bar (Temps, Opening, Closing, Sign off) and anything overdue at the site (two reminders at most; any more fold under one "N more overdue" row, so the day's checks stay near the top), then one card per part of the day. On a phone in the morning, Closing checks start folded until the opening checks are done or it's 2pm. A card is open while it has something to do and collapses to a one-line summary when done; tapping its header opens or closes it.
+- **Shop notes & handover** puts a checklist's title and items before its Add checklist button in both visual and keyboard order. On phones the Note/Checklist switch and Add button fill the composer. On wider screens a plain note still has an inline Add note button.
 - **Sign-off** signs as the signed-in person, so nobody types a name. The big "Sign off as …" button appears once everything is done and floats above the tab bar until you reach it. With gaps, "Sign off anyway" needs a note under Problems first.
 - **Temperatures** turn green or red as they're typed, with a tick or warning. An out-of-range reading shows what to do and a button that starts the Problems note.
 - **List sections** (cleaning, extra checks, allergens, suppliers, contacts, staff training) list items as rows that open in place for details, history and Edit. Their add/edit form stays closed until someone taps **Add …** in the page heading or **Edit** on a row; it closes on save or Cancel.
@@ -45,6 +46,7 @@ The designs it was built from are in `docs/rota-designs/`.
 The admin section (`public/admin/`, at `admin.staffstrangerscoffee.com`) uses the same theme (`theme.css`) and layout rules as the diary: a sidebar from 1024 px, otherwise a top bar with the account button, one column and a floating tab bar (**Overview**, **Wholesale**, **People**, **Activity**, **More**, with Sites, Security and Backups & exports under More). The header and desktop sidebar use the shared Strangers Coffee logo, which follows the theme colour. Its buttons are flat, without the theme's coloured glow.
 - **Overview** leads with "Needs attention": one row per problem, each with its own button. Then four tiles (2×2 on phones, 4 across from 700 px) and "Diary today" and "Rota this week" side by side, one row per site.
 - **People** opens a person in place: account actions in one row (Switch off apart, in red), then three cards of equal height, Account, Rota and Kitchen Diary, side by side from 900 px and stacked below.
+- **Activity** shows event details beside the feed from 1150 px, and opens the same details in a sheet on smaller screens. Closing the sheet returns keyboard focus to the event that opened it.
 - Lists wrap their text rather than cut it off. Anything that can't be undone asks in a sheet first; a temporary password is shown once, in a sheet, with a copy button.
 
 ## Employee-private diary screens

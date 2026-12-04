@@ -81,7 +81,7 @@
 .activity-events .day{margin:0;padding:9px 17px;background:var(--sunk);border-bottom:1px solid var(--line);font-size:12px}
 .activity-day+.activity-day{border-top:1px solid var(--line)}
 .activity-day>.group{border-radius:0}
-.activity-event{display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:start;column-gap:12px;row-gap:6px}
+.activity-event{display:grid;grid-template-columns:auto minmax(0,1fr) auto auto;align-items:start;column-gap:12px;row-gap:6px}
 .activity-event>.ic{grid-row:1;align-self:start}
 .activity-event>.tx{align-self:center}
 .activity-event>.time{padding-top:3px;font-variant-numeric:tabular-nums}
@@ -89,8 +89,11 @@
 .activity-event>.errdetail summary{width:fit-content;min-height:38px}
 .activity-event>.errdetail summary:hover,.activity-event>.errdetail summary:focus-visible{color:var(--fg)}
 .activity-event .errdetail pre{overflow-wrap:anywhere}
-.activity-detail,.activity-view{display:none}
+.activity-detail,.activity-event>.activity-view{display:none}
+.activity-event>.activity-open{display:inline-flex;inline-size:44px;min-block-size:44px;padding:0;align-self:center}
 .activity-detail-body{padding:14px 17px}
+#sheet > .activity-detail-body{padding:0}
+#sheet > .activity-detail-body > .btn{min-height:44px}
 .activity-detail-title{display:flex;gap:10px;align-items:center;margin-bottom:13px}
 .activity-detail-title h3{font-size:16px;line-height:1.35;overflow-wrap:anywhere}
 .activity-detail .kv{font-size:14px}
@@ -140,7 +143,8 @@
   .activity-detail{display:block;position:sticky;top:16px}
   .activity-event{grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center}
   .activity-event:has(.activity-view[aria-pressed=true]){background:var(--tint);box-shadow:inset 3px 0 0 var(--accent)}
-  .activity-view{display:inline-flex;min-height:40px;width:40px;padding:0}
+  .activity-event>.activity-view{display:inline-flex;min-height:44px;width:44px;padding:0}
+  .activity-event>.activity-open{display:none}
 }
 @media (min-width:1440px){
   .activity-tools{grid-template-columns:max-content minmax(160px,1fr) auto;gap:12px}
@@ -165,6 +169,10 @@
   .team-sites .site>summary>.ic{grid-row:1 / 3}
   .team-sites .site>summary>.pill{grid-row:2;grid-column:2;justify-self:start}
   .team-sites .site>summary>.i{grid-row:1/3;grid-column:3;align-self:center}
+  .activity-event{grid-template-columns:auto minmax(0,1fr) auto}
+  .activity-event>.tx{grid-column:2;grid-row:1}
+  .activity-event>.time{grid-column:2;grid-row:2;padding-top:0}
+  .activity-event>.activity-open{grid-column:3;grid-row:1 / span 2}
   .activity-events .activity-event>.errdetail{grid-column:1/-1;margin-inline-start:48px}
   .activity-event>.errdetail summary{min-height:44px}
   .system-actions .item.has-action>.end{justify-content:flex-start}
