@@ -32,8 +32,8 @@ export async function nextReportMonth(env:Env,run:Range,latest:string,now:number
     LEFT JOIN qb_history_report_dirty d ON d.realm=?1 AND d.generation=?2 AND d.month=c.month
     WHERE c.month||'-01'>=?4 AND NOT EXISTS (SELECT 1 FROM saved WHERE lease_until>?5)
       AND (m.month IS NULL OR m.next_at<=?5 OR m.connection_version<>?6 OR m.mapping_version<>?7 OR m.link_version<>?8)
-      AND (m.month IS NOT NULL OR c.month=?3 OR NOT EXISTS(SELECT 1 FROM saved
-        WHERE checked_at>?5-3600000 OR (checked_at=0 AND next_at>?5)))
+      AND (m.month IS NOT NULL OR c.month=?3 OR NOT EXISTS(SELECT 1 FROM qb_history_report_backfill b
+        WHERE b.realm=?1 AND b.generation=?2 AND b.next_at>?5))
       AND NOT EXISTS(${pendingReportNotice('?1','?2','c.month')})
     ORDER BY CASE WHEN d.month IS NOT NULL THEN 0 WHEN c.month=?3 THEN 1 WHEN m.month IS NULL THEN 2 ELSE 3 END,
       COALESCE(d.requested_at,m.next_at,0),c.month DESC LIMIT 1`)

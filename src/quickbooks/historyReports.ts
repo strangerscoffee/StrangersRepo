@@ -1,7 +1,7 @@
 import { type Env, ApiError, invalid } from '../http';
 import { ukDay } from '../insightsMath';
 import { monthOf, latestHistoryReportMonth } from './historyReportPeriod';
-import { pendingReportNotice } from './historyReportRefreshSchema';
+import { REPORT_LEASE_MS, pendingReportNotice } from './historyReportRefreshSchema';
 import { nextReportMonth, dirtyReport } from './historyReportRefresh';
 import { connection, ProviderError, resourceReader } from './connection';
 import { digest } from './crypto';
@@ -171,7 +171,7 @@ export async function runHistoryReports(env:Env,req=machineRequest(env),enqueue?
       checked_at=CASE WHEN ${matchesVersion} THEN checked_at ELSE 0 END,result=CASE WHEN ${matchesVersion} THEN result ELSE '{}' END,
       verified_run='',verified=0
     WHERE lease_until<=?12 AND (next_at<=?12 OR NOT(${matchesVersion})) RETURNING failures,checked_at,result`)
-    .bind(...keys,lease,now+4*60_000,run.id,run.revision,run.automation_version,now).first<{failures:number;checked_at:number;result:string}>();
+    .bind(...keys,lease,now+REPORT_LEASE_MS,run.id,run.revision,run.automation_version,now).first<{failures:number;checked_at:number;result:string}>();
   if(!claim)return;
   const fence=leaseArgs(run,month,lease);
   try {

@@ -480,12 +480,14 @@ test('payment creation, reallocation, and deletion use effective dates and retai
 test('older unchecked calendar months backfill a single hole per hour without repeated dashboard reads',async t=>{
   const {db,env,calls}=await setup(t);
   const run=()=>engine.runHistoryReports(env);
-  const age=()=>db.exec('UPDATE qb_history_report_months SET checked_at=checked_at-3600001 WHERE checked_at>0');
+  const age=()=>db.exec('UPDATE qb_history_report_backfill SET next_at=0');
   await run();await run();
   age();await run();await run();
+  // One older month can keep its own provider retry without starving an unrelated hole.
+  db.prepare("UPDATE qb_history_report_months SET checked_at=0,next_at=? WHERE month='2024-10'").run(Date.now()+86400000);
   age();await run();await run();
   assert.deepEqual(calls.filter(c=>c.name==='CustomerSales').map(c=>c.query.get('start_date')),['2024-11-01','2024-10-01','2024-09-01']);
-  assert.deepEqual((await engine.historyReportStatus(env)).availablePeriods,['2024-11','2024-10','2024-09']);
+  assert.deepEqual((await engine.historyReportStatus(env)).availablePeriods,['2024-11','2024-09']);
 });
 
 test('migration revisits pre-upgrade balances once and adopts source events that are already awaiting capture',async t=>{

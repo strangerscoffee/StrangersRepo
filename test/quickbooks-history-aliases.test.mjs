@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {test} from 'node:test';
 import {build} from 'esbuild';
+import {HISTORY_REPORT_REFRESH_SCHEMA} from '../src/quickbooks/historyReportRefreshSchema.ts';
 import {startEditorFixture} from './editor-integration-fixture.mjs';
 import {accountA,accountB,seedAccountingInsights} from './quickbooks-history-insights-fixture.mjs';
 
@@ -16,6 +17,7 @@ async function setup(t){
   const fixture=await startEditorFixture();t.after(()=>fixture.stop());
   const db=await fixture.runtime.getD1Database('DB'),env={DB:db};
   await seedAccountingInsights(db);
+  await db.batch(HISTORY_REPORT_REFRESH_SCHEMA.map(sql=>db.prepare(sql)));
   const now=Date.now(),cutoff=now-300_000;
   const through=new Date(cutoff).toISOString().slice(0,10);
   const priorMonth=latestHistoryReportMonth({from_day:'2023-03-15',to_day:through,created_at:cutoff},now).from.slice(0,7);
@@ -69,6 +71,12 @@ test('complete source and accounting checks recover distinct frozen and manually
   await f.write('UPDATE qb_history_delta_state SET clean_from=?',f.cutoff-86400000);
   assert.equal(await discoverInvoiceAliases(f.env,runId),0,'one day of good measurements cannot prove a full accounting month');
   await f.write('UPDATE qb_history_delta_state SET clean_from=?',f.cutoff-90*86400000);
+  await f.write('INSERT INTO qb_history_report_dirty VALUES(?,?,?,?)',realm,generation,f.priorMonth,Date.now());
+  // A retiring Worker may have cached a positive answer using the pre-upgrade schema.
+  await f.write('UPDATE qb_history_report_months SET verified_run=?,verified=1,next_at=?',runId,Date.now()+3600000);
+  assert.equal(await discoverInvoiceAliases(f.env,runId),0,'a pending correction fences the actual alias grant');
+  await f.write('DELETE FROM qb_history_report_dirty');
+  await f.write('UPDATE qb_history_report_months SET verified_run=?,verified=1,next_at=?',runId,Date.now()+3600000);
   assert.equal(await discoverInvoiceAliases(f.env,runId),2);
   assert.deepEqual(await f.links(),[
     {remote_id:'70',local_id:accountA,source:'invoice',enabled:1},

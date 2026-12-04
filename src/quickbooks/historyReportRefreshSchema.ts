@@ -30,7 +30,19 @@ const reset = `UPDATE qb_history_report_months SET verified=0,verified_run='',le
   WHERE realm=NEW.realm AND generation=NEW.generation AND month=NEW.month;`;
 const terminalMonth = `CASE WHEN n.read_complete=1 THEN n.new_month ELSE COALESCE(${captureMonth('NEW')},'') END`;
 
+export const REPORT_LEASE_MS=4*60_000;
+const BACKFILL_INTERVAL_MS=60*60_000;
 export const HISTORY_REPORT_REFRESH_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS qb_history_report_backfill (
+    realm TEXT NOT NULL,generation TEXT NOT NULL,next_at INTEGER NOT NULL,PRIMARY KEY(realm,generation)
+  ) WITHOUT ROWID`,
+  // A long provider retry on one never-checked period must leave other months a turn.
+  `CREATE TRIGGER IF NOT EXISTS qb_report_backfill_clock AFTER INSERT ON qb_history_report_months
+    WHEN NEW.lease<>'' BEGIN
+      INSERT INTO qb_history_report_backfill(realm,generation,next_at)
+      VALUES(NEW.realm,NEW.generation,NEW.lease_until+${BACKFILL_INTERVAL_MS-REPORT_LEASE_MS})
+      ON CONFLICT(realm,generation) DO UPDATE SET next_at=MAX(next_at,excluded.next_at);
+    END`,
   `CREATE TABLE IF NOT EXISTS qb_history_report_dirty (
     realm TEXT NOT NULL,generation TEXT NOT NULL,month TEXT NOT NULL,requested_at INTEGER NOT NULL,
     PRIMARY KEY(realm,generation,month),
@@ -56,12 +68,21 @@ export const HISTORY_REPORT_REFRESH_SCHEMA = [
   `CREATE TRIGGER IF NOT EXISTS qb_report_notice_finished AFTER UPDATE OF state ON qb_history_feed_events
     WHEN NEW.state='done' AND OLD.state<>'done' AND ${financial('NEW')} BEGIN
       INSERT INTO qb_history_report_dirty(realm,generation,month,requested_at)
-        SELECT m.realm,m.generation,m.month,n.received_at FROM qb_history_report_notices n
+        WITH resolved AS MATERIALIZED (SELECT n.*,${terminalMonth} AS effective_month FROM qb_history_report_notices n
+          WHERE n.realm=NEW.realm AND n.generation=NEW.generation AND n.event_key=NEW.event_key)
+        SELECT m.realm,m.generation,m.month,n.received_at FROM resolved n
         JOIN qb_history_report_months m ON m.realm=n.realm AND m.generation=n.generation
-        WHERE n.realm=NEW.realm AND n.generation=NEW.generation AND n.event_key=NEW.event_key
-          AND ${affects('m.month','n.old_month',terminalMonth,'n.entity','n.operation')}
+        WHERE ${affects('m.month','n.old_month','n.effective_month','n.entity','n.operation')}
         ${updated};
       DELETE FROM qb_history_report_notices WHERE realm=NEW.realm AND generation=NEW.generation AND event_key=NEW.event_key;
+    END`,
+  // During a rolling deploy an earlier Worker can still finish a previously claimed
+  // comparison. Only the new fenced comparison clears a request before verifying.
+  `CREATE TRIGGER IF NOT EXISTS qb_report_legacy_verification AFTER UPDATE OF verified ON qb_history_report_months
+    WHEN NEW.verified=1 AND EXISTS(SELECT 1 FROM qb_history_report_dirty d
+      WHERE d.realm=NEW.realm AND d.generation=NEW.generation AND d.month=NEW.month) BEGIN
+      UPDATE qb_history_report_months SET verified=0,verified_run='',next_at=0
+      WHERE realm=NEW.realm AND generation=NEW.generation AND month=NEW.month;
     END`,
   // Compare the old and new indexed typed IDs inside the publication transaction, before
   // the superseded snapshot is removed. This also detects missed notifications and moves.
@@ -77,7 +98,7 @@ export const HISTORY_REPORT_REFRESH_SCHEMA = [
         LEFT JOIN qb_history_docs n ON n.run_id=NEW.active_run AND n.kind=d.kind AND n.remote_id=d.remote_id
         WHERE d.run_id=OLD.active_run AND (n.remote_id IS NULL OR d.day IS NOT n.day OR d.customer_ref IS NOT n.customer_ref OR d.net IS NOT n.net
           OR d.gross IS NOT n.gross OR d.balance IS NOT n.balance OR d.issue IS NOT n.issue
-          OR d.approved_owner IS NOT n.approved_owner OR d.doc_number IS NOT n.doc_number)
+          OR d.approved_owner IS NOT n.approved_owner OR d.doc_number IS NOT n.doc_number OR d.lines IS NOT n.lines)
         UNION ALL
         SELECT n.kind,NULL,substr(n.day,1,7) FROM qb_history_docs n
         WHERE n.run_id=NEW.active_run AND NOT EXISTS(SELECT 1 FROM qb_history_docs d WHERE d.run_id=OLD.active_run
