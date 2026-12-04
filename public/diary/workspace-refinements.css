@@ -435,12 +435,13 @@
     }
   }
 
-  @media (max-width: 760px) {
+  @media (max-width: 1023px) {
     #pagehead .trow:has([data-calendar-switcher]:not([hidden])) {
       display: grid;
       grid-template-columns: minmax(0, 1fr);
       gap: 10px;
     }
+
   }
 
   @media (max-width: 520px) {

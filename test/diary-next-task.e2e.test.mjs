@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { mkdir } from "node:fs/promises";
 import { after, before, test } from "node:test";
 import { SETUP_CODE, serverTimeIs, startServer } from "./harness.mjs";
 
@@ -103,8 +104,8 @@ for (const [width, height] of [[390, 844], [1440, 900]]) {
   });
 }
 
-test("Diary day and week calendars fill a phone and support direct date entry", async () => {
-  for (const width of [320, 390, 1440]) {
+test("Diary day and week calendars fill compact layouts and support direct date entry", async () => {
+  for (const width of [320, 390, 768, 820, 1024, 1440]) {
     const context = await browser.newContext({
       viewport: { width, height: 844 }, isMobile: width < 1024, hasTouch: width < 1024, reducedMotion: "reduce",
     });
@@ -143,6 +144,11 @@ test("Diary day and week calendars fill a phone and support direct date entry", 
       await page.locator('[data-panel="week"][aria-busy="false"]').waitFor();
       const weekGroup = page.locator("#weekCtl"), weekInput = weekGroup.locator("input");
       await checkLayout(weekGroup);
+      if (process.env.SHOT_DIR && [390, 820, 1440].includes(width)) {
+        await mkdir(process.env.SHOT_DIR,{recursive:true});
+        await page.evaluate(()=>window.scrollTo(0,0));
+        await page.screenshot({path:`${process.env.SHOT_DIR}/staff-diary-calendar-${width}.png`,animations:"disabled"});
+      }
       assert.equal(await weekInput.inputValue(), "2026-11-30");
       await weekInput.fill("2025-12-31");
       assert.equal(await weekInput.inputValue(), "2025-12-29");

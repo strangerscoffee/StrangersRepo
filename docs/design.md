@@ -39,6 +39,8 @@ The rota (`public/rota/`) shares the system typography, materials, sidebar, phon
 
 While an admin drags a shift, the planner shows how the destination affects cover and overtime. Dropping a shift that leaves a staffing gap, worsens an existing gap or adds overtime opens a review with the original and proposed assignments. Other drops save immediately. In the shift editor, the same preview appears beside the save button. Moving between weeks checks both weeks. Cover uses each site's opening hours and the time each assigned person will actually be there.
 
+The Diary day/week and Rota week/holiday date switchers share the same controls. Their track fills the available heading width in phone and tablet layouts below 1024 px and stays compact beside the heading on desktop.
+
 The designs it was built from are in `docs/rota-designs/`.
 
 ## The admin section
@@ -96,7 +98,7 @@ The existing ordering address is retained; both apps use the name Wholesale with
 
 Wholesale order history uses compact summary cards with text status, an accessible progress strip and native expandable details. Cancelled orders show a cancellation callout without completed steps. The history sheet has Refresh orders, loaded/total count and Load earlier orders. Repeat ordering has a separate confirmation sheet with current price/quantity totals, skipped items and explicit basket-preservation copy. A changed catalogue or basket needs a second review before bags are added.
 
-Admin order rows form a work queue with references, delivery preferences and next-status buttons outside the detail button. Packing sheets lead with the frozen order summary and separate quantities, bag sizes and grinds before contact/delivery/terms. Focus starts at the sheet title. Inline errors include Reload orders; busy states block duplicate actions and focus returns to the next available action without interrupting another open sheet. A background refresh preserves a concurrent-edit error and keeps its next-status action disabled until the admin explicitly reloads or saves a correction.
+Admin order rows form a work queue with references, delivery preferences and next-status buttons outside the detail button. On phones, Dispatch date and Delivery method are visibly labelled and aligned, with a full-width status control below them. Packing sheets lead with the frozen order summary and separate quantities, bag sizes and grinds before contact/delivery/terms. Focus starts at the sheet title. Inline errors include Reload orders; busy states block duplicate actions and focus returns to the next available action without interrupting another open sheet. A background refresh preserves a concurrent-edit error and keeps its next-status action disabled until the admin explicitly reloads or saves a correction.
 
 Delete order is an admin action in the order details sheet. A separate confirmation identifies the order/business and subtotal and explains removal from histories without changing payments. Cancel preserves the editing draft; busy and version-conflict states prevent duplicate or unseen removals. The destructive control uses native warning styling and 44 px targets.
 
