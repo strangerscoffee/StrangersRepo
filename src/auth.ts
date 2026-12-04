@@ -154,13 +154,17 @@ function cookieValues(req: Request, name: string): { payload: string; sig: strin
 
 /** A cookie's newest value with a good signature and expiry: its raw value, parsed payload and time left. */
 async function verifiedCookie(req: Request, env: Env, name: string, prefix: string): Promise<{ value: string; data: any; leftSec: number } | null> {
+  let key: CryptoKey | undefined;
   for (const { payload, sig } of cookieValues(req, name)) {
-    try {
-      if (!(await crypto.subtle.verify("HMAC", await sessionKey(env), unb64url(sig), enc.encode(prefix + payload)))) continue;
-      const data = JSON.parse(new TextDecoder().decode(unb64url(payload)));
-      if (typeof data.e !== "number" || data.e <= Date.now()) continue;
-      return { value: `${payload}.${sig}`, data, leftSec: Math.floor((data.e - Date.now()) / 1000) };
-    } catch {}
+    let signature;
+    try { signature = unb64url(sig); } catch { continue; }
+    if (signature.length !== 32) continue;
+    key ??= await sessionKey(env);
+    if (!(await crypto.subtle.verify("HMAC", key, signature, enc.encode(prefix + payload)))) continue;
+    let data;
+    try { data = JSON.parse(new TextDecoder().decode(unb64url(payload))); } catch { continue; }
+    if (!Number.isFinite(data?.e) || data.e <= Date.now()) continue;
+    return { value: `${payload}.${sig}`, data, leftSec: Math.floor((data.e - Date.now()) / 1000) };
   }
   return null;
 }
@@ -206,9 +210,11 @@ async function deviceCookie(req: Request, env: Env, user: { id: string; session_
   return cookieHeaders(req, env, DEVICE_COOKIE, `${payload}.${sig}`, DEVICE_MS / 1000);
 }
 
-export async function trustedDevice(req: Request, env: Env): Promise<boolean> {
+export async function trustedDevice(req: Request, env: Env, session?: StaffSession | null): Promise<boolean> {
   const c = await verifiedCookie(req, env, DEVICE_COOKIE, "device.");
   if (!c || typeof c.data.u !== "string") return false;
+  // The signed device may belong to a different person on a shared tablet.
+  if (session && c.data.u === session.user.id) return c.data.v === session.sessionVersion;
   const u = await env.DB.prepare("SELECT session_ver FROM users WHERE id = ? AND active = 1").bind(c.data.u).first<{ session_ver: number }>();
   return !!u && u.session_ver === c.data.v;
 }
@@ -230,7 +236,21 @@ export interface StaffSession {
   sessionVersion: number;
   sid: string | null;
   exp: number;
+  account?: AccountFlags;
+  changes?: ChangeCounters;
 }
+
+type AccountFlags = { has: number; notif_seen: number; staff_orders: number };
+type ChangeCounters = { docs: number; rota: number; accounts: number };
+export type SessionRead = "account" | "changes";
+// Fetch just the projections needed by each poll alongside its live session and revocation checks.
+const SESSION_READ_COLUMNS = {
+  account: `quick_hash IS NOT NULL AS has, notif_seen,
+    EXISTS (SELECT 1 FROM staff_order_access WHERE user_id = users.id AND enabled = 1) AS staff_orders`,
+  changes: `COALESCE((SELECT v FROM meta WHERE k = 'seq'), 0) AS docs,
+    COALESCE((SELECT v FROM meta WHERE k = 'rota'), 0) AS rota,
+    COALESCE((SELECT v FROM meta WHERE k = 'accounts'), 0) AS accounts`,
+};
 
 export class SessionUnavailableError extends Error {
   constructor(cause: unknown) {
@@ -239,17 +259,18 @@ export class SessionUnavailableError extends Error {
   }
 }
 
-export async function staffSessionForWrite(req: Request, env: Env): Promise<StaffSession | null> {
+export async function staffSessionForWrite(req: Request, env: Env, read?: SessionRead): Promise<StaffSession | null> {
   try {
-    return await currentSession(req, env);
+    return await currentSession(req, env, read);
   } catch (error) {
     throw new SessionUnavailableError(error);
   }
 }
 
 /** The exact signed session that currently authorizes the request. */
-async function currentSession(req: Request, env: Env): Promise<StaffSession | null> {
+async function currentSession(req: Request, env: Env, read?: SessionRead): Promise<StaffSession | null> {
   let key: CryptoKey | undefined;
+  const extraColumns = read ? SESSION_READ_COLUMNS[read] + ", " : "";
   for (const { payload, sig } of cookieValues(req, COOKIE)) {
     let signature;
     try { signature = unb64url(sig); } catch { continue; }
@@ -264,10 +285,14 @@ async function currentSession(req: Request, env: Env): Promise<StaffSession | nu
     const sid = typeof s.s === "string" ? s.s : null;
     // Database errors must reach the Worker so the request can recover instead of appearing signed out.
     const row = await env.DB.prepare(
-      "SELECT id, name, role, active, session_ver, EXISTS (SELECT 1 FROM revoked_sessions WHERE sid = ?) AS revoked FROM users WHERE id = ?",
-    ).bind(sid, s.u).first<{ id: string; name: string; role: Role; active: number; session_ver: number; revoked: number }>();
+      `SELECT id, name, role, active, session_ver, ${extraColumns}
+       EXISTS (SELECT 1 FROM revoked_sessions WHERE sid = ?) AS revoked FROM users WHERE id = ?`,
+    ).bind(sid, s.u).first<User & { active: number; session_ver: number; revoked: number } & AccountFlags & ChangeCounters>();
     if (!row || !row.active || row.session_ver !== s.v || row.revoked) continue;
-    return { user: { id: row.id, name: row.name, role: row.role }, sessionVersion: row.session_ver, sid, exp: s.e };
+    const session: StaffSession = { user: { id: row.id, name: row.name, role: row.role }, sessionVersion: row.session_ver, sid, exp: s.e };
+    if (read === "account") session.account = { has: row.has, notif_seen: row.notif_seen, staff_orders: row.staff_orders };
+    if (read === "changes") session.changes = { docs: row.docs, rota: row.rota, accounts: row.accounts };
+    return session;
   }
   return null;
 }
@@ -329,8 +354,8 @@ const publicUser = (u: User & { username?: string }) => ({
   id: u.id, name: u.name, role: u.role, recordId: "web:" + u.name, ...("username" in u ? { username: u.username } : {}),
 });
 
-async function userCount(env: Env): Promise<number> {
-  return (await env.DB.prepare("SELECT COUNT(*) AS n FROM users").first<{ n: number }>())?.n ?? 0;
+async function needsSetup(env: Env): Promise<boolean> {
+  return (await env.DB.prepare("SELECT 1 FROM users LIMIT 1").first()) === null;
 }
 
 /** The setup code: the SETUP_CODE secret (SYNC_TOKEN, its older name, still works). */
@@ -437,10 +462,10 @@ export async function handleAuth(req: Request, env: Env, route: string, session:
       ...(domain ? { cookieDomain: domain } : {}),
     });
     const [quick, setupNeeded, quickSwitch] = await Promise.all([
-      current ? env.DB.prepare("SELECT u.quick_hash IS NOT NULL AS has,u.notif_seen,COALESCE(a.enabled,0) AS staff_orders FROM users u LEFT JOIN staff_order_access a ON a.user_id=u.id WHERE u.id=?")
-        .bind(current.id).first<{ has: number; notif_seen: number; staff_orders: number }>() : null,
-      current ? false : userCount(env).then(count => count === 0),
-      trustedDevice(req, env),
+      session ? session.account ?? env.DB.prepare(`SELECT ${SESSION_READ_COLUMNS.account} FROM users WHERE id = ?`)
+        .bind(session.user.id).first<AccountFlags>() : null,
+      current ? false : needsSetup(env),
+      trustedDevice(req, env, session),
     ]);
     return json({
       user: current ? { ...publicUser(current), quickPin: !!quick?.has, notifSeen: quick?.notif_seen ?? 0 } : null,
@@ -467,7 +492,7 @@ export async function handleAuth(req: Request, env: Env, route: string, session:
   // First admin. Guarded by the setup code, which only the host has.
   if (route === "setup" && req.method === "POST") {
     const body = await readJson<any>(req, 4096);
-    if ((await userCount(env)) > 0) throw new ApiError(409, "already_set_up", "An admin already exists. Sign in instead.");
+    if (!(await needsSetup(env))) throw new ApiError(409, "already_set_up", "An admin already exists. Sign in instead.");
     await checkSetupCode(env, ip, body.code);
     const name = cleanName(body.name);
     if (!name) throw invalid("Enter your name (up to 60 characters).");

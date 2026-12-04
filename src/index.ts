@@ -404,7 +404,9 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   if (app === "rota" && isGet && (p === "/rota" || p === "/rota/" || p === "/rota/index.html")) return redirect("/" + url.search);
 
   await ensureSchema(env);
-  const caller = await authorize(req, env);
+  const sessionRead = isGet && p === "/api/changes" ? "changes" :
+    req.method === "GET" && p === "/api/auth/me" && req.headers.get("x-sc-session-check") !== "1" ? "account" : undefined;
+  const caller = await authorize(req, env, sessionRead);
   // A page/queued write belongs to the identity that opened it. Shared cookies may change in another tab
   // between its session check and this request; reject before reading any private data or returning a CAS body.
   const expectedId = req.headers.get("x-expected-user-id"), expectedRole = req.headers.get("x-expected-user-role");
@@ -521,12 +523,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     return openLive(req, env);
   }
 
-  // What has changed, for pages open on several devices: one small read, polled every few seconds.
-  if (p === "/api/changes" && isGet) {
-    const { results } = await env.DB.prepare("SELECT k, v FROM meta WHERE k IN ('seq', 'rota', 'accounts')").all<{ k: string; v: number }>();
-    const v = Object.fromEntries(results.map((r) => [r.k, r.v]));
-    return json({ docs: v.seq ?? 0, rota: v.rota ?? 0, accounts: v.accounts ?? 0 });
-  }
+  // GET /api/changes reads the counters in the same D1 statement that authenticated this request.
+  if (caller.changes) return json(caller.changes);
 
   if (p.startsWith("/api/rota/")) {
     const res = await handleRota(req, env, ctx, p.slice("/api/rota/".length), user, links);

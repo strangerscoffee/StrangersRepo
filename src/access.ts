@@ -1,4 +1,4 @@
-import { type StaffSession, type User, staffSessionForWrite } from "./auth";
+import { type SessionRead, type StaffSession, type User, staffSessionForWrite } from "./auth";
 import { ApiError, Env } from "./http";
 
 /** Who is making a request. */
@@ -13,8 +13,8 @@ export type Caller =
  * decides what an anonymous caller may reach (only the sign-in page and its assets) and what each role may
  * do (see canWrite below).
  */
-export async function authorize(req: Request, env: Env): Promise<Caller> {
-  const session = await staffSessionForWrite(req, env);
+export async function authorize(req: Request, env: Env, read?: SessionRead): Promise<Caller> {
+  const session = await staffSessionForWrite(req, env, read);
   return session ? { kind: "user", ...session } : { kind: "anon" };
 }
 
