@@ -716,6 +716,9 @@ test("dragging away the only opener shows the gap before drop and waits for the 
       const preview = document.querySelector(".drag-impact:not([hidden])");
       if (preview) window.lastRotaDragPreview = preview.innerText;
     }));
+    // Keep both cells visible before pressing the mouse. Scrolling to the destination
+    // during pointerdown can cancel a native Chromium drag before dragstart.
+    await target.scrollIntoViewIfNeeded();
     await card.dragTo(target);
     await sheet.getByRole("heading", { name: "Review shift move" }).waitFor();
     assert.match(await page.evaluate(() => window.lastRotaDragPreview), /ASG would have no one to open.*08:00–13:00/);
@@ -725,6 +728,7 @@ test("dragging away the only opener shows the gap before drop and waits for the 
     await sheet.getByRole("button", { name: "Cancel", exact: true }).click();
     assert.equal(writes.length, 0);
     assert.equal((await call("GET", "/api/rota/week?start=" + mon)).shifts.find(s => s.id === shift.id).day, mon);
+    await target.scrollIntoViewIfNeeded();
     await card.dragTo(target);
     await sheet.getByRole("button", { name: "Move shift", exact: true }).click();
     await target.locator("[data-shift-id]").waitFor();
