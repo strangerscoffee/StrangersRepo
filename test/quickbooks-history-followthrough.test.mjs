@@ -64,8 +64,8 @@ test('a backdated correction and a newly matched wholesale credit reconcile acro
   assert.ok(!JSON.stringify(detail).includes(privateNote));
 
   await completedMonth(f, from.slice(0, 7));
-  // Age only the local completion time to run the hourly backfill during this test.
-  await server.sqlAsync('UPDATE qb_history_report_months SET checked_at=checked_at-7200000 WHERE checked_at>0');
+  // Bring the next hourly backfill forward while preserving every saved report and event time.
+  await server.sqlAsync('UPDATE qb_history_report_backfill SET next_at=0');
   const historical = await completedMonth(f, olderMonth);
   assert.deepEqual([historical.sales.status, historical.sales.providerPence, historical.sales.comparedPence, historical.sales.excludedPence],
     ['balanced', 1900, 2900, -1000]);
