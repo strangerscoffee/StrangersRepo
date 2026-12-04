@@ -3,7 +3,6 @@ import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {startServer,SETUP_CODE} from './harness.mjs';
 import {HISTORY_SCHEMA} from '../src/quickbooks/historySchema.ts';
-import {SMART_HISTORY_SCHEMA} from '../src/quickbooks/historySmartSchema.ts';
 import {migrateQuickBooks} from '../src/quickbooks/schema.ts';
 import {seal,unseal} from '../src/quickbooks/crypto.ts';
 import {quickBooksVars} from './quickbooks-provider.mjs';
@@ -41,7 +40,6 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
     WITH RECURSIVE versions(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM versions WHERE id<82)
     INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
     ${HISTORY_SCHEMA.join(';')};
-    ${SMART_HISTORY_SCHEMA.join(';')};
     INSERT INTO qb_history_links VALUES('123','original','c-82','500',1234);
     UPDATE qb_history_settings SET customers=1 WHERE id=1;
     CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER);
