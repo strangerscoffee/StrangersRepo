@@ -186,6 +186,10 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
         ${nameKey("CASE WHEN dir.child=0 THEN dir.company_name END")})) AS uploaded_report,
     CASE
       WHEN NOT r.current_scope THEN 'scope'
+      WHEN r.state='published' AND EXISTS(SELECT 1 FROM qb_history_delta_merge_docs md
+        JOIN qb_history_delta_merges merge ON merge.realm=md.realm AND merge.generation=md.generation AND merge.event_key=md.event_key
+        WHERE md.realm=r.realm AND md.generation=r.generation AND md.entity=d.kind AND md.remote_id=d.remote_id
+          AND merge.state<>'confirmed') THEN 'merged-customer'
       WHEN r.state='published' AND (
         EXISTS(SELECT 1 FROM qb_history_delta_holds b WHERE b.realm=r.realm AND b.generation=r.generation AND b.entity=d.kind
           AND b.remote_id=d.remote_id) OR
@@ -279,6 +283,7 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
       WHEN 'site-marker' THEN 'This invoice carries a website reference. Check the original invoice before importing it.'
       WHEN 'unsupported' THEN COALESCE(NULLIF(d.issue,''),'QuickBooks did not confirm the customer, currency or reportable document values.')
       WHEN 'ambiguous' THEN 'This QuickBooks customer is linked to more than one wholesale business.'
+      WHEN 'merged-customer' THEN 'QuickBooks moved this record in a customer merge. Ownership across the original and surviving businesses has not been verified.'
       WHEN 'source-changed' THEN 'QuickBooks changed this record. It is being checked against the current source.'
       WHEN 'withdrawn-alias' THEN 'An admin withdrew this historical customer ID.'
       WHEN 'outbound-conflict' THEN 'The history link conflicts with the saved outbound customer.'

@@ -439,4 +439,18 @@ test('legacy, verified and withdrawn historic billing IDs retain branch and docu
   assert.equal(byId()[9504].owner,'south');
   db.exec("UPDATE qb_history_delta_mirror SET entity='Customer',remote_id='504',provider_void=1");
   assert.equal(byId()[9504].owner,null,'an independently observed inactive customer stays private');
+  db.exec('DELETE FROM qb_history_delta_mirror');
+  db.prepare(`INSERT INTO qb_history_delta_merges(realm,generation,event_key,source_id,survivor_id,source_child,seen_at,source_run)
+    VALUES(?,?,'transferred','503','504',0,2,'prior')`).run(connection.realm,connection.generation);
+  db.prepare("INSERT INTO qb_history_delta_merge_docs VALUES(?,?,'transferred','Invoice','9504')").run(connection.realm,connection.generation);
+  stage(9505,504,{number:'UNRELATED',approved:'south'});
+  for(const outcome of ['pending','proved','unproven']){
+    db.prepare("UPDATE qb_history_delta_merges SET state=? WHERE event_key='transferred'").run(outcome);
+    const after=byId();
+    assert.match(after[9504].reason,/moved this record in a customer merge/);
+    assert.equal(after[9504].owner,null,'a transferred document never moves to a different customer record on a provider event alone');
+    assert.equal(after[9505].owner,'south','the surviving business retains its independently owned documents');
+  }
+  db.exec("UPDATE qb_history_delta_merges SET state='confirmed'");
+  assert.equal(byId()[9504].owner,'south','a fully confirmed identity can use the reviewed owner');
 });
