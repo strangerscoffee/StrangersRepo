@@ -77,7 +77,8 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
     await list.getByText("Not every item is ticked yet").waitFor();
     assert.ok(await list.getByRole("button", { name: "Clear checklist: Stock run needed" }).isEnabled());
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "nothing spills sideways");
-    await list.scrollIntoViewIfNeeded();
+    // In the page: the card can be redrawn between finding it and scrolling to it.
+    await page.evaluate(() => [...document.querySelectorAll("#handCard .hand-check")].find((c) => c.textContent.includes("Stock run needed"))?.scrollIntoView({ block: "center" }));
     if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `handover-checklist-${label}-${scheme}-${viewport.width}.png`) });
 
     // Edit: rename one, remove one, add one.

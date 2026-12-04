@@ -432,12 +432,29 @@ function renderHandover(R,ids){
     const box=adding&&list.querySelector(`[data-note="${CSS.escape(adding.id)}"] .hand-newitem input`);
     if(box){box.value=adding.value;box.focus()}
   }
+  placeHandover(isToday&&notes.length>0);
   const form=$("#handForm");form.hidden=!live;
   setHandKind(handKind);
   const n=notes.length;
   secCard(card,"handover",!n,badgeEl(n?"acc":"","pen"),"Shop notes & handover",
     n?`${n} note${n===1?"":"s"} to pass on · ${notes[0].text}`:isToday?"Nothing to pass on · Add a note":"No notes open");
 }
+/* Mornings (the owner's request, 4 Dec 2026): until midday UK time, today's open notes sit between Temperatures and
+   the opening/closing checks, where the morning shift will see them; from 12:00, and with nothing open, the card is back
+   in its usual place under Problems & changes. */
+const HAND_MORNING_UNTIL="12:00";
+const handMorning=()=>SC.londonNow()<HAND_MORNING_UNTIL;
+let handWasMorning=null;
+function placeHandover(hasNotes){
+  const card=$("#handCard"),up=hasNotes&&handMorning();
+  const anchor=up?$("#checksRow"):$("#probCard");
+  if(!anchor)return;
+  if(up){if(card.nextElementSibling!==anchor)anchor.before(card)}
+  else if(anchor.nextElementSibling!==card)anchor.after(card);
+  card.classList.toggle("hand-up",up);
+}
+// Move it back down at midday without waiting for something else to redraw the page.
+setInterval(()=>{const m=handMorning();if(handWasMorning!==null&&m!==handWasMorning&&S.db&&S.date===today())renderDay();handWasMorning=m},60000);
 function setHandKind(kind){
   handKind=kind==="checklist"?"checklist":"note";
   for(const b of document.querySelectorAll("[data-hand-kind]"))b.setAttribute("aria-pressed",String(b.dataset.handKind===handKind));
