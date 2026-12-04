@@ -189,7 +189,25 @@ test('signed history changes and daily catch-up protect customer ownership acros
   assert.deepEqual(await ledger('Juniper Coffee'), ['I-71', 'R-71']);
   assert.deepEqual([verified.customers, verified.insights], [true, false]);
   assert.ok(provider.state.calls.every(call => call.method === 'GET' || (call.method === 'POST' && call.path === '/token')), 'the history flow issued only reads to accounting');
-  await f.live('/disconnect', { body: { ifVersion: company.version } });
+  const gate = Promise.withResolvers();
+  const late = { ...current.SalesReceipt[0], Id: '88', DocNumber: 'LATE-88' };
+  current.SalesReceipt.push(late);
+  provider.state.readGate = { path: '/salesreceipt/88', once: true, wait: gate.promise };
+  const delivery = f.webhook([{ ...event, id: 'in-flight-at-revocation', intuitentityid: '88', time: new Date().toISOString() }]);
+  const work = f.tick(15);
+  try {
+    for (let i = 0; i < 120 && provider.state.readGate; i++) await delay(25);
+    assert.equal(provider.state.readGate, null, 'the provider read reached the old company before it was disconnected');
+    const liveVersion = (await f.live('/status')).data.connection.version;
+    await f.live('/disconnect', { body: { ifVersion: liveVersion } });
+  } finally {
+    gate.resolve();
+    await work;
+    assert.equal(await delivery, 200);
+  }
+  await f.tick(15);
+  assert.deepEqual(await server.sqlAsync("SELECT remote_id FROM qb_history_delta_mirror WHERE remote_id='88'"), [],
+    'a provider response received after revocation cannot populate the private mirror');
   const disconnected = (await f.live('/history/reliability')).data;
   assert.equal(disconnected.connected, false);
   assert.ok(!JSON.stringify(disconnected).includes('R-71'));
