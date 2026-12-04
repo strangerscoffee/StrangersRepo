@@ -557,6 +557,21 @@
   addEventListener("storage", event => { if (event.key === SESSION_EVENT || event.key === LOGOUT_KEY) resumeSession(); });
   setInterval(() => { if (sessionIdentity && !document.hidden && !sessionAway && !sessionInvalid) { if (logoutIntent()) finishLogout(); else ensureSession({ force: true }); } }, 15000);
 
+  // Retry-After is either a number of seconds or an HTTP date. Prefer the server's Date
+  // header for absolute deadlines, including on a device whose clock hasn't been corrected yet.
+  function retryAfterMs(response, fallbackMs = 0) {
+    const value = response.headers.get("Retry-After")?.trim() || "";
+    if (/^\d+$/.test(value)) {
+      const ms = Number(value) * 1000;
+      return Number.isFinite(ms) ? ms : fallbackMs;
+    }
+    if (!/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i.test(value)) return fallbackMs;
+    const until = Date.parse(value);
+    if (!Number.isFinite(until)) return fallbackMs;
+    const sent = Date.parse(response.headers.get("Date"));
+    return Math.max(0, until - (Number.isFinite(sent) ? sent : Date.now()));
+  }
+
   /* ---------- several devices at once ---------- */
 
   // Every `ms` while the page is in view, asks GET /api/changes whether something changed elsewhere (keyOf picks
