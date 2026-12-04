@@ -153,11 +153,13 @@ export async function establishAccounts(t, { confirmAliases = false, mergeBefore
   if (prepareCapture) prepareCapture(provider.state, docs);
   let earlyMergeTime;
   if (mergeBeforeCapture) {
-    // This merger had already occurred when the initial capture began.
-    earlyMergeTime = new Date(Date.now() - 60_000).toISOString();
+    const mergedAt = Date.now();
+    earlyMergeTime = new Date(mergedAt).toISOString();
     provider.state.customers[0].Active = false;
     for (const customer of provider.state.customers) customer.MetaData = { LastUpdatedTime: earlyMergeTime };
     docs.SalesReceipt[0] = transaction('SalesReceipt', 'R-71', '6', 12, earlyMergeTime);
+    // The merger occurred on this connection and its posting second closed before capture.
+    await delay(1001 - mergedAt % 1000);
   }
   const initial = await f.history();
   await f.live('/history/automation', { body: { enabled: true, realmId: realm, connectionVersion: company.version, ifVersion: initial.automation.version, from: captureFrom } });
