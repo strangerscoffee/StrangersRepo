@@ -20,7 +20,7 @@ How the Kitchen Diary looks and why, for anyone changing it. The style follows A
 - **Wide-only views**: the full allergen chart and the admin staff training chart need the width, so they only show from 1024 px; phones get the lists.
 - **Undo instead of "are you sure"**: Done on a job and Tick all show a toast with **Undo** for 5 seconds; sign-off has its own Undo. Deleting still asks twice (tap Remove, then confirm).
 - **The Add button** in the heading opens a section's form, starts a document directly, or shows a short menu when there's a choice (HACCP plan or risk assessment).
-- **Records and More rows show live status** (what's overdue, the last result, how many items), so people can see where to go without opening each section.
+- **Records and More rows show live status** (what's overdue, the last result, how many items), so people can see where to go without opening each section. Their keyboard focus ring sits inside the card edge so it remains visible on the first and last rows.
 - **Intros** are two lines on phones; tapping shows the rest.
 - **Offline**: a small amber label under the top bar ("Offline · 2 changes waiting") appears only while there's no connection or queued changes are saving; "Back online. All changes saved." confirms when they've gone.
 - **Quick switching** uses a 4-digit PIN pad in a bottom sheet (`public/pinpad.js`), with large keys, dots for progress, a shake and message on a wrong PIN, and keyboard support.
@@ -49,7 +49,7 @@ The designs it was built from are in `docs/rota-designs/`.
 
 The admin section (`public/admin/`, at `admin.staffstrangerscoffee.com`) uses the same theme (`theme.css`) and layout rules as the diary: a sidebar from 1024 px, otherwise a top bar with the account button, one column and a floating tab bar (**Overview**, **Wholesale**, **People**, **Activity**, **More**, with Sites, Security and Backups & exports under More). The header and desktop sidebar use the shared Strangers Coffee logo, which follows the theme colour. Its buttons are flat, without the theme's coloured glow.
 - **Overview** leads with "Needs attention": one row per problem, each with its own button. Then four tiles (2×2 on phones, 4 across from 700 px) and "Diary today" and "Rota this week" side by side, one row per site.
-- **People** opens a person in place: account actions in one row (Switch off apart, in red), then three cards of equal height, Account, Rota and Kitchen Diary, side by side from 900 px and stacked below.
+- **People** offers Clear search when there are no search matches, keeping the selected role filter and returning focus to the search field. It opens a person in place: account actions in one row (Switch off apart, in red), then three cards of equal height, Account, Rota and Kitchen Diary, side by side from 900 px and stacked below.
 - **Activity** shows event details beside the feed from 1150 px, and opens the same details in a sheet on smaller screens. Closing the sheet returns keyboard focus to the event that opened it.
 - Lists wrap their text rather than cut it off. Anything that can't be undone asks in a sheet first; a temporary password is shown once, in a sheet, with a copy button.
 

@@ -763,7 +763,7 @@
         <div class="seg admin-filters" role="group" aria-label="Show" data-sc-slider="admin-people-filter">${filters.map(([k, t]) => html`<button type="button" aria-pressed="${S.filter === k}" data-filter="${k}">${t}</button>`)}</div>
       </div>
       <div class="people-workspace ${selected ? "has-profile" : ""}">
-        <section class="group glass people-directory" data-people-pane="directory:${S.filter}:${q}" aria-label="Team directory">${workspacePanelHead("Team directory", "", plural(list.length, "person", "people"))}${list.length ? list.map(personRow) : html`<div class="empty">${svg("search")}<span>No one matches.</span></div>`}</section>
+        <section class="group glass people-directory" data-people-pane="directory:${S.filter}:${q}" aria-label="Team directory">${workspacePanelHead("Team directory", "", plural(list.length, "person", "people"))}${list.length ? list.map(personRow) : html`<div class="empty people-empty">${svg("search")}<span>${q ? "No people match your search." : "No people match this filter."}</span>${q ? html`<button class="btn soft" type="button" data-act="people-clear-search">Clear search</button>` : ""}</div>`}</section>
         ${selected ? personDetail(selected, d.topics) : html`<aside class="glass team-panel people-start"><div class="empty">${svg("people")}<div><strong>Staff profile</strong><p>Select someone to see their account, rota and training.</p></div></div></aside>`}
       </div>`;
   };
@@ -1224,6 +1224,16 @@
     return { section: "orders", options };
   }
   async function act(name, id, el) {
+    if (name === "people-clear-search" && S.page === "people") {
+      clearTimeout(searchT);
+      S.q = "";
+      S.open = null;
+      S.local = true;
+      const search = $("#q");
+      if (search) { search.value = ""; search.focus(); }
+      await reload();
+      return;
+    }
     if (name === "overview-approvals") {
       $("#ov-reviews")?.scrollIntoView({ block: "start" });
       $("#ov-review-title")?.focus({ preventScroll: true });

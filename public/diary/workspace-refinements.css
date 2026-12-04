@@ -331,6 +331,12 @@
     text-decoration: none;
   }
 
+  #main :is(#recordsHub, #moreHub) .lrow:focus-visible {
+    outline: var(--focus-ring-width) solid var(--focus-ink);
+    outline-offset: -4px;
+    border-radius: 9px;
+  }
+
   #main :is(#recordsHub, #moreHub) .lrow .s,
   :is(#siteSheet, #peopleSheet, #notifSheet) .lrow .s {
     font-size: .875rem;

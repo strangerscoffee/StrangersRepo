@@ -171,3 +171,43 @@ test("Diary day and week calendars fill compact layouts and support direct date 
     }
   }
 });
+
+test("Records and More keep keyboard focus visible inside their cards", async () => {
+  for(const [width,height] of [[320,700],[390,844],[1440,900]]) {
+    const context=await browser.newContext({viewport:{width,height},isMobile:width<1024,hasTouch:width<1024,reducedMotion:"reduce"});
+    try {
+      const [name,value]=staff.split("=");
+      await context.addCookies([{name,value,url:server.base}]);
+      const page=await context.newPage();
+      await page.goto(server.base+"/?site=roastery#day");
+      await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
+      for(const route of ["records","more"]) {
+        if(width<1024) await page.locator(`#tabbar [data-diary-nav="${route}"]`).click();
+        else await page.evaluate(next=>{ location.hash=next; },route);
+        await page.locator(`[data-panel="${route}"][aria-busy="false"]`).waitFor();
+        const rows=route==="records" ? page.locator("#recordsHub .lrow") : page.locator('#moreHub a.lrow[href$="#sick"]');
+        await rows.first().waitFor();
+        await page.locator("#pageTitle").focus();
+        const targets=route==="records" ? [rows.first(),rows.last()] : [rows.first()];
+        for(const row of targets) {
+          for(let i=0;i<35 && !await row.evaluate(el=>el===document.activeElement);i++) await page.keyboard.press("Tab");
+          const focus=await row.evaluate(el=>{
+            const css=getComputedStyle(el), clip=el.closest(".list"), b=el.getBoundingClientRect(), c=clip.getBoundingClientRect();
+            return {visible:el===document.activeElement && el.matches(":focus-visible"), active:document.activeElement?.outerHTML.slice(0,120), inert:!!el.closest("[inert]"), style:css.outlineStyle,width:parseFloat(css.outlineWidth),
+              offset:parseFloat(css.outlineOffset),overflow:getComputedStyle(clip).overflow,
+              fillsCard:Math.abs(b.left-c.left)<=1 && Math.abs(b.right-c.right)<=1};
+          });
+          assert.ok(focus.visible && focus.style==="solid" && focus.width>=2 && focus.offset<=-focus.width,
+            `focus ring must be inside the ${route} card at ${width}px: ${JSON.stringify(focus)}`);
+          assert.ok(focus.overflow==="hidden" && focus.fillsCard,"retain the existing card clipping and row width");
+        }
+        if(process.env.SHOT_DIR && width!==320) {
+          await mkdir(process.env.SHOT_DIR,{recursive:true});
+          await rows.first().focus();
+          if(route==="records") await page.evaluate(()=>window.scrollTo(0,0));
+          await page.screenshot({path:`${process.env.SHOT_DIR}/staff-${route}-focus-${width}.png`,animations:"disabled"});
+        }
+      }
+    } finally { await context.close(); }
+  }
+});
