@@ -119,7 +119,7 @@ test("the end-of-day message: closing checks, sign-off; this week on its last op
 
 /* ---------- sent by the cron, once, to each site's own channel ---------- */
 
-let srv, mock, ADMIN, STAFF, failNext = 0;
+let srv, mock, ADMIN, STAFF, failNext = 0, dropReply = false, redirectNext = false, gatewayTimeout = false;
 const posts = [];
 const cookieOf = (r) => (r.headers.getSetCookie().find((v) => /^sfbb_session=[\w-]/.test(v)) || "").split(";")[0];
 async function call(method, path, body, cookie = ADMIN) {
@@ -133,8 +133,12 @@ async function settle(n, ms = 5000) { const end = Date.now() + ms; while (posts.
 
 before(async () => {
   mock = createServer((rq, rs) => { let b = ""; rq.on("data", (d) => (b += d)); rq.on("end", () => {
-    if (failNext > 0) { failNext--; rs.writeHead(500).end("no_service"); return; }
-    try { posts.push({ channel: rq.url, ...JSON.parse(b) }); } catch {} rs.writeHead(200).end("ok"); }); });
+    if (failNext > 0) { failNext--; rs.writeHead(404).end("no_service"); return; }
+    if (redirectNext) { redirectNext = false; rs.writeHead(307, { location: "/different-channel" }).end(); return; }
+    try { posts.push({ channel: rq.url, ...JSON.parse(b) }); } catch {}
+    if (dropReply) { dropReply = false; rs.destroy(); return; }
+    if (gatewayTimeout) { gatewayTimeout = false; rs.writeHead(504).end("Gateway Timeout"); return; }
+    rs.writeHead(200).end("ok"); }); });
   await new Promise((r) => mock.listen(0, "127.0.0.1", r));
   const hook = (name) => `http://127.0.0.1:${mock.address().port}/services/T000/B000/${name}`;
   // Friday 13 Nov 2026, 09:02 UK time: the Cafe's and the Roastery's morning messages are due (ASG's was at 8:15).
@@ -167,25 +171,76 @@ test("the cron sends each due site's message once, to its own channel; closed si
   assert.equal(p.unfurl_links, false);
   await cron(); await cron();
   assert.equal(await settle(2, 1500), 1, "sent once");
-  const rows = srv.sql("SELECT site, day, slot, sent_at IS NOT NULL AS sent, last_error FROM slack_diary_posts ORDER BY site");
+  const rows = await srv.sqlAsync("SELECT site, day, slot, sent_at IS NOT NULL AS sent, last_error FROM slack_diary_posts ORDER BY site");
   assert.deepEqual(rows.map((r) => [r.site, r.day, r.slot, r.sent, r.last_error]), [["cafe", "2026-11-13", "morning", 1, null], ["roastery", "2026-11-13", "morning", 1, "closed"]]);
 });
 
 test("a message Slack refuses is tried again on the next runs, then logged for Admin", async () => {
-  srv.sql("DELETE FROM slack_diary_posts");
+  await srv.sqlAsync("DELETE FROM slack_diary_posts");
   posts.length = 0; failNext = 1;
   await cron();
   await wait(500);
   assert.equal(posts.length, 0);
-  assert.match(srv.sql("SELECT last_error FROM slack_diary_posts WHERE site = 'cafe'")[0].last_error, /500/);
+  assert.match((await srv.sqlAsync("SELECT last_error FROM slack_diary_posts WHERE site = 'cafe'"))[0].last_error, /404/);
   await cron();
   assert.equal(await settle(1), 1, "sent on the next run");
-  srv.sql("DELETE FROM slack_diary_posts"); posts.length = 0; failNext = 3;
+  assert.equal((await srv.sqlAsync("SELECT last_error FROM slack_diary_posts WHERE site = 'cafe'"))[0].last_error, null);
+  await srv.sqlAsync("DELETE FROM slack_diary_posts"); posts.length = 0; failNext = 3;
   for (let i = 0; i < 4; i++) await cron();
   await wait(500);
   assert.equal(posts.length, 0, "three tries at most");
-  assert.equal(srv.sql("SELECT attempts FROM slack_diary_posts WHERE site = 'cafe'")[0].attempts, 3);
-  assert.equal(srv.sql("SELECT COUNT(*) AS n FROM audit_log WHERE kind = 'slack_failed' AND text LIKE '%Cafe%morning diary reminder%'")[0].n, 1);
+  assert.equal((await srv.sqlAsync("SELECT attempts FROM slack_diary_posts WHERE site = 'cafe'"))[0].attempts, 3);
+  assert.equal((await srv.sqlAsync("SELECT COUNT(*) AS n FROM audit_log WHERE kind = 'slack_failed' AND text LIKE '%Cafe%morning diary reminder%'"))[0].n, 1);
+});
+
+test("a reminder accepted before the Slack connection drops is flagged once and stays sent", async () => {
+  await srv.sqlAsync("DELETE FROM slack_diary_posts");
+  posts.length = 0; dropReply = true;
+  await cron();
+  assert.equal(await settle(1), 1);
+  await cron();
+  assert.equal(await settle(2, 600), 1, "the accepted reminder was not repeated");
+  const [row] = await srv.sqlAsync("SELECT attempts, last_error FROM slack_diary_posts WHERE site = 'cafe'");
+  assert.equal(row.attempts, 1);
+  assert.match(row.last_error, /check.*Slack channel/i);
+  assert.equal((await srv.sqlAsync("SELECT COUNT(*) AS n FROM audit_log WHERE kind = 'slack_failed' AND text LIKE '%Cafe%check%Slack channel%'"))[0].n, 1);
+});
+
+test("a gateway timeout after Slack receives the diary message cannot replay it", async () => {
+  await srv.sqlAsync("DELETE FROM slack_diary_posts");
+  posts.length = 0; gatewayTimeout = true;
+  await cron();
+  assert.equal(await settle(1), 1);
+  await cron();
+  assert.equal(await settle(2, 600), 1);
+  const [row] = await srv.sqlAsync("SELECT attempts, last_error FROM slack_diary_posts WHERE site = 'cafe'");
+  assert.equal(row.attempts, 1);
+  assert.match(row.last_error, /check.*Slack channel/i);
+});
+
+test("an interrupted send is reported once and preparation errors leave all send attempts available", async () => {
+  await srv.sqlAsync("DELETE FROM slack_diary_posts");
+  posts.length = 0;
+  const past = Date.now() - 120000;
+  await srv.sqlAsync(`INSERT INTO slack_diary_posts (site, day, slot, created_at, sent_at, attempts, last_error) VALUES ('asg','2026-11-13','morning',${past},${past},1,'Awaiting Slack acknowledgement.')`);
+  const path = "sites/cafe/cleaning/k1";
+  const [{ data }] = await srv.sqlAsync(`SELECT data FROM docs WHERE path = '${path}'`);
+  try {
+    await srv.sqlAsync(`UPDATE docs SET data = json_set(data, '$.lastAt', 'unreadable') WHERE path = '${path}'`);
+    await cron(); await cron();
+    const [row] = await srv.sqlAsync("SELECT attempts, sent_at, last_error FROM slack_diary_posts WHERE site = 'cafe'");
+    assert.equal(row.attempts, 0);
+    assert.equal(row.sent_at, null);
+    assert.match(row.last_error, /prepare/i);
+    assert.equal(posts.length, 0);
+    assert.match((await srv.sqlAsync("SELECT last_error FROM slack_diary_posts WHERE site = 'asg'"))[0].last_error, /check.*Slack channel/i);
+    assert.equal((await srv.sqlAsync("SELECT COUNT(*) AS n FROM audit_log WHERE kind = 'slack_failed' AND text LIKE '%ASG%check%Slack channel%'"))[0].n, 1);
+  } finally {
+    await srv.sqlAsync(`UPDATE docs SET data = '${data.replaceAll("'", "''")}' WHERE path = '${path}'`);
+  }
+  await cron();
+  assert.equal(await settle(1), 1);
+  assert.deepEqual(await srv.sqlAsync("SELECT attempts, last_error FROM slack_diary_posts WHERE site = 'cafe'"), [{attempts: 1, last_error: null}]);
 });
 
 test("Admin → Sites shows each channel and sends a test; admins only", async () => {
@@ -204,4 +259,9 @@ test("Admin → Sites shows each channel and sends a test; admins only", async (
   assert.equal((await call("POST", "/api/admin/sites/cafe/slack-test", { slot: "noon" })).status, 400);
   assert.equal((await call("POST", "/api/admin/sites/cafe/slack-test", { slot: "morning" }, STAFF)).status, 403);
   assert.equal((await call("GET", "/api/admin/sites", undefined, STAFF)).status, 403);
+  redirectNext = true;
+  const redirected = await call("POST", "/api/admin/sites/cafe/slack-test", { slot: "morning" });
+  assert.equal(redirected.status, 502);
+  assert.equal(redirected.body.code, "slack_failed");
+  assert.equal(posts.some(post => post.channel === "/different-channel"), false);
 });

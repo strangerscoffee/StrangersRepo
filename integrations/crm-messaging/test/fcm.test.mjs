@@ -103,7 +103,22 @@ test("rejects incomplete or refused authentication without attempting notificati
     });
     assert.deepEqual(endpoints, [oauth]);
     assert.equal(result.state, "rejected");
+    assert.equal(result.status, 403);
     assert.equal(result.providerId, undefined);
+  }
+});
+
+test("push quota refusals retain the provider's wait at either the token or delivery step", async () => {
+  for (const limitedAt of [oauth, send]) {
+    const calls = [];
+    const now = Date.now();
+    const outcome = await sendFcm(env, item, async url => {
+      calls.push(url);
+      return url === limitedAt ? new Response(null, { status: 429, headers: { "retry-after": "900" } }) : token();
+    });
+    assert.deepEqual(calls, limitedAt === oauth ? [oauth] : [oauth, send]);
+    assert.equal(outcome.status, 429);
+    assert.ok(outcome.retryAt >= now + 900_000);
   }
 });
 

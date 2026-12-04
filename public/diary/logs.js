@@ -6,9 +6,10 @@ function fillProve(){
   for(const[k,r]of Object.entries(PROVE))if(!S.settings.proveOff.includes(k))sel.append(el("option",{value:k},r.label));
   if(!sel.options.length)sel.append(el("option",{value:"other"},PROVE.other.label));
   if([...sel.options].some(o=>o.value===cur))sel.value=cur;
-  const box=$("#pMethods");box.replaceChildren();
-  for(const o of sel.options)box.append(el("button",{type:"button",role:"radio","aria-checked":String(o.value===sel.value),class:o.value===sel.value?"on":"",
+  const box=$("#pMethods"),focused=box.contains(document.activeElement);box.replaceChildren();
+  for(const o of sel.options)box.append(el("button",{type:"button",role:"radio","data-method":o.value,
     onclick:()=>{sel.value=o.value;fillProve()}},o.textContent));
+  selectDiaryRadio(box,button=>button.dataset.method===sel.value,focused);
   sel.dispatchEvent(new Event("change"));
 }
 // The pass/fail result, worked out as the reading is typed.
@@ -79,8 +80,8 @@ function fireLogForm(){
 function renderFireLog(){
   const box=$("#flList");if(!box||S.tab!=="firelog")return;
   subscribeFireAll();
-  for(const b of document.querySelectorAll("#flSites button")){const on=b.dataset.s===FL.site;b.classList.toggle("on",on);b.setAttribute("aria-checked",String(on))}
-  for(const b of document.querySelectorAll("#flChips button")){const on=b.dataset.r===FL.range;b.classList.toggle("on",on);b.setAttribute("aria-checked",String(on))}
+  selectDiaryRadio($("#flSites"),button=>button.dataset.s===FL.site);
+  selectDiaryRadio($("#flChips"),button=>button.dataset.r===FL.range);
   const sites=SITES.filter(x=>FL.site==="all"||x.id===FL.site),loading=sites.some(x=>!(S.fireAll&&S.fireAll[x.id]));
   const t=today(),from=FL.range==="all"?"":addDays(t,-(Number(FL.range)-1)),ids=[];
   const checks=sites.flatMap(x=>(S.fireAll&&S.fireAll[x.id]||[]).map(f=>({f,site:x.id})));
@@ -136,11 +137,12 @@ function resetDelivery(){
   if($("#dvPack")){for(const b of document.querySelectorAll("#dvPack button,#dvOrder button"))b.setAttribute("aria-pressed","false");renderDvSuppliers();dlvVerdict()}
 }
 function renderDvSuppliers(){
-  const box=$("#dvSup");if(!box)return;box.replaceChildren();
+  const box=$("#dvSup");if(!box)return;const focused=box.contains(document.activeElement);box.replaceChildren();
   const names=[...new Set(S.suppliers.map(s=>s.name).filter(Boolean))].sort((a,b)=>a.localeCompare(b));
-  for(const nm of names)box.append(el("button",{type:"button",role:"radio","aria-checked":String(!DV.other&&DV.supplier===nm),class:!DV.other&&DV.supplier===nm?"on":"",
+  for(const nm of names)box.append(el("button",{type:"button",role:"radio","data-supplier":nm,
     onclick:()=>{DV.supplier=nm;DV.other=false;renderDvSuppliers()}},nm));
-  box.append(el("button",{type:"button",role:"radio","aria-checked":String(DV.other),class:DV.other?"on":"",onclick:()=>{DV.other=true;DV.supplier="";renderDvSuppliers();$("#dvOther").focus()}},names.length?"Other supplier":"Type a supplier"));
+  box.append(el("button",{type:"button",role:"radio",onclick:()=>{DV.other=true;DV.supplier="";renderDvSuppliers();$("#dvOther").focus()}},names.length?"Other supplier":"Type a supplier"));
+  selectDiaryRadio(box,button=>DV.other?!button.hasAttribute("data-supplier"):button.dataset.supplier===DV.supplier,focused);
   $("#dvOtherWrap").hidden=!DV.other;
   $("#dvSupNote").hidden=names.length>0;
 }

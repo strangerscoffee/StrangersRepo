@@ -80,9 +80,16 @@ test("import the QuickBooks customer list, invite one, and the customer sets up 
   // The customer: open the link, choose a username and password, land on ordering.
   const c = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
   const cp = await c.newPage(), cerrors = []; cp.on("pageerror", (e) => cerrors.push(String(e)));
-  await cp.goto(srv.base + new URL(link).pathname + new URL(link).search);
+  const invitation = new URL(link);
+  assert.equal(invitation.search, "");
+  assert.match(invitation.hash, /^#invite=[a-f0-9]{64}$/);
+  const verified = cp.waitForRequest(request => new URL(request.url()).pathname === "/api/wholesale/auth/invite");
+  await cp.goto(srv.base + invitation.pathname + invitation.hash);
+  const check = await verified;
+  assert.equal(new URL(check.url()).search, "");
+  assert.equal(await check.headerValue("authorization"), "Bearer " + invitation.hash.slice("#invite=".length));
   await cp.locator("#login-intro", { hasText: "The Green Grocers" }).waitFor();
-  assert.equal(await cp.evaluate(() => location.search), "", "the token leaves the address bar");
+  assert.equal(await cp.evaluate(() => location.search + location.hash), "", "the token leaves the address bar");
   // A username is suggested from the business name, and the box says it isn't the email address.
   assert.equal(await cp.locator("#username").inputValue(), "thegreengrocers");
   assert.match(await cp.locator('label[for="username"]').innerText(), /not your email address/);

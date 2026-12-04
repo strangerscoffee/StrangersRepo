@@ -62,8 +62,8 @@
     return body;
   }
 
-  const api = (op, body) =>
-    call("/api/db/" + op, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const api = (op, body, signal) =>
+    call("/api/db/" + op, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal });
   /** A write; afterwards this device knows the document's new version. */
   async function send(op, body) {
     // A timed-out checkbox request might still reach the Worker. Its version guard prevents it from
@@ -524,6 +524,33 @@
       id: parts[parts.length - 1],
       path,
       doc: (id) => docRef(path + "/" + (id || randomId())),
+      async inspectionPeriod(from, to, signal) {
+        // Reports certify saved records. Wait for this device's pending writes instead of mixing versions.
+        const pending = () => queue.some(write => parentOf(write.path) === path);
+        const ensureSaved = () => {
+          if (pending()) throw {code:"inspection_pending",message:"This device has unsaved records. Wait for them to sync, then retry the report."};
+        };
+        const docs = [];
+        let after = null, bytes = 0;
+        do {
+          ensureSaved();
+          if (signal?.aborted) throw new DOMException("Report read cancelled.", "AbortError");
+          const page = await api("query", {path, inspectionPeriod:{from,to,after}}, signal);
+          if (!Array.isArray(page?.docs) || !Number.isSafeInteger(page.bytes) || page.bytes < 0 ||
+              (page.next !== null && (!page.docs.length || typeof page.next?.id !== "string" ||
+               !Number.isSafeInteger(page.next.version) || typeof page.next.day !== "string" || page.next.id === after?.id))) {
+            throw new Error("The inspection record page was incomplete.");
+          }
+          bytes += page.bytes;
+          docs.push(...page.docs);
+          after = page.next;
+          if (bytes > 4 * 1024 * 1024 || docs.length > 5000 || (after && docs.length >= 5000)) {
+            throw {code:"inspection_large",message:"This period contains too many records to display in one report. Choose a shorter period to include every record."};
+          }
+        } while (after);
+        ensureSaved();
+        return querySnap(docs, path);
+      },
       async add(data) {
         const ref = docRef(path + "/" + randomId());
         await ref.set(data);

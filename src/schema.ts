@@ -900,6 +900,59 @@ const MIGRATIONS: Migration[] = [
       catch (error) { if (!(await columns(env, "qb_history_automation")).has(name)) throw error; }
     }
   } },
+  { id: 83, name: "Verified ownership of manually matched QuickBooks invoice balances", run: async env => {
+    const matches = "wholesale_invoiced_elsewhere", balances = "quickbooks_matched_observations";
+    const [matchColumns, balanceColumns] = await Promise.all([columns(env,matches), columns(env,balances)]);
+    const additions: string[] = [];
+    if (!matchColumns.has("remote_customer_id")) additions.push(`ALTER TABLE ${matches} ADD COLUMN remote_customer_id TEXT NOT NULL DEFAULT ''`);
+    if (!balanceColumns.has("ownership_issue")) additions.push(`ALTER TABLE ${balances} ADD COLUMN ownership_issue TEXT NOT NULL DEFAULT ''`);
+    if (!balanceColumns.has("observed_customer_id")) additions.push(`ALTER TABLE ${balances} ADD COLUMN observed_customer_id TEXT`);
+    const sameInvoice = "environment=NEW.environment AND realm_id=NEW.realm_id AND remote_id=NEW.remote_id";
+    const revision = (token:string) => `substr('00000000000000000000000000000000'||${token},-32)`;
+    const validRevision = "typeof(NEW.sync_token)='text' AND length(NEW.sync_token) BETWEEN 1 AND 32 AND NEW.sync_token NOT GLOB '*[^0-9]*'";
+    const newerRevision = `(${validRevision} AND (sync_token='' OR ${revision('NEW.sync_token')}>${revision('sync_token')}))`;
+    const steps = [
+      ...additions.map(sql=>env.DB.prepare(sql)),
+      // Pre-upgrade observations have no proof of the QuickBooks customer they were read from.
+      env.DB.prepare(`UPDATE quickbooks_matched_observations AS m SET status='review',outstanding_pence=NULL,due_date=NULL,
+        ownership_issue=CASE WHEN ownership_issue='' THEN 'unverified' ELSE ownership_issue END,observed_at=0 WHERE observed_customer_id IS NULL AND EXISTS(
+        SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.environment=m.environment AND x.realm_id=m.realm_id
+          AND x.remote_id=m.remote_id)`),
+      // The outgoing Worker omits observed_customer_id. BEFORE INSERT also runs before its UPSERT conflict arm.
+      // Keep a proven observation for the same/older revision. A newer or unversioned reading requires fresh proof.
+      env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS qb_ignore_legacy_matched_observation BEFORE INSERT ON ${balances}
+        WHEN NEW.observed_customer_id IS NULL BEGIN
+          INSERT INTO ${balances}(environment,realm_id,remote_id,status,sync_token,read_started_at,observed_at,ownership_issue,observed_customer_id)
+            SELECT NEW.environment,NEW.realm_id,NEW.remote_id,'review',CASE WHEN ${validRevision} THEN NEW.sync_token ELSE '' END,
+              NEW.read_started_at,0,'unverified','' WHERE EXISTS(SELECT 1 FROM ${matches} WHERE ${sameInvoice})
+            ON CONFLICT(environment,realm_id,remote_id) DO NOTHING;
+          UPDATE ${balances} SET status='review',outstanding_pence=NULL,due_date=NULL,
+            ownership_issue=CASE WHEN ownership_issue='' THEN 'unverified' ELSE ownership_issue END,
+            sync_token=CASE WHEN ${newerRevision} THEN NEW.sync_token ELSE sync_token END,
+            read_started_at=MAX(read_started_at,NEW.read_started_at)
+            WHERE ${sameInvoice} AND (${newerRevision} OR (NOT (${validRevision}) AND NEW.read_started_at>=read_started_at));
+          UPDATE ${balances} SET observed_at=0 WHERE ${sameInvoice};
+          SELECT RAISE(IGNORE);
+        END`),
+      // Earlier Staff queue readers did not check the active realm. Remove its effective balances at disconnect, in the same write.
+      env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS qb_retire_matched_company AFTER UPDATE OF status,realm_id,generation,version ON quickbooks_connections
+        WHEN OLD.status='connected' AND (NEW.status<>OLD.status OR NEW.realm_id<>OLD.realm_id OR NEW.generation<>OLD.generation OR NEW.version<>OLD.version)
+        BEGIN UPDATE ${balances} SET status='review',outstanding_pence=NULL,due_date=NULL,
+          ownership_issue=CASE WHEN ownership_issue='' THEN 'unverified' ELSE ownership_issue END,observed_at=0
+          WHERE environment=OLD.environment AND realm_id=OLD.realm_id; END`),
+      ...["INSERT","DELETE"].map(operation => {
+        const row = operation === "INSERT" ? "NEW" : "OLD";
+        return env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS qb_forget_matched_balance_after_${operation.toLowerCase()}
+          AFTER ${operation} ON wholesale_invoiced_elsewhere BEGIN DELETE FROM quickbooks_matched_observations
+          WHERE environment=${row}.environment AND realm_id=${row}.realm_id AND remote_id=${row}.remote_id; END`);
+      }),
+    ];
+    // Schema activation and the first quarantine are one transaction even if another isolate is initializing concurrently.
+    try { await env.DB.batch(steps); }
+    catch (error) {
+      if (!additions.length || !await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='qb_retire_matched_company'").first()) throw error;
+    }
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

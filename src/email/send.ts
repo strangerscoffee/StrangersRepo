@@ -112,7 +112,7 @@ export async function sendOutcome(env: Env, o: Outgoing | CrmOutgoing, idempoten
     started = true;
     const res = await fetch(env.RESEND_API_URL || "https://api.resend.com/emails", {
       method: "POST",
-      ...(crm ? { redirect: "manual" as const } : {}),
+      redirect: "manual",
       headers: { authorization: `Bearer ${env.RESEND_API_KEY}`, "content-type": "application/json", ...(idempotencyKey ? { "idempotency-key": idempotencyKey } : {}) },
       signal: AbortSignal.timeout(10000),
       body: JSON.stringify({

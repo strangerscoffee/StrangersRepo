@@ -163,22 +163,26 @@ export async function repairStandingRuns(env: Env, limit = 3) {
 /** Who is changing an order: Strangers (admins, staff with wholesale orders access) or the customer themselves, who
  *  may change and skip only their own standing deliveries, and until it's dispatched (New, Preparing or Ready). */
 export interface Changer { customerId?: string; minimumGrams?: number }
-async function saveChange(env: Env, order: AnyOrder, data: Record<string, any>, expected: number, by: Changer, packingChanged = false, customerVersion?: number) {
+async function saveChange(env: Env, order: AnyOrder, data: Record<string, any>, expected: number, by: Changer, packingChanged = false,
+  reviewed?: {customerVersion?: number; catalogue?: string}) {
   if (expected !== order.version) throw new ApiError(409, "conflict", "This order changed. Reload it before saving.");
   const at = Date.now();
   const heldBox = "SELECT 1 FROM wholesale_royal_mail_shipments WHERE (order_id=? OR order_id GLOB ?) AND " + HELD_ROYAL_MAIL_OPERATION;
   const boxRefs = order.id + "-[BC]*";
   const result = await env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=? WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.status') IN ('New','Preparing','Ready') AND (? IS NULL OR json_extract(data,'$.customerId')=?) AND NOT EXISTS(SELECT 1 FROM wholesale_billed_orders WHERE order_id=?)
-    ${customerVersion !== undefined ? " AND EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=?)" : ""}
+    ${reviewed?.customerVersion !== undefined ? " AND EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=?)" : ""}
+    ${reviewed?.catalogue ? " AND " + CATALOGUE_REVISIONS_MATCH_SQL : ""}
     ${packingChanged ? " AND NOT EXISTS (" + heldBox + ")" : ""}`)
-    .bind(JSON.stringify(data), at, order.id, expected, by.customerId || null, by.customerId || null, order.id, ...(customerVersion !== undefined ? [order.customerId, customerVersion] : []), ...(packingChanged ? [order.id,boxRefs] : [])).run();
+    .bind(JSON.stringify(data), at, order.id, expected, by.customerId || null, by.customerId || null, order.id,
+      ...(reviewed?.customerVersion !== undefined ? [order.customerId, reviewed.customerVersion] : []),
+      ...(reviewed?.catalogue ? [reviewed.catalogue] : []), ...(packingChanged ? [order.id,boxRefs] : [])).run();
   if (!result.meta.changes) {
     if (packingChanged && await env.DB.prepare(heldBox).bind(order.id,boxRefs).first()) {
       throw new ApiError(409, "royal_mail_boxes_committed", by.customerId
         ? "Postage is already being arranged for the boxes on this delivery. Contact Strangers to change the bags."
         : "A box already has a postage request. Replace the labels in Royal Mail shipping first, then change the bags.");
     }
-    throw new ApiError(409, "conflict", "The order changed or was invoiced. Reload it before saving.");
+    throw new ApiError(409, "conflict", "The order or its details changed, or it was invoiced. Reload it before saving.");
   }
   return { ...data, id: order.id, version: expected + 1, updatedAt: at } as AnyOrder;
 }
@@ -230,6 +234,7 @@ export async function amendLines(env: Env, id: string, value: unknown, actor: st
   if (!Array.isArray(body.lines) || !body.lines.length || body.lines.length > 150) throw invalid("Keep from 1 to 150 coffee lines on the order.");
   const [available, owner] = await Promise.all([catalogue(env, true), order.customerId ? wholesaleCustomer(env, order.customerId) : null]);
   const coffees = agreedCatalogue(available, owner?.priceAgreements), lines: any[] = [];
+  const reviewedProducts: {productId: string}[] = [];
   for (const raw of body.lines) {
     const line = object(raw);
     if (typeof line.productId !== "string" || typeof line.pack !== "string" || !Object.hasOwn(GRAMS, line.pack) || typeof line.grind !== "string" || !validGrindId(line.grind)) throw invalid("Choose a listed coffee, bag size and grind.");
@@ -247,6 +252,7 @@ export async function amendLines(env: Env, id: string, value: unknown, actor: st
     if (!packsOf(product).includes(line.pack as "quarter" | "kilo")) throw invalid(`${product.name} is sold in ${LABELS[packsOf(product)[0]]}s only.`);
     const grind = product.grindOptions.find((option) => option.id === line.grind && option.enabled);
     if (!grind) throw invalid(`${product.name} doesn't offer that grind.`);
+    reviewedProducts.push({ productId: product.id });
     lines.push({ productId: product.id, pack: line.pack, grind: grind.id, quantity: line.quantity, title: product.title, packLabel: LABELS[line.pack], grindLabel: grind.label, grindHint: grind.hint || "", decaf: product.categories.includes("decaf"), price, grams: GRAMS[line.pack], ...(product.recipe?.length ? { recipe: recipeText(product) } : {}) });
   }
   // Validate after merging duplicate variants, so split rows cannot bypass the
@@ -259,6 +265,7 @@ export async function amendLines(env: Env, id: string, value: unknown, actor: st
     if (!product.inStock) throw new ApiError(409, "out_of_stock", `${product.name} is out of stock. Reduce or remove it.`);
     if (!packsOf(product).includes(line.pack) || !["quarter", "kilo"].includes(line.pack)) throw invalid("This bag size is no longer available. Reduce or remove it.");
     if (!product.grindOptions.some(g => g.id === line.grind && g.enabled)) throw invalid("This grind is no longer available. Reduce or remove it.");
+    reviewedProducts.push({ productId: product.id });
   }
   lines.sort((a, b) => `${a.productId}:${a.pack}:${a.grind}`.localeCompare(`${b.productId}:${b.pack}:${b.grind}`));
   const sum = totals(lines, order.delivery, !!order.freeDelivery);
@@ -276,7 +283,10 @@ export async function amendLines(env: Env, id: string, value: unknown, actor: st
     ...(!packingChanged && bikeParcel ? { bikeParcel } : {}),
     amendedBy: by.customerId ? order.business || "The customer" : actor, ...(by.customerId ? { amendedByCustomer: true } : { amendedByCustomer: false }),
     ...(once ? { repeatLines: repeatLines || order.lines } : {}),
-  }, version(body.ifVersion), by, shipmentChanged, owner?.version);
+  }, version(body.ifVersion), by, shipmentChanged, {
+    customerVersion: owner?.version,
+    catalogue: reviewedProducts.length ? catalogueRevisions(coffees, reviewedProducts) : undefined,
+  });
   await audit(env, "wholesale_order_amended", actor, `${actor} amended the bags on wholesale order ${id}${order.standing ? (once ? " (this delivery only)" : " (every delivery from now on)") : ""}.`);
   return updated as AnyOrder;
 }

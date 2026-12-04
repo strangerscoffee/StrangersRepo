@@ -42,8 +42,11 @@ async function paymentFlags(env: Env, customerIds: string[]) {
     env.DB.prepare(`SELECT x.customer_id,
       MAX(CASE WHEN m.status IN ('unpaid','part-paid') AND m.outstanding_pence>0 AND m.due_date<? THEN 1 ELSE 0 END) AS overdue,
       MAX(CASE WHEN m.status IS NULL OR m.status NOT IN ('paid','settled','voided','unpaid','part-paid') THEN 1 ELSE 0 END) AS review
-      FROM wholesale_invoiced_elsewhere x LEFT JOIN quickbooks_matched_observations m
-        ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
+      FROM wholesale_invoiced_elsewhere x LEFT JOIN quickbooks_connections c
+        ON c.environment=x.environment AND c.realm_id=x.realm_id AND c.status='connected'
+      LEFT JOIN quickbooks_matched_observations m
+        ON m.environment=c.environment AND m.realm_id=c.realm_id AND m.remote_id=x.remote_id
+        AND x.remote_customer_id<>'' AND m.observed_customer_id=x.remote_customer_id AND m.ownership_issue=''
       WHERE x.environment='production' AND x.customer_id IN (SELECT value FROM json_each(?))
         AND NOT EXISTS (SELECT 1 FROM quickbooks_exports own WHERE own.environment=x.environment AND own.realm_id=x.realm_id
           AND own.remote_id=x.remote_id AND own.state='linked')

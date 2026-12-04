@@ -22,7 +22,11 @@ function riskKeyPdf(f){
 const IN_RANGES=[["1","Last month"],["2","Last 2 months"],["3","Last 3 months"],["6","Last 6 months"],["12","Last 12 months"],["custom","Choose dates"]];
 let IN={range:(()=>{try{return localStorage.getItem("sfbb.inRange")||"1"}catch(e){return"1"}})(),from:"",to:"",data:null,key:"",loading:null,err:""};
 function inPeriod(){
-  if(IN.range==="custom"){const a=$("#inFrom").value,b=$("#inTo").value;if(!a||!b)return null;return a<=b?{from:a,to:b}:{from:b,to:a}}
+  if(IN.range==="custom"){
+    const a=$("#inFrom").value,b=$("#inTo").value;
+    if(![a,b].every(day=>/^\d{4}-\d{2}-\d{2}$/.test(day)&&day<=today()))return null;
+    return a<=b?{from:a,to:b}:{from:b,to:a};
+  }
   // N months back to the same day (or the month's last day: a month back from 31 March is 28 or 29 February, not
   // 3 March), then the day after, so the period is exactly the last N months.
   const t=parse(today()),y=t.getFullYear(),mo=t.getMonth()-Number(IN.range),last=new Date(y,mo+1,0).getDate();
@@ -33,8 +37,11 @@ function inspectForm(){
   const box=$("#inChips");
   for(const[k,l]of IN_RANGES)box.append(el("button",{type:"button",role:"radio","data-r":k,onclick:()=>{IN.range=k;try{localStorage.setItem("sfbb.inRange",k)}catch(e){}renderInspect()}},l));
   $("#inFrom").value=addDays(today(),-27);$("#inTo").value=today();
-  for(const x of["#inFrom","#inTo"])$(x).addEventListener("change",()=>renderInspect());
+  for(const x of["#inFrom","#inTo"]){$(x).max=today();$(x).addEventListener("change",()=>renderInspect())}
   $("#inPdf").addEventListener("click",inspectPdf);
+  $("#inMsg").after(el("button",{type:"button",id:"inRetry",class:"btn ghost sm",hidden:true,
+    "aria-describedby":"inMsg",onclick:retryInspect},"Retry report"));
+  window.addEventListener("online",retryInspect);
   $("#inSection").addEventListener("change", event => {
     const heading = document.getElementById(event.target.value)?.querySelector("h2");
     if (!heading) return;
@@ -43,32 +50,46 @@ function inspectForm(){
     event.target.selectedIndex = 0;
   });
 }
+function retryInspect(){
+  if(!IN.err||IN.errCode==="inspection_large"||S.tab!=="inspect"||diarySessionEnded)return;
+  if(document.activeElement===$("#inRetry"))$("#inChips [aria-checked=true]")?.focus({preventScroll:true});
+  IN.err="";IN.stale=true;
+  renderInspect();
+}
 async function loadInspect(site,p){
   const key=`${site}|${p.from}|${p.to}`;
   // The same period is kept unless the site's records have changed since (IN.stale): then it's fetched again,
   // still showing what's loaded until the new copy arrives.
-  if(IN.key===key&&(IN.loading||(IN.data&&!IN.stale)))return;
+  if(IN.key===key&&(IN.loading||IN.err||(IN.data&&!IN.stale)))return;
   if(IN.key!==key)IN.data=null;
-  IN.key=key;IN.stale=false;IN.err="";
-  const get=async(col,order,limit)=>(await C(col,site).orderBy(order,"desc").limit(limit).get()).docs.map(d=>({id:d.id,...d.data()}));
-  const job=IN.loading=Promise.all([get("days","date",2000),get("weeks","week",500),get("reviews","date",500),get("proveit","at",2000),get("deliveries","at",2000)]).then(([days,weeks,reviews,prove,deliveries])=>{
+  IN.controller?.abort();
+  const controller=IN.controller=new AbortController();
+  IN.key=key;IN.stale=false;IN.err="";IN.errCode="";
+  const get=async(col,from=p.from)=>(await C(col,site).inspectionPeriod(from,p.to,controller.signal)).docs.map(d=>({...d.data(),id:d.id}));
+  const job=IN.loading=Promise.all([get("days"),get("weeks",addDays(p.from,-6)),get("reviews"),get("proveit"),get("deliveries")]).then(([days,weeks,reviews,prove,deliveries])=>{
     if(IN.loading!==job)return;
     const inR=d=>d&&d>=p.from&&d<=p.to;
-    IN.data={site,from:p.from,to:p.to,days:Object.fromEntries(days.map(d=>[d.id,d])),weeks:weeks.filter(w=>w.week<=p.to&&addDays(w.week,6)>=p.from),
+    IN.data={site,from:p.from,to:p.to,days:Object.fromEntries(days.map(d=>[d.id,d])),weeks:weeks.map(w=>({...w,week:w.id})),
       reviews:reviews.filter(r=>inR(r.date)),prove:prove.filter(r=>inR(r.date)),deliveries:deliveries.filter(r=>inR(r.date))};
     IN.loading=null;
     const ids=[];for(const d of days){if(d.signed)ids.push(d.signed.by);if(d.problems)ids.push(d.problems.by);if(d.opening)ids.push(d.opening.by);if(d.closing)ids.push(d.closing.by)}
     resolveNames(ids);
     if(S.tab==="inspect")renderInspect();
-  },e=>{if(IN.loading!==job)return;IN.loading=null;IN.key="";IN.err=(e&&e.message)||"Couldn't load the records.";if(S.tab==="inspect")renderInspect()});
+  },error=>{
+    if(IN.loading!==job)return;
+    controller.abort();IN.loading=null;IN.errCode=error?.code;
+    IN.err=["inspection_changed","inspection_pending","inspection_large"].includes(error?.code)?error.message:"The report could not be refreshed. Check your connection and retry.";
+    if(S.tab==="inspect")renderInspect();
+  });
 }
 // Every section of the report, built once and drawn both on screen and in the PDF.
 // A cell is text or {t, cls:"ok"|"warn"|"bad"|"muted", b:bold, tick}.
 function inspectSections(R){
   const s=S.settings,cfg=S.cfg,site=curSite(),out=[];
   const inR=d=>d&&d>=R.from&&d<=R.to,atIn=ts=>ts&&inR(dayOf(ts));
-  const dates=[];for(let d=R.to;d>=R.from;d=addDays(d,-1))dates.push(d);
-  const keys=Object.keys(R.days).sort(),start=s.startDate||keys[0]||R.to;
+  const keys=Object.keys(R.days).sort(),earliest=S.sum[S.site]?.firstDay||keys[0],start=s.startDate||earliest||R.to;
+  const first=hardStart(s)||[start,earliest].filter(Boolean).sort()[0];
+  const dates=[];for(let d=R.to;d>=R.from&&d>=first;d=addDays(d,-1))dates.push(d);
   const units=[...s.units];
   for(const d of Object.values(R.days))for(const id of Object.keys(d.temps||{}))if(!units.some(u=>u.id===id))units.push({id,name:"Unit "+id,kind:"fridge"});
   const tval=(d,u)=>{const r=d&&d.temps&&d.temps[u.id]&&d.temps[u.id].am;return r&&r.v!=null?Number(r.v):null};
@@ -205,22 +226,38 @@ function inspectSections(R){
   return out;
 }
 const inCls=c=>c&&typeof c==="object"?c:{t:c==null?"":String(c)};
+// Section subscriptions return at most 2,000 visible documents. At that boundary the
+// snapshot cannot prove it holds the whole list, including for the signed-in staff member.
+const inspectionLists={
+  maintenance:"maintenance records",cleaning:"cleaning schedules",extras:"extra checks",allergens:"allergen records",
+  suppliers:"suppliers",plans:"HACCP and risk plans",inspections:"inspection records",staff:"training records",onboarding:"onboarding records",
+};
+function unverifiedInspectionList(){
+  return Object.keys(inspectionLists).find(key=>S[key].length>=2000);
+}
 function renderInspect(){
   const box=$("#inReport");if(!box||S.tab!=="inspect"||diarySessionEnded)return;
   if(!DIARY_DATA.inspect.every(key=>diaryLoading.ready.has(key))){
-    $("#inPdf").disabled=true;box.replaceChildren();$("#inJump").hidden=true;return;
+    $("#inPdf").disabled=true;$("#inRetry").hidden=true;box.replaceChildren();$("#inJump").hidden=true;return;
   }
-  for(const b of document.querySelectorAll("#inChips button")){const on=b.dataset.r===IN.range;b.classList.toggle("on",on);b.setAttribute("aria-checked",String(on))}
+  selectDiaryRadio($("#inChips"),button=>button.dataset.r===IN.range);
   $("#inCustom").hidden=IN.range!=="custom";
   const p=inPeriod();
-  $("#inSub").textContent=p?`${pdfDate(p.from)} to ${pdfDate(p.to)} · ${curSite().name}`:"Choose a start and end date.";
-  if(!p||!S.db){box.replaceChildren();$("#inJump").hidden=true;$("#inPdf").disabled=true;return}
+  $("#inSub").textContent=p?`${pdfDate(p.from)} to ${pdfDate(p.to)} · ${curSite().name}`:"Choose a start and end date up to today.";
+  if(!p||!S.db){box.replaceChildren();box.setAttribute("aria-busy","false");$("#inMsg").textContent="";$("#inRetry").hidden=true;$("#inJump").hidden=true;$("#inPdf").disabled=true;return}
+  const limited=unverifiedInspectionList();
+  if(limited){
+    clear();box.replaceChildren();box.setAttribute("aria-busy","false");
+    $("#inMsg").textContent=`The site list for ${inspectionLists[limited]} reached 2,000 entries. Its full contents cannot be verified for this report. PDF export is unavailable.`;
+    $("#inRetry").hidden=true;$("#inJump").hidden=true;$("#inPdf").disabled=true;return;
+  }
   loadInspect(S.site,p);
   const R=IN.data&&IN.key===`${S.site}|${p.from}|${p.to}`?IN.data:null;
-  $("#inPdf").disabled=!R;
-  $("#inMsg").textContent=IN.err?IN.err:R?"":"Gathering the records…";
+  $("#inPdf").disabled=!R||!!IN.err||!!IN.loading;
+  $("#inMsg").textContent=IN.err?(R?"Showing the last loaded report. ":"")+IN.err:IN.loading?(R?"Updating the report…":"Gathering the records…"):"";
+  $("#inRetry").hidden=!IN.err||IN.errCode==="inspection_large";
   box.setAttribute("aria-busy",String(!R&&!IN.err));
-  if(!R){box.replaceChildren(IN.err?el("div",{class:"empty glass",text:"Couldn't gather the records. Check the connection and try again."}):SC.skeleton({label:"Gathering the records…"}));$("#inJump").hidden=true;return}
+  if(!R){box.replaceChildren(...(IN.err?[]:[SC.skeleton({label:"Gathering the records…"})]));$("#inJump").hidden=true;return}
   const secs=inspectSections(R);
   const picker = $("#inSection");
   const sections = secs.filter(section => !section.plan);
@@ -253,7 +290,7 @@ function renderInspect(){
   }));
 }
 function inspectPdf(){
-  const p=inPeriod(),R=IN.data;if(!p||!R)return;
+  const p=inPeriod(),R=IN.data;if(!p||!R||IN.err||IN.loading||unverifiedInspectionList())return;
   const P=window.DiaryPDF,site=curSite(),secs=inspectSections(R);
   const doc=P.create({landscape:true,title:`EHO inspection records - Strangers Coffee ${site.name}`,author:S.myName});
   const f=new P.Flow(doc,{footer:`Strangers Coffee ${site.name} · EHO inspection records ${pdfDate(R.from)} to ${pdfDate(R.to)} · made ${longNow()}`,
@@ -279,6 +316,7 @@ function inspectPdf(){
 }
 
 export function clear() {
+  IN.controller?.abort();
   IN.key=""; IN.data=null; IN.loading=null; IN.err="";
 }
 export function markStale() {

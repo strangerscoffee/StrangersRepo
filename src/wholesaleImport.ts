@@ -19,6 +19,7 @@ import { tidyPostalAddress } from "./wholesaleCustomers";
 import { customerKey } from "./insightsMath";
 import { cleanEmail, emailReady, send } from "./email/send";
 import { get, save } from "./wholesaleStore";
+import { wholesaleAccountLink, wholesaleLinkToken } from "./wholesaleLinks";
 import type { Customer } from "./wholesaleAccounts";
 
 const INVITE_MS = 14 * 86400000;
@@ -120,7 +121,7 @@ export async function inviteCustomer(env: Env, customerId: string, actor: string
     env.DB.prepare("DELETE FROM wholesale_invites WHERE customer_id = ? AND hash <> ? AND used_at IS NULL AND changes() = 1").bind(customerId, hash),
   ]);
   if (!saved[0].meta.changes) return "failed" as const;
-  const link = `${signinUrl}${signinUrl.includes("?") ? "&" : "?"}invite=${token}`;
+  const link = wholesaleAccountLink(signinUrl, "invite", token);
   const result = await send(env, { to: { id: "customer", name: customer.business, email, email_prefs: "{}", active: 1 }, kind: "order", mail: inviteEmail(customer.business, customer.contact || "", link), about: `wholesale invite to ${customer.business}`, from: orderSender(env), replyTo });
   if (result !== "sent") await env.DB.prepare("DELETE FROM wholesale_invites WHERE hash = ?").bind(hash).run();
   else await audit(env, "wholesale_invite", actor, `${actor} invited ${customer.business} to order online.`);
@@ -141,12 +142,12 @@ async function liveInvite(env: Env, token: unknown) {
 
 /** The customer side: what the invite is for (GET), and accepting it with a chosen username and password (POST),
  *  which makes an approved account and returns its session (via `startSession`). */
-export async function handleInvite(req: Request, env: Env, startSession: (accountId: string) => Promise<string>) {
+export async function handleInvite(req: Request, env: Env, startSession: (accountId: string, sessionVersion: number) => Promise<string>) {
   const window = Math.floor(Date.now() / 3600000) * 3600000;
   const attempts = await env.DB.prepare("INSERT INTO rate_limits(ip, window, n) VALUES (?, ?, 1) ON CONFLICT(ip, window) DO UPDATE SET n = n + 1 RETURNING n").bind("wholesale-invite:" + (req.headers.get("cf-connecting-ip") || "local"), window).first<{ n: number }>();
   if ((attempts?.n || 0) > 30) throw new ApiError(429, "rate_limited", "Too many tries. Try again later.");
   if (req.method === "GET") {
-    const { customer } = await liveInvite(env, new URL(req.url).searchParams.get("token"));
+    const { customer } = await liveInvite(env, wholesaleLinkToken(req));
     return json({ business: customer.business, contact: customer.contact || "" });
   }
   if (req.method !== "POST") throw new ApiError(405, "method_not_allowed", "Use GET or POST.");
@@ -155,24 +156,29 @@ export async function handleInvite(req: Request, env: Env, startSession: (accoun
   const username = checkUsername(body?.username), password = checkPassword(body?.password);
   const { hash, salt } = await hashPassword(password);
   const accountId = crypto.randomUUID(), at = Date.now();
+  let sessionVersion: number;
   try {
-    const results = await env.DB.batch([
+    const results = await env.DB.batch<{session_ver: number}>([
       env.DB.prepare(`UPDATE wholesale_invites SET used_at = ? WHERE hash = ? AND used_at IS NULL AND expires_at > ? AND EXISTS (
         SELECT 1 FROM wholesale_preview WHERE kind = 'customer' AND id = wholesale_invites.customer_id
         AND json_extract(data, '$.email') = ?
       ) AND NOT EXISTS (SELECT 1 FROM wholesale_accounts WHERE customer_id = wholesale_invites.customer_id)`).bind(at, row.hash, at, customer.email),
-      env.DB.prepare("INSERT INTO wholesale_accounts(id, customer_id, username, password_hash, password_salt, must_change, active, approval_status, created_at, updated_at) SELECT ?, ?, ?, ?, ?, 0, 1, 'approved', ?, ? WHERE changes() = 1").bind(accountId, row.customer_id, username, hash, salt, at, at),
+      env.DB.prepare("INSERT INTO wholesale_accounts(id, customer_id, username, password_hash, password_salt, must_change, active, approval_status, created_at, updated_at) SELECT ?, ?, ?, ?, ?, 0, 1, 'approved', ?, ? WHERE changes() = 1 RETURNING session_ver").bind(accountId, row.customer_id, username, hash, salt, at, at),
+      env.DB.prepare(`UPDATE wholesale_preview SET data=json_set(data,'$.status','Active'),version=version+1,updated_at=?
+        WHERE kind='customer' AND id=? AND version=? AND json_extract(data,'$.status') IS NOT 'Active' AND changes()=1`)
+        .bind(at,row.customer_id,customer.version),
     ]);
-    if (!results[1].meta.changes) throw new ApiError(410, "invite_used", "This invite has already been used. Sign in with the username and password you chose.");
+    const account = results[1].results[0];
+    if (!account) throw new ApiError(410, "invite_used", "This invite has already been used. Sign in with the username and password you chose.");
+    sessionVersion = account.session_ver;
   } catch (error) {
     if (String(error).includes("UNIQUE")) {
       throw new ApiError(409, "conflict", "That username is already in use. Choose another.");
     }
     throw error;
   }
-  if (customer.status !== "Active") await env.DB.prepare("UPDATE wholesale_preview SET data = json_set(data, '$.status', 'Active'), version = version + 1, updated_at = ? WHERE kind = 'customer' AND id = ?").bind(at, row.customer_id).run();
   await audit(env, "wholesale_invite_accepted", username, `${customer.business} set up their wholesale sign-in (${username}) from an invite.`);
-  return json({ ok: true, business: customer.business }, 201, { "set-cookie": await startSession(accountId) });
+  return json({ ok: true, business: customer.business }, 201, { "set-cookie": await startSession(accountId, sessionVersion) });
 }
 
 /* Accounts emails from a QuickBooks customer list (Admin → Wholesale → Customers → Accounts emails). Each row's

@@ -351,8 +351,11 @@ test("backups: admins make, list and download them; the daily job keeps 30", asy
   assert.ok(!JSON.stringify(backup).includes("pin_hash") && !JSON.stringify(backup.users).includes("hash"), "no password hashes");
   assert.equal((await fetch(`${srv.base}/api/admin/backups/2000-01-01T00-00-00Z`, { headers: { cookie: ADMIN } })).status, 404);
 
-  // The nightly run (the cron in wrangler.jsonc) makes one too.
+  // An unrelated trigger must not run retention or take a full snapshot.
+  assert.equal((await fetch(`${srv.base}/__scheduled?cron=0+1+*+*+*`)).status, 200);
   await new Promise((r) => setTimeout(r, 1100)); // backups are named to the second
+  assert.equal((await admin("GET", "backups")).body.backups.some(b => b.by === "daily"), false);
+  // The nightly run (the cron in wrangler.jsonc) makes one too.
   assert.equal((await fetch(`${srv.base}/__scheduled?cron=17+3+*+*+*`)).status, 200);
   let nightly;
   for (let i = 0; i < 20 && !nightly; i++) {

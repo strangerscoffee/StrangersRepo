@@ -221,6 +221,7 @@ test("optional non-email providers use the fixed internal binding and expose onl
     assert.equal(body.customerId, undefined);
     assert.equal(body.unsubscribeUrl, undefined);
     sent.push(body);
+    if (sent.length === 1) return new Response(null, { status: 429, headers: { "retry-after": "900" } });
     return Response.json({ accepted: true, providerId: "sms:fixture01" });
   } };
   const channels = (await f.call("delivery/capabilities")).body.channels;
@@ -245,9 +246,19 @@ test("optional non-email providers use the fixed internal binding and expose onl
   assert.equal(sent.length, 0);
   smsOccasions = ["dispatch"];
   await f.DB.prepare("UPDATE crm_delivery_outbox SET next_attempt_at=0 WHERE id=?").bind(queued.id).run();
+  const before = Date.now();
+  await runCrmDelivery(f.env);
+  const deferred = await f.find(queued.id);
+  assert.equal(deferred.state, "retry");
+  assert.equal(deferred.uncertain, 0);
+  assert.ok(deferred.next_attempt_at >= before + 900_000);
+  await runCrmDelivery(f.env);
+  assert.equal(sent.length, 1);
+  await f.DB.prepare("UPDATE crm_delivery_outbox SET next_attempt_at=0 WHERE id=?").bind(queued.id).run();
   await runCrmDelivery(f.env);
   assert.equal((await f.find(queued.id)).state, "sent");
-  assert.equal(sent.length, 1);
+  assert.equal(sent.length, 2);
+  assert.equal(sent[0].idempotencyKey, sent[1].idempotencyKey);
   assert.equal(f.resend.length, 0);
 });
 

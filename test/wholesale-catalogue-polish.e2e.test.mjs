@@ -26,11 +26,16 @@ for (const width of [320, 820, 1920]) for (const colorScheme of ['light', 'dark'
   test(`approved catalogue ${width} ${colorScheme}: account orders, animated choices, search, repeat and basket`, { timeout: 120000 }, async () => {
     const context = await browser.newContext({ viewport: { width, height: 1080 }, colorScheme });
     const [name, value] = customerCookie.split('='); await context.addCookies([{ name, value, url: server.base }]);
-    const page = await context.newPage(), errors = [], orderWrites = []; page.on('pageerror', error => errors.push(error.message));
-    page.on('request', request => { if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/wholesale/orders') orderWrites.push(request.url()); });
+    const page = await context.newPage(), errors = [], orderWrites = [], orderReads = []; page.on('pageerror', error => errors.push(error.message));
+    page.on('request', request => {
+      const path = new URL(request.url()).pathname;
+      if (request.method() === 'POST' && path === '/api/wholesale/orders') orderWrites.push(request.url());
+      if (request.method() === 'GET' && path.startsWith('/api/wholesale/orders')) orderReads.push(path);
+    });
     try {
       await page.goto(server.base + '/wholesale/'); await page.locator('#products[aria-busy="false"]').waitFor();
       await page.locator('#repeat-shortcut').waitFor();
+      assert.deepEqual(orderReads, ['/api/wholesale/orders/repeat'], 'the catalogue requests only the summary before history is opened');
       assert.equal(await page.locator('#account-greeting').textContent(), 'Hi, Buyer');
       assert.equal(await page.locator('#account-menu-greeting').textContent(), 'Hi, Buyer');
       assert.equal(await page.locator('.brand-name').innerText(), 'Strangers Wholesale');

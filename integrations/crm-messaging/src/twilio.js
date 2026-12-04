@@ -1,4 +1,4 @@
-import { occasionsFor, purposeOf, readJson } from "./protocol.js";
+import { occasionsFor, purposeOf, readJson, throttled } from "./protocol.js";
 
 const accountPattern = /^AC[0-9a-f]{32}$/i;
 const keyPattern = /^SK[0-9a-f]{32}$/i;
@@ -102,7 +102,8 @@ export async function sendTwilio(request, fetcher = fetch) {
     if (!result.ok) {
       await result.body?.cancel().catch(() => {});
       if ([401, 403].includes(result.status)) return { state: "rejected", status: 403 };
-      if ([400, 404, 410, 413, 422, 429].includes(result.status)) return { state: "rejected", status: 422 };
+      if (result.status === 429) return throttled(result);
+      if ([400, 404, 410, 413, 422].includes(result.status)) return { state: "rejected", status: 422 };
       return { state: "unknown" };
     }
     const data = await readJson(result, 16384);

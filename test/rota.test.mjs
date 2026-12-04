@@ -974,3 +974,49 @@ test("two rota moves from the same shift version commit once and touch just the 
   assert.equal(closed.status, 409);
   assert.equal((await rota("PATCH", "shifts/" + shift.id, { site: "cafe", day: "2034-04-09", ifUpdatedAt: saved.updatedAt })).status, 400);
 });
+
+test("removing a shift uses the version the planner reviewed and preserves active cover on conflict", async () => {
+  const day = "2034-04-17";
+  const { shift } = await addShift({ site: "office", day, start: "08:00", end: "14:00", userId: ids.Alex });
+  assert.equal((await rota("POST", "week/publish", { week: day })).status, 200);
+  const path = "shifts/" + shift.id;
+  const edit = await rota("PATCH", path, { ifUpdatedAt: shift.updatedAt, end: "15:00" });
+  assert.equal(edit.status, 200, edit.text);
+  const cover = seedCover(shift.id, ids.Alex);
+  const remove = version => rota("DELETE", path + "?ifUpdatedAt=" + version);
+  const stale = await remove(shift.updatedAt);
+  assert.equal(stale.status, 409, stale.text);
+  const week = () => rota("GET", "week?start=" + day).then(result => result.body);
+  assert.equal((await week()).changesSincePublish, 1);
+  assert.equal(srv.sql(`SELECT status FROM rota_requests WHERE id='${cover}'`)[0].status, "open");
+  assert.equal((await remove(edit.body.shift.updatedAt)).status, 200);
+  const after = await week();
+  assert.equal(after.shifts.length, 0);
+  assert.equal(after.changesSincePublish, 1, "one published shift was removed");
+  assert.equal(srv.sql(`SELECT status FROM rota_requests WHERE id='${cover}'`)[0].status, "cancelled");
+});
+
+test("concurrent rota decisions assign only one overlapping shift and settle a request once", async () => {
+  const day = "2034-05-08";
+  const shifts = [];
+  for (const [start, end] of [["09:00", "12:00"], ["11:00", "14:00"]]) {
+    shifts.push((await addShift({ site: "office", day, start, end })).shift);
+  }
+  assert.equal((await rota("POST", "week/publish", { week: day })).status, 200);
+  const claims = await Promise.all(shifts.map(shift => rota("POST", "requests", { kind: "claim", shiftId: shift.id }, ALEX)));
+  const requests = claims.map(claim => {
+    assert.equal(claim.status, 200, claim.text);
+    return "requests/" + claim.body.request.id;
+  });
+  const decisions = await Promise.all(requests.map(path => rota("PATCH", path, { action: "approve" })));
+  assert.deepEqual(decisions.map(answer => answer.status).sort(), [200, 409]);
+  const week = (await rota("GET", "week?start=" + day)).body;
+  assert.equal(week.shifts.filter(shift => shift.userId === ids.Alex).length, 1);
+  assert.equal(week.changesSincePublish, 1);
+  const pending = requests[decisions.findIndex(answer => answer.status === 409)];
+  const settled = await Promise.all([
+    rota("PATCH", pending, { action: "cancel" }, ALEX),
+    rota("PATCH", pending, { action: "decline" }, ADMIN),
+  ]);
+  assert.deepEqual(settled.map(answer => answer.status).sort(), [200, 409]);
+});

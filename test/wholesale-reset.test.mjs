@@ -18,7 +18,7 @@ async function call(method, path, body, cookie = ADMIN, headers = {}) {
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 async function settle(n, ms = 5000) { const end = Date.now() + ms; while (sent.length < n && Date.now() < end) await wait(100); await wait(300); return sent.length; }
 const take = () => sent.splice(0, sent.length);
-const tokenOf = (mail) => /reset=([a-f0-9]+)/.exec(mail.text)[1];
+const tokenOf = (mail) => /#reset=([a-f0-9]+)/.exec(mail.text)[1];
 const forgot = (identifier, ip = "10.0.0.1") => call("POST", "/api/wholesale/auth/forgot", { identifier }, null, { "cf-connecting-ip": ip });
 const login = (username, password) => call("POST", "/api/wholesale/auth/login", { username, password }, null);
 
@@ -50,7 +50,7 @@ test("the same answer whether or not anything matches; links go only to the busi
     assert.deepEqual(m.to, ["orders@lune.example"]);
     assert.equal(m.subject, "Reset your Strangers Coffee wholesale password");
     assert.match(m.text, /Your username: lune\.cafe/);
-    assert.match(m.text, /\/wholesale\/signin\?reset=[a-f0-9]{64}/);
+    assert.match(m.text, /\/wholesale\/signin#reset=[a-f0-9]{64}/);
     assert.match(m.text, /lasts an hour/);
   }
   const accounts = await forgot("accounts@lune.example", "10.0.1.1");
@@ -71,7 +71,7 @@ test("the link shows who it's for, sets the password once, signs in and ends oth
   await forgot("lune.cafe", "10.0.2.2"); await settle(1);
   const token = tokenOf(take()[0]);
   assert.equal((await call("GET", `/api/wholesale/auth/reset?token=${older}`, undefined, null)).body.code, "reset_used", "a newer link replaces it");
-  const info = await call("GET", `/api/wholesale/auth/reset?token=${token}`, undefined, null);
+  const info = await call("GET", "/api/wholesale/auth/reset", undefined, null, { authorization: "Bearer " + token });
   assert.deepEqual(info.body, { username: "lune.cafe", business: "Café Lune" });
   assert.equal((await call("POST", "/api/wholesale/auth/reset", { token, password: "short" }, null)).status, 400);
   const done = await call("POST", "/api/wholesale/auth/reset", { token, password: "brand-new-password" }, null);
@@ -127,4 +127,17 @@ test("changing the order address revokes a pending link even if the address is l
   assert.deepEqual(take()[0].to, ["current@lune.example"]);
   await changeEmail("orders@lune.example");
   assert.equal((await call("GET", `/api/wholesale/auth/reset?token=${oldLink}`, undefined, null)).body.code, "reset_used");
+});
+
+test("an account revision after password recovery prevents issuing a session for the newer account", async () => {
+  srv.sql("DELETE FROM wholesale_resets");
+  take();
+  await forgot("lune.cafe", "10.0.5.4");
+  await settle(1);
+  const token = tokenOf(take()[0]);
+  srv.sql("CREATE TRIGGER revoke_reset_session AFTER INSERT ON audit_log WHEN NEW.kind='wholesale_reset' BEGIN UPDATE wholesale_accounts SET session_ver=session_ver+1 WHERE username='lune.cafe'; END");
+  const changed = await call("POST", "/api/wholesale/auth/reset", { token, password: "fixture-recovery-password" }, null);
+  assert.equal(changed.body.code, "session_changed");
+  assert.equal(changed.cookie, "");
+  assert.deepEqual(srv.sql("SELECT s.hash FROM wholesale_sessions s JOIN wholesale_accounts a ON a.id=s.account_id WHERE a.username='lune.cafe'"), []);
 });

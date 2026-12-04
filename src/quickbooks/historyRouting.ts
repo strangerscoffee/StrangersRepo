@@ -109,7 +109,7 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
   UNION ALL
   -- An invoice already attributed by hand can contradict a proposed business
   -- for other transactions on that same QuickBooks customer ID.
-  SELECT DISTINCT x.customer_id,d.customer_ref,0 FROM qb_history_docs d JOIN qb_history_directory q ON q.run_id=d.run_id AND q.complete=1
+  SELECT DISTINCT x.customer_id,COALESCE(NULLIF(x.remote_customer_id,''),d.customer_ref),0 FROM qb_history_docs d JOIN qb_history_directory q ON q.run_id=d.run_id AND q.complete=1
     JOIN qb_history_runs r ON r.id=d.run_id JOIN wholesale_invoiced_elsewhere x ON x.environment='production' AND x.realm_id=r.realm
     AND x.remote_id=d.remote_id WHERE d.run_id=?1 AND d.kind='Invoice' AND ${remoteRef("d.customer_ref")}
 ), ${smartIdentities}, evidence AS (
@@ -121,7 +121,8 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
     MIN(method) FILTER (WHERE confirmed=1) AS method
   FROM evidence GROUP BY remote_id
 ), elsewhere AS (
-  SELECT x.remote_id,MIN(x.customer_id) AS local_id,COUNT(DISTINCT x.customer_id) AS owners
+  SELECT x.remote_id,MIN(x.customer_id) AS local_id,COUNT(DISTINCT x.customer_id) AS owners,
+    MIN(NULLIF(x.remote_customer_id,'')) AS expected_customer,COUNT(DISTINCT NULLIF(x.remote_customer_id,'')) AS customer_refs
   FROM run_scope r JOIN wholesale_invoiced_elsewhere x ON x.environment='production' AND x.realm_id=r.realm
   GROUP BY x.remote_id
 ), site_amount_dates AS MATERIALIZED (
@@ -151,7 +152,7 @@ export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
       WHEN d.kind='Invoice' AND e.id IS NOT NULL AND (e.state<>'linked' OR issued.seq IS NULL) THEN 'export-review'
       WHEN d.kind='Invoice' AND e.id IS NOT NULL AND x.remote_id IS NOT NULL
         AND (x.owners<>1 OR x.local_id<>issued.customer_id) THEN 'document-owner'
-      WHEN d.kind='Invoice' AND x.owners>1 THEN 'document-owner'
+      WHEN d.kind='Invoice' AND (x.owners>1 OR x.customer_refs>1 OR x.expected_customer<>d.customer_ref) THEN 'document-owner'
       WHEN d.kind='Invoice' AND (e.id IS NOT NULL OR x.remote_id IS NOT NULL)
         AND (own.owners>1 OR (own.first_owner IS NOT NULL AND own.first_owner<>COALESCE(issued.customer_id,x.local_id)))
         THEN 'document-owner'

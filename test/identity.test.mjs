@@ -57,6 +57,7 @@ test("expected immutable identity and role reject stale reads and writes before 
     ["/api/admin/people", undefined],
     ["/api/rota/me", undefined],
     ["/api/auth/people", undefined],
+    ["/api/auth/team", undefined],
     ["/api/auth/switch", { id: alice.id, pin: "0000" }],
   ]) {
     const result = await request(path, { method: body ? "POST" : "GET", body, cookie: bob.cookie, expected });
@@ -79,6 +80,9 @@ test("only admins get stable employee owner choices, including inactive accounts
   await request("/api/admin/users/" + inactive.id, { method: "PATCH", body: { active: false } });
   const choices = await request("/api/auth/team");
   assert.equal(choices.body.team.find((person) => person.userId === inactive.id).active, false);
+  const changed = await request("/api/auth/team", { expected: { "x-expected-user-id": bob.id, "x-expected-user-role": "staff" } });
+  assert.equal(changed.status, 409);
+  assert.equal(changed.body.team, undefined);
   assert.equal(choices.body.team.find((person) => person.userId === alice.id).id, "web:" + alice.name);
   const directory = await request("/api/auth/team", { cookie: bob.cookie });
   assert.ok(!directory.body.team.some((person) => person.name === inactive.name));

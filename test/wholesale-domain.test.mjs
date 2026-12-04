@@ -66,10 +66,13 @@ test("wholesale paths: old page links retain reset, invitation and order queries
     const result = await call("GET", "/wholesale-preview/signin" + suffix);
     assert.equal(result.response.status, 302); assert.equal(result.response.headers.get("location"), "/wholesale/signin" + suffix);
     assert.match(result.response.headers.get("cache-control"), /no-store/);
+    assert.equal(result.response.headers.get("referrer-policy"), "no-referrer");
   }
   const page = await call("GET", "/wholesale-preview/?order=WS-existing");
   assert.equal(page.response.headers.get("location"), "/wholesale/?order=WS-existing");
   const signin = await call("GET", "/signin");
+  assert.equal(signin.response.headers.get("referrer-policy"), "no-referrer");
+  assert.equal((await call("GET", "/wholesale/signin?reset=legacy-fixture")).response.headers.get("referrer-policy"), "no-referrer");
   assert.doesNotMatch(signin.text, /\/wholesale-preview\//);
   assert.match(signin.text, /src="(?:\/wholesale\/signin\.js\?v=[a-zA-Z0-9_-]+|\/_releases\/[a-f0-9]{20}\/wholesale\/signin\.js)"/);
   assert.match(signin.text, /data-sc-app="wholesale"/);

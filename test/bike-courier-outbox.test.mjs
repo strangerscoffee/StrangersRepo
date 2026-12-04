@@ -24,18 +24,19 @@ const id = "WS-00000000000000000000000000000010";
 const number = "+447700900111";
 const parcel = {weightGrams:3250,boxes:2};
 
-async function setup(t) {
+async function setup(t, transport) {
   const name = "bike-outbox";
+  const vars = {WHATSAPP_APP_ID:"1",WHATSAPP_BUSINESS_ACCOUNT_ID:"2",WHATSAPP_PHONE_NUMBER_ID:"3",
+    WHATSAPP_LOGIN_CONFIG_ID:"4",WHATSAPP_APP_SECRET:"fixture secret",WHATSAPP_TOKEN_KEY:Buffer.alloc(32,9).toString("base64")};
   const runtime = new Miniflare({host:"127.0.0.1", port:0, cf:false, telemetry:{enabled:false}, workers:[{config:{
     name, compatibilityDate:"2026-10-01", manifest:{modulesRoot:root,mainModule:"index.js",modules:{
-      "index.js":{type:"esm",contents:'export default {fetch(){return new Response("fixture")}}'}
-    }},env:{DB:{type:"d1",name}},
-  }}]});
+      "index.js":{type:"esm",contents:transport?.script || 'export default {fetch(){return new Response("fixture")}}'}
+    }},env:{DB:{type:"d1",name}, ...Object.fromEntries(Object.entries(vars).map(([k,value]) => [k,{type:"text",value}]))},
+  }, ...(transport && {dev:{outboundService:{type:"fetcher",handler:transport.provider}}})}]});
   t.after(() => runtime.dispose());
   const DB = await runtime.getD1Database("DB");
   await applySchema({DB});
-  const env = {DB,WHATSAPP_APP_ID:"1",WHATSAPP_BUSINESS_ACCOUNT_ID:"2",WHATSAPP_PHONE_NUMBER_ID:"3",
-    WHATSAPP_LOGIN_CONFIG_ID:"4",WHATSAPP_APP_SECRET:"fixture secret",WHATSAPP_TOKEN_KEY:Buffer.alloc(32,9).toString("base64")};
+  const env = {DB, ...vars};
   const encrypted = await seal("fixture-token",env.WHATSAPP_TOKEN_KEY,"1:2:3","test-generation","bike-courier");
   const sql = (q,...args) => DB.prepare(q).bind(...args);
   await sql("UPDATE bike_courier_connection SET token_data=?,token_context='1:2:3',generation='test-generation',courier_number=?,opted_in=1,templates_verified=1 WHERE id=1",encrypted,number).run();
@@ -54,8 +55,69 @@ async function setup(t) {
     events.push(JSON.parse(init.body));
     return Response.json({messages:[{id:"wamid.fixture-" + events.length}]});
   };
-  return {env,sql,original,change,job,events,receive};
+  return {env,sql,original,change,job,events,receive,runtime};
 }
+
+test("the Worker verifies and posts to Meta, keeping redirected or unconfirmed sends distinct from refusals", async t => {
+  const {outputFiles} = await build({stdin:{resolveDir:root,contents:`
+    import { handleBikeConnection } from "./src/bikeCourier/connection";
+    import { drainBikeCourier } from "./src/wholesale/bikeCourierOutbox";
+    Date.now = () => Date.parse("2026-12-01T10:30:00Z");
+    export default {async fetch(req,env) {
+      try {
+        if (new URL(req.url).pathname === "/verify") return await handleBikeConnection(req,env,"verify",{role:"admin",id:"fixture"});
+        await drainBikeCourier(env);
+        return new Response();
+      } catch (error) { return Response.json({code:error.code},{status:error.status || 500}); }
+    }};
+  `},bundle:true,platform:"browser",format:"esm",write:false});
+  let mode = "accepted";
+  const destinations = [];
+  const provider = async request => {
+    const url = new URL(request.url);
+    destinations.push(url.origin + url.pathname);
+    assert.equal(url.origin,"https://graph.facebook.com");
+    assert.equal(request.headers.get("authorization"),"Bearer fixture-token");
+    assert.match(url.searchParams.get("appsecret_proof"),/^[a-f0-9]{64}$/);
+    if (mode === "redirect") return Response.redirect("https://other-fixture.invalid/redirected",307);
+    if (mode === "unconfirmed") return Response.json({error:{code:190}},{status:502});
+    if (mode === "timeout") return Response.json({error:{code:130429}},{status:408});
+    if (url.pathname.endsWith("/message_templates")) {
+      return Response.json({data:[{name:"strangers_bike_ready",language:"en_GB",category:"UTILITY",status:"APPROVED",
+        components:[{type:"BODY",text:"{{1}} {{2}} {{3}} {{4}} {{5}} {{6}}"}]}]});
+    }
+    assert.equal(url.pathname,"/v27.0/3/messages");
+    assert.equal((await request.json()).to,"447700900111");
+    if (mode === "declined") return Response.json({error:{code:132001}},{status:400});
+    return Response.json({messages:[{id:"wamid.local"}]});
+  };
+  const {runtime,sql,env,original} = await setup(t,{script:outputFiles[0].text,provider});
+  const verify = () => runtime.dispatchFetch("https://fixture.test/verify",{method:"POST"});
+  const tick = () => runtime.dispatchFetch("https://fixture.test/cron");
+  const verified = (await verify()).status;
+  mode = "redirect";
+  const redirected = (await verify()).status;
+  const states = [];
+  for (const [i,value] of ["accepted","redirect","declined","unconfirmed","timeout"].entries()) {
+    mode = value;
+    const orderId = "WS-" + String(30 + i).padStart(32,"0");
+    await sql("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,?)",orderId,JSON.stringify(original),Date.now()).run();
+    await updateOrderStatus(env,orderId,{ifVersion:1,status:"Ready",bikeParcel:parcel},"Fixture staff");
+    assert.equal((await tick()).status,200);
+    assert.equal((await tick()).status,200);
+    states.push(await sql("SELECT state FROM bike_courier_notifications WHERE order_id=?",orderId).first("state"));
+  }
+  mode = "unconfirmed";
+  const unavailable = (await verify()).status;
+  assert.equal(await sql("SELECT token_data IS NOT NULL AS connected FROM bike_courier_connection").first("connected"),1);
+  assert.deepEqual({verified,redirected,unavailable,states},{verified:200,redirected:503,unavailable:503,
+    states:["accepted","unknown","failed","unknown","unknown"]});
+  assert.deepEqual(destinations,[
+    ...Array(2).fill("https://graph.facebook.com/v27.0/2/message_templates"),
+    ...Array(5).fill("https://graph.facebook.com/v27.0/3/messages"),
+    "https://graph.facebook.com/v27.0/2/message_templates",
+  ]);
+});
 
 test("marking Ready sends one atomic WhatsApp message with measured boxes, weight and destination; dispatch sends nothing", async t => {
   const {env,sql,original,change,job,events,receive} = await setup(t);
@@ -218,4 +280,21 @@ test("outside the courier's hours a Ready message waits until they next start", 
   await drainBikeCourier(env,undefined,receive);
   assert.equal(events.length,1);
   assert.equal((await job("ready")).state,"accepted");
+});
+
+test("a delayed pickup worker rechecks collection hours before sending an overdue message", async t => {
+  const {env,change,job,events,receive} = await setup(t);
+  t.after(() => setClock("2026-12-01T10:00:00Z"));
+  setClock("2026-12-04T10:59:00Z");
+  await change(1,"Ready",{bikeParcel:parcel});
+  setClock("2026-12-04T11:01:00Z");
+  await drainBikeCourier(env,id,receive);
+  const held = await job("ready");
+  assert.equal(events.length,0);
+  assert.equal(held.attempts,0);
+  assert.equal(held.next_at,Date.parse("2026-12-07T08:00:00Z"));
+  setClock("2026-12-07T08:00:00Z");
+  await Promise.all([drainBikeCourier(env,id,receive),drainBikeCourier(env,undefined,receive)]);
+  assert.equal(events.length,1);
+  assert.equal((await job("ready")).attempts,1);
 });

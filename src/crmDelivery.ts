@@ -635,8 +635,11 @@ async function startProviderAttempt(env: Env, row: Outbox, token: string, destin
   if (!claimed.meta.changes) throw deliveryUnavailable("The current settings no longer allow this delivery.");
 }
 
-function failureOf(status: number | undefined): DeliveryResult {
-  if (status === 429) return { kind: "retry", reason: "The delivery provider rate limit was reached.", retryIn: 5 * 60_000 };
+function failureOf(status: number | undefined, retryAfter?: string | null): DeliveryResult {
+  if (status === 429) {
+    const wait = retryAfter && /^\d{1,7}$/.test(retryAfter) ? Number(retryAfter) * 1000 : 0;
+    return { kind: "retry", reason: "The delivery provider rate limit was reached.", retryIn: Math.max(5 * 60_000, Math.min(MAX_QUEUE_AGE, wait)) };
+  }
   if (status === 401 || status === 403) return { kind: "paused", reason: "The provider rejected the connection settings.", retryIn: 15 * 60_000 };
   if (status && [400, 404, 410, 413, 422].includes(status)) return { kind: "failed", reason: "The delivery provider rejected this message." };
   return { kind: "retry", reason: "Provider acceptance could not be confirmed.", uncertain: true };
@@ -657,7 +660,7 @@ async function toMessageProvider(env: Env, row: Outbox, to: string, beforeSend: 
     });
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      return failureOf(response.status);
+      return failureOf(response.status, response.headers.get("retry-after"));
     }
     const data = JSON.parse(new TextDecoder().decode(await readBytes(response, 2048, "Provider response was too large.")));
     if (data?.accepted === true && typeof data.providerId === "string" && /^[A-Za-z0-9_.:-]{1,160}$/.test(data.providerId)) {

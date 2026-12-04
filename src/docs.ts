@@ -6,6 +6,7 @@ import { parseCollectionPath, parseWebDocPath, encodeDoc, deepMerge, canonical, 
 import { User } from "./auth";
 import { isStaffRecordPath, recordId, requireDelete, requireOwnSignature, requireOwnStaffRecord, requireStaffDayRules, requireWrite } from "./access";
 import { canReadEmployeeDoc, docCollection, employeeCollection, employeeData, employeeReadFilter, protectEmployeeWrite } from "./employeePrivacy";
+import { isDay } from "./rota/util";
 
 const BUMP_SEQ = "UPDATE meta SET v = v + 1 WHERE k = 'seq'";
 const CUR_SEQ = "(SELECT v FROM meta WHERE k = 'seq')";
@@ -215,6 +216,58 @@ export async function queryCollection(env: Env, q: QuerySpec, user?: User) {
   return { docs: toDocs((await queryStatement(env, spec.path, spec, user).all<DocRow>()).results, spec.path) };
 }
 
+// Inspection reads use the day recorded on the document, regardless of when someone entered it.
+// A collection revision also covers tombstones and makes a changed multi-page read retryable.
+interface InspectionPeriod {
+  from?: unknown;
+  to?: unknown;
+  after?: { day?: unknown; id?: unknown; version?: unknown } | null;
+}
+
+async function inspectionPage(env: Env, rawPath: unknown, rawPeriod: unknown, user: User) {
+  const path = parseCollectionPath(rawPath), kind = path.split("/").pop()!;
+  if (!["days", "weeks", "reviews", "proveit", "deliveries"].includes(kind)) throw invalid("Choose an inspection record collection.");
+  const period = rawPeriod as InspectionPeriod | null;
+  if (!period || !isDay(period.from) || !isDay(period.to) || period.from > period.to) throw invalid("Choose a valid inspection period.");
+  const byId = kind === "days" || kind === "weeks";
+  const after = period.after;
+  if (after != null) {
+    if (!isDay(after.day) || after.day < period.from || after.day > period.to || typeof after.id !== "string" ||
+        after.id.includes("/") || (byId && after.id !== after.day) || typeof after.version !== "number" ||
+        !Number.isSafeInteger(after.version) || after.version < 0) throw invalid("Invalid inspection page.");
+    parseWebDocPath(path + "/" + after.id, "read");
+  }
+  const day = byId ? "doc_id" : "json_extract(data,'$.date')";
+  const scope = employeeReadFilter(user, path);
+  const next = after ? byId ? " AND doc_id > ?" : ` AND (${day}, doc_id) > (?, ?)` : "";
+  const cursorValues = after ? byId ? [after.id] : [after.day, after.id] : [];
+  const size = 200, byteLimit = 1024 * 1024;
+  // Rank a bounded set of keys and byte counts before retrieving their JSON. A few large diary
+  // entries can fill a page well before the row limit. The lookahead does not transfer their data.
+  const [revision, page] = await env.DB.batch<Record<string, unknown>>([
+    env.DB.prepare("SELECT COALESCE(MAX(seq),0) AS version FROM docs WHERE collection=?").bind(path),
+    env.DB.prepare(`WITH candidates AS (
+      SELECT doc_id,${day} AS report_day,length(CAST(data AS BLOB)) AS bytes FROM docs
+      WHERE collection=? AND deleted=0${scope.sql} AND ${day} BETWEEN ? AND ?${next}
+      ORDER BY ${byId ? "doc_id" : day + ",doc_id"} LIMIT ?
+    ), sized AS (
+      SELECT doc_id,report_day,ROW_NUMBER() OVER (ORDER BY report_day,doc_id) AS position,
+        SUM(bytes) OVER (ORDER BY report_day,doc_id ROWS UNBOUNDED PRECEDING) AS total_bytes FROM candidates
+    )
+    SELECT s.doc_id,s.report_day,s.total_bytes,d.data,d.seq,d.employee_privacy_version
+    FROM sized s LEFT JOIN docs d ON d.path=? || '/' || s.doc_id AND s.position<=? AND s.total_bytes<=?
+    ORDER BY s.position`).bind(path, ...scope.values, period.from, period.to, ...cursorValues, size + 1, path, size, byteLimit),
+  ]);
+  const version = Number(revision.results[0].version);
+  if (after && version !== after.version) throw new ApiError(409, "inspection_changed", "Records changed while the report was being read. Retry for the latest copy.");
+  const rows = page.results as unknown as (DocRow & {report_day: string; total_bytes: number})[];
+  const included = rows.filter(row => row.data !== null);
+  if (rows.length && !included.length) throw new ApiError(422, "inspection_large", "A record is too large to include in the report.");
+  const last = included.at(-1);
+  const continuation = last && included.length < rows.length ? {day: last.report_day, id: last.doc_id, version} : null;
+  return {docs: toDocs(included, path), bytes: last?.total_bytes ?? 0, next: continuation};
+}
+
 interface PollQuery extends QuerySpec {
   key: string;
   delta?: boolean;
@@ -356,7 +409,8 @@ export async function handleDb(req: Request, env: Env, op: string, user: User): 
     case "get":
       return json(await getVisibleDoc(env, parseWebDocPath(body.path, "read").path, user));
     case "query":
-      return json(await queryCollection(env, body, user));
+      return json(body.inspectionPeriod !== undefined
+        ? await inspectionPage(env, body.path, body.inspectionPeriod, user) : await queryCollection(env, body, user));
     case "poll":
       return json(await poll(env, body, user));
     case "profiles":

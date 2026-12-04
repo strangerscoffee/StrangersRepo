@@ -94,9 +94,10 @@ function sessionKey(req: Request) {
 
 async function graph(read: MetaFetch, url: URL, init: RequestInit = {}) {
   let response: Response;
-  try { response = await read(url.href,{...init,cache:"no-store",redirect:"error",signal:AbortSignal.timeout(10000)}); }
+  try { response = await read(url.href,{...init,cache:"no-store",redirect:"manual",signal:AbortSignal.timeout(10000)}); }
   catch { throw unavailable(); }
   if (!response.ok) {
+    if (response.status < 400 || response.status === 408 || response.status >= 500) throw unavailable();
     const value = await response.json<{error?:{code?:number}}>().catch(()=>null);
     if (value?.error?.code===190) throw new ApiError(409,"bike_courier_reconnect","Meta no longer accepts this connection. Reconnect WhatsApp Business.");
     throw unavailable();

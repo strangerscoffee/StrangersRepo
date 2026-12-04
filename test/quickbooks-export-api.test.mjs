@@ -72,6 +72,22 @@ test('Rate-limit retries preserve the exact frozen body and request ID across lo
  const invoice=await issued();provider.state.rateLimitNext=true;const sent=await send(invoice),pending=await settled(sent.body.export.id);assert.equal(pending.state,'uncertain');const original=posts().at(-1);
  await ok('PATCH',`/api/admin/wholesale/invoices/${invoice.id}/payment`,{ifVersion:invoice.payment.version,paid:true,reference:'Test paid locally'});const saved=await retry(pending);assert.equal(saved.state,'linked',JSON.stringify(saved));const retried=posts().at(-1);assert.equal(retried.body,original.body);assert.equal(new URLSearchParams(retried.query).get('requestid'),new URLSearchParams(original.query).get('requestid'));
 });
+test('a refused invoice write only runs again through its original durable export',async()=>{
+ const invoice=await issued(),before=posts().length,refreshes=provider.state.refreshes;
+ const invoices=provider.state.invoices.sandbox.size;
+ provider.state.rejectNextInvoiceToken=true;
+ const sent=await send(invoice),pending=await settled(sent.body.export.id);
+ assert.equal(pending.state,'uncertain',JSON.stringify(pending));
+ assert.equal(posts().length,before+1);
+ assert.equal(provider.state.invoices.sandbox.size,invoices);
+ assert.equal(provider.state.refreshes,refreshes+1);
+ assert.equal((await state()).connection.status,'connected');
+ const saved=await retry(pending);
+ assert.equal(saved.state,'linked');
+ assert.equal(posts().length,before+2);
+ assert.equal(posts()[before].query,posts()[before+1].query);
+ assert.equal(provider.state.invoices.sandbox.size,invoices+1);
+});
 test('Remote financial differences enter review without another create or false sandbox evidence',async()=>{
  const invoice=await issued({basis:'exclusive'});provider.state.createTransform=remote=>{remote.TotalAmt+=0.01;remote.Balance=remote.TotalAmt;};const sent=await send(invoice),saved=await settled(sent.body.export.id);provider.state.createTransform=null;
  assert.equal(saved.state,'review');assert.match(saved.lastError,/amounts differ/);assert.ok(saved.remoteId);const before=posts().length,retried=await retry(saved);assert.equal(retried.state,'review');assert.equal(posts().length,before);assert.equal(srv.sql('SELECT sandbox_eligible FROM quickbooks_exports WHERE id='+saved.id)[0].sandbox_eligible,0);
@@ -287,6 +303,30 @@ test('Local payment cannot race a Live create and unlocks after a definite first
   assert.equal(payment.status,200,payment.text);
   assert.equal(payment.body.invoice.payment.paid,true);
  }finally{release();provider.state.readGate=null;provider.state.rateLimitNext=false;}
+});
+
+test('a refused Live write followed by a token outage keeps the provider backoff and only unlocks a proven first rejection',async()=>{
+ const refused=await issued(),previouslyUncertain=await issued(),before=posts('production').length;
+ const remoteCount=provider.state.invoices.production.size;
+ const recordPayment=invoice=>call('PATCH',`/api/admin/wholesale/invoices/${invoice.id}/payment`,{ifVersion:invoice.payment.version,paid:true},OTHER);
+ try{
+  provider.state.fail={path:'/production/v3/company/1234567890/invoice',status:503};
+  const initial=await send(previouslyUncertain,'production');
+  const uncertain=await settled(initial.body.export.id,'production');
+  assert.equal(uncertain.state,'uncertain');
+  provider.state.fail={path:'/token',status:503,retryAfter:'600'};
+  provider.state.rejectNextInvoiceToken=true;
+  const started=Date.now(),sent=await send(refused,'production');
+  const pending=await settled(sent.body.export.id,'production',['queued','uncertain','review','paused']);
+  assert.equal(pending.state,'queued',JSON.stringify(pending));
+  assert.ok(pending.retryAt>=started+600000);
+  assert.equal((await recordPayment(refused)).status,200);
+  provider.state.rejectNextInvoiceToken=true;
+  assert.equal((await retry(uncertain,'production')).state,'uncertain');
+  assert.equal((await recordPayment(previouslyUncertain)).body.code,'quickbooks_managed_payment');
+  assert.equal(posts('production').length,before+3);
+  assert.equal(provider.state.invoices.production.size,remoteCount);
+ }finally{provider.state.rejectNextInvoiceToken=false;provider.state.fail=null;}
 });
 
 test('An older in-flight QuickBooks response cannot roll back a newer payment revision',async()=>{

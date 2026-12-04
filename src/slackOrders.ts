@@ -15,10 +15,22 @@ export const slackReady = (env: Env) => /^https:\/\/hooks\.slack\.com\/services\
   || (env.SLACK_TEST_HOOKS === "1" && /^http:\/\/127\.0\.0\.1:\d+\//.test(env.SLACK_ORDERS_WEBHOOK_URL || ""));
 
 const MAX_ATTEMPTS = 6;
+class SlackRefusal extends Error {}
 
 async function post(env: Env, body: unknown) {
-  const res = await fetch(env.SLACK_ORDERS_WEBHOOK_URL!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
-  if (!res.ok) throw new Error(`Slack answered ${res.status}: ${(await res.text().catch(() => "")).slice(0, 120)}`);
+  const res = await fetch(env.SLACK_ORDERS_WEBHOOK_URL!, {
+    method: "POST", redirect: "manual", headers: { "content-type": "application/json" },
+    body: JSON.stringify(body), signal: AbortSignal.timeout(10000),
+  }).catch(() => { throw new Error("The connection to Slack was interrupted. Check the channel before retrying."); });
+  if (!res.ok) {
+    if (res.status < 400 || res.status === 408 || res.status >= 500) {
+      await res.body?.cancel().catch(() => {});
+      throw new Error(`Slack returned HTTP ${res.status} without confirming delivery. Check the channel before retrying.`);
+    }
+    const reason = (await res.text().catch(() => "")).trim();
+    throw new SlackRefusal(`Slack answered ${res.status}${/^[a-z0-9_]{1,50}$/.test(reason) ? ": " + reason : ""}`);
+  }
+  if ((await res.text().catch(() => "")).trim() !== "ok") throw new Error("Slack did not confirm delivery. Check the channel before retrying.");
 }
 
 /** Sends one queued post if it's still unsent, claiming it first so two runs can't both send it. */
@@ -31,17 +43,16 @@ async function deliver(env: Env, row: { order_id: string; payload: string; attem
       .bind(row.order_id, row.attempts, row.order_id, token),
   ]);
   if (!claim[1].meta.changes) return;
-  let started = false, rejected = false;
+  let started = false;
   try {
     const body = JSON.parse(row.payload); started = true;
-    const response = await fetch(env.SLACK_ORDERS_WEBHOOK_URL!, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body), signal: AbortSignal.timeout(10000) });
-    if (!response.ok) { rejected = true; throw new Error(`Slack answered ${response.status}: ${(await response.text()).slice(0, 120)}`); }
+    await post(env, body);
     await env.DB.batch([
       env.DB.prepare("UPDATE slack_order_posts SET sent_at=?,last_error=NULL WHERE order_id=? AND EXISTS(SELECT 1 FROM slack_order_delivery WHERE order_id=? AND claim_token=?)").bind(Date.now(), row.order_id, row.order_id, token),
       env.DB.prepare("UPDATE slack_order_delivery SET state='sent',claim_token=NULL,lease_until=NULL,last_error=NULL,updated_at=? WHERE order_id=? AND claim_token=?").bind(Date.now(), row.order_id, token),
     ]);
   } catch (error) {
-    const message = String((error as Error)?.message || error).slice(0, 200), unknown = started && !rejected;
+    const message = String((error as Error)?.message || error).slice(0, 200), unknown = started && !(error instanceof SlackRefusal);
     const state = unknown ? "unknown" : row.attempts + 1 >= MAX_ATTEMPTS ? "failed" : "queued";
     await env.DB.batch([
       env.DB.prepare("UPDATE slack_order_posts SET last_error=? WHERE order_id=? AND EXISTS(SELECT 1 FROM slack_order_delivery WHERE order_id=? AND claim_token=?)").bind(message, row.order_id, row.order_id, token),

@@ -5,7 +5,7 @@ import { ApiError, type Env } from '../http';
 import { audit } from '../audit';
 import { cleanEmail } from '../email/address';
 import { issuedInvoice, type InvoiceDocument } from '../wholesaleInvoices';
-import { connection, ProviderError, resourceReader } from './connection';
+import { connection, resourceReader, writeWasRefused } from './connection';
 import { verifiedMapping } from './mappings';
 import { buildPayload, invoiceDetails, matchesInvoice, profileKeys } from './payload';
 import { previewInvoice, type Environment, type ExportPreview } from './preview';
@@ -170,7 +170,7 @@ export async function emailLinkedInvoice(req: Request, env: Env, row: ExportOper
     if (!confirmed(sent)) throw new ExportHold('QuickBooks did not confirm the invoice email and recipient. Check the invoice before sending it by hand.');
     return await markSent(address);
   } catch (error) {
-    const rejected = error instanceof ProviderError && [400, 401, 403, 404, 422, 429].includes(error.providerStatus);
+    const rejected = writeWasRefused(error);
     const uncertain = ambiguous || (attempted && !rejected);
     const message = error instanceof ApiError && !uncertain ? error.message
       : error instanceof ExportHold ? error.message

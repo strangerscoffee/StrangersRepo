@@ -3,7 +3,8 @@ import { fcmReady, sendFcm } from "./fcm.js";
 import { channels, deliveryItem, occasionsFor, origin, purposeOf, readJson } from "./protocol.js";
 import { prepareTwilio, sendTwilio, twilioConfig } from "./twilio.js";
 
-const json = (body, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
+const json = (body, status = 200, retryAt) => Response.json(body, { status, headers: { "cache-control": "no-store",
+  ...(retryAt ? { "retry-after": String(Math.max(1, Math.ceil((retryAt - Date.now()) / 1000))) } : {}) } });
 const unavailable = status => json({ accepted: false }, status);
 const maxRequestBytes = 24576;
 const deliverPath = "/v1/deliver";
@@ -71,7 +72,7 @@ export async function serveAttempt(request, env, storage, fetcher = fetch) {
   if (!parsed.item) return unavailable(parsed.status);
   try {
     const result = await deliverOnce(storage, parsed.item, item => prepare(env, item, fetcher));
-    return json(result.body, result.status);
+    return json(result.body, result.status, result.retryAt);
   } catch {
     return unavailable(503);
   }

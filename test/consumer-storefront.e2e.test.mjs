@@ -217,6 +217,10 @@ test('retail stock loads only when needed and cart edits preserve changes from a
       return route.fulfill(stockRequests === 1 ? { status: 503, json: {} } : { json: { products: products.map(item => ({ ...item, available: item.id !== 'christmas-blend' })) } });
     });
     const page = await context.newPage(), other = await context.newPage();
+    const accountRequests = [];
+    page.on('request', request => {
+      if (/\/assets\/account(?:-page)?\.js$/.test(new URL(request.url()).pathname)) accountRequests.push(request.url());
+    });
     await page.goto(server.base + '/about/');
     assert.equal(stockRequests, 0);
     await page.goto(server.base + '/coffee/');
@@ -226,6 +230,7 @@ test('retail stock loads only when needed and cart edits preserve changes from a
     await page.locator('.product', { has: page.getByRole('heading', { name: 'Christmas Blend', exact: true }) })
       .getByText('Unavailable', { exact: true }).waitFor();
     assert.equal(stockRequests, 2);
+    assert.deepEqual(accountRequests, [], 'public information and shopping pages do not load account management');
     await other.goto(server.base + '/about/');
 
     const line = (id, qty) => ({ id, size: '250g', grind: 'Whole bean', qty });

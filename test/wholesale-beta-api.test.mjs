@@ -150,7 +150,7 @@ test("Admin bag options apply customer assignment and return only fields used to
   assert.equal((await options("PREVIEW-" + "F".repeat(32))).status, 404);
   assert.equal((await options(orderId("E".repeat(32)))).status, 404);
   srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.deletedAt',1) WHERE kind='order' AND id='${orderId(2)}';
-    INSERT INTO wholesale_invoiced_elsewhere VALUES ('${orderId(3)}','${customerId(3)}','sandbox','fixture','fixture','EX01','2026-01-01',3700,3700,'fixture',1);`);
+    INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at) VALUES ('${orderId(3)}','${customerId(3)}','sandbox','fixture','fixture','EX01','2026-01-01',3700,3700,'fixture',1);`);
   assert.equal((await options(orderId(2))).status, 404);
   const invoiced = await options(orderId(3));
   assert.equal(invoiced.status, 409);

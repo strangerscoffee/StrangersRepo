@@ -32,6 +32,60 @@ async function buyer() {
     locations: [{ ...session.customer.locations[0], address: "1 Main Street", postcode: "NR1 1AA" }, site("Riverside", "2 River Street", "NR2 2AA"), site("Market", "3 Market Place", "NR3 3AA")] }, cookie)).body.customer;
   return { cookie, session, customer: saved };
 }
+
+test('a lost confirmation for the second site is recoverable from the basket without reloading or placing it twice', { timeout: 60000 }, async () => {
+  const { cookie, customer } = await buyer();
+  const context = await browser.newContext({ viewport: { width: 320, height: 740 }, reducedMotion: 'reduce' });
+  const releaseLookup = Promise.withResolvers();
+  let heldLookup;
+  try {
+    const [name, value] = cookie.split('=');
+    await context.addCookies([{ name, value, url: srv.base }]);
+    const page = await context.newPage();
+    let submissions = 0;
+    await page.route('**/api/wholesale/orders', async route => {
+      if (route.request().method() !== 'POST' || ++submissions !== 2) return route.continue();
+      const response = await route.fetch();
+      assert.equal(response.status(), 201);
+      await route.abort('connectionfailed');
+    });
+    await page.goto(srv.base + '/wholesale/');
+    await page.locator('.product-config').first().locator('[type="submit"]').click();
+    await openWholesaleBasket(page);
+    await page.locator('#review-order').click();
+    await page.locator('#more-site-choices').getByText('Riverside', { exact: true }).click();
+    await page.locator('#more-site-choices').getByText('Market', { exact: true }).click();
+    await page.getByRole('button', { name: 'Place 3 orders' }).click();
+    await page.locator('#complete-problem').getByText(/couldn.t confirm the order for Riverside/i).waitFor();
+    await page.locator('#preview-complete [data-close]').click();
+    await openWholesaleBasket(page);
+    const recover = page.locator('#review-order');
+    assert.equal(await recover.innerText(), 'Check submitted order');
+    assert.equal(await recover.isEnabled(), true);
+    const lookup = Promise.withResolvers();
+    let checks = 0;
+    await page.route('**/api/wholesale/orders/WS-*', route => {
+      checks++;
+      lookup.resolve();
+      heldLookup = releaseLookup.promise.then(() => route.continue());
+      return heldLookup;
+    });
+    await recover.press('Enter');
+    await lookup.promise;
+    assert.equal(await recover.isDisabled(), true, 'one recovery check runs at a time');
+    await page.keyboard.press('Enter');
+    releaseLookup.resolve();
+    await page.locator('#complete-location').getByText(/Riverside/).waitFor();
+    await page.getByRole('button', { name: /Place the same order for Market/ }).click();
+    await page.locator('#complete-location').getByText(/Market/).waitFor();
+
+    const orders = (await call('GET', '/api/wholesale/orders', undefined, cookie)).body.orders;
+    assert.deepEqual(orders.map(order => order.locationId).sort(), customer.locations.map(site => site.id).sort());
+    assert.equal(submissions, 3);
+    assert.equal(checks, 1);
+  } finally { releaseLookup.resolve(); await heldLookup; await context.close(); }
+});
+
 for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad", { width: 1180, height: 820 }]]) for (const color of ["light", "dark"]) {
   test(`order again follows the original site and sends to more sites (${device}, ${color})`, { timeout: 120000 }, async () => {
     const { cookie, session, customer } = await buyer();

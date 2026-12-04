@@ -194,7 +194,7 @@ The times are in `src/slackDiaryText.ts` (`SLACK_DIARY_TIMES`). To set up each c
 2. In the Worker: **Settings → Variables and Secrets → Add**, type **Secret**, the name from the table, the URL as its value. Deploy.
 3. Admin → Sites → the site's card → **Send a test morning message**.
 
-Delete a secret to stop that site's messages. If Slack refuses one, it's tried again on the next 5-minute runs (three times, within 45 minutes of its time), then Admin's Overview says so.
+Delete a secret to stop that site's messages. If Slack refuses a message, the Worker retries every five minutes for up to three attempts within its 45-minute window. If delivery is uncertain, Admin Overview asks you to check the site's Slack channel. Preparation errors leave the reminder eligible for the next run.
 
 ## Reviewed QuickBooks history for Customers and Insights
 

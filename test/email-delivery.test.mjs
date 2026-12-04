@@ -5,6 +5,7 @@ import {createServer} from 'node:http';
 import {createHmac,randomUUID} from 'node:crypto';
 import {startServer,SETUP_CODE} from './harness.mjs';
 let srv,provider,admin,staff,manager,received=[];
+let redirectNext=false,redirected=0;
 const secret='whsec_'+Buffer.alloc(24,7).toString('base64'),cookieOf=r=>(r.headers.getSetCookie().find(c=>/^sfbb_session=[\w-]/.test(c))||'').split(';')[0];
 async function call(method,path,body,cookie=admin,headers={}){const r=await fetch(srv.base+path,{method,redirect:'manual',headers:{'content-type':'application/json',...(cookie?{cookie}:{}),...headers},body:body===undefined?undefined:JSON.stringify(body)});const text=await r.text();let data;try{data=JSON.parse(text);}catch{}return{status:r.status,data,text,cookie:cookieOf(r)};}
 async function ok(...args){const r=await call(...args);assert.ok(r.status>=200&&r.status<300,`${args[0]} ${args[1]} ${r.status} ${r.text}`);return r;}
@@ -17,12 +18,24 @@ async function feedback(type,email,{id='msg_'+randomUUID().replaceAll('-',''),at
 const health=async()=>(await ok('GET','/api/admin/wholesale/order-emails/delivery')).data;
 const status=async id=>(await health()).messages.find(m=>m.id===srv.sql(`SELECT id FROM email_delivery_messages WHERE provider_id='${id}'`)[0]?.id)?.status;
 before(async()=>{
- provider=createServer((req,res)=>{let raw='';req.on('data',v=>raw+=v);req.on('end',()=>{const id=randomUUID();received.push({id,body:JSON.parse(raw)});res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({id}));});});await new Promise(r=>provider.listen(0,'127.0.0.1',r));
+ provider=createServer((req,res)=>{
+   let raw='';req.on('data',v=>raw+=v);req.on('end',()=>{
+     if(req.url==='/moved'){redirected++;res.writeHead(200).end();return;}
+     if(redirectNext){redirectNext=false;res.writeHead(307,{location:'/moved'}).end();return;}
+     const id=randomUUID();received.push({id,body:JSON.parse(raw)});res.writeHead(200,{'content-type':'application/json'}).end(JSON.stringify({id}));
+   });
+ });await new Promise(r=>provider.listen(0,'127.0.0.1',r));
  srv=await startServer({writeLimit:10000,vars:{RESEND_API_KEY:'re_synthetic',RESEND_API_URL:`http://127.0.0.1:${provider.address().port}/emails`,RESEND_WEBHOOK_SECRET:secret}});
  admin=(await ok('POST','/api/auth/setup',{name:'Delivery Admin',username:'delivery.owner',password:'delivery-owner-password',code:SETUP_CODE},null)).cookie;
  staff=await member('staff');manager=await member('manager');const settings=(await ok('GET','/api/admin/wholesale/order-emails')).data;await ok('PUT','/api/admin/wholesale/order-emails',{ifVersion:settings.version,enabled:true,to:['delivery@example.invalid']});
 });
 after(async()=>{await srv?.stop();await new Promise(r=>provider?.close(r));});
+test('transactional email keeps delivery at the configured provider endpoint',async()=>{
+  redirectNext=true;
+  assert.equal((await call('POST','/api/admin/wholesale/order-emails/test',{})).status,502);
+  assert.equal(redirectNext,false);
+  assert.equal(redirected,0);
+});
 test('accepted metadata contains no email body, password link or secret; all nonadmins are denied',async()=>{
  const email=await send(),h=await health();assert.ok(h.webhookConfigured);assert.equal(await status(email.id),'accepted');assert.ok(email.body.from.startsWith('Strangers Wholesale <'));assert.ok(email.body.html&&email.body.text);
  assert.doesNotMatch(JSON.stringify(h),/whsec_|re_synthetic|DOCTYPE|<html|Bearer/);

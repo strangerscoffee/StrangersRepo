@@ -1,7 +1,6 @@
 import { cartView, quantityMarkup, shelfProducts, giftProducts } from './storefront-views.js';
 import { products, cafes, availability } from './products.js';
 import { productPath } from './product-paths.js';
-import { getServerAccount, setupAccount } from './account.js';
 import { escapeHtml as html } from './html.js';
 import { availableTastingFlight, finderMarkup, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
 import { createStore, money, CART_KEY } from './store.js';
@@ -291,7 +290,7 @@ function orderRetryMessage(opener) {
   if (notice?.isConnected) notice.textContent = 'Availability checked. Select Buy again to add these coffees.';
 }
 
-function reorderAccountOrder(order, opener) {
+export function reorderAccountOrder(order, opener) {
   if (dialog.open) return;
   if (!availability.known) {
     void checkDrawerStock(opener, () => {
@@ -472,12 +471,10 @@ if (home) {
   void import('./home.js').then(({ populateHome }) => populateHome());
 }
 if (document.querySelector('#cafe-detail')) renderCafes();
-const accountPage = document.querySelector('#account-page');
-const refreshAccount = accountPage ? setupAccount(accountPage, reorderAccountOrder) : null;
 if (retailCheckout) {
   void import('./checkout-page.js').then(({ setupRetailCheckout }) => {
     refreshCheckoutCart = setupRetailCheckout(retailCheckout, {
-      cafes, store, cartChanged: bagCount, getServerAccount, availability,
+      cafes, store, cartChanged: bagCount, availability,
       onMethodChange(method) { cartMethod = method; },
       refreshCatalogue: () => checkStock(true),
     });
@@ -502,7 +499,6 @@ window.addEventListener('storage', event => {
 });
 window.addEventListener('pageshow', event => {
   if (event.persisted) {
-    refreshAccount?.();
     if (availability.known && (stockSurface || dialog.open)) void checkStock(true);
     else syncCart();
   }

@@ -23,7 +23,7 @@ function setup(t) {
     CREATE TABLE wholesale_preview(kind TEXT,id TEXT,data TEXT,PRIMARY KEY(kind,id));
     CREATE TABLE wholesale_invoices(seq INTEGER PRIMARY KEY,invoice_number TEXT UNIQUE,customer_id TEXT,data TEXT);
     CREATE INDEX wholesale_invoices_customer ON wholesale_invoices(customer_id,seq DESC);
-    CREATE TABLE wholesale_invoiced_elsewhere(order_id TEXT PRIMARY KEY,customer_id TEXT,environment TEXT,realm_id TEXT,remote_id TEXT);
+    CREATE TABLE wholesale_invoiced_elsewhere(order_id TEXT PRIMARY KEY,customer_id TEXT,environment TEXT,realm_id TEXT,remote_id TEXT,remote_customer_id TEXT NOT NULL DEFAULT '');
     CREATE INDEX wholesale_invoiced_elsewhere_remote ON wholesale_invoiced_elsewhere(environment,realm_id,remote_id);
     CREATE TABLE wholesale_accounts(id TEXT PRIMARY KEY,customer_id TEXT UNIQUE,approval_status TEXT);
     CREATE TABLE wholesale_invites(customer_id TEXT,email TEXT,used_at INTEGER);
@@ -123,7 +123,7 @@ test("already represented identities, unresolved exports and financial overlap c
   exported.run(3, "sandbox", connection.realm, "1003", "linked", 1);
   exported.run(4, "production", "previous-company", "1004", "linked", 1);
   exported.run(5, "production", connection.realm, "1008", "linked", 1);
-  const elsewhere = db.prepare("INSERT INTO wholesale_invoiced_elsewhere VALUES(?,?,'production',?,?)");
+  const elsewhere = db.prepare("INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id) VALUES(?,?,'production',?,?)");
   elsewhere.run("ORD-A", "reviewed", connection.realm, "1005");
   elsewhere.run("ORD-B", "reviewed", connection.realm, "1005");
   elsewhere.run("ORD-C", "reviewed", connection.realm, "1006");
@@ -173,7 +173,7 @@ test("approval keeps only the same exact reviewed owner and rechecks later billi
     db.prepare("UPDATE qb_history_runs SET state=?").run(state);
     assert.deepEqual(rows().map(row => row.disposition), ["matched", "conflict", "conflict"]);
   }
-  db.prepare("INSERT INTO wholesale_invoiced_elsewhere VALUES(?,'reviewed','production',?,?)").run("NOW-LINKED", connection.realm, "31");
+  db.prepare("INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id) VALUES(?,'reviewed','production',?,?)").run("NOW-LINKED", connection.realm, "31");
   assert.equal(rows()[0].disposition, "duplicate");
   db.exec("DELETE FROM wholesale_invoiced_elsewhere");
   map({ customerLinks: {} });
@@ -308,7 +308,7 @@ test('a conflicting manual invoice attribution holds other documents on the same
   const { local,remote,results }=smartDirectory(db);
   local('quays','The Quays');local('old-quays','Former Quays operator');
   remote(600,'The Quays');stage(601,600);stage(602,600);
-  db.prepare("INSERT INTO wholesale_invoiced_elsewhere VALUES('manual','old-quays','production',?,'601')").run(connection.realm);
+  db.prepare("INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id) VALUES('manual','old-quays','production',?,'601')").run(connection.realm);
   const found=results();
   assert.equal(found[602].disposition,'conflict');
   assert.equal(found[602].local_id,null);

@@ -1,4 +1,4 @@
-import { authChangeKey } from './account.js';
+import { authChangeKey, getServerAccount } from './account.js';
 import { clearOrderAttempt, downloadGuestReceipt, guestReceiptPath, loadRetailOrder, orderReferencePattern, orderTokenPattern, pendingOrderAttempt, placeRetailOrder, prepareOrderAttempt, trackingPath } from './beta-orders.js';
 import { detailsStage, emptyCheckoutMarkup, fulfilmentEstimate, fulfilmentMethod, priceAction, processingMarkup, progress, reviewStage, summary } from './checkout.js';
 import { escapeHtml as html } from './html.js';
@@ -41,7 +41,7 @@ function focusHeading(root, { pageTop = false } = {}) {
   else if (heading.getBoundingClientRect().top < 0) heading.scrollIntoView({ block: 'nearest' });
 }
 
-export function setupRetailCheckout(root, { cafes, store, cartChanged, getServerAccount, availability, refreshCatalogue, onMethodChange = () => {} }) {
+export function setupRetailCheckout(root, { cafes, store, cartChanged, availability, refreshCatalogue, onMethodChange = () => {} }) {
   root.addEventListener('error', event => {
     const image = event.target;
     if (image.matches('img') && image.getAttribute('src') !== '/consumer-preview/assets/mark.svg') image.src = '/consumer-preview/assets/mark.svg';

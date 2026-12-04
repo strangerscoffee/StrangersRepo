@@ -98,6 +98,25 @@ test('Disconnect during refresh removes credentials and prevents a late response
  const s=await status(),removed=await call('POST',root+'/disconnect',{ifVersion:s.connection.version});assert.equal(removed.status,200,removed.text);release();provider.state.refreshGate=null;assert.equal((await pending).status,409);
  const row=srv.sql("SELECT * FROM quickbooks_connections WHERE environment='sandbox'")[0];assert.equal(row.status,'disconnected');assert.equal(row.token_data,null);assert.equal(row.lease_owner,null);
 });
+test('an early access-token refusal renews the same company and repeats only the read',async()=>{
+ provider.state.expires=3600;await connect();await confirm();
+ const row=srv.sql("SELECT * FROM quickbooks_connections WHERE environment='sandbox'")[0];
+ const tokens=await unseal(row.token_data,vars.QUICKBOOKS_TOKEN_KEY,row.realm_id,row.generation);
+ const revoked=await fetch(provider.origin+'/revoke',{method:'POST',body:JSON.stringify({token:tokens.access})});
+ assert.equal(revoked.status,200);
+ const start=provider.state.calls.length,refreshes=provider.state.refreshes;
+ const response=await call('GET',root+'/references?kind=item');
+ assert.equal(response.status,200,response.text);
+ assert.equal(provider.state.refreshes,refreshes+1);
+ assert.equal((await status()).connection.status,'connected');
+ const saved=srv.sql("SELECT generation,version,token_version FROM quickbooks_connections WHERE environment='sandbox'")[0];
+ assert.equal(saved.generation,row.generation);
+ assert.equal(saved.version,row.version);
+ assert.equal(saved.token_version,row.token_version+1);
+ const calls=provider.state.calls.slice(start);
+ assert.equal(calls.filter(c=>c.path.endsWith('/query')).length,2);
+ assert.ok(calls.every(c=>c.method==='GET'||c.path==='/token'));
+});
 test('Expired QuickBooks refresh credentials require reconnection without ending the admin session',async()=>{
  provider.state.expires=3600;await connect();await confirm();
  const row=srv.sql("SELECT * FROM quickbooks_connections WHERE environment='sandbox'")[0],tokens=await unseal(row.token_data,vars.QUICKBOOKS_TOKEN_KEY,row.realm_id,row.generation);

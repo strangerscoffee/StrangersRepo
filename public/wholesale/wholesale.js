@@ -579,8 +579,20 @@ $("#location-choice-form").addEventListener("submit", event => {
   $("#review-location").focus({ preventScroll: true });
 });
 
-$("#review-order").addEventListener("click", async () => {
-  if (pendingAttempt) { await resumeAttempt(); return; }
+$("#review-order").addEventListener("click", async event => {
+  if (pendingAttempt) {
+    const button = event.currentTarget;
+    if (saving || button.disabled) return;
+    saving = true;
+    button.disabled = true; button.textContent = 'Checking order…'; button.setAttribute('aria-busy', 'true');
+    try { await resumeAttempt(); }
+    finally {
+      saving = false;
+      button.removeAttribute('aria-busy');
+      if (ready && pendingAttempt) { button.disabled = false; button.textContent = 'Check submitted order'; }
+    }
+    return;
+  }
   reviewNeedsRefresh = false;
   lockReview(false);
   if (!canOrder() || !basket.length || totals(basket).grams < minimumGrams() || $("#order-items input[aria-invalid='true']") || basket.some((line) => (!isAvailable(productFor(line.productId)) || !lineOrderable(line)))) return;
@@ -720,7 +732,14 @@ async function placeForSites(source, sites, done) {
       done.push({ order: result.order, site: location.name });
     } catch (error) {
       if (error.status >= 400 && error.status < 500 && error.status !== 401) { saveAttempt(null); problem = `The order for ${location.name} wasn't placed: ${error.message}${left.length ? " The other sites weren't ordered either." : ""}`; }
-      else problem = `We couldn't confirm the order for ${location.name}. Use “Check submitted order” in your basket to check it${left.length ? `; the orders for ${left.map(id => locationsFor().find(item => item.id === id)?.name).filter(Boolean).join(", ")} can be placed after that` : ""}.`;
+      else {
+        // The previous site's receipt cleared the basket. Show this site's saved attempt just as a reload would.
+        if (pendingAttempt) {
+          basket = sanitiseBasket(pendingAttempt.payload.lines);
+          renderBasket();
+        }
+        problem = `We couldn't confirm the order for ${location.name}. Use “Check submitted order” in your basket to check it${left.length ? `; the orders for ${left.map(id => locationsFor().find(item => item.id === id)?.name).filter(Boolean).join(", ")} can be placed after that` : ""}.`;
+      }
       break;
     }
   }
@@ -756,12 +775,16 @@ async function confirmIdentity() {
   return true;
 }
 async function resumeAttempt() {
-  if (saving || !pendingAttempt) return;
+  const attempt = pendingAttempt;
   try { if (!await confirmIdentity()) return; } catch (error) { toast(error.message); return; }
-  const id = (session.preview ? "PREVIEW-" : "WS-") + pendingAttempt.payload.requestId.replaceAll("-", "").toUpperCase();
-  try { const attempt = pendingAttempt, result = await api("/api/wholesale/orders/" + id); showReceipt(result); offerRemaining(attempt); return; }
-  catch (error) { if (error.status === 401) return; }
-  const attempt = pendingAttempt, form = $("#review-form");
+  if (pendingAttempt !== attempt) return;
+  const id = (session.preview ? "PREVIEW-" : "WS-") + attempt.payload.requestId.replaceAll("-", "").toUpperCase();
+  try {
+    const result = await api("/api/wholesale/orders/" + id);
+    if (pendingAttempt !== attempt) return;
+    showReceipt(result); offerRemaining(attempt); return;
+  } catch (error) { if (error.status === 401 || pendingAttempt !== attempt) return; }
+  const form = $("#review-form");
   $("#review-items").innerHTML = attempt.summary.map(line => `<div class="review-line"><div><h3>${escape(line.title)}</h3><p>${escape(line.description)}</p></div>${pricesShown() ? `<strong>${money(line.pence)}</strong>` : ""}</div>`).join("");
   $("#review-total").textContent = money(attempt.payload.lines.reduce((sum,line) => sum + line.price * line.quantity, 0));
   form.elements.delivery.value = attempt.payload.delivery === "Roastery collection" ? "collection" : "dispatch";
@@ -1124,24 +1147,31 @@ function historyCard(order, expanded) {
 let historyCursor = null;
 let historyTotal = 0;
 let historyLoading = false;
-async function loadOrders(append = false) {
-  if (historyLoading) return;
+async function loadOrders({ append = false, refresh = false } = {}) {
+  if (historyLoading || !ready) return;
   historyLoading = true;
+  const identity = session.me.id;
+  const keepLoaded = refresh && history.length > 0;
   const expanded = new Set([...document.querySelectorAll('[data-history-order]:has(details[open])')].map(node => node.dataset.historyOrder));
-  if (!append) { history = []; historyCursor = null; historyTotal = 0; $("#order-history").replaceChildren(SC.skeleton({ label: "Loading your orders…" })); $("#history-more").hidden = true; }
-  $("#history-count").textContent = append ? "Loading earlier orders…" : "Loading orders…";
+  if (!append && !keepLoaded) { history = []; historyCursor = null; historyTotal = 0; $("#order-history").replaceChildren(SC.skeleton({ label: "Loading your orders…" })); $("#history-more").hidden = true; }
+  $("#history-count").textContent = append ? "Loading earlier orders…" : keepLoaded ? "Refreshing orders…" : "Loading orders…";
   $("#order-history").setAttribute("aria-busy", "true");
   refreshBusy("#refresh-orders", true); $("#history-more").disabled = true;
   try {
     if (!await confirmIdentity()) return;
     const result = await api("/api/wholesale/orders" + (append && historyCursor ? "?cursor=" + encodeURIComponent(historyCursor) : ""));
+    if (session?.me.id !== identity) return;
     history = append ? [...new Map([...history, ...result.orders].map(order => [order.id, order])).values()] : result.orders;
     historyTotal = Number.isSafeInteger(result.count) ? result.count : history.length;
     historyCursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : null;
     $("#order-history").innerHTML = history.length ? history.map(order => historyCard(order, expanded)).join("") : '<div class="history-empty"><h3>No orders yet</h3><p>Your orders will appear here once you place one. You can then track progress or order again.</p></div>';
     $("#history-count").textContent = historyTotal ? `Showing ${history.length} of ${historyTotal} ${historyTotal === 1 ? "order" : "orders"}` : "";
     $("#history-more").hidden = !historyCursor;
-  } catch (error) { if (!append) $("#order-history").textContent = error.message; $("#history-count").textContent = append ? "Couldn’t load earlier orders. Try again." : ""; }
+  } catch (error) {
+    if (session?.me.id !== identity) return;
+    if (!append && !keepLoaded) $("#order-history").textContent = error.message;
+    $("#history-count").textContent = append ? "Couldn’t load earlier orders. Try again." : keepLoaded ? "Refresh unavailable. Showing the last loaded orders." : "";
+  }
   finally { historyLoading = false; $("#order-history").setAttribute("aria-busy", "false"); refreshBusy("#refresh-orders", false); $("#history-more").disabled = false; }
 }
 // Admin can switch invoices off for customers: then My orders has no Invoices tab, balance note or invoice loading.
@@ -1174,8 +1204,8 @@ document.querySelectorAll("#my-orders,[data-order-history]").forEach(button => b
 $("#history-orders").addEventListener("click", () => showHistorySection("orders"));
 $("#history-invoices").addEventListener("click", () => showHistorySection("invoices"));
 $("#history-invoice-note").addEventListener("click", () => { showHistorySection("invoices"); $("#history-invoices").focus({ preventScroll: true }); });
-$("#refresh-orders").addEventListener("click", () => loadOrders());
-$("#history-more").addEventListener("click", () => { if (historyCursor) loadOrders(true); });
+$("#refresh-orders").addEventListener("click", () => loadOrders({ refresh: true }));
+$("#history-more").addEventListener("click", () => { if (historyCursor) loadOrders({ append: true }); });
 function buildReorderPlan(order) {
   let next = sanitiseBasket(basket);
   const additions = [], skipped = [];
@@ -1208,14 +1238,26 @@ async function reviewReorder(order, button) {
   if (pendingAttempt) { toast("Check your submitted order before building another basket."); return; }
   reordering = true; button.disabled = true;
   try {
-    const fresh = await api("/api/wholesale/catalogue");
-    if (fresh.me.id !== session.me.id) { location.reload(); return; }
+    const [fresh, original] = await Promise.all([
+      api("/api/wholesale/catalogue"),
+      Array.isArray(order.lines) ? order : api('/api/wholesale/orders/' + encodeURIComponent(order.id)).then(result => result.order),
+    ]);
     if (!ready || pendingAttempt) return;
+    if (fresh.me.id !== session.me.id) { location.reload(); return; }
+    if (!Array.isArray(original?.lines) || original.id !== order.id) throw new Error('Couldn’t load this order. Try again.');
+    if (!Array.isArray(order.lines) && original.status === 'Cancelled') {
+      setRepeatOrder(null); void loadRepeatOrder();
+      toast('This order was cancelled. Choose another order from My orders.');
+      return;
+    }
     applyCatalogue(fresh, false);
-    renderReorderPlan(buildReorderPlan(order));
+    renderReorderPlan(buildReorderPlan(original));
     if ($("#orders-dialog").open) $("#orders-dialog").close();
     $("#reorder-dialog").showModal();
-  } catch (error) { toast(error.message); }
+  } catch (error) {
+    if (error.status === 404 && !Array.isArray(order.lines)) { setRepeatOrder(null); void loadRepeatOrder(); }
+    toast(error.message);
+  }
   finally { reordering = false; if (button.isConnected) button.disabled = !!pendingAttempt; }
 }
 $("#order-history").addEventListener('click', event => {
@@ -1340,10 +1382,9 @@ function setRepeatOrder(order) {
 async function loadRepeatOrder() {
   const identity = session?.me.id;
   try {
-    const result = await api('/api/wholesale/orders');
+    const { order } = await api('/api/wholesale/orders/repeat');
     if (!ready || !identity || session?.me.id !== identity) return;
-    const latest = result.orders.filter(order => order.status !== 'Cancelled').sort((a, b) => b.createdAt - a.createdAt)[0];
-    if (!repeatOrder || (latest && latest.createdAt >= repeatOrder.createdAt)) setRepeatOrder(latest);
+    if (!repeatOrder || (order && order.createdAt >= repeatOrder.createdAt)) setRepeatOrder(order);
   } catch { /* A shortcut failure never blocks the catalogue or checkout. */ }
 }
 $('#repeat-last-order').addEventListener('click', event => reviewReorder(repeatOrder, event.currentTarget));

@@ -33,7 +33,7 @@ function fakeGraph(options={}) {
   const fetch = async (input,init)=>{
     const url=new URL(input);
     assert.equal(url.origin,"https://graph.facebook.com");
-    assert.equal(init.redirect,"error");
+    assert.equal(init.redirect,"manual");
     const path=url.pathname.replace("/v27.0/","");
     calls.push(path);
     if(path==="oauth/access_token"){
