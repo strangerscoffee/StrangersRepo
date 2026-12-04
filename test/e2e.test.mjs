@@ -559,7 +559,31 @@ test("staff journey on the real page", async t => {
   await page.keyboard.type("18.5");
   assert.equal(await page.inputValue("#dv_frozen"), "-18.5", "− first, then the number");
   await page.fill("#dv_frozen", "");
-  await page.locator("#dvPack button", { hasText: "No" }).click();
+  const packaging = page.locator("#dvPack"), packagingNo = packaging.getByRole("button", { name: "No", exact: true });
+  for (const viewport of [{width:320,height:740},{width:393,height:852},{width:1440,height:900}]) {
+    await page.setViewportSize(viewport);
+    const [row, label, group, yes, no] = await Promise.all([
+      packaging.locator("xpath=.."), packaging.locator("xpath=../span"), packaging, packaging.getByRole("button", { name:"Yes", exact:true }), packagingNo,
+    ].map(locator => locator.boundingBox()));
+    assert.ok([row, label, group, yes, no].every(Boolean));
+    assert.ok(yes.height >= 44 && no.height >= 44, "answer controls are full-size at " + viewport.width + " px");
+    if (viewport.width <= 520) {
+      assert.ok(label.y + label.height <= group.y && Math.abs(group.width - row.width) <= 1 && Math.abs(yes.width - no.width) <= 1, "phone answers sit below the label and fill the row");
+    } else {
+      assert.ok(Math.abs(label.y + label.height / 2 - group.y - group.height / 2) <= 1, "desktop answers line up with the question");
+    }
+    if (process.env.SHOT_DIR && viewport.width !== 320) {
+      await packaging.evaluate(element => element.scrollIntoView({block:"center"}));
+      await page.screenshot({path:`${process.env.SHOT_DIR}/staff-deliveries-${viewport.width}.png`,animations:"disabled"});
+    }
+  }
+  await page.setViewportSize({width:393,height:852});
+  await packagingNo.focus();
+  await page.keyboard.press("Space");
+  assert.equal(await packagingNo.getAttribute("aria-pressed"), "true");
+  assert.ok(await packagingNo.evaluate(el => el === document.activeElement));
+  await page.keyboard.press("Tab");
+  assert.ok(await page.locator("#dvOrder").getByRole("button", { name:"Yes", exact:true }).evaluate(el => el === document.activeElement));
   await page.locator("#dvOrder button", { hasText: "Yes" }).click();
   await page.locator("#dvResult", { hasText: "chilled food too warm" }).waitFor();
   await page.click("#dvAccept");

@@ -197,6 +197,18 @@
     outline-offset: -2px;
   }
 
+  #dvFormPanel .qa {
+    padding-block-end: 8px;
+  }
+
+  #dvFormPanel .qa .seg > button {
+    min-height: 44px;
+  }
+
+  #dvFormPanel .qa .seg > button:focus-visible {
+    outline-offset: -2px;
+  }
+
   #closeDay .closeday {
     padding: 0 14px;
   }
@@ -432,6 +444,23 @@
   }
 
   @media (max-width: 520px) {
+    #dvFormPanel .qa {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 6px;
+    }
+
+    #dvFormPanel .qa .seg {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      min-width: 0;
+    }
+
+    #dvFormPanel .qa .seg > button {
+      min-width: 0;
+      padding-inline: 8px;
+    }
+
     #handForm {
       grid-template-columns: minmax(0, 1fr);
     }
