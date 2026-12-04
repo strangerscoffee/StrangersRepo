@@ -14,8 +14,8 @@ const { outputFiles } = await build({
     export default { async fetch(req, env) {
       await ensureSchema(env);
       if (new URL(req.url).pathname === "/matched-observation") {
-        const { invoice, startedAt } = await req.json();
-        await observeMatched(env, await connection(env, "production"), invoice.Id, invoice, startedAt);
+        const { remoteId, invoice, startedAt } = await req.json();
+        await observeMatched(env, await connection(env, "production"), remoteId, invoice, startedAt);
         return new Response(null, { status: 204 });
       }
       const order = await req.json();
@@ -206,10 +206,10 @@ test("staff label finance policy uses the saved order, current account and autho
   await terms("net-30");
   let revision = 0;
   const refreshMatch = async (fields, startedAt = Date.now()) => {
-    const invoice = { Id: "9001", SyncToken: String(++revision), DocNumber: "EXT-9001", TxnDate: "2026-07-01",
+    const invoice = fields===null ? null : { Id: "9001", SyncToken: String(++revision), DocNumber: "EXT-9001", TxnDate: "2026-07-01",
       CustomerRef: { value: "301" }, TotalAmt: 98.76, ...fields };
     const response = await worker.dispatchFetch("http://example.test/matched-observation", {
-      method: "POST", body: JSON.stringify({ invoice, startedAt }),
+      method: "POST", body: JSON.stringify({ remoteId:"9001", invoice, startedAt }),
     });
     assert.equal(response.status, 204, await response.text());
   };
@@ -289,4 +289,38 @@ test("staff label finance policy uses the saved order, current account and autho
   await outcome("royal_mail_payment_review");
   await refreshMatch({Balance:0,SyncToken:next});
   await outcome(null);
+
+  const missingAt=Date.now(),changed="900000000000000000008",recovered="900000000000000000009";
+  await refreshMatch(null,missingAt); // The owning Worker itself gets a later 404 without an invoice revision.
+  for (const started of [missingAt-1,missingAt]) {
+    await refreshMatch({Balance:0,SyncToken:"900000000000000000007"},started);
+    await outcome("royal_mail_payment_review");
+  }
+  await refreshMatch({Balance:0,CustomerRef:{value:"302"},SyncToken:changed},missingAt-4);
+  assert.equal((await cache()).sync_token,changed);
+  await refreshMatch({Balance:0,SyncToken:recovered},missingAt-2);
+  await outcome("royal_mail_payment_review");
+  await refreshMatch({Balance:0,SyncToken:recovered},missingAt+1);
+  await outcome(null);
+
+  // Each row begins from a fresh independent match. Exercise all orderings against the real owning Worker.
+  const floor=Date.now()-1000;
+  const holds=[
+    {name:"old Worker, no revision",base:"20",token:"20",set:()=>legacyWrite("","paid",0,floor)},
+    {name:"old Worker, higher revision",base:"20",token:"21",set:()=>legacyWrite("21","paid",0,floor)},
+    {name:"current Worker, not found",base:"20",token:"20",set:()=>refreshMatch(null,floor)},
+    {name:"current Worker, owner changed",base:"20",token:"21",set:()=>refreshMatch({Balance:0,CustomerRef:{value:"302"},SyncToken:"21"},floor)},
+    {name:"current Worker, incomplete financial record",base:"20",token:"20",set:()=>refreshMatch({SyncToken:undefined},floor)},
+    {name:"no prior version",base:undefined,token:"",set:()=>refreshMatch(null,floor)},
+  ];
+  for (const hold of holds) for (const offset of [-1,0,1]) for (const candidate of [undefined,"19",hold.token||"20","22"]) {
+    await run("DELETE FROM quickbooks_matched_observations WHERE environment='production' AND realm_id='realm-1' AND remote_id='9001'");
+    await refreshMatch({Balance:0,SyncToken:hold.base},floor-5);
+    await hold.set();
+    await refreshMatch({Balance:0,SyncToken:candidate},floor+offset);
+    const eligible=offset>0 && (!hold.token || (candidate!==undefined && Number(candidate)>=Number(hold.token)));
+    const result=await cache(), description=`${hold.name}, offset ${offset}, revision ${candidate??"missing"}`;
+    assert.equal(result.status,eligible?"paid":"review",description);
+    assert.equal(result.outstanding_pence,eligible?0:null,description);
+  }
 });

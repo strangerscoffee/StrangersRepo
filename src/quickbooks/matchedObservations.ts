@@ -57,6 +57,8 @@ export async function observeMatched(env:Env,company:Connection,remoteId:string,
           OR (local_id=x.customer_id AND remote_id<>?6))`)
       .bind(...scope,ref,startedAt,complete?.DocNumber??'',typeof complete?.TxnDate==='string'?complete.TxnDate:'',decimalPence(complete?.TotalAmt)));
   }
+  // A hold keeps both the highest known provider revision and the latest inconclusive read start.
+  // A positive result must satisfy both and must have started strictly after the hold.
   statements.push(env.DB.prepare(`WITH owners AS (
       SELECT count(*) AS matches,max(created_at) AS newest,count(DISTINCT customer_id) AS businesses,
         count(DISTINCT NULLIF(remote_customer_id,'')) AS pins,min(remote_customer_id) AS pin
@@ -71,10 +73,14 @@ export async function observeMatched(env:Env,company:Connection,remoteId:string,
         CASE WHEN issue='' THEN ?9 END,CASE WHEN issue='' THEN ?10 END,?11,?7,?12,issue,?6 FROM checked WHERE 1
       ON CONFLICT(environment,realm_id,remote_id) DO UPDATE SET status=excluded.status,outstanding_pence=excluded.outstanding_pence,
         due_date=excluded.due_date,sync_token=COALESCE(NULLIF(excluded.sync_token,''),quickbooks_matched_observations.sync_token),
-        read_started_at=excluded.read_started_at,observed_at=excluded.observed_at,ownership_issue=excluded.ownership_issue,
+        read_started_at=CASE WHEN quickbooks_matched_observations.status='review' AND excluded.status='review'
+          THEN MAX(quickbooks_matched_observations.read_started_at,excluded.read_started_at) ELSE excluded.read_started_at END,
+        observed_at=CASE WHEN quickbooks_matched_observations.status='review' AND quickbooks_matched_observations.observed_at=0
+          AND excluded.status='review' AND excluded.read_started_at<=quickbooks_matched_observations.read_started_at
+          THEN 0 ELSE excluded.observed_at END,ownership_issue=excluded.ownership_issue,
         observed_customer_id=excluded.observed_customer_id
-      WHERE (quickbooks_matched_observations.observed_at<>0 OR quickbooks_matched_observations.ownership_issue=''
-             OR excluded.read_started_at>=quickbooks_matched_observations.read_started_at)
+      WHERE (quickbooks_matched_observations.status<>'review' OR excluded.status='review'
+             OR excluded.read_started_at>quickbooks_matched_observations.read_started_at)
         AND ((excluded.sync_token<>'' AND quickbooks_matched_observations.sync_token<>'' AND ${newRevision}>${oldRevision})
          OR ((quickbooks_matched_observations.sync_token='' OR (excluded.sync_token='' AND excluded.status='review')
                OR (excluded.sync_token<>'' AND ${newRevision}=${oldRevision}))
