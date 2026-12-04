@@ -487,7 +487,28 @@ function setFab(btn,show,label,onclick){
   btn.hidden=!show;if(!show)return;
   btn.replaceChildren(el("span",{class:"avatar",text:initials(S.myName)}),el("span",{text:label}));btn.onclick=onclick;
 }
-function updFab(){document.body.classList.toggle("hasfab",[...document.querySelectorAll(".fab")].some(b=>!b.hidden&&!b.closest("[hidden]")))}
+function updFab(){document.body.classList.toggle("hasfab",[...document.querySelectorAll(".fab")].some(b=>!b.hidden&&!b.closest("[hidden]")));placeToast()}
+/* A toast never covers a sign-off button (the owner's report, 4 Dec 2026: "All end-of-week checks done" sat over
+   "Sign off week" until it went). The button sits where the page puts it, which can be higher than the CSS expects,
+   so the toast is lifted to just above wherever the visible button is, whenever either appears or the page scrolls. */
+function placeToast(){
+  const t=document.getElementById("toast");if(!t)return;
+  t.style.bottom="";
+  if(t.hidden)return;
+  const fab=[...document.querySelectorAll(".fab")].find(b=>!b.hidden&&!b.closest("[hidden]"));
+  if(!fab)return;
+  const top=fab.getBoundingClientRect().top,tr=t.getBoundingClientRect();
+  if(top<=0||tr.top>=fab.getBoundingClientRect().bottom||tr.bottom<=top-8)return;
+  t.style.bottom=Math.round(innerHeight-top+12)+"px";
+}
+{
+  const t=document.getElementById("toast");
+  if(t){
+    new MutationObserver(placeToast).observe(t,{attributes:true,attributeFilter:["hidden"],childList:true});
+    addEventListener("scroll",()=>{if(!t.hidden)placeToast()},{passive:true});
+    addEventListener("resize",()=>{if(!t.hidden)placeToast()});
+  }
+}
 
 const ICON={
   sick:'<path d="M14 14.76V5a2 2 0 0 0-4 0v9.76a4 4 0 1 0 4 0z"/><path d="M12 9v7"/>',
