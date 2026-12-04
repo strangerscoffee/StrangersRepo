@@ -149,7 +149,7 @@ async function saveTrainingCopy(draft,site,record){
       if(current?.exists&&current.data&&Object.keys(record).every(k=>JSON.stringify(record[k])===JSON.stringify(current.data[k]))){
         target.version=current.ver;return true;
       }
-      draft.targets.delete(site);draft.conflicts.add(site);
+      draft.conflicts.add(site);return false;
     }
     throw error;
   }
@@ -200,21 +200,26 @@ function staffForm(){
     }
     const v=draft.record;
     const editId=S.editStaff,here=S.site;
-    draft.saving=true;draft.editedWhileSaving=false;draft.conflicts.clear();$("#tSave").disabled=true;$("#tMsg").textContent="Saving…";
+    draft.saving=true;draft.editedWhileSaving=false;$("#tSave").disabled=true;$("#tMsg").textContent="Saving…";
     for(const site of sites){
       if(trainingDraft!==draft)return;
-      if(draft.saved.has(site))continue;
-      const ok=await save(()=>site===here&&editId?saveEdited("staff",D("staff",editId,site),v):saveTrainingCopy(draft,site,v));
+      if(draft.saved.has(site)||draft.conflicts.has(site))continue;
+      const ok=await save(async()=>{
+        if(site!==here||!editId)return saveTrainingCopy(draft,site,v);
+        try{return await saveEdited("staff",D("staff",editId,here),v)}
+        catch(error){if(error?.code!=="conflict")throw error;draft.conflicts.add(site);return false}
+      });
       if(ok)draft.saved.add(site);
     }
     if(trainingDraft!==draft)return;
     draft.saving=false;$("#tSave").disabled=ro();
     const missing=sites.filter(site=>!draft.saved.has(site)).map(site=>siteOf(site).name);
     const done=sites.filter(site=>draft.saved.has(site)).map(site=>siteOf(site).name);
+    const conflicts=sites.filter(site=>draft.conflicts.has(site)).map(site=>siteOf(site).name);
     if(!missing.length&&draft.editedWhileSaving)$("#tMsg").textContent=`Saved to ${done.join(", ")}. Save again to include your latest edits.`;
     else if(!missing.length){editStaff(null);toast(`Saved ${name} to ${done.join(", ")}`)}
     else $("#tMsg").textContent=(done.length?`Saved to ${done.join(", ")}. `:"")+`Couldn't confirm the save at ${missing.join(", ")}. `+
-      (draft.conflicts.size?`The record changed at ${[...draft.conflicts].map(site=>siteOf(site).name).join(", ")}. Review it before retrying.`:"Your changes are here. Choose Save training record to retry.");
+      (conflicts.length?`The record changed at ${conflicts.join(", ")}. Open the training record there to review and edit it.`:"Your changes are here. Choose Save training record to retry.");
   });
   $("#tCancel").addEventListener("click",()=>editStaff(null));
   $("#tMineGo").addEventListener("click",()=>{editStaff(myStaff());setForm("staff",true)});

@@ -35,7 +35,9 @@ async function fixture(t) {
   return { server, post, seed, openPage };
 }
 
-test('training keeps an unconfirmed site copy for retry after its save response is lost', {timeout:60000}, async t => {
+for (const changed of [false, true]) test(changed
+  ? 'repeated training retries preserve a concurrent change at the unconfirmed site'
+  : 'training keeps an unconfirmed site copy for retry after its save response is lost', {timeout:60000}, async t => {
   const {server, post, openPage} = await fixture(t);
   const page = await openPage();
   const writes = {roastery: [], cafe: []};
@@ -60,8 +62,16 @@ test('training keeps an unconfirmed site copy for retry after its save response 
   await page.locator('#tMsg', {hasText:"Saved to Roastery. Couldn't confirm the save at Cafe."}).waitFor();
   assert.equal(await page.inputValue('#tName'), 'Training review');
   assert.ok(await page.locator('#ts_cafe').isChecked());
+  if (changed) await post('/api/db/update', {path:writes.cafe[0].path, patch:{notes:'Cafe supervisor correction'}});
   await page.click('#tSave');
-  await page.locator('#toast', {hasText:'Saved Training review to Roastery, Cafe'}).waitFor();
+  if (changed) {
+    const conflict = page.locator('#tMsg', {hasText:'The record changed at Cafe.'});
+    await conflict.waitFor();
+    await page.click('#tSave');
+    assert.ok(await conflict.isVisible(), 'an ordinary retry still requires review at the affected site');
+  } else {
+    await page.locator('#toast', {hasText:'Saved Training review to Roastery, Cafe'}).waitFor();
+  }
   assert.equal(writes.roastery.length, 1, 'retry leaves the confirmed site alone');
   assert.equal(writes.cafe.length, 2);
   assert.deepEqual(writes.cafe[1], writes.cafe[0], 'retry uses the same target, contents and creation guard');
@@ -69,7 +79,7 @@ test('training keeps an unconfirmed site copy for retry after its save response 
   const first = await list('staff'), second = await list('sites/cafe/staff');
   assert.equal(first.length, 1);
   assert.equal(second.length, 1);
-  assert.deepEqual(second[0].data, first[0].data, 'both sites received the same unlinked private training record');
+  assert.deepEqual(second[0].data, changed?{...first[0].data,notes:'Cafe supervisor correction'}:first[0].data);
   assert.equal(second[0].data.ownerUserId, null);
   assert.equal((await list('sites/asg/staff')).length, 0);
 });
