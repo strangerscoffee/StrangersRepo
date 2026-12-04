@@ -64,7 +64,43 @@ export async function startEditorFixture({ retailWorker, assetsDirectory = ROOT 
     });
     const cookie = setup.headers.getSetCookie().find(value => /^sfbb_session=[\w-]/.test(value))?.split(";")[0];
     if (!setup.ok || !cookie) throw new Error("Could not create local reviewer: " + setup.status);
-    return { runtime, request, cookie, stop: () => runtime.dispose() };
+    const contexts = new Set();
+    const pending = new Set();
+    let stopping = false, stopped;
+    async function routeBrowser(context, handler) {
+      if (stopping) throw new Error("The local browser fixture is closing.");
+      contexts.add(context);
+      let closed = false;
+      context.once("close", () => { closed = true; contexts.delete(context); });
+      await context.route("**/*", async route => {
+        if (stopping || closed) {
+          await route.abort("aborted").catch(() => {});
+          return;
+        }
+        const task = handler(route);
+        pending.add(task);
+        try { await task; }
+        catch (error) {
+          // Playwright can close a context before its last intercepted request
+          // settles. A Worker error in an active browser must still fail the test.
+          if (!closed) throw error;
+        } finally { pending.delete(task); }
+      });
+    }
+    function stop() {
+      if (stopped) return stopped;
+      stopping = true;
+      stopped = (async () => {
+        try {
+          // Keep the local-only route installed throughout shutdown. Reading the
+          // response body and delivering it also require a live Miniflare instance.
+          await Promise.allSettled([...pending]);
+          await Promise.all([...contexts].map(context => context.close()));
+        } finally { await runtime.dispose(); }
+      })();
+      return stopped;
+    }
+    return { runtime, request, cookie, routeBrowser, stop };
   } catch (error) {
     await runtime.dispose();
     throw error;
@@ -78,7 +114,7 @@ export async function openLocalBrowser(fixture, browser, viewport, signedIn = fa
     await context.addCookies([{name, value, url: admin, httpOnly: true, secure: true, sameSite: "Lax"}]);
   }
   await context.routeWebSocket("**/*", route => route.close());
-  await context.route("**/*", async route => {
+  await fixture.routeBrowser(context, async route => {
     const req = route.request();
     const url = new URL(req.url());
     if (url.origin !== retail && !(signedIn && url.origin === admin)) return route.abort("blockedbyclient");
