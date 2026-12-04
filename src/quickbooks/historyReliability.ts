@@ -1,4 +1,4 @@
-import { type Env, invalid } from '../http';
+import { ApiError, type Env, invalid } from '../http';
 import { ukDay } from '../insightsMath';
 import { changedHistory } from './historyState';
 import { historyAliasCount, discoverInvoiceAliases } from './historyAliases';
@@ -68,7 +68,11 @@ export async function runHistoryReliability(env: Env) {
   ] as const;
   for (const [name, work] of tasks) {
     try { await work(); }
-    catch { failures.push(name); }
+    catch (error) {
+      // Keep scheduler diagnostics actionable without logging financial data or a provider response.
+      const code = error instanceof ApiError ? error.code : String(error).includes('D1_ERROR') ? 'database' : 'unexpected';
+      failures.push(name + ' (' + code + ')');
+    }
   }
   if (failures.length) throw new Error('QuickBooks history checks could not finish: ' + failures.join(', '));
 }

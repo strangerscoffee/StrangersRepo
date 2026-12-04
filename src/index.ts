@@ -250,7 +250,7 @@ function sideEffectingRead(path: string): boolean {
   if (!path.startsWith(QB_ROOT + "/")) return false;
   // The callback consumes OAuth state. The provider reads can rotate the refresh token.
   const action = path.slice(QB_ROOT.length);
-  return action === "/callback" || action === "/references" ||
+  return action === "/callback" || action === "/references" || action === "/history/alias-customer" ||
     /^\/(?:invoices\/\d+\/preview|exports\/\d+\/billing-review)$/.test(action);
 }
 
