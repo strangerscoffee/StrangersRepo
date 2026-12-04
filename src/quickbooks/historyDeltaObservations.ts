@@ -6,6 +6,7 @@ import { HISTORY_TYPES, historyHomeCurrency, normalizeHistoryDocument, type Hist
 import { historyIdentity } from './historyDirectory';
 import { paymentInvoiceIds } from './paymentLinks';
 import {isVoided} from './preview';
+import { recordReportPostingDate } from './historyReportRefresh';
 import { latestHistoryReportMonth } from './historyReportPeriod';
 import {historyMergeIntake} from './historyDeltaMergeIntake';
 import {rememberHistoryReadBackoff} from './historyReadBackoff';
@@ -196,7 +197,7 @@ export async function applyHistoryChange(req:Request,env:Env,change:HistoryFeedC
     if(change.entity==='Customer'&&change.operation==='merge'&&change.source==='webhook'&&numeric(change.mergedId)&&change.mergedId!==change.id)
       oldRow=await currentObject(reader.read,'Customer',change.mergedId);
   }catch(error){
-    if(error instanceof ProviderError&&error.providerStatus===404)return signedMerge?'retry-after-capture':'full-capture';
+    if(error instanceof ProviderError&&error.providerStatus===404)return signedMerge||change.entity==='Payment'?'retry-after-capture':'full-capture';
     throw error;
   }
   const item=change.entity==='Payment'?null:await observeSource(reader.read,run,change.entity,change.id,row,started);
@@ -210,8 +211,15 @@ export async function applyHistoryChange(req:Request,env:Env,change:HistoryFeedC
   // A webhook's delivery time can legitimately postdate a change.
   if(change.source==='cdc'&&behind&&Number.isFinite(modified))return 'retry-after-capture';
   if(change.entity==='Payment'&&behind)return 'retry-after-capture';
-  if(change.entity==='Payment')return payment(env,run,change,row,guard);
+  if(change.entity==='Payment'){
+    if(!row || validDay(row.TxnDate))await recordReportPostingDate(env,change,row?.TxnDate?.slice(0,7)||'',guard);
+    return payment(env,run,change,row,guard);
+  }
   const changed=await saveObservation(env,run,change.entity,item!,guard,started);
+  // A conflicting/older point observation cannot narrow the affected periods. The
+  // independent publication supplies the replacement posting date after convergence.
+  if(change.entity!=='Customer' && !changed && !behind)
+    await recordReportPostingDate(env,change,row?.TxnDate?.slice(0,7)||'',guard);
   if(change.entity==='Customer'&&change.operation==='merge'){
     if(oldRow!==undefined&&change.mergedId){
       const absorbed=await observeSource(reader.read,run,'Customer',change.mergedId,oldRow,started);

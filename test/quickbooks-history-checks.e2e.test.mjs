@@ -196,6 +196,17 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
       await view.getByText(/could not complete the first month-end check/).waitFor();
       await view.getByText(/Next retry 28 Nov 2026/).waitFor();
       assert.equal(await view.locator(".qb-comparison").count(),0,"a first failed month cannot show previous figures");
+      status.reports = {...completedReport,state:"rechecking",changedAt:at+60000,recheckingPeriods:["2026-10"],
+        message:"This period needs a fresh comparison. Automatic customer links require the updated figures."};
+      await view.getByRole("button",{name:"Refresh checks"}).click();
+      await view.getByText("Rechecking",{exact:true}).waitFor();
+      await view.getByText(/Recheck pending since 28 Nov 2026/).waitFor();
+      const previous=view.locator('[data-check-details="previous-comparison"]');
+      await previous.getByText(/Previous comparison · 28 Nov 2026/).waitFor();
+      assert.equal(await sales.isVisible(),false,"the historical result does not appear as a current comparison");
+      await previous.locator("summary").first().click();
+      await sales.getByText("Difference",{exact:true}).waitFor();
+      await checkFit(page);
       status.reports = completedReport;
       const pending=Promise.withResolvers();
       issues.set("/reliability",pending.promise);

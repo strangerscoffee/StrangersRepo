@@ -2,6 +2,8 @@ import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
+import { HISTORY_REPORT_REFRESH_SCHEMA } from '../src/quickbooks/historyReportRefreshSchema.ts';
+import { HISTORY_REPORT_SCHEMA } from '../src/quickbooks/historyReportSchema.ts';
 import { HISTORY_SCHEMA } from '../src/quickbooks/historySchema.ts';
 import { HISTORY_DELTA_SCHEMA } from '../src/quickbooks/historyDeltaSchema.ts';
 import { HISTORY_FEED_SCHEMA } from '../src/quickbooks/historyFeedSchema.ts';
@@ -32,7 +34,7 @@ function fixture(t) {
     try{const results=[];for(const stmt of stmts)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}
     catch(error){sqlite.exec('ROLLBACK');throw error;}
   }}};
-  for(const sql of [...HISTORY_SCHEMA,...HISTORY_DELTA_SCHEMA,...HISTORY_FEED_SCHEMA])sqlite.exec(sql);
+  for(const sql of [...HISTORY_SCHEMA,...HISTORY_DELTA_SCHEMA,...HISTORY_FEED_SCHEMA,...HISTORY_REPORT_SCHEMA,...HISTORY_REPORT_REFRESH_SCHEMA])sqlite.exec(sql);
   sqlite.exec(`CREATE TABLE quickbooks_connections(environment TEXT,status TEXT,country TEXT,currency TEXT,realm_id TEXT,generation TEXT,version INTEGER);
     CREATE TABLE quickbooks_environment_mappings(environment TEXT,realm_id TEXT,version INTEGER);
     CREATE TABLE qb_history_automation(id INTEGER,enabled INTEGER,realm TEXT,generation TEXT,from_day TEXT,version INTEGER DEFAULT 1);

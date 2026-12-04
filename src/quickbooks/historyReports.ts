@@ -1,6 +1,8 @@
 import { type Env, ApiError, invalid } from '../http';
 import { ukDay } from '../insightsMath';
 import { monthOf, latestHistoryReportMonth } from './historyReportPeriod';
+import { pendingReportNotice } from './historyReportRefreshSchema';
+import { nextReportMonth, dirtyReport } from './historyReportRefresh';
 import { connection, ProviderError, resourceReader } from './connection';
 import { digest } from './crypto';
 import { historyReadsPaused, rememberHistoryReadBackoff } from './historyReadBackoff';
@@ -19,6 +21,8 @@ type Baseline={id:string;realm:string;generation:string;from_day:string;to_day:s
 const fields='r.id,r.realm,r.generation,r.from_day,r.to_day,r.created_at,r.connection_version,r.mapping_version,r.link_version,r.revision,a.version AS automation_version';
 const activeRun=(env:Env,id='')=>env.DB.prepare(`SELECT ${fields} ${scope} AND (?1='' OR r.id=?1)`).bind(id).first<Baseline>();
 const ownsScope=`EXISTS(SELECT 1 ${scope} AND r.id=?5 AND r.revision=?6 AND a.version=?7)`;
+const noNotice=`NOT EXISTS(${pendingReportNotice('?1','?2','?3')})`;
+const cleanMonth=`${noNotice} AND NOT EXISTS(${dirtyReport('?1','?2','?3')})`;
 const owns=`realm=?1 AND generation=?2 AND month=?3 AND lease=?4 AND lease_until>CAST(strftime('%s','now') AS INTEGER)*1000 AND ${ownsScope}`;
 type Doc=SourceItem & {net:number|null; local:string|null; owner:string;issue:string};
 type ReportKey={kind:string;id:string};
@@ -138,6 +142,7 @@ async function deliverRechecks(env:Env,run:Baseline,enqueue:PeriodRecheck) {
     JOIN qb_history_report_months m ON m.realm=p.realm AND m.generation=p.generation AND m.month=p.month
     WHERE p.realm=?1 AND p.generation=?2 AND p.processed_at=0
       AND m.connection_version=?3 AND m.mapping_version=?4 AND m.link_version=?5
+      AND NOT EXISTS(${dirtyReport('p.realm','p.generation','p.month')}) AND NOT EXISTS(${pendingReportNotice('p.realm','p.generation','p.month')})
       AND p.connection_version=m.connection_version AND p.mapping_version=m.mapping_version AND p.link_version=m.link_version
     ORDER BY p.requested_at,p.month,p.customer_ref LIMIT 5`)
     .bind(run.realm,run.generation,run.connection_version,run.mapping_version,run.link_version).all<{month:string;customer_ref:string;requested_at:number}>();
@@ -152,15 +157,15 @@ export async function runHistoryReports(env:Env,req=machineRequest(env),enqueue?
   const run=await activeRun(env);
   if(!run)return;
   if(enqueue)await deliverRechecks(env,run,enqueue);
-  const now=Date.now(), period=latestHistoryReportMonth(run,now);
-  if(!period)return;
-  const month=period.from.slice(0,7), keys=scopeArgs(run,month);
-  const already=await env.DB.prepare(`SELECT 1 FROM qb_history_report_months WHERE realm=?1 AND generation=?2 AND month=?3
-    AND (lease_until>?7 OR (${matchesVersion} AND next_at>?7))`).bind(...keys,now).first();
-  if(already || await historyReadsPaused(env,run.realm,run.generation))return;
+  const now=Date.now(), latest=latestHistoryReportMonth(run,now);
+  if(!latest)return;
+  const month=await nextReportMonth(env,run,latest.from.slice(0,7),now);
+  if(!month || await historyReadsPaused(env,run.realm,run.generation))return;
+  const period=monthOf(month),keys=scopeArgs(run,month);
   const lease=crypto.randomUUID();
   const claim=await env.DB.prepare(`INSERT INTO qb_history_report_months(${columns},lease,lease_until)
     SELECT ?1,?2,?3,?4,?5,?6,?7,?8 WHERE EXISTS(SELECT 1 ${scope} AND r.id=?9 AND r.revision=?10 AND a.version=?11)
+      AND ${noNotice} AND NOT EXISTS(SELECT 1 FROM qb_history_report_months WHERE realm=?1 AND generation=?2 AND lease_until>?12)
     ON CONFLICT(realm,generation,month) DO UPDATE SET lease=excluded.lease,lease_until=excluded.lease_until,
       connection_version=excluded.connection_version,mapping_version=excluded.mapping_version,link_version=excluded.link_version,
       checked_at=CASE WHEN ${matchesVersion} THEN checked_at ELSE 0 END,result=CASE WHEN ${matchesVersion} THEN result ELSE '{}' END,
@@ -172,8 +177,9 @@ export async function runHistoryReports(env:Env,req=machineRequest(env),enqueue?
   try {
     const {result,hash,keys:open,refs,hasMatched,hasSource,hasDetail}=await compare(env,req,run,period);
     const checkedAt=Date.now();
+    const canSave=`${owns} AND ${noNotice}`;
     const persistRechecks=env.DB.prepare(`INSERT INTO qb_history_report_rechecks(realm,generation,month,customer_ref,requested_at,evidence_hash,connection_version,mapping_version,link_version)
-        SELECT ?1,?2,?3,j.value->>'$.ref',?8,j.value->>'$.hash',?10,?11,?12 FROM json_each(?9) j WHERE EXISTS(SELECT 1 FROM qb_history_report_months WHERE ${owns})
+        SELECT ?1,?2,?3,j.value->>'$.ref',?8,j.value->>'$.hash',?10,?11,?12 FROM json_each(?9) j WHERE EXISTS(SELECT 1 FROM qb_history_report_months WHERE ${canSave})
         ON CONFLICT(realm,generation,month,customer_ref) DO UPDATE SET requested_at=excluded.requested_at,processed_at=0,evidence_hash=excluded.evidence_hash,
             connection_version=excluded.connection_version,mapping_version=excluded.mapping_version,link_version=excluded.link_version
           WHERE evidence_hash<>excluded.evidence_hash OR connection_version<>excluded.connection_version OR mapping_version<>excluded.mapping_version
@@ -195,11 +201,13 @@ export async function runHistoryReports(env:Env,req=machineRequest(env),enqueue?
     const next=checkedAt+(verified?7:1)*dayMs;
     await env.DB.batch([
       env.DB.prepare(`DELETE FROM qb_history_report_rechecks WHERE realm=?1 AND generation=?2 AND month=?3
-        AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value->>'$.ref'=customer_ref) AND EXISTS(SELECT 1 FROM qb_history_report_months WHERE ${owns})`)
+        AND NOT EXISTS (SELECT 1 FROM json_each(?8) WHERE value->>'$.ref'=customer_ref) AND EXISTS(SELECT 1 FROM qb_history_report_months WHERE ${canSave})`)
         .bind(...fence,JSON.stringify(refs)),
       persistRechecks,
+      env.DB.prepare(`DELETE FROM qb_history_report_dirty WHERE realm=?1 AND generation=?2 AND month=?3
+        AND EXISTS(SELECT 1 FROM qb_history_report_months WHERE ${canSave})`).bind(...fence),
       env.DB.prepare(`UPDATE qb_history_report_months SET run_id=?5,source_at=?8,checked_at=?9,next_at=?10,
-        source_hash=?11,item_keys=?12,result=?13,verified_run=?5,verified=?14,lease='',lease_until=0,failures=0,last_error='' WHERE ${owns}`)
+        source_hash=?11,item_keys=?12,result=?13,verified_run=?5,verified=?14,lease='',lease_until=0,failures=0,last_error='' WHERE ${canSave}`)
         .bind(...fence,run.created_at,checkedAt,next,hash,JSON.stringify(open),JSON.stringify(result),verified?1:0),
     ]);
   } catch(error) {
@@ -227,7 +235,7 @@ export async function historyReportsVerifiedForRun(env:Env,runId:string,calendar
   const period=monthOf(month);
   if(period.to>newest.to || period.from<run.from_day)return false;
   const ctrl=await env.DB.prepare(`SELECT result,checked_at,source_hash,item_keys,verified_run,verified FROM qb_history_report_months
-    WHERE realm=?1 AND generation=?2 AND month=?3 AND ${matchesVersion} AND lease='' AND last_error='' AND next_at>?7 AND checked_at>0`)
+    WHERE realm=?1 AND generation=?2 AND month=?3 AND ${matchesVersion} AND lease='' AND last_error='' AND next_at>?7 AND checked_at>0 AND ${cleanMonth}`)
     .bind(...scopeArgs(run,month),Date.now()).first<Stored>();
   if(!ctrl)return false;
   if(ctrl.verified_run===runId)return !!ctrl.verified;
@@ -236,9 +244,9 @@ export async function historyReportsVerifiedForRun(env:Env,runId:string,calendar
   const local=await evidence(env,run,period,JSON.parse(ctrl.item_keys));
   const passes=local.hash===ctrl.source_hash && local.docs.some(d=>d.disposition==='matched' && d.net!==0 && d.net!==null && d.day>=period.from && d.day<=period.to);
   const saved=await env.DB.prepare(`UPDATE qb_history_report_months SET verified_run=?8,verified=?9
-    WHERE realm=?1 AND generation=?2 AND month=?3 AND ${matchesVersion} AND checked_at=?7 AND lease='' AND last_error=''
+    WHERE realm=?1 AND generation=?2 AND month=?3 AND ${matchesVersion} AND checked_at=?7 AND lease='' AND last_error='' AND next_at>?12 AND ${cleanMonth}
     AND EXISTS(SELECT 1 ${scope} AND r.id=?8 AND r.revision=?10 AND a.version=?11)`)
-    .bind(...scopeArgs(run,month),ctrl.checked_at,run.id,Number(passes),run.revision,run.automation_version).run();
+    .bind(...scopeArgs(run,month),ctrl.checked_at,run.id,Number(passes),run.revision,run.automation_version,Date.now()).run();
   return !!saved.meta.changes && passes;
 }
 export async function historyReportStatus(env:Env,month?:string|null) {
@@ -246,25 +254,44 @@ export async function historyReportStatus(env:Env,month?:string|null) {
     throw invalid('Choose a completed calendar month.');
   const row=await env.DB.prepare(`WITH company AS (
     SELECT c.realm_id,c.generation,c.version,COALESCE(m.version,0) AS mapping_version,COALESCE(v.version,0) AS link_version,
-      EXISTS (SELECT 1 FROM qb_history_automation a WHERE a.id=1 AND a.enabled=1 AND a.realm=c.realm_id AND a.generation=c.generation) AS enabled
+      r.from_day,r.to_day, EXISTS (SELECT 1 FROM qb_history_automation a WHERE a.id=1 AND a.enabled=1 AND a.realm=c.realm_id AND a.generation=c.generation) AS enabled
     FROM quickbooks_connections c LEFT JOIN quickbooks_environment_mappings m ON m.environment=c.environment AND m.realm_id=c.realm_id
     LEFT JOIN qb_history_link_versions v ON v.realm=c.realm_id AND v.generation=c.generation
+    LEFT JOIN qb_history_settings app ON app.id=1 LEFT JOIN qb_history_runs r
+      ON r.id=app.active_run AND r.state='published' AND r.realm=c.realm_id AND r.generation=c.generation
     WHERE c.environment='production' AND c.status='connected' AND c.country='GB' AND c.currency='GBP' AND c.realm_id<>''
-  ), months AS (
-    SELECT k.* FROM company c JOIN qb_history_report_months k ON k.realm=c.realm_id AND k.generation=c.generation
+  ), scoped AS MATERIALIZED (
+    SELECT k.realm,k.generation,k.month,k.checked_at,d.requested_at FROM company c JOIN qb_history_report_months k ON k.realm=c.realm_id AND k.generation=c.generation
       AND k.connection_version=c.version AND k.mapping_version=c.mapping_version AND k.link_version=c.link_version
-    ORDER BY k.month DESC LIMIT 24
-  ), selected AS (SELECT * FROM months WHERE (?1='' OR month=?1) ORDER BY month DESC LIMIT 1)
-  SELECT s.month,s.checked_at,s.next_at,s.lease_until,s.last_error,s.result,c.enabled,
-    (SELECT json_group_array(month) FROM months WHERE checked_at>0) AS available
-  FROM company c LEFT JOIN selected s ON 1`).bind(month??'').first<Stored&{enabled:number;available:string}>();
+    LEFT JOIN qb_history_report_dirty d ON d.realm=k.realm AND d.generation=k.generation AND d.month=k.month
+    WHERE c.from_day IS NULL OR (k.month||'-01'>=c.from_day AND date(k.month||'-01','+1 month','-1 day')<=c.to_day)
+  ), options AS (
+    SELECT month FROM (SELECT month FROM scoped ORDER BY month DESC LIMIT 24)
+    UNION SELECT month FROM (SELECT month FROM scoped WHERE requested_at IS NOT NULL ORDER BY requested_at,month LIMIT 1)
+    UNION SELECT month FROM scoped WHERE month=?1
+  ), months AS MATERIALIZED (
+    SELECT k.realm,k.generation,k.month,k.checked_at,k.requested_at,(${pendingReportNotice('k.realm','k.generation','k.month')}) AS pending_since
+    FROM options o JOIN scoped k ON k.month=o.month ORDER BY k.month DESC
+  ), selected AS (SELECT k.checked_at,k.next_at,k.lease_until,k.last_error,k.result,m.month,m.requested_at,m.pending_since
+    FROM months m JOIN qb_history_report_months k ON k.realm=m.realm AND k.generation=m.generation AND k.month=m.month
+    WHERE (?1='' OR m.month=?1) ORDER BY m.month DESC LIMIT 1)
+  SELECT s.month,s.checked_at,s.next_at,s.lease_until,s.last_error,s.result,s.requested_at,s.pending_since,c.enabled,
+    (SELECT json_group_array(month) FROM months WHERE checked_at>0) AS available,
+    (SELECT json_group_array(month) FROM months WHERE requested_at IS NOT NULL OR pending_since IS NOT NULL) AS rechecking
+  FROM company c LEFT JOIN selected s ON 1`).bind(month??'').first<Stored&{enabled:number;available:string;rechecking:string;requested_at:number|null;pending_since:number|null}>();
   if(!row)return null;
   const saved=row.checked_at?JSON.parse(row.result) as Result:null;
   const working=row.lease_until>Date.now(), retrying=!!row.last_error && !!row.enabled;
-  const state=!row.enabled?'waiting':working?'checking':retrying?'retrying':saved?'ready':'waiting';
+  const stamps=[row.requested_at,row.pending_since].filter((v):v is number=>v!=null);
+  const changedAt=stamps.length?Math.min(...stamps):null;
+  const state=!row.enabled?'waiting':changedAt!==null?'rechecking':working?'checking':retrying?'retrying':saved?'ready':'waiting';
+  const message=!row.enabled?'Monthly checks resume when automatic history is enabled.':
+    row.pending_since!=null?'Waiting for QuickBooks to confirm a transaction’s effective date or finish the updated capture.':
+    state==='rechecking'?'This period needs a fresh comparison. Automatic customer links require the updated figures.':
+    working?'Checking the closed month against QuickBooks reports.':retrying?row.last_error:
+    saved?'Closed calendar month in GBP.':'Waiting for a complete history capture covering a closed month.';
   return {state,period:row.month?monthOf(row.month):null,availablePeriods:JSON.parse(row.available) as string[],
-    checkedAt:row.checked_at||null,retryAt:retrying?row.next_at:null,
-    message:!row.enabled?'Monthly checks resume when automatic history is enabled.':working?'Checking the closed month against QuickBooks reports.':
-      retrying?row.last_error:saved?'Closed calendar month in GBP.':'Waiting for a complete history capture covering a closed month.',
+    recheckingPeriods:JSON.parse(row.rechecking) as string[],changedAt,checkedAt:row.checked_at||null,
+    retryAt:retrying?row.next_at:null,message,
     sales:saved?.sales??null,receivables:saved?.receivables??null,differences:saved?.differences??[],differenceCount:saved?.differenceCount??0};
 }

@@ -166,23 +166,28 @@ window.WholesaleQuickBooksHistoryChecks = function ({api, html, raw, svg, show, 
     const saved = dates?.from?.slice(0,7) || "";
     const months = (report?.availablePeriods || []).filter(month => /^\d{4}-(?:0[1-9]|1[0-2])$/.test(month));
     const showMonths = months.length > 1 || (months.length === 1 && (months[0] !== saved || requestedMonth));
-    const progress = {waiting:enabled ? "Awaiting comparison" : "Paused",checking:"Checking reports",retrying:"Retry scheduled"};
+    const progress = {waiting:enabled ? "Awaiting comparison" : "Paused",checking:"Checking reports",retrying:"Retry scheduled",rechecking:"Rechecking"};
+    const stale = report?.state === "rechecking", affected = report?.recheckingPeriods || [];
+    const amounts = report && (report.sales || report.receivables) ? html`<div class="qb-comparisons">
+      ${comparison("Accrual sales · excluding VAT",report.sales,true)}
+      ${comparison("Receivables at month end",report.receivables,false)}</div>` : null;
     return html`<section class="wi-section wi-form-section qb-history-panel qb-monthly" aria-labelledby="qbMonthlyTitle">
       <div class="wi-section-heading"><h3 id="qbMonthlyTitle">Monthly comparison</h3>
-        ${report && progress[report.state] ? pill(progress[report.state],report.state === "retrying" ? "warn" : "") : ""}</div>
+        ${report && progress[report.state] ? pill(progress[report.state],report.state === "retrying" || stale ? "warn" : "") : ""}</div>
       ${showMonths ? field("Reporting month", html`<select class="wi-picker" id="qbHistoryReportMonth">
         ${!months.includes(saved) ? html`<option value="${saved}" selected>${saved ? "Current comparison" : "Latest check"}</option>` :
           requestedMonth ? html`<option value="">Latest check</option>` : ""}
-        ${months.map(month => html`<option value="${month}" ${saved === month ? raw("selected") : ""}>${new Intl.DateTimeFormat("en-GB",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(month + "-01T12:00:00Z"))}</option>`)}</select>`) : ""}
+        ${months.map(month => html`<option value="${month}" ${saved === month ? raw("selected") : ""}>${new Intl.DateTimeFormat("en-GB",{month:"long",year:"numeric",timeZone:"UTC"}).format(new Date(month + "-01T12:00:00Z"))}${affected.includes(month) ? " · Rechecking" : ""}</option>`)}</select>`) : ""}
       ${dates ? html`<p class="qb-history-period">${periodText(dates)}</p>` : ""}
-      ${report?.checkedAt ? html`<p class="hint">Compared ${dateText(report.checkedAt)} · GBP</p>` : ""}
+      ${affected.length && !stale && showMonths ? html`<p class="hint">${count(affected.length,"month is being rechecked","months are being rechecked")}.</p>` : ""}
+      ${report?.checkedAt && !stale ? html`<p class="hint">Compared ${dateText(report.checkedAt)} · GBP</p>` : ""}
       ${report?.message && (report.state !== "ready" || !report.checkedAt) ? html`<p class="hint">${report.message}</p>` : ""}
+      ${stale && report.changedAt ? html`<p class="hint">Recheck pending since ${dateText(report.changedAt)}.</p>` : ""}
       ${report?.retryAt ? html`<p class="hint">Next retry ${dateText(report.retryAt)}.</p>` : ""}
-      ${report && (report.sales || report.receivables) ? html`<div class="qb-comparisons">
-        ${comparison("Accrual sales · excluding VAT",report.sales,true)}
-        ${comparison("Receivables at month end",report.receivables,false)}</div>` :
+      ${amounts ? (stale ? html`<details class="qb-history-reasons" data-check-details="previous-comparison">
+        <summary>Previous comparison · ${dateText(report.checkedAt)}</summary>${amounts}</details>` : amounts) :
         html`<p class="hint">Monthly checks compare sales and closing balances with QuickBooks. Results appear after a closed month is checked.</p>`}
-      ${report?.differences?.length ? html`<details class="qb-history-reasons" data-check-details="differences"><summary>Customer differences</summary>
+      ${report?.differences?.length ? html`<details class="qb-history-reasons" data-check-details="differences"><summary>${stale ? "Previous customer differences" : "Customer differences"}</summary>
         ${report.differenceCount > report.differences.length ? html`<p class="hint">Showing the ${report.differences.length} largest of ${count(report.differenceCount,"customer difference","customer differences")}.</p>` : ""}
         <ul class="qb-check-list">${report.differences.filter(item => Number.isSafeInteger(item.differencePence)).map(item => html`<li><strong>QuickBooks customer #${item.customerRef}</strong>
           <span>${({sales:"Sales",receivables:"Receivables",receivablesControl:"QuickBooks balance check"})[item.metric] || "Difference"} · ${money(item.differencePence)}</span></li>`)}</ul></details>` : ""}

@@ -4,6 +4,7 @@ import { test } from 'node:test';
 import { build } from 'esbuild';
 import { compareReceivables, compareSales, parseHistoryReport } from '../src/quickbooks/historyReportControl.ts';
 import { HISTORY_FEED_SCHEMA } from '../src/quickbooks/historyFeedSchema.ts';
+import { HISTORY_REPORT_REFRESH_SCHEMA } from '../src/quickbooks/historyReportRefreshSchema.ts';
 import { HISTORY_REPORT_SCHEMA } from '../src/quickbooks/historyReportSchema.ts';
 
 const period={from:'2024-11-01',to:'2024-11-30'};
@@ -155,11 +156,11 @@ async function compiled(entry,plugins=[]) {
 }
 const fakeProvider={name:'report-reader',setup(build) {
   build.onResolve({filter:/^\.\/(jobs|connection)$/},args=>{
-    if(args.importer.endsWith('/historyReports.ts') || args.importer.endsWith('/historyReadBackoff.ts'))return {path:args.path,namespace:'test-provider'};
+    if(['/historyReports.ts','/historyReadBackoff.ts','/historyDeltaObservations.ts'].some(file=>args.importer.endsWith(file)))return {path:args.path,namespace:'test-provider'};
   });
   build.onLoad({filter:/.*/,namespace:'test-provider'},args=>({contents:args.path==='./jobs'?
     'export const machineRequest=()=>new Request("https://internal.example");':
-    `export class ProviderError extends Error {constructor(marker) {super('Unavailable');this.providerStatus=marker.status;this.retryAt=marker.retryAt;}}
+    `export class ProviderError extends Error {constructor(marker) {super('Unavailable');this.providerStatus=marker.status;this.retryAt=marker.retryAt;this.faultCode=marker.code;}}
     export const connection=(env)=>env.company;
     export const resourceReader=async(req,env)=>({check:async()=>{},read:async(path)=>{
       const value=await env.remote(path);
@@ -167,7 +168,8 @@ const fakeProvider={name:'report-reader',setup(build) {
       return value;
     }});`}));
 }};
-const [engine,migrations]=await Promise.all([compiled('src/quickbooks/historyReports.ts',[fakeProvider]),compiled('src/schema.ts')]);
+const [engine,migrations,observations]=await Promise.all([compiled('src/quickbooks/historyReports.ts',[fakeProvider]),compiled('src/schema.ts'),
+  compiled('src/quickbooks/historyDeltaObservations.ts',[fakeProvider])]);
 async function setup(t) {
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
@@ -176,7 +178,7 @@ async function setup(t) {
       bind(...values){return prepare(sql,values);},
       async first(){return db.prepare(sql).get(...args)??null;},
       async all(){return {results:db.prepare(sql).all(...args)};},
-      async run(){return {meta:db.prepare(sql).run(...args)};}
+      async run(){return /^\s*SELECT/i.test(sql)?{results:db.prepare(sql).all(...args),meta:{changes:0}}:{meta:db.prepare(sql).run(...args)};}
     };
   }
   const calls=[];
@@ -185,7 +187,7 @@ async function setup(t) {
     db.exec('BEGIN');
     try {const results=[];for(const stmt of stmts)results.push(await stmt.run());db.exec('COMMIT'); return results;}
     catch(error){db.exec('ROLLBACK');throw error;}
-  }},SETUP_CODE:'test-fixture',company:{realm_id:'realm',generation:'connected',version:7},async remote(path) {
+  }},SETUP_CODE:'test-fixture',company:{status:'connected',realm_id:'realm',generation:'connected',version:7},async remote(path) {
     const url=new URL(path,'https://provider.example');
     const name=url.pathname.split('/').at(-1);
     calls.push({name,query:url.searchParams});
@@ -200,17 +202,18 @@ async function setup(t) {
     return summary(name,[['1',totals[field]]]);
   }};
   await migrations.ensureSchema(env);
-  for(const sql of [...HISTORY_REPORT_SCHEMA,...HISTORY_FEED_SCHEMA])db.exec(sql);
+  for(const sql of [...HISTORY_REPORT_SCHEMA,...HISTORY_FEED_SCHEMA,...HISTORY_REPORT_REFRESH_SCHEMA])db.exec(sql);
   db.exec(`UPDATE quickbooks_connections SET status='connected',realm_id='realm',generation='connected',country='GB',currency='GBP',version=7
     WHERE environment='production';
     UPDATE qb_history_automation SET enabled=1,realm='realm',generation='connected',version=3,from_day='2024-01-01';
     INSERT INTO wholesale_preview(kind,id,data,updated_at) VALUES('customer','local','{"business":"Test Shop"}',1);
     INSERT INTO qb_history_links(realm,generation,local_id,remote_id,confirmed_at) VALUES('realm','connected','local','1',1);`);
-  function publish(id) {
-    db.prepare(`INSERT INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,link_version,from_day,to_day,created_at,state)
-      VALUES(?,'realm','connected',7,0,0,'2024-01-01','2024-11-30',?,'published')`).run(id,Date.parse('2024-12-02T12:00:00Z'));
+  function publish(id,{to='2024-11-30',cutoff='2024-12-02',amend=()=>{}}={}) {
+    db.prepare(`INSERT INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,link_version,from_day,to_day,created_at,published_at,state)
+      VALUES(?,'realm','connected',7,0,0,'2024-01-01',?,?,?,'published')`).run(id,to,Date.parse(cutoff+'T12:00:00Z'),Date.now());
     db.prepare(`INSERT INTO qb_history_docs(run_id,kind,remote_id,day,customer_ref,doc_number,net,gross,balance,issue,lines,approved_owner)
       VALUES(?,'Invoice','101','2024-11-04','1','QBO-101',10000,12000,0,'','[]','local')`).run(id);
+    amend(db,id);
     db.prepare('UPDATE qb_history_settings SET active_run=? WHERE id=1').run(id);
   }
   publish('run-1');
@@ -339,4 +342,164 @@ test('a month above the local document limit shows independent QuickBooks contro
   assert.equal(receivables.status,'incomplete');
   assert.equal(receivables.providerControl.status,'balanced');
   assert.equal(await engine.historyReportsVerifiedForRun(env,'run-1'),false);
+});
+
+test('a backdated published correction rechecks the previously balanced month before a newly closed month',async t=>{
+  const {db,env,calls,publish,totals}=await setup(t);
+  await engine.runHistoryReports(env);
+  const original=await engine.historyReportStatus(env,'2024-11');
+  totals.sales=9000;
+  publish('corrected',{to:'2024-12-31',cutoff:'2025-01-02',amend(db,id) {
+    db.prepare("UPDATE qb_history_docs SET net=9000 WHERE run_id=?").run(id);
+  }});
+  const pending=await engine.historyReportStatus(env,'2024-11');
+  assert.equal(pending.state,'rechecking');
+  assert.deepEqual(pending.recheckingPeriods,['2024-11']);
+  assert.equal(pending.checkedAt,original.checkedAt);
+  assert.equal(pending.sales.comparedPence,10000);
+  assert(pending.changedAt>=original.checkedAt);
+  assert.equal(await engine.historyReportsVerifiedForRun(env,'corrected','2024-11'),false);
+  env.intercept=name=>name==='CustomerSales'?{status:503,retryAt:0}:undefined;
+  await engine.runHistoryReports(env);
+  const failed=await engine.historyReportStatus(env,'2024-11');
+  assert.equal(failed.state,'rechecking');
+  assert(failed.retryAt>Date.now());
+  assert.deepEqual(failed.sales,original.sales);
+  env.intercept=undefined;
+  db.exec('UPDATE qb_history_report_months SET next_at=0');
+  await engine.runHistoryReports(env);
+  const corrected=await engine.historyReportStatus(env,'2024-11');
+  assert.equal(corrected.state,'ready');
+  assert.deepEqual(corrected.recheckingPeriods,[]);
+  assert.equal(corrected.sales.comparedPence,9000);
+  assert.equal(corrected.sales.status,'balanced');
+  assert.equal(await engine.historyReportsVerifiedForRun(env,'corrected','2024-11'),true);
+  assert.equal(calls.filter(c=>c.name==='CustomerSales').at(-1).query.get('start_date'),'2024-11-01');
+});
+
+function savedMonths(db,months) {
+  const insert=db.prepare(`INSERT OR IGNORE INTO qb_history_report_months
+    (realm,generation,month,connection_version,mapping_version,link_version,verified,verified_run)
+    VALUES('realm','connected',?,7,0,0,1,'run-1')`);
+  for(const month of months)insert.run(month);
+}
+const dirtyMonths=db=>db.prepare('SELECT month FROM qb_history_report_dirty ORDER BY month').all().map(row=>row.month);
+function cashSale(db,run,kind,id,date){
+  db.prepare(`INSERT INTO qb_history_docs(run_id,kind,remote_id,day,customer_ref,doc_number,net,gross,balance,issue,lines,approved_owner)
+    VALUES(?,?,?,?,'1','sale',100,120,NULL,'','[]','local')`).run(run,kind,id,date);
+}
+
+test('capture differences mark both sides of moved cash sales, created/deleted refunds and later month-end invoice balances',async t=>{
+  const {db,publish}=await setup(t);
+  cashSale(db,'run-1','SalesReceipt','88','2024-09-03');
+  cashSale(db,'run-1','RefundReceipt','89','2024-07-11');
+  savedMonths(db,['2024-06','2024-07','2024-08','2024-09','2024-10','2024-11','2024-12']);
+  const amended=(db,id)=>{
+    cashSale(db,id,'SalesReceipt','88','2024-10-04');
+    cashSale(db,id,'RefundReceipt','90','2024-08-19');
+  };
+  publish('cash-corrections',{to:'2024-12-31',amend:amended});
+  assert.deepEqual(dirtyMonths(db),['2024-07','2024-08','2024-09','2024-10']);
+  db.exec('DELETE FROM qb_history_report_dirty');
+  publish('moved-then-voided',{to:'2024-12-31',amend(db,id){
+    amended(db,id);
+    db.prepare("UPDATE qb_history_docs SET day='2024-09-05',net=0,gross=0,balance=0 WHERE run_id=? AND kind='Invoice'").run(id);
+  }});
+  assert.deepEqual(dirtyMonths(db),['2024-09','2024-10','2024-11','2024-12']);
+  assert.equal(db.prepare("SELECT verified FROM qb_history_report_months WHERE month='2024-06'").get().verified,1);
+});
+
+const queue=(db,key,entity,id,op,now=Date.now())=>db.prepare(`INSERT OR IGNORE INTO qb_history_feed_events
+  (realm,generation,event_key,entity,entity_id,operation,event_at,source,created_at,lease_owner,lease_until)
+  VALUES('realm','connected',?,?,?,?,?,'webhook',?,'reader',?)`).run(key,entity,id,op,now,now,now+120000);
+const finish=(db,key)=>db.prepare("UPDATE qb_history_feed_events SET state='done' WHERE event_key=?").run(key);
+
+test('legitimate current cash sales leave past controls intact; unresolved source reads block stale and in-flight verification',async t=>{
+  const {db,env,calls}=await setup(t);
+  await engine.runHistoryReports(env);
+  const before=await engine.historyReportStatus(env,'2024-11');
+  db.exec('UPDATE qb_history_report_months SET next_at=0');
+  let fired=false;
+  env.intercept=name=>{
+    if(name==='CustomerBalance'&&!fired){
+      fired=true;
+      queue(db,'later-cash','SalesReceipt','333','create');
+    }
+  };
+  await engine.runHistoryReports(env);
+  assert.equal((await engine.historyReportStatus(env)).state,'rechecking');
+  assert.equal((await engine.historyReportStatus(env)).checkedAt,before.checkedAt);
+  assert.equal(await engine.historyReportsVerifiedForRun(env,'run-1'),false);
+  const readCount=calls.length;
+  await engine.runHistoryReports(env);
+  assert.equal(calls.length,readCount);
+  cashSale(db,'run-1','SalesReceipt','333','2024-12-02');
+  finish(db,'later-cash');
+  assert.deepEqual(dirtyMonths(db),[]);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM qb_history_report_notices').get().n,0);
+});
+
+test('payment creation, reallocation, and deletion use effective dates and retain previous linked invoices',async t=>{
+  const {db,env}=await setup(t);
+  savedMonths(db,['2024-07','2024-08','2024-09','2024-10','2024-11','2024-12']);
+  db.exec(`UPDATE qb_history_runs SET stage=4,to_day='2024-12-31';
+    INSERT INTO qb_history_directory(run_id,complete,captured_at) VALUES('run-1',1,100)`);
+  const date=Date.now();
+  const change=(key,operation)=>({realm:'realm',generation:'connected',entity:'Payment',id:'77',key,operation,eventAt:date,source:'webhook',lease:'reader'});
+  const apply=(key,op)=>observations.applyHistoryChange(new Request('https://internal.example'),env,change(key,op));
+  const reply=(day,invoice)=>{env.remote=async()=>({Payment:{Id:'77',TxnDate:day,MetaData:{LastUpdatedTime:new Date(date).toISOString()},
+    Line:[{LinkedTxn:[{TxnType:'Invoice',TxnId:invoice}]}]}});};
+  queue(db,'pay','Payment','77','create',date);
+  env.remote=async()=>({status:503});
+  await assert.rejects(apply('pay','create'));
+  assert.equal((await engine.historyReportStatus(env,'2024-09')).state,'rechecking');
+  assert.equal((await engine.historyReportStatus(env,'2024-09')).changedAt,date);
+  reply('2024-11-20','101');
+  assert.equal(await apply('pay','create'),'full-capture');
+  assert.equal((await engine.historyReportStatus(env,'2024-09')).state,'waiting');
+  finish(db,'pay');
+  assert.deepEqual(dirtyMonths(db),['2024-11','2024-12']);
+  db.exec('DELETE FROM qb_history_report_dirty');
+  queue(db,'move','Payment','77','update',date);
+  reply('2024-09-12','102');
+  await apply('move','update');
+  finish(db,'move');
+  assert.deepEqual(dirtyMonths(db),['2024-09','2024-10','2024-11','2024-12']);
+  assert.deepEqual(db.prepare("SELECT entity_id FROM qb_history_feed_events WHERE event_key LIKE 'move:invoice:%' ORDER BY entity_id").all().map(r=>r.entity_id),['101','102']);
+  db.exec('DELETE FROM qb_history_report_dirty');
+  queue(db,'void','Payment','77','delete',date);
+  env.remote=async()=>({status:404,code:'unverified'});
+  assert.equal(await apply('void','delete'),'retry-after-capture');
+  assert.equal(db.prepare("SELECT read_complete FROM qb_history_report_notices WHERE event_key='void'").get().read_complete,0);
+  env.remote=async()=>({status:404,code:'610'});
+  assert.equal(await apply('void','delete'),'full-capture');
+  finish(db,'void');
+  assert.deepEqual(dirtyMonths(db),['2024-09','2024-10','2024-11','2024-12']);
+});
+
+test('older unchecked calendar months backfill a single hole per hour without repeated dashboard reads',async t=>{
+  const {db,env,calls}=await setup(t);
+  const run=()=>engine.runHistoryReports(env);
+  const age=()=>db.exec('UPDATE qb_history_report_months SET checked_at=checked_at-3600001 WHERE checked_at>0');
+  await run();await run();
+  age();await run();await run();
+  age();await run();await run();
+  assert.deepEqual(calls.filter(c=>c.name==='CustomerSales').map(c=>c.query.get('start_date')),['2024-11-01','2024-10-01','2024-09-01']);
+  assert.deepEqual((await engine.historyReportStatus(env)).availablePeriods,['2024-11','2024-10','2024-09']);
+});
+
+test('migration revisits pre-upgrade balances once and adopts source events that are already awaiting capture',async t=>{
+  const {db,env}=await setup(t);
+  await engine.runHistoryReports(env);
+  queue(db,'pending','Invoice','101','update');
+  db.exec("UPDATE qb_history_feed_events SET state='capture' WHERE event_key='pending'; DELETE FROM qb_history_report_notices; DELETE FROM qb_history_report_upgrade");
+  for(const sql of HISTORY_REPORT_REFRESH_SCHEMA)db.exec(sql);
+  assert.deepEqual(dirtyMonths(db),['2024-11']);
+  assert.equal(db.prepare("SELECT old_month FROM qb_history_report_notices WHERE event_key='pending'").get().old_month,'2024-11');
+  assert.equal((await engine.historyReportStatus(env)).sales.comparedPence,10000);
+  finish(db,'pending');
+  await engine.runHistoryReports(env);
+  assert.deepEqual(dirtyMonths(db),[]);
+  for(const sql of HISTORY_REPORT_REFRESH_SCHEMA)db.exec(sql);
+  assert.deepEqual(dirtyMonths(db),[]);
 });
