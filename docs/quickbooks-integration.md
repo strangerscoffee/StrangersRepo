@@ -69,7 +69,11 @@ A confirmed QuickBooks customer ID identifies the business. For other customers,
 
 The system checks its export ledger, invoices already recorded as raised elsewhere, and the business, invoice number, date, net and gross of site invoices. A QuickBooks sale entered by hand can therefore be included or recognised as already recorded. Uploaded sales reports are checked by business, document type, reference, date and the sum of their lines. A report overlap is recorded on the single accounting transaction. File-based operational reports and accounting totals remain separate.
 
-**Include in wholesale Insights** and **Show in wholesale customer accounts** start off. Each is an independent visibility choice. Automatic refreshes retain these choices on the same Live connection. A changed QuickBooks mapping triggers a new ownership check on the next scheduled run. **Check matched transactions** shows how a document was linked to its business. Turning off automatic history stops scheduled checks and retains the last complete snapshot.
+**Published history** shows the total checked and three outcomes. **Matched to a business**, **Already recorded** and **Withheld** add up to the total. The uploaded-report figure counts supporting evidence for matched documents. Expand **Why records were withheld** to see how many have no verified customer match, conflicting records or unsupported document details. **Check matched transactions** shows the evidence for each business link. Each page verifies the current company, snapshot and owner when opened.
+
+When QuickBooks provides a retry time during throttling or an outage, the scheduled history reader waits until that time and its own backoff have both elapsed. During a temporary database capacity error, the sheet keeps its last verified information and offers a retry. Workers Logs records D1 capacity errors with the route and the same reference used in Admin Activity.
+
+**Include in wholesale Insights** and **Show in wholesale customer accounts** start off. Each is an independent visibility choice. Automatic refreshes retain these choices on the same Live connection. A changed QuickBooks mapping triggers a new ownership check on the next scheduled run. Turning off automatic history stops scheduled checks and retains the last complete snapshot.
 
 ## Privacy and connection safeguards
 

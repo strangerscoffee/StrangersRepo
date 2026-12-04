@@ -38,7 +38,9 @@
     // The device's own clock goes with requests to the site, so the server can flag a device that's far out.
     if (own) { init = Object.assign({}, init); const h = new Headers(init.headers || (typeof input !== "string" && input.headers) || {}); h.set("x-device-time", String(RealDate.now())); init.headers = h; }
     const t0 = RealDate.now();
-    const res = await (/^\/api\/auth\/(?:me|logout)$/.test(path) ? authRequest(input, init) : realFetch(input, init));
+    const send = /^\/api\/auth\/(?:me|logout)$/.test(path) ? authRequest : realFetch;
+    const sessionRead = path === "/api/auth/me" || path === "/api/wholesale/session";
+    const res = await (sessionRead ? readSession(input, init, send) : send(input, init));
     if (path === "/api/auth/me" && res.ok) {
       const me = await res.clone().json().catch(() => null);
       rememberCookieDomain(me && me.cookieDomain);
@@ -254,6 +256,7 @@
   let sessionCheck = null, sessionCheckedAt = 0, sessionEnabled = false, sessionSignedOut = goSignIn, logoutTask = null, cookieDomain = "";
   const sessionClearers = new Set(), sessionWaiters = new Set();
   let startupTask = null, wakeStartup = null, retryTimer = null, retryAttempt = 0, resumeTimer = null;
+  let sessionRetryAt = 0;
   let quietResume = false, sessionAway = false, indicatorTimer = null;
   let sessionScope = "staff";
   let switchDestination = null;
@@ -269,6 +272,20 @@
       await response.clone().arrayBuffer(); // Bound the whole reply, including a stalled response body.
       return response;
     } finally { clearTimeout(timeout); outer?.removeEventListener("abort", abort); }
+  }
+  const sessionRetryRemaining = () => Math.max(0, Math.ceil(sessionRetryAt - performance.now()));
+  function sessionRetryTimeout(attempt) {
+    return Math.min(2_147_483_647, Math.max(sessionRetryRemaining(), Math.min(1000 * 2 ** attempt, 15000)));
+  }
+  async function readSession(input, init, send = authRequest) {
+    // Bootstrap, identity proofs and the staff navigation read share the same server limit.
+    if (sessionRetryRemaining()) throw sessionError();
+    const response = await send(input, init);
+    if (response.status === 429 || response.status === 503) {
+      const delay = retryAfterMs(response);
+      if (delay > 0) sessionRetryAt = Math.max(sessionRetryAt, performance.now() + delay);
+    }
+    return response;
   }
   function guardResponse(response, generation) {
     for (const method of ["json", "text", "blob", "arrayBuffer", "formData"]) {
@@ -334,10 +351,13 @@
   }
   function waitForVerification() { return new Promise(resolve => sessionWaiters.add(resolve)); }
   function settleSessionWaiters(value) { for (const resolve of sessionWaiters) resolve(value); sessionWaiters.clear(); }
+  function showSessionRecovery() {
+    if (sessionRetryRemaining()) sessionShield("Sign-in is temporarily unavailable. Retrying automatically…");
+    else sessionShield("Couldn't verify your sign-in. Reconnect, then try again.", true);
+  }
   function scheduleSessionRetry() {
-    clearTimeout(retryTimer);
-    if (sessionInvalid || !sessionLocked || sessionAway || document.hidden || navigator.onLine === false || logoutIntent()) return;
-    retryTimer = setTimeout(() => { retryTimer = null; if (!document.hidden) ensureSession({ force: true }); }, Math.min(1000 * 2 ** retryAttempt++, 15000));
+    if (retryTimer !== null || sessionInvalid || !sessionLocked || sessionAway || document.hidden || navigator.onLine === false || logoutIntent()) return;
+    retryTimer = setTimeout(() => { retryTimer = null; if (!document.hidden) ensureSession({ force: true }); }, sessionRetryTimeout(retryAttempt++));
   }
   function unlockSession() {
     if (sessionInvalid || sessionAway || logoutIntent()) return;
@@ -394,11 +414,12 @@
           return await bindSession(me.user, { clear }) ? me : null;
         } catch (_) {
           if (sessionInvalid) return null;
-          sessionShield("Couldn't verify your sign-in. Reconnect, then try again.", true);
+          showSessionRecovery();
           await new Promise(resolve => {
-            const timer = setTimeout(finish, Math.min(1000 * 2 ** attempt, 15000));
-            function finish() { clearTimeout(timer); if (wakeStartup === finish) wakeStartup = null; resolve(); }
-            wakeStartup = finish;
+            const timer = setTimeout(finish, sessionRetryTimeout(attempt));
+            function finish() { clearTimeout(timer); if (wakeStartup === wake) wakeStartup = null; resolve(); }
+            function wake() { if (sessionInvalid || !sessionRetryRemaining()) finish(); }
+            wakeStartup = wake;
           });
         }
       }
@@ -418,6 +439,7 @@
     }
     if (sessionAway) return waitForVerification();
     if (!force && !sessionLocked && RealDate.now() - sessionCheckedAt < 15000) return true;
+    if (sessionRetryRemaining()) { showSessionRecovery(); scheduleSessionRetry(); return false; }
     clearTimeout(retryTimer); retryTimer = null;
     if (sessionLocked && document.getElementById("sc-session-shield")?.dataset.phase === "error") sessionShield();
     sessionCheck = (async () => {
@@ -428,7 +450,7 @@
           const generation = sessionGeneration;
           let response, me;
           try {
-            response = await authRequest(sessionUrl(), { cache: "no-store", headers: { "x-sc-session-check": "1" } });
+            response = await readSession(sessionUrl(), { cache: "no-store", headers: { "x-sc-session-check": "1" } });
             if (response.ok) me = sessionData(await response.json());
           } catch (error) {
             if (generation !== sessionGeneration) continue;
@@ -443,7 +465,7 @@
           if (me.user.id !== sessionIdentity.id || me.user.role !== sessionIdentity.role) { invalidateSession(); return false; }
           sessionCheckedAt = RealDate.now(); unlockSession(); return !sessionInvalid && !logoutIntent();
         }
-      } catch (_) { if (!sessionInvalid) { sessionShield("Couldn't verify your sign-in. Reconnect, then try again.", true); scheduleSessionRetry(); } return false; }
+      } catch (_) { if (!sessionInvalid) { showSessionRecovery(); scheduleSessionRetry(); } return false; }
       finally { sessionCheck = null; }
     })();
     return sessionCheck;
@@ -557,6 +579,21 @@
   addEventListener("storage", event => { if (event.key === SESSION_EVENT || event.key === LOGOUT_KEY) resumeSession(); });
   setInterval(() => { if (sessionIdentity && !document.hidden && !sessionAway && !sessionInvalid) { if (logoutIntent()) finishLogout(); else ensureSession({ force: true }); } }, 15000);
 
+  // Retry-After is either a number of seconds or an HTTP date. Prefer the server's Date
+  // header for absolute deadlines, including on a device whose clock hasn't been corrected yet.
+  function retryAfterMs(response, fallbackMs = 0) {
+    const value = response.headers.get("Retry-After")?.trim() || "";
+    if (/^\d+$/.test(value)) {
+      const ms = Number(value) * 1000;
+      return Number.isFinite(ms) ? ms : fallbackMs;
+    }
+    if (!/^(Mon|Tue|Wed|Thu|Fri|Sat|Sun)/i.test(value)) return fallbackMs;
+    const until = Date.parse(value);
+    if (!Number.isFinite(until)) return fallbackMs;
+    const sent = Date.parse(response.headers.get("Date"));
+    return Math.max(0, until - (Number.isFinite(sent) ? sent : Date.now()));
+  }
+
   /* ---------- several devices at once ---------- */
 
   // Every `ms` while the page is in view, asks GET /api/changes whether something changed elsewhere (keyOf picks
@@ -567,16 +604,51 @@
    * stop asking every few seconds and only check now and then; when it drops (no signal, the phone locked, a
    * deploy), they ask as before until it's back. Listeners get the counters, or {open: true|false}. */
   const liveFns = new Set();
-  let liveEnabled = false;
-  let ws = null, wsOpen = false, retries = 0, retryT = null, lastPong = 0;
+  const keepLive = () => {};
+  let ws = null, wsOpen = false, retries = 0, retryT = null, lastPong = 0, heartbeat = null;
+  let changesRequest = null, changesController = null, changesRetryAt = 0;
+  // The diary and every revision watcher in this tab share the request, including the body
+  // read and any server cooldown. null means the server asked us to wait.
+  async function readChanges(signal) {
+    if (sessionInvalid || signal?.aborted || performance.now() < changesRetryAt) return null;
+    if (changesController?.signal.aborted) {
+      await changesRequest.catch(() => {});
+      return readChanges(signal);
+    }
+    if (!changesRequest) {
+      const controller = new AbortController();
+      changesController = controller;
+      const timeout = setTimeout(() => controller.abort(), 15000);
+      changesRequest = (async () => {
+        if (sessionIdentity && !(await ensureSession())) throw sessionError();
+        if (controller.signal.aborted) return null;
+        const response = await fetch("/api/changes", { signal: controller.signal, headers: sessionHeaders(), cache: "no-store" });
+        if (response.status === 429 || response.status === 503) {
+          changesRetryAt = performance.now() + retryAfterMs(response, 5000);
+          await response.body?.cancel();
+          return null;
+        }
+        if (response.status === 401 && sessionIdentity) invalidateSession(true);
+        if (response.status === 409 && sessionIdentity && (await response.json().catch(() => null))?.code === "session_changed") invalidateSession();
+        if (!response.ok) throw new Error("Couldn't check for updates.");
+        return response.json();
+      })().finally(() => {
+        clearTimeout(timeout);
+        changesController = null;
+        changesRequest = null;
+      });
+    }
+    return changesRequest;
+  }
   const tell = (m) => { for (const f of liveFns) try { f(m); } catch (e) { console.error(e); } };
   function liveConnect() {
-    if (!liveEnabled || ws || document.hidden || !("WebSocket" in window)) return;
+    if (!liveFns.size || sessionInvalid || ws || document.hidden || !("WebSocket" in window)) return;
     clearTimeout(retryT);
     try { ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/api/live"); } catch (e) { ws = null; return; }
     const me = ws;
-    me.onopen = () => { wsOpen = true; retries = 0; lastPong = Date.now(); tell({ open: true }); };
+    me.onopen = () => { if (ws !== me) return; wsOpen = true; retries = 0; lastPong = Date.now(); tell({ open: true }); };
     me.onmessage = (e) => {
+      if (ws !== me) return;
       if (e.data === "pong") { lastPong = Date.now(); return; }
       let c = null;
       try { c = JSON.parse(e.data); } catch (_) {}
@@ -587,30 +659,43 @@
       const was = wsOpen;
       ws = null; wsOpen = false;
       if (was) tell({ open: false });
-      if (!document.hidden) retryT = setTimeout(liveConnect, Math.min(30000, 1000 * 2 ** retries++));
+      if (!document.hidden && liveFns.size) retryT = setTimeout(liveConnect, Math.min(30000, 1000 * 2 ** retries++));
     };
     me.onerror = () => {};
   }
   // A keep-alive every 25 s (answered by the server without waking it); no answer for a while means the line is dead.
-  setInterval(() => {
+  function pingLive() {
     if (!ws || !wsOpen) return;
     if (Date.now() - lastPong > 70000) { ws.close(); return; }
     try { ws.send("ping"); } catch (e) {}
-  }, 25000);
+  }
+  function stopLive() {
+    clearTimeout(retryT); clearInterval(heartbeat);
+    heartbeat = null; retries = 0; wsOpen = false;
+    const socket = ws;
+    ws = null;
+    socket?.close();
+    changesController?.abort();
+  }
   document.addEventListener("visibilitychange", () => { if (!document.hidden) liveConnect(); });
   addEventListener("online", () => { retries = 0; liveConnect(); });
+  addEventListener("sc:session-invalid", () => { liveFns.clear(); stopLive(); });
   /** Listens for live changes; returns whether the line is open right now. */
   function live(fn) {
-    liveEnabled = true;
-    if (fn) liveFns.add(fn);
+    const listener = fn || (!liveFns.size ? keepLive : null);
+    if (listener) liveFns.add(listener);
+    if (!heartbeat) heartbeat = setInterval(pingLive, 25000);
     liveConnect();
-    return { open: () => wsOpen };
+    return { open: () => wsOpen, dispose() {
+      if (liveFns.delete(listener) && !liveFns.size) stopLive();
+    } };
   }
 
   // While the live line is open, checks only this often anyway (in case a message was missed).
   const LIVE_CHECK_MS = 60000;
   function watchChanges(ms, keyOf, canRedraw, redraw, now) {
-    let known = null, pending = false, last = 0;
+    const lifetime = new AbortController();
+    let known = null, pending = false, last = -Infinity, checking = false, pushed = null;
     const seen = (c) => {
       const key = keyOf(c);
       if (known !== null && key !== known) pending = true;
@@ -618,24 +703,33 @@
       if (pending && canRedraw()) { pending = false; redraw(); }
     };
     const check = async () => {
-      if (document.hidden) return;
-      last = Date.now();
+      if (document.hidden || checking || lifetime.signal.aborted) return;
+      checking = true;
+      const before = pushed;
       try {
-        const c = await fetch("/api/changes").then((r) => (r.ok ? r.json() : null));
-        if (c) seen(c);
-      } catch (e) { /* offline: try again next time */ }
+        const c = await readChanges(lifetime.signal);
+        last = c ? performance.now() : -Infinity;
+        // A delayed HTTP response mustn't roll back a newer WebSocket revision.
+        if (c && !document.hidden && !lifetime.signal.aborted &&
+            (pushed === before || (c.docs >= pushed.docs && c.accounts >= pushed.accounts && c.rota >= pushed.rota))) seen(c);
+      } catch { last = -Infinity; }
+      finally { checking = false; }
     };
     const line = live((m) => {
       if (m.open === true) check(); // anything missed while it was down
-      else if (typeof m.docs === "number" && !document.hidden) seen(m);
+      else if (typeof m.docs === "number" && !document.hidden) { pushed = m; seen(m); }
     });
-    setInterval(() => { if (!line.open() || Date.now() - last >= LIVE_CHECK_MS) check(); }, ms);
+    const timer = setInterval(() => { if (!line.open() || performance.now() - last >= LIVE_CHECK_MS) check(); }, ms);
+    document.addEventListener("visibilitychange", check, { signal: lifetime.signal });
+    function dispose() { lifetime.abort(); clearInterval(timer); line.dispose(); }
+    addEventListener("sc:session-invalid", dispose, { signal: lifetime.signal });
     if (now) check();
+    return dispose;
   }
 
   window.SC = Object.freeze({
     $, el, kids, svgi, initials, makeToast,
     dOf, isoOf, addDays, dow, monday, londonToday, londonNow,
-    goSignIn, signOut, switchStaffAccount, recheckOnPageshow, bindSession, startSession, loadingView, skeleton, reveal, ensureSession, sessionHeaders, notifyAuthChange, watchChanges, live, clockOffset,
+    goSignIn, signOut, switchStaffAccount, recheckOnPageshow, bindSession, startSession, loadingView, skeleton, reveal, ensureSession, sessionHeaders, notifyAuthChange, readChanges, watchChanges, live, clockOffset,
   });
 })();

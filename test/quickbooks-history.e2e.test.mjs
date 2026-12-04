@@ -16,9 +16,12 @@ const withheld = Array.from({ length: 33 }, (_, index) => ({
   kind: "Invoice", number: `REVIEW-${index + 1}`, day: "2025-01-25", remoteCustomer: `${197 + index}`,
   reason: "No confirmed Live customer link for this business", disposition: "unmatched",
 }));
+const excluded = [...withheld, ...["conflict", "duplicate", "unsupported"].map(disposition => ({
+  ...withheld[0], number: disposition.toUpperCase(), disposition,
+}))];
 
 async function fixture(context) {
-  const requests = [];
+  const requests = [], failNext = new Map(), delayNext = new Map();
   const state = { company: "Strangers Coffee Live", connected: true, connectionVersion: 5, mappingVersion: 2, linkVersion: 3,
     realmId:'1234567890', automation:{enabled:false,version:0}, active: null, version: 8, insights: false, customers: false, draft: null };
   let interrupted = false;
@@ -29,13 +32,23 @@ async function fixture(context) {
     const payload = request.postDataJSON();
     requests.push({ method, path, scope: url.searchParams.get("environment"), payload });
     if (url.searchParams.get("environment") !== "production") return respond(route, { message: "Live required" }, 400);
+    if (delayNext.has(path)) {
+      const gate = delayNext.get(path);
+      delayNext.delete(path);
+      await gate;
+    }
+    if (failNext.has(path)) {
+      const status = failNext.get(path);
+      failNext.delete(path);
+      return respond(route, { message: "Service error" }, status);
+    }
     if (path === "/automation") {
       assert.equal(method,"POST");
       assert.equal(payload.realmId,state.realmId);
       assert.equal(payload.connectionVersion,state.connectionVersion);
       assert.equal(payload.ifVersion,state.automation.version);
       state.automation = {enabled:payload.enabled,version:state.automation.version+1,from:payload.from,
-        lastSuccess:now,summary:{matched:30,duplicate:6,withheld:2,uploaded:4}};
+        lastSuccess:now,summary:{checked:38,matched:30,duplicate:6,withheld:2,unmatched:1,conflict:1,unsupported:0,uploaded:4}};
     } else if (path === "/start") {
       state.draft = { id: "preview", ...payload, createdAt: now, state: "reading", checked: 0, stage: "Invoices" };
     } else if (path === "/next" && !interrupted) {
@@ -46,11 +59,11 @@ async function fixture(context) {
       state.draft = { ...state.draft, state: "ready", stage: "Reviewed", checked: 39,
         counts: { matched: 3, unmatched: 33, conflict: 1, duplicate: 1, unsupported: 1 },
         matchedAccounts: 2, unmatchedAccounts: 33, firstDay: "2025-01-08", lastDay: "2025-12-15",
-        netPence: 8000, headerPence: 12000, linePence: 12000, unreconciled: 1, review: withheld.slice(0, 30), reviewTotal: 33 };
+        netPence: 8000, headerPence: 12000, linePence: 12000, unreconciled: 1, review: excluded.slice(0, 30), reviewTotal: excluded.length };
     } else if (path === "/review") {
       assert.equal(url.searchParams.get("id"), state.draft.id);
       assert.equal(url.searchParams.get("offset"), "30");
-      return respond(route, { review: withheld.slice(30), reviewTotal: 33, nextOffset: null });
+      return respond(route, { review: excluded.slice(30), reviewTotal: excluded.length, nextOffset: null });
     } else if (path === "/matches") {
       assert.equal(method, "GET");
       const run = state.draft || state.active;
@@ -66,7 +79,7 @@ async function fixture(context) {
       assert.deepEqual(payload, { localId: id, quickbooksId: "197", ifVersion: 2, connectionVersion: 5, linkVersion: 3, confirmed: true });
       state.linkVersion++;
       state.draft = { ...state.draft, id: "recalculated", counts: { ...state.draft.counts, matched: 4, unmatched: 32 }, matchedAccounts: 3,
-        netPence: 10000, review: withheld.slice(1, 31), reviewTotal: 32 };
+        netPence: 10000, review: excluded.slice(1, 31), reviewTotal: excluded.length - 1 };
     } else if (path === "/publish") {
       assert.deepEqual(payload, { id: "recalculated" });
       state.active = { ...state.draft, publishedAt: now };
@@ -86,7 +99,7 @@ async function fixture(context) {
   await context.route("**/api/admin/wholesale/customers?*", route => respond(route, {
     customers: [{ id, business: "Market Hall Coffee and Kitchen" }], nextCursor: null,
   }));
-  return { state, requests };
+  return { state, requests, failNext, delayNext };
 }
 
 async function fit(page) {
@@ -106,7 +119,7 @@ test("Live history preview stays recoverable and publishing never enables either
     for (const [width, colorScheme] of [[320, "dark"], [1440, "light"]]) {
       const context = await openLocalBrowser(server, browser, { width, height: 900 }, true, { hasTouch: width === 320 });
       try {
-        const { state, requests } = await fixture(context);
+        const { state, requests, failNext, delayNext } = await fixture(context);
         const page = await context.newPage(), errors = [];
         await page.clock.install();
         page.on("pageerror", error => errors.push(error.message));
@@ -137,6 +150,7 @@ test("Live history preview stays recoverable and publishing never enables either
         await dialog.getByRole("button", { name: "Continue reading" }).click();
         await dialog.getByRole("heading", { name: "Preview reconciliation" }).waitFor();
         assert.match(await dialog.locator(".qb-history-review-grid").innerText(), /Eligible matched net sales\s+£80\.00/);
+        assert.equal(requests.filter(r => r.path === "/matches").length, 0, "matches are fetched only when opened");
         const previewMatches = dialog.getByRole("region", { name: "Preview reconciliation" }).getByRole("button", { name: "Check matched transactions" });
         await previewMatches.click();
         const matches = page.getByRole("dialog", { name: "Matched transactions" });
@@ -146,17 +160,22 @@ test("Live history preview stays recoverable and publishing never enables either
         assert.match(await firstMatch.innerText(), /Strangers ID\s+09042c14-1de7-48d1-8808-97098bcf56cc/);
         assert.match(await firstMatch.innerText(), /£32\.50/);
         await fit(page);
+        failNext.set("/matches", 503);
+        await matches.getByRole("button", { name: "Next page" }).click();
+        await matches.getByRole("alert").getByText(/previous results are still shown/).waitFor();
+        assert.match(await firstMatch.innerText(), /MATCH-1/);
         await matches.getByRole("button", { name: "Next page" }).click();
         await matches.getByText(/MATCH-31/).waitFor();
         await matches.getByLabel("Search matches").fill("MATCH-4");
         await matches.getByRole("button", { name: "Search", exact: true }).click();
-        await matches.getByText("1–1 of 1 matched transactions", { exact: true }).waitFor();
+        await matches.getByText("1–1 of 1 matched transaction", { exact: true }).waitFor();
         await matches.getByText(/MATCH-4/).waitFor();
         await matches.getByRole("button", { name: "Back to history" }).click();
         assert.equal(await previewMatches.evaluate(button => button === document.activeElement), true);
-        await dialog.getByText("33 records withheld", { exact: true }).click();
-        await dialog.getByRole("button", { name: "Load more withheld records" }).click();
+        await dialog.getByText("36 records excluded from publication", { exact: true }).click();
+        await dialog.getByRole("button", { name: "Show more excluded records" }).click();
         await dialog.getByText("Invoice REVIEW-33", { exact: true }).waitFor();
+        await dialog.getByText("Invoice DUPLICATE", { exact: true }).waitFor();
         await fit(page);
 
         const first = dialog.locator(".qb-history-review-row").first();
@@ -179,7 +198,19 @@ test("Live history preview stays recoverable and publishing never enables either
         const publishedMatches = dialog.getByRole("region", { name: "Visibility" }).getByRole("button", { name: "Check matched transactions" });
         await publishedMatches.click();
         await matches.getByText(/Sales receipt · MATCH-1 ·/).first().waitFor();
-        await page.keyboard.press("Escape");
+        const pending = Promise.withResolvers();
+        delayNext.set("/matches", pending.promise);
+        try {
+          const before = requests.filter(r=>r.path==="/matches").length;
+          const request = page.waitForRequest(req=>req.url().includes(historyPath+"/matches"));
+          await matches.getByRole("button", {name:"Next page"}).click();
+          await request;
+          await matches.getByText("Loading matched transactions…").waitFor();
+          await matches.getByRole("button", {name:"Search",exact:true}).click();
+          assert.equal(requests.filter(r=>r.path==="/matches").length, before+1);
+          await page.keyboard.press("Escape");
+          await dialog.waitFor();
+        } finally { pending.resolve(); }
         assert.equal(await publishedMatches.evaluate(button => button === document.activeElement), true);
 
         await insights.focus();
@@ -194,12 +225,27 @@ test("Live history preview stays recoverable and publishing never enables either
         await dialog.getByText("Automatic history enabled.").waitFor();
         assert.equal(await automatic.getAttribute("aria-checked"),"true");
         assert.equal(await dialog.getByRole("heading",{name:"Customer ownership"}).count(),0);
-        await dialog.getByText("Also found in uploaded reports",{exact:true}).waitFor();
+        const results = dialog.getByRole("region", {name:"Published history"});
+        await results.getByText("38 documents checked").waitFor();
+        assert.equal(await results.locator(".qb-history-outcomes").first().locator("div").count(), 3);
+        await results.getByText("4 of the 30 matched documents also appear in uploaded reports.").waitFor();
+        await results.getByText("Why records were withheld").click();
+        assert.match(await results.locator("details").innerText(), /No verified customer match\s+1\s+Conflicting records\s+1/);
+        await fit(page);
+        await automatic.focus();
         assert.equal(await customers.getAttribute("aria-checked"),"false");
         const beforePolling=requests.length;
         state.draft={id:"daily-check",state:"reading",phase:"directory",stage:"Customer directory",checked:1500,
           savedInStage:100,stageTotal:420,createdAt:Date.now()};
         state.automation.lastProgress=Date.now();
+        const verifiedPhase = await dialog.locator("[data-qh-phase]").innerText();
+        failNext.set("/progress", 503);
+        await page.clock.fastForward(31_000);
+        await dialog.getByText(/Showing the last available status/).waitFor();
+        assert.equal(await dialog.locator("[data-qh-phase]").innerText(), verifiedPhase);
+        await page.clock.fastForward(31_000);
+        assert.equal(requests.slice(beforePolling).filter(r=>r.path==="/progress").length, 1, "back off after a transient error");
+        assert.equal(await page.evaluate(() => SC.ensureSession()), true);
         await page.clock.fastForward(31_000);
         await dialog.getByText("Reading the customer directory · 100 of 420 customers").waitFor();
         await dialog.getByText(/1,500 documents saved/).waitFor();
@@ -212,6 +258,7 @@ test("Live history preview stays recoverable and publishing never enables either
         state.version++;
         await page.clock.fastForward(31_000);
         await dialog.getByText("Last completed", {exact:false}).waitFor();
+        assert.equal(await results.locator("details").getAttribute("open"), "");
         assert.equal(await automatic.evaluate(el=>el===document.activeElement),true);
         await fit(page);
         await page.keyboard.press("Escape");
@@ -220,8 +267,12 @@ test("Live history preview stays recoverable and publishing never enables either
         await page.clock.fastForward(31_000);
         assert.equal(requests.filter(r=>r.path==="/progress").length,closedCount);
         await page.getByRole("button",{name:"Live customer history"}).click();
+        await dialog.getByText("4 of the 30 matched documents also appear in uploaded reports.").waitFor();
+        state.automation.summary.uploaded = 5;
+        const beforeRefresh = requests.filter(r=>r.path==="").length;
         await dialog.getByText("Refresh status",{exact:true}).click();
-        await dialog.getByText("Last completed", {exact:false}).waitFor();
+        await dialog.getByText("5 of the 30 matched documents also appear in uploaded reports.").waitFor();
+        assert.equal(requests.filter(r=>r.path==="").length, beforeRefresh+1);
         await automatic.click();
         await dialog.getByText("Automatic history stopped.").waitFor();
         assert.equal(await automatic.getAttribute("aria-checked"),"false");
@@ -237,6 +288,12 @@ test("Live history preview stays recoverable and publishing never enables either
         await fit(page);
         assert.ok(requests.every(row => row.scope === "production"));
         assert.equal(requests.filter(row => row.path === "/publish").length, 1);
+        await publishedMatches.click();
+        await matches.locator(".qb-history-match-row").first().waitFor();
+        failNext.set("/matches", 403);
+        await matches.getByRole("button",{name:"Next page"}).click();
+        await page.getByRole("heading",{name:"Admin access required"}).waitFor();
+        assert.equal(await page.locator("#sheet .qb-history-match-row").count(), 0);
         assert.deepEqual(errors, []);
       } finally {
         await context.close();

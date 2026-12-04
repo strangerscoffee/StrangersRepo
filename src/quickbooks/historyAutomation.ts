@@ -109,7 +109,8 @@ export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
     const kind=error instanceof ApiError ? error.code : 'unavailable';
     const limited=error instanceof ProviderError && error.providerStatus===429;
     const attempts=!advanced && settings.failure_kind===kind ? Math.min(8,settings.failures+1) : 1;
-    const next=Math.max(limited?error.retryAt:0, Date.now()+Math.min(4*60*minute,5*minute*2**(attempts-1)));
+    const providerRetryAt=error instanceof ProviderError && (limited || error.providerStatus>=500) ? error.retryAt : 0;
+    const next=Math.max(providerRetryAt, Date.now()+Math.min(4*60*minute,5*minute*2**(attempts-1)));
     const message=limited?'QuickBooks limited this check. It will retry automatically.':
       kind==='quickbooks_directory_changed'?'Rechecking the QuickBooks customer directory. Saved sales are retained.':
       kind==='quickbooks_history_source_changed'?'Sales changed in QuickBooks. A fresh capture is scheduled.':

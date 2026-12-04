@@ -340,6 +340,60 @@ test('session database failures retry safe reads and return unavailable without 
  await Promise.all(jobs);
 });
 
+test('D1 capacity errors back off and keep both sign-in and write outcomes intact', async t => {
+ workerCrypto(t);
+ const logs = [];
+ t.mock.method(console, 'error', value => logs.push(value));
+ const worker = (await load('../src/index.ts')).default;
+ let fail;
+ const {env, sqlite} = sqliteBinding(t, sql => fail?.(sql));
+ const cookie = cookieOf(await setupAccount(env));
+ const jobs = [], ctx = {waitUntil(promise) { jobs.push(promise); }};
+ const send = (path, body) => worker.fetch(request(path, body, cookie), env, ctx);
+ const cpu = 'D1 DB exceeded its CPU time limit and was reset.';
+ let attempts = 0;
+ fail = sql => {
+   if (sql.startsWith('SELECT COUNT(*) AS n FROM docs')) {
+     attempts++;
+     throw new Error('D1_ERROR: internal', {cause: new Error(cpu)});
+   }
+ };
+ const read = await send('/api/admin/status');
+ assert.equal(read.status, 503);
+ assert.deepEqual(read.headers.getSetCookie(), []);
+ assert.equal(read.headers.get('retry-after'), '15');
+ assert.equal(read.headers.get('cache-control'), 'no-store');
+ const {code, ref} = await read.json();
+ assert.equal(code, 'database_busy');
+ assert.equal(attempts, 1, 'a wrapper marked internal must not replay an expensive query');
+ assert.ok(logs.some(entry => entry.event === 'd1_capacity' && entry.limit === 'cpu' && entry.ref === ref));
+
+ attempts = 0;
+ fail = sql => {
+   if (sql.includes('AS revoked FROM users')) { attempts++; throw new Error('D1_ERROR: ' + cpu); }
+ };
+ const session = await send('/api/auth/me');
+ assert.equal(session.status, 503);
+ assert.equal((await session.json()).code, 'session_unavailable');
+ assert.equal(session.headers.get('retry-after'), '15');
+ assert.deepEqual(session.headers.getSetCookie(), []);
+ assert.equal(attempts, 1);
+
+ attempts = 0;
+ fail = sql => {
+   if (sql.startsWith('INSERT INTO users')) { attempts++; throw new Error('D1_ERROR: D1 DB is overloaded. Too many requests queued.'); }
+ };
+ const write = await send('/api/admin/users', {name:'Example', username:'example', role:'staff', password:'example-password'});
+ assert.equal(write.status, 503);
+ assert.equal(write.headers.get('retry-after'), null);
+ assert.equal((await write.json()).code, 'database_busy');
+ assert.equal(attempts, 1);
+ fail = undefined;
+ assert.equal((await (await send('/api/auth/me')).json()).user.role, 'admin');
+ await Promise.all(jobs);
+ assert.ok(sqlite.prepare("SELECT 1 FROM errors WHERE page='GET /api/admin/status'").get());
+});
+
 test('the Worker retries a failed read without replaying a one-use callback or a committed write',async t=>{
  workerCrypto(t);
  t.mock.method(console,'error',()=>{});
@@ -553,4 +607,125 @@ test("amending an order rechecks stock and prices for new or increased bags and 
   duringSave = "UPDATE wholesale_preview SET version=2 WHERE kind='catalogue' AND id='campo'";
   const reduced = await amend([{ ...line, quantity: 4 }]);
   assert.deepEqual([reduced.lines[0].quantity, reduced.lines[0].price, reduced.pence], [4, 1800, 7200]);
+});
+
+test('staff identity and change polls each take one indexed statement with a current session', async t => {
+  workerCrypto(t);
+  const worker = (await load('../src/index.ts')).default;
+  const statements = [];
+  const { env, sqlite } = sqliteBinding(t, sql => statements.push(sql));
+  const signedIn = await setupAccount(env);
+  const device = signedIn.headers.getSetCookie().find(value => value.startsWith('sfbb_device=')).split(';')[0];
+  const cookies = cookieOf(signedIn) + '; ' + device;
+  const id = sqlite.prepare('SELECT id FROM users').get().id;
+  const fetch = (path, headers = {}) => worker.fetch(new Request('https://staff.example' + path, {
+    headers: { cookie: cookies, ...headers },
+  }), env, { waitUntil() {} });
+  await fetch('/api/auth/me'); // warm the Worker's schema and signing key
+  sqlite.prepare("UPDATE users SET role='staff', notif_seen=73, quick_hash='enrolled' WHERE id=?").run(id);
+  sqlite.prepare("INSERT INTO staff_order_access(user_id, enabled, updated_at, updated_by) VALUES (?,1,1,'test')").run(id);
+  sqlite.exec("UPDATE meta SET v=19 WHERE k='seq'; UPDATE meta SET v=7 WHERE k='accounts'; DELETE FROM meta WHERE k='rota'");
+  const priorRole = await fetch('/api/changes', { 'x-expected-user-id': id, 'x-expected-user-role': 'admin' });
+  assert.equal(priorRole.status, 409);
+  assert.equal((await priorRole.json()).code, 'session_changed');
+  for (const [path, headers, tables, check] of [
+    ['/api/auth/me', {}, ['users', 'revoked_sessions', 'staff_order_access'], data => {
+      assert.equal(data.user.quickPin, true);
+      assert.equal(data.user.notifSeen, 73);
+      assert.equal(data.capabilities.staffOrders, true);
+      assert.equal(data.quickSwitch, true);
+    }],
+    ['/api/auth/me', { 'x-sc-session-check': '1' }, ['users', 'revoked_sessions'], data => {
+      assert.deepEqual(data, { user: { id, role: 'staff' } });
+    }],
+    ['/api/changes', {}, ['users', 'revoked_sessions', 'meta', 'meta', 'meta'], data => {
+      assert.deepEqual(data, { docs: 19, rota: 0, accounts: 7 });
+    }],
+  ]) {
+    statements.length = 0;
+    const response = await fetch(path, headers);
+    assert.equal(response.status, 200);
+    assert.deepEqual(response.headers.getSetCookie(), []);
+    check(await response.json());
+    assert.equal(statements.length, 1, path + ' should take one fresh read');
+    const plan = sqlite.prepare('EXPLAIN QUERY PLAN ' + statements[0]).all('sid', id).map(row => row.detail);
+    const indexed = plan.flatMap(detail => [...detail.matchAll(/SEARCH (\w+) USING (?:COVERING )?INDEX/g)].map(match => match[1]));
+    assert.deepEqual(indexed.sort(), tables.sort(), plan.join('\n'));
+    assert.ok(plan.every(detail => !detail.startsWith('SCAN ')), plan.join('\n'));
+  }
+  sqlite.prepare('UPDATE staff_order_access SET enabled=0 WHERE user_id=?').run(id);
+  assert.equal((await (await fetch('/api/auth/me')).json()).capabilities.staffOrders, false);
+  sqlite.prepare('UPDATE users SET active=0 WHERE id=?').run(id);
+  const disabled = await (await fetch('/api/auth/me')).json();
+  assert.equal(disabled.user, null);
+  assert.equal(disabled.quickSwitch, false);
+  assert.equal(disabled.setupNeeded, false);
+  assert.equal((await fetch('/api/changes')).status, 401);
+});
+
+test('a shared device keeps the trust of its own account and distinguishes key lookup failure from invalid cookies', async t => {
+  workerCrypto(t);
+  const worker = (await load('../src/index.ts')).default;
+  let failKey = false;
+  const { env, sqlite } = sqliteBinding(t, sql => {
+    if (failKey && sql.includes("SELECT v FROM secrets WHERE k = 'session_key'")) throw new Error('D1_ERROR: internal');
+  });
+  const signedIn = await setupAccount(env);
+  const cookie = cookieOf(signedIn);
+  const device = signedIn.headers.getSetCookie().find(value => value.startsWith('sfbb_device=')).split(';')[0];
+  const who = await auth.staffSessionForWrite(request('/api/auth/me', undefined, cookie), env);
+  sqlite.exec("INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at) VALUES ('other','Other','other','staff','unused','unused',1,1)");
+  const otherDevice = 'sfbb_device=' + await auth.signToken(env, 'device.', { u: 'other', v: 1, e: Date.now() + 60000 });
+  const me = async cookies => (await worker.fetch(request('/api/auth/me', undefined, cookies), env, { waitUntil() {} })).json();
+  assert.equal((await me(cookie + '; ' + otherDevice)).quickSwitch, true);
+  sqlite.exec("UPDATE users SET session_ver=2 WHERE id='other'");
+  const switched = await me(cookie + '; ' + otherDevice);
+  assert.equal(switched.user.id, who.user.id);
+  assert.equal(switched.quickSwitch, false);
+  assert.equal((await me(device)).quickSwitch, true);
+  // A new binding has no in-memory key. The device-only sign-in screen must distinguish D1 failure
+  // from signature failure rather than reporting that this known device can no longer switch users.
+  const cold = { ...env, DB: { ...env.DB } };
+  failKey = true;
+  await assert.rejects(auth.trustedDevice(request('/api/auth/me', undefined, device), cold), /D1_ERROR/);
+  failKey = false;
+  assert.equal(await auth.trustedDevice(request('/api/auth/me', undefined, device), cold), true);
+});
+
+test('change polling rechecks revocation after an interrupted read and never serves counters through an exhausted reset', async t => {
+  workerCrypto(t);
+  t.mock.method(console, 'error', () => {});
+  const worker = (await load('../src/index.ts')).default;
+  let fail;
+  const { env, sqlite } = sqliteBinding(t, sql => fail?.(sql));
+  const cookie = cookieOf(await setupAccount(env));
+  const session = await auth.staffSessionForWrite(request('/api/changes', undefined, cookie), env);
+  const jobs = [], ctx = { waitUntil(work) { jobs.push(work); } };
+  const poll = () => worker.fetch(request('/api/changes', undefined, cookie), env, ctx);
+  assert.equal((await poll()).status, 200);
+  let tries = 0;
+  fail = sql => {
+    if (sql.includes('AS revoked FROM users') && ++tries === 1) {
+      sqlite.prepare('INSERT INTO revoked_sessions VALUES (?, ?)').run(session.sid, session.exp);
+      throw new Error('D1_ERROR: internal');
+    }
+  };
+  const revoked = await poll();
+  assert.equal(revoked.status, 401);
+  assert.equal((await revoked.json()).code, 'unauthenticated');
+  assert.equal(tries, 2);
+  sqlite.prepare('DELETE FROM revoked_sessions WHERE sid=?').run(session.sid);
+  tries = 0;
+  fail = sql => {
+    if (sql.includes('AS revoked FROM users')) {
+      tries++;
+      throw new Error('D1_ERROR: D1 DB exceeded its CPU time limit and was reset.');
+    }
+  };
+  const unavailable = await poll();
+  assert.equal(unavailable.status, 503);
+  assert.deepEqual(unavailable.headers.getSetCookie(), []);
+  assert.equal('docs' in await unavailable.json(), false);
+  assert.equal(tries, 1, 'do not amplify a CPU limit by replaying the request');
+  await Promise.all(jobs);
 });
