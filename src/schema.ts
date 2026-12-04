@@ -907,6 +907,7 @@ const MIGRATIONS: Migration[] = [
     if (!matchColumns.has("remote_customer_id")) additions.push(`ALTER TABLE ${matches} ADD COLUMN remote_customer_id TEXT NOT NULL DEFAULT ''`);
     if (!balanceColumns.has("ownership_issue")) additions.push(`ALTER TABLE ${balances} ADD COLUMN ownership_issue TEXT NOT NULL DEFAULT ''`);
     if (!balanceColumns.has("observed_customer_id")) additions.push(`ALTER TABLE ${balances} ADD COLUMN observed_customer_id TEXT`);
+    if (!balanceColumns.has("read_floor_at")) additions.push(`ALTER TABLE ${balances} ADD COLUMN read_floor_at INTEGER NOT NULL DEFAULT 0`);
     const sameInvoice = "environment=NEW.environment AND realm_id=NEW.realm_id AND remote_id=NEW.remote_id";
     const revision = (token:string) => `substr('00000000000000000000000000000000'||${token},-32)`;
     const validRevision = "typeof(NEW.sync_token)='text' AND length(NEW.sync_token) BETWEEN 1 AND 32 AND NEW.sync_token NOT GLOB '*[^0-9]*'";
@@ -915,23 +916,24 @@ const MIGRATIONS: Migration[] = [
       ...additions.map(sql=>env.DB.prepare(sql)),
       // Pre-upgrade observations have no proof of the QuickBooks customer they were read from.
       env.DB.prepare(`UPDATE quickbooks_matched_observations AS m SET status='review',outstanding_pence=NULL,due_date=NULL,
-        ownership_issue=CASE WHEN ownership_issue='' THEN 'unverified' ELSE ownership_issue END,observed_at=0 WHERE observed_customer_id IS NULL AND EXISTS(
+        ownership_issue=CASE WHEN ownership_issue='' THEN 'unverified' ELSE ownership_issue END,observed_at=0,
+        read_floor_at=MAX(read_floor_at,read_started_at) WHERE observed_customer_id IS NULL AND EXISTS(
         SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.environment=m.environment AND x.realm_id=m.realm_id
           AND x.remote_id=m.remote_id)`),
       // The outgoing Worker omits observed_customer_id. BEFORE INSERT also runs before its UPSERT conflict arm.
       // Keep a proven observation for the same/older revision. A newer or unversioned reading requires fresh proof.
       env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS qb_ignore_legacy_matched_observation BEFORE INSERT ON ${balances}
         WHEN NEW.observed_customer_id IS NULL BEGIN
-          INSERT INTO ${balances}(environment,realm_id,remote_id,status,sync_token,read_started_at,observed_at,ownership_issue,observed_customer_id)
+          INSERT INTO ${balances}(environment,realm_id,remote_id,status,sync_token,read_started_at,observed_at,ownership_issue,observed_customer_id,read_floor_at)
             SELECT NEW.environment,NEW.realm_id,NEW.remote_id,'review',CASE WHEN ${validRevision} THEN NEW.sync_token ELSE '' END,
-              NEW.read_started_at,0,'unverified','' WHERE EXISTS(SELECT 1 FROM ${matches} WHERE ${sameInvoice})
+              NEW.read_started_at,0,'unverified','',NEW.read_started_at WHERE EXISTS(SELECT 1 FROM ${matches} WHERE ${sameInvoice})
             ON CONFLICT(environment,realm_id,remote_id) DO NOTHING;
           UPDATE ${balances} SET status='review',outstanding_pence=NULL,due_date=NULL,
             ownership_issue=CASE WHEN ownership_issue='' THEN 'unverified' ELSE ownership_issue END,
             sync_token=CASE WHEN ${newerRevision} THEN NEW.sync_token ELSE sync_token END,
             read_started_at=MAX(read_started_at,NEW.read_started_at)
             WHERE ${sameInvoice} AND (${newerRevision} OR (NOT (${validRevision}) AND NEW.read_started_at>=read_started_at));
-          UPDATE ${balances} SET observed_at=0 WHERE ${sameInvoice};
+          UPDATE ${balances} SET observed_at=0,read_floor_at=MAX(read_floor_at,NEW.read_started_at) WHERE ${sameInvoice};
           SELECT RAISE(IGNORE);
         END`),
       // Earlier Staff queue readers did not check the active realm. Remove its effective balances at disconnect, in the same write.

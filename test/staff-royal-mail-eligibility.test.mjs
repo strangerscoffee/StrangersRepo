@@ -223,6 +223,8 @@ test("staff label finance policy uses the saved order, current account and autho
     "production","realm-1","9001",status,amount,null,token,at,at);
   const cache = () => db.prepare(`SELECT status,outstanding_pence,sync_token,ownership_issue,observed_at
     FROM quickbooks_matched_observations WHERE environment='production' AND realm_id='realm-1' AND remote_id='9001'`).first();
+  const timing = () => db.prepare(`SELECT read_started_at,read_floor_at FROM quickbooks_matched_observations
+    WHERE environment='production' AND realm_id='realm-1' AND remote_id='9001'`).first();
   await linkElsewhere("WS-777");
   await outcome("royal_mail_payment_review");
   await refreshMatch({ Balance: 98.76, DueDate: "2099-01-01" });
@@ -322,5 +324,30 @@ test("staff label finance policy uses the saved order, current account and autho
     const result=await cache(), description=`${hold.name}, offset ${offset}, revision ${candidate??"missing"}`;
     assert.equal(result.status,eligible?"paid":"review",description);
     assert.equal(result.outstanding_pence,eligible?0:null,description);
+    assert.equal((await timing()).read_floor_at,Math.max(floor,floor+offset),description);
+    assert.equal(result.sync_token,[hold.token,candidate??""].sort().at(-1),description);
   }
+
+  // An early unpaid v30 blocks a later paid v29, but cannot itself resolve the time fence.
+  await run("DELETE FROM quickbooks_matched_observations WHERE remote_id='9001'");
+  await refreshMatch({Balance:98.76,SyncToken:"25"},floor-5);
+  await legacyWrite("","paid",0,floor);
+  await refreshMatch({Balance:98.76,SyncToken:"30"},floor-1);
+  assert.equal((await cache()).sync_token,"30");
+  await refreshMatch({Balance:0,SyncToken:"29"},floor+1);
+  await outcome("royal_mail_payment_review");
+  await refreshMatch({Balance:0,SyncToken:"31"},floor+1);
+  await outcome("royal_mail_payment_review");
+  await refreshMatch({Balance:98.76,DueDate:"2099-01-01",SyncToken:"31"},floor+2);
+  await outcome("royal_mail_payment_required");
+
+  // Stale revisions advance the observation-time boundary without re-dating the previously accepted balance.
+  await refreshMatch({Balance:0,SyncToken:"35"},floor+3);
+  await refreshMatch({Balance:98.76,SyncToken:"32"},floor+10);
+  assert.deepEqual(await timing(),{read_started_at:floor+3,read_floor_at:floor+10});
+  await refreshMatch({Balance:0,SyncToken:"36",CustomerRef:{value:"302"}},floor+5);
+  await refreshMatch({Balance:0,SyncToken:"37"},floor+8);
+  await outcome("royal_mail_payment_review");
+  await refreshMatch({Balance:0,SyncToken:"37"},floor+11);
+  await outcome(null);
 });
