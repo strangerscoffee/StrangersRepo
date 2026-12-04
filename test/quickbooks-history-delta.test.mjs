@@ -58,12 +58,13 @@ function fixture(t) {
 test('shadow compares every typed ID, amount, balance and owner; it requires one continuously covered UK calendar month',async t=>{
   const {env,sqlite,publish,status}=fixture(t);
   const start=Date.parse('2026-10-01T00:10:00Z');
-  t.mock.timers.enable({apis:['Date'],now:start+64*dayMs+3600000});
+  t.mock.timers.enable({apis:['Date'],now:start});
   assert.equal(new Date(comparison.eligibleMonthEnd(start)).toISOString(),'2026-12-01T00:00:00.000Z');
   assert.equal(new Date(comparison.eligibleMonthEnd(Date.parse('2026-09-30T23:00:00Z'))).toISOString(),'2026-11-01T00:00:00.000Z');
   const data=[['Invoice','99','1',1000,1200,1200,'wholesale-1'],['CreditMemo','99','1',-200,-240,null,'wholesale-1']];
   for(let i=0;i<65;i++){
     const at=start+i*dayMs;
+    t.mock.timers.setTime(at+2000);
     publish('run-'+i,at,data);
     await comparison.reconcileHistoryDelta(env);
   }
@@ -242,4 +243,19 @@ test('malformed or ambiguous QuickBooks branch metadata cannot establish a root 
   }
   const branch=directory.historyIdentity({...base,ParentRef:{value:'7'},FullyQualifiedName:'Parent:Norwich'});
   assert.equal(branch.eligible,1);assert.equal(branch.child,1);
+});
+
+test('re-enabling after UK month start cannot claim the previous configuration’s earlier publication as fresh coverage',async t=>{
+  const {env,publish,sqlite,status}=fixture(t);
+  const midnight=Date.parse('2026-04-30T23:00:00Z'),enabled=midnight+20*60_000;
+  t.mock.timers.enable({apis:['Date'],now:midnight});
+  publish('old-config',midnight-60000);await comparison.reconcileHistoryDelta(env);
+  assert.equal((await status()).eligibleAt,Date.parse('2026-05-31T23:00:00Z'));
+  t.mock.timers.setTime(enabled);
+  sqlite.exec("UPDATE qb_history_automation SET version=3");
+  await comparison.reconcileHistoryDelta(env);
+  const restarted=await status();
+  assert.equal(restarted.cleanFrom,enabled);assert.equal(restarted.baselineAt,enabled);
+  assert.equal(restarted.eligibleAt,Date.parse('2026-06-30T23:00:00Z'),'May already started before the new configuration');
+  assert.equal(await comparison.verifiedHistoryDeltaRun(env),null);
 });

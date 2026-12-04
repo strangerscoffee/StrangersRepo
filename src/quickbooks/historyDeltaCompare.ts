@@ -222,14 +222,18 @@ async function comparePage(env:Env,run:Capture,state:DeltaState) {
 async function finishComparison(env:Env,run:Capture,s:DeltaState) {
   const healthy=await feedCovered(env,run.realm,run.generation,run.created_at);
   const outcome=!s.baseline_at?'baseline':s.different?'difference':s.deferred?'deferred':healthy?'aligned':'feed-pending';
-  const continuous=s.checked_at>0&&Date.parse(ukDay(run.created_at))-Date.parse(ukDay(s.checked_at))<=dayMs;
-  const start=healthy&&s.checked>0&&(outcome==='baseline'||outcome==='aligned')?(continuous&&s.clean_from||run.created_at):0;
+  const gap=Date.parse(ukDay(run.created_at))-Date.parse(ukDay(s.checked_at));
+  const continuous=s.checked_at>0&&run.created_at>=s.checked_at&&gap<=dayMs;
+  // A pre-existing published snapshot remains usable after activation, but it cannot
+  // backdate the first real comparison for this configuration across a reporting boundary.
+  const baseline=s.baseline_at||Date.now();
+  const start=healthy&&s.checked>0&&(outcome==='baseline'||outcome==='aligned')?(continuous&&s.clean_from||Math.max(baseline,run.created_at)):0;
   const token=crypto.randomUUID();
   await env.DB.batch([
-    env.DB.prepare(`UPDATE qb_history_delta_state SET complete_run=?3,checked_at=?5,baseline_at=CASE WHEN baseline_at=0 THEN ?5 ELSE baseline_at END,
+    env.DB.prepare(`UPDATE qb_history_delta_state SET complete_run=?3,checked_at=?5,baseline_at=?8,
        clean_from=?6,last_checked=checked,last_different=different,last_deferred=deferred,revision=revision+1,batch_token=?7
        WHERE realm=?1 AND generation=?2 AND run_id=?3 AND revision=?4 AND complete_run<>?3 AND ${runGuard}`)
-      .bind(run.realm,run.generation,run.id,s.revision,run.created_at,start,token),
+      .bind(run.realm,run.generation,run.id,s.revision,run.created_at,start,token,baseline),
     env.DB.prepare(`INSERT OR IGNORE INTO qb_history_delta_audits(realm,generation,run_id,as_of,checked,different,deferred,outcome)
       SELECT realm,generation,run_id,checked_at,last_checked,last_different,last_deferred,?4 FROM qb_history_delta_state
       WHERE realm=?1 AND generation=?2 AND batch_token=?3`).bind(run.realm,run.generation,token,outcome),
