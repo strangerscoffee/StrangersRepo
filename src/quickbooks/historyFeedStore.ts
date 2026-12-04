@@ -1,6 +1,7 @@
 import type { Env } from '../http';
 import { ukDay } from '../insightsMath';
 import { HISTORY_SCOPE_VALID } from './historyRouting';
+import { historyMergeIntake } from './historyDeltaMergeIntake';
 import { HISTORY_FEED_ENTITIES, type FeedNotice, type HistoryFeedEntity } from './historyFeedTypes';
 
 export const MINUTE = 60_000;
@@ -22,12 +23,14 @@ export function feedInserts(env:Env, scope:FeedScope, notices:FeedNotice[], sour
   fence?:{entity:string; lease:string}) {
   const result:D1PreparedStatement[] = [];
   for (let i=0;i<notices.length;i+=200) {
+    const segment=notices.slice(i,i+200);
     result.push(env.DB.prepare(`INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,merged_id,source,created_at)
       SELECT ?1,?2,json_extract(n.value,'$.key'),json_extract(n.value,'$.entity'),json_extract(n.value,'$.entityId'),json_extract(n.value,'$.operation'),
         json_extract(n.value,'$.at'),COALESCE(json_extract(n.value,'$.mergedId'),''),?3,?4 FROM json_each(?5) n
       WHERE ${ACTIVE_FEED} ${fence ? `AND EXISTS(SELECT 1 FROM qb_history_feed_cursors WHERE realm=?1 AND generation=?2
         AND entity=?6 AND lease_owner=?7 AND lease_until>?4)` : ''} ON CONFLICT(realm,generation,event_key) DO NOTHING`)
-      .bind(scope.realm,scope.generation,source,now,JSON.stringify(notices.slice(i,i+200)),...(fence?[fence.entity,fence.lease]:[])));
+      .bind(scope.realm,scope.generation,source,now,JSON.stringify(segment),...(fence?[fence.entity,fence.lease]:[])));
+    if(source==='webhook')result.push(...historyMergeIntake(env,scope,segment,now));
   }
   return result;
 }
