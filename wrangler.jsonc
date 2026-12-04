@@ -7,6 +7,16 @@
   "compatibility_date": "2026-10-01",
   "workers_dev": false,
   "preview_urls": false,
+  // Native Worker Previews inherit static assets and class migrations. DB and FILES use
+  // separate review resources in the account's Preview base configuration.
+  "previews": {
+    "define": { "STRANGERS_BRANCH_PREVIEW_VERIFIED": "false" },
+    "tail_consumers": [],
+    "durable_objects": { "bindings": [
+      { "name": "LIVE", "class_name": "LiveHub" },
+      { "name": "CONSUMER_EDITOR", "class_name": "ConsumerEditorStore" }
+    ] }
+  },
   "build": { "command": "node scripts/build-assets.mjs --workers-ci" },
 
   "assets": {

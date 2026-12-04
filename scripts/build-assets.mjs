@@ -7,6 +7,10 @@ import { fileURLToPath } from 'node:url';
 import { Script } from 'node:vm';
 
 const workersBuild = process.argv.includes('--workers-ci');
+if (workersBuild && process.env.WORKERS_CI && process.env.WORKERS_CI_BRANCH && process.env.WORKERS_CI_BRANCH !== 'main') {
+  // The native preview command compiles these assets before invoking Wrangler with verified review bindings.
+  throw new Error('Set the Workers Builds Preview command to npm run preview:worker. This branch build has not verified its storage or review URL.');
+}
 const root = resolve(process.env.STRANGERS_ASSETS_DIRECTORY || 'public');
 if (workersBuild || root === fileURLToPath(new URL('../public', import.meta.url))) {
   execFileSync(process.execPath, [fileURLToPath(new URL('package-branded-retail.mjs', import.meta.url))], { stdio: 'inherit' });

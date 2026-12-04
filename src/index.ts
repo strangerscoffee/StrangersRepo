@@ -54,8 +54,14 @@ import { noStore, pageRequest, staticFile, withFingerprints } from "./siteAssets
 export { LiveHub } from "./live";
 export { ConsumerEditorStore } from "./consumerEditorStore";
 
+// The native Preview build sets this constant after verifying its account bindings and hosts.
+declare const STRANGERS_BRANCH_PREVIEW_VERIFIED: boolean;
+
 export default {
   async fetch(req: Request, env: Env, ctx: ExecutionContext): Promise<Response> {
+    if (typeof STRANGERS_BRANCH_PREVIEW_VERIFIED !== "undefined" && !STRANGERS_BRANCH_PREVIEW_VERIFIED) {
+      return new Response("This review build requires verified Preview storage and a review host.", { status: 503, headers: { "cache-control": "no-store" } });
+    }
     const url = new URL(req.url);
     const local = url.hostname === "localhost" || url.hostname === "127.0.0.1";
     // One address for the site, so sign-in cookies always match: https and no www.

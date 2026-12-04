@@ -1,0 +1,206 @@
+import { execFileSync } from 'node:child_process';
+import { readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { pathToFileURL } from 'node:url';
+import ts from 'typescript';
+
+const staffDomain = 'staffstrangerscoffee.com';
+const tradeDomain = 'strangerscoffee.trade';
+
+function checked(condition, message) {
+  if (!condition) throw new Error(message);
+}
+
+function storageId(binding, type) {
+  if (binding?.type !== type) return undefined;
+  return type === 'd1' ? (binding.database_id ?? binding.id) : binding.namespace_id;
+}
+
+// Compare against all live bindings. IDs are compared before any preview is uploaded.
+export function previewStorage(live, base) {
+  checked(Array.isArray(live), 'Cloudflare did not return the live Worker bindings.');
+  const database = storageId(base?.DB, 'd1');
+  const files = storageId(base?.FILES, 'kv_namespace');
+  checked(database && files, 'Bind a separate D1 database as DB and KV namespace as FILES in the Worker Preview base configuration.');
+  for (const [type, id] of [['d1', database], ['kv_namespace', files]]) {
+    const liveIds = live.filter(binding => binding.type === type).map(binding => storageId(binding, type));
+    checked(liveIds.length && liveIds.every(Boolean), 'Cloudflare did not return the live storage IDs needed to verify preview isolation.');
+    checked(!liveIds.includes(id), 'The Preview base configuration references live storage. Select dedicated review resources.');
+  }
+  for (const [name, binding] of Object.entries(base)) {
+    checked(name === 'DB' || name === 'FILES' || (name === 'SETUP_CODE' && binding.type === 'secret_text'),
+      'Only review DB, FILES and a separate optional SETUP_CODE belong in this Worker Preview base configuration.');
+  }
+  return { d1_databases: [{ binding: 'DB', database_id: database }], kv_namespaces: [{ binding: 'FILES', id: files }] };
+}
+
+function verifyPreviouslySetSecrets(previous) {
+  // Wrangler retains existing secrets when creating a new deployment of a named Preview.
+  for (const [name, binding] of Object.entries(previous?.env ?? {})) {
+    checked(binding.type !== 'secret_text' || name === 'SETUP_CODE', 'This Preview already holds an unexpected secret. Remove it from the Preview before deploying.');
+  }
+}
+
+export function liveWorkerForStaff(domains) {
+  const active = domains?.filter(domain => domain.enabled === true && domain.hostname === staffDomain && domain.service);
+  checked(active?.length === 1, 'Could not identify the deployed production Worker from its staff custom domain.');
+  return active[0].service;
+}
+
+export function reviewOrigin(value, customSuffix) {
+  const url = new URL(value);
+  const host = url.hostname;
+  checked(url.protocol === 'https:' && !url.username && !url.password && !url.port && url.pathname === '/' && !url.search && !url.hash, 'Invalid Worker Preview URL.');
+  checked(host !== tradeDomain && host !== 'www.' + tradeDomain && host !== staffDomain && !host.endsWith('.' + staffDomain), 'Worker Preview URLs must be outside the live staff sign-in domain and live trade hosts.');
+  checked(host.endsWith('.workers.dev') || (customSuffix && host.endsWith('.' + customSuffix)), 'Use a workers.dev Preview URL or set STRANGERS_PREVIEW_HOST_SUFFIX to the dedicated review domain.');
+  return url.origin;
+}
+
+export function checkPreviewHosts(domains, subdomain, suffix) {
+  checked(Array.isArray(domains), 'Cloudflare did not return the Worker Preview domains.');
+  for (const domain of domains) {
+    checked(domain.previews_enabled === true && domain.enabled === false && domain.hostname === suffix,
+      'Use a dedicated preview-only custom hostname, outside the staff cookie domain, and set STRANGERS_PREVIEW_HOST_SUFFIX to that hostname.');
+    reviewOrigin('https://branch.' + domain.hostname, suffix);
+  }
+  checked(domains.length || subdomain?.previews_enabled === true, 'No Worker Preview host is enabled. Configure a dedicated Review host before deploying.');
+}
+
+function accessChallenge(response) {
+  const location = response.headers.get('location');
+  if (response.status !== 302 || !location) return false;
+  const target = new URL(location, response.url || undefined);
+  return target.protocol === 'https:' && target.hostname.endsWith('.cloudflareaccess.com') && target.pathname.startsWith('/cdn-cgi/access/login/');
+}
+
+export async function verifyReviewOrigin(origin, { fixture, access, canSetUp = false } = {}, request = fetch) {
+  const headers = access ? { 'CF-Access-Client-Id': access.id, 'CF-Access-Client-Secret': access.secret } : {};
+  const options = { headers, redirect: 'manual', signal: AbortSignal.timeout(20000) };
+  const me = await request(new URL('/api/auth/me', origin), options);
+  if (accessChallenge(me)) {
+    await me.body?.cancel();
+    checked(!fixture && !access, 'The fixture check requires a service token allowed by this Preview’s Cloudflare Access policy.');
+    return 'Cloudflare Access requires sign-in';
+  }
+  checked(me.status === 200, 'The preview identity endpoint returned HTTP ' + me.status + '.');
+  const identity = await me.json();
+  checked(identity.user === null && typeof identity.setupNeeded === 'boolean' && !identity.cookieDomain, 'The preview did not return a host-local signed-out identity.');
+  checked(!identity.setupNeeded || canSetUp, 'The review database has no staff accounts. Add a preview-only SETUP_CODE to the Preview and rerun the build.');
+  const admin = await request(new URL('/api/admin/wholesale/quickbooks/history/progress?environment=production', origin), options);
+  await admin.body?.cancel();
+  checked(admin.status === 401, 'The private Admin history endpoint returned HTTP ' + admin.status + ' to an anonymous request.');
+  if (fixture) {
+    const login = await request(new URL('/api/auth/login', origin), {
+      ...options, method: 'POST', headers: { ...headers, origin, 'content-type': 'application/json' }, body: JSON.stringify(fixture),
+    });
+    checked(login.status === 200, 'The review fixture could not sign in (HTTP ' + login.status + ').');
+    const signed = await login.json();
+    const session = login.headers.getSetCookie().find(value => /^sfbb_session=[^;]/.test(value) && !/;\s*domain=/i.test(value));
+    checked(signed.user?.role === 'admin' && signed.user.username === fixture.username && session, 'The review fixture did not receive its own host-local Admin session.');
+    const authenticated = { ...headers, cookie: session.split(';', 1)[0] };
+    try {
+      const identity = await request(new URL('/api/auth/me', origin), { ...options, headers: authenticated });
+      checked(identity.status === 200 && (await identity.json()).user?.id === signed.user.id, 'The review session did not resolve to the signed-in fixture.');
+      for (const path of ['/admin', '/rota/']) {
+        const page = await request(new URL(path, origin), { ...options, headers: authenticated });
+        await page.body?.cancel();
+        checked(page.status === 200 && page.headers.get('content-type')?.includes('text/html'), 'The authenticated review fixture could not open ' + path + '.');
+      }
+    } finally {
+      const logout = await request(new URL('/api/auth/logout', origin), { ...options, method: 'POST', headers: { ...authenticated, origin } });
+      await logout.body?.cancel();
+      checked(logout.ok, 'The fixture session could not be signed out.');
+    }
+    return 'Review fixture signed in, opened Admin and Rota, and signed out';
+  }
+  return identity.setupNeeded ? 'First Admin setup is available at /signin; Admin history requires authentication' : 'Isolated sign-in responds and Admin history requires authentication';
+}
+
+function wranglerJson(args) {
+  return JSON.parse(execFileSync(process.execPath, ['node_modules/wrangler/bin/wrangler.js', ...args, '--json'], {
+    stdio: ['ignore', 'pipe', 'inherit'], encoding: 'utf8',
+  }));
+}
+
+function buildIdentity() {
+  const branch = process.env.WORKERS_CI_BRANCH || execFileSync('git', ['branch', '--show-current'], { encoding: 'utf8' }).trim();
+  const sha = process.env.WORKERS_CI_COMMIT_SHA || execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }).trim();
+  checked(branch && branch !== 'main' && /^[0-9a-f]{40}$/.test(sha), 'Worker Previews require a feature branch and its full commit SHA.');
+  return { branch, sha };
+}
+
+function accountReader(account, token) {
+  checked(/^[0-9a-f]{32}$/i.test(account ?? '') && token, 'Select the Cloudflare account with CLOUDFLARE_ACCOUNT_ID and authenticate Wrangler with access to the build Worker.');
+  return async (path, optional = false) => {
+    const response = await fetch('https://api.cloudflare.com/client/v4/accounts/' + account + '/workers/' + path,
+      { headers: { authorization: 'Bearer ' + token }, redirect: 'error', signal: AbortSignal.timeout(15000) });
+    const data = await response.json();
+    if (optional && data.success === false && (response.status === 404 || data.errors?.some(error => [10025, 10222].includes(error.code)))) return null;
+    checked(response.ok && data.success === true, 'Cloudflare could not read Worker Preview settings (HTTP ' + response.status + '). Check the build Worker name and token permissions.');
+    checked(!Array.isArray(data.result) || !(data.result_info?.total_count > data.result.length), 'Cloudflare returned a partial list of Worker Preview domains.');
+    return data.result;
+  };
+}
+
+async function main() {
+  const flags = process.argv.slice(2);
+  checked(flags.length === 0 || (flags.length === 1 && flags[0] === '--check'), 'Use npm run preview:worker or npm run preview:worker -- --check.');
+  const { branch, sha } = buildIdentity();
+  const { config, error } = ts.parseConfigFileTextToJson('wrangler.jsonc', readFileSync('wrangler.jsonc', 'utf8'));
+  checked(!error, 'Could not read the Worker configuration.');
+  const workerName = process.env.WRANGLER_CI_OVERRIDE_NAME || process.env.STRANGERS_PREVIEW_WORKER_NAME || config.name;
+  const name = encodeURIComponent(workerName);
+  const token = process.env.CLOUDFLARE_API_TOKEN || wranglerJson(['auth', 'token']).token;
+  let account = process.env.CLOUDFLARE_ACCOUNT_ID;
+  if (!account) {
+    const { accounts } = wranglerJson(['whoami']);
+    if (accounts?.length === 1) account = accounts[0].id;
+  }
+  const api = accountReader(account, token);
+  const worker = 'workers/' + name;
+  const preview = worker + '/previews/' + encodeURIComponent(branch);
+  const [settings, previous, domains, subdomain, staffDomains] = await Promise.all([
+    api(worker), api(preview + '/deployments/latest', true),
+    api('domains?previews_enabled=true&service=' + name), api('scripts/' + name + '/subdomain', true),
+    api('domains?enabled=true&hostname=' + staffDomain),
+  ]);
+  const suffix = process.env.STRANGERS_PREVIEW_HOST_SUFFIX;
+  checkPreviewHosts(domains, subdomain, suffix);
+  checked(!settings.previews_base_config?.tail_consumers?.length, 'Remove tail consumers from the review base configuration.');
+  verifyPreviouslySetSecrets(previous);
+  const live = await api('scripts/' + encodeURIComponent(liveWorkerForStaff(staffDomains)) + '/settings');
+  Object.assign(config.previews, previewStorage(live.bindings, settings.previews_base_config?.env));
+  if (flags[0] === '--check') {
+    console.log('Cloudflare confirms separate review storage and an enabled review host.');
+    return;
+  }
+  config.previews.define.STRANGERS_BRANCH_PREVIEW_VERIFIED = 'true';
+  delete config.build;
+  execFileSync(process.execPath, ['scripts/build-assets.mjs'], { stdio: 'inherit' });
+  const file = '.wrangler.branch-preview-' + process.pid + '.json';
+  writeFileSync(file, JSON.stringify(config), { flag: 'wx', mode: 0o600 });
+  try {
+    execFileSync('npx', ['wrangler', 'preview', '--worker-name', workerName, '--name', branch, '--tag', sha, '--config', file], { stdio: 'inherit' });
+  } finally {
+    rmSync(file, { force: true });
+  }
+  const [reported, deployment] = await Promise.all([api(preview), api(preview + '/deployments/latest')]);
+  checked(!reported.tail_consumers?.length, 'The reported Worker Preview has unexpected tail consumers.');
+  checked(deployment.annotations?.['workers/tag'] === sha, 'The reported Worker Preview does not match this branch commit.');
+  checked(reported.urls?.length && deployment.urls?.length, 'Cloudflare returned no active branch or deployment URL. Enable a dedicated review host in the Worker Domains settings.');
+  const branchOrigins = reported.urls.map(url => reviewOrigin(url, suffix));
+  const origins = deployment.urls.map(url => reviewOrigin(url, suffix));
+  const username = process.env.STRANGERS_PREVIEW_FIXTURE_USERNAME;
+  const password = process.env.STRANGERS_PREVIEW_FIXTURE_PASSWORD;
+  const id = process.env.STRANGERS_PREVIEW_ACCESS_CLIENT_ID;
+  const secret = process.env.STRANGERS_PREVIEW_ACCESS_CLIENT_SECRET;
+  checked(!!username === !!password && !!id === !!secret, 'Configure both values for each selected Preview test credential.');
+  const access = id && { id, secret };
+  const canSetUp = deployment.env?.SETUP_CODE?.type === 'secret_text';
+  if (branchOrigins[0] !== origins[0]) await verifyReviewOrigin(branchOrigins[0], { access, canSetUp });
+  const result = await verifyReviewOrigin(origins[0], { fixture: username && { username, password }, access, canSetUp });
+  console.log(result + '. Admin preview: ' + branchOrigins[0] + '/admin');
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch(error => { console.error(error.message); process.exitCode = 1; });
+}
