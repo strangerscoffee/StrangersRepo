@@ -79,12 +79,41 @@ async function count(read: Reader, predicate: string) {
 
 // Repeat at publication using a fresh reader. A previously read document may
 // have changed during pagination, even when the number of documents is stable.
-export async function readHistoryCount(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string) {
+export async function readHistoryCount(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string, verifiedThrough = asOf) {
   const predicate = period(kind, from, to, asOf);
+  if (!Number.isFinite(timestamp(verifiedThrough)) || timestamp(verifiedThrough) < timestamp(asOf)) throw changed('The QuickBooks revision checkpoint is invalid.');
   const total = await count(read, predicate);
-  const changedCount = await count(read, predicate + ` AND MetaData.LastUpdatedTime > '${asOf}'`);
+  const changedCount = await count(read, predicate + ` AND MetaData.LastUpdatedTime > '${verifiedThrough}'`);
   if (changedCount) throw changed('QuickBooks documents changed during the history read. Start a fresh capture.');
   return total;
+}
+
+// Independent count and query for the fixed creation cohort. CDC alone can omit a
+// record or report a tombstone without its old transaction date.
+export async function readHistoryEdits(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string, since: number, limit: number) {
+  const predicate = period(kind, from, to, asOf) + ` AND MetaData.LastUpdatedTime >= '${new Date(since).toISOString()}'`;
+  const size = await count(read, predicate);
+  if (size > limit) throw changed('Too many changed documents for a bounded repair.');
+  if (!size) return [];
+  const data = await query(read, `SELECT * ${predicate} STARTPOSITION 1 MAXRESULTS ${size}`);
+  const rows = data[kind];
+  if (!completeEnvelope(data, kind) || !Array.isArray(rows) || rows.length !== size ||
+      (data.totalCount !== undefined && pageNumber(data.totalCount) !== size) ||
+      (data.startPosition !== undefined && pageNumber(data.startPosition) !== 1) ||
+      (data.maxResults !== undefined && pageNumber(data.maxResults) !== size)) throw changed('The edits list did not agree with the separate count.');
+  return rows;
+}
+
+export function historyRevision(row: any) {
+  if (!row || !id(row.Id) || !day(row.TxnDate) || (row.sparse !== undefined && row.sparse !== false && row.sparse !== 'false')) {
+    throw changed('The changed document could not be verified.');
+  }
+  const created = timestamp(row.MetaData?.CreateTime), updated = timestamp(row.MetaData?.LastUpdatedTime);
+  if (!Number.isFinite(created) || !Number.isFinite(updated) || created > updated ||
+      (row.SyncToken !== undefined && (typeof row.SyncToken !== 'string' || !/^\d{1,32}$/.test(row.SyncToken)))) {
+    throw changed('The revision of a changed document could not be verified.');
+  }
+  return {created, updated, token:row.SyncToken ?? ''};
 }
 
 function pence(value: unknown) {
@@ -214,7 +243,7 @@ export async function historyHomeCurrency(read: Reader, kind: HistoryKind, rows:
   return !reply?.Fault && prefs?.MultiCurrencyEnabled === false && prefs?.HomeCurrency?.value === 'GBP';
 }
 
-export async function readHistoryPage(read: Reader, kind: HistoryKind, from: string, to: string, offset: number, asOf: string, pageSize = PAGE_SIZE) {
+export async function readHistoryPage(read: Reader, kind: HistoryKind, from: string, to: string, offset: number, asOf: string, pageSize = PAGE_SIZE, unattended = false) {
   const filter = period(kind, from, to, asOf);
   if (!Number.isSafeInteger(offset) || offset < 1 || offset > DOCUMENT_LIMIT + 1) throw new ApiError(400, 'invalid_history_offset', 'Invalid QuickBooks history position.');
   const totalCount = await count(read, filter);
@@ -222,6 +251,7 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
   const remaining = totalCount - offset + 1;
   const cutoff = timestamp(asOf);
   let singleCurrencyGBP: boolean | undefined;
+  let needsRepair = false;
   // Id is filterable but not a documented sort key on all four forms.
   // Keep a group of identical sort keys together when advancing STARTPOSITION.
   type Entry = {doc:HistoryDocument; created:number};
@@ -268,7 +298,10 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
         const created = timestamp(row.MetaData?.CreateTime), updated = timestamp(row.MetaData?.LastUpdatedTime);
         if (!Number.isFinite(created) || !Number.isFinite(updated) || created > updated || created > cutoff)
           throw unavailable('QuickBooks document timestamps are missing or inconsistent with the capture.');
-        if (updated > cutoff) throw changed('A QuickBooks document changed since the capture. Start a fresh capture.');
+        if (updated > cutoff) {
+          if (!unattended) throw changed('A QuickBooks document changed since the capture. Start a fresh capture.');
+          needsRepair = true;
+        }
         if (previousCreated > created || (previousCreated === created && previousDay > row.TxnDate)) {
           throw unavailable('QuickBooks returned documents out of their requested order.');
         }
@@ -314,5 +347,5 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
       .sort((a:HistoryDocument,b:HistoryDocument)=>a.id.localeCompare(b.id,'en')));
     start=stop;
   }
-  return {documents, done:documents.length===remaining, nextOffset:offset+documents.length, totalCount};
+  return {documents, done:documents.length===remaining, nextOffset:offset+documents.length, totalCount, ...(needsRepair ? {needsRepair:true} : {})};
 }

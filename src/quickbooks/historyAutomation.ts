@@ -6,7 +6,8 @@ import { ApiError, invalid, type Env } from '../http';
 import { ukDay } from '../insightsMath';
 import { version } from '../wholesaleStore';
 import { connection, ProviderError } from './connection';
-import { advance, historyDay, publish } from './history';
+import { advance, companyReader, historyDay, publish } from './history';
+import { closedHistorySecond, queueCaptureRepair, repairCapture } from './historyCaptureRepair';
 import { HISTORY_SCOPE_VALID } from './historyRouting';
 import { rememberHistoryReadBackoff } from './historyReadBackoff';
 import { changedHistory, type HistoryRun } from './historyState';
@@ -15,7 +16,8 @@ import { machineRequest } from './jobs';
 const minute = 60_000;
 const connected = `EXISTS(SELECT 1 FROM quickbooks_connections c WHERE c.environment='production'
   AND c.status='connected' AND c.country='GB' AND c.currency='GBP' AND c.realm_id=a.realm AND c.generation=a.generation)`;
-const ownsLease = `EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.id=1 AND a.enabled=1 AND a.lease=?1 AND ${connected})`;
+const ownsLease = `EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.id=1 AND a.enabled=1 AND a.lease=?1
+  AND a.lease_until>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) AND ${connected})`;
 type Automation = {realm:string;generation:string;from_day:string;failures:number;failure_kind:string};
 
 export async function setAutomation(env:Env,body:Record<string,unknown>,user:User) {
@@ -62,7 +64,7 @@ async function capture(env:Env,settings:Automation,lease:string) {
       LEFT JOIN quickbooks_environment_mappings m ON m.environment=c.environment AND m.realm_id=c.realm_id
       LEFT JOIN qb_history_link_versions v ON v.realm=c.realm_id AND v.generation=c.generation
       WHERE c.environment='production' AND c.realm_id=?6 AND c.generation=?7 AND ${ownsLease}`)
-      .bind(lease,id,settings.from_day,ukDay(now),now,settings.realm,settings.generation),
+      .bind(lease,id,settings.from_day,ukDay(now),closedHistorySecond(now),settings.realm,settings.generation),
     env.DB.prepare(`INSERT OR IGNORE INTO qb_history_directory(run_id,captured_at)
       SELECT id,?2 FROM qb_history_runs AS r WHERE state IN ('reading','ready') AND from_day=?3 AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}`)
       .bind(lease,now,settings.from_day),
@@ -83,17 +85,29 @@ export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
     RETURNING realm,generation,from_day,failures,failure_kind`)
     .bind(lease,now+4*minute,now).first<Automation>();
   if(!settings)return;
-  let runId:string|undefined;
+  let runId:string|undefined,runRevision:number|undefined;
   let advanced=false;
   try {
     const initial=await capture(env,settings,lease);
     if(!initial)throw changedHistory();
     runId=initial.id;
+    runRevision=initial.revision;
     let run:HistoryRun=initial;
     for(let step=0;step<3;step++) {
       if(run.state==='ready') {
-        await publish(req,env,run,lease);
-        return;
+        if(JSON.parse(run.counts).needsRepair) {
+          // Use a separate provider budget for the bounded recheck.
+          if(step===0)await repairCapture(env,run,lease,await companyReader(req,env,run));
+          break;
+        }
+        try {
+          await publish(req,env,run,lease);
+          return;
+        }catch(error){
+          if(!(error instanceof ApiError) || error.code!=='quickbooks_history_source_changed')throw error;
+          await queueCaptureRepair(env,run,lease);
+          break;
+        }
       }
       await advance(req,env,run,true);
       const [,checkpoint]=await env.DB.batch([
@@ -106,6 +120,7 @@ export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
       if(!latest)throw changedHistory();
       advanced=true;
       run=latest;
+      runRevision=latest.revision;
       if(latest.read_paused)break;
     }
     await env.DB.prepare(`UPDATE qb_history_automation AS a SET lease='',lease_until=0,next_at=COALESCE((SELECT retry_at
@@ -118,9 +133,11 @@ export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
     const attempts=!advanced && settings.failure_kind===kind ? Math.min(8,settings.failures+1) : 1;
     const providerRetryAt=error instanceof ProviderError && (limited || error.providerStatus>=500) ? error.retryAt : 0;
     const next=Math.max(providerRetryAt, Date.now()+Math.min(4*60*minute,5*minute*2**(attempts-1)));
+    const needsFresh=kind==='quickbooks_history_source_changed' || (kind==='quickbooks_history_repair_race' && attempts>=3);
     const message=limited?'QuickBooks limited this check. It will retry automatically.':
       kind==='quickbooks_directory_changed'?'Rechecking the QuickBooks customer directory. Saved sales are retained.':
-      kind==='quickbooks_history_source_changed'?'Sales changed in QuickBooks. A fresh capture is scheduled.':
+      needsFresh?'A fresh read is scheduled to verify changed QuickBooks sales.':
+      kind==='quickbooks_history_repair_race'?'Sales changed again during verification. Saved sales are retained for the next check.':
       kind==='quickbooks_history_incomplete'?'QuickBooks returned an incomplete sales page. It will retry from the saved position.':
       'QuickBooks history could not finish this check. It will retry automatically.';
     const updates=[];
@@ -134,11 +151,11 @@ export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
         env.DB.prepare('DELETE FROM qb_history_directory WHERE run_id=?').bind(replacement),
         env.DB.prepare(`INSERT INTO qb_history_directory(run_id,captured_at)
           SELECT id,?2 FROM qb_history_runs WHERE id=?1`).bind(replacement,Date.now()));
-    }else if(kind==='quickbooks_history_source_changed' && runId) {
-      // An observed transaction change invalidates the document cutoff, even when
-      // its count is unchanged. An incomplete response alone proves no such change.
-      updates.push(env.DB.prepare(`DELETE FROM qb_history_runs AS r WHERE r.id=?2 AND r.state IN ('reading','ready')
-        AND EXISTS(SELECT 1 FROM qb_history_directory WHERE run_id=r.id) AND ${ownsLease}`).bind(lease,runId));
+    }else if(needsFresh && runId && runRevision!==undefined) {
+      // Changed membership, a missing revision or an incomplete change history
+      // requires a new capture. Never discard a newer worker’s checkpoint.
+      updates.push(env.DB.prepare(`DELETE FROM qb_history_runs AS r WHERE r.id=?2 AND r.revision=?3 AND r.state IN ('reading','ready') AND ${HISTORY_SCOPE_VALID}
+        AND EXISTS(SELECT 1 FROM qb_history_directory WHERE run_id=r.id) AND ${ownsLease}`).bind(lease,runId,runRevision));
     }
     updates.push(env.DB.prepare(`UPDATE qb_history_automation SET lease='',lease_until=0,next_at=?,failures=?,failure_kind=?,last_error=?
       WHERE id=1 AND lease=?`).bind(next,attempts,kind,message,lease));

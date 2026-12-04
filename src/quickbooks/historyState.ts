@@ -53,7 +53,7 @@ async function readReviewPage(env:Env,id:string,offset:number,selection:string,.
     page AS (SELECT * FROM filtered ORDER BY ${reviewOrder} LIMIT ?2 OFFSET ?3),
     total AS (SELECT COUNT(*) AS count FROM filtered)
     SELECT total.count AS pageTotal,page.* FROM run_scope r CROSS JOIN total LEFT JOIN page ON true
-    WHERE r.current_scope AND (r.state='ready' OR (${activePublication}))
+    WHERE r.current_scope AND ((r.state='ready' AND COALESCE(json_extract(r.counts,'$.needsRepair'),0)=0) OR (${activePublication}))
     ORDER BY page.day DESC,page.kind,page.documentId`)
     .bind(id,reviewPageSize,offset,...filters).all<Record<string,unknown>>();
   if(!results.length)throw changedHistory();
@@ -81,15 +81,16 @@ const stages=['Invoices','Sales receipts','Credit notes','Refund receipts','Fina
 type HistoryDraft = HistoryRun & {directory_cursor:number|null;directory_expected:number|null;directory_complete:number|null};
 async function describe(env:Env, run:HistoryDraft, progressOnly:boolean) {
   const readingCustomers=run.state==='reading' && run.stage===4 && run.directory_complete===0;
-  const phase=run.state==='ready' ? 'publish' : readingCustomers ? 'directory' : run.stage===4 ? 'verify' : 'documents';
+  const countsByType=JSON.parse(run.counts);
+  const phase=run.state==='ready' ? (countsByType.needsRepair ? 'repair' : 'publish') : readingCustomers ? 'directory' : run.stage===4 ? 'verify' : 'documents';
   const savedInStage=readingCustomers ? (run.directory_cursor??1)-1 : run.cursor-1;
   const base={id:run.id,from:run.from_day,to:run.to_day,state:run.state,createdAt:run.created_at,
     publishedAt:run.published_at||null,stage:readingCustomers?`Customer directory · ${savedInStage} customers read`:
       run.state==='reading'?stages[run.stage]:'Reviewed',checked:run.checked,phase,savedInStage,
-    stageTotal:readingCustomers?run.directory_expected:JSON.parse(run.counts)[HISTORY_TYPES[run.stage]]??null};
+    stageTotal:readingCustomers?run.directory_expected:countsByType[HISTORY_TYPES[run.stage]]??null};
   if(progressOnly)return base;
   const emptyCounts={matched:0,unmatched:0,conflict:0,duplicate:0,unsupported:0};
-  if(run.state==='reading') {
+  if(run.state==='reading' || phase==='repair') {
     return {...base,counts:emptyCounts,matchedAccounts:0,unmatchedAccounts:0,firstDay:null,lastDay:null,
       netPence:0,headerPence:0,linePence:0,unreconciled:0,review:[],reviewTotal:0};
   }

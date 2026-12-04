@@ -31,7 +31,8 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
       const read = formatCount(draft.savedInStage);
       heading = draft.stageTotal == null ? `Reading the customer directory · ${read} read`
         : `Reading the customer directory · ${read} of ${formatCount(draft.stageTotal)} customers`;
-    } else if (draft?.phase === "verify") heading = "Checking customer matches";
+    } else if (draft?.phase === "repair") heading = "Rechecking changed sales";
+    else if (draft?.phase === "verify") heading = "Checking customer matches";
     else if (draft?.state === "ready") heading = "Verifying totals before publication";
     else if (draft) heading = `Reading ${draft.stage.toLowerCase()}` +
       (draft.stageTotal == null ? "" : ` · ${formatCount(draft.savedInStage)} of ${formatCount(draft.stageTotal)}`);

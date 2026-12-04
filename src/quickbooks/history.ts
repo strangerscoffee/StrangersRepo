@@ -51,7 +51,7 @@ async function start(env:Env,body:Record<string,unknown>) {
   return !!result[1].meta.changes;
 }
 
-async function companyReader(req:Request,env:Env,run:HistoryRun) {
+export async function companyReader(req:Request,env:Env,run:HistoryRun) {
   const company=await connection(env,'production');
   if(company.realm_id!==run.realm||company.generation!==run.generation||company.version!==run.connection_version)throw changedHistory();
   return resourceReader(req,env,company,'production');
@@ -61,7 +61,9 @@ async function verifyTotals(req:Request,env:Env,run:HistoryRun) {
   const reader=await companyReader(req,env,run);
   const saved=JSON.parse(run.counts) as Record<string,number>;
   const cutoff=new Date(run.created_at).toISOString();
-  const totals=await Promise.all(HISTORY_TYPES.map(kind=>readHistoryCount(reader.read,kind,run.from_day,run.to_day,cutoff)));
+  if(saved.needsRepair)throw replaced();
+  const verifiedThrough=new Date(saved.verifiedThrough??run.created_at).toISOString();
+  const totals=await Promise.all(HISTORY_TYPES.map(kind=>readHistoryCount(reader.read,kind,run.from_day,run.to_day,cutoff,verifiedThrough)));
   if(totals.some((total,i)=>total!==saved[HISTORY_TYPES[i]])||totals.reduce((sum,n)=>sum+n,0)!==run.checked)throw replaced();
   const directory=await env.DB.prepare('SELECT * FROM qb_history_directory WHERE run_id=?').bind(run.id).first<Directory>();
   if(directory) {
@@ -95,15 +97,20 @@ export async function advance(req:Request,env:Env,run:HistoryRun,background=fals
     // For unattended work the fresh verification in publish() is authoritative.
     // A manual preview also needs verification before an admin can review it.
     if(!background)await verifyTotals(req,env,run);
-    const result=await env.DB.batch(finishStatements(env,run.id));
-    if(!result[1].meta.changes&&!(await scopedRun(env,run.id)))throw changedHistory();
+    const work=finishStatements(env,run.id);
+    // A known source edit must be verified before ownership is calculated.
+    // Only checkpoint here. The repair returns to this stage for normal routing.
+    const pendingRepair=background && JSON.parse(run.counts).needsRepair;
+    const result=await env.DB.batch(pendingRepair ? [work[1]] : work);
+    if(!result.at(-1)?.meta.changes&&!(await scopedRun(env,run.id)))throw changedHistory();
     return;
   }
   const kind=HISTORY_TYPES[run.stage],reader=await companyReader(req,env,run);
-  const page=await readHistoryPage(reader.read,kind,run.from_day,run.to_day,run.cursor,new Date(run.created_at).toISOString(),background?60:undefined);
+  const page=await readHistoryPage(reader.read,kind,run.from_day,run.to_day,run.cursor,new Date(run.created_at).toISOString(),background?60:undefined,background);
   const counts=JSON.parse(run.counts) as Record<string,number>;
   if(counts[kind]!==undefined&&counts[kind]!==page.totalCount)throw replaced();
   counts[kind]=page.totalCount;
+  if(page.needsRepair)counts.needsRepair=1;
   await reader.check();
 
   const token=crypto.randomUUID(),ids=JSON.stringify(page.documents.map(document=>document.id));
@@ -142,12 +149,13 @@ export async function publish(req:Request,env:Env,run:HistoryRun,lease="") {
   const publishedAt=Date.now();
   const result=await env.DB.batch<Record<string, unknown>>([
     env.DB.prepare(HISTORY_ROUTING_CTE+` UPDATE qb_history_runs AS r SET state='published',published_at=?2,revision=revision+1
-      WHERE id=?1 AND state='ready' AND ${HISTORY_SCOPE_VALID} AND
+      WHERE id=?1 AND state='ready' AND revision=?4 AND ${HISTORY_SCOPE_VALID} AND
         ((?3='' AND EXISTS(SELECT 1 FROM routed WHERE disposition='matched')
           AND NOT EXISTS(SELECT 1 FROM qb_history_automation a WHERE a.enabled=1 AND a.realm=r.realm AND a.generation=r.generation)) OR
         (?3<>'' AND EXISTS(SELECT 1 FROM qb_history_automation a JOIN qb_history_directory q ON q.run_id=r.id
-          WHERE a.enabled=1 AND a.realm=r.realm AND a.generation=r.generation AND a.lease=?3 AND q.complete=1)))`)
-      .bind(run.id,publishedAt,lease),
+          WHERE a.enabled=1 AND a.realm=r.realm AND a.generation=r.generation AND a.lease=?3
+          AND a.lease_until>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER) AND q.complete=1)))`)
+      .bind(run.id,publishedAt,lease,run.revision),
     env.DB.prepare(`UPDATE qb_history_settings SET active_run=?1,insights=CASE WHEN ${keep} THEN insights ELSE 0 END,
       customers=CASE WHEN ${keep} THEN customers ELSE 0 END,version=version+1
       WHERE id=1 AND active_run<>?1 AND changes()=1`).bind(run.id,lease),

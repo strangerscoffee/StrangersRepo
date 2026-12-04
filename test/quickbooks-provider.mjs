@@ -1,7 +1,7 @@
 // Loopback simulator. It exercises transport and state handling; it does not prove real Intuit VAT behaviour.
 import {createServer} from 'node:http';
 
-function historyQuery(query, rowsByType, pageLimit) {
+export function historyQuery(query, rowsByType, pageLimit) {
   const entity = /\bFROM (Invoice|SalesReceipt|CreditMemo|RefundReceipt)\b/i.exec(query)?.[1];
   if (!entity) return null;
   const name = Object.keys(rowsByType).find(type => type.toLowerCase() === entity.toLowerCase()) || entity;
