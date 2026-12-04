@@ -252,3 +252,49 @@ test('a gap, a repeated ID across short pages or an incorrect position never adv
     await assert.rejects(page(read), e => e.code === 'quickbooks_history_incomplete');
   }
 });
+
+test('oversized history pages shrink at the same offset and return every document once', async () => {
+  const docs = Array.from({length:9}, (_, n) => example({Id:String(n+1),DocNumber:'INV-'+(n+1)}));
+  const batch = reader('Invoice',docs);
+  const attempts = [];
+  const read = async path => {
+    const sql = new URL(path,'https://fixture.invalid').searchParams.get('query');
+    const range = /STARTPOSITION (\d+) MAXRESULTS (\d+)$/.exec(sql);
+    if (range) {
+      const [start,size] = range.slice(1).map(Number);
+      attempts.push([start,size]);
+      if (size>2) throw Object.assign(new Error('published GET response limit'),{code:'quickbooks_read_too_large'});
+    }
+    return batch(path);
+  };
+  const ids = [];
+  for (let offset=1;;) {
+    const result = await page(read,'Invoice',offset);
+    assert.equal(result.totalCount,9);
+    ids.push(...result.documents.map(row => row.id));
+    if (result.done) break;
+    assert.ok(result.nextOffset>offset);
+    offset=result.nextOffset;
+  }
+  assert.deepEqual(ids, docs.map(row=>row.Id));
+  assert.deepEqual(attempts.slice(0,3), [[1,9],[1,4],[1,2]]);
+  let attemptsOnFailure=0;
+  await assert.rejects(page(async path => {
+    if(path.includes('STARTPOSITION')){attemptsOnFailure++;throw Object.assign(new Error('upstream outage'),{code:'quickbooks_unavailable'});}
+    return batch(path);
+  }), /upstream outage/);
+  assert.equal(attemptsOnFailure,1,'only an explicit reader size limit permits another GET');
+});
+
+test('the transport distinguishes an oversized query from throttling and an uncertain send',async t=>{
+  const compiled=await build({entryPoints:['src/quickbooks/connection.ts'],bundle:true,write:false,format:'esm',platform:'browser'});
+  const {provider}=await import('data:text/javascript;base64,'+Buffer.from(compiled.outputFiles[0].text).toString('base64'));
+  const tooLarge='x'.repeat(1024*1024+1), url='https://fixture.invalid/query';
+  const fakeFetch=t.mock.method(globalThis,'fetch',async()=>new Response(tooLarge));
+  await assert.rejects(()=>provider(url,{method:'GET'}),{code:'quickbooks_read_too_large'});
+  await assert.rejects(()=>provider(url,{method:'POST'}),{code:'quickbooks_unavailable'});
+  const now=Date.now();
+  fakeFetch.mock.mockImplementation(async()=>new Response(tooLarge,{status:429,headers:{'Retry-After':'120'}}));
+  await assert.rejects(()=>provider(url,{}),error=>error.code==='quickbooks_busy' && error.providerStatus===429 && error.retryAt>=now+120000);
+  assert.equal(fakeFetch.mock.callCount(),3);
+});

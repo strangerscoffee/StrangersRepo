@@ -563,10 +563,12 @@ test('A changed frozen request cannot be sent on retry, and customer invoice DTO
  const listed=(await ok('GET','/api/wholesale/invoices',undefined,BUYER)).body.invoices.find(value=>value.id===invoice.id);assert.equal(listed.issuedBy,null);assert.equal(listed.payment.reference,'');
 });
 test('Runtime backups preserve original operations and links while excluding credentials, leases and active Live state',async()=>{
+ srv.sql("INSERT INTO qb_history_aliases(realm,generation,local_id,remote_id,enabled,source,verified_at,evidence_id,display_name,mutation) VALUES('backup-test','old-generation','business','250',0,'reviewed',10,'','Private directory name','mutation-token')");
  const created=(await ok('POST','/api/admin/backups',{})).body,data=(await ok('GET','/api/admin/backups/'+created.backup.id)).body,qb=data.quickbooks;
  assert.equal(qb.mode,'disconnected-on-restore');assert.equal(qb.settings.active_environment,'sandbox');assert.equal(qb.settings.live_approval,null);assert.ok(qb.exports.length>=10);
  for(const row of qb.exports){assert.ok(row.request_id&&row.payload&&row.source_hash);assert.ok(!('lease_owner'in row));assert.ok(!('lease_until'in row));assert.ok(['linked','review'].includes(row.state));}
  for(const row of [...qb.events,...qb.reconciliation]){assert.ok(!('lease_owner'in row));assert.ok(!('lease_until'in row));}
+ assert.deepEqual(qb.historyAliases.find(row=>row.realm==='backup-test'),{realm:'backup-test',generation:'old-generation',local_id:'business',remote_id:'250',enabled:0,source:'reviewed',verified_at:10,evidence_id:''});
  const serialized=JSON.stringify(qb);for(const secret of ['fake-access','fake-refresh','token_data','state_hash','client_secret'])assert.ok(!serialized.includes(secret),secret+' must be absent');
  const linked=qb.exports.find(row=>row.environment==='production'&&row.invoice_id===first.id);assert.ok(linked.remote_id);assert.ok(linked.company_name);assert.ok(qb.observations.some(row=>row.export_id===linked.id));
 });

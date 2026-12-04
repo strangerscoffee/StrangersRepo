@@ -2,6 +2,8 @@
 import {test,before,after} from 'node:test';
 import assert from 'node:assert/strict';
 import {startServer,SETUP_CODE} from './harness.mjs';
+import {HISTORY_SCHEMA} from '../src/quickbooks/historySchema.ts';
+import {SMART_HISTORY_SCHEMA} from '../src/quickbooks/historySmartSchema.ts';
 import {migrateQuickBooks} from '../src/quickbooks/schema.ts';
 import {seal,unseal} from '../src/quickbooks/crypto.ts';
 import {quickBooksVars} from './quickbooks-provider.mjs';
@@ -38,6 +40,10 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   const preSql = `CREATE TABLE schema_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);
     WITH RECURSIVE versions(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM versions WHERE id<82)
     INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
+    ${HISTORY_SCHEMA.join(';')};
+    ${SMART_HISTORY_SCHEMA.join(';')};
+    INSERT INTO qb_history_links VALUES('123','original','c-82','500',1234);
+    UPDATE qb_history_settings SET customers=1 WHERE id=1;
     CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER);
     CREATE TABLE wholesale_invoiced_elsewhere(order_id TEXT PRIMARY KEY,customer_id TEXT NOT NULL,environment TEXT NOT NULL,
       realm_id TEXT NOT NULL,remote_id TEXT NOT NULL,doc_number TEXT NOT NULL,txn_date TEXT NOT NULL,total_pence INTEGER NOT NULL,
@@ -50,6 +56,10 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   const old = await startServer({preSql});
   t.after(()=>old.stop());
   await fetch(old.base+'/api/auth/me');
+  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id>=83 ORDER BY id'),[{id:83},{id:84}]);
+  assert.deepEqual(old.sql('SELECT local_id,remote_id,confirmed_at FROM qb_history_links'),[{local_id:'c-82',remote_id:'500',confirmed_at:1234}]);
+  assert.deepEqual(old.sql('SELECT insights,customers FROM qb_history_settings'),[{insights:0,customers:1}]);
+  assert.deepEqual(old.sql('SELECT remote_id FROM qb_history_aliases'),[]);
   assert.deepEqual(old.sql("SELECT order_id,remote_id,remote_customer_id,total_pence FROM wholesale_invoiced_elsewhere"),
     [{order_id:'order-82',remote_id:'456',remote_customer_id:'',total_pence:600}]);
   assert.deepEqual(old.sql("SELECT status,outstanding_pence,due_date,sync_token,ownership_issue,observed_at FROM quickbooks_matched_observations"),

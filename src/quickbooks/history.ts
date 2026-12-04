@@ -200,6 +200,10 @@ export async function handleHistory(req:Request,env:Env,action:string,user:User,
   if(url.searchParams.get('environment')!=='production')throw invalid('Transaction history uses the confirmed Live QuickBooks company.');
   if(action==='/history'&&req.method==='GET')return json(await historyState(env));
   if(action==='/history/progress'&&req.method==='GET')return json(await historyState(env,true));
+  if(action==='/history/reliability'&&req.method==='GET') {
+    const {historyReliability}=await import('./historyReliability');
+    return json(await historyReliability(env,url.searchParams.get('month')));
+  }
   if((action==='/history/review'||action==='/history/matches')&&req.method==='GET') {
     const offset=Number(url.searchParams.get('offset')||0);
     if(!Number.isSafeInteger(offset)||offset<0)throw invalid('Choose a valid review page.');

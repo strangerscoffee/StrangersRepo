@@ -47,7 +47,20 @@ export async function configured(req:Request,env:Env,mode:Environment='sandbox')
 export async function provider(url:string,init:RequestInit,oauth=false):Promise<any>{
   let res:Response;try{res=await fetch(url,{...init,redirect:'manual',signal:AbortSignal.timeout(10000)});}catch{throw qbError();}
   let text='',size=0;const reader=res.body?.getReader(),decoder=new TextDecoder();
-  if(reader)for(;;){const next=await reader.read().catch(()=>{throw qbError();});if(next.done)break;size+=next.value.byteLength;if(size>1024*1024){await reader.cancel();throw qbError();}text+=decoder.decode(next.value,{stream:true});}text+=decoder.decode();
+  if(reader)for(;;){
+    const next=await reader.read().catch(()=>{throw qbError();});
+    if(next.done)break;
+    size+=next.value.byteLength;
+    if(size>1024*1024){
+      await reader.cancel();
+      if((init.method || 'GET').toUpperCase()!=='GET')throw qbError();
+      if(res.ok)throw new ApiError(503,'quickbooks_read_too_large','QuickBooks returned more data than can be checked in one read.');
+      // A large error page still carries an authoritative status and Retry-After header.
+      text='';break;
+    }
+    text+=decoder.decode(next.value,{stream:true});
+  }
+  text+=decoder.decode();
   let data:any;try{data=text?JSON.parse(text):{};}catch{if(res.ok)throw qbError();}
   if(!res.ok){const raw=data?.Fault?.Error?.[0]?.code,fault=typeof raw==='string'&&/^\d{1,6}$/.test(raw)?raw:'';let retryAt=Date.now()+60000;const retry=res.headers.get('retry-after');if(retry){const delay=/^\d+$/.test(retry)?Number(retry)*1000:Date.parse(retry)-Date.now();if(Number.isFinite(delay))retryAt=Date.now()+Math.min(86400000,Math.max(1000,delay));}const rawTid=res.headers.get('intuit_tid')||'',tid=/^[\w.-]{1,100}$/.test(rawTid)?rawTid:'';if(tid)console.log(JSON.stringify({quickbooks:'error',status:res.status,fault,intuit_tid:tid,path:new URL(url).pathname.replace(/\/company\/\d+/,'/company/…')}));throw new ProviderError(res.status,fault,retryAt,oauth,tid);}
   if(!data||typeof data!=='object')throw qbError();return data;

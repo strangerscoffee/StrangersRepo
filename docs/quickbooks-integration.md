@@ -1,6 +1,6 @@
 # QuickBooks Online integration
 
-Updated 10 November 2026. **Admin → Settings → QuickBooks → Manage QuickBooks** supports separate UK/GBP Sandbox and Live connections, reviewed invoice exports, durable retry/recovery, payment observations and an explicit environment switch. It exports **issued wholesale invoices**, preserving their numbers, dates, terms and financial snapshots. Orders and baskets are not accounting records.
+Updated 4 December 2026. **Admin → Settings → QuickBooks → Manage QuickBooks** supports separate UK/GBP Sandbox and Live connections, reviewed invoice exports, durable retry/recovery, payment observations and an explicit environment switch. It exports **issued wholesale invoices**, preserving their numbers, dates, terms and financial snapshots. Orders and baskets are not accounting records.
 
 The default is **Sandbox**. Live requires configured Production credentials, confirmed company/mappings, actual Sandbox export and payment evidence, and an admin’s final review. This release has been exercised against a loopback provider with synthetic data; it does **not** establish acceptance by a real UK Intuit sandbox. Complete the real tests below before approving Live. No Production company, paid subscription, app credential or DNS configuration is created by deployment.
 
@@ -21,7 +21,7 @@ The default is **Sandbox**. Live requires configured Production credentials, con
 
    Existing hosting variables remain supported as fallbacks: `QUICKBOOKS_CLIENT_ID`, `QUICKBOOKS_CLIENT_SECRET`, `QUICKBOOKS_PRODUCTION_CLIENT_ID`, `QUICKBOOKS_PRODUCTION_CLIENT_SECRET`, `QUICKBOOKS_SANDBOX_WEBHOOK_TOKEN`, `QUICKBOOKS_PRODUCTION_WEBHOOK_TOKEN`, and the optional `QUICKBOOKS_REDIRECT_URI`. Admin-saved fields override their hosting equivalents. **Remove saved app settings** removes these overrides and falls back to hosting settings, with explicit review and the same disconnect/version protections. Never paste credentials into chat or commit them.
 
-4. In Intuit, subscribe to **Invoice and Payment** notifications with separate environment settings and verifier tokens:
+4. In the Intuit developer portal, keep **Invoice** and **Payment** notifications for both environments. Under **Production**, also subscribe to **Customer**, **SalesReceipt**, **CreditMemo** and **RefundReceipt**. Include supported create, update, delete, void and customer merge events. Save the subscriptions against the matching environment and verifier token.
 
    ```text
    Development: https://admin.staffstrangerscoffee.com/api/quickbooks/webhook/sandbox
@@ -75,6 +75,16 @@ When QuickBooks provides a retry time during throttling or an outage, the schedu
 
 **Include in wholesale Insights** and **Show in wholesale customer accounts** start off. Each is an independent visibility choice. Automatic refreshes retain these choices on the same Live connection. A changed QuickBooks mapping triggers a new ownership check on the next scheduled run. Turning off automatic history stops scheduled checks and retains the last complete snapshot.
 
+### History checks
+
+Open **Review history checks** in Live customer history for change-feed coverage, historical customer IDs and the last completed month. Opening Settings reads the saved checks. With Automatic history enabled, the Worker reads signed change notifications and independently checks each supported record type for missed changes. A long gap or a truncated response schedules a complete inventory. Payments prompt checks on linked invoice balances and are excluded from sales.
+
+A read-only historical link allows one wholesale business to have several verified QuickBooks customer IDs. Each ID has a single owner within its connection. An admin can inspect or withdraw a link. Automatic links require independent evidence from invoices or a confirmed QuickBooks merge. Shared billing details alone cannot establish a historical link. The customer used to issue new invoices is managed in Mappings.
+
+The Worker compares changes privately with daily snapshots for a full calendar month before they can qualify as independent evidence. A confirmed move, deletion or void withholds the affected sale from its former owner while the next capture catches up. Customers and Insights retain their saved visibility settings.
+
+Month-end checks compare closing GBP sales and receivables using the same dates and accounting basis. They show the amount explained by exclusions, remaining differences, and when a comparison lacks dated evidence. A remaining customer difference schedules a targeted read. The reports and their differences are visible to administrators. Source selection for immediate notifications is managed in Intuit. Scheduled checks also operate between webhook deliveries. [Intuit change data capture](https://developer.intuit.com/app/developer/qbo/docs/learn/explore-the-quickbooks-online-api/change-data-capture) · [Intuit Reports API](https://static.developer.intuit.com/output_html/qbo/docs/workflows/run-reports.html)
+
 ## Privacy and connection safeguards
 
 All management/export routes require a current admin under existing session, identity, Origin and write-limit guards. No accounting action reads employee hours, payroll, private contacts or onboarding information. The Accounting OAuth scope is broader than this adapter’s actions; server code exposes only fixed allowlisted reads and invoice creates, never a generic API proxy.
@@ -92,6 +102,8 @@ During a Worker upgrade, a check from the previous version schedules fresh owner
 Migration **17** adds the encrypted `quickbooks_app_settings` table, with a separate versioned record for each environment. App credentials and verifier tokens are omitted entirely from JSON backups; after a JSON restore, re-enter them through Admin or retain the existing hosting fallback. The encryption key stays in Cloudflare.
 
 Migration **16** is additive to shipped migration 15. It moves the existing connection/mappings into the Sandbox namespace, retires old token/nonces and creates scoped connections/mappings, environment settings, durable exports, payment observations, minimal event queue, Sandbox evidence and reconciliation checkpoints. It leaves issued invoices and invoice numbering unchanged. `quickbooks_installation.namespace` remains the stable request-ID namespace.
+
+JSON backups preserve historical customer links and withdrawals with their original company and connection generation. Restore them only after independently verifying the original connection and owners. Derived change-feed and reporting evidence is rebuilt from QuickBooks.
 
 JSON backups preserve company metadata, original request bodies/hashes/IDs, links, observations, verification evidence and checkpoints, while excluding credentials, OAuth nonces, leases and Live approval. Settings default to Sandbox; unlinked operations are restored in review. There is no automatic restore endpoint. A manual JSON restore must reconnect companies and reapprove Live before any export processing.
 

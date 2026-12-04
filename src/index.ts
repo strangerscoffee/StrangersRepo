@@ -132,6 +132,10 @@ export default {
     }
     if (event.cron === "*/15 * * * *") {
       ctx.waitUntil(afterSchema(async () => {
+        const { runHistoryReliability } = await import("./quickbooks/historyReliability");
+        await runHistoryReliability(env);
+      }).catch(error => console.error("QuickBooks historical verification failed", redactErrorText(String(error)))));
+      ctx.waitUntil(afterSchema(async () => {
         const {crmFeaturesEnabled}=await import("./crmFeatures");
         if (!await crmFeaturesEnabled(env,"workspace")) return;
         if (env.CRM_SYNC_ENABLED !== "0" && await crmFeaturesEnabled(env,"sync.schedule")) {

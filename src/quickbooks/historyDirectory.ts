@@ -1,3 +1,4 @@
+import { readSizedHistoryPage } from './historyReadSize';
 import { cleanEmail } from '../email/address';
 import { ApiError, type Env } from '../http';
 import { HISTORY_SCOPE_VALID } from './historyRouting';
@@ -32,8 +33,9 @@ export async function readDirectoryPage(env: Env, id: string, directory: Directo
   const total = directory.expected ?? await count(reader.read, filter);
   const remaining = total - directory.cursor + 1;
   if (remaining < 0) throw incomplete();
-  const limit = Math.min(PAGE, remaining);
-  const reply = limit ? await query(reader.read, `SELECT * ${filter} ORDERBY DisplayName STARTPOSITION ${directory.cursor} MAXRESULTS ${limit}`) : { QueryResponse: { Customer: [] } };
+  const {page:reply,limit} = remaining ? await readSizedHistoryPage(Math.min(PAGE, remaining), size =>
+    query(reader.read, `SELECT * ${filter} ORDERBY DisplayName STARTPOSITION ${directory.cursor} MAXRESULTS ${size}`)) :
+    {page:{QueryResponse:{Customer:[]}},limit:0};
   const page = reply?.QueryResponse;
   const rows = page?.Customer;
   if (reply?.Fault || page?.Fault || !Array.isArray(rows) || rows.length > limit || (limit && !rows.length) ||

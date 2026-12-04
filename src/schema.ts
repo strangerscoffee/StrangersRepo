@@ -955,6 +955,14 @@ const MIGRATIONS: Migration[] = [
       if (!additions.length || !await env.DB.prepare("SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='qb_retire_matched_company'").first()) throw error;
     }
   } },
+  { id: 84, name: "Live QuickBooks history checks and verified billing identities", run: async env => {
+    const { HISTORY_ALIAS_SCHEMA } = await import("./quickbooks/historyAliasesSchema");
+    const { HISTORY_DELTA_SCHEMA } = await import("./quickbooks/historyDeltaSchema");
+    const { HISTORY_FEED_SCHEMA } = await import("./quickbooks/historyFeedSchema");
+    const { HISTORY_REPORT_SCHEMA } = await import("./quickbooks/historyReportSchema");
+    const steps = [...HISTORY_ALIAS_SCHEMA, ...HISTORY_DELTA_SCHEMA, ...HISTORY_FEED_SCHEMA, ...HISTORY_REPORT_SCHEMA];
+    await env.DB.batch(steps.map(sql => env.DB.prepare(sql)));
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {
