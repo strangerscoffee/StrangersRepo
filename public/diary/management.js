@@ -126,13 +126,45 @@ const myStaff=()=>S.staff.find(isMine)||null;
 const canEditStaff=p=>!ro()&&(employeeAdmin()||isMine(p));
 // The topics a signature covers: those with a date, with the date, so changing any date needs a new signature.
 const signKey=topics=>Object.keys(topics||{}).filter(k=>topics[k]&&topics[k].date).sort().map(k=>k+"="+topics[k].date).join(",");
+let trainingDraft=null;
+window.addEventListener("sc:session-invalid",()=>{trainingDraft=null});
+async function saveTrainingCopy(draft,site,record){
+  let target=draft.targets.get(site);
+  if(!target){
+    const snap=await C("staff",site).get();
+    if(trainingDraft!==draft)return false;
+    const {ownerUserId,personId}=record;
+    const match=snap.docs.find(d=>{const x=d.data()||{};return ownerUserId?x.ownerUserId===ownerUserId:!x.ownerUserId&&x.personId===personId});
+    target={id:match?.id||(ownerUserId?"employee-"+ownerUserId:draft.newId),version:match?.ver??0};
+    draft.targets.set(site,target);
+  }
+  const ref=D("staff",target.id,site);
+  try{
+    await ref.set(record,{ifVersion:target.version});
+    target.version=ref.version();
+  }catch(error){
+    if(error?.code==="conflict"){
+      // The first write can have committed even when this device never received its reply.
+      const current=error.current;
+      if(current?.exists&&current.data&&Object.keys(record).every(k=>JSON.stringify(record[k])===JSON.stringify(current.data[k]))){
+        target.version=current.ver;return true;
+      }
+      draft.targets.delete(site);draft.conflicts.add(site);
+    }
+    throw error;
+  }
+  return true;
+}
 function staffForm(){
   const box=$("#tTopics");
+  const changed=()=>{if(trainingDraft?.saving)trainingDraft.editedWhileSaving=true};
+  $("#tFormPanel").addEventListener("input",changed);
   for(const[k,lbl]of TOPICS)box.append(el("div",{class:"field","data-topic":k},el("label",{class:"label",for:"tt_"+k,text:lbl}),el("input",{type:"date",id:"tt_"+k})));
   // Most training happens on one day: fill every topic shown with one date.
   $("#tAllApply").addEventListener("click",()=>{
     const d=$("#tAllDate").value;if(!d){$("#tMsg").textContent="Choose a date to apply first.";$("#tAllDate").focus();return}
     for(const[k]of siteTopics())$("#tt_"+k).value=d;
+    changed();
     $("#tMsg").textContent="";toast(`${short(d)} applied to all ${siteTopics().length} topics. Save to keep it.`);
   });
   const sb=$("#tSites");
@@ -143,6 +175,8 @@ function staffForm(){
   all.addEventListener("change",()=>boxes().forEach(b=>b.checked=all.checked));
   sb.addEventListener("change",e=>{if(e.target!==all)all.checked=boxes().every(b=>b.checked)});
   $("#tSave").addEventListener("click",async()=>{
+    const draft=trainingDraft;
+    if(!draft||draft.saving||diarySessionEnded||ro())return;
     const old=S.editStaff?S.staff.find(x=>x.id===S.editStaff):null;
     const name=!employeeAdmin()?(old?.name||S.myName):$("#tName").value.trim();if(!name){$("#tMsg").textContent="Add the person's name first.";return}
     if(!employeeAdmin()&&!S.myUserId)return;
@@ -152,28 +186,35 @@ function staffForm(){
     const ownerUserId=employeeAdmin()?$("#tOwnerUserId").value||null:S.myUserId;
     const topics={};
     for(const[k]of TOPICS){const d=$("#tt_"+k).value;if(d){const prev=old&&old.topics&&old.topics[k];topics[k]=prev&&prev.date===d?prev:{date:d,by:S.me}}}
-    const personId=(old&&old.personId)||("p"+Date.now().toString(36)+Math.random().toString(36).slice(2,6));
+    const personId=draft.personId;
     // Signing: the person confirms the dates on their own record. A signature stays only while those dates are unchanged.
     const own=!!ownerUserId&&ownerUserId===S.myUserId,sign=own&&$("#tSign").checked;
     if(!employeeAdmin()&&Object.keys(topics).length&&!sign){$("#tMsg").textContent="Tick the box to sign your training record.";$("#tSign").focus();return}
-    const signed=sign?{by:S.me,name:S.myName,at:Date.now(),topics:signKey(topics)}:(old&&old.signed&&old.signed.topics===signKey(topics)?old.signed:null);
-    const v={name,role:$("#tRole").value.trim(),start:$("#tStart").value,topics,notes:$("#tNotes").value.trim(),personId,sites,signed,ownerUserId,at:Date.now()};
-    const editId=S.editStaff,here=S.site;
-    $("#tSave").disabled=true;$("#tMsg").textContent="Saving…";
-    const done=[];
-    for(const site of sites){
-      const ok=await save(async()=>{
-        if(site===here&&editId)return saveEdited("staff",D("staff",editId,site),v);
-        const snap=await C("staff",site).get();
-        const m=snap.docs.find(d=>{const x=d.data()||{};return ownerUserId?x.ownerUserId===ownerUserId:!x.ownerUserId&&x.personId===personId});
-        if(m)return D("staff",m.id,site).set(v);
-        return ownerUserId?D("staff","employee-"+ownerUserId,site).set(v,{ifVersion:0}):C("staff",site).add(v);
-      });
-      if(ok)done.push(siteOf(site).name);
+    const signed=sign?{by:S.me,name:S.myName,topics:signKey(topics)}:(old&&old.signed&&old.signed.topics===signKey(topics)?old.signed:null);
+    const fields={name,role:$("#tRole").value.trim(),start:$("#tStart").value,topics,notes:$("#tNotes").value.trim(),personId,sites,signed,ownerUserId};
+    const revision=JSON.stringify(fields);
+    if(revision!==draft.revision){
+      const at=Date.now();
+      if(draft.record&&draft.record.ownerUserId!==ownerUserId)draft.targets.clear();
+      draft.revision=revision;draft.record={...fields,signed:sign?{...signed,at}:signed,at};draft.saved.clear();
     }
-    $("#tSave").disabled=ro();
-    if(done.length){editStaff(null);$("#tMsg").textContent="";toast(`Saved ${name} to ${done.join(", ")}`+(done.length<sites.length?". Some sites couldn't be saved; try again.":""))}
-    else $("#tMsg").textContent="Couldn't save the training record. Check your connection and try again. Your changes are still here.";
+    const v=draft.record;
+    const editId=S.editStaff,here=S.site;
+    draft.saving=true;draft.editedWhileSaving=false;draft.conflicts.clear();$("#tSave").disabled=true;$("#tMsg").textContent="Saving…";
+    for(const site of sites){
+      if(trainingDraft!==draft)return;
+      if(draft.saved.has(site))continue;
+      const ok=await save(()=>site===here&&editId?saveEdited("staff",D("staff",editId,site),v):saveTrainingCopy(draft,site,v));
+      if(ok)draft.saved.add(site);
+    }
+    if(trainingDraft!==draft)return;
+    draft.saving=false;$("#tSave").disabled=ro();
+    const missing=sites.filter(site=>!draft.saved.has(site)).map(site=>siteOf(site).name);
+    const done=sites.filter(site=>draft.saved.has(site)).map(site=>siteOf(site).name);
+    if(!missing.length&&draft.editedWhileSaving)$("#tMsg").textContent=`Saved to ${done.join(", ")}. Save again to include your latest edits.`;
+    else if(!missing.length){editStaff(null);toast(`Saved ${name} to ${done.join(", ")}`)}
+    else $("#tMsg").textContent=(done.length?`Saved to ${done.join(", ")}. `:"")+`Couldn't confirm the save at ${missing.join(", ")}. `+
+      (draft.conflicts.size?`The record changed at ${[...draft.conflicts].map(site=>siteOf(site).name).join(", ")}. Review it before retrying.`:"Your changes are here. Choose Save training record to retry.");
   });
   $("#tCancel").addEventListener("click",()=>editStaff(null));
   $("#tMineGo").addEventListener("click",()=>{editStaff(myStaff());setForm("staff",true)});
@@ -187,6 +228,9 @@ function staffForm(){
 }
 function editStaff(p){
   const staff=!employeeAdmin();
+  const newId="p"+crypto.randomUUID();
+  trainingDraft={personId:p?.personId||newId,newId,saved:new Set(),targets:new Map(),conflicts:new Set(),saving:false};
+  $("#tSave").disabled=ro();$("#tMsg").textContent="";
   S.editStaff=p?p.id:null;beginEdit("staff",S.editStaff);$("#tFormTitle").textContent=staff?"My training record":p?"Edit "+p.name:"Add a staff member";
   $("#tName").value=p?p.name:staff?S.myName:"";$("#tName").readOnly=staff;$("#tRole").value=p?(p.role||""):"";$("#tStart").value=p?(p.start||""):"";$("#tNotes").value=p?(p.notes||""):"";
   employeePicker($("#tOwnerUserId"),p?.ownerUserId||"");$("#tOwnerField").hidden=!employeeAdmin();

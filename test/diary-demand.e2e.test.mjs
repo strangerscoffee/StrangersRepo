@@ -35,6 +35,45 @@ async function fixture(t) {
   return { server, post, seed, openPage };
 }
 
+test('training keeps an unconfirmed site copy for retry after its save response is lost', {timeout:60000}, async t => {
+  const {server, post, openPage} = await fixture(t);
+  const page = await openPage();
+  const writes = {roastery: [], cafe: []};
+  await page.route('**/api/db/set', async route => {
+    const body = route.request().postDataJSON();
+    const site = body.path.startsWith('sites/cafe/staff/') ? 'cafe' : body.path.startsWith('staff/') ? 'roastery' : null;
+    if (!site) return route.continue();
+    writes[site].push(body);
+    if (site === 'cafe' && writes.cafe.length === 1) {
+      const committed = await route.fetch();
+      assert.equal(committed.status(), 200);
+      return route.fulfill({status:503, json:{message:'Connection interrupted after saving'}});
+    }
+    return route.continue();
+  });
+  await page.goto(server.base + '/#staff');
+  await page.locator('[data-panel="staff"][aria-busy="false"]').waitFor();
+  await page.click('#addBtn');
+  await page.fill('#tName', 'Training review');
+  await page.locator('#tSites label', {hasText:'Cafe'}).click();
+  await page.click('#tSave');
+  await page.locator('#tMsg', {hasText:"Saved to Roastery. Couldn't confirm the save at Cafe."}).waitFor();
+  assert.equal(await page.inputValue('#tName'), 'Training review');
+  assert.ok(await page.locator('#ts_cafe').isChecked());
+  await page.click('#tSave');
+  await page.locator('#toast', {hasText:'Saved Training review to Roastery, Cafe'}).waitFor();
+  assert.equal(writes.roastery.length, 1, 'retry leaves the confirmed site alone');
+  assert.equal(writes.cafe.length, 2);
+  assert.deepEqual(writes.cafe[1], writes.cafe[0], 'retry uses the same target, contents and creation guard');
+  const list = async path => (await (await post('/api/db/query', {path})).json()).docs;
+  const first = await list('staff'), second = await list('sites/cafe/staff');
+  assert.equal(first.length, 1);
+  assert.equal(second.length, 1);
+  assert.deepEqual(second[0].data, first[0].data, 'both sites received the same unlinked private training record');
+  assert.equal(second[0].data.ownerUserId, null);
+  assert.equal((await list('sites/asg/staff')).length, 0);
+});
+
 test('Today reads its working set and ignores a deferred contact response after a site switch', { timeout: 60000 }, async t => {
   const { server, seed, openPage } = await fixture(t);
   const contact = name => ({ name, type: 'Coffee machine technician', visibility: 'shared-business', phone: '07000 000000', at: 1 });

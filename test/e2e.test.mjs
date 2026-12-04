@@ -693,12 +693,16 @@ test("staff journey on the real page", async t => {
   assert.match(await page.locator("#tMsg").innerText(), /sign your training record/);
   await page.locator("#tSignBox label").click();
   await page.click("#tSave");
+  await page.locator("#toast", { hasText: "Saved Alex Brown to Roastery, Cafe" }).waitFor();
   await page.locator("#tList .xrow", { hasText: "Alex Brown" }).locator(".s", { hasText: /· Signed$/ }).waitFor();
   const alex = (await api("query", { path: "staff" })).docs.find((d) => d.data.name === "Alex Brown").data;
   assert.equal(alex.signed.by, "web:Alex Brown");
   assert.deepEqual(alex.sites.sort(), ["cafe", "roastery"]);
   assert.ok(Object.values(alex.topics).every((t) => t.date === "2026-10-22"));
-  assert.ok((await api("query", { path: "sites/cafe/staff" })).docs.some((d) => d.data.name === "Alex Brown" && d.data.signed), "saved to the Cafe too");
+  const cafeTraining = (await api("query", { path: "sites/cafe/staff" })).docs.filter(d => d.data.ownerUserId === alex.ownerUserId);
+  assert.equal(cafeTraining.length, 1, "one Cafe training record belongs to Alex's account");
+  assert.deepEqual(cafeTraining[0].data.signed, alex.signed);
+  assert.deepEqual(cafeTraining[0].data.topics, alex.topics);
   assert.equal(await page.locator("#tMine").isHidden(), true, "prompt gone once signed");
   // The 4-weekly review is a record staff fill in: overdue here (the diary started 1 Sep), so Today reminds them.
   await openSection(page, "day");
