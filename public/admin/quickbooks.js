@@ -107,7 +107,7 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
   }
   async function appSettings(scope,back){
     const state=await api("GET",path("/app-settings",scope)),locked=state.connectionStatus!=="disconnected";
-    const form=show(html`<form id="qbAppSettingsForm" class="wi-sheet wi-wide" autocomplete="off">${title(modeName(scope)+" app settings","Client credentials and payment notifications")}
+    const form=show(html`<form id="qbAppSettingsForm" class="wi-sheet wi-wide" autocomplete="off">${title(modeName(scope)+" app settings","Client credentials and QuickBooks notifications")}
       <div class="wi-body"><div class="wi-settings-grid wi-editor-grid"><section class="wi-section wi-form-section"><h3>Intuit app credentials</h3>
       ${!state.keyReady?html`<div class="wi-draft-banner"><strong>One-time hosting setup needed</strong><span>Add QUICKBOOKS_TOKEN_KEY as a Cloudflare Worker secret to protect your stored credentials. Keep this independent encryption key outside the database.</span></div>`:""}
       ${!state.readable?html`<p class="err">Saved settings cannot be opened. Check the hosting encryption key or disconnect this environment and enter replacement credentials.</p>`:""}
@@ -117,12 +117,12 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       ${field("Client secret",html`<input id="qbAppClientSecret" type="password" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="${state.clientSecretConfigured?"Saved · leave blank to keep":"Enter client secret"}" ${locked?raw("disabled"):!state.clientSecretConfigured?raw("required"):""}>`)}
       <p class="hint">${state.clientSecretConfigured?"A client secret is configured. Saved secrets are never displayed.":"No client secret is configured yet."}</p>
       ${field("Webhook verifier token (optional)",html`<input id="qbAppWebhookToken" type="password" maxlength="2048" autocomplete="off" spellcheck="false" placeholder="${state.webhookConfigured?"Saved · leave blank to keep":"Enter verifier token from Intuit"}">`)}
-      <p class="hint">${state.webhookConfigured?"Signed notifications are configured.":"Without a verifier token, scheduled payment checks remain available."}</p>
+      <p class="hint">${state.webhookConfigured?"A verifier token is configured.":scope==="production"?"Scheduled payment and history checks run when enabled.":"Scheduled payment checks remain available."}</p>
       <label class="wi-check"><input id="qbAppClearWebhook" type="checkbox"><span>Disable signed notifications for ${modeName(scope)}.</span></label>
       </section><section class="wi-section wi-form-section"><h3>Copy into Intuit</h3><p class="hint">Register these addresses in the ${scope==="production"?"Production":"Development"} settings of your Intuit app.</p>
       ${field("OAuth redirect URI",html`<textarea class="qb-copy-address" id="qbAppCallback" rows="2" readonly>${state.callbackUrl}</textarea>`)}<button class="btn soft sm" type="button" data-sheet="qb-copy-setup" data-key="qbAppCallback">${svg("copy")}Copy redirect URI</button>
       ${field("Webhook endpoint",html`<textarea class="qb-copy-address" id="qbAppWebhookUrl" rows="2" readonly>${state.webhookUrl}</textarea>`)}<button class="btn soft sm" type="button" data-sheet="qb-copy-setup" data-key="qbAppWebhookUrl">${svg("copy")}Copy webhook endpoint</button>
-      <p class="hint">Subscribe to Invoice and Payment notifications. Paste Intuit’s verifier token in the field alongside. Company ID is supplied when you sign in to QuickBooks; VAT, sales items and terms are reviewed after connecting.</p>
+      <p class="hint">${scope==="production"?"In Intuit’s Production settings, subscribe to Customer, Invoice, SalesReceipt, CreditMemo, RefundReceipt and Payment.":"In Intuit’s Development settings, subscribe to Invoice and Payment."} Paste Intuit’s verifier token in the field alongside. Company ID is supplied when you sign in to QuickBooks; VAT, sales items and terms are reviewed after connecting.</p>
       <a class="btn soft" href="https://developer.intuit.com/app/developer/dashboard" target="_blank" rel="noopener">Open Intuit developer dashboard ${svg("out")}</a>
       ${state.hasOverrides?html`<button class="btn soft" type="button" data-sheet="qb-reset-app">Remove saved app settings</button>`:""}</section></div>
       <label class="wi-check"><input id="qbAppReview" type="checkbox" required ${!state.keyReady?raw("disabled"):""}><span>I’ve checked these credentials belong to the ${modeName(scope)} app.</span></label></div>${footer(state.keyReady?"Save app settings":null,"Back")}</form>`,async(action,element,current)=>{
