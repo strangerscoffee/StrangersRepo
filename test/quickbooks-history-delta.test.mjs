@@ -1,0 +1,107 @@
+import { strict as assert } from 'node:assert';
+import { test } from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { build } from 'esbuild';
+import { HISTORY_SCHEMA } from '../src/quickbooks/historySchema.ts';
+import { HISTORY_DELTA_SCHEMA } from '../src/quickbooks/historyDeltaSchema.ts';
+import { HISTORY_FEED_SCHEMA } from '../src/quickbooks/historyFeedSchema.ts';
+
+const load = async entry => {
+  const out = await build({entryPoints:[entry],bundle:true,platform:'node',format:'esm',write:false});
+  return import('data:text/javascript;base64,'+Buffer.from(out.outputFiles[0].text).toString('base64'));
+};
+const comparison=await load('src/quickbooks/historyDeltaCompare.ts');
+const observations=await load('src/quickbooks/historyDeltaObservations.ts');
+const dayMs=86400000;
+const forms=['Customer','Invoice','Payment','CreditMemo','SalesReceipt','RefundReceipt'];
+function fixture(t) {
+  const sqlite=new DatabaseSync(':memory:');
+  t.after(()=>sqlite.close());
+  const statement=(sql,args=[])=>{
+    const call=method=>sqlite.prepare(sql)[method](...args);
+    return {bind:(...args)=>statement(sql,args),all:async()=>({results:call('all')}),first:async()=>call('get')??null,
+      async run(){return /^\s*SELECT|\bRETURNING\b/i.test(sql)?{results:call('all')}:{meta:call('run')};}};
+  };
+  const env={DB:{prepare:statement,async batch(stmts){
+    sqlite.exec('BEGIN');
+    try{const results=[];for(const stmt of stmts)results.push(await stmt.run());sqlite.exec('COMMIT');return results;}
+    catch(error){sqlite.exec('ROLLBACK');throw error;}
+  }}};
+  for(const sql of [...HISTORY_SCHEMA,...HISTORY_DELTA_SCHEMA,...HISTORY_FEED_SCHEMA])sqlite.exec(sql);
+  sqlite.exec(`CREATE TABLE quickbooks_connections(environment TEXT,status TEXT,country TEXT,currency TEXT,realm_id TEXT,generation TEXT,version INTEGER);
+    CREATE TABLE quickbooks_environment_mappings(environment TEXT,realm_id TEXT,version INTEGER);
+    CREATE TABLE qb_history_automation(id INTEGER,enabled INTEGER,realm TEXT,generation TEXT,from_day TEXT,version INTEGER DEFAULT 1);
+    CREATE TABLE qb_history_directory(run_id TEXT PRIMARY KEY,complete INTEGER,captured_at INTEGER);
+    CREATE TABLE qb_history_identities(run_id TEXT,remote_id TEXT,display_name TEXT,company_name TEXT,qualified_name TEXT,email TEXT,child INTEGER,eligible INTEGER, PRIMARY KEY(run_id,remote_id));
+    INSERT INTO quickbooks_connections VALUES('production','connected','GB','GBP','123','g',1);
+    INSERT INTO qb_history_automation VALUES(1,1,'123','g','2024-01-01',1);
+    INSERT INTO qb_history_feed_state(realm,generation) VALUES('123','g');`);
+  function publish(id,at,docs=[['Invoice','99','1',1000,1200,1200,'wholesale-1']]){
+    sqlite.prepare(`INSERT INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,from_day,to_day,created_at,state,stage,published_at)
+      VALUES(?,'123','g',1,0,'2024-01-01','2099-12-04',?,'published',4,?)`).run(id,at,at+1000);
+    sqlite.prepare('INSERT INTO qb_history_directory VALUES(?,1,?)').run(id,at);
+    for(const [type,remote,owner,net,gross,balance,local] of docs)sqlite.prepare(`INSERT INTO qb_history_docs VALUES(?,?,?,'2025-01-01',?,'R-1',?,?,?,'','[]',?)`)
+      .run(id,type,remote,owner,net,gross,balance,local);
+    sqlite.prepare("UPDATE qb_history_settings SET active_run=? WHERE id=1").run(id);
+    for(const entity of forms)sqlite.prepare(`INSERT INTO qb_history_feed_cursors(realm,generation,entity,through_at,last_checked_at)
+      VALUES('123','g',?,?,?) ON CONFLICT(realm,generation,entity) DO UPDATE SET through_at=excluded.through_at,last_checked_at=excluded.last_checked_at`)
+      .run(entity,at,at);
+  }
+  const status=()=>comparison.historyDeltaStatus(env,'123','g');
+  return {sqlite,env,publish,status};
+}
+test('shadow compares every typed ID, amount, balance and owner; it requires one continuously covered UK calendar month',async t=>{
+  const {env,sqlite,publish,status}=fixture(t);
+  const start=Date.parse('2026-10-01T00:10:00Z');
+  t.mock.timers.enable({apis:['Date'],now:start+64*dayMs+3600000});
+  assert.equal(new Date(comparison.eligibleMonthEnd(start)).toISOString(),'2026-12-01T00:00:00.000Z');
+  assert.equal(new Date(comparison.eligibleMonthEnd(Date.parse('2026-09-30T23:00:00Z'))).toISOString(),'2026-11-01T00:00:00.000Z');
+  const data=[['Invoice','99','1',1000,1200,1200,'wholesale-1'],['CreditMemo','99','1',-200,-240,null,'wholesale-1']];
+  for(let i=0;i<65;i++){
+    const at=start+i*dayMs;
+    publish('run-'+i,at,data);
+    await comparison.reconcileHistoryDelta(env);
+  }
+  const s=await status();
+  assert.equal(s.phase,'verified');
+  assert.equal(s.checked,2);
+  assert.equal(s.different,0);
+  assert.equal(await comparison.verifiedHistoryDeltaRun(env),'run-64');
+  sqlite.exec("UPDATE qb_history_feed_cursors SET capture_after=1 WHERE entity='CreditMemo'");
+  assert.equal(await comparison.verifiedHistoryDeltaRun(env),null,'a CDC gap prevents promotion');
+  sqlite.exec("UPDATE qb_history_feed_cursors SET capture_after=0");
+  const bumped=data.map(row=>[...row]);bumped[0][5]=0;bumped[1][6]='different-wholesale';
+  publish('correction',start+65*dayMs,bumped);await comparison.reconcileHistoryDelta(env);
+  assert.equal((await status()).different,2);
+  assert.equal((await status()).pending,1,'independent evidence must resolve the amount or balance mismatch');
+  assert.equal(await comparison.verifiedHistoryDeltaRun(env),null);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM qb_history_feed_events WHERE entity='Invoice'").get().n,1);
+});
+test('a lagging complete capture cannot overwrite verified customer reassignment or release its privacy hold',async t=>{
+  const {env,sqlite,publish,status}=fixture(t);
+  const at=Date.now()-4*dayMs;
+  publish('original',at);await comparison.reconcileHistoryDelta(env);
+  const run=await comparison.activeDeltaCapture(env);
+  sqlite.exec(`INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,source,created_at,lease_owner,lease_until)
+    VALUES('123','g','event','Invoice','99','update',1,'webhook',1,'lease',9999999999999)`);
+  const change={realm:'123',generation:'g',key:'event',lease:'lease'};
+  const target=await comparison.documentProjection({id:'99',day:'2025-01-01',customerRef:'2',number:'R-1',
+    net:1000,gross:1200,balance:1200,issue:'',lines:[]},'');
+  const guard=observations.feedGuard(run,change);
+  await observations.saveObservation(env,run,'Invoice',{projection:target,sourceAt:at+1000,unavailable:false,voided:false},guard,at+1000);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_holds').get().n,1);
+  assert.equal(sqlite.prepare("SELECT customer_ref FROM qb_history_docs WHERE run_id='original'").get().customer_ref,'1');
+  for(let i=1;i<=2;i++){
+    publish('stale-'+i,at+i*dayMs);await comparison.reconcileHistoryDelta(env);
+    assert.equal((await status()).different,1);
+    assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_holds').get().n,1);
+    assert.equal(sqlite.prepare('SELECT customer_ref,pending FROM qb_history_delta_mirror').get().customer_ref,'2');
+  }
+  publish('caught-up',at+3*dayMs,[['Invoice','99','2',1000,1200,1200,'wholesale-2']]);
+  await comparison.reconcileHistoryDelta(env);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_delta_holds').get().n,0);
+  assert.equal(sqlite.prepare('SELECT owner FROM qb_history_delta_mirror').get().owner,'wholesale-2');
+  sqlite.exec("UPDATE quickbooks_connections SET generation='different'");
+  await assert.rejects(observations.saveObservation(env,run,'Invoice',{projection:target,sourceAt:Date.now(),unavailable:false,voided:false},guard,Date.now()));
+  assert.equal((await status()).phase,'waiting');
+});

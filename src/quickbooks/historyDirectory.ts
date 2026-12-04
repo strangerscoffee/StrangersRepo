@@ -28,6 +28,18 @@ export async function verifyDirectory(read: Read, directory: Directory) {
   if (total !== directory.expected || changed !== 0) throw incomplete();
 }
 
+const field = (value: unknown) => typeof value === 'string' && value.length <= 600 ? value.trim() : '';
+export function historyIdentity(customer: any) {
+  if (!customer || !field(customer.DisplayName) || typeof customer.Id !== 'string' || !/^\d{1,32}$/.test(customer.Id) ||
+      (customer.sparse != null && customer.sparse !== false && customer.sparse !== 'false')) throw incomplete();
+  const qualified = field(customer.FullyQualifiedName);
+  const child = !!(customer.ParentRef?.value || customer.Job === true || qualified.includes(':'));
+  return { id: customer.Id, display: field(customer.DisplayName), company: field(customer.CompanyName), qualified,
+    email: cleanEmail(customer.PrimaryEmailAddr?.Address) || '', child: Number(child),
+    eligible: Number(customer.Active === true && (!customer.CurrencyRef || customer.CurrencyRef.value === 'GBP') &&
+      (!child || qualified.includes(':'))) };
+}
+
 export async function readDirectoryPage(env: Env, id: string, directory: Directory, reader: { read: Read; check(): Promise<void> }) {
   const filter = predicate(directory);
   const total = directory.expected ?? await count(reader.read, filter);
@@ -41,17 +53,11 @@ export async function readDirectoryPage(env: Env, id: string, directory: Directo
   if (reply?.Fault || page?.Fault || !Array.isArray(rows) || rows.length > limit || (limit && !rows.length) ||
       (page.startPosition != null && integer(page.startPosition) !== directory.cursor)) throw incomplete();
   const seen = new Set<string>();
-  const field = (value: unknown) => typeof value === 'string' && value.length <= 600 ? value.trim() : '';
   const identities = rows.map(customer => {
-    if (!customer || !field(customer.DisplayName) || typeof customer.Id !== 'string' || !/^\d{1,32}$/.test(customer.Id) || seen.has(customer.Id) ||
-        (customer.sparse != null && customer.sparse !== false && customer.sparse !== 'false')) throw incomplete();
-    seen.add(customer.Id);
-    const qualified = field(customer.FullyQualifiedName);
-    const child = !!(customer.ParentRef?.value || customer.Job === true || qualified.includes(':'));
-    return { id: customer.Id, display: field(customer.DisplayName), company: field(customer.CompanyName), qualified,
-      email: cleanEmail(customer.PrimaryEmailAddr?.Address) || '', child: Number(child),
-      eligible: Number(customer.Active === true && (!customer.CurrencyRef || customer.CurrencyRef.value === 'GBP') &&
-        (!child || qualified.includes(':'))) };
+    const identity = historyIdentity(customer);
+    if (seen.has(identity.id)) throw incomplete();
+    seen.add(identity.id);
+    return identity;
   });
   const complete = identities.length === remaining;
   if (complete) await verifyDirectory(reader.read, { ...directory, expected: total });

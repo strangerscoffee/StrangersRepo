@@ -107,7 +107,7 @@ function needsCompanyCurrency(kind:HistoryKind, doc:any) {
   return kind === 'Invoice' && doc != null && !Object.hasOwn(doc,'CurrencyRef') && homeRate(doc);
 }
 
-function normalize(kind: HistoryKind, doc: any, singleCurrencyGBP: boolean): HistoryDocument {
+export function normalizeHistoryDocument(kind: HistoryKind, doc: any, singleCurrencyGBP: boolean): HistoryDocument {
   const text = doc.DocNumber;
   const document: HistoryDocument = {id: doc.Id, day: doc.TxnDate, customerRef: id(doc.CustomerRef?.value) ? doc.CustomerRef.value : '',
     number: typeof text === 'string' && text.length <= 100 && !/[\u0000-\u001f\u007f]/.test(text) ? text : '',
@@ -206,6 +206,14 @@ function normalize(kind: HistoryKind, doc: any, singleCurrencyGBP: boolean): His
   return {...document, net: sign * net || 0, gross: sign * gross || 0, balance, lines};
 }
 
+// Point reads and full captures use the same currency evidence and normalization.
+export async function historyHomeCurrency(read: Reader, kind: HistoryKind, rows: any[]) {
+  if (!rows.some(row => needsCompanyCurrency(kind, row))) return false;
+  const reply = await read('/preferences?minorversion=75');
+  const prefs = reply?.Preferences?.CurrencyPrefs;
+  return !reply?.Fault && prefs?.MultiCurrencyEnabled === false && prefs?.HomeCurrency?.value === 'GBP';
+}
+
 export async function readHistoryPage(read: Reader, kind: HistoryKind, from: string, to: string, offset: number, asOf: string, pageSize = PAGE_SIZE) {
   const filter = period(kind, from, to, asOf);
   if (!Number.isSafeInteger(offset) || offset < 1 || offset > DOCUMENT_LIMIT + 1) throw new ApiError(400, 'invalid_history_offset', 'Invalid QuickBooks history position.');
@@ -250,10 +258,8 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
         const reported = pageNumber(data.totalCount);
         if (reported !== totalCount && reported !== records.length) throw failed('The reported total disagrees with both the page and the period.');
       }
-      if(singleCurrencyGBP===undefined&&records.some((row:any)=>needsCompanyCurrency(kind,row))) {
-        const reply = await read('/preferences?minorversion=75');
-        const prefs = reply?.Preferences?.CurrencyPrefs;
-        singleCurrencyGBP = !reply?.Fault && prefs?.MultiCurrencyEnabled === false && prefs?.HomeCurrency?.value === 'GBP';
+      if (singleCurrencyGBP === undefined && records.some((row:any) => needsCompanyCurrency(kind,row))) {
+        singleCurrencyGBP = await historyHomeCurrency(read, kind, records);
       }
       for(const row of records) {
         if (!row || (row.sparse !== undefined && row.sparse !== false && row.sparse !== 'false') || !id(row.Id) || seen.has(row.Id) || !day(row.TxnDate) || row.TxnDate < from || row.TxnDate > to) {
@@ -269,7 +275,7 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
         seen.add(row.Id);
         previousCreated = created;
         previousDay = row.TxnDate;
-        const doc = normalize(kind,row,singleCurrencyGBP === true);
+        const doc = normalizeHistoryDocument(kind,row,singleCurrencyGBP === true);
         collected.push({doc,created});
       }
     } while(collected.length < wanted);
