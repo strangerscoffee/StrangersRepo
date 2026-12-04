@@ -104,6 +104,37 @@ export async function readHistoryEdits(read: Reader, kind: HistoryKind, from: st
   return rows;
 }
 
+// QBO supports COUNT(*) and Id IN (...), but does not support projecting just
+// Id. A count equal to the size of a disjoint set proves every staged ID in it
+// still exists in the period, including when a deletion is absent from CDC.
+export async function verifyHistoryMemberIds(read: Reader, kind: HistoryKind, from: string, to: string, asOf: string,
+    verifiedAt: string, ids: string[], requestBudget: number) {
+  const filter = period(kind, from, to, asOf) + ` AND MetaData.LastUpdatedTime <= '${verifiedAt}' AND Id IN (`;
+  // HTTPS serialisation escapes apostrophes, including the SQL string quotes.
+  // 1,700 path/query bytes leave room under 1,800 for Intuit's host, /v3/company/
+  // and a full 32-digit realm ID.
+  const encodedQuery=encodeURIComponent('SELECT COUNT(*) '+filter+')').replaceAll("'",'%27');
+  const baseBytes='/query?minorversion=75&query='.length+encodedQuery.length;
+  let calls=0, start=0;
+  while (start<ids.length) {
+    if (++calls>requestBudget) throw changed('This cohort needs a full capture to verify its membership within the provider budget.');
+    let end=start, bytes=baseBytes;
+    while (end<ids.length && end-start<200) {
+      const value=ids[end];
+      if (!id(value)) throw changed('A staged document identity was invalid.');
+      const next=bytes+value.length+6+(end>start ? 3 : 0); // two %27s and a %2C separator
+      if (next>1700) break;
+      bytes=next;
+      end++;
+    }
+    if (end===start) throw changed('A membership check exceeded the provider URL limit.');
+    const values=ids.slice(start,end).map(value=>"'"+value+"'").join(',');
+    if (await count(read,filter+values+')')!==end-start) throw changed('The QuickBooks sales in this period no longer have the same identities.');
+    start=end;
+  }
+  return calls;
+}
+
 export function historyRevision(row: any) {
   if (!row || !id(row.Id) || !day(row.TxnDate) || (row.sparse !== undefined && row.sparse !== false && row.sparse !== 'false')) {
     throw changed('The changed document could not be verified.');

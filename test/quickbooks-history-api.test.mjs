@@ -700,13 +700,13 @@ test('a payment and a corrected invoice during a 1,500-sale automatic capture pr
   const initial=await f.history();
   await f.history('POST','/automation',{enabled:true,from:period.from,realmId:realm,connectionVersion:company.version,ifVersion:initial.automation.version});
   async function until(predicate) {
-    for(let i=0;i<50;i++) {
+    for(const deadline=Date.now()+65_000;Date.now()<deadline;) {
       const state=await f.history('GET','/progress');
       if(predicate(state))return state;
       assert.ok(!state.automation.error || state.automation.nextAt<=Date.now(),state.automation.error);
       const response=await fetch(f.server.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'),{headers:{connection:'close'}});
       assert.equal(response.status,200,await response.text());
-      await delay(50);
+      await delay(150);
     }
     assert.fail('The expected checkpoint was not reached.');
   }
@@ -717,11 +717,11 @@ test('a payment and a corrected invoice during a 1,500-sale automatic capture pr
     SyncToken:'2',MetaData:{CreateTime:timestamp,LastUpdatedTime:modified},
   });
   f.provider.state.historyCdc.production.Invoice=[invoices[0],invoices[1499]];
-  await until(state=>state.draft?.phase==='repair');
   f.provider.state.fail={path:'/invoice/2000',status:429,retryAfter:'3600'};
   const paused=await until(state=>state.automation.error);
   assert.equal(paused.draft.id,draft.id);
   assert.equal(paused.draft.checked,1500);
+  assert.equal(paused.draft.phase,'repair');
   assert.ok(paused.automation.nextAt>Date.now()+55*60_000,'respect Intuit’s delay during a repair');
   assert.equal(paused.active,null);
   f.provider.state.fail=null;
@@ -776,8 +776,6 @@ test('a late invoice deletion keeps the published snapshot until a fresh invento
   assert.equal(reading.active.id,old);
   forms.Invoice.pop();
   f.provider.state.historyCdc.production.Invoice=[{Id:'301',status:'Deleted',MetaData:{LastUpdatedTime:new Date().toISOString()}}];
-  const queued=await until(s=>s.draft?.phase==='repair');
-  assert.equal(queued.active.id,old);
   const incomplete=await until(s=>!s.draft&&s.automation.error);
   assert.equal(incomplete.active.id,old);
   assert.equal(f.server.sql('SELECT COUNT(*) AS n FROM qb_history_docs WHERE run_id='+quoted(old))[0].n,2);

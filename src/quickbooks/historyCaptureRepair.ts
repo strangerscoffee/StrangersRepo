@@ -2,13 +2,16 @@
 // Newly created sales remain with CDC/the next capture. The original creation
 // cutoff continues to govern feed coverage, directory evidence and ownership.
 import { ApiError, type Env } from '../http';
+import { ProviderError } from './connection';
 import { currentHistoryObject } from './historyCurrentObject';
 import { readHistoryCdc } from './historyFeedCdc';
-import { HISTORY_TYPES, historyHomeCurrency, historyRevision, normalizeHistoryDocument, readHistoryCount, readHistoryEdits, type HistoryKind, type HistoryDocument } from './historyProvider';
+import { HISTORY_TYPES, historyHomeCurrency, historyRevision, normalizeHistoryDocument, readHistoryCount, readHistoryEdits, verifyHistoryMemberIds, type HistoryKind, type HistoryDocument } from './historyProvider';
 import { HISTORY_SCOPE_VALID } from './historyRouting';
 import { changedHistory, type HistoryRun } from './historyState';
 
 const limit = 12;
+const maxMembership = 4_000;
+const maxRepairReads = 42;
 const overlap = 2_000;
 const cdcWindow = 30 * 86_400_000;
 const freshCapture = () => new ApiError(409, 'quickbooks_history_source_changed', 'A full read is needed to verify the changed QuickBooks sales.');
@@ -84,7 +87,7 @@ async function confirmEditsForType(read:Read,kind:HistoryKind,run:Cohort,asOf:st
 }
 
 export async function confirmedCaptureEdits(read:Read,run:Cohort,
-    stagedKeys:(keys:DocumentKey[])=>Promise<Set<string>>, started=Date.now()) {
+    stagedKeys:()=>Promise<Set<string>>, started=Date.now()) {
   const counts = JSON.parse(run.counts);
   const previous = counts.verifiedThrough ?? run.created_at;
   const since = previous-overlap;
@@ -93,7 +96,8 @@ export async function confirmedCaptureEdits(read:Read,run:Cohort,
   const {through,notices}=await changedSince(read,since,started);
   if(through<=previous || notices.some(item=>item.at>through))throw racing();
   if(!notices.length)throw freshCapture();
-  const staged=await stagedKeys(notices);
+  const staged=await stagedKeys();
+  if(staged.size>maxMembership)throw freshCapture();
   const edits:Edit[]=[];
   // COUNT and SELECT on each sales type cover changes CDC might have missed.
   // The type-qualified keys distinguish invoices and credits sharing a numeric ID.
@@ -103,6 +107,11 @@ export async function confirmedCaptureEdits(read:Read,run:Cohort,
   }
   if(!edits.length)throw freshCapture();
   const verifiedAt=new Date(through).toISOString();
+  // Reserve CDC, edit queries, distinct current reads, preferences, control
+  // counts and a token renewal inside resourceReader’s 45-request ceiling.
+  const fixedReads=4*HISTORY_TYPES.length+1; // CDC, edit counts, two period controls per type; one Preferences read
+  let budget=maxRepairReads-fixedReads-notices.length-new Set(notices.map(n=>n.kind)).size;
+  let verifiedIds=0;
   for(const kind of HISTORY_TYPES) {
     let total:number;
     try {
@@ -111,34 +120,39 @@ export async function confirmedCaptureEdits(read:Read,run:Cohort,
       if(error instanceof ApiError && error.code==='quickbooks_history_source_changed')throw racing();
       throw error;
     }
-    if(total!==counts[kind])throw freshCapture();
+    const prefix=kind+':';
+    const ids=[...staged].filter(key=>key.startsWith(prefix)).map(key=>key.slice(prefix.length));
+    if(total!==counts[kind] || total!==ids.length)throw freshCapture();
+    budget-=await verifyHistoryMemberIds(read,kind,run.from_day,run.to_day,asOf,verifiedAt,ids,budget);
+    verifiedIds+=ids.length;
   }
+  if(verifiedIds!==staged.size)throw freshCapture();
   return {through,edits};
 }
 
 export async function repairCapture(env:Env,run:HistoryRun,lease:string,reader:{read:Read;check():Promise<void>}) {
   let verified;
   try {
-    verified=await confirmedCaptureEdits(reader.read,run,async keys=>{
-      const result=await env.DB.prepare(`SELECT d.kind,d.remote_id FROM json_each(?2) k CROSS JOIN qb_history_docs d
-        ON d.run_id=?1 AND d.kind=k.value->>'$.kind' AND d.remote_id=k.value->>'$.id'`)
-        .bind(run.id,JSON.stringify(keys)).all<{kind:string;remote_id:string}>();
+    verified=await confirmedCaptureEdits(reader.read,run,async()=>{
+      const result=await env.DB.prepare(`SELECT kind,remote_id FROM qb_history_docs WHERE run_id=?1
+        ORDER BY kind,remote_id LIMIT ?2`).bind(run.id,maxMembership+1).all<{kind:string;remote_id:string}>();
       return new Set(result.results.map(row=>row.kind+':'+row.remote_id));
     });
   }catch(error){
     // Structurally incomplete/oversized evidence cannot certify a partial repair.
     // Intuit outages and rate limits leave the draft intact for the normal retry.
+    if(error instanceof ProviderError && (error.providerStatus===414 || (error.providerStatus===400 && error.code==='quickbooks_validation')))throw freshCapture();
     if(error instanceof ApiError && ['quickbooks_history_cdc_incomplete','quickbooks_read_too_large','quickbooks_history_incomplete'].includes(error.code))throw freshCapture();
     throw error;
   }
   await reader.check();
-  const token=crypto.randomUUID(), edits=JSON.stringify(verified.edits);
+  const token=crypto.randomUUID(), keys=JSON.stringify(verified.edits.map(({kind,document})=>({kind,id:document.id})));
   const [saved]=await env.DB.batch([
     env.DB.prepare(`UPDATE qb_history_runs AS r SET state='reading',revision=revision+1,page_token=?4,
       counts=json_remove(json_set(counts,'$.verifiedThrough',?5),'$.needsRepair') WHERE ${currentDraft}
       AND (SELECT COUNT(*) FROM json_each(?6) e CROSS JOIN qb_history_docs d ON d.run_id=?1 AND d.kind=e.value->>'$.kind'
-        AND d.remote_id=e.value->>'$.document.id')=json_array_length(?6)`)
-      .bind(run.id,run.revision,lease,token,verified.through,edits),
+        AND d.remote_id=e.value->>'$.id')=json_array_length(?6)`)
+      .bind(run.id,run.revision,lease,token,verified.through,keys),
     ...verified.edits.map(({kind,document:d})=>env.DB.prepare(`UPDATE qb_history_docs SET day=?5,customer_ref=?6,doc_number=?7,
       net=?8,gross=?9,balance=?10,issue=?11,lines=?12,approved_owner='' WHERE run_id=?1 AND kind=?3 AND remote_id=?4
       AND EXISTS(SELECT 1 FROM qb_history_runs WHERE id=?1 AND page_token=?2)`)

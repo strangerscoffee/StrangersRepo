@@ -6,6 +6,11 @@ export function historyQuery(query, rowsByType, pageLimit) {
   if (!entity) return null;
   const name = Object.keys(rowsByType).find(type => type.toLowerCase() === entity.toLowerCase()) || entity;
   let rows = [...(rowsByType[name] || [])];
+  const idFilter=/\bId IN \(([^)]+)\)/i.exec(query);
+  if(idFilter) {
+    const ids=new Set([...idFilter[1].matchAll(/'(\d+)'/g)].map(match=>match[1]));
+    rows=rows.filter(row=>ids.has(row.Id));
+  }
   for (const [, field, op, expected] of query.matchAll(/(TxnDate|MetaData\.(?:LastUpdatedTime|CreateTime))\s*(<=|>=|<|>|=)\s*'([^']+)'/gi)) {
     const property = field.toLowerCase() === 'txndate' ? 'TxnDate' : field.toLowerCase().endsWith('createtime') ? 'CreateTime' : 'LastUpdatedTime';
     rows = rows.filter(row => {

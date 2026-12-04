@@ -62,6 +62,55 @@ test('repair requires fresh inventory for tombstones, moved dates, unknown stage
   }
 });
 
+test('equal company and local counts cannot hide an omitted tombstone or a sale moving out during offset pagination',async()=>{
+  for(const missing of ['deleted','moved out of period']) {
+    const f=fixture();
+    const historic=doc('101',{MetaData:{CreateTime:created,LastUpdatedTime:created}});
+    f.forms.Invoice=[historic,{...historic,Id:'102'},doc('103')];
+    // Initially 100/101/102 were in scope. After the first page, 100 leaves,
+    // 103 moves into the window, and the offset skips untouched invoice 101.
+    if(missing==='moved out of period')f.forms.Invoice.push(doc('100',{TxnDate:'2024-01-01'}));
+    f.staged=new Set(['Invoice:100','Invoice:102','Invoice:103']);
+    f.cdc.Invoice=[doc('103')];
+    f.counts.Invoice=3;
+    await assert.rejects(f.check(),error=>error.code==='quickbooks_history_source_changed',missing);
+    assert.ok(f.calls.some(url=>url.searchParams.get('query')?.includes('Id IN (')),'direct membership control ran');
+  }
+});
+
+test('1,500 staged mixed-length IDs are all proven with bounded count-only requests',async()=>{
+  const f=fixture(), rows=Array.from({length:1499},(_,i)=>{
+    const length=i<1400?8:i<1494?18:32;
+    return doc('7'+String(i).padStart(length-1,'0'),{MetaData:{CreateTime:created,LastUpdatedTime:created}});
+  });
+  f.forms.Invoice.push(...rows); f.counts.Invoice+=rows.length;
+  for(const row of rows)f.staged.add('Invoice:'+row.Id);
+  const result=await f.check();
+  assert.equal(result.edits.length,1);
+  const ids=f.calls.flatMap(url=>{
+    const query=url.searchParams.get('query')||'', group=query.match(/Id IN \(([^)]+)\)/);
+    if(!group)return [];
+    assert.ok(query.startsWith('SELECT COUNT(*)'));
+    return [...group[1].matchAll(/'(\d+)'/g)].map(match=>match[1]);
+  });
+  assert.equal(ids.length,1500);
+  assert.deepEqual(new Set(ids),new Set(f.forms.Invoice.map(row=>row.Id)));
+  assert.ok(f.calls.length<=42);
+  assert.ok(f.calls.every(url=>('https://quickbooks.api.intuit.com/v3/company/'+ '9'.repeat(32)+url.pathname+url.search).length<=1800));
+});
+
+test('proof checks remain bounded for wide IDs and fall back before exceeding the provider request ceiling',async()=>{
+  const f=fixture();
+  const rows=Array.from({length:2100},(_,i)=>doc('9'+String(i).padStart(30,'0'),{
+    MetaData:{CreateTime:created,LastUpdatedTime:created},
+  }));
+  f.forms.Invoice.push(...rows); f.counts.Invoice+=rows.length;
+  for(const row of rows)f.staged.add('Invoice:'+row.Id);
+  await assert.rejects(f.check(),error=>error.code==='quickbooks_history_source_changed');
+  assert.ok(f.calls.length<45);
+  assert.ok(f.calls.every(url=>url.pathname.length+url.search.length<=1800));
+});
+
 test('provider outages, rate limits and a newer revision do not certify or discard a repair',async()=>{
   for(const status of [429,503]){
     const f=fixture(),error=new ProviderError(status,'',today+600_000);
