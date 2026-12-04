@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
+import { build } from "esbuild";
 import { HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID } from "../src/quickbooks/historyRouting.ts";
 import { SMART_HISTORY_SCHEMA } from "../src/quickbooks/historySmartSchema.ts";
 import { HISTORY_SCHEMA } from "../src/quickbooks/historySchema.ts";
@@ -279,7 +280,7 @@ test('the same uploaded report is identified once and repeated provider referenc
   assert.equal(results()[501].disposition,'duplicate','a matching site invoice is already the canonical ledger entry');
 });
 
-test('a 1,500-document preview reconciles each transaction and each report line group exactly once', t => {
+test('1,500 reviewed documents reconcile and paginate with indexed customer lookups', async t => {
   const { db,stage }=setup(t);
   const { local,remote }=smartDirectory(db);
   const report=db.prepare("INSERT INTO sales_history VALUES(?,?,'Invoice',?,?)");
@@ -290,7 +291,7 @@ test('a 1,500-document preview reconciles each transaction and each report line 
     remote(1000+account,name);
     for(let n=0;n<12;n++) {
       const id=10000+account*12+n,number='BOOK-'+id;
-      stage(id,1000+account,{number});
+      stage(id,1000+account,{number,approved:'business-'+account});
       if(n%2===0) {
         report.run(day,number,name,800);
         report.run(day,number,name,200);
@@ -301,6 +302,51 @@ test('a 1,500-document preview reconciles each transaction and each report line 
   const row=db.prepare(HISTORY_ROUTING_CTE+` SELECT COUNT(*) AS documents,COUNT(DISTINCT local_id) AS owners,
     SUM(uploaded_report) AS files,SUM(net) AS total FROM routed WHERE disposition='matched'`).get('run');
   assert.deepEqual({...row},{documents:1500,owners:125,files:750,total:1500000});
+  db.exec("UPDATE qb_history_runs SET state='published'; UPDATE qb_history_settings SET active_run='run'");
+  const {outputFiles}=await build({entryPoints:[new URL('../src/quickbooks/historyState.ts',import.meta.url).pathname],
+    bundle:true,write:false,format:'esm',platform:'browser'});
+  const {matchedPage,reviewPage}=await import('data:text/javascript;base64,'+Buffer.from(outputFiles[0].contents).toString('base64'));
+  const statements=[];
+  const env={DB:{prepare(sql) {
+    return {bind:(...args)=>({all() {
+      statements.push({sql,args});
+      return {results:db.prepare(sql).all(...args)};
+    }})};
+  }}};
+  const first=await matchedPage(env,'run',0,'');
+  assert.equal(statements.length,1,'rows, count and current scope share one reconciliation');
+  const [{sql,args}]=statements;
+  const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail);
+  assert.ok(plan.some(step=>/SEARCH c USING .*\(kind=\? AND id=\?\)/.test(step)),
+    'the transaction lookup must use the full customer key rather than compare each transaction with every business');
+  assert.deepEqual([first.total,first.matches.length,first.nextOffset],[1500,30,30]);
+  const second=await matchedPage(env,'run',first.nextOffset,'');
+  assert.equal(new Set([...first.matches,...second.matches].map(row=>row.documentId)).size,60);
+  const search=await matchedPage(env,'run',0,'wHOLESALE 125');
+  assert.equal(search.total,12);
+  assert.ok(search.matches.every(row=>row.localId==='business-125'));
+  assert.equal(search.matches.filter(row=>row.uploadedReport).length,6);
+  assert.deepEqual(await matchedPage(env,'run',500,'business-125'),{matches:[],total:12,nextOffset:null});
+  assert.deepEqual(await reviewPage(env,'run',0),{review:[],reviewTotal:0,nextOffset:null});
+
+  // A site invoice introduced after publication must disappear from matches immediately.
+  const linked=first.matches[0];
+  db.prepare("INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id) VALUES(?,?,'production',?,?)")
+    .run('late-order',linked.localId,connection.realm,linked.documentId);
+  assert.equal((await matchedPage(env,'run',0,linked.number)).total,0);
+  const withheld=await reviewPage(env,'run',0);
+  assert.deepEqual([withheld.reviewTotal,withheld.review[0].number,withheld.review[0].disposition],[1,linked.number,'duplicate']);
+  assert.deepEqual(await reviewPage(env,'run',30),{review:[],reviewTotal:1,nextOffset:null});
+  const other=first.matches[1];
+  db.prepare("UPDATE qb_history_docs SET approved_owner='business-125' WHERE run_id='run' AND kind=? AND remote_id=?")
+    .run(other.kind,other.documentId);
+  assert.equal((await matchedPage(env,'run',0,other.number)).total,0,'another business cannot inherit a reviewed document');
+  assert.equal((await matchedPage(env,'run',0,'business-125')).total,12);
+  db.exec("UPDATE qb_history_settings SET active_run='replacement'");
+  await assert.rejects(matchedPage(env,'run',0,''),error=>error.code==='quickbooks_history_changed');
+  db.exec("UPDATE qb_history_settings SET active_run='run'; UPDATE quickbooks_connections SET realm_id='other-realm'");
+  await assert.rejects(reviewPage(env,'run',0),error=>error.code==='quickbooks_history_changed');
+
 });
 
 test('a conflicting manual invoice attribution holds other documents on the same QuickBooks customer', t=>{

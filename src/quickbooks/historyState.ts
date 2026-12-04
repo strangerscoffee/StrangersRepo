@@ -33,39 +33,49 @@ export async function scopedRun(env:Env,id:string) {
 }
 
 export const reviewPageSize = 30;
-const reviewRows = `SELECT kind,doc_number AS number,day,customer_ref AS remoteCustomer,reason,disposition FROM routed
-  WHERE disposition<>'matched' ORDER BY day DESC,kind,remote_id LIMIT ?2 OFFSET ?3`;
+// A valid empty page still returns its exact total. A missing or retired run returns no
+// row at all. Counts, pages, and the connection fence all see the same SQLite snapshot.
+const activePublication = `r.state='published' AND EXISTS (
+  SELECT 1 FROM qb_history_settings s WHERE s.id=1 AND s.active_run=r.id
+)`;
+const reviewFields='kind,doc_number AS number,day,customer_ref AS remoteCustomer,reason,disposition';
+const reviewOrder='day DESC,kind,documentId';
+const matchName="COALESCE(NULLIF(TRIM(json_extract(c.data,'$.business')),''),c.id)";
+const matchRows=`SELECT h.kind,h.doc_number AS number,h.remote_id AS documentId,h.day,h.customer_ref AS remoteCustomer,
+    h.local_id AS localId,${matchName} AS business,h.net AS netPence,h.method,h.uploaded_report AS uploadedReport
+  FROM routed h JOIN wholesale_preview c ON c.kind='customer' AND c.id=h.approved_owner
+  WHERE h.disposition='matched' AND h.approved_owner=h.local_id AND (?4='' OR h.customer_ref=?4 OR h.approved_owner=?4
+    OR h.remote_id=?4 OR instr(lower(h.doc_number),lower(?4))>0 OR instr(lower(${matchName}),lower(?4))>0)`;
+const reviewRows=`SELECT ${reviewFields},remote_id AS documentId FROM routed WHERE disposition<>'matched'`;
 
-export async function reviewPage(env:Env, id:string, offset:number) {
-  const results=await env.DB.batch<Record<string, unknown>>([
-    env.DB.prepare(HISTORY_ROUTING_CTE+' '+reviewRows).bind(id,reviewPageSize,offset),
-    env.DB.prepare(HISTORY_ROUTING_CTE+" SELECT COUNT(*) AS n FROM routed WHERE disposition<>'matched'").bind(id),
-    env.DB.prepare(`SELECT 1 FROM qb_history_runs r WHERE r.id=? AND r.state IN ('ready','published') AND ${HISTORY_SCOPE_VALID}`).bind(id),
-  ]);
-  if(!results[2].results.length)throw changedHistory();
-  const total=Number(results[1].results[0].n);
-  return {review:results[0].results,reviewTotal:total,nextOffset:offset+reviewPageSize<total?offset+reviewPageSize:null};
+async function readReviewPage(env:Env,id:string,offset:number,selection:string,...filters:string[]) {
+  const {results}=await env.DB.prepare(HISTORY_ROUTING_CTE+`, filtered AS MATERIALIZED (${selection}),
+    page AS (SELECT * FROM filtered ORDER BY ${reviewOrder} LIMIT ?2 OFFSET ?3),
+    total AS (SELECT COUNT(*) AS count FROM filtered)
+    SELECT total.count AS pageTotal,page.* FROM run_scope r CROSS JOIN total LEFT JOIN page ON true
+    WHERE r.current_scope AND (r.state='ready' OR (${activePublication}))
+    ORDER BY page.day DESC,page.kind,page.documentId`)
+    .bind(id,reviewPageSize,offset,...filters).all<Record<string,unknown>>();
+  if(!results.length)throw changedHistory();
+  const total=Number(results[0].pageTotal);
+  const rows=results.filter(row=>row.kind!==null).map(({pageTotal,...row})=>row);
+  return {rows,total,nextOffset:offset+rows.length<total?offset+rows.length:null};
+}
+
+export async function reviewPage(env:Env,id:string,offset:number) {
+  const {rows,total,nextOffset}=await readReviewPage(env,id,offset,reviewRows);
+  return {review:rows.map(({documentId,...row})=>row),reviewTotal:total,nextOffset};
 }
 
 export async function matchedPage(env:Env,id:string,offset:number,query:string) {
-  const name="COALESCE(NULLIF(TRIM(json_extract(c.data,'$.business')),''),c.id)";
-  const filtered=HISTORY_ROUTING_CTE+`, matched AS (
-    SELECT h.kind,h.doc_number AS number,h.remote_id AS documentId,h.day,h.customer_ref AS remoteCustomer,
-      h.local_id AS localId,${name} AS business,h.net AS netPence,h.method,h.uploaded_report AS uploadedReport
-    FROM routed h JOIN wholesale_preview c ON c.kind='customer' AND c.id=h.local_id
-    WHERE h.disposition='matched' AND h.approved_owner=h.local_id AND (?2='' OR h.customer_ref=?2 OR h.local_id=?2
-      OR h.remote_id=?2 OR instr(lower(h.doc_number),lower(?2))>0 OR instr(lower(${name}),lower(?2))>0)
-  )`;
-  const results=await env.DB.batch<Record<string,unknown>>([
-    env.DB.prepare(filtered+' SELECT * FROM matched ORDER BY day DESC,kind,documentId LIMIT ?3 OFFSET ?4')
-      .bind(id,query,reviewPageSize,offset),
-    env.DB.prepare(filtered+' SELECT COUNT(*) AS n FROM matched').bind(id,query),
-    env.DB.prepare(`SELECT 1 FROM qb_history_runs r WHERE r.id=? AND r.state IN ('ready','published') AND ${HISTORY_SCOPE_VALID}`).bind(id),
-  ]);
-  if(!results[2].results.length)throw changedHistory();
-  const total=Number(results[1].results[0].n);
-  return {matches:results[0].results,total,nextOffset:offset+reviewPageSize<total?offset+reviewPageSize:null};
+  // approved_owner gives the customer join a concrete indexed key. The live routing
+  // check independently rules out changed ownership, duplicate sales and lost evidence.
+  const {rows,total,nextOffset}=await readReviewPage(env,id,offset,matchRows,query);
+  return {matches:rows,total,nextOffset};
 }
+
+const dispositions=['matched','unmatched','conflict','duplicate','unsupported'] as const;
+const dispositionCounts=dispositions.map(key=>`COUNT(*) FILTER (WHERE disposition='${key}') AS ${key}`).join(',');
 
 const stages=['Invoices','Sales receipts','Credit notes','Refund receipts','Final checks'];
 type HistoryDraft = HistoryRun & {directory_cursor:number|null;directory_expected:number|null;directory_complete:number|null};
@@ -83,27 +93,30 @@ async function describe(env:Env, run:HistoryDraft, progressOnly:boolean) {
     return {...base,counts:emptyCounts,matchedAccounts:0,unmatchedAccounts:0,firstDay:null,lastDay:null,
       netPence:0,headerPence:0,linePence:0,unreconciled:0,review:[],reviewTotal:0};
   }
-  const [buckets,totals,review,fence] = await env.DB.batch<Record<string, unknown>>([
-    env.DB.prepare(HISTORY_ROUTING_CTE+' SELECT disposition,COUNT(*) AS count FROM routed GROUP BY disposition').bind(run.id),
-    env.DB.prepare(HISTORY_ROUTING_CTE+` SELECT
-      COUNT(DISTINCT CASE WHEN disposition='matched' THEN local_id END) AS matchedAccounts,
-      COUNT(DISTINCT CASE WHEN disposition IN ('conflict','unmatched') THEN NULLIF(customer_ref,'') END) AS unmatchedAccounts,
-      MIN(day) AS firstDay, MAX(day) AS lastDay,
-      COALESCE(SUM(CASE WHEN disposition='matched' THEN net END),0) AS netPence,
-      COALESCE(SUM(CASE WHEN issue='' THEN net END),0) AS headerPence,
-      COALESCE(SUM(CASE WHEN issue='' THEN (SELECT SUM(json_extract(j.value,'$.net')) FROM json_each(lines) j) END),0) AS linePence,
-      COUNT(CASE WHEN disposition='unsupported' THEN 1 END) AS unreconciled
-      FROM routed`).bind(run.id),
-    env.DB.prepare(HISTORY_ROUTING_CTE+' '+reviewRows).bind(run.id,reviewPageSize,0),
-    env.DB.prepare(`SELECT 1 FROM qb_history_runs r WHERE r.id=? AND ${HISTORY_SCOPE_VALID}`).bind(run.id),
-  ]);
-  if(!fence.results.length)throw changedHistory();
-  const counts={...emptyCounts};
-  for(const row of buckets.results) {
-    const key=String(row.disposition) as keyof typeof counts;
-    if(Object.hasOwn(counts,key))counts[key]=Number(row.count);
-  }
-  return {...base,counts,...totals.results[0],review:review.results,
+  const result=await env.DB.prepare(HISTORY_ROUTING_CTE+`, reviewed AS MATERIALIZED (
+      SELECT kind,remote_id,doc_number,day,customer_ref,disposition,reason,local_id,net,issue,
+        CASE WHEN issue='' THEN (SELECT SUM(json_extract(j.value,'$.net')) FILTER (WHERE j.type='object')
+          FROM json_each(CASE WHEN json_valid(lines) THEN lines ELSE '[]' END) j) END AS lineNet
+      FROM routed
+    ), page AS (
+      SELECT ${reviewFields} FROM reviewed WHERE disposition<>'matched' ORDER BY day DESC,kind,remote_id LIMIT ?2
+    ), totals AS (
+      SELECT ${dispositionCounts},
+        COUNT(DISTINCT CASE WHEN disposition='matched' THEN local_id END) AS matchedAccounts,
+        COUNT(DISTINCT CASE WHEN disposition IN ('conflict','unmatched') THEN NULLIF(customer_ref,'') END) AS unmatchedAccounts,
+        MIN(day) AS firstDay,MAX(day) AS lastDay,
+        COALESCE(SUM(net) FILTER (WHERE disposition='matched'),0) AS netPence,
+        COALESCE(SUM(net) FILTER (WHERE issue=''),0) AS headerPence,COALESCE(SUM(lineNet),0) AS linePence FROM reviewed
+    )
+    SELECT totals.*,(SELECT json_group_array(json_object('kind',kind,'number',number,'day',day,
+      'remoteCustomer',remoteCustomer,'reason',reason,'disposition',disposition)) FROM page) AS review
+    FROM run_scope r CROSS JOIN totals WHERE r.current_scope AND r.state='ready'`).bind(run.id,reviewPageSize)
+    .first<Record<string,unknown>>();
+  if(!result)throw changedHistory();
+  const {matched,unmatched,conflict,duplicate,unsupported,review,...totals}=result;
+  const counts={matched:Number(matched),unmatched:Number(unmatched),conflict:Number(conflict),
+    duplicate:Number(duplicate),unsupported:Number(unsupported)};
+  return {...base,counts,...totals,unreconciled:counts.unsupported,review:JSON.parse(String(review)),
     reviewTotal:counts.unmatched+counts.conflict+counts.duplicate+counts.unsupported};
 }
 
@@ -142,10 +155,16 @@ async function readHistoryState(env:Env,progressOnly:boolean) {
   const enabled=same && !!config.enabled;
   const dueSince=Math.max(Number(config.next_at),Number(config.last_attempt),Number(config.last_progress),draft?.created_at||0);
   const overdue=!!(enabled && connected && dueSince && Date.now()-dueSince >= 15*60_000);
-  const summary=!progressOnly && active && enabled ? await env.DB.prepare(HISTORY_ROUTING_CTE+` SELECT COUNT(*) AS checked,
-    COUNT(*) FILTER (WHERE disposition='matched') AS matched,COUNT(*) FILTER (WHERE disposition='duplicate') AS duplicate,
-    COUNT(*) FILTER (WHERE disposition NOT IN ('matched','duplicate')) AS withheld,
-    COUNT(*) FILTER (WHERE disposition='matched' AND uploaded_report=1) AS uploaded FROM routed`).bind(active.id).first() : null;
+  const showSummary=!progressOnly && active && enabled;
+  const summary=showSummary ? await env.DB.prepare(HISTORY_ROUTING_CTE+`, reviewed AS MATERIALIZED (
+      SELECT disposition,uploaded_report FROM routed
+    ), totals AS (
+      SELECT COUNT(*) AS checked,${dispositionCounts},
+        COUNT(*) FILTER (WHERE disposition='matched' AND uploaded_report=1) AS uploaded FROM reviewed
+    )
+    SELECT totals.*,unmatched+conflict+unsupported AS withheld FROM run_scope r CROSS JOIN totals
+    WHERE r.current_scope AND ${activePublication}`).bind(active.id).first() : null;
+  if(showSummary && !summary)throw changedHistory();
   return {automation:{enabled,version:Number(config.version),from:same?config.from_day:null,
       nextAt:enabled?Number(config.next_at):null,lastSuccess:same?Number(config.last_success):null,
       lastAttempt:enabled?Number(config.last_attempt):null,lastProgress:enabled?Number(config.last_progress):null,

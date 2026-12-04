@@ -458,7 +458,7 @@ test('automatic history adopts the saved review, checks existing sales and compl
   assert.equal(enabled.automation.enabled,true);
   const published = enabled.active ? enabled : await finish(null);
   assert.notEqual(published.active.id,preview.draft.id);
-  assert.deepEqual(published.automation.summary,{checked:4,matched:2,duplicate:1,withheld:1,uploaded:1});
+  assert.deepEqual(published.automation.summary,{checked:4,matched:2,duplicate:1,withheld:1,unmatched:0,conflict:1,unsupported:0,uploaded:1});
   assert.deepEqual([published.insights,published.customers],[false,false]);
   const adoptionQueries=providerQueries(f.provider,beforeAdoption);
   assert.ok(adoptionQueries.some(sql=>sql.includes('FROM Customer') && sql.includes('STARTPOSITION 101')));
@@ -507,7 +507,7 @@ test('automatic history adopts the saved review, checks existing sales and compl
   f.server.sql('UPDATE qb_history_automation SET next_at=0');
   const updated = await finish(original);
   assert.deepEqual([updated.insights,updated.customers],[true,false]);
-  assert.deepEqual(updated.automation.summary,{checked:5,matched:4,duplicate:1,withheld:0,uploaded:0});
+  assert.deepEqual(updated.automation.summary,{checked:5,matched:4,duplicate:1,withheld:0,unmatched:0,conflict:0,unsupported:0,uploaded:0});
   const next = (await f.ok('GET',f.url('/matches')+'&id='+updated.active.id+'&q=PAPER-1')).data;
   assert.equal(next.total,1);
   assert.deepEqual([next.matches[0].method,next.matches[0].localId,next.matches[0].netPence],['remembered',market.id,1200]);
@@ -522,7 +522,7 @@ test('automatic history adopts the saved review, checks existing sales and compl
   f.server.sql(`INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at)
     VALUES('production',${quoted(realm)},'{}',1,1)`);
   const empty = await finish(updated.active.id);
-  assert.deepEqual(empty.automation.summary,{checked:0,matched:0,duplicate:0,withheld:0,uploaded:0});
+  assert.deepEqual(empty.automation.summary,{checked:0,matched:0,duplicate:0,withheld:0,unmatched:0,conflict:0,unsupported:0,uploaded:0});
   assert.equal(empty.insights,true);
   assert.equal(empty.customers,false);
   assertReadOnly(f.provider,before);

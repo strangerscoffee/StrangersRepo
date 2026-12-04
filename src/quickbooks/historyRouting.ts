@@ -84,11 +84,11 @@ const smartIdentities = `smart_capture AS (
 
 // ?1 is a single run ID. Consumers can append a SELECT, or insert selected
 // rows in the same D1 statement as their publication/ownership checks.
-export const HISTORY_ROUTING_CTE = `WITH run_scope AS (
+export const HISTORY_ROUTING_CTE = `WITH run_scope AS MATERIALIZED (
   SELECT r.*, ${HISTORY_SCOPE_VALID} AS current_scope, ${safeJson("m.data")} AS mapping_data
   FROM qb_history_runs r LEFT JOIN quickbooks_environment_mappings m ON m.environment='production' AND m.realm_id=r.realm
   WHERE r.id=?1
-), outbound AS (
+), outbound AS MATERIALIZED (
   SELECT j.key AS local_id,j.value AS remote_id FROM run_scope r,json_each(r.mapping_data,'$.customerLinks') j
   WHERE j.type='text' AND ${localId("j.key")} AND ${remoteRef("j.value")}
 ), explicit_history AS (
