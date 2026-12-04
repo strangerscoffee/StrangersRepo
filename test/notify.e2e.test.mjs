@@ -4,6 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { mkdir } from "node:fs/promises";
 import { startServer, SETUP_CODE } from "./harness.mjs";
 
 const require = createRequire(import.meta.url);
@@ -178,4 +179,39 @@ test("the seen time is per person and never moves backwards or into the future",
   const back = await call("POST", "/api/auth/notifications/seen", { at: 5 }, MGR);
   assert.equal(back.seen, r.seen, "never backwards");
   assert.equal((await call("GET", "/api/auth/me", undefined, MGR)).user.notifSeen, r.seen);
+});
+
+test("Staff Maintenance keeps assignment and completion controls in reach at phone and desktop widths", async () => {
+  for (const width of [320,393,1440]) {
+    const {ctx,page,errors} = await device(ALEX,{viewport:{width,height:900},hasTouch:width<1024,isMobile:width<1024,reducedMotion:"reduce"});
+    try {
+      await page.goto(srv.base+"/?site=roastery#maintenance");
+      await page.locator('[data-panel="maintenance"][aria-busy="false"]').waitFor();
+      const job=page.locator("#mList .xrow").filter({hasText:"Grinder jammed"});
+      await job.locator(".xmain").press("Enter");
+      const note=job.getByRole("textbox",{name:"What was done for Grinder jammed"});
+      const done=job.getByRole("button",{name:"Mark as done",exact:true});
+      const assigned=job.getByRole("combobox",{name:"Assigned to, for Grinder jammed"});
+      const self=job.getByRole("button",{name:"Assign to me",exact:true});
+      await note.waitFor();
+      for (const [row,left,right] of [[job.locator(".assign"),assigned,self],[job.locator(".maint-complete"),note,done]]) {
+        const [bounds,a,b]=await Promise.all([row,left,right].map(loc=>loc.boundingBox()));
+        assert.ok(a.height>=44 && b.height>=44,"controls are touch-sized");
+        if(width<=520) {
+          assert.ok([a,b].every(r=>Math.abs(r.x-bounds.x)<=1 && Math.abs(r.width-bounds.width)<=1),"buttons and fields fill the card");
+          assert.ok(b.y>=a.y+a.height,"actions sit below fields");
+        } else assert.ok(Math.abs(a.y-b.y)<=2 && a.x+a.width<=b.x+1,"desktop row stays inline");
+      }
+      assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+      await note.focus();
+      await page.keyboard.press("Tab");
+      assert.equal(await done.evaluate(el=>el===document.activeElement),true);
+      if(process.env.SHOT_DIR && width!==320) {
+        await mkdir(process.env.SHOT_DIR,{recursive:true});
+        await page.evaluate(()=>scrollTo(0,0));
+        await page.screenshot({path:`${process.env.SHOT_DIR}/staff-maintenance-actions-${width}.png`,animations:"disabled"});
+      }
+      assert.deepEqual(errors,[]);
+    } finally { await ctx.close(); }
+  }
 });

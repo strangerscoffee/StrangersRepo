@@ -450,7 +450,22 @@
 
   }
 
+  #mList :is(.assign,.maint-complete) > :is(input,select,button) { min-height: 44px; }
+  #mList .maint-complete > input { flex: 1 1 200px; width: auto; min-width: 0; max-width: 420px; }
+
   @media (max-width: 520px) {
+    #mList :is(.assign,.maint-complete) {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr);
+      gap: 8px;
+    }
+
+    #mList :is(.assign,.maint-complete) > :is(input,select,button) {
+      width: 100%;
+      max-width: none;
+      min-width: 0;
+    }
+
     #dvFormPanel .qa {
       display: grid;
       grid-template-columns: minmax(0, 1fr);

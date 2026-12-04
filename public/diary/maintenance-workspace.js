@@ -81,7 +81,7 @@ function renderMaint(){
           return el("div",{class:"row assign"},el("span",{class:"label",text:"Assigned to"}),sel,meBtn);
         })()):null,
         R?null:isDone?el("div",{class:"row"},el("button",{class:"btn ghost sm",type:"button",onclick:()=>setMaintDone(m,site,false)},"Reopen"))
-          :el("div",{class:"row"},note,el("button",{class:"btn sm",type:"button",onclick:()=>setMaintDone(m,site,true,note.value.trim())},"Mark as done")),
+          :el("div",{class:"row maint-complete"},note,el("button",{class:"btn sm",type:"button",onclick:()=>setMaintDone(m,site,true,note.value.trim())},"Mark as done")),
         hist.length?el("ul",{class:"hist"},...hist):null,
         R||site!==S.site?null:el("div",{class:"row"},el("button",{class:"btn ghost sm",type:"button",onclick:()=>editMaint(m)},"Edit job"))]});
     record.dataset.maintJob=noteKey;
