@@ -200,6 +200,8 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
       ${state.connected && !state.automation?.enabled ? html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryLinks">
         <h3 id="qbHistoryLinks">Customer ownership</h3><p class="hint">Use an explicit link for a known trading name or unusual account. Automatic history checks other businesses for you.</p>
         ${action("Confirm customer link", "qh-mapping")}</section>` : state.connected ? "" : action("Open Live connection", "qh-connect")}
+      ${state.connected ? html`<div class="group"><button class="item qb-reference-row qb-history-checks-link" type="button" data-sheet="qh-checks">
+        <span class="tx"><b>Review history checks</b><span>QuickBooks updates, historical customer links and monthly comparisons</span></span>${svg("chev")}</button></div>` : ""}
       </div>${footer(null, "Back to QuickBooks")}</form>`, async (pressed, element, current) => {
       if (pressed === "qh-pause") { paused = true; return; }
       if (running) return;
@@ -216,6 +218,23 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
         return;
       }
       matchReads.get(current)?.abort();
+      if (pressed === "qh-checks") {
+        const restore = {range, reviewOpen:current.querySelector(".qb-history-review")?.open,
+          reasonsOpen:current.querySelector(".qb-history-reasons")?.open, scroll:current.querySelector(".wi-body").scrollTop};
+        await busy(current, async () => {
+          await window.SCAdminAssets.load("qb-history-checks");
+          if (!current.isConnected) return;
+          if (typeof window.WholesaleQuickBooksHistoryChecks !== "function") throw new Error("History checks could not load. Reload Admin and try again.");
+          const returnToHistory = async () => {
+            const view = await open(back,restore);
+            view?.querySelector('[data-sheet="qh-checks"]')?.focus({preventScroll:true});
+          };
+          const chooseBusiness = (selection, choose, cancel) => pickCustomer(state, "local", selection, choose, cancel);
+          window.WholesaleQuickBooksHistoryChecks({api, html, raw, svg, show, title, footer, field, busy, money, stamp, day,
+            company:context(state), state, returnToHistory, chooseBusiness, notice:denied => historyNotice(back, denied)}).open();
+        });
+        return;
+      }
       if (pressed === "qh-refresh" && refreshAutomatic) { await refreshAutomatic(true); return; }
       if (pressed === "qh-continue") { await continueReading(); return; }
       if (pressed === "qh-publish" || pressed === "qh-discard") { confirm(state, back, pressed === "qh-publish"); return; }
@@ -438,7 +457,7 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
         <p class="hint" data-qh-loading="${navigation.source}" role="status" hidden>Loading matched transactions…</p>
       </section>
       ${page.matches.length ? html`<ul class="qb-history-review-rows group">${page.matches.map(row => html`<li class="qb-history-match-row">
-        <div><strong>${row.business}</strong>${row.method ? html`<span class="hint">${({"name":"Business name","email":"Verified email","name-email":"Business name and verified email","confirmed":"Confirmed customer ID","remembered":"Previously matched customer ID"})[row.method] || ""}${row.uploadedReport ? " · Also in an uploaded report" : ""}</span>` : ""}<span class="hint">${kinds[row.kind] || row.kind}${row.number ? " · " + row.number : ""} · ${formatDay(row.day)}</span>
+        <div><strong>${row.business}</strong>${row.method ? html`<span class="hint">${({"name":"Business name","email":"Verified email","name-email":"Business name and verified email","confirmed":"Confirmed customer ID","remembered":"Previously matched customer ID","alias-reviewed":"Verified historical customer ID","alias-merge":"Verified QuickBooks customer merge","alias-invoice":"Verified invoice history"})[row.method] || ""}${row.uploadedReport ? " · Also in an uploaded report" : ""}</span>` : ""}<span class="hint">${kinds[row.kind] || row.kind}${row.number ? " · " + row.number : ""} · ${formatDay(row.day)}</span>
           <dl><div><dt>Strangers ID</dt><dd>${row.localId}</dd></div><div><dt>QuickBooks customer ID</dt><dd>${row.remoteCustomer}</dd></div></dl>
         </div><div class="qb-history-match-amount"><strong>${money(row.netPence)}</strong><span class="hint">Net</span></div>
       </li>`)}</ul>` : ""}
@@ -475,33 +494,39 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
     }, () => open(back));
   }
 
-  async function pickLink(state, back, selection, side, { query = "", cursor = "" } = {}) {
+  function pickLink(state, back, selection, side) {
+    return pickCustomer(state, side, selection[side], option => editLink(state, back, { ...selection, [side]:option }), () => editLink(state, back, selection));
+  }
+
+  async function pickCustomer(state, side, selected, choose, cancel, { query = "", cursor = "" } = {}) {
+    const origin = document.querySelector("#sheet .wi-sheet");
     const isLocal = side === "local";
     const params = new URLSearchParams(isLocal ? { q: query } : { kind: "customer", environment: "production" });
     if (cursor) params.set("cursor", cursor);
     const results = await api("GET", (isLocal ? "/api/admin/wholesale/customers" : root + "/references") + "?" + params);
+    if (origin && !origin.isConnected) return;
     const options = isLocal ? results.customers.map(customer => ({ id: customer.id, name: customer.business })) : results.items;
     const heading = isLocal ? "Choose a wholesale business" : "Choose a QuickBooks customer";
     return show(html`<form class="wi-sheet wi-choice qb-history-picker">${title(heading, context(state))}
       <div class="wi-body">${isLocal ? html`<div class="wi-section">${field("Search by business or contact", html`<input id="qbHistoryCustomerSearch" type="search" value="${query}" maxlength="120">`)}<button class="btn soft" type="submit">Search</button></div>` : html`<p class="hint">Compare the account name and QuickBooks customer ID. Only Live customers are shown.</p>`}
-      <div class="group qb-link-group">${options.length ? options.map(option => html`<button class="item qb-reference-row" type="button" data-sheet="qh-pick" data-id="${option.id}" aria-pressed="${String(selection[side]?.id === option.id)}">
+      <div class="group qb-link-group">${options.length ? options.map(option => html`<button class="item qb-reference-row" type="button" data-sheet="qh-pick" data-id="${option.id}" aria-pressed="${String(selected?.id === option.id)}">
         <span class="tx"><b>${option.name || "Unnamed business"}</b><span>${isLocal ? "Strangers ID " : "QuickBooks customer #"}${option.id}</span></span>${svg("chev")}</button>`) : html`<p class="hint">No customers on this page.</p>`}</div>
       <div class="wi-quick-actions">${cursor ? action("First page", "qh-first") : ""}${results.nextCursor ? action("Next page", "qh-next") : ""}</div>
       </div>${footer(null, "Back to customer link")}</form>`, async (pressed, element, form) => {
       if (pressed === "qh-pick") {
         const option = options.find(item => item.id === element.dataset.id);
-        if (option) editLink(state, back, { ...selection, [side]: option });
+        if (option) choose(option);
       }
-      if (pressed === "submit" && isLocal) await busy(form, () => pickLink(state, back, selection, side, { query: form.querySelector("#qbHistoryCustomerSearch").value.trim() }));
-      if (pressed === "qh-first" || pressed === "qh-next") await busy(form, () => pickLink(state, back, selection, side, { query, cursor: pressed === "qh-next" ? results.nextCursor : "" }));
-    }, () => editLink(state, back, selection));
+      if (pressed === "submit" && isLocal) await busy(form, () => pickCustomer(state, side, selected, choose, cancel, { query: form.querySelector("#qbHistoryCustomerSearch").value.trim() }));
+      if (pressed === "qh-first" || pressed === "qh-next") await busy(form, () => pickCustomer(state, side, selected, choose, cancel, { query, cursor: pressed === "qh-next" ? results.nextCursor : "" }));
+    }, cancel);
   }
 
-  async function open(back) {
+  async function open(back, restore) {
     const origin = document.querySelector("#sheet .wi-sheet");
     try {
       const state = await history("GET");
-      if (!origin || origin.isConnected) return render(state, back);
+      if (!origin || origin.isConnected) return render(state, back, restore);
     } catch (error) {
       if (origin && !origin.isConnected) return;
       if (error.status === 403) return historyNotice(back, true);

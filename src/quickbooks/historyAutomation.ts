@@ -8,6 +8,7 @@ import { version } from '../wholesaleStore';
 import { connection, ProviderError } from './connection';
 import { advance, historyDay, publish } from './history';
 import { HISTORY_SCOPE_VALID } from './historyRouting';
+import { rememberHistoryReadBackoff } from './historyReadBackoff';
 import { changedHistory, type HistoryRun } from './historyState';
 import { machineRequest } from './jobs';
 
@@ -75,6 +76,7 @@ export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
   const now=Date.now(),lease=crypto.randomUUID();
   const settings=await env.DB.prepare(`UPDATE qb_history_automation AS a SET lease=?1,lease_until=?2,last_attempt=?3
     WHERE id=1 AND enabled=1 AND lease_until<=?3 AND ${connected}
+      AND NOT EXISTS(SELECT 1 FROM qb_history_feed_state b WHERE b.realm=a.realm AND b.generation=a.generation AND b.retry_at>?3)
       AND (next_at<=?3 OR (last_success>0 AND failures=0 AND NOT EXISTS (
         SELECT 1 FROM qb_history_settings s JOIN qb_history_runs r ON r.id=s.active_run
         WHERE s.id=1 AND r.state='published' AND ${HISTORY_SCOPE_VALID})))
@@ -97,15 +99,20 @@ export async function runHistoryAutomation(env:Env,req=machineRequest(env)) {
       const [,checkpoint]=await env.DB.batch([
         env.DB.prepare(`UPDATE qb_history_automation SET last_progress=?,failures=0,failure_kind='',last_error=''
           WHERE id=1 AND enabled=1 AND lease=?`).bind(Date.now(),lease),
-        env.DB.prepare(`SELECT r.* FROM qb_history_runs r WHERE id=?2 AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}`).bind(lease,run.id),
+        env.DB.prepare(`SELECT r.*,EXISTS(SELECT 1 FROM qb_history_feed_state b WHERE b.realm=r.realm AND b.generation=r.generation
+          AND b.retry_at>?3) AS read_paused FROM qb_history_runs r WHERE id=?2 AND ${HISTORY_SCOPE_VALID} AND ${ownsLease}`).bind(lease,run.id,Date.now()),
       ]);
-      const latest=checkpoint.results[0] as unknown as HistoryRun|undefined;
+      const latest=checkpoint.results[0] as unknown as (HistoryRun & {read_paused:number})|undefined;
       if(!latest)throw changedHistory();
       advanced=true;
       run=latest;
+      if(latest.read_paused)break;
     }
-    await env.DB.prepare("UPDATE qb_history_automation SET lease='',lease_until=0,next_at=0,last_error='' WHERE id=1 AND lease=?").bind(lease).run();
+    await env.DB.prepare(`UPDATE qb_history_automation AS a SET lease='',lease_until=0,next_at=COALESCE((SELECT retry_at
+      FROM qb_history_feed_state b WHERE b.realm=a.realm AND b.generation=a.generation AND b.retry_at>?2),0),last_error=''
+      WHERE id=1 AND lease=?1`).bind(lease,Date.now()).run();
   }catch(error){
+    await rememberHistoryReadBackoff(env,settings.realm,settings.generation,error);
     const kind=error instanceof ApiError ? error.code : 'unavailable';
     const limited=error instanceof ProviderError && error.providerStatus===429;
     const attempts=!advanced && settings.failure_kind===kind ? Math.min(8,settings.failures+1) : 1;

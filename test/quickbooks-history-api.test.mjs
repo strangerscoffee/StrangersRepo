@@ -150,6 +150,7 @@ test('QuickBooks history denies unauthorized, foreign-origin and Sandbox request
   const buyer = (await f.ok('POST', '/api/wholesale/auth/change-password', { username: 'history.buyer', password: account.temporaryPassword, newPassword: 'history-buyer-password' }, null)).cookie;
   for (const cookie of [null, ...staffCookies, buyer]) {
     for (const [method, path, body] of [
+      ['GET', f.url('/aliases')], ['GET', f.url('/alias-customer')+'&quickbooksId=25'], ['PUT', f.url('/aliases'), {}], ['DELETE', f.url('/aliases'), {}],
       ['GET', f.url()], ['GET', f.url('/progress')], ['POST', f.url('/start'), period], ['PUT', f.url('/customer-link'), {}],
       ['POST', f.url('/automation'), { enabled:true }], ['POST', f.url('/next'), {}], ['POST', f.url('/publish'), {}], ['POST', f.url('/visibility'), {}], ['POST', f.url('/discard'), {}],
       ['GET', localHistory(customer.id)], ['GET', accounting],
@@ -493,6 +494,11 @@ test('automatic history adopts the saved review, checks existing sales and compl
   assert.ok(retry.automation.nextAt>Date.now()+55*60_000,'honour the provider retry time');
   f.provider.state.fail={path:'/query',status:503,retryAfter:'7200'};
   f.server.sql('UPDATE qb_history_automation SET next_at=0');
+  const beforeSharedPause=f.provider.state.calls.length;
+  await cron();
+  assert.deepEqual(providerQueries(f.provider,beforeSharedPause),[],'a due full capture still respects the company-wide Retry-After');
+  // Advance both independent persisted clocks to simulate the end of the first provider wait.
+  f.server.sql('UPDATE qb_history_feed_state SET retry_at=0');
   await cron();
   for(let i=0;i<40 && retry.automation.nextAt<Date.now()+115*60_000;i++) {
     await delay(50);
@@ -504,6 +510,7 @@ test('automatic history adopts the saved review, checks existing sales and compl
   await cron();
   assert.ok(!providerQueries(f.provider,beforeEarlyTick).some(sql=>sql.includes('MetaData.CreateTime <=')));
   f.provider.state.fail=null;
+  f.server.sql('UPDATE qb_history_feed_state SET retry_at=0');
   f.server.sql('UPDATE qb_history_automation SET next_at=0');
   const updated = await finish(original);
   assert.deepEqual([updated.insights,updated.customers],[true,false]);
@@ -621,4 +628,56 @@ test('a changed directory retains 1,500 saved invoices and an interrupted public
   f.server.sql(`UPDATE qb_history_automation SET next_at=${Date.now()+600_000}`);
   assert.equal((await progress()).automation.overdue,false,'a future provider retry is not overdue');
   assertReadOnly(f.provider,before);
+});
+
+test('Admin can verify and withdraw additional active or archived history IDs without rerouting invoices', async t=>{
+  const f=await fixture(t); await f.connect();
+  const local=await f.customer('Branch records',301),second=await f.customer('Second site',302);
+  Object.assign(f.provider.state.customers.find(row=>row.Id==='25'),{DisplayName:'Former wholesale identity',Active:false});
+  Object.assign(f.provider.state.customers.find(row=>row.Id==='27'),{DisplayName:'Wrong customer',Job:true,ParentRef:{value:'1'},FullyQualifiedName:'Another business:Wrong customer'});
+  Object.assign(f.provider.state.customers.find(row=>row.Id==='29'),{Job:'true',ParentRef:{},FullyQualifiedName:''});
+  const state=()=>f.history('GET','/aliases');
+  const body=(s,remote,owner=local)=>({localId:owner.id,quickbooksId:remote,realmId:s.realmId,connectionVersion:s.connectionVersion,
+    ifVersion:s.mappingVersion,linkVersion:s.linkVersion,confirmed:true});
+  const mapping={customerLinks:{[local.id]:'4',[second.id]:'21'}};
+  f.server.sql(`INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at) VALUES('production',${quoted(realm)},${quoted(JSON.stringify(mapping))},2,0)`);
+  const initial=await state(),sourceStart=f.provider.state.calls.length;
+  const archived=(await f.ok('GET',f.url('/alias-customer')+'&quickbooksId=25')).data;
+  assert.equal(archived.active,false);assert.equal(archived.realmId,realm);assert.ok(!JSON.stringify(archived).includes('private@example'));
+  const put=async(s,q)=>(await f.ok('PUT',f.url('/aliases'),body(s,q))).data;
+  assert.equal((await put(initial,'25')).linkVersion,initial.linkVersion+1);
+  assert.equal((await f.call('DELETE',f.url('/aliases'),body(initial,'25'))).status,409);
+  const after=await state();assert.equal(after.rows[0].source,'reviewed');
+  await put(after,'26');const both=await state();
+  assert.deepEqual(both.rows.map(row=>row.quickbooksId),['25','26']);
+  assert.equal((await f.call('PUT',f.url('/aliases'),body(both,'21'))).status,409,'another current invoice owner cannot become an alias');
+  assert.equal((await f.call('PUT',f.url('/aliases'),body(both,'27'))).status,409,'unverified branch must match the exact branch name');
+  assert.equal((await f.call('PUT',f.url('/aliases'),body(both,'25',second))).status,409);
+  assert.ok([400,422].includes((await f.call('PUT',f.url('/aliases'),body(both,'29'))).status),'malformed branch information is rejected');
+  assert.equal((await f.call('DELETE',f.url('/aliases'),{...body(both,'25'),realmId:'another-company'})).status,409);
+  const [a,b]=await Promise.all(['25','26'].map(remote=>f.call('DELETE',f.url('/aliases'),body(both,remote))));
+  assert.deepEqual([a.status,b.status].sort(),[200,409],'only one operation on the same revision can succeed');
+  const final=await state();assert.equal(final.rows.length,1);
+  assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_aliases WHERE enabled=0")[0].n,1,'revocation is remembered');
+  assert.deepEqual(JSON.parse(f.server.sql("SELECT data FROM quickbooks_environment_mappings WHERE environment='production'")[0].data),mapping);
+  const gate=Promise.withResolvers(),logCount=()=>f.server.sql("SELECT COUNT(*) AS n FROM audit_log WHERE kind='quickbooks_history_alias'")[0].n;
+  const recorded=logCount();
+  f.provider.state.readGate={path:'/customer/',wait:gate.promise};
+  const from=f.provider.state.calls.length;
+  const pending=f.call('PUT',f.url('/aliases'),body(final,'28'));
+  const {realmId:unused,...legacy}=body(final,'21',second);
+  const earlierClient=f.call('PUT',f.url('/customer-link'),legacy);
+  const inFlight=()=>['21','28'].every(id=>f.provider.state.calls.slice(from).some(call=>call.path.endsWith('/customer/'+id)));
+  try {
+    for(let i=0;i<500&&!inFlight();i++)await delay(10);
+    assert.ok(inFlight(),'both Admin lookups are in flight');
+    f.server.sql("UPDATE users SET active=0 WHERE username='owner'");
+  }finally{gate.resolve();f.provider.state.readGate=null;}
+  assert.ok([403,409].includes((await pending).status));
+  assert.ok([403,409].includes((await earlierClient).status));
+  assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_links")[0].n,0);
+  assert.equal(logCount(),recorded,'a rejected write creates no success audit');
+  assert.equal(f.server.sql("SELECT COUNT(*) AS n FROM qb_history_aliases WHERE remote_id='28'")[0].n,0);
+  assert.equal(f.server.sql('SELECT version FROM qb_history_link_versions')[0].version,final.linkVersion);
+  assertReadOnly(f.provider,sourceStart);
 });

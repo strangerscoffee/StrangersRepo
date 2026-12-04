@@ -1,3 +1,4 @@
+import { readSizedHistoryPage } from './historyReadSize';
 import { cleanEmail } from '../email/address';
 import { ApiError, type Env } from '../http';
 import { HISTORY_SCOPE_VALID } from './historyRouting';
@@ -27,29 +28,41 @@ export async function verifyDirectory(read: Read, directory: Directory) {
   if (total !== directory.expected || changed !== 0) throw incomplete();
 }
 
+const field = (value: unknown) => typeof value === 'string' && value.length <= 600 ? value.trim() : '';
+export function historyIdentity(customer: any) {
+  if (!customer || !field(customer.DisplayName) || typeof customer.Id !== 'string' || !/^\d{1,32}$/.test(customer.Id) ||
+      (customer.sparse != null && customer.sparse !== false && customer.sparse !== 'false')) throw incomplete();
+  const qualified = field(customer.FullyQualifiedName);
+  const hasParent=customer.ParentRef!=null;
+  const parentValid=!hasParent||(typeof customer.ParentRef==='object'&&!Array.isArray(customer.ParentRef)&&
+    typeof customer.ParentRef.value==='string'&&/^\d{1,32}$/.test(customer.ParentRef.value)&&customer.ParentRef.value!==customer.Id);
+  const jobValid=customer.Job===undefined||typeof customer.Job==='boolean';
+  const child=hasParent||customer.Job===true||!jobValid||qualified.includes(':');
+  const qualifiedBranch=qualified.includes(':')&&qualified.split(':').every((part:string)=>part.trim());
+  return { id: customer.Id, display: field(customer.DisplayName), company: field(customer.CompanyName), qualified,
+    email: cleanEmail(customer.PrimaryEmailAddr?.Address) || '', child: Number(child),
+    eligible: Number(parentValid&&jobValid&&customer.Active === true && (!customer.CurrencyRef || customer.CurrencyRef.value === 'GBP') &&
+      (!child || qualifiedBranch)) };
+}
+
 export async function readDirectoryPage(env: Env, id: string, directory: Directory, reader: { read: Read; check(): Promise<void> }) {
   const filter = predicate(directory);
   const total = directory.expected ?? await count(reader.read, filter);
   const remaining = total - directory.cursor + 1;
   if (remaining < 0) throw incomplete();
-  const limit = Math.min(PAGE, remaining);
-  const reply = limit ? await query(reader.read, `SELECT * ${filter} ORDERBY DisplayName STARTPOSITION ${directory.cursor} MAXRESULTS ${limit}`) : { QueryResponse: { Customer: [] } };
+  const {page:reply,limit} = remaining ? await readSizedHistoryPage(Math.min(PAGE, remaining), size =>
+    query(reader.read, `SELECT * ${filter} ORDERBY DisplayName STARTPOSITION ${directory.cursor} MAXRESULTS ${size}`)) :
+    {page:{QueryResponse:{Customer:[]}},limit:0};
   const page = reply?.QueryResponse;
   const rows = page?.Customer;
   if (reply?.Fault || page?.Fault || !Array.isArray(rows) || rows.length > limit || (limit && !rows.length) ||
       (page.startPosition != null && integer(page.startPosition) !== directory.cursor)) throw incomplete();
   const seen = new Set<string>();
-  const field = (value: unknown) => typeof value === 'string' && value.length <= 600 ? value.trim() : '';
   const identities = rows.map(customer => {
-    if (!customer || !field(customer.DisplayName) || typeof customer.Id !== 'string' || !/^\d{1,32}$/.test(customer.Id) || seen.has(customer.Id) ||
-        (customer.sparse != null && customer.sparse !== false && customer.sparse !== 'false')) throw incomplete();
-    seen.add(customer.Id);
-    const qualified = field(customer.FullyQualifiedName);
-    const child = !!(customer.ParentRef?.value || customer.Job === true || qualified.includes(':'));
-    return { id: customer.Id, display: field(customer.DisplayName), company: field(customer.CompanyName), qualified,
-      email: cleanEmail(customer.PrimaryEmailAddr?.Address) || '', child: Number(child),
-      eligible: Number(customer.Active === true && (!customer.CurrencyRef || customer.CurrencyRef.value === 'GBP') &&
-        (!child || qualified.includes(':'))) };
+    const identity = historyIdentity(customer);
+    if (seen.has(identity.id)) throw incomplete();
+    seen.add(identity.id);
+    return identity;
   });
   const complete = identities.length === remaining;
   if (complete) await verifyDirectory(reader.read, { ...directory, expected: total });

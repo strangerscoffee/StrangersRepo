@@ -35,6 +35,8 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     { key: "qb.mappings", sql: "SELECT environment,realm_id,data,version,updated_at FROM quickbooks_environment_mappings" },
     { key: "qb.companies", sql: "SELECT environment,realm_id,company_name,country,currency,vat_number FROM quickbooks_connections" },
     { key: "qb.exports", sql: "SELECT id,environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,CASE WHEN state='linked' THEN 'linked' ELSE 'review' END AS state,remote_id,sync_token,created_remote,sandbox_eligible,write_started_at,attempts,retry_at,last_error,version,created_at,updated_at,auto,manual_retry,email_to,CASE WHEN email_state='sending' THEN 'unknown' ELSE email_state END AS email_state,email_at FROM quickbooks_exports" },
+    { key: "qb.historyLinks", sql: "SELECT realm,generation,local_id,remote_id,confirmed_at FROM qb_history_links" },
+    { key: "qb.historyAliases", sql: "SELECT realm,generation,local_id,remote_id,enabled,source,verified_at,evidence_id FROM qb_history_aliases" },
     { key: "qb.observations", sql: "SELECT * FROM quickbooks_observations" },
     { key: "qb.paymentLinks", sql: "SELECT export_id,payment_id FROM quickbooks_payment_links" },
     { key: "qb.paymentVoids", sql: "SELECT environment,realm_id,payment_id,confirmed_at FROM quickbooks_payment_voids" },
@@ -113,6 +115,8 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
       // Credentials, OAuth nonces, leases and Live approval are intentionally excluded.
       settings: { active_environment: "sandbox", live_approval: null },
       exports: rows("qb.exports"),
+      historyLinks: rows("qb.historyLinks"),
+      historyAliases: rows("qb.historyAliases"),
       observations: rows("qb.observations"),
       paymentLinks: rows("qb.paymentLinks"),
       paymentVoids: rows("qb.paymentVoids"),

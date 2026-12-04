@@ -1,3 +1,4 @@
+import { readSizedHistoryPage } from './historyReadSize';
 // Read-only import of sales documents. Header controls and item evidence are
 // retained separately so customer history can reject an uncorroborated sale.
 import { decimalPence, isVoided } from './preview';
@@ -106,7 +107,7 @@ function needsCompanyCurrency(kind:HistoryKind, doc:any) {
   return kind === 'Invoice' && doc != null && !Object.hasOwn(doc,'CurrencyRef') && homeRate(doc);
 }
 
-function normalize(kind: HistoryKind, doc: any, singleCurrencyGBP: boolean): HistoryDocument {
+export function normalizeHistoryDocument(kind: HistoryKind, doc: any, singleCurrencyGBP: boolean): HistoryDocument {
   const text = doc.DocNumber;
   const document: HistoryDocument = {id: doc.Id, day: doc.TxnDate, customerRef: id(doc.CustomerRef?.value) ? doc.CustomerRef.value : '',
     number: typeof text === 'string' && text.length <= 100 && !/[\u0000-\u001f\u007f]/.test(text) ? text : '',
@@ -205,6 +206,14 @@ function normalize(kind: HistoryKind, doc: any, singleCurrencyGBP: boolean): His
   return {...document, net: sign * net || 0, gross: sign * gross || 0, balance, lines};
 }
 
+// Point reads and full captures use the same currency evidence and normalization.
+export async function historyHomeCurrency(read: Reader, kind: HistoryKind, rows: any[]) {
+  if (!rows.some(row => needsCompanyCurrency(kind, row))) return false;
+  const reply = await read('/preferences?minorversion=75');
+  const prefs = reply?.Preferences?.CurrencyPrefs;
+  return !reply?.Fault && prefs?.MultiCurrencyEnabled === false && prefs?.HomeCurrency?.value === 'GBP';
+}
+
 export async function readHistoryPage(read: Reader, kind: HistoryKind, from: string, to: string, offset: number, asOf: string, pageSize = PAGE_SIZE) {
   const filter = period(kind, from, to, asOf);
   if (!Number.isSafeInteger(offset) || offset < 1 || offset > DOCUMENT_LIMIT + 1) throw new ApiError(400, 'invalid_history_offset', 'Invalid QuickBooks history position.');
@@ -215,15 +224,22 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
   let singleCurrencyGBP: boolean | undefined;
   // Id is filterable but not a documented sort key on all four forms.
   // Keep a group of identical sort keys together when advancing STARTPOSITION.
-  const collected: any[] = [];
-  async function readWindow(size: number) {
-    const wanted = Math.min(size, remaining);
-    // A response can be shorter than MAXRESULTS. Advance only by rows actually
-    // received. A lookahead for tied sort keys extends the same verified prefix.
+  type Entry = {doc:HistoryDocument; created:number};
+  const collected:Entry[] = [], seen = new Set<string>();
+  let previousCreated = -Infinity, previousDay = '', maxRequest = pageSize * 2;
+  async function readWindow(size: number, initial=false) {
+    let wanted = Math.min(size, remaining);
     do {
-      const start = offset + collected.length;
-      const limit = Math.max(1, Math.min(pageSize * 2, wanted - collected.length));
-      const data = await query(read, `SELECT * ${filter} ORDERBY MetaData.CreateTime ASC, TxnDate ASC, DocNumber ASC STARTPOSITION ${start} MAXRESULTS ${limit}`);
+      const start = offset + collected.length, requested = Math.max(1, Math.min(maxRequest, wanted - collected.length));
+      const {page:data,limit} = await readSizedHistoryPage(requested, limit => query(read,
+        `SELECT * ${filter} ORDERBY MetaData.CreateTime ASC, TxnDate ASC, DocNumber ASC STARTPOSITION ${start} MAXRESULTS ${limit}`));
+      if(limit < requested) {
+        maxRequest=limit;
+        if(initial) {
+          pageSize=Math.min(pageSize,collected.length+limit);
+          wanted=Math.min(wanted,pageSize+1);
+        }
+      }
       const records = data[kind] === undefined && remaining === 0 ? [] : data[kind];
       const failed = (why: string) => unavailable(`QuickBooks history stopped at ${kind} record ${start}. ${why} Your saved preview is unchanged.`);
       if (!completeEnvelope(data, kind) || !Array.isArray(records)) throw failed('The reply did not contain a complete record list.');
@@ -242,36 +258,30 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
         const reported = pageNumber(data.totalCount);
         if (reported !== totalCount && reported !== records.length) throw failed('The reported total disagrees with both the page and the period.');
       }
-      collected.push(...records);
-    } while (collected.length < wanted);
-    const rows = collected;
-    if (singleCurrencyGBP === undefined && rows.some(row => needsCompanyCurrency(kind,row))) {
-      const reply = await read('/preferences?minorversion=75');
-      const prefs = reply?.Preferences?.CurrencyPrefs;
-      singleCurrencyGBP = !reply?.Fault && prefs?.MultiCurrencyEnabled === false && prefs?.HomeCurrency?.value === 'GBP';
-    }
-    const seen = new Set<string>();
-    let previousCreated = -Infinity, previousDay = '';
-    return rows.map((row: any) => {
-      if (!row || (row.sparse !== undefined && row.sparse !== false && row.sparse !== 'false') || !id(row.Id) || seen.has(row.Id) || !day(row.TxnDate) || row.TxnDate < from || row.TxnDate > to) {
-        throw unavailable('QuickBooks returned a partial, invalid, repeated or out-of-period document.');
+      if (singleCurrencyGBP === undefined && records.some((row:any) => needsCompanyCurrency(kind,row))) {
+        singleCurrencyGBP = await historyHomeCurrency(read, kind, records);
       }
-      const created = timestamp(row.MetaData?.CreateTime), updated = timestamp(row.MetaData?.LastUpdatedTime);
-      if (!Number.isFinite(created) || !Number.isFinite(updated) || created > updated || created > cutoff)
-        throw unavailable('QuickBooks document timestamps are missing or inconsistent with the capture.');
-      if (updated > cutoff) throw changed('A QuickBooks document changed since the capture. Start a fresh capture.');
-      if (previousCreated > created || (previousCreated === created && previousDay > row.TxnDate)) {
-        throw unavailable('QuickBooks returned documents out of their requested order.');
+      for(const row of records) {
+        if (!row || (row.sparse !== undefined && row.sparse !== false && row.sparse !== 'false') || !id(row.Id) || seen.has(row.Id) || !day(row.TxnDate) || row.TxnDate < from || row.TxnDate > to) {
+          throw unavailable('QuickBooks returned a partial, invalid, repeated or out-of-period document.');
+        }
+        const created = timestamp(row.MetaData?.CreateTime), updated = timestamp(row.MetaData?.LastUpdatedTime);
+        if (!Number.isFinite(created) || !Number.isFinite(updated) || created > updated || created > cutoff)
+          throw unavailable('QuickBooks document timestamps are missing or inconsistent with the capture.');
+        if (updated > cutoff) throw changed('A QuickBooks document changed since the capture. Start a fresh capture.');
+        if (previousCreated > created || (previousCreated === created && previousDay > row.TxnDate)) {
+          throw unavailable('QuickBooks returned documents out of their requested order.');
+        }
+        seen.add(row.Id);
+        previousCreated = created;
+        previousDay = row.TxnDate;
+        const doc = normalizeHistoryDocument(kind,row,singleCurrencyGBP === true);
+        collected.push({doc,created});
       }
-      seen.add(row.Id);
-      previousCreated = created;
-      previousDay = row.TxnDate;
-      const doc = normalize(kind,row,singleCurrencyGBP === true);
-      return {doc, created};
-    });
+    } while(collected.length < wanted);
+    return collected;
   }
   const collator = new Intl.Collator('en-GB', {sensitivity:'base',numeric:true});
-  type Entry = {doc:HistoryDocument; created:number};
   function sameGroup(a:Entry,b:Entry) {
     return a.created === b.created && a.doc.day === b.doc.day && collator.compare(a.doc.number,b.doc.number) === 0;
   }
@@ -280,7 +290,7 @@ export async function readHistoryPage(read: Reader, kind: HistoryKind, from: str
     while (end && end < rows.length && sameGroup(rows[end-1],rows[end])) end--;
     return end;
   }
-  let rows = await readWindow(pageSize + 1), end = boundary(rows,pageSize);
+  let rows = await readWindow(pageSize + 1,true), end = boundary(rows,pageSize);
   if (!end && remaining) {
     // A bulk import can give hundreds of forms the same creation time, date and
     // reference. Extend the verified prefix until the first distinct key or EOF.

@@ -3,6 +3,8 @@ import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { build } from "esbuild";
 import { HISTORY_ROUTING_CTE, HISTORY_SCOPE_VALID } from "../src/quickbooks/historyRouting.ts";
+import { HISTORY_ALIAS_SCHEMA } from "../src/quickbooks/historyAliasesSchema.ts";
+import { HISTORY_DELTA_SCHEMA } from "../src/quickbooks/historyDeltaSchema.ts";
 import { SMART_HISTORY_SCHEMA } from "../src/quickbooks/historySmartSchema.ts";
 import { HISTORY_SCHEMA } from "../src/quickbooks/historySchema.ts";
 
@@ -32,7 +34,7 @@ function setup(t) {
     CREATE TABLE quickbooks_settings(id INTEGER PRIMARY KEY,active_environment TEXT);
     INSERT INTO quickbooks_settings VALUES(1,'sandbox');
   `);
-  for (const statement of SMART_HISTORY_SCHEMA) db.exec(statement);
+  for (const statement of [...SMART_HISTORY_SCHEMA,...HISTORY_ALIAS_SCHEMA,...HISTORY_DELTA_SCHEMA]) db.exec(statement);
   db.prepare("INSERT INTO quickbooks_connections VALUES('production','connected','GB','GBP',?,?,?)")
     .run(connection.realm, connection.generation, connection.version);
   const map = data => db.prepare(`INSERT INTO quickbooks_environment_mappings VALUES('production',?,?,?)
@@ -315,6 +317,8 @@ test('1,500 reviewed documents reconcile and paginate with indexed customer look
     const name='Norwich Wholesale '+account;
     local('business-'+account,name);
     remote(1000+account,name);
+    db.prepare("INSERT INTO qb_history_aliases VALUES(?,?,?,?,1,'reviewed','','',1,'scale')")
+      .run(connection.realm,connection.generation,String(1000+account),'business-'+account);
     for(let n=0;n<12;n++) {
       const id=10000+account*12+n,number='BOOK-'+id;
       stage(id,1000+account,{number,approved:'business-'+account});
@@ -345,6 +349,14 @@ test('1,500 reviewed documents reconcile and paginate with indexed customer look
   const plan=db.prepare('EXPLAIN QUERY PLAN '+sql).all(...args).map(row=>row.detail);
   assert.ok(plan.some(step=>/SEARCH c USING .*\(kind=\? AND id=\?\)/.test(step)),
     'the transaction lookup must use the full customer key rather than compare each transaction with every business');
+  assert.ok(plan.some(step=>step.includes('qb_history_delta_merged_document (realm=? AND generation=? AND entity=? AND remote_id=?)')),
+    'an affected-document check must seek one typed provider ID');
+  assert.ok(plan.some(step=>step.includes('qb_history_delta_open_survivor (realm=? AND generation=? AND survivor_id=? AND event_day>?')),
+    'an unknown-origin check must seek the specific surviving customer and event date');
+  assert.ok(plan.some(step=>step.includes('qb_history_alias_business (realm=? AND generation=? AND local_id=?)')),
+    'the remote ID lookup seeks the exact wholesale business');
+  assert.ok(plan.some(step=>step.includes('qb_history_alias_document_ref (run_id=? AND kind=? AND doc_number=? AND day=? AND gross=?)')),
+    'each duplicate check among linked historical IDs seeks the exact document facts');
   assert.deepEqual([first.total,first.matches.length,first.nextOffset],[1500,30,30]);
   const second=await matchedPage(env,'run',first.nextOffset,'');
   assert.equal(new Set([...first.matches,...second.matches].map(row=>row.documentId)).size,60);
@@ -384,4 +396,78 @@ test('a conflicting manual invoice attribution holds other documents on the same
   const found=results();
   assert.equal(found[602].disposition,'conflict');
   assert.equal(found[602].local_id,null);
+});
+
+test('legacy, verified and withdrawn historic billing IDs retain branch and document ownership', t => {
+  const {db,stage,rows,map}=setup(t);
+  const {local,remote}=smartDirectory(db);
+  local('north','Quay:North');
+  local('south','Quay:South');
+  local('group','Quay');
+  map({customerLinks:{north:'501',south:'502'}});
+  for (const [id,name] of [[501,'Quay:North'],[503,'Quay:North old'],[502,'Quay:South'],[504,'Quay:South old']]) {
+    remote(id,name.split(':')[1],'billing@quay.example',{company:'Quay',qualified:name,child:1,eligible:1});
+  }
+  const add=(localId,remoteId,enabled=1) => db.prepare(`INSERT INTO qb_history_aliases VALUES(?,?,?,?,?,'reviewed','Historical account','',1,'changes')`)
+    .run(connection.realm,connection.generation,String(remoteId),localId,enabled);
+  add('north',503);add('south',504);
+  db.prepare("INSERT INTO qb_history_links VALUES(?,?,?,?,1)").run(connection.realm,connection.generation,'north','501');
+  stage(9501,501,{number:'SAME',approved:'north'});
+  stage(9502,503,{number:'SAME',approved:'north'});
+  stage(9503,503,{number:'OTHER',approved:'north'});
+  stage(9504,504,{number:'OTHER',approved:'south'});
+  const byId=()=>Object.fromEntries(rows().map(r=>[r.id,r]));
+  let result=byId();
+  assert.match(result[9501].reason,/Two billing IDs/);
+  assert.match(result[9502].reason,/Two billing IDs/);
+  assert.equal(result[9503].owner,'north');
+  assert.equal(result[9504].owner,'south','a different branch may use the same amount and reference');
+  db.exec("UPDATE qb_history_runs SET state='published'; UPDATE qb_history_aliases SET enabled=0 WHERE remote_id='503'");
+  assert.match(byId()[9503].reason,/withdrew/);
+  db.exec("UPDATE qb_history_aliases SET enabled=1 WHERE remote_id='503'; INSERT INTO qb_history_auto_owners VALUES('live-realm','confirmed-generation','503','south')");
+  assert.equal(byId()[9503].owner,null,'an older contrary owner holds the sale');
+  db.exec("DELETE FROM qb_history_auto_owners; INSERT INTO qb_history_delta_holds VALUES('live-realm','confirmed-generation','Invoice','9504',0)");
+  assert.equal(byId()[9504].owner,null,'a newer snapshot cannot clear a validated hold by age');
+  db.exec("DELETE FROM qb_history_delta_holds; INSERT INTO qb_history_delta_holds VALUES('live-realm','confirmed-generation','Customer','504',0)");
+  assert.equal(byId()[9504].owner,null,'a customer reparent/merge also holds its documents');
+  db.exec("UPDATE qb_history_delta_holds SET generation='historical-generation'");
+  assert.equal(byId()[9504].owner,'south');
+  // A pre-correction bulk response cannot override the last independently observed association.
+  db.prepare(`INSERT INTO qb_history_delta_mirror(realm,generation,entity,remote_id,facts,customer_ref,owner,present,
+    source_at,seen_at,pending,provider_at,provider_ref,provider_present) VALUES(?,?,'Invoice','9504','','','',1,2,2,0,2,'503',1)`)
+    .run(connection.realm,connection.generation);
+  assert.match(byId()[9504].reason,/changed this record/);
+  db.exec("UPDATE qb_history_delta_mirror SET provider_ref='504',provider_conflict=1");
+  assert.equal(byId()[9504].owner,null,'conflicting point reads at one provider version stay private');
+  db.exec("UPDATE qb_history_delta_mirror SET provider_conflict=0");
+  assert.equal(byId()[9504].owner,'south');
+  db.exec("UPDATE qb_history_delta_mirror SET entity='Customer',remote_id='504',provider_void=1");
+  assert.equal(byId()[9504].owner,null,'an independently observed inactive customer stays private');
+  db.exec('DELETE FROM qb_history_delta_mirror');
+  db.prepare(`INSERT INTO qb_history_delta_merges(realm,generation,event_key,source_id,survivor_id,source_child,seen_at,source_run,event_day,event_at)
+    VALUES(?,?,'transferred','503','504',0,2,'prior','2026-09-18',10)`).run(connection.realm,connection.generation);
+  db.prepare("INSERT INTO qb_history_delta_merge_docs VALUES(?,?,'transferred','Invoice','9504')").run(connection.realm,connection.generation);
+  stage(9505,504,{number:'UNRELATED',approved:'south'});
+  stage(9506,504,{number:'UNSEEN-BEFORE-MERGE',approved:'south'});
+  stage(9507,504,{number:'NEW-SALE',date:'2026-09-19',approved:'south'});
+  db.prepare("INSERT INTO qb_history_delta_associations(realm,generation,entity,remote_id,customer_ref,first_seen) VALUES(?,?,'Invoice','9505','504',9)")
+    .run(connection.realm,connection.generation);
+  db.prepare("INSERT INTO qb_history_delta_associations(realm,generation,entity,remote_id,customer_ref,first_seen) VALUES(?,?,'Invoice','9506','504',10)")
+    .run(connection.realm,connection.generation);
+  for(const outcome of ['pending','proved','unproven']){
+    db.prepare("UPDATE qb_history_delta_merges SET state=? WHERE event_key='transferred'").run(outcome);
+    const after=byId();
+    assert.match(after[9504].reason,/moved this record in a customer merge/);
+    assert.equal(after[9504].owner,null,'a transferred document never moves to a different customer record on a provider event alone');
+    assert.equal(after[9505].owner,'south','the surviving business retains its independently owned documents');
+    assert.equal(after[9506].owner,null,'an older sale first observed on the survivor at or after the merge has unknown origin');
+    assert.equal(after[9507].owner,'south','a new post-merge sale follows the ordinary ownership rules');
+  }
+  db.exec("UPDATE qb_history_delta_merges SET state='confirmed'");
+  assert.equal(byId()[9504].owner,'south','a fully confirmed identity can use the reviewed owner');
+  db.exec("UPDATE qb_history_aliases SET source='invoice',verified_at=2 WHERE remote_id='504'");
+  assert.match(byId()[9504].reason,/next complete history check/,'a freshly inferred ID cannot restore access on an old capture');
+  db.exec("UPDATE qb_history_runs SET created_at=3");
+  assert.equal(byId()[9504].owner,'south','a later verified capture may approve the historical owner');
+
 });
