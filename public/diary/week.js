@@ -16,8 +16,10 @@ function renderWeek(){
   }
   const n=list.filter(c=>items[c.id]).length,all=n===list.length; // no end-of-week checks set up: the week can still be signed off
   checklist($("#wkList"),list,items,"wk",(cid,v)=>patchWeek(wk,{items:{[cid]:v},...stamp()}));roundChecks($("#wkList"));
-  checkFoot($("#wkFoot"),list,items,w,()=>{const set={},back={};for(const c of list){set[c.id]=true;back[c.id]=!!items[c.id]}
-    patchWeek(wk,{items:set,...stamp()});toast("All end-of-week checks done",["Undo",()=>patchWeek(wk,{items:back})])});
+  const version=D("weeks",wk).version()??0;
+  checkFoot($("#wkFoot"),list,items,w,()=>{const set={},back={},viewed={};for(const c of list){set[c.id]=true;viewed[c.id]=!!items[c.id];if(!viewed[c.id])back[c.id]=false}
+    void saveAllChecks("week",wk,"end-of-week checks",{version,items:viewed},options=>patchWeek(wk,{items:set,...stamp()},options),
+      options=>patchWeek(wk,{items:back},options))});
   secCard($("#wkCard"),"weekly",all,all?badgeEl("done"):ringEl(n,list.length),"End-of-week checks",
     all?`${n} of ${n}${w.at?` · ${nameOf(w.by)}, ${when(w.at)}`:""}`:n?`${n} of ${list.length} ticked`:"Do these after the last shift of the week");
   const nt=$("#wkNotes"),ntx=(w.notes&&w.notes.text)||"";if(document.activeElement!==nt)nt.value=ntx;

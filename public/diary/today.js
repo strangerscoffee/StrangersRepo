@@ -244,8 +244,11 @@ function renderDayInner(focus){
     checklist($(box),list,items,key,(cid,v)=>patchDay(S.date,{[key]:{items:{[cid]:v},...stamp(),...(v?{}:{allDone:null})}}));roundChecks($(box));
     if(part.by)ids.push(part.by);if(part.allDone&&part.allDone.by)ids.push(part.allDone.by);
     const n=list.filter(c=>items[c.id]).length,all=list.length>0&&n===list.length;
-    checkFoot($(foot),list,items,part,()=>{const set={},back={},date=S.date;for(const c of list){set[c.id]=true;back[c.id]=!!items[c.id]}
-      patchDay(date,{[key]:{items:set,...stamp(),allDone:stamp()}});toast(`All ${key} checks done`,["Undo",()=>patchDay(date,{[key]:{items:back,allDone:null}})])});
+    const date=S.date,version=D("days",date).version()??0;
+    checkFoot($(foot),list,items,part,()=>{const set={},back={},viewed={};for(const c of list){set[c.id]=true;viewed[c.id]=!!items[c.id];if(!viewed[c.id])back[c.id]=false}
+      void saveAllChecks("day",date,`${key} checks`,{version,part:key,items:viewed},
+        options=>patchDay(date,{[key]:{items:set,...stamp(),allDone:stamp()}},options),
+        options=>patchDay(date,{[key]:{items:back,allDone:null}},options))});
     const who=rotaWho(key==="opening"?"opens":"closes");
     // On a phone, closing checks wait folded while the opening checks are still to do in the morning.
     const later=key==="closing"&&!n&&S.date===today()&&ukHour()<14&&!openDone&&matchMedia("(max-width:1023px)").matches;

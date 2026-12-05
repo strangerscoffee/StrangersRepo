@@ -205,15 +205,28 @@ function patchDoc(col,id,patch,exists,base,site=S.site,options){
   if(ro())return Promise.resolve(false);
   const ref=D(col,id,site);
   const p=chain.then(async()=>{
-    try{if(exists)await ref.update(patch,options);else await ref.set(Object.assign({},base||{},patch),options);return true}
-    catch(e){if(e&&e.code==="invalid_argument"&&!exists){try{await ref.update(patch,options);return true}catch(e2){fail(e2);return false}}fail(e);return false}
+    const result=value=>options?.reportChecklistSave?value:true;
+    try{return result(exists?await ref.update(patch,options):await ref.set(Object.assign({},base||{},patch),options))}
+    catch(e){if(e&&e.code==="invalid_argument"&&!exists){try{return result(await ref.update(patch,options))}catch(e2){fail(e2);return false}}fail(e);return false}
   });
   chain=p;
   return p;
 }
 const patchDay=(date,p,options)=>patchDoc("days",date,p.temps||p.opening||p.closing?{...p,checksAt:Math.max(Date.now(),(S.days[date]?.signed?.at||0)+1)}:p,!!S.days[date],{date},S.site,options);
 const weekNeedsReview=w=>!!w?.signed&&Math.max(w.checksAt||0,w.at||0)>(w.signed.at||0);
-const patchWeek=(wk,p)=>patchDoc("weeks",wk,p.items?{...p,checksAt:Math.max(Date.now(),(S.weeks[wk]?.signed?.at||0)+1)}:p,!!S.weeks[wk],{week:wk});
+const patchWeek=(wk,p,options)=>patchDoc("weeks",wk,p.items?{...p,checksAt:Math.max(Date.now(),(S.weeks[wk]?.signed?.at||0)+1)}:p,!!S.weeks[wk],{week:wk},S.site,options);
+async function saveAllChecks(period,id,label,viewed,apply,undo){
+  const site=S.site,me=S.me,route=diaryRouteGeneration;
+  const current=()=>!diarySessionEnded&&S.site===site&&S.me===me&&diaryRouteGeneration===route&&S.tab===period&&(period==="day"?S.date:S.week)===id;
+  const result=await apply({reportChecklistSave:viewed});
+  if(!result?.checklistResult)return;
+  const {status,version:savedVersion,baseVersion,memoryOnly}=await result.checklistResult;
+  if(!current())return;
+  // Only offer to restore the viewed checks if that was the exact state the server built on.
+  const undoable=result.canUndo&&baseVersion===viewed.version&&Number.isInteger(savedVersion);
+  if(status==="saved")toast(`All ${label} done`,undoable?["Undo",()=>{if(current())undo({ifVersion:savedVersion})}]:undefined);
+  if(status==="queued")toast(memoryOnly?`All ${label} waiting to sync. Keep this page open.`:`All ${label} recorded on this device. Sync not yet confirmed.`);
+}
 async function save(fn){if(ro())return false;try{return (await fn())!==false}catch(e){fail(e);return false}}
 
 /* ---------- saving to several sites ----------

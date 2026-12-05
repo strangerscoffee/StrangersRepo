@@ -80,7 +80,7 @@
           seen(body.path, r.ver);
           retainPageWrite(op, body, r.ver);
         }
-        return r;
+        return guard ? { ...r, checklistBaseVersion: body.ifVersion } : r;
       } catch (e) {
         if (e?.code !== "conflict" || !e.current) throw e;
         seen(body.path, e.current.ver);
@@ -190,6 +190,12 @@
     announce();
   }
 
+  const checklistReports = new Map(); // live UI observers only; the journal still stores ordinary writes
+  function settleChecklistReport(id, status) {
+    const settle = checklistReports.get(id);
+    if (settle) { checklistReports.delete(id); settle(status); }
+  }
+
   let dropped = 0; // changes refused for good since the page loaded (the page says so rather than "all saved")
   let retryWait = 0, retryTimer = null;
   function retryLater() {
@@ -206,18 +212,19 @@
       syncQueue();
       while (queue.length && !identityInvalid) {
         const w = queue[0];
+        let result, refused = false;
         const ifVersion = w.after && !isPage(w.path) ? vers.get(w.path) : w.ifVersion;
         try {
           if (w.op === "update") {
-            try { await send("update", { path: w.path, patch: w.patch, ifVersion }); }
+            try { result = await send("update", { path: w.path, patch: w.patch, ifVersion }); }
             catch (e) {
               // A day or week page that doesn't exist yet is created by merging; anything else that's gone was
               // deleted meanwhile, and stays deleted (no nameless stub brought back).
               if (e?.code !== "not_found" || !isPage(w.path)) throw e;
               const key = parentOf(w.path).endsWith("days") ? "date" : "week";
-              await send("set", { path: w.path, data: { ...w.patch, [key]: idOf(w.path) } });
+              result = await send("set", { path: w.path, data: { ...w.patch, [key]: idOf(w.path) }, ifVersion });
             }
-          } else if (w.op === "set") await send("set", { path: w.path, data: w.data, ifVersion });
+          } else if (w.op === "set") result = await send("set", { path: w.path, data: w.data, ifVersion });
           else await send("delete", { path: w.path, ifVersion });
         } catch (e) {
           if (e && e.code === OFFLINE) { setOffline(true); retryLater(); break; }
@@ -227,6 +234,7 @@
             retryLater();
             break;
           }
+          refused = true;
           dropped++;
           const msg = e && e.code === "conflict" ? "It was changed on another device while this one was offline, so this device's change wasn't saved. Check it and do it again." : e && e.message;
           window.dispatchEvent(new CustomEvent("diary:dropped", { detail: { path: w.path, message: msg, conflict: e && e.code === "conflict" } }));
@@ -237,6 +245,8 @@
         syncQueue();
         announce();
         if (isPage(w.path)) redeliver();
+        settleChecklistReport(w.id, refused ? { status: "refused" } :
+          { status: "saved", version: result?.ver, baseVersion: result?.checklistBaseVersion });
       }
       if (!queue.length) { setOffline(false); retryWait = 0; }
     };
@@ -288,13 +298,28 @@
       }
     }
     syncQueue();
+    const viewed = opts?.reportChecklistSave;
+    // A refused write can advance vers before the rendered checklist catches up.
+    const canUndo = viewed && !queue.some(w => w.path === body.path) && checklistViewMatches(body.path, viewed);
     // A later change to a document already waiting is based on that earlier one, whatever its version turns out to be.
     const after = !isPage(body.path) && queue.some((w) => w.path === body.path);
     const v = after ? { after: true } : ifVersion !== undefined ? { ifVersion } : {};
-    storeWrite(Object.assign(op === "update" ? { op, path: body.path, patch: body.patch } : op === "set" ? { op, path: body.path, data: body.data } : { op, path: body.path }, v));
+    const entry = Object.assign(op === "update" ? { op, path: body.path, patch: body.patch } : op === "set" ? { op, path: body.path, data: body.data } : { op, path: body.path }, v);
+    storeWrite(entry);
+    const queued = () => settleChecklistReport(entry.id, { status: "queued", memoryOnly: volatile.has(entry.id) });
+    const checklistResult = viewed && isChecklistEdit(op, body)
+      ? new Promise(resolve => {
+        const timer = setTimeout(queued, 6000);
+        checklistReports.set(entry.id, outcome => { clearTimeout(timer); resolve(outcome); });
+      }) : null;
     announce();
     redeliver();
-    flush();
+    const draining = flush();
+    if (checklistResult) {
+      // Offline, an earlier blocked write, or replay owned by another tab cannot confirm this write.
+      void Promise.resolve(draining).then(queued, queued);
+      return { checklistResult, canUndo };
+    }
   }
 
   /* ---------- applying local changes to what the page sees ---------- */
@@ -410,6 +435,19 @@
   function snapshotVersion(s, path) {
     if (s.spec.kind === "doc") return s.raw.docVer ?? s.raw.ver ?? 0;
     return s.raw.docs.find((d) => d.id === idOf(path))?.ver ?? s.raw.ver ?? 0;
+  }
+
+  function checklistViewMatches(path, { version, part, items }) {
+    return [...subs.values()].some(({ spec, raw }) => {
+      if (!raw || !((spec.kind === "doc" && spec.path === path) ||
+                    (spec.kind === "col" && spec.path === parentOf(path)))) return false;
+      const row = spec.kind === "doc"
+        ? (raw.exists ? { ver: raw.docVer ?? raw.ver, data: raw.data } : null)
+        : raw.docs?.find(d => d.id === idOf(path));
+      if ((row?.ver ?? 0) !== version) return false;
+      const serverItems = (part ? row?.data?.[part] : row?.data)?.items;
+      return Object.entries(items).every(([id, value]) => !!serverItems?.[id] === value);
+    });
   }
 
   function subscribe(spec, deliver, onError) {
