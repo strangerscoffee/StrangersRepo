@@ -340,6 +340,8 @@ html:has(#scrim:not([hidden])){overflow:hidden}
 .w-coffee .end{max-width:40%;flex-wrap:wrap;justify-content:flex-end}
 .w-coffee-state{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end}
 .w-order .end{flex-wrap:wrap;justify-content:flex-end;max-width:42%}
+.w-order .end{min-width:0}
+.w-order .end .pill{max-width:100%;white-space:normal;line-height:1.25;padding-block:4px;text-align:right;overflow-wrap:anywhere}
 .w-order .end .num{font-size:15px}
 .w-more{display:flex;justify-content:center;padding:4px 0}
 .w-workspace .empty{align-items:flex-start;min-height:76px}
