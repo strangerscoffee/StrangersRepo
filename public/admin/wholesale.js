@@ -247,8 +247,12 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
   const assignedNames = (coffee) => (coffee.whiteLabel || []).map(id => (data.customerNames || data.customers).find(row => row.id === id)?.business).filter(Boolean);
   const accountFor = (id) => data.accounts.find((row) => row.customerId === id);
   const pill = (value) => html`<span class="pill ${["New", "Pending review", "Out of stock", "Needs customers"].includes(value) ? "warn" : ["Ready", "Active", "In stock"].includes(value) ? "ok" : ["Cancelled", "On hold", "Declined"].includes(value) ? "bad" : ""}">${value}</span>`;
-  function orderPill(row) {
+  // In the queue's narrow Status column the long Royal Mail stages take a shorter name (the owner's report, 5 Dec 2026:
+  // "Awaiting Royal Mail scan" was cut off); the full name stays on hover and for screen readers, and everywhere else.
+  const SHORT_STAGE = { tracking: "Awaiting scan", checking: "Checking" };
+  function orderPill(row, compact = false) {
     const step = preparation.dispatchStep(row);
+    if (step && compact && SHORT_STAGE[step.stage]) return html`<span class="pill fulfil-state" data-stage="${step.stage}" title="${step.stageLabel}"><span aria-hidden="true">${SHORT_STAGE[step.stage]}</span><span class="sc-sr-only">${step.stageLabel}</span></span>`;
     if (step) return html`<span class="pill fulfil-state" data-stage="${step.stage}">${step.stageLabel}</span>`;
     const label = row.status === "Dispatched" && preparation.royalMailDeliveredLabel(row.deliveryProgress);
     return label ? html`<span class="pill ${label === "Delivered" ? "ok" : "w-partial-delivery"}">${label}</span>` : pill(row.status);
@@ -881,7 +885,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     return new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", ...(year(d) === year(new Date()) ? {} : { year: "numeric" }), timeZone: "Europe/London" }).format(d);
   }
   function compactOrder(row) {
-    return html`<span class="w-order-compact"><span class="w-order-customer"><b>${row.business || row.createdName}</b><small>${row.locationSnapshot?.name || "Main location"}${row.reference ? " · " + row.reference : ""}${row.customerNote ? " · Customer note" : ""}${row.preview !== false ? " · Staff preview" : ""}</small></span><span class="w-order-placed">${orderedOn(row.createdAt)}</span><span>${row.dispatchDate ? day(row.dispatchDate).replace(/,? \d{4}$/, "") : "Unscheduled"}</span><span class="w-order-method">${bikeOrder(row) ? "Bike delivery" : deliveredOrder(row) ? "Delivery" : "Collection"}</span><span class="num">${row.packs}</span><span class="w-order-weight num">${weight(row.grams)}</span><strong class="num">${money(row.totalPence ?? row.pence)}</strong>${orderPill(row)}</span>`;
+    return html`<span class="w-order-compact"><span class="w-order-customer"><b>${row.business || row.createdName}</b><small>${row.locationSnapshot?.name || "Main location"}${row.reference ? " · " + row.reference : ""}${row.customerNote ? " · Customer note" : ""}${row.preview !== false ? " · Staff preview" : ""}</small></span><span class="w-order-placed">${orderedOn(row.createdAt)}</span><span>${row.dispatchDate ? day(row.dispatchDate).replace(/,? \d{4}$/, "") : "Unscheduled"}</span><span class="w-order-method">${bikeOrder(row) ? "Bike delivery" : deliveredOrder(row) ? "Delivery" : "Collection"}</span><span class="num">${row.packs}</span><span class="w-order-weight num">${weight(row.grams)}</span><strong class="num">${money(row.totalPence ?? row.pence)}</strong>${orderPill(row, true)}</span>`;
   }
   function orderPreview() {
     const row = packingRow(previewOrder) || data.orders[0];
