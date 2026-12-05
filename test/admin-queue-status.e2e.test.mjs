@@ -1,7 +1,8 @@
 import { selectWholesaleSection } from "./admin-workspace-helpers.mjs";
 // Admin → Wholesale → Orders: a long Royal Mail stage fits the queue's Status column (the owner's report, 5 Dec 2026:
-// "Awaiting Royal Mail scan" was cut off). The column shows "Awaiting scan" with the full name for screen readers and
-// on hover; the order preview keeps the full name. Desktop widths and a phone, light and dark.
+// "Awaiting Royal Mail scan" was cut off, then on phones too). The column, and the phone list, show "Awaiting scan"
+// with the full name for screen readers and on hover; the order preview keeps the full name. Desktop widths, an iPad
+// and phones, light and dark.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -72,14 +73,23 @@ for (const [screen, viewport] of [["desktop", { width: 1366, height: 860 }], ["d
   });
 }
 
-for (const scheme of ["light", "dark"]) test(`phone order list keeps the full stage name (${scheme})`, async () => {
-  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, colorScheme: scheme });
+for (const [label, viewport, scheme] of [["phone", { width: 390, height: 844 }, "light"], ["phone", { width: 390, height: 844 }, "dark"], ["small phone", { width: 320, height: 640 }, "dark"], ["iPad", { width: 820, height: 1180 }, "light"]]) test(`${label} order list fits the stage name (${viewport.width}, ${scheme})`, async () => {
+  const ctx = await b.newContext({ viewport, isMobile: viewport.width < 800, hasTouch: true, colorScheme: scheme });
   const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
   const p = await ctx.newPage();
   try {
     await withTrackingStage(p);
     await p.goto(srv.base + "/admin#wholesale");
     await selectWholesaleSection(p, "orders");
-    await p.locator(`[data-act="wh-order"][data-id="${id}"] .end .pill`, { hasText: "Awaiting Royal Mail scan" }).waitFor();
+    const pill = p.locator(`[data-act="wh-order"][data-id="${id}"] .end .pill`);
+    await pill.waitFor();
+    if (process.env.SHOT_DIR) await p.locator(`[data-act="wh-order"][data-id="${id}"]`).screenshot({ path: `${process.env.SHOT_DIR}/queue-phone-${viewport.width}-${scheme}.png` });
+    // The short name, on one line, and nothing spills out of the order's row (the owner's report, 5 Dec 2026).
+    assert.equal((await pill.locator('[aria-hidden="true"]').textContent()).trim(), "Awaiting scan");
+    assert.equal((await pill.locator(".sc-sr-only").textContent()).trim(), "Awaiting Royal Mail scan");
+    const fit = await p.locator(`[data-act="wh-order"][data-id="${id}"]`).evaluate((row) => { const r = row.getBoundingClientRect(), end = row.querySelector(".end"), pillEl = end.querySelector(".pill");
+      const within = [...end.children].every((c) => { const b = c.getBoundingClientRect(); return b.width === 0 || (b.left >= r.left - 1 && b.right <= r.right + 1); });
+      return { within, oneLine: pillEl.getBoundingClientRect().height < 30, endWidth: end.getBoundingClientRect().width <= r.width * 0.45 }; });
+    assert.deepEqual(fit, { within: true, oneLine: true, endWidth: true });
   } finally { await ctx.close(); }
 });
