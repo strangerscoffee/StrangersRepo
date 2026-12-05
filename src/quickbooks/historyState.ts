@@ -142,7 +142,8 @@ async function readHistoryState(env:Env,progressOnly:boolean) {
       ON c.environment=m.environment AND c.realm_id=m.realm_id WHERE c.environment='production' AND c.status='connected'`),
     env.DB.prepare(`SELECT v.version FROM qb_history_link_versions v JOIN quickbooks_connections c
       ON c.realm_id=v.realm AND c.generation=v.generation WHERE c.environment='production' AND c.status='connected'`),
-    env.DB.prepare('SELECT * FROM qb_history_automation WHERE id=1'),
+    env.DB.prepare(`SELECT a.*,w.enabled_since AS enabled_since FROM qb_history_automation a
+      LEFT JOIN qb_history_feed_watch w ON w.realm=a.realm AND w.generation=a.generation WHERE a.id=1`),
     env.DB.prepare(`SELECT status,country,currency,realm_id,generation,version,company_name FROM quickbooks_connections
       WHERE environment='production'`),
   ]);
@@ -154,7 +155,10 @@ async function readHistoryState(env:Env,progressOnly:boolean) {
   const config=answers[5].results[0];
   const same=!!company && config.realm===company.realm_id && config.generation===company.generation;
   const enabled=same && !!config.enabled;
-  const dueSince=Math.max(Number(config.next_at),Number(config.last_attempt),Number(config.last_progress),draft?.created_at||0);
+  // A missed first scheduler invocation has no attempt, progress or next timestamp.
+  // Use the persisted start of this enable window without changing the actual schedule.
+  const dueSince=Math.max(Number(config.next_at),Number(config.last_attempt),Number(config.last_progress),
+    draft?.created_at||0,Number(config.enabled_since)||0);
   const overdue=!!(enabled && connected && dueSince && Date.now()-dueSince >= 15*60_000);
   const showSummary=!progressOnly && active && enabled;
   const outcomes=showSummary ? await env.DB.prepare(HISTORY_ROUTING_CTE+`, reviewed AS MATERIALIZED (
