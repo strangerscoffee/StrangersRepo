@@ -14,7 +14,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     const state = invoice.payment?.status;
     const labels = { voided: "Voided", review: "Balance unconfirmed", settled: "No payment due", paid: "Paid", "part-paid": "Part paid", overdue: "Overdue" };
     const tone = state === "voided" || state === "settled" ? "" : state === "paid" ? "ok" : state === "overdue" ? "bad" : "warn";
-    return html`<span class="pill ${tone}">${labels[state] || "Unpaid"}</span>${state !== "voided" && invoice.payment?.hasVoidedPayment ? html`<span class="pill warn">Payment voided</span>` : ""}`;
+    return html`<span class="pill ${tone}">${labels[state] || "Unpaid"}</span>${state === "part-paid" && invoice.payment?.overdue ? html`<span class="pill bad">Overdue</span>` : ""}${state !== "voided" && invoice.payment?.hasVoidedPayment ? html`<span class="pill warn">Payment voided</span>` : ""}`;
   }
   const checked = (value) => value ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date(value)) : "Not checked yet";
   const title = (heading, subtitle = "", returnToRegister = false) => html`<header class="wi-head">
@@ -134,7 +134,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     const dueDate = payment.dueDate ?? invoice.dueDate;
     const due = closed || payment.paid || payment.status === "review" ? "" : dueDate ? "Due " + date(dueDate) : invoice.paymentTerms.label;
     const amount = closed ? money(0) : collections && payment.outstandingPence !== null ? money(payment.outstandingPence) : money(payment.totalPence ?? invoice.totals.grossPence);
-    const tone = payment.status === "paid" ? "ok" : payment.status === "overdue" ? "bad" : payment.status === "review" ? "warn" : closed ? "mut" : "acc";
+    const tone = payment.status === "paid" ? "ok" : payment.status === "overdue" || payment.overdue ? "bad" : payment.status === "review" ? "warn" : closed ? "mut" : "acc";
     const icon = tone === "ok" ? "ok" : tone === "warn" ? "warn" : "doc";
     const location = invoice.deliveryLocation?.name;
     return html`<button class="item wi-invoice-row" type="button" data-act="wh-invoice-open" data-id="${invoice.id}" data-selected="${String(String(invoice.id) === selectedInvoiceId)}" aria-haspopup="dialog">

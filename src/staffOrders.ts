@@ -20,6 +20,7 @@ import {requireStaffOrders} from "./staffOrdersAccess";
 import {dispatchQueue,attentionWorkSteps,matchAttention,visibleWorkSteps} from "./wholesale/dispatchQueue";
 import {handleCollectionHandovers} from "./wholesale/collectionHandover";
 import {orderTrackingNumbers} from "./wholesale/orderTracking";
+import {bikeCourierOrderNotice,type BikeCourierNotice} from "./wholesale/bikeCourierOutbox";
 import {wholesaleDeliveryProgress} from "./wholesale/customerParcels";
 import {handleWholesaleRoyalMail,ROYAL_MAIL_ORDER_ROUTE} from "./wholesaleRoyalMail";
 import {LIVE_ACCOUNTING_JOIN,UNCONFIRMED_BALANCE_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
@@ -79,11 +80,11 @@ async function readStaffOrder(env: Env, id: string) {
   return row && { ...JSON.parse(row.data), id, version: row.version };
 }
 /** What the staff orders page sees of an order: fulfilment details, never prices, invoices or who placed it. */
-function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: number; total: number }){
+function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: number; total: number },bikeCourierNotice?:BikeCourierNotice){
   const trackingNumbers = orderTrackingNumbers(o);
   return {
     ...(trackingNumbers.length ? { trackingNumbers } : {}),
-    id:o.id,version:o.version,deliveryProgress,...(o.bikeParcel ? {bikeParcel:o.bikeParcel} : {}),business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
+    id:o.id,version:o.version,deliveryProgress,...(bikeCourierNotice ? {bikeCourierNotice} : {}),...(o.bikeParcel ? {bikeParcel:o.bikeParcel} : {}),business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
     locationName:o.locationSnapshot?.name||'Main location',
     address:o.locationSnapshot?.address??o.customerSnapshot?.address??'',postcode:o.locationSnapshot?.postcode??o.customerSnapshot?.postcode??'',
     deliveryNotes:o.locationSnapshot?.deliveryNotes??o.deliveryNotes??'',customerNote:o.customerNote||'',note:o.note||'',takenSource:o.takenFor?.source||'',trackingUrl:o.trackingUrl||'',dispatchDate:o.dispatchDate||'',standingEvery:o.standing?.every||0,onTab:!!o.tab&&!o.tabClearedId,customerId:o.customerId||null,packs:o.packs,grams:o.grams,
@@ -164,17 +165,18 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     if (req.method === "GET") {
       const order = orderMatch[1].startsWith("WS-") ? await readStaffOrder(env, orderMatch[1]) : null;
       if (!order) throw new ApiError(404, "not_found", "Order not found.");
-      const [flags, progress] = await Promise.all([
-        paymentFlags(env, order.customerId ? [order.customerId] : []), wholesaleDeliveryProgress(env, [order]),
+      const [flags, progress, courierNotice] = await Promise.all([
+        paymentFlags(env, order.customerId ? [order.customerId] : []), wholesaleDeliveryProgress(env, [order]), bikeCourierOrderNotice(env, order),
       ]);
       await requireStaffOrders(env, user);
-      return json({ order: staffView(order, flags.get(order.customerId), progress.get(order.id)) });
+      return json({ order: staffView(order, flags.get(order.customerId), progress.get(order.id), courierNotice) });
     }
     if(req.method!=="PATCH")return json({code:"method_not_allowed",message:"Use GET to read or PATCH to change an order."},405,{Allow:"GET, PATCH"});
     const body=object(await readJson(req,8192));
     const updated=await updateOrderStatus(env,orderMatch[1],{ifVersion:body.ifVersion,status:body.status,note:body.note,trackingUrl:body.trackingUrl,requirePacked:body.requirePacked,bikeParcel:body.bikeParcel,queueHandover:body.queueHandover},user.name,{customerOnly:true,staffHandover:true,notify:{ctx,ordersUrl:customerOrdersUrl(env,links,req)}});
+    const courierNotice=await bikeCourierOrderNotice(env,updated);
     await requireStaffOrders(env,user);
-    return json({order:staffView(updated)});
+    return json({order:staffView(updated,undefined,undefined,courierNotice)});
   }
   const packingOrder=/^orders\/(WS-[A-F0-9]{32})\/packing$/.exec(route);
   if(packingOrder&&req.method==="PATCH"){

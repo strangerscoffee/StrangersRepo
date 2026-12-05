@@ -135,7 +135,7 @@ const matchesVersion=`connection_version=?4 AND mapping_version=?5 AND link_vers
 function scopeArgs(run:Baseline,month:string) {return [run.realm,run.generation,month,run.connection_version,run.mapping_version,run.link_version] as const;}
 function leaseArgs(run:Baseline,month:string,lease:string) {return [run.realm,run.generation,month,lease,run.id,run.revision,run.automation_version] as const;}
 
-export type PeriodRecheck=(env:Env,period:{realm:string;generation:string;customerRef:string;from:string;to:string},requestedAt:number)=>Promise<void>;
+export type PeriodRecheck=(env:Env,period:{realm:string;generation:string;customerRef:string;from:string;to:string},requestedAt:number)=>Promise<boolean>;
 // The scheduler passes the targeted source reader. Mark the durable request delivered only after that reader has persisted it.
 async function deliverRechecks(env:Env,run:Baseline,enqueue:PeriodRecheck) {
   const {results}=await env.DB.prepare(`SELECT p.month,p.customer_ref,p.requested_at FROM qb_history_report_rechecks p
@@ -144,11 +144,14 @@ async function deliverRechecks(env:Env,run:Baseline,enqueue:PeriodRecheck) {
       AND m.connection_version=?3 AND m.mapping_version=?4 AND m.link_version=?5
       AND NOT EXISTS(${dirtyReport('p.realm','p.generation','p.month')}) AND NOT EXISTS(${pendingReportNotice('p.realm','p.generation','p.month')})
       AND p.connection_version=m.connection_version AND p.mapping_version=m.mapping_version AND p.link_version=m.link_version
+      AND NOT EXISTS(SELECT 1 FROM qb_history_delta_periods d WHERE d.realm=p.realm AND d.generation=p.generation
+        AND d.customer_ref=p.customer_ref AND d.from_day=p.month||'-01'
+        AND d.to_day=date(p.month||'-01','+1 month','-1 day') AND d.stage<4 AND d.requested<p.requested_at)
     ORDER BY p.requested_at,p.month,p.customer_ref LIMIT 5`)
     .bind(run.realm,run.generation,run.connection_version,run.mapping_version,run.link_version).all<{month:string;customer_ref:string;requested_at:number}>();
   for(const p of results) {
     if(!numericId(p.customer_ref))continue;
-    await enqueue(env,{realm:run.realm,generation:run.generation,customerRef:p.customer_ref,...monthOf(p.month)},p.requested_at);
+    if(!await enqueue(env,{realm:run.realm,generation:run.generation,customerRef:p.customer_ref,...monthOf(p.month)},p.requested_at))continue;
     await env.DB.prepare(`UPDATE qb_history_report_rechecks SET processed_at=? WHERE realm=? AND generation=? AND month=? AND customer_ref=? AND requested_at=? AND processed_at=0`)
       .bind(Date.now(),run.realm,run.generation,p.month,p.customer_ref,p.requested_at).run();
   }

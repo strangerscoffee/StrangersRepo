@@ -52,7 +52,27 @@ function temperatureRow(u,date,site){
   const row=el("div",{class:"tf"},el("label",{class:"n",for:id,text:u.name}),el("span",{class:"lim"}),
     el("span",{class:"v"},withMinus(inp),el("span",{class:"st","aria-hidden":"true"})));
   inp.addEventListener("input",()=>paintTemperature(row,u.kind));
-  inp.addEventListener("change",()=>{
+  if(date!==today()){
+    let expected=null;
+    const begin=()=>expected??={reading:tlReading(S.days[date],u),ver:D("days",date,site).version()};
+    inp.addEventListener("focus",begin);inp.addEventListener("input",begin);
+    const reason=el("input",{type:"text","aria-label":"Reason for changing "+u.name+" reading",placeholder:"Reason for change"});
+    const submit=el("button",{type:"button",class:"btn sm",onclick:async()=>{
+      if(S.site!==site||S.date!==date||ro())return;
+      const source=begin(),r=source.reading,value=inp.value.trim();
+      if((r?.v!=null||r?.was)&&value!==String(r?.v??"")&&!reason.value.trim()){
+        toast("Say why the reading is being changed");reason.focus();return;
+      }
+      submit.disabled=true;
+      const write=saveReading(date,u,value,reason.value.trim(),source);
+      inp._pendingWrite=write;
+      if(await write){reason.value="";expected=null;toast("Reading recorded. Check the connection indicator for pending changes.")}
+      inp._pendingWrite=null;submit.disabled=ro();
+    }},"Save reading");
+    reason.addEventListener("focus",begin);
+    row.resetAmendment=()=>{expected=null;};
+    row.append(el("div",{class:"temp-amend-controls"},reason,submit));
+  }else inp.addEventListener("change",()=>{
     if(S.site!==site||S.date!==date||ro())return;
     const raw=inp.value.trim(),val=raw===""?null:Math.round(Number(raw)*10)/10;
     if((raw!==""&&!isFinite(val))||inp.dataset.sent===String(val))return;
@@ -134,7 +154,7 @@ function renderDayInner(focus){
         onclick:()=>goStep(t)},el("i"),el("span",{text:t})))));
   }
   progress.querySelector(".head b").textContent=isToday?"Today’s checks":"Daily checks";
-  progress.querySelector(".pill").textContent=d.signed?"Signed off":`${nDone} of 4 done`;
+  progress.querySelector(".pill").textContent=st.needsReview?"Review sign-off":d.signed?"Signed off":`${nDone} of 4 done`;
   const buttons=progress.querySelectorAll(".step");
   steps.forEach(([t,ok],i)=>{
     const current=!d.signed&&next?.[0]===t;
@@ -161,7 +181,7 @@ function renderDayInner(focus){
   }else if(a){
     const alerts=[]; // gathered, then shown below
     if(a.prevDue){const ps=a.pst,gaps=[];if(ps.open!=="y")gaps.push("opening");if(ps.tN<ps.tTot)gaps.push("temps");if(ps.close!=="y")gaps.push("closing");
-      alerts.push(alertEl("unsigned:"+a.prev,`${nice(a.prev)} wasn't signed off`,gaps.length?"Still to do: "+gaps.join(", "):"Everything was ticked; it just needs signing",["Open",()=>goDay(a.prev)]))}
+      alerts.push(alertEl("unsigned:"+a.prev,ps.needsReview?nice(a.prev)+" needs sign-off review":`${nice(a.prev)} wasn't signed off`,ps.needsReview?"Checks were edited after signing.":gaps.length?"Still to do: "+gaps.join(", "):"Everything was ticked; it just needs signing",["Open",()=>goDay(a.prev)]))}
     if(tabOn("review")&&S.db&&!S.reviewsLoading){const{due}=reviewPeriod();
       if(due<today())alerts.push(alertEl("review","4-weekly review overdue",`It was due ${nice(due)}. Look back over the last four weeks and answer the questions.`,R?null:["Do it now",()=>show("review")]))}
     for(const{kind,t,ts}of a.tasks)
@@ -197,7 +217,9 @@ function renderDayInner(focus){
     if(v!=="")chips.push(el("span",{class:"chip "+cls,text:`${u.name} ${v}°`}));
     const row=units.children[index],inp=row.querySelector("input");
     inp.disabled=R;row.querySelector(".minus").disabled=R;
-    if(document.activeElement!==inp&&!inp._pendingWrite){
+    for(const control of row.querySelectorAll(".temp-amend-controls input,.temp-amend-controls button"))control.disabled=R||control.matches("button")&&!!inp._pendingWrite;
+    if(document.activeElement!==inp&&!row.querySelector(".temp-amend-controls")?.contains(document.activeElement)&&!inp._pendingWrite){
+      row.resetAmendment?.();
       inp.value=String(v);
       inp.dataset.sent=String(v===""?null:v);
     }
@@ -241,12 +263,17 @@ function renderDayInner(focus){
   // sign off
   const sc=$("#signCard");sc.replaceChildren();
   const missing=steps.slice(0,3).filter(x=>!x[1]).map(x=>x[0].toLowerCase().replace("temps","temperatures")+(x[0]==="Temps"?"":" checks"));
-  const sign=()=>{patchDay(S.date,{signed:{...stamp(),name:S.myName}});toast(`Day signed off by ${S.myName||"you"}`)}; // also replaces any Undo still showing
+  const sign=async()=>{
+    if(await patchDay(S.date,{signed:{...stamp(),at:Math.max(Date.now(),d.checksAt||0),name:S.myName}}))
+      toast("Sign-off recorded on this device. Check the connection indicator for pending changes.");
+  };
+
   if(d.signed){
     ids.push(d.signed.by);
     const who=d.signed.name||nameOf(d.signed.by),on=d.signed.at&&dayOf(d.signed.at)!==S.date?" on "+short(dayOf(d.signed.at)):"";
-    sc.className="scard glass signcard done";
-    sc.append(...kids(el("span",{class:"big"},svgi(ICON.check)),el("h2",{text:"Day signed off"}),el("span",{class:"s",text:`By ${who} at ${time(d.signed.at)}${on}`}),
+    sc.className="scard glass signcard"+(st.needsReview?"":" done");
+    sc.append(...kids(el("span",{class:"big"},svgi(st.needsReview?ICON.warn:ICON.check)),el("h2",{text:st.needsReview?"Checks changed after sign-off":"Day signed off"}),el("span",{class:"s",text:`By ${who} at ${time(d.signed.at)}${on}`}),
+      st.needsReview?el("p",{class:"s",text:"Ask a manager to review the changes and reopen the day before signing it again."}):null,
       R||S.role==="staff"?null:el("button",{class:"btn ghost sm",type:"button",onclick:()=>patchDay(S.date,{signed:null})},"Undo sign-off")));
   }else{
     sc.className="scard glass signcard";
@@ -303,7 +330,7 @@ function siteAttention(id){
   const first=[sm.firstDay,...Object.keys(days)].filter(Boolean).sort()[0]||null;
   const start=s.startDate||first;
   const unused=s.fresh&&!first;
-  const prevDue=!unused&&!!prev&&!!start&&prev>=start&&!(pd&&pd.signed);
+  const prevDue=!unused&&!!prev&&!!start&&prev>=start&&(!pd?.signed||pst.needsReview);
   if(unused)openDue=false;
   return{id,s,cfg,t,st,closedToday,prev,pd,pst,tasks,openDue,prevDue,unused,start,count:(openDue?1:0)+(prevDue?1:0)+tasks.length};
 }

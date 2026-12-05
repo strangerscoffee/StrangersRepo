@@ -7,6 +7,7 @@ import {startServer,SETUP_CODE} from './harness.mjs';
 import {HISTORY_SCHEMA} from '../src/quickbooks/historySchema.ts';
 import {SMART_HISTORY_SCHEMA} from '../src/quickbooks/historySmartSchema.ts';
 import {migrateQuickBooks} from '../src/quickbooks/schema.ts';
+import {migrateQuickBooksRuntime} from '../src/quickbooks/runtimeSchema.ts';
 import {seal,unseal} from '../src/quickbooks/crypto.ts';
 import {quickBooksVars} from './quickbooks-provider.mjs';
 const vars=quickBooksVars('http://127.0.0.1:9'),realm='1234567890',generation='legacy-test-generation';
@@ -39,6 +40,10 @@ test('Legacy ciphertext is never accepted for Live; v2 encryption binds identica
 });
 
 test('migration 83 withholds unverified balance caches from a v82 database and preserves order matches', async t => {
+  const runtime=[];
+  await migrateQuickBooksRuntime({DB:{prepare:sql=>{runtime.push(sql);return{};},batch:async()=>[]}});
+  const eventsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_events('));
+  assert.ok(eventsTable);
   const preSql = `CREATE TABLE schema_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);
     WITH RECURSIVE versions(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM versions WHERE id<82)
     INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
@@ -48,6 +53,21 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
     INSERT INTO qb_history_links VALUES('123','original','c-82','500',1234);
     UPDATE qb_history_settings SET customers=1 WHERE id=1;
     CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER,country TEXT,currency TEXT);
+    ${eventsTable};
+    INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,retry_at,created_at)
+      VALUES('pending-82','production','123','Invoice','456','update',1,1000,1);
+    -- Migrations 11 and 74 already ran in v82. Newer releases replace the original handover trigger.
+    CREATE TABLE wholesale_preview (kind TEXT NOT NULL CHECK(kind IN ('order','customer','catalogue')),
+      id TEXT NOT NULL, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL, PRIMARY KEY(kind,id));
+    CREATE TABLE wholesale_collection_handovers (order_id TEXT PRIMARY KEY, order_version INTEGER NOT NULL,
+      booking_token TEXT NOT NULL, booking_evidence TEXT NOT NULL, plan_revision TEXT, staff_id TEXT NOT NULL,
+      staff_name TEXT NOT NULL, requested_at INTEGER NOT NULL);
+    CREATE TRIGGER wholesale_collection_handover_order_changed AFTER UPDATE OF version ON wholesale_preview
+      WHEN OLD.kind='order' AND OLD.version<>NEW.version BEGIN
+        DELETE FROM wholesale_collection_handovers WHERE order_id=OLD.id AND order_version<>NEW.version;
+      END;
+    INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order','order-82','{"status":"Ready"}',1,1);
+    INSERT INTO wholesale_collection_handovers VALUES('order-82',1,'test-booking','test-evidence',NULL,'staff-82','Fixture employee',1);
     CREATE TABLE wholesale_invoiced_elsewhere(order_id TEXT PRIMARY KEY,customer_id TEXT NOT NULL,environment TEXT NOT NULL,
       realm_id TEXT NOT NULL,remote_id TEXT NOT NULL,doc_number TEXT NOT NULL,txn_date TEXT NOT NULL,total_pence INTEGER NOT NULL,
       order_total_pence INTEGER NOT NULL,actor TEXT NOT NULL,created_at INTEGER NOT NULL);
@@ -60,7 +80,14 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   t.after(()=>old.stop());
   const session = await fetch(old.base+'/api/auth/me');
   assert.equal(session.status, 200, await session.text() + old.log());
-  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id>=83 ORDER BY id'),[{id:83},{id:84},{id:85}]);
+  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 87 ORDER BY id'),[{id:83},{id:84},{id:85},{id:86},{id:87}]);
+  assert.deepEqual(old.sql("SELECT order_id,order_version FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82',order_version:1}]);
+  old.sql("UPDATE wholesale_preview SET version=2, data=json_set(data,'$.note','Packing note') WHERE kind='order' AND id='order-82'");
+  assert.deepEqual(old.sql("SELECT order_id FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82'}]);
+  assert.deepEqual(old.sql("SELECT state,retry_at FROM quickbooks_events WHERE event_key='pending-82'"),[{state:'queued',retry_at:1000}]);
+  assert.deepEqual(old.sql("SELECT name FROM sqlite_master WHERE type='index' AND name IN ('quickbooks_event_state_age','quickbooks_pending_event_identity') ORDER BY name"),[
+    {name:'quickbooks_event_state_age'},{name:'quickbooks_pending_event_identity'},
+  ]);
   assert.deepEqual(old.sql('SELECT local_id,remote_id,confirmed_at FROM qb_history_links'),[{local_id:'c-82',remote_id:'500',confirmed_at:1234}]);
   assert.deepEqual(old.sql('SELECT insights,customers FROM qb_history_settings'),[{insights:0,customers:1}]);
   assert.deepEqual(old.sql('SELECT remote_id FROM qb_history_aliases'),[]);
@@ -101,7 +128,7 @@ test('upgrading a published v84 history preserves its accounting owner, visibili
   ]);
   for (let attempt=0; attempt<2; attempt++) {
     // D1 can commit the DDL before the separate migration receipt is written.
-    if (attempt) await DB.prepare('DELETE FROM schema_migrations WHERE id=85').run();
+    if (attempt) await DB.prepare('DELETE FROM schema_migrations WHERE id IN (85,86)').run();
     assert.equal(await schema.schemaCurrent({DB}), false);
     await schema.applySchema({DB});
     assert.equal(await schema.schemaCurrent({DB}), true);

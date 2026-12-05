@@ -276,7 +276,7 @@ Live-linked invoice JSON keeps the issued snapshot and adds `payment.source:'qui
 
 ## Customer ordering hostname
 
-`PREVIEW_HOST` is `strangerscoffee.trade`; `LEGACY_PREVIEW_HOST` retains `preview.staffstrangerscoffee.com` as a working ordering alias. Both serve only wholesale pages/data. On the separate customer domain staff auth, diary, rota and admin APIs return 404, and staff cookies never authorize wholesale access. Wholesale host-only sessions require a fresh sign-in on a new hostname; existing accounts/data stay in the same D1 database. Origin-local baskets and uncertain submissions remain recoverable on the old address. Staff sign-in returns to the legacy preview on the shared staff cookie domain. Admin and QuickBooks callback/webhook addresses remain unchanged.
+`PREVIEW_HOST` is `strangerscoffee.trade`, the only wholesale customer ordering hostname. The separate retail test storefront uses `preview.staffstrangerscoffee.com` (`LEGACY_PREVIEW_HOST` in configuration); it does not serve wholesale, staff or admin routes. Old wholesale sessions and browser-local carts do not move across hosts. Existing wholesale accounts and saved orders remain in the wholesale database; customers should sign in on the trade domain to see them. Check saved order history before attempting an order again after an uncertain submission on the former host. Supported legacy retail `/shop/…` documents redirect to their corresponding retail page; the older demo basket is not transferred. Admin and QuickBooks callback/webhook addresses remain unchanged.
 
 ## Fast, protected page startup
 

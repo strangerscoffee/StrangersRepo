@@ -190,7 +190,9 @@ export function productPageView(id, suggestedGrind, stockKnown, catalogue = prod
 }
 
 export function setupProductPage(page, { store, onAdd, stockKnown }) {
-  const route = productFromPath(location.pathname, products);
+  const baseline = productFromPath(location.pathname);
+  const route = baseline && Object.hasOwn(voucherPages, baseline.id)
+    ? baseline : productFromPath(location.pathname, products);
   const params = new URLSearchParams(location.search);
   const view = productPageView(route?.id, params.get('grind'), stockKnown, products, coffeeFilterParams(readCoffeeFilters(params)));
   if (!stockKnown && !view) return;

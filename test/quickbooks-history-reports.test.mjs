@@ -168,8 +168,8 @@ const fakeProvider={name:'report-reader',setup(build) {
       return value;
     }});`}));
 }};
-const [engine,migrations,observations]=await Promise.all([compiled('src/quickbooks/historyReports.ts',[fakeProvider]),compiled('src/schema.ts'),
-  compiled('src/quickbooks/historyDeltaObservations.ts',[fakeProvider])]);
+const [engine,migrations,observations,delta]=await Promise.all([compiled('src/quickbooks/historyReports.ts',[fakeProvider]),compiled('src/schema.ts'),
+  compiled('src/quickbooks/historyDeltaObservations.ts',[fakeProvider]),compiled('src/quickbooks/historyDelta.ts',[fakeProvider])]);
 async function setup(t) {
   const db=new DatabaseSync(':memory:');
   t.after(()=>db.close());
@@ -257,7 +257,7 @@ test('scoped gap requests survive interruption, coalesce until their evidence ch
   const {db,env,totals,due}=await setup(t);
   totals.sales=10600;
   const requested=[];
-  const delivery=async(_env,scope,stamp)=>requested.push({scope,stamp});
+  const delivery=async(_env,scope,stamp)=>{requested.push({scope,stamp});return true;};
   await engine.runHistoryReports(env,undefined,delivery);
   const {sales,differences,differenceCount}=await engine.historyReportStatus(env);
   assert.equal(sales.differencePence,600);
@@ -275,6 +275,26 @@ test('scoped gap requests survive interruption, coalesce until their evidence ch
   totals.sales=10000;due();await engine.runHistoryReports(env,undefined,delivery);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM qb_history_report_rechecks').get().n,0);
   assert.deepEqual((await engine.historyReportStatus(env)).differences,[]);
+});
+
+test('a newer discrepancy waits durably for an in-progress customer/month scan',async t=>{
+  const {db,env,totals,due}=await setup(t);
+  totals.sales=10600;
+  const deliver=()=>engine.runHistoryReports(env,undefined,delta.requestHistoryPeriodRecheck);
+  await deliver();await deliver();
+  const first=db.prepare('SELECT requested FROM qb_history_delta_periods').get().requested;
+  db.exec('UPDATE qb_history_delta_periods SET stage=2,cursor=13');
+  totals.sales=10800;
+  due();await deliver();
+  // Make the order deterministic even when both report reads have the same clock tick.
+  db.prepare('UPDATE qb_history_report_rechecks SET requested_at=?').run(first+1000);
+  await deliver();
+  assert.equal(db.prepare('SELECT processed_at FROM qb_history_report_rechecks').get().processed_at,0);
+  assert.deepEqual({...db.prepare('SELECT requested,stage,cursor FROM qb_history_delta_periods').get()},{requested:first,stage:2,cursor:13});
+  db.exec('UPDATE qb_history_delta_periods SET stage=4');
+  await deliver();
+  assert.ok(db.prepare('SELECT processed_at FROM qb_history_report_rechecks').get().processed_at>0);
+  assert.deepEqual({...db.prepare('SELECT requested,stage,cursor FROM qb_history_delta_periods').get()},{requested:first+1000,stage:0,cursor:1});
 });
 
 test('temporary Intuit limits retain the saved figures and respect Retry-After; a scope change during a read cannot publish',async t=>{

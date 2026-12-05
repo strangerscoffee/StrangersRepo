@@ -172,8 +172,9 @@ function dayStatus(d,cfg,date){
   let tN=0,issue=false;const tTot=s.units.length;
   for(const u of s.units){const r=tp[u.id]&&tp[u.id].am;if(r&&r.v!=null){tN++;if(tempState(u.kind,r.v)==="bad")issue=true}}
   const part=(n,t)=>t===0?"y":n===0?"":n>=t?"y":"p";
-  return{open:part(oN,s.opening.length),temps:issue?"x":part(tN,tTot),close:part(cN,s.closing.length),signed:d.signed?"y":"",issue,
-    complete:oN>=s.opening.length&&cN>=s.closing.length&&tN>=tTot&&!!d.signed,any:oN+cN+tN>0||!!d.signed,oN,cN,tN,tTot,oT:s.opening.length,cT:s.closing.length};
+  const needsReview=!!d.signed&&Math.max(d.checksAt||0,d.opening?.at||0,d.closing?.at||0,...Object.values(tp).map(x=>x?.am?.at||0))>(d.signed.at||0);
+  return{needsReview,open:part(oN,s.opening.length),temps:issue?"x":part(tN,tTot),close:part(cN,s.closing.length),signed:d.signed&&!needsReview?"y":"",issue,
+    complete:oN>=s.opening.length&&cN>=s.closing.length&&tN>=tTot&&!!d.signed&&!needsReview,any:oN+cN+tN>0||!!d.signed,oN,cN,tN,tTot,oT:s.opening.length,cT:s.closing.length};
 }
 function taskState(t){
   const days=FREQ[t.freq];
@@ -200,17 +201,17 @@ let chain=Promise.resolve();
 // Resolves true once saved (or queued offline), false when refused (already shown with fail()), so callers only
 // say "saved" when it was. The site is fixed when the change is made, so an Undo tapped after switching site still
 // goes to the site it came from.
-function patchDoc(col,id,patch,exists,base,site=S.site){
+function patchDoc(col,id,patch,exists,base,site=S.site,options){
   if(ro())return Promise.resolve(false);
   const ref=D(col,id,site);
   const p=chain.then(async()=>{
-    try{if(exists)await ref.update(patch);else await ref.set(Object.assign({},base||{},patch));return true}
-    catch(e){if(e&&e.code==="invalid_argument"&&!exists){try{await ref.update(patch);return true}catch(e2){fail(e2);return false}}fail(e);return false}
+    try{if(exists)await ref.update(patch,options);else await ref.set(Object.assign({},base||{},patch),options);return true}
+    catch(e){if(e&&e.code==="invalid_argument"&&!exists){try{await ref.update(patch,options);return true}catch(e2){fail(e2);return false}}fail(e);return false}
   });
   chain=p;
   return p;
 }
-const patchDay=(date,p)=>patchDoc("days",date,p,!!S.days[date],{date});
+const patchDay=(date,p,options)=>patchDoc("days",date,p.temps||p.opening||p.closing?{...p,checksAt:Math.max(Date.now(),(S.days[date]?.signed?.at||0)+1)}:p,!!S.days[date],{date},S.site,options);
 const patchWeek=(wk,p)=>patchDoc("weeks",wk,p,!!S.weeks[wk],{week:wk});
 async function save(fn){if(ro())return false;try{return (await fn())!==false}catch(e){fail(e);return false}}
 

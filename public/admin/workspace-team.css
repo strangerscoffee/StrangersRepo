@@ -92,7 +92,8 @@
 .activity-event>.errdetail summary:hover,.activity-event>.errdetail summary:focus-visible{color:var(--fg)}
 .activity-event .errdetail pre{overflow-wrap:anywhere}
 .activity-detail,.activity-event>.activity-view{display:none}
-.activity-event>.activity-open{display:inline-flex;inline-size:44px;min-block-size:44px;padding:0;align-self:center}
+.activity-event>:is(.activity-open,.activity-view){inline-size:44px;min-inline-size:44px;min-block-size:44px;padding:0}
+.activity-event>.activity-open{display:inline-flex;align-self:center}
 .activity-detail-body{padding:14px 17px}
 #sheet > .activity-detail-body{padding:0}
 #sheet > .activity-detail-body > .btn{min-height:44px}
@@ -145,7 +146,7 @@
   .activity-detail{display:block;position:sticky;top:16px}
   .activity-event{grid-template-columns:auto minmax(0,1fr) auto auto;align-items:center}
   .activity-event:has(.activity-view[aria-pressed=true]){background:var(--tint);box-shadow:inset 3px 0 0 var(--accent)}
-  .activity-event>.activity-view{display:inline-flex;min-height:44px;width:44px;padding:0}
+  .activity-event>.activity-view{display:inline-flex}
   .activity-event>.activity-open{display:none}
 }
 @media (min-width:1440px){

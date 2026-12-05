@@ -139,23 +139,25 @@ function tempLogForm(){
   const box=$("#tlChips");
   for(const[k,l]of TL_RANGES)box.append(el("button",{type:"button",role:"radio","data-r":k,onclick:()=>{TL.range=k;try{localStorage.setItem("sfbb.tlRange",k)}catch(e){}renderTempLog()}},l));
 }
-async function saveReading(date,u,raw,note){
-  const d=S.days[date],r=tlReading(d,u);
+function readingAmendment(date,r,raw,note){
   const v=raw===""?null:Math.round(Number(raw)*10)/10;
-  if(raw!==""&&!isFinite(v)){toast("Enter a number, like 3.5 or -19");return false}
-  if(r&&r.v===v)return true;
-  if(!r&&v==null)return true;
-  // The same value again a moment later (the − button and leaving the box both send it) is already on its way.
-  const key=date+":"+u.id,last=saveReading.last||{};
-  if(last.key===key&&last.v===v&&Date.now()-last.at<3000)return true;
-  saveReading.last={key,v,at:Date.now()};
-  const amend=!!(r&&r.v!=null)&&(date!==today()||note);
+  if(raw!==""&&!isFinite(v))throw Error("Enter a number, like 3.5 or -19");
+  if(r&&r.v===v||!r&&v==null)return null;
+  if((r?.v!=null||r?.was)&&date!==today()&&!note)throw Error("Say why the reading is being changed");
   const am={v,...stamp(),note:note||""};
-  if(r&&r.v!=null&&!r.was)am.was={v:r.v,by:r.by,at:r.at};
-  if(amend||r&&r.was)am.amended=true;
-  if((!r||r.v==null)&&!r?.was&&date!==today())am.late=true;
-  return await save(()=>patchDay(date,{temps:{[u.id]:{am}}}));
+  if(r?.was)am.was=r.was;
+  else if(r?.v!=null)am.was={v:r.v,by:r.by,at:r.at};
+  if(r?.v!=null&&(date!==today()||note)||r?.was)am.amended=true;
+  if(r?.late||(!r||r.v==null)&&!r?.was&&date!==today())am.late=true;
+  return am;
 }
+async function saveReading(date,u,raw,note,expected){
+  try {
+    const am=readingAmendment(date,expected.reading,raw,note);
+    return !am||await patchDay(date,{temps:{[u.id]:{am}}},{ifVersion:expected.ver});
+  }catch(e){toast(e.message);return false}
+}
+
 function renderTempLog(){
   const box=$("#tlList");if(!box||S.tab!=="templog")return;
   selectDiaryRadio($("#tlChips"),button=>button.dataset.r===TL.range);
@@ -190,16 +192,24 @@ function renderTempLog(){
         hist.length?el("div",{class:"s tlh",text:hist.join("\n")}):null));
     }
     if(!R){
+      const editingVersion=D("days",date).version();
       const note=el("input",{type:"text",placeholder:"Reason for the change (e.g. misread, probe recalibrated)","aria-label":`Reason for changing ${nice(date)}`});
       const saveBtn=el("button",{class:"btn sm",type:"button",onclick:async()=>{
-        let ok=true,changed=0;
-        for(const c of cells){const raw=$(`#tl_${date}_${c.u.id}`).value.trim();const before=c.v==null?"":String(c.v);
-          if(raw===before)continue;
-          if(c.v!=null&&date!==today()&&!note.value.trim()){toast("Say why the reading is being changed");note.focus();return}
-          changed++;ok=(await saveReading(date,c.u,raw,note.value.trim()))&&ok}
-        if(!changed){toast("Nothing changed");return}
-        if(ok){toast(`${nice(date)}: readings saved`);const bad=cells.some(c=>{const raw=$(`#tl_${date}_${c.u.id}`).value.trim();return raw!==""&&tempState(c.u.kind,Number(raw))==="bad"});
-          if(bad)toast(`${nice(date)}: a reading is out of range. Write what you did in Problems & changes.`,["Open the day",()=>goDay(date)])}
+        const temps={};
+        const ver=editingVersion;
+        try {
+          for(const c of cells){
+            const raw=$('#tl_'+date+'_'+c.u.id).value.trim();
+            const am=readingAmendment(date,c.r,raw,note.value.trim());
+            if(am)temps[c.u.id]={am};
+          }
+        }catch(e){toast(e.message);note.focus();return}
+        if(!Object.keys(temps).length){toast("Nothing changed");return}
+        if(await patchDay(date,{temps},{ifVersion:ver})){
+          toast(nice(date)+": readings recorded");
+          if(Object.entries(temps).some(([id,{am}])=>am.v!=null&&tempState(cells.find(c=>c.u.id===id).u.kind,am.v)==="bad"))
+            toast(nice(date)+": a reading is out of range. Write what you did in Problems & changes.",["Open the day",()=>goDay(date)])
+        }
       }},"Save changes");
       details.push(el("div",{class:"row"},note,saveBtn,el("button",{class:"btn ghost sm",type:"button",onclick:()=>goDay(date)},"Open the day")));
     }
@@ -226,7 +236,7 @@ function renderHistory(){
     const d=S.days[date],st=dayStatus(d,null,date),shut=!!closure(d)||isClosed(date)&&!st.any;
     if(closure(d))exc.push([date,"Closed: "+closure(d).reason,""]);
     if(!shut){trading++;if(st.complete)complete++;else if(date<end&&!st.any)missed++}
-    const cls=shut?"closed":st.complete||(d&&d.signed)?"ok":st.any?"part":date<end?"bad":"";
+    const cls=shut?"closed":st.complete||(d&&d.signed&&!st.needsReview)?"ok":st.any?"part":date<end?"bad":"";
     grid.append(el("button",{class:"cd "+cls+(date===end?" today":"")+(st.issue?" hot":""),type:"button",title:nice(date),"aria-label":nice(date),
       "aria-current":date===end?"date":null,"aria-describedby":cls?`history-${cls}`:null,onclick:()=>goDay(date)},String(dd.getDate())));
     if(d&&d.temps)for(const u of S.settings.units){const r=d.temps[u.id]&&d.temps[u.id].am;if(r&&tempState(u.kind,r.v)==="bad"){hot++;exc.push([date,`${u.name} read ${r.v}°C`,"bad"])}}

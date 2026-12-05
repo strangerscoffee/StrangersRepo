@@ -141,7 +141,8 @@ test("marking Ready sends one atomic WhatsApp message with measured boxes, weigh
   assert.equal(await job("dispatched"),null);
   const state = async () => sql("SELECT version FROM wholesale_preview WHERE kind='order' AND id=?",id).first("version");
   await change(await state(),"Preparing");
-  await change(await state(),"Ready",{bikeParcel:parcel});
+  await change(await state(),"Ready",{bikeParcel:{...parcel,boxes:3}});
+  assert.match((await job("ready")).detail,/Parcel details changed/);
   await change(await state(),"Dispatched");
   await drainBikeCourier(env,id,receive);
   assert.equal(events.length,1,"Ready is sent once however often the order goes back and forth");
@@ -179,7 +180,8 @@ test("unconfigured, postal, collection and skipped orders do not produce bike Wh
   }
   await sql("UPDATE bike_courier_connection SET opted_in=0 WHERE id=1").run();
   await change(1,"Ready",{bikeParcel:parcel});
-  assert.equal(await job("ready"),null);
+  assert.equal((await job("ready")).state,"cancelled");
+  assert.match((await job("ready")).detail,/No opted-in courier/);
   await sql("UPDATE bike_courier_connection SET opted_in=1 WHERE id=1").run();
   await drainBikeCourier(env,id,()=>assert.fail("past orders are never backfilled"));
 });
@@ -272,7 +274,7 @@ test("outside the courier's hours a Ready message waits until they next start", 
   const held = await job("ready");
   assert.equal(held.state,"pending");
   assert.equal(held.next_at,Date.parse("2026-12-07T08:00:00Z"));
-  assert.match(held.detail,/Held until the courier's hours: sends Mon 7 Dec, 08:00/);
+  assert.match(held.detail,/Held until the courier's hours; eligible to send Mon 7 Dec, 08:00/);
   setClock("2026-12-06T15:00:00Z"); // Sunday: still waiting
   await drainBikeCourier(env,undefined,receive);
   assert.equal(events.length,0);

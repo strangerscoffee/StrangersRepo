@@ -4,6 +4,7 @@
 // not signed off, overdue cleaning, rota requests waiting, the week not published; next week to plan), last week's
 // diary as a Mon–Sun grid per site with totals against the week before, and what's coming up.
 import { audit } from "../audit";
+import { daySignatureNeedsReview } from "../slackDiaryText";
 import { Env } from "../http";
 import { EmailKind, Outgoing, emailReady, linksFor, prefsOf, send, weeklySitesOf } from "./send";
 import { deliverStaffEmails, enqueueStaffEmails, type StaffEmail } from "./staffOutbox";
@@ -86,7 +87,7 @@ export async function weeklyData(env: Env, siteIds: string[], today: string, bas
       const outs = units.filter((u) => bad(u, d.temps?.[u.id]?.am?.v));
       const any = !!d.signed || !!d.temps || !!d.opening || !!d.closing;
       const closed = (d.closed && d.closed.reason) || (closedDays.includes(new Date(date + "T12:00:00Z").getUTCDay()) && !any) || (start && date < start);
-      return { d, outs, closed: !!closed, signed: !!d.signed };
+      return { d, outs, closed: !!closed, signed: !!d.signed && !daySignatureNeedsReview(d) };
     };
     const cells: Cell[] = [], missed: string[] = [];
     for (const date of days) {

@@ -86,6 +86,16 @@ export async function retrySlackPosts(env: Env, actor: string, acknowledgeUnknow
   return queued;
 }
 
+/** Checkout stores the new-order Slack intent atomically with its order. */
+export function checkoutSlackEvent(env: Env, order: SlackOrder, diaryBase: string, record: string) {
+  if (!slackReady(env)) return null;
+  const sendAfter = slackPostTime(order.createdAt);
+  const payload = JSON.stringify(buildSlackOrder(order, `${diaryBase.replace(/\/$/, "")}/orders`, sendAfter > order.createdAt));
+  return env.DB.prepare(`INSERT OR IGNORE INTO slack_order_posts(order_id,payload,send_after,created_at,attempts)
+    SELECT ?,?,?,?,0 WHERE EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=1 AND data=?)`)
+    .bind(order.id,payload,sendAfter,order.createdAt,order.id,record);
+}
+
 /** Persists the Slack post for a new customer order before scheduling delivery. Never throws. */
 export async function notifySlackNewOrder(env: Env, ctx: ExecutionContext | undefined, order: SlackOrder, diaryBase: string) {
   if (!slackReady(env)) return;

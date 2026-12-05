@@ -98,9 +98,10 @@ export async function withAccounting(env:Env,invoices:InvoiceDocument[],admin=fa
     const row=lookup.get(invoice.id);if(!row)return invoice;
     const review=!row.status||row.status==='review'||row.outstanding_pence===null;
     const dueDate=row.due_date||invoice.dueDate;
-    const status=review?'review':row.status==='unpaid'&&dueDate&&dueDate<today()?'overdue':row.status;
+    const overdue=!review&&row.status!=='voided'&&row.outstanding_pence>0&&!!dueDate&&dueDate<today();
+    const status=review?'review':row.status==='unpaid'&&overdue?'overdue':row.status;
     return{...invoice,payment:{...invoice.payment,status,paid:status==='paid',paidDate:null,
-      outstandingPence:review?null:row.outstanding_pence,
+      outstandingPence:review?null:row.outstanding_pence,overdue,
       paidPence:review?undefined:row.paid_pence??undefined,
       ...(!review&&status!=='voided'&&row.paid_pence!==null?{totalPence:row.outstanding_pence+row.paid_pence}:{}),
       ...(!review&&row.due_date?{dueDate:row.due_date}:{}),

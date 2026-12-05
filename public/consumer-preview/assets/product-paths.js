@@ -78,15 +78,34 @@ export const productRoutes = Object.freeze({
 });
 
 const slugById = new Map(Object.entries(productRoutes).map(([slug, { id }]) => [id, slug]));
+const slugPattern = /^[a-z0-9]+(?:-[a-z0-9]+)*$/;
+const routePattern = /^\/coffee\/p\/((?:id--)?[a-z0-9]+(?:-[a-z0-9]+)*)\/?$/;
+
+export function isReservedProductId(id) {
+  return Object.hasOwn(productRoutes, id) && productRoutes[id].id !== id;
+}
+
+export function isRetailProductPath(path) {
+  return routePattern.test(path);
+}
 
 export function productPath(product) {
-  const slug = slugById.get(product.id) ?? (/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(product.id) ? product.id : '');
+  const slug = slugById.get(product.id) ?? (slugPattern.test(product.id)
+    ? (isReservedProductId(product.id) ? 'id--' + product.id : product.id) : '');
   return slug ? `/coffee/p/${slug}/` : '/coffee/';
 }
 
-export function productFromPath(path, catalogue = []) {
-  const slug = /^\/coffee\/p\/([a-z0-9-]+)\/?$/.exec(path)?.[1];
+export function productFromPath(path, catalogue) {
+  const slug = routePattern.exec(path)?.[1];
   if (!slug) return null;
+  if (slug.startsWith('id--')) {
+    const id = slug.slice(4);
+    return isReservedProductId(id) ? catalogue?.find(item => item.id === id) ?? null : null;
+  }
   const baseline = Object.hasOwn(productRoutes, slug) ? productRoutes[slug] : null;
-  return catalogue.find(item => item.id === (baseline?.id ?? slug)) ?? baseline;
+  if (!catalogue) return baseline;
+  // Keep the original URL bound to its original item when both exist. If an
+  // old product is gone, resolve the original link to an existing replacement.
+  return catalogue.find(item => item.id === (baseline?.id ?? slug)) ??
+    (baseline && baseline.id !== slug ? catalogue.find(item => item.id === slug) : undefined) ?? null;
 }

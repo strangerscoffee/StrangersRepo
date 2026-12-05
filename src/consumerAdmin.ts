@@ -7,6 +7,8 @@ import { productPhotoUpload, retailProductPhoto } from "./consumerCatalogue";
 import { handleConsumerEditorAdmin } from "./consumerEditorClient";
 import { handleConsumerEditorCanvas } from "./consumerEditorCanvas";
 
+import { isReservedProductId } from "../public/consumer-preview/assets/product-paths.js";
+
 const CONTROL_PATH = "/api/control/consumer";
 const MAX_OVERVIEW_BYTES = 2 * 1024 * 1024;
 const ORDER_STATES = new Set(["placed", "preparing", "ready", "dispatched", "completed", "cancelled"]);
@@ -174,6 +176,9 @@ export async function handleConsumerAdmin(req: Request, env: Env, route: string)
     } else if (upload) {
       body = productPhotoUpload(input);
     } else if (editingProduct) {
+      if (products && typeof input.id === "string" && isReservedProductId(input.id)) {
+        throw new ApiError(409, "reserved_product_url", "This product URL is already reserved. Choose a different URL.");
+      }
       // The separate consumer service validates the product schema, price variants and revision together.
       body = JSON.stringify(input);
     } else if (updatingCollection) {

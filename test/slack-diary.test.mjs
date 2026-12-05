@@ -5,7 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { startServer, SETUP_CODE } from "./harness.mjs";
-import { dueSlots, timesText, buildReminder } from "../src/slackDiaryText.ts";
+import { dueSlots, timesText, buildReminder, daySignatureNeedsReview } from "../src/slackDiaryText.ts";
 
 const at = (iso) => Date.parse(iso);
 const due = (site, iso) => dueSlots(site, at(iso)).map((x) => x.slot).join(",");
@@ -65,6 +65,16 @@ const base = (over = {}) => ({
 });
 const cafe = { id: "cafe", name: "Cafe" };
 const URL_ = "https://staffstrangerscoffee.com/";
+
+test("a recorded signature is flagged when the day's checks changed after it", () => {
+  const changed = day({ checksAt: 2 });
+  assert.equal(daySignatureNeedsReview(changed), true);
+  assert.equal(daySignatureNeedsReview(day()), false);
+  const data = base({ days: { "2026-11-12": changed, "2026-11-13": changed } });
+  const reminder = buildReminder(cafe, data, "evening", "2026-11-13", URL_);
+  assert.equal(reminder.text.match(/Checks changed after sign-off; review needed/g)?.length, 2);
+  assert.equal(changed.signed.by, "web:A", "the old signature stays on record");
+});
 
 test("the morning message: opening checks and temperatures, yesterday's sign-off, last week, overdue jobs", () => {
   const data = base({

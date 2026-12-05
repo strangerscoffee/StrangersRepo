@@ -5,7 +5,10 @@ import { after, before, test } from "node:test";
 import { SETUP_CODE, serverTimeIs, startServer } from "./harness.mjs";
 
 const { chromium, webkit } = createRequire(import.meta.url)("playwright");
-const day = "2026-12-02", stamp = Date.parse(day + "T08:00:00Z");
+const day = new Intl.DateTimeFormat("en-CA", { timeZone:"Europe/London", year:"numeric", month:"2-digit", day:"2-digit" }).format(new Date());
+const stamp = Date.parse(day + "T08:00:00Z");
+const yesterday = new Date(stamp - 864e5).toISOString().slice(0,10);
+const startDate = new Date(stamp - 12 * 864e5).toISOString().slice(0,10);
 let server, browser, owner, staff;
 const cookieOf = response => response.headers.getSetCookie().find(cookie => cookie.startsWith("sfbb_session=")).split(";")[0];
 async function post(path, data, cookie = owner) {
@@ -27,9 +30,9 @@ before(async () => {
   await set("settings/main", {
     units: [{ id: "f1", name: "Counter fridge", kind: "fridge" }, { id: "f2", name: "Prep freezer", kind: "freezer" }],
     opening: [{ id: "sink", t: "Check the handwash station" }], closing: [{ id: "bins", t: "Empty the bins" }],
-    closedDays: [], weekly: [], startDate: "2026-11-20", startSet: true,
+    closedDays: [], weekly: [], startDate, startSet: true,
   });
-  await set("days/2026-12-01", { date: "2026-12-01", opening: { items: { sink: true } } });
+  await set("days/"+yesterday, { date: yesterday, opening: { items: { sink: true } } });
   await set("cleaning/espresso", { name: "Deep-clean espresso machine", freq: "daily", lastAt: stamp - 3 * 864e5 });
 });
 after(async () => { await browser?.close(); await server?.stop(); });
@@ -135,7 +138,7 @@ test("Diary day and week calendars fill compact layouts and support direct date 
       await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
       await checkLayout(dayGroup);
       await dayGroup.getByRole("button", { name: "Previous day" }).click();
-      assert.equal(await dayInput.inputValue(), "2026-12-01");
+      assert.equal(await dayInput.inputValue(), yesterday);
       await dayGroup.getByRole("button", { name: "Next day" }).click();
       assert.equal(await dayInput.inputValue(), day);
       assert.equal(await dayGroup.getByRole("button", { name: "Next day" }).isDisabled(), true);

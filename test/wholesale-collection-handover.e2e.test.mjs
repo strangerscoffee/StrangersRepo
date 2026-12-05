@@ -347,6 +347,16 @@ test("staff handover waits for Admin approval and dispatches only the selected o
   await setDownloaded.bind(labelDownloadedAt, `${collected.id}-B2`).run();
   assert.deepEqual(await requested(), pending.orders);
 
+  // A note save changes the version and token, but not what the staff member physically witnessed.
+  await ok("/api/admin/wholesale/orders/" + collected.id, { cookie: admin, method: "PATCH",
+    body: { ifVersion: submittedOrder.version, status: "Ready", customerId: await db.prepare("SELECT json_extract(data,'$.customerId') AS customer_id FROM wholesale_preview WHERE kind='order' AND id=?").bind(collected.id).first("customer_id"), note: "Reviewed by admin" } });
+  const refreshedOrder = expectOrder(await requested(), collected);
+  assert.equal(refreshedOrder.request.by, "Roastery Packer");
+  assert.notEqual(refreshedOrder.token, submittedOrder.token);
+  assert.equal(await overviewCount(), 1);
+  const oldApproval = await (await ok(adminHandover, { cookie: admin, method: "POST", body: approval(submittedOrder) })).json();
+  assert.equal(oldApproval.results[0].ok, false, "the old version and token remain unusable");
+
   const adminPage = await openPage(t, browser, origin, admin, "/admin#overview", { viewport: { width: 1280, height: 800 } });
   await adminPage.getByRole("button", { name: /Review staff handover/ }).click();
   const adminPanel = adminPage.getByRole("region", { name: "Daily collection" });
@@ -365,11 +375,11 @@ test("staff handover waits for Admin approval and dispatches only the selected o
   assert.deepEqual(approvalResult.results, [{ id: collected.id, ok: true }], JSON.stringify(approvalResult));
   await adminPanel.getByText("Collection recorded", { exact: true }).waitFor();
 
-  assert.deepEqual(await progress(db, collected.id), { status: "Dispatched", version: 2 });
+  assert.deepEqual(await progress(db, collected.id), { status: "Dispatched", version: 3 });
   assert.deepEqual(await progress(db, remaining.id), { status: "Ready", version: 1 });
-  const duplicate = await (await ok(adminHandover, { cookie: admin, method: "POST", body: approval(submittedOrder) })).json();
+  const duplicate = await (await ok(adminHandover, { cookie: admin, method: "POST", body: approval(refreshedOrder) })).json();
   assert.deepEqual(duplicate.results, [{ id: collected.id, ok: true }]);
-  assert.deepEqual(await progress(db, collected.id), { status: "Dispatched", version: 2 });
+  assert.deepEqual(await progress(db, collected.id), { status: "Dispatched", version: 3 });
   assert.deepEqual((await db.prepare("SELECT source FROM wholesale_auto_invoices").all()).results.map(row => row.source), ["order:" + collected.id]);
   await adminPage.goto(origin + "/admin#overview");
   await adminPage.getByRole("heading", { name: "Today", exact: true }).waitFor();

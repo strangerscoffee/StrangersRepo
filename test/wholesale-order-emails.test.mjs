@@ -8,7 +8,7 @@ import { startServer, SETUP_CODE } from "./harness.mjs";
 
 let srv, mock, ADMIN, A;
 const sent = [];
-let collectionResponse = 200, providerId = 0;
+let collectionResponse = 200, readyResponse = 200, initialResponse = 200, providerId = 0;
 const cookieOf = (r) => (r.headers.getSetCookie().find((v) => /^sf(?:bb|_wholesale)_session=[\w-]/.test(v)) || "").split(";")[0];
 async function call(method, path, body, cookie = ADMIN) {
   const r = await fetch(srv.base + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
@@ -39,7 +39,7 @@ async function orderStatus(order, status) {
   assert.equal(r.status, 200, r.text);
   return r.body.order;
 }
-const dispatchRow = id => srv.sql(`SELECT state,last_error FROM wholesale_email_outbox WHERE order_id='${id}'`)[0];
+const dispatchRow = id => srv.sql(`SELECT state,last_error FROM wholesale_email_outbox WHERE event_key='dispatch:${id}'`)[0];
 async function place(extra = {}, cookie = A) {
   const session = cookie === A ? (await call("GET", "/api/wholesale/session", undefined, A)).body : null;
   const body = { requestId: crypto.randomUUID(), lines: [{ productId: "brazil", pack: "kilo", grind: "beans", quantity: 6, price: 1800 }, { productId: "campo", pack: "quarter", grind: "filter", quantity: 4, price: 500 }], delivery: "Delivery", reference: "PO-77", ...(session ? { customerVersion: session.customer.version } : {}), ...extra };
@@ -53,7 +53,7 @@ before(async () => {
     rq.on("data", chunk => body += chunk);
     rq.on("end", () => {
       const mail = JSON.parse(body);
-      const status = mail.subject.startsWith("Collected:") ? collectionResponse : 200;
+      const status = mail.subject.startsWith("Collected:") ? collectionResponse : mail.subject.startsWith("Ready to collect:") ? readyResponse : mail.subject.startsWith("Order confirmed:") ? initialResponse : 200;
       sent.push({ ...mail, status, deliveryKey: rq.headers["idempotency-key"] });
       rs.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify({ id: "test-" + ++providerId }));
     });
@@ -232,7 +232,7 @@ test("carrier scans dispatch two sealed boxes once, with their own email links a
   assert.equal(blocked.status, 409, blocked.text);
   const before = await call("GET", "/api/wholesale/orders/" + order.id, undefined, A);
   assert.equal(before.body.order.deliveryParcels, undefined);
-  assert.equal(srv.sql(`SELECT COUNT(*) AS n FROM wholesale_email_outbox WHERE order_id='${order.id}'`)[0].n, 0);
+  assert.equal(srv.sql(`SELECT COUNT(*) AS n FROM wholesale_email_outbox WHERE event_key='dispatch:${order.id}'`)[0].n, 0);
   confirmBox(1);
   const manual = await call("PATCH", path, dispatchBody);
   assert.equal(manual.status, 409, manual.text);
@@ -254,7 +254,7 @@ test("carrier scans dispatch two sealed boxes once, with their own email links a
     assert.ok(mail.text.includes(`Box ${i+1} of 2: https://www.royalmail.com/track-your-item#/tracking-results/${number}`));
     assert.ok(mail.html.includes(`Track box ${i+1} of 2</a>`));
   }
-  assert.equal(srv.sql(`SELECT COUNT(*) AS n FROM wholesale_email_outbox WHERE order_id='${order.id}'`)[0].n, 1);
+  assert.equal(srv.sql(`SELECT COUNT(*) AS n FROM wholesale_email_outbox WHERE event_key='dispatch:${order.id}'`)[0].n, 1);
   srv.sql(`UPDATE wholesale_royal_mail_shipments SET carrier_status=CASE WHEN order_id='${order.id}-B1' THEN 'Delivered' ELSE 'Item received' END,
     carrier_event_at='2026-11-28T10:00:00Z' WHERE order_id IN ('${order.id}-B1','${order.id}-B2')`);
   // An older booking for this box number cannot supply a scan to the current booking.
@@ -359,7 +359,8 @@ test("an open order uses the current customer email and exposes the correct acti
 });
 
 test("a refused dispatch retargets safely and an uncertain attempt waits after an address change", async () => {
-  for (const [response, email] of [[503, "revised@lune.example"], [409, "latest@lune.example"]]) {
+  await customerEmails(true);
+  for (const [response, email] of [[429, "revised@lune.example"], [503, "latest@lune.example"]]) {
     const { order } = await place({ delivery: "Roastery collection" });
     await settle(1); take();
     collectionResponse = response;
@@ -371,7 +372,7 @@ test("a refused dispatch retargets safely and an uncertain attempt waits after a
     await updateEmail(email);
     collectionResponse = 200;
     assert.equal((await call("POST", `${EMAIL_SETTINGS}/email-retry`, {})).status, 200);
-    if (response === 503) {
+    if (response === 429) {
       assert.equal(await settle(1), 1);
       const [retry] = take();
       assert.deepEqual(retry.to, [email]);
@@ -389,7 +390,7 @@ test("queued dispatches stop when the order is cancelled or customer mail is tur
     await customerEmails(true);
     const { order } = await place({ delivery: "Roastery collection" });
     await settle(1); take();
-    collectionResponse = 503;
+    collectionResponse = 429;
     const dispatched = await orderStatus(order, "Dispatched");
     await settle(1); take();
     await until(() => dispatchRow(order.id)?.state === "retry");
@@ -440,6 +441,47 @@ test("a collection order marked ready emails the customer that it's ready to col
   const { order: quiet } = await place({ delivery: "Roastery collection" });
   await orderStatus(await latest(quiet.id), "Ready");
   assert.equal(await settle(1, 1200), 0);
+});
+
+test("initial customer confirmation retries independently of the committed idempotent checkout", async () => {
+  await customerEmails(true);
+  initialResponse = 503;
+  try {
+    const { body, order } = await place({ delivery: "Roastery collection" });
+    const event = () => srv.sql(`SELECT state FROM wholesale_email_outbox WHERE event_key='confirmation:${order.id}'`)[0];
+    assert.equal(await settle(1), 1);
+    const [first] = take();
+    await until(() => event()?.state === "retry");
+    assert.equal((await call("POST", "/api/wholesale/orders", body, A)).status, 200);
+    initialResponse = 200;
+    assert.equal((await call("POST", `${EMAIL_SETTINGS}/email-retry`, {})).status, 200);
+    assert.equal(await settle(1), 1);
+    const [retry] = take();
+    assert.equal(retry.deliveryKey, first.deliveryKey);
+    await until(() => event()?.state === "sent");
+  } finally { initialResponse = 200; }
+});
+
+test("a definitively unsent collection email is re-armed if the order is marked Ready again", async () => {
+  await customerEmails(true);
+  const { order } = await place({ delivery: "Roastery collection" }); await settle(1); take();
+  const readyRow = () => srv.sql(`SELECT state,uncertain FROM wholesale_email_outbox WHERE event_key='ready:${order.id}'`)[0];
+  readyResponse = 429;
+  try {
+    const ready = await orderStatus(order, "Ready");
+    await settle(1); take();
+    await until(() => readyRow()?.state === "retry");
+    const preparing = await orderStatus(ready, "Preparing");
+    readyResponse = 200;
+    assert.equal((await call("POST", `${EMAIL_SETTINGS}/email-retry`, {})).status, 200);
+    await until(() => readyRow()?.state === "skipped");
+    assert.equal(readyRow().uncertain, 0);
+    assert.equal(sent.length, 0);
+    await orderStatus(preparing, "Ready");
+    assert.equal(await settle(1), 1);
+    assert.match(take()[0].subject, /^Ready to collect:/);
+    await until(() => readyRow()?.state === "sent");
+  } finally { readyResponse = 200; }
 });
 
 test("local bike orders identify the courier in confirmations and dispatch, and never ask the customer to collect", async () => {

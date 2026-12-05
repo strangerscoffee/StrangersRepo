@@ -118,17 +118,17 @@ test("offline operational writes remain quarantined across another employee's se
     await page.waitForFunction((id) => typeof S !== "undefined" && S.myUserId === id && S.staff.length > 0, alice.id);
     await context.setOffline(true);
     await page.evaluate(async (note) => { await S.db.doc("maintenance/owner-queue").update({ details: note }); }, note);
-    assert.equal(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)).length, queueKey), 1);
+    assert.equal(await page.evaluate((key) => Object.keys(localStorage).filter(k => k.startsWith(key+":")).length, queueKey), 1);
     await setIdentity(context, bob.cookie);
     const replayedAsBob = [];
     page.on("request", (request) => { if (request.url().endsWith("/api/db/update") && request.headers()["x-expected-user-id"] === bob.id && request.postData()?.includes(note)) replayedAsBob.push(request.postData()); });
     await context.setOffline(false);
     await page.waitForFunction((id) => typeof S !== "undefined" && S.myUserId === id, bob.id);
     assert.deepEqual(replayedAsBob, []);
-    assert.equal(await page.evaluate((key) => JSON.parse(localStorage.getItem(key)).length, queueKey), 1, "old owner's queue is preserved");
+    assert.equal(await page.evaluate((key) => Object.keys(localStorage).filter(k => k.startsWith(key+":")).length, queueKey), 1, "old owner's queue is preserved");
     assert.equal((await api("/api/db/get", { path: "maintenance/owner-queue" }, alice.cookie)).data.data.details, "Original operational detail");
     await setIdentity(context, alice.cookie); await page.reload();
-    await page.waitForFunction((key) => !localStorage.getItem(key), queueKey);
+    await page.waitForFunction((key) => !Object.keys(localStorage).some(k => k.startsWith(key+":")), queueKey);
     assert.equal((await api("/api/db/get", { path: "maintenance/owner-queue" }, alice.cookie)).data.data.details, note);
   } finally { await context.close(); }
 });
@@ -328,4 +328,29 @@ test("a held Orders workspace response cannot render after an Admin switches to 
     assert.equal(await page.locator("#sideNav").textContent(), "");
     assert.equal(await page.getByText(business).count(), 0);
   } finally { release.resolve(); await context.close(); }
+});
+
+test("two open Staff tabs recover both queued changes after both tabs close", { timeout:60000 }, async () => {
+  // Earlier cases log the original fixture cookie out on the server.
+  const login = await api("/api/auth/login", { username: alice.username, password: alice.password }, "");
+  const path = "maintenance/two-tab-queue";
+  await api("/api/db/set", { path, data: { title: "Two-tab task", details: "Original detail", status: "open", priority: "soon", area: "Counter" } });
+  const { context, page:a } = await pageAs(login.cookie);
+  const key="sfbb.queue."+alice.id+":", b=await context.newPage();
+  try {
+    await b.goto(srv.base+"/");
+    for (const page of [a,b]) await page.waitForFunction(id => typeof S !== "undefined" && S.myUserId === id, alice.id);
+    const hold=route=>route.fulfill({status:503,contentType:"application/json",body:"{}"});
+    await context.route("**/api/db/update",hold);
+    await a.evaluate(path=>S.db.doc(path).update({details:"First tab queued detail"}),path);
+    await b.evaluate(path=>S.db.doc(path).update({area:"Second tab queued area"}),path);
+    assert.equal(await a.evaluate(prefix=>Object.keys(localStorage).filter(k=>k.startsWith(prefix)).length,key),2);
+    await a.close();await b.close();
+    await context.unroute("**/api/db/update",hold);
+    const reopened=await context.newPage();await reopened.goto(srv.base+"/");
+    await reopened.waitForFunction(prefix=>!Object.keys(localStorage).some(k=>k.startsWith(prefix)),key);
+    const reads=await api("/api/db/get",{path},login.cookie);
+    assert.equal(reads.data.data.details,"First tab queued detail");
+    assert.equal(reads.data.data.area,"Second tab queued area");
+  }finally{await context.close()}
 });

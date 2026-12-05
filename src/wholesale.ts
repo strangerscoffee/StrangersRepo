@@ -18,11 +18,11 @@ import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http"
 import { handleAutoInvoiceAdmin, startAutoInvoice } from "./autoInvoice";
 import { manageWholesaleAccount, publicCustomer, wholesaleAccounts, wholesaleCustomer, paymentTermsFor, PAYMENT_TERMS, WHOLESALE_SESSION_SQL, wholesaleSessionHash, type Customer, type OrderingUser } from "./wholesaleAccounts";
 import { customerLocations, editedCustomerLocations, locationDefaults, validLocationId, type CustomerLocation } from "./wholesaleCustomers";
-import { notifyCustomerChange, standingChangeToCustomer, confirmToCustomer, prepareDispatchEmail, prepareReadyEmail, handleOrderEmailsAdmin, notifyNewOrder } from "./email/orders";
+import { notifyCustomerChange, standingChangeToCustomer, prepareCheckoutEmails, prepareDispatchEmail, prepareReadyEmail, handleOrderEmailsAdmin } from "./email/orders";
 import { DEFAULT_ORDER_EMAIL, orderEmailSettings } from "./email/orderSettings";
-import { dispatchEvent, deliverDispatchEmails } from "./email/outbox";
+import { checkoutEmailEvent, dispatchEvent, deliverDispatchEmails } from "./email/outbox";
 import { wakeIntegration } from "./integrationSignals";
-import { notifySlackChange, notifySlackNewOrder } from "./slackOrders";
+import { checkoutSlackEvent, notifySlackChange, deliverSlackPosts } from "./slackOrders";
 import { handleInsights } from "./insights";
 import { autoTabFor, clearTab, listTabs, setOnTab } from "./wholesaleTabs";
 import { importCustomers, inviteCustomer, inviteStates, matchAccountsEmails } from "./wholesaleImport";
@@ -291,7 +291,8 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
     };
   // Compare the records read during validation in the same statement that creates the order.
   // Bundled coffees without a saved override have version zero.
-  const result = await env.DB.prepare(`
+  const record = JSON.stringify(order);
+  const write = env.DB.prepare(`
     INSERT INTO wholesale_preview (kind, id, data, version, updated_at)
     SELECT 'order', ?, ?, 1, ?
     WHERE (? IS NULL OR EXISTS (
@@ -300,8 +301,18 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
     AND ${CATALOGUE_REVISIONS_MATCH_SQL}
     ${identity.sql}
     ON CONFLICT(kind, id) DO NOTHING`)
-    .bind(body.id, JSON.stringify(order), at, customer?.id ?? null, customer?.id ?? null,
-      customer?.version ?? null, customer?.updatedAt ?? null, catalogueRevisions(coffees, lines), ...identity.args).run();
+    .bind(body.id, record, at, customer?.id ?? null, customer?.id ?? null,
+      customer?.version ?? null, customer?.updatedAt ?? null, catalogueRevisions(coffees, lines), ...identity.args);
+  const saved = { ...order, id: body.id, version: 1, updatedAt: at };
+  const diary = new URL(links.diary || "/", req.url).href;
+  const email = customer ? await prepareCheckoutEmails(env, saved, {
+    diaryBase: diary, ordersUrl: customerOrdersUrl(env, links, req), showPrices: !customer.hidePrices,
+    emailCustomer: !takenFor || takenFor.emailCustomer,
+  }) : [];
+  const slack = customer ? checkoutSlackEvent(env, saved, diary, record) : null;
+  const intents = email.map(({key, outgoing}) => checkoutEmailEvent(env, body.id, record, key, outgoing, at));
+  if (slack) intents.push(slack);
+  const result = intents.length ? (await env.DB.batch([write, ...intents]))[0] : await write.run();
   if (!result.meta.changes) {
     const raced = await get<Order>(env, "order", body.id);
     if (!raced) throw new ApiError(409, "conflict", "The catalogue or account changed. Reload and review your order again.");
@@ -309,21 +320,16 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
     if (raced.deletedAt != null) throw new ApiError(410, "order_deleted", "This order was removed by Strangers. Close this review and review your basket before placing a new order.");
     return { order: raced, created: false };
   }
-  const saved = { ...order, id: body.id, version: 1, updatedAt: at };
   await audit(env, customer ? "wholesale_order" : "wholesale_preview_order", user.name, takenFor
     ? `${user.name} took order ${body.id} for ${customer!.business} (${takenFor.source.toLowerCase()}).`
     : `${user.name} placed ${customer ? "wholesale" : "staff preview"} order ${body.id}.`);
-  // A new customer order (never a staff preview or a retry, which returned above) is emailed to Strangers and posted
-  // to Slack, including one staff entered for the customer (the email says who entered it and how it came in).
-  if (customer) {
-    // Emails and Slack open links from elsewhere, so the staff orders page needs its full address (on the diary's own
-    // host links.diary is just "/").
-    const diary = new URL(links.diary || "/", req.url).href;
-    await notifyNewOrder(env, ctx, saved, diary);
-    await notifySlackNewOrder(env, ctx, saved, diary);
-    // The customer gets their own confirmation, linking back to My orders (for a taken order, only when asked).
-    if (!takenFor || takenFor.emailCustomer) await confirmToCustomer(env, ctx, saved, { showPrices: !customer.hidePrices, ordersUrl: customerOrdersUrl(env, links, req) });
-  }
+  const wake = async () => {
+    for (const {key} of email) {
+      await wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key }, () => deliverDispatchEmails(env, key)).catch(() => {});
+    }
+    if (slack) await wakeIntegration(env.SLACK_ORDERS_QUEUE, {key: saved.id}, () => deliverSlackPosts(env, saved.id)).catch(() => {});
+  };
+  if (email.length || slack) { if (ctx) ctx.waitUntil(wake()); else await wake(); }
   return { order: saved, created: true };
 }
 

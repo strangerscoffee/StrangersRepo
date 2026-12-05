@@ -18,7 +18,9 @@ function parameter(value: string, limit: number) {
   return cleaned.length > limit ? cleaned.slice(0, limit - 1) + "…" : cleaned;
 }
 
-const heldUntil = (at: number) => "Held until the courier's hours: sends " + bikeSendLabel(at) + ".";
+const heldUntil = (at: number) => "Held until the courier's hours; eligible to send " + bikeSendLabel(at) + ".";
+const noRecipient = "No opted-in courier was configured. No WhatsApp was sent; arrange collection directly.";
+const changedParcel = "Parcel details changed after a WhatsApp attempt. Check the courier conversation and confirm the correct details directly.";
 
 /** Called before the order write, in the same transaction as its version check and optional email.
  * Only Ready tells the courier anything (the owner's decision, 2 Dec 2026): he knows when he's collected the parcel,
@@ -28,7 +30,6 @@ export async function bikeCourierEvent(env: Env, id: string, version: number, pr
   if (order.delivery !== LOCAL_BIKE_DELIVERY || previous === order.status || order.preview !== false ||
       order.skipped || !parcel || order.status !== "Ready") return null;
   const recipient = await bikeOptedRecipient(env);
-  if (!recipient) return null;
   const place = order.locationSnapshot || order.customerSnapshot || {};
   // Reserve space for the postcode and street even when a site has a long name or address.
   const name = place.name && place.name !== order.business ? parameter(place.name, 45) : "";
@@ -42,14 +43,24 @@ export async function bikeCourierEvent(env: Env, id: string, version: number, pr
   // Outside the courier's hours the message waits until they next start (bikeCourierHours.ts).
   const sendAt = bikeSendTime(now);
   const detail = sendAt > now ? heldUntil(sendAt) : "";
-  return env.DB.prepare(`INSERT INTO bike_courier_notifications(order_id,kind,recipient,parameters,next_at,created_at,updated_at,detail)
-    SELECT ?,?,?,?,?,?,?,? WHERE EXISTS (SELECT 1 FROM bike_courier_connection
-      WHERE id=1 AND opted_in=1 AND courier_number=?) AND EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=?
+  return env.DB.prepare(`WITH chosen(number) AS (
+    SELECT coalesce((SELECT courier_number FROM bike_courier_connection WHERE id=1 AND opted_in=1 AND courier_number=?),'')
+  )
+    INSERT INTO bike_courier_notifications(order_id,kind,recipient,parameters,state,next_at,created_at,updated_at,detail)
+    SELECT ?,?,number,?,CASE WHEN number='' THEN 'cancelled' ELSE 'pending' END,?,?,?,
+      CASE WHEN number='' THEN ? ELSE ? END
+    FROM chosen WHERE EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=?
       AND json_extract(data,'$.deletedAt') IS NULL)
-    ON CONFLICT(order_id,kind) DO UPDATE SET recipient=excluded.recipient,parameters=excluded.parameters,
-      state='pending',detail=excluded.detail,next_at=excluded.next_at,updated_at=excluded.updated_at
-    WHERE bike_courier_notifications.state IN ('pending','cancelled')`)
-    .bind(id, "ready", recipient, JSON.stringify(params), sendAt, now, now, detail, recipient, id, version);
+    ON CONFLICT(order_id,kind) DO UPDATE SET
+      recipient=CASE WHEN state IN ('pending','cancelled') THEN excluded.recipient ELSE recipient END,
+      parameters=CASE WHEN state IN ('pending','cancelled') THEN excluded.parameters ELSE parameters END,
+      state=CASE WHEN state IN ('pending','cancelled') THEN excluded.state ELSE state END,
+      detail=CASE WHEN state IN ('pending','cancelled') THEN excluded.detail ELSE ? END,
+      next_at=CASE WHEN state IN ('pending','cancelled') THEN excluded.next_at ELSE next_at END,
+      updated_at=CASE WHEN state='sending' THEN updated_at ELSE excluded.updated_at END
+    WHERE bike_courier_notifications.state IN ('pending','cancelled')
+      OR bike_courier_notifications.parameters<>excluded.parameters`)
+    .bind(recipient || "", id, "ready", JSON.stringify(params), sendAt, now, now, noRecipient, detail, id, version, changedParcel);
 }
 
 interface Job {
@@ -105,8 +116,8 @@ async function send(job: Job, sender: NonNullable<Awaited<ReturnType<typeof bike
 /** A terminated worker may already have sent its claimed message. Such claims need review, never an automatic replay. */
 export async function drainBikeCourier(env: Env, orderId?: string, fetcher: typeof fetch = fetch) {
   const now = Date.now();
-  await env.DB.prepare(`UPDATE bike_courier_notifications SET state='unknown',claim=NULL,detail=?,updated_at=?
-    WHERE state='sending' AND updated_at<?`).bind(uncertain.detail, now, now - 300_000).run();
+  await env.DB.prepare(`UPDATE bike_courier_notifications SET state='unknown',claim=NULL,detail=CASE WHEN detail=? THEN detail ELSE ? END,updated_at=?
+    WHERE state='sending' AND updated_at<?`).bind(changedParcel, uncertain.detail, now, now - 300_000).run();
   // Dispatched messages are no longer sent; any still waiting from before are cancelled, never sent.
   await env.DB.prepare(`UPDATE bike_courier_notifications SET state='cancelled',detail=?,updated_at=?
     WHERE kind='dispatched' AND state='pending'`).bind("Dispatch messages are no longer sent to the courier.", now).run();
@@ -140,22 +151,35 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
     // An overdue pickup or a slow batch can cross closing time after it was queued.
     const beforeSend = Date.now(), sendAt = bikeSendTime(beforeSend);
     if (sendAt > beforeSend) {
-      await env.DB.prepare(`UPDATE bike_courier_notifications SET state='pending',claim=NULL,attempts=attempts-1,
-        detail=?,updated_at=?,next_at=? WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
-        .bind(heldUntil(sendAt),beforeSend,sendAt,order_id,kind,claim).run();
+      await env.DB.prepare(`UPDATE bike_courier_notifications SET state=CASE WHEN detail=? THEN 'failed' ELSE 'pending' END,
+        claim=NULL,attempts=attempts-1,detail=CASE WHEN detail=? THEN detail ELSE ? END,updated_at=?,next_at=?
+        WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
+        .bind(changedParcel,changedParcel,heldUntil(sendAt),beforeSend,sendAt,order_id,kind,claim).run();
       continue;
     }
     const result = await send(job,sender,fetcher);
     const finished = Date.now();
-    await env.DB.prepare(`UPDATE bike_courier_notifications SET state=?,claim=NULL,detail=?,updated_at=?,next_at=?,provider_id=?
+    await env.DB.prepare(`UPDATE bike_courier_notifications SET state=CASE WHEN detail=? AND ?='pending' THEN 'failed' ELSE ? END,claim=NULL,detail=CASE WHEN detail=? THEN detail ELSE ? END,updated_at=?,next_at=?,provider_id=?
       WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
-      .bind(result.state,result.detail,finished,result.delay ? bikeSendTime(finished + result.delay) : finished,result.id || null,order_id,kind,claim).run();
+      .bind(changedParcel,result.state,result.state,changedParcel,result.detail,finished,result.delay ? bikeSendTime(finished + result.delay) : finished,result.id || null,order_id,kind,claim).run();
   }
+}
+
+export type BikeCourierNotice = "accepted" | "waiting" | "review" | "not-sent";
+export async function bikeCourierOrderNotice(env: Env, order: {id: string; delivery: string; status: string}): Promise<BikeCourierNotice | undefined> {
+  if (order.delivery !== LOCAL_BIKE_DELIVERY || order.status !== "Ready") return;
+  // The Staff Orders projection carries only the outcome; no phone, message parameters or provider IDs.
+  const row = await env.DB.prepare(`SELECT state,detail=? AS changed FROM bike_courier_notifications
+    WHERE order_id=? AND kind='ready'`).bind(changedParcel, order.id).first<{state: DeliveryState; changed: number}>();
+  if (row?.changed || row?.state === "unknown") return "review";
+  if (row?.state === "accepted") return "accepted";
+  if (row?.state === "pending" || row?.state === "sending") return "waiting";
+  return "not-sent";
 }
 
 export async function listBikeCourierNotifications(env: Env) {
   const { results } = await env.DB.prepare(`SELECT order_id AS orderId,kind,state AS status,attempts,
     created_at AS createdAt,updated_at AS updatedAt,detail FROM bike_courier_notifications
-    ORDER BY created_at DESC,kind LIMIT 30`).all();
+    ORDER BY updated_at DESC,kind LIMIT 30`).all();
   return json({notifications:results});
 }

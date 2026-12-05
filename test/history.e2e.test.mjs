@@ -12,7 +12,9 @@ try { ({ chromium } = require("playwright")); } catch { ({ chromium } = await im
 
 let srv, browser, ADMIN;
 const iso = (d) => d.toISOString().slice(0, 10);
-const daysAgo = (n) => iso(new Date(Date.now() - n * 864e5));
+const fixtureNow = Date.now();
+const daysAgo = (n) => iso(new Date(fixtureNow - n * 864e5));
+const readingAgo = (n, v = 3) => ({ v, by: "web:Will Owner", at: fixtureNow - n * 864e5 });
 async function set(path, data) {
   const r = await fetch(srv.base + "/api/db/set", { method: "POST", headers: { "content-type": "application/json", cookie: ADMIN }, body: JSON.stringify({ path, data }) });
   assert.ok(r.ok, await r.text());
@@ -24,8 +26,8 @@ before(async () => {
   ADMIN = r.headers.getSetCookie().find((c) => /^sfbb_session=[\w-]/.test(c)).split(";")[0];
   await set("settings/main", { units: [{ id: "u1", name: "Fridge 1", kind: "fridge" }], opening: [{ id: "o1", t: "Hands washed" }], closing: [], weekly: [], closedDays: [], info: {}, startDate: "2020-01-01", startSet: true });
   // A reading every few days for most of a year.
-  for (let n = 1; n <= 300; n += 2) await set(`days/${daysAgo(n)}`, { date: daysAgo(n), temps: { u1: { am: { v: 3, by: "web:Will Owner", at: Date.now() - n * 864e5 } } } });
-  await set(`days/${daysAgo(298)}`, { date: daysAgo(298), temps: { u1: { am: { v: 7.5, by: "web:Will Owner", at: Date.now() - 298 * 864e5 } } } });
+  for (let n = 1; n <= 300; n += 2) await set(`days/${daysAgo(n)}`, { date: daysAgo(n), temps: { u1: { am: readingAgo(n) } } });
+  await set(`days/${daysAgo(298)}`, { date: daysAgo(298), temps: { u1: { am: readingAgo(298, 7.5) } } });
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
 
@@ -55,10 +57,10 @@ test("the diary opens with recent history, loads the rest when needed, and gets 
   assert.deepEqual(qs.filter((q) => /^sites\//.test(q.path || "")).map((q) => q.path), [], "no other site's lists");
   assert.equal(qs.filter((q) => q.path === "days").length, 1, "this site's days once");
 
-  // A change from another device arrives as just that change.
+  // An audited historical correction from another device arrives as just that change.
   await page.waitForTimeout(6000);
   const before = polls.length;
-  await set(`days/${daysAgo(1)}`, { date: daysAgo(1), temps: { u1: { am: { v: 4.5, by: "web:Will Owner", at: Date.now() } } } });
+  await set(`days/${daysAgo(1)}`, { date: daysAgo(1), temps: { u1: { am: { v: 4.5, by: "web:Will Owner", at: Date.now(), amended: true, note: "Corrected probe reading", was: readingAgo(1) } } } });
   let got;
   for (let i = 0; i < 40 && !got; i++) {
     await page.waitForTimeout(250);
@@ -75,7 +77,9 @@ test("the diary opens with recent history, loads the rest when needed, and gets 
   for (let i = 0; i < 20 && !polls.map(daysQuery).some((q) => q && q.limit > 300); i++) await page.waitForTimeout(250);
   assert.ok(polls.map(daysQuery).some((q) => q && q.limit > 300), "the longer history was asked for: " + JSON.stringify(polls.map(daysQuery).filter(Boolean).map((q) => q.limit)));
   // Yesterday's change shows too (merged into the longer list).
-  await page.locator("#tlList .pill", { hasText: "Fridge 1: 4.5°" }).first().waitFor();
+  const corrected = page.locator("#tlList .pill", { hasText: "Fridge 1: 4.5°" }).first();
+  await corrected.waitFor();
+  assert.match(await corrected.innerText(), /✎/, "the merged reading retains its amendment marker");
   assert.deepEqual(errors, []);
   await ctx.close();
 });

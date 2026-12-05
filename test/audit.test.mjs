@@ -75,10 +75,27 @@ test("diary: staff can't empty or rewrite signed records", async () => {
   assert.equal((await db("get", { path: review }, MGR)).body.data.answers.a, "yes");
 
   const dayPath = "sites/cafe/days/2026-10-02";
-  assert.equal((await db("set", { path: dayPath, data: { temps: { u1: { am: { v: 4 } } }, signed: { by: "web:George Farrow", name: "George Farrow", at: 1 } } }, MGR)).status, 200);
+  const original = { v: 4, by: "web:George Farrow", at: Date.parse("2026-10-02T08:00:00Z") };
+  const signature = { by: "web:George Farrow", name: "George Farrow", at: Date.parse("2026-10-02T19:00:00Z") };
+  assert.equal((await db("set", { path: dayPath, data: { temps: { u1: { am: original } }, signed: signature } }, MGR)).status, 200);
   assert.equal((await db("update", { path: dayPath, patch: { temps: null } }, ALEX)).status, 403, "clearing a section");
+  assert.equal((await db("update", { path: dayPath, patch: { signed: null } }, ALEX)).status, 403, "clearing a signature");
   assert.equal((await db("update", { path: dayPath, patch: { signed: { by: "web:Alex Brown" } } }, ALEX)).status, 403, "half a signature");
-  assert.equal((await db("update", { path: dayPath, patch: { temps: { u1: { am: null } } } }, ALEX)).status, 200, "clearing one reading is still fine");
+  const bare = await db("update", { path: dayPath, patch: { temps: { u1: { am: null } } } }, ALEX);
+  assert.equal(bare.status, 409, "a cached client cannot erase an old reading");
+  assert.equal(bare.body.code, "temperature_amendment_required");
+  const amendment = { v: null, was: original, note: "Duplicate reading", amended: true, by: "web:Alex Brown", at: Date.now() };
+  assert.equal((await db("update", { path: dayPath, patch: { temps: { u1: { am: amendment } } } }, ALEX)).status, 200, "an audited correction is allowed");
+  const historical = (await db("get", { path: dayPath }, MGR)).body.data;
+  assert.deepEqual(historical.temps.u1.am, amendment);
+  assert.deepEqual(historical.signed, signature);
+  assert.ok(historical.checksAt > signature.at, "the original signature requires review");
+
+  const today = new Intl.DateTimeFormat("en-CA", { timeZone:"Europe/London", year:"numeric", month:"2-digit", day:"2-digit" }).format(new Date());
+  const draft = "sites/cafe/days/" + today;
+  assert.equal((await db("set", { path: draft, data: { date: today, temps: { u1: { am: { v: 4 } } } } }, ALEX)).status, 200);
+  assert.equal((await db("update", { path: draft, patch: { temps: { u1: { am: null } } } }, ALEX)).status, 200, "clearing today's unsigned reading is still allowed");
+  assert.equal((await db("get", { path: draft }, ALEX)).body.data.temps.u1.am, null);
 });
 
 test("training: staff record their own training dates in their own name only", async () => {

@@ -140,20 +140,28 @@ ${kv(deliveryLabel, where)}${order.reference ? kv("Your reference", order.refere
   return { subject, html, text };
 }
 
-/** Confirms the order with the business's current order email in the background. */
-export async function confirmToCustomer(env: Env, ctx: ExecutionContext | undefined, order: MailOrder, opts: { showPrices: boolean; ordersUrl: string }) {
-  if (!emailReady(env)) return;
-  const run = (async () => {
-    try {
-      const [settings, email] = await Promise.all([orderEmailSettings(env), orderEmailAddress(env, order.customerId)]);
-      if (!settings.confirmCustomers || !email) return;
-      const mail = buildCustomerConfirmation(order, opts), name = order.business || "a wholesale customer";
-      await send(env, { to: { id: "customer", name, email, email_prefs: "{}", active: 1 }, kind: "order", mail, about: `order confirmation ${order.id} to ${name}`, from: FROM(env), replyTo: settings.to[0] || DEFAULT_ORDER_EMAIL });
-    } catch (error) {
-      await audit(env, "wholesale_email_failed", null, `Couldn't email the confirmation of wholesale order ${order.id}: ${String((error as Error)?.message || error).slice(0, 160)}`).catch(() => {});
-    }
-  })();
-  if (ctx) ctx.waitUntil(run); else await run;
+/** Build new-order email intents for the same transaction that commits checkout. */
+export async function prepareCheckoutEmails(env: Env, order: MailOrder, opts: {
+  showPrices: boolean; ordersUrl: string; diaryBase: string; emailCustomer: boolean;
+}) {
+  const messages: {key: string; outgoing: import("./outbox").OrderOutboxMail}[] = [];
+  if (!emailReady(env)) return messages;
+  const [settings, email] = await Promise.all([orderEmailSettings(env), orderEmailAddress(env, order.customerId)]);
+  if (settings.enabled) {
+    const mail = buildOrderEmail(order, ordersPageUrl(opts.diaryBase, order.id));
+    for (const [i, to] of settings.to.entries()) messages.push({ key: `created:${order.id}:${i}`, outgoing: {
+      to: { id:"orders",name:to,email:to,email_prefs:"{}",active:1 }, kind:"order", mail,
+      about:`new wholesale order ${order.id} (${order.business || "customer"})`, from:FROM(env), replyTo:email || undefined,
+    }});
+  }
+  if (opts.emailCustomer && settings.confirmCustomers && email) {
+    const mail = buildCustomerConfirmation(order, opts), name = order.business || "a wholesale customer";
+    messages.push({ key: `confirmation:${order.id}`, outgoing:{
+      to:{ id:"customer",name,email,email_prefs:"{}",active:1 }, kind:"order",mail, about:`order confirmation ${order.id} to ${name}`,
+      from:FROM(env),replyTo:settings.to[0] || DEFAULT_ORDER_EMAIL,confirmationIncludesPrices:opts.showPrices,
+    }});
+  }
+  return messages;
 }
 
 /** The customer's second email, when Strangers marks the order dispatched: shipped to their address (with the

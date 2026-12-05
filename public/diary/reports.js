@@ -111,7 +111,7 @@ function inspectSections(R){
     dayRows.push([pdfDate(date),part(st.oN,st.oT,d.opening&&d.opening.by),
       {t:temps.length?temps.map(x=>`${x.u.name} ${x.v}°C`).join(", "):"None",cls:temps.some(x=>x.c==="bad")?"bad":temps.length<units.length?"warn":"ok"},
       part(st.cN,st.cT,d.closing&&d.closing.by),
-      d.signed?{t:d.signed.name||fullName(d.signed.by),cls:"ok"}:{t:"Not signed",cls:"bad"},
+      d.signed?{t:st.needsReview?"Review: "+(d.signed.name||fullName(d.signed.by)):(d.signed.name||fullName(d.signed.by)),cls:st.needsReview?"warn":"ok"}:{t:"Not signed",cls:"bad"},
       d.problems&&d.problems.text?d.problems.text:""]);
     if(units.length)tempRows.push([pdfDate(date),...units.map(u=>{const v=tval(d,u),rr=tlReading(d,u),ch=rr&&(rr.was||rr.amended||rr.late)?" *":"";
       return v==null?{t:"–"+(rr&&rr.was?" *":""),cls:"muted"}:{t:v+"°C"+ch,cls:tempState(u.kind,v)==="bad"?"bad":tempState(u.kind,v)==="warn"?"warn":""}})]);

@@ -76,13 +76,23 @@ const list = (x: unknown): Check[] => (Array.isArray(x) ? x.filter((c) => c && t
 const checksOn = (xs: Check[], date: string) => xs.filter((c) => !c.from || c.from <= date);
 const closure = (d: Doc | undefined) => !!(d && d.closed && d.closed.reason);
 
+/** A completed signature stays on record, but edits to its checks need a new review. */
+export function daySignatureNeedsReview(d: Doc | null | undefined): boolean {
+  if (!d?.signed) return false;
+  const time = (v: unknown): number => typeof v === "number" && Number.isFinite(v) ? v : 0;
+  const signedAt = time(d.signed.at);
+  return [d.checksAt, d.opening?.at, d.closing?.at, ...Object.values(d.temps || {}).map((v: any) => v?.am?.at)]
+    .some((at) => time(at) > signedAt);
+}
+
 function dayStatus(s: Doc, d: Doc | undefined, date: string) {
   d = d || {};
   const opening = checksOn(list(s.opening), date), closing = checksOn(list(s.closing), date);
   const oi = d.opening?.items || {}, ci = d.closing?.items || {}, units: Doc[] = Array.isArray(s.units) ? s.units : [];
   const tN = units.filter((u) => d!.temps?.[u.id]?.am?.v != null).length;
   const openLeft = opening.filter((c) => !oi[c.id]), closeLeft = closing.filter((c) => !ci[c.id]);
-  return { openLeft, closeLeft, oT: opening.length, cT: closing.length, tN, tTot: units.length, signed: !!d.signed,
+  const needsReview = daySignatureNeedsReview(d);
+  return { openLeft, closeLeft, oT: opening.length, cT: closing.length, tN, tTot: units.length, needsReview, signed: !!d.signed && !needsReview,
     any: opening.length - openLeft.length + closing.length - closeLeft.length + tN > 0 || !!d.signed };
 }
 const closedDay = (s: Doc, date: string) => Array.isArray(s.closedDays) && s.closedDays.includes(weekdayOf(date));
@@ -119,7 +129,7 @@ export function buildReminder(site: { id: string; name: string }, data: SiteData
   if (t.tTot) bullet(t.tN >= t.tTot, t.tN >= t.tTot ? "Fridge and freezer temperatures recorded" : `Fridge and freezer temperatures: ${t.tN} of ${t.tTot} recorded`);
   if (slot === "evening") {
     if (t.cT) bullet(!t.closeLeft.length, t.closeLeft.length ? `Closing checks: ${t.cT - t.closeLeft.length} of ${t.cT} done. Still to do: ${names(t.closeLeft)}` : "Closing checks done");
-    bullet(t.signed, t.signed ? "Day signed off" : "Day not signed off yet");
+    bullet(t.signed, t.signed ? "Day signed off" : t.needsReview ? "Checks changed after sign-off; review needed" : "Day not signed off yet");
   }
 
   // The last trading day before today, if it wasn't signed off (as on Today in the diary).
@@ -129,13 +139,13 @@ export function buildReminder(site: { id: string; name: string }, data: SiteData
     if (closure(doc)) continue;
     if (!closedDay(s, d) || dayStatus(s, doc, d).any) { prev = d; break; }
   }
-  if (prev && start && prev >= start && !data.days[prev]?.signed) {
+  if (prev && start && prev >= start && (!data.days[prev]?.signed || daySignatureNeedsReview(data.days[prev]))) {
     const p = dayStatus(s, data.days[prev], prev), gaps: string[] = [];
     if (p.openLeft.length) gaps.push(`opening checks (${p.openLeft.length} left)`);
     if (p.tN < p.tTot) gaps.push("temperatures");
     if (p.closeLeft.length) gaps.push(`closing checks (${p.closeLeft.length} left)`);
     lines.push(`*${prev === addDays(today, -1) ? "Yesterday" : "Last open day"}, ${short(prev)}*`);
-    bullet(false, `Not signed off. ${gaps.length ? `Still to do: ${gaps.join(", ")}, then sign off` : "Everything was ticked; it just needs signing off"}`);
+    bullet(false, p.needsReview ? "Checks changed after sign-off; review needed" : `Not signed off. ${gaps.length ? `Still to do: ${gaps.join(", ")}, then sign off` : "Everything was ticked; it just needs signing off"}`);
   }
 
   // End of week: last week if it wasn't signed off; this week on its last open day.

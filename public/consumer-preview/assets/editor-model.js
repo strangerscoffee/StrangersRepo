@@ -1,6 +1,6 @@
 import {SECTION_STYLES, orderedSections, crossesLockedSection} from './editor-layout.js';
 import { assetFiles, staticPages } from './editor-inventory.js';
-import { productPath, productRoutes } from './product-paths.js';
+import { isReservedProductId, productPath, productRoutes } from './product-paths.js';
 import { brewGuidance, productContent } from './product-content.js';
 import { products } from './products.js';
 import { authModes } from './account.js';
@@ -355,6 +355,8 @@ export function pageForPath(path) {
   const slug = /^\/pages\/([a-z0-9-]+)\/$/.exec(pathname)?.[1];
   const known = pageByPath.get(pathname);
   if (known) return known;
+  const reservedId = /^\/coffee\/p\/id--([a-z0-9-]{1,100})\/$/.exec(pathname)?.[1];
+  if (reservedId && isReservedProductId(reservedId)) return 'product:'+reservedId;
   const productId = /^\/coffee\/p\/([a-z0-9-]{1,100})\/$/.exec(pathname)?.[1];
   if (productId && productIdPattern.test(productId)) return 'product:'+productId;
   return slug && customPageForKey('custom:'+slug) ? 'custom:'+slug : null;
