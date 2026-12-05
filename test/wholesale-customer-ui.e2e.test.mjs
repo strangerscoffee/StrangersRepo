@@ -164,3 +164,46 @@ test('customer order history shows partial delivery and a separate tracking link
     assert.equal(await complete.locator('details').evaluate(node => node.open), true);
   } finally { await context.close(); }
 });
+
+for (const width of [360, 1440]) test(`Trade collection history uses collection stages at ${width}px`, async () => {
+  const context = await browser.newContext({ viewport: {width, height: 850} });
+  try {
+    const [name,value] = cookie.split('=');
+    await context.addCookies([{name,value,url:srv.base}]);
+    const page = await context.newPage();
+    const trackingUrl = 'https://www.royalmail.com/track-your-item#/tracking-results/AB123456789GB';
+    const orders = [
+      ['C01', 'Ready', 'Roastery collection'],
+      ['C02', 'Dispatched', 'Roastery collection'],
+      ['C03', 'Dispatched', 'Delivery'],
+      ['C04', 'Cancelled', 'Roastery collection'],
+      ['C05', 'Dispatched', 'Local bike delivery'],
+    ].map(([id, status, delivery], i) => ({
+      id:'WS-' + '0'.repeat(29) + id, status, delivery, createdAt:i+1, preview:false,
+      packs:1, pence:2000, grams:1000, lines:[], version:2, trackingUrl,
+    }));
+    await page.route('**/api/wholesale/orders', route => route.fulfill({json:{count:orders.length, nextCursor:null, orders}}));
+    await page.goto(srv.base+'/wholesale/');
+    await openWholesaleOrders(page);
+    await page.locator('#order-history[aria-busy="false"]').waitFor();
+    const card = id => page.locator(`[data-history-order$="${id}"]`);
+    const state = id => card(id).locator('.order-state').innerText();
+    const stage = id => card(id).locator('.history-progress [aria-current=step] > span:not(.progress-marker)').textContent();
+    assert.equal(await state('C01'), 'Ready to collect');
+    assert.match(await stage('C01'), /^Ready to collect,/);
+    assert.match(await card('C01').locator('.history-status p').innerText(), /Roastery, 10 Dove Street, Norwich/);
+    assert.equal(await state('C02'), 'Collected');
+    assert.match(await stage('C02'), /^Collected,/);
+    assert.doesNotMatch(await card('C02').innerText(), /Dispatched/);
+    assert.equal(await card('C02').getByRole('link', {name:/Track delivery/}).count(), 0);
+    assert.equal(await state('C03'), 'Dispatched');
+    assert.match(await stage('C03'), /^Dispatched,/);
+    assert.equal(await card('C03').getByRole('link', {name:/Track delivery/}).getAttribute('href'), trackingUrl);
+    assert.equal(await state('C04'), 'Cancelled');
+    assert.equal(await card('C04').locator('.history-progress').count(), 0);
+    assert.equal(await state('C05'), 'Dispatched');
+    assert.match(await card('C05').locator('.history-status p').innerText(), /Handed to the local bike courier/);
+    assert.equal(await card('C05').getByRole('link', {name:/Track delivery/}).count(), 0);
+    assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+  } finally { await context.close(); }
+});

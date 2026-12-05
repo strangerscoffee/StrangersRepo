@@ -1169,25 +1169,29 @@ function historySchedule(order) {
 }
 function historyStatus(order) {
   const states = ["New", "Preparing", "Ready", "Dispatched"];
+  const collection = order.delivery === "Roastery collection";
   const progress = order.deliveryProgress;
   const hasProgress = order.status === "Dispatched" && session?.customer && !order.preview && isPostalDelivery(order.delivery) &&
     Number.isSafeInteger(progress?.total) && Number.isSafeInteger(progress.delivered) && progress.delivered > 0 && progress.delivered <= progress.total;
   const delivered = hasProgress && progress.delivered === progress.total;
   if (delivered) states.push("Delivered");
   const current = states.indexOf(delivered ? "Delivered" : order.status);
+  // Staff use Dispatched to record a completed handover, including roastery pickup.
+  const statusLabel = step => collection && step === "Ready" ? "Ready to collect" :
+    collection && step === "Dispatched" ? "Collected" : step;
   const descriptions = {
     New: "Received by Strangers.", Preparing: "Your coffee is being prepared.",
-    Ready: order.delivery === "Roastery collection" ? "Ready for roastery collection." : order.delivery === LOCAL_BIKE_DELIVERY ? "Packed and ready for the bike courier." : "Ready for dispatch.",
-    Dispatched: hasProgress ? `${progress.delivered} of ${progress.total} boxes delivered` : order.delivery === LOCAL_BIKE_DELIVERY ? "Handed to the local bike courier." : "Marked dispatched by Strangers.",
+    Ready: collection ? "Collect your order from the Roastery, 10 Dove Street, Norwich." : order.delivery === LOCAL_BIKE_DELIVERY ? "Packed and ready for the bike courier." : "Ready for dispatch.",
+    Dispatched: collection ? "Your order was collected from the Roastery." : hasProgress ? `${progress.delivered} of ${progress.total} boxes delivered` : order.delivery === LOCAL_BIKE_DELIVERY ? "Handed to the local bike courier." : "Marked dispatched by Strangers.",
     Cancelled: "This order was cancelled.",
   };
   const returned = order.status === "Dispatched" && order.deliveryIssue === "returned" && session?.customer && !order.preview && isPostalDelivery(order.delivery);
   const status = returned ? "Returned to sender" : delivered ? "Delivered" : Object.hasOwn(descriptions, order.status) ? order.status : "Status unavailable";
   const description = returned ? "Royal Mail has returned your parcel. Contact Strangers for help with your order." : delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || "Contact Strangers for an update.";
-  const badge = `<span class="order-state status-${status.toLowerCase().replaceAll(" ", "-")}">${escape(status)}</span>`;
+  const badge = `<span class="order-state status-${status.toLowerCase().replaceAll(" ", "-")}">${escape(statusLabel(status))}</span>`;
   if (status === "Cancelled" && order.skipped) return `<span class="order-state status-cancelled">Skipped</span><p class="history-cancelled">${order.skipped.customer ? "You skipped this delivery." : "Strangers skipped this delivery."} Your standing order carries on with the next one.</p>`;
   if (status === "Cancelled") return `${badge}<p class="history-cancelled">This order was cancelled. No further preparation updates are expected.</p>`;
-  return `<div class="history-status">${badge}<p>${description}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => `<li ${i < current ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${i < current ? "✓" : i + 1}</span><span>${step === "New" ? "Received" : step}<span class="sr-only">${i < current ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`).join("")}</ol>` : ""}`;
+  return `<div class="history-status">${badge}<p>${description}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => `<li ${i < current ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${i < current ? "✓" : i + 1}</span><span>${escape(step === "New" ? "Received" : statusLabel(step))}<span class="sr-only">${i < current ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`).join("")}</ol>` : ""}`;
 }
 function historyTrackingUrl(order, link = order.trackingUrl) {
   if (!session?.customer || order.preview || order.status !== "Dispatched" || !isPostalDelivery(order.delivery)) return "";
