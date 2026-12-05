@@ -20,7 +20,21 @@ function parameter(value: string, limit: number) {
 
 const heldUntil = (at: number) => "Held until the courier's hours; eligible to send " + bikeSendLabel(at) + ".";
 const noRecipient = "No opted-in courier was configured. No WhatsApp was sent; arrange collection directly.";
+const pausedBeforeSend = "Pickup postponed for a closure before sending.";
+const pausedPickup = "The pickup was postponed after a WhatsApp attempt. Check the courier conversation and arrange the new pickup directly.";
 const changedParcel = "Parcel details changed after a WhatsApp attempt. Check the courier conversation and confirm the correct details directly.";
+
+/** In the order write's transaction, withdraw unsent work and retain the evidence of earlier attempts. */
+export function pauseBikePickup(env: Env, id: string, version: number, until: string, at: number) {
+  return env.DB.prepare(`UPDATE bike_courier_notifications SET
+    state=CASE WHEN state='pending' THEN CASE WHEN attempts>0 THEN 'failed' ELSE 'cancelled' END ELSE state END,
+    detail=CASE WHEN attempts>0 OR state IN ('sending','accepted','unknown','failed') THEN ? ELSE ? END,
+    updated_at=CASE WHEN state='sending' THEN updated_at ELSE ? END
+    WHERE order_id=? AND kind='ready' AND changes()=1
+      AND EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=?
+        AND updated_at=? AND json_extract(data,'$.bikeCourierPausedUntil')=?)`)
+    .bind(pausedPickup, pausedBeforeSend, at, id, id, version, at, until);
+}
 
 /** Called before the order write, in the same transaction as its version check and optional email.
  * Only Ready tells the courier anything (the owner's decision, 2 Dec 2026): he knows when he's collected the parcel,
@@ -55,12 +69,12 @@ export async function bikeCourierEvent(env: Env, id: string, version: number, pr
       recipient=CASE WHEN state IN ('pending','cancelled') THEN excluded.recipient ELSE recipient END,
       parameters=CASE WHEN state IN ('pending','cancelled') THEN excluded.parameters ELSE parameters END,
       state=CASE WHEN state IN ('pending','cancelled') THEN excluded.state ELSE state END,
-      detail=CASE WHEN state IN ('pending','cancelled') THEN excluded.detail ELSE ? END,
+      detail=CASE WHEN detail=? THEN detail WHEN state IN ('pending','cancelled') THEN excluded.detail ELSE ? END,
       next_at=CASE WHEN state IN ('pending','cancelled') THEN excluded.next_at ELSE next_at END,
       updated_at=CASE WHEN state='sending' THEN updated_at ELSE excluded.updated_at END
     WHERE bike_courier_notifications.state IN ('pending','cancelled')
       OR bike_courier_notifications.parameters<>excluded.parameters`)
-    .bind(recipient || "", id, "ready", JSON.stringify(params), sendAt, now, now, noRecipient, detail, id, version, changedParcel);
+    .bind(recipient || "", id, "ready", JSON.stringify(params), sendAt, now, now, noRecipient, detail, id, version, pausedPickup, changedParcel);
 }
 
 interface Job {
@@ -69,7 +83,8 @@ interface Job {
 const currentOrder = `EXISTS (SELECT 1 FROM wholesale_preview o WHERE o.kind='order'
   AND o.id=bike_courier_notifications.order_id AND json_extract(o.data,'$.preview')=0
   AND json_extract(o.data,'$.delivery')='Local bike delivery' AND json_extract(o.data,'$.skipped') IS NULL
-  AND json_extract(o.data,'$.deletedAt') IS NULL AND json_extract(o.data,'$.status') =
+  AND json_extract(o.data,'$.deletedAt') IS NULL AND json_extract(o.data,'$.bikeCourierPausedUntil') IS NULL
+  AND json_extract(o.data,'$.status') =
     CASE bike_courier_notifications.kind WHEN 'ready' THEN 'Ready' ELSE 'Dispatched' END)`;
 const noEarlierSend = `(kind='ready' OR NOT EXISTS (SELECT 1 FROM bike_courier_notifications earlier
   WHERE earlier.order_id=bike_courier_notifications.order_id AND earlier.kind='ready' AND earlier.state='sending'))`;
@@ -116,8 +131,8 @@ async function send(job: Job, sender: NonNullable<Awaited<ReturnType<typeof bike
 /** A terminated worker may already have sent its claimed message. Such claims need review, never an automatic replay. */
 export async function drainBikeCourier(env: Env, orderId?: string, fetcher: typeof fetch = fetch) {
   const now = Date.now();
-  await env.DB.prepare(`UPDATE bike_courier_notifications SET state='unknown',claim=NULL,detail=CASE WHEN detail=? THEN detail ELSE ? END,updated_at=?
-    WHERE state='sending' AND updated_at<?`).bind(changedParcel, uncertain.detail, now, now - 300_000).run();
+  await env.DB.prepare(`UPDATE bike_courier_notifications SET state='unknown',claim=NULL,detail=CASE WHEN detail IN (?,?) THEN detail ELSE ? END,updated_at=?
+    WHERE state='sending' AND updated_at<?`).bind(changedParcel, pausedPickup, uncertain.detail, now, now - 300_000).run();
   // Dispatched messages are no longer sent; any still waiting from before are cancelled, never sent.
   await env.DB.prepare(`UPDATE bike_courier_notifications SET state='cancelled',detail=?,updated_at=?
     WHERE kind='dispatched' AND state='pending'`).bind("Dispatch messages are no longer sent to the courier.", now).run();
@@ -148,20 +163,32 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
       RETURNING order_id,kind,recipient,parameters,attempts`)
       .bind(claim,at,order_id,kind,at,sender.courierNumber).first<Job>();
     if (!job) continue;
+    // If the hold beat the provider call, release this claim. An earlier attempt still needs review.
+    const stillCurrent = await env.DB.prepare(`SELECT 1 FROM bike_courier_notifications
+      WHERE order_id=? AND kind=? AND claim=? AND state='sending' AND detail IS NOT ? AND ${currentOrder}`)
+      .bind(order_id,kind,claim,pausedPickup).first();
+    if (!stillCurrent) {
+      await env.DB.prepare(`UPDATE bike_courier_notifications SET
+        state=CASE WHEN detail=? AND attempts>1 THEN 'failed' ELSE 'cancelled' END,claim=NULL,attempts=attempts-1,
+        detail=CASE WHEN detail=? THEN CASE WHEN attempts>1 THEN detail ELSE ? END ELSE ? END,updated_at=?
+        WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
+        .bind(pausedPickup,pausedPickup,pausedBeforeSend,"Order changed before sending.",Date.now(),order_id,kind,claim).run();
+      continue;
+    }
     // An overdue pickup or a slow batch can cross closing time after it was queued.
     const beforeSend = Date.now(), sendAt = bikeSendTime(beforeSend);
     if (sendAt > beforeSend) {
-      await env.DB.prepare(`UPDATE bike_courier_notifications SET state=CASE WHEN detail=? THEN 'failed' ELSE 'pending' END,
-        claim=NULL,attempts=attempts-1,detail=CASE WHEN detail=? THEN detail ELSE ? END,updated_at=?,next_at=?
+      await env.DB.prepare(`UPDATE bike_courier_notifications SET state=CASE WHEN detail IN (?,?) THEN 'failed' ELSE 'pending' END,
+        claim=NULL,attempts=attempts-1,detail=CASE WHEN detail IN (?,?) THEN detail ELSE ? END,updated_at=?,next_at=?
         WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
-        .bind(changedParcel,changedParcel,heldUntil(sendAt),beforeSend,sendAt,order_id,kind,claim).run();
+        .bind(changedParcel,pausedPickup,changedParcel,pausedPickup,heldUntil(sendAt),beforeSend,sendAt,order_id,kind,claim).run();
       continue;
     }
     const result = await send(job,sender,fetcher);
     const finished = Date.now();
-    await env.DB.prepare(`UPDATE bike_courier_notifications SET state=CASE WHEN detail=? AND ?='pending' THEN 'failed' ELSE ? END,claim=NULL,detail=CASE WHEN detail=? THEN detail ELSE ? END,updated_at=?,next_at=?,provider_id=?
+    await env.DB.prepare(`UPDATE bike_courier_notifications SET state=CASE WHEN detail IN (?,?) AND ?='pending' THEN 'failed' ELSE ? END,claim=NULL,detail=CASE WHEN detail IN (?,?) THEN detail ELSE ? END,updated_at=?,next_at=?,provider_id=?
       WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
-      .bind(changedParcel,result.state,result.state,changedParcel,result.detail,finished,result.delay ? bikeSendTime(finished + result.delay) : finished,result.id || null,order_id,kind,claim).run();
+      .bind(changedParcel,pausedPickup,result.state,result.state,changedParcel,pausedPickup,result.detail,finished,result.delay ? bikeSendTime(finished + result.delay) : finished,result.id || null,order_id,kind,claim).run();
   }
 }
 
@@ -169,8 +196,8 @@ export type BikeCourierNotice = "accepted" | "waiting" | "review" | "not-sent" |
 export async function bikeCourierOrderNotice(env: Env, order: {id: string; delivery: string; status: string}): Promise<BikeCourierNotice | undefined> {
   if (order.delivery !== LOCAL_BIKE_DELIVERY || order.status === "Dispatched") return;
   // The Staff Orders projection carries only the outcome; no phone, message parameters or provider IDs.
-  const row = await env.DB.prepare(`SELECT state,detail=? AS changed FROM bike_courier_notifications
-    WHERE order_id=? AND kind='ready'`).bind(changedParcel, order.id).first<{state: DeliveryState; changed: number}>();
+  const row = await env.DB.prepare(`SELECT state,detail IN (?,?) AS changed FROM bike_courier_notifications
+    WHERE order_id=? AND kind='ready'`).bind(changedParcel, pausedPickup, order.id).first<{state: DeliveryState; changed: number}>();
   // A previous message can still prompt a pickup even after staff cancel or
   // reopen the order. Warn without automatically sending an update or retry.
   if (order.status !== "Ready") {

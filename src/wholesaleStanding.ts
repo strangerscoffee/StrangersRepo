@@ -5,7 +5,7 @@ import { agreedCatalogue } from "./wholesaleAgreements";
 // amend the bags on any New, Preparing or Ready customer order that has no invoice yet. Everything is stored in the order's
 // own JSON (no migration); customers see the dispatch day, the schedule and that Strangers updated the order.
 import { addDays, addMonths, ukDay } from "./insightsMath";
-import { customerDeliveryMethod, isWholesaleDelivery, shippingFor } from "../public/wholesale/shipping.js";
+import { LOCAL_BIKE_DELIVERY, customerDeliveryMethod, isWholesaleDelivery, shippingFor } from "../public/wholesale/shipping.js";
 import { validGrindId } from "../public/wholesale/grinds.js";
 import { MAX_QUANTITY } from "../public/wholesale/limits.js";
 import { catalogue, packsOf, catalogueRevisions, CATALOGUE_REVISIONS_MATCH_SQL } from "./wholesaleCatalogue";
@@ -21,6 +21,7 @@ import { notifyNewOrder } from "./email/orders";
 import { notifySlackNewOrder } from "./slackOrders";
 import { isDay } from "./rota/util";
 import { HELD_ROYAL_MAIL_OPERATION } from "./royalMailBookingState";
+import { pauseBikePickup } from "./wholesale/bikeCourierOutbox";
 
 // Weeks between deliveries, or "month": the same date each calendar month (the owner's request, 26 Nov 2026).
 export const STANDING_EVERY = [1, 2, 4, "month"] as const;
@@ -164,18 +165,19 @@ export async function repairStandingRuns(env: Env, limit = 3) {
  *  may change and skip only their own standing deliveries, and until it's dispatched (New, Preparing or Ready). */
 export interface Changer { customerId?: string; minimumGrams?: number }
 async function saveChange(env: Env, order: AnyOrder, data: Record<string, any>, expected: number, by: Changer, packingChanged = false,
-  reviewed?: {customerVersion?: number; catalogue?: string}) {
+  reviewed?: {customerVersion?: number; catalogue?: string}, bikePause?: string) {
   if (expected !== order.version) throw new ApiError(409, "conflict", "This order changed. Reload it before saving.");
   const at = Date.now();
   const heldBox = "SELECT 1 FROM wholesale_royal_mail_shipments WHERE (order_id=? OR order_id GLOB ?) AND " + HELD_ROYAL_MAIL_OPERATION;
   const boxRefs = order.id + "-[BC]*";
-  const result = await env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=? WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.status') IN ('New','Preparing','Ready') AND (? IS NULL OR json_extract(data,'$.customerId')=?) AND NOT EXISTS(SELECT 1 FROM wholesale_billed_orders WHERE order_id=?)
+  const write = env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=? WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.status') IN ('New','Preparing','Ready') AND (? IS NULL OR json_extract(data,'$.customerId')=?) AND NOT EXISTS(SELECT 1 FROM wholesale_billed_orders WHERE order_id=?)
     ${reviewed?.customerVersion !== undefined ? " AND EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=?)" : ""}
     ${reviewed?.catalogue ? " AND " + CATALOGUE_REVISIONS_MATCH_SQL : ""}
     ${packingChanged ? " AND NOT EXISTS (" + heldBox + ")" : ""}`)
     .bind(JSON.stringify(data), at, order.id, expected, by.customerId || null, by.customerId || null, order.id,
       ...(reviewed?.customerVersion !== undefined ? [order.customerId, reviewed.customerVersion] : []),
-      ...(reviewed?.catalogue ? [reviewed.catalogue] : []), ...(packingChanged ? [order.id,boxRefs] : [])).run();
+      ...(reviewed?.catalogue ? [reviewed.catalogue] : []), ...(packingChanged ? [order.id,boxRefs] : []));
+  const result = bikePause ? (await env.DB.batch([write, pauseBikePickup(env, order.id, expected + 1, bikePause, at)]))[0] : await write.run();
   if (!result.meta.changes) {
     if (packingChanged && await env.DB.prepare(heldBox).bind(order.id,boxRefs).first()) {
       throw new ApiError(409, "royal_mail_boxes_committed", by.customerId
@@ -204,11 +206,18 @@ export async function bagOptions(env: Env, id: string) {
     .map(({ id, name, title, grindOptions, packs }) => ({ id, name, title, grindOptions, packs }));
 }
 
+export function pauseWithdrawsBikePickup(order: Record<string, unknown>) {
+  return order.delivery === LOCAL_BIKE_DELIVERY && (order.status === "Ready" || !!order.bikeCourierPausedUntil);
+}
 export async function postponeStanding(env:Env, id:string, expected:number, date:string, actor:string) {
   const order = await changeable(env,id,{});
   if (!order.standing || !isDay(date) || date <= order.dispatchDate) throw invalid("Choose a later standing delivery.");
-  await saveChange(env,order,{...strip(order),dispatchDate:date},expected,{},true);
+  // An already packed bike order must be deliberately made Ready again, not collected on its old date.
+  const holdBike = pauseWithdrawsBikePickup(order);
+  const saved = await saveChange(env,order,{...strip(order),dispatchDate:date,
+    ...(holdBike ? {status:"Preparing",bikeCourierPausedUntil:date} : {})},expected,{},true,undefined,holdBike ? date : undefined);
   await audit(env,"wholesale_standing_pause",actor, `Moved wholesale delivery ${id} to ${date} for a closure.`);
+  return saved;
 }
 
 /** Skip one delivery of a standing order: the run is Cancelled (marked who skipped it) and the next run is made. */

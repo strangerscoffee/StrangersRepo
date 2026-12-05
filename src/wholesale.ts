@@ -1,3 +1,4 @@
+import { ukDay } from "./insightsMath";
 import { crmFeatureSQL, crmFeaturesEnabled } from "./crmFeatures";
 import { agreedCatalogue } from "./wholesaleAgreements";
 import { handleBikeConnection } from "./bikeCourier/connection";
@@ -68,6 +69,8 @@ interface Order {
   /** Checked line indices for this run only. Order amendments invalidate them. */
   packedLines?: number[];
   bikeParcel?: { boxes: number; weightGrams: number };
+  /** A closure withdrew Ready; require a fresh staff decision on/after the new day. */
+  bikeCourierPausedUntil?: string;
   /** Standing order changed for one delivery only: the usual bags, which the next run goes back to. */
   repeatLines?: Line[];
   amendedByCustomer?: boolean;
@@ -532,6 +535,10 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   if (body.bikeParcel !== undefined && (order.delivery !== LOCAL_BIKE_DELIVERY || body.status !== "Ready")) throw invalid("Record bike parcels when marking a local bike delivery ready.");
   if (order.delivery === LOCAL_BIKE_DELIVERY) {
     if (body.status === "Ready") {
+      if (order.bikeCourierPausedUntil && ukDay(Date.now()) < order.bikeCourierPausedUntil) {
+        throw new ApiError(409, "bike_pickup_paused", "This bike pickup is paused for a closure. Mark it ready on or after " + order.bikeCourierPausedUntil + ".");
+      }
+      delete data.bikeCourierPausedUntil;
       const parcel = body.bikeParcel ?? order.bikeParcel;
       if (!parcel || !Number.isSafeInteger(parcel.boxes) || parcel.boxes < 1 || parcel.boxes > 100 ||
           !Number.isSafeInteger(parcel.weightGrams) || parcel.weightGrams < Math.max(1, order.grams) || parcel.weightGrams > 1000000) {
@@ -543,7 +550,7 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
       data.bikeParcel = { boxes: parcel.boxes, weightGrams: parcel.weightGrams };
     } else if (body.status === "Dispatched") {
       if (!order.bikeParcel || (order.status !== "Ready" && order.status !== "Dispatched")) throw invalid("Record the boxes and packed weight in Ready before dispatching a bike order.");
-    } else delete data.bikeParcel;
+    } else if (body.status !== "Preparing" || !order.bikeCourierPausedUntil) delete data.bikeParcel;
   }
   if (data.status !== "Dispatched") delete data.trackingNumbers;
   else if (handover || suppliedTracking !== (order.trackingUrl || "")) {

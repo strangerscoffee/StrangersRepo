@@ -8,10 +8,11 @@ import { loadSchemaModule } from "../scripts/migrate-d1.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const bundle = await build({stdin:{resolveDir:root,contents:`
   export { updateOrderStatus } from "./src/wholesale";
+  export { postponeStanding } from "./src/wholesaleStanding";
   export { bikeCourierEvent, bikeCourierOrderNotice, drainBikeCourier, listBikeCourierNotifications } from "./src/wholesale/bikeCourierOutbox";
   export { seal } from "./src/quickbooks/crypto";
 `}, bundle:true,platform:"node",format:"esm",write:false});
-const {updateOrderStatus,bikeCourierEvent,bikeCourierOrderNotice,drainBikeCourier,listBikeCourierNotifications,seal} =
+const {updateOrderStatus,postponeStanding,bikeCourierEvent,bikeCourierOrderNotice,drainBikeCourier,listBikeCourierNotifications,seal} =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 const {applySchema} = await loadSchemaModule();
 // The courier's hours decide when messages go (bikeCourierHours.ts): run these on a Tuesday at 10:00 UK time.
@@ -317,4 +318,99 @@ test("a delayed pickup worker rechecks collection hours before sending an overdu
   await Promise.all([drainBikeCourier(env,id,receive),drainBikeCourier(env,undefined,receive)]);
   assert.equal(events.length,1);
   assert.equal((await job("ready")).attempts,1);
+});
+
+test("a closure withdraws the old queued bike pickup, preserving packing and requiring a fresh decision", async t => {
+  t.after(() => setClock("2026-12-01T10:00:00Z"));
+  setClock("2026-12-27T17:00:00Z");
+  const {env,sql,change,job,events,receive} = await setup(t);
+  const standing = {every:1,seriesId:id,run:3};
+  await sql("UPDATE wholesale_preview SET data=json_set(data,'$.dispatchDate',?,'$.standing',json(?),'$.packedLines',json('[0]')) WHERE id=?",
+    "2026-12-28",JSON.stringify(standing),id).run();
+  await change(1,"Ready",{bikeParcel:parcel});
+  const originalJob = await job("ready");
+  assert.equal(originalJob.state,"pending");
+  assert.ok(originalJob.next_at > Date.now());
+  await assert.rejects(postponeStanding(env,id,1,"2027-01-04","Fixture admin"),/changed/);
+  assert.deepEqual(await job("ready"),originalJob);
+  const postponed = await postponeStanding(env,id,2,"2027-01-04","Fixture admin");
+  assert.equal(postponed.status,"Preparing");
+  assert.equal(postponed.dispatchDate,"2027-01-04");
+  assert.deepEqual(postponed.standing,standing);
+  assert.deepEqual(postponed.packedLines,[0]);
+  assert.deepEqual(postponed.bikeParcel,parcel);
+  assert.equal((await job("ready")).state,"cancelled");
+  setClock(new Date(originalJob.next_at + 1000).toISOString());
+  await assert.rejects(change(3,"Ready",{}),{code:"bike_pickup_paused"});
+  await assert.rejects(change(3,"Dispatched",{}),/weight|Ready/);
+  await drainBikeCourier(env,id,receive);
+  assert.equal(events.length,0);
+  setClock("2027-01-04T10:00:00Z");
+  // Getting to the new date alone never sends; staff must explicitly mark it Ready again.
+  await drainBikeCourier(env,id,receive);
+  assert.equal(events.length,0);
+  const resumed = await change(3,"Ready",{});
+  assert.equal(resumed.bikeCourierPausedUntil,undefined);
+  assert.deepEqual(resumed.bikeParcel,parcel);
+  await drainBikeCourier(env,id,receive);
+  await drainBikeCourier(env,id,receive);
+  assert.equal(events.length,1);
+  assert.equal((await job("ready")).state,"accepted");
+  assert.equal(await bikeCourierOrderNotice(env,{id,delivery:resumed.delivery,status:resumed.status}),"accepted");
+});
+
+test("a closure preserves review for a request already in flight and prevents retry", async t => {
+  t.after(() => setClock("2026-12-01T10:00:00Z"));
+  setClock("2026-12-28T10:00:00Z");
+  const {env,sql,change,job,events,receive} = await setup(t);
+  await sql("UPDATE wholesale_preview SET data=json_set(data,'$.dispatchDate',?,'$.standing',json(?)) WHERE id=?",
+    "2026-12-28",JSON.stringify({every:1,seriesId:id,run:3}),id).run();
+  await change(1,"Ready",{bikeParcel:parcel});
+  const inFlight = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  const draining = drainBikeCourier(env,id,async () => {
+    inFlight.resolve();
+    await finish.promise;
+    return Response.json({error:{code:130429}},{status:429});
+  });
+  let postponed;
+  try {
+    await Promise.race([inFlight.promise,draining]);
+    assert.equal((await job("ready")).state,"sending");
+    postponed = await postponeStanding(env,id,2,"2027-01-04","Fixture admin");
+    assert.equal(await bikeCourierOrderNotice(env,{id,delivery:postponed.delivery,status:postponed.status}),"withdrawn");
+  } finally { finish.resolve(); await draining; }
+  const retired = await job("ready");
+  assert.equal(retired.state,"failed");
+  assert.equal(retired.attempts,1);
+  assert.match(retired.detail,/postponed after a WhatsApp attempt/);
+  setClock("2027-01-04T10:00:00Z");
+  const resumed = await change(3,"Ready",{});
+  await drainBikeCourier(env,id,receive);
+  assert.equal(events.length,0);
+  assert.equal(await bikeCourierOrderNotice(env,{id,delivery:resumed.delivery,status:resumed.status}),"review");
+  assert.equal((await job("ready")).attempts,1);
+});
+
+test("a previously accepted pickup remains visible for review but is never sent again after reopening", async t => {
+  t.after(() => setClock("2026-12-01T10:00:00Z"));
+  setClock("2026-12-28T10:00:00Z");
+  const {env,sql,change,job,events,receive} = await setup(t);
+  await sql("UPDATE wholesale_preview SET data=json_set(data,'$.dispatchDate',?,'$.standing',json(?)) WHERE id=?",
+    "2026-12-28",JSON.stringify({every:1,seriesId:id,run:3}),id).run();
+  await change(1,"Ready",{bikeParcel:parcel});
+  await drainBikeCourier(env,id,receive);
+  const accepted = await job("ready");
+  assert.equal(accepted.state,"accepted");
+  const postponed = await postponeStanding(env,id,2,"2027-01-04","Fixture admin");
+  assert.equal(await bikeCourierOrderNotice(env,{id,delivery:postponed.delivery,status:postponed.status}),"withdrawn");
+  setClock("2027-01-04T10:00:00Z");
+  const resumed = await change(3,"Ready",{bikeParcel:{...parcel,boxes:3}});
+  await drainBikeCourier(env,id,receive);
+  assert.equal(events.length,1);
+  assert.equal(await bikeCourierOrderNotice(env,{id,delivery:resumed.delivery,status:resumed.status}),"review");
+  const saved = await job("ready");
+  assert.equal(saved.state,"accepted");
+  assert.equal(saved.provider_id,accepted.provider_id);
+  assert.equal(saved.parameters,accepted.parameters);
 });

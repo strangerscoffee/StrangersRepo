@@ -852,13 +852,17 @@
   const notice=row.status==='Ready'||(row.status!=='Dispatched'&&row.bikeCourierNotice==='withdrawn')?courierNotices[row.bikeCourierNotice]:null;
   return el('section',{class:'bike-journey','aria-label':BIKE_DELIVERY},
    el('h3',{},BIKE_DELIVERY),
-   el('p',{},messages[row.status]||'Pack the coffee, then weigh the sealed boxes.'),
+   el('p',{},row.bikeCourierPausedUntil&&row.status==='Preparing'?'Pickup paused for a closure. Review the boxes and mark Ready on or after '+dispatchDay(row.bikeCourierPausedUntil)+'.':messages[row.status]||'Pack the coffee, then weigh the sealed boxes.'),
    notice?el('p',{class:'hint'},notice):null,
    row.bikeParcel?el('strong',{},bikeParcelSummary(row.bikeParcel)):null);
  }
  function reviewBikeParcel(row,changes={}){
   const boxes=el('input',{id:'bikeBoxes',type:'number',min:1,max:100,step:1,inputmode:'numeric',required:true});
   const gross=el('input',{id:'bikeWeight',type:'number',min:Math.max(1,row.grams)/1000,max:1000,step:0.001,inputmode:'decimal',required:true});
+  if(row.bikeParcel){
+   boxes.value=String(row.bikeParcel.boxes);
+   gross.value=String(row.bikeParcel.weightGrams/1000);
+  }
   const confirm=$('confirmDeskDispatch');
   dispatchReview={row,changes,bikeReady:true,saving:false};
   $('deskDispatchTitle').textContent='Ready for bike pickup';

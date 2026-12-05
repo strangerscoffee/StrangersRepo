@@ -294,7 +294,7 @@
         const body={action:actionType.value,order:o.id,branch:o.branch,revision:o.version,...(actionType.value==='pause'?{resume:resume.value}:{}),...(actionType.value==='once'?{quantities:quantities.map(i=>Number(i.value))}:{})};
         const result=await accountRequest('/standing',{method:'POST',body});
         approved={...body,next:result.next};
-        review.replaceChildren(el('strong',{},'Next dispatch · '+dayLabel(result.next)),note(body.action==='once'?'The usual quantities resume on the following run.':'The usual delivery schedule resumes from this date.'));
+        review.replaceChildren(el('strong',{},'Next dispatch · '+dayLabel(result.next)),note(body.action==='once'?'The usual quantities resume on the following run.':'The usual delivery schedule resumes from this date.'),...(result.bikePickupPaused?[note('Confirming withdraws the bike pickup. Keep the boxes packed and mark the order Ready again on or after '+dayLabel(result.next)+'.')]:[]));
         button.textContent='Confirm change';return false;
       },{submit:'Preview change',hint:locationName(o.branch)+' · Scheduled '+dayLabel(o.date)});
       actionType.onchange=choicesForAction;

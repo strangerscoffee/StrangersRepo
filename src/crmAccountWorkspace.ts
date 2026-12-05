@@ -1,3 +1,4 @@
+import { bikeCourierOrderNotice } from "./wholesale/bikeCourierOutbox";
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, UNCONFIRMED_BALANCE_SQL, PAYMENT_DUE_SQL } from "./quickbooks/observations";
 import { ApiError, invalid, json, readJson, type Env } from "./http";
 import { crmView, parseCrmCustomer } from "./crmScope";
@@ -12,7 +13,7 @@ import { catalogue, packsOf } from "./wholesaleCatalogue";
 import { canOrder, isCustomCoffee } from "./wholesaleWhiteLabel";
 import { agreedCatalogue, type PriceAgreement } from "./wholesaleAgreements";
 import { get, object, text, version, save, recordAdminEmails } from "./wholesaleStore";
-import { nextDispatchDay, amendLines, skipRun, postponeStanding } from "./wholesaleStanding";
+import { nextDispatchDay, amendLines, skipRun, postponeStanding, pauseWithdrawsBikePickup } from "./wholesaleStanding";
 import { accountDetails } from "./invoicing/accounts";
 import { appLinks } from "./hosts";
 import { MAX_QUANTITY } from "../public/wholesale/limits.js";
@@ -177,10 +178,13 @@ async function standing(req:Request,env:Env,a:AccountScope,b:Record<string,any>,
     if(!Array.isArray(b.quantities)||b.quantities.length!==row.lines.length||b.quantities.some((n:unknown)=>!Number.isSafeInteger(n)||Number(n)<1||Number(n)>MAX_QUANTITY))throw invalid(`Enter a whole bag quantity between 1 and ${MAX_QUANTITY} for each line.`);
     quantities=b.quantities;
   }
-  if(b.confirm!==true)return json({next:upcoming});
+  if(b.confirm!==true)return json({next:upcoming,...(action==="pause"&&pauseWithdrawsBikePickup(row)?{bikePickupPaused:true}:{})});
   if(b.next!==upcoming)throw stale();
   if(action==="pause"){
-    await postponeStanding(env,row.id,row.version,upcoming,actor.name);
+    const saved=await postponeStanding(env,row.id,row.version,upcoming,actor.name);
+    if(saved.bikeCourierPausedUntil && await bikeCourierOrderNotice(env,{id:saved.id,delivery:saved.delivery,status:saved.status})==="withdrawn"){
+      return json({saved:true,next:upcoming,warning:"Check WhatsApp: the courier may already have been told to collect. Arrange the new pickup directly."});
+    }
   }else{
     const body=action==="skip"?{ifVersion:row.version}:{ifVersion:row.version,scope:"once",lines:row.lines.map((l:any,i:number)=>({productId:l.productId,pack:l.pack,grind:l.grind,quantity:quantities[i]}))};
     const saved=action==="skip"?await skipRun(env,row.id,body,actor.name,{},ctx):await amendLines(env,row.id,body,actor.name);
