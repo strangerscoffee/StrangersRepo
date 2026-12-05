@@ -9,7 +9,7 @@ const cookieOf = r => (r.headers.getSetCookie().find(c => /^sfbb_session=[\w-]/.
 async function api(method, path, body, cookie = ADMIN) { const r = await fetch(srv.base + '/api/' + path, { method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: body ? JSON.stringify(body) : undefined }); const data = await r.json(); assert.equal(r.status, 200, JSON.stringify(data)); return data; }
 const addDays = (d, n) => { const x = new Date(d + 'T12:00:00Z'); x.setUTCDate(x.getUTCDate() + n); return x.toISOString().slice(0, 10); };
 async function user() { const name = 'Holiday Buyer ' + (++index), username = 'holiday.' + index; const u = (await api('POST', 'admin/users', { name, username, role: 'staff', password: 'temporary-holiday-password' })).user; const r = await fetch(srv.base + '/api/auth/change', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ username, password: 'temporary-holiday-password', newPassword: 'personal-holiday-password' }) }); assert.equal(r.status, 200); return { ...u, cookie: cookieOf(r) }; }
-async function context(viewport, colorScheme, cookie) { const c = await browser.newContext({ viewport, colorScheme }); const [name, value] = cookie.split('='); await c.addCookies([{ name, value, url: srv.base }]); const page = await c.newPage(), errors = []; page.on('pageerror', e => errors.push(e.message)); return { c, page, errors }; }
+async function context(viewport, colorScheme, cookie, hasTouch = false) { const c = await browser.newContext({ viewport, colorScheme, hasTouch }); const [name, value] = cookie.split('='); await c.addCookies([{ name, value, url: srv.base }]); const page = await c.newPage(), errors = []; page.on('pageerror', e => errors.push(e.message)); return { c, page, errors }; }
 before(async () => {
     srv = await startServer({ writeLimit: 5000 });
     browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
@@ -320,7 +320,7 @@ for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['deskt
         const member = await user(), calendarToday = (await api('GET', 'rota/me')).today, start = addDays(calendarToday, 2);
         const fixedNow = Date.parse(calendarToday + 'T12:00:00Z');
         await api('POST', 'rota/leave/requests', { userId: member.id, kind: 'unpaid', from: start, to: addDays(start, 2), approved: true, requestKey: crypto.randomUUID() });
-        const { c, page, errors } = await context(viewport, 'light', ADMIN);
+        const { c, page, errors } = await context(viewport, 'light', ADMIN, label === 'phone');
         const allowFailure = Promise.withResolvers(), monthRequest = Promise.withResolvers();
         try {
             await page.clock.setFixedTime(fixedNow);
@@ -328,6 +328,7 @@ for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['deskt
             await page.addInitScript(() => localStorage.setItem('sc.rota.leaveView', 'days'));
             await page.goto(srv.base + '/rota/#leave');
             await page.locator('.leave-list-panel').waitFor();
+            assert.equal(await page.getByRole('button', { name: 'Request leave', exact: true }).evaluate(el => el.hasAttribute('data-w')), true);
             let requests = 0, hold = false;
             const pattern = /\/api\/rota\/leave\/(dashboard|calendar)(\?|$)/;
             const refuse = async route => {
@@ -369,7 +370,10 @@ for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['deskt
             await page.locator('#page .load-error').waitFor({ timeout: 3500 });
             assert.ok(requests > 0, 'moving to an unloaded month refreshes from the server');
             await page.unroute(pattern, refuse);
-            await page.getByRole('button', { name: 'Try again', exact: true }).press('Enter');
+            assert.ok(await page.locator('body').evaluate(el => el.classList.contains('offline')), 'the genuine read failure shows the offline state');
+            const retry = page.getByRole('button', { name: 'Try again', exact: true });
+            if (label === 'phone') await retry.tap({ timeout: 3000 });
+            else await retry.click({ timeout: 3000 });
             await picker.waitFor();
             assert.notEqual(await picker.inputValue(), month, 'a successful retry displays the fresh month');
             assert.deepEqual(errors, []);
