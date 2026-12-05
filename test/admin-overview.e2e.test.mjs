@@ -467,15 +467,26 @@ test("Admin Sites actions are aligned, touch-sized and keyboard reachable on pho
     const summary=card.locator("summary");
     await summary.press("Enter");
     assert.equal(await card.getAttribute("open"),"");
-    const actions=card.locator(".acts").first(), bounds=await actions.boundingBox();
+    const actions=card.locator(".acts").first();
     const buttons=labels.map(text=>actions.getByText(text,{exact:true}));
-    const rects=await Promise.all(buttons.map(control=>control.boundingBox()));
+    // Sample the entire row in one layout frame. Chromium can report an exact 44px
+    // control as 43.999992px while the page's entry animation translates its parent.
+    const {bounds,rects,display}=await actions.evaluate((row, labels)=>{
+     const box=el=>el.getBoundingClientRect().toJSON();
+     const controls=[...row.querySelectorAll(":scope > .btn")];
+     return {bounds:box(row),rects:labels.map(label=>{
+      const control=controls.find(el=>el.textContent.trim()===label);
+      return control ? box(control) : null;
+     }),display:getComputedStyle(row).display};
+    },labels);
+    const floatError=0.001;
     if(width<=600) {
-     assert.ok(rects.every(b=>b && Math.abs(b.x-bounds.x)<=1 && Math.abs(b.width-bounds.width)<=1 && b.height>=44),"actions share full-width edges and touch targets");
-     assert.ok(rects[1].y>=rects[0].y+rects[0].height,"actions stack in listed order");
+     assert.ok(rects.every(b=>b && Math.abs(b.x-bounds.x)<=1 && Math.abs(b.width-bounds.width)<=1 && b.height>=44-floatError),
+      "actions share full-width edges and touch targets: " + JSON.stringify({width,labels,bounds,rects}));
+     assert.ok(rects[1].top>=rects[0].bottom-floatError,"actions stack in listed order");
     } else {
-     assert.equal(await actions.evaluate(el=>getComputedStyle(el).display),"flex","desktop keeps the compact wrapping layout");
-     assert.ok(rects.every(b=>b.x>=bounds.x-1 && b.x+b.width<=bounds.x+bounds.width+1));
+     assert.equal(display,"flex","desktop keeps the compact wrapping layout");
+     assert.ok(rects.every(b=>b && b.x>=bounds.x-1 && b.right<=bounds.right+1));
      if(labels[0]==="Diary Setup") assert.ok(Math.abs(rects[1].y-rects[0].y)<=1,"the shorter desktop actions stay inline");
     }
     await page.keyboard.press("Tab");
