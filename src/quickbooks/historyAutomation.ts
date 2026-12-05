@@ -37,12 +37,14 @@ export async function setAutomation(env:Env,body:Record<string,unknown>,user:Use
   }else{
     const from=historyDay(body.from);
     if(from>ukDay(Date.now()))throw invalid('Choose a start date on or before today.');
+    // A new or reconfigured check is due now. Persist that due time so the
+    // status can distinguish its grace period from a missed older check.
     const change=await env.DB.prepare(`UPDATE qb_history_automation SET enabled=1,realm=?1,generation=?2,from_day=?3,
-      next_at=0,lease='',lease_until=0,failures=0,failure_kind='',last_error='',last_success=0,last_attempt=0,last_progress=0,version=version+1
+      next_at=?6,lease='',lease_until=0,failures=0,failure_kind='',last_error='',last_success=0,last_attempt=0,last_progress=0,version=version+1
       WHERE id=1 AND version=?4 AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production'
         AND status='connected' AND country='GB' AND currency='GBP' AND realm_id=?1 AND generation=?2 AND version=?5)
       AND NOT EXISTS(SELECT 1 FROM qb_history_runs r WHERE r.state IN ('reading','ready') AND ${HISTORY_SCOPE_VALID} AND r.from_day<>?3)`)
-      .bind(company.realm_id,company.generation,from,expected,company.version).run();
+      .bind(company.realm_id,company.generation,from,expected,company.version,Date.now()).run();
     if(!change.meta.changes)throw changedHistory();
   }
   await audit(env,'quickbooks_history_automation',user.name,body.enabled?'Enabled automatic Live customer history checks.':'Stopped automatic Live customer history checks.');
