@@ -1,6 +1,6 @@
 // Holiday dashboard. Private state lives only in memory and is cleared with the shared session guard.
 export default function createLeaveUI(c) {
-    const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink } = c;
+    const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus } = c;
     const storedReviewView = () => { try { return localStorage.getItem('sc.rota.reviewView'); } catch (e) { return null; } };
     let reviewView = (() => { try { return localStorage.getItem('sc.rota.reviewView') === 'calendar' ? 'calendar' : 'list'; } catch (e) { return 'list'; } })();
     let year = '', yearPicked = false, employee = '', generation = 0, view = '', who = 'all', earlier = false;
@@ -28,7 +28,7 @@ export default function createLeaveUI(c) {
         }));
     }
     function clear() { generation++; year = ''; yearPicked = false; employee = ''; who = 'all'; earlier = false; }
-    function dashboard(_args, _isCurrent, [data, calendar]) {
+    function dashboard(_args, isCurrent, [data, calendar]) {
         const current = data.balances.find(b => b.from <= londonToday() && b.to >= londonToday());
         const b = yearPicked ? data.balances.find(b => b.from === year) || current : current;
         year = b?.from || '';
@@ -58,7 +58,7 @@ export default function createLeaveUI(c) {
             out.push(takeByPanel(data.takeBy, data.enabled));
         if (data.legacyCount)
             out.push(note(`${data.legacyCount} existing time-off record${data.legacyCount === 1 ? ' needs' : 's need'} admin reconciliation. Unclassified records are retained on the rota and are not silently deducted from your allowance.`));
-        out.push(sicknessLink(), calendarView(calendar));
+        out.push(sicknessLink(), loadedCalendar(calendar, isCurrent));
         out.push(label('Your requests and absences'), absenceList(data.absences, false));
         return out;
     }
@@ -100,7 +100,13 @@ export default function createLeaveUI(c) {
         try { const saved = localStorage.getItem('sc.rota.leaveView'); if (VIEWS.some(([v]) => v === saved)) return (view = saved); } catch { }
         return (view = matchMedia('(max-width: 700px)').matches ? 'days' : 'month');
     }
-    function setView(v) { if (v === view) return; view = v; try { localStorage.setItem('sc.rota.leaveView', v); } catch { } render({ animate: true }); }
+    function setView(v, update) {
+        if (v === view) return;
+        update(() => {
+            view = v;
+            try { localStorage.setItem('sc.rota.leaveView', v); } catch { }
+        });
+    }
     // Whole stretches of leave: each booking once, joined with the same person's next one when they touch.
     function stretches(data, everyone = false) {
         const out = [];
@@ -119,7 +125,22 @@ export default function createLeaveUI(c) {
     const initialsOf = n => String(n || '?').split(/\s+/).filter(Boolean).map(w => w[0]).slice(0, 2).join('').toUpperCase();
     const kindPill = r => el('span', { class: 'leave-pill ' + (r.kind === 'unpaid' ? 'unpaid' : 'holiday'), text: r.kind === 'unpaid' ? 'Unpaid' : 'Holiday' });
     const ruleTags = rules => [...(rules?.blackouts || []).map(t => el('span', { class: 'leave-tag blackout', text: t })), rules?.full ? el('span', { class: 'leave-tag full', text: rules.full.limit === 0 ? 'No holiday' : `Full · ${rules.full.off} off, limit ${rules.full.limit}` }) : null];
-    function calendarView(data) {
+    // These controls rearrange the current response; only a real data change needs a page render.
+    function loadedCalendar(data, isCurrent) {
+        const month = R.leaveMonth, auth = R.auth;
+        let panel;
+        const update = change => {
+            if (!panel.isConnected || !isCurrent() || R.leaveMonth !== month || R.auth !== auth) return;
+            const restore = rememberFocus(panel.parentElement);
+            change();
+            const next = calendarView(data, update);
+            panel.replaceWith(next);
+            panel = next;
+            restore();
+        };
+        return (panel = calendarView(data, update));
+    }
+    function calendarView(data, update) {
         const mode = viewMode(), today = londonToday(), month = R.leaveMonth, thisMonth = month.slice(0, 7) === today.slice(0, 7);
         const selectMonth = day => { earlier = false; R.leaveMonth = day.slice(0, 7) + '-01'; render(); };
         const nav = periodNav('month', {
@@ -127,15 +148,15 @@ export default function createLeaveUI(c) {
             previous: () => { earlier = false; changeMonth(-1); }, next: () => { earlier = false; changeMonth(1); },
             reset: !thisMonth || earlier ? () => selectMonth(today) : null, resetLabel: 'Today',
         });
-        const switcher = el('div', { class: 'seg leave-views', role: 'group', 'aria-label': 'How to show leave', 'data-sc-slider': 'rota-leave-view' }, ...VIEWS.map(([v, t]) => el('button', { type: 'button', 'aria-pressed': String(v === mode), text: t, 'data-rota-focus': 'leave-view:' + v, onclick: () => setView(v) })));
+        const switcher = el('div', { class: 'seg leave-views', role: 'group', 'aria-label': 'How to show leave', 'data-sc-slider': 'rota-leave-view' }, ...VIEWS.map(([v, t]) => el('button', { type: 'button', 'aria-pressed': String(v === mode), text: t, 'data-rota-focus': 'leave-view:' + v, onclick: () => setView(v, update) })));
         const heading = el('div', { class: 'leave-calendar-head' }, el('h2', { text: "Who's off" }), nav);
         if (mode === 'month')
             return monthGrid(data, heading, switcher);
         // From today in this month (earlier days on request), from the 1st in any other; four weeks either way.
         const from = thisMonth && !earlier ? today : month, to = addDays(from, 27) < data.to ? addDays(from, 27) : data.to;
-        const runs = stretches(data), chips = el('div', { class: 'leave-chips', role: 'group', 'aria-label': 'Show' }, ...[['all', 'Everyone'], ['annual', 'Holiday'], ['unpaid', 'Unpaid'], ['mine', 'Just me']].map(([v, t]) => el('button', { type: 'button', class: 'leave-chip', 'aria-pressed': String(v === who), text: t, 'data-rota-focus': 'leave-filter:' + v, onclick: () => { who = v; render(); } })));
+        const runs = stretches(data), chips = el('div', { class: 'leave-chips', role: 'group', 'aria-label': 'Show' }, ...[['all', 'Everyone'], ['annual', 'Holiday'], ['unpaid', 'Unpaid'], ['mine', 'Just me']].map(([v, t]) => el('button', { type: 'button', class: 'leave-chip', 'aria-pressed': String(v === who), text: t, 'data-rota-focus': 'leave-filter:' + v, onclick: () => update(() => { who = v; }) })));
         const body = mode === 'people' ? peopleList(data, runs, from, to) : dayList(data, runs, from, to);
-        return el('section', { class: 'panel leave-calendar-panel leave-list-panel' }, heading, switcher, chips, thisMonth && !earlier && today > month ? el('button', { type: 'button', class: 'linkbtn leave-earlier', text: 'Show earlier this month', onclick: () => { earlier = true; render(); } }) : null, ...body, note('Approved holiday and unpaid leave. Other absence types, notes and balances are private.'));
+        return el('section', { class: 'panel leave-calendar-panel leave-list-panel' }, heading, switcher, chips, thisMonth && !earlier && today > month ? el('button', { type: 'button', class: 'linkbtn leave-earlier', text: 'Show earlier this month', onclick: () => update(() => { earlier = true; }) }) : null, ...body, note('Approved holiday and unpaid leave. Other absence types, notes and balances are private.'));
     }
     function dayList(data, runs, from, to) {
         const today = londonToday(), out = [], on = d => runs.filter(r => r.from <= d && r.to >= d).sort((a, b) => (b.mine - a.mine) || a.name.localeCompare(b.name));

@@ -302,7 +302,7 @@ test('on a phone, Days and People show who is off with each whole stretch of lea
             assert.match(await card.innerText(), /3 days/);
             // Filters: Holiday hides unpaid leave.
             await x.page.getByRole('button', { name: 'Holiday', exact: true }).click();
-            // Changing the filter refreshes the dashboard and calendar before replacing the old list.
+            // Wait for the selected filter and for the old card to be removed.
             await x.page.locator('#page[aria-busy="false"]').waitFor();
             await x.page.getByRole('button', { name: 'Holiday', exact: true, pressed: true }).waitFor();
             await card.waitFor({ state: 'detached' });
@@ -314,6 +314,68 @@ test('on a phone, Days and People show who is off with each whole stretch of lea
         } finally { await x.c.close(); }
     }
 });
+
+for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['desktop', { width: 1440, height: 1000 }]]) {
+    test('loaded Holiday filters and views work without another fetch on ' + label + ', but a new month still refreshes', { timeout: 45000 }, async () => {
+        const member = await user(), calendarToday = (await api('GET', 'rota/me')).today, start = addDays(calendarToday, 2);
+        const fixedNow = Date.parse(calendarToday + 'T12:00:00Z');
+        await api('POST', 'rota/leave/requests', { userId: member.id, kind: 'unpaid', from: start, to: addDays(start, 2), approved: true, requestKey: crypto.randomUUID() });
+        const { c, page, errors } = await context(viewport, 'light', ADMIN);
+        const allowFailure = Promise.withResolvers(), monthRequest = Promise.withResolvers();
+        try {
+            await page.clock.setFixedTime(fixedNow);
+            await serverTimeIs(page, fixedNow);
+            await page.addInitScript(() => localStorage.setItem('sc.rota.leaveView', 'days'));
+            await page.goto(srv.base + '/rota/#leave');
+            await page.locator('.leave-list-panel').waitFor();
+            let requests = 0, hold = false;
+            const pattern = /\/api\/rota\/leave\/(dashboard|calendar)(\?|$)/;
+            const refuse = async route => {
+                requests++;
+                if (hold) { monthRequest.resolve(); await allowFailure.promise; }
+                await route.fulfill({ status: 503, json: { message: 'Holiday data temporarily unavailable' } });
+            };
+            await page.route(pattern, refuse);
+
+            await page.getByRole('button', { name: 'People', exact: true }).press('Enter');
+            const person = page.locator('.leave-person-card', { hasText: member.name });
+            await person.or(page.locator('#page .load-error')).waitFor({ timeout: 3500 });
+            if (process.env.SHOT_DIR) {
+                if (await person.count()) await person.evaluate(el => el.scrollIntoView({ block: 'center' }));
+                await page.screenshot({ path: process.env.SHOT_DIR + '/loaded-holidays-people-' + label + '.png', animations: 'disabled' });
+            }
+            assert.equal(await person.count(), 1, 'the loaded calendar stays usable when a refresh would fail');
+            const chip = page.getByRole('button', { name: 'Holiday', exact: true });
+            await chip.press('Enter');
+            await page.getByRole('button', { name: 'Holiday', exact: true, pressed: true }).waitFor({ timeout: 3000 });
+            await person.waitFor({ state: 'detached' });
+            assert.equal(await chip.evaluate(el => el === document.activeElement), true, 'keyboard focus stays on the filter');
+            await page.getByRole('button', { name: 'Month', exact: true }).press('Enter');
+            await page.getByRole('group', { name: 'Holiday calendar' }).waitFor({ timeout: 3000 });
+            await page.getByRole('button', { name: 'People', exact: true }).click();
+            await page.getByRole('button', { name: 'Holiday', exact: true, pressed: true }).waitFor();
+            assert.equal(requests, 0, 'view and filter changes need no network calls');
+
+            hold = true;
+            const picker = page.locator('.leave-calendar-panel .period-nav input[type=date]');
+            const month = await picker.inputValue();
+            await page.getByRole('button', { name: 'Next month', exact: true }).click();
+            await monthRequest.promise;
+            // The prior panel is still visible during the fetch, but must not relabel its data.
+            await page.getByRole('button', { name: 'Days', exact: true }).dispatchEvent('click');
+            await page.getByRole('button', { name: 'People', exact: true, pressed: true }).waitFor();
+            assert.equal(await picker.inputValue(), month);
+            allowFailure.resolve();
+            await page.locator('#page .load-error').waitFor({ timeout: 3500 });
+            assert.ok(requests > 0, 'moving to an unloaded month refreshes from the server');
+            await page.unroute(pattern, refuse);
+            await page.getByRole('button', { name: 'Try again', exact: true }).press('Enter');
+            await picker.waitFor();
+            assert.notEqual(await picker.inputValue(), month, 'a successful retry displays the fresh month');
+            assert.deepEqual(errors, []);
+        } finally { allowFailure.resolve(); await c.close(); }
+    });
+}
 
 test('staff Holidays loads the calendar alongside balances and ignores late results after leaving', { timeout: 45000 }, async () => {
     const member = await user(), { c, page, errors } = await context({ width: 393, height: 852 }, 'light', member.cookie);
