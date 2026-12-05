@@ -253,6 +253,58 @@ test('checkout re-reviews basket and stock changes but places an unchanged revie
   } finally { await context.close(); }
 });
 
+for (const { name, method, nextWeight, shipping, nextShipping } of [
+  { name: 're-reviews a changed delivery total', method: 'delivery', nextWeight: 500, shipping: 300, nextShipping: 350 },
+  { name: 'accepts an unchanged delivery total', method: 'delivery', nextWeight: 300, shipping: 300, nextShipping: 300 },
+  { name: 'accepts an unchanged collection total', method: 'collection', nextWeight: 500, shipping: 0, nextShipping: 0 },
+]) test(`checkout ${name} after a catalogue weight change`, { timeout: 30000 }, async () => {
+  const context = await browser.newContext({ reducedMotion: 'reduce' });
+  try {
+    const line = { id: 'house-blend', size: '250g', grind: 'Whole bean', qty: 1 };
+    let weight = 250, submitted = 0;
+    await context.route('**/api/retail/products', route => route.fulfill({ json: {
+      products: products.map(item => item.id === line.id ? { ...item, shippingWeightGrams: weight } : item),
+    } }));
+    if (method === 'collection') {
+      await context.route('**/api/retail/collection*', route => route.fulfill({ json: {
+        today: '2026-12-01', date: new URL(route.request().url()).searchParams.get('date') || '2026-12-01',
+        cafes: [{ id: 'dove-street', status: 'open', opens: '09:00', closes: '16:00', version: 1 }],
+      } }));
+    }
+    await context.route('**/api/retail/orders', route => {
+      ++submitted;
+      return route.fulfill({ json: { order: checkoutOrder } });
+    });
+    await context.addInitScript(({ key, line }) => localStorage.setItem(key, JSON.stringify([line])), { key: cartKey, line });
+    const page = await context.newPage();
+    await page.goto(server.base + '/checkout/?fulfilment=' + method);
+    await page.getByRole('button', { name: 'Fill sample details' }).click();
+    const review = page.getByRole('button', { name: 'Review order' });
+    const place = page.getByRole('button', { name: 'Place test order' });
+    const total = page.locator('#retail-checkout .grand-total dd');
+    const subtotal = products.find(item => item.id === line.id).prices[line.size];
+    const totalWithShipping = shipping => '£' + ((subtotal + shipping) / 100).toFixed(2);
+    await review.click();
+    assert.equal(await total.textContent(), totalWithShipping(shipping));
+    weight = nextWeight;
+    await page.evaluate(() => new Promise(resolve => {
+      document.addEventListener('retail-catalogue-updated', resolve, { once: true });
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    }));
+    await place.click();
+    if (shipping !== nextShipping) {
+      await page.getByText('Delivery costs changed. Review your order again.').or(page.locator('[data-order-confirmed]')).waitFor();
+      assert.equal(submitted, 0, 'the earlier delivery total must not be submitted');
+      assert.equal(await total.textContent(), totalWithShipping(nextShipping));
+      await review.click();
+      assert.equal(await total.textContent(), totalWithShipping(nextShipping));
+      await place.click();
+    }
+    await page.locator('[data-order-confirmed]').waitFor();
+    assert.equal(submitted, 1);
+  } finally { await context.close(); }
+});
+
 test('retail stock loads only when needed and cart edits preserve changes from a stale view', { timeout: 60000 }, async () => {
   const context = await browser.newContext();
   try {

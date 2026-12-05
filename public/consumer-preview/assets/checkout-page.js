@@ -470,6 +470,12 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         renderDetails(true, 'Your cart changed. Review your order again.');
         return;
       }
+      const currentPricing = store.totals(reviewed.payload.method);
+      if (currentPricing.shipping !== reviewed.pricing.shipping || currentPricing.total !== reviewed.pricing.total) {
+        cartChanged();
+        renderDetails(true, 'Delivery costs changed. Review your order again.');
+        return;
+      }
       const existingAttempt = pendingOrderAttempt();
       void submit(prepareOrderAttempt(reviewed.payload, reviewed.identity), !existingAttempt);
     }

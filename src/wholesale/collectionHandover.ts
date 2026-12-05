@@ -194,27 +194,28 @@ async function saveStaffRequest(env: Env, user: User, selection: Selection, book
   const permission = shippingAccessGuard(user, true);
   const { id, version, token } = selection;
   const { guard } = booking.shipment;
+  const reviewed = `o.kind='order' AND o.id=? AND o.version=? AND json_extract(o.data,'$.status')='Ready'
+      AND json_extract(o.data,'$.deletedAt') IS NULL${guard.sql}${permission.sql}`;
+  const reviewedArgs = [id, version, ...guard.args, ...permission.args];
   const saved = await env.DB.prepare(`INSERT INTO wholesale_collection_handovers
     (order_id,order_version,booking_token,booking_evidence,plan_revision,staff_id,staff_name,requested_at)
     SELECT o.id,o.version,?,?,?,?,?,? FROM wholesale_preview o
-    WHERE o.kind='order' AND o.id=? AND o.version=? AND json_extract(o.data,'$.status')='Ready'
-      AND json_extract(o.data,'$.deletedAt') IS NULL${guard.sql}${permission.sql}
+    WHERE ${reviewed}
     ON CONFLICT(order_id) DO UPDATE SET order_version=excluded.order_version,booking_token=excluded.booking_token,
       booking_evidence=excluded.booking_evidence,plan_revision=excluded.plan_revision,staff_id=excluded.staff_id,
       staff_name=excluded.staff_name,requested_at=excluded.requested_at
-    WHERE wholesale_collection_handovers.order_version<>excluded.order_version
-      OR wholesale_collection_handovers.booking_token<>excluded.booking_token
-    RETURNING order_id`).bind(token, booking.evidence, booking.planRevision, user.id, user.name, Date.now(),
-      id, version, ...guard.args, ...permission.args).first();
+    WHERE wholesale_collection_handovers.booking_evidence<>excluded.booking_evidence
+    RETURNING order_id`).bind(token, booking.evidence, booking.planRevision, user.id, user.name, Date.now(), ...reviewedArgs).first();
   if (saved) {
     await audit(env, "wholesale_collection_handover_requested", user.name,
       `${user.name} reported all ${booking.parcels.length} Royal Mail parcel(s) handed over for order ${id}.`);
     return;
   }
+  // A new token after an internal note edit does not describe a new handover.
+  // Reuse the original witness only if this review still passes the same write fences.
   const alreadyRequested = await env.DB.prepare(`SELECT 1 FROM wholesale_collection_handovers h
-    JOIN wholesale_preview o ON o.kind='order' AND o.id=h.order_id AND o.version=h.order_version
-    WHERE h.order_id=? AND h.order_version=? AND h.booking_token=? AND ${currentRequest}${permission.sql}`)
-    .bind(id, version, token, ...permission.args).first();
+    JOIN wholesale_preview o ON o.id=h.order_id
+    WHERE ${reviewed} AND h.booking_evidence=?`).bind(...reviewedArgs, booking.evidence).first();
   if (!alreadyRequested) throw bookingChanged();
 }
 
