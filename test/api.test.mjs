@@ -243,10 +243,14 @@ test("set, get and deep-merging update", async () => {
 
 test("concurrent updates to one document all survive", async () => {
   const path = "days/2026-10-26";
-  await db("set", { path, data: { date: "2026-10-26" } });
-  await Promise.all(Array.from({ length: 20 }, (_, i) => db("update", { path, patch: { opening: { items: { ["c" + i]: true } } } })));
+  assert.equal((await db("set", { path, data: { date: "2026-10-26" } })).status, 200);
+  const keys = Array.from({ length: 20 }, (_, i) => "c" + i);
+  const updates = await Promise.all(keys.map(key => db("update", { path, patch: { opening: { items: { [key]: true } } } })));
+  const failures = updates.filter(update => update.status !== 200);
+  assert.deepEqual(failures, [], "all guarded writes must be acknowledged, without dropping a stale request");
+  assert.equal(new Set(updates.map(update => update.body.ver)).size, keys.length);
   const { body } = await db("get", { path });
-  assert.equal(Object.keys(body.data.opening.items).length, 20);
+  assert.deepEqual(body.data.opening.items, Object.fromEntries(keys.map(key => [key, true])));
 });
 
 test("update on a missing doc is not_found; get of a missing doc doesn't exist", async () => {

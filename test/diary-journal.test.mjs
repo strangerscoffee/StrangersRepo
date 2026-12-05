@@ -7,7 +7,7 @@ const source=readFileSync(new URL("../public/claude-shim.js",import.meta.url),"u
 const delay=()=>new Promise(resolve=>setImmediate(resolve));
 function device(){
   const data=new Map(), sent=[], tabLocks=new Set();
-  let outage=true, storageBlocked=false;
+  let outage=true, storageBlocked=false, busy=false;
   const storage={
     get length(){return data.size},
     key:i=>[...data.keys()][i],
@@ -32,6 +32,7 @@ function device(){
       if(outage)throw Error("mock disconnect");
       const body=JSON.parse(init.body);
       sent.push({url,...body,account:init.headers.get("x-expected-user-id")});
+      if(busy)return new Response(JSON.stringify({code:"aborted",message:"Document busy"}),{status:409});
       return new Response(JSON.stringify({ok:true,ver:sent.length}),{status:200});
     };
     runInNewContext(source,{SC,window,document:{addEventListener(){}},localStorage:storage,
@@ -40,7 +41,7 @@ function device(){
     await delay();
     return {db,events,online:()=>handlers.get("online")()};
   }
-  return {data,sent,tab,connect:()=>{outage=false},blockStorage:()=>{storageBlocked=true}};
+  return {data,sent,tab,connect:()=>{outage=false},setBusy:value=>{busy=value},blockStorage:()=>{storageBlocked=true}};
 }
 
 test("same-user tabs persist independent changes, replay once in order, and retain private legacy drafts",async()=>{
@@ -68,4 +69,21 @@ test("when storage is blocked the journal reports changes that exist only in thi
   dev.connect();a.online();await delay();
   assert.equal(dev.sent.length,1);
   assert.ok(a.events.some(e=>e.detail.volatile===0&&e.detail.pending===0));
+});
+
+test("a busy server keeps a queued Diary change for retry",async()=>{
+  const dev=device(), a=await dev.tab();
+  const journalSize=()=>[...dev.data.keys()].filter(k=>k.startsWith("sfbb.queue.fixture:")).length;
+  const items={opening:{items:{o1:true}}};
+  await a.db.doc("days/2031-01-31").update(items);
+  await delay();
+  dev.setBusy(true);dev.connect();a.online();
+  await delay();
+  assert.equal(dev.sent.length,1);
+  assert.equal(journalSize(),1,"the refused attempt remains on disk");
+  assert.equal(a.events.some(e=>e.type==="diary:dropped"),false);
+  dev.setBusy(false);a.online();
+  await delay();
+  assert.deepEqual(dev.sent.map(w=>w.patch),[items,items]);
+  assert.equal(journalSize(),0,"only a confirmed retry removes the write");
 });

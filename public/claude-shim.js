@@ -223,7 +223,7 @@
           if (e && e.code === OFFLINE) { setOffline(true); retryLater(); break; }
           // Signed out, busy or a fault on the server: keep everything and try again later (after signing in,
           // for a session that ended). Only a change that's refused for good is dropped.
-          if (e && (e.code === "unauthenticated" || e.code === "session_changed" || e.code === "session_unverified" || e.code === "rate_limited" || e.code === "internal" || e.code === "quota_exceeded" || e.retry)) {
+          if (e && (e.code === "unauthenticated" || e.code === "session_changed" || e.code === "session_unverified" || e.code === "rate_limited" || e.code === "internal" || e.code === "quota_exceeded" || e.code === "aborted" || e.retry)) {
             retryLater();
             break;
           }

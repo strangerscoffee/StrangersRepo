@@ -50,6 +50,11 @@ function conflict(path: string, cur: { exists: boolean; data?: unknown; ver: num
 }
 /** Thrown when a staff member's rules were checked against a version that changed before the write: check again. */
 class Recheck extends Error {}
+// A class of devices can submit a whole closing checklist together. Stagger CAS losers rather than
+// making them reread the same revision in lockstep; retain a bounded retry budget for hot pages.
+const WRITE_RECHECK_ATTEMPTS = 24;
+const pauseForRecheck = (attempt: number) =>
+  new Promise<void>(resolve => setTimeout(resolve, Math.random() * Math.min(48, attempt * 8)));
 
 function checkVersion(v: unknown): number | undefined {
   if (v === undefined || v === null) return undefined;
@@ -455,9 +460,10 @@ export async function handleDb(req: Request, env: Env, op: string, user: User): 
       const o: WriteOpts = { ifVersion: checkVersion(body.ifVersion) };
       const originalData = op === "set" ? body.data : op === "update" ? body.patch : undefined;
       if (originalData) clampFuture(originalData, Date.now());
-      // A staff member's write is checked against the document as it is; if it changes before the write lands,
+      // A guarded write is checked against the document as it is; if it changes before the write lands,
       // it's checked again against the new one (so a sign-off made meanwhile can't be undone by a stale check).
       for (let attempt = 0; ; attempt++) {
+        if (attempt) await pauseForRecheck(attempt);
         // Preserved metadata is a default, never explicit admin intent on a later retry.
         const data = originalData === undefined ? undefined : JSON.parse(JSON.stringify(originalData));
         const checked = await requireWriteDoc(env, user, op, body.path, data);
@@ -477,7 +483,7 @@ export async function handleDb(req: Request, env: Env, op: string, user: User): 
             if (!latest.exists && user.role !== "admin") throw new ApiError(403, "permission_denied", "This private record is no longer available to this account.");
             throw conflict(body.path, latest);
           }
-          if (!(e instanceof Recheck) || attempt >= 5) {
+          if (!(e instanceof Recheck) || attempt + 1 >= WRITE_RECHECK_ATTEMPTS) {
             if (e instanceof Recheck) throw new ApiError(409, "aborted", "The document is being changed by someone else. Try again.");
             throw e;
           }
