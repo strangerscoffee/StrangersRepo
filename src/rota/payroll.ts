@@ -86,17 +86,23 @@ export async function monthHours(env: Env, month: string, format: string | null)
     if (!saved?.length && (t.has_saved_charges || t.covered_opening)) continue;
     const mine = absence.get(t.user_id) || absence.set(t.user_id, Object.fromEntries(DAY_KINDS.map((k) => [k, { days: new Map(), charge: { days: 0, hours: 0 } }])) as Record<Kind, Absence>).get(t.user_id)!;
     const a = mine[kind];
+    const portion = t.from_time ? 0.5 : 1;
+    // Two non-overlapping approved half-days count as one date, never more than a full day.
+    const addPortion = (day: string) => {
+      const before = a.days.get(day) ?? 0;
+      const after = Math.min(1, before + portion);
+      a.days.set(day, after);
+      return after - before;
+    };
     if (saved?.length) {
       // Saved charges (Holiday management) say which days counted and how much each took.
       for (const c of saved) {
-        a.days.set(c.day, Math.max(a.days.get(c.day) || 0, t.from_time ? 0.5 : 1));
+        addPortion(c.day);
         if (c.unit === "hours") a.charge.hours += c.units / 100; else a.charge.days += c.units / 100;
       }
     } else {
       for (let d = t.from_day < from ? from : t.from_day; d <= (t.to_day > to ? to : t.to_day); d = addDays(d, 1)) {
-        const was = a.days.get(d) || 0, now = Math.max(was, t.from_time ? 0.5 : 1);
-        a.days.set(d, now);
-        a.charge.days += now - was; // no saved charge (older records): a calendar day each, half for part of a day
+        a.charge.days += addPortion(d); // no saved charge (older records): a calendar day each, half for part of a day
       }
     }
   }

@@ -759,6 +759,39 @@ test('signed receipt conceals private information on lifecycle restore and remov
   }
 });
 
+test('sending order support leaves the linked order visible for a follow-up', { timeout: 30000 }, async () => {
+  const context = await browser.newContext();
+  try {
+    const reference = 'SC-1234ABCD';
+    const payloads = [];
+    await context.route('**/api/retail/support', route => {
+      payloads.push(route.request().postDataJSON());
+      return route.fulfill({ json: { reference: 'HELP-1234ABCD' } });
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/contact/?order=' + reference);
+    await page.getByLabel('First Name').fill('Jamie');
+    await page.getByLabel('Last Name').fill('Reed');
+    await page.getByLabel('Email', { exact: true }).fill('jamie@example.test');
+    const subject = page.getByLabel('Subject', { exact: true });
+    assert.equal(await subject.inputValue(), 'Help with order ' + reference);
+    await subject.fill('Where is my delivery?');
+    const message = page.getByLabel('Message', { exact: true });
+    await message.fill('Can I check when this order is due?');
+    await page.getByRole('button', { name: 'Send message' }).click();
+    await page.getByText(/Keep reference HELP-1234ABCD/).waitFor();
+    assert.equal(payloads.length, 1);
+    assert.equal(payloads[0].subject, 'Where is my delivery?');
+    assert.equal(payloads[0].orderReference, reference);
+    assert.equal(await message.inputValue(), '');
+    assert.equal(await subject.inputValue(), 'Help with order ' + reference);
+
+    await page.goto(server.base + '/contact/');
+    await page.locator('#contact-form fieldset:not(:disabled)').waitFor();
+    assert.equal(await subject.inputValue(), '');
+  } finally { await context.close(); }
+});
+
 test('a placement response from the former account cannot fill the current checkout', { timeout: 60000 }, async () => {
   const context = await browser.newContext({ reducedMotion: 'reduce' });
   let release;
