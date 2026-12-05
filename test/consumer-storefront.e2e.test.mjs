@@ -208,6 +208,51 @@ test('mobile checkout keeps the collection date, order summary and review inside
   } finally { await context.close(); }
 });
 
+test('checkout re-reviews basket and stock changes but places an unchanged reviewed basket once', { timeout: 30000 }, async () => {
+  const context = await browser.newContext({ reducedMotion: 'reduce' });
+  try {
+    const line = { id: 'house-blend', size: '250g', grind: 'Whole bean', qty: 1 };
+    let available = true;
+    await context.route('**/api/retail/products', route => route.fulfill({ json: {
+      products: products.map(item => item.id === line.id ? { ...item, available } : item),
+    } }));
+    const submitted = [];
+    await context.route('**/api/retail/orders', route => {
+      submitted.push(route.request().postDataJSON());
+      return route.fulfill({ json: { order: checkoutOrder } });
+    });
+    await context.addInitScript(({ key, line }) => localStorage.setItem(key, JSON.stringify([line])), { key: cartKey, line });
+    const page = await context.newPage();
+    await page.goto(server.base + '/checkout/');
+    await page.getByRole('button', { name: 'Fill sample details' }).click();
+    const review = page.getByRole('button', { name: 'Review order' });
+    const place = page.getByRole('button', { name: 'Place test order' });
+    await review.click();
+    await page.evaluate(({ key, line }) => localStorage.setItem(key, JSON.stringify([{ ...line, qty: 2 }])), { key: cartKey, line });
+    await place.click();
+    await page.getByText('Your cart changed. Review your order again.').waitFor();
+    assert.equal(submitted.length, 0);
+    const refreshAfterRestore = () => page.evaluate(() => new Promise(resolve => {
+      document.addEventListener('retail-catalogue-updated', resolve, { once: true });
+      window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true }));
+    }));
+    await review.click();
+    available = false;
+    await refreshAfterRestore();
+    await place.click();
+    await page.getByText('A coffee in your cart is unavailable. Remove it before continuing.').waitFor();
+    assert.equal(submitted.length, 0);
+    assert.equal(await review.isDisabled(), true);
+    available = true;
+    await refreshAfterRestore();
+    await review.click();
+    await place.click();
+    await page.locator('[data-order-confirmed]').waitFor();
+    assert.equal(submitted.length, 1);
+    assert.deepEqual(submitted[0].lines, [{ ...line, qty: 2, expectedUnitPrice: products.find(item => item.id === line.id).prices[line.size] }]);
+  } finally { await context.close(); }
+});
+
 test('retail stock loads only when needed and cart edits preserve changes from a stale view', { timeout: 60000 }, async () => {
   const context = await browser.newContext();
   try {

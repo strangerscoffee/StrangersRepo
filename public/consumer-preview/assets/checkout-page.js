@@ -462,13 +462,14 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       renderDetails(true);
     }
     if (control.hasAttribute('data-place-retail-order') && phase === 'review') {
+      if (!reviewed || reviewed.identity !== (auth === 'guest' ? 'guest' : accountIdentity) || auth === 'loading') return;
       store.refresh();
-      if (!sameSelection(reviewed.payload.lines, store.cart())) {
+      const lines = store.cart();
+      if (!availability.known || lines.some(line => line.product.available === false) || !sameSelection(reviewed.payload.lines, lines)) {
         cartChanged();
         renderDetails(true, 'Your cart changed. Review your order again.');
         return;
       }
-      if (!reviewed || reviewed.identity !== (auth === 'guest' ? 'guest' : accountIdentity) || auth === 'loading') return;
       const existingAttempt = pendingOrderAttempt();
       void submit(prepareOrderAttempt(reviewed.payload, reviewed.identity), !existingAttempt);
     }
