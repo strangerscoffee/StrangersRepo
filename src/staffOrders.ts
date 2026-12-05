@@ -198,7 +198,7 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     const saved=change[2]==="lines"?await amendLines(env,id,body,user.name):await skipRun(env,id,body,user.name,{},ctx);
     await requireStaffOrders(env,user);
     await tellCustomerStandingChange(env,ctx,saved,change[2] as "lines"|"skip",body,customerOrdersUrl(env,links,req),new URL(links.diary||"/",req.url).href,user.name);
-    return json({order:staffView(saved as any)});
+    return json({order:staffView(saved,undefined,undefined,await bikeCourierOrderNotice(env,{id:saved.id,delivery:saved.delivery,status:saved.status}))});
   }
   // Customer tabs: kg and bags only here (no money); the same checks as Admin.
   const tabOrder=/^orders\/(WS-[A-F0-9]{32})\/tab$/.exec(route),tabClear=/^tabs\/([a-f0-9-]{36})\/clear$/.exec(route);

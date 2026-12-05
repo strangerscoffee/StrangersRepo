@@ -20,7 +20,7 @@ before(async () => {
   ADMIN = (await call("POST", "/api/auth/setup", { name: "Wholesale Admin", username: "owner", password: "owner-password", code: SETUP_CODE }, null)).cookie;
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
-async function buyer() {
+async function buyer({ marketPostcode = "NR3 3AA" } = {}) {
   // All synthetic browsers share the fixture's loopback registration bucket.
   srv.sql("DELETE FROM rate_limits WHERE ip GLOB 'wholesale-register:*'");
   const username = "sites.buyer" + (++index), credentials = { username, password: username + "-password" };
@@ -31,9 +31,53 @@ async function buyer() {
   const session = (await call("GET", "/api/wholesale/session", undefined, cookie)).body;
   const site = (name, address, postcode) => ({ name, contact: "Manager", phone: "01603 000000", address, postcode, deliveryNotes: "" });
   const saved = (await call("PUT", "/api/wholesale/account", { ifVersion: session.customer.version, orderingIdentity: session.me.id, address: "1 Main Street", postcode: "NR1 1AA",
-    locations: [{ ...session.customer.locations[0], address: "1 Main Street", postcode: "NR1 1AA" }, site("Riverside", "2 River Street", "NR2 2AA"), site("Market", "3 Market Place", "NR3 3AA")] }, cookie)).body.customer;
+    locations: [{ ...session.customer.locations[0], address: "1 Main Street", postcode: "NR1 1AA" }, site("Riverside", "2 River Street", "NR2 2AA"), site("Market", "3 Market Place", marketPostcode)] }, cookie)).body.customer;
   return { cookie, session, customer: saved };
 }
+
+test("review shows the full multi-site charge and blocks delivery when a selected site lacks a postcode", { timeout: 60000 }, async () => {
+  const { cookie } = await buyer({ marketPostcode: "" });
+  const context = await browser.newContext({ viewport: { width: 393, height: 852 } });
+  try {
+    const [name, value] = cookie.split("=");
+    await context.addCookies([{ name, value, url: srv.base }]);
+    const page = await context.newPage();
+    await page.goto(srv.base + "/wholesale/");
+    await page.locator(".product-config").first().locator('[type="submit"]').click();
+    await openWholesaleBasket(page);
+    await page.locator("#review-order").click();
+    const order = page.locator("#submit-preview-order");
+    const grand = page.locator("#review-grand");
+    const total = page.locator("#review-all-sites");
+    const charge = async selector => Number((await page.locator(selector).innerText()).replace(/[^0-9]/g, ""));
+    await grand.waitFor();
+    assert.equal(await total.isVisible(), false);
+    const market = page.locator("#more-site-choices").getByRole("checkbox", { name: /Market/ });
+    await market.check();
+    assert.equal(await order.isEnabled(), false);
+    assert.equal(await total.isVisible(), true);
+    assert.match(await total.innerText(), /Total for 2 sites/);
+    assert.equal(await charge("#review-all-sites-total"), 2 * await charge("#review-grand"));
+    const deliveryTotal = await charge("#review-all-sites-total");
+    await page.locator("#review-more-address-note").getByText(/postcode for Market/).waitFor();
+    assert.equal((await call("GET", "/api/wholesale/orders", undefined, cookie)).body.orders.length, 0);
+
+    await market.uncheck();
+    assert.equal(await order.isEnabled(), true);
+    assert.equal(await total.isVisible(), false);
+    await market.check();
+    await page.locator('#review-form input[value="collection"]').check();
+    assert.equal(await order.isEnabled(), true);
+    assert.equal(await page.locator("#review-more-address-note").isVisible(), false);
+    assert.equal(await charge("#review-all-sites-total"), 2 * await charge("#review-grand"));
+    assert.ok(await charge("#review-all-sites-total") < deliveryTotal, "collection removes each site's delivery charge");
+    await order.click();
+    await page.locator("#complete-message").getByText(/2 orders have been received/).waitFor();
+    const orders = (await call("GET", "/api/wholesale/orders", undefined, cookie)).body.orders;
+    assert.equal(orders.length, 2);
+    assert.ok(orders.every(order => order.delivery === "Roastery collection" && order.deliveryPence === 0));
+  } finally { await context.close(); }
+});
 
 test('a lost confirmation for the second site is recoverable from the basket without reloading or placing it twice', { timeout: 60000 }, async () => {
   const { cookie, customer } = await buyer();

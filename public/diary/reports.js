@@ -175,7 +175,7 @@ function inspectSections(R){
   if(cfg.weekly.length)out.push({id:"weekly",title:"End-of-week checks",
     cols:[{l:"Week starting",w:90},{l:"Checks done",w:90},{l:"Signed off by",w:110},{l:"Notes",flex:1}],
     rows:R.weeks.filter(w=>addDays(w.week,6)>=(hardStart(s)||"")).sort((a,b)=>b.week.localeCompare(a.week)).map(w=>{const wl=checksOn(cfg.weekly,addDays(w.week,6)),n=wl.filter(c=>w.items&&w.items[c.id]).length;
-      return[pdfDate(w.week),{t:`${n}/${wl.length}`,cls:n>=wl.length?"ok":n?"warn":"bad"},w.signed?{t:w.signed.name||fullName(w.signed.by),cls:"ok"}:{t:"Not signed",cls:"bad"},w.notes&&w.notes.text||""]}),empty:"No weeks recorded in this period."});
+      return[pdfDate(w.week),{t:`${n}/${wl.length}`,cls:n>=wl.length?"ok":n?"warn":"bad"},w.signed?{t:(weekNeedsReview(w)?"Review: ":"")+(w.signed.name||fullName(w.signed.by)),cls:weekNeedsReview(w)?"warn":"ok"}:{t:"Not signed",cls:"bad"},w.notes&&w.notes.text||""]}),empty:"No weeks recorded in this period."});
   const tcols=[{l:"Task",flex:1.2,bold:true},{l:"Method",flex:1.6},{l:"How often",w:70},{l:"Who",w:80},{l:"Last done",w:110},{l:"Done in period",w:60,align:"center"},{l:"Status",w:95}];
   out.push({id:"cleaning",title:"Cleaning schedule",cols:tcols,rows:taskRows("cleaning"),empty:"No cleaning jobs listed."});
   if(S.extras.length)out.push({id:"extras",title:"Extra checks",cols:tcols,rows:taskRows("extras"),empty:""});

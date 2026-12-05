@@ -8,10 +8,10 @@ import { loadSchemaModule } from "../scripts/migrate-d1.mjs";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const bundle = await build({stdin:{resolveDir:root,contents:`
   export { updateOrderStatus } from "./src/wholesale";
-  export { bikeCourierEvent, drainBikeCourier, listBikeCourierNotifications } from "./src/wholesale/bikeCourierOutbox";
+  export { bikeCourierEvent, bikeCourierOrderNotice, drainBikeCourier, listBikeCourierNotifications } from "./src/wholesale/bikeCourierOutbox";
   export { seal } from "./src/quickbooks/crypto";
 `}, bundle:true,platform:"node",format:"esm",write:false});
-const {updateOrderStatus,bikeCourierEvent,drainBikeCourier,listBikeCourierNotifications,seal} =
+const {updateOrderStatus,bikeCourierEvent,bikeCourierOrderNotice,drainBikeCourier,listBikeCourierNotifications,seal} =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 const {applySchema} = await loadSchemaModule();
 // The courier's hours decide when messages go (bikeCourierHours.ts): run these on a Tuesday at 10:00 UK time.
@@ -149,6 +149,24 @@ test("marking Ready sends one atomic WhatsApp message with measured boxes, weigh
   const listing = await (await listBikeCourierNotifications(env)).json();
   assert.equal(listing.notifications.length,1);
   assert.ok(listing.notifications.every(n=>n.orderId===id && n.status==="accepted" && !("recipient" in n) && !("parameters" in n)));
+});
+
+test("a withdrawn Ready pickup warns staff if WhatsApp might already have reached the courier", async t => {
+  const {env,change,events,job,receive} = await setup(t);
+  const preparing = { id, delivery: "Local bike delivery", status: "Preparing" };
+  assert.equal(await bikeCourierOrderNotice(env,preparing),undefined,"no notice before any pickup was attempted");
+  const firstReady = await change(1,"Ready",{bikeParcel:parcel});
+  assert.equal(await bikeCourierOrderNotice(env,firstReady),"waiting");
+  await drainBikeCourier(env,id,receive);
+  assert.equal(await bikeCourierOrderNotice(env,firstReady),"accepted");
+  const reopened = await change(firstReady.version,"Preparing");
+  assert.equal(await bikeCourierOrderNotice(env,reopened),"withdrawn");
+  const cancelled = await change(reopened.version,"Cancelled");
+  assert.equal(await bikeCourierOrderNotice(env,cancelled),"withdrawn");
+  assert.equal(await bikeCourierOrderNotice(env,{...cancelled,status:"Dispatched"}),undefined);
+  await drainBikeCourier(env,id,receive);
+  assert.equal(events.length,1,"no automatic withdrawal/correction message is sent");
+  assert.equal((await job("ready")).state,"accepted","keep the original provider result");
 });
 
 test("a dispatch message still waiting from before is cancelled, never sent", async t => {

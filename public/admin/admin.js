@@ -96,8 +96,9 @@
   const toast = SC.makeToast(3200);
   const sheet = $("#sheet"), scrim = $("#scrim");
   const sheetBackground = [$(".app"), $("#tabBar")];
-  let sheetDone = null, lastFocus = null;
+  let sheetDone = null, lastFocus = null, sheetVersion = 0;
   function openSheet(content, onAct, opener = document.activeElement) {
+    sheetVersion++;
     const replacing = !scrim.hidden;
     if (!replacing) lastFocus = opener;
     put(sheet, content);
@@ -1044,17 +1045,29 @@
       <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">${submit}</button></div></form>`;
   }
 
+  const ownsAdminForm = form => !scrim.hidden && sheet.contains(form);
+  function reportAdminFormError(form, error) {
+    if (ownsAdminForm(form)) form.querySelector("#fErr").textContent = error.message;
+    else toast(error.message);
+  }
+
   async function addPerson() {
     openSheet(personForm({ title: "Add a person", submit: "Add person" }), async (act, form) => {
       if (act !== "submit") return;
+      const owner = S.me, visit = seq;
       const name = $("#fName").value.trim(), username = $("#fUser").value.trim(), role = $("#fRole").value, password = $("#fPw").value.trim(), email = $("#fEmail").value.trim();
       try {
         const r = await api("POST", "/api/admin/users", { name, username, role, ...(password ? { password } : {}), ...(email ? { email } : {}) });
-        S.open = r.user.id;
-        if (r.password) showPassword(r.user.name, r.user.username, r.password);
-        else { closeSheet(); toast(`${r.user.name} added. They sign in with the password you chose.`); }
-        if (S.page === "people") reload();
-      } catch (e) { $("#fErr").textContent = e.message; }
+        if (S.me !== owner) return;
+        if (ownsAdminForm(form)) {
+          S.open = r.user.id;
+          if (r.password) showPassword(r.user.name, r.user.username, r.password);
+          else { closeSheet(); toast(`${r.user.name} added. They sign in with the password you chose.`); }
+        } else {
+          toast(r.password ? `${r.user.name} was added. Create a new temporary password from their account to share it.` : `${r.user.name} was added.`);
+        }
+        if (seq === visit && S.page === "people") reload();
+      } catch (e) { if (S.me === owner) reportAdminFormError(form, e); }
     });
     let touched = false;
     $("#fUser").addEventListener("input", () => { touched = true; });
@@ -1062,8 +1075,9 @@
   }
 
   function editPerson(p) {
-    openSheet(personForm({ title: `Edit ${p.name}`, p, submit: "Save" }), async (act) => {
+    openSheet(personForm({ title: `Edit ${p.name}`, p, submit: "Save" }), async (act, form) => {
       if (act !== "submit") return;
+      const owner = S.me, visit = seq;
       const body = {};
       const name = $("#fName").value.trim(), username = $("#fUser").value.trim(), role = $("#fRole").value;
       if (name !== p.name) body.name = name;
@@ -1074,11 +1088,12 @@
       if (!Object.keys(body).length) { closeSheet(); return; }
       try {
         await api("PATCH", `/api/admin/users/${p.id}`, body);
-        closeSheet();
-        if (p.id === S.me.id && (body.name || body.role)) { location.replace("/signin"); return; }
+        if (S.me !== owner) return;
+        if (ownsAdminForm(form)) closeSheet();
+        if (p.id === owner.id && (body.name || body.role)) { location.replace("/signin"); return; }
         toast("Saved");
-        reload();
-      } catch (e) { $("#fErr").textContent = e.message; }
+        if (seq === visit) reload();
+      } catch (e) { if (S.me === owner) reportAdminFormError(form, e); }
     });
   }
 
@@ -1093,32 +1108,40 @@
       <label class="field"><span class="fl">Home address</span><textarea id="fAddress" rows="4" maxlength="300">${pr.address}</textarea></label>
       <p class="err" id="fErr" role="alert"></p>
       <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save</button></div></form>`,
-    async (act) => {
+    async (act, form) => {
       if (act !== "submit") return;
+      const owner = S.me, visit = seq;
       const body = {}, start = $("#fStart").value, phone = $("#fPhone").value.trim(), email = $("#fPEmail").value.trim(), address = $("#fAddress").value.trim();
       if (start !== (pr.startDate || "")) body.startDate = start;
       if (phone !== pr.phone) body.phone = phone;
       if (email !== (p.email || "")) body.email = email;
       if (address !== pr.address) body.address = address;
       if (!Object.keys(body).length) { closeSheet(); return; }
-      try { await api("PATCH", `/api/admin/users/${p.id}`, body); closeSheet(); toast("Saved"); reload(); }
-      catch (e) { $("#fErr").textContent = e.message; }
+      try {
+        await api("PATCH", `/api/admin/users/${p.id}`, body);
+        if (S.me !== owner) return;
+        if (ownsAdminForm(form)) closeSheet();
+        toast("Saved");
+        if (seq === visit) reload();
+      } catch (e) { if (S.me === owner) reportAdminFormError(form, e); }
     }, opener);
   }
 
-  async function editOrderAccess(p) {
+  let orderAccessRequest = 0;
+  async function editOrderAccess(p, opener) {
+    const visit = seq, modal = sheetVersion, request = ++orderAccessRequest;
+    const current = () => visit === seq && modal === sheetVersion && request === orderAccessRequest;
     try {
-      const visit = seq;
       const access = await api("GET", `/api/admin/users/${p.id}/orders-access`);
-      if (visit !== seq || !(S.page === "people" && S.open === p.id || S.page === "settings" && settingsTopic === "access")) return;
+      if (!current() || !(S.page === "people" && S.open === p.id || S.page === "settings" && settingsTopic === "access")) return;
       openSheet(html`<form class="sheetform"><h2 id="sheetTitle">Wholesale orders access</h2><p>${p.name}</p><p class="hint">View orders and overdue-account warnings; update order statuses, notes and tracking; manage tabs; and print packing lists and bag totals.</p><p class="hint">Includes customer contact and delivery details. This does not grant access to Admin or employee information.</p><fieldset id="orderAccessControls" ${access.inherited?raw("disabled"):""}><label class="checkrow"><input id="orderAccessEnabled" type="checkbox" ${access.enabled?raw("checked"):""}><span>Allow wholesale orders dashboard</span></label></fieldset>${access.inherited?html`<p class="hint">Admins already have access through their role.</p>`:""}<p class="err" id="orderAccessErr" role="alert"></p><div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button>${access.inherited?"":html`<button class="btn" type="submit">Save access</button>`}</div></form>`,async(act,element)=>{
         if(act!=="submit"||access.inherited)return;
         const form=element.closest("form"),controls=form.querySelector("#orderAccessControls"),enabled=form.querySelector("#orderAccessEnabled").checked;
         controls.disabled=true;
         try{await api("PUT",`/api/admin/users/${p.id}/orders-access`,{ifVersion:access.version,enabled});if(form.isConnected)closeSheet();toast(enabled?"Wholesale orders access enabled. Refresh the staff page to see the menu.":"Wholesale orders access removed.");}
         catch(error){if(form.isConnected){form.querySelector("#orderAccessErr").textContent=error.message;controls.disabled=false}else toast("Reopen wholesale orders access to check the saved setting.");}
-      });
-    }catch(error){toast(error.message);}
+      }, opener);
+    }catch(error){if(current())toast(error.message);}
   }
 
   // The managers' Monday summary (src/email/weekly.ts): on or off, and which sites, for each manager and admin.
@@ -1136,15 +1159,19 @@
       <div class="field"><span class="fl">Sites it covers</span><div class="checks">${SITES.map(([id, n]) => html`<label><input type="checkbox" name="wsite" value="${id}" ${sites.includes(id) ? raw("checked") : ""}>${n}</label>`)}</div></div>
       <p class="err" id="fErr" role="alert"></p>
       <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save</button></div></form>`,
-    async (act) => {
+    async (act, form) => {
       if (act !== "submit") return;
-      const chosen = [...document.querySelectorAll("input[name=wsite]:checked")].map((i) => i.value);
+      const owner = S.me, visit = seq;
+      const chosen = [...form.querySelectorAll("input[name=wsite]:checked")].map((i) => i.value);
       const weekly = $("#fWeekly").checked;
       if (weekly && !chosen.length) { $("#fErr").textContent = "Choose at least one site, or switch it off."; return; }
       try {
         await api("PATCH", `/api/admin/users/${p.id}`, { emailPrefs: { weekly }, ...(chosen.length ? { weeklySites: chosen } : {}) });
-        closeSheet(); toast("Saved"); reload();
-      } catch (e) { $("#fErr").textContent = e.message; }
+        if (S.me !== owner) return;
+        if (ownsAdminForm(form)) closeSheet();
+        toast("Saved");
+        if (seq === visit) reload();
+      } catch (e) { if (S.me === owner) reportAdminFormError(form, e); }
     });
   }
 
@@ -1203,10 +1230,16 @@
       <div class="field"><label for="fFrom">Copy from</label><select id="fFrom">${from.map((s) => html`<option value="${s.id}">${s.name}</option>`)}</select></div>
       <p class="err" id="fErr" role="alert"></p>
       <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Copy setup</button></div></form>`,
-    async (act) => {
+    async (act, form) => {
       if (act !== "submit") return;
-      try { await api("POST", `/api/admin/sites/${siteId}/copy-setup`, { from: $("#fFrom").value }); closeSheet(); toast(`The ${target.name} is set up`); reload(); }
-      catch (e) { $("#fErr").textContent = e.message; }
+      const owner = S.me, visit = seq;
+      try {
+        await api("POST", `/api/admin/sites/${siteId}/copy-setup`, { from: form.querySelector("#fFrom").value });
+        if (S.me !== owner) return;
+        if (ownsAdminForm(form)) closeSheet();
+        toast(`The ${target.name} is set up`);
+        if (seq === visit) reload();
+      } catch (e) { if (S.me === owner) reportAdminFormError(form, e); }
     });
   }
 
@@ -1380,7 +1413,7 @@
       }
       case "add": addPerson(); return;
       case "edit": if (p) editPerson(p); return;
-      case "order-access": if(p)editOrderAccess(p);return;
+      case "order-access": if(p)editOrderAccess(p, el);return;
       case "avail": if (p) editAvailability(p, el); return;
       case "profile": if (p) editProfile(p, el); return;
       case "copy": copySetup(id); return;

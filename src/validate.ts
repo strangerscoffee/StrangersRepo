@@ -12,7 +12,7 @@ type Shape = Record<string, T>;
 const SHAPES: Record<string, Shape> = {
   settings: { units: "array", opening: "array", closing: "array", weekly: "array", closedDays: "array", info: "object", startDate: "date" },
   days: { date: "date", checksAt: "number", temps: "object", opening: "object", closing: "object", signed: "object", closed: "object", problems: "object" },
-  weeks: { week: "date", items: "object", signed: "object", notes: "object" },
+  weeks: { week: "date", checksAt: "number", items: "object", signed: "object", notes: "object" },
   extras: { name: "string", how: "string", freq: "string", who: "string", createdAt: "number", lastAt: "number", lastBy: "string", lastSet: "boolean", log: "array", sites: "array" },
   cleaning: { name: "string", how: "string", freq: "string", who: "string", createdAt: "number", lastAt: "number", lastBy: "string", lastSet: "boolean", log: "array", sites: "array" },
   deliveries: { date: "date", at: "number", supplier: "string", items: "string", chilled: "numberish", frozen: "numberish", noTemp: "boolean", outcome: "string", note: "string", by: "string" },

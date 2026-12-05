@@ -142,6 +142,9 @@ test("the Rota week picker spans the phone header, jumps to the chosen week and 
   } finally { await ctx.close(); }
 });
 
+// During entry animation, Chromium can report a 44px element as 43.999992px.
+// Only ignore floating-point noise; a visibly undersized or overlapping target still fails.
+const roundCssPx = value => Math.round(value * 1000) / 1000;
 for (const width of [390, 768, 820, 1024, 1440]) {
   test(`Rota staff week and holiday navigation match the content width at ${width}px`, async () => {
     const { ctx, page } = await pageFor({ width, height: width===820 ? 1000 : 844 }, ALEX_COOKIES);
@@ -158,7 +161,8 @@ for (const width of [390, 768, 820, 1024, 1440]) {
             target:Math.min(p.width,p.height,f.height,n.width,n.height),
             separate:p.right<f.left && f.right<n.left };
         },header);
-        assert.ok(target>=44 && separate,"navigation controls remain distinct touch targets");
+        assert.ok(roundCssPx(target)>=44 && separate,
+          `${unit} navigation controls remain distinct 44px touch targets at ${width}px: ${JSON.stringify({target,separate})}`);
         assert.ok(right>=-1 && left>=-1,"picker fits inside its header");
         if(width<1024) assert.ok(left<=1 && right<=1,`${unit} fills the compact header at ${width}px: ${left}, ${right}`);
         else assert.ok(left>10 || right>10,`${unit} stays compact at ${width}px`);
@@ -674,6 +678,78 @@ test("dragging a rota shift moves the original card, updates cover, and supports
     await row.locator("[data-shift-id]").waitFor();
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
+});
+
+test("the Rota Day clash shortcut and Undo cannot overwrite another manager's changes", async () => {
+  const day = "2035-05-07";
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "roastery", day, start: "08:00", end: "11:00", userId: ALEX_ID, note: "Original note" });
+  const other = await call("POST", "/api/rota/shifts", { site: "roastery", day, start: "10:00", end: "13:00", userId: ALEX_ID });
+  const { ctx, page } = await pageFor({ width: 1280, height: 900 });
+  const url = "/api/rota/shifts/" + shift.id;
+  const week = () => call("GET", "/api/rota/week?start=" + day);
+  const current = async () => (await week()).shifts.find(s => s.id === shift.id);
+  const give = page.getByRole("button", { name: "Give the shift to Will", exact: true });
+  const conflict = page.locator("#toast").getByText(/Someone else changed this shift/);
+  try {
+    const writes = [];
+    let intervene = true;
+    await page.route("**" + url, async route => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      writes.push(route.request().postDataJSON());
+      if (intervene) {
+        intervene = false;
+        await call("PATCH", url, { note: "Changed during suggestion", ifUpdatedAt: shift.updatedAt });
+      }
+      await route.continue();
+    });
+    await page.goto(srv.base + "/rota/#day/roastery/" + day);
+    await give.click();
+    await conflict.waitFor();
+    assert.equal(writes[0].ifUpdatedAt, shift.updatedAt);
+    assert.equal((await current()).userId, ALEX_ID);
+    assert.equal((await current()).note, "Changed during suggestion");
+
+    await give.click();
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await undo.waitFor();
+    const assigned = await current();
+    assert.notEqual(assigned.userId, ALEX_ID);
+    await call("PATCH", url, { note: "Changed after assignment", ifUpdatedAt: assigned.updatedAt });
+    await undo.click();
+    await conflict.waitFor();
+    assert.equal(writes[2].ifUpdatedAt, assigned.updatedAt);
+    assert.equal(writes[2].note, "Changed during suggestion", "Undo offers to restore the pre-assignment note");
+    const final = await current();
+    assert.equal(final.userId, assigned.userId);
+    assert.equal(final.note, "Changed after assignment");
+  } finally {
+    await ctx.close();
+    await call("DELETE", url);
+    await call("DELETE", "/api/rota/shifts/" + other.shift.id);
+  }
+});
+
+test("the Rota Day clash shortcut leaves recorded hours for review", async () => {
+  const today = londonToday();
+  const day = addDays(today, -7 - (new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7);
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "roastery", day, start: "08:00", end: "11:00", userId: ALEX_ID });
+  const other = await call("POST", "/api/rota/shifts", { site: "roastery", day, start: "10:00", end: "13:00", userId: ALEX_ID });
+  const url = "/api/rota/shifts/" + shift.id;
+  await call("PUT", url + "/actual", { ifUpdatedAt: shift.updatedAt, start: "08:15", end: "11:00", note: "Recorded actual time" });
+  const { ctx, page } = await pageFor({ width: 1280, height: 900 });
+  try {
+    await page.goto(srv.base + "/rota/#day/roastery/" + day);
+    const clash = page.locator(".rp").filter({ hasText: "two overlapping shifts" });
+    await clash.getByRole("button", { name: "Review shift", exact: true }).waitFor();
+    assert.equal(await clash.getByRole("button", { name: /^Give / }).count(), 0);
+    const saved = (await call("GET", "/api/rota/week?start=" + day)).shifts.find(s => s.id === shift.id);
+    assert.equal(saved.actualStart, "08:15");
+    assert.equal(saved.userId, ALEX_ID);
+  } finally {
+    await ctx.close();
+    await call("DELETE", url);
+    await call("DELETE", "/api/rota/shifts/" + other.shift.id);
+  }
 });
 
 test("touch and keyboard can move an open shift while keeping it open", async () => {

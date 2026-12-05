@@ -110,7 +110,8 @@
         <div id="review-items" class="review-items"></div>
         <div class="review-subtotal"><span>Coffee subtotal</span><strong id="review-total">£0.00</strong></div>
         <div class="review-subtotal review-delivery"><span id="review-delivery-label">Delivery</span><strong id="review-delivery">£0.00</strong></div>
-        <div class="review-subtotal review-grand"><span>Order total</span><strong id="review-grand">£0.00</strong></div>
+        <div class="review-subtotal review-grand"><span id="review-grand-label">Order total</span><strong id="review-grand">£0.00</strong></div>
+        <div class="review-subtotal review-grand" id="review-all-sites" hidden><span id="review-all-sites-label"></span><strong id="review-all-sites-total"></strong></div>
         <p class="terms-note" id="review-delivery-note"></p>
         <form id="review-form">
           <fieldset class="delivery-options"><legend>Delivery preference</legend><label><input type="radio" name="delivery" value="dispatch" checked><span>Send it to me</span></label><label><input type="radio" name="delivery" value="collection"><span>Roastery collection</span></label></fieldset>
@@ -118,7 +119,7 @@
           <label class="form-field" id="staff-business-field">Business name<input name="business" maxlength="120" autocomplete="organization"></label>
           <div class="review-location-field" id="review-location-block" hidden><span class="field-label" id="review-location-label">Delivery location</span><input type="hidden" name="locationId"><button class="location-picker" type="button" id="review-location" aria-haspopup="dialog" aria-controls="location-choice-dialog"><span id="review-location-name"></span><span aria-hidden="true">⌄</span></button></div>
           <p class="dialog-intro" id="delivery-summary"></p><button class="text-button" type="button" id="review-account" hidden>Edit delivery details</button>
-          <fieldset class="more-sites" id="review-more-sites" hidden><legend>Send to more sites <span>(optional)</span></legend><p class="more-sites-hint">Each ticked site gets the same bags as its own order, with its own delivery charge and invoice.</p><div class="more-site-choices" id="more-site-choices"></div></fieldset>
+          <fieldset class="more-sites" id="review-more-sites" hidden><legend>Send to more sites <span>(optional)</span></legend><p class="more-sites-hint">Each ticked site gets the same bags as its own order, with its own delivery charge and invoice.</p><div class="more-site-choices" id="more-site-choices"></div><p class="review-address-note" id="review-more-address-note" role="status" hidden></p></fieldset>
           <p class="payment-terms" id="review-payment-terms"></p>
           <label class="form-field">Purchase reference <span>(optional)</span><input name="reference" maxlength="80" placeholder="e.g. Your café name or PO number" autocomplete="off"></label>
           <label class="form-field">Additional comments or order information <span>(optional)</span><textarea name="customerNote" id="review-customer-note" rows="3" maxlength="1000" placeholder="e.g. Use our own custom labels"></textarea></label>

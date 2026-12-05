@@ -94,18 +94,28 @@ function reviewBusiness(business) {
 }
 // Delivery needs an address: say so before Place order rather than after the server refuses (the owner's report,
 // 26 Nov 2026: switching to collection after that refusal left Place order stuck until the basket was reopened).
+const lacksDeliveryAddress = location => !String(location.address || "").trim() || !String(location.postcode || "").trim();
 function reviewAddressMissing() {
   const form = $("#review-form"), customer = session?.customer;
   if (!customer || form.elements.delivery.value === "collection") return false;
   const location = locationsFor(customer).find(entry => entry.id === form.elements.locationId.value);
-  return !!location && (!String(location.address || "").trim() || !String(location.postcode || "").trim());
+  return !!location && lacksDeliveryAddress(location);
+}
+function reviewSecondaryAddressesMissing() {
+  if ($("#review-form").elements.delivery.value === "collection") return [];
+  const selected = new Set(moreSites());
+  return locationsFor().filter(location => selected.has(location.id) && lacksDeliveryAddress(location));
 }
 function updateReviewReady() {
   if (pendingAttempt) return;
   const missing = reviewAddressMissing();
+  const secondary = reviewSecondaryAddressesMissing().map(location => location.name);
+  const note = $("#review-more-address-note");
   $("#review-address-note").hidden = !missing;
-  if (!missing && /delivery address and postcode/.test($("#preview-submit-error").textContent)) $("#preview-submit-error").hidden = true;
-  if (!saving) $("#submit-preview-order").disabled = reviewNeedsRefresh || missing;
+  note.hidden = !secondary.length;
+  note.textContent = secondary.length ? `Add a delivery address and postcode for ${secondary.join(", ")}, untick ${secondary.length === 1 ? "that site" : "those sites"}, or choose Roastery collection.` : "";
+  if (!missing && !secondary.length && /delivery address and postcode/.test($("#preview-submit-error").textContent)) $("#preview-submit-error").hidden = true;
+  if (!saving) $("#submit-preview-order").disabled = reviewNeedsRefresh || missing || secondary.length > 0;
 }
 function renderReviewLocation() {
   const customer = session.customer, block = $("#review-location-block");
@@ -134,6 +144,8 @@ function updatePlaceButton() {
   if (pendingAttempt || saving) return;
   const n = moreSites().length + 1;
   $("#submit-preview-order").textContent = session?.preview ? "Save preview order" : n > 1 ? `Place ${n} orders` : "Place order";
+  renderReviewDelivery();
+  updateReviewReady();
 }
 function syncPrimaryLocation() {
   const primary = accountLocations.find(location => location.id === "primary"), form = $("#account-form");
@@ -882,7 +894,7 @@ async function resumeAttempt() {
 }
 $("#review-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  if (saving || reviewNeedsRefresh || !ready || (!basket.length && !pendingAttempt) || (!pendingAttempt && reviewAddressMissing())) return;
+  if (saving || reviewNeedsRefresh || !ready || (!basket.length && !pendingAttempt) || (!pendingAttempt && (reviewAddressMissing() || reviewSecondaryAddressesMissing().length))) return;
   if (pendingAttempt) { try { if (!await confirmIdentity()) return; } catch (error) { toast(error.message); return; } }
   if (saving) return;
   saving = true;
@@ -1212,6 +1224,11 @@ function renderReviewDelivery(coffeePence = totals(basket).pence) {
   $("#review-delivery-label").textContent = delivery;
   $("#review-delivery").textContent = charge ? money(charge) : "Free";
   $("#review-grand").textContent = money(coffeePence + charge);
+  const count = pendingAttempt ? 1 : moreSites().length + 1;
+  $("#review-grand-label").textContent = count > 1 ? "Total per site" : "Order total";
+  $("#review-all-sites").hidden = count < 2 || !pricesShown();
+  $("#review-all-sites-label").textContent = count > 1 ? `Total for ${count} sites` : "";
+  $("#review-all-sites-total").textContent = count > 1 && pricesShown() ? money((coffeePence + charge) * count) : "";
   $("#review-delivery-note").textContent = !pricesShown() ? "" : !isWholesaleDelivery(delivery) ? "No delivery charge when you collect from the roastery."
     : freeDelivery() ? "Delivery is free for your account."
     : charge ? `Delivery is ${money(SHIPPING_PENCE)} including VAT. Orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more of coffee are delivered free: add ${money(FREE_SHIPPING_FROM_PENCE - coffeePence)} more.`

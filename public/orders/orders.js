@@ -847,8 +847,9 @@
    waiting:'The WhatsApp message is waiting to send or be checked.',
    review:'Check the WhatsApp conversation with an admin before arranging pickup. Do not send a duplicate.',
    'not-sent':'No pickup message was sent. Check with an admin and arrange collection directly.',
+   withdrawn:'A pickup message may already have reached the courier. Check WhatsApp and let them know this order is no longer ready.',
   };
-  const notice=row.status==='Ready'?courierNotices[row.bikeCourierNotice]:null;
+  const notice=row.status==='Ready'||(row.status!=='Dispatched'&&row.bikeCourierNotice==='withdrawn')?courierNotices[row.bikeCourierNotice]:null;
   return el('section',{class:'bike-journey','aria-label':BIKE_DELIVERY},
    el('h3',{},BIKE_DELIVERY),
    el('p',{},messages[row.status]||'Pack the coffee, then weigh the sealed boxes.'),
@@ -1006,7 +1007,7 @@
  }
  async function skipDelivery(row){
   const button=$('confirmSkip');if(button.disabled)return;button.disabled=true;button.textContent='Skipping…';
-  try{const {order}=await staffJson('POST','orders/'+encodeURIComponent(row.id)+'/skip',{ifVersion:row.version});editing=false;$('orderDialog').close();toast(`${order.business}: delivery skipped`);await load();}
+  try{const {order}=await staffJson('POST','orders/'+encodeURIComponent(row.id)+'/skip',{ifVersion:row.version});editing=false;$('orderDialog').close();toast(`${order.business}: delivery skipped${order.bikeCourierNotice==='withdrawn'?'. Check WhatsApp: the courier may already have been told to collect.':''}`);await load();}
   catch(e){if(e.quiet)return;const box=$('skipError');if(box){box.textContent=e.code==='conflict'?'Someone else changed this order. Close it and open it again.':e.message;box.hidden=false;}button.disabled=false;button.textContent='Skip this delivery';}
  }
  function showMobilePacking(){

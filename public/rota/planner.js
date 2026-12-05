@@ -876,14 +876,28 @@ export default function createPlanner({
       const fixes = [];
       const sh = list.find((x) => p.shiftIds.includes(x.id));
       if (p.kind === "open_shift" && sh) fixes.push(btn("Fill", () => openShift(sh, d)));
-      if (p.kind === "clash" && sh) {
+      if (p.kind === "clash" && sh && (sh.adjusted || !Number.isSafeInteger(sh.updatedAt))) {
+        // The shortcut needs a reviewed version and cannot restore actual hours lost by reassignment.
+        fixes.push(btn("Review shift", () => openShift(sh, d)));
+      } else if (p.kind === "clash" && sh) {
         const fixBtn = btn("Finding who's free…", null, "btn", { disabled: true });
         fixes.push(fixBtn);
         get("/api/rota/suggest?shift=" + sh.id).then((r) => {
           const best = r.candidates.find((c) => c.best);
           if (!best) { fixBtn.textContent = "Change person"; fixBtn.disabled = false; fixBtn.onclick = () => openShift(sh, d); return; }
           fixBtn.textContent = `Give the ${sh.job === "closes" ? "close" : sh.job === "opens" ? "open" : "shift"} to ${first(best.name)}`; fixBtn.disabled = false;
-          fixBtn.onclick = async () => { const before = sh.userId; const ok = await act(() => api("PATCH", "/api/rota/shifts/" + sh.id, { userId: best.userId })); if (ok) { toast(`Given to ${first(best.name)}`, ["Undo", async () => { await act(() => api("PATCH", "/api/rota/shifts/" + sh.id, { userId: before })); render(); }]); render(); } };
+          fixBtn.onclick = async () => {
+            fixBtn.disabled = true;
+            const url = "/api/rota/shifts/" + sh.id;
+            const saved = await act(() => api("PATCH", url, { userId: best.userId, ifUpdatedAt: sh.updatedAt }));
+            if (saved?.shift) {
+              toast(`Given to ${first(best.name)}`, Number.isSafeInteger(saved.shift.updatedAt) ? ["Undo", async () => {
+                await act(() => api("PATCH", url, { userId: sh.userId, note: sh.note, ifUpdatedAt: saved.shift.updatedAt }));
+                render();
+              }] : undefined);
+            }
+            render();
+          };
         }).catch(() => { fixBtn.textContent = "Change person"; fixBtn.disabled = false; fixBtn.onclick = () => openShift(sh, d); });
       }
       if (p.kind === "short_cover") {

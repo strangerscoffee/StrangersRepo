@@ -133,3 +133,71 @@ test("cached Diary saves cannot overwrite or remove an existing historical tempe
   assert.equal(d.temps.f1.am.v,12);
   assert.equal(d.temps.f2.am.v,-18);
 });
+
+test("later weekly check edits retain the signature and request review", {timeout:60000}, async t => {
+  const week="2026-11-30", sig={by:"web:Test Owner",name:"Test Owner",at:stamp-1000};
+  await post("/api/db/update",{path:"settings/main",patch:{weekly:[{id:"filter",t:"Clean the filter"}]}});
+  await set("weeks/"+week,{week,items:{filter:true},signed:sig});
+  const context=await browser.newContext({viewport:{width:1440,height:900},reducedMotion:"reduce"});
+  const [name,value]=staff.split("=");
+  await context.addCookies([{name,value,url:server.base}]);
+  try {
+    const page=await context.newPage();
+    await page.clock.setFixedTime(stamp);await serverTimeIs(page,stamp);
+    await page.goto(server.base+"/?site=roastery#week");
+    await page.getByRole("heading",{name:"Week signed off"}).waitFor();
+    await page.locator("#wkCard > .sec").click();
+    await page.getByRole("checkbox",{name:"Clean the filter",exact:true}).uncheck();
+    await page.getByRole("heading",{name:"Checks changed after week sign-off"}).waitFor();
+    await t.waitFor(async()=>{
+      const d=(await (await post("/api/db/get",{path:"weeks/"+week})).json()).data;
+      assert.equal(d.items.filter,false);
+      assert.deepEqual(d.signed,sig);
+      assert.ok(d.checksAt>sig.at);
+    },{timeout:10000});
+  } finally {await context.close()}
+});
+
+test("undoing a task tick does not restore an older due date over a newer completion", {timeout:60000}, async t => {
+  const path="cleaning/espresso", made=stamp+1000;
+  const context=await browser.newContext({viewport:{width:1440,height:900},reducedMotion:"reduce"});
+  const [name,value]=staff.split("=");
+  await context.addCookies([{name,value,url:server.base}]);
+  try {
+    const page=await context.newPage();
+    await page.clock.setFixedTime(stamp);await serverTimeIs(page,stamp);
+    await page.goto(server.base+"/?site=roastery#cleaning");
+    await page.locator("#kList .xrow").getByRole("button",{name:"Done",exact:true}).click();
+    const undo=page.locator("#toast").getByRole("button",{name:"Undo"});
+    await undo.waitFor();
+    const d=(await (await post("/api/db/get",{path})).json()).data;
+    assert.equal(d.lastAt,stamp);
+    const remote={at:made,by:"web:Test Owner",note:"Other shift"};
+    await post("/api/db/update",{path,patch:{lastAt:made,lastBy:remote.by,lastSet:false,log:{$op:"prepend",items:[remote],key:"at",order:"desc",max:30}}});
+    await undo.click();
+    await t.waitFor(async()=>{
+      const actual=(await (await post("/api/db/get",{path})).json()).data;
+      assert.equal(actual.lastAt,made);
+      assert.equal(actual.lastBy,remote.by);
+      assert.deepEqual(actual.log,[remote]);
+      assert.ok(!Object.hasOwn(actual,"taskIfLatest"));
+    },{timeout:10000});
+  }finally{await context.close()}
+});
+
+test("an older task completion replay keeps the newer employee credited",async()=>{
+  const path="cleaning/late", old=stamp-1000;
+  const recent={at:stamp,by:"web:Test Owner",note:"Latest"};
+  const late={at:old,by:"web:Sam Patel",note:"Offline earlier"};
+  await set(path,{name:"Fixture task",freq:"daily",lastAt:stamp,lastBy:recent.by,lastSet:true,log:[recent]});
+  await post("/api/db/update",{path,patch:{
+    lastAt:{$op:"max",value:old},lastBy:late.by,lastSet:false,taskIfNotNewer:old,
+    log:{$op:"prepend",items:[late],key:"at",order:"desc",max:30},
+  }},staff);
+  const d=(await (await post("/api/db/get",{path})).json()).data;
+  assert.equal(d.lastAt,stamp);
+  assert.equal(d.lastBy,recent.by);
+  assert.equal(d.lastSet,true);
+  assert.deepEqual(d.log,[recent,late]);
+  assert.ok(!Object.hasOwn(d,"taskIfNotNewer"));
+});

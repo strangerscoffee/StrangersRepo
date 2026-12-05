@@ -212,7 +212,8 @@ function patchDoc(col,id,patch,exists,base,site=S.site,options){
   return p;
 }
 const patchDay=(date,p,options)=>patchDoc("days",date,p.temps||p.opening||p.closing?{...p,checksAt:Math.max(Date.now(),(S.days[date]?.signed?.at||0)+1)}:p,!!S.days[date],{date},S.site,options);
-const patchWeek=(wk,p)=>patchDoc("weeks",wk,p,!!S.weeks[wk],{week:wk});
+const weekNeedsReview=w=>!!w?.signed&&Math.max(w.checksAt||0,w.at||0)>(w.signed.at||0);
+const patchWeek=(wk,p)=>patchDoc("weeks",wk,p.items?{...p,checksAt:Math.max(Date.now(),(S.weeks[wk]?.signed?.at||0)+1)}:p,!!S.weeks[wk],{week:wk});
 async function save(fn){if(ro())return false;try{return (await fn())!==false}catch(e){fail(e);return false}}
 
 /* ---------- saving to several sites ----------
@@ -558,8 +559,8 @@ const logDrop=(...ats)=>({$op:"remove",key:"at",values:ats});
 async function completeTask(kind,t,site,note){
   const entry={at:Date.now(),by:S.me,note:note||""};
   const before={lastAt:t.lastAt||null,lastBy:t.lastBy||null,lastSet:!!t.lastSet};
-  if(await save(()=>D(kind,t.id,site).update({lastAt:{$op:"max",value:entry.at},lastBy:entry.by,lastSet:false,log:logAdd(entry)})))
-    toast(`${t.name}: done${site!==S.site?" at "+siteOf(site).name:""}`,["Undo",()=>save(()=>D(kind,t.id,site).update({...before,log:logDrop(entry.at)}))]);
+  if(await save(()=>D(kind,t.id,site).update({lastAt:{$op:"max",value:entry.at},lastBy:entry.by,lastSet:false,taskIfNotNewer:entry.at,log:logAdd(entry)})))
+    toast(`${t.name}: done${site!==S.site?" at "+siteOf(site).name:""}`,["Undo",()=>save(()=>D(kind,t.id,site).update({...before,taskIfLatest:entry.at,log:logDrop(entry.at)}))]);
 }
 
 

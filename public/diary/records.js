@@ -109,9 +109,9 @@ async function deleteTaskEntry(kind,t,site,i){
   const log=[...(t.log||[])],[gone]=log.splice(i,1);if(!gone)return;
   const before={lastAt:t.lastAt||null,lastBy:t.lastBy||null,lastSet:!!t.lastSet};
   const patch={log:logDrop(gone.at)};
-  if(t.lastAt===gone.at||!log.length){const prev=log[0];patch.lastAt=prev?prev.at:null;patch.lastBy=prev?prev.by:null;patch.lastSet=!!(prev&&prev.set)}
+  if(t.lastAt===gone.at||!log.length){const prev=log[0];patch.lastAt=prev?prev.at:null;patch.lastBy=prev?prev.by:null;patch.lastSet=!!(prev&&prev.set);patch.taskIfLatest=t.lastAt??null}
   if(await save(()=>D(kind,t.id,site).update(patch)))
-    toast(`${t.name}: entry for ${lastWhen(gone.at,gone.set)} deleted`,["Undo",()=>save(()=>D(kind,t.id,site).update({...before,log:logAdd(gone)}))]);
+    toast(`${t.name}: entry for ${lastWhen(gone.at,gone.set)} deleted`,["Undo",()=>save(()=>D(kind,t.id,site).update({...(Object.hasOwn(patch,"lastAt")?{...before,taskIfLatest:patch.lastAt}:{}),log:logAdd(gone)}))]);
 }
 // Set the date a task was last carried out by hand, e.g. when it was done but not ticked off at the time.
 // Stored at midday on that date (now, if it's today) and marked lastSet so it shows without a time.
@@ -126,7 +126,7 @@ async function setTaskDate(kind,t,site,value){
   const before={lastAt:t.lastAt||null,lastBy:t.lastBy||null,lastSet:!!t.lastSet};
   // A date entered by hand is the task's last-done date, so it goes to the top of the history whatever its date.
   if(await save(()=>D(kind,t.id,site).update({lastAt:at,lastBy:S.me,lastSet:true,log:{$op:"prepend",items:[entry],key:"at",max:30}})))
-    toast(`${t.name}: last done ${lastWhen(at,true)}`,["Undo",()=>save(()=>D(kind,t.id,site).update({...before,log:logDrop(entry.at)}))]);
+    toast(`${t.name}: last done ${lastWhen(at,true)}`,["Undo",()=>save(()=>D(kind,t.id,site).update({...before,taskIfLatest:entry.at,log:logDrop(entry.at)}))]);
 }
 
 /* ---------- temperature log ----------

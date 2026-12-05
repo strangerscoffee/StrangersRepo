@@ -25,10 +25,15 @@ function renderWeek(){
   $("#wkNoteBy").textContent=w.notes&&w.notes.at?`Saved ${when(w.notes.at)} by ${nameOf(w.notes.by)}`:"";
   secCard($("#wkNoteCard"),"wknotes",true,badgeEl("acc","pen"),"Notes for the week",ntx?ntx.split("\n")[0]+(w.notes.by?` · ${nameOf(w.notes.by)}`:""):"Optional · pests, maintenance, anything to follow up");
   const sc=$("#wkSignCard");sc.replaceChildren();
-  const sign=()=>{patchWeek(wk,{signed:{...stamp(),name:S.myName}});toast(`Week signed off by ${S.myName||"you"}`)};
+  const review=weekNeedsReview(w);
+  const sign=async()=>{
+    if(await patchWeek(wk,{signed:{...stamp(),at:Math.max(Date.now(),w.checksAt||0),name:S.myName}}))
+      toast("Week sign-off recorded on this device. Check the connection indicator for pending changes.");
+  };
   if(w.signed){
-    sc.className="scard glass signcard done";
-    sc.append(...kids(el("span",{class:"big"},svgi(ICON.check)),el("h2",{text:"Week signed off"}),el("span",{class:"s",text:`By ${w.signed.name||nameOf(w.signed.by)} on ${when(w.signed.at)}`}),
+    sc.className="scard glass signcard"+(review?"":" done");
+    sc.append(...kids(el("span",{class:"big"},svgi(review?ICON.warn:ICON.check)),el("h2",{text:review?"Checks changed after week sign-off":"Week signed off"}),el("span",{class:"s",text:`By ${w.signed.name||nameOf(w.signed.by)} on ${when(w.signed.at)}`}),
+      review?el("p",{class:"s",text:"Ask a manager to review the changes and reopen the week before signing it again."}):null,
       R||S.role==="staff"?null:el("button",{class:"btn ghost sm",type:"button",onclick:()=>patchWeek(wk,{signed:null})},"Undo sign-off")));
   }else{
     sc.className="scard glass signcard";
