@@ -106,7 +106,9 @@ function navRow(n,onclick){
     el("span",{class:"t"},el("b",{text:n.t}),sub?el("span",{class:"s",text:sub}):null),b?el("span",{class:"pill "+b.cls,text:b.text}):null,el("span",{class:"chev"},svgi(ICON.chevR)));
 }
 function renderNav(){
-  const active=document.activeElement,nav=active?.closest("#snav,#tabbar,#recordsHub,#moreHub"),focused=active?.dataset.diaryNav;
+  const active=document.activeElement,nav=active?.closest("#snav,#tabbar,#recordsHub,#moreHub");
+  const focusKey=active?.dataset.diaryNav ?? active?.dataset.diaryFocus;
+  const focusAttr=active?.dataset.diaryNav?"data-diary-nav":"data-diary-focus";
   // Until we know who is signed in, list only what every role can open.
   const vis=NAV.filter(n=>canTab(n.id)&&(S.role||!MANAGER_TABS.has(n.id)&&!ADMIN_TABS.has(n.id)));
   // sidebar
@@ -122,7 +124,7 @@ function renderNav(){
   }
   // Report sickness is a shortcut into the form for the person signed in.
   const sickUrl=String(S.rotaUrl||"/rota/").replace(/#.*$/,"")+"#sick";
-  sn.append(el("div",{class:"h",text:"Shortcuts"}),el("a",{href:sickUrl},svgi(ICON.sick),el("span",{text:"Report sickness"})));
+  sn.append(el("div",{class:"h",text:"Shortcuts"}),el("a",{href:sickUrl,"data-diary-focus":"report-sickness"},svgi(ICON.sick),el("span",{text:"Report sickness"})));
   // tab bar
   const grpOf=t=>t==="records"||(navOf(t)||{}).grp==="records"?"records":t==="more"||(navOf(t)||{}).grp==="manage"||(navOf(t)||{}).grp==="admin"?"more":t;
   const cur=grpOf(S.tab);
@@ -134,7 +136,10 @@ function renderNav(){
   }
   // Records and More pages
   const rh=$("#recordsHub");
-  if(S.tab==="records")rh.replaceChildren(...vis.filter(n=>n.grp==="records").map(n=>navRow(n,()=>show(n.id))));
+  if(S.tab==="records"){
+    const rows=vis.filter(n=>n.grp==="records").map(n=>navRow(n,()=>show(n.id)));
+    if(rows.length!==rh.children.length||rows.some((row,index)=>!row.isEqualNode(rh.children[index])))rh.replaceChildren(...rows);
+  }
   else if(rh.childElementCount)rh.replaceChildren();
   const mh=$("#moreHub");mh.replaceChildren();
   if(S.tab==="more"){
@@ -145,12 +150,16 @@ function renderNav(){
     const ad=vis.filter(n=>n.grp==="admin");
     if(ad.length)mh.append(el("div",{class:"label",text:"Admin"}),el("div",{class:"list glass"},...ad.map(n=>navRow(n,()=>show(n.id)))));
     mh.append(el("div",{class:"label",text:"Shortcuts"}),el("div",{class:"list glass"},
-      el("a",{class:"lrow",href:sickUrl},el("span",{class:"tile red"},svgi(ICON.sick)),
+      el("a",{class:"lrow",href:sickUrl,"data-diary-focus":"report-sickness"},el("span",{class:"tile red"},svgi(ICON.sick)),
       el("span",{class:"t"},el("b",{text:"Report sickness"}),el("span",{class:"s",text:"Off sick or went home early"})),el("span",{class:"chev"},svgi(ICON.chevR)))));
     mh.append(el("div",{class:"label",text:"Account"}),el("div",{class:"list glass"},...accountItems().map(([t,ic,tile,fn,danger])=>
-      el("button",{class:"lrow"+(danger?" danger":""),type:"button",onclick:fn},el("span",{class:"tile "+tile},svgi(ICON[ic])),el("span",{class:"t"},el("b",{text:t}),danger&&S.myName?el("span",{class:"s",text:"Signed in as "+S.myName}):null)))));
+      el("button",{class:"lrow"+(danger?" danger":""),type:"button","data-diary-focus":"account-"+t,onclick:fn},el("span",{class:"tile "+tile},svgi(ICON[ic])),el("span",{class:"t"},el("b",{text:t}),danger&&S.myName?el("span",{class:"s",text:"Signed in as "+S.myName}):null)))));
   }
-  if(nav&&focused)$("[data-diary-nav="+CSS.escape(focused)+"]",nav)?.focus({preventScroll:true});
+  if(nav&&focusKey&&document.activeElement===document.body&&!active.isConnected){
+    const replacement=$(`[${focusAttr}=${CSS.escape(focusKey)}]`,nav);
+    if(replacement?.getClientRects().length)replacement.focus({preventScroll:true});
+    else if((nav===rh&&S.tab==="records")||(nav===mh&&S.tab==="more"))$("#pageTitle").focus({preventScroll:true});
+  }
 }
 function accountItems(){
   return[...(S.quickSwitch?[["Switch person","staff","teal",openPeopleSheet]]:[]),

@@ -194,6 +194,9 @@ test("Records and More keep keyboard focus visible inside their cards", async ()
         const targets=route==="records" ? [rows.first(),rows.last()] : [rows.first()];
         for(const row of targets) {
           for(let i=0;i<35 && !await row.evaluate(el=>el===document.activeElement);i++) await page.keyboard.press("Tab");
+          assert.ok(await row.evaluate(el=>el===document.activeElement), `Tab reaches the ${route} control at ${width}px`);
+          // A live badge update can redraw the navigation while someone is using the keyboard.
+          await page.evaluate(()=>renderNav());
           const focus=await row.evaluate(el=>{
             const css=getComputedStyle(el), clip=el.closest(".list"), b=el.getBoundingClientRect(), c=clip.getBoundingClientRect();
             return {visible:el===document.activeElement && el.matches(":focus-visible"), active:document.activeElement?.outerHTML.slice(0,120), inert:!!el.closest("[inert]"), style:css.outlineStyle,width:parseFloat(css.outlineWidth),
