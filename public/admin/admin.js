@@ -882,8 +882,9 @@
 
   const KIND = { diary: ["ok", "cal", "Diary"], rota: ["acc", "clock", "Rota"], account: ["warn", "user", "Accounts"], error: ["bad", "warn", "Errors"] };
   const activityIdentity = ({ kind, at, code, text, where }) => code || JSON.stringify([kind, at, text, where]);
-  async function copyActivityReport(id) {
-    const text = (S.reports || {})[id] || "";
+  const activityReportText = row => row?.querySelector(".errdetail > pre")?.textContent;
+  async function copyActivityReport(id, text) {
+    if (!text) { toast("This event has no report to copy."); return; }
     try { await navigator.clipboard.writeText(text); toast("Copied the report for " + id); }
     catch { toast("Couldn't copy here: take a screenshot of the report instead."); }
   }
@@ -897,13 +898,12 @@
         ${code ? html`<button class="btn sm soft" type="button" ${compact ? raw('data-sheet="copyerr"') : raw('data-act="copyerr"')} data-id="${code}">${svg("copy")}Copy report</button>` : ""}
       </div>`;
   }
-  VIEWS.activity = async () => {
+  VIEWS.activity = async read => {
     const params = new URLSearchParams({ kind: S.feed });
     if (S.fq.trim()) params.set("q", S.fq.trim());
     if (S.activityFrom) params.set("from", S.activityFrom);
     if (S.activityTo) params.set("to", S.activityTo);
-    const { items } = await api("GET", "/api/admin/activity?" + params);
-    if (S.me && S.page === "activity") S.reports = Object.fromEntries(items.filter(i => i.code).map(i => [i.code, i.report]));
+    const { items } = await read("/api/admin/activity?" + params);
     const groups = [];
     for (const i of items) {
       const k = dayKey(i.at), label = k === dayKey(Date.now()) ? "Today" : k === dayKey(Date.now() - 864e5) ? "Yesterday" : new Date(i.at).toLocaleDateString("en-GB", { ...LON, weekday: "long", day: "numeric", month: "long" });
@@ -1385,8 +1385,9 @@
       case "activity-open": {
         const row = el.closest(".activity-event");
         if (!row) return;
+        const report = activityReportText(row);
         openSheet(activityDetail(row.dataset, true), (act, button) => {
-          if (act === "copyerr") return copyActivityReport(button.dataset.id);
+          if (act === "copyerr") return copyActivityReport(button.dataset.id, report);
         }, el);
         return;
       }
@@ -1400,7 +1401,11 @@
         SC.reveal(detail.querySelector(".activity-detail-body"), { offset: 3 });
         return;
       }
-      case "copyerr": await copyActivityReport(id); return;
+      case "copyerr": {
+        const row = el.closest(".activity-event") || $(`.activity-event[data-code="${CSS.escape(id)}"]`);
+        await copyActivityReport(id, activityReportText(row));
+        return;
+      }
       case "person-back": {
         const id = S.open;
         S.open = null; S.local = true;
@@ -1652,7 +1657,7 @@
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
         seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
-        cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.reports = {}; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
+        cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();
       } });
