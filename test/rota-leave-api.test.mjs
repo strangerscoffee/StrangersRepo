@@ -286,3 +286,32 @@ test('legacy leave already covered by an opening balance is classified without c
     assert.equal(own.legacyCount, 0);
     assert.equal((await leave('PATCH', 'requests/' + old.data.id, { status: 'cancelled', ifVersion: 2 }, MGR)).status, 403);
 });
+
+test('monthly payroll combines two approved half-day absences on the same date', async () => {
+    await settings();
+    const date = '2030-12-12', kind = 'sick';
+    const record = (fromTime, toTime) => ok('POST', 'requests', {
+        userId: ids.Alice, kind, from: date, to: date, portion: 0.5, fromTime, toTime,
+        approved: true, requestKey: crypto.randomUUID(),
+    });
+    const payroll = async () => {
+        const result = await call('GET', 'rota/hours?month=2030-12');
+        assert.equal(result.status, 200);
+        return result.data.people.find(p => p.userId === ids.Alice);
+    };
+    const first = await record('08:00', '12:00');
+    assert.equal(first.absence.status, 'approved');
+    const half = await payroll();
+    assert.equal(half.sickDays, 0.5);
+    assert.deepEqual(half.sickDayList, [{ date, half: true }]);
+    const second = await record('12:00', '16:00');
+    assert.equal(second.absence.status, 'approved');
+    const whole = await payroll();
+    assert.equal(whole.sickDays, 1);
+    assert.deepEqual(whole.sickDayList, [{ date, half: false }]);
+    assert.doesNotMatch(whole.sickDates, /half/);
+    const csv = await fetch(srv.base + '/api/rota/hours?month=2030-12&format=csv', { headers: { cookie: ADMIN } });
+    assert.equal(csv.status, 200);
+    const alice = (await csv.text()).split('\r\n').find(line => line.startsWith('Alice,'));
+    assert.match(alice, /,1,Thu 12 Dec,/);
+});
