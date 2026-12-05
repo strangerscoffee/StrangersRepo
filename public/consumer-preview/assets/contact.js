@@ -3,7 +3,8 @@ const fields = form.querySelector('fieldset');
 const status = document.querySelector('#contact-status');
 const order = new URL(location.href).searchParams.get('order');
 const orderReference = /^SC-[A-F0-9]{8}$/.test(order ?? '') ? order : null;
-if (orderReference) form.elements.subject.value = `Help with order ${orderReference}`;
+// Keep the linked order visible when a successful send resets the form.
+if (orderReference) form.elements.subject.defaultValue = `Help with order ${orderReference}`;
 let attempt;
 
 form.addEventListener('submit', async event => {
