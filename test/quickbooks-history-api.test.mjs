@@ -146,13 +146,17 @@ test('the first automatic history check becomes overdue even if the scheduler ne
   // work. The real enable/disable route and its persisted trigger still run.
   f.server.sql(`CREATE TRIGGER fixture_no_history_wake BEFORE UPDATE OF lease ON qb_history_automation
     WHEN NEW.lease<>'' AND NEW.lease<>OLD.lease BEGIN SELECT RAISE(IGNORE); END`);
-  const configure = (state,enabled) => f.history('POST','/automation',{enabled,from:period.from,
+  const configure = (state,enabled,from=period.from) => f.history('POST','/automation',{enabled,from,
     realmId:state.realmId,connectionVersion:state.connectionVersion,ifVersion:state.automation.version});
+  const beforeEnable = Date.now();
   const enabled = await configure(await f.history(),true);
   assert.equal(enabled.automation.overdue,false,'a new schedule has a grace period');
   assert.equal(enabled.draft,null);
   assert.equal(enabled.active,null);
-  assert.deepEqual([enabled.automation.nextAt,enabled.automation.lastAttempt,enabled.automation.lastProgress],[0,0,0]);
+  assert.ok(enabled.automation.nextAt>=beforeEnable && enabled.automation.nextAt<=Date.now(),'the first check is due immediately');
+  assert.deepEqual([enabled.automation.lastAttempt,enabled.automation.lastProgress],[0,0]);
+  // Simulate an already-enabled installation whose older settings had no due time.
+  f.server.sql('UPDATE qb_history_automation SET next_at=0');
   const generation = f.server.sql("SELECT generation FROM quickbooks_connections WHERE environment='production'")[0].generation;
   const age = elapsed => f.server.sql(`UPDATE qb_history_feed_watch SET enabled_since=${Date.now()-elapsed}
     WHERE realm=${quoted(realm)} AND generation=${quoted(generation)}`);
@@ -166,6 +170,19 @@ test('the first automatic history check becomes overdue even if the scheduler ne
   assert.equal((await f.history('GET','/progress')).automation.overdue,false,'a recent scheduler attempt keeps its own grace period');
   f.server.sql(`UPDATE qb_history_automation SET last_attempt=${Date.now()-16*60_000}, next_at=${Date.now()+60_000}`);
   assert.equal((await f.history('GET','/progress')).automation.overdue,false,'a future retry is still not overdue');
+  const enabledSince = () => f.server.sql(`SELECT enabled_since FROM qb_history_feed_watch
+    WHERE realm=${quoted(realm)} AND generation=${quoted(generation)}`)[0].enabled_since;
+  const originalFeedStart = enabledSince();
+  const beforeReset = Date.now();
+  const reset = await configure(await f.history(),true,'2025-02-01');
+  assert.equal(reset.automation.overdue,false,'the newly queued reconfiguration has its own grace period');
+  assert.ok(reset.automation.nextAt>=beforeReset && reset.automation.nextAt<=Date.now(),'the reconfigured check is due immediately');
+  assert.deepEqual([reset.automation.lastAttempt,reset.automation.lastProgress],[0,0],'no attempt has been made yet');
+  assert.equal(f.server.sql('SELECT from_day FROM qb_history_automation')[0].from_day,'2025-02-01');
+  assert.equal(enabledSince(),originalFeedStart,'reconfiguring history does not reset change-feed age');
+  assert.equal((await f.history('GET','/progress')).automation.overdue,false);
+  f.server.sql(`UPDATE qb_history_automation SET next_at=${Date.now()-16*60_000}`);
+  assert.equal((await f.history('GET','/progress')).automation.overdue,true,'a reconfigured check can also become overdue');
   const paused = await configure(await f.history(),false);
   assert.equal(paused.automation.overdue,false,'stopped automation is never overdue');
   const restarted = await configure(paused,true);
