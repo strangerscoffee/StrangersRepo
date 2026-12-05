@@ -10,6 +10,15 @@ import type {ExportOperation} from './operationTypes';
 import {confirmPaymentVoid,paymentInvoiceIds,rememberPaymentInvoices} from './paymentLinks';
 interface Event {event_key:string;environment:Environment;realm_id:string;entity:string;entity_id:string;operation:string;event_at:number;state:string;attempts:number;retry_at:number;lease_owner:string|null;lease_until:number;created_at:number}
 interface ReconcileState {environment:Environment;realm_id:string;checkpoint:string;cursor:number;updated_at:number;last_error:string;retry_at:number;lease_owner:string|null;lease_until:number}
+// Retain notices received during a point read, but don't let another notice for
+// that same record bypass a live lease or the provider's retry delay.
+const readyEvent = `e.state IN ('queued','processing') AND e.lease_until<=?1
+  AND e.retry_at<=?1 AND NOT EXISTS (
+    SELECT 1 FROM quickbooks_events other WHERE other.environment=e.environment AND other.realm_id=e.realm_id
+      AND other.entity=e.entity AND other.entity_id=e.entity_id AND other.event_key<>e.event_key
+      AND other.state IN ('queued','processing')
+      AND ((other.state='queued' AND other.retry_at>?1) OR (other.state='processing' AND other.lease_until>?1))
+  )`;
 export const machineRequest=(env:Env)=>new Request(env.QUICKBOOKS_REDIRECT_URI||'https://'+(env.ADMIN_HOST||env.COOKIE_DOMAIN||'staffstrangerscoffee.com')+'/api/admin/wholesale/quickbooks/status');
 async function enqueueInvoices(env:Env,mode:Environment,realm:string,prefix:string,ids?:string[]){
   const filtered=ids?.filter(id=>/^\d{1,32}$/.test(id));
@@ -55,10 +64,16 @@ async function paymentEventInvoices(req: Request, env: Env, company: Connection,
 }
 export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:string[]){
   for(let count=0;count<limit;count++){
-    const row=await env.DB.prepare("SELECT e.* FROM quickbooks_events e JOIN quickbooks_connections c ON c.environment=e.environment AND c.realm_id=e.realm_id AND c.status='connected' WHERE (e.state='queued' OR (e.state='processing' AND e.lease_until<=?)) AND e.retry_at<=?"+(preferredKeys?' AND e.event_key IN (SELECT value FROM json_each(?))':'')+" ORDER BY e.created_at,e.event_key LIMIT 1").bind(Date.now(),Date.now(),...(preferredKeys?[JSON.stringify(preferredKeys)]:[])).first<Event>();
-    if(!row)return;const owner=crypto.randomUUID(),locked=await env.DB.prepare("UPDATE quickbooks_events SET state='processing',attempts=attempts+1,lease_owner=?,lease_until=? WHERE event_key=? AND lease_until<=? AND state IN ('queued','processing') RETURNING *").bind(owner,Date.now()+90000,row.event_key,Date.now()).first<Event>();if(!locked)continue;
+    const owner=crypto.randomUUID(),now=Date.now();
+    const row=await env.DB.prepare(`UPDATE quickbooks_events SET state='processing',attempts=attempts+1,lease_owner=?2,lease_until=?3
+      WHERE event_key=(SELECT e.event_key FROM quickbooks_events e JOIN quickbooks_connections c
+        ON c.environment=e.environment AND c.realm_id=e.realm_id AND c.status='connected'
+        WHERE ${readyEvent} ${preferredKeys?'AND e.event_key IN (SELECT value FROM json_each(?4))':''}
+        ORDER BY e.created_at,e.event_key LIMIT 1) RETURNING *`)
+      .bind(now,owner,now+90000,...(preferredKeys?[JSON.stringify(preferredKeys)]:[])).first<Event>();
+    if(!row)return;
     try{
-      if(locked.attempts>8){await completeEvent(env,row,owner,'review','Repeated payment refresh attempts need review.');continue;}
+      if(row.attempts>8){await completeEvent(env,row,owner,'review','Repeated payment refresh attempts need review.');continue;}
       const company=await connection(env,row.environment);if(company.status!=='connected'||company.realm_id!==row.realm_id){await completeEvent(env,row,owner,'paused','The original company connection needs review.');continue;}
       if(row.entity==='Invoice'){
         const linked=await env.DB.prepare("SELECT * FROM quickbooks_exports WHERE environment=? AND realm_id=? AND remote_id=? AND state='linked'").bind(row.environment,row.realm_id,row.entity_id).first<ExportOperation>();if(linked)await refreshObservation(req,env,linked);
@@ -87,7 +102,7 @@ export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:s
     }catch(error){
       const retryable=!(error instanceof ApiError)||error instanceof ProviderError&&(error.providerStatus===429||error.providerStatus>=500)||error.code==='quickbooks_busy';
       const message=error instanceof ApiError?error.message:'The payment check could not be saved. It will retry automatically.';
-      await completeEvent(env,row,owner,retryable?'queued':'paused',message,retryable?Math.max(Date.now()+Math.min(21600000,60000*2**Math.min(locked.attempts-1,8)),error instanceof ProviderError?error.retryAt:0):0);
+      await completeEvent(env,row,owner,retryable?'queued':'paused',message,retryable?Math.max(Date.now()+Math.min(21600000,60000*2**Math.min(row.attempts-1,8)),error instanceof ProviderError?error.retryAt:0):0);
     }
   }
 }
@@ -149,9 +164,15 @@ export async function runQuickBooksJobs(env:Env){
   if(overdue&&await pollChanges(req,env))return;
   const queued=await env.DB.prepare("SELECT id FROM quickbooks_exports WHERE environment=? AND (state IN ('queued','uncertain') OR (state='sending' AND lease_until<=?)) AND retry_at<=? ORDER BY created_at,id LIMIT 1").bind(state.active_environment,Date.now(),Date.now()).first<{id:number}>();
   if(queued)await processExport(req,env,queued.id);
-  const event=await env.DB.prepare("SELECT e.event_key FROM quickbooks_events e JOIN quickbooks_connections c ON c.environment=e.environment AND c.realm_id=e.realm_id AND c.status='connected' WHERE (e.state='queued' OR (e.state='processing' AND e.lease_until<=?)) AND e.retry_at<=? LIMIT 1").bind(Date.now(),Date.now()).first();
+  const event=await env.DB.prepare(`SELECT e.event_key FROM quickbooks_events e JOIN quickbooks_connections c
+    ON c.environment=e.environment AND c.realm_id=e.realm_id AND c.status='connected' WHERE ${readyEvent} LIMIT 1`).bind(Date.now()).first();
   if(event){await processEvents(req,env,queued?1:3);return;}
   if(queued)return;
   await pollChanges(req,env);
-  await env.DB.prepare("DELETE FROM quickbooks_events WHERE state='done' AND created_at<?").bind(Date.now()-30*86400000).run();
+}
+
+export async function pruneQuickBooksPaymentEvents(env:Env,now=Date.now()){
+  await env.DB.prepare(`DELETE FROM quickbooks_events WHERE event_key IN (
+    SELECT event_key FROM quickbooks_events WHERE state='done' AND created_at<? ORDER BY created_at,event_key LIMIT 1000
+  )`).bind(now-30*86400000).run();
 }

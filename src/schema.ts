@@ -971,6 +971,25 @@ const MIGRATIONS: Migration[] = [
     const steps = [...HISTORY_REPORT_REFRESH_SCHEMA, ...HISTORY_WITHHELD_SCHEMA, ...HISTORY_FEED_HEALTH_SCHEMA];
     await env.DB.batch(steps.map(sql => env.DB.prepare(sql)));
   } },
+  { id: 86, name: "QuickBooks payment event cooldown and retention lookups", run: async env => {
+    await env.DB.batch([
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS quickbooks_pending_event_identity ON quickbooks_events(environment,realm_id,entity,entity_id) WHERE state IN ('queued','processing')"),
+      env.DB.prepare("CREATE INDEX IF NOT EXISTS quickbooks_event_state_age ON quickbooks_events(state,created_at,event_key)"),
+    ]);
+  } },
+  { id: 87, name: "Keep physical handover witness across internal note edits", run: async env => {
+    await env.DB.batch([
+      env.DB.prepare("DROP TRIGGER IF EXISTS wholesale_collection_handover_order_changed"),
+      env.DB.prepare(`CREATE TRIGGER wholesale_collection_handover_order_changed
+        AFTER UPDATE OF version ON wholesale_preview
+        WHEN OLD.kind='order' AND OLD.version<>NEW.version AND (
+          json_remove(OLD.data,'$.note','$.trackingUrl') IS NOT json_remove(NEW.data,'$.note','$.trackingUrl')
+          OR coalesce(json_extract(OLD.data,'$.trackingUrl'),'') IS NOT coalesce(json_extract(NEW.data,'$.trackingUrl'),''))
+        BEGIN
+          DELETE FROM wholesale_collection_handovers WHERE order_id=OLD.id AND order_version<>NEW.version;
+        END`),
+    ]);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

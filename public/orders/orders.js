@@ -842,9 +842,17 @@
  }
  function bikeJourney(row){
   const messages={Ready:'Ready for courier pickup',Dispatched:'Handed to the bike courier',Cancelled:'Order cancelled'};
+  const courierNotices={
+   accepted:'WhatsApp accepted the collection message. That does not confirm pickup.',
+   waiting:'The WhatsApp message is waiting to send or be checked.',
+   review:'Check the WhatsApp conversation with an admin before arranging pickup. Do not send a duplicate.',
+   'not-sent':'No pickup message was sent. Check with an admin and arrange collection directly.',
+  };
+  const notice=row.status==='Ready'?courierNotices[row.bikeCourierNotice]:null;
   return el('section',{class:'bike-journey','aria-label':BIKE_DELIVERY},
    el('h3',{},BIKE_DELIVERY),
    el('p',{},messages[row.status]||'Pack the coffee, then weigh the sealed boxes.'),
+   notice?el('p',{class:'hint'},notice):null,
    row.bikeParcel?el('strong',{},bikeParcelSummary(row.bikeParcel)):null);
  }
  function reviewBikeParcel(row,changes={}){

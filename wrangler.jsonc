@@ -56,7 +56,7 @@
     // The admin section's own address (src/adminView.ts, public/admin/): admins only. Same Worker and accounts.
     // Local dev and the tests turn it off (--var ADMIN_HOST:), so the section is at /admin there.
     "ADMIN_HOST": "admin.staffstrangerscoffee.com",
-    // Customer ordering on its own domain. Keep the legacy host for saved browser checkout work.
+    // Wholesale and the separate branded retail test storefront use different origins.
     "PREVIEW_HOST": "strangerscoffee.trade",
     "LEGACY_PREVIEW_HOST": "preview.staffstrangerscoffee.com",
     // Sign-in is shared across this domain and its subdomains, so one sign-in covers the diary and the rota

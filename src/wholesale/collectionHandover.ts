@@ -18,7 +18,7 @@ type SavedOrder = Omit<Order, "id" | "version" | "updatedAt"> & {
   manualDispatch?: { collectionToken?: string; collectionVersion?: number };
 };
 export type CollectionDispatch = { shipment: Shipment; selection: Selection; request?: Witness };
-type RequestRow = { booking_token: string; requested_at: number; staff_name: string; staff_id: string };
+type RequestRow = { booking_evidence: string; booking_token: string; requested_at: number; staff_name: string; staff_id: string };
 type Candidate = Row & Partial<RequestRow> & { queue_key: string };
 type Result = { id: string; ok: boolean; message?: string };
 
@@ -54,12 +54,13 @@ function unchangedLabels(evidence: string) {
   )`;
 }
 
-// The request is current only while all of the physical labels and the order/plan it refers to are current.
+// Keep the historical witness visible while its physical labels and parcel plan are unchanged.
+// Individual reads/confirmations also resolve current shipping details and check a freshly versioned token.
 const currentRequest = `(SELECT revision FROM wholesale_royal_mail_box_plans WHERE order_id=h.order_id) IS h.plan_revision
   AND ${unchangedLabels("h.booking_evidence")}`;
 
 const pendingHandovers = `FROM wholesale_collection_handovers h
-    JOIN wholesale_preview o ON o.kind='order' AND o.id=h.order_id AND o.version=h.order_version
+    JOIN wholesale_preview o ON o.kind='order' AND o.id=h.order_id
     WHERE json_extract(o.data,'$.status')='Ready' AND json_extract(o.data,'$.deletedAt') IS NULL
     AND json_extract(o.data,'$.preview')=0 AND coalesce(json_extract(o.data,'$.skipped'),0)=0
     AND coalesce(json_extract(o.data,'$.customerId'),'')<>''
@@ -132,9 +133,9 @@ async function orderHandover(env: Env, id: string, admin: boolean) {
   const order = await get<SavedOrder>(env, "order", id);
   if (!order || order.deletedAt != null || order.preview !== false) throw new ApiError(404, "not_found", "Order not found.");
   if (!eligibleOrder(order)) throw bookingUnready();
-  const { token, parcels } = await resolveCollection(env, order);
+  const { token, evidence, parcels } = await resolveCollection(env, order);
   const witness = await env.DB.prepare(`SELECT requested_at,staff_name FROM wholesale_collection_handovers
-    WHERE order_id=? AND order_version=? AND booking_token=?`).bind(id, order.version, token)
+    WHERE order_id=? AND booking_evidence=?`).bind(id, evidence)
     .first<Pick<RequestRow, "requested_at" | "staff_name">>();
   const request = witness && { at: witness.requested_at, by: admin ? witness.staff_name : "Staff" };
   return json({ action: admin ? "dispatch" : "report",
@@ -149,12 +150,12 @@ async function listHandovers(req: Request, env: Env, admin: boolean) {
     SELECT id,data,version,updated_at,${DISPATCH_QUEUE_KEY} AS queue_key
     FROM wholesale_preview AS source INDEXED BY wholesale_dispatch_queue_orders
     WHERE ${LEGACY_DISPATCH_QUEUE_ORDERS} AND ${DISPATCH_QUEUE_KEY}>?
-    ${requested ? `AND EXISTS (SELECT 1 FROM wholesale_collection_handovers h WHERE h.order_id=source.id AND h.order_version=source.version
+    ${requested ? `AND EXISTS (SELECT 1 FROM wholesale_collection_handovers h WHERE h.order_id=source.id
       AND ${currentRequest})` : ""}
     AND EXISTS (SELECT 1 FROM wholesale_royal_mail_shipments s WHERE s.order_id IN (source.id,source.id||'-B1') AND ${validLabel})
     ORDER BY ${DISPATCH_QUEUE_KEY} LIMIT ?
-  ) SELECT o.*,h.booking_token,h.requested_at,h.staff_name FROM candidate_orders o
-    LEFT JOIN wholesale_collection_handovers h ON h.order_id=o.id AND h.order_version=o.version
+  ) SELECT o.*,h.booking_evidence,h.requested_at,h.staff_name FROM candidate_orders o
+    LEFT JOIN wholesale_collection_handovers h ON h.order_id=o.id
     ORDER BY o.queue_key`).bind(cursor, PAGE_SIZE + 1).all<Candidate>();
   const page = results.slice(0, PAGE_SIZE);
   const orders = [];
@@ -162,8 +163,8 @@ async function listHandovers(req: Request, env: Env, admin: boolean) {
     const order = decode<Omit<Order, "id" | "version" | "updatedAt">>(row);
     if (!eligibleOrder(order)) continue;
     try {
-      const { token, parcels } = await resolveCollection(env, order);
-      const request = row.booking_token === token && row.requested_at != null
+      const { token, evidence, parcels } = await resolveCollection(env, order);
+      const request = row.booking_evidence === evidence && row.requested_at != null
         ? { at: row.requested_at, by: admin ? row.staff_name ?? "Staff" : "Staff" }
         : undefined;
       if (!requested || request) orders.push({ id: order.id, customer: order.business, version: order.version, token, parcels, request });
@@ -247,7 +248,7 @@ export async function handleCollectionHandovers(req: Request, env: Env, user: Us
         await saveStaffRequest(env, user, selection, booking);
       } else {
         const witness = await env.DB.prepare(`SELECT requested_at,staff_name,staff_id FROM wholesale_collection_handovers
-          WHERE order_id=? AND order_version=? AND booking_token=?`).bind(id, version, token).first<Pick<RequestRow, "requested_at" | "staff_name" | "staff_id">>();
+          WHERE order_id=? AND booking_evidence=?`).bind(id, booking.evidence).first<Pick<RequestRow, "requested_at" | "staff_name" | "staff_id">>();
         const permission = shippingAccessGuard(user, false);
         booking.shipment.guard.sql += permission.sql;
         booking.shipment.guard.args.push(...permission.args);

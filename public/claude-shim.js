@@ -116,28 +116,72 @@
 
   /* ---------- the offline queue ---------- */
 
-  let queue = [];     // [{op: "set"|"update"|"delete", path, data?, patch?}], oldest first
-  let queueKey = "";  // per person, so a queued change is only ever sent as the person who made it
+  let queue = [];     // projection of the device journal, shared by tabs for this account
+  let queueKey = "";
   let offline = false;
   let flushing = null;
-
+  let lastQueuedAt = 0;
+  const consumed = new Set(); // avoid retrying in this tab if acknowledging storage fails
+  const volatile = new Map(); // storage failure: still try to send, but never claim this survives closing
+  const isPrivateWrite = path => /(^|\/)(staff|contacts|onboarding|accidents)\/[^/]+$/.test(path);
+  const journalPrefix = () => queueKey + ":";
+  function syncQueue() {
+    if (!queueKey) return;
+    const loaded = new Map(volatile);
+    try {
+      let legacy;
+      try { legacy = JSON.parse(localStorage.getItem(queueKey) || "[]"); } catch { legacy = []; }
+      // Preserve legacy private drafts under the owner's old key, but don't put them on the replay path.
+      for (const [i, w] of (Array.isArray(legacy) ? legacy : []).entries()) {
+        if (!w?.path || isPrivateWrite(w.path)) continue;
+        const id = "legacy-" + i;
+        if (!consumed.has(id) && localStorage.getItem(journalPrefix() + id) !== "sent") loaded.set(id, { ...w, id, queuedAt: 0, legacyIndex: i });
+      }
+      for (let i = 0; i < localStorage.length; i++) {
+        const key = localStorage.key(i);
+        if (!key?.startsWith(journalPrefix())) continue;
+        const raw = localStorage.getItem(key);
+        if (!raw || raw === "sent") continue;
+        let item;
+        try { item = JSON.parse(raw); } catch { continue; }
+        if (!item?.id || consumed.has(item.id) || !item.path || isPrivateWrite(item.path)) continue;
+        loaded.set(item.id, item);
+      }
+      queue = [...loaded.values()].sort((a,b) => a.queuedAt-b.queuedAt || (a.legacyIndex??0)-(b.legacyIndex??0) || a.id.localeCompare(b.id));
+    } catch {
+      // Retain known data while blocked from storage rather than replacing the queue with an empty one.
+      queue = [...new Map([...queue.map(w => [w.id,w]), ...volatile]).values()];
+    }
+  }
   mePromise.then((me) => {
     if (identityInvalid) return;
     queueKey = "sfbb.queue." + me.user.id;
-    try { queue = JSON.parse(localStorage.getItem(queueKey) || "[]"); } catch (e) { queue = []; }
+    syncQueue();
     if (queue.length) { announce(); flush(); }
   });
-
-  function saveQueue() {
-    if (!queueKey) return;
+  window.addEventListener("storage", e => {
+    if (identityInvalid || !queueKey || (e.key != null && e.key !== queueKey && !e.key.startsWith(journalPrefix()))) return;
+    syncQueue();
+    announce(); redeliver();
+    if (queue.length) flush(); else refresh();
+  });
+  function storeWrite(w) {
+    w.id = randomId();
+    w.queuedAt = lastQueuedAt = Math.max(Date.now(), lastQueuedAt+1, (queue.at(-1)?.queuedAt||0)+1);
+    try { localStorage.setItem(journalPrefix() + w.id, JSON.stringify(w)); }
+    catch { volatile.set(w.id, w); }
+    queue.push(w);
+  }
+  function forgetWrite(w) {
     try {
-      if (queue.length) localStorage.setItem(queueKey, JSON.stringify(queue));
-      else localStorage.removeItem(queueKey);
-    } catch (e) { /* storage full or blocked: the queue still lives in memory */ }
+      if (w.legacyIndex != null) localStorage.setItem(journalPrefix() + w.id, "sent");
+      else localStorage.removeItem(journalPrefix() + w.id);
+    } catch { consumed.add(w.id); /* replay may be needed after reopening if storage has become inaccessible */ }
+    volatile.delete(w.id);
   }
 
   function announce() {
-    window.dispatchEvent(new CustomEvent("diary:connection", { detail: { offline, pending: queue.length } }));
+    window.dispatchEvent(new CustomEvent("diary:connection", { detail: { offline, pending: queue.length, volatile: volatile.size } }));
   }
 
   function setOffline(v) {
@@ -158,7 +202,8 @@
   function flush() {
     if (flushing) return flushing;
     if (!queue.length || identityInvalid || retryTimer) return;
-    flushing = (async () => {
+    const drain = async () => {
+      syncQueue();
       while (queue.length && !identityInvalid) {
         const w = queue[0];
         const ifVersion = w.after && !isPage(w.path) ? vers.get(w.path) : w.ifVersion;
@@ -187,15 +232,19 @@
           window.dispatchEvent(new CustomEvent("diary:dropped", { detail: { path: w.path, message: msg, conflict: e && e.code === "conflict" } }));
         }
         if (identityInvalid) return;
-        queue.shift();
-        saveQueue();
+        forgetWrite(w);
+        queue = queue.filter(entry => entry.id !== w.id);
+        syncQueue();
         announce();
         if (isPage(w.path)) redeliver();
       }
       if (!queue.length) { setOffline(false); retryWait = 0; }
-      flushing = null;
-      refresh();
-    })();
+    };
+    // Browsers supporting Web Locks replay a shared journal in only one tab at a time.
+    const locks = globalThis.navigator?.locks;
+    flushing = Promise.resolve().then(() => locks
+      ? locks.request(queueKey, { ifAvailable: true }, lock => lock ? drain() : retryLater())
+      : drain()).finally(() => { flushing = null; refresh(); });
     return flushing;
   }
 
@@ -210,11 +259,12 @@
   async function write(op, body, opts) {
     await mePromise;
     if (identityInvalid) throw { code: "session_changed", message: "The signed-in account changed. Reload to continue." };
+    syncQueue();
     const ifVersion = baseFor(op, body, opts);
     if (ifVersion !== undefined) body = Object.assign({}, body, { ifVersion });
     // Personal drafts never enter shared-profile localStorage or optimistic overlays. Preserve already queued
     // legacy work, but require an authenticated online reply for every new private-collection write (accident entries too).
-    if (/(^|\/)(staff|contacts|onboarding|accidents)\/[^/]+$/.test(body.path)) {
+    if (isPrivateWrite(body.path)) {
       if (!(await SC.ensureSession({ force: true }))) throw { code: OFFLINE, message: "Private records need a connection to save. Your draft is still here; reconnect and try again." };
       if (queue.some((entry) => entry.path === body.path)) {
         await flush();
@@ -237,11 +287,11 @@
         setOffline(true);
       }
     }
+    syncQueue();
     // A later change to a document already waiting is based on that earlier one, whatever its version turns out to be.
     const after = !isPage(body.path) && queue.some((w) => w.path === body.path);
     const v = after ? { after: true } : ifVersion !== undefined ? { ifVersion } : {};
-    queue.push(Object.assign(op === "update" ? { op, path: body.path, patch: body.patch } : op === "set" ? { op, path: body.path, data: body.data } : { op, path: body.path }, v));
-    saveQueue();
+    storeWrite(Object.assign(op === "update" ? { op, path: body.path, patch: body.patch } : op === "set" ? { op, path: body.path, data: body.data } : { op, path: body.path }, v));
     announce();
     redeliver();
     flush();

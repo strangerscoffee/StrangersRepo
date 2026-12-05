@@ -15,12 +15,20 @@ type Task=Period&{requested:number;stage:number;cursor:number;attempts:number;le
 export async function requestHistoryPeriodRecheck(env:Env,period:Period,requestedAt:number) {
   const {realm,generation,customerRef,from,to}=period;
   if(!numeric(customerRef)||!validDay(from)||!validDay(to)||from>to||Date.parse(to)-Date.parse(from)>31*86_400_000
-    ||!Number.isSafeInteger(requestedAt)||requestedAt<=0)return;
-  await env.DB.prepare(`INSERT INTO qb_history_delta_periods(realm,generation,customer_ref,from_day,to_day,requested)
+    ||!Number.isSafeInteger(requestedAt)||requestedAt<=0)return false;
+  // A newer request cannot interrupt an in-flight scan. Confirm that this
+  // request (or a newer one) actually reached the durable scan table.
+  const [,accepted]=await env.DB.batch([
+    env.DB.prepare(`INSERT INTO qb_history_delta_periods(realm,generation,customer_ref,from_day,to_day,requested)
     SELECT ?1,?2,?3,?4,?5,?6 WHERE ${deltaScope}
     ON CONFLICT(realm,generation,customer_ref,from_day,to_day) DO UPDATE SET stage=0,cursor=1,requested=excluded.requested,
       next_at=0,lease='',attempts=0 WHERE stage=4 AND excluded.requested>requested`)
-    .bind(realm,generation,customerRef,from,to,requestedAt).run();
+      .bind(realm,generation,customerRef,from,to,requestedAt),
+    env.DB.prepare(`SELECT 1 FROM qb_history_delta_periods WHERE realm=?1 AND generation=?2
+      AND customer_ref=?3 AND from_day=?4 AND to_day=?5 AND requested>=?6`)
+      .bind(realm,generation,customerRef,from,to,requestedAt),
+  ]);
+  return accepted.results.length>0;
 }
 async function periodCheck(env:Env,req:Request,run:Capture){
   const now=Date.now(),lease=crypto.randomUUID();

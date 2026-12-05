@@ -236,10 +236,11 @@ addEventListener("pageshow",rollDay);addEventListener("focus",rollDay);
 /* ---------- connection: changes made offline wait on this device (claude-shim.js) ---------- */
 let recoveringDiaryConnection=false;
 window.addEventListener("diary:connection",e=>{
-  const{offline,pending}=e.detail,c=$("#conn");
+  const{offline,pending,volatile}=e.detail,c=$("#conn");
   if(offline)recoveringDiaryConnection=true;
   c.hidden=!offline&&!(recoveringDiaryConnection&&pending);
   c.textContent=offline?`Offline${pending?` · ${pending} change${pending===1?"":"s"} waiting`:""}`:`Saving ${pending} change${pending===1?"":"s"}…`;
+  if(volatile){c.hidden=false;c.textContent="Changes may be lost if you close this tab. Keep it open to sync.";c.title="This browser could not store pending changes.";return}
   c.title=offline?"No connection. Changes are kept on this device and save when it's back.":"";
   if(!offline&&!pending){
     if(recoveringDiaryConnection&&!S.droppedSince)toast("Back online. All changes saved.");

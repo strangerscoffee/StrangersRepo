@@ -28,9 +28,9 @@ export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
     const from = mondayOf(b.from), to = mondayOf(b.to);
     if (from === to) throw invalid("Choose a different week to copy into.");
     const today = londonToday();
-    if (to < mondayOf(today)) throw invalid("Weeks that have gone by can't be copied over.");
-    // Days that have already happened keep their shifts (and any amended hours); only today onwards is replaced.
-    const existing = (await loadShifts(env, to, addDays(to, 6))).filter((s) => s.day >= today);
+    if (addDays(to, 6) <= today) throw invalid("Choose a week with at least one day after today.");
+    // Keep today as well as past days: today can already contain worked and amended hours.
+    const existing = (await loadShifts(env, to, addDays(to, 6))).filter((s) => s.day > today);
     if (existing.length && b.replace !== true) throw conflict(`That week already has ${existing.length} shift${existing.length === 1 ? "" : "s"}. Replace them?`);
     const source = await loadShifts(env, from, addDays(from, 6));
     const [sites, closures, people] = await Promise.all([loadSites(env), loadClosures(env, to, addDays(to, 6)), loadPeople(env)]);
@@ -38,14 +38,14 @@ export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
     const skipped: { site: string; day: string; start: string; end: string; reason: string }[] = [];
     const stmts: D1PreparedStatement[] = [];
     if (existing.length) {
-      const lo = today > to ? today : to;
+      const tomorrow = addDays(today, 1), lo = tomorrow > to ? tomorrow : to;
       stmts.push(env.DB.prepare("UPDATE rota_requests SET status = 'cancelled', decided_by = ?, decided_at = ? WHERE status IN ('open', 'accepted') AND shift_id IN (SELECT id FROM rota_shifts WHERE day BETWEEN ? AND ?)").bind(user.id, nowMs(), lo, addDays(to, 6)));
       stmts.push(env.DB.prepare("DELETE FROM rota_shifts WHERE day BETWEEN ? AND ?").bind(lo, addDays(to, 6)));
     }
     let copied = 0;
     for (const s of source) {
       const day = shift(s.day);
-      if (day < today) continue; // already happened
+      if (day <= today) continue; // may already have been worked
       const st = openState({ sites, closures }, s.site, day);
       if (!st.open) { skipped.push({ site: s.site, day, start: s.start, end: s.end, reason: st.reason! }); continue; }
       const uid = s.userId && people.has(s.userId) ? s.userId : null; // someone switched off since: copied as open

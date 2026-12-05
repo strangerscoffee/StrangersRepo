@@ -476,9 +476,10 @@ export default function createPlanner({
     const pub = settled ? btn("Up to date", null, "btn ghost pubbtn", { disabled: true, title: "Nothing to send: everyone has the latest" })
       : el("button", { type: "button", class: "btn pubbtn", "data-w": "", onclick: () => publishSheet(d) }, svgi(ICON.send), d.published ? `Publish ${plural(d.changesSincePublish, "change")}` : "Publish week");
     const prevWeek = addDays(d.week, -7);
-    const copy = d.shifts.length
-      ? twoTap("Copy last week", `Replace ${plural(d.shifts.length, "shift")}?`, () => copyWeek(prevWeek, d.week, true), "btn soft")
-      : btn("Copy last week", () => copyWeek(prevWeek, d.week, false), "btn soft");
+    const currentDay = londonToday(), futureCount = d.shifts.filter(s => s.day > currentDay).length;
+    const copy = futureCount
+      ? twoTap("Copy last week", "Replace "+plural(futureCount, "future shift")+"?", () => copyWeek(prevWeek, d.week, true), "btn soft")
+      : btn("Copy last week", () => copyWeek(prevWeek, d.week, false), "btn soft", { disabled: addDays(d.week, 6) <= currentDay, title: "Only days after today can be copied" });
     // Both views use the same authorised week. Switch the board in the click
     // event, so the next pointer-down always belongs to the newly selected grid.
     const viewOptions = [["site", "By site"], ["person", "By person"]];

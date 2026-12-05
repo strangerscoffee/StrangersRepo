@@ -499,12 +499,12 @@ test("a month's hours for payroll: weekly overtime allocated to the dates worked
   const csv = await rota("GET", "hours?month=2030-10&format=csv", undefined, ADMIN);
   assert.match(csv.headers.get("content-disposition"), /payroll-hours-2030-10\.csv/);
   const lines = csv.text.trim().split(/\r\n/);
-  assert.equal(lines[0], "Name,Hours worked,Basic hours,Overtime hours,Holiday days,Holiday hours,Holiday dates,Sick days,Sick dates,Unpaid days,Unpaid dates,Unauthorised days,Unauthorised dates,Other time off days,Other time off dates,Shifts,Shifts amended,Roastery hours,Cafe hours,ASG hours,Factory hours,Office hours,Contract hours a week,Still employed");
-  assert.ok(lines.includes("Priya Shah,15,10,5,1.5,0,14–15 Oct,3,\"Mon 7 Oct, Tue 8 Oct, Wed 9 Oct\",0,,0,,0,,2,0,0,15,0,0,0,8,Yes"), csv.text);
+  assert.equal(lines[0], "Name,\"Hours (actual if amended, otherwise scheduled)\",Basic hours,Overtime hours,Holiday days,Holiday hours,Holiday dates,Sick days,Sick dates,Unpaid days,Unpaid dates,Unauthorised days,Unauthorised dates,Other time off days,Other time off dates,Shifts,Shifts amended,Roastery hours,Cafe hours,ASG hours,Factory hours,Office hours,Contract hours a week,Still employed,Hours source");
+  assert.ok(lines.includes("Priya Shah,15,10,5,1.5,0,14–15 Oct,3,\"Mon 7 Oct, Tue 8 Oct, Wed 9 Oct\",0,,0,,0,,2,0,0,15,0,0,0,8,Yes,\"Scheduled, not confirmed\""), csv.text);
   const shifts = await rota("GET", "hours?month=2030-10&format=shifts", undefined, ADMIN);
   const rows = shifts.text.trim().split(/\r\n/);
-  assert.equal(rows[0], "Date,Name,Site,Planned start,Planned finish,Planned break (min),Actual start,Actual finish,Actual break (min),Paid hours,Amended because");
-  assert.ok(rows.includes("2030-10-29,Priya Shah,Cafe,08:00,18:30,30,08:00,18:30,30,10,"), shifts.text);
+  assert.equal(rows[0], "Date,Name,Site,Planned start,Planned finish,Planned break (min),Actual start,Actual finish,Actual break (min),Paid hours (actual or scheduled),Amended because,Hours source");
+  assert.ok(rows.includes("2030-10-29,Priya Shah,Cafe,08:00,18:30,30,,,,10,,\"Scheduled, not confirmed\""), shifts.text);
   assert.ok(!rows.some((l) => l.startsWith("2030-09-30")), "September's shift isn't in October's list");
 });
 
@@ -1019,4 +1019,29 @@ test("concurrent rota decisions assign only one overlapping shift and settle a r
     rota("PATCH", pending, { action: "decline" }, ADMIN),
   ]);
   assert.deepEqual(settled.map(answer => answer.status).sort(), [200, 409]);
+});
+
+test("monthly payroll doesn't turn uncharged dates across a month boundary into holiday", async () => {
+  srv.sql(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind) VALUES
+    ('cross-month-audit','${ids.Sam}','2031-01-31','2031-02-02','','approved',${Date.now()},'annual')`);
+  srv.sql("INSERT INTO rota_leave_days(time_off_id,day,units,unit,year_start) VALUES ('cross-month-audit','2031-01-31',100,'days','2031-01-01')");
+  const january = await rota("GET","hours?month=2031-01"), february = await rota("GET","hours?month=2031-02");
+  assert.equal(january.body.people.find(p => p.userId === ids.Sam).holidayDays, 1);
+  assert.equal(february.body.people.find(p => p.userId === ids.Sam)?.holidayDays ?? 0, 0);
+});
+
+test("copy last week keeps the current day's amended shift", async () => {
+  const d = new Intl.DateTimeFormat("en-CA", { timeZone:"Europe/London", year:"numeric", month:"2-digit", day:"2-digit" }).format(new Date());
+  const day = n => new Date(Date.parse(d+"T12:00:00Z")+n*86400000).toISOString().slice(0,10);
+  const at=Date.now();
+  await settings("roastery",[]);
+  srv.sql(`INSERT INTO rota_shifts(id,site,day,start,end,break_mins,job,user_id,note,updated_at,updated_by,actual_start,actual_end,actual_break,adjust_note) VALUES
+    ('copy-template','roastery','${day(-7)}','08:00','15:00',0,'','${ids.Sam}','',${at},'${ids.Sam}',NULL,NULL,NULL,''),
+    ('copy-protected','roastery','${day(0)}','08:00','15:00',0,'','${ids.Sam}','',${at},'${ids.Sam}','08:00','10:30',0,'Test correction')`);
+  const result=await rota("POST","week/copy",{from:day(-7),to:d,replace:true});
+  const visible=await rota("GET","week?start="+d);
+  const kept=visible.body.shifts.find(s=>s.id==="copy-protected");
+  assert.equal(kept.actualEnd,"10:30");
+  assert.equal(kept.hours,2.5);
+  assert.ok(result.status===200||result.status===400&&/after today/.test(result.text),result.text);
 });

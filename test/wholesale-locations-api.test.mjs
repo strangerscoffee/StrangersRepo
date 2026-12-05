@@ -216,6 +216,16 @@ test("local bike delivery follows the customer preference at placement and on fu
   const packed = await setStatus(bike, "Ready", {bikeParcel});
   assert.equal(packed.status, 200, JSON.stringify(packed.body));
   assert.deepEqual(packed.body.order.bikeParcel, bikeParcel);
+  assert.equal(packed.body.order.bikeCourierNotice, "not-sent", "packing is not courier contact");
+  const detailPath = "/api/staff-orders/orders/" + bike.id;
+  assert.equal((await call("GET", detailPath, undefined, STAFF)).status, 403, "orders access is still required");
+  assert.equal((await call("GET", detailPath)).body.order.bikeCourierNotice, "not-sent");
+  srv.sql(`UPDATE bike_courier_notifications SET state='accepted',recipient='PRIVATE_COURIER_RECIPIENT',parameters='PRIVATE_COURIER_PARAMETERS' WHERE order_id='${bike.id}' AND kind='ready'`);
+  const staffDetail = (await call("GET", detailPath)).body.order;
+  assert.equal(staffDetail.bikeCourierNotice, "accepted");
+  assert.doesNotMatch(JSON.stringify(staffDetail), /PRIVATE_COURIER|provider_id|parameters/);
+  assert.equal((await call("GET", "/api/wholesale/orders/" + bike.id, undefined, account.cookie)).body.order.bikeCourierNotice, undefined);
+
   const queue = await call("GET","/api/admin/wholesale/dispatch-queue");
   assert.equal(queue.status, 200);
   assert.equal(JSON.stringify(queue.body).includes(bike.id), false, "bike orders stay out of the postal queue");

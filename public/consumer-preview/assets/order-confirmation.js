@@ -45,6 +45,7 @@ function orderTimeline(order, status) {
     ? ['placed', 'preparing', 'ready', 'completed']
     : ['placed', 'preparing', 'ready', 'dispatched', 'completed'];
   const recorded = new Map([['placed', order.createdAt]]);
+  if (!collecting && order.tracking?.shippedAt) recorded.set('dispatched', order.tracking.shippedAt);
   const timeline = Array.isArray(order.timeline) ? order.timeline : [];
   for (const event of timeline) {
     if (event?.at && Object.hasOwn(labels, event.status)) recorded.set(event.status, event.at);
@@ -106,7 +107,7 @@ export function receiptMarkup(order, { confirmed, trackingLink: privateLink, gue
   const status = Object.hasOwn(labels, order.status) ? order.status : 'placed';
   const test = isTestOrder(order);
   const [heading, next, icon] = fulfilmentStatus(status, collecting, test);
-  const service = deliveryServiceLabel(order.deliveryService) || 'Royal Mail Tracked 48';
+  const service = deliveryServiceLabel(order.deliveryService) || 'Delivery';
   const tracking = trackingLink(order, status);
   const directions = cafe && status !== 'cancelled' && status !== 'completed' ? directionsUrl(cafe.address) : '';
   const receipt = guest ? guestReceiptLink : receiptPath(reference);
@@ -144,7 +145,7 @@ export function receiptMarkup(order, { confirmed, trackingLink: privateLink, gue
             <p role="status" class="retail-checkout-feedback" data-track-feedback></p>
           </div>
         </section>
-        ${summary(lines, pricing, method, '', { showEstimate: false, showProgress: false })}
+        ${summary(lines, pricing, method, '', { showEstimate: false, showProgress: false, deliveryLabel: service })}
       </div>
       ${guest && privateLink ? guestLinkActions(privateLink) : ''}
       <nav class="retail-confirmation-footer" aria-label="After your order">
@@ -178,7 +179,7 @@ export function guestReceiptMarkup(order, back) {
           <thead><tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Amount</th></tr></thead>
           <tbody>${lines.map(line => `<tr><th scope="row"><strong>${html(line.product?.name ?? line.id)}</strong><small>${html(lineOptions(line))}</small></th><td>${html(line.qty)}</td><td>${money(line.unitPrice * line.qty)}</td></tr>`).join('')}</tbody>
         </table>
-        ${orderTotals(pricing, method)}
+        ${orderTotals(pricing, method, deliveryServiceLabel(order.deliveryService) || 'Delivery')}
       </div>
     </section>
   </div>`;

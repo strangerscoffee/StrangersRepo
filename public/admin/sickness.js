@@ -24,7 +24,7 @@ window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, cl
     data = result;
     const matches = name => name.toLowerCase().includes(query.trim().toLowerCase());
     const shown = data.employees.filter(employee => matches(employee.name) &&
-      (filter === "all" || (filter === "review" ? employee.band.key !== "none" : employee.score > 0 || employee.recordsThisYear)));
+      (filter === "all" || (filter === "review" ? employee.band.key !== "none" || employee.toReview > 0 : employee.score > 0 || employee.recordsThisYear)));
     const records = data.records.filter(record => matches(record.name));
     const flagged = data.employees.filter((e) => e.band.key !== "none").length;
     return html`${head("Sickness", "Review absences, self-certified forms and Bradford Factor scores.", html`<a class="btn" href="${rotaLink()}">${svg("plus")}Record sickness</a>`)}
@@ -81,8 +81,15 @@ window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, cl
       if (action === "sk-person") return openPerson(r.userId);
       if (action !== "sk-remove-now") return;
       element.disabled = true;
-      try { await api("DELETE", `/api/rota/sickness/${encodeURIComponent(id)}`); closeSheet(); toast("Sickness record removed."); await reload(); }
-      catch (err) { openRecord(id, false, err.message); }
+      try {
+        await api("DELETE", `/api/rota/sickness/${encodeURIComponent(id)}`);
+        if (element.isConnected) closeSheet();
+        toast("Sickness record removed.");
+        if (document.querySelector(".sk-page")) await reload();
+      } catch (err) {
+        if (element.isConnected) openRecord(id, false, err.message);
+        else toast(err.message);
+      }
     });
     document.querySelector("#sheetTitle")?.focus({ preventScroll: true });
   }
@@ -129,11 +136,22 @@ window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, cl
       if (action !== "submit") return;
       const choice = document.getElementById("skExclude").value, other = document.getElementById("skOther").value.trim();
       const excluded = choice === "Other" ? other : choice;
-      if (choice === "Other" && !other) return openAbsence(id, "Say why it's left out.");
+      if (choice === "Other" && !other) {
+        element.querySelector('[role="alert"]').textContent = "Say why it's left out.";
+        element.querySelector("#skOther").focus();
+        return;
+      }
       try {
         await api("PUT", `/api/rota/sickness/absence/${encodeURIComponent(a.id)}`, { excluded: excluded || null, continues: document.getElementById("skContinues").checked, ifVersion: a.reviewVersion });
-        toast("Saved. The Bradford Factor has been worked out again."); await reload(); openPerson(a.userId);
-      } catch (err) { openAbsence(id, err.message); }
+        toast("Saved. The Bradford Factor has been worked out again.");
+        if (document.querySelector(".sk-page")) {
+          const refreshed = await reload();
+          if (refreshed && element.isConnected) openPerson(a.userId);
+        }
+      } catch (err) {
+        if (element.isConnected) element.querySelector('[role="alert"]').textContent = err.message;
+        else toast(err.message);
+      }
     });
     document.getElementById("skExclude")?.addEventListener("change", (ev) => { document.getElementById("skOtherField").hidden = ev.target.value !== "Other"; });
     document.querySelector("#sheetTitle")?.focus({ preventScroll: true });

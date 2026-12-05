@@ -21,6 +21,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
 async function buyer() {
+  // All synthetic browsers share the fixture's loopback registration bucket.
+  srv.sql("DELETE FROM rate_limits WHERE ip GLOB 'wholesale-register:*'");
   const username = "sites.buyer" + (++index), credentials = { username, password: username + "-password" };
   await call("POST", "/api/wholesale/auth/register", { ...credentials, business: "Three Sites Café " + index, contact: "Sam", email: username + "@example.com" }, null);
   const account = (await call("GET", "/api/admin/wholesale")).body.accounts.find((r) => r.username === username);
@@ -76,7 +78,9 @@ test('a lost confirmation for the second site is recoverable from the basket wit
     await page.keyboard.press('Enter');
     releaseLookup.resolve();
     await page.locator('#complete-location').getByText(/Riverside/).waitFor();
-    await page.getByRole('button', { name: /Place the same order for Market/ }).click();
+    await page.getByRole('button', { name: /Review the remaining orders for Market/ }).click();
+    await page.locator('#review-location-name').getByText('Market').waitFor();
+    await page.getByRole('button', { name: 'Place order', exact: true }).click();
     await page.locator('#complete-location').getByText(/Market/).waitFor();
 
     const orders = (await call('GET', '/api/wholesale/orders', undefined, cookie)).body.orders;
@@ -84,6 +88,54 @@ test('a lost confirmation for the second site is recoverable from the basket wit
     assert.equal(submissions, 3);
     assert.equal(checks, 1);
   } finally { releaseLookup.resolve(); await heldLookup; await context.close(); }
+});
+
+test('a rejected second site is recoverable after reload without repeating completed locations', { timeout: 60000 }, async () => {
+  const { cookie, customer } = await buyer();
+  const context = await browser.newContext({ viewport: { width: 393, height: 852 } });
+  try {
+    const [name, value] = cookie.split('=');
+    await context.addCookies([{ name, value, url: srv.base }]);
+    const page = await context.newPage();
+    const attempts = [];
+    await page.route('**/api/wholesale/orders', async route => {
+      if (route.request().method() !== 'POST') return route.continue();
+      attempts.push(route.request().postDataJSON());
+      if (attempts.length === 2) return route.fulfill({ status: 409, json: { message: "The account changed. Review the remaining locations." } });
+      return route.continue();
+    });
+    await page.goto(srv.base + '/wholesale/');
+    await page.locator('.product-config').first().locator('[type="submit"]').click();
+    await openWholesaleBasket(page);
+    await page.locator('#review-order').click();
+    await page.locator('#more-site-choices').getByText('Riverside', { exact: true }).click();
+    await page.locator('#more-site-choices').getByText('Market', { exact: true }).click();
+    await page.getByRole('button', { name: 'Place 3 orders' }).click();
+    await page.locator('#complete-problem').getByText(/order for Riverside wasn't placed/i).waitFor();
+    await page.reload();
+    const stale = await context.newPage();
+    await stale.goto(srv.base + '/wholesale/');
+    let duplicatePosts = 0;
+    await stale.route('**/api/wholesale/orders', route => {
+      if (route.request().method() === 'POST') duplicatePosts++;
+      return route.continue();
+    });
+    for (const tab of [page, stale]) {
+      await openWholesaleBasket(tab);
+      await tab.getByRole('button', { name: 'Review remaining sites', exact: true }).click();
+      await tab.locator('#remaining-site-note').getByText(/Already ordered/).waitFor();
+      await tab.locator('#review-location-name').getByText('Riverside').waitFor();
+      assert.equal(await tab.locator('#more-site-choices .more-site').count(), 1);
+    }
+    await page.getByRole('button', { name: 'Place 2 orders' }).click();
+    await page.locator('#complete-message').getByText(/2 orders have been received/).waitFor();
+    await stale.getByRole('button', { name: 'Place 2 orders' }).click();
+    await stale.locator('#preview-submit-error').getByText(/remaining orders changed in another tab/).waitFor();
+    assert.equal(duplicatePosts, 0, 'the stale tab did not submit a duplicate order or recreate the plan');
+    const orders = (await call('GET', '/api/wholesale/orders', undefined, cookie)).body.orders;
+    assert.deepEqual(orders.map(order => order.locationId).sort(), customer.locations.map(site => site.id).sort());
+    assert.equal(attempts[1].requestId, attempts[2].requestId);
+  } finally { await context.close(); }
 });
 
 for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad", { width: 1180, height: 820 }]]) for (const color of ["light", "dark"]) {

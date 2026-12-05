@@ -501,7 +501,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     assert.equal(await m.page.locator(`a[href="/api/rota/hours?month=${month}&format=shifts"]`).count(), 1);
     assert.equal(await m.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scrolling");
     const csv = await m.page.evaluate(async (u) => (await fetch(u)).text(), `/api/rota/hours?month=${month}&format=csv`);
-    assert.match(csv, /^Name,Hours worked,Basic hours,Overtime hours/);
+    assert.match(csv, /^Name,"Hours \(actual if amended, otherwise scheduled\)",Basic hours,Overtime hours/);
     if (process.env.SHOT_DIR) await m.page.screenshot({ path: `${process.env.SHOT_DIR}/month-${label}-${scheme}.png`, fullPage: true });
     // Back to the week, and the previous month.
     await m.page.getByRole("button", { name: "Previous month" }).click();

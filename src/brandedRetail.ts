@@ -11,7 +11,7 @@ import { applyConsumerPageMetadata } from "./consumerEditorMetadata";
 import { resolvePageSeo } from "../public/consumer-preview/assets/editor-seo.js";
 import { readPublishedConsumerEditor, readPublishedConsumerMedia } from "./consumerEditorClient";
 import { PAGES as EDITOR_PAGES, cataloguePageForKey, customPageForKey, pageForPath, type ConsumerEditorPage } from "../public/consumer-preview/assets/editor-model.js";
-import { productFromPath, productPath, type ProductRoute } from "../public/consumer-preview/assets/product-paths.js";
+import { isRetailProductPath, productFromPath, type ProductRoute } from "../public/consumer-preview/assets/product-paths.js";
 import { consumerReceiptFromOrder, receiptPath, receiptRoute, renderConsumerReceipt, renderReceiptNotice } from "./consumerReceipt.js";
 import { consumerReceiptPdf } from "./consumerReceiptPdf";
 
@@ -506,13 +506,26 @@ export async function handleBrandedRetail(req: Request, env: Env, url: URL, ctx?
     return new Response("Not found", { status: 404 });
   }
   if (!reading) return undefined;
+  // The predecessor served the same retail documents under /shop. Preserve
+  // the destination and query, but do not redirect assets, unknown paths, or
+  // wholesale URLs onto the consumer storefront.
+  if (path === "/shop" || path.startsWith("/shop/")) {
+    const aliases: Record<string, string> = {
+      "/home/": "/", "/locations/": "/location/", "/brew-guides/": "/brewguides/",
+      "/basket/": "/checkout/", "/cart/": "/checkout/",
+    };
+    const remainder = path.slice(5);
+    const canonical = remainder.endsWith("/") ? remainder : remainder + "/";
+    const target = Object.hasOwn(aliases, canonical) ? aliases[canonical] : canonical;
+    if (PAGES.has(target) || isRetailProductPath(target)) return redirect(target + url.search, 308);
+  }
   if (path.startsWith("/pages/") && pageForPath(path)?.startsWith("custom:")) {
     if (!path.endsWith("/")) return redirect(path + "/" + url.search, 308);
     return retailPage(req, env, url, "/");
   }
   if (PAGES.has(path)) return retailPage(req, env, url);
   if (PAGES.has(path + "/")) return redirect(path + "/" + url.search, 308);
-  if (/^\/coffee\/p\/[a-z0-9]+(?:-[a-z0-9]+)*\/?$/.test(path)) {
+  if (isRetailProductPath(path)) {
     if (!path.endsWith("/")) return redirect(path + "/" + url.search, 308);
     const voucher = productFromPath(path);
     if (voucher?.id === "online-gift-card" || voucher?.id === "in-store-gift-card") {
@@ -522,7 +535,7 @@ export async function handleBrandedRetail(req: Request, env: Env, url: URL, ctx?
     if (!catalogue) return new Response("The product catalogue is temporarily unavailable. Please try again.", {
       status: 503, headers: {"cache-control":"no-store","retry-after":"30"},
     });
-    const product = catalogue.find(item => productPath(item) === path);
+    const product = productFromPath(path, catalogue);
     if (product) return retailPage(req, env, url, "/product/", product, catalogue);
   }
   return undefined;

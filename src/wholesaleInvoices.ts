@@ -44,7 +44,7 @@ export interface InvoiceData {
 export interface InvoiceDocument extends InvoiceData {
   id: number | null; number: string | null; issuedAt: number | null; issuedBy: string | null;
   payment: { status: "paid" | "unpaid" | "overdue" | "part-paid" | "review" | "settled" | "voided"; paid: boolean; paidDate: string | null; reference: string; version: number; outstandingPence: number | null;
-    paidPence?: number; totalPence?: number; dueDate?: string | null; source?: "quickbooks"; checkedAt?: number | null; hasVoidedPayment?: boolean };
+    paidPence?: number; totalPence?: number; dueDate?: string | null; overdue?: boolean; source?: "quickbooks"; checkedAt?: number | null; hasVoidedPayment?: boolean };
   accounting?: { status: string; checkedAt: number | null; exportId?: number; reason?: string; invoiceChanged?: boolean; invoiceIssue?: string };
   billingHistory?: Awaited<ReturnType<typeof billingHistory>>;
   billingException?: NonNullable<Awaited<ReturnType<typeof billingException>>>;

@@ -218,6 +218,7 @@ export default {
         makeBackup(env, "daily"),
         pruneTrackingCheckHistory(env),
         import("./quickbooks/historyFeedStore").then(({pruneHistoryEvents}) => pruneHistoryEvents(env,event.scheduledTime)),
+        import("./quickbooks/jobs").then(({pruneQuickBooksPaymentEvents}) => pruneQuickBooksPaymentEvents(env,event.scheduledTime)),
       ])));
     }
   },
@@ -310,7 +311,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     const retail = await handleBrandedRetail(req, env, url, ctx);
     if (retail) return retail;
     if (isGet && url.pathname === "/robots.txt") return staticFile(req, env, url.pathname);
-    if (isGet && (url.pathname === "/index.html" || /^\/shop(?:\/[\w%+-]+)*\/?$/i.test(url.pathname))) {
+    if (isGet && url.pathname === "/index.html") {
       return redirect("/" + url.search);
     }
     return new Response("Not found", { status: 404 });

@@ -10,10 +10,10 @@ export function lineOptions(line) {
   return [sizeNames[line.size] ?? line.size, grindLabel(line.grind)].filter(Boolean).join(' · ');
 }
 
-export function orderTotals({ subtotal, shipping, total }, method) {
+export function orderTotals({ subtotal, shipping, total }, method, deliveryLabel = 'Royal Mail Tracked 48') {
   return `<dl class="totals" data-fulfilment="${method === 'collection' ? 'collection' : 'delivery'}">
     <div><dt>Subtotal</dt><dd>${money(subtotal)}</dd></div>
-    <div><dt>${method === 'collection' ? 'Collection' : 'Royal Mail Tracked 48'}</dt><dd>${shipping ? money(shipping) : 'Free'}</dd></div>
+    <div><dt>${method === 'collection' ? 'Collection' : html(deliveryLabel)}</dt><dd>${shipping ? money(shipping) : 'Free'}</dd></div>
     <div class="grand-total"><dt>Total</dt><dd>${money(total)}</dd></div>
   </dl>`;
 }
@@ -50,7 +50,7 @@ function lineItems(lines) {
   </li>`).join('')}</ul>`;
 }
 
-export function summary(lines, pricing, method, action = '', { showEstimate = true, showProgress = false } = {}) {
+export function summary(lines, pricing, method, action = '', { showEstimate = true, showProgress = false, deliveryLabel } = {}) {
   const count = lines.reduce((sum, line) => sum + line.qty, 0);
   return `<aside class="retail-checkout-summary" aria-labelledby="retail-summary-heading">
     <div class="retail-checkout-summary-title"><h2 id="retail-summary-heading">Order summary</h2><span>${count} ${count === 1 ? 'item' : 'items'}</span></div>
@@ -59,7 +59,7 @@ export function summary(lines, pricing, method, action = '', { showEstimate = tr
     </button>
     <div class="retail-checkout-summary-body" id="retail-checkout-summary-body">
       ${lineItems(lines)}
-      ${orderTotals(pricing, method)}
+      ${orderTotals(pricing, method, deliveryLabel)}
       ${showEstimate ? `<p class="retail-checkout-delivery-note" data-method="${method}">${fulfilmentEstimate(method)}</p>` : ''}
       ${showProgress && method === 'delivery' ? shippingProgress(pricing) : ''}
     </div>

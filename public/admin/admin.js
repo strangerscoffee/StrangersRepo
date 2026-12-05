@@ -1223,6 +1223,19 @@
     if (id === "invoices" || id === "invoice-review") return { section: "invoices", options, invoiceQueue: id === "invoice-review" ? "review" : "overdue" };
     return { section: "orders", options };
   }
+  const pendingNotificationTests = new Set();
+  async function runNotificationTest(key, trigger, send) {
+    if (pendingNotificationTests.has(key)) return;
+    pendingNotificationTests.add(key);
+    if (trigger) trigger.disabled = true;
+    try { toast(await send()); }
+    catch (error) { toast(error.message); }
+    finally {
+      pendingNotificationTests.delete(key);
+      if (trigger?.isConnected) trigger.disabled = false;
+    }
+  }
+
   async function act(name, id, el) {
     if (name === "people-clear-search" && S.page === "people") {
       clearTimeout(searchT);
@@ -1326,13 +1339,15 @@
         return;
       case "summary": if (p) editSummary(p); return;
       case "weeklytest":
-        try { const r = await api("POST", "/api/admin/email/weekly-test", {}); toast("This week's summary sent to " + r.to); }
-        catch (e) { toast(e.message); }
-        return;
+        return runNotificationTest(name, el, async () => {
+          const { to } = await api("POST", "/api/admin/email/weekly-test", {});
+          return "This week's summary sent to " + to;
+        });
       case "testemail":
-        try { const r = await api("POST", "/api/admin/email/test", {}); toast("Test email sent to " + r.to); }
-        catch (e) { toast(e.message); }
-        return;
+        return runNotificationTest(name, el, async () => {
+          const { to } = await api("POST", "/api/admin/email/test", {});
+          return "Test email sent to " + to;
+        });
       case "activity-clear": S.activityFrom = S.activityTo = ""; await reload(); return;
       case "activity-open": {
         const row = el.closest(".activity-event");
@@ -1371,9 +1386,10 @@
       case "copy": copySetup(id); return;
       case "slacktest": {
         const [site, slot] = String(id).split(":");
-        try { const r = await api("POST", `/api/admin/sites/${site}/slack-test`, { slot }); toast(r.closed ? "Sent: it says the site is closed today, so no reminder would go." : `Test ${slot === "morning" ? "morning" : "end-of-day"} message sent to Slack`); }
-        catch (e) { toast(e.message); }
-        return;
+        return runNotificationTest(`slacktest:${id}`, el, async () => {
+          const { closed } = await api("POST", `/api/admin/sites/${site}/slack-test`, { slot });
+          return closed ? "Test sent to Slack: no reminder is due when the site is closed or not set up." : `Test ${slot === "morning" ? "morning" : "end-of-day"} message sent to Slack`;
+        });
       }
       case "unlock": patchUser(id, { unlock: true }, () => toast("Unlocked")); return;
       case "password": {

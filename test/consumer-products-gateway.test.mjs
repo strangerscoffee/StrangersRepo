@@ -19,7 +19,11 @@ export default {async fetch(req) {
     return new Response(null, {status:403});
   }
   if (url.pathname === '/consumer-bridge/catalogue') return Response.json({products:[
-    {id:'coffee', name:'Coffee', image:'/assets/roastery.webp', available:false, version:8, administrativeNote:'private'},
+    {id:'coffee', name:'Coffee', image:'/assets/roastery.webp', available:false, version:8, administrativeNote:'private',
+      prices:{'250g':1200, '1kg':'broken'}, grinds:['Whole bean', null], notes:null},
+    {id:'invalid', name:'Incomplete item', available:true},
+    {id:'rocko', name:'Original Rocko', available:true, prices:{'250g':1200}, grinds:['Whole bean']},
+    {id:'ethiopia-rocko-mountain-natural', name:'Replacement Rocko', available:true, prices:{'250g':1400}, grinds:['Whole bean']},
     {id:'retired', name:'Retired', available:true, archived:true},
   ]});
   if (url.pathname.endsWith('/product-photos/' + 'a'.repeat(64))) {
@@ -91,7 +95,23 @@ test('the public catalogue exposes shopper fields on the consumer host and omits
   const res = await request(retail,path,'GET',undefined,cookie,{authorization:'Bearer personal'});
   assert.equal(res.status,200);
   assert.equal(res.headers.get('cache-control'),'no-store');
-  assert.deepEqual(await res.json(),{products:[{id:'coffee',name:'Coffee',image:'/consumer-preview/assets/roastery.webp',available:false}]});
+  const {products} = await res.json();
+  assert.deepEqual(products.map(product=>product.id), ['coffee','rocko','ethiopia-rocko-mountain-natural']);
+  assert.deepEqual(products[0], {id:'coffee',name:'Coffee',image:'/consumer-preview/assets/roastery.webp',available:false,
+    prices:{'250g':1200}, grinds:['Whole bean'], notes:[] });
+});
+
+test('an existing collision gets distinct product URLs and new collisions cannot be saved', async () => {
+  const {request,cookie} = fixture;
+  const old = await request(retail,'/coffee/p/ethiopia-rocko-mountain-natural/');
+  const replacement = await request(retail,'/coffee/p/id--ethiopia-rocko-mountain-natural/');
+  assert.equal(old.status,200);
+  assert.match(await old.text(), /<title>Original Rocko/);
+  assert.equal(replacement.status,200);
+  assert.match(await replacement.text(), /<title>Replacement Rocko/);
+  const create = await request(admin,control,'POST',{id:'ethiopia-rocko-mountain-natural'},cookie);
+  assert.equal(create.status,409);
+  assert.equal((await create.json()).code,'reserved_product_url');
 });
 
 test('product media validates images on upload and restricts upstream binary responses and caching', async () => {

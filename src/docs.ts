@@ -165,7 +165,7 @@ const MAX_LIMIT = 2000;
 /** Times a record says something happened (ms). One more than a few minutes ahead of the server's clock can only be
  *  a device whose clock is wrong (pages use the server's time: public/shared/core.js), so it's set to now. List
  *  operations ($op) are left as they are: their times are what later operations find entries by. */
-const TIME_KEYS = new Set(["at", "lastAt", "createdAt", "updatedAt", "doneAt", "reportedAt", "importedAt"]);
+const TIME_KEYS = new Set(["at", "lastAt", "createdAt", "updatedAt", "doneAt", "reportedAt", "importedAt", "checksAt"]);
 const FUTURE_SLACK_MS = 5 * 60 * 1000;
 function clampFuture(v: unknown, now: number, depth = 0): void {
   if (!v || typeof v !== "object" || depth > 12) return;
@@ -380,12 +380,37 @@ export async function profiles(env: Env, ids: unknown) {
 
 const MAX_BODY = 300 * 1024;
 
+const diaryLondonDate = new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" });
+
+/** Historical corrections must retain the original reading, including when a cached older page sends a plain update. */
+function requireHistoricalTemperatureAmendment(day: string, patch: Record<string, any>, previous: Record<string, any> | undefined): void {
+  if (!Object.hasOwn(patch, "temps") || day >= diaryLondonDate.format(new Date()) || !previous?.temps) return;
+  for (const [unit, record] of Object.entries(previous.temps as Record<string, any>)) {
+    const before = record?.am;
+    if (!before || before.v == null && !before.was) continue;
+    const nextUnit = patch.temps == null ? null : patch.temps[unit];
+    if (nextUnit === undefined) continue;
+    const next = nextUnit == null ? null : nextUnit.am;
+    if (next === undefined) continue;
+    const current = next && !Object.hasOwn(next, "v") ? before.v : next?.v ?? null;
+    const first = before.was ?? { v: before.v, by: before.by, at: before.at };
+    const firstIntact = next?.was === undefined ? !!before.was : canonical(next.was) === canonical(first);
+    const unchanged = canonical(current) === canonical(before.v);
+    if (unchanged && next && (next.was === undefined || firstIntact)) continue;
+    if (!next || typeof next !== "object" || !firstIntact || next.amended !== true || typeof next.note !== "string" || !next.note.trim())
+      throw new ApiError(409, "temperature_amendment_required", "Reload and use Temperature log to change this historical reading. Its original value and your reason must be kept.");
+  }
+}
+
 /** Routes /api/db/<op> for a signed-in person. Writes are checked against their role. */
 /** Write check: the role rules in access.ts, plus staff writing their own Staff training record. */
 async function requireWriteDoc(env: Env, user: User, op: "set" | "update" | "delete", path: unknown, data: any): Promise<number | undefined> {
   if (op === "delete") requireDelete(user, path);
   const parsed = parseWebDocPath(path, "write"), privateRecord = employeeCollection(parsed.collection);
-  const cur = user.role === "staff" || privateRecord ? await storedDoc(env, parsed.path) : null;
+  const dayChecks = op !== "delete" && (parsed.collection === "days" || parsed.collection.endsWith("/days"))
+    && data && typeof data === "object" && !Array.isArray(data)
+    && ["temps", "opening", "closing"].some(key => Object.hasOwn(data, key));
+  const cur = user.role === "staff" || privateRecord || dayChecks ? await storedDoc(env, parsed.path) : null;
   if (user.role !== "admin" && isStaffRecordPath(path) && parsed.id.startsWith("employee-") && parsed.id !== "employee-" + user.id && !cur?.exists)
     throw new ApiError(403, "permission_denied", "Create a training record for your own employee account.");
   if (privateRecord) await protectEmployeeWrite(env, user, parsed.collection, op, cur?.data, data, cur?.verified);
@@ -395,6 +420,15 @@ async function requireWriteDoc(env: Env, user: User, op: "set" | "update" | "del
     const p = parseWebDocPath(path, "write");
     requireOwnSignature(user, p.collection, data, cur.data, canonical);
     requireStaffDayRules(user, p.collection, p.id, data, cur.data, canonical);
+  }
+  if (dayChecks && cur?.exists) requireHistoricalTemperatureAmendment(parsed.id, data, cur.data);
+  // A queued check can apply after a signature from another device even if it was typed before that signature.
+  // Stamp the applied correction and guard against sign-off racing this check for every writer role.
+  if (dayChecks && cur?.data?.signed && !Object.hasOwn(data, "signed")) {
+    const merged = deepMerge(cur.data, data) as Record<string, any>;
+    if (["temps", "opening", "closing"].some(key => canonical(merged[key]) !== canonical(cur.data?.[key])))
+      data.checksAt = Math.max(Date.now(), (Number(cur.data.signed.at) || 0) + 1);
+    else delete data.checksAt; // an unchanged reading or check must not invalidate the signature
   }
   return cur ? cur.ver : undefined;
 }

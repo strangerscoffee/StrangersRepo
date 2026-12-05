@@ -12,7 +12,7 @@ import { setDoc } from "./docs";
 import { ApiError, Env, invalid, json, readJson } from "./http";
 import { addDays, isDay, londonToday, mondayOf, rotaWeekSummary } from "./rota";
 import { diaryReminderReady, sendDiaryReminderTest } from "./slackDiary";
-import { SLACK_DIARY_SITES, timesText } from "./slackDiaryText";
+import { daySignatureNeedsReview, SLACK_DIARY_SITES, timesText } from "./slackDiaryText";
 import { dailyBusiness, dailyOperations } from "./adminOverview";
 import { csvCell } from "../public/shared/csv.js";
 
@@ -65,9 +65,10 @@ function dayProgress(settings: Doc | null, day: Doc | null, date: string) {
   };
   const units = Array.isArray(settings.units) ? settings.units : [];
   const temps = units.every((u: any) => day?.temps?.[u.id]?.am?.v != null);
-  const opening = listDone(settings.opening, day?.opening), closing = listDone(settings.closing, day?.closing), signed = !!day?.signed;
+  const needsReview = daySignatureNeedsReview(day);
+  const opening = listDone(settings.opening, day?.opening), closing = listDone(settings.closing, day?.closing), signed = !!day?.signed && !needsReview;
   const pct = [temps, opening, closing, signed].filter(Boolean).length * 25;
-  const status = signed ? "Signed off" : !temps ? "Temperatures to do" : !opening ? "Opening checks to do" : !closing ? "Closing checks to do" : "Ready to sign off";
+  const status = needsReview ? "Sign-off needs review" : signed ? "Signed off" : !temps ? "Temperatures to do" : !opening ? "Opening checks to do" : !closing ? "Closing checks to do" : "Ready to sign off";
   return { setUp: true, closed: false, pct, status };
 }
 
@@ -206,7 +207,17 @@ export async function overview(env: Env, links: { rota: string; diary: string })
   const round = (n: number) => Math.round(n * 10) / 10;
   const open = diaryToday.filter((s) => s.setUp && !s.closed);
   const operational = dailyOperations(today, now, thisW, diaryToday, links.rota);
-  if (backups[0] && now - backups[0].at > 36 * 3600000) operational.alerts.unshift({ tone: "bad", icon: "db", title: "Nightly backup is overdue", detail: "No completed backup in the last 36 hours.", action: { label: "View backups", act: "go", id: "data" } });
+  const backupGrace = 36 * 3600000;
+  const provisionedAt = users.reduce((first, user) => Math.min(first, user.created_at), now);
+  const latestBackup = backups[0];
+  if (now - (latestBackup?.at ?? provisionedAt) > backupGrace) {
+    operational.alerts.unshift({
+      tone: "bad", icon: "db",
+      title: latestBackup ? "Nightly backup is overdue" : "No completed backup recorded",
+      detail: latestBackup ? "No completed backup in the last 36 hours." : "The site has been set up for more than 36 hours without a completed backup.",
+      action: { label: "View backups", act: "go", id: "data" },
+    });
+  }
   if (serverErrors?.n) operational.alerts.unshift({ tone: "bad", icon: "warn", title: `${serverErrors.n} server error${serverErrors.n === 1 ? "" : "s"} in the last hour`, detail: "Review the affected requests in Activity.", action: { label: "See errors", act: "errors" } });
   return {
     today, week,
@@ -333,7 +344,8 @@ function slackOf(env: Env, site: string) {
 async function copySetup(env: Env, user: User, to: string, body: any) {
   const target = siteOf(to), source = siteOf(String(body?.from || ""));
   if (!target || !source || source.id === target.id) throw invalid("Choose a site to copy from.");
-  if (await docData(env, `${target.prefix}settings/main`)) throw new ApiError(409, "conflict", `The ${target.name} is already set up. Change it in the diary's Setup.`);
+  const alreadySetUp = () => new ApiError(409, "conflict", `The ${target.name} is already set up. Change it in the diary's Setup.`);
+  if (await docData(env, `${target.prefix}settings/main`)) throw alreadySetUp();
   const src = await docData(env, `${source.prefix}settings/main`);
   if (!src) throw new ApiError(409, "conflict", `The ${source.name} isn't set up, so there's nothing to copy.`);
   const today = londonToday();
@@ -341,7 +353,12 @@ async function copySetup(env: Env, user: User, to: string, body: any) {
   for (const k of ["startSet", "publishedAt", "publishedFrom"]) delete data[k];
   // Checks count from today at the new site, so no earlier day is incomplete.
   for (const k of ["opening", "closing", "weekly"]) if (Array.isArray(data[k])) data[k] = data[k].map((c: Doc) => ({ ...c, from: today }));
-  await setDoc(env, `${target.prefix}settings/main`, data, "web:" + user.name);
+  try {
+    await setDoc(env, `${target.prefix}settings/main`, data, "web:" + user.name, { ifVersion: 0 });
+  } catch (error) {
+    if (error instanceof ApiError && error.status === 409) throw alreadySetUp();
+    throw error;
+  }
   await audit(env, "setup_copied", user.name, `${user.name} copied the ${source.name}'s diary Setup to the ${target.name}`);
   return { ok: true };
 }

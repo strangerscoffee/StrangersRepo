@@ -26,7 +26,7 @@ before(async () => {
 
 after(async () => { await browser?.close(); await server?.stop(); });
 
-for (const [width, height, colorScheme] of [[320, 700, "dark"], [393, 852, "light"], [1024, 768, "light"], [1150, 820, "dark"], [1440, 900, "light"]]) {
+for (const [width, height, colorScheme] of [[320, 700, "dark"], [393, 852, "light"], [1024, 768, "light"], [1149, 820, "dark"], [1150, 820, "dark"], [1440, 900, "light"]]) {
   test(`Admin Activity details and report access at ${width}px`, async () => {
     const context = await browser.newContext({ viewport: { width, height }, colorScheme, hasTouch: width < 1024, isMobile: width < 1024 });
     try {
@@ -49,8 +49,12 @@ for (const [width, height, colorScheme] of [[320, 700, "dark"], [393, 852, "ligh
         throw new Error(`${error.message}\n${await page.locator("body").innerText()}\n${errors.join("\n")}`);
       });
       assert.equal(await inspect.count(), 1, "only the active responsive control is exposed");
-      const bounds = await inspect.boundingBox();
-      assert.ok(bounds.width >= 44 && bounds.height >= 44, "inspect has a full touch target");
+      // #main translates during entry; viewport quads can round to 43.99998px without changing layout size.
+      const target = await inspect.evaluate(button => {
+        const style = getComputedStyle(button);
+        return { width: button.offsetWidth, height: button.offsetHeight, minWidth: parseFloat(style.minInlineSize), minHeight: parseFloat(style.minBlockSize) };
+      });
+      assert.ok(Object.values(target).every(size => size >= 44), `inspect has a full touch target: ${JSON.stringify(target)}`);
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
       await inspect.press("Enter");
       const compact = width < 1150;

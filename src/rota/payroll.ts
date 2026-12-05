@@ -64,10 +64,10 @@ export async function monthHours(env: Env, month: string, format: string | null)
     loadPeople(env),
     loadShifts(env, loadFrom, to),
     env.DB.prepare("SELECT id, name, role FROM users").all<{ id: string; name: string; role: string }>(),
-    env.DB.prepare("SELECT id, user_id, from_day, to_day, kind, from_time FROM rota_time_off WHERE status = 'approved' AND from_day <= ? AND to_day >= ?")
-      .bind(to, from).all<{ id: string; user_id: string; from_day: string; to_day: string; kind: string; from_time: string | null }>(),
+    env.DB.prepare("SELECT id, user_id, from_day, to_day, kind, from_time, covered_opening, EXISTS(SELECT 1 FROM rota_leave_days d WHERE d.time_off_id=t.id) AS has_saved_charges FROM rota_time_off t WHERE status = 'approved' AND from_day <= ? AND to_day >= ?")
+      .bind(to, from).all<{ id: string; user_id: string; from_day: string; to_day: string; kind: string; from_time: string | null; covered_opening: number; has_saved_charges: number }>(),
     env.DB.prepare("SELECT time_off_id, day, units, unit FROM rota_leave_days WHERE day BETWEEN ? AND ?")
-      .bind(from, to).all<{ time_off_id: string; day: string; units: number; unit: string }>().catch(() => ({ results: [] as { time_off_id: string; day: string; units: number; unit: string }[] })),
+      .bind(from, to).all<{ time_off_id: string; day: string; units: number; unit: string }>(),
     env.DB.prepare("SELECT week FROM rota_weeks WHERE published_at IS NOT NULL AND week BETWEEN ? AND ?").bind(mondayOf(from), to).all<{ week: string }>(),
   ]);
   const inMonth = (s: Shift) => s.day >= from && s.day <= to;
@@ -82,9 +82,10 @@ export async function monthHours(env: Env, month: string, format: string | null)
   for (const t of offs.results) {
     const kind: Kind | null = t.kind === "legacy" ? "other" : (DAY_KINDS as readonly string[]).includes(t.kind) ? (t.kind as Kind) : null;
     if (!kind) continue;
+    const saved = chargesOf.get(t.id);
+    if (!saved?.length && (t.has_saved_charges || t.covered_opening)) continue;
     const mine = absence.get(t.user_id) || absence.set(t.user_id, Object.fromEntries(DAY_KINDS.map((k) => [k, { days: new Map(), charge: { days: 0, hours: 0 } }])) as Record<Kind, Absence>).get(t.user_id)!;
     const a = mine[kind];
-    const saved = chargesOf.get(t.id);
     if (saved?.length) {
       // Saved charges (Holiday management) say which days counted and how much each took.
       for (const c of saved) {
@@ -132,28 +133,29 @@ export async function monthHours(env: Env, month: string, format: string | null)
   const weeksInMonth: string[] = [];
   for (let w = mondayOf(from); w <= to; w = addDays(w, 7)) weeksInMonth.push(w);
   const pub = new Set(published.results.map((r) => r.week));
+  const shiftStatus = (s: Shift) => s.adjusted ? "Actual hours recorded" : s.day >= today ? "Scheduled, not confirmed" : !pub.has(mondayOf(s.day)) ? "Unpublished schedule, not confirmed" : "Published schedule, not independently confirmed";
   const draftWeeks = weeksInMonth.filter((w) => !pub.has(w) && shifts.some((s) => s.day >= w && s.day <= addDays(w, 6) && inMonth(s)));
 
   if (format === "csv" || format === "shifts") {
     const cell = (value: unknown) => csvCell(value);
     const lines: string[] = [];
     if (format === "csv") {
-      lines.push(["Name", "Hours worked", "Basic hours", "Overtime hours", "Holiday days", "Holiday hours", "Holiday dates", "Sick days", "Sick dates",
+      lines.push(["Name", "Hours (actual if amended, otherwise scheduled)", "Basic hours", "Overtime hours", "Holiday days", "Holiday hours", "Holiday dates", "Sick days", "Sick dates",
         "Unpaid days", "Unpaid dates", "Unauthorised days", "Unauthorised dates", "Other time off days", "Other time off dates", "Shifts", "Shifts amended", ...ROTA_SITES.map((s) => s.name + " hours"),
-        "Contract hours a week", "Still employed"].join(","));
+        "Contract hours a week", "Still employed", "Hours source"].map(cell).join(","));
       for (const r of rows) {
         lines.push([r.name, r.hours, r.basicHours, r.overtime, r.holidayDays, r.holidayHours, r.holidayDates, r.sickDays, r.sickDates,
           r.unpaidDays, r.unpaidDates, r.unauthorisedDays, r.unauthorisedDates, r.otherDays, r.otherDates, r.shifts, r.amended, ...ROTA_SITES.map((s) => r.sites[s.id]),
           r.contractMax == null ? "" : r.contractMin != null && r.contractMin !== r.contractMax ? `${r.contractMin}–${r.contractMax}` : r.contractMax,
-          r.active ? "Yes" : "No"].map(cell).join(","));
+          r.active ? "Yes" : "No", [...new Set(worked.filter(s => s.userId === r.userId).map(shiftStatus))].join("; ")].map(cell).join(","));
       }
     } else {
       const names = new Map(rows.map((r) => [r.userId, r.name]));
-      lines.push(["Date", "Name", "Site", "Planned start", "Planned finish", "Planned break (min)", "Actual start", "Actual finish", "Actual break (min)", "Paid hours", "Amended because"].join(","));
+      lines.push(["Date", "Name", "Site", "Planned start", "Planned finish", "Planned break (min)", "Actual start", "Actual finish", "Actual break (min)", "Paid hours (actual or scheduled)", "Amended because", "Hours source"].map(cell).join(","));
       for (const s of worked) {
         lines.push([s.day, names.get(s.userId!) || "", ROTA_SITES.find((x) => x.id === s.site)?.name || s.site, s.start, s.end, s.breakMins,
-          s.adjusted ? s.actualStart : s.start, s.adjusted ? s.actualEnd : s.end, s.adjusted ? s.actualBreakMins ?? s.breakMins : s.breakMins, s.hours,
-          s.adjusted ? s.adjustNote : ""].map(cell).join(","));
+          s.adjusted ? s.actualStart : "", s.adjusted ? s.actualEnd : "", s.adjusted ? s.actualBreakMins ?? s.breakMins : "", s.hours,
+          s.adjusted ? s.adjustNote : "", shiftStatus(s)].map(cell).join(","));
       }
     }
     const name = format === "csv" ? `payroll-hours-${month}.csv` : `shifts-${month}.csv`;
