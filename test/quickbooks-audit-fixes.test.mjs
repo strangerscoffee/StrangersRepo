@@ -15,30 +15,34 @@ const bundle=await build({entryPoints:['src/quickbooks/jobs.ts'],bundle:true,for
         export class ProviderError extends Error {
           constructor(providerStatus,retryAt){super('Synthetic provider retry'); this.providerStatus=providerStatus;this.retryAt=retryAt;this.code='quickbooks_busy';}
         }
-        export const configuration=()=>{}, resourceReader=()=>{};`,
+        export const configuration=async()=>({config:true});
+        export const resourceReader=async(req,env)=>({check:async()=>{},read:env.readChangePage});`,
       './observations':`import {ProviderError} from './connection';
         export const refreshObservation=async(req,env,linked)=>{ env.reads.push(linked.remote_id);
           if(env.rateLimit===linked.remote_id) throw new ProviderError(429,env.retryAt);
           await env.beforeComplete?.(linked.remote_id); };`,
       './ledger':'export const processExport=()=>{};',
       './matchedObservations':'export const observeMatched=()=>{};',
-      './settings':'export const settings=()=>({});',
+      './settings':'export const settings=()=>({active_environment:"production"});',
     };
     b.onLoad({filter:/.*/,namespace:'provider-stubs'},args=>({contents:modules[args.path],resolveDir:process.cwd()}));
     b.onResolve({filter:/^\.\/connection$/,namespace:'provider-stubs'},args=>({path:args.path,namespace:'provider-stubs'}));
   }
 }]});
-const {processEvents,pruneQuickBooksPaymentEvents}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
+const {processEvents,pruneQuickBooksPaymentEvents,runQuickBooksJobs}=await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].contents).toString('base64'));
 
 function fixture(t){
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
-  const ddl=source('src/quickbooks/runtimeSchema.ts').match(/CREATE TABLE IF NOT EXISTS quickbooks_events\([^"]*?\)"/)[0].slice(0,-1);
-  db.exec(ddl+`; CREATE TABLE quickbooks_connections(environment,realm_id,status);
+  const ddl=source('src/quickbooks/runtimeSchema.ts').match(/CREATE TABLE IF NOT EXISTS quickbooks_(?:events|reconciliation)\([^"]*?\)"/g).map(sql=>sql.slice(0,-1));
+  db.exec(ddl.join(';')+`; CREATE TABLE quickbooks_connections(environment,realm_id,status);
     INSERT INTO quickbooks_connections VALUES('production','1','connected');
-    CREATE TABLE quickbooks_exports(environment,realm_id,remote_id,state);
-    INSERT INTO quickbooks_exports VALUES('production','1','10','linked'),('production','1','20','linked');`);
+    CREATE TABLE quickbooks_exports(id INTEGER PRIMARY KEY,environment,realm_id,remote_id,state,retry_at DEFAULT 0,created_at DEFAULT 1,lease_until DEFAULT 0);
+    INSERT INTO quickbooks_exports(environment,realm_id,remote_id,state) VALUES('production','1','10','linked'),('production','1','20','linked');
+    CREATE TABLE wholesale_invoiced_elsewhere(environment,realm_id,remote_id);
+    CREATE TABLE quickbooks_matched_observations(environment,realm_id,remote_id,observed_at);`);
   function prepare(sql,args=[]){
     return {bind:(...values)=>prepare(sql,values),async first(){return db.prepare(sql).get(...args)??null;},
+      async all(){return {results:db.prepare(sql).all(...args)};},
       async run(){return {meta:db.prepare(sql).run(...args)};}};
   }
   const env={DB:{prepare},realm:{production:'1'},reads:[],rateLimit:'10',retryAt:Date.now()+20*60_000};
@@ -46,6 +50,97 @@ function fixture(t){
     VALUES(?,'production','1','Invoice',?,'refresh',1,?,?)`).run(key,id,created,state);
   return {db,env,enqueue};
 }
+
+test('payment CDC preserves the last confirmed cursor through incomplete or older pages and then recovers',async t=>{
+  const {db,env}=fixture(t),now=Date.now(),checkpoint=new Date(now-15*60_000).toISOString();
+  db.prepare(`INSERT INTO quickbooks_reconciliation(environment,realm_id,checkpoint,last_full_at) VALUES('production','1',?,?)`).run(checkpoint,now);
+  const reply=page=>({CDCResponse:[{QueryResponse:[page]}],time:new Date().toISOString()});
+  const latest=()=>db.prepare('SELECT checkpoint,retry_at,last_error FROM quickbooks_reconciliation').get();
+  for(const malformed of [
+    reply({Fault:{Error:[{code:'error'}]}}),
+    reply({Invoice:[{Id:'10'},{Id:20}]}),
+    reply({Invoice:[{Id:'10'}],maxResults:2}),
+    reply({startPosition:1,maxResults:0,totalCount:2}),
+    {...reply({}),time:'not dated'},
+    {...reply({}),time:new Date(now-16*60_000).toISOString()},
+  ]){
+    env.readChangePage=async()=>malformed;
+    await runQuickBooksJobs(env);
+    assert.equal(latest().checkpoint,checkpoint);
+    assert.ok(latest().retry_at>Date.now());
+    assert.match(latest().last_error,/incomplete response/);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM quickbooks_events').get().n,0);
+    db.exec('UPDATE quickbooks_reconciliation SET retry_at=0,updated_at=0');
+  }
+  env.readChangePage=async path=>{
+    assert.equal(new URL(path,'https://provider.example').searchParams.get('changedSince'),new Date(Date.parse(checkpoint)-120000).toISOString());
+    return reply({Invoice:[{Id:'10'}]});
+  };
+  await runQuickBooksJobs(env);
+  assert.ok(latest().checkpoint>checkpoint);
+  assert.equal(latest().last_error,'');
+  assert.equal(db.prepare("SELECT entity_id FROM quickbooks_events WHERE state='queued'").get().entity_id,'10');
+});
+
+test('the documented blank page and explicit empty counts both confirm an unchanged invoice window',async t=>{
+  const {db,env}=fixture(t),now=Date.now();
+  const row=db.prepare('SELECT checkpoint,last_error FROM quickbooks_reconciliation');
+  for(const page of [{},{startPosition:1,maxResults:0,totalCount:0,domain:'QBO',time:new Date(now).toISOString()}]){
+    const checkpoint=new Date(now-15*60_000).toISOString();
+    db.prepare(`INSERT OR REPLACE INTO quickbooks_reconciliation(environment,realm_id,checkpoint,last_full_at)
+      VALUES('production','1',?,?)`).run(checkpoint,now);
+    env.readChangePage=async()=>({CDCResponse:[{QueryResponse:[page]}],time:new Date().toISOString()});
+    await runQuickBooksJobs(env);
+    assert.ok(row.get().checkpoint>checkpoint);
+    assert.equal(row.get().last_error,'');
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM quickbooks_events').get().n,0);
+  }
+});
+
+test('a late payment poll cannot enqueue page or sweep jobs or change the newer owner’s checkpoint',async t=>{
+  const {db,env}=fixture(t),now=Date.now(),checkpoint=new Date(now-15*60_000).toISOString();
+  const current=new Date(now-30_000).toISOString();
+  db.prepare(`INSERT INTO quickbooks_reconciliation(environment,realm_id,checkpoint,last_full_at) VALUES('production','1',?,?)`).run(checkpoint,now);
+  const row=db.prepare('SELECT checkpoint,lease_owner FROM quickbooks_reconciliation');
+  const change=page=>({CDCResponse:[{QueryResponse:[page]}],time:new Date().toISOString()});
+  for(const page of [{Invoice:[{Id:'10'}]},{Invoice:[{Id:'10'}],totalCount:2}]){
+    // Expire the first lease and install a new owner while the first one is
+    // awaiting its provider reply. A legitimate (even capped) reply is stale.
+    env.readChangePage=async()=>{
+      db.prepare("UPDATE quickbooks_reconciliation SET lease_owner='new-owner',lease_until=?,checkpoint=?").run(now+90000,current);
+      return change(page);
+    };
+    await runQuickBooksJobs(env);
+    assert.deepEqual({...row.get()},{checkpoint:current,lease_owner:'new-owner'});
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM quickbooks_events').get().n,0);
+    db.prepare("UPDATE quickbooks_reconciliation SET lease_owner=NULL,lease_until=0,updated_at=0,checkpoint=?").run(checkpoint);
+  }
+  let expiredOwner;
+  env.readChangePage=async()=>{
+    expiredOwner=row.get().lease_owner;
+    db.prepare('UPDATE quickbooks_reconciliation SET lease_until=?').run(now-1000);
+    return change({Invoice:[{Id:'10'}]});
+  };
+  await runQuickBooksJobs(env);
+  assert.deepEqual({...row.get()},{checkpoint,lease_owner:expiredOwner});
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM quickbooks_events').get().n,0);
+});
+
+test('a second capped QuickBooks change page the same day rechecks omitted linked invoices again',async t=>{
+  const {db,env}=fixture(t),now=Date.now(),initial=new Date(now-15*60_000).toISOString();
+  db.prepare(`INSERT INTO quickbooks_reconciliation(environment,realm_id,checkpoint,last_full_at) VALUES('production','1',?,?)`).run(initial,now);
+  env.readChangePage=async()=>({CDCResponse:[{QueryResponse:[{Invoice:[{Id:'10'}],totalCount:2}]}],time:new Date().toISOString()});
+  env.rateLimit='';
+  const req=new Request('https://internal.example');
+  const called=()=>db.prepare("SELECT COUNT(*) AS n FROM quickbooks_events WHERE entity_id='20'").get().n;
+  for(let sweep=1;sweep<=2;sweep++){
+    await runQuickBooksJobs(env);
+    assert.equal(called(),sweep);
+    await processEvents(req,env,2);
+    db.exec('UPDATE quickbooks_reconciliation SET updated_at=0');
+  }
+  assert.deepEqual(env.reads,['10','20','10','20']);
+});
 
 test('fresh invoice notices cannot bypass an earlier 429, but are still processed after its delay',async t=>{
   const {db,env,enqueue}=fixture(t);

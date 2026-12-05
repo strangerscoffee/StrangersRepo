@@ -9,7 +9,7 @@ import {settings} from './settings';
 import type {ExportOperation} from './operationTypes';
 import {confirmPaymentVoid,paymentInvoiceIds,rememberPaymentInvoices} from './paymentLinks';
 interface Event {event_key:string;environment:Environment;realm_id:string;entity:string;entity_id:string;operation:string;event_at:number;state:string;attempts:number;retry_at:number;lease_owner:string|null;lease_until:number;created_at:number}
-interface ReconcileState {environment:Environment;realm_id:string;checkpoint:string;cursor:number;updated_at:number;last_error:string;retry_at:number;lease_owner:string|null;lease_until:number}
+interface ReconcileState {environment:Environment;realm_id:string;checkpoint:string;cursor:number;updated_at:number;last_full_at:number;last_error:string;retry_at:number;lease_owner:string|null;lease_until:number}
 // Retain notices received during a point read, but don't let another notice for
 // that same record bypass a live lease or the provider's retry delay.
 const readyEvent = `e.state IN ('queued','processing') AND e.lease_until<=?1
@@ -19,8 +19,9 @@ const readyEvent = `e.state IN ('queued','processing') AND e.lease_until<=?1
       AND other.state IN ('queued','processing')
       AND ((other.state='queued' AND other.retry_at>?1) OR (other.state='processing' AND other.lease_until>?1))
   )`;
+const pollLeaseCurrent = `lease_until>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)`;
 export const machineRequest=(env:Env)=>new Request(env.QUICKBOOKS_REDIRECT_URI||'https://'+(env.ADMIN_HOST||env.COOKIE_DOMAIN||'staffstrangerscoffee.com')+'/api/admin/wholesale/quickbooks/status');
-async function enqueueInvoices(env:Env,mode:Environment,realm:string,prefix:string,ids?:string[]){
+async function enqueueInvoices(env:Env,mode:Environment,realm:string,prefix:string,ids?:string[],pollOwner?:string){
   const filtered=ids?.filter(id=>/^\d{1,32}$/.test(id));
   const result=await env.DB.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
     SELECT ?||':'||e.remote_id,e.environment,e.realm_id,'Invoice',e.remote_id,'refresh',?,? FROM (
@@ -28,10 +29,12 @@ async function enqueueInvoices(env:Env,mode:Environment,realm:string,prefix:stri
       UNION SELECT environment,realm_id,remote_id FROM wholesale_invoiced_elsewhere) e
     WHERE e.environment=? AND e.realm_id=?
       ${filtered?'AND e.remote_id IN (SELECT value FROM json_each(?))':''}
+      ${pollOwner?`AND EXISTS(SELECT 1 FROM quickbooks_reconciliation r WHERE r.environment=e.environment AND r.realm_id=e.realm_id
+        AND r.lease_owner=? AND ${pollLeaseCurrent})`:''}
       AND NOT EXISTS(SELECT 1 FROM quickbooks_events q WHERE q.environment=e.environment AND q.realm_id=e.realm_id
         AND q.entity='Invoice' AND q.entity_id=e.remote_id AND q.state='queued' AND q.retry_at<=?)
     ON CONFLICT(event_key) DO NOTHING`)
-    .bind(prefix,Date.now(),Date.now(),mode,realm,...(filtered?[JSON.stringify(filtered)]:[]),Date.now()).run();return result.meta.changes||0;
+    .bind(prefix,Date.now(),Date.now(),mode,realm,...(filtered?[JSON.stringify(filtered)]:[]),...(pollOwner?[pollOwner]:[]),Date.now()).run();return result.meta.changes||0;
 }
 export async function requestReconciliation(env:Env,mode:Environment){
   const company=await connection(env,mode);if(company.status!=='connected')throw new ApiError(409,'quickbooks_reconnect','Connect this company before refreshing its payments.');
@@ -129,33 +132,80 @@ async function pollChanges(req:Request,env:Env){
     if(row&&row.lease_until<=Date.now()&&row.retry_at<=Date.now()&&row.updated_at<Date.now()-240000)candidates.push(row);
   }
   const row=candidates.sort((a,b)=>a.updated_at-b.updated_at)[0];if(!row)return false;
-  const owner=crypto.randomUUID(),locked=await env.DB.prepare('UPDATE quickbooks_reconciliation SET lease_owner=?,lease_until=? WHERE environment=? AND realm_id=? AND lease_until<=? RETURNING *').bind(owner,Date.now()+90000,row.environment,row.realm_id,Date.now()).first<ReconcileState>();if(!locked)return false;
-  let checkpoint=row.checkpoint,lastError='',retryAt=0,fullAt=(locked as any).last_full_at||0;
+  const owner=crypto.randomUUID(),now=Date.now(),locked=await env.DB.prepare(`UPDATE quickbooks_reconciliation SET lease_owner=?1,lease_until=?2
+    WHERE environment=?3 AND realm_id=?4 AND lease_until<=?5 AND retry_at<=?5 AND updated_at<?6 RETURNING *`)
+    .bind(owner,now+90000,row.environment,row.realm_id,now,now-240000).first<ReconcileState>();if(!locked)return false;
+  let checkpoint=locked.checkpoint,lastError='',retryAt=0,fullAt=locked.last_full_at,requiresSweep=false;
   try{
     const company=await connection(env,row.environment);
     if(company.realm_id!==row.realm_id)throw new ApiError(409,'quickbooks_company_changed','Reconciliation is waiting for the original QuickBooks company.');
-    const resources=await resourceReader(req,env,company),since=Date.parse(row.checkpoint);
-    const start=new Date(Number.isFinite(since)?Math.max(Date.now()-29*86400000,since-120000):Date.now()-3600000).toISOString();
+    const resources=await resourceReader(req,env,company),since=Date.parse(locked.checkpoint),startedAt=Date.now();
+    const oldest=startedAt-29*86400000;
+    const start=new Date(Number.isFinite(since)?Math.max(oldest,since-120000):startedAt-3600000).toISOString();
     const changed=await resources.read('/cdc?entities=Invoice&changedSince='+encodeURIComponent(start)+'&minorversion=75');await resources.check();
-    if(!Array.isArray(changed.CDCResponse))throw new ApiError(503,'quickbooks_unavailable','QuickBooks change reconciliation returned an unexpected response.');
-    const invoices=changed.CDCResponse.flatMap((response:any)=>Array.isArray(response.QueryResponse)?response.QueryResponse:[response.QueryResponse]).flatMap((query:any)=>Array.isArray(query?.Invoice)?query.Invoice:[]);
-    const ids=invoices.map((invoice:any)=>invoice.Id).filter((id:any)=>typeof id==='string'&&/^\d{1,32}$/.test(id));
-    const remoteTime=Date.parse(changed.time),through=Number.isFinite(remoteTime)&&remoteTime<=Date.now()+60000?new Date(remoteTime).toISOString():new Date().toISOString();
-    await enqueueInvoices(env,row.environment,row.realm_id,'cdc:'+row.environment+':'+row.realm_id+':'+through,ids);
-    // CDC is capped by Intuit. A full owned-invoice sweep recovers truncation and long gaps.
-    if(invoices.length>=1000||!Number.isFinite(since)||since<Date.now()-29*86400000)fullAt=0;
+    const earliest=Number.isFinite(since)?Math.max(since,Date.parse(start)):Date.parse(start);
+    const page=invoiceChanges(changed,startedAt,earliest);
+    const through=new Date(page.through).toISOString();
+    // A capped response is recovered by the point-read sweep before the cursor advances.
+    requiresSweep=page.capped||!Number.isFinite(since)||since<oldest;
+    if(!requiresSweep)await enqueueInvoices(env,row.environment,row.realm_id,'cdc:'+row.environment+':'+row.realm_id+':'+through,page.ids,owner);
     checkpoint=through;
   }catch(error){lastError=error instanceof ApiError?error.message:'QuickBooks change reconciliation needs review.';retryAt=error instanceof ProviderError?Math.max(Date.now()+60000,error.retryAt):Date.now()+300000;}
   try{
-    if(fullAt<Date.now()-86400000){await enqueueInvoices(env,row.environment,row.realm_id,'sweep:'+row.environment+':'+row.realm_id+':'+Math.floor(Date.now()/86400000));fullAt=Date.now();}
+    if(requiresSweep||fullAt<Date.now()-86400000){
+      // Two capped windows on the same day can affect different invoices. A previous
+      // completed sweep must not collide with the work keys needed for this window.
+      const key=requiresSweep?owner:Math.floor(Date.now()/86400000);
+      await enqueueInvoices(env,row.environment,row.realm_id,'sweep:'+row.environment+':'+row.realm_id+':'+key,undefined,owner);
+      fullAt=Date.now();
+    }
     // Invoices matched by hand that haven't been read yet (new matches, and those made before their balances were kept).
     const unseen=(await env.DB.prepare(`SELECT DISTINCT x.remote_id FROM wholesale_invoiced_elsewhere x LEFT JOIN quickbooks_matched_observations m
       ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
       WHERE x.environment=? AND x.realm_id=? AND (m.remote_id IS NULL OR m.observed_at=0) LIMIT 100`).bind(row.environment,row.realm_id).all<{remote_id:string}>()).results.map(r=>r.remote_id);
-    if(unseen.length)await enqueueInvoices(env,row.environment,row.realm_id,'matched:'+row.environment+':'+row.realm_id+':'+Math.floor(Date.now()/60000),unseen);
-    await env.DB.prepare('UPDATE quickbooks_reconciliation SET checkpoint=?,updated_at=?,last_full_at=?,last_error=?,retry_at=?,lease_owner=NULL,lease_until=0 WHERE environment=? AND realm_id=? AND lease_owner=?').bind(checkpoint,Date.now(),fullAt,lastError,retryAt,row.environment,row.realm_id,owner).run();
+    if(unseen.length)await enqueueInvoices(env,row.environment,row.realm_id,'matched:'+row.environment+':'+row.realm_id+':'+Math.floor(Date.now()/60000),unseen,owner);
+    await env.DB.prepare(`UPDATE quickbooks_reconciliation SET checkpoint=?,updated_at=?,last_full_at=?,last_error=?,retry_at=?,lease_owner=NULL,lease_until=0
+      WHERE environment=? AND realm_id=? AND lease_owner=? AND ${pollLeaseCurrent}`)
+      .bind(checkpoint,Date.now(),fullAt,lastError,retryAt,row.environment,row.realm_id,owner).run();
   }catch(error){await env.DB.prepare('UPDATE quickbooks_reconciliation SET lease_owner=NULL,lease_until=0 WHERE environment=? AND realm_id=? AND lease_owner=?').bind(row.environment,row.realm_id,owner).run();throw error;}
   return true;
+}
+
+function invoiceChanges(value:unknown,startedAt:number,checkpoint:number){
+  const incomplete=()=>new ApiError(503,'quickbooks_unavailable','QuickBooks change reconciliation returned an incomplete response. It will retry from the last confirmed check.');
+  const record=(v:unknown):v is Record<string,unknown>=>!!v&&typeof v==='object'&&!Array.isArray(v);
+  if(!record(value)||Object.hasOwn(value,'Fault')||!Array.isArray(value.CDCResponse)||value.CDCResponse.length!==1)throw incomplete();
+  const envelope=value.CDCResponse[0],time=typeof value.time==='string'?Date.parse(value.time):NaN;
+  const through=Math.min(time,startedAt);
+  if(!record(envelope)||Object.hasOwn(envelope,'Fault')||!Number.isFinite(time)||time>startedAt+120000||through<checkpoint)throw incomplete();
+  const pages=envelope.QueryResponse;
+  const page=Array.isArray(pages)?(pages.length===1?pages[0]:null):pages;
+  if(!record(page))throw incomplete();
+  if(Object.keys(page).some(key=>!['Invoice','startPosition','maxResults','totalCount','domain','time','sparse'].includes(key))||
+    (page.domain!==undefined&&page.domain!=='QBO')||(page.sparse!==undefined&&page.sparse!==false)||
+    (page.time!==undefined&&(typeof page.time!=='string'||!Number.isFinite(Date.parse(page.time))))||
+    (page.startPosition!==undefined&&page.startPosition!==1&&page.startPosition!==0))throw incomplete();
+  // Intuit's documented unchanged response is an empty object. Accept an explicit
+  // zero-count reply with ordinary metadata as well, but not omitted nonzero rows.
+  if(!Object.hasOwn(page,'Invoice')){
+    if((page.maxResults===undefined||page.maxResults===0)&&(page.totalCount===undefined||page.totalCount===0))
+      return {through,capped:false,ids:[] as string[]};
+    throw incomplete();
+  }
+  if(!Array.isArray(page.Invoice)||(page.startPosition===0&&page.Invoice.length>0))throw incomplete();
+  const invoices=page.Invoice;
+  for(const field of ['maxResults','totalCount']){
+    if(page[field]!==undefined&&(!Number.isSafeInteger(page[field])||Number(page[field])<invoices.length))throw incomplete();
+  }
+  if(invoices.length>=1000||Number(page.maxResults)>=1000||Number(page.totalCount)>invoices.length)
+    return {through,capped:true,ids:[] as string[]};
+  if(page.maxResults!==undefined&&page.maxResults!==invoices.length)throw incomplete();
+  const ids=new Set<string>();
+  for(const invoice of invoices){
+    if(!record(invoice)||typeof invoice.Id!=='string'||!/^\d{1,32}$/.test(invoice.Id)||ids.has(invoice.Id))throw incomplete();
+    ids.add(invoice.Id);
+  }
+  return {through,capped:false,ids:[...ids]};
 }
 export async function runQuickBooksJobs(env:Env){
   const req=machineRequest(env),state=await settings(env);
