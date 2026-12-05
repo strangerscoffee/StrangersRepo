@@ -1221,7 +1221,9 @@
     const table = el("table", { class: "htable mtable" },
       el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Person" }), el("th", { scope: "col", class: "n", text: "Hours" }), el("th", { scope: "col", class: "n", text: "Overtime" }), el("th", { scope: "col", text: "Time off" }))),
       el("tbody", {}, ...r.people.map((p) => el("tr", {},
-        el("th", { scope: "row" }, el("span", { text: p.name }), p.active ? null : el("span", { class: "s", text: "No longer here" })),
+        el("th", { scope: "row" }, el("span", { text: p.name }), p.active ? null : el("span", { class: "s", text: "No longer here" }),
+          p.overtimeReview?.length ? el("span", { class: "s", text: `Provisional overtime · ${p.overtimeReview.map(({ week, reason }) =>
+            `week of ${fmt(week, { day: "numeric", month: "short" })} (${reason === "changed_midweek" ? "maximum changed midweek" : "no dated maximum"})`).join("; ")}` }) : null),
         el("td", { class: "n", text: hrs(p.hours) + (p.amended ? "*" : ""), title: p.amended ? `Planned ${hrs(p.plannedHours)}h; ${plural(p.amended, "shift")} amended on the day` : "" }),
         el("td", { class: "n" + (p.overtime ? " over" : ""), text: p.overtime ? `+${hrs(p.overtime)}` : "–" }),
         el("td", { class: "away" }, ...(away(p).length ? away(p).map((t) => typeof t === "string" ? el("span", { text: t }) : el("span", { class: "sickdays" },
@@ -1231,6 +1233,9 @@
           : [el("span", { class: "s", text: "–" })]))))),
       el("tfoot", {}, el("tr", {}, el("th", { scope: "row", text: "Total" }), el("td", { class: "n", text: hrs(r.total) }), el("td", { class: "n" + (r.overtime ? " over" : ""), text: r.overtime ? `+${hrs(r.overtime)}` : "–" }), el("td"))));
     const notes = [];
+    if (r.people.some((p) => p.overtimeReview?.length)) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" },
+      el("b", { text: "Basic and overtime hours to check" }),
+      el("span", { text: "Some completed weeks have no dated maximum or one that changed midweek. Check the marked rows before running payroll. Total hours are unchanged." }))));
     if (r.draftWeeks.length) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" }, el("b", { text: `${plural(r.draftWeeks.length, "week")} not published` }),
       el("span", { text: `${r.draftWeeks.length === 1 ? "Week" : "Weeks"} of ${r.draftWeeks.map((w) => fmt(w, { day: "numeric", month: "short" })).join(", ")}: hours as they stand on the rota now.` }))));
     if (r.toCome) notes.push(el("div", { class: "alert rp info", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" }, el("b", { text: "The month isn't over" }),
@@ -1238,7 +1243,7 @@
     if (r.otherDays) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" }, el("b", { text: "Time off to check" }),
       el("span", { text: "Some older time off hasn't been marked as holiday, sickness or unpaid yet. It shows as \u201cother\u201d: classify it in Holiday management before running payroll." }))));
     return [hoursSwitch(), ...notes, stats, el("section", { class: "panel tablepanel", tabindex: r.people.length ? 0 : null, "aria-label": "Monthly hours by person" }, r.people.length ? table : el("p", { class: "empty", text: "No shifts or time off this month." })),
-      el("p", { class: "note", text: `Hours from ${fmt(r.from, { day: "numeric", month: "short" })} to ${fmt(r.to, { day: "numeric", month: "short" })} (after unpaid breaks). Totals use actual hours where recorded and scheduled hours otherwise. Scheduled hours are not confirmed. Overtime is worked out a week at a time against each person's maximum contracted hours then allocated to the shift dates. Basic and overtime hours add up to the month's hours shown here.${r.people.some((p) => p.amended) ? " * Includes shifts amended on the day." : ""}${r.openHours ? ` ${hrs(r.openHours)} hours of open shifts aren't counted.` : ""}` }),
+      el("p", { class: "note", text: `Hours from ${fmt(r.from, { day: "numeric", month: "short" })} to ${fmt(r.to, { day: "numeric", month: "short" })} (after unpaid breaks). Totals use actual hours where recorded and scheduled hours otherwise. Scheduled hours are not confirmed. Overtime uses the dated maximum contracted hours for each completed week where known, and is allocated to the shift dates. The contract hours listed in the CSV are the current setting. Basic and overtime hours add up to the month's hours shown here.${r.people.some((p) => p.amended) ? " * Includes shifts amended on the day." : ""}${r.openHours ? ` ${hrs(r.openHours)} hours of open shifts aren't counted.` : ""}` }),
       el("div", { class: "row hdl" },
         el("a", { class: "btn", href: `/api/rota/hours?month=${r.month}&format=csv`, download: `payroll-hours-${r.month}.csv` }, "Download payroll CSV"),
         el("a", { class: "btn ghost", href: `/api/rota/hours?month=${r.month}&format=shifts`, download: `shifts-${r.month}.csv` }, "Every shift (CSV)")),

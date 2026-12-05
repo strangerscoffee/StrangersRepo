@@ -3,8 +3,8 @@
 // basic and overtime hours, holiday, sickness, unpaid and unauthorised absence, and two CSVs: one row a person for
 // payroll, and every shift for checking it.
 //
-// Overtime is worked out a week at a time against the person's weekly maximum, as on the week's Hours page, and
-// allocated to the shifts where it was worked. Whole-week context crosses month boundaries,
+// Overtime is worked out a week at a time and allocated to the shifts where it was worked. For completed weeks with
+// dated coverage, use the maximum in effect for that week. Whole-week context crosses month boundaries,
 // but each shift's basic and overtime hours belong to its own calendar month.
 import type { Env } from "../http";
 import { invalid, json } from "../http";
@@ -55,12 +55,39 @@ function eachDayText(days: Map<string, number>): string {
   return [...days.keys()].sort().map((d) => dateOf(d).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", timeZone: "UTC" }).replace(",", "") + (days.get(d)! < 1 ? " (half day)" : "")).join(", ");
 }
 
+type ContractRevision = { user_id: string; from_day: string; contract_max: number | null };
+type OvertimeReview = { week: string; reason: "missing_contract" | "changed_midweek" };
+
+function weeklyContracts(revisions: ContractRevision[]) {
+  const byPerson = new Map<string, ContractRevision[]>();
+  for (const rev of revisions) (byPerson.get(rev.user_id) || byPerson.set(rev.user_id, []).get(rev.user_id)!).push(rev);
+  return byPerson;
+}
+
+function historicalMaximum(revisions: ContractRevision[] | undefined, week: string): number | null | OvertimeReview["reason"] {
+  // The migration snapshot is deliberately excluded: it is not a dated contract change.
+  let firstDay: ContractRevision | undefined;
+  const end = addDays(week, 6);
+  for (const revision of revisions ?? []) {
+    if (revision.from_day <= week) firstDay = revision;
+    else if (revision.from_day > end || !firstDay) break;
+    else if (revision.contract_max !== firstDay.contract_max) return "changed_midweek";
+  }
+  if (!firstDay) return "missing_contract";
+  return firstDay.contract_max; // null here is a recorded absence of a threshold, not missing history
+}
+
+const reviewText = (item: OvertimeReview) => item.reason === "changed_midweek"
+  ? `maximum changed midweek (week of ${item.week})` : `no dated maximum (week of ${item.week})`;
+
 export async function monthHours(env: Env, month: string, format: string | null): Promise<Response> {
   if (!isMonth(month)) throw invalid("Choose a real month.");
   const { from, to } = monthRange(month);
   const weeks = payWeeks(from, to);
   const loadFrom = mondayOf(from);
-  const [people, shifts, users, offs, charges, published] = await Promise.all([
+  const today = londonToday(), currentWeek = mondayOf(today);
+  const lastPastWeek = weeks.filter((week) => week < currentWeek).at(-1);
+  const [people, shifts, users, offs, charges, published, revisions] = await Promise.all([
     loadPeople(env),
     loadShifts(env, loadFrom, to),
     env.DB.prepare("SELECT id, name, role FROM users").all<{ id: string; name: string; role: string }>(),
@@ -69,10 +96,31 @@ export async function monthHours(env: Env, month: string, format: string | null)
     env.DB.prepare("SELECT time_off_id, day, units, unit FROM rota_leave_days WHERE day BETWEEN ? AND ?")
       .bind(from, to).all<{ time_off_id: string; day: string; units: number; unit: string }>(),
     env.DB.prepare("SELECT week FROM rota_weeks WHERE published_at IS NOT NULL AND week BETWEEN ? AND ?").bind(mondayOf(from), to).all<{ week: string }>(),
+    lastPastWeek ? env.DB.prepare(`SELECT user_id, from_day, contract_max FROM rota_contract_history
+      WHERE from_day <> '2000-01-01' AND from_day <= ? ORDER BY user_id, from_day`)
+      .bind(addDays(lastPastWeek, 6)).all<ContractRevision>().then((r) => r.results) : [],
   ]);
   const inMonth = (s: Shift) => s.day >= from && s.day <= to;
-  markOvertime(shifts, people);
   const worked = shifts.filter((s) => s.userId && inMonth(s));
+  const histories = weeklyContracts(revisions);
+  const decisions = new Map<string, number | null>();
+  const review = new Map<string, OvertimeReview[]>();
+  for (const shift of worked) {
+    const id = shift.userId!, week = mondayOf(shift.day), key = id + "|" + week;
+    if (week >= currentWeek || decisions.has(key)) continue;
+    const maximum = historicalMaximum(histories.get(id), week);
+    if (typeof maximum === "string") {
+      const rows = review.get(id) || review.set(id, []).get(id)!;
+      rows.push({ week, reason: maximum });
+      decisions.set(key, people.get(id)?.contractMax ?? null);
+    } else {
+      decisions.set(key, maximum);
+    }
+  }
+  markOvertime(shifts, people, (id, week) => {
+    const key = id + "|" + week;
+    return decisions.has(key) ? decisions.get(key)! : people.get(id)?.contractMax ?? null;
+  });
 
   // Absence by person and kind: the days (1, or ½ for part of a day) and, for holiday, the charge taken.
   type Absence = { days: Map<string, number>; charge: { days: number; hours: number } };
@@ -121,6 +169,7 @@ export async function monthHours(env: Env, month: string, format: string | null)
     return {
       userId: id, name: p?.name || u?.name || "Someone", role: p?.role || u?.role || "", active: !!p,
       contractMin: p?.contractMin ?? null, contractMax,
+      overtimeReview: review.get(id) || [],
       hours, basicHours: round2(Math.max(0, hours - overtime)), overtime,
       plannedHours: round2(mine.reduce((h, s) => h + s.plannedHours, 0)), shifts: mine.length, amended: mine.filter((s) => s.adjusted).length,
       sites: Object.fromEntries(ROTA_SITES.map((s) => [s.id, round2(mine.filter((x) => x.site === s.id).reduce((h, x) => h + x.hours, 0))])),
@@ -135,7 +184,6 @@ export async function monthHours(env: Env, month: string, format: string | null)
     };
   }).sort((a, b) => a.name.localeCompare(b.name));
 
-  const today = londonToday();
   const weeksInMonth: string[] = [];
   for (let w = mondayOf(from); w <= to; w = addDays(w, 7)) weeksInMonth.push(w);
   const pub = new Set(published.results.map((r) => r.week));
@@ -153,7 +201,10 @@ export async function monthHours(env: Env, month: string, format: string | null)
         lines.push([r.name, r.hours, r.basicHours, r.overtime, r.holidayDays, r.holidayHours, r.holidayDates, r.sickDays, r.sickDates,
           r.unpaidDays, r.unpaidDates, r.unauthorisedDays, r.unauthorisedDates, r.otherDays, r.otherDates, r.shifts, r.amended, ...ROTA_SITES.map((s) => r.sites[s.id]),
           r.contractMax == null ? "" : r.contractMin != null && r.contractMin !== r.contractMax ? `${r.contractMin}–${r.contractMax}` : r.contractMax,
-          r.active ? "Yes" : "No", [...new Set(worked.filter(s => s.userId === r.userId).map(shiftStatus))].join("; ")].map(cell).join(","));
+          r.active ? "Yes" : "No", [
+            ...new Set(worked.filter(s => s.userId === r.userId).map(shiftStatus)),
+            ...(r.overtimeReview.length ? ["Basic and overtime provisional: " + r.overtimeReview.map(reviewText).join("; ")] : []),
+          ].join("; ")].map(cell).join(","));
       }
     } else {
       const names = new Map(rows.map((r) => [r.userId, r.name]));
