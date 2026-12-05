@@ -944,7 +944,8 @@ $("#review-form").addEventListener("submit", async (event) => {
   } finally { saving = false; button.disabled = reviewNeedsRefresh; if (!pendingAttempt) updateReviewReady(); }
 });
 
-const dialogBusy = (dialog) => (saving && dialog.id === "review-dialog") || (accountSaving && dialog.id === "account-dialog");
+const dialogBusy = (dialog) => (saving && dialog.id === "review-dialog") || (accountSaving && dialog.id === "account-dialog") ||
+  (dialog.id === "standing-dialog" && standing?.busy);
 document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => dialogBusy(button.closest("dialog")) || button.closest("dialog").close()));
 document.querySelectorAll("dialog").forEach((dialog) => {
   dialog.addEventListener('beforetoggle', event => { if (event.newState === 'open') { closeAccountMenu(); closeSortMenu(); coffeeChoices.close(); } });
@@ -1189,7 +1190,7 @@ function historyStatus(order) {
   const status = returned ? "Returned to sender" : delivered ? "Delivered" : Object.hasOwn(descriptions, order.status) ? order.status : "Status unavailable";
   const description = returned ? "Royal Mail has returned your parcel. Contact Strangers for help with your order." : delivered ? "Delivery confirmed by Royal Mail." : descriptions[status] || "Contact Strangers for an update.";
   const badge = `<span class="order-state status-${status.toLowerCase().replaceAll(" ", "-")}">${escape(statusLabel(status))}</span>`;
-  if (status === "Cancelled" && order.skipped) return `<span class="order-state status-cancelled">Skipped</span><p class="history-cancelled">${order.skipped.customer ? "You skipped this delivery." : "Strangers skipped this delivery."} Your standing order carries on with the next one.</p>`;
+  if (status === "Cancelled" && order.skipped) return `<span class="order-state status-cancelled">Skipped</span><p class="history-cancelled">${order.skipped.customer ? "You skipped this delivery." : "Strangers skipped this delivery."} ${hasStandingFollowUp(order) ? "A follow-up order was created. Check its current status in My orders." : "Your next delivery isn’t confirmed yet."}</p>`;
   if (status === "Cancelled") return `${badge}<p class="history-cancelled">This order was cancelled. No further preparation updates are expected.</p>`;
   return `<div class="history-status">${badge}<p>${description}</p></div>${current >= 0 ? `<ol class="history-progress" aria-label="Order progress">${states.map((step, i) => `<li ${i < current ? 'class="done"' : ""} ${i === current ? 'aria-current="step"' : ""}><span class="progress-marker" aria-hidden="true">${i < current ? "✓" : i + 1}</span><span>${escape(step === "New" ? "Received" : statusLabel(step))}<span class="sr-only">${i < current ? ", completed" : i === current ? ", current stage" : ", not reached"}</span></span></li>`).join("")}</ol>` : ""}`;
 }
@@ -1312,7 +1313,7 @@ function showHistorySection(section) {
   $("#orders-body").scrollTop = 0;
 }
 document.querySelectorAll("#my-orders,[data-order-history]").forEach(button => button.addEventListener("click", () => {
-  closeAccountMenu(); showHistorySection("orders"); $("#orders-dialog").showModal(); loadOrders();
+  closeAccountMenu(); showHistorySection("orders"); $("#standing-result").hidden = true; $("#orders-dialog").showModal(); loadOrders();
   if (session.customer) refreshInvoiceSwitch();
 }));
 $("#history-orders").addEventListener("click", () => showHistorySection("orders"));
@@ -1382,18 +1383,18 @@ $("#order-history").addEventListener('click', event => {
   if (skip) openStanding(history.find(order => order.id === skip.dataset.standingSkip), "skip");
 });
 
-// A delivery of the customer's own standing order can be changed or skipped while it's New (before Strangers starts
-// preparing it): the server checks the same, and the minimum order still applies to changed bags.
+// A customer can amend or skip their own standing delivery before dispatch; changed bags still need to meet minimums.
 const standingChangeable = (order) => !!session?.customer && !!order?.standing && ["New", "Preparing", "Ready"].includes(order.status) && !order.preview;
+const hasStandingFollowUp = (order) => !!order?.nextRunId && !order.standingIssue;
 const standingDay = (order) => /^\d{4}-\d{2}-\d{2}$/.test(order?.dispatchDate || "") ? new Date(order.dispatchDate + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }) : "";
 let standing = null; // { order, lines, mode, busy }
 function openStanding(order, mode) {
-  if (!standingChangeable(order)) return;
+  if (standing?.busy || !standingChangeable(order)) return;
   standing = { order, mode, busy: false, lines: order.lines.map(l => ({ productId: l.productId, pack: l.pack, grind: l.grind, quantity: l.quantity, title: l.title, packLabel: l.packLabel, grindLabel: l.grindLabel, price: l.price, grams: l.grams })) };
   const day = standingDay(order);
   $("#standing-title").textContent = mode === "skip" ? "Skip this delivery?" : "Change this delivery";
   $("#standing-summary").textContent = mode === "skip"
-    ? `Nothing will be sent${day ? ` on ${day}` : ""}. Your standing order carries on with the delivery after it, with your usual bags.`
+    ? `Nothing will be sent${day ? ` on ${day}` : ""}. This skips only this delivery. Check My orders for confirmation of the next one.`
     : `${day ? `Dispatch day: ${day}. ` : ""}Change how many bags or remove a coffee by setting its quantity to 0.`;
   $("#standing-form").hidden = mode === "skip"; $("#standing-skip").hidden = mode !== "skip";
   $("#standing-error").hidden = true; $("#standing-skip-error").hidden = true;
@@ -1410,7 +1411,7 @@ function fillStandingCoffees() {
 function fillStandingOptions() {
   const product = productFor($("#standing-coffee").value);
   const available = isAvailable(product);
-  $("#standing-add-options").disabled = !available;
+  $("#standing-add-options").disabled = !!standing?.busy || !available;
   $("#standing-add-unavailable").hidden = available;
   $("#standing-pack").innerHTML = !available ? "" : packsFor(product).map(([id, pack]) => `<option value="${id}">${escape(pack.short)}${pricesShown() ? ` · ${money(unitPrice(product, id))}` : ""}</option>`).join("");
   $("#standing-grind").innerHTML = !available ? "" : availableGrinds(product).map(g => `<option value="${escape(g.id)}">${escape(g.label)}</option>`).join("");
@@ -1436,14 +1437,14 @@ function drawStandingTotals() {
 }
 $("#standing-coffee").addEventListener("change", fillStandingOptions);
 $("#standing-lines").addEventListener("input", (event) => {
-  const input = event.target.closest("[data-standing-line]"); if (!input || !standing) return;
+  const input = event.target.closest("[data-standing-line]"); if (!input || !standing || standing.busy) return;
   const line = standing.lines[Number(input.dataset.standingLine)];
   line.quantity = Math.max(0, Math.min(standingQuantityLimit(line), Math.floor(Number(input.value) || 0)));
   if (input.value && Number(input.value) !== line.quantity) input.value = String(line.quantity);
   drawStandingTotals();
 });
 $("#standing-add").addEventListener("click", () => {
-  const product = productFor($("#standing-coffee").value); if (!isAvailable(product) || !standing) return;
+  const product = productFor($("#standing-coffee").value); if (!isAvailable(product) || !standing || standing.busy) return;
   const line = { productId: product.id, pack: $("#standing-pack").value, grind: $("#standing-grind").value };
   const same = standing.lines.find(l => lineKey(l) === lineKey(line));
   if (same) same.quantity = Math.min(MAX_QUANTITY, same.quantity + 1);
@@ -1451,39 +1452,69 @@ $("#standing-add").addEventListener("click", () => {
   drawStanding();
   document.querySelector(`[data-standing-line="${standing.lines.findIndex(l => lineKey(l) === lineKey(line))}"]`)?.focus();
 });
-$("#standing-form").addEventListener("submit", async (event) => {
-  event.preventDefault(); if (!standing || standing.busy) return;
-  const lines = standing.lines.filter(l => l.quantity > 0).map(({ productId, pack, grind, quantity }) => ({ productId, pack, grind, quantity }));
-  standing.busy = true; drawStanding(); $("#standing-error").hidden = true;
+function lockStanding(draft, busy) {
+  draft.busy = busy;
+  const dialog = $("#standing-dialog");
+  if (busy) dialog.setAttribute("aria-busy", "true"); else dialog.removeAttribute("aria-busy");
+  dialog.querySelectorAll("[data-close], [data-standing-line], .standing-scope").forEach(control => { control.disabled = busy; });
+  $("#standing-add-options").disabled = busy || !isAvailable(productFor($("#standing-coffee").value));
+  $("#standing-skip-confirm").disabled = busy;
+  $("#standing-save").textContent = busy ? "Saving…" : "Save changes";
+  $("#standing-skip-confirm").textContent = busy ? "Skipping…" : "Skip this delivery";
+  if (draft.mode === "change") drawStandingTotals();
+}
+async function writeStanding(draft, button, path, body, method, success) {
+  const errorText = $(draft.mode === "change" ? "#standing-error" : "#standing-skip-error");
+  errorText.hidden = true;
+  lockStanding(draft, true);
+  let result;
   try {
-    await api(`/api/wholesale/orders/${encodeURIComponent(standing.order.id)}/lines`, { ifVersion: standing.order.version, lines, scope: $("#standing-form").elements.scope.value }, "PUT");
-    const once = $("#standing-form").elements.scope.value === "once";
-    standing = null; $("#standing-dialog").close();
-    toast(once ? "Saved: this delivery only." : "Saved: these are now your usual bags.");
-    await openOrdersAgain();
+    result = await api(`/api/wholesale/orders/${encodeURIComponent(draft.order.id)}/${path}`, body, method);
+    if (result?.order?.id !== draft.order.id) throw new Error("We couldn’t confirm this change. Check My orders before trying again.");
   } catch (error) {
-    if (!standing) return;
-    standing.busy = false; drawStanding();
-    $("#standing-error").textContent = error.code === "conflict" ? "This delivery was changed somewhere else. Close this and open it again to see the latest." : error.message;
-    $("#standing-error").hidden = false;
+    if (standing !== draft) return;
+    lockStanding(draft, false);
+    errorText.textContent = error.code === "conflict" ? "This delivery was changed somewhere else. Close this and open it again to see the latest." : error.message;
+    errorText.hidden = false;
+    button.focus({ preventScroll: true });
+    return;
   }
+  if (standing !== draft) return;
+  lockStanding(draft, false);
+  standing = null;
+  $("#standing-dialog").close();
+  await openOrdersAgain(draft, success(result));
+}
+$("#standing-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const draft = standing;
+  if (!draft || draft.mode !== "change" || draft.busy || $("#standing-save").disabled) return;
+  const scope = event.currentTarget.elements.scope.value;
+  const lines = draft.lines.filter(l => l.quantity > 0).map(({ productId, pack, grind, quantity }) => ({ productId, pack, grind, quantity }));
+  await writeStanding(draft, $("#standing-save"), "lines", { ifVersion: draft.order.version, lines, scope }, "PUT",
+    () => scope === "once" ? "Saved: this delivery only." : "Saved: these are now your usual bags.");
 });
 $("#standing-skip-confirm").addEventListener("click", async () => {
-  if (!standing || standing.busy) return;
-  standing.busy = true; $("#standing-skip-confirm").disabled = true; $("#standing-skip-error").hidden = true;
-  try {
-    await api(`/api/wholesale/orders/${encodeURIComponent(standing.order.id)}/skip`, { ifVersion: standing.order.version });
-    standing = null; $("#standing-dialog").close(); toast("Delivery skipped.");
-    await openOrdersAgain();
-  } catch (error) {
-    if (standing) standing.busy = false;
-    $("#standing-skip-error").textContent = error.message; $("#standing-skip-error").hidden = false;
-  } finally { $("#standing-skip-confirm").disabled = false; }
+  const draft = standing;
+  if (!draft || draft.mode !== "skip" || draft.busy) return;
+  await writeStanding(draft, $("#standing-skip-confirm"), "skip", { ifVersion: draft.order.version }, "POST",
+    ({ order }) => hasStandingFollowUp(order) ? "Delivery skipped. Check the follow-up order’s current status in My orders."
+      : "Delivery skipped. Your next delivery isn’t confirmed yet.");
 });
-$("#standing-dialog").addEventListener("close", () => { if (standing && !standing.busy) standing = null; });
-async function openOrdersAgain() {
-  if (!$("#orders-dialog").open) $("#orders-dialog").showModal();
+$("#standing-dialog").addEventListener("close", () => {
+  if (!$("#standing-dialog").open && !standing?.busy) standing = null;
+});
+async function openOrdersAgain(draft, message) {
+  const orders = $("#orders-dialog");
+  const result = $("#standing-result");
+  if (!orders.open) orders.showModal();
+  result.hidden = false;
+  result.textContent = message;
+  const previousFocus = document.activeElement;
   await loadOrders();
+  if (!orders.open || document.activeElement !== previousFocus || document.querySelector("dialog[open]:not(#orders-dialog)")) return;
+  const card = [...$("#order-history").querySelectorAll("[data-history-order]")].find(row => row.dataset.historyOrder === draft.order.id);
+  (card?.querySelector(draft.mode === "skip" ? "summary" : "[data-standing-change]") || $("#orders-body")).focus();
 }
 function setRepeatOrder(order) {
   repeatOrder = order || null;

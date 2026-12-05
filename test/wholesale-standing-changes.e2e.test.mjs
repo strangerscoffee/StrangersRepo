@@ -73,7 +73,20 @@ for (const [name, viewport, isMobile] of [["phone", { width: 390, height: 844 },
     await p.locator(`[data-standing-skip="${skipId}"]`).click();
     await p.locator("#standing-skip-confirm").click();
     await p.locator(`[data-history-order="${skipId}"] .history-cancelled`).waitFor();
-    assert.match(await p.locator(`[data-history-order="${skipId}"]`).innerText(), /Skipped[\s\S]*You skipped this delivery/i);
+    assert.match(await p.locator(`[data-history-order="${skipId}"]`).innerText(), /Skipped[\s\S]*You skipped this delivery\. A follow-up order was created\. Check its current status in My orders\./i);
+    if (name === "phone" && scheme === "light") {
+      const skippedOrder = (await call("GET", `/api/wholesale/orders/${skipId}`, undefined, A)).body.order;
+      assert.match(skippedOrder.nextRunId, /^WS-[A-F0-9]{32}$/);
+      // Deleting the successor can intentionally leave this historical parent link.
+      srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.deletedAt',${Date.now()}) WHERE kind='order' AND id='${skippedOrder.nextRunId}'`);
+      await p.reload();
+      await openWholesaleOrders(p);
+      const history = p.locator(`[data-history-order="${skipId}"] .history-cancelled`);
+      await history.waitFor();
+      assert.match(await history.innerText(), /A follow-up order was created\. Check its current status/);
+      assert.doesNotMatch(await history.innerText(), /next delivery is scheduled/);
+      assert.equal(await p.locator(`[data-history-order="${skippedOrder.nextRunId}"]`).count(),0);
+    }
     assert.deepEqual(errors, []);
     await ctx.close();
   });
@@ -170,3 +183,148 @@ for (const [name, viewport, isMobile] of [
     }
   });
 }
+
+for (const [device, viewport, isMobile] of [
+  ["phone", { width: 390, height: 844 }, true],
+  ["desktop", { width: 1440, height: 980 }, false],
+]) test(`Trade keeps the submitted scope and distinguishes a deferred next delivery (${device})`, {timeout:60000}, async () => {
+  const changeId = await standing(), skipId = await standing();
+  // The old delivery is real in this disposable worker; the current saved site was removed.
+  srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.delivery','Delivery','$.locationId','fabb932b-aed2-4002-ab8c-3d77da0f8d45','$.locationSnapshot.address','11 Historic Street','$.locationSnapshot.postcode','NR2 1AA') WHERE kind='order' AND id='${skipId}'`);
+  const {ctx,p,errors} = await page(A, viewport, isMobile, "light");
+  const posted = Promise.withResolvers(), releaseChange = Promise.withResolvers();
+  const skipped = Promise.withResolvers(), releaseSkip = Promise.withResolvers();
+  const refresh = Promise.withResolvers(), releaseRefresh = Promise.withResolvers();
+  const dialog = p.locator("#standing-dialog"), result = p.locator("#standing-result");
+  const shot = async name => {
+    if (process.env.STANDING_CHANGES_EVIDENCE) await p.screenshot({path:`${process.env.STANDING_CHANGES_EVIDENCE}/${device}-${name}.png`, animations:"disabled"});
+  };
+  try {
+    await p.goto(srv.base + "/wholesale/");
+    await p.locator(".product-card").first().waitFor();
+    await openWholesaleOrders(p);
+    let requests = 0;
+    await p.route(`**/api/wholesale/orders/${changeId}/lines`, async route => {
+      if (++requests === 1) return route.fulfill({status:503,json:{message:"Fixture save unavailable. Try again."}});
+      if (requests === 2) return route.fulfill({status:200,contentType:"application/json",body:"null"});
+      const response = await route.fetch();
+      posted.resolve({payload:route.request().postDataJSON(), status:response.status()});
+      await releaseChange.promise;
+      await route.fulfill({response});
+    });
+    await p.locator(`[data-standing-change="${changeId}"]`).click();
+    const bags = dialog.locator('[data-standing-line="0"]'), save = dialog.locator("#standing-save");
+    const otherScope = dialog.locator('[name="scope"][value="ongoing"]');
+    await bags.fill("4");
+    await save.click();
+    await dialog.getByRole("alert").filter({hasText:"Fixture save unavailable. Try again."}).waitFor();
+    assert.equal(await bags.inputValue(),"4");
+    assert.equal(await otherScope.isEnabled(),true);
+    assert.equal(await save.evaluate(button => document.activeElement === button),true);
+    await save.click();
+    await dialog.getByRole("alert").filter({hasText:"We couldn’t confirm this change."}).waitFor();
+    assert.equal(await bags.inputValue(),"4");
+    assert.equal(await otherScope.isEnabled(),true);
+    assert.equal(await save.evaluate(button => document.activeElement === button),true);
+    await save.click();
+    const submitted = await posted.promise;
+    assert.equal(submitted.status, 200);
+    assert.equal(submitted.payload.scope, "once");
+    assert.equal(submitted.payload.lines[0].quantity, 4);
+    assert.equal(await dialog.getAttribute("aria-busy"),"true");
+    assert.equal(await dialog.getByRole("button",{name:"Saving…"}).isDisabled(),true);
+    for (const control of [bags, otherScope, dialog.locator("#standing-coffee"), dialog.locator("#standing-add"),
+      dialog.getByRole("button",{name:"Close standing order changes"}), dialog.getByRole("button",{name:"Cancel",exact:true})]) {
+      assert.equal(await control.isDisabled(),true);
+    }
+    await p.keyboard.press("Escape");
+    await dialog.dispatchEvent("click", {bubbles:true});
+    await dialog.getByRole("button",{name:"Close standing order changes"}).dispatchEvent("click");
+    await p.locator(`[data-standing-skip="${skipId}"]`).dispatchEvent("click");
+    assert.equal(await dialog.getAttribute("open"),"");
+    assert.equal(await dialog.locator("#standing-title").innerText(),"Change this delivery");
+    await shot("saving");
+    // Simulate unwanted DOM value changes despite disabled controls: the result must still reflect the actual request.
+    await otherScope.evaluate(radio => { radio.checked = true; });
+    releaseChange.resolve();
+    await result.filter({hasText:"Saved: this delivery only."}).waitFor();
+    const amended = p.locator(`[data-history-order="${changeId}"]`);
+    await amended.locator(".history-amended").waitFor();
+    await p.waitForFunction(id => document.activeElement?.dataset.standingChange === id, changeId);
+    assert.match(await amended.innerText(), /This delivery only/);
+    assert.equal(requests,3);
+    const saved = (await call("GET", "/api/admin/wholesale")).body.orders.find(o => o.id === changeId);
+    assert.equal(saved.lines[0].quantity,4);
+    assert.equal(saved.repeatLines[0].quantity,6);
+
+    await p.route(`**/api/wholesale/orders/${skipId}/skip`, async route => {
+      const response = await route.fetch();
+      skipped.resolve({status:response.status(), data:await response.json()});
+      await releaseSkip.promise;
+      await route.fulfill({response});
+    });
+    await p.locator(`[data-standing-skip="${skipId}"]`).click();
+    const confirm = dialog.locator("#standing-skip-confirm");
+    assert.match(await dialog.locator("#standing-summary").innerText(), /skips only this delivery\. Check My orders for confirmation of the next one/i);
+    await shot("skip-preview");
+    await confirm.click();
+    const skippedResult = await skipped.promise;
+    assert.equal(skippedResult.status,200);
+    assert.equal(skippedResult.data.order.status,"Cancelled");
+    assert.equal(skippedResult.data.order.standingIssue.code,"delivery_location_missing");
+    assert.equal(skippedResult.data.order.nextRunId,undefined);
+    assert.equal(await confirm.isDisabled(),true);
+    await p.keyboard.press("Escape");
+    await dialog.dispatchEvent("click",{bubbles:true});
+    assert.equal(await dialog.getAttribute("open"),"");
+    releaseSkip.resolve();
+    const card = p.locator(`[data-history-order="${skipId}"]`);
+    await result.filter({hasText:"Delivery skipped. Your next delivery isn’t confirmed yet."}).waitFor();
+    await card.locator(".history-cancelled").waitFor();
+    assert.match(await card.innerText(), /You skipped this delivery\..*next delivery isn’t confirmed yet/);
+    assert.match(await card.innerText(), /next standing delivery needs a check from Strangers/);
+    await p.waitForFunction(id => document.activeElement?.closest("[data-history-order]")?.dataset.historyOrder === id, skipId);
+    await shot("skip-result");
+    await p.reload();
+    await openWholesaleOrders(p);
+    await card.locator(".history-cancelled").waitFor();
+    assert.equal(await result.isHidden(),true);
+    assert.equal(await result.textContent(),"");
+    assert.match(await card.innerText(), /You skipped this delivery\..*next delivery isn’t confirmed yet/);
+    assert.match(await card.innerText(), /next standing delivery needs a check from Strangers/);
+
+    if (!isMobile) {
+      // A second amendment triggers a held refresh. If someone opens another dialog meanwhile, don't reclaim focus.
+      await p.locator(`[data-standing-change="${changeId}"]`).click();
+      await p.unroute(`**/api/wholesale/orders/${changeId}/lines`);
+      await p.route("**/api/wholesale/orders", async route => {
+        const response = await route.fetch();
+        refresh.resolve();
+        await releaseRefresh.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      await bags.fill("5");
+      await save.click();
+      await refresh.promise;
+      const account = p.locator("#account-dialog");
+      await account.evaluate(node => {
+        node.showModal();
+        node.querySelector("[data-close]").focus();
+        window.fixtureUnexpectedFocus = false;
+        const original = HTMLElement.prototype.focus;
+        HTMLElement.prototype.focus = function (...args) {
+          if (node.open && this.closest("#orders-dialog")) window.fixtureUnexpectedFocus = true;
+          return original.apply(this,args);
+        };
+      });
+      releaseRefresh.resolve();
+      await p.locator("#order-history[aria-busy='false']").waitFor({state:"attached"});
+      assert.equal(await account.locator("[data-close]").evaluate(node => node === document.activeElement),true);
+      assert.equal(await p.evaluate(() => window.fixtureUnexpectedFocus),false);
+    }
+    assert.deepEqual(errors,[]);
+  } finally {
+    releaseChange.resolve(); releaseSkip.resolve(); releaseRefresh.resolve();
+    await ctx.close();
+  }
+});
