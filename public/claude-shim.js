@@ -318,7 +318,18 @@
   }
   const parentOf = (path) => path.slice(0, path.lastIndexOf("/"));
   const idOf = (path) => path.slice(path.lastIndexOf("/") + 1);
-  const applyWrite = (data, w) => w.op === "set" ? merge(isPage(w.path) ? data : {}, w.data) : merge(data, w.patch);
+  function applyWrite(data,w) {
+    if(w.op==="set")return merge(isPage(w.path)?data:{},w.data);
+    let patch=w.patch;
+    if (/(^|\/)(cleaning|extras|fire)\/[^/]+$/.test(w.path) && patch &&
+        (Object.hasOwn(patch,"taskIfLatest")||Object.hasOwn(patch,"taskIfNotNewer"))) {
+      const {taskIfLatest,taskIfNotNewer,lastAt,lastBy,lastSet,...entry}=patch;
+      const latest=data?.lastAt??null;
+      const changed=taskIfNotNewer!==undefined ? latest!==null&&latest>taskIfNotNewer : latest!==taskIfLatest;
+      patch=changed?entry:{...entry,...(lastAt===undefined?{}:{lastAt}),...(lastBy===undefined?{}:{lastBy}),...(lastSet===undefined?{}:{lastSet})};
+    }
+    return merge(data,patch);
+  }
 
   function overlay(spec, res, confirmed = []) {
     if (identityInvalid || (!queue.length && !confirmed.length) || !res || spec.kind === "summary") return res;

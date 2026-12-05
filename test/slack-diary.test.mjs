@@ -275,3 +275,9 @@ test("Admin → Sites shows each channel and sends a test; admins only", async (
   assert.equal(redirected.body.code, "slack_failed");
   assert.equal(posts.some(post => post.channel === "/different-channel"), false);
 });
+
+test("a previous week edited after it was signed still requests review", () => {
+  const data=base({weeks:{"2026-11-02":{signed:{by:"web:Admin",at:10},checksAt:20,items:{w1:false}}}});
+  const reminder=buildReminder(cafe,data,"morning","2026-11-13",URL_).text;
+  assert.match(reminder,/Last week .*end-of-week checks changed after sign-off; review needed/);
+});

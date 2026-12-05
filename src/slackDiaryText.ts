@@ -85,6 +85,10 @@ export function daySignatureNeedsReview(d: Doc | null | undefined): boolean {
     .some((at) => time(at) > signedAt);
 }
 
+function weekSignatureNeedsReview(w: Doc | undefined): boolean {
+  return !!w?.signed && Math.max(w.checksAt || 0, w.at || 0) > (w.signed.at || 0);
+}
+
 function dayStatus(s: Doc, d: Doc | undefined, date: string) {
   d = d || {};
   const opening = checksOn(list(s.opening), date), closing = checksOn(list(s.closing), date);
@@ -154,14 +158,16 @@ export function buildReminder(site: { id: string; name: string }, data: SiteData
     const weekLeft = (mon: string) => { const items = data.weeks[mon]?.items || {}; return checksOn(weekly, addDays(mon, 6)).filter((c) => !items[c.id]); };
     const opened = (mon: string) => Array.from({ length: 7 }, (_, i) => addDays(mon, i)).some((d) => (!start || d >= start) && d < today && !isShut(s, data.days[d], d));
     const week: string[] = [];
-    if (start && addDays(lastMon, 6) >= start && opened(lastMon) && !data.weeks[lastMon]?.signed) {
+    if (start && addDays(lastMon, 6) >= start && opened(lastMon) && (!data.weeks[lastMon]?.signed || weekSignatureNeedsReview(data.weeks[lastMon]))) {
       const left = weekLeft(lastMon);
-      week.push(`Last week (w/c ${short(lastMon)}) not signed off.${left.length ? ` End-of-week checks still to do: ${names(left)}` : ""}`);
+      if (weekSignatureNeedsReview(data.weeks[lastMon])) week.push(`Last week (w/c ${short(lastMon)}): end-of-week checks changed after sign-off; review needed.`);
+      else week.push(`Last week (w/c ${short(lastMon)}) not signed off.${left.length ? ` End-of-week checks still to do: ${names(left)}` : ""}`);
     }
     const lastOpen = Array.from({ length: 7 }, (_, i) => addDays(thisMon, i)).filter((d) => d >= today && !(closure(data.days[d]) || (d > today && closedDay(s, d)))).pop();
-    if (lastOpen === today && !data.weeks[thisMon]?.signed) {
+    if (lastOpen === today && (!data.weeks[thisMon]?.signed || weekSignatureNeedsReview(data.weeks[thisMon]))) {
       const left = weekLeft(thisMon);
-      week.push(`This week ends today: ${left.length ? `end-of-week checks still to do: ${names(left)}, then sign off the week` : "sign off the week"} (This week in the diary)`);
+      if (weekSignatureNeedsReview(data.weeks[thisMon])) week.push("This week ends today: end-of-week checks changed after sign-off; review needed.");
+      else week.push(`This week ends today: ${left.length ? `end-of-week checks still to do: ${names(left)}, then sign off the week` : "sign off the week"} (This week in the diary)`);
     }
     if (week.length) { lines.push("*This week*"); for (const w of week) bullet(false, w); }
   }

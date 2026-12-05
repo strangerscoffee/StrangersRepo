@@ -412,10 +412,13 @@ function requireHistoricalTemperatureAmendment(day: string, patch: Record<string
 async function requireWriteDoc(env: Env, user: User, op: "set" | "update" | "delete", path: unknown, data: any): Promise<number | undefined> {
   if (op === "delete") requireDelete(user, path);
   const parsed = parseWebDocPath(path, "write"), privateRecord = employeeCollection(parsed.collection);
-  const dayChecks = op !== "delete" && (parsed.collection === "days" || parsed.collection.endsWith("/days"))
-    && data && typeof data === "object" && !Array.isArray(data)
-    && ["temps", "opening", "closing"].some(key => Object.hasOwn(data, key));
-  const cur = user.role === "staff" || privateRecord || dayChecks ? await storedDoc(env, parsed.path) : null;
+  const kind = parsed.collection.split("/").pop();
+  const checkFields = kind === "days" ? ["temps", "opening", "closing"] : kind === "weeks" ? ["items"] : [];
+  const checks = op !== "delete" && data && typeof data === "object" && !Array.isArray(data)
+    && checkFields.some(key => Object.hasOwn(data, key));
+  const taskIfLatest = op === "update" && ["cleaning", "extras", "fire"].includes(kind ?? "")
+    && data && typeof data === "object" && (Object.hasOwn(data, "taskIfLatest") || Object.hasOwn(data, "taskIfNotNewer"));
+  const cur = user.role === "staff" || privateRecord || checks || taskIfLatest ? await storedDoc(env, parsed.path) : null;
   if (user.role !== "admin" && isStaffRecordPath(path) && parsed.id.startsWith("employee-") && parsed.id !== "employee-" + user.id && !cur?.exists)
     throw new ApiError(403, "permission_denied", "Create a training record for your own employee account.");
   if (privateRecord) await protectEmployeeWrite(env, user, parsed.collection, op, cur?.data, data, cur?.verified);
@@ -426,14 +429,28 @@ async function requireWriteDoc(env: Env, user: User, op: "set" | "update" | "del
     requireOwnSignature(user, p.collection, data, cur.data, canonical);
     requireStaffDayRules(user, p.collection, p.id, data, cur.data, canonical);
   }
-  if (dayChecks && cur?.exists) requireHistoricalTemperatureAmendment(parsed.id, data, cur.data);
+  if (checks && kind === "days" && cur?.exists) requireHistoricalTemperatureAmendment(parsed.id, data, cur.data);
   // A queued check can apply after a signature from another device even if it was typed before that signature.
   // Stamp the applied correction and guard against sign-off racing this check for every writer role.
-  if (dayChecks && cur?.data?.signed && !Object.hasOwn(data, "signed")) {
+  if (checks && cur?.data?.signed && !Object.hasOwn(data, "signed")) {
     const merged = deepMerge(cur.data, data) as Record<string, any>;
-    if (["temps", "opening", "closing"].some(key => canonical(merged[key]) !== canonical(cur.data?.[key])))
+    if (checkFields.some(key => canonical(merged[key]) !== canonical(cur.data?.[key])))
       data.checksAt = Math.max(Date.now(), (Number(cur.data.signed.at) || 0) + 1);
     else delete data.checksAt; // an unchanged reading or check must not invalidate the signature
+  }
+  if (taskIfLatest) {
+    const notNewer = Object.hasOwn(data, "taskIfNotNewer");
+    const expected = notNewer ? data.taskIfNotNewer : data.taskIfLatest;
+    delete data.taskIfLatest; // transient guards, not recorded fields
+    delete data.taskIfNotNewer;
+    if (expected !== null && (typeof expected !== "number" || !Number.isFinite(expected))) throw invalid("Choose the task completion to undo.");
+    const latest = cur?.data?.lastAt ?? null;
+    if (notNewer ? latest !== null && latest > expected : latest !== expected) {
+      // Still remove/reinstate the chosen entry, without resetting a more recent completion.
+      delete data.lastAt;
+      delete data.lastBy;
+      delete data.lastSet;
+    }
   }
   return cur ? cur.ver : undefined;
 }
