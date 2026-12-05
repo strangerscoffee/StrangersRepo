@@ -82,3 +82,73 @@ for (const [width, height, colorScheme] of [[320, 700, "dark"], [393, 852, "ligh
     } finally { await context.close(); }
   });
 }
+
+test("Admin Activity copies the visible report after a slower search finishes", async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const held = Promise.withResolvers(), release = Promise.withResolvers(), finished = Promise.withResolvers();
+  try {
+    await context.addCookies([auth]);
+    await context.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+      value: { async writeText(value) { window.fixtureCopiedReport = value; } },
+    }));
+    const page = await context.newPage();
+    const mark = (code, text) => ({ kind: "error", code, text, report: code + " fixture report", at: Date.now() });
+    await page.route(url => url.pathname === "/api/admin/activity", async route => {
+      const query = new URL(route.request().url()).searchParams.get("q");
+      if (query === "older") {
+        held.resolve();
+        await release.promise;
+        try { await route.fulfill({ json: { items: [mark("E-OLDER", "Older result")] } }); }
+        catch (error) {
+          // The managed current-page read aborts the obsolete request. A route
+          // can already have been cancelled while its fixture response was held.
+          if (!/aborted|cancelled|interception|closed/i.test(error.message)) throw error;
+        } finally { finished.resolve(); }
+      } else await route.fulfill({ json: { items: query === "latest" ? [mark("E-LATEST", "Latest result")] : [] } });
+    });
+    await page.goto(server.base + "/admin#activity");
+    const search = page.getByRole("searchbox", { name: "Search activity" });
+    await search.fill("older");
+    await held.promise;
+    await search.fill("latest");
+    const details = page.locator("#activityDetail");
+    await details.getByRole("heading", { name: "Latest result" }).waitFor();
+    release.resolve();
+    await finished.promise;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await details.getByRole("button", { name: "Copy report" }).click();
+    assert.equal(await page.evaluate(() => window.fixtureCopiedReport), "E-LATEST fixture report");
+  } finally { release.resolve(); await context.close(); }
+});
+
+test("Admin Activity mobile detail keeps its report when a pending search replaces the list", async () => {
+  const context = await browser.newContext({ viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true });
+  const held = Promise.withResolvers(), release = Promise.withResolvers();
+  try {
+    await context.addCookies([auth]);
+    await context.addInitScript(() => Object.defineProperty(navigator, "clipboard", {
+      value: { async writeText(value) { window.fixtureCopiedReport = value; } },
+    }));
+    const page = await context.newPage();
+    await page.route(url => url.pathname === "/api/admin/activity", async route => {
+      const query = new URL(route.request().url()).searchParams.get("q");
+      if (query === "other") {
+        held.resolve();
+        await release.promise;
+      }
+      await route.fulfill({ json: { items: query === "other" ? [] : [
+        { kind: "error", at: Date.now(), text: incident, code: "E-FIXTURE", report },
+      ] } });
+    });
+    await page.goto(server.base + "/admin#activity");
+    await page.getByRole("searchbox", { name: "Search activity" }).fill("other");
+    await held.promise;
+    await page.getByRole("button", { name: `Inspect event: ${incident}`, exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Event details" });
+    await dialog.waitFor();
+    release.resolve();
+    await page.waitForFunction(() => document.querySelector("#main[aria-busy=false]")?.textContent.includes("No matching activity."));
+    await dialog.getByRole("button", { name: "Copy report" }).click();
+    assert.equal(await page.evaluate(() => window.fixtureCopiedReport), report);
+  } finally { release.resolve(); await context.close(); }
+});
