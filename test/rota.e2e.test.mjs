@@ -142,6 +142,9 @@ test("the Rota week picker spans the phone header, jumps to the chosen week and 
   } finally { await ctx.close(); }
 });
 
+// During entry animation, Chromium can report a 44px element as 43.999992px.
+// Only ignore floating-point noise; a visibly undersized or overlapping target still fails.
+const roundCssPx = value => Math.round(value * 1000) / 1000;
 for (const width of [390, 768, 820, 1024, 1440]) {
   test(`Rota staff week and holiday navigation match the content width at ${width}px`, async () => {
     const { ctx, page } = await pageFor({ width, height: width===820 ? 1000 : 844 }, ALEX_COOKIES);
@@ -158,7 +161,8 @@ for (const width of [390, 768, 820, 1024, 1440]) {
             target:Math.min(p.width,p.height,f.height,n.width,n.height),
             separate:p.right<f.left && f.right<n.left };
         },header);
-        assert.ok(target>=44 && separate,"navigation controls remain distinct touch targets");
+        assert.ok(roundCssPx(target)>=44 && separate,
+          `${unit} navigation controls remain distinct 44px touch targets at ${width}px: ${JSON.stringify({target,separate})}`);
         assert.ok(right>=-1 && left>=-1,"picker fits inside its header");
         if(width<1024) assert.ok(left<=1 && right<=1,`${unit} fills the compact header at ${width}px: ${left}, ${right}`);
         else assert.ok(left>10 || right>10,`${unit} stays compact at ${width}px`);

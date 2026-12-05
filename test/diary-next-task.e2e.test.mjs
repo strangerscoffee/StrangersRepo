@@ -188,21 +188,27 @@ test("Records and More keep keyboard focus visible inside their cards", async ()
         if(width<1024) await page.locator(`#tabbar [data-diary-nav="${route}"]`).click();
         else await page.evaluate(next=>{ location.hash=next; },route);
         await page.locator(`[data-panel="${route}"][aria-busy="false"]`).waitFor();
-        const rows=route==="records" ? page.locator("#recordsHub .lrow") : page.locator('#moreHub a.lrow[href$="#sick"]');
+        const rowSelector=route==="records" ? "#recordsHub .lrow" : '#moreHub a.lrow[href$="#sick"]';
+        const rows=page.locator(rowSelector);
         await rows.first().waitFor();
-        await page.locator("#pageTitle").focus();
-        const targets=route==="records" ? [rows.first(),rows.last()] : [rows.first()];
-        for(const row of targets) {
-          for(let i=0;i<35 && !await row.evaluate(el=>el===document.activeElement);i++) await page.keyboard.press("Tab");
-          assert.ok(await row.evaluate(el=>el===document.activeElement), `Tab reaches the ${route} control at ${width}px`);
-          // A live badge update can redraw the navigation while someone is using the keyboard.
-          await page.evaluate(()=>renderNav());
-          const focus=await row.evaluate(el=>{
+        for(const position of route==="records" ? [0,-1] : [0]) {
+          // Switch to keyboard modality and use the active DOM in one browser task.
+          // A live subscription can replace a row between resolving a locator and focusing it.
+          await page.keyboard.press("Tab");
+          const {before,focus}=await page.evaluate(({rowSelector,position})=>{
+            const current=()=>[...document.querySelectorAll(rowSelector)].at(position);
+            const row=current();
+            row.focus();
+            const before={active:row===document.activeElement,visible:row.matches(":focus-visible"),tabIndex:row.tabIndex};
+            renderNav();
+            const el=current();
             const css=getComputedStyle(el), clip=el.closest(".list"), b=el.getBoundingClientRect(), c=clip.getBoundingClientRect();
-            return {visible:el===document.activeElement && el.matches(":focus-visible"), active:document.activeElement?.outerHTML.slice(0,120), inert:!!el.closest("[inert]"), style:css.outlineStyle,width:parseFloat(css.outlineWidth),
-              offset:parseFloat(css.outlineOffset),overflow:getComputedStyle(clip).overflow,
+            const focus={visible:el===document.activeElement && el.matches(":focus-visible"),active:document.activeElement?.outerHTML.slice(0,120),inert:!!el.closest("[inert]"),
+              style:css.outlineStyle,width:parseFloat(css.outlineWidth),offset:parseFloat(css.outlineOffset),overflow:getComputedStyle(clip).overflow,
               fillsCard:Math.abs(b.left-c.left)<=1 && Math.abs(b.right-c.right)<=1};
-          });
+            return {before,focus};
+          },{rowSelector,position});
+          assert.deepEqual(before,{active:true,visible:true,tabIndex:0},`keyboard focus enters the ${route} control at ${width}px`);
           assert.ok(focus.visible && focus.style==="solid" && focus.width>=2 && focus.offset<=-focus.width,
             `focus ring must be inside the ${route} card at ${width}px: ${JSON.stringify(focus)}`);
           assert.ok(focus.overflow==="hidden" && focus.fillsCard,"retain the existing card clipping and row width");
