@@ -301,9 +301,11 @@ test('on a phone, Days and People show who is off with each whole stretch of lea
             await card.waitFor();
             assert.match(await card.innerText(), /3 days/);
             // Filters: Holiday hides unpaid leave.
-            await x.page.locator('.leave-chip', { hasText: 'Holiday' }).click();
-            await x.page.waitForTimeout(300);
-            assert.equal(await x.page.locator('.leave-person-card', { hasText: a.name }).count(), 0);
+            await x.page.getByRole('button', { name: 'Holiday', exact: true }).click();
+            // Changing the filter refreshes the dashboard and calendar before replacing the old list.
+            await x.page.locator('#page[aria-busy="false"]').waitFor();
+            await x.page.getByRole('button', { name: 'Holiday', exact: true, pressed: true }).waitFor();
+            await card.waitFor({ state: 'detached' });
             assert.ok(!(await x.page.locator('body').innerText()).includes('PRIVATE STRETCH REASON'));
             assert.equal(await x.page.evaluate(() => document.documentElement.scrollWidth - innerWidth), 0, 'no sideways scroll');
             await x.page.reload();
