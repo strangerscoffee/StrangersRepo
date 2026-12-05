@@ -165,12 +165,17 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
   }
 }
 
-export type BikeCourierNotice = "accepted" | "waiting" | "review" | "not-sent";
+export type BikeCourierNotice = "accepted" | "waiting" | "review" | "not-sent" | "withdrawn";
 export async function bikeCourierOrderNotice(env: Env, order: {id: string; delivery: string; status: string}): Promise<BikeCourierNotice | undefined> {
-  if (order.delivery !== LOCAL_BIKE_DELIVERY || order.status !== "Ready") return;
+  if (order.delivery !== LOCAL_BIKE_DELIVERY || order.status === "Dispatched") return;
   // The Staff Orders projection carries only the outcome; no phone, message parameters or provider IDs.
   const row = await env.DB.prepare(`SELECT state,detail=? AS changed FROM bike_courier_notifications
     WHERE order_id=? AND kind='ready'`).bind(changedParcel, order.id).first<{state: DeliveryState; changed: number}>();
+  // A previous message can still prompt a pickup even after staff cancel or
+  // reopen the order. Warn without automatically sending an update or retry.
+  if (order.status !== "Ready") {
+    return row?.changed || ["accepted", "sending", "unknown"].includes(row?.state || "") ? "withdrawn" : undefined;
+  }
   if (row?.changed || row?.state === "unknown") return "review";
   if (row?.state === "accepted") return "accepted";
   if (row?.state === "pending" || row?.state === "sending") return "waiting";
