@@ -201,3 +201,251 @@ test("an older task completion replay keeps the newer employee credited",async()
   assert.deepEqual(d.log,[recent,late]);
   assert.ok(!Object.hasOwn(d,"taskIfNotNewer"));
 });
+
+const bulkScopes = {
+  day:{foot:"#openFoot",card:"#openCard",path:"days/"+day,field:"opening",later:"#dayPrev"},
+  week:{foot:"#wkFoot",card:"#wkCard",path:"weeks/2026-11-30",field:"items",later:"#wkPrev"},
+};
+async function bulkFixture(tab, width, run) {
+  const cfg=bulkScopes[tab];
+  const context=await browser.newContext({viewport:{width,height:900},reducedMotion:"reduce"});
+  const [name,value]=staff.split("=");
+  await context.addCookies([{name,value,url:server.base}]);
+  const page=await context.newPage();
+  await page.clock.setFixedTime(stamp);await serverTimeIs(page,stamp);
+  try {
+    await page.goto(server.base+"/?site=roastery#"+tab);
+    await page.locator(cfg.foot+" button").first().waitFor({state:"attached"});
+    const tick=page.locator(cfg.foot).getByRole("button",{name:/Tick all/});
+    if(!(await tick.isVisible()))await page.locator(cfg.card+" > .sec").click();
+    await run(page,tick,cfg,context);
+  } finally {await context.close()}
+}
+const dbWriteURL=/\/api\/db\/(?:set|update)$/;
+async function seedBulk(tab) {
+  if(tab==="day")await set(bulkScopes.day.path,{date:day,opening:{items:{sink:false}}});
+  else{
+    await post("/api/db/update",{path:"settings/main",patch:{weekly:[{id:"filter",t:"Clean the filter"}]}});
+    await set(bulkScopes.week.path,{week:"2026-11-30",items:{filter:false},signed:null});
+  }
+}
+
+for(const [tab,width] of [["day",390],["week",1440]]) test(`Tick all on ${tab} does not offer success or Undo for a refused save`,{timeout:30000},async()=>{
+  await seedBulk(tab);
+  await bulkFixture(tab,width,async(page,tick,cfg)=>{
+    const caught=Promise.withResolvers(),reply=Promise.withResolvers();
+    await page.route(dbWriteURL,async route=>{
+      if(route.request().postDataJSON().path!==cfg.path)return route.fallback();
+      caught.resolve();await reply.promise;
+      return route.fulfill({status:403,json:{code:"permission_denied",message:"These checks could not be saved."}});
+    });
+    try {
+      await tick.click();await caught.promise;
+      assert.equal(await page.locator("#toast").getByRole("button",{name:"Undo"}).isVisible(),false,
+        "pending write cannot offer the Undo for a completed save");
+      reply.resolve();
+      await page.locator("#toast",{hasText:"These checks could not be saved."}).waitFor({timeout:5000});
+      assert.equal(await page.locator("#toast").getByRole("button",{name:"Undo"}).count(),0);
+      const d=(await (await post("/api/db/get",{path:cfg.path})).json()).data;
+      assert.equal(tab==="day"?d.opening.items.sink:d.items.filter,false);
+    } finally {reply.resolve()}
+  });
+});
+
+for(const destination of ["date","site"]) test(`Tick all does not offer delayed success or Undo after changing ${destination}`,{timeout:30000},async t=>{
+  await seedBulk("day");
+  await bulkFixture("day",390,async(page,tick,cfg)=>{
+    const caught=Promise.withResolvers(),reply=Promise.withResolvers();
+    await page.route(dbWriteURL,async route=>{
+      if(route.request().postDataJSON().path!==cfg.path)return route.fallback();
+      caught.resolve();await reply.promise;await route.fallback();
+    });
+    try{
+      await tick.click();await caught.promise;
+      if(destination==="date"){
+        await page.locator(cfg.later).click();
+        await page.getByRole("heading",{name:"Yesterday",exact:true}).waitFor();
+      }else{
+        await page.getByRole("button",{name:"Site: Roastery. Change site"}).first().click();
+        await page.locator('#siteList [data-site="cafe"]').click();
+      }
+      reply.resolve();
+      await t.waitFor(async()=>{
+        const d=(await(await post("/api/db/get",{path:cfg.path})).json()).data;
+        assert.equal(d.opening.items.sink,true,"original shop and date received the edit");
+      },{timeout:6000});
+      await page.waitForFunction(()=>!Object.keys(localStorage).some(k=>k.startsWith("sfbb.queue.")&&localStorage[k]?.includes('"path":"days/2026-12-02"')));
+      assert.equal(await page.locator("#toast").getByRole("button",{name:"Undo"}).isVisible(),false);
+      assert.equal(await page.locator("#toast",{hasText:"All opening checks done"}).isVisible(),false);
+    }finally{reply.resolve()}
+  });
+});
+
+test("Tick all journals offline without claiming server success, and syncs after reconnect",{timeout:30000},async t=>{
+  await seedBulk("week");
+  await bulkFixture("week",390,async(page,tick,cfg)=>{
+    const rejected=Promise.withResolvers();
+    const unavailable=async route=>{
+      if(route.request().postDataJSON().path!==cfg.path)return route.fallback();
+      rejected.resolve();await route.abort("internetdisconnected");
+    };
+    await page.route(dbWriteURL,unavailable);
+    try{
+      await tick.click();await rejected.promise;
+      await page.locator("#toast",{hasText:"Sync not yet confirmed."}).waitFor({timeout:8000});
+      assert.equal(await page.locator("#toast").getByRole("button",{name:"Undo"}).count(),0);
+      const d=(await(await post("/api/db/get",{path:cfg.path})).json()).data;
+      assert.equal(d.items.filter,false,"the offline edit hasn't been sent");
+      assert.ok(await page.evaluate(path=>Object.keys(localStorage).some(k=>k.startsWith("sfbb.queue.")&&localStorage[k]?.includes('"path":"'+path+'"')),cfg.path));
+    }finally{await page.unroute(dbWriteURL,unavailable)}
+    await page.evaluate(()=>dispatchEvent(new Event("online")));
+    await t.waitFor(async()=>{
+      const d=(await(await post("/api/db/get",{path:cfg.path})).json()).data;
+      assert.equal(d.items.filter,true,"the original offline edit still syncs");
+    },{timeout:12000});
+  });
+});
+
+test("Tick all never offers Undo after saving against a newer checklist",{timeout:30000},async()=>{
+  await post("/api/db/update",{path:"settings/main",patch:{opening:[{id:"sink",t:"Check the handwash station"},{id:"filter",t:"Clean the filter"}]}});
+  await set(bulkScopes.day.path,{date:day,opening:{items:{sink:false,filter:false}}});
+  await bulkFixture("day",1440,async(page,tick,cfg)=>{
+    const caught=Promise.withResolvers(),reply=Promise.withResolvers();
+    let n=0;
+    await page.route(dbWriteURL,async route=>{
+      if(route.request().postDataJSON().path!==cfg.path||n++)return route.fallback();
+      caught.resolve();await reply.promise;await route.fallback();
+    });
+    try{
+      await tick.click();await caught.promise;
+      await post("/api/db/update",{path:cfg.path,patch:{opening:{items:{filter:true}}}});
+      reply.resolve();
+      await page.locator("#toast",{hasText:"All opening checks done"}).waitFor({timeout:5000});
+      assert.equal(await page.locator("#toast").getByRole("button",{name:"Undo"}).count(),0);
+      const d=(await(await post("/api/db/get",{path:cfg.path})).json()).data;
+      assert.deepEqual(d.opening.items,{sink:true,filter:true});
+      assert.ok(n>=2,"validly merged with the other staff member's earlier check");
+    }finally{reply.resolve()}
+  });
+});
+
+test("Tick all Undo will not clear a check after another member updates the accepted version",{timeout:30000},async t=>{
+  await set(bulkScopes.day.path,{date:day,opening:{items:{sink:false,filter:true}}});
+  await bulkFixture("day",1440,async(page,tick,cfg)=>{
+    await tick.click();
+    const undo=page.locator("#toast").getByRole("button",{name:"Undo"});
+    await undo.waitFor({timeout:6000});
+    const edited=await post("/api/db/update",{path:cfg.path,patch:{opening:{items:{filter:false}}}});
+    const after=await edited.json();
+    await undo.click();
+    await page.locator("#toast",{hasText:"wasn't saved"}).waitFor({timeout:6000});
+    await t.waitFor(async()=>{
+      const result=(await(await post("/api/db/get",{path:cfg.path})).json());
+      assert.deepEqual(result.data.opening.items,{sink:true,filter:false});
+      assert.equal(result.ver,after.ver,"rejected Undo didn't add a write");
+    },{timeout:6000});
+  });
+});
+
+test("a confirmed Tick all can undo only checks it newly ticked",{timeout:30000},async t=>{
+  await post("/api/db/update",{path:"settings/main",patch:{opening:[{id:"sink",t:"Check the handwash station"},{id:"filter",t:"Clean the filter"}]}});
+  await set(bulkScopes.day.path,{date:day,opening:{items:{sink:false,filter:true}}});
+  await bulkFixture("day",390,async(page,tick,cfg)=>{
+    await tick.click();
+    const undo=page.locator("#toast").getByRole("button",{name:"Undo"});
+    await undo.waitFor({timeout:6000});
+    const before=(await(await post("/api/db/get",{path:cfg.path})).json()).data;
+    assert.deepEqual(before.opening.items,{sink:true,filter:true});
+    await undo.click();
+    await t.waitFor(async()=>{
+      const after=(await(await post("/api/db/get",{path:cfg.path})).json()).data;
+      assert.deepEqual(after.opening.items,{sink:false,filter:true});
+      assert.equal(after.opening.allDone,null);
+    },{timeout:6000});
+  });
+});
+
+test("a held Tick all reports local status within a bounded wait, without Undo",{timeout:30000},async t=>{
+  await seedBulk("week");
+  await bulkFixture("week",1440,async(page,tick,cfg)=>{
+    const caught=Promise.withResolvers(),reply=Promise.withResolvers();
+    await page.route(dbWriteURL,async route=>{
+      if(route.request().postDataJSON().path!==cfg.path)return route.fallback();
+      caught.resolve();await reply.promise;await route.fallback();
+    });
+    try{
+      await tick.click();await caught.promise;
+      await page.locator("#toast",{hasText:"Sync not yet confirmed."}).waitFor({timeout:8000});
+      assert.equal(await page.locator("#toast").getByRole("button",{name:"Undo"}).count(),0);
+      reply.resolve();
+      await t.waitFor(async()=>{
+        const after=(await(await post("/api/db/get",{path:cfg.path})).json()).data;
+        assert.equal(after.items.filter,true);
+      },{timeout:6000});
+      assert.equal(await page.locator("#toast").getByRole("button",{name:"Undo"}).count(),0);
+    }finally{reply.resolve()}
+  });
+});
+
+test("a storage-blocked Tick all does not say it will survive closing the page",{timeout:30000},async()=>{
+  await seedBulk("day");
+  await bulkFixture("day",390,async(page,tick,cfg)=>{
+    await page.evaluate(()=>{
+      const set=Storage.prototype.setItem;
+      Storage.prototype.setItem=function(key,value){
+        if(key.startsWith("sfbb.queue."))throw new DOMException("Storage blocked","QuotaExceededError");
+        return set.call(this,key,value);
+      };
+    });
+    await page.route(dbWriteURL,route=>route.request().postDataJSON().path===cfg.path
+      ? route.abort("internetdisconnected") : route.fallback());
+    await tick.click();
+    const warning=page.locator("#toast",{hasText:"Keep this page open."});
+    await warning.waitFor({timeout:8000});
+    assert.equal(await warning.getByRole("button",{name:"Undo"}).count(),0);
+    assert.equal(await page.evaluate(path=>Object.keys(localStorage).some(k=>k.startsWith("sfbb.queue.")&&localStorage[k]?.includes('"path":"'+path+'"')),cfg.path),false);
+  });
+});
+
+test("explicit Tick all still ticks every check after a concurrent untick before retry",{timeout:30000},async()=>{
+  await post("/api/db/update",{path:"settings/main",patch:{opening:[{id:"sink",t:"Check the handwash station"},{id:"filter",t:"Clean the filter"}]}});
+  await set(bulkScopes.day.path,{date:day,opening:{items:{sink:false,filter:true}}});
+  await bulkFixture("day",1440,async(page,tick,cfg)=>{
+    const caught=Promise.withResolvers(),reply=Promise.withResolvers();
+    let n=0;
+    await page.route(dbWriteURL,async route=>{
+      if(route.request().postDataJSON().path!==cfg.path||n++)return route.fallback();
+      caught.resolve();await reply.promise;await route.fallback();
+    });
+    try{
+      await tick.click();await caught.promise;
+      await post("/api/db/update",{path:cfg.path,patch:{opening:{items:{filter:false}}}});
+      reply.resolve();
+      await page.locator("#toast",{hasText:"All opening checks done"}).waitFor({timeout:6000});
+      assert.equal(await page.locator("#toast").getByRole("button",{name:"Undo"}).count(),0);
+      const d=(await(await post("/api/db/get",{path:cfg.path})).json()).data;
+      assert.deepEqual(d.opening.items,{sink:true,filter:true});
+      assert.ok(d.opening.allDone,"the completion stamp still matches every check");
+      assert.ok(n>=2,"retried against the intervening untick");
+    }finally{reply.resolve()}
+  });
+});
+
+test("Tick all refuses Undo based on rendered checklist bits older than a known conflict", {timeout:30000}, async()=>{
+  await set(bulkScopes.day.path,{date:day,opening:{items:{sink:false}},closing:{items:{bins:false}}});
+  await bulkFixture("day",1440,async(page,tick,cfg)=>{
+    await page.route("**/api/db/poll",route=>route.fulfill({json:{seq:1,results:{}}}));
+    await tick.click();
+    const undo=page.locator("#toast").getByRole("button",{name:"Undo"});
+    await undo.waitFor({timeout:6000});
+    // Another operator ticks the closing item; a slow poll has not delivered that update.
+    await post("/api/db/update",{path:cfg.path,patch:{closing:{items:{bins:true}}}});
+    await undo.click();
+    await page.locator("#toast",{hasText:"wasn't saved"}).waitFor({timeout:6000});
+    const close=page.locator("#closeFoot").getByRole("button",{name:/Tick all/});
+    if(!(await close.isVisible()))await page.locator("#closeCard > .sec").click();
+    await close.click();
+    await page.locator("#toast",{hasText:"All closing checks done"}).waitFor({timeout:6000});
+    assert.equal(await undo.count(),0,"before allowing Undo, establish displayed state really reflects the accepted base revision");
+  });
+});
