@@ -676,6 +676,78 @@ test("dragging a rota shift moves the original card, updates cover, and supports
   } finally { await ctx.close(); }
 });
 
+test("the Rota Day clash shortcut and Undo cannot overwrite another manager's changes", async () => {
+  const day = "2035-05-07";
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "roastery", day, start: "08:00", end: "11:00", userId: ALEX_ID, note: "Original note" });
+  const other = await call("POST", "/api/rota/shifts", { site: "roastery", day, start: "10:00", end: "13:00", userId: ALEX_ID });
+  const { ctx, page } = await pageFor({ width: 1280, height: 900 });
+  const url = "/api/rota/shifts/" + shift.id;
+  const week = () => call("GET", "/api/rota/week?start=" + day);
+  const current = async () => (await week()).shifts.find(s => s.id === shift.id);
+  const give = page.getByRole("button", { name: "Give the shift to Will", exact: true });
+  const conflict = page.locator("#toast").getByText(/Someone else changed this shift/);
+  try {
+    const writes = [];
+    let intervene = true;
+    await page.route("**" + url, async route => {
+      if (route.request().method() !== "PATCH") return route.continue();
+      writes.push(route.request().postDataJSON());
+      if (intervene) {
+        intervene = false;
+        await call("PATCH", url, { note: "Changed during suggestion", ifUpdatedAt: shift.updatedAt });
+      }
+      await route.continue();
+    });
+    await page.goto(srv.base + "/rota/#day/roastery/" + day);
+    await give.click();
+    await conflict.waitFor();
+    assert.equal(writes[0].ifUpdatedAt, shift.updatedAt);
+    assert.equal((await current()).userId, ALEX_ID);
+    assert.equal((await current()).note, "Changed during suggestion");
+
+    await give.click();
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await undo.waitFor();
+    const assigned = await current();
+    assert.notEqual(assigned.userId, ALEX_ID);
+    await call("PATCH", url, { note: "Changed after assignment", ifUpdatedAt: assigned.updatedAt });
+    await undo.click();
+    await conflict.waitFor();
+    assert.equal(writes[2].ifUpdatedAt, assigned.updatedAt);
+    assert.equal(writes[2].note, "Changed during suggestion", "Undo offers to restore the pre-assignment note");
+    const final = await current();
+    assert.equal(final.userId, assigned.userId);
+    assert.equal(final.note, "Changed after assignment");
+  } finally {
+    await ctx.close();
+    await call("DELETE", url);
+    await call("DELETE", "/api/rota/shifts/" + other.shift.id);
+  }
+});
+
+test("the Rota Day clash shortcut leaves recorded hours for review", async () => {
+  const today = londonToday();
+  const day = addDays(today, -7 - (new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7);
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "roastery", day, start: "08:00", end: "11:00", userId: ALEX_ID });
+  const other = await call("POST", "/api/rota/shifts", { site: "roastery", day, start: "10:00", end: "13:00", userId: ALEX_ID });
+  const url = "/api/rota/shifts/" + shift.id;
+  await call("PUT", url + "/actual", { ifUpdatedAt: shift.updatedAt, start: "08:15", end: "11:00", note: "Recorded actual time" });
+  const { ctx, page } = await pageFor({ width: 1280, height: 900 });
+  try {
+    await page.goto(srv.base + "/rota/#day/roastery/" + day);
+    const clash = page.locator(".rp").filter({ hasText: "two overlapping shifts" });
+    await clash.getByRole("button", { name: "Review shift", exact: true }).waitFor();
+    assert.equal(await clash.getByRole("button", { name: /^Give / }).count(), 0);
+    const saved = (await call("GET", "/api/rota/week?start=" + day)).shifts.find(s => s.id === shift.id);
+    assert.equal(saved.actualStart, "08:15");
+    assert.equal(saved.userId, ALEX_ID);
+  } finally {
+    await ctx.close();
+    await call("DELETE", url);
+    await call("DELETE", "/api/rota/shifts/" + other.shift.id);
+  }
+});
+
 test("touch and keyboard can move an open shift while keeping it open", async () => {
   const mon = "2034-05-01", tue = addDays(mon, 1);
   const { shift } = await call("POST", "/api/rota/shifts", { site: "roastery", day: mon, start: "11:00", end: "13:00" });
