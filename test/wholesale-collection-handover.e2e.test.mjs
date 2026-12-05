@@ -300,6 +300,59 @@ test("per-order manual dispatch stores every booked tracking number for reloaded
   assert.deepEqual(outbound, []);
 });
 
+test("re-reporting the same physical handover after a note edit keeps the original witness", async t => {
+  const { db, ok, staff, admin, outbound } = await fixture(t, { publicTracking: false });
+  const get = async () => expectOrder((await (await ok(adminHandover, { cookie: admin })).json()).orders, remaining);
+  const report = async entry => (await (await ok(staffHandover, { cookie: staff, method: "POST", body: approval(entry) })).json()).results[0];
+  const row = () => db.prepare("SELECT * FROM wholesale_collection_handovers WHERE order_id=?").bind(remaining.id).first();
+  const reports = () => db.prepare("SELECT count(*) AS n FROM audit_log WHERE kind='wholesale_collection_handover_requested'").first("n");
+  const initial = await get();
+  const recorded = { id: remaining.id, ok: true };
+  assert.deepEqual(await Promise.all([report(initial), report(initial)]), [recorded, recorded]);
+  assert.equal(await reports(), 1, "concurrent reports for one booking write one audit entry");
+  // Use an explicit timestamp so deduplication does not depend on timer granularity.
+  await db.prepare("UPDATE wholesale_collection_handovers SET requested_at=12345 WHERE order_id=?").bind(remaining.id).run();
+  const witness = await row();
+  const customerId = await db.prepare("SELECT json_extract(data,'$.customerId') AS id FROM wholesale_preview WHERE kind='order' AND id=?")
+    .bind(remaining.id).first("id");
+  await ok("/api/admin/wholesale/orders/" + remaining.id, { cookie: admin, method: "PATCH",
+    body: { ifVersion: initial.version, status: "Ready", customerId, note: "Reviewed by admin" } });
+  const refreshed = await get();
+  assert.deepEqual(refreshed.request, { at: 12345, by: "Roastery Packer" });
+  assert.notEqual(refreshed.token, initial.token);
+  assert.equal((await report(initial)).ok, false, "stale approval is still rejected");
+  assert.deepEqual(await report(refreshed), recorded, "a current repeat is acknowledged like the original");
+  assert.deepEqual(await row(), witness, "same booking cannot overwrite the original handover");
+  assert.equal(await reports(), 1, "a duplicate creates no second report in Activity");
+  assert.deepEqual(await progress(db, remaining.id), { status: "Ready", version: 2 });
+
+  // Emulate a note edit landing after the read/resolve phase, before the idempotent recheck.
+  await db.prepare(`CREATE TRIGGER test_edit_during_staff_report BEFORE INSERT ON wholesale_collection_handovers
+    WHEN NEW.order_id='${remaining.id}' BEGIN
+      UPDATE wholesale_preview SET version=version+1,data=json_set(data,'$.note','Another admin note')
+        WHERE kind='order' AND id=NEW.order_id;
+      SELECT RAISE(IGNORE);
+    END`).run();
+  assert.match((await report(refreshed)).message, /order or its labels changed/i);
+  await db.prepare("DROP TRIGGER test_edit_during_staff_report").run();
+  assert.deepEqual(await row(), witness);
+  assert.deepEqual(await progress(db, remaining.id), { status: "Ready", version: 3 });
+  const current = await get();
+  assert.deepEqual(current.request, refreshed.request);
+
+  // A newly booked label is independent evidence and needs a new staff report.
+  await db.prepare("UPDATE wholesale_royal_mail_shipments SET operation=? WHERE order_id=?").bind("replacement-booking", remaining.id).run();
+  const replacement = await get();
+  assert.equal(replacement.version, current.version);
+  assert.equal(replacement.request, undefined);
+  assert.equal((await report(current)).ok, false);
+  assert.deepEqual(await report(replacement), recorded);
+  assert.notEqual((await row()).booking_evidence, witness.booking_evidence);
+  assert.notEqual((await row()).requested_at, witness.requested_at);
+  assert.equal(await reports(), 2);
+  assert.deepEqual(outbound, []);
+});
+
 test("staff handover waits for Admin approval and dispatches only the selected order and its exact boxes", async t => {
   const { origin, db, admin, staff, user, request, ok, outbound, labelDownloadedAt } = await fixture(t);
   const initial = await (await ok(staffHandover, { cookie: staff })).json();
