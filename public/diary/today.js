@@ -399,7 +399,7 @@ function goDay(date){S.date=date;show("day");renderDay();renderHead()}
    cleared by anyone, ticked or not. */
 const HAND_SHOWN=3,HAND_ITEMS=40;
 const byName=by=>{const n=nameOf(by);return n==="you"?"You":n};
-let handMore=false,handMoreKey="",handKind="note",handEdit=null;
+let handMore=false,handMoreKey="",handKind="note",handEdit=null,handSaving=null,handScope=0;
 const handPending={}; // ticks shown at once while their save is on its way: "<note>:<item>" -> done
 function handoverOn(date){
   return (S.handover||[]).filter(n=>n&&n.text&&n.at&&dayOf(n.at)<=date&&(!n.cleared||!n.cleared.at||(date!==today()&&dayOf(n.cleared.at)>date)))
@@ -413,7 +413,7 @@ function checkItems(n){
 const handId=()=>Date.now().toString(36).slice(-5)+Math.random().toString(36).slice(2,6);
 function renderHandover(R,ids){
   const card=$("#handCard"),list=$("#handList"),isToday=S.date===today(),notes=handoverOn(S.date),key=S.site+":"+S.date;
-  if(handMoreKey!==key){handMore=false;handMoreKey=key;handEdit=null}
+  if(handMoreKey!==key){handMore=false;handMoreKey=key;handEdit=null;handScope++}
   const live=isToday&&!R;
   const when=ts=>(dayOf(ts)===today()?"Today":dayOf(ts)===addDays(today(),-1)?"Yesterday":short(dayOf(ts)))+", "+time(ts);
   // Someone typing in a checklist item keeps their box: redraw the rest later.
@@ -487,22 +487,39 @@ function setHandKind(kind){
   for(const b of document.querySelectorAll("[data-hand-kind]"))b.setAttribute("aria-pressed",String(b.dataset.handKind===handKind));
   const list=handKind==="checklist";
   $("#handItems").hidden=!list;
-  $("#handAdd").textContent=list?"Add checklist":"Add note";
+  const add=$("#handAdd");
+  add.disabled=!!handSaving;
+  add.textContent=handSaving?(handSaving==="checklist"?"Adding checklist…":"Adding note…"):(list?"Add checklist":"Add note");
   const box=$("#handText");
   box.placeholder=list?"Checklist title, e.g. Stock run needed":"e.g. Running low on takeaway cups";
   box.setAttribute("aria-label",list?"Checklist title":"New note for the next shift");
 }
 async function addHandover(){
-  const box=$("#handText"),text=box.value.replace(/\s+/g," ").trim().slice(0,300);
+  if(handSaving||ro()||diarySessionEnded||S.tab!=="day"||S.date!==today())return;
+  const site=S.site,me=S.me,scope=handScope,route=diaryRouteGeneration,date=S.date;
+  const current=()=>!diarySessionEnded&&S.me===me&&S.site===site&&S.date===date&&handScope===scope&&diaryRouteGeneration===route;
+  const box=$("#handText"),itemBox=$("#handItems"),kind=handKind,draft=box.value,itemDraft=itemBox.value;
+  const text=draft.replace(/\s+/g," ").trim().slice(0,300);
   if(!text){box.focus();return}
-  if(handKind==="checklist"){
-    const lines=$("#handItems").value.split("\n").map(l=>l.replace(/\s+/g," ").replace(/^[-*•☐\[\] ]+/,"").trim().slice(0,120)).filter(Boolean).slice(0,HAND_ITEMS);
-    if(!lines.length){$("#handItems").focus();toast("Add at least one item, one per line");return}
-    const items=Object.fromEntries(lines.map((t,n)=>[handId(),{t,n,done:null}]));
-    if(await save(()=>C("handover").add({kind:"checklist",text,items,day:today(),...stamp(),cleared:null}))){box.value="";$("#handItems").value="";toast("Checklist added")}
-    return;
+  let items;
+  if(kind==="checklist"){
+    const lines=itemDraft.split("\n").map(l=>l.replace(/\s+/g," ").replace(/^[-*•☐\[\] ]+/,"").trim().slice(0,120)).filter(Boolean).slice(0,HAND_ITEMS);
+    if(!lines.length){itemBox.focus();toast("Add at least one item, one per line");return}
+    items=Object.fromEntries(lines.map((t,n)=>[handId(),{t,n,done:null}]));
   }
-  if(await save(()=>C("handover").add({text,day:today(),...stamp(),cleared:null}))){box.value="";toast("Note added")}
+  const data={...(items?{kind,items}:{}),text,day:date,...stamp(),cleared:null};
+  handSaving=kind;setHandKind(kind);
+  try{
+    await C("handover",site).add(data);
+    if(current()){
+      // If someone has started another note while this one saves, don't erase their new draft.
+      if(handKind===kind&&box.value===draft&&(!items||itemBox.value===itemDraft)){
+        box.value="";if(items)itemBox.value="";
+      }
+      toast(items?"Checklist added":"Note added");
+    }
+  }catch(e){if(current())fail(e)}
+  finally{handSaving=null;if(!diarySessionEnded)setHandKind(handKind)}
 }
 async function tickItem(n,it,on){
   const k=n.id+":"+it.id,done=on?stamp():null;
