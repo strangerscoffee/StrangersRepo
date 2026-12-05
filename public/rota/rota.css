@@ -578,6 +578,7 @@ body[data-page="mine"] .pagehead{max-width:1120px}
 .sick-link-go svg{width:18px;height:18px}
 /* Hours: Week / Month switch and the month's payroll table. */
 .hmode{margin-bottom:4px}
+.mtable thead .n{white-space:nowrap}
 .mtable tbody th .s{display:block;font-size:12px;font-weight:500;color:var(--muted)}
 .mtable td.away{font-size:13px;color:var(--muted);line-height:1.35}
 .mtable td.away span{display:block}

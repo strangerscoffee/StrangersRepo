@@ -54,3 +54,41 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
 });
+
+for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["desktop", { width: 1440, height: 900 }]]) {
+  test(`monthly payroll marks an unproved overtime split on ${label}`, { timeout: 60000 }, async () => {
+    const uid = srv.sql("SELECT id FROM users WHERE role='admin'")[0].id;
+    const at = Date.now();
+    // One disposable older shift from before the earliest dated contract.
+    srv.sql(`INSERT OR IGNORE INTO rota_shifts(id,site,day,start,end,break_mins,job,user_id,note,updated_at,updated_by) VALUES
+      ('payroll-overtime-review','cafe','2024-05-08','08:00','18:00',0,'','${uid}','',${at},'${uid}')`);
+    const ctx = await browser.newContext({ viewport, isMobile: label === "phone", hasTouch: label === "phone" });
+    const [name, value] = ADMIN.split("=");
+    await ctx.addCookies([{ name, value, url: srv.base }]);
+    const page = await ctx.newPage();
+    try {
+      await page.goto(srv.base + "/rota/#hours");
+      await page.locator(".hmode").getByRole("button", { name: "Month", exact: true }).click();
+      const period = page.getByLabel("Choose a month by date");
+      await period.waitFor({ state: "attached" });
+      await period.evaluate((input) => {
+        input.value = "2024-05-01";
+        input.dispatchEvent(new Event("change", { bubbles: true }));
+      });
+      const review = page.getByText("Basic and overtime hours to check");
+      await review.waitFor();
+      const row = page.getByRole("row", { name: /Will Owner/ });
+      assert.match(await row.innerText(), /Provisional overtime · week of 6 May \(no dated maximum\)/);
+      assert.equal(await row.getByRole("cell", { name: "10", exact: true }).count(), 1);
+      for (const name of ["Hours", "Overtime"]) {
+        assert.equal(await page.getByRole("columnheader", { name, exact: true }).evaluate((heading) => {
+          const range = document.createRange();
+          range.selectNodeContents(heading);
+          return range.getClientRects().length;
+        }), 1, `${name} stays on one line with the review note`);
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+      if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `overtime-review-${label}.png`), fullPage: true });
+    } finally { await ctx.close(); }
+  });
+}

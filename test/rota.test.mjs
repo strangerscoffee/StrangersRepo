@@ -1045,3 +1045,60 @@ test("copy last week keeps the current day's amended shift", async () => {
   assert.equal(kept.hours,2.5);
   assert.ok(result.status===200||result.status===400&&/after today/.test(result.text),result.text);
 });
+
+test("monthly payroll uses dated weekly maxima and flags unproved splits without changing total hours", async () => {
+  for (const [name, username] of [["History Stable", "paystable"], ["History Uncertain", "paymidweek"],
+    ["History Snapshot", "paysnapshot"], ["History No Limit", "paynolimit"]]) await signUp(name, username, "staff");
+  const accounts = Object.fromEntries(srv.sql("SELECT id, username FROM users WHERE username LIKE 'pay%'").map((user) => [user.username, user.id]));
+  const { paystable: stable, paymidweek: midweek, paysnapshot: snapshot, paynolimit: noLimit } = accounts;
+  const at = Date.now();
+  srv.sql(`INSERT INTO rota_people(user_id,contract_hours,contract_min,contract_max,sites,pattern,updated_at) VALUES
+    ('${stable}',8,NULL,8,'[]','{}',${at}),('${midweek}',12,NULL,12,'[]','{}',${at}),
+    ('${snapshot}',8,NULL,8,'[]','{}',${at}),('${noLimit}',4,NULL,4,'[]','{}',${at})`);
+  srv.sql(`INSERT INTO rota_contract_history(user_id,from_day,contract_min,contract_max,at) VALUES
+    ('${stable}','2024-04-01',NULL,8,${at}),('${stable}','2024-05-01',2,8,${at}),
+    ('${midweek}','2024-05-06',NULL,8,${at}),('${midweek}','2024-06-01',NULL,12,${at}),
+    ('${snapshot}','2000-01-01',NULL,2,${at}),
+    ('${noLimit}','2024-04-01',NULL,NULL,${at}),('${noLimit}','2024-06-03',NULL,4,${at})`);
+  srv.sql(`INSERT INTO rota_shifts(id,site,day,start,end,break_mins,job,user_id,note,updated_at,updated_by) VALUES
+    ('pay-stable-old','cafe','2024-04-30','08:00','14:00',0,'','${stable}','',${at},'${stable}'),
+    ('pay-stable-new','cafe','2024-05-01','08:00','13:00',0,'','${stable}','',${at},'${stable}'),
+    ('pay-midweek','cafe','2024-05-28','08:00','18:00',0,'','${midweek}','',${at},'${midweek}'),
+    ('pay-snapshot','cafe','2024-05-08','08:00','18:00',0,'','${snapshot}','',${at},'${snapshot}'),
+    ('pay-no-limit','cafe','2024-05-08','08:00','18:00',0,'','${noLimit}','',${at},'${noLimit}')`);
+  const month = async () => {
+    const response = await rota("GET", "hours?month=2024-05");
+    assert.equal(response.status, 200, response.text);
+    return response.body;
+  };
+  const find = (report, id) => report.people.find((p) => p.userId === id);
+  const initial = await month();
+  const show = ({ hours, basicHours, overtime, overtimeReview }) => ({ hours, basicHours, overtime, overtimeReview });
+  assert.deepEqual(show(find(initial, stable)), { hours: 5, basicHours: 2, overtime: 3, overtimeReview: [] },
+    "preceding month shifts count; a midweek minimum-only change doesn't change overtime");
+  assert.deepEqual(show(find(initial, midweek)), { hours: 10, basicHours: 10, overtime: 0,
+    overtimeReview: [{ week: "2024-05-27", reason: "changed_midweek" }] },
+    "the following month can contain a maximum change in this same week");
+  assert.deepEqual(show(find(initial, snapshot)), { hours: 10, basicHours: 8, overtime: 2,
+    overtimeReview: [{ week: "2024-05-06", reason: "missing_contract" }] },
+    "the sentinel is not dated coverage; the existing current maximum remains only a provisional fallback");
+  assert.deepEqual(show(find(initial, noLimit)), { hours: 10, basicHours: 10, overtime: 0, overtimeReview: [] },
+    "a dated null maximum is not the current limit and is not missing coverage");
+
+  const updated = await rota("PUT", "people/" + stable, { contractHours: 20 });
+  assert.equal(updated.status, 200, updated.text);
+  assert.deepEqual(show(find(await month(), stable)), show(find(initial, stable)));
+  srv.sql(`UPDATE users SET active=0 WHERE id='${stable}'`);
+  const final = await month();
+  assert.equal(find(final, stable).active, false);
+  assert.deepEqual(show(find(final, stable)), show(find(initial, stable)));
+  assert.equal(final.total, 35);
+  assert.equal(final.total, final.basic + final.overtime);
+
+  const csv = await rota("GET", "hours?month=2024-05&format=csv");
+  const rows = csv.text.trim().split(/\r\n/);
+  assert.match(rows.find((line) => line.startsWith("History Stable,")), /^History Stable,5,2,3,/);
+  assert.match(rows.find((line) => line.startsWith("History Uncertain,")), /Basic and overtime provisional: maximum changed midweek \(week of 2024-05-27\)/);
+  assert.match(rows.find((line) => line.startsWith("History Snapshot,")), /Basic and overtime provisional: no dated maximum \(week of 2024-05-06\)/);
+  assert.doesNotMatch(rows.find((line) => line.startsWith("History No Limit,")), /provisional/);
+});
