@@ -96,6 +96,20 @@ test('Admin manages one branch-scoped account, previews schedule changes and kee
         const d=page.getByRole('dialog');await d.getByLabel('Change',{exact:true}).selectOption('pause');await d.getByLabel('Reopens on').fill(dayAt(12));
         await d.getByRole('button',{name:'Preview change'}).click();await d.getByRole('button',{name:'Confirm change'}).waitFor();
         await snap('standing-preview');await d.getByRole('button',{name:'Cancel',exact:true}).click();
+        // The same order, now packed as a bike pickup, needs a different closure warning.
+        await db.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.delivery','Local bike delivery','$.status','Ready') WHERE id=?").bind(order).run();
+        try {
+          await page.reload();await page.locator('.ac-workspace').waitFor();await chooseTab('Coffee & orders');
+          await page.getByRole('button',{name:'Change this dispatch'}).click();
+          await d.getByLabel('Change',{exact:true}).selectOption('pause');await d.getByLabel('Reopens on').fill(dayAt(12));
+          await d.getByRole('button',{name:'Preview change'}).click();
+          await d.getByText(/Confirming withdraws the bike pickup.*mark the order Ready again/).waitFor();
+          await snap('bike-closure-preview');
+          await d.getByRole('button',{name:'Cancel',exact:true}).click();
+        } finally {
+          await db.prepare("UPDATE wholesale_preview SET data=? WHERE id=?").bind(JSON.stringify(upcoming),order).run();
+          await page.reload();await page.locator('.ac-workspace').waitFor();
+        }
       }
       if(name==='people'){
         await page.getByLabel('Location',{exact:true}).selectOption('primary');
@@ -137,6 +151,19 @@ test('Admin manages one branch-scoped account, previews schedule changes and kee
   assert.equal(booked.locationSnapshot.address,branch.address);
   assert.equal((await ok(account)).wholesale.locations.find(l=>l.id===second).address,'21 Market Lane');
   assert.equal(await db.prepare('SELECT count(*) n FROM crm_delivery_outbox').first('n'),0);
+  const bike='WS-'+'B'.repeat(32);
+  await store('order',bike,{...upcoming,delivery:'Local bike delivery',status:'Ready',standing:{...upcoming.standing,seriesId:bike},packedLines:[0],bikeParcel:{boxes:2,weightGrams:12300}});
+  await db.prepare(`INSERT INTO bike_courier_notifications(order_id,kind,recipient,parameters,state,next_at,created_at,updated_at,attempts)
+    VALUES(?,'ready','+447700900111','[]','accepted',0,?,?,1)`).bind(bike,Date.now(),Date.now()).run();
+  const bikePause={...pause,order:bike,revision:1};
+  const bikePreview=await ok(account+'/standing','POST',bikePause);
+  assert.deepEqual(bikePreview,{next:dayAt(18),bikePickupPaused:true});
+  const bikeResult=await ok(account+'/standing','POST',{...bikePause,next:bikePreview.next,confirm:true});
+  assert.match(bikeResult.warning,/courier may already have been told to collect/);
+  const savedBike=JSON.parse(await db.prepare("SELECT data FROM wholesale_preview WHERE kind='order' AND id=?").bind(bike).first('data'));
+  assert.equal(savedBike.status,'Preparing');
+  assert.deepEqual(savedBike.packedLines,[0]);
+  assert.deepEqual(savedBike.bikeParcel,{boxes:2,weightGrams:12300});
   await ok('/api/admin/crm/features/account.people','PUT',{enabled:false});
   assert.equal((await ok(account)).records.some(r=>r.kind==='contact'),false);
   assert.equal((await call(account+'/records/'+crypto.randomUUID(),'PUT',{kind:'contact',branch:'all',revision:0,complete:false,title:'Contact',role:'Billing',locations:['all']})).status,409);

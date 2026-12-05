@@ -84,7 +84,7 @@ function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: nu
   const trackingNumbers = orderTrackingNumbers(o);
   return {
     ...(trackingNumbers.length ? { trackingNumbers } : {}),
-    id:o.id,version:o.version,deliveryProgress,...(bikeCourierNotice ? {bikeCourierNotice} : {}),...(o.bikeParcel ? {bikeParcel:o.bikeParcel} : {}),business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
+    id:o.id,version:o.version,deliveryProgress,...(bikeCourierNotice ? {bikeCourierNotice} : {}),...(o.bikeParcel ? {bikeParcel:o.bikeParcel} : {}),bikeCourierPausedUntil:o.bikeCourierPausedUntil||"",business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
     locationName:o.locationSnapshot?.name||'Main location',
     address:o.locationSnapshot?.address??o.customerSnapshot?.address??'',postcode:o.locationSnapshot?.postcode??o.customerSnapshot?.postcode??'',
     deliveryNotes:o.locationSnapshot?.deliveryNotes??o.deliveryNotes??'',customerNote:o.customerNote||'',note:o.note||'',takenSource:o.takenFor?.source||'',trackingUrl:o.trackingUrl||'',dispatchDate:o.dispatchDate||'',standingEvery:o.standing?.every||0,onTab:!!o.tab&&!o.tabClearedId,customerId:o.customerId||null,packs:o.packs,grams:o.grams,
