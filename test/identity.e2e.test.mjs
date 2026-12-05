@@ -344,10 +344,28 @@ test("two open Staff tabs recover both queued changes after both tabs close", { 
     await context.route("**/api/db/update",hold);
     await a.evaluate(path=>S.db.doc(path).update({details:"First tab queued detail"}),path);
     await b.evaluate(path=>S.db.doc(path).update({area:"Second tab queued area"}),path);
-    assert.equal(await a.evaluate(prefix=>Object.keys(localStorage).filter(k=>k.startsWith(prefix)).length,key),2);
+    // Each writer must have journaled its own edit before it resolves. Chromium can
+    // propagate the second renderer’s localStorage view to the first on a later task.
+    const ownEntry = (page, field, value) => page.evaluate(({key,path,field,value}) =>
+      Object.keys(localStorage).filter(k=>k.startsWith(key)).some(k=>{
+        const item=JSON.parse(localStorage.getItem(k));
+        return item?.path===path && item.patch?.[field]===value;
+      }), {key,path,field,value});
+    assert.ok(await ownEntry(a,"details","First tab queued detail"),"first writer journals its own edit");
+    assert.ok(await ownEntry(b,"area","Second tab queued area"),"second writer journals its own edit");
+    // Close both writers without waiting for cross-renderer propagation. The fresh
+    // tab must recover both persisted entries before the fixture reconnects.
     await a.close();await b.close();
-    await context.unroute("**/api/db/update",hold);
     const reopened=await context.newPage();await reopened.goto(srv.base+"/");
+    await reopened.waitForFunction(({key,path})=>{
+      const writes=Object.keys(localStorage).filter(k=>k.startsWith(key)).map(k=>JSON.parse(localStorage.getItem(k)))
+        .filter(item=>item?.path===path);
+      return writes.length===2 && writes.some(item=>item.patch?.details==="First tab queued detail") &&
+        writes.some(item=>item.patch?.area==="Second tab queued area");
+    },{key,path},{timeout:5000});
+    await reopened.waitForFunction(id => typeof S !== "undefined" && S.myUserId === id, alice.id);
+    await context.unroute("**/api/db/update",hold);
+    await reopened.evaluate(() => dispatchEvent(new Event("online")));
     await reopened.waitForFunction(prefix=>!Object.keys(localStorage).some(k=>k.startsWith(prefix)),key);
     const reads=await api("/api/db/get",{path},login.cookie);
     assert.equal(reads.data.data.details,"First tab queued detail");
