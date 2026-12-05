@@ -155,10 +155,10 @@ async function readHistoryState(env:Env,progressOnly:boolean) {
   const config=answers[5].results[0];
   const same=!!company && config.realm===company.realm_id && config.generation===company.generation;
   const enabled=same && !!config.enabled;
-  // A missed first scheduler invocation has no attempt, progress or next timestamp.
-  // Use the persisted start of this enable window without changing the actual schedule.
-  const dueSince=Math.max(Number(config.next_at),Number(config.last_attempt),Number(config.last_progress),
-    draft?.created_at||0,Number(config.enabled_since)||0);
+  // Only fall back to the enable window when no scheduler timing exists. A newer
+  // feed-watch start must not hide an overdue scheduler attempt or retry.
+  const scheduledSince=Math.max(Number(config.next_at),Number(config.last_attempt),Number(config.last_progress),draft?.created_at||0);
+  const dueSince=scheduledSince || Number(config.enabled_since) || 0;
   const overdue=!!(enabled && connected && dueSince && Date.now()-dueSince >= 15*60_000);
   const showSummary=!progressOnly && active && enabled;
   const outcomes=showSummary ? await env.DB.prepare(HISTORY_ROUTING_CTE+`, reviewed AS MATERIALIZED (
