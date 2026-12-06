@@ -28,33 +28,38 @@
     const section=block('Support enquiries',el('div',{},body,pagerRow,feedback),shared(el));
     wrapper.append(section);
     const request=(p,opts={})=>accountRequest('/support'+p,{...opts,signal});
-    function article(m,saving=false) {
-      const toggle=action(m.resolved?'Reopen':'Mark resolved',()=>change(m));
-      toggle.disabled=saving || (!!failure && !failure.more);
+    function article(m) {
+      const state=badge(m.resolved?'Resolved':'Open',m.resolved?'neutral':'amber');
+      const toggle=action(m.resolved?'Reopen':'Mark resolved',()=>change(m,state,toggle));
+      toggle.classList.add('ac-enquiry-toggle');
       const stamp=dayLabel(Date.parse(m.createdAt));
       const reply=el('a',{class:'ac-button',href:'mailto:'+encodeURIComponent(m.email)+'?subject='+encodeURIComponent('Re: '+m.subject)},'Reply by email');
       return el('article',{class:'ac-case','data-enquiry':m.reference,tabindex:'-1'},
         el('div',{class:'ac-row'},el('div',{class:'ac-row-text'},el('strong',{},m.subject),
           el('small',{},[m.reference,stamp].join(' · ')),note(m.message),el('small',{},m.email)),
-          badge(m.resolved?'Resolved':'Open',m.resolved?'neutral':'amber')),
+          state),
         relatedOrder(ui,m.orderReference,m.relatedOrder),el('div',{class:'ac-row-actions'},reply,toggle));
     }
-    function syncPager() {
+    function syncControls() {
       pagerRow.hidden=!(failure||cursor);
       pager.textContent=failure?'Try again':'Load earlier enquiries';
       pager.setAttribute('aria-disabled',String(busy));
+      // Keep the focused action in place while saving or awaiting a refresh.
+      // The handler also checks this guard, since aria-disabled is not native disabling.
+      const unavailable=String(busy || (!!failure && !failure.more));
+      for(const toggle of body.querySelectorAll('.ac-enquiry-toggle'))toggle.setAttribute('aria-disabled',unavailable);
     }
     function draw() {
-      const content=messages.map(m=>article(m,busy));
+      const content=messages.map(m=>article(m));
       if(!content.length && !busy && !failure) content.push(note('No linked enquiries.'));
       body.replaceChildren(...content);
-      syncPager();
+      syncControls();
     }
     async function load(more,fromPager=false) {
       if(busy || signal?.aborted)return;
       busy=true;
       feedback.textContent='Loading enquiries…';
-      syncPager();
+      syncControls();
       let loaded=false, firstNew;
       try {
         const data=await request(more?'?cursor='+encodeURIComponent(cursor):'');
@@ -86,7 +91,7 @@
         if(!signal?.aborted) {
           const focusMoved=fromPager && document.activeElement!==pager;
           if(!more && loaded) draw();
-          else syncPager();
+          else syncControls();
           if(fromPager && !focusMoved && loaded) {
             const target=firstNew || (!more ? body.firstElementChild : null) ||
               (pagerRow.hidden ? body.lastElementChild || section.querySelector('h2') : null);
@@ -100,16 +105,19 @@
         }
       }
     }
-    async function change(m) {
-      if(busy || signal?.aborted)return;
-      busy=true;feedback.textContent='Saving enquiry status…';draw();
+    async function change(m,state,toggle) {
+      if(busy || signal?.aborted || (failure && !failure.more))return;
+      busy=true;feedback.textContent='Saving enquiry status…';syncControls();
       try {
         const saved=await request('/'+m.reference,{method:'PATCH',body:{resolved:!m.resolved,revision:m.revision}});
         if(signal?.aborted)return;
         m.resolved=saved.resolved;m.revision=saved.revision;
+        state.textContent=m.resolved?'Resolved':'Open';
+        state.dataset.tone=m.resolved?'neutral':'amber';
+        toggle.textContent=m.resolved?'Reopen':'Mark resolved';
         feedback.textContent=m.resolved?'Enquiry marked resolved.':'Enquiry reopened.';
       } catch(e) {if(!signal?.aborted){failure={more:false};feedback.textContent=e.message || 'The enquiry could not be updated.';}}
-      finally {busy=false;if(!signal?.aborted){draw();body.querySelector('[data-enquiry="'+m.reference+'"]')?.focus({preventScroll:true});}}
+      finally {busy=false;if(!signal?.aborted)syncControls();}
     }
     void load(false);
     return wrapper;

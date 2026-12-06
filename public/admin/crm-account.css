@@ -48,6 +48,7 @@
 .ac-button:disabled {opacity:.65}
 .ac-history-pager:not([hidden]) {margin-top:12px}
 .ac-history-pager button[aria-disabled="true"] {opacity:.65;cursor:wait}
+.ac-enquiry-toggle[aria-disabled="true"] {opacity:.65;cursor:not-allowed}
 .ac-history .ac-case:focus-visible {outline:2px solid var(--muted);outline-offset:3px;border-radius:6px}
 .ac-workspace :where(button,a,select,input):focus-visible,.ac-dialog :focus-visible {outline:3px solid var(--accent);outline-offset:2px}
 .ac-status:empty,.ac-error:empty,.ac-review:empty {display:none}
