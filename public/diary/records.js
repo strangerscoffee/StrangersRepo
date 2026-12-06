@@ -22,12 +22,29 @@ const FIRE_DEFAULTS=[
   ["Fire extinguisher service","Serviced by a competent engineer, who tags each one. Keep their certificate.","yearly","Manager (engineer)"],
   ["Fire risk assessment review","Review the written fire risk assessment, and sooner after any change to the building, layout or staff.","yearly","Manager"],
   ["Staff fire training","Everyone knows the alarm, the escape routes, the assembly point and how to use the extinguishers; new staff on their first day.","yearly","Manager"]];
+const fireDefaultsPending=new Set();
 async function addFireDefaults(btn){
-  if(ro())return;btn.disabled=true;
+  const site=S.site,me=S.me,route=diaryRouteGeneration;
+  if(ro()||fireDefaultsPending.has(site))return;
+  const tasks=C("fire",site);
+  const signedIn=()=>!diarySessionEnded&&S.me===me;
+  const visible=()=>signedIn()&&S.site===site&&S.tab==="fire"&&diaryRouteGeneration===route;
+  fireDefaultsPending.add(site);btn.disabled=true;
   const have=new Set(S.fire.map(t=>normT(t.name))),now=Date.now();let n=0;
-  try{for(const[name,how,freq,who]of FIRE_DEFAULTS)if(!have.has(normT(name))){await C("fire").add({name,how,freq,who,createdAt:now,linkId:newLinkId(),sites:[S.site]});n++}}
-  catch(e){fail(e)}finally{btn.disabled=false}
-  if(n)toast(`Added ${n} fire safety checks. Edit or remove any that don't apply here.`);
+  try{
+    for(const[name,how,freq,who]of FIRE_DEFAULTS){
+      if(!signedIn())return;
+      if(!have.has(normT(name))){await tasks.add({name,how,freq,who,createdAt:now,linkId:newLinkId(),sites:[site]});n++}
+    }
+    if(n&&visible())toast(`Added ${n} fire safety checks. Edit or remove any that don't apply here.`);
+  }catch(e){if(visible())fail(e)}
+  finally{
+    fireDefaultsPending.delete(site);
+    if(signedIn()&&S.site===site&&!ro()){
+      const current=$("#fList [data-fire-defaults]");
+      if(current)current.disabled=false;
+    }
+  }
 }
 function buildTaskForm(kind){
   const cfg=TASKS[kind],box=$(cfg.form);box.replaceChildren();
@@ -66,7 +83,7 @@ function renderTasks(kind){
   const items=[...S[kind]].map(t=>({t,st:taskState(t),due:dueDate(t)}));
   if(!items.length)box.append(el("div",{class:"empty glass",text:`Nothing listed yet.${R?"":` Tap ${FORMS[kind].add} to add your first ${cfg.noun}.`}`}));
   if(kind==="fire"&&!R&&!items.length)
-    box.append(el("div",{class:"row"},el("button",{class:"btn",type:"button",onclick:e=>addFireDefaults(e.currentTarget)},"Add the usual fire safety checks")));
+    box.append(el("div",{class:"row"},el("button",{class:"btn",type:"button","data-fire-defaults":"",disabled:fireDefaultsPending.has(S.site),onclick:e=>addFireDefaults(e.currentTarget)},"Add the usual fire safety checks")));
   const groups=[["Overdue",x=>x.st.overdue],["Due today",x=>!x.st.overdue&&x.st.cls==="warn"&&FREQ[x.t.freq]>0],["As needed",x=>!FREQ[x.t.freq]],["Coming up",()=>true]];
   const left=new Set(items);
   for(const[label,test]of groups){

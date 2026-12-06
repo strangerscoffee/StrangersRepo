@@ -1014,3 +1014,48 @@ for (const { width, height } of [{ width: 393, height: 844 }, { width: 1440, hei
     }
   });
 }
+
+for (const width of [393, 1440]) {
+  test(`order history keeps the receipt link focused when stock arrives (${width}px)`, async () => {
+    const context = await browser.newContext({
+      viewport: { width, height: 850 }, isMobile: width < 500, hasTouch: width < 500, reducedMotion: 'reduce',
+    });
+    const requested = Promise.withResolvers(), release = Promise.withResolvers();
+    try {
+      const product = products.find(product => product.id === 'house-blend');
+      const order = {
+        ...checkoutOrder, createdAt: '2026-11-28T13:00:00Z', paymentMode: 'test',
+        lines: [{ id: product.id, size: '250g', grind: 'Whole bean', qty: 1, unitPrice: 1050, product }],
+      };
+      await context.route('**/api/account', route => route.fulfill({ json: { ...aliceCheckout, orders: [order] } }));
+      await context.route('**/api/retail/products', async route => {
+        requested.resolve();
+        await release.promise;
+        return route.fulfill({ json: { products: products.map(p => p.id === product.id ? { ...p, available: false } : p) } });
+      });
+      const page = await context.newPage();
+      await page.goto(server.base + '/account/');
+      const disclosure = page.locator('[data-order-reference="SC-0123ABCD"]');
+      await disclosure.locator('summary').first().press('Enter');
+      await requested.promise;
+      const receipt = disclosure.getByRole('link', { name: 'View receipt SC-0123ABCD' });
+      await receipt.focus();
+      assert.equal(await receipt.evaluate(node => node === document.activeElement), true);
+      release.resolve();
+      await disclosure.getByText('Some items are unavailable').waitFor();
+      assert.equal(await disclosure.getByRole('button', { name: /^Order again/ }).count(), 0);
+      assert.equal(await disclosure.evaluate(node => node.open), true);
+      await receipt.scrollIntoViewIfNeeded();
+      if (process.env.RETAIL_ACCOUNT_STOCK_EVIDENCE) await page.screenshot({
+        path: process.env.RETAIL_ACCOUNT_STOCK_EVIDENCE + '/' + width + '.png',
+      });
+      assert.equal(await receipt.evaluate(node => node === document.activeElement), true, 'stock refresh must not replace the focused receipt link');
+      await page.keyboard.press('Tab');
+      const help = disclosure.getByRole('link', { name: 'Get order help for SC-0123ABCD' });
+      assert.equal(await help.evaluate(node => node === document.activeElement), true);
+    } finally {
+      release.resolve();
+      await context.close();
+    }
+  });
+}

@@ -91,6 +91,56 @@ function reorderOptions(lines) {
   };
 }
 
+function reorderAlternatives(unavailable) {
+  return unavailable.length ? `<div class="account-reorder-options">
+    <h4>Some items are unavailable</h4>
+    <ul>${unavailable.map(({ line, similar }) => `<li><span>${html(line.product.name)} · ${html(lineOptions(line))}</span>
+      ${similar ? `<button type="button" class="text-button" data-product="${html(similar.id)}">Try ${html(similar.name)}</button>` : '<a class="text-button" href="/coffee/">Browse coffees</a>'}</li>`).join('')}</ul>
+  </div>` : '';
+}
+
+function reorderButton(reference, available, unavailable) {
+  if (!available) return '';
+  const label = unavailable.length ? 'Reorder available items' : 'Order again';
+  return `<button type="button" class="button outline" data-account-reorder="${html(reference)}" aria-label="${label} from ${html(reference)}">${label}</button>`;
+}
+
+function updateOrderAvailability(history, orders) {
+  const current = new Map(orders.map(order => [order.reference, order]));
+  const template = document.createElement('template');
+  // Only stock-dependent controls can change; keep the receipt/help links,
+  // order disclosures and their keyboard focus on the original elements.
+  for (const record of history.querySelectorAll('[data-order-reference]')) {
+    const order = current.get(record.dataset.orderReference);
+    const actions = record.querySelector('.account-order-actions');
+    if (!order || !actions) continue;
+    const { available, unavailable } = reorderOptions(order.lines);
+    template.innerHTML = reorderAlternatives(unavailable) + reorderButton(order.reference, available, unavailable);
+    const nextOptions = template.content.querySelector('.account-reorder-options');
+    const previousOptions = record.querySelector('.account-reorder-options');
+    const nextButton = template.content.querySelector('[data-account-reorder]');
+    const previousButton = actions.querySelector('[data-account-reorder]');
+    const focused = document.activeElement;
+    let needsFocus = false;
+
+    if (!previousOptions?.isEqualNode(nextOptions)) {
+      needsFocus = previousOptions?.contains(focused) ?? false;
+      previousOptions?.remove();
+      if (nextOptions) actions.before(nextOptions);
+    }
+    if (previousButton && nextButton) {
+      previousButton.textContent = nextButton.textContent;
+      previousButton.setAttribute('aria-label', nextButton.getAttribute('aria-label'));
+    } else if (nextButton) {
+      actions.prepend(nextButton);
+    } else if (previousButton) {
+      needsFocus ||= previousButton === focused;
+      previousButton.remove();
+    }
+    if (needsFocus) record.querySelector('.account-order-summary')?.focus();
+  }
+}
+
 function orderMarkup(order, { latest, open, activityOpen }) {
   const { reference, createdAt, method, cafe, pricing, lines } = order;
   const collection = method === 'collection';
@@ -145,13 +195,9 @@ function orderMarkup(order, { latest, open, activityOpen }) {
           </section>` : ''}
         </div>
         ${orderActivity(order, status, activityOpen)}
-        ${unavailable.length ? `<div class="account-reorder-options">
-          <h4>Some items are unavailable</h4>
-          <ul>${unavailable.map(({ line, similar }) => `<li><span>${html(line.product.name)} · ${html(lineOptions(line))}</span>
-            ${similar ? `<button type="button" class="text-button" data-product="${html(similar.id)}">Try ${html(similar.name)}</button>` : '<a class="text-button" href="/coffee/">Browse coffees</a>'}</li>`).join('')}</ul>
-        </div>` : ''}
+        ${reorderAlternatives(unavailable)}
         <div class="account-order-actions">
-          ${available ? `<button type="button" class="button outline" data-account-reorder="${html(reference)}" aria-label="${unavailable.length ? 'Reorder available items' : 'Order again'} from ${html(reference)}">${unavailable.length ? 'Reorder available items' : 'Order again'}</button>` : ''}
+          ${reorderButton(reference, available, unavailable)}
           ${orderHelp ? `<a class="text-button" href="${receiptPath(reference)}" aria-label="View receipt ${html(reference)}">View receipt</a>` : ''}
           ${status === 'completed' ? track : ''}
           ${orderHelp && status !== 'cancelled' ? `<a class="text-button" href="${orderHelp}" aria-label="Get order help for ${html(reference)}">Get order help</a>` : ''}
@@ -526,7 +572,7 @@ export function setupAccount(root, reorder) {
       const greeting = account.profile.name || account.identity.name || '';
       showDashboard(greeting);
       if (currentOrders.length && !availability.known) void availability.refresh().then(ok => {
-        if (ok && sequence === loadSequence && accountVisible) showDashboard(greeting);
+        if (ok && sequence === loadSequence && accountVisible) updateOrderAvailability(orderHistory, currentOrders);
       });
     } catch (error) {
       if (sequence !== loadSequence) return;

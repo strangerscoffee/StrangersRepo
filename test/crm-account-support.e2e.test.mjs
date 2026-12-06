@@ -245,3 +245,94 @@ test('the open support queue keeps keyboard focus when paging or retrying',async
     });
   }
 });
+
+test('changing enquiry status keeps keyboard ownership while saving and after completion',async t=>{
+  const f=await startEditorFixture({retailWorker:{config:{name:service,compatibilityDate:'2026-10-01',
+    manifest:{mainModule:'s.mjs',modules:{'s.mjs':{type:'esm',contents:worker}}}}}});
+  t.after(()=>f.stop());
+  for(const id of ['workspace','customers','followups','sources.consumer','account.support']){
+    const r=await f.request(admin,base+'/features/'+id,'PUT',{enabled:true},f.cookie);assert.ok(r.ok);
+  }
+  const db=await f.runtime.getD1Database('DB');
+  await db.prepare("UPDATE crm_sources SET active_generation=1,generation=1,last_sync_at=?").bind(Date.now()).run();
+  await db.prepare("INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,email,status,order_count,orders_json) VALUES('consumer',1,'alice','Maya Hart','maya hart','alice@example.invalid','active',0,'[]')").run();
+  const browser=await chromium.launch(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{});
+  t.after(()=>browser.close());
+  for(const [layout,width,height] of [['desktop',1280,900],['mobile',390,844]]){
+    await t.test(layout,async ()=>{
+      const context=await openLocalBrowser(f,browser,{width,height},true,{hasTouch:layout==='mobile'});
+      const page=await context.newPage();page.setDefaultTimeout(6000);
+      const errors=[];page.on('pageerror',error=>errors.push(error.message));
+      const gates=Array.from({length:3},()=>({seen:Promise.withResolvers(),release:Promise.withResolvers()}));
+      const calls=[];
+      await page.route(url=>url.origin===admin && decodeURIComponent(url.pathname)===decodeURIComponent(supportPath+'/HELP-AABBCCDD'),async route=>{
+        if(route.request().method()!=='PATCH')return route.fallback();
+        calls.push(route.request().postDataJSON());
+        const step=calls.length-1;
+        if(gates[step]){gates[step].seen.resolve();await gates[step].release.promise;}
+        if(step===2)return route.fulfill({status:409,json:{message:'The fixture enquiry changed. Reload it before trying again.'}});
+        return route.fallback();
+      });
+      const output=process.env.CRM_STATUS_SCREENSHOT_DIR;
+      if(output)await mkdir(output,{recursive:true});
+      const shot=async name=>{if(output)await page.screenshot({path:output+'/support-status-'+layout+'-'+name+'.png',animations:'disabled'});};
+      try{
+        await page.goto(admin+'/#crm/followups?category=support');
+        await page.getByRole('link').filter({hasText:'HELP-AABBCCDD'}).click();
+        const enquiry=page.locator('[data-enquiry="HELP-AABBCCDD"]');
+        const status=enquiry.getByRole('button',{name:'Mark resolved',exact:true});
+        const reopen=enquiry.getByRole('button',{name:'Reopen',exact:true});
+        const reply=enquiry.getByRole('link',{name:'Reply by email'});
+        const feedback=page.locator('.ac-history [role="status"]');
+        const focused=element=>element.evaluate(node=>node===document.activeElement);
+        await status.focus();
+        const original=await status.elementHandle();
+        await page.keyboard.press('Enter');
+        await gates[0].seen.promise;
+        await shot('pending');
+        assert.equal(await focused(original),true,'status control retains focus during the save');
+        assert.equal(await original.getAttribute('aria-disabled'),'true');
+        await page.keyboard.press('Enter');
+        gates[0].release.resolve();
+        await reopen.waitFor();
+        assert.equal(await focused(original),true,'success retains the same control with its updated label');
+        assert.equal(await enquiry.getByText('Resolved',{exact:true}).getAttribute('data-tone'),'neutral');
+        assert.equal(await original.getAttribute('aria-disabled'),'false');
+
+        await page.keyboard.press('Enter');
+        await gates[1].seen.promise;
+        await page.keyboard.press('Shift+Tab');
+        assert.equal(await focused(reply),true,'the user can move to another control while waiting');
+        gates[1].release.resolve();
+        await status.waitFor();
+        assert.equal(await focused(reply),true,'the save does not move focus away from another control');
+        assert.equal(await enquiry.getByText('Open',{exact:true}).getAttribute('data-tone'),'amber');
+        assert.equal(await page.evaluate(node=>node.isConnected,original),true,'the original status control remains in the page');
+        await shot('reopened');
+
+        await status.focus();
+        await page.keyboard.press('Enter');
+        await gates[2].seen.promise;
+        gates[2].release.resolve();
+        await feedback.filter({hasText:'The fixture enquiry changed.'}).waitFor();
+        assert.equal(await focused(status),true,'failure preserves focus and the visible status');
+        assert.equal(await status.getAttribute('aria-disabled'),'true');
+        await page.keyboard.press('Enter');
+        const retry=page.getByRole('button',{name:'Try again',exact:true});
+        await page.keyboard.press('Tab');
+        assert.equal(await focused(retry),true,'refresh remains the next keyboard stop');
+        await page.keyboard.press('Enter');
+        await status.waitFor();
+        await page.waitForFunction(()=>document.activeElement?.dataset.enquiry==='HELP-AABBCCDD');
+        assert.equal(await status.getAttribute('aria-disabled'),'false','refresh unlocks the status action');
+        assert.deepEqual(calls.map(call=>call.resolved),[true,false,true]);
+        assert.equal(calls[1].revision,calls[0].revision+1);
+        assert.equal(calls[2].revision,calls[1].revision+1);
+        assert.deepEqual(errors,[]);
+      }finally{
+        for(const gate of gates)gate.release.resolve();
+        await context.close();
+      }
+    });
+  }
+});
