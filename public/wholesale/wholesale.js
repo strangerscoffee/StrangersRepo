@@ -1765,10 +1765,25 @@ function customerInvoiceCard(invoice, expanded) {
     </details>
   </article>`;
 }
+function renderCustomerInvoices() {
+  const list = $("#customer-invoices-list");
+  const expanded = new Set([...list.querySelectorAll('[data-customer-invoice]:has(details[open])')].map(node => node.dataset.customerInvoice));
+  const active = document.activeElement;
+  const card = list.contains(active) ? active.closest("[data-customer-invoice]") : null;
+  const control = card && (active.matches("summary") ? "summary" : active.matches("[data-invoice-pdf]") ? "[data-invoice-pdf]" : null);
+  const scroller = $("#orders-body");
+  const top = control ? scroller.scrollTop : null;
+
+  list.innerHTML = customerInvoices.length ? customerInvoices.map(invoice => customerInvoiceCard(invoice, expanded)).join("") : '<div class="history-empty"><h3>No invoices yet</h3><p>Your issued invoices will appear here. Contact Strangers if you need an invoice for an order.</p></div>';
+  if (control) {
+    const replacement = list.querySelector(`[data-customer-invoice="${CSS.escape(card.dataset.customerInvoice)}"] ${control}`);
+    (replacement || $("#history-invoices")).focus({ preventScroll: true });
+    if (replacement) scroller.scrollTop = top;
+  }
+}
 async function loadInvoices(append = false) {
   if (invoiceLoading || !invoicesShown()) return;
   invoiceLoading = true;
-  const expanded = new Set([...document.querySelectorAll('[data-customer-invoice]:has(details[open])')].map(node => node.dataset.customerInvoice));
   const hasInvoices = customerInvoices.length > 0;
   if (!append && !hasInvoices) $("#customer-invoices-list").replaceChildren(SC.skeleton({ label: "Loading your invoices…" }));
   $("#invoice-count").textContent = append ? "Loading earlier invoices…" : hasInvoices ? "Refreshing invoices…" : "Loading invoices…";
@@ -1783,7 +1798,7 @@ async function loadInvoices(append = false) {
     $("#customer-invoice-summary").innerHTML = `<div><span>Outstanding</span><strong>${money(summary.outstandingPence)}</strong></div><div><span>Overdue</span><strong>${money(summary.overduePence)}</strong></div>${summary.reviewCount ? `<p class="invoice-review-note">${summary.reviewCount} ${summary.reviewCount === 1 ? "invoice has an unconfirmed balance" : "invoices have unconfirmed balances"}. Totals use confirmed balances.</p>` : ""}`;
     $("#history-invoice-note").hidden = !summary.outstandingPence;
     $("#history-invoice-note").textContent = `${money(summary.outstandingPence)} outstanding${summary.overdueCount ? " · " + summary.overdueCount + " overdue" : ""} · View invoices`;
-    $("#customer-invoices-list").innerHTML = customerInvoices.length ? customerInvoices.map(invoice => customerInvoiceCard(invoice, expanded)).join("") : '<div class="history-empty"><h3>No invoices yet</h3><p>Your issued invoices will appear here. Contact Strangers if you need an invoice for an order.</p></div>';
+    renderCustomerInvoices();
     $("#invoice-count").textContent = invoiceTotal ? `Showing ${customerInvoices.length} of ${invoiceTotal} ${invoiceTotal === 1 ? "invoice" : "invoices"}` : "";
     $("#invoice-more").hidden = !invoiceCursor;
   } catch (error) {
