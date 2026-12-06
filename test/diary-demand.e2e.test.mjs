@@ -26,8 +26,8 @@ async function fixture(t) {
   }
   const seed = (path, data) => post('/api/db/set', { path, data });
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
-  async function openPage(userCookie = cookie) {
-    const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  async function openPage(userCookie = cookie, width = 390) {
+    const context = await browser.newContext({ viewport: { width, height: 844 } });
     const [name, value] = userCookie.split('=');
     await context.addCookies([{ name, value, url: server.base }]);
     return context.newPage();
@@ -306,6 +306,60 @@ test('Inspection pauses a failed report read and recovers the same period withou
   await page.evaluate(() => window.dispatchEvent(new Event('online')));
   await page.waitForFunction(() => !document.getElementById('inPdf').disabled);
   assert.equal(attempts, 4);
+});
+
+for (const width of [390, 1440]) test(`Inspection includes corrective actions resolved in the period from older inspections (${width}px)`, { timeout: 60000 }, async t => {
+  const {server, seed, openPage} = await fixture(t);
+  const from = '2025-01-08', to = '2025-01-10';
+  const at = day => Date.parse(day + 'T12:00:00Z');
+  const priorIssue = 'Storage rack repaired', latestIssue = 'Service hatch secured';
+  await seed('inspections/earlier', { inspectionDate: '2024-12-03', inspector: 'Previous test inspector', issues: [
+    { id: 'rack', issue: priorIssue, done: true, doneAt: new Date(at(from)).toISOString(), doneBy: 'web:Jo', fixNote: 'Rack anchor replaced' },
+    { id: 'before-period', issue: 'Earlier period only', done: true, doneAt: at('2025-01-07') },
+    { id: 'after-period', issue: 'Later period only', done: true, doneAt: at('2025-01-11') },
+    { id: 'unchecked', issue: 'Unresolved issue', done: false, doneAt: at(from) },
+    { id: 'undated', issue: 'Undated action', done: true },
+    { id: 'malformed', issue: 'Invalid completion date', done: true, doneAt: 'not a date' },
+    { id: 'no-zone', issue: 'Unknown completion zone', done: true, doneAt: from + 'T12:00:00' },
+  ] });
+  await seed('inspections/latest', { inspectionDate: '2025-01-09', inspector: 'Latest test inspector', issues: [
+    { id: 'hatch', issue: latestIssue, done: true, doneAt: at(to), doneBy: 'web:Jo', fixNote: 'Latch fitted' },
+  ] });
+  await seed('sites/cafe/inspections/another-site', { inspectionDate: '2025-01-10', issues: [
+    { id: 'other-site', issue: 'Other site issue', done: true, doneAt: at(to) },
+  ] });
+  const page = await openPage(undefined, width);
+  const errors = [], writes = [];
+  page.on('pageerror', error => errors.push(error.message));
+  page.on('request', request => {
+    if (/\/api\/db\/(?:set|update|add|delete)$/.test(new URL(request.url()).pathname)) writes.push(request.url());
+  });
+  await page.goto(server.base + '/#inspect');
+  await page.getByRole('radio', {name: 'Choose dates'}).click();
+  await page.locator('#inFrom').fill(from);
+  await page.locator('#inTo').fill(to);
+  await page.locator('#inTo').dispatchEvent('change');
+  await page.locator('#inPdf:enabled').waitFor();
+  const actions = page.locator('#in-actions tbody tr');
+  const report = page.locator('#in-inspection');
+  const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#inPdf').click()]);
+  const pdf = await readFile(await download.path(), 'latin1');
+  const pdfText = [...pdf.matchAll(/<([0-9a-f]+)>\s*Tj/g)].map(match => Buffer.from(match[1], 'hex').toString('latin1')).join(' ');
+  if (process.env.INSPECTION_ACTION_HD) {
+    await mkdir(process.env.INSPECTION_ACTION_HD, {recursive: true});
+    await page.locator('#in-actions h2').evaluate(heading => heading.scrollIntoView({block: 'start', behavior: 'instant'}));
+    await page.screenshot({path: process.env.INSPECTION_ACTION_HD + `/corrective-actions-${width}.png`, animations: 'disabled'});
+  }
+  assert.deepEqual(await actions.locator('td:nth-child(3)').allTextContents(), [latestIssue, priorIssue]);
+  assert.deepEqual(await actions.locator('td:nth-child(4)').allTextContents(), ['Latch fitted', 'Rack anchor replaced']);
+  assert.ok((await report.innerText()).includes('Latest test inspector'));
+  assert.ok(!(await report.innerText()).includes(priorIssue), 'Last inspection remains the latest visit only');
+  assert.match(pdfText, /Storage rack repaired/);
+  assert.match(pdfText, /Rack anchor replaced/);
+  assert.match(pdfText, /Service hatch secured/);
+  assert.doesNotMatch(pdfText, /Earlier period only|Later period only|Unresolved issue|Undated action|Invalid completion date|Unknown completion zone|Other site issue/);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(writes, []);
 });
 
 test('Old inspection records are complete across pages, site-scoped and safe to export', {timeout:90000}, async t => {
