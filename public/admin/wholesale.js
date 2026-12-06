@@ -853,10 +853,13 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       target?.focus({ preventScroll: true });
     } else if (active?.isConnected === false && document.activeElement === document.body) {
       // A count or a row can legitimately change while it is focused. Restore that control, not pagination.
+      const fromPrint = !!active.closest(".w-print-menu");
+      const scope = fromPrint ? ".w-print-menu " : active.dataset.act === "wh-pick-start" ? ".w-print-bar > " : "";
       const selector = active.id ? `#${CSS.escape(active.id)}` : active.dataset.act
-        ? `[data-act="${CSS.escape(active.dataset.act)}"]${active.dataset.id ? `[data-id="${CSS.escape(active.dataset.id)}"]` : ":not([data-id])"}`
+        ? `${scope}[data-act="${CSS.escape(active.dataset.act)}"]${active.dataset.id ? `[data-id="${CSS.escape(active.dataset.id)}"]` : ":not([data-id])"}`
         : active.matches(".w-print-menu summary") ? ".w-print-menu summary" : "";
-      const restored = selector && panel.querySelector(selector);
+      const equivalent = selector && panel.querySelector(selector);
+      const restored = equivalent && !equivalent.matches(":disabled") ? equivalent : fromPrint ? panel.querySelector(".w-print-menu summary") : null;
       if (restored) {
         restored.focus({ preventScroll: true });
         if (searchSelection) restored.setSelectionRange(...searchSelection);

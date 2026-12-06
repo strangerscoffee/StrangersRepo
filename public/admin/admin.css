@@ -120,7 +120,7 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 .btn.soft{background:var(--tint);color:var(--accent)}
 .btn.bad{background:var(--bad-bg);color:var(--bad)}
 .btn.solidbad{background:var(--bad);color:#fff}
-.btn:disabled{opacity:.5;cursor:default}
+.btn:disabled,.w-more .btn[aria-disabled="true"]{opacity:.5;cursor:default}
 .btn svg.i{width:18px;height:18px}
 .link{color:var(--accent);font-weight:650;text-decoration:none;border:0;background:none;cursor:pointer;padding:6px 0;text-align:left;font-size:14.5px}
 

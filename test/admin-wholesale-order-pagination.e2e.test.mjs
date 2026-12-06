@@ -165,3 +165,28 @@ test("Paging behind a phone order sheet keeps the unsaved note, focus and origin
     await original.dispose();
   } finally { resume(); await context.close(); }
 });
+
+
+for (const pick of ["Select", "Select to print"]) {
+  test(`Orders pagination restores ${pick} to the same toolbar position when counts change`, async () => {
+    let incoming, resume;
+    const started = new Promise(resolve => incoming = resolve), hold = new Promise(resolve => resume = resolve);
+    const { context, page } = await open(1440, async (route, json) => {
+      incoming();
+      await hold;
+      json.stats.statusCounts.New += 1;
+      await route.fulfill({ json });
+    });
+    try {
+      await page.getByRole("button", { name: "Load more orders" }).press("Enter");
+      await started;
+      if (pick === "Select to print") await page.locator(".w-print-menu summary").press("Enter");
+      const control = page.getByRole("button", { name: pick, exact: true });
+      await control.focus();
+      await page.getByRole("button", { name: "New 1", exact: true }).waitFor();
+      resume();
+      await page.getByRole("button", { name: "New 2", exact: true }).waitFor();
+      assert.equal(await control.evaluate(button => button === document.activeElement), true);
+    } finally { resume(); await context.close(); }
+  });
+}
