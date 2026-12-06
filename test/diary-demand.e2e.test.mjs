@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
 import { startServer, SETUP_CODE } from './harness.mjs';
@@ -456,4 +456,140 @@ test('Inspection waits for scoped records and a newly opened offline section wai
   await page.locator('#cList').getByText('Offline test electrician', {exact: true}).waitFor();
   assert.equal(await panel.evaluate(node => node.inert), false);
   assert.deepEqual(errors, []);
+});
+
+for(const width of [390,1440]) test(`Delivery saves accept or reject only once while a write is pending (${width}px)`, {timeout:60000}, async t => {
+  const {server, seed, openPage, post} = await fixture(t);
+  await seed("suppliers/dairy", {name:"Fixture Dairy"});
+  const page = await openPage();
+  await page.setViewportSize({width,height:900});
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const writes = [];
+  await page.route("**/api/db/set", async route => {
+    const body=route.request().postDataJSON();
+    if(!/^deliveries\//.test(body.path)) return route.continue();
+    writes.push(body);
+    if(writes.length===1){entered.resolve(); await release.promise}
+    return route.continue();
+  });
+  try {
+    await page.goto(server.base+"/?site=roastery#deliveries");
+    await page.getByRole("radio",{name:"Fixture Dairy",exact:true}).click();
+    await page.locator("#dv_chilled").fill("4");
+    await page.locator("#dvPack").getByRole("button",{name:"No",exact:true}).click();
+    await page.locator("#dvOrder").getByRole("button",{name:"Yes",exact:true}).click();
+    await page.locator("#dvNote").fill("Fixture note");
+    const accept=page.locator("#dvAccept"),reject=page.locator("#dvReject");
+    await accept.click();
+    await entered.promise;
+    await accept.evaluate(button=>button.click());
+    await reject.evaluate(button=>button.click());
+    if(process.env.DELIVERY_SHOTS){
+      await mkdir(process.env.DELIVERY_SHOTS,{recursive:true});
+      await page.locator("#dvFormPanel").screenshot({path:`${process.env.DELIVERY_SHOTS}/${width}.png`});
+    }
+    assert.equal(await accept.isDisabled(),true);
+    assert.equal(await reject.isDisabled(),true);
+    await page.getByText("Saving delivery…",{exact:true}).waitFor();
+    release.resolve();
+    await t.waitFor(async()=>{assert.equal((await(await post("/api/db/query",{path:"deliveries"})).json()).docs.length,1)}, {timeout:10000});
+    assert.deepEqual(writes.map(x=>x.data.outcome),["accepted"]);
+    await page.getByText("1 recorded",{exact:true}).waitFor();
+    await t.waitFor(async()=>assert.ok(await reject.isEnabled()));
+  } finally {release.resolve();}
+});
+
+async function fillDelivering(page, supplier){
+  await page.getByRole("radio",{name:supplier,exact:true}).click();
+  await page.locator("#dv_chilled").fill("4");
+  await page.locator("#dvPack").getByRole("button",{name:"No",exact:true}).click();
+  await page.locator("#dvOrder").getByRole("button",{name:"Yes",exact:true}).click();
+  await page.locator("#dvNote").fill("Fixture note");
+}
+
+test("Pending delivery fields cannot edit the submitted draft; refusal restores its controls", {timeout:60000}, async t => {
+  const {server, seed, openPage, post} = await fixture(t);
+  await seed("suppliers/dairy", {name:"Fixture Dairy"});
+  const page = await openPage();
+  const writes=[],held=Promise.withResolvers(),reply=Promise.withResolvers();
+  await page.route("**/api/db/set", async route=>{
+    const body=route.request().postDataJSON();
+    if(!/^deliveries\//.test(body.path))return route.continue();
+    writes.push(body);
+    if(writes.length===1){
+      held.resolve();await reply.promise;
+      return route.fulfill({status:409,json:{code:"conflict",message:"Fixture delivery not accepted"}});
+    }
+    return route.continue();
+  });
+  try{
+    await page.goto(server.base+"/?site=roastery#deliveries");
+    await fillDelivering(page,"Fixture Dairy");
+    await page.locator("#dvNoTemp").check();
+    const note=page.locator("#dvNote"),reject=page.locator("#dvReject");
+    await reject.press("Enter");
+    await held.promise;
+    await note.scrollIntoViewIfNeeded();
+    const bounds=await note.boundingBox();
+    assert.ok(bounds);
+    await page.mouse.click(bounds.x+bounds.width/2,bounds.y+bounds.height/2);
+    await page.keyboard.type("Not part of the delivery");
+    assert.equal(await note.inputValue(),"Fixture note","real pointer/keyboard cannot edit a pending draft");
+    await page.evaluate(()=>document.querySelector("#dvNote").focus());
+    assert.equal(await note.evaluate(node=>node===document.activeElement),false);
+    await page.keyboard.press("Tab");
+    assert.equal(await page.evaluate(()=>document.querySelector("#dvFormPanel").contains(document.activeElement)),false,
+      "Tab skips the pending draft and its disabled actions");
+    reply.resolve();
+    await page.getByText("Couldn't save the delivery. Try again.",{exact:true}).waitFor();
+    assert.equal(await note.inputValue(),"Fixture note");
+    assert.equal(await page.locator("#dv_chilled").isDisabled(),true,"No chilled or frozen remains selected");
+    assert.equal(await page.locator("#dvNoTemp").isChecked(),true);
+    assert.equal(await page.locator("#dvAccept").isEnabled(),true);
+    assert.equal(await reject.isEnabled(),true);
+    assert.equal((await(await post("/api/db/query",{path:"deliveries"})).json()).docs.length,0);
+    await note.fill("Corrected fixture note");
+    await reject.click();
+    await page.getByText("1 recorded · 1 rejected",{exact:true}).waitFor();
+    assert.equal((await(await post("/api/db/query",{path:"deliveries"})).json()).docs.length,1);
+    assert.deepEqual(writes.map(w=>[w.data.outcome,w.data.note]),[["rejected","Fixture note"],["rejected","Corrected fixture note"]]);
+  }finally{reply.resolve()}
+});
+
+test("An old site's delivery acknowledgement cannot reset or unlock a newer site", {timeout:60000}, async t => {
+  const {server, seed, openPage} = await fixture(t);
+  await seed("suppliers/dairy", {name:"Fixture Dairy"});
+  await seed("sites/cafe/suppliers/bakery", {name:"Fixture Bakery"});
+  const page = await openPage();
+  const roastery={entered:Promise.withResolvers(), release:Promise.withResolvers()};
+  const cafe={entered:Promise.withResolvers(), release:Promise.withResolvers()};
+  await page.route("**/api/db/set", async route=>{
+    const {path}=route.request().postDataJSON();
+    const fixture=/^deliveries\//.test(path)?roastery:/^sites\/cafe\/deliveries\//.test(path)?cafe:null;
+    if(fixture){fixture.entered.resolve();await fixture.release.promise}
+    return route.continue();
+  });
+  try{
+    await page.goto(server.base+"/?site=roastery#deliveries");
+    await fillDelivering(page,"Fixture Dairy");
+    await page.locator("#dvAccept").click();
+    await roastery.entered.promise;
+    await page.locator("[data-sitebtn]:visible").click();
+    await page.locator('#siteList [data-site="cafe"]').click();
+    await fillDelivering(page,"Fixture Bakery");
+    await page.locator("#dv_chilled").fill("5");
+    await page.locator("#dvReject").click();
+    await cafe.entered.promise;
+    const acknowledged=page.waitForResponse(response=>response.url().endsWith("/api/db/set")&&/^deliveries\//.test(response.request().postDataJSON().path));
+    roastery.release.resolve();
+    await (await acknowledged).finished();
+    await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+    assert.equal(await page.locator("#dv_chilled").inputValue(),"5");
+    assert.equal(await page.locator("#dvAccept").isDisabled(),true);
+    assert.equal(await page.locator("#dvReject").isDisabled(),true);
+    assert.equal(await page.locator("#dvMsg").innerText(),"Saving delivery…");
+    assert.equal(await page.locator("#toast",{hasText:"Fixture Dairy"}).isVisible(),false);
+    cafe.release.resolve();
+    await page.getByText("1 recorded · 1 rejected",{exact:true}).waitFor();
+  }finally{roastery.release.resolve();cafe.release.resolve()}
 });

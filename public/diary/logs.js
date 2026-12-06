@@ -116,6 +116,13 @@ function renderFireLog(){
    SFBB "Delivery" safe method: chilled food 8°C or below (ideally 5°C), frozen −15°C or below (ideally −18°C),
    packaging undamaged, and what you ordered. Today's date and the time are added automatically. */
 const DV={supplier:"",other:false,packaging:"",order:""};
+let deliverySave=null;
+function deliveryFormPending(pending){
+  for(const id of ["#dvAccept","#dvReject"]){const b=$(id);if(b)b.disabled=pending}
+  // Keep the in-flight draft identical to the submitted one without changing individual
+  // disabled states (in particular the chilled/frozen inputs) or blocking the status and site controls.
+  for(const group of document.querySelectorAll("#dvFormPanel > :is(#dvSup,#dvOtherWrap,.fields,.toggles,.qa)"))group.inert=pending;
+}
 function delivForm(){
   // The saved value is always "ok" (fine) or "no" (a problem). "Any damage to packaging?" is asked the other way
   // round, so its Yes records a problem.
@@ -135,6 +142,7 @@ function delivForm(){
   resetDelivery();
 }
 function resetDelivery(){
+  deliverySave=null;deliveryFormPending(false);
   Object.assign(DV,{supplier:"",other:false,packaging:"",order:""});
   for(const x of["#dvOther","#dvItems","#dvNote","#dv_chilled","#dv_frozen"]){const n=$(x);if(n){n.value="";n.disabled=false}}
   if($("#dvNoTemp"))$("#dvNoTemp").checked=false;
@@ -165,7 +173,7 @@ function dlvVerdict(){
   r.hidden=!p.length;if(p.length){r.className="result bad";r.replaceChildren(svgi(ICON.warn),el("span",{text:`Reject, or write what you did: ${p.join(", ")}.`}))}
 }
 async function saveDelivery(outcome){
-  if(ro())return;
+  if(ro()||deliverySave)return;
   const msg=$("#dvMsg");
   const supplier=(DV.other?$("#dvOther").value:DV.supplier).trim();
   if(!supplier){msg.textContent="Choose the supplier first.";return}
@@ -181,7 +189,32 @@ async function saveDelivery(outcome){
   const now=Date.now(),date=$("#dvDate").value||today();
   const v={date,at:now,supplier,supplierId:sup?sup.id:null,items:$("#dvItems").value.trim(),chilled,frozen,noTemp,
     packaging:DV.packaging,order:DV.order,outcome,note,by:S.me};
-  if(await save(()=>C("deliveries").add(v))){resetDelivery();toast(`${supplier}: delivery ${outcome}`)}
+  // Both choices create a new record, so neither may fire twice for the same draft.
+  // A site change resets the form; the old acknowledgement then belongs to that site only.
+  const button=$(outcome==="accepted"?"#dvAccept":"#dvReject");
+  const pending={site:S.site,by:S.me,route:diaryRouteGeneration,hadFocus:document.activeElement===button};
+  deliverySave=pending;deliveryFormPending(true);msg.textContent="Saving delivery…";
+  const current=()=>deliverySave===pending&&!diarySessionEnded&&S.me===pending.by&&S.site===pending.site;
+  const visible=()=>S.tab==="deliveries"&&diaryRouteGeneration===pending.route;
+  let refused=false;
+  try{
+    await C("deliveries",pending.site).add(v);
+    if(current()){
+      resetDelivery();
+      if(visible())toast(`${supplier}: delivery ${outcome}`);
+    }
+  }catch(e){
+    refused=true;
+    if(current()){
+      msg.textContent="Couldn't save the delivery. Try again.";
+      if(visible())fail(e);
+    }
+  }finally{
+    if(current()){
+      deliverySave=null;deliveryFormPending(false);
+      if(refused&&pending.hadFocus&&visible()&&!ro()&&document.activeElement===document.body)button.focus({preventScroll:true});
+    }
+  }
 }
 function renderDeliveries(){
   const box=$("#dvList");if(!box)return;box.replaceChildren();const ids=[];
