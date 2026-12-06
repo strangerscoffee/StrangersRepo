@@ -227,3 +227,100 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
     } finally { await ctx.close(); }
   });
 }
+
+for (const width of [393, 1440]) {
+  test(`a removed coffee cannot silently shrink an interrupted split order (${width}px)`, { timeout: 60000 }, async () => {
+    const { cookie, customer } = await buyer();
+    const context = await browser.newContext({ viewport: { width, height: 900 }, reducedMotion: 'reduce' });
+    const catalogueRequested = Promise.withResolvers(), catalogueRelease = Promise.withResolvers();
+    try {
+      const [name, value] = cookie.split('=');
+      await context.addCookies([{ name, value, url: srv.base }]);
+      const page = await context.newPage();
+      const attempts = [];
+      await page.route('**/api/wholesale/orders', route => {
+        if (route.request().method() !== 'POST') return route.continue();
+        attempts.push(route.request().postDataJSON());
+        if (attempts.length === 2) return route.fulfill({ status: 409, json: { message: 'The account changed. Review the remaining locations.' } });
+        return route.continue();
+      });
+      await page.goto(srv.base + '/wholesale/');
+      const first = page.locator('.product-config').nth(0), second = page.locator('.product-config').nth(1);
+      const removedId = await second.getAttribute('data-product');
+      const removedName = await page.locator('#name-' + removedId).innerText();
+      await first.locator('[type="submit"]').click();
+      await second.locator('[type="submit"]').click();
+      await openWholesaleBasket(page);
+      await page.locator('#review-order').click();
+      await page.locator('#more-site-choices').getByText('Riverside', { exact: true }).click();
+      await page.getByRole('button', { name: 'Place 2 orders' }).click();
+      await page.locator('#complete-problem').getByText(/order for Riverside wasn't placed/i).waitFor();
+      await page.locator('#preview-complete [data-close]').click();
+      let hideProduct = true;
+      await page.route('**/api/wholesale/catalogue', async route => {
+        if (!hideProduct) return route.continue();
+        const response = await route.fetch();
+        const catalogue = await response.json();
+        catalogue.products = catalogue.products.filter(product => product.id !== removedId);
+        catalogueRequested.resolve();
+        await catalogueRelease.promise;
+        return route.fulfill({ response, json: catalogue });
+      });
+      await openWholesaleBasket(page);
+      const review = page.getByRole('button', { name: 'Review remaining sites', exact: true });
+      await review.press('Enter');
+      await catalogueRequested.promise;
+      // A queued close event from the first site's receipt can arrive during the next review.
+      await page.locator('#review-dialog').evaluate(dialog => new Promise(resolve => {
+        dialog.dispatchEvent(new Event('close'));
+        requestAnimationFrame(resolve);
+      }));
+      catalogueRelease.resolve();
+      await page.locator('#name-' + removedId).waitFor({ state: 'detached' });
+      assert.equal(await page.locator('#review-dialog').isVisible(), false, 'a reduced basket is not offered for the remaining site');
+      const notice = page.locator('#remaining-sites-problem');
+      await notice.waitFor();
+      assert.equal(await notice.evaluate(node => node === document.activeElement), true, 'the blocked keyboard action focuses the notice');
+      await page.keyboard.press('Tab');
+      assert.equal(await review.evaluate(node => node === document.activeElement), true, 'Tab from the notice reaches Review');
+      await page.keyboard.press('Tab');
+      assert.equal(await page.locator('#leave-remaining-sites').evaluate(node => node === document.activeElement), true, 'the next Tab reaches Leave');
+      assert.ok((await notice.innerText()).includes(removedName), 'the stopped review identifies the missing coffee');
+      const confirmed = customer.locations[0];
+      assert.match(await notice.innerText(), /This review didn’t send any orders/);
+      assert.ok((await notice.innerText()).includes(`Already ordered: ${confirmed.name}`));
+      assert.match(await notice.innerText(), /Existing orders won’t change/);
+      if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/trade-continuation-${width}.png` });
+      assert.equal(attempts.length, 2);
+      const before = (await call('GET', '/api/wholesale/orders', undefined, cookie)).body.orders;
+      assert.deepEqual(before.map(order => order.locationId), [confirmed.id]);
+      if (width === 1440) {
+        const leave = page.locator('#leave-remaining-sites');
+        const opened = page.waitForEvent('dialog');
+        const clicking = leave.click();
+        const confirm = await opened;
+        const message = confirm.message();
+        await confirm.accept();
+        await clicking;
+        assert.match(message, /Orders already received by Strangers will not change/);
+        await leave.waitFor({ state: 'hidden' });
+        assert.equal(await notice.isVisible(), false);
+        assert.equal(attempts.length, 2, 'leaving the unplaced sites did not submit another order');
+        assert.deepEqual((await call('GET', '/api/wholesale/orders', undefined, cookie)).body.orders, before);
+        return;
+      }
+      hideProduct = false;
+      await page.getByRole('button', { name: 'Review remaining sites', exact: true }).click();
+      await page.locator('#remaining-site-note').getByText(/Already ordered/).waitFor();
+      assert.equal(await notice.isVisible(), false);
+      assert.equal(await page.locator('#review-items .review-line').count(), 2);
+      await page.getByRole('button', { name: 'Place order', exact: true }).click();
+      await page.locator('#complete-location').getByText(/Riverside/).waitFor();
+      assert.equal(attempts.length, 3);
+      assert.equal(attempts[2].requestId, attempts[1].requestId, 'the original remaining request reference is preserved');
+      assert.deepEqual(attempts[2].lines, attempts[1].lines, 'the original coffee lines are preserved');
+      const orders = (await call('GET', '/api/wholesale/orders', undefined, cookie)).body.orders;
+      assert.deepEqual(orders.map(order => order.locationId).sort(), customer.locations.filter(site => site.name !== 'Market').map(site => site.id).sort());
+    } finally { catalogueRelease.resolve(); await context.close(); }
+  });
+}
