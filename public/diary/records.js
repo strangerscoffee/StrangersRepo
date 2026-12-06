@@ -22,27 +22,60 @@ const FIRE_DEFAULTS=[
   ["Fire extinguisher service","Serviced by a competent engineer, who tags each one. Keep their certificate.","yearly","Manager (engineer)"],
   ["Fire risk assessment review","Review the written fire risk assessment, and sooner after any change to the building, layout or staff.","yearly","Manager"],
   ["Staff fire training","Everyone knows the alarm, the escape routes, the assembly point and how to use the extinguishers; new staff on their first day.","yearly","Manager"]];
-const fireDefaultsPending=new Set();
-async function addFireDefaults(btn){
+const fireDefaultsPending=new Set(),fireDefaultsPaused=new Map();
+async function addFireDefaults(btn,resuming){
   const site=S.site,me=S.me,route=diaryRouteGeneration;
-  if(ro()||fireDefaultsPending.has(site))return;
-  const tasks=C("fire",site);
   const signedIn=()=>!diarySessionEnded&&S.me===me;
   const visible=()=>signedIn()&&S.site===site&&S.tab==="fire"&&diaryRouteGeneration===route;
+  const paused=fireDefaultsPaused.get(site);
+  if(!me||!visible()||ro()||fireDefaultsPending.has(site)||(resuming?paused?.me!==me:paused?.me===me))return;
+  const tasks=C("fire",site),now=Date.now();
   fireDefaultsPending.add(site);btn.disabled=true;
-  const have=new Set(S.fire.map(t=>normT(t.name))),now=Date.now();let n=0;
+  let i=resuming?paused.next:0,n=0,confirmed=true,adding=false;
   try{
-    for(const[name,how,freq,who]of FIRE_DEFAULTS){
+    // A colleague may have added one of the remaining names while this setup was paused.
+    const names=resuming?await tasks.confirmedFireNames():S.fire.map(t=>t.name);
+    if(resuming&&!visible())return;
+    const have=new Set(names.map(normT));
+    for(;i<FIRE_DEFAULTS.length;i++){
       if(!signedIn())return;
-      if(!have.has(normT(name))){await tasks.add({name,how,freq,who,createdAt:now,linkId:newLinkId(),sites:[site]});n++}
+      const [name,how,freq,who]=FIRE_DEFAULTS[i];
+      if(have.has(normT(name)))continue;
+      const data={name,how,freq,who,createdAt:now,linkId:newLinkId(),sites:[site]};
+      adding=true;
+      if(resuming){
+        await tasks.doc().set(data,{ifVersion:0,requireConfirmedFireAdd:true});
+      }else{
+        const ref=await tasks.add(data);
+        // The usual add can resolve from the offline queue as well as a server reply.
+        // An unconfirmed prefix must never become a resumable job.
+        if(ref.version()<=0)confirmed=false;
+      }
+      adding=false;n++;
     }
-    if(n&&visible())toast(`Added ${n} fire safety checks. Edit or remove any that don't apply here.`);
-  }catch(e){if(visible())fail(e)}
-  finally{
+    if(resuming)fireDefaultsPaused.delete(site);
+    if(visible()){
+      if(n)toast(`Added ${n} fire safety checks. Edit or remove any that don't apply here.`);
+      else if(resuming)toast("The remaining fire safety checks are already listed.");
+    }
+  }catch(e){
+    if(signedIn()&&adding){
+      // This exact refusal occurs before writing. A time-out or other unconfirmed result
+      // may have written the record; never offer to replay those requests.
+      const rateLimited=e?.httpStatus===429&&e.code==="rate_limited";
+      if((confirmed&&(resuming||n>0)&&rateLimited)||(resuming&&e?.code==="confirmation_blocked"))
+        fireDefaultsPaused.set(site,{me,next:i});
+      else if(resuming)fireDefaultsPaused.delete(site);
+    }
+    if(visible())fail(e);
+  }finally{
     fireDefaultsPending.delete(site);
-    if(signedIn()&&S.site===site&&!ro()){
-      const current=$("#fList [data-fire-defaults]");
-      if(current)current.disabled=false;
+    if(signedIn()&&S.site===site&&S.tab==="fire"&&!ro()){
+      if(resuming||fireDefaultsPaused.get(site)?.me===me)renderTasks("fire");
+      else{
+        const current=$("#fList [data-fire-defaults]");
+        if(current)current.disabled=false;
+      }
     }
   }
 }
@@ -82,8 +115,11 @@ function renderTasks(kind){
   const R=ro(),ids=[];let over=0;
   const items=[...S[kind]].map(t=>({t,st:taskState(t),due:dueDate(t)}));
   if(!items.length)box.append(el("div",{class:"empty glass",text:`Nothing listed yet.${R?"":` Tap ${FORMS[kind].add} to add your first ${cfg.noun}.`}`}));
-  if(kind==="fire"&&!R&&!items.length)
-    box.append(el("div",{class:"row"},el("button",{class:"btn",type:"button","data-fire-defaults":"",disabled:fireDefaultsPending.has(S.site),onclick:e=>addFireDefaults(e.currentTarget)},"Add the usual fire safety checks")));
+  const resume=kind==="fire"&&fireDefaultsPaused.get(S.site)?.me===S.me;
+  if(kind==="fire"&&!R&&(resume||!items.length)){
+    if(resume)box.append(el("p",{class:"s",text:"Some checks were saved. Wait a few minutes, then resume to add the remaining checks."}));
+    box.append(el("div",{class:"row"},el("button",{class:"btn",type:"button","data-fire-defaults":"",disabled:fireDefaultsPending.has(S.site),onclick:e=>addFireDefaults(e.currentTarget,resume)},resume?"Resume fire safety setup":"Add the usual fire safety checks")));
+  }
   const groups=[["Overdue",x=>x.st.overdue],["Due today",x=>!x.st.overdue&&x.st.cls==="warn"&&FREQ[x.t.freq]>0],["As needed",x=>!FREQ[x.t.freq]],["Coming up",()=>true]];
   const left=new Set(items);
   for(const[label,test]of groups){

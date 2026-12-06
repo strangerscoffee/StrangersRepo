@@ -58,7 +58,7 @@
     // A gateway error means the request didn't get through: treat it like no connection.
     if (res.status === 502 || res.status === 503 || res.status === 504) throw { code: OFFLINE, message: "The diary didn't respond. Try again." };
     if (res.status === 401) throw { code: "unauthenticated", message: (body && body.message) || "Signed out." };
-    if (!res.ok) throw Object.assign({}, body || {}, { code: (body && body.code) || OFFLINE, message: (body && body.message) || `HTTP ${res.status}`, retry: res.status >= 500 });
+    if (!res.ok) throw Object.assign({}, body || {}, { code: (body && body.code) || OFFLINE, message: (body && body.message) || `HTTP ${res.status}`, retry: res.status >= 500, httpStatus: res.status });
     return body;
   }
 
@@ -123,6 +123,7 @@
   let lastQueuedAt = 0;
   const consumed = new Set(); // avoid retrying in this tab if acknowledging storage fails
   const volatile = new Map(); // storage failure: still try to send, but never claim this survives closing
+  const fireCollection = /^(?:sites\/[^/]+\/)?fire$/;
   const isPrivateWrite = path => /(^|\/)(staff|contacts|onboarding|accidents)\/[^/]+$/.test(path);
   const journalPrefix = () => queueKey + ":";
   function syncQueue() {
@@ -284,6 +285,18 @@
       catch (error) { refresh(); throw error?.code === OFFLINE ? { code: OFFLINE, message: "The private save wasn't confirmed. Your draft is still here; reconnect and try again." } : error; }
       if (!queue.length) setOffline(false);
       refresh(); return;
+    }
+    // Resuming the starter fire list can only continue from confirmed writes, never queued ones.
+    if (opts?.requireConfirmedFireAdd) {
+      if (op !== "set" || !fireCollection.test(parentOf(body.path)) || body.ifVersion !== 0)
+        throw new TypeError("Confirmed fire setup is for new checks only.");
+      if (queue.length) throw { code: "confirmation_blocked", message: "Wait for this device’s changes to sync, then resume." };
+      try {
+        const result = await send(op, body);
+        if (result?.ok !== true || !Number.isInteger(result.ver)) throw { code: OFFLINE, message: "The diary didn't confirm the save." };
+        setOffline(false);
+      } finally { refresh(); }
+      return;
     }
     // Record checklist taps before sending anything, so a second tap can take effect while the first saves.
     if (!queue.length && !isChecklistEdit(op, body)) {
@@ -661,6 +674,15 @@
         } while (after);
         ensureSaved();
         return querySnap(docs, path);
+      },
+      async confirmedFireNames() {
+        if (!fireCollection.test(path)) throw new TypeError("Choose a fire safety list.");
+        // Do not merge pending local drafts into a resume preflight, or treat a capped list as complete.
+        const limit = 200, snapshot = await api("query", { path, limit });
+        if (!Array.isArray(snapshot?.docs) || snapshot.docs.length >= limit ||
+            snapshot.docs.some(d => typeof d?.data?.name !== "string"))
+          throw { code: "confirmation_blocked", message: "Couldn't check the full fire safety list. Review the recorded checks before continuing." };
+        return snapshot.docs.map(d => d.data.name);
       },
       async add(data) {
         const ref = docRef(path + "/" + randomId());

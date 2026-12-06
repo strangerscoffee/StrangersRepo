@@ -1327,6 +1327,30 @@ function historyCard(order, expanded) {
     ${standingChangeable(order) ? `<div class="standing-actions"><button class="button button-dark" type="button" data-standing-change="${escape(order.id)}">Change bags</button><button class="button button-outline" type="button" data-standing-skip="${escape(order.id)}">Skip this delivery</button></div><p class="standing-hint">You can change or skip this delivery until it's dispatched.</p>` : ""}
     <button class="button button-outline history-reorder" type="button" data-reorder="${escape(order.id)}" ${pendingAttempt ? "disabled" : ""}>Order again</button></article>`;
 }
+function renderOrderHistory() {
+  const list = $("#order-history");
+  // Read disclosures and focus when the response arrives, not when the request starts.
+  const expanded = new Set([...list.querySelectorAll("[data-history-order]:has(details[open])")].map(card => card.dataset.historyOrder));
+  const active = document.activeElement;
+  const card = list.contains(active) ? active.closest("[data-history-order]") : null;
+  const selector = card && ["summary", "[data-reorder]", "[data-standing-change]", "[data-standing-skip]", "[data-order-tracking]", ".history-parcels a"].find(value => active.matches(value));
+  const scroller = $("#orders-body");
+  const oldTop = selector ? active.getBoundingClientRect().top : null;
+
+  list.innerHTML = history.length ? history.map(order => historyCard(order, expanded)).join("") : '<div class="history-empty"><h3>No orders yet</h3><p>Your orders will appear here once you place one. You can then track progress or order again.</p></div>';
+  if (!selector) return;
+  const updated = list.querySelector(`[data-history-order="${CSS.escape(card.dataset.historyOrder)}"]`);
+  const action = selector === ".history-parcels a"
+    ? [...(updated?.querySelectorAll(selector) || [])].find(link => link.href === active.href && link.getAttribute("aria-label") === active.getAttribute("aria-label"))
+    : updated?.querySelector(selector);
+  const next = action && !action.disabled ? action : updated?.querySelector("summary");
+  if (next) {
+    next.focus({ preventScroll: true });
+    scroller.scrollTop += next.getBoundingClientRect().top - oldTop;
+  } else {
+    scroller.focus({ preventScroll: true });
+  }
+}
 let historyCursor = null;
 let historyTotal = 0;
 let historyLoading = false;
@@ -1337,27 +1361,36 @@ async function loadOrders({ append = false, refresh = false } = {}) {
   historyLoading = true;
   const identity = session.me.id;
   const keepLoaded = refresh && history.length > 0;
-  const expanded = new Set([...document.querySelectorAll('[data-history-order]:has(details[open])')].map(node => node.dataset.historyOrder));
   if (!append && !keepLoaded) { history = []; historyCursor = null; historyTotal = 0; $("#order-history").replaceChildren(SC.skeleton({ label: "Loading your orders…" })); $("#history-more").hidden = true; }
   $("#history-count").textContent = append ? "Loading earlier orders…" : keepLoaded ? "Refreshing orders…" : "Loading orders…";
   $("#order-history").setAttribute("aria-busy", "true");
-  refreshBusy("#refresh-orders", true); $("#history-more").disabled = true;
+  const more = $("#history-more");
+  refreshBusy("#refresh-orders", true);
+  // Keep the keyboard anchor while loading: historyLoading blocks further requests.
+  more.setAttribute("aria-disabled", "true");
   try {
     if (!await confirmIdentity()) return;
     const result = await api("/api/wholesale/orders" + (append && historyCursor ? "?cursor=" + encodeURIComponent(historyCursor) : ""));
     if (session?.me.id !== identity) return;
+    const loadedCount = history.length;
     history = append ? [...new Map([...history, ...result.orders].map(order => [order.id, order])).values()] : result.orders;
     historyTotal = Number.isSafeInteger(result.count) ? result.count : history.length;
     historyCursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : null;
-    $("#order-history").innerHTML = history.length ? history.map(order => historyCard(order, expanded)).join("") : '<div class="history-empty"><h3>No orders yet</h3><p>Your orders will appear here once you place one. You can then track progress or order again.</p></div>';
+    renderOrderHistory();
     $("#history-count").textContent = historyTotal ? `Showing ${history.length} of ${historyTotal} ${historyTotal === 1 ? "order" : "orders"}` : "";
-    $("#history-more").hidden = !historyCursor;
+    if (!historyCursor && document.activeElement === more) {
+      // The last page removes the button. Resume at the first newly loaded card.
+      const cards = $("#order-history").querySelectorAll("[data-history-order]");
+      const next = append && (cards[loadedCount] || cards[cards.length - 1])?.querySelector("summary");
+      (next || $("#orders-body")).focus();
+    }
+    more.hidden = !historyCursor;
   } catch (error) {
     if (session?.me.id !== identity) return;
     if (!append && !keepLoaded) $("#order-history").textContent = error.message;
     $("#history-count").textContent = append ? "Couldn’t load earlier orders. Try again." : keepLoaded ? "Refresh unavailable. Showing the last loaded orders." : "";
   }
-  finally { historyLoading = false; $("#order-history").setAttribute("aria-busy", "false"); refreshBusy("#refresh-orders", false); $("#history-more").disabled = false; }
+  finally { historyLoading = false; $("#order-history").setAttribute("aria-busy", "false"); refreshBusy("#refresh-orders", false); more.removeAttribute("aria-disabled"); }
 }
 // Admin can switch invoices off for customers: then My orders has no Invoices tab, balance note or invoice loading.
 const invoicesShown = () => !!session?.customer && session.invoices !== false;

@@ -810,21 +810,61 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     return data.nextCursor ? html`<div class="w-more"><button class="btn soft" type="button" data-act="wh-more" data-id="${kind}">Load more ${kind}</button></div>` : "";
   }
   const orderContent = () => html`${printUI ? "" : unavailable("Printing and packing totals")}${orders()}`;
-  async function loadMoreOrders() {
+  async function loadMoreOrders(button) {
     const previous = data, visit = sequence, params = orderQuery(), filter = params.toString();
-    const cursor = previous.nextCursor;
-    params.set("cursor", cursor);
+    params.set("cursor", previous.nextCursor);
     const next = await fetchOrderPage(params);
     if (!isActive() || tab !== "orders" || visit !== sequence || previous !== data || filter !== orderQuery().toString()) return;
+    const panel = $("#main .w-content");
+    const active = document.activeElement;
+    const followPage = active === button;
+    const searchSelection = active?.id === "wq" ? [active.selectionStart, active.selectionEnd, active.selectionDirection] : null;
+    const openPrint = panel.querySelector(".w-print-menu")?.open;
+    const selected = packingRow(previewOrder);
     data = appendOrderPage(previous, next);
     orderPages++;
-    const panel = $("#main .w-content");
-    const preview = panel.querySelector("#wOrderPreview");
-    const selected = data.orders.find(row => row.id === previewOrder);
-    put(panel, orderContent());
-    if (preview && selected && previous.orders.some(row => row === selected)) panel.querySelector("#wOrderPreview").replaceWith(preview);
+    const fresh = document.createElement("div");
+    put(fresh, orderContent());
+    const printMenu = fresh.querySelector(".w-print-menu");
+    if (openPrint && printMenu) printMenu.open = true;
+    // Only replace parts the new page changes. Keep controls, open menus and the active preview connected
+    // whenever possible: the operator can continue working while the next page is on its way.
+    for (const selector of [".w-order-controls", ".w-panel-tools", ".w-result-count", ".w-more", "#wOrderPreview"]) {
+      if (selector === "#wOrderPreview" && selected && selected === packingRow(previewOrder)) continue;
+      const current = panel.querySelector(selector), updated = fresh.querySelector(selector);
+      if (current && updated && !current.isEqualNode(updated)) current.replaceWith(updated);
+      else if (current && !updated) current.remove();
+    }
+    const list = panel.querySelector(".w-record-list");
+    const entries = new Map([...list.querySelectorAll("[data-order-entry]")].map(row => [row.dataset.orderEntry, row]));
+    if (!entries.size) list.replaceWith(fresh.querySelector(".w-record-list"));
+    else for (const row of fresh.querySelectorAll("[data-order-entry]")) {
+      const current = entries.get(row.dataset.orderEntry);
+      if (!current) list.append(row);
+      else if (!current.isEqualNode(row)) current.replaceWith(row);
+    }
     onNavigationChange();
-    (panel.querySelector(".w-more button") || panel.querySelector(`[data-act="wh-order"][data-id="${CSS.escape(next.orders[0]?.id || "")}"]`))?.focus({ preventScroll: true });
+    if (followPage) {
+      const firstId = next.orders.find(row => !entries.has(row.id))?.id;
+      const firstAction = firstId && panel.querySelector(`[data-order-entry="${CSS.escape(firstId)}"] > button`);
+      const lastAction = panel.querySelector("[data-order-entry]:last-child > button:enabled");
+      const target = panel.querySelector(".w-more button") || firstAction || lastAction || panel.querySelector("#wOrdersTitle");
+      if (target?.id === "wOrdersTitle") target.tabIndex = -1;
+      target?.focus({ preventScroll: true });
+    } else if (active?.isConnected === false && document.activeElement === document.body) {
+      // A count or a row can legitimately change while it is focused. Restore that control, not pagination.
+      const fromPrint = !!active.closest(".w-print-menu");
+      const scope = fromPrint ? ".w-print-menu " : active.dataset.act === "wh-pick-start" ? ".w-print-bar > " : "";
+      const selector = active.id ? `#${CSS.escape(active.id)}` : active.dataset.act
+        ? `${scope}[data-act="${CSS.escape(active.dataset.act)}"]${active.dataset.id ? `[data-id="${CSS.escape(active.dataset.id)}"]` : ":not([data-id])"}`
+        : active.matches(".w-print-menu summary") ? ".w-print-menu summary" : "";
+      const equivalent = selector && panel.querySelector(selector);
+      const restored = equivalent && !equivalent.matches(":disabled") ? equivalent : fromPrint ? panel.querySelector(".w-print-menu summary") : null;
+      if (restored) {
+        restored.focus({ preventScroll: true });
+        if (searchSelection) restored.setSelectionRange(...searchSelection);
+      }
+    }
   }
   function orders() {
     const rows = data.orders, filtered = !!query.trim() || status !== "all" || !!orderQueue || dispatchScope !== "all" || deliveryMethod !== "all";
@@ -2457,13 +2497,17 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       if (name === "wh-more" && id === tab && data.nextCursor && !loadingMore) {
         loadingMore = true;
         const button = $(".w-more button");
-        if (button) { button.disabled = true; button.setAttribute("aria-busy", "true"); }
+        if (button) {
+          if (id === "orders") button.setAttribute("aria-disabled", "true");
+          else button.disabled = true;
+          button.setAttribute("aria-busy", "true");
+        }
         try {
-          if (id === "orders") await loadMoreOrders();
+          if (id === "orders") await loadMoreOrders(button);
           else if (id === "customers") { customerPages++; await reload(); }
         } finally {
           loadingMore = false;
-          if (button?.isConnected) { button.disabled = false; button.removeAttribute("aria-busy"); }
+          if (button?.isConnected) { button.disabled = false; button.removeAttribute("aria-disabled"); button.removeAttribute("aria-busy"); }
         }
       }
       if (name === "wh-next") await advanceOrder(id);
