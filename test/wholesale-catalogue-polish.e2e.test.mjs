@@ -142,3 +142,89 @@ test('contact greeting follows saved contact names, escapes text, handles long a
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });
+
+for (const width of [320, 1440]) test(`cancelled repeat review preserves unadded catalogue choices at ${width}px`, { timeout: 60000 }, async () => {
+  const context = await browser.newContext({ viewport: { width, height: 940 }, reducedMotion: 'reduce' });
+  const [name, value] = customerCookie.split('=');
+  await context.addCookies([{ name, value, url: server.base }]);
+  const page = await context.newPage(), writes = [];
+  page.on('request', request => {
+    if (request.method() !== 'GET' && request.url().includes('/api/wholesale/')) writes.push(request.url());
+  });
+  try {
+    await page.goto(server.base + '/wholesale/');
+    await page.locator('#products[aria-busy="false"]').waitFor();
+    await page.locator('#repeat-shortcut').waitFor();
+    const card = page.locator('article[data-product="brazil"]');
+    const pack = card.locator('[data-pack-open]'), grind = card.locator('[data-grind-open]'), quantity = card.locator('input[type="number"]');
+    await pack.click(); await page.locator('#coffee-choice-menu [data-choice="quarter"]').click();
+    await grind.click(); await page.locator('#coffee-choice-menu [data-choice="filter"]').click();
+    await quantity.fill('7');
+    await page.locator('#repeat-last-order').click();
+    await page.locator('#reorder-dialog[open] [data-close]').first().click();
+    await page.locator('#reorder-dialog').waitFor({ state: 'hidden' });
+    await card.locator('input[type="number"]').scrollIntoViewIfNeeded();
+    if (process.env.CATALOGUE_DRAFT_QA_DIR) {
+      await mkdir(process.env.CATALOGUE_DRAFT_QA_DIR, { recursive: true });
+      await card.screenshot({ path: `${process.env.CATALOGUE_DRAFT_QA_DIR}/trade-catalogue-draft-${width}.png`, animations: 'disabled' });
+    }
+    assert.equal(await card.locator('input[name="pack"]:checked').inputValue(), 'quarter');
+    assert.match(await pack.textContent(), /250 g/);
+    assert.equal(await card.locator('select[name="grind"]').inputValue(), 'filter');
+    assert.match(await grind.textContent(), /Filter/);
+    assert.equal(await quantity.inputValue(), '7');
+    assert.equal(await page.locator('#basket-count').textContent(), '0');
+    assert.deepEqual(writes, []);
+  } finally { await context.close(); }
+});
+
+test('catalogue refresh uses current prices and never restores retired variants or their quantities', { timeout: 60000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 940 } });
+  const [name, value] = customerCookie.split('=');
+  await context.addCookies([{ name, value, url: server.base }]);
+  const page = await context.newPage();
+  const update = async values => {
+    const original = (await api('/api/admin/wholesale')).value.products.find(product => product.id === 'brazil');
+    const response = await fetch(server.base + '/api/admin/wholesale/catalogue/brazil', {
+      method: 'PUT', headers: { cookie: admin, 'content-type': 'application/json' },
+      body: JSON.stringify({ ifVersion: original.version, prices: original.prices, active: true, inStock: true, ...values(original) }),
+    });
+    assert.equal(response.status, 200, await response.text());
+  };
+  try {
+    await page.goto(server.base + '/wholesale/');
+    await page.locator('#products[aria-busy="false"]').waitFor();
+    await page.locator('#repeat-shortcut').waitFor();
+    const card = page.locator('article[data-product="brazil"]');
+    await card.locator('[data-pack-open]').click();
+    await page.locator('#coffee-choice-menu [data-choice="quarter"]').click();
+    await card.locator('[data-grind-open]').click();
+    await page.locator('#coffee-choice-menu [data-choice="filter"]').click();
+    const qty = card.locator('input[type="number"]');
+    await qty.fill('7');
+    const cancelRepeat = async () => {
+      await page.locator('#repeat-last-order').click();
+      await page.locator('#reorder-dialog[open] [data-close]').first().click();
+      await page.locator('#reorder-dialog').waitFor({ state: 'hidden' });
+    };
+    await update(original => ({ prices: { ...original.prices, quarter: 1234 } }));
+    await cancelRepeat();
+    assert.equal(await card.locator('[data-price]').textContent(), '£12.34');
+    assert.equal(await qty.inputValue(), '7');
+    // An invalid quantity should remain visible/disabled after a harmless refresh.
+    await qty.fill('');
+    await cancelRepeat();
+    assert.equal(await qty.inputValue(), '');
+    assert.equal(await qty.getAttribute('aria-invalid'), 'true');
+    assert.equal(await card.locator('[type="submit"]').isDisabled(), true);
+    await qty.fill('7');
+    await update(original => ({
+      packs: ['kilo'], grindOptions: original.grindOptions.map(grind => grind.id === 'filter' ? { ...grind, enabled: false } : grind),
+    }));
+    await cancelRepeat();
+    assert.equal(await card.locator('input[name="pack"]:checked').inputValue(), 'kilo');
+    assert.equal(await card.locator('select[name="grind"]').inputValue(), 'beans');
+    assert.equal(await qty.inputValue(), '1', 'the old quantity is not attached to a replacement variant');
+    assert.equal(await page.locator('#basket-count').textContent(), '0');
+  } finally { await context.close(); }
+});
