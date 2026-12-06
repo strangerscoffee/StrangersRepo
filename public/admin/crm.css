@@ -253,6 +253,7 @@
 .crm-list { list-style: none; padding: 0; margin: 0; display: grid; }
 .crm-list > li { min-width: 0; }
 .crm-list > li + li { border-top: 1px solid var(--line); }
+.crm-support-pager[aria-disabled="true"] { opacity: .65; cursor: wait; }
 .crm-row { display: flex; min-width: 0; min-height: 60px; align-items: center; gap: 10px; padding: 11px 0; color: inherit; }
 a.crm-row { text-decoration: none; }
 .crm-row-body { flex: 1; min-width: 0; }

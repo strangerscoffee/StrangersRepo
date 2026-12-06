@@ -116,23 +116,44 @@
   }
   function queue({el,request,renderRow,signal}) {
     const box=el('section',{class:'crm-card'}),list=el('ul',{class:'crm-list','aria-label':'Open consumer enquiries'});
-    const status=el('p',{class:'ac-note',role:'status'}),button=el('button',{type:'button',class:'ac-button'});
+    const status=el('p',{class:'ac-note',role:'status'}),button=el('button',{type:'button',class:'ac-button crm-support-pager'});
     const seen=new Set();
     let cursor=null, failed=false, busy=false;
     box.append(el('header',{class:'ac-panel-head'},el('h2',{},'Open support enquiries'),shared(el)),status,list,button);
     button.hidden=true;
-    async function load(){
+    async function load(fromPager=false){
       if(busy || signal?.aborted)return;
-      busy=true;button.disabled=true;status.textContent='Loading open enquiries…';
+      busy=true;button.setAttribute('aria-disabled','true');status.textContent='Loading open enquiries…';
+      let firstNew;
       try{
         const data=await request('/support/followups'+(cursor?'?cursor='+encodeURIComponent(cursor):''),{signal});
-        if(signal?.aborted)return;
-        for(const m of data.followUps)if(!seen.has(m.item)){seen.add(m.item);list.append(renderRow(m));}
+        if(signal?.aborted || !box.isConnected)return;
+        for(const m of data.followUps)if(!seen.has(m.item)){
+          seen.add(m.item);
+          const row=renderRow(m);
+          firstNew??=row;
+          list.append(row);
+        }
         cursor=data.nextCursor;failed=false;status.textContent=seen.size?'':cursor?'No linked enquiries on this page.':'No open linked enquiries.';
-      }catch(e){if(!signal?.aborted){failed=true;status.textContent=e.message || 'The support inbox is unavailable.';}}
-      finally{busy=false;if(!signal?.aborted){button.disabled=false;button.hidden=!failed && !cursor;button.textContent=failed?'Try again':'Load more enquiries';}}
+      }catch(e){if(!signal?.aborted && box.isConnected){failed=true;status.textContent=e.message || 'The support inbox is unavailable.';}}
+      finally{
+        busy=false;
+        if(!signal?.aborted && box.isConnected){
+          const retainedFocus=fromPager && document.activeElement===button;
+          button.setAttribute('aria-disabled','false');
+          button.hidden=!failed && !cursor;
+          button.textContent=failed?'Try again':'Load more enquiries';
+          if(retainedFocus && !failed){
+            const target=firstNew || (button.hidden ? list.lastElementChild || box.querySelector('header a') : null);
+            if(target){
+              if(!target.matches('a[href]'))target.tabIndex=-1;
+              target.focus();
+            }
+          }
+        }
+      }
     }
-    button.onclick=load;void load();return box;
+    button.onclick=()=>void load(true);void load();return box;
   }
   window.AdminCrmAccountSupport={history,queue};
 })();

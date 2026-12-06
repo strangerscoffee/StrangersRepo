@@ -1322,8 +1322,10 @@ function historyCard(order, expanded) {
 let historyCursor = null;
 let historyTotal = 0;
 let historyLoading = false;
+let historyViewRevision = 0;
 async function loadOrders({ append = false, refresh = false } = {}) {
   if (historyLoading || !ready) return;
+  historyViewRevision++;
   historyLoading = true;
   const identity = session.me.id;
   const keepLoaded = refresh && history.length > 0;
@@ -1366,6 +1368,7 @@ async function refreshInvoiceSwitch() {
   if (invoicesShown()) loadInvoices();
 }
 function showHistorySection(section) {
+  historyViewRevision++;
   const invoices = section === "invoices" && invoicesShown();
   $("#orders-panel").hidden = invoices; $("#invoices-panel").hidden = !invoices;
   $("#history-orders").setAttribute("aria-pressed", String(!invoices)); $("#history-invoices").setAttribute("aria-pressed", String(invoices));
@@ -1411,13 +1414,18 @@ function renderReorderPlan(plan) {
 async function reviewReorder(order, button) {
   if (!order || !button || !ready || reordering) return;
   if (pendingAttempt) { toast("Check your submitted order before building another basket."); return; }
+  // A delayed catalogue response must not reopen a repeat review after the
+  // customer closed My orders, chose a different section or refreshed the list.
+  const historyView = button.hasAttribute("data-reorder") ? historyViewRevision : null;
+  const stillReviewing = () => historyView === null ||
+    (historyView === historyViewRevision && button.isConnected && $("#orders-dialog").open && !$("#orders-panel").hidden);
   reordering = true; button.disabled = true;
   try {
     const [fresh, original] = await Promise.all([
       api("/api/wholesale/catalogue"),
       Array.isArray(order.lines) ? order : api('/api/wholesale/orders/' + encodeURIComponent(order.id)).then(result => result.order),
     ]);
-    if (!ready || pendingAttempt) return;
+    if (!ready || pendingAttempt || !stillReviewing()) return;
     if (fresh.me.id !== session.me.id) { location.reload(); return; }
     if (!Array.isArray(original?.lines) || original.id !== order.id) throw new Error('Couldn’t load this order. Try again.');
     if (!Array.isArray(order.lines) && original.status === 'Cancelled') {
@@ -1430,6 +1438,7 @@ async function reviewReorder(order, button) {
     if ($("#orders-dialog").open) $("#orders-dialog").close();
     $("#reorder-dialog").showModal();
   } catch (error) {
+    if (!stillReviewing()) return;
     if (error.status === 404 && !Array.isArray(order.lines)) { setRepeatOrder(null); void loadRepeatOrder(); }
     toast(error.message);
   }
@@ -1567,7 +1576,7 @@ $("#standing-dialog").addEventListener("close", () => {
 async function openOrdersAgain(draft, message) {
   const orders = $("#orders-dialog");
   const result = $("#standing-result");
-  if (!orders.open) orders.showModal();
+  if (!orders.open) { historyViewRevision++; orders.showModal(); }
   result.hidden = false;
   result.textContent = message;
   const previousFocus = document.activeElement;
