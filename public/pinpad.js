@@ -80,11 +80,16 @@
       key("0"), key("del", "Delete", "alt"));
     const sheet = el("dialog", { class: "pp-sheet", "aria-label": title },
       el("div", { class: "pp-grab", "aria-hidden": "true" }),
-      el("h2", { text: title }), sub ? el("p", { class: "pp-sub", text: sub }) : null,
-      dots, live, msg, keys);
+      el("div", { class: "pp-prompt" }, el("h2", { text: title }),
+        sub ? el("p", { class: "pp-sub", text: sub }) : null, dots, live, msg), keys);
     sheet.addEventListener("keydown", (event) => {
       if (event.ctrlKey || event.metaKey || event.altKey) return;
       const digit = /^\d$/.test(event.key);
+      // One deliberate press per digit, including native activation of a focused key.
+      if (event.repeat && (digit || event.key === "Enter" || event.key === " ")) {
+        event.preventDefault();
+        return;
+      }
       if (!digit && event.key !== "Backspace") return;
       event.preventDefault();
       press(digit ? event.key : "del");

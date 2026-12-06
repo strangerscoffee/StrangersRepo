@@ -394,7 +394,17 @@ export function setupAccount(root, reorder) {
     }));
   }
 
-  function concealAccount() {
+  function showAccessStatus(message) {
+    accessTitle.textContent = 'My account';
+    accessCopy.textContent = '';
+    accessStatus.textContent = message;
+    access.hidden = false;
+    authPanel.hidden = true;
+    retry.hidden = true;
+  }
+
+  function concealAccount(message = 'Checking your account…') {
+    if (accountVisible) showAccessStatus(message);
     accountVisible = false;
     dashboard.hidden = true;
     session.hidden = true;
@@ -411,13 +421,8 @@ export function setupAccount(root, reorder) {
     saveStatus.textContent = '';
     dashboardStatus.textContent = '';
     controls.forEach(control => { control.disabled = true; });
-    accessTitle.textContent = 'My account';
-    accessCopy.textContent = '';
-    accessStatus.textContent = 'Loading your account…';
-    access.hidden = false;
-    authPanel.hidden = true;
+    showAccessStatus('Loading your account…');
     delete authForm.dataset.loginPhase;
-    retry.hidden = true;
   }
 
   function showAuth(mode, message = '') {
@@ -497,8 +502,8 @@ export function setupAccount(root, reorder) {
         delete authForm.dataset.loginPhase;
         authFields.disabled = false;
         authSubmit.disabled = false;
-        if (animateLogin && document.activeElement === document.body) {
-          authForm.elements.password?.focus({ preventScroll: true });
+        if (!authForm.hidden && document.activeElement === document.body) {
+          (authForm.elements.password ?? authForm.elements.email)?.focus({ preventScroll: true });
         }
       }
     }
@@ -619,7 +624,7 @@ export function setupAccount(root, reorder) {
     if (signOut.disabled) return;
     signOut.disabled = true;
     loadSequence += 1;
-    concealAccount();
+    concealAccount('Signing out…');
     try {
       await authRequest('logout', {});
       announceAuthChange();

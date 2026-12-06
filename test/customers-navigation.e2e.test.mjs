@@ -126,3 +126,61 @@ test("Customers navigation keeps daily work accessible on phones and moves into 
   assert.equal(await dialog.getByRole("link", {name:"Drafts", exact:true}).count(), 0);
   assert.ok(await dialog.getByRole("link", {name:"Segments", exact:true}).isVisible());
 });
+
+test("Customer directory recovers a search and keeps keyboard focus with held pagination", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  for (const key of ["workspace","customers","sources.wholesale"]) {
+    assert.equal((await fixture.request(admin, "/api/admin/crm/features/"+key, "PUT", {enabled:true}, fixture.cookie)).status, 200);
+  }
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, {width:390,height:844}, true);
+  const page = await context.newPage(), held = Promise.withResolvers(), release = Promise.withResolvers();
+  page.setDefaultTimeout(5000);
+  let fail = true;
+  const account = name => ({id:"wholesale:"+name.toLowerCase(), name, source:"wholesale",status:"active"});
+  await page.route(url => url.pathname === "/api/admin/crm/customers", async route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has("q")) return route.fulfill({ json:{customers:[], nextCursor:null} });
+    if (!params.has("cursor")) return route.fulfill({ json:{customers:[account("First")], nextCursor:"page-two"} });
+    if (fail) return route.fulfill({status:503,json:{message:"Directory unavailable"}});
+    held.resolve();
+    await release.promise;
+    return route.fulfill({json:{customers:[account("Second")],nextCursor:null}});
+  });
+  try {
+    await page.goto(admin + "/#crm/customers?source=wholesale");
+    const search = page.getByRole("searchbox", {name:"Search customers"});
+    await page.getByRole("link", {name:/First/}).waitFor();
+    const whileTyping = await search.evaluate(input => {
+      input.focus();
+      input.value = "nonexistent";
+      input.dispatchEvent(new Event("input", {bubbles:true}));
+      const directory = input.closest(".crm-directory");
+      return {
+        rows: directory.querySelectorAll(".crm-directory-row").length,
+        busy: directory.querySelector(".crm-directory-list").getAttribute("aria-busy"),
+        status: directory.querySelector(".crm-directory-heading [role=status]").textContent,
+      };
+    });
+    assert.deepEqual(whileTyping, {rows:0,busy:"true",status:"Finding customers…"});
+    const clear = page.getByRole("button", {name:"Clear search",exact:true});
+    await clear.waitFor();
+    await clear.click();
+    await page.getByRole("link", {name:/First/}).waitFor();
+    assert.ok(await search.evaluate(el => el === document.activeElement));
+    assert.equal(await page.getByRole("group",{name:"Source"}).getByRole("button", {name:"Wholesale",exact:true}).getAttribute("aria-pressed"),"true");
+    const load = page.getByRole("button", {name:"Load more customers"}), retry = page.getByRole("button", {name:"Try again"});
+    await load.press("Enter");
+    await retry.waitFor();
+    assert.ok(await retry.evaluate(el => el === document.activeElement));
+    fail = false;
+    await retry.press("Enter");
+    await held.promise;
+    await search.focus();
+    release.resolve();
+    await page.getByRole("link", {name:/Second/}).waitFor();
+    assert.ok(await search.evaluate(el => el === document.activeElement));
+  } finally { release.resolve(); await context.close(); }
+});

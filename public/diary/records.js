@@ -186,17 +186,23 @@ async function setTaskDate(kind,t,site,value){
    Every fridge and freezer reading at this site, a day per row, newest first. Open a day to add a missed reading
    or amend one: the reading's first value is kept as `was` (with who took it and when), and the amendment is
    stamped with who changed it, when, and why. Removing a reading keeps it the same way (v: null). */
+// A write response can advance a reference's version before the history query delivers the corresponding data.
+const temperatureDayVersions=new WeakMap();
 const TL_RANGES=[["7","Last 7 days"],["28","Last 4 weeks"],["91","Last 3 months"],["365","Last 12 months"]];
-let TL={range:(()=>{try{return localStorage.getItem("sfbb.tlRange")||"28"}catch(e){return"28"}})(),edit:{}};
+let TL={range:(()=>{try{return localStorage.getItem("sfbb.tlRange")||"28"}catch(e){return"28"}})()};
 function tempLogForm(){
   const box=$("#tlChips");
+  $("#tlList").addEventListener("input",event=>{
+    const row=event.target.closest(".xrow");
+    if(row)row.dataset.draft="true";
+  });
   for(const[k,l]of TL_RANGES)box.append(el("button",{type:"button",role:"radio","data-r":k,onclick:()=>{TL.range=k;try{localStorage.setItem("sfbb.tlRange",k)}catch(e){}renderTempLog()}},l));
 }
 function readingAmendment(date,r,raw,note){
   const v=raw===""?null:Math.round(Number(raw)*10)/10;
   if(raw!==""&&!isFinite(v))throw Error("Enter a number, like 3.5 or -19");
   if(r&&r.v===v||!r&&v==null)return null;
-  if((r?.v!=null||r?.was)&&date!==today()&&!note)throw Error("Say why the reading is being changed");
+  if((r?.v!=null||r?.was)&&date!==today()&&!note)throw Object.assign(Error("Say why the reading is being changed"),{field:"note"});
   const am={v,...stamp(),note:note||""};
   if(r?.was)am.was=r.was;
   else if(r?.v!=null)am.was={v:r.v,by:r.by,at:r.at};
@@ -211,16 +217,91 @@ async function saveReading(date,u,raw,note,expected){
   }catch(e){toast(e.message);return false}
 }
 
+function temperatureRowDetails(date,cells,R,editingVersion){
+  const details=[], fields=[];
+  for(const c of cells){
+    const id=`tl_${date}_${c.u.id}`;
+    const inp=el("input",{type:"number",step:"0.1",inputmode:"decimal",id,value:c.v==null?"":String(c.v),placeholder:"°C",disabled:R,"aria-label":`${c.u.name} on ${nice(date)}, °C`});
+    fields.push({input:inp,cell:c});
+    const hist=[];
+    if(c.r&&c.r.v!=null)hist.push(`${c.r.amended||c.r.was?"Changed":c.r.late?"Added later":"Taken"} ${when(c.r.at)}, ${fullName(c.r.by)}${c.r.note?" · "+c.r.note:""}`);
+    if(c.r&&c.r.v==null&&c.r.was)hist.push(`Removed ${when(c.r.at)}, ${fullName(c.r.by)}${c.r.note?" · "+c.r.note:""}`);
+    if(c.r&&c.r.was)hist.push(`First recorded as ${c.r.was.v}°C, ${when(c.r.was.at)}, ${fullName(c.r.was.by)}`);
+    details.push(el("div",{class:"tlunit "+(c.c||"")},
+      el("label",{class:"n",for:id},el("b",{text:c.u.name}),el("span",{class:"s",text:c.u.kind==="freezer"?" · −18°C or colder":" · 5°C or below"})),
+      el("span",{class:"v"},withMinus(inp)),
+      hist.length?el("div",{class:"s tlh",text:hist.join("\n")}):null));
+  }
+  if(!R){
+    const note=el("input",{type:"text",placeholder:"Reason for the change (e.g. misread, probe recalibrated)","aria-label":`Reason for changing ${nice(date)}`});
+    const refreshRow=()=>{
+      const row=note.closest(".xrow");if(!row?.isConnected)return;
+      const focused=row.contains(document.activeElement);
+      row.remove();
+      renderTempLog();
+      if(focused)document.getElementById(fields[0].input.id)?.closest(".xrow")?.querySelector(".xmain").focus({preventScroll:true});
+    };
+    const saveBtn=el("button",{class:"btn sm",type:"button","data-save-reading":"",onclick:async()=>{
+      if(saveBtn.disabled)return;
+      const temps={};
+      for(const {input,cell} of fields){
+        try {
+          const am=readingAmendment(date,cell.r,input.value.trim(),note.value.trim());
+          if(am)temps[cell.u.id]={am};
+        }catch(e){toast(e.message);(e.field==="note"?note:input).focus();return}
+      }
+      if(!Object.keys(temps).length){toast("Nothing changed");return}
+      const row=note.closest(".xrow"), editor=note.closest(".xmore");
+      const controls=Array.from(editor.querySelectorAll("input:enabled,button:enabled"));
+      const focused=editor.contains(document.activeElement);
+      row.dataset.saving="true";
+      for(const control of controls)control.disabled=true;
+      saveBtn.textContent="Saving…";
+      const recorded=await patchDay(date,{temps},{ifVersion:editingVersion});
+      if(!row.isConnected)return;
+      delete row.dataset.saving;
+      if(recorded){
+        note.value="";delete row.dataset.draft;saveBtn.textContent="Recorded";
+        // Keep the submitted values visible until the history query reflects the write (including an offline overlay).
+        row.waitingForReadings=(version,cells)=>version===editingVersion&&cells.some(({u,r})=>temps[u.id]&&temps[u.id].am.at!==r?.at);
+        if(focused&&document.activeElement===document.body)row.querySelector(".xmain").focus({preventScroll:true});
+        renderTempLog();
+        toast(nice(date)+": readings recorded");
+        if(Object.entries(temps).some(([id,{am}])=>am.v!=null&&tempState(cells.find(c=>c.u.id===id).u.kind,am.v)==="bad"))
+          toast(nice(date)+": a reading is out of range. Write what you did in Problems & changes.",["Open the day",()=>goDay(date)]);
+      }else{
+        for(const control of controls)control.disabled=false;
+        saveBtn.textContent="Save changes";
+        renderTempLog();
+        if(focused&&document.activeElement===document.body)(saveBtn.disabled?row.querySelector("[data-reading-conflict] button"):saveBtn).focus({preventScroll:true});
+      }
+    }},"Save changes");
+    details.push(el("div",{class:"note","data-reading-conflict":"",role:"status",hidden:true},
+      "This day has changed. Reload its readings to start a new amendment. ",
+      el("button",{class:"btn ghost sm",type:"button",onclick:refreshRow},"Reload readings")));
+    details.push(el("div",{class:"row"},note,saveBtn,el("button",{class:"btn ghost sm",type:"button",onclick:()=>goDay(date)},"Open the day")));
+  }
+  return details;
+}
+
 function renderTempLog(){
   const box=$("#tlList");if(!box||S.tab!=="templog")return;
   selectDiaryRadio($("#tlChips"),button=>button.dataset.r===TL.range);
   const units=S.settings.units,R=ro(),t=today(),ids=[];
-  box.replaceChildren();
-  if(!units.length){box.append(el("div",{class:"empty glass",text:`No fridges or freezers are set up at the ${curSite().name}.${canTab("setup")?" Add them in Setup.":""}`}));$("#tlStats").replaceChildren();return}
+  if(!units.length){box.replaceChildren(el("div",{class:"empty glass",text:`No fridges or freezers are set up at the ${curSite().name}.${canTab("setup")?" Add them in Setup.":""}`}));$("#tlStats").replaceChildren();$("#tlKey").textContent="";return}
   const from=addDays(t,-(Number(TL.range)-1)),start=hardStart()||"";
   needHistory(from);
   let readings=0,out=0,missing=0;
-  const list=el("div",{class:"list glass"});
+  const scope=JSON.stringify([diaryRouteGeneration,S.site,S.myUserId,S.me,S.role,R,TL.range,units.map(u=>[u.id,u.kind,u.name])]);
+  let list=box.firstElementChild;
+  if(list?.dataset.scope!==scope){
+    list=el("div",{class:"list glass"});list.dataset.scope=scope;box.replaceChildren(list);
+  }
+  const remaining=new Map(Array.from(list.children,row=>[row.dataset.date,row]));
+  const active=document.activeElement;
+  const focusedEditor=active?.closest("#tlList .xmore")?.parentElement;
+  const focusedDisclosure=active?.closest("#tlList .xmain")?.closest(".xrow");
+  let previous=null;
   for(let date=t;date>=from;date=addDays(date,-1)){
     if(start&&date<start)break;
     if(diaryStart()&&date<diaryStart()&&!S.days[date])continue;
@@ -229,47 +310,36 @@ function renderTempLog(){
       if(v!=null){readings++;if(tempState(u.kind,v)==="bad")out++}else if(!closed&&date<t)missing++;
       if(r){ids.push(r.by);if(r.was)ids.push(r.was.by)}
       return{u,r,v,c:v==null?"":tempState(u.kind,v)}});
-    if(closed&&!cells.some(c=>c.r))continue;
+    const existing=remaining.get(date);
+    const editing=existing&&!R&&!existing.waitingForReadings&&(existing.dataset.draft||existing.dataset.saving||existing===focusedEditor);
+    if(closed&&!cells.some(c=>c.r)&&!editing&&!existing?.waitingForReadings)continue;
+    remaining.delete(date);
     const pills=cells.map(c=>el("span",{class:"pill "+(c.v==null?(date<t&&!closed?"bad":""):c.c==="ok"?"ok":c.c),title:c.u.name},`${c.u.name}: ${c.v==null?"–":c.v+"°"}${c.r&&(c.r.was||c.r.amended||c.r.late)?" ✎":""}`));
-    const details=[];
-    for(const c of cells){
-      const id=`tl_${date}_${c.u.id}`;
-      const inp=el("input",{type:"number",step:"0.1",inputmode:"decimal",id,value:c.v==null?"":String(c.v),placeholder:"°C",disabled:R,"aria-label":`${c.u.name} on ${nice(date)}, °C`});
-      const hist=[];
-      if(c.r&&c.r.v!=null)hist.push(`${c.r.amended||c.r.was?"Changed":c.r.late?"Added later":"Taken"} ${when(c.r.at)}, ${fullName(c.r.by)}${c.r.note?" · "+c.r.note:""}`);
-      if(c.r&&c.r.v==null&&c.r.was)hist.push(`Removed ${when(c.r.at)}, ${fullName(c.r.by)}${c.r.note?" · "+c.r.note:""}`);
-      if(c.r&&c.r.was)hist.push(`First recorded as ${c.r.was.v}°C, ${when(c.r.was.at)}, ${fullName(c.r.was.by)}`);
-      details.push(el("div",{class:"tlunit "+(c.c||"")},
-        el("label",{class:"n",for:id},el("b",{text:c.u.name}),el("span",{class:"s",text:c.u.kind==="freezer"?" · −18°C or colder":" · 5°C or below"})),
-        el("span",{class:"v"},withMinus(inp)),
-        hist.length?el("div",{class:"s tlh",text:hist.join("\n")}):null));
+    const latestVersion=R?null:D("days",date).version();
+    const editingVersion=R?null:temperatureDayVersions.get(d)??0;
+    if(existing?.waitingForReadings?.(editingVersion,cells)){previous=existing;continue}
+    // Keep an in-progress editor attached so live updates cannot move its caret or dismiss a phone keyboard.
+    if(editing){
+      existing.querySelector(".tlpills").replaceChildren(...pills);
+      if(existing.dataset.version!==String(latestVersion)){
+        existing.querySelector("[data-reading-conflict]").hidden=false;
+        existing.querySelector("[data-save-reading]").disabled=true;
+        existing.querySelector("[data-reading-conflict] button").disabled=!!existing.dataset.saving||existing.dataset.version===String(editingVersion);
+      }
+      previous=existing;continue;
     }
-    if(!R){
-      const editingVersion=D("days",date).version();
-      const note=el("input",{type:"text",placeholder:"Reason for the change (e.g. misread, probe recalibrated)","aria-label":`Reason for changing ${nice(date)}`});
-      const saveBtn=el("button",{class:"btn sm",type:"button",onclick:async()=>{
-        const temps={};
-        const ver=editingVersion;
-        try {
-          for(const c of cells){
-            const raw=$('#tl_'+date+'_'+c.u.id).value.trim();
-            const am=readingAmendment(date,c.r,raw,note.value.trim());
-            if(am)temps[c.u.id]={am};
-          }
-        }catch(e){toast(e.message);note.focus();return}
-        if(!Object.keys(temps).length){toast("Nothing changed");return}
-        if(await patchDay(date,{temps},{ifVersion:ver})){
-          toast(nice(date)+": readings recorded");
-          if(Object.entries(temps).some(([id,{am}])=>am.v!=null&&tempState(cells.find(c=>c.u.id===id).u.kind,am.v)==="bad"))
-            toast(nice(date)+": a reading is out of range. Write what you did in Problems & changes.",["Open the day",()=>goDay(date)])
-        }
-      }},"Save changes");
-      details.push(el("div",{class:"row"},note,saveBtn,el("button",{class:"btn ghost sm",type:"button",onclick:()=>goDay(date)},"Open the day")));
-    }
+    const details=()=>temperatureRowDetails(date,cells,R,editingVersion);
     const amended=cells.some(c=>c.r&&(c.r.was||c.r.amended||c.r.late));
-    list.append(xrow("tl"+date,{title:date===t?"Today":nice(date),sub:closed?(closure(d)?"Closed: "+closure(d).reason:"Closed"):amended?"Includes a changed or late reading":"",right:[el("span",{class:"tlpills"},...pills)],details}));
+    const row=xrow("tl"+date,{title:date===t?"Today":nice(date),sub:closed?(closure(d)?"Closed: "+closure(d).reason:"Closed"):amended?"Includes a changed or late reading":"",right:[el("span",{class:"tlpills"},...pills)],details});
+    row.dataset.date=date;row.dataset.version=String(editingVersion);
+    if(existing){
+      existing.replaceWith(row);
+      if(existing===focusedDisclosure)row.querySelector(".xmain").focus({preventScroll:true});
+    }else list.insertBefore(row,previous?previous.nextElementSibling:list.firstElementChild);
+    previous=row;
   }
-  if(!list.children.length)box.append(el("div",{class:"empty glass",text:"No days in this period."}));else box.append(list);
+  for(const row of remaining.values())row.remove();
+  if(!list.children.length)box.replaceChildren(el("div",{class:"empty glass",text:"No days in this period."}));
   const stat=(n,l,c)=>el("div",{class:"stat glass"},el("b",{class:c||"",text:n}),el("span",{text:l}));
   $("#tlStats").replaceChildren(stat(String(readings),"readings"),stat(String(out),"out of range",out?"bad":"ok"),stat(String(missing),"missed",missing?"warn":"ok"));
   $("#tlKey").textContent=units.map(u=>`${u.name}: ${u.kind==="freezer"?"−18°C or colder":"5°C or below (8°C legal maximum)"}`).join(" · ");

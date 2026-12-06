@@ -105,6 +105,35 @@ for (const [device, viewport] of [['phone', {width:393,height:852}], ['ipad', {w
   });
 }
 
+test('wholesale menus dismiss when focus leaves in either direction on a landscape phone', async () => {
+  const context = await browser.newContext({ viewport: { width: 667, height: 320 }, reducedMotion: 'reduce', hasTouch: true });
+  try {
+    const [name, value] = cookie.split('=');
+    await context.addCookies([{ name, value, url: srv.base }]);
+    const page = await context.newPage();
+    await page.goto(srv.base + '/wholesale/');
+    await page.locator('#products[aria-busy="false"]').waitFor();
+    for (const [triggerId, menuId] of [['sort-coffee', 'sort-menu'], ['account-toggle', 'wholesale-account']]) {
+      const trigger = page.locator('#' + triggerId), openMenu = page.locator('#' + menuId + ':popover-open');
+      const entered = () => page.waitForFunction(id => document.getElementById(id).contains(document.activeElement), menuId);
+      for (const [edge, tab] of [['End', 'Tab'], ['Home', 'Shift+Tab']]) {
+        await trigger.press('Enter');
+        await entered();
+        await page.keyboard.press(edge);
+        await page.keyboard.press(tab);
+        await openMenu.waitFor({ state: 'hidden', timeout: 3000 });
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+        if (tab === 'Shift+Tab') assert.ok(await trigger.evaluate(el => el === document.activeElement));
+        else assert.ok(await trigger.evaluate(el => document.activeElement !== document.body && document.activeElement !== el));
+      }
+      await trigger.tap();
+      await entered();
+      await trigger.tap();
+      await openMenu.waitFor({ state: 'hidden', timeout: 3000 });
+    }
+  } finally { await context.close(); }
+});
+
 test('customer order history shows partial delivery and a separate tracking link per box on a phone', async () => {
   const context = await browser.newContext({ viewport: {width: 360, height: 740} });
   try {

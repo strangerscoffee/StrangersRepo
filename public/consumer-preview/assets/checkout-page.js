@@ -155,11 +155,14 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     const form = formNow();
     const lines = store.cart();
     if (!lines.length) {
-      renderDetails(false);
+      if (form) {
+        collectForm(form);
+        renderDetails(root.contains(document.activeElement));
+      }
       return;
     }
     if (!form) {
-      renderDetails(false);
+      renderDetails(root.contains(document.activeElement));
       return;
     }
     collectForm(form);
@@ -439,6 +442,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       saveReturnDraft({ contact, method, cafe, collectionDate });
     }
     if (control.hasAttribute('data-retry-collection')) {
+      formNow().elements.collectionDate.focus({ preventScroll: true });
       collectionAvailability.reset();
       updateDetails();
     }

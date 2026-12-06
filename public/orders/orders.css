@@ -449,6 +449,8 @@ button.cleared-row:hover{background:var(--sunk)}
   padding: var(--panel-padding);
 }
 .customer-list>.empty,.customer-list>.sc-skeleton { grid-column: 1/-1; }
+.directory-feedback { display: grid; justify-items: start; gap: 10px; }
+.directory-feedback button { min-height: 44px; }
 .customer-list .customer-row {
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;

@@ -818,6 +818,14 @@ test("staff journey on the real page", async t => {
   // Quick switching: Alex sets a 4-digit PIN, signs out, then signs back in from the list with the PIN.
   await accountMenu(page, "Set a quick PIN");
   const pinPad = page.locator(".pp-sheet[open]");
+  await page.setViewportSize({ width: 568, height: 320 });
+  await pinPad.waitFor();
+  assert.ok(await pinPad.evaluate(pad => pad.scrollHeight <= pad.clientHeight + 1));
+  for (let i = 0; i < 4; i++) await page.keyboard.down("3");
+  await page.keyboard.up("3");
+  assert.equal(await pinPad.locator(".pp-live").innerText(), "1 of 4 digits");
+  await page.keyboard.press("Backspace");
+  await page.setViewportSize({ width: 393, height: 852 });
   for (const prompt of ["Choose a quick PIN", "Enter it again"]) {
     const sheet = pinPad.filter({ has: page.getByRole("heading", { name: prompt, exact: true }) });
     for (const d of "4826") await sheet.getByRole("button", { name: d, exact: true }).click();

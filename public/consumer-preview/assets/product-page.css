@@ -79,9 +79,9 @@
 .retail-product-section { margin-top:clamp(28px,5vw,66px) }
 .retail-product-section h2 { margin-bottom:13px }
 .retail-product-related { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px }
-.retail-related-card { display:grid; align-content:start; overflow:hidden; border:1px solid var(--border); border-radius:12px; background:var(--base); text-decoration:none }
+.retail-related-card { display:grid; grid-template-columns:minmax(0,1fr); align-content:start; overflow:hidden; border:1px solid var(--border); border-radius:12px; background:var(--base); text-decoration:none }
 .retail-related-card > img { width:100%; height:auto; aspect-ratio:1.4; object-fit:cover }
-.retail-related-card > span { display:grid; gap:5px; padding:10px 13px 14px }
+.retail-related-card > span { display:grid; overflow-wrap:anywhere; gap:5px; padding:10px 13px 14px }
 .retail-related-card strong { font-size:clamp(1.45rem,2.3vw,2.2rem); font-weight:630; line-height:1.03 }
 .retail-related-card > span > span { color:var(--soft); font-size:.82rem }
 .retail-related-card:hover strong { text-decoration:underline; text-underline-offset:3px }
@@ -123,5 +123,5 @@
   }
   .retail-product-purchase output { font-size:1.4rem }
   .retail-product-purchase .button { min-height:45px }
-  .retail-product-related { grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr)); gap:8px }
+  .retail-product-related { grid-template-columns:repeat(auto-fit,minmax(min(100%,8.25rem),1fr)); gap:8px }
 }

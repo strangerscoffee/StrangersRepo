@@ -23,7 +23,8 @@ before(async () => {
 after(async()=>{await browser?.close(); await srv?.stop();});
 const order = (id, day, status = 'New') => ({
   id, createdAt:Date.UTC(2026,10,day), packs:2, pence:2200, status, delivery:'Roastery collection',
-  lines:[{quantity:2,title:'Fixture Coffee',packLabel:'1 kg',grindLabel:'Whole beans',price:1100}]
+  locationSnapshot:{ name: 'Market café' },
+  lines:[{quantity:2,title:'FixtureCoffee'.repeat(6),packLabel:'1 kg',grindLabel:'Whole beans',price:1100}]
 });
 const newer = order('WS-1002',10);
 const earlier = order('WS-1001',5);
@@ -72,11 +73,16 @@ for (const [device,width] of [['phone',393],['desktop',1440]]) {
       const card = page.locator('[data-history-order="WS-1002"]');
       const details = card.locator('details'), summary = details.locator('summary');
       await details.waitFor();
+      assert.match(await card.locator('.history-summary').first().innerText(), /Market café/, 'the order location is visible before expanding details');
       await page.locator('#history-more').click();
       await append.started;
       await summary.focus();
       await page.keyboard.press('Enter');
       assert.equal(await details.getAttribute('open'),'');
+      assert.ok(await card.locator('.history-lines li').first().evaluate(row=>{
+        const range = document.createRange(); range.selectNodeContents(row.querySelector('span'));
+        return range.getBoundingClientRect().right <= row.querySelector('strong').getBoundingClientRect().left;
+      }),'a long coffee name keeps clear of its line total');
       append.release();
       await page.locator('[data-history-order="WS-1001"]').waitFor();
       const dir = process.env.WHOLESALE_ORDER_FOCUS_SCREENSHOTS;

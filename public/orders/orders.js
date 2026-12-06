@@ -88,6 +88,16 @@
   heading.tabIndex=-1;
   heading.focus({preventScroll:true});
  }
+ // Polling can replace the saved opener while a detail window is open.
+ function openListDialog(dialog,section,selector,fallback){
+  openDialog(dialog);
+  dialog.addEventListener('close',()=>{
+   const focused=document.activeElement;
+   if(view!==section || (focused!==document.body&&!dialog.contains(focused)) || !started || !workspaceAccess ||
+      document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]') || dialogs.some(d=>d.open))return;
+   (document.querySelector(selector)||$(fallback)).focus({preventScroll:true});
+  },{once:true});
+ }
  function closeDialogs(){packing?.dismissConfirmation();for(const dialog of dialogs)if(dialog.open)dialog.close();}
  function currentOrderWorkspace(owner,action){
   return started&&workspaceAccess&&orderingIdentity===owner&&detailAction===action&&!document.documentElement.matches('[data-orders-locked], [data-sc-session-locked]');
@@ -1137,8 +1147,16 @@
  const tabItemList=items=>el('ul',{class:'tab-items'},...items.map(i=>el('li',{},el('span',{class:'tab-item-n'},`${i.bags} ×`),el('span',{class:'tab-item-t'},el('b',{},i.title),el('span',{class:'row-meta'},itemText(i))),el('span',{class:'tab-item-kg'},weight(i.grams)))));
  const tabItemPeek=items=>{const shown=items.slice(0,3);return el('span',{class:'tab-peek'},...shown.map(i=>el('span',{},`${i.bags} × ${i.title} · ${i.size} · ${i.grind}${i.decaf?' · Decaf':''}`)),items.length>3?el('span',{class:'row-meta'},`and ${items.length-3} more`):null);};
  const orderLineText=o=>(o.lines||[]).map(l=>`${l.bags} × ${l.title} ${l.size} ${l.grind}${l.decaf?' decaf':''}`).join(', ');
- const tabProgress=(t,threshold)=>{const pct=Math.min(100,Math.round(t.grams/threshold*100));return el('div',{class:'tab-progress'+(t.ready?' ready':''),role:'progressbar','aria-valuemin':'0','aria-valuemax':String(threshold/1000),'aria-valuenow':String(t.grams/1000),'aria-label':`${weight(t.grams)} of ${weight(threshold)}`},el('span',{style:`width:${pct}%`}));};
+ function tabProgress(t,threshold){
+  const counted=Math.min(t.grams,threshold),pct=Math.round(counted/threshold*100);
+  return el('div',{class:'tab-progress'+(t.ready?' ready':''),role:'progressbar','aria-label':'Tab weight',
+   'aria-valuemin':'0','aria-valuemax':String(threshold/1000),'aria-valuenow':String(counted/1000),
+   'aria-valuetext':`${weight(t.grams)} of ${weight(threshold)}`},el('span',{style:`width:${pct}%`}));
+ }
  function drawTabs(){
+  const focused=document.activeElement;
+  const opener=focused.dataset.tab?'[data-tab="'+CSS.escape(focused.dataset.tab)+'"]':
+   focused.dataset.cleared?'[data-cleared="'+CSS.escape(focused.dataset.cleared)+'"]':null;
   const open=tabs.open,ready=open.filter(t=>t.ready).length;
   $('tabCount').textContent=open.length?`${open.length} ${open.length===1?'tab':'tabs'}${ready?` · ${ready} ready to clear`:''}`:'';
   $('tabList').replaceChildren(...open.map(t=>el('button',{type:'button',class:'tab-card'+(t.ready?' ready':''),'data-tab':t.customerId,onclick:()=>openTab(t.customerId)},
@@ -1151,6 +1169,7 @@
   // Cleared tabs open to show what was on them.
   $('clearedList').replaceChildren(...tabs.cleared.map(c=>el('button',{type:'button',class:'order-row cleared-row','data-cleared':c.id,onclick:()=>openCleared(c.id)},el('span',{},el('b',{},c.business),el('span',{class:'row-meta'},`${c.kept?.length?'Part cleared':'Cleared'} ${date(c.clearedAt)} by ${c.clearedBy}${c.kept?.length?` · ${c.kept.length} kept on the tab`:''}`)),el('span',{class:'row-end'},el('span',{class:'cleared-kg'},weight(c.grams)),c.kept?.length?pill('Part'):null,c.early?pill('Early'):null,svg('chev')))));
   if(!tabs.cleared.length)$('clearedList').append(el('div',{class:'empty'},'No tabs cleared yet.'));
+  if(opener)($('tabsView').querySelector(opener)||$('refreshTabs')).focus({preventScroll:true});
   if($('tabDialog').open&&tabSelected&&!tabConfirm){const t=open.find(x=>x.customerId===tabSelected);if(t)renderTab(t);else $('tabDialog').close();}
  }
  // Which orders on the open tab are ticked to clear (all of them unless someone unticks some); the rest stay on the tab.
@@ -1199,9 +1218,9 @@
    c.orders?.length?tabOrderList(c.orders,false):el('p',{class:'hint'},'The orders on this tab are no longer available.'),
    ...(c.kept?.length?[el('h3',{class:'packing-heading'},'Kept on the tab'),el('div',{class:'order-list glass'},...c.kept.map(o=>el('div',{class:'order-row tab-order kept'},el('span',{},el('b',{},ordered(o)+(o.reference?' · '+o.reference:'')),el('span',{class:'row-meta'},`${o.packs} ${o.packs===1?'bag':'bags'} · ${weight(o.grams)}`),o.lines?.length?el('span',{class:'row-meta tab-order-lines'},orderLineText(o)):null),el('span',{class:'row-end'},pill(NOW[o.now]||o.now)))))]:[]));
   $('tabFoot').replaceChildren(el('span',{},c.kept?.length?'Part cleared':'Cleared'),el('button',{type:'button',class:'btn soft',onclick:()=>$('tabDialog').close()},'Done'));
-  openDialog($('tabDialog'));
+  openListDialog($('tabDialog'),'tabs','#clearedList [data-cleared="'+CSS.escape(id)+'"]','refreshTabs');
  }
- function openTab(customerId){const t=tabs.open.find(x=>x.customerId===customerId);if(!t)return;tabSelected=customerId;tabConfirm=false;tabPick=new Set(t.orders.map(o=>o.id));renderTab(t);openDialog($('tabDialog'));}
+ function openTab(customerId){const t=tabs.open.find(x=>x.customerId===customerId);if(!t)return;tabSelected=customerId;tabConfirm=false;tabPick=new Set(t.orders.map(o=>o.id));renderTab(t);openListDialog($('tabDialog'),'tabs','#tabList [data-tab="'+CSS.escape(customerId)+'"]','refreshTabs');}
  async function clearTabNow(t){
   const button=$('confirmClear');if(!button||button.disabled)return;
   button.disabled=true;button.textContent='Clearing…';
@@ -1235,14 +1254,24 @@
  // Customers: contact and delivery details, read-only.
  function drawCustomers(){
   const list=$('customerList');
-  const focused=list.contains(document.activeElement)?document.activeElement.dataset.customerId:null;
+  const focused=list.contains(document.activeElement)?document.activeElement:null;
   $('customerCount').textContent=`${customers.length}${customersMore?'+':''} ${customers.length===1?'customer':'customers'}`;
   list.replaceChildren(...customers.map(c=>el('button',{type:'button',class:'order-row customer-row','data-customer-id':c.id,onclick:()=>openCustomer(c.id)},
    el('span',{class:'customer-icon','aria-hidden':'true'},svg('user')),
    el('span',{class:'customer-info'},el('b',{},c.business),el('span',{class:'row-meta'},[c.contact,c.phone].filter(Boolean).join(' · ')||'No contact saved'),el('span',{class:'row-meta'},`${c.locations.length} ${c.locations.length===1?'location':'locations'}${c.locations[0]?.postcode?' · '+c.locations[0].postcode:''}`),c.status==='On hold'?pill('On hold'):null),
    svg('chev'))));
-  if(!customers.length)list.append(el('div',{class:'empty'},$('customerSearch').value.trim()?'No matching customers.':'No customers yet.'));
-  if(focused)(list.querySelector(`[data-customer-id="${CSS.escape(focused)}"]`)||$('customerSearch')).focus({preventScroll:true});
+  if(!customers.length){
+   const search=$('customerSearch');
+   list.append(el('div',{class:'empty directory-feedback'},
+    el('span',{role:'status'},search.value.trim()?'No matching customers.':'No customers yet.'),
+    search.value.trim()?el('button',{type:'button',class:'btn soft sm','data-clear-search':'',onclick:()=>{
+     search.value='';search.focus();search.dispatchEvent(new Event('input'));
+    }},'Clear search'):null));
+  }
+  if(focused){
+   const selector=focused.dataset.customerId?`[data-customer-id="${CSS.escape(focused.dataset.customerId)}"]`:'[data-clear-search]';
+   (list.querySelector(selector)||$('customerSearch')).focus({preventScroll:true});
+  }
  }
  function openCustomer(id){
   const c=customers.find(c=>c.id===id);if(!c)return;
@@ -1252,7 +1281,7 @@
    el('h3',{class:'packing-heading'},c.locations.length===1?'Delivery location':'Delivery locations'),
    ...c.locations.map(l=>el('div',{class:'detail-note location'},el('b',{},l.name+(l.id===c.defaultLocationId&&c.locations.length>1?' (default)':'')),[l.address,l.postcode].filter(Boolean).join('\n')||'No address saved',(l.contact||l.phone)&&(l.contact!==c.contact||l.phone!==c.phone)?el('span',{class:'row-meta'},[l.contact,l.phone].filter(Boolean).join(' · ')):null,l.deliveryNotes?el('span',{class:'row-meta'},'Delivery notes: '+l.deliveryNotes):null)));
   $('customerActions').replaceChildren(el('button',{type:'button',class:'btn',disabled:c.status==='On hold',onclick:()=>{$('customerDialog').close();newOrder(c)}},c.status==='On hold'?'On hold: no new orders':'New order'));
-  openDialog($('customerDialog'));
+  openListDialog($('customerDialog'),'customers','#customerList [data-customer-id="'+CSS.escape(id)+'"]','customerSearch');
  }
 
  // Taking an order for a customer who emailed, phoned or came to the door. Bags and grinds only: the catalogue's
@@ -1473,15 +1502,23 @@
   if(!$('customerList').hasChildNodes())$('customerList').replaceChildren(SC.skeleton({label:'Loading customers…'}));
   $('customerList').setAttribute('aria-busy','true');
   $('refreshCustomers').setAttribute('aria-busy','true');
-  $('refreshCustomers').disabled=true;
+  $('refreshCustomers').setAttribute('aria-disabled','true');
   try{
    const response=await fetch('/api/staff-orders/customers'+(q?'?q='+encodeURIComponent(q):''),{cache:'no-store'});
    if(!isCurrent())return;
    if(response.status===403){lock(true);message('You do not have access to wholesale orders. Ask an admin to enable it.',{denied:true});return;}
    const data=await response.json();if(!response.ok||!Array.isArray(data.customers))throw new Error();
    if(!isCurrent()||q!==$('customerSearch').value.trim())return;customers=data.customers;customersMore=!!data.more;drawCustomers();return true;
-  }catch{if(isCurrent()&&q===$('customerSearch').value.trim())$('customerList').replaceChildren(el('div',{class:'empty'},'Customers could not be loaded. Check your connection and try again.'));}
-  finally{if(request===customerRequest){$('customerList').setAttribute('aria-busy','false');$('refreshCustomers').removeAttribute('aria-busy');$('refreshCustomers').disabled=false;}}
+  }catch{
+   if(isCurrent()&&q===$('customerSearch').value.trim()){
+    customers=[];customersMore=false;$('customerCount').textContent='';
+    const list=$('customerList'),hadFocus=list.contains(document.activeElement);
+    const retry=el('button',{type:'button',class:'btn soft sm',onclick:()=>{$('customerSearch').focus();loadCustomers();}},'Retry search');
+    list.replaceChildren(el('div',{class:'empty directory-feedback'},el('span',{role:'alert'},'Customers could not be loaded. Check your connection and try again.'),retry));
+    if(hadFocus)retry.focus({preventScroll:true});
+   }
+  }
+  finally{if(request===customerRequest){$('customerList').setAttribute('aria-busy','false');$('refreshCustomers').removeAttribute('aria-busy');$('refreshCustomers').removeAttribute('aria-disabled');}}
  }
  function saveNavigation(){
   SCStaffNavigation.save('orders',orderingIdentity,{view,status,dispatch:$('orderDispatchScope').value,method:$('orderMethod').value,sort:$('orderSort').value});
@@ -1776,8 +1813,16 @@
  $('orderSort').onchange=()=>{saveNavigation();load();};
  wideDesk.addEventListener('change',()=>{if(started)load();});
  $('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>load(),250)};
- $('customerSearch').oninput=()=>{clearTimeout(customerTimer);customerTimer=setTimeout(loadCustomers,250)};
- $('refreshCustomers').onclick=loadCustomers;
+ $('customerSearch').oninput=()=>{
+  clearTimeout(customerTimer);
+  customerRequest++;
+  customers=[];customersMore=false;$('customerCount').textContent='';
+  const list=$('customerList');
+  list.setAttribute('aria-busy','true');
+  if(!list.querySelector('.sc-skeleton'))list.replaceChildren(SC.skeleton({label:'Searching customers…'}));
+  customerTimer=setTimeout(()=>{if(started&&view==='customers'&&!document.documentElement.hasAttribute('data-orders-locked'))loadCustomers();},250);
+ };
+ $('refreshCustomers').onclick=()=>{if(!$('refreshCustomers').hasAttribute('aria-disabled'))loadCustomers();};
  for(const event of ['pointerdown','focusin'])$('orderList').addEventListener(event,({target})=>{
   if(!picking&&target.closest('[data-order-id]'))warmPacking();
  });

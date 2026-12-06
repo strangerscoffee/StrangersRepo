@@ -66,7 +66,9 @@ const sortLabels = { catalogue: "Catalogue order", "price-asc": "Price: low to h
 const BAG_SIZE_KEY = "sc.wholesale.bagSize.v2";
 let bagSize = (() => { try { const saved = localStorage.getItem(BAG_SIZE_KEY); return Object.hasOwn(packs, saved) ? saved : "kilo"; } catch { return "kilo"; } })();
 function refreshBusy(id, busy) {
-  const button = $(id); button.disabled = busy; button.setAttribute("aria-busy", String(busy));
+  const button = $(id);
+  button.setAttribute("aria-busy", String(busy));
+  button.setAttribute("aria-disabled", String(busy));
 }
 let orderVisible = false;
 let toastTimer;
@@ -319,7 +321,16 @@ function sortProducts() {
   for (let i = 0; i < cards.length; i++) if (container.children[i] !== cards[i].card) container.insertBefore(cards[i].card, container.children[i] || null);
   if (focused && container.contains(focused) && document.activeElement !== focused) focused.focus({ preventScroll: true });
 }
+function dismissMenuAfterTab(event) {
+  if (event.key !== "Tab") return;
+  const menu = event.currentTarget;
+  // Let the browser move to the next or previous control before closing.
+  requestAnimationFrame(() => {
+    if (menu.matches(":popover-open") && !menu.contains(document.activeElement)) menu.hidePopover();
+  });
+}
 const sortMenu = $("#sort-menu"), sortButton = $("#sort-coffee");
+sortMenu.addEventListener("keydown", dismissMenuAfterTab);
 sortMenu.addEventListener("beforetoggle", event => {
   sortButton.setAttribute("aria-expanded", String(event.newState === "open"));
   if (event.newState !== "open") return;
@@ -1334,6 +1345,7 @@ const orderTotal = (order) => Number.isSafeInteger(order.totalPence) ? order.tot
 function historyCard(order, expanded) {
   const date = new Date(order.createdAt).toLocaleDateString("en-GB", { timeZone: "Europe/London", day: "numeric", month: "short", year: "numeric" });
   const snapshot = order.locationSnapshot || order.customerSnapshot;
+  const locationName = order.locationSnapshot?.name;
   const isDelivery = isWholesaleDelivery(order.delivery);
   const deliveryLabel = order.delivery === LOCAL_BIKE_DELIVERY ? LOCAL_BIKE_DELIVERY : isDelivery ? "Delivery" : "Roastery collection";
   const parcels = historyParcelTracking(order);
@@ -1342,11 +1354,11 @@ function historyCard(order, expanded) {
     : !isDelivery ? "No delivery charge"
     : order.freeDelivery ? "Free delivery for this account"
     : `Free on orders of ${money(FREE_SHIPPING_FROM_PENCE)} or more`;
-  return `<article class="history-card" data-history-order="${escape(order.id)}"><div class="history-card-head"><h3>${date}</h3>${pricesShown() ? `<strong>${money(orderTotal(order))}</strong>` : ""}</div><p class="history-summary">${bagCount(order.packs)} · ${escape(order.delivery)}</p>${order.reference ? `<p class="history-summary">Reference: ${escape(order.reference)}</p>` : ""}${historySchedule(order)}${historyStatus(order)}${order.standingIssue ? `<p class="standing-hint">Your next standing delivery needs a check from Strangers. Please contact us before expecting the next delivery.</p>` : ""}
+  return `<article class="history-card" data-history-order="${escape(order.id)}"><div class="history-card-head"><h3>${date}</h3>${pricesShown() ? `<strong>${money(orderTotal(order))}</strong>` : ""}</div><p class="history-summary">${bagCount(order.packs)} · ${escape(order.delivery)}${locationName ? " · " + escape(locationName) : ""}</p>${order.reference ? `<p class="history-summary">Reference: ${escape(order.reference)}</p>` : ""}${historySchedule(order)}${historyStatus(order)}${order.standingIssue ? `<p class="standing-hint">Your next standing delivery needs a check from Strangers. Please contact us before expecting the next delivery.</p>` : ""}
     ${parcels}
     ${trackingUrl && order.trackingNumbers?.length === 1 ? `<p class="history-reference">Tracking number <strong>${escape(order.trackingNumbers[0])}</strong></p>` : ""}
     ${trackingUrl ? `<a class="button button-outline history-tracking" data-order-tracking="${escape(order.id)}" href="${escape(trackingUrl)}" target="_blank" rel="noopener noreferrer">Track delivery <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg><span class="sr-only">(opens in a new tab)</span></a>` : ""}
-    <details class="history-details" ${expanded.has(order.id) ? "open" : ""}><summary>Order details · ${bagCount(order.packs)}</summary><p class="history-id">${escape(order.id)}</p><ul class="history-lines">${order.lines.map(line => `<li><span>${line.quantity} × ${escape(line.title)}</span><small>${escape(line.packLabel)} · ${escape(line.grindLabel)}</small>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</li>`).join("")}${Number.isSafeInteger(order.deliveryPence) && pricesShown() ? `<li><span>${deliveryLabel}</span><small>${deliveryReason}</small><strong>${order.deliveryPence ? money(order.deliveryPence) : "Free"}</strong></li>` : ""}</ul>${order.customerNote ? `<p class="history-address"><b>Your comments</b><br>${escape(order.customerNote)}</p>` : ""}${order.locationSnapshot ? `<p class="history-address"><b>Location at order</b><br>${escape(order.locationSnapshot.name)}</p>` : ""}${snapshot?.address && isDelivery ? `<p class="history-address"><b>Delivery address at order</b><br>${escape(snapshot.address)}<br>${escape(snapshot.postcode || "")}</p>` : ""}${order.deliveryNotes ? `<p class="history-address">${escape(order.deliveryNotes)}</p>` : ""}${order.paymentTerms ? `<p class="payment-terms">Payment terms: ${escape(order.paymentTerms.label)}${order.paymentTerms.note ? `<br>${escape(order.paymentTerms.note)}` : ""}</p>` : ""}</details>
+    <details class="history-details" ${expanded.has(order.id) ? "open" : ""}><summary>Order details · ${bagCount(order.packs)}</summary><p class="history-id">${escape(order.id)}</p><ul class="history-lines">${order.lines.map(line => `<li><span>${line.quantity} × ${escape(line.title)}</span><small>${escape(line.packLabel)} · ${escape(line.grindLabel)}</small>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</li>`).join("")}${Number.isSafeInteger(order.deliveryPence) && pricesShown() ? `<li><span>${deliveryLabel}</span><small>${deliveryReason}</small><strong>${order.deliveryPence ? money(order.deliveryPence) : "Free"}</strong></li>` : ""}</ul>${order.customerNote ? `<p class="history-address"><b>Your comments</b><br>${escape(order.customerNote)}</p>` : ""}${snapshot?.address && isDelivery ? `<p class="history-address"><b>Delivery address at order</b><br>${escape(snapshot.address)}<br>${escape(snapshot.postcode || "")}</p>` : ""}${order.deliveryNotes ? `<p class="history-address">${escape(order.deliveryNotes)}</p>` : ""}${order.paymentTerms ? `<p class="payment-terms">Payment terms: ${escape(order.paymentTerms.label)}${order.paymentTerms.note ? `<br>${escape(order.paymentTerms.note)}` : ""}</p>` : ""}</details>
     ${standingChangeable(order) ? `<div class="standing-actions"><button class="button button-dark" type="button" data-standing-change="${escape(order.id)}">Change bags</button><button class="button button-outline" type="button" data-standing-skip="${escape(order.id)}">Skip this delivery</button></div><p class="standing-hint">You can change or skip this delivery until it's dispatched.</p>` : ""}
     <button class="button button-outline history-reorder" type="button" data-reorder="${escape(order.id)}" ${pendingAttempt ? "disabled" : ""}>Order again</button></article>`;
 }
@@ -1373,6 +1385,16 @@ function renderOrderHistory() {
   } else {
     scroller.focus({ preventScroll: true });
   }
+}
+// Keep the place a buyer chose while loading. If they stayed on the paging button,
+// continue at the first appended record, even when another page is available.
+function finishHistoryPage(more, cursor, list, previousCount) {
+  if (document.activeElement === more) {
+    const next = previousCount === null ? null : list.children[previousCount]?.querySelector("summary");
+    if (next) next.focus();
+    else if (!cursor) $("#orders-body").focus({ preventScroll: true });
+  }
+  more.hidden = !cursor;
 }
 let historyCursor = null;
 let historyTotal = 0;
@@ -1401,13 +1423,7 @@ async function loadOrders({ append = false, refresh = false } = {}) {
     historyCursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : null;
     renderOrderHistory();
     $("#history-count").textContent = historyTotal ? `Showing ${history.length} of ${historyTotal} ${historyTotal === 1 ? "order" : "orders"}` : "";
-    if (!historyCursor && document.activeElement === more) {
-      // The last page removes the button. Resume at the first newly loaded card.
-      const cards = $("#order-history").querySelectorAll("[data-history-order]");
-      const next = append && (cards[loadedCount] || cards[cards.length - 1])?.querySelector("summary");
-      (next || $("#orders-body")).focus();
-    }
-    more.hidden = !historyCursor;
+    finishHistoryPage(more, historyCursor, $("#order-history"), append ? loadedCount : null);
   } catch (error) {
     if (session?.me.id !== identity) return;
     if (!append && !keepLoaded) $("#order-history").textContent = error.message;
@@ -1416,21 +1432,60 @@ async function loadOrders({ append = false, refresh = false } = {}) {
   finally { historyLoading = false; $("#order-history").setAttribute("aria-busy", "false"); refreshBusy("#refresh-orders", false); more.removeAttribute("aria-disabled"); }
 }
 // Admin can switch invoices off for customers: then My orders has no Invoices tab, balance note or invoice loading.
+let invoiceAccessRevision = 0;
 const invoicesShown = () => !!session?.customer && session.invoices !== false;
 function applyInvoiceSwitch() {
   const shown = invoicesShown();
+  const focusHidden = !shown && $("#orders-dialog").open &&
+    document.activeElement.closest("#invoices-panel, .history-sections, #history-invoice-note");
   $("#history-invoices").hidden = !shown;
   document.querySelector(".history-sections").hidden = !shown;
-  if (!shown) { $("#history-invoice-note").hidden = true; if (!$("#invoices-panel").hidden) showHistorySection("orders"); }
+  if (!shown) {
+    invoiceAccessRevision++;
+    customerInvoices = []; invoiceCursor = null; invoiceTotal = 0;
+    for (const id of ["#customer-invoices-list", "#customer-invoice-summary", "#invoice-count", "#history-invoice-note"]) $(id).replaceChildren();
+    $("#history-invoice-note").hidden = true;
+    $("#invoice-more").hidden = true;
+    setInvoiceLoading(false);
+    if (!$("#invoices-panel").hidden) showHistorySection("orders");
+    if (focusHidden) $("#orders-body").focus({ preventScroll: true });
+  }
 }
-async function refreshInvoiceSwitch() {
+async function refreshInvoiceSwitch(retrying = false) {
+  const notice = $("#invoice-access-notice"), button = $("#retry-invoice-access"), message = $("#invoice-access-message");
+  if (retrying && (notice.hidden || button.getAttribute("aria-disabled") === "true")) return;
+  if (!retrying) notice.hidden = true;
+  else message.textContent = "Checking invoice availability…";
+  button.setAttribute("aria-disabled", "true");
+  // A new opening needs its own visibility check before exposing financial history.
+  const identity = session.me.id;
+  session.invoices = false; applyInvoiceSwitch();
+  const revision = invoiceAccessRevision;
+  const currentCheck = () => revision === invoiceAccessRevision && session?.me.id === identity && $("#orders-dialog").open;
+  let allowed = false;
   try {
     const current = await api("/api/wholesale/session");
-    if (current.me.id !== session.me.id) { location.reload(); return; }
-    session.invoices = current.invoices; applyInvoiceSwitch();
-  } catch {}
+    if (!currentCheck()) return;
+    if (current.me.id !== identity) { location.reload(); return; }
+    if (typeof current.invoices !== "boolean") throw new Error("Missing invoice visibility");
+    allowed = current.invoices;
+  } catch (error) {
+    if (!currentCheck()) return;
+    if (error.status !== 401 && error.status !== 403) {
+      notice.hidden = false;
+      message.textContent = "Invoice availability couldn’t be checked.";
+      button.removeAttribute("aria-disabled");
+      return;
+    }
+  }
+  session.invoices = allowed; applyInvoiceSwitch();
+  if (document.activeElement === button) {
+    (invoicesShown() ? $("#history-invoices") : $("#orders-body")).focus({ preventScroll: true });
+  }
+  notice.hidden = true;
   if (invoicesShown()) loadInvoices();
 }
+$("#retry-invoice-access").addEventListener("click", () => refreshInvoiceSwitch(true));
 function showHistorySection(section) {
   historyViewRevision++;
   const invoices = section === "invoices" && invoicesShown();
@@ -1711,6 +1766,7 @@ function configureCatalogue() {
 mobileHeaderQuery.addEventListener('change', configureCatalogue); configureCatalogue();
 
 const headerAccount = $('#wholesale-account'), accountToggle = $('#account-toggle');
+headerAccount.addEventListener("keydown", dismissMenuAfterTab);
 function closeAccountMenu() { if (headerAccount.matches(':popover-open')) headerAccount.hidePopover(); }
 function positionAccountMenu() {
   const rect = accountToggle.getBoundingClientRect(), width = Math.min(312, innerWidth - 24);
@@ -1840,17 +1896,27 @@ function renderCustomerInvoices() {
     if (replacement) scroller.scrollTop = top;
   }
 }
+function setInvoiceLoading(busy) {
+  invoiceLoading = busy;
+  $("#customer-invoices-list").setAttribute("aria-busy", String(busy));
+  refreshBusy("#refresh-invoices", busy);
+  if (busy) $("#invoice-more").setAttribute("aria-disabled", "true");
+  else $("#invoice-more").removeAttribute("aria-disabled");
+}
 async function loadInvoices(append = false) {
   if (invoiceLoading || !invoicesShown()) return;
-  invoiceLoading = true;
+  const identity = session.me.id, revision = invoiceAccessRevision;
+  const current = () => session?.me.id === identity && revision === invoiceAccessRevision && invoicesShown();
+  const more = $("#invoice-more");
+  setInvoiceLoading(true);
   const hasInvoices = customerInvoices.length > 0;
   if (!append && !hasInvoices) $("#customer-invoices-list").replaceChildren(SC.skeleton({ label: "Loading your invoices…" }));
   $("#invoice-count").textContent = append ? "Loading earlier invoices…" : hasInvoices ? "Refreshing invoices…" : "Loading invoices…";
-  $("#customer-invoices-list").setAttribute("aria-busy", "true");
-  refreshBusy("#refresh-invoices", true); $("#invoice-more").disabled = true;
   try {
-    if (!await confirmIdentity()) return;
+    if (!await confirmIdentity() || !current()) return;
     const result = await api("/api/wholesale/invoices" + (append && invoiceCursor ? "?cursor=" + encodeURIComponent(invoiceCursor) : ""));
+    if (!current()) return;
+    const loadedCount = customerInvoices.length;
     customerInvoices = append ? [...new Map([...customerInvoices, ...result.invoices].map(invoice => [invoice.id, invoice])).values()] : result.invoices;
     invoiceCursor = result.nextCursor || null; invoiceTotal = result.count;
     const summary = result.summary;
@@ -1859,14 +1925,14 @@ async function loadInvoices(append = false) {
     $("#history-invoice-note").textContent = `${money(summary.outstandingPence)} outstanding${summary.overdueCount ? " · " + summary.overdueCount + " overdue" : ""} · View invoices`;
     renderCustomerInvoices();
     $("#invoice-count").textContent = invoiceTotal ? `Showing ${customerInvoices.length} of ${invoiceTotal} ${invoiceTotal === 1 ? "invoice" : "invoices"}` : "";
-    $("#invoice-more").hidden = !invoiceCursor;
+    finishHistoryPage(more, invoiceCursor, $("#customer-invoices-list"), append ? loadedCount : null);
   } catch (error) {
+    if (!current()) return;
     if (error.code === "invoices_unavailable") { session.invoices = false; applyInvoiceSwitch(); return; }
     if (!append && !hasInvoices) $("#customer-invoices-list").innerHTML = '<div class="history-empty"><h3>Couldn’t load invoices</h3><p>Use Refresh invoices to try again.</p></div>';
     $("#invoice-count").textContent = append ? "Couldn’t load earlier invoices. Try again." : hasInvoices ? "Refresh unavailable. Showing the last loaded invoices." : error.message;
   } finally {
-    invoiceLoading = false; $("#customer-invoices-list").setAttribute("aria-busy", "false");
-    refreshBusy("#refresh-invoices", false); $("#invoice-more").disabled = false;
+    if (current()) setInvoiceLoading(false);
   }
 }
 $("#refresh-invoices").addEventListener("click", () => loadInvoices());

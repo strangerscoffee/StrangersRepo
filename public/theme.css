@@ -206,6 +206,10 @@ th,td{border-bottom-color:var(--line)}
   :root{--glass:var(--surface)}
 }
 
+@media screen and (any-pointer:coarse){
+  .toast button:not(:empty){min-inline-size:44px;min-block-size:44px}
+}
+
 /* ---------- PIN pad (pinpad.js), on the diary and the sign-in page ---------- */
 .pp-sheet{--pp-key-size:clamp(48px,min(16vw,11dvh),76px);position:fixed;inset:auto 8px calc(env(safe-area-inset-bottom,0px) + 8px);
   width:min(400px,calc(100% - 16px));max-height:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 16px);margin:0 auto;box-sizing:border-box;
@@ -216,6 +220,7 @@ th,td{border-bottom-color:var(--line)}
 body:has(.pp-sheet[open]){overflow:hidden}
 .pp-sheet::backdrop{background:rgba(8,12,20,.32);-webkit-backdrop-filter:blur(4px);backdrop-filter:blur(4px)}
 .pp-grab{width:38px;height:5px;border-radius:99px;background:color-mix(in srgb,var(--muted) 45%,transparent)}
+.pp-prompt{display:grid;justify-items:center;gap:inherit;min-width:0}
 .pp-sheet h2{margin:4px 0 0;font-size:20px;text-align:center}
 .pp-sub{margin:-4px 0 0;color:var(--muted);font-size:14px;text-align:center}
 .pp-dots{display:flex;gap:16px;margin:8px 0 2px}
@@ -232,6 +237,16 @@ body:has(.pp-sheet[open]){overflow:hidden}
 .pp-key[aria-label="Delete"]{font-size:26px}
 .pp-sheet.busy .pp-keys{opacity:.5;pointer-events:none}
 @media (min-width:1024px){.pp-sheet{inset-block:12dvh auto;max-height:calc(88dvh - 8px);width:380px}.pp-grab{display:none}}
+/* Keep the bottom row of keys in reach when a phone or a desktop window is shallow. */
+@media (min-width:27rem) and (max-height:28rem) and (orientation:landscape){
+  .pp-sheet[open]{grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px 20px;
+    inset-block:auto calc(8px + env(safe-area-inset-bottom,0px));
+    inset-inline:max(12px,env(safe-area-inset-left,0px)) max(12px,env(safe-area-inset-right,0px));
+    width:min(36rem,calc(100% - max(12px,env(safe-area-inset-left,0px)) - max(12px,env(safe-area-inset-right,0px))));
+    max-height:calc(100dvh - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 16px);padding:12px 18px}
+  .pp-sheet .pp-grab{display:none}
+  .pp-prompt{gap:8px}
+}
 @media (prefers-reduced-motion:no-preference){
   .pp-sheet.shake{animation:pp-shake .4s}
   @keyframes pp-shake{20%,60%{transform:translateX(-6px)}40%,80%{transform:translateX(6px)}}

@@ -483,3 +483,60 @@ test('the staff customer directory keeps keyboard focus across its periodic refr
   await page.locator('#customerDialog[open]').waitFor();
  }finally{await context.close();}
 });
+
+test('customer directory search removes stale businesses and recovers an empty or failed lookup',async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:320,height:640},'light'),page=await context.newPage();
+ try{
+  await page.goto(srv.base+'/orders#customers');
+  const search=page.locator('#customerSearch'),list=page.locator('#customerList');
+  await list.locator('[data-customer-id]').first().waitFor();
+  let fail=true;
+  await page.route('**/api/staff-orders/customers?q=missing',route=>fail
+   ?route.fulfill({status:503,json:{message:'Temporarily unavailable'}})
+   :route.fulfill({json:{customers:[],more:false}}));
+  await search.fill('missing');
+  assert.equal(await list.locator('[data-customer-id]').count(),0,'a previous result cannot open while the query changes');
+  await list.getByRole('button',{name:'Retry search'}).waitFor();
+  assert.equal(await page.locator('#customerCount').innerText(),'');
+  fail=false;
+  await list.getByRole('button',{name:'Retry search'}).press('Enter');
+  await list.getByRole('button',{name:'Clear search'}).waitFor();
+  assert.equal(await search.inputValue(),'missing');
+  await list.getByRole('button',{name:'Clear search'}).press('Enter');
+  await list.locator('[data-customer-id]').first().waitFor();
+  assert.equal(await search.evaluate(node=>node===document.activeElement),true);
+ }finally{await context.close();}
+});
+
+test('keyboard focus survives a refresh of customer tabs and returns to the details opener',async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:1280,height:800},'dark'),page=await context.newPage();
+ try{
+  await page.clock.install();
+  await page.route('**/api/staff-orders/tabs',route=>route.fulfill({json:{threshold:6000,open:[{
+   customerId:'coffee-fixture',business:'Dove Coffee',grams:7000,toGo:0,ready:true,items:[],packs:7,autoTab:true,
+   orders:[{id:'coffee-order',status:'Ready',grams:7000,packs:7,counts:true,createdAt:'2026-12-01T12:00:00Z',addedBy:'Automatically'}]
+  }],cleared:[]}}));
+  await page.goto(srv.base+'/orders#tabs');
+  const row=page.locator('#tabList [data-tab]').first();
+  async function refresh(){
+   const before=await row.elementHandle();
+   const response=page.waitForResponse(r=>new URL(r.url()).pathname==='/api/staff-orders/tabs');
+   await page.clock.fastForward(16000);
+   await response;
+   await page.waitForFunction(old=>!old.isConnected,before);
+  }
+  await row.focus();
+  await refresh();
+  assert.equal(await row.evaluate(node=>node===document.activeElement),true);
+  await row.press('Enter');
+  await page.locator('#tabDialog[open]').waitFor();
+  const progress=page.locator('#tabDetail').getByRole('progressbar',{name:'Tab weight'});
+  assert.equal(await progress.getAttribute('aria-valuenow'),await progress.getAttribute('aria-valuemax'));
+  assert.equal(await progress.getAttribute('aria-valuetext'),'7 kg of 6 kg');
+  await refresh();
+  await page.keyboard.press('Escape');
+  await page.waitForFunction(()=>document.activeElement?.dataset.tab==='coffee-fixture');
+ }finally{await context.close();}
+});

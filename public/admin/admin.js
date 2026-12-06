@@ -899,11 +899,21 @@
       </div>`;
   }
   VIEWS.activity = async read => {
+    const invalidRange = S.activityFrom && S.activityTo && S.activityFrom > S.activityTo;
     const params = new URLSearchParams({ kind: S.feed });
     if (S.fq.trim()) params.set("q", S.fq.trim());
     if (S.activityFrom) params.set("from", S.activityFrom);
     if (S.activityTo) params.set("to", S.activityTo);
-    const { items } = await read("/api/admin/activity?" + params);
+    const items = invalidRange ? [] : (await read("/api/admin/activity?" + params)).items;
+    const filters = html`
+      ${head("Activity", "Review recent changes and errors across the business.")}
+      <div class="toolbar glass activity-tools team-toolbar">
+        <div class="seg admin-filters" role="group" aria-label="Activity type" data-sc-slider="admin-activity-type">${[["all", "Timeline"], ["diary", "Diary"], ["rota", "Rota"], ["account", "Accounts"], ["errors", "Errors"]].map(([k, t]) => html`<button type="button" aria-pressed="${S.feed === k}" data-feed="${k}">${t}</button>`)}</div>
+        <label class="search">${svg("search")}<input id="fq" type="search" placeholder="${S.feed === "errors" ? "Reference, app or device" : "Search a name or site"}" aria-label="Search activity" maxlength="120" value="${S.fq}"></label>
+        <div class="row activity-dates"><label class="field"><span class="fl">From</span><input id="activityFrom" type="date" aria-label="Activity from date" value="${S.activityFrom}"></label><label class="field"><span class="fl">To</span><input id="activityTo" type="date" aria-label="Activity to date" ${invalidRange ? raw('aria-invalid="true" aria-describedby="activityRangeError"') : ""} value="${S.activityTo}"></label>${S.activityFrom || S.activityTo ? html`<button class="btn sm soft" type="button" data-act="activity-clear">Clear dates</button>` : ""}</div>
+        ${invalidRange ? html`<p class="activity-range-error" id="activityRangeError" role="alert">Choose an end date on or after the start date.</p>` : ""}
+      </div>`;
+    if (invalidRange) return filters;
     const groups = [];
     for (const i of items) {
       const k = dayKey(i.at), label = k === dayKey(Date.now()) ? "Today" : k === dayKey(Date.now() - 864e5) ? "Yesterday" : new Date(i.at).toLocaleDateString("en-GB", { ...LON, weekday: "long", day: "numeric", month: "long" });
@@ -912,13 +922,7 @@
     }
     const inspected = $(".activity-view[aria-pressed=true]")?.dataset.id;
     const selected = (inspected && items.find(item => activityIdentity(item) === inspected)) || items[0];
-    return html`
-      ${head("Activity", "Review recent changes and errors across the business.")}
-      <div class="toolbar glass activity-tools team-toolbar">
-        <div class="seg admin-filters" role="group" aria-label="Activity type" data-sc-slider="admin-activity-type">${[["all", "Timeline"], ["diary", "Diary"], ["rota", "Rota"], ["account", "Accounts"], ["errors", "Errors"]].map(([k, t]) => html`<button type="button" aria-pressed="${S.feed === k}" data-feed="${k}">${t}</button>`)}</div>
-        <label class="search">${svg("search")}<input id="fq" type="search" placeholder="${S.feed === "errors" ? "Reference, app or device" : "Search a name or site"}" aria-label="Search activity" maxlength="120" value="${S.fq}"></label>
-        <div class="row activity-dates"><label class="field"><span class="fl">From</span><input id="activityFrom" type="date" aria-label="Activity from date" value="${S.activityFrom}"></label><label class="field"><span class="fl">To</span><input id="activityTo" type="date" aria-label="Activity to date" value="${S.activityTo}"></label>${S.activityFrom || S.activityTo ? html`<button class="btn sm soft" type="button" data-act="activity-clear">Clear dates</button>` : ""}</div>
-      </div>
+    return html`${filters}
       <div class="team-columns activity-workspace">
         <section class="group glass team-panel activity-events">${workspacePanelHead("Audit history", "", plural(items.length, "event"))}
           ${groups.length ? groups.map(([label, list]) => html`<section class="activity-day"><h3 class="day">${label}</h3><div class="group">${list.map((i) => {
@@ -1387,7 +1391,11 @@
           const { to } = await api("POST", "/api/admin/email/test", {});
           return "Test email sent to " + to;
         });
-      case "activity-clear": S.activityFrom = S.activityTo = ""; await reload(); return;
+      case "activity-clear":
+        S.activityFrom = S.activityTo = "";
+        $("#activityFrom").focus({ preventScroll: true });
+        await reload();
+        return;
       case "activity-open": {
         const row = el.closest(".activity-event");
         if (!row) return;
@@ -1603,7 +1611,6 @@
     if (event.target.id === "wDispatchScope") act("wh-dispatch-scope", event.target.value, event.target);
     if (["activityFrom", "activityTo"].includes(event.target.id)) {
       const from = $("#activityFrom")?.value, to = $("#activityTo")?.value;
-      if (from && to && from > to) { toast("Choose an end date on or after the start date."); return; }
       S.activityFrom = from || ""; S.activityTo = to || ""; reload();
     }
   });

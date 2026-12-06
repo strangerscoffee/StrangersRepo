@@ -53,3 +53,31 @@ for (const [label, viewport, scheme] of runs) test(`the week's sign-off can be t
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
 });
+
+test("an actionable notice stays available while its button has focus or is hovered", async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1100, height: 800 }, reducedMotion: "reduce" });
+  try {
+    await ctx.addCookies([{ name: "sfbb_session", value: C.split("=")[1], url: srv.base }]);
+    const page = await ctx.newPage();
+    await page.goto(srv.base + "/#week");
+    await page.locator("#wkCard").waitFor();
+    await page.clock.install();
+    const notice = page.locator("#toast"), action = notice.getByRole("button", { name: "Undo" });
+    const notify = () => page.evaluate(() => SC.makeToast()("Entry removed", ["Undo", () => { document.body.dataset.undo = "done"; }]));
+
+    await notify();
+    await action.focus();
+    await page.clock.fastForward(8000);
+    assert.ok(await action.isVisible());
+    await action.press("Enter");
+    assert.equal(await page.locator("body").getAttribute("data-undo"), "done");
+
+    await notify();
+    await action.hover();
+    await page.clock.fastForward(8000);
+    assert.ok(await action.isVisible());
+    await page.mouse.move(1, 1);
+    await page.clock.fastForward(8000);
+    assert.ok(await notice.isHidden());
+  } finally { await ctx.close(); }
+});

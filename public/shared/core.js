@@ -114,11 +114,27 @@
     return function toast(m, action) {
       const t = $("#toast");
       const hide = () => { clearTimeout(toastTimer); t.hidden = true; };
-      clearTimeout(toastTimer);
-      t.replaceChildren(el("span", { text: m }), action ? el("button", { type: "button", onclick: () => { hide(); action[1](); } }, action[0]) : "");
+      const button = action ? el("button", {
+        type: "button",
+        onclick: () => { hide(); action[1](); },
+      }, action[0]) : null;
+      const schedule = () => {
+        clearTimeout(toastTimer);
+        toastTimer = setTimeout(() => {
+          if (button && (button === document.activeElement || (matchMedia("(any-hover: hover)").matches && button.matches(":hover")))) return;
+          hide();
+        }, action ? 7000 : ms);
+      };
+      if (button) {
+        // Give the user time to activate Undo. Start its timeout afresh when they move away.
+        const resume = () => { if (!t.hidden && t.contains(button)) schedule(); };
+        button.addEventListener("blur", resume);
+        button.addEventListener("pointerleave", resume);
+      }
+      t.replaceChildren(el("span", { text: m }), button || "");
       t.hidden = false;
       playReveal(t, "sc-toast-reveal", [{ opacity: .55, translate: "0 4px" }, { opacity: 1, translate: "0 0" }], 180);
-      toastTimer = setTimeout(hide, action ? 7000 : ms);
+      schedule();
     };
   }
 

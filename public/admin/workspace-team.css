@@ -71,6 +71,8 @@
 
 .activity-tools{display:grid;grid-template-columns:minmax(0,1fr);gap:10px}
 .activity-tools>.seg{justify-self:start}
+.activity-range-error{grid-column:1/-1;color:var(--bad);font-size:.875rem;font-weight:600}
+.activity-tools .activity-dates input[aria-invalid="true"]{border-color:var(--bad)}
 .activity-tools .activity-dates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100%;align-items:end}
 .activity-tools .activity-dates>.field{grid-template-columns:minmax(0,1fr)}
 .activity-tools .activity-dates input{

@@ -387,7 +387,8 @@
       const id = idOf(w.path), i = docs.findIndex((d) => d.id === id);
       if (w.op === "delete") { if (i >= 0) docs.splice(i, 1); continue; }
       const data = applyWrite(docs[i]?.data, w);
-      if (i >= 0) docs[i] = { ...docs[i], data }; else docs.push({ id, data });
+      const updated = { ...docs[i], id, data, ver: w.ver ?? docs[i]?.ver ?? 0 };
+      if (i >= 0) docs[i] = updated; else docs.push(updated);
     }
     return Object.assign({}, res, { docs: ordered(spec, docs) });
   }
@@ -581,7 +582,12 @@
 
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
   const docSnap = (id, exists, data, ver) => ({ id, exists, ver: ver || 0, data: () => (exists ? copy(data) : undefined) });
-  const querySnap = (docs, base) => ({ docs: docs.map((d) => ({ id: d.id, ver: (base && vers.get(base + "/" + d.id)) || d.ver || 0, data: () => copy(d.data) })) });
+  // A concurrent write can advance the reference while this query is in flight.
+  // dataVersion belongs to the returned data, including any confirmed write overlaid on it.
+  const querySnap = (docs, base) => ({ docs: docs.map((d) => ({
+    id: d.id, ver: (base && vers.get(base + "/" + d.id)) || d.ver || 0,
+    dataVersion: d.ver || 0, data: () => copy(d.data),
+  })) });
 
   function segments(path) {
     if (typeof path !== "string") throw new TypeError("Path must be a string");

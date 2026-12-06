@@ -51,8 +51,13 @@ for (const [device, viewport] of [["smallphone", { width: 320, height: 740 }], [
       assert.match(await p.locator(".sick-shifts").innerText(), /Today · 08:00–16:00[\s\S]*7\.5 h[\s\S]*0 h/);
       await p.locator(".sick-submit").click();
       assert.match(await p.locator(".sick-err").innerText(), /Choose what was wrong/);
+      assert.equal(await p.locator(".sick-chip", { hasText: "Cold or flu" }).evaluate(button => button === document.activeElement), true);
       await p.locator(".sick-chip", { hasText: "Stomach upset" }).click();
+      await p.locator(".sick-submit").click();
+      assert.equal(await p.locator(".sick-field textarea").evaluate(input => input === document.activeElement), true);
       await p.locator(".sick-field textarea").fill("Up all night being sick");
+      await p.locator(".sick-submit").click();
+      assert.equal(await p.locator(".sick-q").first().getByRole("button",{name:"Yes"}).evaluate(button => button === document.activeElement),true);
       for (const [i, answer] of [[0, "Yes"], [1, "No"], [2, "No"]]) await p.locator(".sick-q").nth(i).getByRole("button", { name: answer }).click();
       assert.match(await p.locator(".sick-warn").innerText(), /48 hours/);
       await p.locator(".sick-declare input").check();

@@ -152,3 +152,37 @@ test("Admin Activity mobile detail keeps its report when a pending search replac
     assert.equal(await page.evaluate(() => window.fixtureCopiedReport), report);
   } finally { release.resolve(); await context.close(); }
 });
+
+test("Activity shows an invalid date range in place and resumes the filtered list on correction", async () => {
+  const context = await browser.newContext({ viewport: { width: 740, height: 360 }, hasTouch: true, isMobile: true });
+  try {
+    await context.addCookies([auth]);
+    const page = await context.newPage(), requests = [];
+    page.setDefaultTimeout(5000);
+    await page.route(url => url.pathname === "/api/admin/activity", route => {
+      const params = new URL(route.request().url()).searchParams;
+      requests.push([params.get("from"), params.get("to")]);
+      return route.fulfill({ json: { items: [{kind:"account", text:"Account updated", at:Date.now()}] } });
+    });
+    await page.goto(server.base + "/admin#activity");
+    const from = page.getByLabel("Activity from date"), to = page.getByLabel("Activity to date");
+    const event = page.getByRole("button", {name:"Inspect event: Account updated"});
+    await event.waitFor();
+    await from.fill("2026-11-05");
+    await page.waitForFunction(() => document.querySelector("button[data-act=activity-clear]"));
+    await to.fill("2026-11-01");
+    await page.getByRole("alert").filter({hasText:"Choose an end date"}).waitFor();
+    assert.equal(await to.getAttribute("aria-invalid"), "true");
+    assert.equal(await from.inputValue(), "2026-11-05");
+    assert.equal(await to.inputValue(), "2026-11-01");
+    assert.equal(await event.count(), 0, "previous results do not appear under an invalid range");
+    assert.equal(requests.some(([start,end]) => start && end && start > end), false);
+    await to.fill("2026-11-07");
+    await event.waitFor();
+    assert.deepEqual(requests.at(-1), ["2026-11-05","2026-11-07"]);
+    assert.equal(await to.getAttribute("aria-invalid"), null);
+    await page.getByRole("button", {name:"Clear dates"}).click();
+    await page.waitForFunction(() => !document.querySelector("[data-act=activity-clear]"));
+    assert.equal(await from.evaluate(input => input === document.activeElement), true);
+  } finally { await context.close(); }
+});

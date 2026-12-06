@@ -356,10 +356,10 @@
       const sourceButtons=[['all','All'],['wholesale','Wholesale'],['consumer','Consumer']]
         .filter(([id])=>id==='all'||enabled('sources.'+id)).map(([id,name])=>button(name,()=>{
           sourceValue=id; sourceButtons.forEach(([value,b])=>b.setAttribute('aria-pressed',String(value===id)));
-          clearTimeout(timer);read();
+          read();
         },{class:'crm-filter-option','aria-pressed':String(sourceValue===id),'data-value':id})).map(b=>[b.dataset.value,b]);
       const sourcePicker=el('div',{class:'crm-source-switch',role:'group','aria-label':'Source'},...sourceButtons.map(([,b])=>b));
-      const status=window.AdminCrmAccountDirectory.statusFilter({el,value:route.status,access,billing,onChange:()=>{clearTimeout(timer);read();}});
+      const status=window.AdminCrmAccountDirectory.statusFilter({el,value:route.status,access,billing,onChange:()=>read()});
       const statusControl=access||billing?field('Status',status):null;
       input.setAttribute('aria-label','Search customers');
       const form = el('form', { class:'crm-directory-controls crm-search',role:'search','aria-label':'Find customers' },
@@ -367,12 +367,17 @@
       const results = list('Customers');
       results.classList.add('crm-directory-list');
       const feedback = message();
-      const next = button('Load more customers', () => read(true), { hidden: true });
-      const again = button('Try again', () => read(nextCursor !== null), { hidden: true });
+      const next = button('Load more customers', event => read({append:true, trigger:event.currentTarget}), { hidden: true });
+      const again = button('Try again', event => read({append:nextCursor !== null, trigger:event.currentTarget}), { hidden: true });
+      const clearSearch = button('Clear search', () => {
+        input.value = '';
+        input.focus();
+        read();
+      }, { hidden: true });
       const labels=el('div',{class:'crm-directory-columns','aria-hidden':'true'},
         ...['Account','Source','Latest activity','Status'].map(name=>el('span',{},name)));
       const supportNotice=message();
-      const directory=card(form,el('header',{class:'crm-directory-heading'},el('h2',{},'Accounts'),feedback),labels,results,supportNotice,actions(next,again));
+      const directory=card(form,el('header',{class:'crm-directory-heading'},el('h2',{},'Accounts'),feedback),labels,results,supportNotice,actions(clearSearch,next,again));
       const tools=el('details',{class:'crm-directory-tools'},el('summary',{},'Directory tools'),
         enabled('account.access')?link('Wholesale customer tools','#wholesale/customers/tools'):null,
         enabled('sources.consumer')?link('Find a saved consumer phone number','#consumer/contacts'):null);
@@ -422,7 +427,15 @@
           entry.href='#crm/customers/'+encodeURIComponent(status.customerId)+'?'+filters;
         }
       }
-      async function read(append = false) {
+      function read({append = false, trigger, debounce = false} = {}) {
+        clearTimeout(timer);
+        // The paging/retry button disappears during a read. Return focus only while it is still ours.
+        const activated = trigger && document.activeElement === trigger;
+        const restoreFocus = target => {
+          if (activated && (document.activeElement === trigger || document.activeElement === document.body)) {
+            target?.focus({ preventScroll: true });
+          }
+        };
         loading?.abort();
         const { signal } = loading = new AbortController();
         if (!append) {
@@ -438,9 +451,16 @@
         if (sourceValue !== 'all') query.set('source', sourceValue);
         if ((access||billing) && status.value!=='all') query.set('status',status.value);
         if (append && nextCursor) query.set('cursor', nextCursor);
-        next.hidden = again.hidden = true;
-        results.setAttribute('aria-busy', 'true');
-        setMessage(feedback, 'Finding customers…');
+        next.hidden = again.hidden = clearSearch.hidden = true;
+        if (!results.hasAttribute('aria-busy')) {
+          results.setAttribute('aria-busy', 'true');
+          setMessage(feedback, 'Finding customers…');
+        }
+        if (debounce) timer = setTimeout(() => loadPage(query, signal, restoreFocus), 220);
+        else void loadPage(query, signal, restoreFocus);
+      }
+
+      async function loadPage(query, signal, restoreFocus) {
         try {
           const data = await fetchData(`/customers?${query}`, { signal });
           if (signal.aborted || !current()) return;
@@ -460,24 +480,22 @@
           });
           nextCursor = data.nextCursor || null;
           next.hidden = !nextCursor;
-          setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'} shown` : 'No customers match. Try another name or source.');
-          if (append) firstRow?.focus({ preventScroll: true });
+          const filtered = query.has('q') || query.has('source') || query.has('status');
+          clearSearch.hidden = seen.size > 0 || !query.has('q');
+          setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'} shown` :
+            filtered ? 'No customers match. Try another name or filter.' : 'No customer records are available yet.');
+          restoreFocus(firstRow || (!next.hidden ? next : input));
         } catch (error) {
           if (signal.aborted || !current() || refreshFeatureAfterError(error)) return;
           setMessage(feedback, error.message || 'Couldn’t search customers. Try again.', true);
           again.hidden = false;
+          restoreFocus(again);
         } finally {
           if (!signal.aborted && current()) results.removeAttribute('aria-busy');
         }
       }
-      form.addEventListener('submit', event => { event.preventDefault(); clearTimeout(timer); read(); });
-      input.addEventListener('input', () => {
-        clearTimeout(timer);
-        loading?.abort();
-        enquiryChecks.abort();
-        next.hidden = again.hidden = true;
-        timer = setTimeout(read, 220);
-      });
+      form.addEventListener('submit', event => { event.preventDefault(); read(); });
+      input.addEventListener('input', () => read({debounce:true}));
       read();
     }
 

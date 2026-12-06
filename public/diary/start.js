@@ -133,7 +133,10 @@ function show(tab,opts){
   if(!TABS.includes(tab))tab="day";
   if(!canTab(tab)){if(S.role==="staff"&&MANAGER_TABS.has(tab)&&!(opts&&opts.quiet))toast("That section is for managers.");tab="day"}
   const changed=S.tab!==tab;
-  if(changed)diaryRouteGeneration++;
+  if(changed){
+    diaryRouteGeneration++;
+    if(S.tab==="templog")$("#tlList").replaceChildren();
+  }
   const focusTitle=changed&&!opts?.quiet&&document.activeElement?.matches("button:focus-visible,a:focus-visible");
   if(tab!=="maintenance")pendingMaintJob=null;
   S.tab=tab;
@@ -203,7 +206,7 @@ function switchSite(id){
   diaryFeatures.inspect?.clear();
   // Drop private list text from hidden panels as well as active editors when a shared device changes site.
   // Empty the inspection jump list's options, never #inJump itself: its <select> is needed when the report comes back.
-  for(const id of ["#tList","#tMatrix","#cList","#obList","#aList","#inReport","#inSection"])$(id)?.replaceChildren();
+  for(const id of ["#tlList","#tlStats","#tlKey","#tList","#tMatrix","#cList","#obList","#aList","#inReport","#inSection"])$(id)?.replaceChildren();
   $("#inJump").hidden=true;
   for(const x of["#problems","#wkNotes","#revNotes"])$(x).value="";
   for(const x of["#pMsg","#algConfirm","#tMsg","#revMsg","#pubMsg","#inMsg"])$(x).textContent="";
@@ -238,7 +241,11 @@ function subscribeHistory(key,full=false){
   if(key==="days"||key==="weeks"){
     const dateKey=key==="days"?"date":"week";
     sub(subs,C(key,site).orderBy(dateKey,"desc").limit(limit),q=>{
-      S[key]=Object.fromEntries(q.docs.map(d=>[d.id,d.data()]));
+      S[key]=Object.fromEntries(q.docs.map(doc=>{
+        const data=doc.data();
+        if(key==="days")temperatureDayVersions.set(data,doc.dataVersion??doc.ver);
+        return [doc.id,data];
+      }));
       if(key==="days")queueDiaryRender(renderSites,renderNav);
       if((DIARY_DATA[S.tab]||[]).includes(key)||(key==="days"&&S.tab==="setup"))queueDiaryRender(renderActiveDiaryPanel);
       inspStale();
@@ -421,7 +428,7 @@ window.addEventListener("sc:session-invalid",()=>{
   for(const key of Object.keys(BASE))delete BASE[key];
   closeSheets();
   for(const field of document.querySelectorAll("[data-panel] input,[data-panel] textarea,[data-panel] select")){field.value="";if("checked"in field)field.checked=false;field.disabled=true}
-  for(const id of ["#tList","#tMatrix","#aList","#recordsHub","#moreHub","#cList","#cPrivacy","#obList","#obEditView","#inReport","#inSection","#onShift","#peopleList","#acctMenu","#snav","#tabbar","#avatarBtn"])$(id)?.replaceChildren();
+  for(const id of ["#tlList","#tlStats","#tlKey","#tList","#tMatrix","#aList","#recordsHub","#moreHub","#cList","#cPrivacy","#obList","#obEditView","#inReport","#inSection","#onShift","#peopleList","#acctMenu","#snav","#tabbar","#avatarBtn"])$(id)?.replaceChildren();
   $("#inJump").hidden=true;
   SCStaffNavigation.clear();
   diaryLoading={ready:new Set(),failed:new Set()};diaryLoadingKey="";$("#diaryLoading")?.remove();
