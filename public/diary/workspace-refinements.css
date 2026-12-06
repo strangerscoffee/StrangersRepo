@@ -641,3 +641,8 @@
   #units .temp-amend-controls input:focus { border-color: var(--focus-ink); }
   #units .temp-amend-controls button { min-height: 44px; }
 }
+
+@media screen {
+  .record-history-paging { padding: 8px 14px 12px; }
+  .record-history-paging button { min-block-size: 44px; }
+}

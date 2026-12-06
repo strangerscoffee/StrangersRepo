@@ -229,6 +229,7 @@ dialog::backdrop { background: #0007; -webkit-backdrop-filter: blur(8px); backdr
 .no-seg .filters button { white-space: normal; overflow-wrap: anywhere; min-height: 44px; }
 .no-seg .hint { margin: 0; }
 .edit-error{margin:0;padding:10px 12px;border-radius:12px;background:var(--warn-bg);color:var(--warn);font-size:14px;font-weight:600}.edit-error[hidden]{display:none}
+.edit-conflict{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px}.edit-conflict>span{flex:1 1 15rem}
 .edit-actions{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 .location{white-space:pre-line}.location .row-meta{white-space:normal}
 #totalsDialog{--dialog-width:820px}

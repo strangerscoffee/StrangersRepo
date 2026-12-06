@@ -436,15 +436,7 @@ function validateQuantity(input) {
 
 function renderBasket() {
   const active = document.activeElement;
-  const focusId = active?.id || active?.dataset.for;
-  const focusStep = active?.dataset.step;
-  const sum = totals(basket);
-  const packText = `${sum.packs} ${sum.packs === 1 ? "pack" : "packs"}`;
-  $("#basket-count").textContent = sum.packs;
-  $("#basket-count").hidden = !sum.packs;
-  $("#order-count").textContent = `${sum.packs} ${sum.packs === 1 ? "bag" : "bags"}`;
-  $("#order-count").hidden = !sum.packs;
-  $(".basket-link").setAttribute("aria-label", `View your order, ${sum.packs} ${sum.packs === 1 ? "bag" : "bags"}`);
+  const focusedLine = active?.closest("#order-items [data-line]")?.dataset.line;
   $("#order-items").innerHTML = basket.length ? basket.map((line, index) => {
     const product = productFor(line.productId);
     return `<div class="order-item" data-line="${lineKey(line)}">
@@ -455,6 +447,23 @@ function renderBasket() {
       <button class="remove-button" type="button" data-remove aria-label="Remove ${escape(`${product.name}, ${packs[line.pack].label}, ${grindLabel(productFor(line.productId), line.grind)}`)}">Remove</button></div>
     </div>`;
   }).join("") : `<div class="empty-basket"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 3h3l3 12h11l3-9H6M9 19a1 1 0 1 0 0 .01M18 19a1 1 0 1 0 0 .01"/></svg><h3>Your order is empty</h3><p>Choose a coffee, bag size and grind, then add it to your order.</p></div>`;
+  renderBasketSummary();
+  if (focusedLine) {
+    const row = $("#order-items").querySelector(`[data-line="${CSS.escape(focusedLine)}"]`);
+    const selector = active.hasAttribute("data-remove") ? "[data-remove]" : active.dataset.step ? `[data-step="${active.dataset.step}"]` : "input";
+    const replacement = row?.querySelector(selector);
+    (replacement?.disabled ? row.querySelector("input") : replacement || $("#your-order")).focus({ preventScroll: true });
+  }
+}
+
+function renderBasketSummary() {
+  const sum = totals(basket);
+  const packText = `${sum.packs} ${sum.packs === 1 ? "pack" : "packs"}`;
+  $("#basket-count").textContent = sum.packs;
+  $("#basket-count").hidden = !sum.packs;
+  $("#order-count").textContent = `${sum.packs} ${sum.packs === 1 ? "bag" : "bags"}`;
+  $("#order-count").hidden = !sum.packs;
+  $(".basket-link").setAttribute("aria-label", `View your order, ${sum.packs} ${sum.packs === 1 ? "bag" : "bags"}`);
   $("#order-totals").hidden = !basket.length;
   $("#total-weight").textContent = weight(sum.grams);
   $("#subtotal").textContent = pricesShown() ? money(sum.pence) : "";
@@ -477,7 +486,8 @@ function renderBasket() {
   $("#minimum-note").textContent = !minimum ? "" : !basket.length ? `Minimum order ${weight(minimum)} of coffee: any mix of coffees and bag sizes.` : `Add ${weight(short)} more to reach the ${weight(minimum)} minimum order.`;
   const continuation = sitePlan();
   if (!continuation?.remaining.length || pendingAttempt) showRemainingSitesProblem();
-  $("#review-order").disabled = !pendingAttempt && !continuation?.remaining.length && (!canOrder() || !basket.length || short > 0 || basket.some((line) => (!isAvailable(productFor(line.productId)) || !lineOrderable(line))));
+  const invalidQuantity = $("#order-items input[aria-invalid='true']");
+  $("#review-order").disabled = !pendingAttempt && !continuation?.remaining.length && (!canOrder() || !basket.length || short > 0 || !!invalidQuantity || basket.some((line) => (!isAvailable(productFor(line.productId)) || !lineOrderable(line))));
   $("#leave-remaining-sites").hidden = !!pendingAttempt || !continuation?.remaining.length;
   $("#review-order").textContent = pendingAttempt ? "Check submitted order" : continuation?.remaining.length ? "Review remaining sites" : "Review order";
   lockPendingUi();
@@ -485,11 +495,6 @@ function renderBasket() {
   $("#mobile-packs").textContent = packText;
   $("#mobile-total").textContent = pricesShown() ? money(sum.pence) : weight(sum.grams);
   updateMobileBasket();
-  if (focusId?.startsWith("line-qty-")) {
-    const replacement = focusStep ? document.querySelector(`[data-for="${focusId}"][data-step="${focusStep}"]`) : document.getElementById(focusId);
-    // At a limit the step button becomes disabled; keep keyboard focus in its quantity field instead.
-    (replacement?.disabled ? document.getElementById(focusId) : replacement)?.focus({ preventScroll: true });
-  }
 }
 
 function updateMobileBasket() { $("#mobile-basket").hidden = !basket.length || orderVisible; }
@@ -547,21 +552,40 @@ $('#products').addEventListener('keydown', event => {
   if (button && event.key === 'ArrowDown') { event.preventDefault(); openCoffeeChoice(button); }
 });
 
-document.addEventListener("input", (event) => {
-  if (event.target.matches(".stepper input")) {
-    validateQuantity(event.target);
-    // Do not let the review include a different quantity from an invalid basket field on screen.
-    if (event.target.closest("#order-items")) $("#review-order").disabled = !canOrder() || !!$("#order-items input[aria-invalid='true']") || basket.some((line) => (!isAvailable(productFor(line.productId)) || !lineOrderable(line)));
+function updateBasketQuantity(input) {
+  const wasInvalid = input.getAttribute("aria-invalid") === "true";
+  if (!validateQuantity(input)) { $("#review-order").disabled = true; return; }
+  const row = input.closest("[data-line]");
+  const line = basket.find(item => lineKey(item) === row.dataset.line);
+  if (!line) return;
+  const quantity = Number(input.value);
+  if (line.quantity === quantity && !wasInvalid) return;
+  if (line.quantity !== quantity) {
+    line.quantity = quantity;
+    saveBasket();
+    const price = row.querySelector(".line-price");
+    if (price) price.textContent = money(unitPrice(productFor(line.productId), line.pack) * quantity);
   }
+  // Keep the row attached. Committing a typed number on blur can occur between pressing and releasing a button.
+  renderBasketSummary();
+}
+
+document.addEventListener("input", (event) => {
+  const input = event.target;
+  if (!input.matches(".stepper input")) return;
+  if (input.closest("#order-items")) updateBasketQuantity(input);
+  else validateQuantity(input);
 });
 
 document.addEventListener("click", (event) => {
   const button = event.target.closest("[data-step]");
   if (!button) return;
   const input = document.getElementById(button.dataset.for);
+  const wasFocused = document.activeElement === button;
   const base = validQuantity(input.value) ? Number(input.value) : 1;
   input.value = Math.min(MAX_QUANTITY, Math.max(1, base + Number(button.dataset.step)));
   input.dispatchEvent(new Event("change", { bubbles: true }));
+  if (wasFocused && button.disabled) input.focus({ preventScroll: true });
 });
 
 $("#products").addEventListener("submit", (event) => {
@@ -588,11 +612,7 @@ $("#products").addEventListener("submit", (event) => {
 });
 
 $("#order-items").addEventListener("change", (event) => {
-  const input = event.target;
-  if (input.type !== "number" || !validateQuantity(input)) return;
-  const key = input.closest("[data-line]").dataset.line;
-  basket = basket.map((line) => lineKey(line) === key ? { ...line, quantity: Number(input.value) } : line);
-  changedBasket();
+  if (event.target.type === "number") updateBasketQuantity(event.target);
 });
 
 $("#order-items").addEventListener("click", (event) => {

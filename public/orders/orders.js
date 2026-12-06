@@ -954,7 +954,7 @@
     row.customerId?el('button',{type:'button',class:'btn soft',id:'tabToggle',onclick:()=>toggleTab(row.id)},row.onTab?'Take off tab':'Put on tab'):null,
     row.customerId&&OPEN_STATUSES.includes(row.status)?el('button',{type:'button',class:'btn soft',id:'changeBags',onclick:()=>openAmend(row)},'Change bags'):null,
     row.standingEvery&&OPEN_STATUSES.includes(row.status)?el('button',{type:'button',class:'btn soft',id:'skipDelivery',onclick:()=>askSkip(row)},'Skip this delivery'):null,
-    el('button',{type:'button',class:'btn',id:'saveOrder',onclick:()=>save(row.id)},'Save')));
+    el('button',{type:'button',class:'btn',id:'saveOrder',onclick:()=>save(row)},'Save')));
  }
  // Changing the bags (until dispatched, no invoice: the server checks) and skipping a standing delivery. Bags only:
  // the server prices them. On a standing order, the change is for this delivery or every one from now on.
@@ -991,6 +991,7 @@
    el('div',{class:'edit-actions'},el('button',{type:'button',class:'btn soft',id:'cancelAmend',onclick:closeAmend},'Cancel'),
     amend.catalogue?el('button',{type:'button',class:'btn',id:'saveAmend',onclick:saveAmend},amend.busy?'Saving…':'Save bags'):null));
   $('orderEdit').replaceChildren(...parts.filter(Boolean));amendTotals();
+  if(amend.busy)for(const control of $('orderEdit').querySelectorAll('input,select,button'))control.disabled=true;
   if(active)$(active)?.focus({preventScroll:true});
  }
  function closeAmend(){const row=amend&&findOrder(amend.row.id);amend=null;editing=false;if(row){renderEdit(row);$('changeBags')?.focus();}}
@@ -999,15 +1000,17 @@
   const row=amend.row,lines=amend.lines.filter(l=>l.productId&&l.quantity>0).map(({productId,pack,grind,quantity})=>({productId,pack,grind,quantity}));
   if(!lines.length){amend.error='Keep at least one bag. To stop this delivery, skip it or cancel the order.';drawAmend();return;}
   amend.busy=true;amend.error='';drawAmend();
+  const button=$('saveAmend'),owner=orderingIdentity;
   try{
    const {order}=await staffJson('PUT','orders/'+encodeURIComponent(row.id)+'/lines',{ifVersion:row.version,lines,...(row.standingEvery?{scope:amend.scope}:{})});
+   const updated=rememberOrderResult(row,order,owner);
+   if(!updated||!currentOrderEditor(row.id,button))return;
    const once=row.standingEvery&&amend.scope==='once';
-   amend=null;editing=false;const updated={...row,...order,account:row.account};
-   const i=rows.findIndex(r=>r.id===row.id);if(i>=0)rows[i]=updated;else heldOrder=updated;draw();renderDetail(updated);
+   amend=null;editing=false;draw();renderDetail(updated);
    toast(`${order.business}: bags changed${once?' for this delivery':''}`);
   }catch(e){
-   if(e.quiet||!amend)return;amend.busy=false;
-   if(e.code==='conflict'){amend=null;editing=false;await load();const r=findOrder(row.id);if(r){renderDetail(r);const box=$('editError');if(box){box.textContent='Someone else changed this order. It has been reloaded: check it and change the bags again.';box.hidden=false;}}return;}
+   if(e.quiet||!currentOrderEditor(row.id,button))return;amend.busy=false;
+   if(e.code==='conflict'){offerOrderReload(row,button,$('orderEdit').querySelector('.edit-error'));return;}
    amend.error=e.message;drawAmend();
   }
  }
@@ -1020,9 +1023,9 @@
   $('keepDelivery').focus();
  }
  async function skipDelivery(row){
-  const button=$('confirmSkip');if(button.disabled)return;button.disabled=true;button.textContent='Skipping…';
-  try{const {order}=await staffJson('POST','orders/'+encodeURIComponent(row.id)+'/skip',{ifVersion:row.version});editing=false;$('orderDialog').close();toast(`${order.business}: delivery skipped${order.bikeCourierNotice==='withdrawn'?'. Check WhatsApp: the courier may already have been told to collect.':''}`);await load();}
-  catch(e){if(e.quiet)return;const box=$('skipError');if(box){box.textContent=e.code==='conflict'?'Someone else changed this order. Close it and open it again.':e.message;box.hidden=false;}button.disabled=false;button.textContent='Skip this delivery';}
+  const button=$('confirmSkip'),owner=orderingIdentity;if(button.disabled)return;button.disabled=$('keepDelivery').disabled=true;button.textContent='Skipping…';
+  try{const {order}=await staffJson('POST','orders/'+encodeURIComponent(row.id)+'/skip',{ifVersion:row.version});if(!rememberOrderResult(row,order,owner)||!currentOrderEditor(row.id,button))return;editing=false;$('orderDialog').close();toast(`${order.business}: delivery skipped${order.bikeCourierNotice==='withdrawn'?'. Check WhatsApp: the courier may already have been told to collect.':''}`);await load();}
+  catch(e){if(e.quiet||!currentOrderEditor(row.id,button))return;const box=$('skipError');if(box){box.textContent=e.code==='conflict'?'Someone else changed this order. Close it and open it again.':e.message;box.hidden=false;}button.disabled=$('keepDelivery').disabled=false;button.textContent='Skip this delivery';}
  }
  function showMobilePacking(){
   setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
@@ -1042,12 +1045,54 @@
   if(response.status===403){lock(true);message('You no longer have access to wholesale orders.',{denied:true});throw Object.assign(new Error('No access.'),{quiet:true});}
   if(!response.ok)throw Object.assign(new Error(data.message||'The order could not be saved. Check your connection and try again.'),{code:data.code});
   if(data.order?.id!==row.id||data.order.status!==expectedStatus||!Number.isSafeInteger(data.order.version)||data.order.version<=row.version)throw new Error('The update could not be confirmed. Refresh orders before trying again.');
-  const index=rows.findIndex(r=>r.id===row.id);if(index>=0&&rows[index].version<=data.order.version)rows[index]={...rows[index],...data.order,account:rows[index].account};
-  if(heldOrder?.id===row.id&&heldOrder.version<=data.order.version)heldOrder={...data.order,account:heldOrder.account};
+  rememberOrderResult(row,data.order,owner);
   return data.order;
  }
- async function save(id){
-  const row=findOrder(id);if(!row)return;
+ // A completed change still belongs in its own cached order when staff have moved elsewhere.
+ function rememberOrderResult(row,order,owner){
+  if(!started||orderingIdentity!==owner||document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]'))return null;
+  if(order?.id!==row.id||!Number.isSafeInteger(order.version)||order.version<row.version)throw new Error('The order update could not be verified. Reopen the order to check.');
+  const index=rows.findIndex(item=>item.id===row.id),known=findOrder(row.id);
+  const updated=known?.version>order.version?known:{...row,...order,account:known?.account??row.account};
+  if(index>=0)rows[index]=updated;
+  if(heldOrder?.id===row.id&&heldOrder.version<=updated.version)heldOrder=updated;
+  return updated;
+ }
+ // Only the editor that submitted a change may display its result. Staff can open another order while saving.
+ function currentOrderEditor(id,control){
+  return selected===id&&$('orderDialog').open&&control.isConnected&&started&&workspaceAccess&&
+   !document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]');
+ }
+ function offerOrderReload(row,submit,error){
+  const focused=document.activeElement===submit||document.activeElement===document.body;
+  const message=el('span',{},'Someone else changed this order. Your draft is still here.');
+  const retry=el('button',{type:'button',class:'btn soft sm'},'Discard draft and reload');
+  const owner=orderingIdentity;
+  retry.onclick=async()=>{
+   if(retry.getAttribute('aria-disabled')==='true')return;
+   retry.setAttribute('aria-disabled','true');retry.textContent='Reloading…';
+   try{
+    const {order}=await staffJson('GET','orders/'+encodeURIComponent(row.id));
+    if(!currentOrderEditor(row.id,retry))return;
+    if(order?.id!==row.id||!Array.isArray(order.lines))throw new Error('Could not verify the order details.');
+    const updated=rememberOrderResult(row,order,owner);
+    if(!updated||!Array.isArray(updated.lines))throw new Error('The order changed again. Try reloading.');
+    const restoreFocus=document.activeElement===retry;
+    editing=false;amend=null;draw();renderDetail(updated);
+    if(restoreFocus)$(submit.id==='saveAmend'?'changeBags':'saveOrder')?.focus({preventScroll:true});
+   }catch(e){
+    if(e.quiet||!currentOrderEditor(row.id,retry))return;
+    message.textContent=(e.message||'Could not reload the order.')+' Your draft is still here.';
+    retry.removeAttribute('aria-disabled');retry.textContent='Discard draft and reload';
+   }
+  };
+  submit.disabled=true;submit.textContent=submit.id==='saveAmend'?'Save bags':'Save';
+  error.classList.add('edit-conflict');error.replaceChildren(message,retry);error.hidden=false;
+  if(focused)retry.focus({preventScroll:true});
+ }
+ async function save(row){
+  const id=row.id,button=$('saveOrder');
+  if(!button||button.getAttribute('aria-disabled')==='true'||!currentOrderEditor(id,button))return;
   if(row.delivery===BIKE_DELIVERY&&row.status==='Preparing'&&$('editStatus').value==='Ready'){
    if(!row.lines.every((_,i)=>row.packedLines?.includes(i))){
     const error=$('editError');error.textContent='Tick each coffee in the packing list before marking this order ready.';error.hidden=false;return;
@@ -1055,16 +1100,25 @@
    reviewBikeParcel(row,{note:$('editNote').value});return;
   }
   if(row.status!=='Dispatched'&&$('editStatus').value==='Dispatched'){reviewDispatch(row,{note:$('editNote').value,trackingUrl:$('editTracking').value.trim()});return;}
-  const button=$('saveOrder'),error=$('editError');error.hidden=true;button.disabled=true;button.textContent='Saving…';
+  const error=$('editError'),controls=[...$('orderEdit').querySelectorAll('input:enabled,textarea:enabled,select:enabled,button:enabled')].filter(item=>item!==button);
+  error.hidden=true;editing=true;button.setAttribute('aria-disabled','true');button.textContent='Saving…';
+  for(const control of controls)control.disabled=true;
   try{
    const order=await patch(row,{status:$('editStatus').value,note:$('editNote').value,trackingUrl:$('editTracking').value.trim()});
+   if(!currentOrderEditor(id,button))return;
+   const restoreFocus=document.activeElement===button;
    editing=false;draw();renderDetail(findOrder(id)||order);toast(`${order.business}: ${order.status}`);
+   if(restoreFocus)$('saveOrder').focus({preventScroll:true});
   }catch(e){
-   if(e.quiet)return;
-   if(e.code==='conflict'){editing=false;await load();error.textContent='Someone else changed this order. It has been reloaded: check it and save again.';}
-   else error.textContent=e.message;
-   const box=$('editError');if(box){box.textContent=error.textContent;box.hidden=false;}
-  }finally{const b=$('saveOrder');if(b){b.disabled=false;b.textContent='Save';}}
+   if(e.quiet||!currentOrderEditor(id,button))return;
+   if(e.code==='conflict')offerOrderReload(row,button,error);
+   else{error.textContent=e.message;error.hidden=false;}
+  }finally{
+   if(currentOrderEditor(id,button)){
+    for(const control of controls)control.disabled=false;
+    button.removeAttribute('aria-disabled');button.textContent='Save';
+   }
+  }
  }
  async function quick(id){
   const row=rows.find(r=>r.id===id),next=row&&NEXT[row.status];if(!next||busy.has(id))return;
@@ -1134,13 +1188,14 @@
   return data;
  }
  async function toggleTab(id){
-  const row=findOrder(id),button=$('tabToggle');if(!row||!button)return;
+  const row=findOrder(id),button=$('tabToggle'),owner=orderingIdentity;if(!row||!button)return;
   button.disabled=true;
   try{const {order}=await tabRequest('PUT','orders/'+encodeURIComponent(id)+'/tab',{ifVersion:row.version,onTab:!row.onTab});
-   const updated={...row,...order,account:row.account};
-   const i=rows.findIndex(r=>r.id===id);if(i>=0)rows[i]=updated;else heldOrder=updated;draw();renderDetail(updated);toast(order.onTab?`${order.business}: on the tab`:`${order.business}: off the tab`);if(view==='tabs')loadTabs();}
-  catch(e){if(e.quiet)return;toast(e.code==='conflict'?'That order changed elsewhere. Reloaded: try again.':e.message);if(e.code==='conflict')await load();}
-  finally{const b=$('tabToggle');if(b)b.disabled=false;}
+   const updated=rememberOrderResult(row,order,owner);
+   if(!updated||!currentOrderEditor(id,button))return;
+   draw();renderDetail(updated);toast(order.onTab?`${order.business}: on the tab`:`${order.business}: off the tab`);if(view==='tabs')loadTabs();}
+  catch(e){if(e.quiet||!currentOrderEditor(id,button))return;toast(e.code==='conflict'?'That order changed elsewhere. Reloaded: try again.':e.message);if(e.code==='conflict')await load();}
+  finally{if(currentOrderEditor(id,button))button.disabled=false;}
  }
  // What's on a tab, itemised by coffee, bag size and grind (no prices), and a shorter version for the cards.
  const itemText=i=>`${i.size} · ${i.grind}${i.decaf?' · Decaf':''}`;

@@ -6,6 +6,7 @@
   const FORMS = ["signin", "newpw", "change", "setup", "recover"];
   const LOGOUT_KEY = "sc.logout.pending", SESSION_EVENT = "sc.session.event";
   let cookieDomain = "", finishingLogout = null, managingPasskeys = false;
+  let pending = null; // Temporary credentials for the first-password form.
   const passkeys = window.SCStaffPasskeys;
   const passkeyButton = $("#passkeySignIn");
   const passkeysPage = location.hash === "#passkeys";
@@ -129,6 +130,11 @@
     if (previous && previous.id !== id) {
       previous.querySelectorAll(".pw .show").forEach((button) => showPassword(button, false));
       previous.querySelectorAll("input[type=password]").forEach((input) => { input.value = ""; });
+      if (previous.id === "newpw") {
+        pending = null;
+        previous.elements.username.value = "";
+        $("#newpwTitle").textContent = "Choose your password";
+      }
     }
     for (const f of FORMS) $("#" + f).hidden = f !== id;
     if ($("#quick").dataset.ready) $("#quick").hidden = id !== "signin"; // quick sign-in sits above the sign-in form only
@@ -189,8 +195,8 @@
 
   document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => {
     if (b.form.getAttribute("aria-busy") === "true") return;
-    if (b.dataset.go === "change" && $("#username").value) $("#cuser").value = $("#username").value;
-    if (b.dataset.go === "recover" && $("#username").value) $("#ruser").value = $("#username").value;
+    if (b.dataset.go === "change") $("#cuser").value = $("#username").value;
+    if (b.dataset.go === "recover") $("#ruser").value = $("#username").value;
     show(b.dataset.go);
   }));
 
@@ -200,8 +206,6 @@
   }));
 
   /* ---------- sign in ---------- */
-
-  let pending = null; // {username, password} after signing in with a temporary password
 
   onSubmit("signin", async () => {
     const username = user("#username"), password = val("#password");

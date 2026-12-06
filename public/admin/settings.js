@@ -104,6 +104,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     root.dataset.detail = topic ? "open" : "closed";
     for (const anchor of index.querySelectorAll("[data-setting]")) anchor.setAttribute("aria-current", anchor.dataset.setting === topic ? "page" : "false");
     const pane = root.querySelector(".as-detail");
+    pane.setAttribute("aria-label", topics.get(known(topic) || "account")[1]);
     pane.querySelector(".as-detail-head")?.remove();
     pane.querySelector(".as-content").replaceChildren(SC.skeleton({label:"Loading settings…", rows:3}));
     pane.setAttribute("aria-busy", "true");
@@ -117,7 +118,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     badge.textContent = count ? String(count) : "";
     badge.setAttribute("aria-label", count === 1 ? "1 account locked" : count + " accounts locked");
   }
-  function mounted(focus) {
+  function mounted(focus, movedFocus) {
     const root = document.querySelector(".admin-settings");
     if (!root) return;
     updateSecurity();
@@ -159,6 +160,18 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
         if (first) { event.preventDefault(); first.focus(); }
       }
     });
+    // The directory stays interactive while a detail loads. Honour a later keyboard destination.
+    if (movedFocus?.isConnected) return;
+    if (movedFocus?.closest(".as-index")) {
+      const target = movedFocus.id === input.id ? input : movedFocus.dataset.setting
+        ? nav.querySelector(`[data-setting="${CSS.escape(movedFocus.dataset.setting)}"]`)
+        : movedFocus.hasAttribute("data-clear-settings") ? root.querySelector("[data-clear-settings]") : null;
+      if (target?.getClientRects().length) {
+        target.focus({preventScroll:true});
+        if (target === input) input.setSelectionRange(movedFocus.selectionStart, movedFocus.selectionEnd, movedFocus.selectionDirection);
+        return;
+      }
+    }
     if (focus) {
       const detail = root.dataset.detail === "open";
       const previous = !detail && compact.matches && lastTopic && root.querySelector(`[data-setting="${lastTopic}"]:not([hidden])`);

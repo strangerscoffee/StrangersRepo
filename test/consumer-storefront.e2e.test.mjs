@@ -1265,3 +1265,121 @@ test('stalled collection hours offer a retry and a successful check re-enables r
     assert.equal(await page.getByLabel('Collection date').evaluate(node => node === document.activeElement), true);
   } finally { await context.close(); }
 });
+
+for (const width of [390, 1440]) {
+  test(`returning to a product rechecks stock and keeps the selected purchase options at ${width}px`, { timeout: 45000 }, async () => {
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
+    let releaseStock;
+    const holdStock = new Promise(resolve => { releaseStock = resolve; });
+    let releaseRetry;
+    const holdRetry = new Promise(resolve => { releaseRetry = resolve; });
+    try {
+      let checks = 0;
+      const product = products.find(item => item.id === 'rocko');
+      const original = { ...product, available: true, prices: { '250g': 900, '500g': 1375 } };
+      const updated = { ...original, prices: { '250g': 950, '500g': 1500 } };
+      await ctx.route('**/api/retail/products', async route => {
+        checks++;
+        if (checks === 2) await holdStock;
+        if (checks === 3 || checks === 4) return route.fulfill({ status: 503, json: {} });
+        if (checks === 5) await holdRetry;
+        const result = checks === 1 ? original : checks === 5 ? { ...updated, prices: { '250g': 950 } } : updated;
+        return route.fulfill({ json: { products: [result] } });
+      });
+      const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+      await ctx.route('**/coffee/p/ethiopia-rocko-mountain-natural/', route => route.fulfill({ contentType: 'text/html', body: template }));
+      const page = await ctx.newPage();
+      await page.goto(server.base + '/coffee/p/ethiopia-rocko-mountain-natural/');
+      const form = page.locator('#retail-product-options'), total = form.locator('[data-product-total]');
+      const quantity = form.getByLabel('Quantity'), grind = form.getByLabel('Grind');
+      await form.locator('[name=size][value="500g"]').check();
+      await grind.selectOption('Filter / Medium');
+      await quantity.fill('3');
+      assert.equal(await total.textContent(), '£41.25');
+      const lookup = page.waitForRequest(request => request.url().endsWith('/api/retail/products'));
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await lookup;
+      await quantity.press('Enter');
+      assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '[]'), cartKey), [],
+        'a restored product must wait for current stock before accepting a purchase');
+      releaseStock();
+      await page.getByText('Checking coffee availability…').waitFor({ state: 'hidden' });
+      assert.deepEqual(await form.evaluate(node => [node.elements.size.value, node.elements.grind.value, node.elements.quantity.value]),
+        ['500g', 'Filter / Medium', '3'], 'a background stock check retains the buyer’s selection');
+      assert.equal(await total.textContent(), '£45.00', 'price uses the new catalogue and selected quantity');
+      assert.equal(await quantity.evaluate(node => node === document.activeElement), true, 'typing can continue in the same field');
+      await form.getByRole('button', { name: 'Add to cart' }).click();
+      await page.getByRole('dialog', { name: 'Your cart' }).waitFor();
+      assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), cartKey),
+        [{ id: 'rocko', size: '500g', grind: 'Filter / Medium', qty: 3 }]);
+
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      const retry = page.getByRole('button', { name: 'Try again', exact: true });
+      await retry.waitFor();
+      assert.equal(await form.count(), 0);
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true, 'failed verification moves focus from the removed form to retry');
+      const refused = page.waitForResponse(response => response.url().endsWith('/api/retail/products') && response.status() === 503);
+      await retry.press('Enter');
+      await refused;
+      await page.getByText('We couldn’t check coffee availability.').waitFor();
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true, 'a further refusal keeps the retry focused');
+      const retried = page.waitForRequest(request => request.url().endsWith('/api/retail/products'));
+      await retry.press('Enter');
+      await retried;
+      await retry.press('Enter');
+      const other = page.getByRole('button', { name: /^Cart,/ }).first();
+      if (width === 1440) await other.focus();
+      releaseRetry();
+      await form.getByRole('alert').filter({ hasText: 'Your previous option is unavailable' }).waitFor();
+      assert.deepEqual(await form.evaluate(node => [node.elements.size.value, node.elements.grind.value, node.elements.quantity.value]),
+        ['250g', 'Filter / Medium', '3'], 'a withdrawn option is identified and other choices survive the retry');
+      assert.equal(await total.textContent(), '£28.50');
+      assert.equal(checks, 5);
+      if (width === 1440) assert.equal(await other.evaluate(node => node === document.activeElement), true);
+      else assert.equal(await form.evaluate(node => node.contains(document.activeElement)), true);
+    } finally { releaseStock(); releaseRetry(); await ctx.close(); }
+  });
+}
+
+for (const example of [
+  { name: 'Finder grind', id: 'rocko', slug: 'ethiopia-rocko-mountain-natural', query: '?grind=Filter%20%2F%20Medium',
+    initial: { prices: { '250g': 900 }, grinds: ['Whole bean', 'Filter / Medium'] }, change: { grinds: ['Whole bean'] },
+    expected: { size: '250g', grind: 'Whole bean' }, label: 'Use 250 g · Beans instead' },
+  { name: 'default accessory size', id: 'strangers-coffee-tea-towel', slug: 'strangers-coffee-tea-towel', query: '',
+    initial: { prices: { Small: 900, Large: 1200 }, grinds: ['N/A'] }, change: { prices: { Large: 1200 } },
+    expected: { size: 'Large', grind: 'N/A' }, label: 'Use Large instead' },
+]) {
+  test(`a withdrawn ${example.name} needs confirmation before adding the replacement`, async () => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, reducedMotion: 'reduce' });
+    try {
+      const original = { ...products.find(item => item.id === example.id), ...example.initial, available: true };
+      let current = original;
+      await ctx.route('**/api/retail/products', route => route.fulfill({ json: { products: [current] } }));
+      const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+      await ctx.route('**/coffee/p/**', route => route.fulfill({ contentType: 'text/html', body: template }));
+      const page = await ctx.newPage();
+      await page.goto(server.base + '/coffee/p/' + example.slug + '/' + example.query);
+      const form = page.locator('#retail-product-options');
+      const add = form.getByRole('button', { name: 'Add to cart' });
+      await add.focus();
+      assert.equal(await form.getByRole('checkbox').count(), 0);
+      current = { ...original, ...example.change };
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      const confirm = form.getByRole('checkbox', { name: example.label });
+      await confirm.waitFor();
+      await page.keyboard.press('Enter');
+      const basket = () => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '[]'), cartKey);
+      assert.deepEqual(await basket(), [], 'the previously focused Add button cannot silently add a replacement');
+      await form.getByLabel('Quantity').fill('2');
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await page.waitForFunction(() => !document.querySelector('.checkout-note [role=status]'));
+      await form.getByLabel('Quantity').press('Enter');
+      assert.deepEqual(await basket(), [], 'changing quantity and loading fresh stock do not accept the replacement');
+      await confirm.check();
+      await add.click();
+      await page.getByRole('dialog', { name: 'Your cart' }).waitFor();
+      assert.deepEqual(await basket(), [{ id: example.id, ...example.expected, qty: 2 }]);
+    } finally { await ctx.close(); }
+  });
+}

@@ -390,6 +390,7 @@
     if (!owner) return false;
     const legacyTopic = formerPages.get(page);
     const nextPage = legacyTopic ? "settings" : PAGE_LABELS.has(page) ? page : "overview";
+    const startingFocus = nextPage === "settings" ? document.activeElement : null;
     const nextTool = nextPage === "consumer" && ["editor", "products"].includes(consumerSection) ? consumerSection : "";
     if (nextTool && consumerTool === nextTool && $("#consumerToolWorkspace")) return true;
     if (consumerTool && consumerTool !== nextTool) {
@@ -505,6 +506,8 @@
         return show("crm",{crm:{section:"customers",source:"consumer"},fromHistory:true,focusContent:true});
       }
       const peoplePanes = keepScroll ? peoplePaneOffsets() : options.peoplePanes;
+      const settingsFocus = startingFocus && document.activeElement !== startingFocus && document.activeElement !== document.body
+        ? document.activeElement : null;
       put(main, view);
       for (const id of openDetails) {
         const details = main.querySelector(`details[data-preserve-open="${CSS.escape(id)}"]`);
@@ -545,7 +548,7 @@
         });
       }
       if (nextPage === "settings") {
-        settingsUI.mounted(focusContent);
+        settingsUI.mounted(focusContent, settingsFocus);
         if (settingsTopic === "carrier-checks") wholesale?.mountSettingsChecks();
       }
       if (nextTool && consumer) {
@@ -1308,7 +1311,7 @@
       if (await show("people", {focusContent:true}) && S.page === "people" && S.open === id && person(id)) editPerson(person(id));
       return;
     }
-    if (name === "settings-retry") { await reload(); return; }
+    if (name === "settings-retry") { await goSettings(settingsTopic); return; }
     if (name.startsWith("sick-")) { await sickness?.act(name, id); return; }
     if (name === "consumer-tab" && id === "collection") { await goSettings("collection"); return; }
     if (name === "wh-tab" && id === "bike-courier") { await goSettings("bike-courier"); return; }

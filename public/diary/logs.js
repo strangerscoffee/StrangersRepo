@@ -12,11 +12,22 @@ function fillProve(){
   selectDiaryRadio(box,button=>button.dataset.method===sel.value,focused);
   sel.dispatchEvent(new Event("change"));
 }
+function proveReadingError(rule,value){
+  if(value==null)return rule.manual?"":"Enter the reading.";
+  if(!Number.isFinite(value))return "Enter a number for the reading.";
+  if(rule.unit==="min"&&value<0)return "Enter a cooling time of zero minutes or more.";
+  return "";
+}
 // The pass/fail result, worked out as the reading is typed.
 function proveLive(){
   const m=$("#pMethod").value,r=PROVE[m],box=$("#pResult");if(!r)return;
-  const raw=$("#pReading").value.trim(),v=raw===""?null:Number(raw);
-  const pass=proveResult(m,v,$("#pManual").value);
+  const reading=$("#pReading"),raw=reading.value.trim(),v=raw===""?null:Number(raw);
+  const error=proveReadingError(r,v);
+  if(reading.hasAttribute("aria-invalid")){
+    $("#pMsg").textContent=error;
+    if(!error){reading.removeAttribute("aria-invalid");reading.removeAttribute("aria-describedby")}
+  }
+  const pass=error?null:proveResult(m,v,$("#pManual").value);
   box.hidden=pass==null||(r.manual&&raw===""&&!$("#pAction").value);
   if(box.hidden)return;
   box.className="result "+(pass?"ok":"bad");
@@ -25,6 +36,7 @@ function proveLive(){
 }
 function proveForm(){
   const sel=$("#pMethod"),button=$("#pSave"),msg=$("#pMsg");
+  msg.setAttribute("role","status");
   const fields=["#pFood","#pReading","#pAction"];
   let saving=false,edited=0,lastMethod=sel.value;
   for(const field of [...fields,"#pDate","#pManual"])$(field).addEventListener("input",()=>{edited++});
@@ -37,8 +49,13 @@ function proveForm(){
     if(saving||ro())return;
     const m=sel.value,raw=$("#pReading").value.trim(),v=raw===""?null:Number(raw);
     const food=$("#pFood").value.trim();
-    if(!food){msg.textContent="Say what food or equipment you checked.";return}
-    if(!PROVE[m].manual&&(v==null||!isFinite(v))){msg.textContent="Enter the reading.";return}
+    if(!food){msg.textContent="Say what food or equipment you checked.";$("#pFood").focus();return}
+    const error=proveReadingError(PROVE[m],v);
+    if(error){
+      const reading=$("#pReading");msg.textContent=error;
+      reading.setAttribute("aria-invalid","true");reading.setAttribute("aria-describedby",msg.id);
+      reading.focus();return;
+    }
     const pass=proveResult(m,v,$("#pManual").value);
     if(pass===false&&!$("#pAction").value.trim()){msg.textContent="It failed: write what you did about it before saving.";$("#pAction").focus();return}
     const rec={date:$("#pDate").value||today(),method:m,food,reading:v,unit:PROVE[m].unit||"°C",pass,action:$("#pAction").value.trim(),by:S.me,at:Date.now()};
@@ -60,25 +77,82 @@ function proveForm(){
     finally{saving=false;if(!diarySessionEnded){button.disabled=false;button.textContent=label}}
   });
 }
+function resetProve(){
+  for(const field of ["#pFood","#pReading","#pAction"])$(field).value="";
+  $("#pMsg").textContent="";
+  const reading=$("#pReading");reading.removeAttribute("aria-invalid");reading.removeAttribute("aria-describedby");
+  $("#pDate").value=today();$("#pManual").value="pass";$("#pMethod").selectedIndex=-1;
+  fillProve();
+}
 // A record as loaded (with its id) back into the shape that's saved, for Undo after a delete.
 const storableRec=r=>{const o={...r};delete o.id;return o};
+// Keep long logs quick to open, and let staff reach every record returned for this site.
+function renderRecordHistory(box,records,moreLabel,empty,appendRecord){
+  const batch=50,visit=String(diaryRouteGeneration);
+  const limit=box.dataset.visit===visit?Number(box.dataset.limit):batch;
+  const focused=box.contains(document.activeElement)?document.activeElement:null;
+  const focusId=focused?.closest("[data-record-id]")?.dataset.recordId;
+  const focusIndex=focusId?records.findIndex(record=>record.id===focusId):-1;
+  const focusedMore=focused?.hasAttribute("data-earlier-records");
+  box.dataset.visit=visit;box.replaceChildren();
+  if(!records.length){box.dataset.limit=batch;box.append(empty);return}
+  let shown=0;
+  const more=el("button",{type:"button",class:"btn ghost","data-earlier-records":"",onclick:()=>{
+    if(!more.isConnected||diarySessionEnded||visit!==String(diaryRouteGeneration))return;
+    appendUntil(shown+batch)?.querySelector(".xmain").focus({preventScroll:true});
+  }},moreLabel);
+  const count=el("span",{class:"by"});
+  const footer=el("div",{class:"row spread record-history-paging"},count,more);
+  function appendUntil(limit){
+    box.dataset.limit=limit;
+    footer.remove();
+    let first=null;
+    const ids=[];
+    for(const end=Math.min(limit,records.length);shown<end;shown++){
+      const record=records[shown],row=appendRecord(record);
+      row.dataset.recordId=record.id;
+      first??=row;
+      ids.push(record.by);
+    }
+    if(shown<records.length){
+      count.textContent=`Showing ${shown} of ${records.length}`;
+      box.append(footer);
+    }
+    resolveNames(ids);
+    return first;
+  }
+  appendUntil(Math.max(limit,focusIndex+1));
+  // Live updates rebuild summaries. Keep keyboard users on the same record or paging control.
+  if(focusId){
+    const row=box.querySelector(`[data-record-id="${CSS.escape(focusId)}"]`);
+    const action=focused.matches(".danger")&&row?.querySelector(".danger");
+    (action||row?.querySelector(".xmain"))?.focus({preventScroll:true});
+  }else if(focusedMore){
+    const last=box.querySelectorAll(".xmain");
+    (more.isConnected?more:last[last.length-1])?.focus({preventScroll:true});
+  }
+}
+
 function renderProve(){
-  const box=$("#pList");box.replaceChildren();const ids=[];
+  const box=$("#pList");
   const recs=[...S.prove].sort((a,b)=>(b.date||"").localeCompare(a.date||"")||(b.at||0)-(a.at||0));
   const fails=recs.filter(r=>r.pass===false).length;
   const p=$("#pPill");p.textContent=`${recs.length} record${recs.length===1?"":"s"}${fails?` · ${fails} failed`:""}`;p.className="pill "+(fails?"warn":recs.length?"ok":"");
-  if(!recs.length)box.append(el("div",{class:"empty",text:"No records yet. Start with a probe thermometer check and the core temperature of something you cook or reheat."}));
-  for(const r of recs.slice(0,200)){
-    ids.push(r.by);
+  renderRecordHistory(box,recs,"Show earlier checks",el("div",{class:"empty",text:"No records yet. Start with a probe thermometer check and the core temperature of something you cook or reheat."}),r=>{
     const rule=PROVE[r.method]||{label:r.method};
-    let del=null;if(!ro()){del=el("button",{class:"btn ghost sm danger",type:"button"},"Delete this record");armDelete(del,"Delete this record",async()=>{if(await save(()=>D("proveit",r.id).delete()))toast(`Deleted: ${r.food}, ${short(r.date)}`,["Undo",()=>save(()=>D("proveit",r.id).set(storableRec(r)))])})}
-    box.append(xrow("p"+r.id,{
+    const row=xrow("p"+r.id,{
       title:r.food,sub:`${rule.label} · ${short(r.date)}`,
       right:[el("span",{class:"res",text:r.reading==null?"":`${r.reading}${r.unit==="min"?" min":"°"}`}),el("span",{class:"pill "+(r.pass?"ok":"bad"),text:r.pass?"Pass":"Fail"})],
-      details:[xfacts([["Action",r.action],["Recorded by",nameOf(r.by)+(r.at?", "+when(r.at):"")],["Rule",rule.hint]]),del?el("div",{class:"row"},del):null]}));
-  }
+      details:()=>{
+        const facts=xfacts([["Action",r.action],["Recorded by",nameOf(r.by)+(r.at?", "+when(r.at):"")],["Rule",rule.hint]]);
+        if(ro())return [facts];
+        const del=el("button",{class:"btn ghost sm danger",type:"button"},"Delete this record");
+        armDelete(del,"Delete this record",async()=>{if(await save(()=>D("proveit",r.id).delete()))toast(`Deleted: ${r.food}, ${short(r.date)}`,["Undo",()=>save(()=>D("proveit",r.id).set(storableRec(r)))])});
+        return [facts,el("div",{class:"row"},del)];
+      }});
+    box.append(row);return row;
+  });
   $("#pFormPanel").hidden=ro();
-  resolveNames(ids);
 }
 
 /* ---------- fire safety records (admins) ----------
@@ -232,29 +306,32 @@ async function saveDelivery(outcome){
   }
 }
 function renderDeliveries(){
-  const box=$("#dvList");if(!box)return;box.replaceChildren();const ids=[];
+  const box=$("#dvList");if(!box)return;
   renderDvSuppliers();
   const recs=[...S.deliveries].sort((a,b)=>(b.date||"").localeCompare(a.date||"")||(b.at||0)-(a.at||0));
   const rj=recs.filter(r=>r.outcome==="rejected").length;
   const p=$("#dvPill");p.textContent=`${recs.length} recorded${rj?` · ${rj} rejected`:""}`;p.className="pill "+(rj?"warn":recs.length?"ok":"");
-  if(!recs.length)box.append(el("div",{class:"empty glass",text:"No deliveries recorded yet. Check each one as it arrives, then Accept or Reject it above."}));
   let cur=null,grp=null;
-  for(const r of recs.slice(0,200)){
+  renderRecordHistory(box,recs,"Show earlier deliveries",el("div",{class:"empty glass",text:"No deliveries recorded yet. Check each one as it arrives, then Accept or Reject it above."}),r=>{
     if(r.date!==cur){cur=r.date;grp=el("div",{class:"list glass"});box.append(el("div",{class:"label",text:r.date===today()?"Today":longDate(r.date)}),grp)}
-    ids.push(r.by);
     const temps=[r.chilled!=null?`chilled ${r.chilled}°C`:"",r.frozen!=null?`frozen ${r.frozen}°C`:"",r.noTemp?"no chilled or frozen":""].filter(Boolean).join(", ");
-    let del=null;if(!ro()){del=el("button",{class:"btn ghost sm danger",type:"button"},"Remove record");armDelete(del,"Remove record",()=>save(()=>D("deliveries",r.id).delete()))}
-    grp.append(xrow("d"+r.id,{
+    const row=xrow("d"+r.id,{
       title:r.supplier,sub:[r.at?time(r.at):"",r.items,temps].filter(Boolean).join(" · "),
       right:[el("span",{class:"pill "+(r.outcome==="rejected"?"bad":"ok"),text:r.outcome==="rejected"?"Rejected":"Accepted"})],
-      details:[xfacts([["Delivered",r.items],["Chilled",r.chilled!=null?dlvTempState("chilled",r.chilled).text:""],["Frozen",r.frozen!=null?dlvTempState("frozen",r.frozen).text:""],
+      details:()=>{
+        const facts=xfacts([["Delivered",r.items],["Chilled",r.chilled!=null?dlvTempState("chilled",r.chilled).text:""],["Frozen",r.frozen!=null?dlvTempState("frozen",r.frozen).text:""],
         ["Temperatures",r.noTemp?"No chilled or frozen food":""],["Packaging",r.packaging==="ok"?"Not damaged":"Damaged"],["Order",r.order==="ok"?"What we ordered":"Not what we ordered"],
-        [r.outcome==="rejected"?"Why rejected":"Note",r.note],["Checked by",nameOf(r.by)+(r.at?", "+when(r.at):"")]]),del?el("div",{class:"row"},del):null]}));
-  }
+        [r.outcome==="rejected"?"Why rejected":"Note",r.note],["Checked by",nameOf(r.by)+(r.at?", "+when(r.at):"")]]);
+        if(ro())return [facts];
+        const del=el("button",{class:"btn ghost sm danger",type:"button"},"Remove record");
+        armDelete(del,"Remove record",()=>save(()=>D("deliveries",r.id).delete()));
+        return [facts,el("div",{class:"row"},del)];
+      }});
+    grp.append(row);return row;
+  });
   $("#dvFormPanel").hidden=ro();
-  resolveNames(ids);
 }
 
-export const prove={init:()=>{minusIn("#pReading");proveForm();fillProve()},render:renderProve,refreshFields:fillProve};
+export const prove={init:()=>{minusIn("#pReading");proveForm();fillProve()},render:renderProve,refreshFields:fillProve,clear:resetProve};
 export const deliveries={init:()=>{minusIn("#dv_chilled");minusIn("#dv_frozen");delivForm()},render:renderDeliveries,clear:resetDelivery};
 export const firelog={init:fireLogForm,render:renderFireLog};

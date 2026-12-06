@@ -63,6 +63,7 @@ test("staff journey on the real page", async t => {
   assert.equal(await page.locator("#spw2").getAttribute("aria-invalid"), null);
   await page.fill("#spw", "admin-pass-1");
   await page.fill("#spw2", "admin-pass-1");
+  assert.equal(await page.locator("#scode").getAttribute("type"), "password");
   await page.fill("#scode", "wrong code");
   await page.click("#setup button[type=submit]");
   await page.locator("#serr", { hasText: "setup code isn't right" }).waitFor();
@@ -549,6 +550,19 @@ test("staff journey on the real page", async t => {
   // Sign out, then sign in as the new member of staff: username + temporary password, then their own.
   await accountMenu(page, "Sign out");
   await page.waitForURL(/\/signin(?:\?[^#]*)?$/);
+  await page.fill("#username", "sam.patel");
+  await page.click("[data-go=recover]");
+  assert.equal(await page.inputValue("#ruser"), "sam.patel");
+  await page.fill("#rcode", "sample-recovery-code");
+  await page.locator('[aria-controls="rcode"]').click();
+  assert.equal(await page.locator("#rcode").getAttribute("type"), "text");
+  await page.click("#recover [data-go=signin]");
+  await page.fill("#username", "");
+  await page.click("[data-go=recover]");
+  assert.equal(await page.inputValue("#rcode"), "");
+  assert.equal(await page.locator("#rcode").getAttribute("type"), "password");
+  assert.equal(await page.inputValue("#ruser"), "");
+  await page.click("#recover [data-go=signin]");
   await page.fill("#username", "alex.brown");
   await page.fill("#password", "wrong-password");
   await page.click("#signin button[type=submit]");
@@ -556,6 +570,12 @@ test("staff journey on the real page", async t => {
   await page.fill("#password", alexTemp);
   await page.click("#signin button[type=submit]");
   await page.locator("#newpw", { hasText: "Hi Alex Brown" }).waitFor();
+  await page.fill("#np1", "unfinished-password");
+  await page.click("#newpw [data-go=signin]");
+  await page.fill("#password", alexTemp);
+  await page.click("#signin button[type=submit]");
+  await page.locator("#newpw", { hasText: "Hi Alex Brown" }).waitFor();
+  assert.equal(await page.inputValue("#np1"), "");
   await page.fill("#np1", "alex-own-pass");
   await page.fill("#np2", "alex-own-pass");
   await page.click("#newpw button[type=submit]");

@@ -135,3 +135,55 @@ test("a refused Prove it write keeps its draft and can be retried",{timeout:6000
   await page.locator("#pList .xrow",{hasText:"Fixture retry reading"}).waitFor();
   assert.equal(attempts,2);
 });
+
+for(const [method,invalid,corrected] of [["Other check","unreadable",""],["Cooling – minutes to below 8°C","-5","22"]]){
+  test(`Prove it keeps an invalid ${method} reading out of the log`,{timeout:30000},async t=>{
+    const context=await browser.newContext({viewport:{width:390,height:844}});
+    t.after(()=>context.close());
+    await context.addCookies([{name:"sfbb_session",value:cookie.slice("sfbb_session=".length),url:server.base}]);
+    const page=await context.newPage(),writes=[];
+    page.on('request',request=>{if(request.url().endsWith('/api/db/set')&&request.postDataJSON()?.path.startsWith('proveit/'))writes.push(request.postDataJSON().data)});
+    await page.goto(server.base+'/#prove');
+    await page.getByRole('radio',{name:method,exact:true}).click();
+    const name=method+' input check';
+    const reading=page.locator('#pReading');
+    await page.locator('#pFood').fill(name);
+    await reading.fill(invalid);
+    assert.equal(await page.locator('#pResult').isVisible(),false,'an invalid reading must not earn a pass');
+    await page.locator('#pSave').click();
+    assert.equal(await reading.evaluate(node=>node===document.activeElement),true);
+    assert.ok(await page.locator('#pMsg').innerText());
+    assert.equal(await reading.inputValue(),invalid);
+    assert.equal(writes.length,0);
+    await reading.fill(corrected);
+    await page.locator('#pSave').click();
+    await page.locator('#pList .xrow',{hasText:name}).waitFor();
+    assert.equal(writes.length,1);
+    assert.equal(writes[0].reading,corrected===''?null:Number(corrected));
+    assert.equal(writes[0].pass,true);
+  });
+}
+
+test('a Prove it draft belongs to the site where it was entered',{timeout:30000},async t=>{
+  const context=await browser.newContext({viewport:{width:390,height:844}});
+  t.after(()=>context.close());
+  await context.addCookies([{name:'sfbb_session',value:cookie.slice('sfbb_session='.length),url:server.base}]);
+  const page=await context.newPage();
+  await page.goto(server.base+'/?site=roastery#prove');
+  await page.getByRole('radio',{name:'Other check'}).click();
+  const defaultDate=await page.locator('#pDate').inputValue();
+  await page.locator('#pFood').fill('Roastery equipment only');
+  await page.locator('#pReading').fill('49');
+  await page.locator('#pManual').selectOption('fail');
+  await page.locator('#pAction').fill('Roastery follow-up');
+  await page.locator('#pDate').fill('2025-06-01');
+  await page.locator('[data-sitebtn]:visible').click();
+  await page.locator('#siteList [data-site="cafe"]').click();
+  await page.locator('[data-panel="prove"][aria-busy="false"]').waitFor();
+  for(const id of ['#pFood','#pReading','#pAction']) assert.equal(await page.locator(id).inputValue(),'');
+  assert.equal(await page.locator('#pManual').inputValue(),'pass');
+  assert.equal(await page.locator('#pDate').inputValue(),defaultDate);
+  assert.equal(await page.locator('#pResult').isVisible(),false);
+  await page.locator('#pSave').click();
+  assert.equal((await(await post('/api/db/query',{path:'sites/cafe/proveit'})).json()).docs.length,0);
+});

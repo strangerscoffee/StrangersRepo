@@ -238,6 +238,7 @@ function checkDrawerStock(opener, onSuccess) {
 }
 
 function refreshStockView() {
+  const resumeFromRetry = stockNotice?.contains(document.activeElement);
   stockNotice?.remove();
   store.refresh(true);
   if (shelf) {
@@ -251,6 +252,12 @@ function refreshStockView() {
   if (home) void import('./home.js').then(({ showHighlights }) => showHighlights(products));
   renderProductPage?.();
   syncCart();
+  if (resumeFromRetry && document.activeElement === document.body) {
+    const target = productPage?.querySelector('#retail-product-options input:checked, #retail-product-quantity, .retail-product-config a, a[href="/coffee/"]')
+      ?? search ?? retailCheckout?.querySelector('[data-checkout-focus], h2[tabindex], a')
+      ?? home?.querySelector('#coffee .home-section-head a');
+    target?.focus();
+  }
 }
 
 function showFinder(opener) {
@@ -452,9 +459,9 @@ bagCount();
 const productPage = document.querySelector('[data-retail-product]');
 if (productPage) {
   void import('./product-page.js').then(({ setupProductPage }) => {
+    const purchaseDraft = {};
     renderProductPage = () => setupProductPage(productPage, {
-      store,
-      stockKnown: availability.known,
+      store, availability, purchaseDraft,
       onAdd(product, opener) {
         bagCount();
         showBag(opener, `${product.name} added to your cart.`);
@@ -465,30 +472,46 @@ if (productPage) {
 }
 const stockSurface = shelf || productPage || retailCheckout || home && document.querySelector('#home-roasting-grid');
 async function checkStock(force = false) {
-  if (stockSurface) {
-    stockNotice?.remove();
+  const addButton = productPage?.querySelector('#retail-product-options [type=submit]');
+  if (addButton) {
+    addButton.setAttribute('aria-disabled', 'true');
+    addButton.textContent = 'Checking stock…';
+  }
+  if (stockSurface && !stockNotice?.isConnected) {
     stockNotice = document.createElement('p');
     stockNotice.className = 'container checkout-note';
-    stockNotice.setAttribute('role', 'status');
+    const status = document.createElement('span');
+    status.setAttribute('role', 'status');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'text-button';
+    retry.textContent = 'Try again';
+    retry.hidden = true;
+    retry.addEventListener('click', () => {
+      if (retry.getAttribute('aria-disabled') !== 'true') void checkStock();
+    });
+    stockNotice.append(status, ' ', retry);
     stockSurface.before(stockNotice);
-    stockNotice.replaceChildren('Checking coffee availability…');
   }
+  const status = stockNotice?.querySelector('[role=status]');
+  const retry = stockNotice?.querySelector('button');
+  if (status) status.textContent = 'Checking coffee availability…';
+  retry?.setAttribute('aria-disabled', 'true');
   if (await availability.refresh(force)) {
     refreshStockView();
     return true;
   } else {
+    const focused = document.activeElement;
     renderProductPage?.();
     shelf?.replaceChildren();
     document.querySelectorAll('[data-catalogue-gifts] [data-catalogue-id]').forEach(card => card.remove());
     if (home) document.querySelector('#home-roasting-grid')?.replaceChildren();
     refreshCheckoutCart?.();
-    if (stockNotice) {
-      const retry = document.createElement('button');
-      retry.type = 'button';
-      retry.className = 'text-button';
-      retry.textContent = 'Try again';
-      retry.addEventListener('click', () => void checkStock());
-      stockNotice.replaceChildren('We couldn’t check coffee availability. ', retry);
+    if (status && retry) {
+      status.textContent = 'We couldn’t check coffee availability.';
+      retry.hidden = false;
+      retry.removeAttribute('aria-disabled');
+      if (focused && !focused.isConnected && document.activeElement === document.body) retry.focus();
     }
   }
   return false;

@@ -540,3 +540,108 @@ test('keyboard focus survives a refresh of customer tabs and returns to the deta
   await page.waitForFunction(()=>document.activeElement?.dataset.tab==='coffee-fixture');
  }finally{await context.close();}
 });
+
+for(const [action,method,suffix,width,outcome] of [
+ ['save','PATCH','',390,'success'],['save','PATCH','',1440,'failure'],
+ ['tab','PUT','/tab',390,'success'],['bags','PUT','/lines',1440,'success'],
+]){
+ test(`staff order ${action} ${outcome} stays with the original drawer at ${width}px`,{timeout:60000},async()=>{
+  await setAccess(true);
+  const context=await contextFor(STAFF,{width,height:850},'light'),page=await context.newPage();
+  const first=addFirstQueueOrder(),received=Promise.withResolvers(),release=Promise.withResolvers();
+  async function open(id){
+   await page.locator(`[data-order-id="${id}"]`).click();
+   if(width>=1280)await page.locator('#packingDesk').getByRole('button',{name:'Open order'}).click();
+   await page.locator('#orderDialog[open] .detail-id').filter({hasText:id}).waitFor();
+  }
+  try{
+   await page.goto(srv.base+'/orders');
+   await open(first.id);
+   const path='/api/staff-orders/orders/'+first.id+suffix;
+   await page.route('**'+path,async route=>{
+    if(route.request().method()!==method)return route.continue();
+    const response=outcome==='success'?await route.fetch():null;
+    if(response)assert.ok(response.ok(),await response.text());
+    received.resolve();await release.promise;
+    if(response)await route.fulfill({response});
+    else await route.fulfill({status:503,json:{message:'The previous order could not be saved.'}});
+   });
+   if(action==='save'){
+    await page.locator('#editNote').fill('Note for the first order');
+    await page.getByRole('button',{name:'Save',exact:true}).press('Enter');
+   }else if(action==='tab')await page.locator('#tabToggle').press('Enter');
+   else{
+    await page.locator('#changeBags').click();
+    await page.locator('#orderEdit .no-line input[type="number"]').first().fill('3');
+    await page.locator('#saveAmend').press('Enter');
+   }
+   await received.promise;
+   await page.locator('#doneOrder').click();await open(sourceOrder.id);
+   await page.locator('#editNote').fill('Independent second order draft');
+   const finished=page.waitForEvent('requestfinished',request=>request.method()===method&&new URL(request.url()).pathname===path);
+   release.resolve();await finished;
+   await page.evaluate(()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve))));
+   assert.equal(await page.locator('#orderDialog .detail-id').textContent(),sourceOrder.id);
+   assert.equal(await page.locator('#editNote').inputValue(),'Independent second order draft');
+   assert.equal(await page.locator('#editError').isVisible(),false);
+   assert.equal(await page.locator('#editNote').evaluate(input=>input===document.activeElement),true);
+   if(outcome==='success'){
+    await page.locator('#doneOrder').click();await open(first.id);
+    if(action==='tab')assert.equal(await page.locator('#tabToggle').innerText(),'Take off tab');
+    else if(action==='bags')assert.equal(await page.locator('#orderDetail .w-pack-quantity b').first().innerText(),'3');
+    else assert.equal(await page.locator('#editNote').inputValue(),'Note for the first order');
+   }
+  }finally{release.resolve();await context.close();first.remove();}
+ });
+}
+
+test('a refused order save keeps its draft and keyboard retry in the current drawer',{timeout:60000},async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:390,height:844},'light'),page=await context.newPage(),first=addFirstQueueOrder();
+ const received=Promise.withResolvers(),release=Promise.withResolvers();let writes=0;
+ try{
+  await page.route('**/api/staff-orders/orders/'+first.id,async route=>{
+   if(route.request().method()!=='PATCH')return route.continue();
+   if(++writes>1)return route.continue();
+   received.resolve();await release.promise;
+   await route.fulfill({status:503,json:{message:'Try saving the order again.'}});
+  });
+  await page.goto(srv.base+'/orders#'+first.id);
+  const save=page.locator('#saveOrder'),note=page.locator('#editNote');
+  await note.fill('Note retained for retry');await save.press('Enter');await received.promise;
+  assert.ok(await note.isDisabled());
+  await page.keyboard.press('Enter');assert.equal(writes,1);
+  release.resolve();await page.locator('#editError').filter({hasText:'Try saving the order again.'}).waitFor();
+  assert.equal(await note.inputValue(),'Note retained for retry');
+  assert.ok(await note.isEnabled());assert.ok(await save.evaluate(button=>button===document.activeElement));
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(()=>document.querySelector('#toast')?.textContent.includes('First order'));
+  assert.equal(writes,2);
+  assert.equal((await call('GET','/api/staff-orders/orders/'+first.id,undefined,STAFF)).data.order.note,'Note retained for retry');
+ }finally{release.resolve();await context.close();first.remove();}
+});
+
+test('a conflicting order edit retains the draft through reload failure and opens the newer record on request',{timeout:60000},async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:390,height:844},'light'),page=await context.newPage(),first=addFirstQueueOrder();
+ const path='/api/staff-orders/orders/'+first.id;
+ try{
+  await page.goto(srv.base+'/orders#'+first.id);
+  const note=page.locator('#editNote'),save=page.locator('#saveOrder'),error=page.locator('#editError');
+  await note.fill('My unsaved note');
+  const {order}=(await call('GET',path,undefined,STAFF)).data;
+  await call('PATCH',path,{ifVersion:order.version,status:order.status,note:'New note from another staff member'},STAFF);
+  await save.press('Enter');await error.waitFor();
+  assert.equal(await note.inputValue(),'My unsaved note','a conflict preserves my note');
+  const reload=page.getByRole('button',{name:'Discard draft and reload'});
+  assert.ok(await save.isDisabled());
+  await page.route('**'+path,route=>route.fulfill({status:503,json:{message:'Could not read the order.'}}),{times:1});
+  await reload.press('Enter');await error.filter({hasText:'Could not read the order.'}).waitFor();
+  assert.equal(await note.inputValue(),'My unsaved note');
+  assert.ok(await reload.evaluate(button=>button===document.activeElement));
+  await reload.press('Enter');
+  await page.waitForFunction(()=>document.querySelector('#editNote')?.value==='New note from another staff member');
+  assert.equal(await save.isEnabled(),true);
+  assert.ok(await save.evaluate(button=>button===document.activeElement));
+ }finally{await context.close();first.remove();}
+});

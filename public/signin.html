@@ -185,6 +185,7 @@
       </div>
       <p class="err" id="nperr" role="alert"></p>
       <button class="btn" type="submit">Save and sign in</button>
+      <button type="button" class="linkbtn" data-go="signin">Back to sign in</button>
     </form>
 
     <!-- Change password -->
@@ -237,7 +238,8 @@
       </div>
       <div class="field">
         <label for="scode">Setup code</label>
-        <input type="text" id="scode" aria-describedby="scode-hint" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        <div class="pw"><input type="password" id="scode" aria-describedby="scode-hint" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          <button type="button" class="show" aria-label="Show setup code" aria-controls="scode" aria-pressed="false">Show</button></div>
         <p class="note" id="scode-hint">The SETUP_CODE secret saved in Cloudflare (the Worker → Settings → Variables and Secrets).</p>
       </div>
       <p class="err" id="serr" role="alert"></p>
@@ -263,7 +265,8 @@
       </div>
       <div class="field">
         <label for="rcode">Setup code</label>
-        <input type="text" id="rcode" aria-describedby="rcode-hint" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+        <div class="pw"><input type="password" id="rcode" aria-describedby="rcode-hint" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          <button type="button" class="show" aria-label="Show setup code" aria-controls="rcode" aria-pressed="false">Show</button></div>
         <p class="note" id="rcode-hint">The SETUP_CODE secret saved in Cloudflare (the Worker → Settings → Variables and Secrets).</p>
       </div>
       <p class="err" id="rerr" role="alert"></p>

@@ -3,7 +3,7 @@ import { productFromPath, productPath } from './product-paths.js';
 import { brewGuidance, productContent, productDescription } from './product-content.js';
 import { escapeHtml as html } from './html.js';
 import { money } from './store.js';
-import { grindLabel, sizeNames } from './checkout.js';
+import { grindLabel, lineOptions, sizeNames } from './checkout.js';
 import { coffeeFilterParams, readCoffeeFilters } from './coffee-filters.js';
 
 const assets = '/consumer-preview/assets/';
@@ -76,6 +76,7 @@ function productOptions(product, initialGrind) {
         <input type="number" inputmode="numeric" min="1" max="99" step="1" required name="quantity" id="retail-product-quantity" value="1">
       </div>
     </div>
+    <label class="retail-product-replacement" hidden><input type="checkbox" name="replacement" disabled required><span></span></label>
     <div class="retail-product-purchase">
       <div class="retail-product-price">
         <output aria-live="polite" for="retail-product-quantity" data-product-total>${money(product.prices[firstSize])}</output>
@@ -189,7 +190,9 @@ export function productPageView(id, suggestedGrind, stockKnown, catalogue = prod
   return { markup, description: intro, photos, product, purchasable: stockKnown && product.available !== false };
 }
 
-export function setupProductPage(page, { store, onAdd, stockKnown }) {
+export function setupProductPage(page, { store, onAdd, availability, purchaseDraft }) {
+  const stockKnown = availability.known;
+  const focused = page.querySelector('#retail-product-options :focus');
   const baseline = productFromPath(location.pathname);
   const route = baseline && Object.hasOwn(voucherPages, baseline.id)
     ? baseline : productFromPath(location.pathname, products);
@@ -200,6 +203,7 @@ export function setupProductPage(page, { store, onAdd, stockKnown }) {
   if (!view) {
     document.body.classList.remove('has-retail-purchase');
     page.innerHTML = '<h1>Coffee not found</h1><p>This coffee may have rotated out of the range.</p><a href="/coffee/">Shop our current coffees</a>';
+    if (focused) page.querySelector('a').focus({ preventScroll: true });
     return;
   }
   // The branded Worker renders both search and sharing metadata before hydration.
@@ -226,21 +230,60 @@ export function setupProductPage(page, { store, onAdd, stockKnown }) {
   }));
 
   const form = page.querySelector('#retail-product-options');
-  if (!form) return;
+  if (!form) {
+    if (focused) page.querySelector('.retail-product-config a')?.focus({ preventScroll: true });
+    return;
+  }
   const error = form.querySelector('.retail-product-error');
   const selection = form.querySelector('[data-product-selection]');
-  form.addEventListener('input', () => {
-    const qty = Number(form.elements.quantity.value);
-    const size = form.elements.size.value;
-    if (Number.isInteger(qty) && qty >= 1 && qty <= 99) {
-      form.querySelector('[data-product-total]').value = money(product.prices[size] * qty);
+  const { size, grind, quantity, replacement } = form.elements;
+  function updateTotal() {
+    const qty = quantity.valueAsNumber;
+    form.querySelector('[data-product-total]').value = Number.isInteger(qty) && qty >= 1 && qty <= 99
+      ? money(product.prices[size.value] * qty) : '—';
+    if (selection) selection.textContent = `${sizeLabel(size.value)} · ${grind.value}`;
+    if (!replacement.disabled) {
+      replacement.nextElementSibling.textContent = `Use ${lineOptions({ size: size.value, grind: grind.value })} instead`;
     }
-    if (selection) selection.textContent = `${sizeLabel(size)} · ${form.elements.grind.value}`;
-    error.hidden = true;
+  }
+  let needsReview = false;
+  if (purchaseDraft.id === product.id) {
+    const sizeAvailable = Object.hasOwn(product.prices, purchaseDraft.size);
+    const grindAvailable = product.grinds.includes(purchaseDraft.grind);
+    if (sizeAvailable) size.value = purchaseDraft.size;
+    if (grindAvailable) grind.value = purchaseDraft.grind;
+    quantity.value = purchaseDraft.quantity;
+    needsReview = purchaseDraft.needsReview || !sizeAvailable || !grindAvailable;
+  } else {
+    const suggested = params.get('grind');
+    needsReview = Boolean(suggested && !product.grinds.includes(suggested));
+  }
+  if (needsReview) {
+    replacement.disabled = false;
+    replacement.closest('label').hidden = false;
+    error.textContent = 'Your previous option is unavailable. Confirm the replacement before adding it to your cart.';
+    error.hidden = false;
+  }
+  function rememberSelection() {
+    Object.assign(purchaseDraft, { id: product.id, size: size.value, grind: grind.value,
+      quantity: quantity.value, needsReview: !replacement.disabled && !replacement.checked });
+    updateTotal();
+  }
+  // Finder suggestions and initial options can change even if the shopper never touched a field.
+  rememberSelection();
+  if (focused) {
+    const target = focused.name === 'size' ? form.querySelector('[name=size]:checked')
+      : focused.name ? form.elements.namedItem(focused.name) : form.querySelector('[type=submit]');
+    (target?.getClientRects().length ? target : quantity).focus({ preventScroll: true });
+  }
+  form.addEventListener('input', event => {
+    if (event.target.name === 'size' || event.target === grind) replacement.checked = false;
+    rememberSelection();
+    error.hidden = !purchaseDraft.needsReview;
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    const { size, grind, quantity } = form.elements;
+    if (!availability.known || !replacement.reportValidity()) return;
     if (store.add(product.id, size.value, grind.value, Number(quantity.value))) {
       onAdd(product, event.submitter);
       return;
