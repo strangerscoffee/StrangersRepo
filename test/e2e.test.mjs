@@ -24,6 +24,18 @@ async function api(op, body) {
   return r.json();
 }
 
+async function checkPendingSubmit(page, form, endpoint, inspect) {
+  const release = Promise.withResolvers();
+  await page.route(endpoint, async route => {
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(endpoint), page.click(`#${form} button[type=submit]`)]);
+    await inspect();
+  } finally { release.resolve(); }
+}
+
 const settings = (address) => ({
   units: [{ id: "u1", name: "Fridge 1", kind: "fridge" }],
   opening: [{ id: "o1", t: "Hands washed" }, { id: "o2", t: "Surfaces sanitised" }],
@@ -565,19 +577,11 @@ test("staff journey on the real page", async t => {
   await page.click("#recover [data-go=signin]");
   await page.fill("#username", "alex.brown");
   await page.fill("#password", "wrong-password");
-  const loginGate = Promise.withResolvers();
-  await page.route("**/api/auth/login", async route => {
-    await loginGate.promise;
-    await route.continue();
-  }, { times: 1 });
-  await page.click("#signin button[type=submit]");
-  try {
+  await checkPendingSubmit(page, "signin", "**/api/auth/login", async () => {
     assert.equal(await page.locator("#username").isEditable(), false);
     assert.equal(await page.locator("#password").isEditable(), false);
     await page.focus("#username");
-  } finally {
-    loginGate.resolve();
-  }
+  });
   await page.locator("#err", { hasText: "tries left" }).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.id), "username", "keep focus where the user moved it");
   assert.equal(await page.locator("#username").isEditable(), true);
@@ -593,7 +597,14 @@ test("staff journey on the real page", async t => {
   assert.equal(await page.inputValue("#np1"), "");
   await page.fill("#np1", "alex-own-pass");
   await page.fill("#np2", "alex-own-pass");
-  await page.click("#newpw button[type=submit]");
+  await checkPendingSubmit(page, "newpw", "**/api/auth/change", async () => {
+    for (const field of ["#np1", "#np2"]) {
+      await page.focus(field);
+      await page.keyboard.type("-edit");
+      assert.equal(await page.inputValue(field), "alex-own-pass");
+    }
+    assert.equal(await page.locator("#newpw [name=username]").evaluate(input => input.readOnly), false);
+  });
 
   // Staff: no admin link, no manager sections, and the server refuses manager changes.
   await page.locator("#avatarBtn", { hasText: "AB" }).waitFor();

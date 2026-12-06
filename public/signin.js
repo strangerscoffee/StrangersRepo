@@ -158,6 +158,13 @@
     return data;
   }
 
+  async function postCredentials(form, url, body) {
+    const fields = form.querySelectorAll("input:read-write:not([hidden])");
+    fields.forEach(field => { field.readOnly = true; });
+    try { return await post(url, body); }
+    finally { fields.forEach(field => { field.readOnly = false; }); }
+  }
+
   // Keep sign-in methods exclusive while an authenticator prompt or auth request is in progress.
   function onSubmit(id, fn, trigger) {
     const form = $("#" + id);
@@ -173,7 +180,7 @@
       const controls = form.querySelectorAll("[data-go], button[type=submit], #passkeySignIn");
       controls.forEach((button) => { button.disabled = true; });
       if (id === "signin") $("#quick").inert = true;
-      try { await fn(); } catch (x) { err.textContent = x.message; }
+      try { await fn(form); } catch (x) { err.textContent = x.message; }
       finally {
         form.removeAttribute("aria-busy");
         btn.textContent = label;
@@ -207,16 +214,12 @@
 
   /* ---------- sign in ---------- */
 
-  onSubmit("signin", async () => {
+  onSubmit("signin", async form => {
     const username = user("#username"), password = val("#password");
     if (!username) return fieldError("#username", "Enter your username.");
     if (!password) return fieldError("#password", "Enter your password.");
-    const usernameField = $("#username"), passwordField = $("#password");
-    usernameField.readOnly = passwordField.readOnly = true;
     try {
-      const r = await post("/api/auth/login", { username, password }).finally(() => {
-        usernameField.readOnly = passwordField.readOnly = false;
-      });
+      const r = await postCredentials(form, "/api/auth/login", { username, password });
       if (r.mustChange) {
         pending = { username, password };
         $("#newpw input[name=username]").value = username;
@@ -226,6 +229,7 @@
       }
       signedIn();
     } catch (x) {
+      const passwordField = $("#password");
       passwordField.value = "";
       if (document.activeElement === document.body) passwordField.focus();
       throw x;
@@ -250,20 +254,20 @@
     }
   }, passkeyButton);
 
-  onSubmit("newpw", async () => {
+  onSubmit("newpw", async form => {
     if (!validNewPassword("#np1", "#np2")) return;
-    await post("/api/auth/change", { ...pending, newPassword: val("#np1") });
+    await postCredentials(form, "/api/auth/change", { ...pending, newPassword: val("#np1") });
     signedIn();
   });
 
   /* ---------- change password ---------- */
 
-  onSubmit("change", async () => {
+  onSubmit("change", async form => {
     const username = user("#cuser"), password = val("#ccur");
     if (!username) return fieldError("#cuser", "Enter your username.");
     if (!password) return fieldError("#ccur", "Enter your current password.");
     if (!validNewPassword("#cnew", "#cnew2")) return;
-    await post("/api/auth/change", { username, password, newPassword: val("#cnew") });
+    await postCredentials(form, "/api/auth/change", { username, password, newPassword: val("#cnew") });
     signedIn();
   });
 
@@ -276,24 +280,24 @@
     if (!userEdited) $("#suser").value = $("#sname").value.toLowerCase().normalize("NFKD").replace(/[^a-z0-9 .-]/g, "").trim().replace(/\s+/g, ".").slice(0, 32);
   });
 
-  onSubmit("setup", async () => {
+  onSubmit("setup", async form => {
     const name = val("#sname").trim(), username = user("#suser"), code = val("#scode").trim();
     if (!name) return fieldError("#sname", "Enter your name.");
     if (!username) return fieldError("#suser", "Choose a username.");
     if (!validNewPassword("#spw", "#spw2")) return;
     if (!code) return fieldError("#scode", "Enter the setup code.");
-    await post("/api/auth/setup", { name, username, password: val("#spw"), code });
+    await postCredentials(form, "/api/auth/setup", { name, username, password: val("#spw"), code });
     location.replace("/admin");
   });
 
   /* ---------- admin password recovery ---------- */
 
-  onSubmit("recover", async () => {
+  onSubmit("recover", async form => {
     const username = user("#ruser"), code = val("#rcode").trim();
     if (!username) return fieldError("#ruser", "Enter the admin username.");
     if (!validNewPassword("#rpw", "#rpw2")) return;
     if (!code) return fieldError("#rcode", "Enter the setup code.");
-    await post("/api/auth/recover", { username, password: val("#rpw"), code });
+    await postCredentials(form, "/api/auth/recover", { username, password: val("#rpw"), code });
     location.replace("/admin");
   });
 
