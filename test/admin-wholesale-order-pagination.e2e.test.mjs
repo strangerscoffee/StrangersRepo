@@ -174,7 +174,7 @@ for (const pick of ["Select", "Select to print"]) {
     const { context, page } = await open(1440, async (route, json) => {
       incoming();
       await hold;
-      json.stats.statusCounts.New += 1;
+      json.stats.statusCounts.New = (json.stats.statusCounts.New || 0) + 1;
       await route.fulfill({ json });
     });
     try {
@@ -183,9 +183,11 @@ for (const pick of ["Select", "Select to print"]) {
       if (pick === "Select to print") await page.locator(".w-print-menu summary").press("Enter");
       const control = page.getByRole("button", { name: pick, exact: true });
       await control.focus();
-      await page.getByRole("button", { name: "New 1", exact: true }).waitFor();
+      const badge = '[data-act="wh-status"][data-id="New"] .w-status-count';
+      const beforeCount = Number(await page.locator(badge).textContent());
+      assert.ok(beforeCount > 0);
       resume();
-      await page.getByRole("button", { name: "New 2", exact: true }).waitFor();
+      await page.waitForFunction(([selector, count]) => Number(document.querySelector(selector)?.textContent) === count, [badge, beforeCount + 1]);
       assert.equal(await control.evaluate(button => button === document.activeElement), true);
     } finally { resume(); await context.close(); }
   });
