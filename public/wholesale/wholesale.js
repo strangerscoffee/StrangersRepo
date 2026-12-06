@@ -264,7 +264,11 @@ function stepper(id, quantity, label, errorId) {
   </div>`;
 }
 
-function renderProducts() {
+function renderProducts(preserveDrafts) {
+  // Reviewing an existing basket refreshes the catalogue, not the unadded choices on its cards.
+  const drafts = preserveDrafts ? new Map([...document.querySelectorAll("#products .product-config")].map(form => [
+    form.dataset.product, { pack: form.elements.pack.value, grind: form.elements.grind.value, quantity: form.querySelector(".stepper input").value },
+  ])) : null;
   coffeeChoices.close();
   for (const timer of addedTimers.values()) clearTimeout(timer);
   addedTimers.clear();
@@ -281,6 +285,25 @@ function renderProducts() {
       <p class="quantity-error" id="error-${product.id}" hidden role="status">Choose a whole number of packs, from 1 to ${MAX_QUANTITY}.</p>
     </form>
   </article>`).join("");
+  if (!drafts?.size) return;
+  for (const form of document.querySelectorAll("#products .product-config")) {
+    const draft = drafts.get(form.dataset.product);
+    if (!draft) continue;
+    const product = productFor(form.dataset.product);
+    const pack = [...form.querySelectorAll('input[name="pack"]')].find(input => input.value === draft.pack);
+    const grind = isGrindAvailable(product, draft.grind);
+    if (pack) { pack.checked = true; setPackPrice(form); }
+    if (grind) {
+      form.elements.grind.value = draft.grind;
+      form.querySelector("[data-grind-label]").textContent = grindLabel(product, draft.grind);
+      form.querySelector("[data-grind-hint]").textContent = grindHint(product, draft.grind);
+    }
+    // If a choice is no longer sold, don't carry its quantity to a different variant.
+    if (pack && grind && draft.quantity !== "1") {
+      const input = form.querySelector(".stepper input");
+      input.value = draft.quantity; validateQuantity(input);
+    }
+  }
 }
 
 function sortProducts() {
@@ -1074,7 +1097,7 @@ function applyCatalogue(fresh, initial) {
   showPaymentTerms();
   showAnnouncement();
   ready = true;
-  renderProducts(); filterProducts(); renderBasket();
+  renderProducts(!initial); filterProducts(); renderBasket();
   if (pendingAttempt) toast("An order is awaiting confirmation. Choose Check submitted order.");
 }
 async function start() {

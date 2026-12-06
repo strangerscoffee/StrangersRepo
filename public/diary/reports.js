@@ -292,10 +292,15 @@ function renderInspect(){
     if(x.cols){
       if(!x.rows.length){if(x.empty)sec.append(el("p",{class:"by",text:x.empty}))}
       else{
-        const head=el("tr",{},...x.cols.map(c=>el("th",{class:(c.rotate?"al ":"")+(c.align==="center"?"c":""),text:c.l})));
-        const tb=el("tbody",{},...x.rows.map(r=>el("tr",{},...r.map((c,i)=>{c=inCls(c);
-          return el("td",{class:[x.cols[i].align==="center"?"c":"",c.cls?"is-"+c.cls:"",c.b||x.cols[i].bold?"b":""].filter(Boolean).join(" ")},c.tick?el("span",{class:"y",title:x.cols[i].l,text:"●"}):c.t)}))));
-        sec.append(el("div",{class:"scroll"},el("table",{class:"rep"+(x.matrix?" matrix":"")},el("thead",{},head),tb)));
+        const actions=x.id==="actions";
+        const role=name=>actions?{role:name}:{};
+        const head=el("tr",role("row"),...x.cols.map(c=>el("th",{...role("columnheader"),class:(c.rotate?"al ":"")+(c.align==="center"?"c":""),text:c.l})));
+        const tb=el("tbody",role("rowgroup"),...x.rows.map(r=>el("tr",role("row"),...r.map((c,i)=>{c=inCls(c);
+          const col=x.cols[i],value=c.tick?el("span",{class:"y",title:col.l,text:"●"}):c.t;
+          const attrs={...role("cell"),class:[col.align==="center"?"c":"",c.cls?"is-"+c.cls:"",c.b||col.bold?"b":""].filter(Boolean).join(" ")};
+          return actions?el("td",attrs,el("span",{class:"in-action-label","aria-hidden":"true",text:col.l}),el("span",{class:"in-action-value"},value)):el("td",attrs,value);
+        }))));
+        sec.append(el("div",{class:"scroll"},el("table",{...role("table"),class:"rep"+(x.matrix?" matrix":"")},el("thead",role("rowgroup"),head),tb)));
       }
     }
     if(x.riskKey)sec.append(riskKeyEl());
