@@ -3,6 +3,7 @@
 // Today shows who's on; a pickup goes through to approval. Run with `npm run test:e2e` (needs Playwright).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
 import { startServer, SETUP_CODE, serverTimeIs } from "./harness.mjs";
@@ -956,4 +957,80 @@ test("a background week response preserves an in-progress drag and its review", 
     await (await refreshed).finished();
     assert.equal((await call("GET", "/api/rota/week?start=" + mon)).shifts.find(s => s.id === shift.id).day, mon);
   } finally { release.resolve(); await ctx.close(); }
+});
+
+for (const width of [390, 1440]) test(`Rota Day saves a break-only actual hours amendment at ${width}px`, async () => {
+  const day = addDays(londonToday(), -14);
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "roastery", day, userId: ALEX_ID, start: "08:00", end: "14:00", breakMins: 30 });
+  const { ctx, page, errors } = await pageFor({ width, height: 900 });
+  try {
+    await page.goto(srv.base + "/rota/#day/roastery/" + day);
+    const row = page.locator(".amrow").filter({ hasText: "Alex Brown" });
+    const save = row.getByRole("button", { name: "Save", exact: true });
+    const unpaid = row.getByRole("spinbutton", { name: "Alex's unpaid break in minutes" });
+    const shots = process.env.ROTA_BREAK_SCREENSHOTS;
+    assert.equal(await unpaid.inputValue(), "30");
+    assert.equal(await save.isEnabled(), false, "the untouched plan needs no actual-hours write");
+    const writes = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === `/api/rota/shifts/${shift.id}/actual` && request.method() === "PUT") writes.push(request);
+    });
+    for (const invalid of ["", "12.5", "-5", "185"]) {
+      if (invalid === "") { await unpaid.selectText(); await unpaid.press("Backspace"); }
+      else await unpaid.fill(invalid);
+      assert.equal(await save.isEnabled(), false, `invalid break ${JSON.stringify(invalid)} cannot be saved`);
+      await save.evaluate(button => button.click());
+    }
+    await unpaid.selectText();
+    await unpaid.press("Minus");
+    assert.equal(await unpaid.evaluate(input => input.validity.badInput), true, "Chromium stores a bare minus as native bad input");
+    assert.equal(await save.isEnabled(), false, "native bad input cannot be saved");
+    await save.evaluate(button => button.click());
+    assert.equal(writes.length, 0);
+    await unpaid.fill("0");
+    assert.equal(await save.isEnabled(), true, "an explicit zero is a valid break correction");
+    assert.match(await row.locator(".amsum").textContent(), /6h paid/);
+    await unpaid.fill("17");
+    assert.equal(await save.isEnabled(), true, "any whole minute is permitted, not just a multiple of the spinner step");
+    assert.match(await row.locator(".amsum").textContent(), /5\.72h paid/);
+    const reasons = row.getByRole("combobox", { name: "Why Alex's hours changed" });
+    assert.equal(await reasons.inputValue(), "Break corrected", "unchanged shift times should not be described as Late");
+    const end = row.getByRole("slider", { name: "Alex finished at" });
+    await end.press("Home");
+    assert.equal(await save.isEnabled(), false, "the break cannot be longer than the actual shift");
+    assert.match(await row.locator(".amsum").textContent(), /Break can’t be longer than time worked/);
+    await end.evaluate(slider => { slider.value = "840"; slider.dispatchEvent(new Event("input", { bubbles: true })); });
+    const correctedBreak = width === 390 ? 0 : 17;
+    const paidHours = width === 390 ? 6 : 5.72;
+    await unpaid.fill(String(correctedBreak));
+    const note = width === 390 ? "Break corrected" : "Shorter break";
+    if (width !== 390) {
+      await reasons.selectOption("other");
+      await row.getByRole("textbox", { name: "Other reason Alex's hours changed" }).fill(note);
+    }
+    assert.ok((await row.locator(".amsum").textContent()).includes(`${paidHours}h paid`));
+    if (shots) {
+      await mkdir(shots, { recursive: true });
+      await row.screenshot({ path: resolve(shots, `break-${width}.png`), animations: "disabled" });
+    }
+    assert.equal(await save.isEnabled(), true, "a shorter break with the same start and finish is still an amendment");
+    const pending = page.waitForResponse(response => new URL(response.url()).pathname === `/api/rota/shifts/${shift.id}/actual` && response.request().method() === "PUT");
+    await save.click();
+    const response = await pending;
+    assert.deepEqual(response.request().postDataJSON(), { ifUpdatedAt: shift.updatedAt, start: "08:00", end: "14:00", breakMins: correctedBreak, note });
+    assert.ok(response.ok());
+    assert.equal(writes.length, 1);
+    const saved = (await call("GET", "/api/rota/week?start=" + day)).shifts.find(value => value.id === shift.id);
+    assert.deepEqual([saved.start, saved.end, saved.breakMins], ["08:00", "14:00", 30]);
+    assert.deepEqual([saved.adjusted, saved.actualStart, saved.actualEnd, saved.actualBreakMins, saved.hours], [true, "08:00", "14:00", correctedBreak, paidHours]);
+    await row.getByRole("button", { name: "As planned", exact: true }).click();
+    await page.waitForFunction(() => document.querySelector(".amrow input[type=number]")?.value === "30");
+    assert.equal(await save.isEnabled(), false, "reset restores the unchanged plan");
+    const reset = (await call("GET", "/api/rota/week?start=" + day)).shifts.find(value => value.id === shift.id);
+    assert.deepEqual([reset.adjusted, reset.actualBreakMins, reset.hours], [false, null, 5.5]);
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+    await call("DELETE", "/api/rota/shifts/" + shift.id);
+  }
 });

@@ -10,7 +10,7 @@ export default function createPlanner({
     hoursOn, hoursBar, contractLabel, loadWeek, readWeek
 }) {
   const { $, el, svgi, initials, addDays, dow, londonToday, monday } = SC;
-  const AMEND_REASONS = ["Late", "Left early", "Went home sick", "Off sick", "Stayed late"];
+  const AMEND_REASONS = ["Late", "Left early", "Went home sick", "Off sick", "Stayed late", "Break corrected"];
 
   const personOf = (d, id) => d.people.find((p) => p.id === id);
   const nameOf = (d, id) => (id ? personOf(d, id)?.name || "Someone" : null);
@@ -938,28 +938,48 @@ export default function createPlanner({
       if (await act(() => api("PUT", `/api/rota/shifts/${x.id}/actual`, { ifUpdatedAt: x.updatedAt, clear: true }), `${first(nm)}'s shift is back to ${x.start}–${x.end}`)) { if (R.weekData) R.weekData._at = 0; onSaved?.(); }
     }, { class: "btn ghost sm" }) : null;
     const quick = el("label", { class: "amwhy" }, el("span", { text: "Why" }), reasonSel);
-    const changed = () => st !== mins(effS(x)) || en !== mins(effE(x)) || Number(brkIn.value || 0) !== brk || reason() !== (x.adjustNote || "");
+    const actualBreak = () => {
+      if (brkIn.validity.badInput || brkIn.value === "") return null;
+      const minutes = brkIn.valueAsNumber;
+      // The spinner steps by five; actual hours accept any whole minute.
+      return Number.isInteger(minutes) && minutes >= 0 && minutes <= 180 ? minutes : null;
+    };
+    const breakTooLong = (minutes) => minutes > en - st;
+    const changed = (minutes) => st !== mins(effS(x)) || en !== mins(effE(x)) || minutes !== brk || reason() !== (x.adjustNote || "");
+    const matchesPlan = (minutes) => st === ps && en === pe && minutes === x.breakMins;
     function draw() {
       st = Number(startR.value); en = Number(endR.value);
       if (en < st) { en = st; endR.value = String(en); }
-      if (!picked) reasonSel.value = en === st ? "Off sick" : st > ps ? "Late" : en < pe ? "Left early" : en > pe ? "Stayed late" : "Late";
+      const minutes = actualBreak();
+      const breakOnly = st === ps && en === pe && minutes !== null && !breakTooLong(minutes) && minutes !== x.breakMins;
+      if (!picked) reasonSel.value = en === st ? "Off sick" : st > ps ? "Late" : en < pe ? "Left early" : en > pe ? "Stayed late" : breakOnly ? "Break corrected" : "Late";
       why.hidden = reasonSel.value !== "other";
       sOut.textContent = hhmm(st); eOut.textContent = hhmm(en);
-      const paid = r2(Math.max(0, en - st - Number(brkIn.value || 0)) / 60);
+      if (minutes === null || breakTooLong(minutes)) {
+        brkIn.setAttribute("aria-invalid", "true");
+        sum.textContent = minutes === null ? "Enter a whole number from 0 to 180 minutes." : "Break can’t be longer than time worked";
+        sum.className = "amsum";
+        save.disabled = true;
+        return;
+      }
+      brkIn.removeAttribute("aria-invalid");
+      const paid = r2(Math.max(0, en - st - minutes) / 60);
       const diff = r2(paid - x.plannedHours);
       sum.textContent = `${hrs(paid)}h paid` + (diff ? ` (${diff > 0 ? "+" : "−"}${hrs(Math.abs(diff))}h on the plan)` : "") + (en === st ? " · didn't work" : "");
       sum.className = "amsum" + (diff > 0 ? " up" : diff < 0 ? " down" : "");
-      save.disabled = !changed() || (st === ps && en === pe && !x.adjusted);
+      save.disabled = !changed(minutes) || (matchesPlan(minutes) && !x.adjusted);
     }
     startR.oninput = draw; endR.oninput = draw; brkIn.oninput = draw; why.oninput = draw;
     reasonSel.onchange = () => { picked = true; draw(); if (reasonSel.value === "other") why.focus(); };
     save.onclick = async () => {
-      if (st === ps && en === pe && Number(brkIn.value || 0) === x.breakMins) {
+      const minutes = actualBreak();
+      if (minutes === null || breakTooLong(minutes)) return;
+      if (matchesPlan(minutes)) {
         if (await act(() => api("PUT", `/api/rota/shifts/${x.id}/actual`, { ifUpdatedAt: x.updatedAt, clear: true }), "Back to the plan")) { if (R.weekData) R.weekData._at = 0; onSaved?.(); }
         return;
       }
       if (reasonSel.value === "other" && !why.value.trim()) { why.focus(); toast("Type the reason, or choose one from the list."); return; }
-      if (await act(() => api("PUT", `/api/rota/shifts/${x.id}/actual`, { ifUpdatedAt: x.updatedAt, start: hhmm(st), end: hhmm(en), breakMins: Number(brkIn.value || 0), note: reason() }),
+      if (await act(() => api("PUT", `/api/rota/shifts/${x.id}/actual`, { ifUpdatedAt: x.updatedAt, start: hhmm(st), end: hhmm(en), breakMins: minutes, note: reason() }),
         `${first(nm)}: ${hhmm(st)}–${hhmm(en)} saved`)) { if (R.weekData) R.weekData._at = 0; onSaved?.(); }
     };
     draw();
