@@ -5,6 +5,8 @@ description: Run a repeatable desktop and mobile interface audit of the Stranger
 
 # Strangers interface review loop
 
+Use GPT-6.2 Astra to coordinate and review ongoing interface work, and GPT-6.2 Sol to implement code changes.
+
 1. **Look.** Check the current branch, its recent commits and the last review. Pick a workflow or state with little recent coverage. Follow a real task from its normal entry point on a phone and a desktop. Different reviewers can cover independent sites in parallel.
 2. **Check.** Use the existing browser fixtures and sample accounts. Record the user's action, the actual outcome and the expected outcome. For an intermittent problem, control the order of responses in the fixture and reproduce the failure on the starting revision. For a visual improvement, capture the affected viewport and interaction state.
 3. **Fix or upgrade.** Change the component that owns the behavior. Preserve the user's current record, edits and keyboard position where appropriate. Add a regression to the relevant existing suite when it would have caught the defect.
