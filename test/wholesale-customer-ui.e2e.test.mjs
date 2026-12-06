@@ -1,4 +1,4 @@
-import { chooseWholesalePack, fillWholesaleSearch, openWholesaleOrders } from './wholesale-ui-helpers.mjs';
+import { chooseWholesalePack, fillWholesaleSearch, openWholesaleOrders, openWholesaleAccount, openWholesaleBasket } from './wholesale-ui-helpers.mjs';
 // Customer sorting retains configured coffee and refresh controls recover after failures.
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
@@ -299,5 +299,105 @@ for (const [device, viewport, leave] of [
       assert.equal(placed, 0, 'repeat only builds a basket; it does not place an order');
       assert.deepEqual(errors, []);
     } finally { release.resolve(); await context.close(); }
+  });
+}
+
+for (const [device, viewport] of [['phone', {width:393,height:852}], ['desktop', {width:1440,height:1000}]]) {
+  test(`slow Trade Account opening respects newer views and drafts on ${device}`, { timeout: 30000 }, async () => {
+    const context = await browser.newContext({ viewport, hasTouch: device === 'phone', isMobile: device === 'phone' });
+    const [name,value] = cookie.split('='); await context.addCookies([{name,value,url:srv.base}]);
+    const page = await context.newPage(), waiting = [];
+    try {
+      await page.goto(srv.base + '/wholesale/');
+      await page.locator('#products[aria-busy="false"]').waitFor();
+      const profile = await page.evaluate(() => fetch('/api/wholesale/session').then(r => r.json()));
+      const account = page.locator('#account-dialog'), orders = page.locator('#orders-dialog');
+      const contact = account.locator('[name=contact]');
+      let requested;
+      await page.route('**/api/wholesale/session', async route => {
+        const notify = requested;
+        if (!notify) return route.continue();
+        requested = null;
+        let release;
+        const gate = new Promise(resolve => { release = resolve; });
+        waiting.push(release);
+        notify(release);
+        const reply = await gate;
+        const headers = { 'x-fixture-account-open': '1' };
+        await route.fulfill(reply?.error
+          ? { status: 503, headers, json: { message: reply.error } }
+          : { headers, json: { ...profile, customer: { ...profile.customer, contact: reply } } }).catch(() => {});
+      });
+      async function begin(open = () => openWholesaleAccount(page)) {
+        const started = new Promise(resolve => { requested = resolve; });
+        await open();
+        const release = await started;
+        return async reply => {
+          const response = page.waitForResponse(r => r.headers()['x-fixture-account-open'] === '1');
+          release(reply);
+          await (await response).finished();
+          await page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+        };
+      }
+      // First request resolves over an open, higher-priority history dialog.
+      let finish = await begin();
+      await openWholesaleOrders(page);
+      await orders.locator('#order-history[aria-busy="false"]').waitFor();
+      await finish('Superseded account response');
+      if (process.env.TRADE_ACCOUNT_RACE_SCREENSHOTS) {
+        const dir = process.env.TRADE_ACCOUNT_RACE_SCREENSHOTS;
+        await mkdir(dir, { recursive: true });
+        await page.screenshot({ path: `${dir}/${device}.png`, animations: 'disabled' });
+      }
+      assert.equal(await account.count(), 1);
+      assert.equal(await account.getAttribute('open'), null, 'a slow Account must not interrupt My orders');
+      assert.equal(await orders.isVisible(), true);
+      await orders.locator('[data-close]').click();
+
+      // Even after the user leaves the other view, the original opening is obsolete.
+      finish = await begin();
+      await openWholesaleOrders(page);
+      await orders.locator('[data-close]').click();
+      await finish('Still obsolete after closing My orders');
+      assert.equal(await account.getAttribute('open'), null, 'closing My orders does not resume a superseded opening');
+
+      finish = await begin();
+      await openWholesaleOrders(page);
+      await finish({ error: 'Old Account timeout fixture' });
+      assert.doesNotMatch(await page.locator('#toast').textContent(), /Old Account timeout fixture/);
+      await orders.locator('[data-close]').click();
+      finish = await begin();
+      await finish({ error: 'Current Account timeout fixture' });
+      assert.match(await page.locator('#toast').textContent(), /Current Account timeout fixture/);
+      assert.equal(await account.getAttribute('open'), null);
+
+      // Reopening Account expressly is allowed; an older reply cannot overwrite that draft.
+      const finishOld = await begin();
+      finish = await begin();
+      await finish('Latest fixture buyer');
+      await account.waitFor();
+      assert.equal(await contact.inputValue(), 'Latest fixture buyer');
+      await contact.fill('Retain this unsaved edit');
+      await finishOld('Older fixture buyer');
+      assert.equal(await contact.inputValue(), 'Retain this unsaved edit');
+
+      // Checkout's intentional Review → Account handoff still works and keeps the basket.
+      await account.locator('[data-close]').click();
+      await page.locator('.product-config button[type=submit]').first().click();
+      await openWholesaleBasket(page);
+      await page.locator('#review-order').click();
+      const review = page.locator('#review-dialog');
+      await review.waitFor();
+      finish = await begin(() => review.locator('#review-account').click());
+      assert.equal(await review.getAttribute('open'), null);
+      await finish('Checkout fixture buyer');
+      await account.waitFor();
+      assert.equal(await contact.inputValue(), 'Checkout fixture buyer');
+      await account.locator('[data-close]').click();
+      assert.equal(await page.locator('#review-order').isEnabled(), true);
+    } finally {
+      waiting.forEach(release => release('unused fixture'));
+      await context.close();
+    }
   });
 }

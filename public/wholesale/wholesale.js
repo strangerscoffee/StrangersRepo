@@ -92,6 +92,7 @@ window.addEventListener("pageshow", updateHeaderElevation);
 updateHeaderElevation();
 
 const LOCATION_FIELDS = ["name", "contact", "phone", "address", "postcode", "deliveryNotes"];
+let accountViewRevision = 0;
 let accountLocations = [], accountDefaultLocation = "primary", editingLocation = null, removingLocation = null, accountSaving = false;
 const locationKey = (location) => location.id || location.draftKey;
 function locationsFor(customer = session?.customer) {
@@ -1004,6 +1005,7 @@ const dialogBusy = (dialog) => (saving && dialog.id === "review-dialog") || (acc
 document.querySelectorAll("[data-close]").forEach((button) => button.addEventListener("click", () => dialogBusy(button.closest("dialog")) || button.closest("dialog").close()));
 document.querySelectorAll("dialog").forEach((dialog) => {
   dialog.addEventListener('beforetoggle', event => {
+    accountViewRevision++;
     if (event.newState === 'open') { closeAccountMenu(); closeSortMenu(); coffeeChoices.close(); }
     else if (dialog.id === "basket-dialog") ++remainingNoticeAction;
   });
@@ -1094,6 +1096,7 @@ async function start() {
   } finally { catalogueLoading = false; $("#products").setAttribute("aria-busy", "false"); }
 }
 $("#preview-sign-out").addEventListener("click", async () => {
+  accountViewRevision++;
   closeAccountMenu();
   if (session?.me.role !== "wholesale") return SC.signOut();
   try { await api("/api/wholesale/auth/logout", {}); goSignIn(); }
@@ -1110,9 +1113,14 @@ window.addEventListener("pageshow", (event) => {
 
 async function openAccount() {
   closeAccountMenu();
+  const revision = ++accountViewRevision, identity = session?.me.id;
+  // A delayed profile read only belongs to this opening, not later views or their drafts.
+  const currentView = () => revision === accountViewRevision && session?.me.id === identity
+    && !document.documentElement.hasAttribute("data-sc-session-locked");
   try {
     const current = await api("/api/wholesale/session");
-    if (current.me.id !== session.me.id) { location.reload(); return; }
+    if (!currentView()) return;
+    if (current.me.id !== identity) { location.reload(); return; }
     session.customer = current.customer;
     renderAccountIdentity();
     if (!session.customer) return;
@@ -1125,7 +1133,7 @@ async function openAccount() {
     $("#account-error").hidden = $("#password-error").hidden = true;
     $("#account-dialog").showModal();
     $("#account-body").scrollTop = 0;
-  } catch (error) { toast(error.message); }
+  } catch (error) { if (currentView()) toast(error.message); }
 }
 $("#add-location").addEventListener("click", () => openLocationEditor(null));
 $("#account-form").addEventListener("input", event => {
@@ -1657,7 +1665,7 @@ headerAccount.addEventListener('beforetoggle', event => {
   const opening = event.newState === 'open';
   if (opening && (!ready || document.documentElement.hasAttribute('data-sc-session-locked'))) { event.preventDefault(); return; }
   accountToggle.setAttribute('aria-expanded', String(opening));
-  if (opening) { coffeeChoices.close(); closeSortMenu(); positionAccountMenu(); }
+  if (opening) { accountViewRevision++; coffeeChoices.close(); closeSortMenu(); positionAccountMenu(); }
 });
 headerAccount.addEventListener('toggle', event => {
   if (event.newState === 'open' && ready && !document.documentElement.hasAttribute('data-sc-session-locked') && headerAccount.matches(':popover-open')) headerAccount.querySelector('button:not([hidden])')?.focus({ preventScroll: true });
@@ -1670,7 +1678,8 @@ headerAccount.addEventListener('keydown', event => {
 });
 window.addEventListener('resize', () => { if (headerAccount.matches(':popover-open')) positionAccountMenu(); }, { passive: true });
 window.addEventListener('scroll', () => { if (headerAccount.matches(':popover-open')) positionAccountMenu(); }, { passive: true });
-window.addEventListener('blur', closeAccountMenu); window.addEventListener('pagehide', closeAccountMenu);
+window.addEventListener('blur', closeAccountMenu);
+window.addEventListener('pagehide', () => { accountViewRevision++; closeAccountMenu(); });
 for (const id of ['#account-dialog', '#orders-dialog']) $(id).addEventListener('close', () => {
   if (ready && !document.documentElement.hasAttribute('data-sc-session-locked') && !document.querySelector('dialog[open]')) accountToggle.focus({ preventScroll: true });
 });
@@ -1706,6 +1715,7 @@ $("#announcement-close").addEventListener("click", () => {
   $("#announcement").hidden = true;
 });
 function clearOrderingSession() {
+  accountViewRevision++;
   $("#basket-count").getAnimations?.().forEach(animation => animation.cancel());
   coffeeChoices.clear(); catalogueSearch.close({ clear: true }); closeAccountMenu();
   repeatOrder = null; $('#repeat-shortcut').hidden = true; $('#repeat-summary').replaceChildren();
