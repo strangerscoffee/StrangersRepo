@@ -487,10 +487,26 @@ test("Orders & dispatch keeps all methods, history and handover in one role-awar
       for (const filter of [date,method]) {
         assert.equal(await filter.locator("..").locator("span").isVisible(),true);
       }
-      const [d,m,s,q] = await Promise.all([date,method,status,page.locator(".w-order-toolbar .search")].map(locator=>locator.boundingBox()));
-      assert.ok(Math.abs(d.y-m.y)<=1 && Math.abs(d.width-m.width)<=1 && d.x+d.width<m.x,"date and method are balanced side by side");
-      assert.ok([d,m,s].every(rect=>rect.height>=44),"filters have at least 44px targets");
-      assert.ok(Math.abs(s.width-q.width)<=1 && Math.abs(s.x-q.x)<=1,"status spans the full search width");
+      const search = page.locator(".w-order-toolbar .search");
+      await Promise.all([date,method,status,search].map(control=>control.waitFor({state:"visible"})));
+      // The shared sc-reveal moves the whole toolbar. Compare all controls in one browser
+      // snapshot, after its ancestor reveal settles, not with independent boundingBox calls.
+      const {viewport, rects:[d,m,s,q], layoutHeights} = await page.evaluate(async () => {
+        const selectors = ['select[aria-label="Dispatch date"]', 'select[aria-label="Delivery method"]',
+          'select[aria-label="Order status"]', '.w-order-toolbar .search'];
+        const ancestors = [];
+        for (let node = document.querySelector(selectors[0]); node; node = node.parentElement) ancestors.push(node);
+        await Promise.allSettled(ancestors.flatMap(node=>node.getAnimations().filter(a=>a.id==="sc-reveal")).map(a=>a.finished));
+        const fields = selectors.map(selector=>document.querySelector(selector));
+        return {viewport:innerWidth,
+          rects:fields.map(field=>field?.getBoundingClientRect().toJSON()??null),
+          layoutHeights:fields.map(field=>field?.offsetHeight??null)};
+      });
+      const detail = JSON.stringify({width,viewport,rects:[d,m,s,q],layoutHeights});
+      assert.ok([d,m,s,q].every(Boolean), `all mobile filters and search are mounted: ${detail}`);
+      assert.ok(Math.abs(d.y-m.y)<=1 && Math.abs(d.width-m.width)<=1 && d.x+d.width<m.x,`date and method are balanced side by side: ${detail}`);
+      assert.ok([d,m,s].every(rect=>rect.height>=44),`filters have at least 44px targets: ${detail}`);
+      assert.ok(Math.abs(s.width-q.width)<=1 && Math.abs(s.x-q.x)<=1,`status spans the full search width: ${detail}`);
     } else if (role==="admin") {
       assert.equal(await page.getByRole("group",{name:"Order status",exact:true}).isVisible(),true);
     }
