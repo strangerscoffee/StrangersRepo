@@ -515,6 +515,20 @@ table.rep td.is-warn{color:var(--warn);background:var(--warn-bg)}
 table.rep td.is-ok{color:var(--ok)}
 table.rep td.is-muted{color:var(--muted)}
 table.rep.matrix td.c{color:var(--bad)}
+/* Keep the table's headers for assistive technology; label each value visually on phones. */
+.in-action-label{display:none}
+@media (max-width:639px){
+  #in-actions table.rep{display:block;position:relative}
+  #in-actions thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+  #in-actions tbody{display:block}
+  #in-actions tbody tr{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:8px 20px;padding:10px 0;border-bottom:1px solid var(--line)}
+  #in-actions tbody td{display:grid;gap:2px;min-width:0;padding:0;border:0;overflow-wrap:anywhere}
+  #in-actions td:first-child .in-action-value{white-space:nowrap}
+  #in-actions td:nth-child(n+3){grid-column:1/-1}
+  #in-actions td:last-child{display:flex;align-items:baseline;gap:8px}
+  #in-actions .in-action-label{display:block;color:var(--muted);font-size:11px;font-weight:600;letter-spacing:.06em;text-transform:uppercase}
+}
+
 .injump{--jump-top:calc(env(safe-area-inset-top,0px) + 62px);position:sticky;top:var(--jump-top);z-index:5;padding-block:8px;background:linear-gradient(var(--bg) 70%,transparent)}
 @media (min-width:1024px){.injump{--jump-top:var(--staff-wide-content)}}
 body:has(#conn:not([hidden])) .injump{top:calc(var(--jump-top) + 38px)}

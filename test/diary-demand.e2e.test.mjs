@@ -308,7 +308,7 @@ test('Inspection pauses a failed report read and recovers the same period withou
   assert.equal(attempts, 4);
 });
 
-for (const width of [390, 1440]) test(`Inspection includes corrective actions resolved in the period from older inspections (${width}px)`, { timeout: 60000 }, async t => {
+for (const width of [320, 390, 425, 1440]) test(`Inspection includes corrective actions resolved in the period from older inspections (${width}px)`, { timeout: 60000 }, async t => {
   const {server, seed, openPage} = await fixture(t);
   const from = '2025-01-08', to = '2025-01-10';
   const at = day => Date.parse(day + 'T12:00:00Z');
@@ -347,11 +347,38 @@ for (const width of [390, 1440]) test(`Inspection includes corrective actions re
   const pdfText = [...pdf.matchAll(/<([0-9a-f]+)>\s*Tj/g)].map(match => Buffer.from(match[1], 'hex').toString('latin1')).join(' ');
   if (process.env.INSPECTION_ACTION_HD) {
     await mkdir(process.env.INSPECTION_ACTION_HD, {recursive: true});
-    await page.locator('#in-actions h2').evaluate(heading => heading.scrollIntoView({block: 'start', behavior: 'instant'}));
+    await page.locator('#in-actions h2').evaluate(heading => {
+      heading.scrollIntoView({block: 'start', behavior: 'instant'});
+      // Show the heading below the sticky report section picker in both layouts.
+      window.scrollBy({top: -60, behavior: 'instant'});
+    });
     await page.screenshot({path: process.env.INSPECTION_ACTION_HD + `/corrective-actions-${width}.png`, animations: 'disabled'});
   }
-  assert.deepEqual(await actions.locator('td:nth-child(3)').allTextContents(), [latestIssue, priorIssue]);
-  assert.deepEqual(await actions.locator('td:nth-child(4)').allTextContents(), ['Latch fitted', 'Rack anchor replaced']);
+  const table = page.getByRole('table').filter({has: page.getByRole('columnheader', {name: 'What happened', exact: true})});
+  assert.deepEqual(await table.getByRole('columnheader').allTextContents(), ['Date', 'Area', 'What happened', 'What was done', 'By']);
+  const layout = await actions.first().evaluate(row => {
+    const rects = cell => {
+      const range = document.createRange();
+      range.selectNodeContents(cell.querySelector('.in-action-value') || cell);
+      return Array.from(range.getClientRects(), ({left, right, top}) => ({left, right, top}));
+    };
+    const cells = Array.from(row.cells);
+    const {left, right} = row.closest('.scroll').getBoundingClientRect();
+    return {
+      dateLines: new Set(rects(cells[0]).map(r => r.top)).size,
+      allValuesVisible: cells.every(cell => rects(cell).every(r => r.left >= left - 1 && r.right <= right + 1)),
+      scrolledWidth: row.closest('.scroll').scrollWidth - row.closest('.scroll').clientWidth,
+    };
+  });
+  assert.equal(layout.dateLines, 1, 'the full date stays on a single line');
+  assert.equal(layout.scrolledWidth, 0, 'the report needs no horizontal scroll to show who completed an action');
+  assert.equal(layout.allValuesVisible, true, 'all five values fit in the report');
+  assert.deepEqual(await actions.locator('td:nth-child(3) .in-action-value').allTextContents(), [latestIssue, priorIssue]);
+  assert.deepEqual(await actions.locator('td:nth-child(4) .in-action-value').allTextContents(), ['Latch fitted', 'Rack anchor replaced']);
+  assert.deepEqual(await actions.locator('td:nth-child(5) .in-action-value').allTextContents(), ['Jo', 'Jo']);
+  const label = actions.first().locator('td:nth-child(5) .in-action-label');
+  assert.equal(await label.isVisible(), width < 640);
+  assert.equal(await label.getAttribute('aria-hidden'), 'true');
   assert.ok((await report.innerText()).includes('Latest test inspector'));
   assert.ok(!(await report.innerText()).includes(priorIssue), 'Last inspection remains the latest visit only');
   assert.match(pdfText, /Storage rack repaired/);
