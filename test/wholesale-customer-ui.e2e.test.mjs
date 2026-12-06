@@ -207,3 +207,97 @@ for (const width of [360, 1440]) test(`Trade collection history uses collection 
     assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
   } finally { await context.close(); }
 });
+
+for (const [device, viewport, leave] of [
+  ['phone', {width:393,height:852}, 'close'],
+  ['desktop', {width:1440,height:1000}, 'invoices'],
+  ['desktop', {width:1440,height:1000}, 'back to Orders'],
+  ['desktop', {width:1440,height:1000}, 'refresh'],
+]) {
+  test(`customer order history does not open a late repeat review after leaving on ${device} (${leave})`, {timeout:30000}, async () => {
+    const context = await browser.newContext({ viewport, hasTouch: device === 'phone', reducedMotion:'reduce' });
+    const release = Promise.withResolvers();
+    try {
+      const [name,value] = cookie.split('=');
+      await context.addCookies([{name,value,url:srv.base}]);
+      const page = await context.newPage(), errors = []; page.on('pageerror', error => errors.push(error.message));
+      const {data:catalogue} = await api('/api/wholesale/catalogue');
+      const coffee = catalogue.products.find(product => product.active !== false && product.inStock !== false &&
+        Number.isFinite(product.prices.kilo) && (product.packs?.length !== 1 || product.packs[0] === 'kilo'));
+      assert.ok(coffee, 'fixture has an orderable coffee');
+      const id = 'WS-00000000000000000000000000000E01';
+      const order = { id, status:'Dispatched', delivery:'Delivery', createdAt:Date.UTC(2026,11,1), packs:1, pence:coffee.prices.kilo, grams:1000,
+        lines:[{productId:coffee.id, title:coffee.name, pack:'kilo', packLabel:'1 kg bag', grind:'beans', grindLabel:'Beans', quantity:1, price:coffee.prices.kilo}] };
+      let placed = 0, historyReads = 0;
+      // In the refresh case the old button is removed entirely. A test-only
+      // signal from the held response's JSON body waits for the repeat handler
+      // to settle, rather than seeing the new button already enabled.
+      if (leave === 'refresh') await page.addInitScript(() => {
+        const json = Response.prototype.json;
+        Response.prototype.json = function (...args) {
+          const parsed = json.apply(this, args);
+          if (this.headers.has('x-test-held-repeat')) parsed.then(() => setTimeout(() => {
+            document.documentElement.dataset.heldRepeatSettled = 'true';
+          }, 0));
+          return parsed;
+        };
+      });
+      await page.route('**/api/wholesale/orders', route => {
+        if (route.request().method() !== 'GET') { placed++; return route.abort(); }
+        const shown = ++historyReads > 1 && leave === 'refresh'
+          ? {...order, packs:2, grams:2000, pence:2*order.pence, lines:[{...order.lines[0], quantity:2}]}
+          : order;
+        return route.fulfill({json:{count:1,nextCursor:null,orders:[shown]}});
+      });
+      await page.goto(srv.base+'/wholesale/');
+      await openWholesaleOrders(page);
+      const reorder = page.locator('[data-reorder="'+id+'"]');
+      await reorder.waitFor();
+      const entered = Promise.withResolvers();
+      let held = true;
+      await page.route('**/api/wholesale/catalogue', async route => {
+        if (!held) return route.continue();
+        held = false; entered.resolve(); await release.promise;
+        return route.fulfill({json:catalogue,headers:{'x-test-held-repeat':'true'}});
+      });
+      if (device === 'phone') await reorder.tap(); else await reorder.click();
+      await entered.promise;
+      assert.equal(await reorder.isDisabled(), true);
+      if (device === 'phone') {
+        await page.getByRole('button',{name:'Close order history'}).tap();
+        await page.locator('#orders-dialog[open]').waitFor({state:'detached'});
+      } else if (leave === 'refresh') {
+        await page.getByRole('button',{name:'Refresh orders',exact:true}).click();
+        await page.locator('[data-history-order="'+id+'"]').getByText('2 bags · Delivery',{exact:true}).waitFor();
+      } else {
+        await page.getByRole('button',{name:'Invoices',exact:true}).click();
+        await page.locator('#invoices-panel').waitFor();
+        if (leave === 'back to Orders') await page.getByRole('button',{name:'Orders',exact:true}).click();
+      }
+      release.resolve();
+      if (leave === 'refresh') await page.locator('[data-held-repeat-settled="true"]').waitFor({state:'attached'});
+      else await page.waitForFunction(id => document.querySelector('[data-reorder="'+id+'"]')?.disabled === false, id);
+      if (process.env.WHOLESALE_SCREENSHOT_DIR && ['close','invoices'].includes(leave)) {
+        await mkdir(process.env.WHOLESALE_SCREENSHOT_DIR,{recursive:true});
+        await page.screenshot({path:`${process.env.WHOLESALE_SCREENSHOT_DIR}/repeat-after-leaving-${device}.png`});
+      }
+      assert.equal(await page.locator('#reorder-dialog[open]').count(), 0, 'a late result cannot take the customer back into a repeat review');
+      if (device === 'phone') {
+        assert.equal(await page.locator('#orders-dialog[open]').count(), 0);
+        await openWholesaleOrders(page);
+      } else if (leave === 'invoices') {
+        assert.equal(await page.locator('#invoices-panel').isVisible(), true);
+        assert.equal(await page.locator('#history-invoices').evaluate(node => node === document.activeElement), true);
+        await page.getByRole('button',{name:'Orders',exact:true}).click();
+      }
+      if (device === 'phone') await reorder.tap(); else await reorder.click();
+      const review = page.getByRole('dialog',{name:'Build a repeat basket'});
+      await review.waitFor();
+      assert.equal(await review.getByText(coffee.name,{exact:true}).count(), 1);
+      await review.getByRole('button',{name:leave === 'refresh' ? 'Add 2 bags to basket' : 'Add 1 bag to basket'}).click();
+      await page.locator('#basket-dialog[open]').waitFor();
+      assert.equal(placed, 0, 'repeat only builds a basket; it does not place an order');
+      assert.deepEqual(errors, []);
+    } finally { release.resolve(); await context.close(); }
+  });
+}
