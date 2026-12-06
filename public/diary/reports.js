@@ -125,8 +125,22 @@ function inspectSections(R){
     if(r.outcome==="rejected"||p.length)actions.push({date:r.date,area:"Delivery",what:`${r.supplier}: ${p.join(", ")||"rejected"}`,did:`${r.outcome==="rejected"?"Rejected":"Accepted"}${r.note?": "+r.note:""}`,by:fullName(r.by)})}
   const maintAll=S.maintenance;
   for(const m of maintAll)if(m.status==="done"&&atIn(m.doneAt))actions.push({date:dayOf(m.doneAt),area:"Maintenance",what:m.title+(m.area?` (${m.area})`:""),did:m.fixNote||"Done",by:fullName(m.doneBy)});
-  const insp=inspSorted()[0];
-  if(insp)for(const i of(insp.issues||[]))if(i.done&&atIn(i.doneAt))actions.push({date:dayOf(i.doneAt),area:"EHO issue",what:i.issue,did:i.fixNote||"Fixed",by:fullName(i.doneBy)});
+  const inspections=inspSorted(),insp=inspections[0];
+  // Corrections belong to the completion period, regardless of which visit found the issue.
+  // The separate Last EHO inspection section still shows only the latest visit.
+  for(const inspection of inspections)for(const i of(inspection.issues||[])){
+    const at=i?.doneAt;
+    if(!i?.done)continue;
+    if(typeof at==="string"){
+      // Keep explicit historical dates/instants, but do not assign a zone to an ambiguous timestamp.
+      if(!/^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(at))continue;
+      const day=new Date(at.slice(0,10));
+      if(!Number.isFinite(+day)||day.toISOString().slice(0,10)!==at.slice(0,10))continue;
+    }else if(typeof at!=="number"||at<=0)continue;
+    if(!Number.isFinite(+new Date(at)))continue;
+    const date=dayOf(at);
+    if(inR(date))actions.push({date,area:"EHO issue",what:i.issue,did:i.fixNote||"Fixed",by:fullName(i.doneBy)});
+  }
   actions.sort((a,b)=>b.date.localeCompare(a.date));
 
   // Cleaning and extra checks

@@ -186,6 +186,10 @@
   margin: 0;
 }
 
+.ins-pick-list button[data-sheet="accounting-account"]:focus-visible {
+  outline-offset: -3px;
+}
+
 #insAccountingAccounts .tx span {
   overflow-wrap: anywhere;
 }
