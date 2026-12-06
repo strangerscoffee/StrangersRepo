@@ -352,6 +352,92 @@ test('retail stock loads only when needed and cart edits preserve changes from a
   }
 });
 
+for (const [layout, viewport] of [['phone', { width: 393, height: 760 }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`retail cart stock retry keeps keyboard focus after a second refusal on ${layout}`, { timeout: 30000 }, async () => {
+    const context = await browser.newContext({ viewport, hasTouch: layout === 'phone', reducedMotion: 'reduce' });
+    try {
+      let requests = 0;
+      await context.route('**/api/retail/products', route => route.fulfill(++requests < 3
+        ? { status: 503, json: {} } : { json: { products } }));
+      const page = await context.newPage();
+      await page.goto(server.base + '/about/');
+      const opener = page.getByRole('button', { name: /^Cart\b/ });
+      await opener.press('Enter');
+      const stock = page.getByRole('dialog', { name: 'Coffee availability' });
+      const retry = stock.getByRole('button', { name: 'Try again', exact: true });
+      await retry.waitFor();
+      await page.keyboard.press('Tab');
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true);
+      const refused = page.waitForResponse(response => response.url().endsWith('/api/retail/products') && response.status() === 503);
+      await page.keyboard.press('Enter');
+      await refused;
+      await stock.getByText('We couldn’t check coffee availability.', { exact: true }).waitFor();
+      await retry.waitFor();
+      if (process.env.RETAIL_STOCK_RETRY_EVIDENCE) {
+        await page.screenshot({ path: `${process.env.RETAIL_STOCK_RETRY_EVIDENCE}/${layout}.png`, animations: 'disabled' });
+      }
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true, 'focus stays on Try again after refusal');
+      assert.ok(await retry.evaluate(node => {
+        const box = node.getBoundingClientRect(), bounds = node.closest('.panel-body').getBoundingClientRect();
+        const style = getComputedStyle(node);
+        const ring = parseFloat(style.outlineWidth) + parseFloat(style.outlineOffset);
+        return node.matches(':focus-visible') && style.outlineStyle !== 'none' && ring > 0 &&
+          box.left - ring >= bounds.left && box.right + ring <= bounds.right &&
+          box.top - ring >= bounds.top && box.bottom + ring <= bounds.bottom;
+      }), 'the retry focus ring stays inside the drawer');
+      await page.keyboard.press('Enter');
+      await page.getByRole('dialog', { name: 'Your cart' }).waitFor();
+      assert.equal(requests, 3);
+      await page.keyboard.press('Escape');
+      await stock.waitFor({ state: 'hidden' });
+      assert.equal(await opener.evaluate(node => node === document.activeElement), true);
+    } finally { await context.close(); }
+  });
+}
+
+test('retail finder stock retry stays cancellable and ignores duplicate activation while waiting', { timeout: 30000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  let settle;
+  const delayed = new Promise(resolve => { settle = resolve; });
+  try {
+    let requests = 0;
+    await context.route('**/api/retail/products', async route => {
+      if (++requests === 1) return route.fulfill({ status: 503, json: {} });
+      await delayed;
+      return route.fulfill({ json: { products } }).catch(() => {});
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/about/');
+    const opener = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Find my coffee', exact: true });
+    await opener.press('Enter');
+    const stock = page.getByRole('dialog', { name: 'Coffee availability' });
+    const retry = stock.getByRole('button', { name: 'Try again', exact: true });
+    await retry.waitFor();
+    await page.keyboard.press('Tab');
+    const started = page.waitForRequest(request => request.url().endsWith('/api/retail/products'));
+    await page.keyboard.press('Enter');
+    await started;
+    assert.equal(await retry.getAttribute('aria-disabled', { timeout: 2000 }), 'true');
+    assert.equal(await retry.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press('Enter');
+    assert.equal(requests, 2);
+    await page.keyboard.press('Escape');
+    await stock.waitFor({ state: 'hidden' });
+    assert.equal(await opener.evaluate(node => node === document.activeElement), true);
+    const cart = page.getByRole('button', { name: /^Cart\b/ });
+    await cart.press('Enter');
+    await stock.waitFor();
+    const finished = page.waitForResponse(response => response.url().endsWith('/api/retail/products') && response.ok());
+    settle();
+    await finished;
+    const current = page.getByRole('dialog', { name: 'Your cart' });
+    await current.waitFor();
+    assert.equal(await current.getByRole('button', { name: 'Close' }).evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.getByRole('dialog', { name: 'Find my coffee' }).count(), 0);
+    assert.equal(requests, 2);
+  } finally { settle(); await context.close(); }
+});
+
 test('the mobile coffee catalogue prices the cheapest bag and restores search and stock filters after viewing coffee', { timeout: 60000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 320, height: 700 }, hasTouch: true });
   try {

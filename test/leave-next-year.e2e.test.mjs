@@ -26,7 +26,9 @@ const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/London', year
 const thisFrom = (today.slice(5) < '04-01' ? Number(today.slice(0, 4)) - 1 : Number(today.slice(0, 4))) + '-04-01';
 const y = Number(thisFrom.slice(0, 4));
 const thisTo = `${y + 1}-03-31`, nextFrom = `${y + 1}-04-01`, nextTo = `${y + 2}-03-31`;
-const days = (a, b) => Math.round((Date.parse(b + 'T12:00:00Z') - Date.parse(a + 'T12:00:00Z')) / 864e5) + 1;
+// Fixed month/day fixtures within the current dynamically selected next year.
+const nextDates = ['05-03', '05-31', '08-30', '12-27', '12-28'].map(day => `${y + 1}-${day}`).concat(`${y + 2}-01-03`);
+const enteredDates = [...nextDates, nextDates[0]].join(', ');
 const MON_FRI = [1, 1, 1, 1, 1, 0, 0];
 const allowance = (name, extra) => ok('PUT', 'rota/leave/allowances', { userId: ids[name], from: thisFrom, to: thisTo, unit: 'days', entitlement: 28, carry: 0, openingUsed: 0, weekly: MON_FRI, excludedDates: [], bankHolidays: [], changeReason: 'Agreed entitlement', ifVersion: 0, ...extra });
 const BETH_START = `${y}-10-01`, CAROL_START = `${y}-07-01`;
@@ -55,6 +57,43 @@ after(async () => { await browser?.close(); await srv?.stop(); });
 
 
 const shot = (page, name) => process.env.SHOT_DIR ? page.screenshot({ path: join(process.env.SHOT_DIR, name + '.png') }) : null;
+// Review the same mixed selection on phone and desktop without mutating any leave records.
+for (const [label, viewport] of [['phone', { width: 393, height: 852 }], ['desktop', { width: 1440, height: 960 }]]) test(`reviews bank-holiday reservations accurately on ${label}`, { timeout: 120000 }, async () => {
+    const ctx = await browser.newContext({ viewport, colorScheme: 'light', hasTouch: label === 'phone', isMobile: label === 'phone' });
+    const [name, value] = ADMIN.split('=');
+    await ctx.addCookies([{ name, value, url: srv.base }]);
+    const page = await ctx.newPage();
+    try {
+        await page.goto(srv.base + '/rota/#leave-admin');
+        await page.getByRole('button', { name: 'Start next year for everyone', exact: true }).click();
+        const sheet = page.locator('#sheet');
+        const person = who => sheet.locator(`[data-next-year="${ids[who]}"]`);
+        const confirm = sheet.getByRole('button', { name: 'Check and confirm', exact: true });
+        const summary = sheet.locator('.ny-summary');
+        const row = who => summary.locator('.lrow').filter({ has: page.getByText(who, { exact: true }) });
+        for (const who of ['Beth', 'Carol']) await person(who).getByText(`I've checked ${who}'s full-year allowance`).click();
+        await person('Carol').getByRole('checkbox', { name: 'Reserve bank holidays in this allowance' }).check();
+        assert.equal(await person('Carol').getByRole('checkbox', { name: 'Day in lieu if they work a bank holiday' }).isChecked(), false);
+        await person('Beth').getByRole('checkbox', { name: 'Day in lieu if they work a bank holiday' }).check();
+        await confirm.press('Enter');
+        const zero = await row('Alice').innerText();
+        await sheet.getByRole('button', { name: 'Back to edit', exact: true }).press('Enter');
+        assert.equal(await confirm.evaluate(node => node === document.activeElement), true);
+        await sheet.locator('#ny_banks').fill(enteredDates);
+        await confirm.press('Enter');
+        assert.equal(await summary.evaluate(node => node === document.activeElement), true);
+        await row('Carol').scrollIntoViewIfNeeded();
+        await shot(page, `rollover-reservation-${label}`);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+        assert.match(zero, /no bank holidays reserved · days in lieu/);
+        assert.match(await row('Carol').innerText(), /6 dates will be saved, but no days reserved because day in lieu is off/);
+        assert.match(await summary.innerText(), /6 bank holidays:/);
+        assert.match(await row('Alice').innerText(), /6 days reserved for bank holidays · days in lieu/);
+        assert.match(await row('Beth').innerText(), /no bank holidays reserved · days in lieu/);
+        assert.doesNotMatch(await summary.innerText(), /^null$/m);
+        assert.equal((await ok('GET', 'rota/leave/dashboard?userId=' + ids.Carol)).balances.some(b => b.from === nextFrom), false);
+    } finally { await ctx.close(); }
+});
 const runs = [['phone', { width: 393, height: 852 }, 'light'], ['iPad', { width: 1180, height: 820 }, 'dark']];
 for (const [label, viewport, scheme] of runs) test(`start next year on a ${label} (${scheme})`, { timeout: 120000 }, async () => {
     const ctx = await browser.newContext({ viewport, colorScheme: scheme, hasTouch: true, isMobile: viewport.width < 1024 });
@@ -85,7 +124,8 @@ for (const [label, viewport, scheme] of runs) test(`start next year on a ${label
             await beth.locator('.ny-part').scrollIntoViewIfNeeded();
             await shot(page, `next-year-part-${label}-${scheme}`);
             // Bank holidays, then Check and confirm: Beth and Carol's full years must be ticked first.
-            await sheet.locator('#ny_banks').fill(`${y + 1}-12-25, ${y + 1}-12-26`);
+            await sheet.locator('#ny_banks').fill(enteredDates);
+            await sheet.locator(`[data-next-year="${ids.Carol}"]`).getByRole('checkbox', { name: 'Reserve bank holidays in this allowance' }).check();
             await sheet.getByRole('button', { name: 'Check and confirm', exact: true }).click();
             await sheet.locator('.smsg', { hasText: /Tick that you've checked (Beth|Carol)'s full-year allowance/ }).waitFor();
             for (const who of ['Beth', 'Carol']) await sheet.locator(`[data-next-year="${ids[who]}"]`).getByText(`I've checked ${who}'s full-year allowance`).click();
@@ -95,7 +135,8 @@ for (const [label, viewport, scheme] of runs) test(`start next year on a ${label
         } else {
             assert.match(await sheet.innerText(), /Beth[\s\S]*Next year already set up/);
             const alice = sheet.locator(`[data-next-year="${ids.Alice}"]`);
-            assert.match(await alice.innerText(), /This year: 28 days · Mon–Fri · bank holidays reserved · 3 carried over \(not copied\)/);
+            assert.match(await alice.innerText(), /This year: 28 days · Mon–Fri · bank-holiday dates on file · 3 carried over \(not copied\)/);
+            await sheet.locator('#ny_banks').fill(enteredDates);
             await alice.locator('summary').click();
             await alice.locator('select').nth(4).selectOption('0.5');
             assert.match(await alice.innerText(), /Mon, Tue, Wed, Thu, Fri ½/);
@@ -123,8 +164,23 @@ for (const [label, viewport, scheme] of runs) test(`start next year on a ${label
         await sheet.getByRole('button', { name: label === 'phone' ? 'Create 2 leave years' : 'Create 1 leave year', exact: true }).click();
         await page.locator('#toast', { hasText: /Next leave year set up for/ }).waitFor();
         const next = async (who) => (await ok('GET', 'rota/leave/dashboard?userId=' + ids[who])).balances.find(b => b.from === nextFrom);
-        if (label === 'phone') { assert.equal((await next('Carol')).entitlement, 18); assert.equal(await next('Alice'), undefined); }
-        else assert.deepEqual((await next('Alice')).weekly, [1, 1, 1, 1, 0.5, 0, 0]);
+        if (label === 'phone') {
+            const carol = await next('Carol'), beth = await next('Beth');
+            assert.equal(carol.entitlement, 18);
+            assert.equal(carol.available, 18);
+            assert.equal(carol.bankHolidayReserved, 0);
+            assert.equal(carol.bankHolidayEligible, false);
+            assert.deepEqual(carol.bankHolidays, nextDates);
+            assert.deepEqual(beth.bankHolidays, []);
+            assert.equal(await next('Alice'), undefined);
+        } else {
+            const alice = await next('Alice');
+            assert.deepEqual(alice.weekly, [1, 1, 1, 1, 0.5, 0, 0]);
+            assert.equal(alice.bankHolidayEligible, true);
+            assert.deepEqual(alice.bankHolidays, nextDates);
+            assert.equal(alice.bankHolidayReserved, 6);
+            assert.equal(alice.available, 22);
+        }
         assert.deepEqual(errors, []);
     } finally { await ctx.close(); }
 });

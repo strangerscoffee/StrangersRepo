@@ -27,7 +27,7 @@ body{margin:0;font:16px/1.5 var(--retail-font);min-width:0}
 body:has(dialog[open]){overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
-button:disabled{cursor:default;opacity:.5}
+button:disabled,button[data-retry-drawer-stock][aria-disabled=true]{cursor:default;opacity:.5}
 a{color:inherit}
 img{display:block;max-width:100%;height:auto}
 [hidden]{display:none!important}
@@ -255,6 +255,8 @@ dialog[data-view=finder] .panel-body{scroll-padding-block-end:calc(78px + env(sa
 .close-button{display:grid;place-items:center;flex:none;width:44px;height:44px;padding:0;font-size:1.65rem;line-height:1;border-radius:50%;border:1px solid var(--border);background:var(--paper)}
 .close-button:hover{background:#e8e9d7}
 .panel-body{min-height:0;overflow:auto;overscroll-behavior:contain}
+dialog[data-view=stock] .panel-body{padding:14px clamp(14px,3vw,26px) calc(14px + var(--safe-bottom))}
+[data-retry-drawer-stock]{margin-block-start:10px}
 .product-detail{display:grid;grid-template-columns:.88fr 1fr;gap:clamp(18px,3.2vw,34px);padding:clamp(16px,3.2vw,28px)}
 .detail-media{align-self:start;overflow:hidden;border-radius:10px;background:#edebdd}
 .detail-media img{width:100%;aspect-ratio:1;object-fit:cover}

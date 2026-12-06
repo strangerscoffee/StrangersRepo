@@ -177,7 +177,7 @@ function resizeQty(group, qty) {
 
 function showProduct(id, opener, { grind: suggestedGrind = 'Whole bean', fromFinder = false } = {}) {
   if (!availability.known) {
-    void checkDrawerStock(opener, () => showProduct(id, undefined, { grind: suggestedGrind, fromFinder }));
+    checkDrawerStock(opener, () => showProduct(id, undefined, { grind: suggestedGrind, fromFinder }));
     return;
   }
   const product = currentProduct(id);
@@ -208,18 +208,31 @@ function updateProductPrice(form) {
   document.querySelector('#product-error').hidden = true;
 }
 
-async function checkDrawerStock(opener, onSuccess) {
-  showPanel('stock', 'Coffee availability', '<p role="status">Checking coffee availability…</p>', opener);
+function checkDrawerStock(opener, onSuccess) {
+  showPanel('stock', 'Coffee availability', `<p role="status">Checking coffee availability…</p>
+    <button class="button outline" type="button" data-retry-drawer-stock hidden>Try again</button>`, opener);
   const sequence = dialogCloseSequence;
-  const ok = await availability.refresh();
-  if (!dialog.open || dialog.dataset.view !== 'stock' || sequence !== dialogCloseSequence) return;
-  if (ok) {
-    refreshStockView();
-    onSuccess();
-  } else {
-    showPanel('stock', 'Coffee availability', '<p>We couldn’t check coffee availability.</p><button class="button outline" type="button" data-retry-drawer-stock>Try again</button>');
-    body.querySelector('[data-retry-drawer-stock]').addEventListener('click', () => void checkDrawerStock(undefined, onSuccess));
+  const isCurrent = () => dialog.open && dialog.dataset.view === 'stock' && sequence === dialogCloseSequence;
+  const status = body.querySelector('[role="status"]');
+  const retry = body.querySelector('[data-retry-drawer-stock]');
+  async function check() {
+    if (!isCurrent() || retry.getAttribute('aria-disabled') === 'true') return;
+    // Keep the keyboard target in place on refusal, without allowing duplicate checks.
+    retry.setAttribute('aria-disabled', 'true');
+    if (!retry.hidden) status.textContent = 'Checking coffee availability…';
+    const ok = await availability.refresh();
+    if (!isCurrent()) return;
+    if (ok) {
+      refreshStockView();
+      onSuccess();
+    } else {
+      status.textContent = 'We couldn’t check coffee availability.';
+      retry.removeAttribute('aria-disabled');
+      retry.hidden = false;
+    }
   }
+  retry.addEventListener('click', () => void check());
+  void check();
 }
 
 function refreshStockView() {
@@ -240,7 +253,7 @@ function refreshStockView() {
 
 function showFinder(opener) {
   if (!availability.known) {
-    void checkDrawerStock(opener, () => showFinder());
+    checkDrawerStock(opener, () => showFinder());
     return;
   }
   showPanel('finder', 'Find my coffee', finderMarkup('brew', products, finder), opener);
@@ -268,7 +281,7 @@ function addFinderCoffee(id, control) {
 
 function showBag(opener, message) {
   if (!availability.known) {
-    void checkDrawerStock(opener, () => showBag(undefined, message));
+    checkDrawerStock(opener, () => showBag(undefined, message));
     return;
   }
   store.refresh();
@@ -295,7 +308,7 @@ function orderRetryMessage(opener) {
 export function reorderAccountOrder(order, opener) {
   if (dialog.open) return;
   if (!availability.known) {
-    void checkDrawerStock(opener, () => {
+    checkDrawerStock(opener, () => {
       closePanel();
       // Reordering is a fresh action from the account after the stock check.
       orderRetryMessage(opener);
