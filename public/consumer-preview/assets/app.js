@@ -276,12 +276,14 @@ function showBag(opener, message) {
   showPanel('bag', 'Your cart', cartView(store, Boolean(retailCheckout), message, cartMethod), opener);
 }
 
-function updateBag(focusSelector) {
+function updateBag(focusSelector, fallbackSelector = '[data-checkout],[data-keep-shopping]') {
   const offset = body.scrollTop;
   body.innerHTML = cartView(store, Boolean(retailCheckout), undefined, cartMethod);
   body.scrollTop = offset;
   if (focusSelector === undefined) return;
-  const nextFocus = (focusSelector && body.querySelector(focusSelector + ':not(:disabled)')) ?? body.querySelector('[data-checkout],[data-keep-shopping]') ?? closeButton;
+  const selectors = Array.isArray(focusSelector) ? focusSelector : [focusSelector];
+  const nextFocus = selectors.map(selector => selector && body.querySelector(selector + ':not(:disabled)')).find(Boolean)
+    ?? (fallbackSelector && body.querySelector(fallbackSelector)) ?? closeButton;
   nextFocus.focus({ preventScroll: true });
 }
 
@@ -488,10 +490,14 @@ function syncCart() {
   if (dialog.open && dialog.dataset.view === 'bag') {
     const focused = document.activeElement;
     const { line, qty, remove } = focused.dataset;
-    const target = line ? `[data-line="${CSS.escape(line)}"][data-qty="${qty}"]`
+    const quantity = line && `[data-line="${CSS.escape(line)}"]`;
+    const target = quantity ? [`${quantity}[data-qty="${qty}"]`, `${quantity}[data-qty="${-Number(qty)}"]`]
       : remove ? `[data-remove="${CSS.escape(remove)}"]`
-      : focused.name === 'cart-method' ? 'input[name="cart-method"]:checked' : null;
-    updateBag(body.contains(focused) ? target : undefined);
+      : focused.name === 'cart-method' ? `input[name="cart-method"][value="${CSS.escape(focused.value)}"]`
+      : focused.matches('[data-keep-shopping]') ? '[data-keep-shopping]'
+      : focused.matches('[data-checkout]') ? ['[data-checkout]', '[data-keep-shopping]'] : null;
+    // Background cart updates should never move the user onto the Checkout action.
+    updateBag(body.contains(focused) ? target : undefined, null);
   }
 }
 window.addEventListener('storage', event => {

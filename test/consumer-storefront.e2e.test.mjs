@@ -971,3 +971,46 @@ test('edited copy, accessory sizes and coffees without a 250 g bag use the curre
     products.splice(0, products.length, ...old);
   }
 });
+
+for (const { width, height } of [{ width: 393, height: 844 }, { width: 1440, height: 900 }]) {
+  test(`cart refresh from another tab keeps keyboard focus on the current action at ${width}px`, async () => {
+    const context = await browser.newContext({ viewport: { width, height }, reducedMotion: 'reduce' });
+    try {
+      await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+      const page = await context.newPage(), other = await context.newPage();
+      await page.goto(server.base + '/about/');
+      await other.goto(server.base + '/about/');
+      const house = { id: 'house-blend', size: '250g', grind: 'Whole bean', qty: 2 };
+      const update = lines => other.evaluate(([key, basket]) => localStorage.setItem(key, JSON.stringify(basket)), [cartKey, lines]);
+      await update([house]);
+      await page.locator('[data-bag]').first().press('Enter');
+      const dialog = page.getByRole('dialog', { name: 'Your cart' });
+      const checkout = dialog.getByRole('link', { name: 'Checkout', exact: true });
+      const keepShopping = dialog.getByRole('button', { name: 'Keep shopping', exact: true });
+      const active = locator => locator.evaluate(node => node === document.activeElement);
+      await checkout.focus();
+      await page.keyboard.press('Tab');
+      assert.equal(await active(keepShopping), true);
+      await update([{ ...house, qty: 3 }]);
+      await page.waitForFunction(() => document.querySelector('#bag-count')?.textContent === '3');
+      if (process.env.CART_FOCUS_SCREENSHOTS) {
+        await page.screenshot({ path: process.env.CART_FOCUS_SCREENSHOTS + `/cart-${width}.png` });
+      }
+      assert.equal(await active(keepShopping), true, 'an unrelated basket change must not switch Keep shopping to Checkout');
+
+      const decrease = dialog.getByRole('button', { name: /Decrease quantity for House Blend/ });
+      const increase = dialog.getByRole('button', { name: /Increase quantity for House Blend/ });
+      await decrease.focus();
+      await update([{ ...house, qty: 1 }]);
+      await page.waitForFunction(() => document.querySelector('#bag-count')?.textContent === '1');
+      assert.equal(await decrease.isDisabled(), true);
+      assert.equal(await active(increase), true, 'use the other quantity action for the same coffee when the focused one becomes disabled');
+
+      await update([{ ...house, id: 'roasters-blend', qty: 2 }]);
+      await dialog.getByRole('heading', { name: 'Roasters Blend', exact: true }).waitFor();
+      assert.equal(await active(dialog.getByRole('button', { name: 'Close', exact: true })), true, 'when the focused row disappears, use a neutral action');
+    } finally {
+      await context.close();
+    }
+  });
+}
