@@ -465,3 +465,164 @@ test('a direct staff Holidays visit loads its data alongside its assets after ve
         assert.ok(!paths.includes('/api/rota/me'));
     } finally { abortAsset.resolve(); release.resolve(); await c.close(); }
 });
+
+for (const width of [393, 1440])
+    test(`change dates at ${width}px cannot save a late review for edited dates`, { timeout: 25000 }, async () => {
+        const member = await user(), first = addDays(holiday, 3), reviewedDay = addDays(holiday, 4), finalDay = addDays(holiday, 5);
+        const { absence } = await api('POST', 'rota/leave/requests', { userId: member.id, kind: 'unpaid', from: first, to: first, approved: true, requestKey: crypto.randomUUID() });
+        const { c, page } = await context({ width, height: 880 }, 'light', ADMIN, width < 400);
+        let announce, release, completed;
+        const caught = new Promise(resolve => { announce = resolve; });
+        const held = new Promise(resolve => { release = resolve; });
+        const delivered = new Promise(resolve => { completed = resolve; });
+        const exchanges = [];
+        try {
+            const routePath = '/api/rota/leave/requests/' + absence.id + '/dates';
+            await page.route('**' + routePath, async route => {
+                const body = route.request().postDataJSON();
+                exchanges.push(body);
+                if (exchanges.length === 1) { announce(); await held; }
+                try { await route.continue(); } finally { if (exchanges.length === 1) completed(); }
+            });
+            await page.goto(srv.base + '/rota/#leave-admin');
+            await page.locator('#leave_employee').selectOption(member.id);
+            await page.locator(`[data-absence="${absence.id}"]`).getByRole('button', { name: 'Review', exact: true }).click();
+            await page.locator('#sheet').getByRole('button', { name: 'Change dates', exact: true }).click();
+            const from = page.locator('#change_from'), to = page.locator('#change_to');
+            const sheet = page.locator('#sheet'), check = sheet.getByRole('button', { name: 'Check new dates' }), save = sheet.getByRole('button', { name: 'Save new dates' });
+            await from.fill(reviewedDay);
+            await to.fill(reviewedDay);
+            await check.click();
+            await caught;
+            await from.fill(finalDay);
+            await to.fill(finalDay);
+            release();
+            await delivered;
+            await page.waitForFunction(() => ![...document.querySelectorAll('#sheet button')].find(b => b.textContent === 'Check new dates')?.disabled);
+            if (process.env.SHOT_DIR) await page.screenshot({ path: process.env.SHOT_DIR + '/rota-date-review-' + width + '.png' });
+            assert.equal(await save.isVisible(), false, 'the old preview must not unlock saving edited dates');
+            assert.equal(await sheet.locator('.leave-notice').count(), 0);
+            assert.deepEqual(exchanges.map(x => [x.from, x.to, x.preview]), [[reviewedDay, reviewedDay, true]]);
+            await check.click();
+            await save.waitFor();
+            await save.click();
+            await sheet.waitFor({ state: 'hidden' });
+            assert.deepEqual(exchanges.map(x => [x.from, x.to, x.preview === true]), [[reviewedDay, reviewedDay, true], [finalDay, finalDay, true], [finalDay, finalDay, false]]);
+            const fresh = await api('GET', 'rota/leave/requests/' + absence.id);
+            assert.equal(fresh.absence.from, finalDay);
+        } finally { release(); await c.close(); }
+    });
+
+test('a stale blackout review cannot offer an exception for a changed leave date', { timeout: 25000 }, async () => {
+    const member = await user(), first = addDays(holiday, 6), next = addDays(holiday, 7);
+    const { absence } = await api('POST', 'rota/leave/requests', { userId: member.id, kind: 'unpaid', from: first, to: first, approved: true, requestKey: crypto.randomUUID() });
+    const { c, page } = await context({ width: 393, height: 852 }, 'light', ADMIN, true);
+    let notify, release;
+    const started = new Promise(resolve => { notify = resolve; });
+    const held = new Promise(resolve => { release = resolve; });
+    const seen = [];
+    try {
+        await page.route('**/api/rota/leave/requests/' + absence.id + '/dates', async route => {
+            seen.push(route.request().postDataJSON());
+            notify();
+            await held;
+            await route.fulfill({ status: 409, json: { code: 'leave_blocked', message: 'Synthetic date blocked', blocked: [{ day: next, reasons: ['Fixture only'] }] } });
+        });
+        await page.goto(srv.base + '/rota/#leave-admin');
+        await page.locator('#leave_employee').selectOption(member.id);
+        await page.locator(`[data-absence="${absence.id}"]`).getByRole('button', { name: 'Review', exact: true }).click();
+        const sheet = page.locator('#sheet');
+        await sheet.getByRole('button', { name: 'Change dates', exact: true }).click();
+        await page.locator('#change_to').fill(next);
+        await sheet.getByRole('button', { name: 'Check new dates' }).click();
+        await started;
+        await page.locator('#change_to').fill(addDays(next, 1));
+        release();
+        await page.waitForFunction(() => ![...document.querySelectorAll('#sheet button')].find(b => b.textContent === 'Check new dates')?.disabled);
+        assert.equal(await sheet.getByRole('button', { name: 'Use these dates anyway' }).count(), 0);
+        assert.equal(await sheet.getByRole('button', { name: 'Save new dates' }).isVisible(), false);
+        assert.deepEqual(seen.map(b => b.preview), [true]);
+    } finally { release(); await c.close(); }
+});
+
+test('a held date save submits once and does not close a different sheet', { timeout: 25000 }, async () => {
+    const member = await user(), first = addDays(holiday, 8), next = addDays(holiday, 9);
+    const { absence } = await api('POST', 'rota/leave/requests', { userId: member.id, kind: 'unpaid', from: first, to: first, approved: true, requestKey: crypto.randomUUID() });
+    const { c, page } = await context({ width: 1440, height: 960 }, 'light', ADMIN);
+    let announce, release;
+    const started = new Promise(resolve => { announce = resolve; });
+    const held = new Promise(resolve => { release = resolve; });
+    const saves = [];
+    const path = '/api/rota/leave/requests/' + absence.id + '/dates';
+    try {
+        await page.route('**' + path, async route => {
+            const body = route.request().postDataJSON();
+            if (body.preview) return route.continue();
+            saves.push(body);
+            announce();
+            await held;
+            return route.fulfill({ status: 200, json: { absence: { id: absence.id } } });
+        });
+        await page.goto(srv.base + '/rota/#leave-admin');
+        await page.locator('#leave_employee').selectOption(member.id);
+        await page.locator(`[data-absence="${absence.id}"]`).getByRole('button', { name: 'Review', exact: true }).click();
+        const sheet = page.locator('#sheet');
+        await sheet.getByRole('button', { name: 'Change dates', exact: true }).click();
+        await page.locator('#change_to').fill(next);
+        const check = sheet.getByRole('button', { name: 'Check new dates' }), save = sheet.getByRole('button', { name: 'Save new dates' });
+        await check.click();
+        await save.waitFor();
+        await save.focus();
+        await save.press('Enter');
+        await started;
+        assert.equal(await save.evaluate(node => document.activeElement === node), true, 'save keeps keyboard focus');
+        assert.equal(await save.getAttribute('aria-busy'), 'true');
+        assert.match(await sheet.locator('.smsg').innerText(), /Saving the reviewed dates/);
+        assert.equal(await page.locator('#change_to').isDisabled(), true);
+        assert.equal(await check.isDisabled(), true);
+        assert.equal(await save.isDisabled(), true);
+        await save.evaluate(node => { node.click(); });
+        await sheet.getByRole('button', { name: 'Cancel', exact: true }).click();
+        await page.getByRole('button', { name: 'Policy & limits' }).click();
+        await sheet.getByRole('heading', { name: 'Leave policy and limits' }).waitFor();
+        const returned = page.waitForResponse(r => r.url().endsWith(path) && r.request().postDataJSON()?.preview !== true);
+        release();
+        const response = await returned;
+        await response.finished();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(await sheet.getByRole('heading', { name: 'Leave policy and limits' }).isVisible(), true);
+        assert.deepEqual(saves.map(b => [b.from, b.to, b.expectedCharges]), [[first, next, []]]);
+    } finally { release(); await c.close(); }
+});
+
+test('an ordinary date save refusal keeps the valid review available for retry', { timeout: 25000 }, async () => {
+    const member = await user(), first = addDays(holiday, 10), next = addDays(holiday, 11);
+    const { absence } = await api('POST', 'rota/leave/requests', { userId: member.id, kind: 'unpaid', from: first, to: first, approved: true, requestKey: crypto.randomUUID() });
+    const { c, page } = await context({ width: 393, height: 852 }, 'light', ADMIN, true);
+    const saves = [];
+    try {
+        await page.route('**/api/rota/leave/requests/' + absence.id + '/dates', async route => {
+            const body = route.request().postDataJSON();
+            if (body.preview) return route.continue();
+            saves.push(body);
+            if (saves.length === 1) return route.fulfill({ status: 422, json: { code: 'fixture_refused', message: 'Could not save these dates. Try again.' } });
+            return route.continue();
+        });
+        await page.goto(srv.base + '/rota/#leave-admin');
+        await page.locator('#leave_employee').selectOption(member.id);
+        await page.locator(`[data-absence="${absence.id}"]`).getByRole('button', { name: 'Review', exact: true }).click();
+        const sheet = page.locator('#sheet');
+        await sheet.getByRole('button', { name: 'Change dates', exact: true }).click();
+        await page.locator('#change_to').fill(next);
+        const save = sheet.getByRole('button', { name: 'Save new dates' });
+        await sheet.getByRole('button', { name: 'Check new dates' }).click();
+        await save.click();
+        await sheet.locator('.smsg').filter({ hasText: 'Could not save these dates' }).waitFor();
+        assert.equal(await page.locator('#change_to').inputValue(), next);
+        assert.equal(await save.isEnabled(), true);
+        await save.click();
+        await sheet.waitFor({ state: 'hidden' });
+        assert.equal(saves.length, 2);
+        assert.deepEqual(saves[1], saves[0], 'the retry saves the very same dates and charges');
+    } finally { await c.close(); }
+});

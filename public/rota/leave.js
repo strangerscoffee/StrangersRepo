@@ -772,37 +772,79 @@ export default function createLeaveUI(c) {
         const layout = () => { const half = portion.value === '0.5'; timeFields.hidden = !half; lastDate.hidden = half; firstDate.classList.toggle('wide', half); firstDate.querySelector('label').textContent = half ? 'Day' : 'First day'; if (half) to.value = from.value; };
         const form = el('div', { class: 'sfields leave-request' }, field('change_portion', 'Length', portion, true), firstDate, lastDate, timeFields);
         const output = el('div', { 'aria-live': 'polite' }), exceptionBox = el('div'), msg = message();
-        let reviewed = null, exception = null;
+        const fields = [from, to, portion, fromTime, toTime];
+        const sheet = document.getElementById('sheet'), token = generation;
+        const current = () => token === generation && form.isConnected && !sheet.hidden;
+        let reviewed = null, exception = null, revision = 0, saving = false;
         const body = () => ({ portion: Number(portion.value), from: from.value, to: portion.value === '0.5' ? from.value : to.value, fromTime: portion.value === '0.5' ? fromTime.value : null, toTime: portion.value === '0.5' ? toTime.value : null, ...(exception ? { overrideBlocked: true, overrideReason: exception } : {}) });
-        const reset = () => { reviewed = null; exception = null; save.hidden = true; output.replaceChildren(); exceptionBox.replaceChildren(); msg.textContent = ''; };
-        const blocked = (e, then) => { msg.textContent = ''; exceptionBox.replaceChildren(exceptionPanel(e, 'Use these dates anyway', async (text) => { exception = text; exceptionBox.replaceChildren(); await then(); })); };
-        const check = async () => {
+        const clearReview = () => { reviewed = null; save.hidden = true; output.replaceChildren(); exceptionBox.replaceChildren(); msg.textContent = ''; };
+        const reset = () => { revision++; exception = null; clearReview(); };
+        const blocked = (e, mine) => {
             msg.textContent = '';
+            exceptionBox.replaceChildren(exceptionPanel(e, 'Use these dates anyway', async (text) => {
+                if (!current() || mine !== revision || saving) return;
+                exception = text;
+                await check();
+            }));
+        };
+        const check = async () => {
+            if (!current() || saving) return;
+            const mine = ++revision, checked = body();
+            clearReview();
             try {
-                const r = await api('POST', `/api/rota/leave/requests/${t.id}/dates`, { ...body(), preview: true });
+                const r = await api('POST', `/api/rota/leave/requests/${t.id}/dates`, { ...checked, preview: true });
+                if (!current() || mine !== revision) return;
                 if (r.unchanged) { output.replaceChildren(note('Those are the dates it already has.')); return; }
-                reviewed = r;
-                output.replaceChildren(el('div', { class: 'leave-notice' }, el('b', { text: `New dates: ${span(r.from, r.to)}${body().fromTime ? ` · ${body().fromTime}–${body().toTime}` : ''}` }),
+                reviewed = { body: checked, days: r.days };
+                output.replaceChildren(el('div', { class: 'leave-notice' }, el('b', { text: `New dates: ${span(r.from, r.to)}${checked.fromTime ? ` · ${checked.fromTime}–${checked.toTime}` : ''}` }),
                     note(t.kind === 'annual' ? (r.days.length ? `Uses ${chargeText(r.days)} (was ${t.days.length ? chargeText(t.days) : 'none'}).` : 'Uses no holiday allowance on these dates.') : `${TYPE[t.kind]}: no holiday allowance used.`),
                     r.shiftConflicts.length ? note(`${r.shiftConflicts.length} assigned ${r.shiftConflicts.length === 1 ? 'shift' : 'shifts'} on these dates will need changing on the rota.`) : null));
                 save.hidden = false;
-            } catch (e) { if (e.code === 'leave_blocked' && !exception) blocked(e, check); else msg.textContent = errorText(e); }
+            } catch (e) {
+                if (!current() || mine !== revision) return;
+                if (e.code === 'leave_blocked' && !checked.overrideBlocked) blocked(e, mine);
+                else msg.textContent = errorText(e);
+            }
         };
-        const save = btn('Save new dates', async () => {
-            if (!reviewed) return;
+        const checkButton = ghost('Check new dates', check);
+        async function saveReviewed() {
+            if (!reviewed || saving || !current()) return;
+            const checked = reviewed;
+            saving = true;
+            fields.forEach(n => n.disabled = true);
+            checkButton.disabled = true;
+            save.setAttribute('aria-disabled', 'true');
+            save.setAttribute('aria-busy', 'true');
+            msg.textContent = 'Saving the reviewed dates…';
             try {
-                await api('POST', `/api/rota/leave/requests/${t.id}/dates`, { ...body(), ifVersion: t.version, expectedCharges: reviewed.days });
+                await api('POST', `/api/rota/leave/requests/${t.id}/dates`, { ...checked.body, ifVersion: t.version, expectedCharges: checked.days });
+                if (!current()) return;
                 closeSheets();
                 toast(`Dates changed.${t.name ? ` ${t.name.split(' ')[0]} has been told.` : ''}`);
                 render();
-            } catch (e) { if (e.code === 'leave_blocked' && !exception) blocked(e, async () => { await check(); }); else msg.textContent = errorText(e); }
-        }, 'btn', { hidden: true });
+            } catch (e) {
+                if (!current()) return;
+                if (e.code === 'leave_blocked' && !checked.body.overrideBlocked) {
+                    clearReview();
+                    blocked(e, ++revision);
+                } else msg.textContent = errorText(e);
+            } finally {
+                saving = false;
+                if (current()) {
+                    fields.forEach(n => n.disabled = false);
+                    checkButton.disabled = false;
+                    save.removeAttribute('aria-disabled');
+                    save.removeAttribute('aria-busy');
+                }
+            }
+        }
+        const save = btn('Save new dates', () => { void saveReviewed(); }, 'btn', { hidden: true });
         [from, to, portion, fromTime, toTime].forEach(n => { n.addEventListener('input', reset); n.addEventListener('change', reset); });
         portion.addEventListener('change', layout);
         layout();
         openSheet('Change dates', el('div', { class: 'sbody leave-request-body' }, el('h3', { text: t.name || TYPE[t.kind] }), note(`${TYPE[t.kind]} · now ${span(t.from, t.to)}${t.fromTime ? ` · ${t.fromTime}–${t.toTime}` : ''} · ${STAT[t.status]}`), form, output, exceptionBox, msg,
             note(`${t.name ? t.name.split(' ')[0] : 'They'}'ll be emailed the new dates. The old dates stay in the absence's history.`),
-            el('div', { class: 'sfoot' }, ghost('Check new dates', check), save)), { left: cancelLink(), trigger });
+            el('div', { class: 'sfoot' }, checkButton, save)), { left: cancelLink(), trigger });
     }
     return { dashboard, admin, request, clear, review };
 }
