@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import {mkdir} from 'node:fs/promises';
 import {test} from 'node:test';
 import {chromium} from 'playwright';
 import {admin, openLocalBrowser, startEditorFixture} from './editor-integration-fixture.mjs';
@@ -139,4 +140,69 @@ test('QuickBooks account history stays scoped and separate from the current ledg
   await db.prepare("UPDATE quickbooks_connections SET version=3 WHERE environment='production'").run();
   await db.prepare('UPDATE qb_history_settings SET customers=0 WHERE id=1').run();
   assert.deepEqual(await read(await call(history+'?before='+encodeURIComponent(first.next))),{history:null});
+});
+
+test('CRM invoice filtering preserves the focus the operator owns when a response arrives', async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await fixture.runtime.getD1Database('DB');
+  const data = {business:'Billing focus fixture',status:'Active',contact:'Casey',email:'billing-focus@example.test',
+    address:'10 Fixture Road',postcode:'NR1 1AA',locations:[{id:branch,name:'Market café',address:'Test road',postcode:'NR2 1AA'}]};
+  await db.batch([
+    db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('customer',?,?,1,?)").bind(business,JSON.stringify(data),Date.now()),
+    db.prepare("UPDATE crm_sources SET active_generation=1,generation=1 WHERE id='wholesale'"),
+    db.prepare("INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,status,order_count,orders_json) VALUES('wholesale',1,?,?,?,'Active',0,'[]')")
+      .bind(business,data.business,data.business.toLowerCase()),
+  ]);
+  for (const key of ['workspace','customers','sources.wholesale','account.billing','account.ledger']) {
+    const res = await fixture.request(admin,'/api/admin/crm/features/'+key,'PUT',{enabled:true},fixture.cookie);
+    assert.ok(res.ok,key);
+  }
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(()=>browser.close());
+  for (const width of [390,1440]) await t.test(String(width)+'px',{timeout:15_000},async () => {
+    const context = await openLocalBrowser(fixture,browser,{width,height:844},true,{hasTouch:width===390});
+    const pending = [];
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      for (const status of ['outstanding','overdue','review']) {
+        let reached,unblock;
+        const waiting = new Promise(resolve=>{reached=resolve;}), gate = new Promise(resolve=>{unblock=resolve;});
+        pending.push({waiting,unblock});
+        await page.route(url=>url.pathname.endsWith('/account/ledger') && url.searchParams.get('status')===status,async route=>{
+          reached();
+          await gate;
+          if (status==='review') await route.fulfill({status:503,json:{error:'Fixture billing temporarily unavailable'}});
+          else await route.fallback();
+        });
+      }
+      await page.goto(admin+'/#crm/customers/'+encodeURIComponent('wholesale:'+business)+'?tab=billing');
+      const filter = page.getByLabel('Invoice status',{exact:true});
+      const location = page.getByLabel('Location',{exact:true});
+      await filter.waitFor();
+      const focusResults = [];
+      for (const [index,selection,move] of [[0,'outstanding',false],[1,'overdue',true],[2,'review',true]]) {
+        await filter.focus();
+        const previous = await filter.elementHandle();
+        await filter.selectOption(selection);
+        await pending[index].waiting;
+        if (move) await location.focus();
+        pending[index].unblock();
+        await page.waitForFunction(el=>!el.isConnected,previous);
+        assert.equal(await filter.inputValue(),selection==='review'?'overdue':selection);
+        focusResults.push(await (move?location:filter).evaluate(n=>document.activeElement===n));
+        if (index === 1 && process.env.CRM_INVOICE_FOCUS_PROOF) {
+          const directory = process.env.CRM_INVOICE_FOCUS_PROOF;
+          await mkdir(directory,{recursive:true});
+          await page.screenshot({path:directory+'/'+width+'.png',animations:'disabled'});
+        }
+      }
+      assert.deepEqual(focusResults,[true,true,true],
+        'the filter retains its own focus, never reclaims Location after success or a failed filter');
+    } finally {
+      for (const held of pending) held.unblock();
+      await context.close();
+    }
+  });
 });
