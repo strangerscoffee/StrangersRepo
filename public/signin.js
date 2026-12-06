@@ -211,8 +211,12 @@
     const username = user("#username"), password = val("#password");
     if (!username) return fieldError("#username", "Enter your username.");
     if (!password) return fieldError("#password", "Enter your password.");
+    const usernameField = $("#username"), passwordField = $("#password");
+    usernameField.readOnly = passwordField.readOnly = true;
     try {
-      const r = await post("/api/auth/login", { username, password });
+      const r = await post("/api/auth/login", { username, password }).finally(() => {
+        usernameField.readOnly = passwordField.readOnly = false;
+      });
       if (r.mustChange) {
         pending = { username, password };
         $("#newpw input[name=username]").value = username;
@@ -222,8 +226,8 @@
       }
       signedIn();
     } catch (x) {
-      $("#password").value = "";
-      $("#password").focus();
+      passwordField.value = "";
+      if (document.activeElement === document.body) passwordField.focus();
       throw x;
     }
   });

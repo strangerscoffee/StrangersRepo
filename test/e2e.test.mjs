@@ -565,8 +565,23 @@ test("staff journey on the real page", async t => {
   await page.click("#recover [data-go=signin]");
   await page.fill("#username", "alex.brown");
   await page.fill("#password", "wrong-password");
+  const loginGate = Promise.withResolvers();
+  await page.route("**/api/auth/login", async route => {
+    await loginGate.promise;
+    await route.continue();
+  }, { times: 1 });
   await page.click("#signin button[type=submit]");
+  try {
+    assert.equal(await page.locator("#username").isEditable(), false);
+    assert.equal(await page.locator("#password").isEditable(), false);
+    await page.focus("#username");
+  } finally {
+    loginGate.resolve();
+  }
   await page.locator("#err", { hasText: "tries left" }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "username", "keep focus where the user moved it");
+  assert.equal(await page.locator("#username").isEditable(), true);
+  assert.equal(await page.inputValue("#password"), "");
   await page.fill("#password", alexTemp);
   await page.click("#signin button[type=submit]");
   await page.locator("#newpw", { hasText: "Hi Alex Brown" }).waitFor();
