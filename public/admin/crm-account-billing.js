@@ -25,11 +25,16 @@
     const pdfLink = (label, path, query) => el('a', { class: 'ac-button', href: apiURL(path, query), target: '_blank', rel: 'noopener noreferrer' }, label);
     const group = (...items) => el('div', { class: 'ac-row-actions ac-ledger-actions' }, ...items);
 
-    async function load(add = false, restoreFocus = false) {
+    async function load(add = false, filterControl = null) {
       const cursor = add ? data?.next : null;
       if (add && (!cursor || filter !== loadedFilter)) return;
       const ticket = ++sequence;
       const selection = filter;
+      const redraw = () => {
+        const keepFilterFocus = filterControl && stage.ownerDocument.activeElement === filterControl;
+        draw();
+        if (keepFilterFocus) stage.querySelector('[data-ledger-filter]')?.focus({ preventScroll: true });
+      };
       status.textContent = cursor ? 'Loading earlier invoices…' : 'Updating billing…';
       try {
         const next = await request('', undefined, { status: selection, ...(cursor ? { before: cursor } : {}) });
@@ -37,16 +42,14 @@
         data = { ...next, invoices: cursor ? [...data.invoices, ...next.invoices] : next.invoices };
         loadedFilter = selection;
         status.textContent = '';
-        draw();
-        if (restoreFocus) stage.querySelector('[data-ledger-filter]')?.focus({ preventScroll: true });
+        redraw();
       } catch (error) {
         if (!active() || ticket !== sequence) return;
         status.textContent = error.message || 'Billing could not load.';
         if (!data) stage.replaceChildren(block('Billing ledger', note('Reload the current account balance and invoice records.'), action('Retry', () => load(), true)));
         else if (filter !== loadedFilter) {
           filter = loadedFilter;
-          draw();
-          if (restoreFocus) stage.querySelector('[data-ledger-filter]')?.focus({ preventScroll: true });
+          redraw();
         }
       }
     }
@@ -71,7 +74,7 @@
         el('a', { href: '#wholesale/invoices' }, 'Open invoicing tools')), data.billing ? action('Preview statement', openStatement, true) : null);
       const switcher = select(filters, filter);
       switcher.setAttribute('data-ledger-filter', '');
-      switcher.onchange = () => { filter = switcher.value; load(false, true); };
+      switcher.onchange = () => { filter = switcher.value; load(false, switcher); };
       const invoices = block('Issued invoices', el('div', { class: 'ac-form-stack' },
         field('Invoice status', switcher),
         data.invoices.length ? rows(...data.invoices.map(invoiceRow)) : note('No invoices match this view.'),

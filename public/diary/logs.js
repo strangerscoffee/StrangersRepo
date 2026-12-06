@@ -24,25 +24,40 @@ function proveLive(){
     el("span",{text:pass?"Pass":r.manual?"Fail: say what you did about it":`Fail: ${r.hint.replace(/^Pass /,"needs to be ").replace(/\..*$/,"")}. Say what you did about it.`}));
 }
 function proveForm(){
-  const sel=$("#pMethod");
+  const sel=$("#pMethod"),button=$("#pSave"),msg=$("#pMsg");
+  const fields=["#pFood","#pReading","#pAction"];
+  let saving=false,edited=0,lastMethod=sel.value;
+  for(const field of [...fields,"#pDate","#pManual"])$(field).addEventListener("input",()=>{edited++});
+  sel.addEventListener("change",()=>{if(sel.value!==lastMethod){lastMethod=sel.value;edited++}});
   $("#pDate").value=today();
   const upd=()=>{const r=PROVE[sel.value];if(!r)return;$("#pReadLbl").textContent=r.unit==="min"?"Minutes":`Reading (${r.unit||"°C"})`;$("#pHint").textContent=r.hint;$("#pManualWrap").hidden=!r.manual;proveLive()};
   sel.addEventListener("change",upd);fillProve();
   for(const x of["#pReading","#pManual"])$(x).addEventListener("input",proveLive);
-  $("#pSave").addEventListener("click",async()=>{
+  button.addEventListener("click",async()=>{
+    if(saving||ro())return;
     const m=sel.value,raw=$("#pReading").value.trim(),v=raw===""?null:Number(raw);
     const food=$("#pFood").value.trim();
-    if(!food){$("#pMsg").textContent="Say what food or equipment you checked.";return}
-    if(!PROVE[m].manual&&(v==null||!isFinite(v))){$("#pMsg").textContent="Enter the reading.";return}
+    if(!food){msg.textContent="Say what food or equipment you checked.";return}
+    if(!PROVE[m].manual&&(v==null||!isFinite(v))){msg.textContent="Enter the reading.";return}
     const pass=proveResult(m,v,$("#pManual").value);
-    if(pass===false&&!$("#pAction").value.trim()){$("#pMsg").textContent="It failed: write what you did about it before saving.";$("#pAction").focus();return}
+    if(pass===false&&!$("#pAction").value.trim()){msg.textContent="It failed: write what you did about it before saving.";$("#pAction").focus();return}
     const rec={date:$("#pDate").value||today(),method:m,food,reading:v,unit:PROVE[m].unit||"°C",pass,action:$("#pAction").value.trim(),by:S.me,at:Date.now()};
-    let ref=null;
-    if(await save(async()=>{ref=await C("proveit").add(rec)})){
-      const site=S.site;
-      $("#pMsg").textContent="";toast(pass?`Saved: ${food} passed`:`Saved: ${food} failed, action recorded`,ref&&ref.id?["Undo",async()=>{if(await save(()=>D("proveit",ref.id,site).delete()))toast("Record removed")}]:null);
-      $("#pFood").value="";$("#pReading").value="";$("#pAction").value="";proveLive();
-    }
+    const site=S.site,state=diaryLoading,route=diaryRouteGeneration,submitted=edited,label=button.textContent;
+    const current=()=>!diarySessionEnded&&S.me===rec.by&&S.site===site&&diaryLoading===state;
+    const visible=()=>current()&&S.tab==="prove"&&diaryRouteGeneration===route;
+    saving=true;button.disabled=true;button.textContent="Saving…";msg.textContent="";
+    try{
+      const ref=await C("proveit",site).add(rec);
+      if(current()&&edited===submitted){
+        for(const field of fields)$(field).value="";
+        proveLive();
+      }
+      if(visible())toast(pass?`Saved: ${food} passed`:`Saved: ${food} failed, action recorded`,ref?["Undo",async()=>{
+        if(!visible()||ro())return;
+        try{await ref.delete();if(visible())toast("Record removed")}catch(e){if(visible())fail(e)}
+      }]:null);
+    }catch(e){if(visible())fail(e)}
+    finally{saving=false;if(!diarySessionEnded){button.disabled=false;button.textContent=label}}
   });
 }
 // A record as loaded (with its id) back into the shape that's saved, for Undo after a delete.
