@@ -292,9 +292,11 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   const amount = pence => accountingMoney.format(pence / 100);
   const periodLabel = value => `${longDay(value.coveredFrom)} to ${longDay(value.coveredTo)}`;
   function openAccountingPicker() {
+    // The fixed action remains available and focused while only the matches refresh.
+    const all = html`<button class="item ins-pick-row" type="button" data-sheet="accounting-account" data-id=""><span class="tx"><b>All matched accounts</b></span></button>`;
     openSheet(html`<div class="w-sheet ins-picker w-sensitive"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Find a wholesale account</h2><p class="hint">Search accounts with reviewed QuickBooks transactions.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
       <label class="search">${svg("search")}<input id="insAccountingSearch" type="search" aria-label="Search reviewed accounts" placeholder="Business name" maxlength="120"></label>
-      <div id="insAccountingAccounts" class="ins-pick-list" aria-live="polite"></div></div>`, async (action, element) => {
+      <div class="ins-pick-list">${all}<div id="insAccountingAccounts" aria-live="polite"></div></div></div>`, async (action, element) => {
       if (action !== "accounting-account") return;
       accountingAccount = element.dataset.id || "";
       closeSheet();
@@ -302,24 +304,23 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     });
     const search = $("#insAccountingSearch"), list = $("#insAccountingAccounts");
     let check = 0, timer;
-    const all = html`<button class="item ins-pick-row" type="button" data-sheet="accounting-account" data-id=""><span class="tx"><b>All matched accounts</b></span></button>`;
     async function find() {
       if (!list.isConnected) return;
       const current = ++check;
       list.setAttribute("aria-busy", "true");
-      put(list, html`${all}<p class="hint">Finding accounts…</p>`);
+      put(list, html`<p class="hint">Finding accounts…</p>`);
       try {
         const result = await api("GET", accountingRoot + "/accounts?" + new URLSearchParams({ q: search.value.trim() }));
         if (!list.isConnected || current !== check) return;
         const accounts = result.accounts || [];
         const counts = new Map();
         for (const account of accounts) counts.set(account.name, (counts.get(account.name) || 0) + 1);
-        put(list, html`${all}${accounts.map(account => html`<button class="item ins-pick-row" type="button" data-sheet="accounting-account" data-id="${account.id}">
+        put(list, html`${accounts.map(account => html`<button class="item ins-pick-row" type="button" data-sheet="accounting-account" data-id="${account.id}">
           <span class="tx"><b>${account.name}</b>${counts.get(account.name) > 1 ? html`<span>Account reference ${account.id}</span>` : ""}</span></button>`)}
           ${result.more ? html`<p class="hint">Narrow the search to see more matching accounts.</p>` :
             !result.accounts?.length ? html`<p class="hint">No reviewed accounts match.</p>` : ""}`);
       } catch (error) {
-        if (list.isConnected && current === check) put(list, html`${all}<p role="alert">${error.message || "Could not find accounts."}</p>`);
+        if (list.isConnected && current === check) put(list, html`<p role="alert">${error.message || "Could not find accounts."}</p>`);
       } finally {
         if (list.isConnected && current === check) list.removeAttribute("aria-busy");
       }

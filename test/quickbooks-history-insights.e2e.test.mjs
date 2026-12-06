@@ -66,3 +66,49 @@ test("reviewed accounting trends, exact coffee volumes and account selection wor
     } finally { await context.close(); }
   }
 });
+
+test("the accounting account picker keeps keyboard focus on its All accounts action while search finishes", async t => {
+  const fixture = await startEditorFixture({ assetsDirectory: process.env.STRANGERS_ASSETS_DIRECTORY });
+  t.after(() => fixture.stop());
+  const db = await fixture.runtime.getD1Database("DB");
+  await (await seedAccountingInsights(db)).enable(true);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const output = process.env.ACCOUNT_PICKER_SCREENSHOTS;
+  if (output) await mkdir(output, { recursive: true });
+  for (const [name,width,height] of [["phone",390,844],["desktop",1440,920]]) await t.test(name, async () => {
+    const context = await openLocalBrowser(fixture,browser,{width,height},true,{hasTouch:name==="phone"});
+    let start, release;
+    const requested = new Promise(resolve => { start = resolve; });
+    const hold = new Promise(resolve => { release = resolve; });
+    try {
+      const page = await context.newPage();
+      await page.route("**/api/admin/wholesale/insights/accounting/accounts?*", async route => {
+        if (new URL(route.request().url()).searchParams.get("q") === "twin") { start(); await hold; }
+        await route.fallback();
+      });
+      await page.goto(admin+"/#wholesale/insights");
+      await page.getByRole("button",{name:"QuickBooks accounting",exact:true}).click();
+      await page.getByRole("button",{name:"All matched accounts",exact:true}).click();
+      const search = page.getByRole("searchbox",{name:"Search reviewed accounts"});
+      await search.fill("twin");
+      await requested;
+      const all = page.locator('#sheet').getByRole("button",{name:"All matched accounts",exact:true});
+      await search.press("Tab");
+      assert.equal(await all.evaluate(el=>el===document.activeElement),true,"keyboard reaches All while results are loading");
+      await all.evaluate(el=>{ window.fixtureAllAccounts = el; });
+      release();
+      await page.locator('[data-sheet="accounting-account"][data-id="'+accountA+'"]').waitFor();
+      if (output) await page.screenshot({path:output+"/"+name+".png",animations:"disabled"});
+      assert.equal(await all.evaluate(el=>el===document.activeElement && el===window.fixtureAllAccounts),true,"the fresh matches do not replace or blur All matched accounts");
+      assert.equal(await all.evaluate(el => {
+        const outline = getComputedStyle(el);
+        return outline.outlineStyle !== "none" && parseFloat(outline.outlineWidth) > 0
+          && parseFloat(outline.outlineOffset) + parseFloat(outline.outlineWidth) <= 0;
+      }), true, "the visible focus outline fits inside the scroll list");
+      await page.keyboard.press("Enter");
+      await page.getByRole("heading",{name:"Find a wholesale account"}).waitFor({state:"hidden"});
+      await page.getByRole("group",{name:"Accounting totals"}).getByText("£250.00",{exact:true}).waitFor();
+    } finally { release(); await context.close(); }
+  });
+});
