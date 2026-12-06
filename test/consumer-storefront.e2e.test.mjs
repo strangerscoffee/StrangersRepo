@@ -1266,7 +1266,90 @@ test('stalled collection hours offer a retry and a successful check re-enables r
   } finally { await context.close(); }
 });
 
+test('a refreshed tasting flight distinguishes coffees that share the same image', async () => {
+  const ctx = await browser.newContext();
+  try {
+    let catalogue = products.map(item => ['rocko', 'bom-jesus'].includes(item.id)
+      ? { ...item, image: '/consumer-preview/assets/mark.svg' } : item);
+    await ctx.route('**/api/retail/products', route => route.fulfill({ json: { products: catalogue } }));
+    const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+    await ctx.route('**/coffee/p/roasters-tasting-flight/', route => route.fulfill({ contentType: 'text/html', body: template }));
+    const page = await ctx.newPage();
+    await page.goto(server.base + '/coffee/p/roasters-tasting-flight/');
+    const form = page.locator('#retail-product-options');
+    await form.waitFor();
+    const rocko = page.getByRole('button', { name: /Ethiopia Rocko Mountain/ });
+    const brazil = page.getByRole('button', { name: /Brazil Fazenda Bom Jesus/ });
+    await rocko.press('Enter');
+    await brazil.focus();
+    for (const items of [catalogue, [...catalogue].reverse(), catalogue.filter(item => item.id !== 'bom-jesus')]) {
+      catalogue = items;
+      await recheckProductStock(page);
+      assert.equal(await rocko.getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('[data-gallery-caption]').textContent(), await rocko.getAttribute('aria-label'));
+      const expectedFocus = catalogue.some(item => item.id === 'bom-jesus') ? brazil : rocko;
+      assert.equal(await expectedFocus.evaluate(node => node === document.activeElement), true);
+    }
+  } finally { await ctx.close(); }
+});
+
+async function recheckProductStock(page) {
+  const originalForm = await page.locator('#retail-product-options').elementHandle();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await originalForm.waitForElementState('hidden');
+  await originalForm.dispose();
+}
+
 for (const width of [390, 1440]) {
+  test(`a stock refresh keeps the viewed photograph and keyboard position at ${width}px`, async () => {
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
+    try {
+      let catalogue = products;
+      await ctx.route('**/api/retail/products', route => route.fulfill({ json: { products: catalogue } }));
+      const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+      await ctx.route('**/coffee/p/ethiopia-rocko-mountain-natural/', route => route.fulfill({ contentType: 'text/html', body: template }));
+      const page = await ctx.newPage();
+      await page.goto(server.base + '/coffee/p/ethiopia-rocko-mountain-natural/');
+      const form = page.locator('#retail-product-options');
+      await form.waitFor();
+      const choices = page.locator('[data-gallery-index]');
+      const main = page.locator('[data-gallery-main]');
+      await choices.nth(1).press('Enter');
+      const photo = await main.getAttribute('src');
+      const caption = await page.locator('[data-gallery-caption]').textContent();
+      await choices.nth(2).focus();
+      await recheckProductStock(page);
+      assert.equal(await main.getAttribute('src'), photo);
+      assert.equal(await choices.nth(1).getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('[data-gallery-caption]').textContent(), caption);
+      assert.equal(await choices.nth(2).evaluate(node => node === document.activeElement), true);
+
+      const story = page.getByText('Read the producer story', { exact: true });
+      await story.press('Enter');
+      await recheckProductStock(page);
+      assert.equal(await story.evaluate(node => node.parentElement.open), true);
+      assert.equal(await story.evaluate(node => node === document.activeElement), true);
+      const shipping = page.getByRole('link', { name: 'UK delivery and returns' });
+      await shipping.focus();
+      await recheckProductStock(page);
+      assert.equal(await shipping.evaluate(node => node === document.activeElement), true);
+      assert.equal(await story.evaluate(node => node.parentElement.open), true);
+
+      const cart = page.getByRole('button', { name: /^Cart\b/ });
+      await cart.focus();
+      await recheckProductStock(page);
+      assert.equal(await main.getAttribute('src'), photo);
+      assert.equal(await cart.evaluate(node => node === document.activeElement), true);
+
+      await choices.nth(1).focus();
+      catalogue = products.filter(item => item.id !== 'rocko');
+      await recheckProductStock(page);
+      const currentCoffees = page.getByRole('link', { name: 'Shop our current coffees' });
+      await currentCoffees.waitFor();
+      assert.equal(await currentCoffees.evaluate(node => node === document.activeElement), true);
+    } finally { await ctx.close(); }
+  });
+
   test(`returning to a product rechecks stock and keeps the selected purchase options at ${width}px`, { timeout: 45000 }, async () => {
     const ctx = await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
     let releaseStock;

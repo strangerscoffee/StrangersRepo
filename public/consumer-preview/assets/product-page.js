@@ -33,7 +33,7 @@ function galleryMarkup(photos, name, caption) {
       <figcaption><span>${html(name)}</span><span data-gallery-caption>${html(caption)}</span></figcaption>
     </figure>
     ${photos.length > 1 ? `<div class="retail-product-thumbs" role="group" aria-label="Product photographs">
-      ${photos.map((photo, index) => `<button type="button" data-gallery-index="${index}" aria-pressed="${index === 0}" aria-label="${html(photo.label)}">
+      ${photos.map((photo, index) => `<button type="button" data-gallery-index="${index}" data-gallery-key="${html(photo.key)}" aria-pressed="${index === 0}" aria-label="${html(photo.label)}">
         <img src="${html(photo.src)}" alt="" width="94" height="66" loading="lazy">
       </button>`).join('')}
     </div>` : ''}
@@ -42,9 +42,9 @@ function galleryMarkup(photos, name, caption) {
 
 function productPhotos(product, details, catalogue) {
   const constituents = catalogue.filter(item => product.contents?.includes(item.id));
-  const relatedPhotos = constituents.map(item => ({ src: item.image, label: item.name }));
-  return [{ src: product.image, label: product.category === 'flight' ? 'Strangers Coffee Roastery' : product.name },
-    ...(details.photos ?? []).map((photo, index) => ({ ...photo, label: `${product.name} · ${photo.label} ${index + 1}` })),
+  const relatedPhotos = constituents.map(item => ({ key: `coffee:${item.id}`, src: item.image, label: item.name }));
+  return [{ key: 'cover', src: product.image, label: product.category === 'flight' ? 'Strangers Coffee Roastery' : product.name },
+    ...(details.photos ?? []).map((photo, index) => ({ ...photo, key: `detail:${index}`, label: `${product.name} · ${photo.label} ${index + 1}` })),
     ...relatedPhotos];
 }
 
@@ -193,6 +193,12 @@ export function productPageView(id, suggestedGrind, stockKnown, catalogue = prod
 export function setupProductPage(page, { store, onAdd, availability, purchaseDraft }) {
   const stockKnown = availability.known;
   const focused = page.querySelector('#retail-product-options :focus');
+  const viewedPhoto = page.querySelector('[data-gallery-key][aria-pressed="true"]')?.dataset.galleryKey;
+  const focusedPhoto = page.querySelector('[data-gallery-key]:focus')?.dataset.galleryKey
+    ?? (page.querySelector('[data-gallery-main]:focus') ? 'cover' : null);
+  const previousLink = page.querySelector('a:focus');
+  const story = page.querySelector('#producer details');
+  const focusedStory = story?.querySelector('summary:focus');
   const baseline = productFromPath(location.pathname);
   const route = baseline && Object.hasOwn(voucherPages, baseline.id)
     ? baseline : productFromPath(location.pathname, products);
@@ -203,7 +209,7 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   if (!view) {
     document.body.classList.remove('has-retail-purchase');
     page.innerHTML = '<h1>Coffee not found</h1><p>This coffee may have rotated out of the range.</p><a href="/coffee/">Shop our current coffees</a>';
-    if (focused) page.querySelector('a').focus({ preventScroll: true });
+    if (focused || focusedPhoto || previousLink || focusedStory) page.querySelector('a').focus({ preventScroll: true });
     return;
   }
   // The branded Worker renders both search and sharing metadata before hydration.
@@ -213,21 +219,37 @@ export function setupProductPage(page, { store, onAdd, availability, purchaseDra
   }
   document.body.classList.toggle('has-retail-purchase', view.purchasable);
   page.innerHTML = view.markup;
+  const newStory = page.querySelector('#producer details');
+  if (story?.open && newStory) newStory.open = true;
+  if (focusedStory || previousLink) {
+    const group = ['[data-product-flight-section]', '[data-product-related-section]'].find(selector => previousLink?.closest(selector)) ?? '';
+    const sameLink = previousLink && [...page.querySelectorAll(`${group} a`)].find(link => link.href === previousLink.href);
+    const target = sameLink || (focusedStory && newStory?.querySelector('summary')) || page.querySelector('.retail-product-crumb a');
+    target?.focus({ preventScroll: true });
+  }
   const { photos, product } = view;
   if (!product) return;
 
   const mainPhoto = page.querySelector('[data-gallery-main]');
   const caption = page.querySelector('[data-gallery-caption]');
   const choices = page.querySelectorAll('[data-gallery-index]');
-  choices.forEach(button => button.addEventListener('click', () => {
-    const index = Number(button.dataset.galleryIndex);
+  function selectPhoto(index) {
     const photo = photos[index];
-    choices.forEach(choice => choice.setAttribute('aria-pressed', String(choice === button)));
+    choices.forEach((choice, i) => choice.setAttribute('aria-pressed', String(i === index)));
     mainPhoto.dataset.galleryCurrent = String(index);
     mainPhoto.src = photo.src;
     mainPhoto.alt = photo.label;
     caption.textContent = index === 0 ? product.region || product.country || 'Strangers Coffee' : photo.label;
-  }));
+  }
+  choices.forEach((button, index) => button.addEventListener('click', () => selectPhoto(index)));
+  const viewedIndex = viewedPhoto ? photos.findIndex(photo => photo.key === viewedPhoto) : 0;
+  if (viewedIndex > 0) selectPhoto(viewedIndex);
+  if (focusedPhoto) {
+    const focusIndex = photos.findIndex(photo => photo.key === focusedPhoto);
+    const target = choices[focusIndex] ?? choices[Math.max(0, viewedIndex)] ?? mainPhoto;
+    if (target === mainPhoto) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  }
 
   const form = page.querySelector('#retail-product-options');
   if (!form) {
