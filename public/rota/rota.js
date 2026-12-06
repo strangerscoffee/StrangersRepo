@@ -262,7 +262,7 @@
     } catch (e) {
       if (seq !== renderSeq) return;
       box.replaceChildren(el("div", { class: "empty load-error", role: "alert" },
-        el("p", { text: e.message || "Couldn't load this page." }), btn("Try again", () => render(), "btn ghost sm")));
+        el("p", { text: e.message || "Couldn't load this page." }), btn("Try again", () => render(), "btn ghost sm", { "data-w": null })));
     } finally { if (seq === renderSeq) box.setAttribute("aria-busy", "false"); }
   }
   const rerender = () => render();
