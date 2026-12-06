@@ -93,7 +93,7 @@ function renderEditor(){
           s.addEventListener("change",()=>{r[f]=s.value;markDirty()});td.append(s);
         }else if(t==="chk"){
           td.className="ctr";const cb=el("input",{type:"checkbox","aria-label":aria,disabled:R});cb.checked=!!r[f];
-          cb.addEventListener("change",()=>{r[f]=cb.checked;if(f==="ccp")tr.classList.toggle("ccp",cb.checked);markDirty()});td.append(cb);
+          cb.addEventListener("change",()=>{r[f]=cb.checked;if(f==="ccp")tr.classList.toggle("ccp",cb.checked);markDirty()});td.append(el("label",{class:"plan-check"},cb));
         }else if(t==="num"){
           const lab=f==="likelihood"?RISK_L:RISK_S;
           const s=el("select",{"aria-label":aria,disabled:R});for(let n=0;n<=5;n++)s.append(el("option",{value:String(n)},n?`${n} ${lab[n-1][0]}`:"–"));s.value=String(r[f]||0);
@@ -107,11 +107,15 @@ function renderEditor(){
         tr.append(td);
       }
       if(!R){
-        const add=el("button",{type:"button","aria-label":`Add a row below row ${i+1}`,title:"Add a row below",onclick:()=>{d[rk].splice(i+1,0,k==="haccp"?{...blankRow(k),step:r.step}:blankRow(k));markDirty();buildRows()}},"+");
-        const del=el("button",{type:"button","aria-label":`Delete row ${i+1}`,title:"Delete row"},"✕");
+        const add=el("button",{type:"button","aria-label":`Add a row below row ${i+1}`,title:"Add a row below",onclick:()=>{d[rk].splice(i+1,0,k==="haccp"?{...blankRow(k),step:r.step}:blankRow(k));markDirty();buildRows();focusRow(i+1)}},"+");
+        const deleteLabel=`Delete row ${i+1}`;
+        const del=el("button",{type:"button","aria-label":deleteLabel,title:"Delete row"},"✕");
         del.addEventListener("click",()=>{
-          if(!del.classList.contains("armed")){del.classList.add("armed");del.textContent="Delete?";setTimeout(()=>{del.classList.remove("armed");del.textContent="✕"},3000);return}
-          d[rk].splice(i,1);markDirty();buildRows();
+          if(!del.classList.contains("armed")){
+            del.classList.add("armed");del.textContent="Delete?";del.setAttribute("aria-label",`Confirm delete row ${i+1}`);
+            setTimeout(()=>{del.classList.remove("armed");del.textContent="✕";del.setAttribute("aria-label",deleteLabel)},3000);return
+          }
+          d[rk].splice(i,1);markDirty();buildRows();focusRow(Math.min(i,d[rk].length-1));
         });
         tr.append(el("td",{},el("div",{class:"rowact"},add,del)));
       }
@@ -120,12 +124,16 @@ function renderEditor(){
     if(!d[rk].length)tbody.append(el("tr",{},el("td",{colspan:cols.length+1,class:"by",text:"No rows yet."})));
     requestAnimationFrame(()=>tbody.querySelectorAll("textarea.cell").forEach(grow));
   };
+  function focusRow(index) {
+    const field=tbody.rows[index]?.querySelector("textarea, select, input");
+    (field || $("#plAddRow")).focus();
+  }
   buildRows();
-  const table=el("table",{class:"doc-table"},el("thead",{},el("tr",{},...cols.map(([,l,t])=>el("th",{class:t.startsWith("w-")?t:"",text:l})),R?null:el("th",{}))),tbody);
+  const table=el("table",{class:"doc-table"},el("thead",{},el("tr",{},...cols.map(([,l,t])=>el("th",{class:t.startsWith("w-")?t:"",text:l})),R?null:el("th",{scope:"col",text:"Actions"}))),tbody);
   const notes=el("textarea",{id:"pl_notes",value:d.notes||"",disabled:R,style:"min-height:110px"});
   notes.addEventListener("input",()=>{d.notes=notes.value;markDirty()});
   const legend=k==="haccp"
-    ?"Rows ticked as CCP are critical control points and are highlighted. Click any cell to edit it, then save."
+    ?("Rows ticked as CCP are critical control points." + (R ? "" : " Select a cell to edit it, then save."))
     :null;
   const del=el("button",{class:"btn ghost danger",hidden:R},"Delete document");
   armDelete(del,"Delete document",async()=>{if(await save(()=>D("plans",P.id).delete())){closePlan();toast("Document deleted")}});
@@ -136,9 +144,9 @@ function renderEditor(){
     remote,
     el("section",{class:"panel"},title,d.source?el("div",{class:"by",text:"Converted from "+d.source}):null,meta),
     el("section",{class:"panel"},
-      el("div",{class:"row spread"},el("h2",{text:k==="haccp"?"Hazards and controls":"Hazards and actions"}),R?null:el("button",{class:"btn ghost sm",onclick:()=>{d[rk].push(blankRow(k));markDirty();buildRows()}},"Add row")),
+      el("div",{class:"row spread"},el("h2",{id:"plHazardsTitle",text:k==="haccp"?"Hazards and controls":"Hazards and actions"}),R?null:el("button",{type:"button",class:"btn ghost sm",id:"plAddRow",onclick:()=>{d[rk].push(blankRow(k));markDirty();buildRows();focusRow(d[rk].length-1)}},"Add row")),
       legend?el("p",{class:"note",text:legend}):riskKeyEl(),
-      el("div",{class:"scroll"},table)),
+      el("div",{class:"scroll plan-table-scroll",tabindex:"0",role:"region","aria-labelledby":"plHazardsTitle"},table)),
     el("section",{class:"panel"},el("label",{class:"label",for:"pl_notes",text:"Notes"}),notes),
     R?null:el("section",{class:"panel"},pick.el),
     el("section",{class:"panel"},el("h3",{text:"History"}),

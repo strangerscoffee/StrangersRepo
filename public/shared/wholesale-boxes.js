@@ -8,8 +8,8 @@
   const billingSources = {confirmed:'Confirmed billing address',delivery:'Same as delivery address',override:'Billing address for this booking'};
   const scanTime = new Intl.DateTimeFormat('en-GB',{timeZone:'Europe/London',day:'numeric',month:'short',hour:'2-digit',minute:'2-digit'});
   const grams = amount => Number(amount).toLocaleString('en-GB') + ' g';
-  const button = (text, click, primary = false, disabled = false) =>
-    el('button',{type:'button',class:primary ? 'btn' : 'btn soft',disabled,onclick:click}, text);
+  const button = (text, click, primary = false, disabled = false, attrs = {}) =>
+    el('button',{type:'button',class:primary ? 'btn' : 'btn soft',disabled,onclick:click,...attrs}, text);
   function checkReview(result) {
     if (!result || typeof result.ready !== 'boolean' || !Array.isArray(result.issues) ||
         !Number.isSafeInteger(result.billingRevision) || result.billingRevision < 0 ||
@@ -172,7 +172,7 @@
         el('div',{class:'box-actions'},
           weights.length<maxBoxes ? button('Add box',()=>{weights.push('');typed.push(false);contents.push(lines.map(()=>'0'));goodsValues.push('');draw();focus('[data-box-weight="'+weights.length+'"]');},false,busy) : null,
           button('Save box plan',savePlan,true,busy),
-          plan.boxes.length ? button('Cancel edits',()=>{resetEdits();editing=false;draw();},false,busy) : null));
+          plan.boxes.length ? button('Cancel edits',()=>{resetEdits();editing=false;draw();focus('[data-box-edit-weights]');},false,busy) : null));
       updateTotal();
       return editorView;
     }
@@ -305,7 +305,9 @@
         replacement ? el('label',{},replacement,' I verified that the replacement key opens the original Click & Drop account and that the parcel details and any named shipping account match.') : null,
         el('p',{class:'err',role:'alert','data-box-recovery-error':''}),
         el('div',{class:'box-actions'},button(link?'Check and link booking':box.all?'Verify labels':'Verify label',submit,true,busy),
-          button('Cancel',()=>{recovery=null;draw();},false,busy)));
+          button('Cancel',()=>{
+            recovery=null;draw();focus('[data-box-number="'+box.number+'"] [data-box-recover]');
+          },false,busy)));
     }
     function inspect(box) {
       const s=box.shipment;
@@ -341,13 +343,13 @@
             : 'This requests and charges postage for this box only.') : null,
           preflightSummary(review,admin),issues(review,admin),
           admin && billing && !posted ? addressEditor('Billing address for this booking',billing) : null,
-          admin && (!billing || posted) ? button('Edit billing address',()=>{billing={...(review.billingDraft || destination)};posted=null;draw();focus('[data-address-field]');},false,busy) : null,
+          admin && (!billing || posted) ? button('Edit billing address',()=>{billing={...(review.billingDraft || destination)};posted=null;draw();focus('[data-box-review] [data-address-field]');},false,busy) : null,
           el('div',{class:'box-actions'},posted ? buyButton :
             button('Recheck '+what,()=>checkBox(box),true,busy),
             admin && billing ? button('Use saved billing details',()=>{billing=null;checkBox(box);},false,busy) : null,
-            button('Cancel review',()=>{selected=null;clearReview();draw();},false,busy))) : null,
+            button('Cancel review',()=>{selected=null;clearReview();draw();focus('[data-box-number="'+box.number+'"] [data-box-check]');},false,busy))) : null,
         recovering ? recoveryForm(box) : null,
-        !reviewing && !recovering ? el('div',{class:'box-actions'},box.canCreate ? button(box.all?'Review all '+box.count+' boxes':'Review box '+box.number,()=>checkBox(box),true,busy) : null,
+        !reviewing && !recovering ? el('div',{class:'box-actions'},box.canCreate ? button(box.all?'Review all '+box.count+' boxes':'Review box '+box.number,()=>checkBox(box),true,busy,{'data-box-check':''}) : null,
           box.canDownloadLabel ? button(box.all?'Download labels for all '+box.count+' boxes':'Download label for box '+box.number,()=>run(()=>download(box),'[data-box-number="'+box.number+'"]'),!s?.labelDownloadedAt,busy) : null,
           s && !box.inConsignment ? button(box.all?'Check the consignment':'Check box '+box.number,()=>run(async()=>{
             await request('POST',boxPath(box)+'/refresh',{});await load();
@@ -355,7 +357,7 @@
           admin && !box.inConsignment && !plan.planChanged && !s?.orderChanged &&
           (box.canLinkOrder || s?.orderId && s.reviewRequired) ?
             button(box.canLinkOrder ? (box.all?'Link an existing consignment':'Link existing booking for box '+box.number) :
-              (box.all?'Verify the consignment labels':'Verify label for box '+box.number),()=>openRecovery(box),false,busy) : null,
+              (box.all?'Verify the consignment labels':'Verify label for box '+box.number),()=>openRecovery(box),false,busy,{'data-box-recover':''}) : null,
           tracking && s?.labelDownloadedAt && plan.trackingEnabled && !plan.planChanged ? button('Refresh tracking for box '+box.number,()=>run(async()=>{
             const result=await request('POST',boxPath(box)+'/refresh-tracking',{}); await load(); note=result.trackingWarning || '';
           },'[data-box-number="'+box.number+'"]'),false,busy) : null,
@@ -383,7 +385,10 @@
               done:()=>run(async()=>{needsRead=true;clearReview();selected=null;await load();
                 note='Old labels cancelled in Click & Drop. Check the boxes, then request new labels.';},'h3')})) : null,
             admin && (plan.consignment?.canCreate || plan.boxes.some(b=>b.canCreate)) ? el('div',{class:'box-group'},
-              button(addressOpen?'Done editing address':'Edit delivery address for postage',()=>{clearReview();selected=null;addressOpen=!addressOpen;draw();},false,busy),
+              button(addressOpen?'Done editing address':'Edit delivery address for postage',()=>{
+                clearReview();selected=null;addressOpen=!addressOpen;draw();
+                focus(addressOpen?'[data-address-field]':'[data-box-edit-address]');
+              },false,busy,{'data-box-edit-address':'','aria-expanded':String(addressOpen)}),
               addressOpen ? addressEditor('Delivery address',destination) : null) : null,
             admin && plan.canDispatchWithOtherCourier && dispatchOther ? el('section',{class:'box-group'},
               el('h4',{},'Dispatch with a different courier'),el('p',{class:'hint'},'If these amended boxes went with another courier, review any existing Royal Mail postage and record the actual handover using that courier’s tracking link.'),
@@ -392,7 +397,9 @@
               weights:plan.boxes.map(b=>b.weightGrams)}) : null,
             plan.boxes.map(inspect),
             plan.canChangePlan && plan.boxes.length ? el('div',{class:'box-actions'},
-              button('Edit box weights',()=>{clearReview();editing=true;draw();},false,busy),
+              button('Edit box weights',()=>{
+                clearReview();editing=true;draw();focus('[data-box-weight="1"]');
+              },false,busy,{'data-box-edit-weights':''}),
               button('Return to one parcel',()=>run(async()=>{
                 needsRead=true;await request('PUT','/boxes',{ifVersion:row.version,planVersion:plan.planVersion,weights:[]});await load(); if(live()) await exit();
               }),false,busy)) : null,

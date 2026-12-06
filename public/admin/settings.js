@@ -87,7 +87,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
         <header class="as-index-head"><h1 tabindex="-1">Settings</h1></header>
         <label class="as-search">${svg("search")}<input id="adminSettingsSearch" type="search" aria-label="Search settings" placeholder="Search settings" value="${query}" maxlength="100"></label>
         <nav aria-label="Settings categories">${groups.map(([label, list]) => html`<section class="as-group" data-settings-group><h2>${label}</h2><div class="as-rows">${list.map(([id, name, glyph, tint]) => html`<a href="#settings/${id}" class="as-setting" data-setting="${id}" aria-current="${id === topic ? "page" : "false"}"><span class="as-icon" data-tone="${tint}">${svg(glyph)}</span><span>${name}</span>${id === "security" ? html`<span class="badge" data-locked-count hidden></span>` : ""}<span class="as-chevron">${svg("chev")}</span></a>`)}</div></section>`)}</nav>
-        <p class="as-empty" role="status" hidden>No matching settings.</p>
+        <div class="as-empty" hidden><p role="status">No matching settings.</p><button class="btn soft" type="button" data-clear-settings>Clear search</button></div>
       </section>
       <section class="as-detail" aria-label="${title}"><a class="as-back" href="#settings">${svg("chev")}Settings</a>
         ${ownHeading ? "" : html`<header class="as-detail-head"><span class="as-detail-icon as-icon" data-tone="${tone}">${svg(icon)}</span><div><h2 tabindex="-1">${title}</h2><p>${description}</p></div></header>`}
@@ -142,10 +142,16 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     };
     apply();
     nav.scrollTop = railScroll;
-    input.addEventListener("input", () => {
+    function filterFromStart() {
       apply();
       railScroll = 0;
       nav.scrollTop = 0;
+    }
+    input.addEventListener("input", filterFromStart);
+    root.querySelector("[data-clear-settings]").addEventListener("click", () => {
+      input.value = "";
+      filterFromStart();
+      input.focus();
     });
     input.addEventListener("keydown", event => {
       if (event.key === "ArrowDown") {

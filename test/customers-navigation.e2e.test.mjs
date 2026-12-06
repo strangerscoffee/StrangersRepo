@@ -49,6 +49,11 @@ test("Customers navigation keeps daily work accessible on phones and moves into 
   assert.ok(await attention.evaluate((heading, following) =>
     Boolean(heading.compareDocumentPosition(following) & Node.DOCUMENT_POSITION_FOLLOWING), overviewHandle));
   await overviewHandle.dispose();
+  const profiles = main.locator(".crm-number").filter({has:page.getByRole("link",{name:/Browse .* customer profiles/})});
+  await profiles.click({position:{x:10,y:10}});
+  await page.waitForURL("**/#crm/customers");
+  await page.goBack();
+  await overview.waitFor();
 
   for (const width of [320, 390, 768, 1023]) {
     await page.setViewportSize({width, height:844});

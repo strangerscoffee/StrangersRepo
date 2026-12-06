@@ -23,6 +23,35 @@
   .wp-table th,.wp-table td{padding:8px 5px;font-size:14px}
 }
 
+/* Small order sheets have too little space for a coffee name and five adjacent quantities. */
+.wp-measure-label { display: none; }
+@media screen {
+  .wp-summary-body { container-type: inline-size; }
+  .wp-summary-body .wp-table th[scope="row"] { text-transform: none; letter-spacing: normal; color: var(--fg); }
+  .wp-coffee-totals :is(th, td):not(:first-child) { text-align: end; }
+  .wp-coffee-totals td { overflow-wrap: normal; }
+  @container (max-width: 30rem) {
+    .wp-coffee-totals thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .wp-coffee-totals :is(tbody, tfoot) > tr {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 6rem), 1fr));
+      gap: 6px 12px;
+      padding-block: 10px;
+      border-top: 1px solid var(--line);
+    }
+    .wp-coffee-totals :is(tbody, tfoot) :is(th, td) { border: 0; padding: 0; }
+    .wp-coffee-totals th[scope="row"] { grid-column: 1 / -1; }
+    .wp-coffee-totals td:not(:first-child) { text-align: start; }
+    .wp-coffee-totals .wp-measure-label {
+      display: block;
+      font-size: .75rem;
+      line-height: 1.4;
+      font-weight: 500;
+      color: var(--muted);
+    }
+  }
+}
+
 /* Printed pages: plain black on white whatever the screen's theme; each order on its own page. */
 #wPrintArea{display:none}
 @media print{

@@ -81,6 +81,13 @@ Three stylesheets, loaded in this order (later rules win):
 2. `public/theme.css`: the Liquid Glass theme: colour tokens for light and dark, glass materials, buttons, fields, checklists, and the accessibility settings below.
 3. `public/ui.css`: the app layout: top bar, tab bar, sidebar, sheets and menus, page heading, section cards, list rows, Today, Week and the Records and More sections.
 
+## Responsive controls
+
+- Size wholesale packing summaries, collection handovers, and Settings exports using the space in their panel. A desktop sidebar can leave these controls with as little space as a phone. Packing quantities keep their units and labels when the table reflows.
+- Staff sign-in, setup and password reset place validation beside the field that needs attention. Correcting the field clears the error and preserves its usual hint. Errors returned by the service stay with the form.
+- The HACCP and risk editors keep their full table inside a named, keyboard-scrollable region. Adding a row moves focus to its first field. Removing a row moves focus to the next available row or the Add row button.
+- On the consumer preview, tabbing past the mobile menu dismisses it. Refreshing checkout totals keeps keyboard focus on the order summary or checkout action when that control is still available.
+
 ## Accessibility
 
 - Every tap target is at least 44 pt on touch screens; text fields use 16 px text so iPhones don't zoom in.

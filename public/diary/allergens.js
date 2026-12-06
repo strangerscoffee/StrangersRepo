@@ -32,6 +32,24 @@ function renderAllergens(){
     : selectedNames.join(", ") || "All items";
   const q=normT($("#algSearch").value);
   const match=it=>(!q||normT(it.name+" "+(it.source||"")).includes(q))&&![...algFilter].some(a=>(it.contains||[]).includes(a));
+  const noMatches=()=>{
+    const message=q
+      ? (algFilter.size ? "No menu items match this search with the current free-from filters." : "No menu items match this search.")
+      : "No menu items match the current free-from filters.";
+    return el("div",{class:"empty allergen-no-match"},
+      el("span",{text:message}),
+      el("button",{type:"button",class:"btn ghost sm",onclick:()=>{
+        if(q){
+          const search=$("#algSearch");
+          search.value="";
+          renderAllergens();
+          search.focus();
+        }else{
+          filterGroup.closest("details").open=true;
+          filterGroup.querySelector('[aria-pressed="true"]').focus();
+        }
+      }},q?"Clear search":"Edit allergen filters"));
+  };
   const row=it=>{const has=it.contains||[];
     return xrow("a"+it.id,{
       title:it.name,sub:[it.source,it.notes].filter(Boolean).join(" · "),
@@ -50,15 +68,15 @@ function renderAllergens(){
     el("div",{class:"algsum-box none"},el("div",{class:"label",text:"Not used"}),el("div",{class:"chips"},...(sm.inNone.length?sm.inNone.map(a=>el("span",{class:"agn",text:a})):[el("span",{class:"s",text:"None"})]))))};
   const box=$("#algList");box.replaceChildren();box.classList.toggle("glass",!secOn);box.classList.toggle("list",!secOn);
   const mx=$("#algMatrix");mx.replaceChildren();
+  const matches=items.filter(match);
+  if(items.length&&!matches.length)box.append(noMatches());
   if(!secOn){
-    const shown=items.filter(match);
     if(!items.length)box.append(el("div",{class:"empty",text:`No menu items yet.${R?"":" Tap Add item to add your first, then tick the allergens it contains."}`}));
-    else if(!shown.length)box.append(el("div",{class:"empty",text:algFilter.size?`Nothing on the list is free from ${[...algFilter].map(algShort).join(", ")}.`:"No items match."}));
-    for(const it of shown)box.append(row(it));
+    for(const it of matches)box.append(row(it));
     if(items.length)mx.append(matrix(items));
   }else{
     for(const[k,title]of ALG_SECTIONS){
-      const list=items.filter(it=>algKind(it)===k),shown=list.filter(match);
+      const list=items.filter(it=>algKind(it)===k),shown=matches.filter(it=>algKind(it)===k);
       const add=R?null:el("button",{class:"btn ghost sm",type:"button",onclick:()=>{algNewKind=k;editAlg(null);setForm("allergens",true)}},k==="food"?"Add food":"Add drink");
       const sec=el("section",{class:"algsec",id:"algsec-"+k},el("div",{class:"row spread"},el("h2",{text:title}),el("div",{class:"row",style:"gap:8px"},el("span",{class:"pill",text:`${list.length} item${list.length===1?"":"s"}`}),add)));
       if(k==="food"&&list.length)sec.append(el("p",{class:"note",text:algFoodNote()}));
@@ -67,9 +85,10 @@ function renderAllergens(){
       if(!list.length){
         lb.append(el("div",{class:"empty",text:`No ${title.toLowerCase()} listed yet.`}));
         if(k==="food"&&S.site==="cafe"&&!R)lb.append(el("div",{class:"row",style:"padding:0 14px 14px"},el("button",{class:"btn",type:"button",onclick:e=>addCafeBakes(e.currentTarget)},`Add the ${CAFE_BAKES.length} cakes & bakes from the allergen sheet`)));
-      }else if(!shown.length)lb.append(el("div",{class:"empty",text:algFilter.size?`Nothing here is free from ${[...algFilter].map(algShort).join(", ")}.`:"No items match."}));
+      }else if(matches.length&&!shown.length)lb.append(el("div",{class:"empty",text:`No matching ${title.toLowerCase()}.`}));
       for(const it of shown)lb.append(row(it));
-      sec.append(lb);box.append(sec);
+      if(lb.childElementCount)sec.append(lb);
+      box.append(sec);
       if(list.length)mx.append(el("h3",{text:title}),matrix(list));
     }
   }

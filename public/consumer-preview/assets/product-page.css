@@ -87,7 +87,22 @@
 .retail-related-card:hover strong { text-decoration:underline; text-underline-offset:3px }
 
 @media(max-width:720px) {
+  html:has(.has-retail-purchase) {
+    scroll-padding-bottom: calc(74px + var(--safe-bottom));
+  }
   .retail-product-crumb { margin-bottom:10px; font-size:.76rem }
+  .retail-product-crumb a,
+  .retail-product-delivery a {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .retail-product-delivery { gap: 0 14px; }
+  .retail-product-delivery > [aria-hidden] { display: none; }
+  .retail-product-origin summary {
+    min-height: 44px;
+    align-content: center;
+  }
   .retail-product-intro,.retail-product-stories { grid-template-columns:minmax(0,1fr) }
   .retail-product-intro { gap:16px }
   .retail-product-intro-configurable { grid-template-areas:"copy" "gallery" "order"; grid-template-rows:auto }

@@ -79,7 +79,7 @@
   .dq-empty-actions { flex-direction: column; }
 }
 
-.dq-row:has(.dq-actions) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr) auto; }
+.dq-row:has(.dq-actions) { grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr) minmax(0, 16rem); }
 .dq-actions { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
 .dq-actions .dq-action { grid-column: auto; grid-row: auto; justify-self: stretch; max-width: none; margin: 0; }
 @container (max-width: 670px) {

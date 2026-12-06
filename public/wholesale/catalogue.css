@@ -51,7 +51,7 @@ main>.page-heading { position:absolute; width:1px; height:1px; margin:-1px; padd
 .catalogue-search.is-open { width:340px; }
 .search-toggle,.search-close { display:grid; place-items:center; flex:none; width:48px; height:48px; padding:0; border:0; border-radius:50%; color:var(--accent); background:transparent; }
 .search-toggle svg { width:20px; height:20px; }
-.search-close { width:40px; border-radius:0; color:var(--muted); font-size:25px; }
+.search-close { width:44px; border-radius:0; color:var(--muted); font-size:25px; }
 .catalogue-search .search-field { flex:1; gap:0; min-width:0; max-width:none; min-height:48px; margin:0; padding:0; border:0; border-radius:0; background:transparent; box-shadow:none; }
 .catalogue-search .search-field>svg { display:none; }
 .catalogue-search .search-field input { min-width:0; min-height:48px; font-size:14px; }
@@ -149,9 +149,11 @@ body:has(.mobile-basket:not([hidden])) { padding-bottom:0; }
   .repeat-shortcut .text-button { min-height:44px; }
   .catalogue-tools { display:flex; flex-direction:column; align-items:stretch; gap:11px; border:0; padding:0; margin-bottom:16px; }
   .catalogue-actions { display:contents; }
-  .catalogue-search { display:contents; }
-  .search-toggle,.search-close { display:none; }
-  .catalogue-search .search-field { display:flex; flex:none; width:100%; min-height:44px; padding:0 12px; border:1px solid transparent; border-radius:18px; background:var(--sunk); visibility:visible; pointer-events:auto; }
+  .catalogue-search,.catalogue-search.is-open { width:100%; height:auto; min-height:44px; background:var(--sunk); border-radius:18px; box-shadow:none; transition:none; }
+  .search-toggle { display:none; }
+  .catalogue-search .search-close { height:44px; border-radius:inherit; }
+  .catalogue-search .search-close:focus-visible { outline-offset:-3px; }
+  .catalogue-search .search-field { display:flex; flex:1; width:auto; min-height:44px; padding:0 12px; background:transparent; visibility:visible; pointer-events:auto; }
   .catalogue-search:not(.is-open) .search-field { visibility:visible; pointer-events:auto; }
   .catalogue-search .search-field>svg { display:block; width:18px; height:18px; margin-right:9px; }
   .catalogue-search .search-field input { min-height:44px; font-size:16px; }

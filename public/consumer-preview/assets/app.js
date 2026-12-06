@@ -112,7 +112,9 @@ function menuOpen(open, restoreFocus = false) {
     siteMenu.hidden = false;
     return;
   }
-  if (!siteMenu.hidden) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !menuButton.getClientRects().length) {
+    siteMenu.hidden = true;
+  } else if (!siteMenu.hidden) {
     siteMenu.classList.add('is-closing');
     setTimeout(() => {
       if (sequence === menuCloseSequence) {
@@ -329,6 +331,16 @@ export function reorderAccountOrder(order, opener) {
 }
 
 menuButton.addEventListener('click', () => menuOpen(siteMenu.inert));
+function dismissMenuOutside(event) {
+  if (!siteMenu.inert && !siteMenu.contains(event.target) && !menuButton.contains(event.target)) {
+    menuOpen(false);
+  }
+}
+document.addEventListener('click', dismissMenuOutside);
+document.addEventListener('focusin', dismissMenuOutside);
+matchMedia('(max-width: 960px)').addEventListener('change', event => {
+  if (!event.matches && !siteMenu.inert) menuOpen(false);
+});
 closeButton.addEventListener('click', closePanel);
 dialog.addEventListener('cancel', event => {
   event.preventDefault();

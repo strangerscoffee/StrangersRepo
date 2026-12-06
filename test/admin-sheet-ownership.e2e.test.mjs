@@ -87,3 +87,30 @@ test("Settings access opens the latest requested account, not the slowest permis
     assert.equal(await open(bob).evaluate(button => document.activeElement === button), true);
   } finally { release.resolve(); await context.close(); }
 });
+
+test("availability fields scroll between the title and actions on phone and desktop", async t => {
+  const context = await openLocalBrowser(fixture, browser, {width:390,height:670}, true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(admin + "/#people");
+  await page.locator(`[data-person="${alice.id}"]`).click();
+  await page.getByRole("button",{name:"Edit sites and availability"}).click();
+  const sheet = page.getByRole("dialog",{name:"Work sites and availability"});
+  const fields = sheet.locator(".sheetform-body");
+  for (const width of [390,1440]) {
+    await page.setViewportSize({width,height:670});
+    const save = sheet.getByRole("button",{name:"Save",exact:true});
+    const start = await save.boundingBox();
+    assert.ok(start.y + start.height <= 671 && start.y > 0);
+    assert.ok(await fields.evaluate(element => {element.scrollTop = element.scrollHeight; return element.scrollTop > 0;}));
+    const sunday = fields.getByRole("group",{name:"Sunday"}).getByRole("button",{name:"Times",exact:true});
+    await sunday.click();
+    assert.equal(await sunday.getAttribute("aria-pressed"),"true");
+    assert.ok(await sheet.getByLabel("Sunday from").isVisible());
+    assert.ok(Math.abs((await save.boundingBox()).y - start.y) <= 1);
+    assert.ok((await sheet.getByRole("heading",{name:"Work sites and availability"}).boundingBox()).y >= 0);
+    await fields.evaluate(element => {element.scrollTop = 0;});
+  }
+  await sheet.getByRole("button",{name:"Cancel"}).click();
+  assert.equal(await sheet.count(),0);
+});

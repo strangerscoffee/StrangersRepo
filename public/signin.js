@@ -86,7 +86,43 @@
     return input;
   }
 
+  // Keep validation beside the field, including when the keyboard reduces the visible form.
+  const fieldMessage = document.createElement("p");
+  fieldMessage.id = "signin-field-error";
+  fieldMessage.className = "field-error";
+  fieldMessage.setAttribute("role", "alert");
+
+  let matchSource = null;
+  function clearFieldError() {
+    matchSource = null;
+    const input = fieldMessage.closest(".field")?.querySelector("input");
+    if (!input) return;
+    input.removeAttribute("aria-invalid");
+    const hints = input.getAttribute("aria-describedby").split(" ").filter(id => id !== fieldMessage.id);
+    if (hints.length) input.setAttribute("aria-describedby", hints.join(" "));
+    else input.removeAttribute("aria-describedby");
+    fieldMessage.remove();
+  }
+
+  function fieldError(selector, message, compareWith = null) {
+    const input = $(selector);
+    matchSource = compareWith;
+    input.closest(".field").append(fieldMessage);
+    fieldMessage.textContent = message;
+    input.setAttribute("aria-invalid", "true");
+    input.setAttribute("aria-describedby", [input.getAttribute("aria-describedby"), fieldMessage.id].filter(Boolean).join(" "));
+    input.focus();
+  }
+
+  document.addEventListener("input", event => {
+    const field = fieldMessage.parentElement;
+    if (!field) return;
+    const passwordsNowMatch = event.target === matchSource && matchSource.value === field.querySelector("input").value;
+    if (field.contains(event.target) || passwordsNowMatch) clearFieldError();
+  });
+
   function show(id, focus) {
+    clearFieldError();
     $("#signinLoading").hidden = true;
     $("#passkeys").hidden = true;
     const previous = $("form:not([hidden])");
@@ -123,6 +159,7 @@
       e.preventDefault();
       const err = $(`#${id} .err`), btn = trigger || $(`#${id} button[type=submit]`);
       if (btn.disabled || pendingLogout() || form.getAttribute("aria-busy") === "true") return;
+      clearFieldError();
       const label = btn.textContent;
       err.textContent = "";
       btn.textContent = "Please wait…";
@@ -130,7 +167,7 @@
       const controls = form.querySelectorAll("[data-go], button[type=submit], #passkeySignIn");
       controls.forEach((button) => { button.disabled = true; });
       if (id === "signin") $("#quick").inert = true;
-      try { await fn(err); } catch (x) { err.textContent = x.message; }
+      try { await fn(); } catch (x) { err.textContent = x.message; }
       finally {
         form.removeAttribute("aria-busy");
         btn.textContent = label;
@@ -143,7 +180,12 @@
 
   const val = (s) => $(s).value;
   const user = (s) => $(s).value.trim().toLowerCase();
-  const checkNew = (a, b) => (a.length < 8 ? "Passwords need at least 8 characters." : a !== b ? "The two passwords don't match." : "");
+  function validNewPassword(first, confirmation) {
+    if (val(first).length < 8) fieldError(first, "Passwords need at least 8 characters.");
+    else if (val(first) !== val(confirmation)) fieldError(confirmation, "The two passwords don't match.", $(first));
+    else return true;
+    return false;
+  }
 
   document.querySelectorAll("[data-go]").forEach((b) => b.addEventListener("click", () => {
     if (b.form.getAttribute("aria-busy") === "true") return;
@@ -161,10 +203,10 @@
 
   let pending = null; // {username, password} after signing in with a temporary password
 
-  onSubmit("signin", async (err) => {
+  onSubmit("signin", async () => {
     const username = user("#username"), password = val("#password");
-    if (!username) { err.textContent = "Enter your username."; $("#username").focus(); return; }
-    if (!password) { err.textContent = "Enter your password."; $("#password").focus(); return; }
+    if (!username) return fieldError("#username", "Enter your username.");
+    if (!password) return fieldError("#password", "Enter your password.");
     try {
       const r = await post("/api/auth/login", { username, password });
       if (r.mustChange) {
@@ -200,22 +242,20 @@
     }
   }, passkeyButton);
 
-  onSubmit("newpw", async (err) => {
-    const a = val("#np1"), b = val("#np2");
-    const bad = checkNew(a, b);
-    if (bad) { err.textContent = bad; return; }
-    await post("/api/auth/change", { ...pending, newPassword: a });
+  onSubmit("newpw", async () => {
+    if (!validNewPassword("#np1", "#np2")) return;
+    await post("/api/auth/change", { ...pending, newPassword: val("#np1") });
     signedIn();
   });
 
   /* ---------- change password ---------- */
 
-  onSubmit("change", async (err) => {
-    const username = user("#cuser"), password = val("#ccur"), a = val("#cnew"), b = val("#cnew2");
-    if (!username || !password) { err.textContent = "Enter your username and current password."; return; }
-    const bad = checkNew(a, b);
-    if (bad) { err.textContent = bad; return; }
-    await post("/api/auth/change", { username, password, newPassword: a });
+  onSubmit("change", async () => {
+    const username = user("#cuser"), password = val("#ccur");
+    if (!username) return fieldError("#cuser", "Enter your username.");
+    if (!password) return fieldError("#ccur", "Enter your current password.");
+    if (!validNewPassword("#cnew", "#cnew2")) return;
+    await post("/api/auth/change", { username, password, newPassword: val("#cnew") });
     signedIn();
   });
 
@@ -228,26 +268,24 @@
     if (!userEdited) $("#suser").value = $("#sname").value.toLowerCase().normalize("NFKD").replace(/[^a-z0-9 .-]/g, "").trim().replace(/\s+/g, ".").slice(0, 32);
   });
 
-  onSubmit("setup", async (err) => {
-    const name = val("#sname").trim(), username = user("#suser"), a = val("#spw"), b = val("#spw2"), code = val("#scode").trim();
-    if (!name) { err.textContent = "Enter your name."; return; }
-    if (!username) { err.textContent = "Choose a username."; return; }
-    const bad = checkNew(a, b);
-    if (bad) { err.textContent = bad; return; }
-    if (!code) { err.textContent = "Enter the setup code."; return; }
-    await post("/api/auth/setup", { name, username, password: a, code });
+  onSubmit("setup", async () => {
+    const name = val("#sname").trim(), username = user("#suser"), code = val("#scode").trim();
+    if (!name) return fieldError("#sname", "Enter your name.");
+    if (!username) return fieldError("#suser", "Choose a username.");
+    if (!validNewPassword("#spw", "#spw2")) return;
+    if (!code) return fieldError("#scode", "Enter the setup code.");
+    await post("/api/auth/setup", { name, username, password: val("#spw"), code });
     location.replace("/admin");
   });
 
   /* ---------- admin password recovery ---------- */
 
-  onSubmit("recover", async (err) => {
-    const username = user("#ruser"), a = val("#rpw"), b = val("#rpw2"), code = val("#rcode").trim();
-    if (!username) { err.textContent = "Enter the admin username."; return; }
-    const bad = checkNew(a, b);
-    if (bad) { err.textContent = bad; return; }
-    if (!code) { err.textContent = "Enter the setup code."; return; }
-    await post("/api/auth/recover", { username, password: a, code });
+  onSubmit("recover", async () => {
+    const username = user("#ruser"), code = val("#rcode").trim();
+    if (!username) return fieldError("#ruser", "Enter the admin username.");
+    if (!validNewPassword("#rpw", "#rpw2")) return;
+    if (!code) return fieldError("#rcode", "Enter the setup code.");
+    await post("/api/auth/recover", { username, password: val("#rpw"), code });
     location.replace("/admin");
   });
 

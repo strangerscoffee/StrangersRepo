@@ -81,6 +81,9 @@ test("Admin Settings opens from More, searches, edits and returns to the directo
   assert.equal(await invoiceLink.evaluate(link => link === document.activeElement), true);
   await search.fill("no such setting");
   await page.getByText("No matching settings.").waitFor();
+  await page.getByRole("button", {name:"Clear search",exact:true}).click();
+  assert.equal(await directory.getByRole("link").count(), 19);
+  assert.equal(await search.evaluate(input => document.activeElement === input), true);
   await search.fill("banner");
   await directory.getByRole("link", {name:"Wholesale announcement"}).click();
   await page.getByRole("button", {name:"Edit announcement"}).click();
@@ -210,4 +213,27 @@ test("every settings function opens on a phone, and draft edits preserve concurr
   await page.getByRole("switch",{name:"New Royal Mail bookings"}).waitFor();
   await capture(page,"settings-iphone-shipping-dark");
   assert.deepEqual(errors,[]);
+});
+
+test("payroll and shift exports use the available panel width inside Settings", async t => {
+  const context = await openLocalBrowser(fixture,browser,{width:1440,height:900},true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(admin + "/#settings/data");
+  const exports = page.locator(".backup-exports");
+  await exports.waitFor();
+  for (const width of [320,390,768,1024,1440]) {
+    await page.setViewportSize({width,height:900});
+    const check = await exports.evaluate(panel => {
+      const bounds = node => node.getBoundingClientRect();
+      const period = panel.querySelector('[aria-label="Payroll period"]'), payroll = period.closest(".item");
+      const dates = [...panel.querySelectorAll(".export-dates input")];
+      return {
+        periodFits: bounds(period).right <= bounds(payroll.querySelector(".tx")).right + 1,
+        datesFit: dates.every(input => bounds(input).width >= 128 && bounds(input).right <= bounds(panel).right),
+        fits: document.documentElement.scrollWidth <= innerWidth + 1
+      };
+    });
+    assert.deepEqual(check,{periodFits:true,datesFit:true,fits:true},`exports at ${width}px`);
+  }
 });

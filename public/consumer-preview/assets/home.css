@@ -215,6 +215,13 @@
   margin-top: 19px;
 }
 
+.home-roastery-actions > a:not(.button) {
+  display: inline-flex;
+  align-items: center;
+  min-height: 44px;
+  text-underline-offset: .2em;
+}
+
 .home-social {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

@@ -1033,16 +1033,25 @@
   const person = (id) => (cache.people || []).find((p) => p.id === id);
   const usernameFrom = (name) => name.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, ".").replace(/[^a-z0-9._-]/g, "").slice(0, 32);
 
+  function teamForm(title, fields, submit = "Save", errorId = "fErr") {
+    return html`<form class="sheetform" novalidate>
+      <h2 id="sheetTitle">${title}</h2>
+      <div class="sheetform-body">${fields}</div>
+      <footer class="sheetform-actions">
+        <p class="err" id="${errorId}" role="alert"></p>
+        <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button>
+          ${submit ? html`<button class="btn" type="submit">${submit}</button>` : ""}</div>
+      </footer></form>`;
+  }
+
   function personForm({ title, p, submit }) {
-    return html`<form class="sheetform" novalidate><h2 id="sheetTitle">${title}</h2>
+    return teamForm(title, html`
       <div class="field"><label for="fName">Name (shown on records)</label><input id="fName" maxlength="60" autocapitalize="words" required value="${p ? p.name : ""}" placeholder="e.g. Sam Patel"></div>
       <div class="field"><label for="fUser">Username</label><input id="fUser" maxlength="32" autocapitalize="none" autocorrect="off" spellcheck="false" required value="${p ? p.username : ""}" placeholder="e.g. sam.patel"></div>
       <div class="field"><label for="fEmail">Email (for rota emails, optional)</label><input id="fEmail" type="email" maxlength="254" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" value="${p && p.email ? p.email : ""}" placeholder="e.g. sam@example.com"></div>
       <div class="field"><label for="fRole">Role</label><select id="fRole">${["staff", "manager", "admin"].map((r) => html`<option value="${r}" ${(p ? p.role : "staff") === r ? raw("selected") : ""}>${ROLE[r]}</option>`)}</select></div>
       ${p ? "" : html`<div class="field"><label for="fPw">Temporary password (optional)</label><input id="fPw" maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Leave blank to create one"></div>`}
-      ${p ? "" : html`<p>They sign in with the username and the temporary password, then choose their own. If they've recorded entries before, use exactly the same name to keep their history together.</p>`}
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">${submit}</button></div></form>`;
+      ${p ? "" : html`<p>They sign in with the username and the temporary password, then choose their own. If they've recorded entries before, use exactly the same name to keep their history together.</p>`}`, submit);
   }
 
   const ownsAdminForm = form => !scrim.hidden && sheet.contains(form);
@@ -1100,14 +1109,12 @@
   // The private staff profile (src/profile.ts): admins set the start date and can correct the rest.
   function editProfile(p, opener) {
     const pr = p.profile;
-    openSheet(html`<form class="sheetform staff-profile-edit" novalidate><h2 id="sheetTitle">Edit staff profile</h2>
+    openSheet(teamForm("Edit staff profile", html`
       <p>${p.name} · Visible to this person and admins</p>
       <label class="field"><span class="fl">Start date</span><input id="fStart" type="date" value="${pr.startDate || ""}"></label>
       <label class="field"><span class="fl">Contact number</span><input id="fPhone" type="tel" autocomplete="off" maxlength="30" value="${pr.phone}"></label>
       <label class="field"><span class="fl">Contact email (rota emails go here too)</span><input id="fPEmail" type="email" autocomplete="off" maxlength="254" value="${p.email || ""}"></label>
-      <label class="field"><span class="fl">Home address</span><textarea id="fAddress" rows="4" maxlength="300">${pr.address}</textarea></label>
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save</button></div></form>`,
+      <label class="field"><span class="fl">Home address</span><textarea id="fAddress" rows="4" maxlength="300">${pr.address}</textarea></label>`),
     async (act, form) => {
       if (act !== "submit") return;
       const owner = S.me, visit = seq;
@@ -1134,7 +1141,12 @@
     try {
       const access = await api("GET", `/api/admin/users/${p.id}/orders-access`);
       if (!current() || !(S.page === "people" && S.open === p.id || S.page === "settings" && settingsTopic === "access")) return;
-      openSheet(html`<form class="sheetform"><h2 id="sheetTitle">Wholesale orders access</h2><p>${p.name}</p><p class="hint">View orders and overdue-account warnings; update order statuses, notes and tracking; manage tabs; and print packing lists and bag totals.</p><p class="hint">Includes customer contact and delivery details. This does not grant access to Admin or employee information.</p><fieldset id="orderAccessControls" ${access.inherited?raw("disabled"):""}><label class="checkrow"><input id="orderAccessEnabled" type="checkbox" ${access.enabled?raw("checked"):""}><span>Allow wholesale orders dashboard</span></label></fieldset>${access.inherited?html`<p class="hint">Admins already have access through their role.</p>`:""}<p class="err" id="orderAccessErr" role="alert"></p><div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button>${access.inherited?"":html`<button class="btn" type="submit">Save access</button>`}</div></form>`,async(act,element)=>{
+      openSheet(teamForm("Wholesale orders access", html`
+        <p>${p.name}</p>
+        <p class="hint">View orders and overdue-account warnings; update order statuses, notes and tracking; manage tabs; and print packing lists and bag totals.</p>
+        <p class="hint">Includes customer contact and delivery details. This does not grant access to Admin or employee information.</p>
+        <fieldset id="orderAccessControls" ${access.inherited?raw("disabled"):""}><label class="checkrow"><input id="orderAccessEnabled" type="checkbox" ${access.enabled?raw("checked"):""}><span>Allow wholesale orders dashboard</span></label></fieldset>
+        ${access.inherited?html`<p class="hint">Admins already have access through their role.</p>`:""}`, access.inherited ? null : "Save access", "orderAccessErr"),async(act,element)=>{
         if(act!=="submit"||access.inherited)return;
         const form=element.closest("form"),controls=form.querySelector("#orderAccessControls"),enabled=form.querySelector("#orderAccessEnabled").checked;
         controls.disabled=true;
@@ -1153,12 +1165,10 @@
   }
   function editSummary(p) {
     const on = !!(p.emailPrefs && p.emailPrefs.weekly), sites = p.weeklySites || SITES.map(([id]) => id);
-    openSheet(html`<form class="sheetform" novalidate><h2 id="sheetTitle">${p.name}'s Monday summary</h2>
+    openSheet(teamForm(`${p.name}'s Monday summary`, html`
       <p>Every Monday at 07:30: what needs them at their sites, and last week's diary.${(p.hasEmail ?? p.email) ? "" : " They need an email address first."}</p>
       <label class="checkrow"><input type="checkbox" id="fWeekly" ${on ? raw("checked") : ""}> Send ${p.name.split(" ")[0]} the Monday summary</label>
-      <div class="field"><span class="fl">Sites it covers</span><div class="checks">${SITES.map(([id, n]) => html`<label><input type="checkbox" name="wsite" value="${id}" ${sites.includes(id) ? raw("checked") : ""}>${n}</label>`)}</div></div>
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save</button></div></form>`,
+      <div class="field"><span class="fl">Sites it covers</span><div class="checks">${SITES.map(([id, n]) => html`<label><input type="checkbox" name="wsite" value="${id}" ${sites.includes(id) ? raw("checked") : ""}>${n}</label>`)}</div></div>`),
     async (act, form) => {
       if (act !== "submit") return;
       const owner = S.me, visit = seq;
@@ -1181,7 +1191,7 @@
     const siteNote = (primary) => primary
       ? "Shifts can be assigned at the primary site and any sites selected here."
       : "With no primary site, staff can work at the selected sites or at any site if none are selected.";
-    openSheet(html`<form class="sheetform" novalidate><h2 id="sheetTitle">Work sites and availability</h2>
+    openSheet(teamForm("Work sites and availability", html`
       <p>${p.name}</p>
       <label class="field"><span class="fl">Primary site</span><select id="fPrimary"><option value="">Not set</option>${ROTA_SITES.map(([id, n]) => html`<option value="${id}" ${p.rota.primarySite === id ? raw("selected") : ""}>${n}</option>`)}</select></label>
       <fieldset class="site-options"><legend>Can also work at</legend><div class="checks">${ROTA_SITES.map(([id, n]) => html`<label ${p.rota.primarySite === id ? raw("hidden") : ""}><input type="checkbox" value="${id}" ${p.rota.sites.includes(id) ? raw("checked") : ""}>${n}</label>`)}</div></fieldset>
@@ -1192,9 +1202,7 @@
         <div class="arow" data-day="${k}"><b>${full.slice(0, 3)}</b>
           <div class="seg" role="group" aria-label="${full}">${[["any", "Any time"], ["times", "Times"], ["off", "Can't work"]].map(([mk, t]) => html`<button type="button" data-sheet="mode" data-mode="${mk}" aria-pressed="${m === mk}">${t}</button>`)}</div>
           <div class="times" ${m === "times" ? "" : raw("hidden")}><input type="time" aria-label="${full} from" value="${v && v.from ? v.from : ""}"><span>to</span><input type="time" aria-label="${full} until" value="${v && v.to ? v.to : ""}"></div>
-        </div>`; })}</div>
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save</button></div></form>`,
+        </div>`; })}</div>`),
     async (act, el) => {
       if (act === "mode") {
         const row = el.closest(".arow");
@@ -1225,11 +1233,9 @@
   async function copySetup(siteId) {
     const target = (cache.sites || []).find((s) => s.id === siteId);
     const from = (cache.sites || []).filter((s) => s.setUp);
-    openSheet(html`<form class="sheetform" novalidate><h2 id="sheetTitle">Set up the ${target.name}</h2>
+    openSheet(teamForm(`Set up the ${target.name}`, html`
       <p>Copies another site's checks, fridges and freezers and closed days into the ${target.name}'s diary Setup. Its diary starts today; managers can change anything in Setup afterwards.</p>
-      <div class="field"><label for="fFrom">Copy from</label><select id="fFrom">${from.map((s) => html`<option value="${s.id}">${s.name}</option>`)}</select></div>
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Copy setup</button></div></form>`,
+      <div class="field"><label for="fFrom">Copy from</label><select id="fFrom">${from.map((s) => html`<option value="${s.id}">${s.name}</option>`)}</select></div>`, "Copy setup"),
     async (act, form) => {
       if (act !== "submit") return;
       const owner = S.me, visit = seq;

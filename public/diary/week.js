@@ -1,18 +1,35 @@
 // This week. The history calendar uses Today’s already loaded snapshots in records.js.
 /* ---------- week ---------- */
+const weekDayStatuses = {
+  ok: { label: "Done", detail: "signed off", mark: "✓" },
+  part: { label: "Partial", detail: "partly done", mark: "◐" },
+  bad: { label: "Empty", detail: "nothing recorded", mark: "—" },
+  closed: { label: "Closed", detail: "closed", mark: "×" },
+  today: { label: "Today", detail: "today" },
+  future: { label: "Later", detail: "upcoming" }
+};
 function renderWeek(){
   needHistory(S.week);
   const wk=S.week,w=S.weeks[wk]||{},list=checksOn(S.cfg.weekly||[],addDays(wk,6)),items=w.items||{},R=ro();
   $("#wkNext").disabled=wk>=monday(today());
   // the seven days, each with how complete it was
   const strip=$("#weekDays");strip.replaceChildren();
+  const seen=new Set();
   for(let i=0;i<7;i++){
     const date=addDays(wk,i),day=parse(date),dd=S.days[date],st=dayStatus(dd,null,date),t=today();
     const cls=closure(dd)?"closed":date===t?"today":date>t?"future":dd&&dd.signed&&st.complete?"ok":st.any?"part":isClosed(date)?"closed":"bad";
     const lbl=day.toLocaleDateString("en-GB",{weekday:"short"});
-    const status={ok:"signed off",part:"partly done",bad:"nothing recorded",closed:"closed",today:"today",future:"upcoming"}[cls];
-    strip.append(el("button",{class:"wday "+cls,type:"button",disabled:date>t,"aria-label":`${nice(date)}: ${status}`,"aria-current":date===t?"date":null,onclick:()=>goDay(date)},
-      el("span",{text:lbl}),el("b",{text:String(day.getDate())}),el("span",{class:"d"})));
+    const status=weekDayStatuses[cls];
+    if(status.mark)seen.add(cls);
+    strip.append(el("button",{class:"wday "+cls,type:"button",disabled:date>t,title:status.detail,"aria-label":`${nice(date)}: ${status.detail}`,"aria-current":date===t?"date":null,onclick:()=>goDay(date)},
+      el("span",{text:lbl}),el("b",{text:String(day.getDate())}),el("span",{class:"day-status","aria-hidden":"true"},
+        status.mark?el("span",{class:"day-mark",text:status.mark}):null,
+        el("span",{class:status.mark?"day-word":"",text:status.label}))));
+  }
+  if(seen.size){
+    strip.append(el("div",{class:"week-status-key","aria-hidden":"true"},
+      ...Object.entries(weekDayStatuses).filter(([cls])=>seen.has(cls)).map(([cls,status])=>
+        el("span",{},el("b",{class:cls,text:status.mark}),status.detail))));
   }
   const n=list.filter(c=>items[c.id]).length,all=n===list.length; // no end-of-week checks set up: the week can still be signed off
   checklist($("#wkList"),list,items,"wk",(cid,v)=>patchWeek(wk,{items:{[cid]:v},...stamp()}));roundChecks($("#wkList"));

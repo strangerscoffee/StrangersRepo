@@ -42,6 +42,7 @@
 .ov-dismiss{display:flex;align-items:center;padding:0 12px 0 0}
 .admin-overview .icononly,.ov-site-sheet .icononly{width:44px;min-height:44px;padding:0;flex:none}
 .ov-empty{display:flex;align-items:center;flex-wrap:wrap;gap:9px;padding:16px;color:var(--muted);font-size:14px}
+.ov-empty .link{min-height:44px}
 .ov-system{color:var(--fg)}
 .ov-system>summary{display:flex;align-items:center;gap:10px;min-height:56px;padding:10px 17px;cursor:pointer;list-style:none;font-size:15px;font-weight:650}
 .ov-system[open]>summary{border-bottom:1px solid var(--line)}

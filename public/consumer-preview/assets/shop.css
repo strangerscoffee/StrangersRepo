@@ -157,6 +157,18 @@
   border-radius: 16px;
 }
 
+/* The product link covers the card, while Quick view remains a separate action. */
+.coffee-shelf .product:has(.product-open:focus-visible) {
+  outline: 3px solid #23704e;
+  outline-offset: 2px;
+}
+
+@media (hover: hover) {
+  .coffee-shelf .product:has(.product-open:hover) {
+    border-color: #829987;
+  }
+}
+
 .coffee-shelf[data-full-catalogue] .product-image {
   aspect-ratio: 1.46;
 }
@@ -388,6 +400,25 @@
 }
 
 @media (max-width: 710px) {
+  .shop-fulfilment {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+  }
+
+  .shop-fulfilment a {
+    display: block;
+    align-content: center;
+    padding-block: 4px;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .shop-fulfilment a + a {
+    padding-inline-start: 12px;
+    border-inline-start: 1px solid var(--border);
+  }
+
   .coffee-shelf .shelf-heading {
     grid-template-columns: minmax(0, 1fr);
     margin-bottom: 14px;

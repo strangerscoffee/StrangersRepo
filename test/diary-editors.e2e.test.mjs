@@ -20,7 +20,7 @@ async function fixture(t) {
   const cookie = response.headers.getSetCookie().find(v => /^sfbb_session=[\w-]/.test(v)).split(';')[0];
   const [name, value] = cookie.split('=');
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await context.addCookies([{ name, value, url: server.base }]);
   return { server, cookie, context };
 }
@@ -73,6 +73,15 @@ test('Diary starts without secondary forms, loads only the selected editor and r
   assert.equal(await page.locator('#pageTitle').textContent(), 'Today');
   await open('plans');
   await page.locator('#plList').getByText('Packing safety', { exact: true }).click();
+  const table = page.getByRole('region', { name: 'Hazards and controls' });
+  await table.focus();
+  assert.ok(await table.evaluate(region => region.scrollWidth > region.clientWidth && region === document.activeElement));
+  assert.ok(await table.locator('.plan-check').evaluate(label => label.getBoundingClientRect().height >= 44));
+  await table.getByRole('button', { name: 'Add a row below row 1' }).click();
+  assert.ok(await table.locator('tbody tr:nth-child(2) textarea').first().evaluate(input => input === document.activeElement));
+  await table.getByRole('button', { name: 'Delete row 2', exact: true }).click();
+  await table.getByRole('button', { name: 'Confirm delete row 2' }).click();
+  assert.ok(await table.locator('tbody tr textarea').first().evaluate(input => input === document.activeElement));
   await page.locator('#pl_title').fill('Updated packing safety');
   await page.locator('#plSaveBtn').click();
   await page.locator('#plSaveState', { hasText: 'Saved' }).waitFor();

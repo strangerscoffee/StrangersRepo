@@ -1145,3 +1145,57 @@ for (const width of [393, 1440]) {
     }
   });
 }
+
+test('the storefront menu dismisses when leaving it by keyboard, pointer or desktop resize', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+  try {
+    await page.goto(server.base + '/about/');
+    const toggle = page.getByRole('button', { name: 'Menu', exact: true });
+    const menu = page.getByRole('navigation', { name: 'Mobile navigation' });
+    await toggle.click();
+    await menu.getByRole('link', { name: 'My account' }).focus();
+    await page.keyboard.press('Tab');
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('main').evaluate(node => node.contains(document.activeElement)), true);
+
+    await toggle.click();
+    // Hit non-focusable page content outside the dropdown.
+    const bounds = await menu.boundingBox();
+    await page.mouse.click(4, Math.ceil(bounds.y + bounds.height) + 6);
+    await menu.waitFor({ state: 'hidden' });
+
+    await toggle.click();
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await page.waitForFunction(() => document.querySelector('#menu-button').getAttribute('aria-expanded') === 'false');
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await menu.isVisible(), false);
+  } finally { await page.close(); }
+});
+
+for (const width of [390, 1280]) {
+  test(`checkout keeps the current action focused when another tab changes the cart at ${width}px`, async () => {
+    const context = await browser.newContext({ viewport: { width, height: 840 }, reducedMotion: 'reduce' });
+    try {
+      await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+      const page = await context.newPage(), other = await context.newPage();
+      await other.goto(server.base + '/about/');
+      const quantity = qty => other.evaluate(([key, qty]) => localStorage.setItem(key, JSON.stringify([
+        { id: 'house-blend', size: '250g', grind: 'Whole bean', qty },
+      ])), [cartKey, qty]);
+      await quantity(1);
+      await page.goto(server.base + '/checkout/');
+      const review = page.getByRole('button', { name: 'Review order' });
+      await page.locator('[form="retail-checkout-form"]:enabled').waitFor();
+      const toggle = page.getByRole('button', { name: /Order summary/ });
+      if (width < 500) await toggle.click();
+      const controls = width < 500 ? [toggle, review] : [review];
+      let qty = 1;
+      for (const control of controls) {
+        await control.focus();
+        await quantity(++qty);
+        await page.locator('.retail-checkout-lines small').filter({ hasText: 'Qty ' + qty }).waitFor();
+        assert.equal(await control.evaluate(node => node === document.activeElement), true);
+      }
+    } finally { await context.close(); }
+  });
+}

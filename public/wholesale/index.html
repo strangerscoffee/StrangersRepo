@@ -183,8 +183,7 @@
     </div>
   </div></dialog>
   <dialog id="standing-dialog" aria-labelledby="standing-title"><div class="dialog-inner">
-    <div class="dialog-chrome"><button class="close-button" type="button" data-close aria-label="Close standing order changes">×</button></div>
-    <p class="eyebrow">STANDING ORDER</p><h2 id="standing-title">Change this delivery</h2>
+    <div class="dialog-chrome task-dialog-heading"><h2 id="standing-title">Change this delivery</h2><button class="close-button" type="button" data-close aria-label="Close standing order changes">×</button></div>
     <p class="dialog-intro" id="standing-summary"></p>
     <form id="standing-form" novalidate>
       <div id="standing-lines" class="standing-lines"></div>
@@ -209,8 +208,7 @@
     </div>
   </div></dialog>
   <dialog id="reorder-dialog" aria-labelledby="reorder-title"><div class="dialog-inner">
-    <div class="dialog-chrome"><button class="close-button" type="button" data-close aria-label="Close repeat order">×</button></div>
-    <p class="eyebrow">REPEAT ORDER</p><h2 id="reorder-title">Build a repeat basket</h2>
+    <div class="dialog-chrome task-dialog-heading"><h2 id="reorder-title">Build a repeat basket</h2><button class="close-button" type="button" data-close aria-label="Close repeat order">×</button></div>
     <p class="dialog-intro" id="reorder-summary"></p>
     <div id="reorder-items" class="review-items"></div>
     <section class="reorder-skipped" id="reorder-skipped" hidden><h3>Not added</h3><ul id="reorder-skipped-items"></ul></section>
@@ -219,8 +217,8 @@
     <div class="reorder-actions"><button class="button button-dark" id="confirm-reorder" type="button">Add to basket</button><button class="button button-outline" type="button" data-close>Keep current basket</button></div>
   </div></dialog>
   <dialog id="location-dialog" aria-labelledby="location-title"><div class="dialog-inner">
-    <div class="dialog-chrome"><button class="close-button" type="button" data-close aria-label="Close location editor">×</button></div>
-    <p class="eyebrow">DELIVERY LOCATION</p><h2 id="location-title">Add location</h2><p class="dialog-intro">Save this location with your account details, then choose it when ordering.</p>
+    <div class="dialog-chrome task-dialog-heading"><h2 id="location-title">Add location</h2><button class="close-button" type="button" data-close aria-label="Close location editor">×</button></div>
+    <p class="dialog-intro">Save this location with your account details, then choose it when ordering.</p>
     <form id="location-form">
       <label class="form-field">Location name<input name="name" maxlength="80" placeholder="e.g. City centre café" required></label>
       <label class="form-field">Contact name <span>(optional)</span><input name="contact" maxlength="120" autocomplete="name"></label>
@@ -232,12 +230,12 @@
     </form>
   </div></dialog>
   <dialog id="location-remove-dialog" aria-labelledby="location-remove-title"><div class="dialog-inner">
-    <div class="dialog-chrome"><button class="close-button" type="button" data-close aria-label="Close location removal">×</button></div>
-    <h2 id="location-remove-title">Remove location?</h2><p class="dialog-intro" id="location-remove-summary"></p><p class="location-hint">Existing orders keep their original delivery details. Save your account details to finish removing this location.</p><div class="location-actions"><button class="button button-danger" type="button" id="confirm-location-remove">Remove location</button><button class="button button-outline" type="button" data-close>Keep location</button></div>
+    <div class="dialog-chrome task-dialog-heading"><h2 id="location-remove-title">Remove location?</h2><button class="close-button" type="button" data-close aria-label="Close location removal">×</button></div>
+    <p class="dialog-intro" id="location-remove-summary"></p><p class="location-hint">Existing orders keep their original delivery details. Save your account details to finish removing this location.</p><div class="location-actions"><button class="button button-danger" type="button" id="confirm-location-remove">Remove location</button><button class="button button-outline" type="button" data-close>Keep location</button></div>
   </div></dialog>
   <dialog id="location-choice-dialog" aria-labelledby="location-choice-title"><div class="dialog-inner">
-    <div class="dialog-chrome"><button class="close-button" type="button" data-close aria-label="Close location choices">×</button></div>
-    <p class="eyebrow">YOUR BUSINESS</p><h2 id="location-choice-title">Choose a location</h2><p class="dialog-intro">Use the saved details for the site this order is for.</p><form id="location-choice-form"><fieldset class="location-choices" id="location-choices"><legend class="sr-only">Saved locations</legend></fieldset><div class="location-actions"><button class="button button-dark" type="submit" id="confirm-location">Use this location</button><button class="button button-outline" type="button" data-close>Keep current location</button></div></form>
+    <div class="dialog-chrome task-dialog-heading"><h2 id="location-choice-title">Choose a location</h2><button class="close-button" type="button" data-close aria-label="Close location choices">×</button></div>
+    <p class="dialog-intro">Use the saved details for the site this order is for.</p><form id="location-choice-form"><fieldset class="location-choices" id="location-choices"><legend class="sr-only">Saved locations</legend></fieldset><div class="location-actions"><button class="button button-dark" type="submit" id="confirm-location">Use this location</button><button class="button button-outline" type="button" data-close>Keep current location</button></div></form>
   </div></dialog>
 </body>
 </html>

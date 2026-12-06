@@ -1702,7 +1702,10 @@ function configureCatalogue() {
     $('.section-heading').append($('#repeat-shortcut'));
   }
   catalogueSearch.sync();
-  if (focused === $('#coffee-search') && !document.documentElement.hasAttribute('data-sc-session-locked')) catalogueSearch.open();
+  if (!document.documentElement.hasAttribute('data-sc-session-locked')) {
+    if (focused === $('#coffee-search')) catalogueSearch.open();
+    else if (focused === $('#search-close') && !focused.hidden) focused.focus({ preventScroll: true });
+  }
   if (sortMenu.matches(':popover-open')) positionSortMenu();
 }
 mobileHeaderQuery.addEventListener('change', configureCatalogue); configureCatalogue();

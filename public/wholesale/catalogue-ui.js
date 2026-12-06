@@ -69,20 +69,26 @@ export function setupCatalogueSearch() {
   const root = document.querySelector('#catalogue-search'), field = root.querySelector('.search-field');
   const input = root.querySelector('input'), toggle = document.querySelector('#search-toggle'), dismiss = document.querySelector('#search-close');
   const phone = matchMedia('(max-width:700px)');
-  function sync() { field.inert = !phone.matches && !root.classList.contains('is-open'); }
+  function sync() {
+    const expanded = root.classList.contains('is-open');
+    field.inert = !phone.matches && !expanded;
+    dismiss.hidden = phone.matches ? !input.value : !expanded;
+    dismiss.setAttribute('aria-label', phone.matches ? 'Clear coffee search' : 'Close search and clear filter');
+  }
   function open(focus = true) {
-    root.classList.add('is-open'); toggle.setAttribute('aria-expanded', 'true'); dismiss.hidden = false; sync();
+    root.classList.add('is-open'); toggle.setAttribute('aria-expanded', 'true'); sync();
     if (focus) input.focus({ preventScroll: true });
   }
   function close({ clear = false, focus = false } = {}) {
     if (clear) { input.value = ''; input.dispatchEvent(new Event('input', { bubbles: true })); }
-    root.classList.remove('is-open'); toggle.setAttribute('aria-expanded', 'false'); dismiss.hidden = true; sync();
-    if (focus && !phone.matches) toggle.focus({ preventScroll: true });
+    root.classList.remove('is-open'); toggle.setAttribute('aria-expanded', 'false'); sync();
+    if (focus) (phone.matches ? input : toggle).focus({ preventScroll: true });
   }
+  input.addEventListener('input', sync);
   input.addEventListener('focus', () => open(false));
   toggle.addEventListener('click', () => open());
   dismiss.addEventListener('click', () => close({ clear: true, focus: true }));
-  root.addEventListener('keydown', event => { if (event.key === 'Escape' && !phone.matches) { event.preventDefault(); event.stopPropagation(); close({ clear: true, focus: true }); } });
+  root.addEventListener('keydown', event => { if (event.key === 'Escape' && (!phone.matches || input.value)) { event.preventDefault(); event.stopPropagation(); close({ clear: true, focus: true }); } });
   root.addEventListener('focusout', () => requestAnimationFrame(() => { if (!phone.matches && !root.contains(document.activeElement) && !input.value) close(); }));
   document.addEventListener('pointerdown', event => { if (!phone.matches && !root.contains(event.target) && !input.value) close(); }, true);
   phone.addEventListener('change', () => { if (input.value || document.activeElement === input) open(false); else sync(); });

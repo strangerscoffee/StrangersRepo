@@ -218,6 +218,16 @@ for(const viewport of [{width:320,height:650},{width:1512,height:900}]){
     assert.deepEqual(clipped,[],'Every wholesale tab label fits inside its touch target');
    }
    await page.getByRole('button',{name:'Order tools',exact:true}).click();
+   if (viewport.width === 320) {
+    await page.setViewportSize({width:768, height:1024});
+    await page.locator('#statusFilters:visible').waitFor();
+    assert.ok(await page.locator('#orderTools').evaluate(tools => {
+     const edge = tools.getBoundingClientRect().right;
+     return document.documentElement.scrollWidth <= innerWidth + 1 &&
+      [...tools.querySelectorAll('.order-filters select, .orders-bar')].every(control => control.getBoundingClientRect().right <= edge + 1);
+    }), 'Expanded tablet filters and actions fit inside the toolbar');
+    await page.setViewportSize(viewport);
+   }
    await page.locator('#orderDispatchScope').selectOption('upcoming');
    await page.getByRole('button',{name:'Tabs',exact:true}).click();
    await page.locator('#tabsView').waitFor();

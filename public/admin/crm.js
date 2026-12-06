@@ -1577,7 +1577,7 @@
         statuses.replaceChildren(...(rows.length ? rows : [card(empty('No customer sources are active.'))]));
       }
       content.replaceChildren(
-        el('header', { class: 'crm-panel-head' }, el('div', {}, el('h2', {}, 'Data health'), sub('Monitor the customer sources and when they last refreshed.')),
+        el('header', { class: 'crm-panel-head' }, el('h2', {}, 'Customer sources'),
           enabled('sources.consumer') || enabled('sources.wholesale') ? sync : null),
         feedback, statuses,
         card(heading('Customer identity', null), sub('Profiles are identified by their source account. A matching email address by itself does not join consumer and wholesale records.')));
