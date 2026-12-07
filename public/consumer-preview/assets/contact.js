@@ -1,5 +1,7 @@
 const form = document.querySelector('#contact-form');
 const fields = form.querySelector('fieldset');
+const inputs = fields.querySelectorAll('input, textarea');
+const send = fields.querySelector('button[type=submit]');
 const status = document.querySelector('#contact-status');
 const order = new URL(location.href).searchParams.get('order');
 const orderReference = /^SC-[A-F0-9]{8}$/.test(order ?? '') ? order : null;
@@ -9,12 +11,13 @@ let attempt;
 
 form.addEventListener('submit', async event => {
   event.preventDefault();
-  if (fields.disabled || !form.reportValidity()) return;
+  if (send.getAttribute('aria-disabled') === 'true' || !form.reportValidity()) return;
   const details = Object.fromEntries([...new FormData(form)].map(([name, value]) => [name, value.trim()]));
   if (orderReference) details.orderReference = orderReference;
   const snapshot = JSON.stringify(details);
   if (attempt?.snapshot !== snapshot) attempt = { snapshot, key: crypto.randomUUID() };
-  fields.disabled = true;
+  inputs.forEach(input => { input.readOnly = true; });
+  send.setAttribute('aria-disabled', 'true');
   form.setAttribute('aria-busy', 'true');
   status.hidden = false;
   status.textContent = 'Sending your message…';
@@ -37,7 +40,8 @@ form.addEventListener('submit', async event => {
       'We couldn’t confirm that your message was sent. Try again to check.';
   } finally {
     form.removeAttribute('aria-busy');
-    fields.disabled = false;
+    inputs.forEach(input => { input.readOnly = false; });
+    send.removeAttribute('aria-disabled');
   }
 });
 fields.disabled = false;
