@@ -10,4 +10,8 @@ The independent Chromium check focused the hot temperature reading instead. It r
 
 The More summary and the History panel also disagreed on which days counted. On the starting revision, More showed 2 of 23 days complete at Roastery while History showed 1 of 2. At Cafe, More showed 3 of 24 while History showed 3 of 4. They now use the same 28-day window ending today and apply the same opening-day, closure and diary-start rules. Tests covered an explicit start at Roastery and an automatically recorded start at Cafe, including older records, an explicit closure, and a recorded day outside the usual opening schedule. Both views showed 1 of 2 days complete at Roastery and 3 of 4 at Cafe at 390 px and 1180 px. An independent packaged check left today unsigned and verified 0 of 2 at Roastery and 2 of 4 at Cafe.
 
-A neighbouring Cleaning check at 390 × 844 reproduced a separate save issue. When an Oven edit finished saving after the reviewer had opened Sinks and changed its cleaning method, the confirmation closed the Sinks editor and discarded that draft. This remains open for a Cleaning editor review.
+## Cleaning editor
+
+A neighbouring check at 390 × 844 reproduced a separate save issue. When an Oven edit finished saving after the reviewer had opened Sinks and changed its cleaning method, the confirmation closed the Sinks editor and discarded that draft. Task saves now keep newer edits open, and a confirmed write stays available to the editor while the next poll catches up.
+
+Packaged Cleaning fixtures at 390 and 1280 px cover saving a different record while the current draft stays open, preserving newer edits during a new task's initial write, and retaining the original task ID when retrying an incomplete Cafe copy. A refused local write leaves the draft ready to retry. An independent check reopened the same task before acknowledgement and verified both the first save's new title and the reopened draft's new method in the stored record.
