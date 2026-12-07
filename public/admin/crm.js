@@ -74,9 +74,9 @@
     if (from==='today') return {href:'#crm',label:'Today'};
     const followups=from==='followups';
     const params=new URLSearchParams();
-    if (followups && category) params.set('category',category);
     if (!followups && source) params.set('source',source);
-    if (!followups && status) params.set('status',status);
+    if (status) params.set('status',status);
+    if (followups && category) params.set('category',category);
     return {href:'#crm/'+(followups?'followups':'customers')+(params.size?'?'+params:''),label:followups?'Follow-ups':'Directory'};
   };
   let fieldId = 0;
@@ -551,23 +551,23 @@
       if (delivery) customerDelivery(customer, delivery);
     }
 
-    function accountCaseUrl(item, from='followups', category) {
+    function accountCaseUrl(item, from='followups', filters) {
       if (!enabled('customers')) return null;
       const tab=item.type==='application'?'people':item.type==='invoice'&&enabled('account.billing')?'billing':
         item.type==='support'||item.item?.startsWith('HELP-')?'history':null;
-      return profileUrl(item.id,{tab,from,branch:item.locationId,item:item.item,category});
+      return profileUrl(item.id,{tab,from,branch:item.locationId,item:item.item,...filters});
     }
-    function followupRow(item, category) {
+    function followupRow(item, filters) {
       const source = sourceBadge(item.source, item.mode);
       const tone = { ready: 'ok', held: 'warn', upcoming: '' };
-      return row(accountCaseUrl(item,'followups',category==='all'?null:category), avatar(item.name),
+      return row(accountCaseUrl(item,'followups',filters), avatar(item.name),
         rowBody(item.name, sub(item.locationName ? `${item.locationName} · ` : '', item.reason), item.detail ? sub(item.detail) : null,
           el('div', { class: 'crm-row-tags' }, source, item.status ? badge(label(item.status), tone[item.status]) : null)),
         item.dueAt ? rowEnd(sub('Due'), date(item.dueAt)) : item.lastOrderAt ? rowEnd(sub('Last order'), date(item.lastOrderAt)) : null);
     }
 
     function followups(data) {
-      const status = select('status', [['all', 'All statuses'], ['ready', 'Ready'], ['held', 'Held'], ['upcoming', 'Upcoming']]);
+      const status = select('status', [['all', 'All statuses'], ['ready', 'Ready'], ['held', 'Held'], ['upcoming', 'Upcoming']], route.status || 'all');
       const choices=[['all','All follow-ups'],['billing','Billing']];
       if (enabled('account.access')) choices.push(['access','Applications']);
       if (enabled('account.support')) choices.push(['support','Support']);
@@ -579,11 +579,14 @@
       async function draw() {
         const ticket=++generation;
         const kind=category.value;
+        const state=status.value;
+        const filters={status:state==='all'?null:state,category:kind==='all'?null:kind};
+        replaceRoute?.('followups',filters);
         supportArea.replaceChildren();
-        const showSupport=enabled('account.support')&&(kind==='all'||kind==='support')&&(status.value==='all'||status.value==='ready');
+        const showSupport=enabled('account.support')&&(kind==='all'||kind==='support')&&(state==='all'||state==='ready');
         const candidates=[...(data.followUps||[]),...(data.applications||[]).map(person=>({...person,type:'application',status:'ready',reason:'New wholesale application',dueAt:person.appliedAt}))];
-        const items=candidates.filter(item=>(kind==='all'||kind==='access'&&item.type==='application'||kind==='billing'&&item.type==='invoice')&&(status.value==='all'||item.status===status.value));
-        const renderRow=item=>followupRow(item,kind);
+        const items=candidates.filter(item=>(kind==='all'||kind==='access'&&item.type==='application'||kind==='billing'&&item.type==='invoice')&&(state==='all'||item.status===state));
+        const renderRow=item=>followupRow(item,filters);
         results.replaceChildren(...kids(items.length?list('Customer follow-ups',items.map(renderRow)):!showSupport?empty('No follow-ups match this view.'):null));
         setMessage(feedback,kind==='support'?'':formatCount(items.length)+' '+(items.length===1?'follow-up':'follow-ups'));
         if (!showSupport) return;

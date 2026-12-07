@@ -184,3 +184,56 @@ test("Customer directory recovers a search and keeps keyboard focus with held pa
     assert.ok(await search.evaluate(el => el === document.activeElement));
   } finally { release.resolve(); await context.close(); }
 });
+
+test("Follow-ups keeps the selected type and status when reviewing an account and returning", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  for (const key of ["workspace", "overview", "customers", "followups", "sources.wholesale"]) {
+    assert.equal((await fixture.request(admin, "/api/admin/crm/features/" + key, "PUT", {enabled:true}, fixture.cookie)).status, 200, key);
+  }
+  const db = await fixture.runtime.getD1Database("DB");
+  const now = Date.now();
+  const yesterday = new Intl.DateTimeFormat("en-CA", {timeZone:"Europe/London", year:"numeric", month:"2-digit", day:"2-digit"}).format(now - 86_400_000);
+  const standing = {customerId:"market-hall", status:"New", preview:false, createdAt:now, dispatchDate:yesterday, standing:{every:1}};
+  await db.batch([
+    db.prepare("UPDATE crm_sources SET generation=1,active_generation=1,last_sync_at=? WHERE id='wholesale'").bind(now),
+    db.prepare("INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,status,order_count,orders_json) VALUES('wholesale',1,'market-hall','Market Hall Coffee','market hall coffee','active',1,'[]')"),
+    db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order','WS-FOLLOWUPS',?,1,?)").bind(JSON.stringify(standing), now),
+    db.prepare("INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by,paid) VALUES('INV-FOLLOWUPS','WS-FOLLOWUPS','market-hall','fixture',?,?,'fixture',0)").bind(JSON.stringify({dueDate:yesterday,totals:{grossPence:1200}}), now),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+
+  for (const [width, height] of [[390, 844], [1440, 980]]) {
+    const context = await openLocalBrowser(fixture, browser, {width, height}, true, {hasTouch:width===390});
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      await page.goto(admin + "/#crm");
+      const main = page.getByRole("main");
+      const navigation = page.getByRole("navigation", {name:"Customer sections", exact:true});
+      await navigation.getByRole("link", {name:"Follow-ups", exact:true}).click();
+      const type = main.getByRole("combobox", {name:"Type", exact:true});
+      const status = main.getByRole("combobox", {name:"Status", exact:true});
+      const invoice = main.getByRole("link", {name:/Market Hall Coffee.*Invoice payment overdue/});
+      const standingOrder = main.getByRole("link", {name:/Market Hall Coffee.*Standing order needs review/});
+      await standingOrder.waitFor();
+      await type.selectOption("billing");
+      await status.selectOption("ready");
+      await invoice.click();
+      if (width===390) {
+        await main.getByRole("link", {name:"‹ Follow-ups", exact:true}).click();
+      } else {
+        await main.getByRole("link", {name:"‹ Follow-ups", exact:true}).waitFor();
+        await page.goBack();
+      }
+      await invoice.waitFor();
+      assert.equal(await type.inputValue(), "billing", "follow-up type at width " + width);
+      assert.equal(await status.inputValue(), "ready", "follow-up status at width " + width);
+      assert.equal(await standingOrder.count(), 0);
+      assert.equal(new URL(page.url()).hash, "#crm/followups?status=ready&category=billing");
+    } finally {
+      await context.close();
+    }
+  }
+});

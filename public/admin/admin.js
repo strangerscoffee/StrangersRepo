@@ -271,19 +271,22 @@
   const routeSnapshots = new Map();
   function crmRoute({ section, view, query = "" }) {
     const params = new URLSearchParams(query);
+    const get = (key, pattern) => { const value = params.get(key); return value && pattern.test(value) ? value : undefined; };
+    const followupStatus = /^(ready|held|upcoming)$/;
+    const followupCategory = /^(support|billing|access)$/;
     if (section === "customers") {
       let customerId;
       try { if (view) customerId = decodeURIComponent(view); } catch { /* Open the directory for a malformed account link. */ }
-      const get = (key, pattern) => { const value = params.get(key); return value && pattern.test(value) ? value : undefined; };
+      const from = get("from", /^(today|followups)$/);
       return { section, customerId, item: get("item", /^(?:[0-9a-f-]{36}|HELP-[A-Z0-9-]{1,80})$/i),
         tab: get("tab", /^(overview|coffee|billing|people|onboarding|service|preferences|history)$/),
         order: get("order", /^WS-[a-f0-9]{32}$/i), branch: get("branch", /^[a-z0-9_-]{1,80}$/i),
-        from: get("from", /^(today|followups)$/), source: get("source", /^(wholesale|consumer)$/),
-        status: get("status", /^(pending|active|disabled|declined|none|overdue)$/),
-        category: get("category", /^(support|billing|access)$/) };
+        from, source: get("source", /^(wholesale|consumer)$/),
+        status: get("status", customerId && from === "followups" ? followupStatus : /^(pending|active|disabled|declined|none|overdue)$/),
+        category: get("category", followupCategory) };
     }
     if (section === "drafts") return { section, segmentId: /^[a-z0-9-]{1,80}$/.test(view || "") ? view : undefined };
-    if (section === "followups") return {section, category: ["support","billing","access"].includes(params.get("category")) ? params.get("category") : undefined};
+    if (section === "followups") return {section, category:get("category", followupCategory), status:get("status", followupStatus)};
     return { section: ["segments", "drafts", "messages", "activity", "health", "settings"].includes(section) ? section : "today" };
   }
   const workPaths = new Map([["all","open"],["packing","prepare"],["dispatch","ready"],["attention","attention"],["history","history"]]);
@@ -535,11 +538,11 @@
             customerSidebar = navigation;
             $("#crmSidebarHost")?.replaceChildren(navigation);
           },
-          replaceRoute(section) {
+          replaceRoute(section, filters) {
             if (!current()) return;
             if (section === "settings" && S.page !== "settings") {
               void show("settings", {settingsSection:"crm", fromHistory:true});
-            } else if (S.page === "crm") history.replaceState(history.state, "", routeHash(undefined, {section}));
+            } else if (S.page === "crm") history.replaceState(history.state, "", routeHash(undefined, {section, ...filters}));
           },
           request: (path, { method, body, signal }) => {
             if (!current()) throw new Error("This page changed before the request started.");
