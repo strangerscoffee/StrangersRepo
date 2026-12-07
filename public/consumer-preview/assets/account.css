@@ -608,6 +608,7 @@ details[open] > summary > .account-order-chevron::after {
 }
 
 .account-profile-actions .button[aria-disabled="true"],
+#account-auth-submit[aria-disabled="true"],
 #account-retry[aria-disabled="true"] {
   cursor: default;
   opacity: .5;
