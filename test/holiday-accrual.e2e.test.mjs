@@ -12,7 +12,7 @@ const cookieOf = (r) => (r.headers.getSetCookie().find((c) => /^sfbb_session=[\w
 async function api(method, path, body, cookie = ADMIN) { const r = await fetch(srv.base + "/api/" + path, { method, headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: body ? JSON.stringify(body) : undefined }); const data = await r.json(); assert.equal(r.status, 200, JSON.stringify(data)); return data; }
 const day = (d, n) => new Date(Date.parse(d + "T12:00:00Z") + n * 864e5).toISOString().slice(0, 10);
 const mondayOf = (d) => day(d, -((new Date(d + "T12:00:00Z").getUTCDay() + 6) % 7));
-async function context(viewport, colorScheme, cookie) { const c = await browser.newContext({ viewport, colorScheme }); const [name, value] = cookie.split("="); await c.addCookies([{ name, value, url: srv.base }]); const page = await c.newPage(), errors = []; page.on("pageerror", (e) => errors.push(e.message)); return { c, page, errors }; }
+async function context(viewport, colorScheme, cookie, hasTouch = false) { const c = await browser.newContext({ viewport, colorScheme, hasTouch }); const [name, value] = cookie.split("="); await c.addCookies([{ name, value, url: srv.base }]); const page = await c.newPage(), errors = []; page.on("pageerror", (e) => errors.push(e.message)); return { c, page, errors }; }
 const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 
 before(async () => {
@@ -145,3 +145,70 @@ for (const [device, viewport] of [["smallphone", { width: 320, height: 740 }], [
         assert.deepEqual([...admin.errors, ...staff.errors], []);
       } finally { await admin.c.close(); await staff.c.close(); }
     });
+
+async function ensureAward() {
+  const data = await api("GET", "rota/leave/accrual");
+  const person = data.people.find(p => p.userId === staffId);
+  if (!person.added) await api("POST", "rota/leave/accrual", {
+    quarter: Q.from, people: [{ userId: staffId, units: person.units }], ifVersion: data.version
+  });
+}
+
+test("a holiday correction leaves a later policy edit open and refreshes the employee allowance", { timeout: 15000 }, async () => {
+  await ensureAward();
+  const { c, page } = await context({ width: 390, height: 844 }, "light", ADMIN, true);
+  try {
+    await page.goto(srv.base + "/rota/#leave-admin");
+    await page.getByRole("combobox", { name: "Employee" }).selectOption(staffId);
+    const award = page.getByRole("button", { name: `Holiday for extra hours, ${Q.label}: take off` });
+    await award.tap();
+    const correction = page.getByRole("dialog", { name: "Take off holiday for extra hours" });
+    await correction.getByLabel("Reason", { exact: true }).fill("Corrected the reviewed hours");
+    const write = Promise.withResolvers();
+    await page.route("**/api/rota/leave/accrual/reverse", route => write.resolve(route));
+    const submit = correction.getByRole("button", { name: "Take it off" });
+    await submit.tap();
+    const route = await write.promise;
+    assert.equal(await submit.isDisabled(), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await award.evaluate(node => node === document.activeElement), true);
+    await page.getByRole("button", { name: "Policy & limits" }).tap();
+    const policy = page.getByRole("dialog", { name: "Leave policy and limits" });
+    const yearStart = policy.getByLabel("Default leave-year start (MM-DD)");
+    await yearStart.fill("04-06");
+    const response = await route.fetch();
+    assert.equal(response.ok(), true, await response.text());
+    await route.fulfill({ response });
+    await page.getByText("Holiday for extra hours taken off.", { exact: true }).waitFor();
+    assert.equal(await policy.isVisible(), true);
+    assert.equal(await yearStart.inputValue(), "04-06");
+    assert.equal(await yearStart.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press("Escape");
+    await award.waitFor({ state: "detached" });
+    assert.equal(await page.getByRole("combobox", { name: "Employee" }).inputValue(), staffId);
+    assert.match(await page.locator(".leave-year-row").innerText(), /^.+\n16 days available\b/);
+  } finally { await c.close(); }
+});
+
+test("a failed holiday correction keeps the reason for retry on desktop", { timeout: 15000 }, async () => {
+  await ensureAward();
+  const { c, page } = await context({ width: 1440, height: 980 }, "dark", ADMIN);
+  try {
+    await page.goto(srv.base + "/rota/#leave-admin");
+    await page.getByRole("combobox", { name: "Employee" }).selectOption(staffId);
+    const award = page.getByRole("button", { name: `Holiday for extra hours, ${Q.label}: take off` });
+    await award.click();
+    const correction = page.getByRole("dialog", { name: "Take off holiday for extra hours" });
+    const reason = correction.getByLabel("Reason", { exact: true });
+    await reason.fill("Corrected the reviewed hours");
+    await page.route("**/api/rota/leave/accrual/reverse", route =>
+      route.fulfill({ status: 500, json: { message: "The correction could not be saved." } }), { times: 1 });
+    const submit = correction.getByRole("button", { name: "Take it off" });
+    await submit.click();
+    await correction.getByText("The correction could not be saved.", { exact: true }).waitFor();
+    assert.equal(await reason.inputValue(), "Corrected the reviewed hours");
+    await submit.click();
+    await correction.waitFor({ state: "hidden" });
+    await award.waitFor({ state: "detached" });
+  } finally { await c.close(); }
+});
