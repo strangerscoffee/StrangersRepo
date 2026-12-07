@@ -452,6 +452,7 @@ test("Tick all refuses Undo based on rendered checklist bits older than a known 
 
 for(const width of [390,1440]) test(`History keeps the selected exception through a live update at ${width}px`,{timeout:30000},async()=>{
   const old=width===390?"2026-11-28":"2026-11-27", path="days/"+old, at=Date.parse(old+"T08:00:00Z");
+  const dateLabel=width===390?"Sat.*28 Nov":"Fri.*27 Nov";
   const temps={f1:{am:{v:12,at,by:"web:Test Owner"}},f2:{am:{v:null,at,was:{v:-10,at:at-1000}}}};
   await set(path,{date:old,temps,problems:{text:"Door seal loose"}});
   const context=await browser.newContext({viewport:{width,height:844},reducedMotion:"reduce"});
@@ -468,8 +469,8 @@ for(const width of [390,1440]) test(`History keeps the selected exception throug
     const exceptions=page.locator("#excList");
     const issue=exceptions.getByRole("button",{name:/Door seal loose/});
     await issue.focus();
-    await exceptions.getByRole("button",{name:/Counter fridge read 12°C/}).waitFor();
-    assert.equal(await exceptions.getByText(/Prep freezer read/).count(),0);
+    await exceptions.getByRole("button",{name:new RegExp("Counter fridge read 12°C.*"+dateLabel)}).waitFor();
+    assert.equal(await exceptions.getByRole("button",{name:new RegExp("Prep freezer read.*"+dateLabel)}).count(),0);
     await post("/api/db/update",{path,patch:{problems:{text:"Door seal replaced"}}});
     const updated=exceptions.getByRole("button",{name:/Door seal replaced/});
     await updated.waitFor({timeout:8000});
@@ -478,7 +479,7 @@ for(const width of [390,1440]) test(`History keeps the selected exception throug
 
     await post("/api/db/update",{path,patch:{problems:{text:""}}});
     await updated.waitFor({state:"detached",timeout:8000});
-    const dayButton=page.locator("#strip").getByRole("button",{name:width===390?/Sat.*28 Nov/:/Fri.*27 Nov/});
+    const dayButton=page.locator("#strip").getByRole("button",{name:new RegExp(dateLabel)});
     assert.equal(await dayButton.evaluate(button=>button===document.activeElement),true,
       "when a focused exception disappears, focus moves to that date");
     await page.keyboard.press("Enter");
