@@ -1199,6 +1199,7 @@
       ? "Shifts can be assigned at the primary site and any sites selected here."
       : "With no primary site, staff can work at the selected sites or at any site if none are selected.";
     openSheet(teamForm("Work sites and availability", html`
+      <fieldset class="availability-fields">
       <p>${p.name}</p>
       <label class="field"><span class="fl">Primary site</span><select id="fPrimary"><option value="">Not set</option>${ROTA_SITES.map(([id, n]) => html`<option value="${id}" ${p.rota.primarySite === id ? raw("selected") : ""}>${n}</option>`)}</select></label>
       <fieldset class="site-options"><legend>Can also work at</legend><div class="checks">${ROTA_SITES.map(([id, n]) => html`<label ${p.rota.primarySite === id ? raw("hidden") : ""}><input type="checkbox" value="${id}" ${p.rota.sites.includes(id) ? raw("checked") : ""}>${n}</label>`)}</div></fieldset>
@@ -1207,9 +1208,10 @@
       <p class="hint">Only this person and admins can see their availability.</p>
       <div class="avail">${DAYS.map(([k, , full]) => { const v = pat[k], m = mode(v); return html`
         <div class="arow" data-day="${k}"><b>${full.slice(0, 3)}</b>
-          <div class="seg" role="group" aria-label="${full}">${[["any", "Any time"], ["times", "Times"], ["off", "Can't work"]].map(([mk, t]) => html`<button type="button" data-sheet="mode" data-mode="${mk}" aria-pressed="${m === mk}">${t}</button>`)}</div>
+          <div class="seg" role="group" aria-label="${full}">${[["any", "Any time"], ["times", "Times"], ["off", "Can't work"]].map(([mk, t]) => html`<button type="button" data-sheet="mode" data-mode="${mk}" aria-pressed="${String(m === mk)}">${t}</button>`)}</div>
           <div class="times" ${m === "times" ? "" : raw("hidden")}><input type="time" aria-label="${full} from" value="${v && v.from ? v.from : ""}"><span>to</span><input type="time" aria-label="${full} until" value="${v && v.to ? v.to : ""}"></div>
-        </div>`; })}</div>`),
+        </div>`; })}</div>
+      </fieldset>`),
     async (act, el) => {
       if (act === "mode") {
         const row = el.closest(".arow");
@@ -1218,16 +1220,36 @@
         return;
       }
       if (act !== "submit") return;
+      const form = el, owner = S.me, visit = seq;
       const pattern = {};
-      document.querySelectorAll("#sheet .arow").forEach((row) => {
+      form.querySelectorAll(".arow").forEach((row) => {
         const m = row.querySelector('.seg button[aria-pressed="true"]').dataset.mode;
         const [a, b] = row.querySelectorAll(".times input");
         pattern[row.dataset.day] = m === "off" ? "off" : m === "times" ? { from: a.value, to: b.value } : "any";
       });
-      const primarySite = $("#fPrimary").value || null;
-      const sites = [...document.querySelectorAll("#sheet .site-options input:checked")].map((i) => i.value).filter((v) => v !== primarySite);
-      try { await api("PUT", `/api/rota/people/${p.id}`, { pattern, sites, primarySite }); closeSheet(); toast("Saved"); reload(); }
-      catch (e) { $("#fErr").textContent = e.message; }
+      const primarySite = form.querySelector("#fPrimary").value || null;
+      const sites = [...form.querySelectorAll(".site-options input:checked")].map((i) => i.value).filter((v) => v !== primarySite);
+      const fields = form.querySelector(".availability-fields");
+      const heading = form.querySelector("#sheetTitle");
+      fields.disabled = true;
+      form.querySelector("#fErr").textContent = "";
+      heading.focus({ preventScroll: true });
+      try {
+        await api("PUT", `/api/rota/people/${p.id}`, { pattern, sites, primarySite });
+        if (S.me !== owner) return;
+        delete cache.peopleData;
+        if (ownsAdminForm(form)) closeSheet();
+        toast("Saved");
+        if (seq === visit) reload();
+      } catch (e) {
+        if (S.me !== owner) return;
+        reportAdminFormError(form, e);
+        if (ownsAdminForm(form) && document.activeElement === heading) {
+          const save = form.querySelector('button[type="submit"]');
+          save.disabled = false;
+          save.focus({ preventScroll: true });
+        }
+      } finally { fields.disabled = false; }
     }, opener);
     // The primary site isn't offered again under "Can also work at".
     const primary = $("#fPrimary");

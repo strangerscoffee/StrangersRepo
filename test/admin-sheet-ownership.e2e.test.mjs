@@ -114,3 +114,121 @@ test("availability fields scroll between the title and actions on phone and desk
   await sheet.getByRole("button",{name:"Cancel"}).click();
   assert.equal(await sheet.count(),0);
 });
+
+for (const [width, height] of [[390, 844], [1440, 900]]) {
+  for (const status of [200, 409]) {
+    test(`a late availability save (HTTP ${status}) preserves another person's draft at ${width}px`, async () => {
+      const context = await openLocalBrowser(fixture, browser, { width, height }, true, { hasTouch: width === 390 });
+      const page = await context.newPage(), release = Promise.withResolvers(), seen = Promise.withResolvers();
+      const [day, dayKey] = width === 390 ? ["Monday", "mon"] : ["Tuesday", "tue"];
+      const errors = [];
+      page.setDefaultTimeout(8000);
+      page.on("pageerror", error => errors.push(error.message));
+      try {
+        await page.route(url => url.pathname === "/api/rota/people/" + alice.id, async route => {
+          assert.equal(route.request().method(), "PUT");
+          assert.equal(route.request().postDataJSON().pattern[dayKey], "off");
+          seen.resolve();
+          await release.promise;
+          if (status === 200) await route.fallback();
+          else await route.fulfill({ status, json: { message: "Fixture Alice’s availability could not be saved" } });
+        });
+        await page.goto(admin + "/#people");
+        const dialog = page.getByRole("dialog", { name: "Work sites and availability" });
+        const opener = page.getByRole("button", { name: "Edit sites and availability" });
+        const open = async person => {
+          await page.locator(`[data-person="${person.id}"]`).click();
+          await page.getByRole("heading", { name: person.name, exact: true }).waitFor();
+          await opener.focus();
+          await opener.press("Enter");
+          await dialog.getByText(person.name, { exact: true }).waitFor();
+        };
+        await open(alice);
+        const unavailable = dialog.getByRole("group", { name: day }).getByRole("button", { name: "Can't work" });
+        await unavailable.press("Enter");
+        await dialog.getByRole("button", { name: "Save", exact: true }).press("Enter");
+        await seen.promise;
+        await page.keyboard.press("Shift+Tab");
+        assert.equal(await dialog.getByRole("button", { name: "Cancel", exact: true })
+          .evaluate(button => document.activeElement === button), true);
+        await page.keyboard.press(width === 390 ? "Escape" : "Enter");
+        assert.equal(await opener.evaluate(button => document.activeElement === button), true);
+        if (width === 390) await page.getByRole("button", { name: "Back to people" }).click();
+        await open(bob);
+        await dialog.getByRole("group", { name: "Sunday" }).getByRole("button", { name: "Times", exact: true }).press("Enter");
+        const from = dialog.getByLabel("Sunday from");
+        await from.fill("09:15");
+        await from.focus();
+        release.resolve();
+        const message = status === 200 ? "Saved" : "Fixture Alice’s availability could not be saved";
+        await page.locator("#toast", { hasText: message }).waitFor();
+        assert.equal(await dialog.getByText(bob.name, { exact: true }).isVisible(), true);
+        assert.equal(await from.inputValue(), "09:15");
+        assert.equal(await from.evaluate(input => document.activeElement === input), true);
+        assert.equal(await dialog.locator("#fErr").textContent(), "");
+        await page.keyboard.press("Escape");
+        assert.equal(await opener.evaluate(button => document.activeElement === button), true);
+        if (status === 200) {
+          if (width === 390) await page.getByRole("button", { name: "Back to people" }).click();
+          await open(alice);
+          assert.equal(await unavailable.getAttribute("aria-pressed"), "true");
+        }
+        assert.deepEqual(errors, []);
+      } finally { release.resolve(); await context.close(); }
+    });
+  }
+
+  test(`availability prevents edits during a save and supports keyboard retry at ${width}px`, async () => {
+    const context = await openLocalBrowser(fixture, browser, { width, height }, true, { hasTouch: width === 390 });
+    const page = await context.newPage(), release = Promise.withResolvers(), seen = Promise.withResolvers();
+    page.setDefaultTimeout(8000);
+    try {
+      await page.route(url => url.pathname === "/api/rota/people/" + bob.id, async route => {
+        assert.equal(route.request().method(), "PUT");
+        assert.deepEqual(route.request().postDataJSON().pattern.sun, { from: "09:15", to: "12:30" });
+        seen.resolve();
+        await release.promise;
+        await route.fulfill({ status: 503, json: { message: "Availability is temporarily unavailable" } });
+      }, { times: 1 });
+      await page.goto(admin + "/#people");
+      await page.locator(`[data-person="${bob.id}"]`).click();
+      const opener = page.getByRole("button", { name: "Edit sites and availability" });
+      await opener.focus();
+      await opener.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Work sites and availability" });
+      const sunday = dialog.getByRole("group", { name: "Sunday" });
+      const from = dialog.getByLabel("Sunday from"), until = dialog.getByLabel("Sunday until");
+      await sunday.getByRole("button", { name: "Times", exact: true }).press("Enter");
+      await from.fill("09:15");
+      await until.fill("12:30");
+      const save = dialog.getByRole("button", { name: "Save", exact: true });
+      const cancel = dialog.getByRole("button", { name: "Cancel", exact: true });
+      await save.press("Enter");
+      await seen.promise;
+      assert.equal(await from.isDisabled(), true);
+      assert.equal(await dialog.getByLabel("Primary site").isDisabled(), true);
+      assert.equal(await sunday.getByRole("button", { name: "Can't work" }).isDisabled(), true);
+      assert.equal(await save.isDisabled(), true);
+      assert.equal(await cancel.isEnabled(), true);
+      const heading = dialog.getByRole("heading", { name: "Work sites and availability" });
+      assert.equal(await heading.evaluate(node => document.activeElement === node), true);
+      await page.keyboard.press("Enter");
+      assert.equal(await dialog.isVisible(), true, "a second Enter keeps the editor open");
+      if (width === 1440) await page.keyboard.press("Shift+Tab");
+      release.resolve();
+      await dialog.getByRole("alert").getByText("Availability is temporarily unavailable").waitFor();
+      assert.equal(await from.isEnabled(), true);
+      assert.equal(await from.inputValue(), "09:15");
+      assert.equal(await until.inputValue(), "12:30");
+      if (width === 1440) {
+        assert.equal(await cancel.evaluate(button => document.activeElement === button), true);
+        await page.keyboard.press("Tab");
+      }
+      assert.equal(await save.evaluate(button => document.activeElement === button), true);
+      await page.keyboard.press("Enter");
+      await dialog.waitFor({ state: "hidden" });
+      await page.locator("#toast", { hasText: "Saved" }).waitFor();
+      await page.locator('#main[aria-busy="false"] :focus').and(opener).waitFor();
+    } finally { release.resolve(); await context.close(); }
+  });
+}
