@@ -39,7 +39,8 @@ function renderPlansList(){
 }
 function openPlan(id,data){
   const p=data||S.plans.find(x=>x.id===id);if(!p)return;
-  S.plan={id,doc:clone(p),baseAt:p.updatedAt,dirty:false,remote:false};
+  const pending=pendingPlanSaves.get(planPath({id}));
+  S.plan={id,doc:clone(pending?.draft||p),baseAt:p.updatedAt,dirty:false,remote:false,pending};
   $("#planListView").hidden=true;$("#planEditView").hidden=false;
   renderEditor();window.scrollTo({top:0});renderAddBtn();
 }
@@ -57,6 +58,13 @@ function updateSaveBar(){
   if(btn)btn.disabled=saving||!P.dirty||mro();
   if(back&&back.dataset.armed!=="1")back.textContent="← All documents";
   const rb=$("#plRemote");if(rb)rb.hidden=!P.remote;
+}
+function renderPlanHistory(history){
+  const hist=(history||[]).slice(0,10);
+  $("#plHistory").replaceChildren(...(hist.length
+    ?hist.map(h=>el("div",{class:"by",text:`${when(h.at)} · ${h.what} · ${nameOf(h.by)}`}))
+    :[el("div",{class:"by",text:"No history yet."})]));
+  resolveNames(hist.map(h=>h.by));
 }
 function renderEditor(){
   const P=S.plan,d=P.doc,R=mro(),box=$("#planEditView");
@@ -144,7 +152,6 @@ function renderEditor(){
     :null;
   const del=el("button",{class:"btn ghost danger",hidden:R},"Delete document");
   armDelete(del,"Delete document",async()=>{if(await save(()=>D("plans",P.id).delete())){closePlan();toast("Document deleted")}});
-  const hist=(d.history||[]).slice(0,10);
   const pick=sitePicker("pl_sites");pick.set(d.sites);pick.onChange=()=>{d.sites=pick.get();markDirty()};P.pick=pick;
   box.replaceChildren(...kids(
     el("div",{class:"row spread"},back,el("div",{class:"row",style:"gap:8px"},el("span",{class:"pill",text:PL_NAME[k]}),(()=>{const rs=reviewState(d);return el("span",{class:"pill "+rs.cls,text:rs.text})})())),
@@ -156,54 +163,51 @@ function renderEditor(){
       el("div",{class:"scroll plan-table-scroll",tabindex:"0",role:"region","aria-labelledby":"plHazardsTitle"},table)),
     el("section",{class:"panel"},el("label",{class:"label",for:"pl_notes",text:"Notes"}),notes),
     R?null:el("section",{class:"panel"},pick.el),
-    el("section",{class:"panel"},el("h3",{text:"History"}),
-      hist.length?el("div",{},...hist.map(h=>el("div",{class:"by",text:`${when(h.at)} · ${h.what} · ${nameOf(h.by)}`}))):el("div",{class:"by",text:"No history yet."})),
+    el("section",{class:"panel"},el("h3",{text:"History"}),el("div",{id:"plHistory"})),
     R?el("div",{class:"note",text:"You can view this document but not edit it."})
      :el("div",{class:"savebar"},el("span",{class:"pill",id:"plSaveState"}),el("div",{class:"row",style:"gap:8px"},del,el("button",{class:"btn",id:"plSaveBtn",onclick:savePlan},"Save changes")))));
   updateSaveBar();
-  resolveNames([...hist.map(h=>h.by)]);
+  renderPlanHistory(d.history);
 }
 async function savePlan(){
   const P=S.plan;if(!P||!P.dirty||mro())return;
   const path=planPath(P);if(pendingPlanSaves.has(path))return;
-  const d=P.doc,now=Math.max(Date.now(),(P.baseAt||0)+1);
-  const body=clone(d);
-  body.updatedBy=S.me;body.updatedAt=now;
-  body.history=[{by:S.me,at:now,what:"Edited"},...(body.history||[])].slice(0,20);
-  body.linkId=body.linkId||newLinkId();body.sites=P.pick?P.pick.get():[S.site];
+  const now=Math.max(Date.now(),(P.baseAt||0)+1),draft=clone(P.doc);
+  draft.linkId=draft.linkId||newLinkId();draft.sites=P.pick?P.pick.get():[S.site];
+  const body={...draft,updatedBy:S.me,updatedAt:now,
+    history:[{by:S.me,at:now,what:"Edited"},...(draft.history||[])].slice(0,20)};
   if(JSON.stringify(body).length>250000){toast("This document is too large to save. Split it into two documents.");return}
-  pendingPlanSaves.set(path,now);
+  const pending={at:now,draft};
+  pendingPlanSaves.set(path,pending);
   P.editedWhileSaving=false;
   updateSaveBar();
-  let refreshEditor=false;
   try{
     const r=await multiSave("plans",body.sites,body,{editId:P.id,old:S.plans.find(x=>x.id===P.id),match:false});
-    const active=S.plan;if(!r||!active||planPath(active)!==path)return;
+    const active=S.plan;if(!active||(active!==P&&active.pending!==pending))return;
+    active.pending=null;
+    if(!r){active.dirty=true;return}
     const newerEdits=active===P?P.editedWhileSaving:active.dirty;
-    refreshEditor=active!==P&&!newerEdits;
-    if(refreshEditor)active.doc=body;
     Object.assign(active.doc,{updatedBy:body.updatedBy,updatedAt:now,history:body.history,linkId:r.linkId});
     if(!newerEdits)active.doc.sites=body.sites;
     active.baseAt=now;
     active.dirty=newerEdits||r.fails.length>0;
     active.remote=false;
+    renderPlanHistory(body.history);
     if(!active.dirty)toast(`Saved${r.where}.`);
     else if(r.warn)toast(r.warn.trim());
   }finally{
     pendingPlanSaves.delete(path);
-    if(S.plan&&planPath(S.plan)===path){
-      if(refreshEditor)renderEditor();
-      else updateSaveBar();
-    }
+    if(S.plan&&planPath(S.plan)===path)updateSaveBar();
   }
 }
 function onPlansSnapshot(){
   renderPlansList();
   const P=S.plan;if(!P)return;
+  const pending=pendingPlanSaves.get(planPath(P));
   const p=S.plans.find(x=>x.id===P.id);
-  if(!p){if(!P.dirty){closePlan();toast("That document was deleted.")}return}
-  if(p.updatedAt!==P.baseAt&&p.updatedAt!==pendingPlanSaves.get(planPath(P))){
-    if(!P.dirty){S.plan={id:P.id,doc:clone(p),baseAt:p.updatedAt,dirty:false,remote:false};renderEditor()}
+  if(!p){if(!P.dirty&&!pending){closePlan();toast("That document was deleted.")}return}
+  if(p.updatedAt!==P.baseAt&&p.updatedAt!==pending?.at){
+    if(!P.dirty&&!pending){S.plan={id:P.id,doc:clone(p),baseAt:p.updatedAt,dirty:false,remote:false};renderEditor()}
     else{P.remote=true;updateSaveBar()}
   }
 }
