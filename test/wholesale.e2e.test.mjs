@@ -195,18 +195,26 @@ test("wholesale staff: signed-out pages require login; staff cannot open the adm
 });
 
 test("wholesale staff history keeps a preview linked to a real business", async () => {
-  const catalogue = await api("GET", "/api/wholesale/catalogue", undefined, STAFF);
+  const login = await api("POST", "/api/auth/login", { username: "staff", password: "wholesale-staff-pass" }, null);
+  assert.ok(login.response.ok, JSON.stringify(login.body));
+  const staffSession = cookieOf(login.response);
+  assert.ok(staffSession, "staff sign-in returns a session cookie");
+  const catalogue = await api("GET", "/api/wholesale/catalogue", undefined, staffSession);
+  assert.ok(catalogue.response.ok, JSON.stringify(catalogue.body));
   const coffee = catalogue.body.products.find(product => product.id === "brazil");
+  assert.ok(coffee, "the preview coffee is available to staff");
   const preview = await api("POST", "/api/wholesale/orders", {
     requestId: crypto.randomUUID(), orderingIdentity: catalogue.body.me.id,
     lines: [{ productId: coffee.id, pack: "kilo", grind: "beans", quantity: 1, price: coffee.prices.kilo }],
     delivery: "Roastery collection",
-  }, STAFF);
+  }, staffSession);
   assert.equal(preview.response.status, 201, JSON.stringify(preview.body));
   const { order } = preview.body;
-  const { body: { customer } } = await api("POST", "/api/admin/wholesale/customers",
+  const created = await api("POST", "/api/admin/wholesale/customers",
     { business: "Linked Preview Coffee", contact: "Fixture Buyer", email: "linked-preview@example.test", status: "Active" });
-  const context = await contextFor({ width: 393, height: 852 }, "light", STAFF);
+  assert.ok(created.response.ok, JSON.stringify(created.body));
+  const { customer } = created.body;
+  const context = await contextFor({ width: 393, height: 852 }, "light", staffSession);
   try {
     const page = await context.newPage();
     await page.goto(srv.base + "/wholesale/");
