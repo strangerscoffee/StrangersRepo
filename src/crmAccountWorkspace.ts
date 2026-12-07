@@ -123,13 +123,14 @@ async function wholesaleFacts(env:Env,b:CustomerRecord,enabled:Set<string>){
       FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN} WHERE i.customer_id=? ORDER BY i.seq DESC LIMIT 25`).bind(b.id).all() : {results:[]},
     enabled.has("billing")&&!b.noInvoice&&!b.hidePrices ? accountDetails(env,b.id) : null
   ]);
+  const quickbooksInvoices=enabled.has("billing")?await (await import("./invoicing/matchedInvoiceCheck")).pairedInvoices(env,b.id):[];
   const coffees=agreedCatalogue(catalog,b.priceAgreements).filter(p=>p.active&&canOrder(p,b.id))
     .sort((a,b)=>Number(isCustomCoffee(b))-Number(isCustomCoffee(a)));
   const allLocations=customerLocations(b);
   const locations=enabled.has("billing")?allLocations:allLocations.map(({id,name})=>({id,name}));
   return {locations,defaultLocation:b.defaultLocationId||"primary",maxBags:MAX_QUANTITY,version:b.version,...(enabled.has("billing")?{terms:paymentTermsFor(b),termsOptions:PAYMENT_TERMS,noInvoice:!!b.noInvoice,hidePrices:!!b.hidePrices,billing,billingEmail:b.accountsEmail||b.email,accountsEmail:b.accountsEmail||""}:{}),
     coffees:coffees.map(p=>({id:p.id,name:p.title||p.name,packs:packsOf(p),prices:p.prices,privateLabel:isCustomCoffee(p)})),
-    prices:enabled.has("prices")?b.priceAgreements||[]:[],invoices:invoices.results,standing:open.results.filter(o=>isDay(JSON.parse(o.data).dispatchDate)).map(o=>{
+    prices:enabled.has("prices")?b.priceAgreements||[]:[],invoices:invoices.results,quickbooksInvoices,standing:open.results.filter(o=>isDay(JSON.parse(o.data).dispatchDate)).map(o=>{
       const v=JSON.parse(o.data);return {id:o.id,version:o.version,branch:v.locationId||"primary",date:v.dispatchDate,every:v.standing.every,status:v.status,
         next:nextDispatchDay(v.dispatchDate,v.standing.every),lines:v.lines.map((l:any)=>({productId:l.productId,title:l.title,pack:l.pack,grind:l.grind,quantity:l.quantity}))};})};
 }
@@ -211,6 +212,17 @@ export async function handleAccountWorkspace(req:Request,env:Env,encoded:string,
     await requireCrmFeatures(env, "account.ledger");
     const { handleAccountBilling } = await import("./crmAccountBilling");
     return handleAccountBilling(req, env, a, id, actor, ctx);
+  }
+  if (action === "quickbooks") {
+    // Invoices paired with orders by hand in QuickBooks (src/invoicing/matchedInvoiceCheck.ts).
+    if (!a.business || req.method !== "POST") throw missing();
+    await requireCrmFeatures(env, "account.billing");
+    const body = object(await readJson(req, 2048));
+    const order = typeof body.order === "string" ? body.order : "";
+    const { checkPairedInvoice, confirmPairedOwner } = await import("./invoicing/matchedInvoiceCheck");
+    if (id === "check") return json(await checkPairedInvoice(req, env, a.business.id, order));
+    if (id === "confirm") return json(await confirmPairedOwner(req, env, a.business.id, order, body, actor));
+    throw missing();
   }
   if (action === "support") {
     if (a.source !== "consumer") throw missing();

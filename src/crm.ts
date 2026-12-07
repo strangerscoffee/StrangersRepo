@@ -148,7 +148,7 @@ export async function handleCrm(req: Request, env: Env, route: string, actor: Ac
   const feature = /^features\/([a-z.-]+)$/.exec(route);
   if (req.method === "PUT" && feature) return updateCrmFeature(req, env, feature[1], actor);
   await requireCrmFeatures(env,"workspace");
-  const account = /^customers\/([^/]+)\/account(?:\/(records|price|billing|address|standing|access|ledger|coffee|shipping|support)(?:\/([A-Za-z0-9/-]+))?)?$/.exec(route);
+  const account = /^customers\/([^/]+)\/account(?:\/(records|price|billing|address|standing|access|ledger|coffee|shipping|support|quickbooks)(?:\/([A-Za-z0-9/-]+))?)?$/.exec(route);
   if (account) {
     const [, encoded, section = "", path = ""] = account;
     if (section === "access") {

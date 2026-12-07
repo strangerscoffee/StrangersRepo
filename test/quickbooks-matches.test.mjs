@@ -288,3 +288,64 @@ test("a matched invoice's balance is read from QuickBooks, so it can show paid o
   assert.deepEqual({...seen()},{status:"review",outstanding_pence:null,due_date:null});
   assert.ok(provider.state.calls.filter(c => c.path.includes("/invoice/1201")).every(c => c.method === "GET"), "only read, never changed");
 });
+
+test("a paired QuickBooks invoice shows on the business's Billing tab; Check QuickBooks confirms its customer (7 Dec 2026)", async () => {
+  // Runs after the balance test: invoice 1201 belongs to QuickBooks customer 5 (Bulk Coffee), was paired before
+  // pairings recorded the customer, and isn't linked, so its balance is unconfirmed.
+  const realm = "1234567890", remote = provider.state.invoices.production.get("1201");
+  const local = srv.sql("SELECT id FROM wholesale_preview WHERE kind='customer' AND data->>'$.business'='Bulk Coffee'")[0].id;
+  const other = srv.sql("SELECT id FROM wholesale_preview WHERE kind='customer' AND id<>'" + local + "' LIMIT 1")[0].id;
+  // Start from a known state even if the balance test above stopped part-way (it's slow under load).
+  srv.sql("DROP TRIGGER IF EXISTS interrupt_matched_write; DELETE FROM quickbooks_matched_observations WHERE remote_id='1201'");
+  Object.assign(remote, { Balance: 22.01, TotalAmt: 22.01, DueDate: "2999-01-01", SyncToken: String(Number(remote.SyncToken || 0) + 1) });
+  remote.CustomerRef = { value: "5", name: "Bulk Coffee" };
+  srv.sql("UPDATE quickbooks_settings SET active_environment='production',version=version+1 WHERE id=1");
+  srv.sql(`UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='' WHERE remote_id='1201'`);
+  srv.sql(`INSERT OR REPLACE INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at)
+    VALUES('production','${realm}',json_object('customerLinks',json_object(),'coffeeItemId','1','deliveryItemId','','taxMappings',json_array(),'termLinks',json_object()),4,${Date.now()})`);
+  const crm = (path, method = "GET", body, cookie = ADMIN) => fetch(srv.base + "/api/admin/crm/" + path, { method,
+    headers: { connection: "close", "content-type": "application/json", origin: srv.base, cookie }, body: body === undefined ? undefined : JSON.stringify(body) })
+    .then(async r => ({ status: r.status, body: await r.json().catch(() => null) }));
+  for (const k of ["workspace", "customers", "sources.wholesale", "account.billing"]) assert.equal((await crm("features/" + k, "PUT", { enabled: true })).status, 200, k);
+  srv.sql(`UPDATE crm_sources SET generation=1,active_generation=1,last_sync_at=${Date.now()}`);
+  srv.sql(`INSERT OR REPLACE INTO crm_profiles(source,generation,external_id,name,sort_name,email,status,order_count,last_order_at,net_paid_pence,outstanding_pence,orders_json)
+    VALUES('wholesale',1,'${local}','Bulk Coffee','bulk coffee','bulk@example.test','active',1,${Date.now()},NULL,NULL,'[]')`);
+  const account = "customers/" + encodeURIComponent("wholesale:" + local) + "/account";
+  const order = "WS-" + "E".repeat(32);
+  const listed = async () => (await crm(account)).body.wholesale.quickbooksInvoices;
+
+  let [shown] = await listed();
+  assert.deepEqual([shown.orderId, shown.number, shown.status, shown.issue, shown.canCheck], [order, "1201", "unconfirmed", "unread", true]);
+  assert.equal((await crm(account + "/quickbooks/check", "POST", { order }, STAFF)).status, 403, "admins only");
+  const checked = (await crm(account + "/quickbooks/check", "POST", { order })).body;
+  assert.deepEqual(checked.quickbooksCustomer, { id: "5", name: "Bulk Coffee" });
+  assert.deepEqual([checked.canConfirm, checked.linkNew, checked.problem], [true, true, ""]);
+  assert.equal(checked.invoice.status, "unconfirmed", "checking alone doesn't trust it");
+  assert.equal((await crm(account + "/quickbooks/confirm", "POST", { order, quickbooksCustomer: "7" })).status, 409, "only the customer QuickBooks shows");
+  assert.equal((await crm(account + "/quickbooks/confirm", "POST", { order: "WS-" + "F".repeat(32), quickbooksCustomer: "5" })).status, 404);
+
+  const confirmed = (await crm(account + "/quickbooks/confirm", "POST", { order, quickbooksCustomer: "5" })).body;
+  assert.deepEqual([confirmed.saved, confirmed.linked, confirmed.invoice.status], [true, true, "unpaid"]);
+  assert.equal(srv.sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'")[0].remote_customer_id, "5");
+  assert.equal(srv.sql(`SELECT json_extract(data,'$.customerLinks."${local}"') AS link FROM quickbooks_environment_mappings WHERE environment='production'`)[0].link, "5",
+    "linked for future automatic invoices");
+  [shown] = await listed();
+  assert.deepEqual([shown.status, shown.issue, shown.outstandingPence], ["unpaid", "", 2201]);
+  assert.equal((await crm(account + "/quickbooks/confirm", "POST", { order, quickbooksCustomer: "5" })).status, 409, "already confirmed");
+  const again = (await crm(account + "/quickbooks/check", "POST", { order })).body;
+  assert.deepEqual([again.canConfirm, again.problem], [false, ""], "a later check just reads the balance");
+  assert.ok(srv.sql("SELECT count(*) AS n FROM audit_log WHERE kind='wholesale_invoiced_elsewhere' AND text LIKE '%Confirmed QuickBooks customer Bulk Coffee%'")[0].n >= 1);
+
+  // Never confirms against another business's QuickBooks customer, or a business already linked elsewhere.
+  srv.sql(`UPDATE wholesale_invoiced_elsewhere SET remote_customer_id='' WHERE remote_id='1201'`);
+  srv.sql(`UPDATE quickbooks_environment_mappings SET data=json_set(data,'$.customerLinks',json_object('${other}','5')) WHERE environment='production'`);
+  const taken = (await crm(account + "/quickbooks/check", "POST", { order })).body;
+  assert.equal(taken.canConfirm, false);
+  assert.match(taken.problem, /already linked to/);
+  assert.equal((await crm(account + "/quickbooks/confirm", "POST", { order, quickbooksCustomer: "5" })).status, 409);
+  srv.sql(`UPDATE quickbooks_environment_mappings SET data=json_set(data,'$.customerLinks',json_object('${local}','9')) WHERE environment='production'`);
+  const elsewhere = (await crm(account + "/quickbooks/check", "POST", { order })).body;
+  assert.match(elsewhere.problem, /linked to a different QuickBooks customer/);
+  assert.equal(srv.sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'")[0].remote_customer_id, "");
+  assert.ok(provider.state.calls.filter(c => c.path.includes("/invoice/1201")).every(c => c.method === "GET"), "QuickBooks is only read");
+});
