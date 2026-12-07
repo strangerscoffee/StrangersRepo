@@ -227,3 +227,96 @@ test("on a phone and an iPad, light and dark", async () => {
     await ctx.close();
   }
 });
+
+test("only the current QuickBooks file selection can be previewed and imported", async (t) => {
+  for (const [device, viewport, extra] of [
+    ["desktop", { width: 1280, height: 900 }],
+    ["phone", { width: 390, height: 844 }, { isMobile: true, hasTouch: true }],
+  ]) await t.test(device, async () => {
+    const { ctx, p, errors } = await adminPage(viewport, extra);
+    try {
+      await revealAdminOptions(p, ".ins-tools");
+      await p.locator('[data-act="wh-ins-import"]').first().click();
+      await p.evaluate(() => {
+        const parser = window.SCSalesImport;
+        window.SCSalesImport = {
+          ...parser,
+          async parseFile(file) {
+            const result = parser.parseFile(file);
+            if (file.name.endsWith(".xlsx")) {
+              await new Promise(resolve => {
+                window.finishOlderReport = async () => {
+                  await result;
+                  resolve();
+                  await new Promise(nextTask => setTimeout(nextTask, 0));
+                };
+              });
+            }
+            return result;
+          },
+        };
+      });
+      const file = p.locator("#insFile"), preview = p.locator("#insImportBody"), go = p.locator("#insImportGo");
+      const selectCsv = (name, contents) => file.setInputFiles({ name, mimeType: "text/csv", buffer: Buffer.from(contents) });
+      const finishOlderReport = () => p.evaluate(() => window.finishOlderReport());
+      await file.setInputFiles(XLSX);
+      await selectCsv("invalid.csv", "No sales in this file");
+      await preview.locator(".err").waitFor();
+      await finishOlderReport();
+      assert.equal(await preview.locator(".err").isVisible(), true, "an older valid file cannot replace a newer error");
+      assert.equal(await go.isDisabled(), true);
+
+      const rows = Array.from({ length: 501 }, (_, i) =>
+        `05/10/2026,Invoice,${device}-${i},Campo Santo 1kg,,1,24.00,24.00,24.00`);
+      const current = [...CUSTOMER_CSV.split("\n").slice(0, 6), ...rows].join("\n");
+      await file.setInputFiles(XLSX);
+      await selectCsv("current.csv", current);
+      await preview.locator(".ins-preview").waitFor();
+      await finishOlderReport();
+      assert.equal(await preview.locator(".ins-file-name").innerText(), "current.csv");
+      assert.match(await preview.innerText(), /501 sales lines[\s\S]*£12,024/, "the preview still belongs to the selected file");
+
+      const importUrl = "**/api/admin/wholesale/insights/history/rows";
+      const batches = [];
+      const releaseFirstBatch = Promise.withResolvers();
+      await p.route(importUrl, async route => {
+        const batch = route.request().postDataJSON();
+        batches.push(batch);
+        if (batch.offset === 0) await releaseFirstBatch.promise;
+        await route.continue();
+      });
+      const nextFile = `next-<report>-${"quickbooks".repeat(15)}.csv`;
+      try {
+        await Promise.all([p.waitForRequest(importUrl), go.click()]);
+        assert.equal(await file.isDisabled(), true, "the file chooser is locked during the upload");
+        if (device === "phone") {
+          await p.locator(".ins-import").getByRole("button", { name: "Close", exact: true }).click();
+          await revealAdminOptions(p, ".ins-tools");
+          await p.locator('[data-act="wh-ins-import"]').first().click();
+          await selectCsv(nextFile, CUSTOMER_CSV);
+          await preview.locator(".ins-preview").waitFor();
+        }
+      } finally {
+        releaseFirstBatch.resolve();
+      }
+      if (device === "phone") {
+        await p.locator("#toast", { hasText: /Imported 501 lines from current.csv/ }).waitFor();
+        assert.equal(await preview.locator(".ins-file-name").innerText(), nextFile);
+        assert.ok(await preview.evaluate(body => body.scrollWidth <= body.clientWidth + 1), "the long filename fits the phone");
+        assert.match(await preview.innerText(), /3 sales lines[\s\S]*£168\.00/, "completion leaves the reopened import alone");
+        assert.equal(await go.isEnabled(), true);
+      } else {
+        await p.locator(".ins-products").waitFor();
+      }
+      assert.deepEqual(batches.map(batch => [batch.fileName, batch.offset, batch.rows.length]), [
+        ["current.csv", 0, 500],
+        ["current.csv", 500, 1],
+      ]);
+      assert.equal(batches[0].importId, batches[1].importId);
+      assert.equal(batches[1].rows[0].num, `${device}-500`);
+      assert.deepEqual(errors, []);
+    } finally {
+      await ctx.close();
+    }
+  });
+});
