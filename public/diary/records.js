@@ -348,7 +348,9 @@ function renderTempLog(){
 
 /* ---------- history ---------- */
 function renderHistory(){
-  const grid=$("#strip");grid.replaceChildren();
+  const grid=$("#strip"),focusedDate=grid.contains(document.activeElement)?document.activeElement.dataset.date:null;
+  const dateButtons=new Map();
+  grid.replaceChildren();
   const end=today(),first=addDays(end,-27),start=monday(first);
   let complete=0,trading=0,missed=0,hot=0;const exc=[];
   for(const h of["M","T","W","T","F","S","S"])grid.append(el("span",{class:"h",text:h}));
@@ -357,19 +359,48 @@ function renderHistory(){
     if(date<first||date>end){grid.append(el("span",{class:"cd out",text:String(dd.getDate())}));continue}
     if(diaryStart()&&date<diaryStart()&&(hardStart()||!S.days[date])){grid.append(el("span",{class:"cd out",title:"Before the diary started",text:String(dd.getDate())}));continue}
     const d=S.days[date],st=dayStatus(d,null,date),shut=!!closure(d)||isClosed(date)&&!st.any;
-    if(closure(d))exc.push([date,"Closed: "+closure(d).reason,""]);
+    if(closure(d))exc.push([date,"closed","Closed: "+closure(d).reason,""]);
     if(!shut){trading++;if(st.complete)complete++;else if(date<end&&!st.any)missed++}
     const cls=shut?"closed":st.complete||(d&&d.signed&&!st.needsReview)?"ok":st.any?"part":date<end?"bad":"";
-    grid.append(el("button",{class:"cd "+cls+(date===end?" today":"")+(st.issue?" hot":""),type:"button",title:nice(date),"aria-label":nice(date),
-      "aria-current":date===end?"date":null,"aria-describedby":cls?`history-${cls}`:null,onclick:()=>goDay(date)},String(dd.getDate())));
-    if(d&&d.temps)for(const u of S.settings.units){const r=d.temps[u.id]&&d.temps[u.id].am;if(r&&tempState(u.kind,r.v)==="bad"){hot++;exc.push([date,`${u.name} read ${r.v}°C`,"bad"])}}
-    if(date<end&&!st.complete&&!shut)exc.push([date,st.any?"Diary not completed":"No diary entry",st.any?"warn":"bad"]);
-    if(d&&d.problems&&d.problems.text)exc.push([date,d.problems.text,""]);
+    const button=el("button",{class:"cd "+cls+(date===end?" today":"")+(st.issue?" hot":""),type:"button",title:nice(date),"aria-label":nice(date),
+      "data-date":date,"aria-current":date===end?"date":null,"aria-describedby":cls?`history-${cls}`:null,onclick:()=>goDay(date)},String(dd.getDate()));
+    dateButtons.set(date,button);grid.append(button);
+    if(d&&d.temps)for(const u of S.settings.units){const r=d.temps[u.id]&&d.temps[u.id].am;if(r&&tempState(u.kind,r.v)==="bad"){hot++;exc.push([date,"temperature:"+u.id,`${u.name} read ${r.v}°C`,"bad"])}}
+    if(date<end&&!st.complete&&!shut)exc.push([date,"incomplete",st.any?"Diary not completed":"No diary entry",st.any?"warn":"bad"]);
+    if(d&&d.problems&&d.problems.text)exc.push([date,"problem",d.problems.text,""]);
   }
   const stat=(n,l,c)=>el("div",{class:"stat glass"},el("b",{class:c||"",text:n}),el("span",{text:l}));
   $("#histStats").replaceChildren(stat(`${complete}/${trading}`,"days complete",complete>=trading-2?"ok":"warn"),stat(String(missed),"days missed",missed?"bad":"ok"),stat(String(hot),"readings out of range",hot?"bad":"ok"));
-  const box=$("#excList");box.replaceChildren();
-  if(!exc.length)box.append(el("div",{class:"empty",text:"Nothing to report in the last 4 weeks."}));
-  for(const[date,w,c]of exc.reverse())box.append(el("button",{class:"lrow",type:"button",onclick:()=>goDay(date)},
-    el("span",{class:"sdot "+c}),el("span",{class:"t"},el("b",{text:w}),el("span",{class:"s",text:nice(date)})),el("span",{class:"chev"},svgi(ICON.chevR))));
+  if(focusedDate)(dateButtons.get(focusedDate)||$("#pageTitle")).focus({preventScroll:true});
+  renderHistoryExceptions(exc.reverse(),dateButtons);
+}
+
+function renderHistoryExceptions(exceptions,dateButtons){
+  const box=$("#excList");
+  const focused=box.contains(document.activeElement)?document.activeElement:null;
+  const keys=exceptions.map(([date,kind])=>JSON.stringify([S.site,date,kind]));
+  const visibleKeys=new Set(keys);
+  const rows=new Map();
+  for(const row of [...box.children]){
+    if(visibleKeys.has(row.dataset.exception))rows.set(row.dataset.exception,row);
+    else row.remove();
+  }
+  let next=box.firstElementChild;
+  for(const [index,[date,,text,c]] of exceptions.entries()){
+    const key=keys[index];
+    let row=rows.get(key);
+    if(row){
+      const label=row.querySelector("b"),dot=row.querySelector(".sdot");
+      if(label.textContent!==text)label.textContent=text;
+      dot.className="sdot "+c;
+    }else row=el("button",{class:"lrow",type:"button","data-exception":key,"data-date":date,onclick:()=>goDay(date)},
+      el("span",{class:"sdot "+c}),el("span",{class:"t"},el("b",{text}),el("span",{class:"s",text:nice(date)})),el("span",{class:"chev"},svgi(ICON.chevR)));
+    if(row!==next)box.insertBefore(row,next);
+    next=row.nextElementSibling;
+  }
+  if(!exceptions.length)box.append(el("div",{class:"empty",text:"Nothing to report in the last 4 weeks."}));
+  if(focused&&document.activeElement===document.body){
+    if(focused.isConnected)focused.focus({preventScroll:true});
+    else (dateButtons.get(focused.dataset.date)||$("#pageTitle")).focus();
+  }
 }
