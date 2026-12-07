@@ -8,7 +8,7 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
   let settings;
   async function view(read) {
     const [s, history] = await Promise.all([read(base), read(base + "/notifications").catch(() => null)]);
-    settings = s;
+    remember(s);
     const url = new URL(location.href), callback = url.searchParams.get("bike_connection");
     if (callback) {
       url.searchParams.delete("bike_connection");
@@ -45,29 +45,120 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
             <div>${pill(statuses[n.status] || "Review", n.status === "accepted" ? "ok" : ["failed","unknown"].includes(n.status) ? "warn" : "")}<p>${dates.format(n.updatedAt)}</p></div></li>`)}</ul>`}
       </section></div>`;
   }
-  function edit(opener) {
-    const s = settings;
-    openSheet(html`<form class="w-sheet w-bike-form"><header class="w-editor-head"><h2 id="sheetTitle" tabindex="-1">Courier settings</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close settings">${svg("x")}</button></header>
-      <label class="field"><span class="fl">Courier WhatsApp number</span><input type="tel" name="courierNumber" maxlength="22" autocomplete="tel" value="${s.courierNumber || ""}" aria-describedby="wBikeNumberHint"></label>
-      <p id="wBikeNumberHint" class="hint">Include the country code, for example +44.</p>
-      <div class="checks"><label><input type="checkbox" name="optedIn" ${s.optedIn ? raw("checked") : ""}>The courier has agreed to receive collection messages at this number.</label></div>
-      <h3>WhatsApp template</h3><p class="hint">One approved utility template, sent when a bike order is marked Ready. It needs six fields in order: order reference, business, delivery address, parcel summary, packed weight and box count. Nothing is sent when the order is dispatched.</p>
-      <label class="field"><span class="fl">Ready for collection template</span><input required name="readyTemplate" autocapitalize="none" spellcheck="false" value="${s.readyTemplate}"></label>
-      <label class="field"><span class="fl">Template language code</span><input required name="language" autocapitalize="none" spellcheck="false" value="${s.language}"></label>
-      <p class="err" role="alert"></p><div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save settings</button></div>
+  const normalizeNumber = number => number.replace(/[ ()-]/g, "");
+  const settingGroups = [
+    {
+      label:"Courier number and consent", keys:["courierNumber", "optedIn"],
+      matches:(a, b) => normalizeNumber(a.courierNumber) === normalizeNumber(b.courierNumber) && a.optedIn === b.optedIn,
+      describe:s => (s.courierNumber || "No number") + " · " + (s.optedIn ? "Consent confirmed" : "Consent not confirmed"),
+    },
+    {
+      label:"Ready for collection template", keys:["readyTemplate"],
+      matches:(a, b) => a.readyTemplate === b.readyTemplate, describe:s => s.readyTemplate,
+    },
+    {
+      label:"Template language code", keys:["language"],
+      matches:(a, b) => a.language === b.language, describe:s => s.language,
+    },
+  ];
+  const editorHeading = title => html`<header class="w-editor-head"><h2 id="sheetTitle" tabindex="-1">${title}</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close settings">${svg("x")}</button></header>`;
+  const cancel = () => html`<button class="btn soft" type="button" data-sheet="close">Cancel</button>`;
+
+  function edit(opener, original = settings, draft = original, reviewed = false) {
+    openSheet(html`<form class="w-sheet w-bike-form">${editorHeading("Courier settings")}
+      ${reviewed ? html`<p class="hint">Review the values below, then save when you’re ready.</p>` : ""}
+      <fieldset class="w-bike-fields">
+        <label class="field"><span class="fl">Courier WhatsApp number</span><input type="tel" name="courierNumber" maxlength="22" autocomplete="tel" value="${draft.courierNumber || ""}" aria-describedby="wBikeNumberHint"></label>
+        <p id="wBikeNumberHint" class="hint">Include the country code, for example +44.</p>
+        <div class="checks"><label><input type="checkbox" name="optedIn" ${draft.optedIn ? raw("checked") : ""}>The courier has agreed to receive collection messages at this number.</label></div>
+        <h3>WhatsApp template</h3><p class="hint">One approved utility template, sent when a bike order is marked Ready. It needs six fields in order: order reference, business, delivery address, parcel summary, packed weight and box count. Nothing is sent when the order is dispatched.</p>
+        <label class="field"><span class="fl">Ready for collection template</span><input required name="readyTemplate" autocapitalize="none" spellcheck="false" value="${draft.readyTemplate}"></label>
+        <label class="field"><span class="fl">Template language code</span><input required name="language" autocapitalize="none" spellcheck="false" value="${draft.language}"></label>
+      </fieldset>
+      <p class="err" role="alert"></p><div class="row w-actions">${cancel()}<button class="btn" type="submit">Save settings</button></div>
       </form>`, async (act, form) => {
       if (act !== "submit") return;
-      const error = form.querySelector(".err"), fields = form.elements;
+      const error = form.querySelector(".err"), fields = form.elements, group = form.querySelector("fieldset");
+      const active = document.activeElement;
+      const next = {courierNumber:fields.courierNumber.value.trim(), optedIn:fields.optedIn.checked,
+        readyTemplate:fields.readyTemplate.value.trim(), language:fields.language.value.trim()};
       error.textContent = "";
+      group.disabled = true;
       try {
-        await api("PUT", base + "/settings", { version:s.version, courierNumber:fields.courierNumber.value.trim(), optedIn:fields.optedIn.checked,
-          readyTemplate:fields.readyTemplate.value.trim(), language:fields.language.value.trim() });
+        const saved = await api("PUT", base + "/settings", {version:original.version, ...next});
         if (!form.isConnected) return;
-        closeSheet(); await reload(); toast("Courier settings saved.");
-      } catch (e) { error.textContent = e.message; }
+        remember(saved);
+        closeSheet();
+        toast("Courier settings saved.");
+        await reload();
+      } catch (e) {
+        if (!form.isConnected) return;
+        group.disabled = false;
+        if (e.status === 409 && e.code === "bike_courier_changed") {
+          await loadReview(original, next);
+        } else {
+          error.textContent = e.message;
+          if (group.contains(active) && document.activeElement === document.body) active.focus();
+        }
+      }
     }, opener);
     const form = document.querySelector("#sheet .w-bike-form");
     form.elements.courierNumber.addEventListener("input", () => { form.elements.optedIn.checked = false; });
+  }
+
+  function remember(latest) {
+    if (!settings || latest.version >= settings.version) settings = latest;
+  }
+
+  async function loadReview(original, draft) {
+    openSheet(html`<section class="w-sheet w-bike-form">${editorHeading("Review courier settings")}
+      <p class="hint" role="status">Courier settings changed. Loading the latest settings…</p>
+      <div class="row w-actions">${cancel()}</div></section>`);
+    const loading = document.querySelector("#sheet .w-bike-form");
+    try {
+      const latest = await api("GET", base);
+      if (!loading.isConnected) return;
+      remember(latest);
+      review(original, draft, latest);
+    } catch {
+      if (!loading.isConnected) return;
+      openSheet(html`<section class="w-sheet w-bike-form">${editorHeading("Review courier settings")}
+        <p class="err" role="alert">The latest settings couldn’t load. Your draft is still here.</p>
+        <div class="row w-actions">${cancel()}<button class="btn" type="button" data-sheet="retry">Retry loading settings</button></div></section>`,
+      act => { if (act === "retry") return loadReview(original, draft); });
+    }
+  }
+
+  function review(original, draft, latest) {
+    const groups = settingGroups.map(group => {
+      const edited = !group.matches(draft, original);
+      const changed = !group.matches(latest, original);
+      const conflict = edited && changed && !group.matches(draft, latest);
+      return {...group, edited, changed, conflict};
+    });
+    const rows = groups.map(({label, keys, edited, changed, conflict, describe}) => {
+      if (conflict) return html`<fieldset class="w-bike-choice"><legend>${label}</legend>
+        <label><input required type="radio" name="${keys[0]}" value="latest"><span><strong>Keep saved value</strong><br>${describe(latest)}</span></label>
+        <label><input required type="radio" name="${keys[0]}" value="draft"><span><strong>Use my draft</strong><br>${describe(draft)}</span></label>
+      </fieldset>`;
+      if (edited || changed) return html`<div class="w-bike-choice"><strong>${label}</strong>
+        <p>${changed ? "Saved value" : "Your draft"} · ${describe(changed ? latest : draft)}</p></div>`;
+      return "";
+    });
+    const overlapping = groups.some(group => group.conflict);
+    openSheet(html`<form class="w-sheet w-bike-form">${editorHeading("Review courier settings")}
+      <p class="hint">${overlapping ? "Choose a value for each setting that changed in both your draft and the saved settings." :
+        "Courier settings changed. Your draft and the latest saved settings are ready to review."}</p>
+      ${rows}<div class="row w-actions">${cancel()}<button class="btn" type="submit">Continue to settings</button></div></form>`,
+    (act, form) => {
+      if (act !== "submit") return;
+      const merged = {...latest};
+      for (const {keys, edited, changed, conflict} of groups) {
+        const useDraft = conflict ? form.elements[keys[0]].value === "draft" : edited && !changed;
+        if (useDraft) for (const key of keys) merged[key] = draft[key];
+      }
+      edit(undefined, latest, merged, true);
+    });
   }
   async function act(name, button) {
     if (!settings || !button?.isConnected || button.disabled) return;

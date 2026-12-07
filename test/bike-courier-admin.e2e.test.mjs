@@ -129,3 +129,99 @@ for (const [screen, width, height] of [["phone",390,844], ["desktop",1440,900]])
     } finally { await context.close(); }
   });
 }
+
+for (const [screen, width, height] of [["phone",390,844], ["desktop",1440,900]]) {
+  test("Admin can review a courier settings conflict on " + screen, async () => {
+    const context = await browser.newContext({viewport:{width,height}, isMobile:screen === "phone", hasTouch:screen === "phone"});
+    const [name,value] = adminCookie.split("=");
+    await context.addCookies([{name,value,url:server.base}]);
+    const page = await context.newPage();
+    page.setDefaultTimeout(9000);
+    const settingsPath = base + "/settings";
+    const releaseSave = Promise.withResolvers();
+    const writeSettings = async changes => {
+      const {data:current} = await api("GET", base);
+      return (await api("PUT", settingsPath, {...current, ...changes})).data;
+    };
+    try {
+      await writeSettings({courierNumber:"+447700900123", optedIn:false, readyTemplate:"ready_en", language:"en_GB"});
+      await page.goto(server.base + "/admin#wholesale");
+      await selectWholesaleSection(page, "bike-courier");
+      await page.getByRole("button", {name:"Edit settings"}).click();
+      const form = page.locator(".w-bike-form");
+      const number = form.getByLabel("Courier WhatsApp number");
+      const consent = form.getByRole("checkbox");
+      const template = form.getByLabel("Ready for collection template");
+      const language = form.getByLabel("Template language code");
+      const save = form.getByRole("button", {name:"Save settings"});
+      const continueReview = form.getByRole("button", {name:"Continue to settings"});
+      const reviewHeading = form.getByRole("heading", {name:"Review courier settings"});
+
+      await number.fill("+447700900124");
+      await consent.check();
+      await template.fill("ready_draft");
+      const firstRemote = await writeSettings({language:"en_US"});
+
+      if (screen === "phone") {
+        await page.route("**" + base, route => route.fulfill({status:503, json:{message:"Temporarily unavailable"}}), {times:1});
+      }
+      await save.click();
+      if (screen === "phone") {
+        await form.getByRole("alert").filter({hasText:"Your draft is still here"}).waitFor();
+        await form.getByRole("button", {name:"Retry loading settings"}).click();
+      }
+      await continueReview.waitFor();
+      assert.equal(await reviewHeading.evaluate(el => el === document.activeElement), true);
+      assert.ok(await form.getByText("Saved value · en_US").isVisible());
+      assert.ok(await form.getByText("Your draft · ready_draft").isVisible());
+      assert.equal((await api("GET", base)).data.version, firstRemote.version);
+      await continueReview.click();
+      assert.equal(await number.inputValue(), "+447700900124");
+      assert.equal(await consent.isChecked(), true);
+      assert.equal(await template.inputValue(), "ready_draft");
+      assert.equal(await language.inputValue(), "en_US");
+
+      const secondRemote = await writeSettings({courierNumber:"+447700900125", optedIn:false, readyTemplate:"ready_saved"});
+      await save.click();
+      const recipientChoice = form.getByRole("group", {name:"Courier number and consent"});
+      const templateChoice = form.getByRole("group", {name:"Ready for collection template"});
+      await recipientChoice.waitFor();
+      assert.equal(await form.getByRole("radio", {checked:true}).count(), 0);
+      await continueReview.click();
+      assert.equal(await reviewHeading.isVisible(), true);
+      assert.equal((await api("GET", base)).data.version, secondRemote.version);
+      assert.ok(await recipientChoice.getByText("+447700900125 · Consent not confirmed").isVisible());
+      assert.ok(await recipientChoice.getByText("+447700900124 · Consent confirmed").isVisible());
+      await recipientChoice.getByRole("radio", {name:/Keep saved value/}).check();
+      await templateChoice.getByRole("radio", {name:/Use my draft/}).check();
+      assert.ok(await page.locator("#sheet").evaluate(el => el.scrollWidth <= el.clientWidth));
+      await continueReview.click();
+      assert.equal(await number.inputValue(), "+447700900125");
+      assert.equal(await consent.isChecked(), false);
+      assert.equal(await template.inputValue(), "ready_draft");
+      assert.equal(await language.inputValue(), "en_US");
+      assert.equal((await api("GET", base)).data.version, secondRemote.version);
+      await page.route("**" + settingsPath, async route => {
+        const response = await route.fetch();
+        await releaseSave.promise;
+        await route.fulfill({response});
+      }, {times:1});
+      await save.click();
+      assert.equal(await number.isDisabled(), true);
+      assert.equal(await consent.isDisabled(), true);
+      assert.equal(await template.isDisabled(), true);
+      assert.equal(await language.isDisabled(), true);
+      assert.equal(await form.getByRole("button", {name:"Cancel"}).isEnabled(), true);
+      releaseSave.resolve();
+      await form.waitFor({state:"detached"});
+      const {data:saved} = await api("GET", base);
+      assert.equal(saved.courierNumber, "+447700900125");
+      assert.equal(saved.optedIn, false);
+      assert.equal(saved.readyTemplate, "ready_draft");
+      assert.equal(saved.language, "en_US");
+    } finally {
+      releaseSave.resolve();
+      await context.close();
+    }
+  });
+}
