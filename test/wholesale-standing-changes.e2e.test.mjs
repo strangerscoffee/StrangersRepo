@@ -504,3 +504,48 @@ test("Successful standing actions preserve the loaded earlier page and its curso
     await ctx.close();
   }
 });
+
+for (const mode of ["change", "skip"]) test(`A held refresh cannot undo a confirmed standing ${mode}`, { timeout: 60000 }, async () => {
+  const id = await standing();
+  const { ctx, p, errors } = await page(A, { width: 390, height: 844 }, true, "light");
+  const refreshStarted = Promise.withResolvers(), releaseRefresh = Promise.withResolvers();
+  try {
+    await p.goto(srv.base + "/wholesale/");
+    await openWholesaleOrders(p);
+    const card = p.locator(`[data-history-order="${id}"]`);
+    await card.locator("summary").click();
+    await p.route("**/api/wholesale/orders", async route => {
+      const response = await route.fetch();
+      const { orders } = await response.json();
+      refreshStarted.resolve(orders.find(order => order.id === id));
+      await releaseRefresh.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await p.locator("#refresh-orders").click();
+    const previous = await refreshStarted.promise;
+    assert.equal(previous.lines[0].quantity, 6);
+    assert.equal(previous.status, "New");
+
+    await card.locator(`[data-standing-${mode}]`).click();
+    if (mode === "change") await p.locator('[data-standing-line="0"]').fill("4");
+    await p.locator(mode === "change" ? "#standing-save" : "#standing-skip-confirm").click();
+    await p.locator("#standing-result:not([hidden])").waitFor();
+
+    releaseRefresh.resolve();
+    await p.locator("#order-history[aria-busy='false']").waitFor({ state: "attached" });
+    assert.equal(await card.locator("details").getAttribute("open"), "");
+    if (mode === "change") {
+      assert.match(await card.locator(".history-lines").innerText(), /4 ×/);
+      assert.match(await card.locator(".history-amended").innerText(), /This delivery only/);
+    } else {
+      assert.equal(await card.locator(".order-state").innerText(), "Skipped");
+      assert.equal(await card.locator("[data-standing-change],[data-standing-skip]").count(), 0);
+      const saved = (await call("GET", `/api/wholesale/orders/${id}`, undefined, A)).body.order;
+      await p.locator(`[data-history-order="${saved.nextRunId}"]`).waitFor();
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    releaseRefresh.resolve();
+    await ctx.close();
+  }
+});

@@ -1421,11 +1421,16 @@ let historyTotal = 0;
 let historyLoading = false;
 let historyHasEarlier = false;
 let historyViewRevision = 0;
+let standingWriteRevision = 0;
+function showHistoryCount() {
+  $("#history-count").textContent = historyTotal ? `Showing ${history.length} of ${historyTotal} ${historyTotal === 1 ? "order" : "orders"}` : "";
+}
 async function loadOrders({ append = false, refresh = false } = {}) {
   if (historyLoading || !ready) return;
   historyViewRevision++;
   historyLoading = true;
   const identity = session.me.id;
+  const writeRevision = standingWriteRevision;
   const keepLoaded = refresh && history.length > 0;
   if (!append && !keepLoaded) { history = []; historyCursor = null; historyTotal = 0; historyHasEarlier = false; $("#order-history").replaceChildren(SC.skeleton({ label: "Loading your orders…" })); $("#history-more").hidden = true; }
   $("#history-count").textContent = append ? "Loading earlier orders…" : keepLoaded ? "Refreshing orders…" : "Loading orders…";
@@ -1438,16 +1443,19 @@ async function loadOrders({ append = false, refresh = false } = {}) {
     if (!await confirmIdentity()) return;
     const result = await api("/api/wholesale/orders" + (append && historyCursor ? "?cursor=" + encodeURIComponent(historyCursor) : ""));
     if (session?.me.id !== identity) return;
+    // This snapshot started before an acknowledged standing write. Keep the confirmed row and loaded page.
+    if (writeRevision !== standingWriteRevision) { showHistoryCount(); return; }
     const loadedCount = history.length;
     history = append ? [...new Map([...history, ...result.orders].map(order => [order.id, order])).values()] : result.orders;
     historyCursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : null;
     historyHasEarlier = append;
     historyTotal = Number.isSafeInteger(result.count) ? result.count : history.length;
     renderOrderHistory();
-    $("#history-count").textContent = historyTotal ? `Showing ${history.length} of ${historyTotal} ${historyTotal === 1 ? "order" : "orders"}` : "";
+    showHistoryCount();
     finishHistoryPage(more, historyCursor, $("#order-history"), append ? loadedCount : null);
   } catch (error) {
     if (session?.me.id !== identity) return;
+    if (writeRevision !== standingWriteRevision) { showHistoryCount(); return; }
     if (!append && !keepLoaded) $("#order-history").textContent = error.message;
     $("#history-count").textContent = append ? "Couldn’t load earlier orders. Try again." : keepLoaded ? "Refresh unavailable. Showing the last loaded orders." : "";
   }
@@ -1783,11 +1791,12 @@ function focusStandingOrder(draft, saved = false) {
   (card?.querySelector(saved && draft.mode === "skip" ? "summary" : action) || card?.querySelector("summary") || $("#orders-body")).focus();
 }
 async function showStandingResult(draft, saved, message) {
+  standingWriteRevision++;
   showStandingMessage(message);
   history = history.map(order => order.id === saved.id && order.version <= saved.version ? saved : order);
   renderOrderHistory();
   const previousFocus = document.activeElement;
-  if (historyHasEarlier) {
+  if (historyHasEarlier || historyLoading) {
     if (draft.mode === "skip" && hasStandingFollowUp(saved)) void loadStandingFollowUp(saved.nextRunId);
   } else {
     await loadOrders({ refresh: true });
@@ -1807,7 +1816,7 @@ async function loadStandingFollowUp(id) {
     history = [order, ...history];
     historyTotal++;
     renderOrderHistory();
-    $("#history-count").textContent = `Showing ${history.length} of ${historyTotal} orders`;
+    showHistoryCount();
   } catch { /* The confirmed skip is already shown. The buyer can refresh to check the follow-up. */ }
 }
 function setRepeatOrder(order) {
