@@ -227,7 +227,7 @@ async function saveAllChecks(period,id,label,viewed,apply,undo){
   if(status==="saved")toast(`All ${label} done`,undoable?["Undo",()=>{if(current())undo({ifVersion:savedVersion})}]:undefined);
   if(status==="queued")toast(memoryOnly?`All ${label} waiting to sync. Keep this page open.`:`All ${label} recorded on this device. Sync not yet confirmed.`);
 }
-async function save(fn){if(ro())return false;try{return (await fn())!==false}catch(e){fail(e);return false}}
+async function save(fn,onError=fail){if(ro())return false;try{return (await fn())!==false}catch(e){onError(e);return false}}
 
 /* ---------- saving to several sites ----------
    Extra checks, cleaning, HACCP & risk, suppliers, contacts, onboarding and allergens can be saved to more than
@@ -286,13 +286,17 @@ async function saveEdited(kind,ref,v,op="set"){
     return op==="set"?ref.set({...cur,...mine},{ifVersion:e.current.ver}):ref.update(mine,{ifVersion:e.current.ver});
   }
 }
-async function multiSave(kind,sites,data,{editId=null,old=null,patch=false,match=true}={}){
+async function multiSave(kind,sites,data,{editId=null,createId=null,old=null,patch=false,match=true,onError}={}){
   if(ro())return null;
   const here=S.site,linkId=(old&&old.linkId)||data.linkId||newLinkId();
   sites=[...new Set([here,...(sites||[])])];
   const v={...data,linkId,sites},now=Date.now();
   const nm=MULTI_NAME[kind],names=new Set([v[nm],old&&old[nm]].filter(Boolean).map(normT));
-  const ok=await save(()=>editId?(patch?D(kind,editId,here).update(v):saveEdited(kind,D(kind,editId,here),v)):C(kind,here).add(patch?{...v,createdAt:now}:v));
+  const ok=await save(async()=>{
+    if(editId)return patch?D(kind,editId,here).update(v):saveEdited(kind,D(kind,editId,here),v);
+    const body=patch?{...v,createdAt:now}:v;
+    return createId?D(kind,createId,here).set(body):C(kind,here).add(body);
+  },onError);
   if(!ok)return null;
   const done=[siteOf(here).name],fails=[];
   for(const site of sites.filter(x=>x!==here)){

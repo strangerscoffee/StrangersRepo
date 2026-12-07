@@ -7,7 +7,8 @@ const TASKS={
     fields:[["name","Item or area","text","e.g. Coffee machine group heads"],["how","How to clean (method & product)","text","e.g. Backflush with cleaning tablet, rinse"],["freq","How often","freq"],["who","Who does it","text","e.g. Closing barista"]]},
   fire:{list:"#fList",form:"#fForm",title:"#fFormTitle",panel:"#fFormPanel",noun:"fire safety check",
     fields:[["name","Check","text","e.g. Fire alarm test"],["how","How to do it","text","e.g. Use a different call point each week"],["freq","How often","freq"],["who","Who does it","text","e.g. Duty manager"]]}};
-const editing={extras:null,cleaning:null,fire:null};
+const pendingTaskSaves=new Map();
+const taskSaveKey=(kind,id,site=S.site)=>JSON.stringify([site,kind,id]);
 /* The usual fire safety checks for a small UK food business (the Regulatory Reform (Fire Safety) Order 2005 asks the
    responsible person to keep fire equipment maintained and tested; the timings follow the British Standards fire
    services work to). Added once from the empty list; every site edits, removes or adds its own. */
@@ -91,23 +92,69 @@ function buildTaskForm(kind){
   const msg=el("span",{class:"by"});
   const cancel=el("button",{class:"btn ghost",hidden:true,onclick:()=>editTask(kind,null)},"Cancel edit");
   const del=el("button",{class:"btn ghost danger",hidden:true},"Remove");
-  armDelete(del,"Remove",async()=>{if(await save(()=>D(kind,editing[kind]).delete())){editTask(kind,null);toast("Removed")}});
+  armDelete(del,"Remove",async()=>{
+    const draft=box._draft;
+    if(await save(()=>D(kind,draft.id).delete())){
+      if(box._draft===draft)editTask(kind,null);
+      toast("Removed");
+    }
+  });
   const pick=sitePicker(kind+"_sites");
+  const fields=()=>Object.fromEntries(cfg.fields.map(([k])=>[k,$(`#${kind}_f_${k}`).value]));
   const saveBtn=el("button",{class:"btn",onclick:async()=>{
-    const v={};for(const[k]of cfg.fields)v[k]=$(`#${kind}_f_${k}`).value.trim();
+    const draft=box._draft,site=S.site,me=S.me,key=taskSaveKey(kind,draft.id,site);
+    if(pendingTaskSaves.has(key)||ro())return;
+    const values=fields(),sites=pick.get(),v=Object.fromEntries(Object.entries(values).map(([k,value])=>[k,value.trim()]));
     if(!v.name){msg.textContent="Give it a name first.";return}
-    const old=editing[kind]?S[kind].find(x=>x.id===editing[kind]):null;
-    const r=await multiSave(kind,pick.get(),v,{editId:editing[kind],old,patch:true});
-    if(r){msg.textContent="";toast(`Saved ${v.name}${r.where}.${r.warn}`);editTask(kind,null)}
+    const visible=()=>!diarySessionEnded&&S.site===site&&S.me===me&&S.tab===kind;
+    const focused=document.activeElement===saveBtn;
+    const createId=draft.id?null:C(kind,site).doc().id;
+    const newKey=createId&&taskSaveKey(kind,createId,site);
+    const pending={v,sites,me};
+    pendingTaskSaves.set(key,pending);
+    if(newKey)pendingTaskSaves.set(newKey,pending);
+    updateTaskButtons(kind);
+    msg.textContent="";
+    try{
+      const r=await multiSave(kind,sites,v,{editId:draft.id,createId,old:draft.old,patch:true,
+        onError:e=>{if(visible()&&box._draft===draft)fail(e)}});
+      if(!r)return;
+      if(visible())toast(`Saved ${v.name}${r.where}.${r.warn}`);
+      const current=box._draft,id=draft.id||createId;
+      if(diarySessionEnded||S.site!==site||S.me!==me||(current!==draft&&current.id!==id))return;
+      current.id=id;
+      current.old={name:r.fails.length?(draft.old?.name||v.name):v.name,linkId:r.linkId};
+      if(current===draft&&visible()&&!r.fails.length&&JSON.stringify([values,sites])===JSON.stringify([fields(),pick.get()])){
+        editTask(kind,null);
+      }else{
+        $(cfg.title).textContent="Edit "+v.name;
+        del.hidden=false;
+      }
+    }finally{
+      pendingTaskSaves.delete(key);
+      if(newKey)pendingTaskSaves.delete(newKey);
+      updateTaskButtons(kind);
+      if(focused&&visible()&&box._draft===draft&&document.activeElement===document.body)saveBtn.focus({preventScroll:true});
+    }
   }},"Save");
   box.append(f,pick.el,el("div",{class:"row"},saveBtn,cancel,del,msg));
-  box._cancel=cancel;box._del=del;box._pick=pick;
+  box._cancel=cancel;box._del=del;box._pick=pick;box._save=saveBtn;box._msg=msg;
+  box._draft={id:null,old:null};
+}
+function updateTaskButtons(kind){
+  const box=$(TASKS[kind].form);
+  const pending=pendingTaskSaves.has(taskSaveKey(kind,box._draft.id));
+  box._save.disabled=pending;box._del.disabled=pending;
 }
 function editTask(kind,t){
-  const cfg=TASKS[kind];editing[kind]=t?t.id:null;
-  $(cfg.title).textContent=t?"Edit "+t.name:"Add a "+cfg.noun;
-  for(const[k,,type]of cfg.fields)$(`#${kind}_f_${k}`).value=t?(t[k]||(type==="freq"?"weekly":"")):(type==="freq"?"weekly":"");
-  const box=$(cfg.form);box._cancel.hidden=true;box._del.hidden=!t;box._pick.set(t&&t.sites);
+  const cfg=TASKS[kind],box=$(cfg.form),id=t?.id||null;
+  const pending=id&&pendingTaskSaves.get(taskSaveKey(kind,id));
+  const values=pending&&pending.me===S.me?{...pending.v,sites:pending.sites}:t;
+  box._draft={id,old:t};
+  $(cfg.title).textContent=t?"Edit "+values.name:"Add a "+cfg.noun;
+  for(const[k,,type]of cfg.fields)$(`#${kind}_f_${k}`).value=values?.[k]||(type==="freq"?"weekly":"");
+  box._cancel.hidden=true;box._del.hidden=!t;box._pick.set(values?.sites);box._msg.textContent="";
+  updateTaskButtons(kind);
   setForm(kind,!!t);
 }
 function renderTasks(kind){
