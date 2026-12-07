@@ -1391,6 +1391,93 @@ test('sending order support leaves the linked order visible for a follow-up', { 
   } finally { await context.close(); }
 });
 
+for (const viewport of [{ width: 393, height: 760 }, { width: 1440, height: 900 }]) {
+  test(`the contact form keeps the draft and keyboard position through a retry at ${viewport.width}px`, { timeout: 30000 }, async () => {
+    const mobile = viewport.width < 400;
+    const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+    try {
+      const attempts = [];
+      const recorded = new Map();
+      const uncertainSend = Promise.withResolvers();
+      const failedSend = Promise.withResolvers();
+      await context.route('**/api/retail/support', async route => {
+        const payload = route.request().postDataJSON();
+        attempts.push(payload);
+        if (attempts.length === 3) {
+          await failedSend.promise;
+          return route.fulfill({ status: 503, json: { message: 'Try sending again shortly.' } });
+        }
+        const key = payload.idempotencyKey;
+        if (!recorded.has(key)) recorded.set(key, 'HELP-' + String(recorded.size + 1).padStart(8, '0'));
+        if (attempts.length === 1) {
+          await uncertainSend.promise;
+          return route.abort('failed');
+        }
+        return route.fulfill({ json: { reference: recorded.get(key) } });
+      });
+      const page = await context.newPage();
+      await page.goto(server.base + '/about/');
+      await page.getByRole('link', { name: 'Contact', exact: true }).click();
+      const draft = {
+        'First Name': 'Jamie', 'Last Name': 'Reed', Email: 'jamie@example.test',
+        Subject: 'Grinding advice', Message: 'How should I grind for AeroPress?',
+      };
+      const byLabel = label => page.getByLabel(label, { exact: true });
+      const fillDraft = async () => {
+        for (const [label, value] of Object.entries(draft)) await byLabel(label).fill(value);
+      };
+      const checkDraft = async () => {
+        for (const [label, value] of Object.entries(draft)) assert.equal(await byLabel(label).inputValue(), value);
+      };
+      const send = page.getByRole('button', { name: 'Send message' });
+      const status = page.getByRole('status');
+      const onSubmit = () => page.waitForRequest(request => request.url().endsWith('/api/retail/support'));
+
+      await fillDraft();
+      await send.focus();
+      await Promise.all([onSubmit(), page.keyboard.press('Enter')]);
+      await status.getByText('Sending your message…').waitFor();
+      assert.equal(await send.isDisabled(), true);
+      assert.equal(await send.evaluate(node => node === document.activeElement), true);
+      assert.equal(await send.evaluate(node => getComputedStyle(node).opacity), '0.5');
+      assert.equal(await byLabel('Message').evaluate(node => node.readOnly), true);
+      await page.keyboard.press('Enter');
+      await page.keyboard.press('Space');
+      uncertainSend.resolve();
+      await status.getByText(/couldn’t confirm/).waitFor();
+      await checkDraft();
+      assert.equal(attempts.length, 1);
+      assert.equal(await send.evaluate(node => node === document.activeElement), true);
+      assert.equal(await send.isEnabled(), true);
+      await page.keyboard.press('Enter');
+      await status.getByText(/Keep reference HELP-00000001/).waitFor();
+      assert.deepEqual(attempts[1], attempts[0]);
+      assert.equal(recorded.size, 1);
+      for (const label of Object.keys(draft)) assert.equal(await byLabel(label).inputValue(), '');
+
+      await fillDraft();
+      const email = byLabel('Email');
+      await email.focus();
+      await Promise.all([onSubmit(), page.keyboard.press('Enter')]);
+      assert.equal(await email.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Tab');
+      const subject = byLabel('Subject');
+      assert.equal(await subject.evaluate(node => node === document.activeElement), true);
+      failedSend.resolve();
+      await status.getByText('Try sending again shortly.').waitFor();
+      assert.equal(await subject.evaluate(node => node === document.activeElement), true);
+      await checkDraft();
+      await byLabel('Message').fill('Could you suggest an espresso grind?');
+      await send.click();
+      await status.getByText(/Keep reference HELP-00000002/).waitFor();
+      assert.equal(attempts.length, 4);
+      assert.notEqual(attempts[2].idempotencyKey, attempts[0].idempotencyKey);
+      assert.notEqual(attempts[3].idempotencyKey, attempts[2].idempotencyKey);
+      assert.equal(attempts[3].message, 'Could you suggest an espresso grind?');
+    } finally { await context.close(); }
+  });
+}
+
 test('a placement response from the former account cannot fill the current checkout', { timeout: 60000 }, async () => {
   const context = await browser.newContext({ reducedMotion: 'reduce' });
   let release;

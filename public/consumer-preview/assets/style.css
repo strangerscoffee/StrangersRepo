@@ -27,7 +27,7 @@ body{margin:0;font:16px/1.5 var(--retail-font);min-width:0}
 body:has(dialog[open]){overflow:hidden}
 button,input,select,textarea{font:inherit;color:inherit}
 button{cursor:pointer}
-button:disabled,button[data-retry-drawer-stock][aria-disabled=true]{cursor:default;opacity:.5}
+button:disabled,button[data-retry-drawer-stock][aria-disabled=true],.support-form-submit[aria-disabled=true]{cursor:default;opacity:.5}
 a{color:inherit}
 img{display:block;max-width:100%;height:auto}
 [hidden]{display:none!important}
