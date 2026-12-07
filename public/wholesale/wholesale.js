@@ -774,6 +774,7 @@ $("#review-order").addEventListener("click", async event => {
     reviewForm.elements.reference.value = remainingReview.source.payload.reference || "";
     reviewForm.elements.customerNote.value = remainingReview.source.payload.customerNote || "";
   }
+  showStandingRequest(remainingReview?.source.payload.standingRequest);
   renderReviewDelivery();
   reviewBusiness(session.customer?.business || "");
   $("#review-form").elements.locationId.value = remainingReview ? siteChoices()[0].id : reorderSite && locationsFor().some(location => location.id === reorderSite) ? reorderSite : session.customer?.defaultLocationId || "primary";
@@ -828,10 +829,21 @@ function readAttempt() {
   } catch {}
   return null;
 }
+// Asking for a standing order at checkout (the owner's request, 7 Dec 2026): customers only, never staff previews.
+// Strangers approves it in Admin and chooses the dispatch day; until then the order is a one-off.
+const standingWanted = (form) => !$("#review-standing").hidden && form.elements.standingRequest.checked;
+function showStandingRequest(request) {
+  const form = $("#review-form");
+  $("#review-standing").hidden = !session?.customer || !!session.preview;
+  form.elements.standingRequest.checked = !!request;
+  form.elements.standingEvery.value = String(request?.every ?? 2);
+  $("#review-standing-every").hidden = !request;
+}
+$("#review-standing-check").addEventListener("change", (event) => { $("#review-standing-every").hidden = !event.target.checked; });
 function lockReview(locked) {
   for (const field of $("#review-form").elements) {
     if (field.tagName === "BUTTON") continue;
-    if (field.type === "radio" || field.type === "checkbox") field.disabled = locked;
+    if (field.type === "radio" || field.type === "checkbox" || field.tagName === "SELECT") field.disabled = locked;
     else field.readOnly = locked || (field.name === "business" && !!session.customer);
   }
   $("#review-account").disabled = locked;
@@ -878,8 +890,9 @@ function showReceipt(result) {
   if (session.me.role === "admin") $("#complete-dashboard-link").href = session.links.admin + "#wholesale";
   $("#complete-total-line").hidden = !pricesShown();
   $("#complete-total").textContent = money(orderTotal(result.order)) + (result.order.deliveryPence ? ` (including ${money(result.order.deliveryPence)} delivery)` : "");
-  $("#complete-note").hidden = !result.order.customerNote;
-  $("#complete-note").textContent = result.order.customerNote ? `Your comments: ${result.order.customerNote}` : "";
+  $("#complete-note").hidden = !result.order.customerNote && result.order.standingRequest?.status !== "requested";
+  $("#complete-note").textContent = [result.order.customerNote ? `Your comments: ${result.order.customerNote}` : "",
+    result.order.standingRequest?.status === "requested" ? `You asked for this to repeat ${everyLabel(result.order.standingRequest.every)}. We'll email you once the standing order is set up, with the day it's dispatched.` : ""].filter(Boolean).join(" ");
   $("#complete-location").hidden = !result.order.locationSnapshot;
   $("#complete-location").textContent = result.order.locationSnapshot ? `${isWholesaleDelivery(result.order.delivery) ? "Delivery to" : "Ordered for"}: ${result.order.locationSnapshot.name}` : "";
   $("#complete-payment-terms").textContent = result.order.paymentTerms ? `Payment terms: ${result.order.paymentTerms.label}${result.order.paymentTerms.note ? " · " + result.order.paymentTerms.note : ""}` : "";
@@ -987,6 +1000,7 @@ async function resumeAttempt() {
   renderReviewDelivery(attempt.summary.reduce((sum, line) => sum + line.pence, 0));
   form.elements.reference.value = attempt.payload.reference;
   form.elements.customerNote.value = attempt.payload.customerNote || "";
+  showStandingRequest(attempt.payload.standingRequest);
   reviewBusiness(attempt.payload.business);
   form.elements.locationId.value = attempt.payload.locationId || "";
   $("#review-location-block").hidden = !session.customer;
@@ -1028,6 +1042,7 @@ $("#review-form").addEventListener("submit", async (event) => {
     delivery: form.elements.delivery.value === "collection" ? "Roastery collection" : accountDelivery(),
     reference: form.elements.reference.value, business: form.elements.business.value,
     ...(form.elements.customerNote.value.trim() ? { customerNote: form.elements.customerNote.value.trim() } : {}),
+    ...(standingWanted(form) ? { standingRequest: { every: form.elements.standingEvery.value === "month" ? "month" : Number(form.elements.standingEvery.value) } } : {}),
     ...(session.customer ? { customerVersion: session.customer.version, locationId: form.elements.locationId.value } : {}),
   }, summary: basket.map(line => ({ title: productFor(line.productId).name, description: `${line.quantity} × ${packs[line.pack].label} · ${grindLabel(productFor(line.productId), line.grind)}`, pence: unitPrice(productFor(line.productId),line.pack) * line.quantity })),
     deliverySummary: $("#delivery-summary").textContent, locationLabel: session.customer ? $("#review-location-name").textContent : "", terms: $("#review-payment-terms").textContent, sitePlanId: remainingReview?.id || (selectedMore.length ? requestId : null), more: session.customer && !session.preview ? selectedMore : [] });
@@ -1289,8 +1304,12 @@ function historySchedule(order) {
   const on = (at) => escape(new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", timeZone: "Europe/London" }));
   const once = Array.isArray(order.repeatLines) && order.repeatLines.length ? " This delivery only: the next one goes back to your usual bags." : "";
   const amended = Number.isSafeInteger(order.amendedAt) ? `<p class="history-amended">${order.amendedByCustomer ? "You changed the bags" : "Updated by Strangers"} on ${on(order.amendedAt)}. The bags below are the updated order.${once}</p>` : "";
-  return (parts.length ? `<p class="history-schedule">${parts.join(" · ")}</p>` : "") + amended;
+  const request = order.standingRequest, valid = request && !order.standing && [1, 2, 4, "month"].includes(request.every);
+  const asked = !valid ? "" : request.status === "declined" ? `You asked for this to repeat ${everyLabel(request.every)}. It hasn't been set up as a standing order: contact us if you'd like a regular order.`
+    : request.status === "requested" ? `You asked for this to repeat ${everyLabel(request.every)}. Strangers will confirm the standing order and its dispatch day.` : "";
+  return (parts.length ? `<p class="history-schedule">${parts.join(" · ")}</p>` : "") + (asked ? `<p class="history-standing-request">${escape(asked)}</p>` : "") + amended;
 }
+const everyLabel = (every) => every === "month" ? "every month" : every === 1 ? "every week" : `every ${every} weeks`;
 function historyStatus(order) {
   const states = ["New", "Preparing", "Ready", "Dispatched"];
   const collection = order.delivery === "Roastery collection";

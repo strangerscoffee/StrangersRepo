@@ -12,14 +12,14 @@ import { catalogueRetrievedAt } from "./wholesale/catalogue.js";
 import { staffSessionForWrite, type User } from "./auth";
 import { object, text, version, decode, get, save, type Row, type Versioned } from "./wholesaleStore";
 import { catalogue, handleCatalogueAdmin, serveCatalogueImage, packsOf, catalogueRevisions, CATALOGUE_REVISIONS_MATCH_SQL } from "./wholesaleCatalogue";
-import { adminOrderReferences, adminStandingIssues, adminWholesalePage, adminWholesaleStats, pendingWholesaleAccounts } from "./wholesaleAdminLists";
+import { adminOrderReferences, adminStandingIssues, adminStandingRequests, adminWholesalePage, adminWholesaleStats, pendingWholesaleAccounts } from "./wholesaleAdminLists";
 import { packingTotals } from "./wholesalePacking";
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
 import { handleAutoInvoiceAdmin, startAutoInvoice } from "./autoInvoice";
 import { manageWholesaleAccount, publicCustomer, wholesaleAccounts, wholesaleCustomer, paymentTermsFor, PAYMENT_TERMS, WHOLESALE_SESSION_SQL, wholesaleSessionHash, type Customer, type OrderingUser } from "./wholesaleAccounts";
 import { customerLocations, editedCustomerLocations, locationDefaults, validLocationId, type CustomerLocation } from "./wholesaleCustomers";
-import { notifyCustomerChange, standingChangeToCustomer, prepareCheckoutEmails, prepareDispatchEmail, prepareReadyEmail, handleOrderEmailsAdmin } from "./email/orders";
+import { notifyCustomerChange, standingChangeToCustomer, standingRequestToCustomer, prepareCheckoutEmails, prepareDispatchEmail, prepareReadyEmail, handleOrderEmailsAdmin } from "./email/orders";
 import { DEFAULT_ORDER_EMAIL, orderEmailSettings } from "./email/orderSettings";
 import { checkoutEmailEvent, dispatchEvent, deliverDispatchEmails } from "./email/outbox";
 import { wakeIntegration } from "./integrationSignals";
@@ -29,7 +29,7 @@ import { autoTabFor, clearTab, listTabs, setOnTab } from "./wholesaleTabs";
 import { importCustomers, inviteCustomer, inviteStates, matchAccountsEmails } from "./wholesaleImport";
 import { canOrder, catalogueFor, customerLines, recipeText } from "./wholesaleWhiteLabel";
 import { activeAnnouncement, handleAnnouncementAdmin } from "./wholesaleAnnouncement";
-import { amendLines, bagOptions, rollStanding, scheduleFields, skipRun, type Standing } from "./wholesaleStanding";
+import { amendLines, bagOptions, rollStanding, scheduleFields, skipRun, STANDING_EVERY, type Every, type Standing } from "./wholesaleStanding";
 import { customersSeeInvoices, handleInvoiceAdmin, handleInvoiceCustomer, invoiceLinks } from "./wholesaleInvoices";
 import { handleInvoiceReminders } from "./wholesaleInvoiceReminders";
 import { handleBillingAccounts } from "./invoicing/accounts";
@@ -101,9 +101,13 @@ interface Order {
   /** Admin only to set (src/wholesaleStanding.ts): the day it's due to go out, and the standing order it belongs to. */
   standingIssue?: { code: string; at: number }; standingRetryAt?: number;
   dispatchDate?: string; standing?: Standing; nextRunId?: string; previousRunId?: string;
+  /** The customer asked at checkout for this order to repeat (the owner's request, 7 Dec 2026). An admin approves it
+   *  (choosing the dispatch day, src/wholesaleStanding.ts) or declines it; until then it's a one-off order. */
+  standingRequest?: StandingRequest;
   /** When an admin changed the bags; `originalLines` are the bags as first placed. */
   amendedAt?: number; amendedBy?: string; originalLines?: Line[];
 }
+export interface StandingRequest { every: Every; at: number; status: "requested" | "approved" | "declined"; decidedAt?: number; decidedBy?: string }
 type Links = { admin: string; diary: string; preview?: string };
 /** My orders on the customer ordering site, for links in customers' emails (…/#orders opens it). */
 export function customerOrdersUrl(env: Env, links: { preview?: string }, req: Request) {
@@ -141,12 +145,13 @@ export function visibleOrder(order: Order & Versioned, admin = false) {
   const tracking = refs.length ? { trackingNumbers: refs } : {};
   if (admin) return { ...visible, ...tracking, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}) };
   // Customers never see which member of staff took, changed or skipped an order: only whether they did it themselves.
-  const { createdBy, createdName, skipped, ...rest } = visible as typeof visible & { createdBy?: string; createdName?: string; skipped?: { customer?: boolean; at?: number } };
+  const { createdBy, createdName, skipped, standingRequest, ...rest } = visible as typeof visible & { createdBy?: string; createdName?: string; skipped?: { customer?: boolean; at?: number } };
   const own = order.takenFor ? rest : { ...rest, ...(createdBy !== undefined ? { createdBy } : {}), ...(createdName !== undefined ? { createdName } : {}) };
   return {
     ...own, ...tracking, lines: customerLines(rest.lines)!, ...(rest.originalLines ? { originalLines: customerLines(rest.originalLines) } : {}),
     ...((rest as any).repeatLines ? { repeatLines: customerLines((rest as any).repeatLines) } : {}),
     ...(skipped ? { skipped: { customer: !!skipped.customer, at: skipped.at } } : {}), trackingUrl: order.trackingUrl || "",
+    ...(standingRequest ? { standingRequest: { every: standingRequest.every, at: standingRequest.at, status: standingRequest.status } } : {}),
   };
 }
 function trackingUrl(value: unknown, allowRoyalMailNumber = false): string {
@@ -186,6 +191,12 @@ function orderBody(value: unknown, priced = true) {
   const locationId = body.locationId === undefined ? undefined : text(body.locationId, "location", 36, true);
   if (locationId !== undefined && !validLocationId(locationId)) throw invalid("Choose a saved business location.");
   const customerNote = text(body.customerNote, "order comments", 1000);
+  let standingRequest: { every: Every } | undefined;
+  if (body.standingRequest !== undefined) {
+    const every = object(body.standingRequest).every;
+    if (!STANDING_EVERY.includes(every as Every)) throw invalid("Choose how often the standing order should repeat: every week, every 2 weeks, every 4 weeks or every month.");
+    standingRequest = { every: every as Every };
+  }
   return {
     id: `PREVIEW-${body.requestId.replaceAll("-", "").toUpperCase()}`,
     lines: lines.sort((a, b) => `${a.productId}:${a.pack}:${a.grind}`.localeCompare(`${b.productId}:${b.pack}:${b.grind}`)),
@@ -193,6 +204,8 @@ function orderBody(value: unknown, priced = true) {
     ...(locationId === undefined ? {} : { locationId }),
     // Only present when written, so requests from before the comments box keep their original requestKey.
     ...(customerNote ? { customerNote } : {}),
+    // Likewise only when asked for, so other requests' hashes are unchanged.
+    ...(standingRequest ? { standingRequest } : {}),
   };
 }
 /** How an order taken by staff for a customer reached Strangers. */
@@ -236,6 +249,7 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
     if (existing.deletedAt != null) throw new ApiError(410, "order_deleted", "This order was removed by Strangers. Close this review and review your basket before placing a new order.");
     return { order: existing, created: false };
   }
+  if (body.standingRequest && (takenFor || !customer)) throw invalid("Only a wholesale customer can ask for a standing order when ordering. An admin sets one up in Admin → Wholesale → Orders.");
   if (customer?.status === "On hold") throw new ApiError(403, "account_on_hold", takenFor ? `${customer.business} is on hold. An admin can take them off hold in Admin → Wholesale → Customers.` : "Your account is on hold. Contact Strangers before placing an order.");
   if (body.delivery === LOCAL_BIKE_DELIVERY && !customer?.localBikeDelivery) throw invalid("Local bike delivery is unavailable for this business.");
   const delivery = customerDeliveryMethod(body.delivery, customer?.localBikeDelivery);
@@ -271,6 +285,7 @@ async function placeOrder(req: Request, env: Env, user: OrderingUser, links: Lin
     createdBy: user.id, createdName: user.name, business: body.business, reference: body.reference, delivery,
     customerId: customer?.id || null, status: "New", note: "", trackingUrl: "", preview: !customer, ...(customer && location ? { customerSnapshot, deliveryNotes: location.deliveryNotes, paymentTerms: paymentTermsFor(customer), locationId: location.id, locationSnapshot: { ...location } } : {}), date: new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit", timeZone: "Europe/London" }).format(new Date(at)),
     createdAt: at, requestKey, lines, ...(body.customerNote ? { customerNote: body.customerNote } : {}), ...autoTabFor(customer),
+    ...(body.standingRequest && customer ? { standingRequest: { every: body.standingRequest.every, at, status: "requested" as const } } : {}),
     // Staff may put an order they take straight on the customer's tab (a customer set to go on automatically already is).
     ...(takenFor?.onTab && !customer?.autoTab ? { tab: { at: Date.now(), by: user.name } } : {}),
     ...(takenFor ? { takenFor: { source: takenFor.source, at } } : {}),
@@ -571,6 +586,15 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     }
   } else { delete data.dispatchedAt; delete data.dispatchSource; delete data.manualDispatch; }
   for (const key of ["dispatchDate", "standing"] as const) if (data[key] === undefined) delete data[key];
+  // A customer's request for a standing order: setting the order up as standing approves it; Decline says no.
+  let requestDecision: "approved" | "declined" | null = null;
+  if (body.standingRequest !== undefined) {
+    if (!allowSchedule || body.standingRequest !== "decline") throw invalid("Approve a standing order request by ticking Standing order, or decline it.");
+    if (order.standingRequest?.status !== "requested") throw new ApiError(409, "conflict", "This standing order request has already been dealt with. Reload the order.");
+    if (data.standing) throw invalid("Untick Standing order to decline the request, or keep it ticked to approve it.");
+    requestDecision = "declined";
+  } else if (allowSchedule && data.standing && order.standingRequest?.status === "requested") requestDecision = "approved";
+  if (requestDecision) data.standingRequest = { ...order.standingRequest!, status: requestDecision, decidedAt: Date.now(), decidedBy: actor };
   if (!data.standing) { delete data.standingIssue; delete data.standingRetryAt; }
   const emailKind = firstDispatch ? "dispatch" : firstReady ? "ready" : null;
   const outgoing = emailKind && notify ? await (emailKind === "ready" ? prepareReadyEmail : prepareDispatchEmail)(
@@ -613,7 +637,7 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
     updated = { ...data, id, version: expected + 1, updatedAt: at };
   } else updated = await save(env, "order", id, data, expected);
   await audit(env, order.preview === false ? "wholesale_order_status" : "wholesale_preview_status", actor,
-    `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}${manualHandover ? " without a Royal Mail scan" : ""}.${collection?.request ? ` Handover reported by ${collection.request.by}.` : ""}${emailQueued ? " Customer email queued." : ""}`);
+    `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}${manualHandover ? " without a Royal Mail scan" : ""}.${collection?.request ? ` Handover reported by ${collection.request.by}.` : ""}${emailQueued ? " Customer email queued." : ""}${requestDecision ? ` ${requestDecision === "approved" ? "Approved" : "Declined"} the customer's standing order request.` : ""}`);
   if ((body.status === "Dispatched" || emailQueued && emailKind === "ready") && notify) {
     const key = (body.status === "Dispatched" ? "dispatch:" : "ready:") + id;
     const delivery = wakeIntegration(env.DISPATCH_EMAIL_QUEUE, { key }, () => deliverDispatchEmails(env, key)).catch(() => {});
@@ -625,8 +649,14 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   if (body.status === "Dispatched" && order.status !== "Dispatched" && order.preview === false && notify) await startAutoInvoice(env, "order:" + id, notify.ctx);
   // A standing run that went out (or was skipped) makes the next one, which also records it on this order.
   await rollStanding(env, updated, actor, notify?.ctx);
-  if (updated.standing && ["Dispatched", "Cancelled"].includes(updated.status)) return (await get<Order>(env, "order", id))!;
-  return updated as Order & Versioned;
+  const final = updated.standing && ["Dispatched", "Cancelled"].includes(updated.status) ? (await get<Order>(env, "order", id))! : updated as Order & Versioned;
+  // The customer hears whether their standing order request was set up, with the next dispatch day.
+  if (requestDecision && notify) {
+    const next = final.nextRunId ? await get<Order>(env, "order", final.nextRunId) : null;
+    const nextDispatchDate = ["Dispatched", "Cancelled"].includes(final.status) ? next?.dispatchDate : final.dispatchDate;
+    await standingRequestToCustomer(env, notify.ctx, final as any, requestDecision, notify.ordersUrl, nextDispatchDate);
+  }
+  return final;
 }
 
 async function adminOrderViews(env: Env, orders: (Order & Versioned)[]) {
@@ -700,15 +730,15 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   const insightsResponse = await handleInsights(req, env, route, user.name);
   if (insightsResponse) return insightsResponse;
   if (route === "" && req.method === "GET") {
-    const [standingIssues, orderPage, customerPage, products, counts, stats, accounts] = await Promise.all([
+    const [standingIssues, orderPage, customerPage, products, counts, stats, accounts, standingRequests] = await Promise.all([
       adminStandingIssues(env),
       adminWholesalePage<Order>(env, "order"), adminWholesalePage<Customer>(env, "customer"), catalogue(env, true),
       env.DB.prepare("SELECT kind, COUNT(*) AS n FROM wholesale_preview WHERE kind <> 'order' OR json_extract(data, '$.deletedAt') IS NULL GROUP BY kind").all<{ kind: string; n: number }>(),
       adminWholesaleStats(env),
-      wholesaleAccounts(env),
+      wholesaleAccounts(env), adminStandingRequests(env),
     ]);
     const [orderViews,linkedCustomers] = await Promise.all([adminOrderViews(env,orderPage.records),adminCustomerLinks(env,customerPage.records)]);
-    return json({ standingIssues, minimumOrderGrams: standardMinimum(env), orders: orderViews, customers: linkedCustomers, orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts, products, paymentTermChoices: PAYMENT_TERMS, royalMailServiceChoices: ROYAL_MAIL_CUSTOMER_SERVICES, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
+    return json({ standingIssues, standingRequests, minimumOrderGrams: standardMinimum(env), orders: orderViews, customers: linkedCustomers, orderCursor: orderPage.nextCursor, customerCursor: customerPage.nextCursor, stats: { ...stats, totalCustomers: customerPage.count, visibleCoffees: products.filter((product) => product.active).length, totalCoffees: products.length }, accounts, products, paymentTermChoices: PAYMENT_TERMS, royalMailServiceChoices: ROYAL_MAIL_CUSTOMER_SERVICES, statuses: STATUSES, sourceDate: catalogueRetrievedAt, counts: Object.fromEntries(counts.results.map((row) => [row.kind, row.n])), links: { ...links, preview: links.preview || "/wholesale/" }, preview: true, stage: "beta" });
   }
   // Orders to print (packing sheets and bag totals): customer orders by status, or the orders an admin picked.
   if (route === "orders/print" && req.method === "GET") {
@@ -728,7 +758,7 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
       const attention = query.get("status") === "attention" ? await attentionWorkSteps(env, "admin") : undefined;
       const [page, workspace] = await Promise.all([
         adminWholesalePage<Order>(env, "order", query, attention),
-        query.get("workspace") === "1" ? Promise.all([adminWholesaleStats(env), adminStandingIssues(env)]) : null,
+        query.get("workspace") === "1" ? Promise.all([adminWholesaleStats(env), adminStandingIssues(env), adminStandingRequests(env)]) : null,
       ]);
       const [orders, references, steps] = await Promise.all([
         adminOrderViews(env, page.records), workspace ? adminOrderReferences(env, page.records) : null,
@@ -740,9 +770,9 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
       }) : orders;
       const result = { orders: projected, nextCursor: page.nextCursor, count: page.count };
       if (!workspace) return json(result);
-      const [{ statusCounts, openOrders, toPrepare, ready, pendingAccounts }, standingIssues] = workspace;
+      const [{ statusCounts, openOrders, toPrepare, ready, pendingAccounts }, standingIssues, standingRequests] = workspace;
       return json({ ...result, ...references, stats: { statusCounts, openOrders, toPrepare, ready, pendingAccounts },
-        standingIssues, statuses: STATUSES, links: { diary: links.diary, preview: links.preview || "/wholesale/" } });
+        standingIssues, standingRequests, statuses: STATUSES, links: { diary: links.diary, preview: links.preview || "/wholesale/" } });
     }
     const page = await adminWholesalePage<Customer>(env, "customer", query);
     const [accounts,customers] = await Promise.all([wholesaleAccounts(env, page.records.map(customer=>customer.id)),adminCustomerLinks(env,page.records)]);
