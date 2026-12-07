@@ -390,7 +390,7 @@ export default function createLeaveUI(c) {
         const pick = select('leave_employee', data.people.map(p => [p.id, p.name]), employee);
         pick.setAttribute('aria-label', 'Employee');
         pick.onchange = () => { employee = pick.value; document.querySelectorAll('#page button,#pageAction button').forEach(b => b.disabled = true); render(); };
-        const out = [el('section', { class: 'panel' }, el('div', { class: 'row between' }, el('h2', { text: 'Employee allowance' }), pick), note(`${data.setup.filter(p => !p.configured).length} employees need a current leave-year allowance.`), el('div', { class: 'row' }, btn('Set up a leave year', () => allowance(person, undefined, data.settings)), ghost('Start next year for everyone', (event) => nextYearSheet(event.currentTarget)), ghost('Add blackout dates', () => blackout())), ...(own?.balances || []).map(b => el('div', { class: 'leave-year-row' }, el('span', { class: 't' }, el('b', { text: `${b.from} – ${b.to}` }), el('span', { class: 's', text: `${amount(b.available)} days available · ${amount(b.used)} used · ${amount(b.booked)} booked · ${amount(b.pending)} pending${b.bankHolidayReserved ? ` · ${amount(b.bankHolidayReserved)} reserved for bank holidays` : ''}` })), ghost('Edit', () => allowance(person, b, data.settings)), b.bankHolidayEligible && data.settings.bankHolidayPolicy === 'credit-worked' ? ghost('Bank holiday worked', () => credit(person, b)) : null, ...(b.accruals || []).filter(a => !a.reversedAt).map(a => ghost(`${a.label} +${amount(a.amount)}`, () => reverseAccrual(person, b, a), { 'aria-label': `Holiday for extra hours, ${a.label}: take off` })))))];
+        const out = [el('section', { class: 'panel' }, el('div', { class: 'row between' }, el('h2', { text: 'Employee allowance' }), pick), note(`${data.setup.filter(p => !p.configured).length} employees need a current leave-year allowance.`), el('div', { class: 'row' }, btn('Set up a leave year', () => allowance(person, undefined, data.settings)), ghost('Start next year for everyone', (event) => nextYearSheet(event.currentTarget)), ghost('Add blackout dates', () => blackout())), ...(own?.balances || []).map(b => el('div', { class: 'leave-year-row' }, el('span', { class: 't' }, el('b', { text: `${b.from} – ${b.to}` }), el('span', { class: 's', text: `${amount(b.available)} days available · ${amount(b.used)} used · ${amount(b.booked)} booked · ${amount(b.pending)} pending${b.bankHolidayReserved ? ` · ${amount(b.bankHolidayReserved)} reserved for bank holidays` : ''}` })), ghost('Edit', () => allowance(person, b, data.settings)), b.bankHolidayEligible && data.settings.bankHolidayPolicy === 'credit-worked' ? ghost('Bank holiday worked', () => credit(person, b)) : null, ...(b.accruals || []).filter(a => !a.reversedAt).map(a => ghost(`${a.label} +${amount(a.amount)}`, (event) => reverseAccrual(person, b, a, event.currentTarget), { 'aria-label': `Holiday for extra hours, ${a.label}: take off` })))))];
         out.push(el('section', { class: 'panel' }, el('div', { class: 'row between' }, el('h2', { text: 'Holiday for extra hours' }), btn('Review a quarter', (event) => accrualSheet(event.currentTarget))), note('Each quarter, hours worked above the minimum contract (contracts under 42 hours) earn holiday at 12.07%. Nothing is added until you approve it.')));
         out.push(...takeByAdmin(takeBy), ...yearEndAdmin(yearEnd));
         out.push(label(`Requests awaiting a decision · ${data.requests.length}`), absenceList(data.requests, true));
@@ -501,15 +501,17 @@ export default function createLeaveUI(c) {
             others.length ? el('details', { class: 'leave-accruals' }, el('summary', { text: `Not included · ${others.length}` }), ...others.map(p => note(`${p.name}: ${WHY[p.status] || p.status}`))) : null,
             msg, el('div', { class: 'sfoot' }, add));
     }
-    function reverseAccrual(person, b, a) {
+    function reverseAccrual(person, b, a, trigger) {
         const reason = input('accrual_correction', '', { maxlength: 300 }), msg = message();
+        const token = generation, origin = location.hash;
         openSheet('Take off holiday for extra hours', el('div', { class: 'sbody' }, note(`${person.name} · ${a.label} · ${amount(a.amount)} days. The record is kept.`), field('accrual_correction', 'Reason', reason, true), msg, el('div', { class: 'sfoot' }, btn('Take it off', async () => { try {
             await api('POST', '/api/rota/leave/accrual/reverse', { userId: person.id, year: b.from, key: a.key, reason: reason.value, ifVersion: b.version });
-            closeSheets();
-            toast('Holiday for extra hours taken off.');
-            render();
+            await finishRequestMutation(msg, token, origin, 'Holiday for extra hours taken off.');
         }
-        catch (e) { msg.textContent = errorText(e); } }))), { left: cancelLink() });
+        catch (e) {
+            if (sheetIsOpen(msg)) msg.textContent = errorText(e);
+            else reportDismissedError(e, token);
+        } }))), { left: cancelLink(), trigger });
     }
     // "Start next year for everyone" (src/rota/leave/nextYear.ts): copies each person's entitlement, working week and
     // bank-holiday eligibility into the next leave year. Anyone who started part way through this year is proposed at a
