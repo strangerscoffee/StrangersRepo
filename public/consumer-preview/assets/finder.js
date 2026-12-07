@@ -87,16 +87,14 @@ function matchingCoffees(products, answers) {
 export const finderOptions = { brew: brews, taste: tastes, caffeine: caffeineOptions };
 export function updateFinderAnswers(form, answers) {
   const groups = form.dataset.step === 'brew' ? ['brew'] : ['taste', 'caffeine'];
-  const values = {};
+  let complete = true;
   for (const group of groups) {
     const value = form.elements[group].value;
-    const allowed = finderOptions[group].some(option => option.value === value);
-    if (!allowed) return false;
-    values[group] = value;
+    if (finderOptions[group].some(option => option.value === value)) answers[group] = value;
+    else complete = false;
   }
-  Object.assign(answers, values);
-  form.querySelector('.finder-next').disabled = false;
-  return true;
+  form.querySelector('.finder-next').disabled = !complete;
+  return complete;
 }
 
 function choices(name, answers) {

@@ -251,6 +251,7 @@ function refreshStockView() {
   }
   if (home) void import('./home.js').then(({ showHighlights }) => showHighlights(products));
   renderProductPage?.();
+  refreshFinderMatch();
   syncCart();
   if (resumeFromRetry && document.activeElement === document.body) {
     const target = productPage?.querySelector('#retail-product-options input:checked, #retail-product-quantity, .retail-product-config a, a[href="/coffee/"]')
@@ -272,7 +273,27 @@ function moveFinder(step) {
   showPanel('finder', 'Find my coffee', finderMarkup(step, products, finder));
 }
 
+function refreshFinderMatch() {
+  if (!dialog.open || dialog.classList.contains('is-closing') || !body.querySelector('#finder-result')) return;
+  const focused = document.activeElement;
+  const offset = body.scrollTop;
+  const add = focused.dataset.finderAdd;
+  const href = focused.getAttribute('href');
+  const target = add ? `[data-finder-add="${CSS.escape(add)}"]`
+    : href ? `a[href="${CSS.escape(href)}"]`
+    : focused.matches('.finder-change') ? '.finder-change' : '.finder-heading';
+  const restoreFocus = body.contains(focused);
+
+  body.innerHTML = finderMarkup('match', products, finder);
+  body.scrollTop = offset;
+  if (restoreFocus) (body.querySelector(target) ?? body.querySelector('.finder-change')).focus();
+}
+
 function addFinderCoffee(id, control) {
+  if (!availability.known) {
+    checkDrawerStock(control, () => moveFinder('match'));
+    return;
+  }
   const product = currentProduct(id);
   const variant = finderVariant(product, finder.brew);
   const available = id !== tastingFlightId || availableTastingFlight(products);

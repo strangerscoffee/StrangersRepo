@@ -395,6 +395,125 @@ for (const [layout, viewport] of [['phone', { width: 393, height: 760 }], ['desk
   });
 }
 
+for (const [layout, viewport] of [['phone', { width: 393, height: 760 }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`retail finder keeps caffeine selected before a taste when going back on ${layout}`, { timeout: 30000 }, async () => {
+    const phone = layout === 'phone';
+    const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone, reducedMotion: 'reduce' });
+    try {
+      await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+      const page = await context.newPage();
+      await page.goto(server.base + '/about/');
+      const menu = page.getByRole('button', { name: 'Menu', exact: true });
+      if (phone) await menu.press('Enter');
+      const navigation = page.getByRole('navigation', { name: phone ? 'Mobile navigation' : 'Main navigation' });
+      const opener = navigation.getByRole('button', { name: 'Find my coffee', exact: true });
+      await opener.press('Enter');
+
+      const finder = page.getByRole('dialog', { name: 'Find my coffee' });
+      const brew = finder.getByRole('heading', { name: 'How do you brew?' });
+      const taste = finder.getByRole('heading', { name: 'What flavours do you enjoy?' });
+      const filter = finder.getByRole('radio', { name: 'Filter Pour-over or drip' });
+      const next = finder.getByRole('button', { name: 'Continue to taste' });
+      const submit = finder.getByRole('button', { name: 'Find my match' });
+      const decaf = finder.getByRole('radio', { name: 'Decaf', exact: true });
+      const chocolate = finder.getByRole('radio', { name: 'Chocolate & nuts Rounded and familiar' });
+      const focused = locator => locator.evaluate(node => node === document.activeElement);
+
+      assert.equal(await focused(brew), true);
+      await filter.press('Space');
+      await next.press('Enter');
+      assert.equal(await focused(taste), true);
+      await decaf.press('Space');
+      assert.ok(await decaf.isChecked());
+      assert.ok(await submit.isDisabled());
+      await finder.getByRole('button', { name: 'Back', exact: true }).press('Enter');
+      assert.equal(await focused(brew), true);
+      assert.ok(await filter.isChecked());
+      await next.press('Enter');
+      assert.equal(await focused(taste), true);
+      assert.ok(await submit.isDisabled(), 'caffeine alone cannot submit the taste step');
+      assert.ok(await decaf.isChecked(), 'caffeine selection survives the return to Brew');
+
+      await chocolate.press('Space');
+      await submit.press('Enter');
+      const match = finder.getByRole('heading', { name: 'Your coffee match' });
+      assert.equal(await focused(match), true);
+      assert.equal(await finder.locator('[data-finder-answer="caffeine"]').textContent(), 'Decaf');
+      const add = finder.getByRole('button', { name: /^Add 250 g/ });
+      await add.press('Enter');
+      const cart = page.getByRole('dialog', { name: 'Your cart' });
+      await cart.getByText(/added to your cart/).waitFor();
+      await page.keyboard.press('Escape');
+      await cart.waitFor({ state: 'hidden' });
+      assert.equal(await focused(phone ? menu : opener), true);
+    } finally { await context.close(); }
+  });
+}
+
+for (const scenario of ['price change', 'sold out', 'background price change']) {
+  test(`retail finder reviews restored stock after ${scenario}`, { timeout: 30000 }, async () => {
+    const viewport = scenario === 'sold out' ? { width: 393, height: 760 } : { width: 1440, height: 900 };
+    const context = await browser.newContext({ viewport, reducedMotion: 'reduce' });
+    let release;
+    const refresh = new Promise(resolve => { release = resolve; });
+    try {
+      const coffee = products.find(product => product.id === 'decaf');
+      const initial = { ...coffee, prices: { '250g': 1500 }, available: true };
+      const revised = { ...initial, prices: { '250g': 1800 }, available: scenario !== 'sold out' };
+      let requests = 0;
+      await context.route('**/api/retail/products', async route => {
+        if (++requests === 1) return route.fulfill({ json: { products: [initial] } });
+        await refresh;
+        return route.fulfill({ json: { products: [revised] } }).catch(() => {});
+      });
+
+      const page = await context.newPage();
+      await page.goto(server.base + '/about/');
+      if (viewport.width < 960) await page.getByRole('button', { name: 'Menu', exact: true }).press('Enter');
+      await page.getByRole('navigation', { name: viewport.width < 960 ? 'Mobile navigation' : 'Main navigation' })
+        .getByRole('button', { name: 'Find my coffee', exact: true }).press('Enter');
+      const finder = page.getByRole('dialog', { name: 'Find my coffee' });
+      await finder.getByRole('radio', { name: /^Filter/ }).press('Space');
+      await finder.getByRole('button', { name: 'Continue to taste' }).press('Enter');
+      await finder.getByRole('radio', { name: /^Chocolate & nuts/ }).press('Space');
+      await finder.getByRole('radio', { name: 'Decaf', exact: true }).press('Space');
+      await finder.getByRole('button', { name: 'Find my match' }).press('Enter');
+
+      const readCart = () => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '[]'), cartKey);
+      const oldAdd = finder.getByRole('button', { name: 'Add 250 g · £15.00', exact: true });
+      const newAdd = finder.getByRole('button', { name: 'Add 250 g · £18.00', exact: true });
+      await oldAdd.focus();
+      const started = page.waitForRequest(request => request.url().endsWith('/api/retail/products'));
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await started;
+      if (scenario !== 'background price change') {
+        await oldAdd.press('Enter');
+        assert.deepEqual(await readCart(), [], 'an unchecked result cannot add a cart line');
+        const checking = page.getByRole('dialog', { name: 'Coffee availability' });
+        await checking.getByRole('status').getByText('Checking coffee availability…').waitFor();
+      }
+      release();
+      const focusTarget = scenario === 'background price change' ? newAdd : finder.getByRole('heading', { name: 'Your coffee match' });
+      await focusTarget.waitFor();
+      assert.equal(await focusTarget.evaluate(node => node === document.activeElement), true);
+      assert.deepEqual(await readCart(), [], 'refresh does not automatically add at the new price');
+      assert.equal(await oldAdd.count(), 0);
+
+      if (scenario === 'sold out') {
+        await finder.getByText(/There isn’t an available coffee/).waitFor();
+      } else {
+        await newAdd.press('Enter');
+        await page.getByRole('dialog', { name: 'Your cart' }).getByText(/added to your cart/).waitFor();
+        assert.deepEqual(await readCart(), [{ id: 'decaf', size: '250g', grind: 'Filter / Medium', qty: 1 }]);
+      }
+      assert.equal(requests, 2);
+    } finally {
+      release();
+      await context.close();
+    }
+  });
+}
+
 test('retail finder stock retry stays cancellable and ignores duplicate activation while waiting', { timeout: 30000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   let settle;
