@@ -3,6 +3,7 @@
 // posting or emailing anything.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { setTimeout as delay } from "node:timers/promises";
 import { pairUp, ukDay } from "../src/invoicing/quickbooksMatchMath.ts";
 import { startServer, SETUP_CODE } from "./harness.mjs";
 import { startQuickBooksProvider, quickBooksVars } from "./quickbooks-provider.mjs";
@@ -224,7 +225,16 @@ test("a matched invoice's balance is read from QuickBooks, so it can show paid o
   srv.sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
     VALUES ('WS-${"E".repeat(32)}','${local}','production','${realm}','1201','1201','${remote.get('1201').TxnDate}',2201,2201,'Owner',${Date.now()})`);
   srv.sql(`UPDATE quickbooks_environment_mappings SET data=json_object('customerLinks',json_object('${local}','5')) WHERE environment='production' AND realm_id='${realm}'`);
-  srv.sql("UPDATE quickbooks_reconciliation SET updated_at=0,retry_at=0,lease_until=0");
+  // The local Wrangler process can briefly contend with the running fixture. These assignments are safe to repeat.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      await srv.sqlAsync("UPDATE quickbooks_reconciliation SET updated_at=0,retry_at=0,lease_until=0");
+      break;
+    } catch (error) {
+      if (attempt === 3 || !/database is locked: SQLITE_BUSY\b/.test(error.stderr ?? "")) throw error;
+      await delay(attempt * 100);
+    }
+  }
   const cron = () => fetch(srv.base + "/__scheduled?cron=" + encodeURIComponent("*/5 * * * *"),{headers:{connection:'close'}}).then(r => assert.equal(r.status, 200));
   const seen = () => srv.sql(`SELECT status,outstanding_pence,due_date FROM quickbooks_matched_observations WHERE remote_id='1201'`)[0];
   srv.sql("CREATE TRIGGER interrupt_matched_write BEFORE INSERT ON quickbooks_matched_observations WHEN NEW.remote_id='1201' BEGIN SELECT RAISE(ABORT,'fixture interrupted write'); END");
