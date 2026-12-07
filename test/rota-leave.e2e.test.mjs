@@ -626,3 +626,78 @@ test('an ordinary date save refusal keeps the valid review available for retry',
         assert.deepEqual(saves[1], saves[0], 'the retry saves the very same dates and charges');
     } finally { await c.close(); }
 });
+
+for (const [device, viewport] of [['phone', { width: 393, height: 852 }], ['desktop', { width: 1440, height: 1000 }]]) for (const operation of ['submission', 'cancellation']) {
+    test(`a slow leave ${operation} preserves a newer draft on ${device}`, { timeout: 60000 }, async () => {
+        const employee = await user();
+        await api('PUT', 'rota/leave/allowances', { userId: employee.id, from: yearFrom, to: yearTo, unit: 'days', entitlement: 25, weekly: [1, 1, 1, 1, 1, 0, 0], changeReason: 'Leave submission fixture', ifVersion: 0 });
+        const { c, page, errors } = await context(viewport, 'light', employee.cookie, device === 'phone');
+        const release = Promise.withResolvers();
+        const committed = Promise.withResolvers();
+        try {
+            const cancellation = operation === 'cancellation';
+            let absence;
+            if (cancellation) {
+                const draft = { kind: 'annual', from: holiday, to: holiday };
+                const preview = await api('POST', 'rota/leave/preview', draft, employee.cookie);
+                ({ absence } = await api('POST', 'rota/leave/requests', { ...draft, expectedCharges: preview.days, requestKey: crypto.randomUUID() }, employee.cookie));
+            }
+            let attempts = 0;
+            await page.route('**/api/rota/leave/requests' + (cancellation ? '/' + absence.id : ''), async route => {
+                if (cancellation && ++attempts === 1) {
+                    await route.fulfill({ status: 409, json: { code: 'conflict', message: 'Try cancelling again.' } });
+                    return;
+                }
+                try {
+                    const response = await route.fetch();
+                    assert.equal(response.status(), 200);
+                    committed.resolve((await response.json()).absence.id);
+                    await release.promise;
+                    await route.fulfill({ response });
+                } catch (error) {
+                    committed.reject(error);
+                }
+            });
+            await page.goto(srv.base + '/rota/#leave');
+            const request = page.getByRole('button', { name: 'Request leave', exact: true });
+            const sheet = page.locator('#sheet');
+            if (cancellation) {
+                await page.locator(`[data-absence="${absence.id}"]`).getByRole('button', { name: 'Cancel', exact: true }).click();
+                const cancelLeave = sheet.getByRole('button', { name: 'Cancel leave', exact: true });
+                await cancelLeave.click();
+                await sheet.getByText('Try cancelling again.', { exact: true }).waitFor();
+                await cancelLeave.click();
+            } else {
+                await request.click();
+                await sheet.locator('#leave_from').fill(holiday);
+                await sheet.locator('#leave_to').fill(holiday);
+                await sheet.getByRole('button', { name: 'Review request', exact: true }).click();
+                await sheet.getByRole('button', { name: 'Submit request', exact: true }).click();
+            }
+            const saved = await committed.promise;
+
+            const cancel = sheet.getByRole('button', { name: 'Cancel', exact: true });
+            await cancel.click();
+            await request.click();
+            const note = sheet.locator('#leave_reason');
+            await note.fill('The next leave draft');
+            await note.focus();
+            const success = page.getByText(cancellation ? 'Leave cancelled.' : 'Request sent for admin approval.', { exact: true });
+            release.resolve();
+            await success.waitFor();
+            assert.equal(await sheet.evaluate(element => element.hidden), false, 'the earlier success must leave the later sheet open');
+            assert.equal(await note.inputValue(), 'The next leave draft');
+            assert.equal(await note.evaluate(element => element === document.activeElement), true);
+
+            await cancel.click();
+            await page.locator(`[data-absence="${saved}"]`).getByText(cancellation ? 'Cancelled' : 'Pending', { exact: true }).waitFor();
+            const available = page.locator('.leave-stats .stat').filter({ hasText: 'Available to book' });
+            assert.equal(await available.locator('b').textContent(), cancellation ? '25' : '24');
+            assert.equal(await request.evaluate(element => element === document.activeElement), true);
+            assert.deepEqual(errors, []);
+        } finally {
+            release.resolve();
+            await c.close();
+        }
+    });
+}

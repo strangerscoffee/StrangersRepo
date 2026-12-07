@@ -229,9 +229,10 @@
     } catch (e) { /* offline: keep the last count */ }
   }
 
-  let renderSeq = 0, renderKey = "";
+  let renderSeq = 0, renderKey = "", refreshOnClose = false;
   async function render({ animate = false, preserveOverlay = false, loadedWeek } = {}) {
     if (!R.auth) return;
+    refreshOnClose = false;
     let { page, args } = parseHash();
     page = effectivePage(page, R.auth.user.role);
     const restore = page === R.tab ? rememberFocus($("#main")) : () => {};
@@ -392,6 +393,11 @@
     (overlay.matches("[role=menu]") ? overlay.querySelector("[role=menuitem]") : overlay)?.focus({ preventScroll: true });
   }
 
+  function refreshAfterSheet() {
+    if (activeOverlay) refreshOnClose = true;
+    else render();
+  }
+
   function closeSheets() {
     if (!activeOverlay) return;
     activeOverlay.inert = true;
@@ -404,6 +410,13 @@
     const trigger = overlayTrigger?.matches("button:not(:disabled),a[href],input,select,textarea,[tabindex]") && overlayTrigger.getClientRects().length ? overlayTrigger : $("#pageTitle");
     trigger.focus({ preventScroll: true });
     overlayTrigger = null;
+    if (refreshOnClose) {
+      const seq = renderSeq;
+      // A caller may already be about to render or open a replacement sheet.
+      queueMicrotask(() => {
+        if (refreshOnClose && seq === renderSeq) refreshAfterSheet();
+      });
+    }
   }
 
   function handleOverlayKeys(event) {
@@ -640,7 +653,7 @@
         el("p", { class: "note", text: (anyAhead ? "New shifts appear here once an admin adds you to a published week." : "Your shifts appear here as soon as an admin publishes the week.") + (last ? ` Your last shift was ${shortM(last.day)} at ${last.siteName}.` : "") }),
         !inWeek.length ? el("div", { class: "msteps" },
           step("avail", "acc", "Check your availability", () => go("avail")),
-          step("plane", "ok", "Request time off", event => askTimeOff(event, me.holidayManagement))) : null));
+          step("plane", "ok", "Request time off", event => askTimeOff(event, me.holidayManagement), { "data-rota-focus": "request-time-off" })) : null));
     }
     left.push(el("div", { class: "label mlabel" }, el("span", { text: wk === monday(today) ? "Your week" : `Week of ${fmt(wk, { day: "numeric", month: "long" })}` }),
       el("span", { text: weekOut ? plural(inWeek.length, "shift") : "not published yet" })));
@@ -761,8 +774,8 @@
     if (value?.to) return `Until ${value.to}`;
     return "Any time";
   }
-  function step(ic, tone, title, fn) {
-    return el("button", { type: "button", class: "mstep", onclick: fn },
+  function step(ic, tone, title, fn, extra = {}) {
+    return el("button", { type: "button", class: "mstep", onclick: fn, ...extra },
       el("span", { class: "ic " + tone }, svgi(ICON[ic])), el("span", { class: "t", text: title }), svgi(ICON.chevR));
   }
   function mineRow(s, cov) {
@@ -952,7 +965,7 @@
       return [label("Each week"), rowsRO,
         label("Sites"), el("section", { class: "panel" }, el("p", { text: siteText })),
         el("p", { class: "note", text: "Only an admin can change which days and sites you work. Ask them if something here is wrong." }),
-        label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement))), ...emailSettings(me)];
+        label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement), "btn", { "data-rota-focus": "ask-time-off" })), ...emailSettings(me)];
     }
 
     const rows = el("div", { class: "list glass" });
@@ -1027,7 +1040,7 @@
     }
     return [label("Each week"), rows, el("p", { class: "note", text: "Switch off days you can't work. Tap a day's time to give a from or until time." }),
       label("Primary site"), el("section", { class: "panel" }, primaryBox), label("Can also work at"), el("section", { class: "panel" }, siteBox, siteNote),
-      label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement))), ...emailSettings(me)];
+      label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement), "btn", { "data-rota-focus": "ask-time-off" })), ...emailSettings(me)];
   }
 
   // Rota emails: the address an admin set, and which emails this person gets (theirs to choose).
@@ -1360,7 +1373,7 @@
   }
 
   const Leave = rotaFeature('leave', create => create({
-    el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus,
+    el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus, refreshAfterSheet,
   }));
   const Sick = rotaFeature('sickness', create => create({
     el, svgi, btn, api, get, setHead, go, toast, fmt, addDays, monday, londonToday, londonNow, isAdmin, me: () => R.auth.user,
