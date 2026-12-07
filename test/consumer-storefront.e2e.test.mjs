@@ -2004,3 +2004,98 @@ for (const example of [
     } finally { await ctx.close(); }
   });
 }
+
+for (const width of [393, 1440]) {
+  test(`closing the refreshed tasting flight cart restores the purchase action at ${width}px`, async () => {
+    const mobile = width === 393;
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, isMobile: mobile, hasTouch: mobile, reducedMotion: 'reduce' });
+    try {
+      const id = 'roasters-tasting-flight';
+      const flight = products.find(item => item.id === id);
+      let catalogue = products;
+      let available = true;
+      await ctx.route('**/api/retail/products', route => available
+        ? route.fulfill({ json: { products: catalogue } })
+        : route.fulfill({ status: 503, json: {} }));
+      const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+      await ctx.route('**/coffee/p/roasters-tasting-flight/', route => route.fulfill({ contentType: 'text/html', body: template }));
+      const page = await ctx.newPage();
+      await page.goto(server.base + '/coffee/');
+      const productLink = page.getByRole('link', { name: 'View Roaster’s Tasting Flight' });
+      if (mobile) await productLink.tap();
+      else await productLink.press('Enter');
+      const form = page.locator('#retail-product-options');
+      const quantity = form.getByLabel('Quantity');
+      const add = form.getByRole('button', { name: 'Add to cart' });
+      const cart = page.getByRole('dialog', { name: 'Your cart' });
+      const close = cart.getByRole('button', { name: 'Close', exact: true });
+      const openCart = async () => {
+        await quantity.fill('2');
+        if (mobile) await add.tap();
+        else await quantity.press('Enter');
+        await cart.waitFor();
+      };
+      const dismissCart = async () => {
+        if (mobile) await close.tap();
+        else await page.keyboard.press('Escape');
+        await cart.waitFor({ state: 'hidden' });
+      };
+      await openCart();
+      catalogue = products.map(item => item.id === id ? { ...flight, prices: { '300g': 1800 } } : item);
+      await recheckProductStock(page);
+      assert.equal(await cart.locator('.cart-line .line-price').textContent(), '£36.00');
+      await dismissCart();
+      assert.equal(await add.evaluate(node => node === document.activeElement), true);
+      assert.equal(await quantity.inputValue(), '2');
+      assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), cartKey),
+        [{ id, size: '300g', grind: 'Whole bean', qty: 2 }]);
+
+      await openCart();
+      available = false;
+      await recheckProductStock(page);
+      const retry = page.getByRole('button', { name: 'Try again', exact: true });
+      await dismissCart();
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true);
+      available = true;
+      if (mobile) await retry.tap();
+      else await page.keyboard.press('Enter');
+      await add.waitFor();
+      assert.equal(await quantity.inputValue(), '2');
+
+      await openCart();
+      catalogue = mobile ? products.map(item => item.id === id ? { ...flight, available: false } : item)
+        : products.filter(item => item.id !== id);
+      await recheckProductStock(page);
+      await dismissCart();
+      const browse = page.getByRole('link', { name: mobile ? 'Browse in-stock coffees' : 'Shop our current coffees' });
+      assert.equal(await browse.evaluate(node => node === document.activeElement), true);
+    } finally { await ctx.close(); }
+  });
+}
+
+test('closing the refreshed quick-view cart returns to the same coffee on the shelf', async () => {
+  const ctx = await browser.newContext({ viewport: { width: 1440, height: 800 }, reducedMotion: 'reduce' });
+  try {
+    let catalogue = products;
+    await ctx.route('**/api/retail/products', route => route.fulfill({ json: { products: catalogue } }));
+    const page = await ctx.newPage();
+    await page.goto(server.base + '/coffee/');
+    const quickView = page.getByRole('button', { name: /Quick view Ethiopia Rocko Mountain/ });
+    for (const soldOut of [false, true]) {
+      await quickView.press('Enter');
+      await page.getByRole('button', { name: /^Add to cart/ }).press('Enter');
+      const cart = page.getByRole('dialog', { name: 'Your cart' });
+      await cart.waitFor();
+      catalogue = [...catalogue].reverse().map(product => soldOut && product.id === 'rocko'
+        ? { ...product, available: false } : product);
+      const original = await quickView.elementHandle();
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await original.waitForElementState('hidden');
+      await original.dispose();
+      await page.keyboard.press('Escape');
+      await cart.waitFor({ state: 'hidden' });
+      const target = soldOut ? page.getByRole('link', { name: /^View Ethiopia Rocko Mountain/ }) : quickView;
+      assert.equal(await target.evaluate(node => node === document.activeElement), true);
+    }
+  } finally { await ctx.close(); }
+});

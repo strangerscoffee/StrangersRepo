@@ -145,6 +145,20 @@ function showPanel(view, label, markup, opener, actions = '') {
   focusTarget.focus({ preventScroll: true });
 }
 
+function panelReturnTarget() {
+  if (returnFocus?.isConnected && returnFocus.getClientRects().length) return returnFocus;
+  // A stock check can replace the opener while the shopper is in the dialog.
+  const retry = stockNotice?.isConnected ? stockNotice.querySelector('button:not([hidden])') : null;
+  if (returnFocus?.closest('#retail-product-options')) {
+    return productPage.querySelector('#retail-product-options [type=submit], .retail-product-config a')
+      ?? retry ?? productPage.querySelector('a[href="/coffee/"]');
+  }
+  if (returnFocus?.dataset.product && shelf) {
+    const card = shelf.querySelector(`[data-catalogue-id="${CSS.escape(returnFocus.dataset.product)}"]`);
+    return card?.querySelector('[data-product]') ?? card?.querySelector('.product-open') ?? retry ?? search;
+  }
+}
+
 function closePanel() {
   if (!dialog.open || dialog.classList.contains('is-closing')) return;
   takeFinderReturn();
@@ -156,8 +170,7 @@ function closePanel() {
     body.replaceChildren();
     dock.replaceChildren();
     dock.hidden = true;
-    if (returnFocus?.isConnected && returnFocus.getClientRects().length) returnFocus.focus({ preventScroll: true });
-    else document.querySelector('[data-bag]').focus({ preventScroll: true });
+    (panelReturnTarget() ?? document.querySelector('[data-bag]')).focus({ preventScroll: true });
   };
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) {
     finish();
