@@ -351,16 +351,16 @@ function renderHistory(){
   const grid=$("#strip"),focusedDate=grid.contains(document.activeElement)?document.activeElement.dataset.date:null;
   const dateButtons=new Map();
   grid.replaceChildren();
-  const end=today(),first=addDays(end,-27),start=monday(first);
-  let complete=0,trading=0,missed=0,hot=0;const exc=[];
+  const end=today(),{first,days,complete,trading}=historyWindow(end),start=monday(first);
+  let missed=0,hot=0;const exc=[];
   for(const h of["M","T","W","T","F","S","S"])grid.append(el("span",{class:"h",text:h}));
   for(let date=start;date<=addDays(monday(end),6);date=addDays(date,1)){
     const dd=parse(date);
     if(date<first||date>end){grid.append(el("span",{class:"cd out",text:String(dd.getDate())}));continue}
-    if(diaryStart()&&date<diaryStart()&&(hardStart()||!S.days[date])){grid.append(el("span",{class:"cd out",title:"Before the diary started",text:String(dd.getDate())}));continue}
-    const d=S.days[date],st=dayStatus(d,null,date),shut=!!closure(d)||isClosed(date)&&!st.any;
-    if(closure(d))exc.push([date,"closed","Closed: "+closure(d).reason,""]);
-    if(!shut){trading++;if(st.complete)complete++;else if(date<end&&!st.any)missed++}
+    if(!days.has(date)){grid.append(el("span",{class:"cd out",title:"Before the diary started",text:String(dd.getDate())}));continue}
+    const{day:d,status:st,closed,shut}=days.get(date);
+    if(closed)exc.push([date,"closed","Closed: "+closed.reason,""]);
+    if(!shut&&!st.complete&&date<end&&!st.any)missed++;
     const cls=shut?"closed":st.complete||(d&&d.signed&&!st.needsReview)?"ok":st.any?"part":date<end?"bad":"";
     const button=el("button",{class:"cd "+cls+(date===end?" today":"")+(st.issue?" hot":""),type:"button",title:nice(date),"aria-label":nice(date),
       "data-date":date,"aria-current":date===end?"date":null,"aria-describedby":cls?`history-${cls}`:null,onclick:()=>goDay(date)},String(dd.getDate()));

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import { startServer, SETUP_CODE } from './harness.mjs';
+import { startServer, serverTimeIs, SETUP_CODE } from './harness.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -185,6 +185,50 @@ test('Today reads its working set and ignores a deferred contact response after 
   assert.deepEqual(sections, ['management', 'week', 'logs']);
   assert.equal(await page.locator('#snav [data-diary-nav="cleaning"] .pill').count(), 0, 'the other site has no overdue clean');
   assert.deepEqual(errors, []);
+});
+
+test('More and History count the same days for explicit and automatic diary starts', {timeout:60000}, async t => {
+  const {server, seed, openPage} = await fixture(t);
+  const settings = {startDate:'2026-12-04', opening:[], closing:[], units:[], closedDays:[0]};
+  const signed = {signed:{at:1, by:'Diary Owner'}};
+  for (const {prefix, explicit} of [{prefix:'', explicit:true}, {prefix:'sites/cafe/', explicit:false}]) {
+    await seed(prefix + 'settings/main', {...settings, startSet:explicit});
+    await seed(prefix + 'days/2026-11-09', signed);
+    await seed(prefix + 'days/2026-12-03', signed);
+    await seed(prefix + 'days/2026-12-05', {...signed, closed:{reason:'Private event'}});
+    await seed(prefix + 'days/2026-12-07', signed);
+    if (!explicit) await seed(prefix + 'days/2026-12-06', signed);
+  }
+  for (const width of [390, 1180]) {
+    const page = await openPage(undefined, width);
+    const now = Date.parse('2026-12-07T12:00:00Z');
+    await page.clock.setFixedTime(now);
+    await serverTimeIs(page, now);
+    await page.goto(server.base + '/#day');
+    await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
+    for (const {site, complete, trading} of [{site:'roastery', complete:1, trading:2}, {site:'cafe', complete:3, trading:4}]) {
+      if (site === 'cafe') {
+        await page.locator('[data-sitebtn]:visible').click();
+        await page.locator('#siteList [data-site="cafe"]').click();
+        await page.locator('[data-sitebtn]:visible', {hasText:'Cafe'}).waitFor();
+        await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
+      }
+      if (width === 390) await page.locator('#tabbar [data-diary-nav="more"]').click();
+      else await page.evaluate(() => { history.replaceState(null, '', '#day'); location.hash = 'more'; });
+      const history = page.locator('#moreHub [data-diary-nav="history"]');
+      await history.waitFor();
+      const summary = await history.locator('.s').textContent();
+      if (width === 390) await history.click();
+      else await page.locator('#snav [data-diary-nav="history"]').click();
+      await page.locator('[data-panel="history"][aria-busy="false"] #strip button').first().waitFor();
+      assert.equal(await page.locator('#histStats .stat b').first().textContent(), `${complete}/${trading}`);
+      assert.equal(summary, `${complete} of ${trading} days complete`, `${site} at ${width}px`);
+      const navigation = width === 390 ? '#tabbar' : '#snav';
+      await page.locator(navigation + ' [data-diary-nav="day"]').click();
+      await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
+    }
+    await page.context().close();
+  }
 });
 
 test('opening Contacts while a poll completes requests its first snapshot immediately', async t => {

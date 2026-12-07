@@ -568,6 +568,22 @@ const diaryStart=(s)=>(s||S.settings).startDate||"";
 // automatically when Setup was first saved only stops empty earlier days counting as missed.
 const hardStart=(s)=>{s=s||S.settings;return s.startSet?s.startDate||"":""};
 
+function historyWindow(end=today()){
+  const first=addDays(end,-27),start=diaryStart(),explicitStart=hardStart(),days=new Map();
+  let complete=0,trading=0;
+  for(let date=first;date<=end;date=addDays(date,1)){
+    const day=S.days[date];
+    if(start&&date<start&&(explicitStart||!day))continue;
+    const status=dayStatus(day,null,date),closed=closure(day);
+    const shut=!!closed||isClosed(date)&&!status.any;
+    days.set(date,{day,status,closed,shut});
+    if(shut)continue;
+    trading++;
+    if(status.complete)complete++;
+  }
+  return {first,days,complete,trading};
+}
+
 // Logs change one entry at a time on the server (list operations, docs/runtime-api.md), so two devices ticking
 // the same task, or a change sent later from offline, both keep their entries.
 const logAdd=(...items)=>({$op:"prepend",items,key:"at",order:"desc",max:30});
