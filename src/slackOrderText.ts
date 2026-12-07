@@ -36,6 +36,7 @@ export interface SlackOrder {
   id: string; business?: string; createdAt: number; delivery: string; reference?: string; customerNote?: string; grams: number; lines: Line[];
   locationSnapshot?: { name?: string; postcode?: string } | null; customerSnapshot?: { postcode?: string } | null;
   dispatchDate?: string; standing?: { every?: number | string } | null; previousRunId?: string;
+  standingRequest?: { every?: number | string; status?: string } | null;
 }
 // Slack's own escaping for message text: everything else is shown as typed.
 const esc = (value: unknown) => String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
@@ -43,6 +44,7 @@ const packName: Record<string, string> = { quarter: "250 g", kilo: "1 kg", half:
 const kg = (grams: number) => `${new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(grams / 1000)} kg`;
 const placed = (at: number) => new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }).format(new Date(at));
 
+const everyOf = (every?: number | string) => every === "month" ? "every month" : every === 1 ? "every week" : `every ${every} weeks`;
 export function buildSlackOrder(order: SlackOrder, ordersUrl: string, held: boolean) {
   const business = order.business || "A customer";
   const bags = { quarter: 0, kilo: 0, all: 0 };
@@ -60,6 +62,7 @@ export function buildSlackOrder(order: SlackOrder, ordersUrl: string, held: bool
   const text = [
     nextRun ? `:repeat: *Next standing order delivery: ${esc(business)}*` : `:coffee: *New wholesale order: ${esc(business)}*`,
     ...(schedule ? [`*${schedule}*`] : []),
+    ...(order.standingRequest?.status === "requested" && !order.standing ? [`:repeat: *Asks for a standing order, ${everyOf(order.standingRequest.every)}*: approve it in Admin (choose the dispatch day) or decline it`] : []),
     `${esc(order.id)} · ${nextRun ? "made" : "placed"} ${esc(placed(order.createdAt))}${held ? " (overnight, posted this morning)" : ""}${order.reference ? ` · ref ${esc(order.reference)}` : ""}`,
     `*${bags.all} ${bags.all === 1 ? "bag" : "bags"}* (${sizes || "no bags"}) · ${kg(order.grams)} · ${esc(fulfil)}`,
     ...lines,

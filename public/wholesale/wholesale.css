@@ -717,3 +717,16 @@ body[data-auth-view=login] #login-submit { margin-top:3px; }
 .privacy-panel .terms-list p { margin: 0; }
 .review-address-note { margin: 10px 0 0; padding: 10px 12px; border-radius: 12px; background: color-mix(in srgb, var(--warn, #b26b00) 14%, transparent); font-size: 14px; line-height: 1.45; }
 .review-address-note .link-button { min-height: 0; }
+
+/* Asking for a standing order at checkout (the owner's request, 7 Dec 2026). */
+.standing-request { border: 0; padding: 0; margin: 18px 0 4px; min-width: 0; }
+.standing-request legend { display: block; margin-bottom: 6px; color: var(--muted); font-size: 13px; font-weight: 600; }
+.standing-request legend span { font-weight: 400; }
+.standing-toggle { display: flex; gap: 12px; align-items: flex-start; padding: 12px 14px; border-radius: var(--r); background: var(--sunk); cursor: pointer; }
+.standing-toggle input { flex: none; width: 22px; height: 22px; margin: 1px 0 0; accent-color: var(--accent); }
+.standing-toggle span { display: grid; gap: 3px; min-width: 0; }
+.standing-toggle b { font-size: 15px; }
+.standing-toggle small { color: var(--muted); font-size: 13px; line-height: 1.45; }
+.standing-toggle:has(input:checked) { background: var(--tint); box-shadow: inset 0 0 0 1px var(--accent); }
+.standing-request .form-field { margin-top: 10px; }
+.history-standing-request { margin: 6px 0 0; font-size: 14px; color: var(--muted); }

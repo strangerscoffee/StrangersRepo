@@ -33,7 +33,7 @@ function siteStatusAt(today: string, localMinutes: number, sites: Week["sites"],
 export async function dailyBusiness(env: Env, today: string, nextWeek: string) {
   type BusinessTotals = {
     toPrepare: number; grams: number; ready: number; oldestAt: number | null; prepareToday: number; readyToday: number;
-    pendingAccounts: number; annual: number; other: number; annualLeaveMonday: number; shiftRequests: number;
+    pendingAccounts: number; standingRequests: number; annual: number; other: number; annualLeaveMonday: number; shiftRequests: number;
   };
   const [totals, invoices, staffHandovers] = await Promise.all([
     env.DB.prepare(`WITH orders AS (SELECT
@@ -51,6 +51,8 @@ export async function dailyBusiness(env: Env, today: string, nextWeek: string) {
     )
     SELECT orders.*, leave.*,
       (SELECT COUNT(*) FROM wholesale_accounts WHERE approval_status='pending') AS pendingAccounts,
+      (SELECT COUNT(*) FROM wholesale_preview WHERE kind='order' AND json_extract(data,'$.standingRequest.status')='requested'
+        AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL) AS standingRequests,
       (SELECT COUNT(DISTINCT t.user_id) FROM rota_time_off t JOIN users u ON u.id=t.user_id
         WHERE t.kind='annual' AND t.status='approved' AND u.active=1 AND t.from_day<=? AND t.to_day>=?) AS annualLeaveMonday,
       (SELECT COUNT(*) FROM rota_requests WHERE (kind='claim' AND status='open') OR (kind='cover' AND status='accepted')) AS shiftRequests
@@ -60,7 +62,7 @@ export async function dailyBusiness(env: Env, today: string, nextWeek: string) {
   ]);
   const { pendingAccounts, annual, other, annualLeaveMonday, shiftRequests, ...orders } = totals ?? {
     toPrepare: 0, grams: 0, ready: 0, oldestAt: null, prepareToday: 0, readyToday: 0,
-    pendingAccounts: 0, annual: 0, other: 0, annualLeaveMonday: 0, shiftRequests: 0,
+    pendingAccounts: 0, standingRequests: 0, annual: 0, other: 0, annualLeaveMonday: 0, shiftRequests: 0,
   };
   return { orders: { ...orders, staffHandovers }, pendingAccounts, leave: { annual, other }, annualLeaveMonday, shiftRequests,
     invoices: { overdueCount: invoices?.overdueCount || 0, overduePence: invoices?.overduePence || 0, reviewCount: invoices?.reviewCount || 0 } };

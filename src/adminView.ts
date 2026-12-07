@@ -416,7 +416,7 @@ export async function activity(env: Env, kind: string, query = new URLSearchPara
   for (const r of reqs?.results || []) items.push({ kind: "rota", at: r.decided_at, text: `${r.by || "Someone"} ${r.status} ${r.taker ? `${r.taker} taking` : "a request for"} a shift on ${shortDate(r.day)}`, where: `Rota · ${siteOf(r.site)?.name || r.site}` });
   for (const s of adjusted?.results || []) items.push({ kind: "rota", at: s.adjusted_at, text: `${s.by || "Someone"} amended ${s.who ? `${s.who}'s` : "a"} shift on ${shortDate(s.day)}: ${s.actual_start}–${s.actual_end}${s.adjust_note ? `, ${s.adjust_note}` : ""}`, where: `Rota · ${siteOf(s.site)?.name || s.site}` });
   for (const l of log?.results || []) {
-    const legacyWholesale = /^email_(sent|failed)$/.test(l.kind) && /\b(?:wholesale (?:order|invite|password reset)|(?:order confirmation|shipped email for|collected email for|standing order (?:change|skip)) WS-[A-F0-9]{32}|test new-order email)\b/i.test(l.text);
+    const legacyWholesale = /^email_(sent|failed)$/.test(l.kind) && /\b(?:wholesale (?:order|invite|password reset)|(?:order confirmation|shipped email for|collected email for|standing order (?:change|skip)|standing order request (?:approved|declined)) WS-[A-F0-9]{32}|test new-order email)\b/i.test(l.text);
     const where = l.kind.startsWith("wholesale_email_") || legacyWholesale ? "Wholesale emails"
       : l.kind.startsWith("wholesale_") ? "Wholesale"
       : l.kind === "email_delivery_problem" || l.kind === "email_tracking_failed" ? "Email delivery"

@@ -275,6 +275,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   }
   // Dispatch day and standing order (src/wholesaleStanding.ts).
   const EVERY = [[1, "Every week"], [2, "Every 2 weeks"], [4, "Every 4 weeks"], ["month", "Every month (same date)"]];
+  const requestedStanding = (row) => row.standingRequest?.status === "requested" && !row.standing;
   const today = () => window.SC?.londonToday?.() || new Date().toISOString().slice(0, 10);
   const day = (iso) => new Date(iso + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short", year: "numeric", timeZone: "UTC" });
   const everyText = (n) => n === "month" ? "every month" : n === 1 ? "every week" : `every ${n} weeks`;
@@ -880,7 +881,9 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const statusLabel = value => value === "all" ? "Any status" : value === "open" ? "Open orders" : value;
     const dispatch = html`<label class="w-dispatch-scope"><span>Dispatch date</span><select id="wDispatchScope" aria-label="Dispatch date">${[["all","All dates"],["today","Today"],["upcoming","Upcoming"]].map(([id,label]) => html`<option value="${id}" ${dispatchScope === id ? raw("selected") : ""}>${label}</option>`)}</select></label>`;
     const method = html`<label class="w-dispatch-scope"><span>Delivery method</span><select id="wDeliveryMethod" aria-label="Delivery method">${preparation.deliveryMethods.map(([value,label])=>html`<option value="${value}" ${value===deliveryMethod?raw("selected"):""}>${label}</option>`)}</select></label>`;
-    const tools = html`${queueControls}${data.standingIssues?.length ? html`<div class="w-order-feedback" id="wStandingIssues" role="status"><b>${data.standingIssues[0].count} standing ${data.standingIssues[0].count === 1 ? "delivery needs" : "deliveries need"} review</b><p>The next delivery is paused. Check the business account, saved delivery location and available coffee, size and grind before retrying.</p><div class="toolbar">${data.standingIssues.slice(0, 5).map(issue => html`<button class="btn sm soft" type="button" data-act="wh-standing-review" data-id="${issue.id}">Review ${issue.business || "standing order"}</button>`)}</div></div>` : ""}<div class="w-order-toolbar"><div class="toolbar">${search("Search wholesale orders", "Search customer, order or location")}${dispatch}${method}</div>
+    const requests = data.standingRequests || [];
+    const requestPanel = requests.length ? html`<div class="w-order-feedback w-standing-request" id="wStandingRequests" role="status"><b>${requests[0].count} standing order ${requests[0].count === 1 ? "request" : "requests"} to review</b><p>Customers asked for these orders to repeat. Open one to choose its dispatch day and set it up, or decline it.</p><div class="toolbar">${requests.slice(0, 5).map(request => html`<button class="btn sm soft" type="button" data-act="wh-standing-review" data-id="${request.id}">${request.business || "Customer"}, ${everyText(request.every)}</button>`)}</div></div>` : "";
+    const tools = html`${queueControls}${requestPanel}${data.standingIssues?.length ? html`<div class="w-order-feedback" id="wStandingIssues" role="status"><b>${data.standingIssues[0].count} standing ${data.standingIssues[0].count === 1 ? "delivery needs" : "deliveries need"} review</b><p>The next delivery is paused. Check the business account, saved delivery location and available coffee, size and grind before retrying.</p><div class="toolbar">${data.standingIssues.slice(0, 5).map(issue => html`<button class="btn sm soft" type="button" data-act="wh-standing-review" data-id="${issue.id}">Review ${issue.business || "standing order"}</button>`)}</div></div>` : ""}<div class="w-order-toolbar"><div class="toolbar">${search("Search wholesale orders", "Search customer, order or location")}${dispatch}${method}</div>
       <div class="segwrap w-filters"><div class="seg" role="group" aria-label="Order status">${statusChoices.map(value => html`<button type="button" data-act="wh-status" data-id="${value}" aria-pressed="${!orderQueue && status === value}">${statusLabel(value)}${dispatchScope === "all" && countStatus(value) > 0 ? html`<span class="w-status-count">${countStatus(value)}</span>` : ""}</button>`)}</div></div>
       <select class="w-status-select" id="wOrderStatus" aria-label="Order status">${orderQueue || ["history","attention"].includes(status) ? html`<option value="" selected disabled>Filter by status</option>` : ""}${statusChoices.map(value => html`<option value="${value}" ${!orderQueue && status === value ? raw("selected") : ""}>${statusLabel(value)}</option>`)}</select>
       ${picking ? html`<div class="w-print-bar w-picking" role="region" aria-label="Choose orders"><span class="w-picked-count" aria-live="polite">${picked.size ? `${picked.size} selected` : "Tap orders to select them"}</span><button class="btn sm soft" type="button" data-act="wh-pick-all">Select all shown</button><button class="btn sm soft" type="button" data-act="wh-totals" ${printUI && picked.size ? "" : raw("disabled")}>Bag totals</button><button class="btn sm" type="button" data-act="wh-print-picked" ${printUI && picked.size ? "" : raw("disabled")}>${svg("doc")}Print selected</button><button class="btn sm soft" type="button" data-act="wh-pick-done">Done</button><div class="w-batch" id="wBatch" role="group" aria-label="Change the selected orders">${batchControls()}</div></div>`
@@ -926,7 +929,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     return new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", ...(year(d) === year(new Date()) ? {} : { year: "numeric" }), timeZone: "Europe/London" }).format(d);
   }
   function compactOrder(row) {
-    return html`<span class="w-order-compact"><span class="w-order-customer"><b>${row.business || row.createdName}</b><small>${row.locationSnapshot?.name || "Main location"}${row.reference ? " · " + row.reference : ""}${row.customerNote ? " · Customer note" : ""}${row.preview !== false ? " · Staff preview" : ""}</small></span><span class="w-order-placed">${orderedOn(row.createdAt)}</span><span>${row.dispatchDate ? day(row.dispatchDate).replace(/,? \d{4}$/, "") : "Unscheduled"}</span><span class="w-order-method">${bikeOrder(row) ? "Bike delivery" : deliveredOrder(row) ? "Delivery" : "Collection"}</span><span class="num">${row.packs}</span><span class="w-order-weight num">${weight(row.grams)}</span><strong class="num">${money(row.totalPence ?? row.pence)}</strong>${orderPill(row, true)}</span>`;
+    return html`<span class="w-order-compact"><span class="w-order-customer"><b>${row.business || row.createdName}</b><small>${row.locationSnapshot?.name || "Main location"}${row.reference ? " · " + row.reference : ""}${row.customerNote ? " · Customer note" : ""}${requestedStanding(row) ? " · Standing order requested" : ""}${row.preview !== false ? " · Staff preview" : ""}</small></span><span class="w-order-placed">${orderedOn(row.createdAt)}</span><span>${row.dispatchDate ? day(row.dispatchDate).replace(/,? \d{4}$/, "") : "Unscheduled"}</span><span class="w-order-method">${bikeOrder(row) ? "Bike delivery" : deliveredOrder(row) ? "Delivery" : "Collection"}</span><span class="num">${row.packs}</span><span class="w-order-weight num">${weight(row.grams)}</span><strong class="num">${money(row.totalPence ?? row.pence)}</strong>${orderPill(row, true)}</span>`;
   }
   function orderPreview() {
     const row = packingRow(previewOrder) || data.orders[0];
@@ -1050,7 +1053,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   function orderRow(row) {
     const next = nextStatus(row), busy = quickBusy.has(row.id), problem = orderErrors.get(row.id);
     const chosen = picked.has(row.id);
-    return html`<div class="w-order-entry ${picking ? "is-picking" : row.id === previewOrder && !hideOrderPreview ? "w-order-selected" : ""}" data-order-entry="${row.id}" aria-busy="${busy}"><button class="item w-order" type="button" data-act="${picking ? "wh-pick" : "wh-order"}" data-id="${row.id}" ${picking ? html`aria-pressed="${chosen}"` : wideOrders.matches ? html`aria-pressed="${row.id === previewOrder && !hideOrderPreview}" aria-controls="wOrderPreview"` : ""} ${busy ? raw("disabled") : ""}><span class="ic ${picking ? chosen ? "ok w-pick-on" : "mut w-pick-off" : row.preview === false ? "acc" : "mut"}">${picking ? chosen ? svg("ok") : html`<span class="w-pick-ring" aria-hidden="true"></span>` : svg("coffee")}</span><span class="tx"><b>${row.business || customer(row.customerId)?.business || row.createdName}</b><span>${shortId(row.id)}… · ${date(row.createdAt)}</span><span>${row.locationSnapshot?.name ? row.locationSnapshot.name + " · " : ""}${row.delivery} · ${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)}</span>${row.dispatchDate || row.standing ? html`<span class="w-dispatch">${row.dispatchDate ? `Dispatch ${day(row.dispatchDate)}` : ""}${row.dispatchDate && row.standing ? " · " : ""}${row.standing ? `Standing order, ${everyText(row.standing.every)}` : ""}</span>` : ""}${row.reference ? html`<span>Reference: ${row.reference}</span>` : ""}${row.customerNote ? html`<span class="w-has-note">Customer comments</span>` : ""}${row.takenFor ? html`<span>Taken by ${row.createdName} (${row.takenFor.source.toLowerCase()})</span>` : ""}${row.tab && !row.tabClearedId ? html`<span class="w-has-note">On tab</span>` : ""}${row.preview === false ? "" : html`<span class="w-test-label">Staff preview · ${row.createdName}</span>`}</span><span class="end"><strong class="num">${money(Number.isSafeInteger(row.totalPence) ? row.totalPence : row.pence)}</strong>${orderPill(row, true)}<span class="chev">${svg("chev")}</span></span>${compactOrder(row)}</button>
+    return html`<div class="w-order-entry ${picking ? "is-picking" : row.id === previewOrder && !hideOrderPreview ? "w-order-selected" : ""}" data-order-entry="${row.id}" aria-busy="${busy}"><button class="item w-order" type="button" data-act="${picking ? "wh-pick" : "wh-order"}" data-id="${row.id}" ${picking ? html`aria-pressed="${chosen}"` : wideOrders.matches ? html`aria-pressed="${row.id === previewOrder && !hideOrderPreview}" aria-controls="wOrderPreview"` : ""} ${busy ? raw("disabled") : ""}><span class="ic ${picking ? chosen ? "ok w-pick-on" : "mut w-pick-off" : row.preview === false ? "acc" : "mut"}">${picking ? chosen ? svg("ok") : html`<span class="w-pick-ring" aria-hidden="true"></span>` : svg("coffee")}</span><span class="tx"><b>${row.business || customer(row.customerId)?.business || row.createdName}</b><span>${shortId(row.id)}… · ${date(row.createdAt)}</span><span>${row.locationSnapshot?.name ? row.locationSnapshot.name + " · " : ""}${row.delivery} · ${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)}</span>${row.dispatchDate || row.standing ? html`<span class="w-dispatch">${row.dispatchDate ? `Dispatch ${day(row.dispatchDate)}` : ""}${row.dispatchDate && row.standing ? " · " : ""}${row.standing ? `Standing order, ${everyText(row.standing.every)}` : ""}</span>` : ""}${row.reference ? html`<span>Reference: ${row.reference}</span>` : ""}${row.customerNote ? html`<span class="w-has-note">Customer comments</span>` : ""}${requestedStanding(row) ? html`<span class="w-has-note">Standing order requested, ${everyText(row.standingRequest.every)}</span>` : ""}${row.takenFor ? html`<span>Taken by ${row.createdName} (${row.takenFor.source.toLowerCase()})</span>` : ""}${row.tab && !row.tabClearedId ? html`<span class="w-has-note">On tab</span>` : ""}${row.preview === false ? "" : html`<span class="w-test-label">Staff preview · ${row.createdName}</span>`}</span><span class="end"><strong class="num">${money(Number.isSafeInteger(row.totalPence) ? row.totalPence : row.pence)}</strong>${orderPill(row, true)}<span class="chev">${svg("chev")}</span></span>${compactOrder(row)}</button>
       ${!picking && (next || problem) ? html`<div class="w-order-actions"><div class="w-order-feedback" data-order-error="${row.id}" role="alert" ${problem ? "" : raw("hidden")}>${problem ? html`<p>${problem.message}</p><button class="btn sm soft" type="button" data-act="wh-refresh-orders" data-id="${row.id}">Reload orders</button>` : ""}</div>${next ? html`<button class="btn sm soft" type="button" data-act="wh-next" data-id="${row.id}" aria-label="${orderActionLabel(row)} · ${row.business || "order"}" ${busy || problem ? raw("disabled") : ""}>${busy ? "Saving…" : orderActionLabel(row)}</button>` : ""}</div>` : ""}</div>`;
   }
   // Who gets an email for each new customer order (sent from orders@staffstrangerscoffee.com).
@@ -1826,7 +1829,13 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       : row.standingIssue?.code === "delivery_location_changed"
       ? "The saved delivery location needs a street address and postcode. Edit that location under Customers, then return here and save the order to retry."
       : "";
+    // The customer asked at checkout for this order to repeat (the owner's request, 7 Dec 2026): setting it up as a
+    // standing order here approves it; Decline keeps it a one-off. Either way the customer is emailed.
+    const request = row.standingRequest, asking = request?.status === "requested" && !row.standing;
+    const requestNote = asking ? html`<div class="w-order-feedback w-standing-request" id="wStandingRequest" role="status"><b>${row.business || "The customer"} asked for this order to repeat ${everyText(request.every)}</b><p>Choose the day it's dispatched, then Save order to set it up. They're emailed when you set it up or decline it.</p><div class="toolbar"><button class="btn sm" type="button" data-sheet="standing-accept">Set up ${everyText(request.every)}</button><button class="btn sm soft" type="button" data-sheet="standing-decline">Decline request</button></div></div>`
+      : request && request.status !== "requested" ? html`<p class="hint">The customer asked for a standing order ${everyText(request.every)} when ordering. ${request.status === "approved" ? "Set up" : "Declined"}${request.decidedBy ? ` by ${request.decidedBy}` : ""}${request.decidedAt ? ` on ${date(request.decidedAt)}` : ""}.</p>` : "";
     return html`<section class="w-order-section w-schedule" aria-labelledby="wScheduleTitle"><h3 id="wScheduleTitle">Dispatch and standing order</h3>
+      ${requestNote}
       ${locationIssue ? html`<p class="w-order-feedback" role="status">${locationIssue}</p>` : ""}
       ${field("Dispatch day", html`<input id="wDispatchDate" type="date" min="${dispatchDate && dispatchDate < today() ? dispatchDate : today()}" value="${dispatchDate}">`)}
       <div class="checks"><label><input id="wStanding" type="checkbox" ${every ? raw("checked") : ""}>Standing order</label></div>
@@ -2020,6 +2029,31 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         });
         return;
       }
+      if (action === "standing-accept") {
+        const request = row.standingRequest;
+        form.querySelector("#wStanding").checked = true;
+        form.querySelector("#wEvery").value = String(request.every);
+        const dayInput = form.querySelector("#wDispatchDate");
+        dayInput.focus();
+        form.querySelector("#wStandingRequest p").textContent = `Standing order ticked, ${everyText(request.every)}. Choose the dispatch day${request.every === "month" ? " (the 1st to the 28th)" : ""}, then Save order.`;
+        return;
+      }
+      if (action === "standing-decline") {
+        const approved = await confirmAction({
+          title: `Decline ${row.business}'s standing order request?`,
+          detail: "This order stays a one-off. The customer is emailed that it hasn't been set up as a standing order.",
+          accept: "Decline request",
+          opener: element,
+        });
+        if (!approved || !form.isConnected || !isActive()) return;
+        const draft = draftOf(form, row);
+        await saveForm(form, async () => {
+          await api("PATCH", `/api/admin/wholesale/orders/${row.id}`, { ifVersion: row.version, status: row.status, customerId: row.customerId, note: row.note || "", trackingUrl: row.trackingUrl || "", standingRequest: "decline" });
+          await reload(); toast("Standing order request declined. The customer has been emailed.");
+          const fresh = data.orders.find((r) => r.id === row.id); if (fresh) editOrder(row.id, { ...draft, status: fresh.status, schedule: undefined }, fresh);
+        });
+        return;
+      }
       if (action === "open-run") { const run = data.orders.find((r) => r.id === element.dataset.id); if (run) editOrder(run.id); else { query = element.dataset.id; closeSheet(); await reload(); } return; }
       if (action !== "submit") return;
       await saveForm(form, async () => {
@@ -2031,7 +2065,8 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         orderErrors.delete(row.id);
         if (form.isConnected) closeSheet(); await reload();
         const nextRun = result.order?.nextRunId && !row.nextRunId ? data.orders.find((r) => r.id === result.order.nextRunId) : null;
-        toast(result.order?.nextRunId && !row.nextRunId ? `Order saved. The next standing order run is ready${nextRun?.dispatchDate ? ` for ${day(nextRun.dispatchDate)}` : ""}.` : "Order saved.");
+        const approvedNow = requestedStanding(row) && result.order?.standing;
+        toast((result.order?.nextRunId && !row.nextRunId ? `Order saved. The next standing order run is ready${nextRun?.dispatchDate ? ` for ${day(nextRun.dispatchDate)}` : ""}.` : approvedNow ? "Standing order set up." : "Order saved.") + (approvedNow ? " The customer has been emailed." : ""));
       });
     });
     const bikeFields = $("#sheet #wBikeParcel");

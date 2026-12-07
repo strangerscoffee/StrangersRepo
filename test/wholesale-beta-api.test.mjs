@@ -114,7 +114,7 @@ test("Orders workspace scopes references to the filtered page and retains global
   assert.deepEqual(focused.productColours, [{ id: "brazil", colours: ["#123456"], colourStyle: "solid" }]);
   assert.deepEqual(focused.stats, { statusCounts: { New: 206, Dispatched: 1 }, openOrders: 205, toPrepare: 205, ready: 0, pendingAccounts: 1 });
   assert.deepEqual(focused.standingIssues, [{ id: completedId, business: "Completed partner", count: 1 }]);
-  assert.deepEqual(Object.keys(focused).sort(), ["orders", "nextCursor", "count", "customers", "productColours", "statuses", "stats", "standingIssues", "links"].sort());
+  assert.deepEqual(Object.keys(focused).sort(), ["orders", "nextCursor", "count", "customers", "productColours", "statuses", "stats", "standingIssues", "standingRequests", "links"].sort());
 
   const none = (await call("GET", orderPath + "?workspace=1&q=no-such-partner")).body;
   assert.deepEqual(none.customers, []);

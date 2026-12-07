@@ -98,6 +98,15 @@ export async function adminStandingIssues(env: Env) {
   return rows.results;
 }
 
+/** Customer orders whose standing order request (asked for at checkout) is waiting for an admin. */
+export async function adminStandingRequests(env: Env) {
+  const rows = await env.DB.prepare(`SELECT id, json_extract(data,'$.business') AS business, json_extract(data,'$.standingRequest.every') AS every, COUNT(*) OVER() AS count
+    FROM wholesale_preview WHERE kind='order' AND json_extract(data,'$.preview')=0 AND json_extract(data,'$.deletedAt') IS NULL
+      AND json_extract(data,'$.standingRequest.status')='requested'
+    ORDER BY json_extract(data,'$.createdAt'), id LIMIT 20`).all<{ id: string; business: string; every: number | string; count: number }>();
+  return rows.results;
+}
+
 export async function adminOrderReferences(env: Env, orders: { customerId: string | null; lines: { productId: string }[] }[]) {
   const customerIds = [...new Set(orders.map(order => order.customerId).filter(Boolean))];
   const productIds = [...new Set(orders.flatMap(order => (order.lines || []).map(line => line.productId)).filter(Boolean))];
