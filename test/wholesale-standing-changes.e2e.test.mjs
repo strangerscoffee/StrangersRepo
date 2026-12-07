@@ -435,7 +435,7 @@ for (const [device, viewport, isMobile] of [
       await dialog.getByRole("button", { name: "Close standing order changes" }).click();
       await dialog.waitFor({ state: "hidden" });
       await skip.click();
-      await card.getByText("Dispatched", { exact: true }).waitFor();
+      await card.locator(".order-state").filter({ hasText: /^Collected$/ }).waitFor();
       assert.equal(await dialog.isVisible(), false);
       assert.equal(await change.count(), 0);
       assert.equal(await card.locator("summary").evaluate(summary => summary === document.activeElement), true);
