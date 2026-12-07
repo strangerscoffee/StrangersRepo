@@ -29,7 +29,7 @@ const order = (id, day, status = 'New') => ({
 const newer = order('WS-1002',10);
 const earlier = order('WS-1001',5);
 const last = order('WS-1000',1);
-const response = (orders, nextCursor) => ({count:3,nextCursor,orders});
+const response = (orders, nextCursor, count = 3) => ({count,nextCursor,orders});
 const focused = locator => locator.evaluate(node=>node===document.activeElement);
 const gate = () => {
   let begin, release;
@@ -43,6 +43,7 @@ for (const [device,width] of [['phone',393],['desktop',1440]]) {
     const [name,value] = buyer.split('='); await ctx.addCookies([{name,value,url:srv.base}]);
     const append = gate(), finalPage = gate(), refresh = gate(), removed = gate(), backFromInvoices = gate();
     let reads = 0, lastReads = 0;
+    const refreshCursors = [];
     try {
       const page = await ctx.newPage();
       await page.route('**/api/wholesale/orders*', async route => {
@@ -50,6 +51,16 @@ for (const [device,width] of [['phone',393],['desktop',1440]]) {
         if (url.pathname !== '/api/wholesale/orders') return route.continue();
         const cursor = url.searchParams.get('cursor');
         if (cursor) {
+          if (reads > 1) {
+            refreshCursors.push(cursor);
+            switch (cursor) {
+              case 'refresh-next': return route.fulfill({json:response([earlier],'refresh-last')});
+              case 'refresh-last': return route.fulfill({json:response([last],null)});
+              case 'removed-next':
+              case 'background-next': return route.fulfill({json:response([last],null,2)});
+              default: assert.fail('Refresh reused an earlier cursor: ' + cursor);
+            }
+          }
           if (cursor === 'fixture-last') {
             lastReads++;
             finalPage.begin(); await finalPage.hold;
@@ -59,11 +70,15 @@ for (const [device,width] of [['phone',393],['desktop',1440]]) {
           return route.fulfill({json:response([order('WS-1002',10,'Preparing'),earlier],'fixture-last')});
         }
         switch (++reads) {
-          case 2: refresh.begin(); await refresh.hold; break;
+          case 2:
+            refresh.begin(); await refresh.hold;
+            return route.fulfill({json:response([newer],'refresh-next')});
           case 3:
             removed.begin(); await removed.hold;
-            return route.fulfill({json:response([earlier],'fixture-next')});
-          case 4: backFromInvoices.begin(); await backFromInvoices.hold; break;
+            return route.fulfill({json:response([earlier],'removed-next',2)});
+          case 4:
+            backFromInvoices.begin(); await backFromInvoices.hold;
+            return route.fulfill({json:response([earlier],'background-next',2)});
         }
         return route.fulfill({json:response([newer],'fixture-next')});
       });
@@ -119,12 +134,15 @@ for (const [device,width] of [['phone',393],['desktop',1440]]) {
       removed.release();
       await card.waitFor({state:'detached'});
       assert.equal(await focused(page.locator('#orders-body')),true,'removing the active order leaves focus inside the list');
+      assert.equal(await page.locator('#history-count').innerText(),'Showing 2 of 2 orders');
+      assert.equal(await page.locator('[data-history-order="WS-1000"]').count(),1,'refresh retains the order on the second page');
       await page.locator('#refresh-orders').click();
       await backFromInvoices.started;
       await page.locator('#history-invoices').click();
       backFromInvoices.release();
       await page.locator('#order-history[aria-busy="false"]').waitFor({state:'attached'});
       assert.equal(await focused(page.locator('#history-invoices')),true,'completion cannot pull focus from the other section');
+      assert.deepEqual(refreshCursors,['refresh-next','refresh-last','removed-next','background-next']);
     } finally { append.release(); finalPage.release(); refresh.release(); removed.release(); backFromInvoices.release(); await ctx.close(); }
   });
 }
