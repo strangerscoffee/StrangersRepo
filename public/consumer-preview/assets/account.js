@@ -401,6 +401,7 @@ export function setupAccount(root, reorder) {
   function showAccessStatus(message, showRetry = false) {
     accessTitle.textContent = 'My account';
     accessCopy.textContent = '';
+    accessStatus.classList.remove('sr-only');
     accessStatus.textContent = message;
     access.hidden = false;
     authPanel.hidden = true;
@@ -456,20 +457,28 @@ export function setupAccount(root, reorder) {
     authFields.innerHTML = missingToken ? '' : config.fields.map(name => authField(name, mode)).join('');
     authFields.disabled = false;
     authSubmit.disabled = false;
+    authSubmit.removeAttribute('aria-disabled');
     authSubmit.textContent = config.submit;
     setAuthLinks(missingToken ? [mode === 'setup' ? 'register' : 'forgot', 'login'] : config.links);
   }
 
   function showMailNotice(mode) {
+    const active = document.activeElement;
+    const focusNotice = active === document.body || authForm.contains(active);
     authFields.replaceChildren();
     authForm.hidden = true;
     accessTitle.textContent = 'Check your email';
     accessCopy.textContent = mode === 'register'
       ? 'If this address can be used to create an account, we’ll send a setup link.'
       : 'If there’s an account for this address, we’ll send a reset link.';
-    accessStatus.textContent = '';
-    setAuthLinks(['login']);
-    accessTitle.focus({ preventScroll: true });
+    // Both email forms already have Back to sign in. Keep the same link through confirmation.
+    if (focusNotice) {
+      accessStatus.textContent = '';
+      accessTitle.focus({ preventScroll: true });
+    } else {
+      accessStatus.classList.add('sr-only');
+      accessStatus.textContent = `${accessTitle.textContent}. ${accessCopy.textContent}`;
+    }
   }
 
   authForm.addEventListener('submit', async event => {
@@ -483,11 +492,13 @@ export function setupAccount(root, reorder) {
     if (mode === 'setup' || mode === 'reset') values.token = token;
 
     authPending = true;
+    const keepSubmitFocus = mode === 'register' || mode === 'forgot' || mode === 'reset';
     const animateLogin = mode === 'login' && !window.matchMedia('(prefers-reduced-motion: reduce)').matches;
     if (mode === 'login') loadSequence += 1;
     if (animateLogin) authForm.dataset.loginPhase = 'brew';
     authFields.disabled = true;
-    authSubmit.disabled = true;
+    if (keepSubmitFocus) authSubmit.setAttribute('aria-disabled', 'true');
+    else authSubmit.disabled = true;
     authStatus.classList.remove('account-save-error');
     authStatus.textContent = mode === 'login' ? 'Signing in…'
       : mode === 'register' || mode === 'forgot' ? 'Sending your link…' : 'Please wait…';
@@ -514,6 +525,7 @@ export function setupAccount(root, reorder) {
         delete authForm.dataset.loginPhase;
         authFields.disabled = false;
         authSubmit.disabled = false;
+        authSubmit.removeAttribute('aria-disabled');
         if (!authForm.hidden && document.activeElement === document.body) {
           (authForm.elements.password ?? authForm.elements.email)?.focus({ preventScroll: true });
         }

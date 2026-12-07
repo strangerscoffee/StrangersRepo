@@ -1233,6 +1233,141 @@ test('reduced-motion sign-in keeps a text status and returns to checkout', { tim
   }
 });
 
+for (const viewport of [{ width: 1440, height: 900 }, { width: 390, height: 844 }]) {
+  const mobile = viewport.width < 500;
+  for (const { mode, entryLabel, submitLabel } of [
+    { mode: 'forgot', entryLabel: 'Forgot password?', submitLabel: 'Send reset link' },
+    { mode: 'register', entryLabel: 'Create an account', submitLabel: 'Send setup link' },
+  ]) {
+    test(`${submitLabel} retries from the same keyboard position (${viewport.width}px)`, async () => {
+      const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+      const failed = Promise.withResolvers();
+      const attempts = [];
+      try {
+        await context.route('**/api/account', route => route.fulfill({ status: 401, json: {} }));
+        await context.route('**/consumer-auth/' + mode, async route => {
+          attempts.push(route.request().postDataJSON());
+          if (attempts.length === 1) {
+            await failed.promise;
+            return route.fulfill({ status: 503, json: { message: 'Could not send your link. Try again.' } });
+          }
+          return route.fulfill({ json: { accepted: true } });
+        });
+        const page = await context.newPage();
+        await page.goto(server.base + '/');
+        if (mobile) {
+          await page.getByRole('button', { name: 'Menu', exact: true }).click();
+          await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'My account' }).click();
+        } else {
+          await page.getByRole('link', { name: 'My account', exact: true }).click();
+        }
+        await page.getByRole('link', { name: entryLabel }).click();
+        const email = page.locator('#account-auth-form').getByLabel('Email address', { exact: true });
+        const submit = page.getByRole('button', { name: submitLabel });
+        await email.fill('alice@example.test');
+        await page.keyboard.press('Tab');
+        assert.ok(await submit.evaluate(node => node === document.activeElement), 'Tab reaches the submit button');
+        await page.keyboard.press('Enter');
+        await page.getByText('Sending your link…', { exact: true }).waitFor();
+        assert.ok(await submit.evaluate(node => node === document.activeElement), 'The pending request keeps the submit button focused');
+        assert.equal(await submit.getAttribute('aria-disabled'), 'true');
+        await page.keyboard.press('Enter');
+        failed.resolve();
+        await page.getByText('Could not send your link. Try again.', { exact: true }).waitFor();
+        assert.deepEqual(attempts, [{ email: 'alice@example.test' }]);
+        assert.equal(await email.inputValue(), 'alice@example.test');
+        assert.ok(await submit.evaluate(node => node === document.activeElement), 'A failed request keeps the submit button focused');
+        await page.keyboard.press('Enter');
+        const confirmation = page.getByRole('heading', { name: 'Check your email' });
+        await confirmation.waitFor();
+        assert.equal(attempts.length, 2);
+        assert.ok(await confirmation.evaluate(node => node === document.activeElement));
+        assert.equal(await page.locator('#account-access-status').textContent(), '');
+        await page.keyboard.press('Tab');
+        assert.ok(await page.getByRole('link', { name: 'Back to sign in' }).evaluate(node => node === document.activeElement));
+      } finally {
+        failed.resolve();
+        await context.close();
+      }
+    });
+  }
+
+  for (const focusTarget of ['Back to sign in', 'Strangers Coffee home']) {
+    test(`reset email confirmation keeps ${focusTarget} focused (${viewport.width}px)`, async () => {
+      const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+      const release = Promise.withResolvers();
+      try {
+        await context.route('**/consumer-auth/forgot', async route => {
+          await release.promise;
+          return route.fulfill({ json: { accepted: true } });
+        });
+        const page = await context.newPage();
+        const signInUrl = server.base + '/account/?mode=login&return_to=%2Fcheckout%2F';
+        await page.goto(signInUrl);
+        await page.getByRole('link', { name: 'Forgot password?' }).click();
+        const email = page.locator('#account-auth-form').getByLabel('Email address', { exact: true });
+        await email.fill('alice@example.test');
+        await page.keyboard.press('Enter');
+        await page.getByText('Sending your link…', { exact: true }).waitFor();
+        const scope = focusTarget === 'Back to sign in' ? page : page.getByRole('banner');
+        const link = scope.getByRole('link', { name: focusTarget, exact: true });
+        await link.focus();
+        const originalLink = await link.elementHandle();
+        release.resolve();
+        await page.getByRole('heading', { name: 'Check your email' }).waitFor();
+        assert.ok(await originalLink.evaluate(node => node === document.activeElement));
+        const announcement = page.getByRole('status').filter({ hasText: 'Check your email' });
+        await announcement.waitFor();
+        assert.match(await announcement.textContent(), /If there’s an account for this address, we’ll send a reset link/);
+        assert.ok(await announcement.evaluate(node => node.classList.contains('sr-only')));
+        await page.keyboard.press('Enter');
+        await page.waitForURL(focusTarget === 'Back to sign in' ? signInUrl : server.base + '/');
+      } finally {
+        release.resolve();
+        await context.close();
+      }
+    });
+  }
+
+  test(`saving a new password retries in place and returns to checkout (${viewport.width}px)`, async () => {
+    const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile });
+    const failed = Promise.withResolvers();
+    const attempts = [];
+    try {
+      const token = 'A'.repeat(43);
+      const password = 'sample-password';
+      await context.route('**/consumer-auth/reset', async route => {
+        attempts.push(route.request().postDataJSON());
+        if (attempts.length === 1) {
+          await failed.promise;
+          return route.fulfill({ status: 503, json: { message: 'Could not save your password. Try again.' } });
+        }
+        return route.fulfill({ json: { signedIn: true } });
+      });
+      const page = await context.newPage();
+      await page.goto(server.base + '/account/?mode=reset&return_to=%2Fcheckout%2F#token=' + token);
+      const field = page.getByLabel('New password', { exact: true });
+      const submit = page.getByRole('button', { name: 'Save password' });
+      await field.fill(password);
+      await submit.focus();
+      await page.keyboard.press('Enter');
+      await page.getByText('Please wait…', { exact: true }).waitFor();
+      await page.keyboard.press('Enter');
+      failed.resolve();
+      await page.getByText('Could not save your password. Try again.', { exact: true }).waitFor();
+      assert.equal(await field.inputValue(), password);
+      assert.ok(await submit.evaluate(node => node === document.activeElement));
+      assert.deepEqual(attempts, [{ password, token }]);
+      await page.keyboard.press('Enter');
+      await page.waitForURL(server.base + '/checkout/');
+      assert.deepEqual(attempts, [{ password, token }, { password, token }]);
+    } finally {
+      failed.resolve();
+      await context.close();
+    }
+  });
+}
+
 test('a hosted receipt opens from account history and restores the receipt link after sign-in', { timeout: 60000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 393, height: 785 } });
   try {

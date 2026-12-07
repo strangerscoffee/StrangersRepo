@@ -1,0 +1,11 @@
+# Consumer password recovery review, 7 December 2026
+
+The review started at `879bdad` in Chromium at 1440 × 900 and at 390 × 844 with touch enabled. The browser opened My account from the storefront home page and followed Forgot password? from sign-in. The fixture held the reset email request and controlled its response.
+
+- Tab reached Send reset link. Enter submitted the address, and focus moved to the document body while the request was pending. An HTTP 503 left the address in the form and moved focus to Email address. A keyboard user who had activated Send reset link should remain on that button after a failed request.
+- When a shopper moved focus to Back to sign in while the reset email request was pending, the accepted response replaced the link and focused Check your email. The completion also took focus from the header home link. Both links should retain focus while the updated status announces the result.
+- The adjacent Create an account flow had the same failure. After Enter on Send setup link, focus moved to the document body while waiting and to Email address after HTTP 503.
+
+The reset and setup email forms and the new password form keep their submit buttons focusable while a request is pending and block duplicate requests. An error keeps the address or new password available and allows Enter to retry. If focus is still in the form when the email request succeeds, Check your email receives focus and Tab reaches Back to sign in. The existing Back to sign in link remains in place with the original checkout return path. When focus is elsewhere, the persistent status announces the confirmation while the visible heading and instructions update.
+
+The browser regressions cover both viewports, a failed reset or setup link send followed by Enter, repeated Enter during the pending request, both retained-focus targets, and retrying a failed save from an email link before returning to checkout. Typecheck, both asset builds and all 18 branded-retail tests passed. The fixtures control email delivery and API responses. They verify the live region's status role, its text and keyboard focus in the browser. Inbox delivery, physical devices and screen reader speech were outside this review.
