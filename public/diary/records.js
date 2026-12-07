@@ -7,7 +7,8 @@ const TASKS={
     fields:[["name","Item or area","text","e.g. Coffee machine group heads"],["how","How to clean (method & product)","text","e.g. Backflush with cleaning tablet, rinse"],["freq","How often","freq"],["who","Who does it","text","e.g. Closing barista"]]},
   fire:{list:"#fList",form:"#fForm",title:"#fFormTitle",panel:"#fFormPanel",noun:"fire safety check",
     fields:[["name","Check","text","e.g. Fire alarm test"],["how","How to do it","text","e.g. Use a different call point each week"],["freq","How often","freq"],["who","Who does it","text","e.g. Duty manager"]]}};
-const editing={extras:null,cleaning:null,fire:null};
+const pendingTaskSaves=new Map();
+const taskSaveKey=(kind,id,site=S.site)=>JSON.stringify([site,kind,id]);
 /* The usual fire safety checks for a small UK food business (the Regulatory Reform (Fire Safety) Order 2005 asks the
    responsible person to keep fire equipment maintained and tested; the timings follow the British Standards fire
    services work to). Added once from the empty list; every site edits, removes or adds its own. */
@@ -91,23 +92,69 @@ function buildTaskForm(kind){
   const msg=el("span",{class:"by"});
   const cancel=el("button",{class:"btn ghost",hidden:true,onclick:()=>editTask(kind,null)},"Cancel edit");
   const del=el("button",{class:"btn ghost danger",hidden:true},"Remove");
-  armDelete(del,"Remove",async()=>{if(await save(()=>D(kind,editing[kind]).delete())){editTask(kind,null);toast("Removed")}});
+  armDelete(del,"Remove",async()=>{
+    const draft=box._draft;
+    if(await save(()=>D(kind,draft.id).delete())){
+      if(box._draft===draft)editTask(kind,null);
+      toast("Removed");
+    }
+  });
   const pick=sitePicker(kind+"_sites");
+  const fields=()=>Object.fromEntries(cfg.fields.map(([k])=>[k,$(`#${kind}_f_${k}`).value]));
   const saveBtn=el("button",{class:"btn",onclick:async()=>{
-    const v={};for(const[k]of cfg.fields)v[k]=$(`#${kind}_f_${k}`).value.trim();
+    const draft=box._draft,site=S.site,me=S.me,key=taskSaveKey(kind,draft.id,site);
+    if(pendingTaskSaves.has(key)||ro())return;
+    const values=fields(),sites=pick.get(),v=Object.fromEntries(Object.entries(values).map(([k,value])=>[k,value.trim()]));
     if(!v.name){msg.textContent="Give it a name first.";return}
-    const old=editing[kind]?S[kind].find(x=>x.id===editing[kind]):null;
-    const r=await multiSave(kind,pick.get(),v,{editId:editing[kind],old,patch:true});
-    if(r){msg.textContent="";toast(`Saved ${v.name}${r.where}.${r.warn}`);editTask(kind,null)}
+    const visible=()=>!diarySessionEnded&&S.site===site&&S.me===me&&S.tab===kind;
+    const focused=document.activeElement===saveBtn;
+    const createId=draft.id?null:C(kind,site).doc().id;
+    const newKey=createId&&taskSaveKey(kind,createId,site);
+    const pending={v,sites,me};
+    pendingTaskSaves.set(key,pending);
+    if(newKey)pendingTaskSaves.set(newKey,pending);
+    updateTaskButtons(kind);
+    msg.textContent="";
+    try{
+      const r=await multiSave(kind,sites,v,{editId:draft.id,createId,old:draft.old,patch:true,
+        onError:e=>{if(visible()&&box._draft===draft)fail(e)}});
+      if(!r)return;
+      if(visible())toast(`Saved ${v.name}${r.where}.${r.warn}`);
+      const current=box._draft,id=draft.id||createId;
+      if(diarySessionEnded||S.site!==site||S.me!==me||(current!==draft&&current.id!==id))return;
+      current.id=id;
+      current.old={name:r.fails.length?(draft.old?.name||v.name):v.name,linkId:r.linkId};
+      if(current===draft&&visible()&&!r.fails.length&&JSON.stringify([values,sites])===JSON.stringify([fields(),pick.get()])){
+        editTask(kind,null);
+      }else{
+        $(cfg.title).textContent="Edit "+v.name;
+        del.hidden=false;
+      }
+    }finally{
+      pendingTaskSaves.delete(key);
+      if(newKey)pendingTaskSaves.delete(newKey);
+      updateTaskButtons(kind);
+      if(focused&&visible()&&box._draft===draft&&document.activeElement===document.body)saveBtn.focus({preventScroll:true});
+    }
   }},"Save");
   box.append(f,pick.el,el("div",{class:"row"},saveBtn,cancel,del,msg));
-  box._cancel=cancel;box._del=del;box._pick=pick;
+  box._cancel=cancel;box._del=del;box._pick=pick;box._save=saveBtn;box._msg=msg;
+  box._draft={id:null,old:null};
+}
+function updateTaskButtons(kind){
+  const box=$(TASKS[kind].form);
+  const pending=pendingTaskSaves.has(taskSaveKey(kind,box._draft.id));
+  box._save.disabled=pending;box._del.disabled=pending;
 }
 function editTask(kind,t){
-  const cfg=TASKS[kind];editing[kind]=t?t.id:null;
-  $(cfg.title).textContent=t?"Edit "+t.name:"Add a "+cfg.noun;
-  for(const[k,,type]of cfg.fields)$(`#${kind}_f_${k}`).value=t?(t[k]||(type==="freq"?"weekly":"")):(type==="freq"?"weekly":"");
-  const box=$(cfg.form);box._cancel.hidden=true;box._del.hidden=!t;box._pick.set(t&&t.sites);
+  const cfg=TASKS[kind],box=$(cfg.form),id=t?.id||null;
+  const pending=id&&pendingTaskSaves.get(taskSaveKey(kind,id));
+  const values=pending&&pending.me===S.me?{...pending.v,sites:pending.sites}:t;
+  box._draft={id,old:t};
+  $(cfg.title).textContent=t?"Edit "+values.name:"Add a "+cfg.noun;
+  for(const[k,,type]of cfg.fields)$(`#${kind}_f_${k}`).value=values?.[k]||(type==="freq"?"weekly":"");
+  box._cancel.hidden=true;box._del.hidden=!t;box._pick.set(values?.sites);box._msg.textContent="";
+  updateTaskButtons(kind);
   setForm(kind,!!t);
 }
 function renderTasks(kind){
@@ -348,28 +395,59 @@ function renderTempLog(){
 
 /* ---------- history ---------- */
 function renderHistory(){
-  const grid=$("#strip");grid.replaceChildren();
-  const end=today(),first=addDays(end,-27),start=monday(first);
-  let complete=0,trading=0,missed=0,hot=0;const exc=[];
+  const grid=$("#strip"),focusedDate=grid.contains(document.activeElement)?document.activeElement.dataset.date:null;
+  const dateButtons=new Map();
+  grid.replaceChildren();
+  const end=today(),{first,days,complete,trading}=historyWindow(end),start=monday(first);
+  let missed=0,hot=0;const exc=[];
   for(const h of["M","T","W","T","F","S","S"])grid.append(el("span",{class:"h",text:h}));
   for(let date=start;date<=addDays(monday(end),6);date=addDays(date,1)){
     const dd=parse(date);
     if(date<first||date>end){grid.append(el("span",{class:"cd out",text:String(dd.getDate())}));continue}
-    if(diaryStart()&&date<diaryStart()&&(hardStart()||!S.days[date])){grid.append(el("span",{class:"cd out",title:"Before the diary started",text:String(dd.getDate())}));continue}
-    const d=S.days[date],st=dayStatus(d,null,date),shut=!!closure(d)||isClosed(date)&&!st.any;
-    if(closure(d))exc.push([date,"Closed: "+closure(d).reason,""]);
-    if(!shut){trading++;if(st.complete)complete++;else if(date<end&&!st.any)missed++}
+    if(!days.has(date)){grid.append(el("span",{class:"cd out",title:"Before the diary started",text:String(dd.getDate())}));continue}
+    const{day:d,status:st,closed,shut}=days.get(date);
+    if(closed)exc.push([date,"closed","Closed: "+closed.reason,""]);
+    if(!shut&&!st.complete&&date<end&&!st.any)missed++;
     const cls=shut?"closed":st.complete||(d&&d.signed&&!st.needsReview)?"ok":st.any?"part":date<end?"bad":"";
-    grid.append(el("button",{class:"cd "+cls+(date===end?" today":"")+(st.issue?" hot":""),type:"button",title:nice(date),"aria-label":nice(date),
-      "aria-current":date===end?"date":null,"aria-describedby":cls?`history-${cls}`:null,onclick:()=>goDay(date)},String(dd.getDate())));
-    if(d&&d.temps)for(const u of S.settings.units){const r=d.temps[u.id]&&d.temps[u.id].am;if(r&&tempState(u.kind,r.v)==="bad"){hot++;exc.push([date,`${u.name} read ${r.v}°C`,"bad"])}}
-    if(date<end&&!st.complete&&!shut)exc.push([date,st.any?"Diary not completed":"No diary entry",st.any?"warn":"bad"]);
-    if(d&&d.problems&&d.problems.text)exc.push([date,d.problems.text,""]);
+    const button=el("button",{class:"cd "+cls+(date===end?" today":"")+(st.issue?" hot":""),type:"button",title:nice(date),"aria-label":nice(date),
+      "data-date":date,"aria-current":date===end?"date":null,"aria-describedby":cls?`history-${cls}`:null,onclick:()=>goDay(date)},String(dd.getDate()));
+    dateButtons.set(date,button);grid.append(button);
+    if(d&&d.temps)for(const u of S.settings.units){const r=d.temps[u.id]&&d.temps[u.id].am;if(r&&tempState(u.kind,r.v)==="bad"){hot++;exc.push([date,"temperature:"+u.id,`${u.name} read ${r.v}°C`,"bad"])}}
+    if(date<end&&!st.complete&&!shut)exc.push([date,"incomplete",st.any?"Diary not completed":"No diary entry",st.any?"warn":"bad"]);
+    if(d&&d.problems&&d.problems.text)exc.push([date,"problem",d.problems.text,""]);
   }
   const stat=(n,l,c)=>el("div",{class:"stat glass"},el("b",{class:c||"",text:n}),el("span",{text:l}));
   $("#histStats").replaceChildren(stat(`${complete}/${trading}`,"days complete",complete>=trading-2?"ok":"warn"),stat(String(missed),"days missed",missed?"bad":"ok"),stat(String(hot),"readings out of range",hot?"bad":"ok"));
-  const box=$("#excList");box.replaceChildren();
-  if(!exc.length)box.append(el("div",{class:"empty",text:"Nothing to report in the last 4 weeks."}));
-  for(const[date,w,c]of exc.reverse())box.append(el("button",{class:"lrow",type:"button",onclick:()=>goDay(date)},
-    el("span",{class:"sdot "+c}),el("span",{class:"t"},el("b",{text:w}),el("span",{class:"s",text:nice(date)})),el("span",{class:"chev"},svgi(ICON.chevR))));
+  if(focusedDate)(dateButtons.get(focusedDate)||$("#pageTitle")).focus({preventScroll:true});
+  renderHistoryExceptions(exc.reverse(),dateButtons);
+}
+
+function renderHistoryExceptions(exceptions,dateButtons){
+  const box=$("#excList");
+  const focused=box.contains(document.activeElement)?document.activeElement:null;
+  const keys=exceptions.map(([date,kind])=>JSON.stringify([S.site,date,kind]));
+  const visibleKeys=new Set(keys);
+  const rows=new Map();
+  for(const row of [...box.children]){
+    if(visibleKeys.has(row.dataset.exception))rows.set(row.dataset.exception,row);
+    else row.remove();
+  }
+  let next=box.firstElementChild;
+  for(const [index,[date,,text,c]] of exceptions.entries()){
+    const key=keys[index];
+    let row=rows.get(key);
+    if(row){
+      const label=row.querySelector("b"),dot=row.querySelector(".sdot");
+      if(label.textContent!==text)label.textContent=text;
+      dot.className="sdot "+c;
+    }else row=el("button",{class:"lrow",type:"button","data-exception":key,"data-date":date,onclick:()=>goDay(date)},
+      el("span",{class:"sdot "+c}),el("span",{class:"t"},el("b",{text}),el("span",{class:"s",text:nice(date)})),el("span",{class:"chev"},svgi(ICON.chevR)));
+    if(row!==next)box.insertBefore(row,next);
+    next=row.nextElementSibling;
+  }
+  if(!exceptions.length)box.append(el("div",{class:"empty",text:"Nothing to report in the last 4 weeks."}));
+  if(focused&&document.activeElement===document.body){
+    if(focused.isConnected)focused.focus({preventScroll:true});
+    else (dateButtons.get(focused.dataset.date)||$("#pageTitle")).focus();
+  }
 }
