@@ -1042,3 +1042,10 @@
     background: CanvasText;
   }
 }
+
+/* Invoiced in QuickBooks (the owner's request, 7 Dec 2026): the status and Check QuickBooks sit under each invoice
+   on narrow screens rather than squeezing its text. */
+.crm-account-page .ac-qb-paired .ac-row {flex-wrap:wrap;align-items:flex-start}
+.crm-account-page .ac-qb-paired .ac-row-text {flex:1 1 240px;min-width:0}
+.crm-account-page .ac-qb-paired .ac-row-actions {display:flex;flex-wrap:wrap;align-items:center;max-width:none}
+.crm-account-page .ac-qb-paired :is(.ac-button,.ac-chip) {white-space:nowrap;overflow-wrap:normal}

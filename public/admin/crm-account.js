@@ -166,7 +166,61 @@
         block('Delivery locations',listOr(visibleLocations().map(l=>row(l.name,[l.address,l.postcode].filter(Boolean).join(', '),
           action('Edit',()=>addressForm(l)),[l.id===c.defaultLocation?'Default location':'',l.deliveryNotes].filter(Boolean).join(' · '))),'No locations.')),
         !has('ledger')?block('Invoices',listOr(invoices.map(i=>row(i.invoice_number||String(i.seq),[i.due_date?'Due '+dayLabel(i.due_date):'',i.outstanding==null?'Balance unconfirmed':'Balance '+money(i.outstanding)].filter(Boolean).join(' · '),
-          el('a',{class:'ac-button',href:'/api/admin/wholesale/invoices/'+i.seq+'/pdf',target:'_blank',rel:'noopener'},'Open PDF'))),'No recorded invoices for this view.'),branch==='all'&&Number.isFinite(customer.outstandingPence)?badge('Recorded balance '+money(customer.outstandingPence)):null):null);
+          el('a',{class:'ac-button',href:'/api/admin/wholesale/invoices/'+i.seq+'/pdf',target:'_blank',rel:'noopener'},'Open PDF'))),'No recorded invoices for this view.'),branch==='all'&&Number.isFinite(customer.outstandingPence)?badge('Recorded balance '+money(customer.outstandingPence)):null):null,
+        quickbooksInvoices());
+    }
+    // Invoices raised by hand in QuickBooks and paired with this business's orders (the owner's request, 7 Dec 2026):
+    // their QuickBooks balance, and Check QuickBooks to read it now or confirm the invoice's QuickBooks customer.
+    const QB_ISSUE={unverified:'Not yet confirmed as this business\'s invoice. Check QuickBooks to confirm it.',unread:'Balance not read from QuickBooks yet.',
+      changed:'QuickBooks now shows this invoice under a different customer.',ambiguous:'Paired with more than one business. Check it in Invoicing.',
+      unclear:'QuickBooks didn\'t give a clear balance.',placeholder:'Marked as not needing an invoice.'};
+    function qbBadge(i){
+      if(i.status==='unconfirmed')return badge('Unconfirmed','amber');
+      if(i.overdue)return badge('Overdue','amber');
+      return badge({paid:'Paid',settled:'Settled',voided:'Voided',unpaid:'Unpaid','part-paid':'Part paid'}[i.status]||'Unconfirmed',['paid','settled'].includes(i.status)?'teal':'neutral');
+    }
+    function quickbooksInvoices(){
+      const list=(company().quickbooksInvoices||[]).filter(i=>branch==='all'||i.branch===branch);
+      if(!list.length)return null;
+      return block('Invoiced in QuickBooks',el('div',{class:'ac-form-stack'},
+        note('Invoices raised in QuickBooks and paired with this business\'s orders. Nothing here changes QuickBooks.'),
+        el('div',{class:'ac-qb-paired'},rows(...list.map(i=>row(i.number?'Invoice '+i.number:'QuickBooks invoice',
+          [dayLabel(i.date),money(i.totalPence),Number.isFinite(i.outstandingPence)&&i.outstandingPence>0?money(i.outstandingPence)+' due':'',i.dueDate&&i.outstandingPence>0?'Due '+dayLabel(i.dueDate):''].filter(Boolean).join(' · '),
+          el('div',{class:'ac-row-actions'},qbBadge(i),i.canCheck?action('Check QuickBooks',()=>checkQuickBooks(i)):null),
+          [QB_ISSUE[i.issue]||'',i.checkedAt?'Last checked '+dayLabel(i.checkedAt):''].filter(Boolean).join(' ')))))));
+    }
+    function checkQuickBooks(i){
+      const result=el('div',{class:'ac-review',role:'status'},note('Checking QuickBooks…'));
+      let found=null;
+      const dialog=editor('Check QuickBooks',[note((i.number?'Invoice '+i.number:'QuickBooks invoice')+' · '+dayLabel(i.date)+' · '+money(i.totalPence)),result],async()=>{
+        if(!found)return false;
+        if(!found.canConfirm)return {warning:'QuickBooks checked.'};
+        const saved=await accountRequest('/quickbooks/confirm',{method:'POST',body:{order:i.orderId,quickbooksCustomer:found.quickbooksCustomer.id}});
+        return {warning:saved.linked?'Confirmed and linked to the QuickBooks customer.':'Confirmed.'};
+      },{submit:'Close'});
+      const button=dialog.querySelector('button[type=submit]');
+      button.disabled=true;
+      accountRequest('/quickbooks/check',{method:'POST',body:{order:i.orderId}}).then(data=>{
+        if(!dialog.isConnected)return;
+        found=data;
+        const inv=data.invoice,qb=data.quickbooksCustomer;
+        const parts=[qb?row('QuickBooks customer',qb.name?qb.name+' (no. '+qb.id+')':'No. '+qb.id):null,
+          inv?row('Balance',inv.status==='unconfirmed'?'Unconfirmed':Number.isFinite(inv.outstandingPence)?money(inv.outstandingPence)+' outstanding':'',qbBadge(inv)):null];
+        if(data.canConfirm){
+          parts.push(el('strong',{},'Is this QuickBooks customer '+(customer.name||'this business')+'?'),
+            note(data.linkNew?'Confirming uses this invoice\'s balance from now on, and links '+(customer.name||'this business')+' to that QuickBooks customer so future automatic invoices go to it. Nothing is changed in QuickBooks.'
+              :'Confirming uses this invoice\'s balance from now on. Nothing is changed in QuickBooks.'));
+          button.textContent='Yes, it\'s '+(customer.name||'this business');
+        }else if(data.problem)parts.push(note(data.problem));
+        else parts.push(note('Already confirmed. The balance above is the latest from QuickBooks.'));
+        result.replaceChildren(...parts.filter(Boolean));
+        button.disabled=false;
+      }).catch(error=>{
+        if(!dialog.isConnected)return;
+        found={canConfirm:false};
+        result.replaceChildren(el('p',{class:'ac-error',role:'alert'},error.message||'Could not reach QuickBooks.'));
+        button.disabled=false;
+      });
     }
     function people() {
       const contacts=saved().filter(r=>r.kind==='contact');
