@@ -25,7 +25,7 @@ const invoice = (id, date) => ({
   id, number:`FIXTURE-${id}`, invoiceDate:date, orderId:`ORDER-${id}`, billTo:{name:'Fixture Coffee',address:'10 Fixture Street',postcode:'NR1 1AA'},
   payment:{paid:true,status:'paid',outstandingPence:0,totalPence:123456789},totals:{grossPence:123456789,netPence:123456789,vatPence:0}
 });
-const response = (invoices, nextCursor) => ({count:3,nextCursor,invoices,summary:{outstandingPence:0,overduePence:0,overdueCount:0,reviewCount:0}});
+const response = (invoices, nextCursor, count = 3) => ({count,nextCursor,invoices,summary:{outstandingPence:0,overduePence:0,overdueCount:0,reviewCount:0}});
 for (const [device,width] of [['phone',320],['desktop',1440]]) {
   test(`Trade invoice pagination preserves current disclosure and keyboard focus on ${device}`, {timeout:30000}, async () => {
     const ctx = await browser.newContext({viewport:{width,height:device==='phone'?852:1000}, reducedMotion:'reduce'});
@@ -202,3 +202,77 @@ for (const allowed of [true, false]) test(`invoice verification retry respects a
     }
   } finally { gate.resolve(); await page.unrouteAll({behavior:'wait'}); await ctx.close(); }
 });
+
+for (const [device, viewport] of [
+  ['phone', { width: 320, height: 852 }],
+  ['desktop', { width: 1440, height: 1000 }]
+]) {
+  test(`Invoice keyboard navigation survives a failed page and changing refresh on ${device}`, {timeout:30000}, async () => {
+    const ctx = await browser.newContext({ viewport, reducedMotion:'reduce' });
+    const [name, value] = buyer.split('=');
+    await ctx.addCookies([{ name, value, url:srv.base }]);
+    const failedPage = Promise.withResolvers(), releaseFailure = Promise.withResolvers();
+    const refresh = Promise.withResolvers(), releaseRefresh = Promise.withResolvers();
+    const current = invoice('current', '2026-11-10');
+    const previous = invoice('earlier', '2026-10-12');
+    const oldest = invoice('oldest', '2026-09-12');
+    let firstReads = 0, earlierReads = 0;
+    try {
+      const page = await ctx.newPage();
+      await page.route('**/api/wholesale/invoices*', async route => {
+        const cursor = new URL(route.request().url()).searchParams.get('cursor');
+        if (cursor === 'fixture-next') {
+          if (++earlierReads === 1) {
+            failedPage.resolve();
+            await releaseFailure.promise;
+            return route.fulfill({ status:503, json:{ error:'Invoices temporarily unavailable' } });
+          }
+          return route.fulfill({json:response([previous, oldest], null)});
+        }
+        if (++firstReads === 1) return route.fulfill({json:response([current], 'fixture-next')});
+        refresh.resolve();
+        await releaseRefresh.promise;
+        const updated = response([
+          invoice('newest', '2026-11-12'), invoice('newer', '2026-11-11'), current, previous, oldest
+        ], null, 5);
+        updated.summary.reviewCount = 1;
+        return route.fulfill({json:updated});
+      });
+      await page.goto(srv.base + '/wholesale/');
+      await openWholesaleOrders(page);
+      const tab = page.locator('#history-invoices');
+      await tab.waitFor();
+      await tab.press('Enter');
+      const summary = page.locator('[data-customer-invoice="current"] summary');
+      await summary.waitFor();
+      const more = page.locator('#invoice-more');
+      await more.press('Enter');
+      await failedPage.promise;
+      await page.keyboard.press('Enter');
+      assert.equal(await more.evaluate(node => node === document.activeElement), true);
+      releaseFailure.resolve();
+      await page.getByText('Couldn’t load earlier invoices. Try again.').waitFor();
+      assert.equal(await more.evaluate(node => node === document.activeElement), true);
+      assert.equal(earlierReads, 1);
+      await page.keyboard.press('Enter');
+      const earlier = page.locator('[data-customer-invoice="earlier"] summary');
+      await earlier.waitFor();
+      assert.equal(await earlier.evaluate(node => node === document.activeElement), true);
+
+      await page.locator('#refresh-invoices').press('Enter');
+      await refresh.promise;
+      await summary.press('Enter');
+      const top = (await summary.boundingBox()).y;
+      releaseRefresh.resolve();
+      await page.locator('[data-customer-invoice="newest"]').waitFor();
+      await page.getByText('1 invoice has an unconfirmed balance.', {exact:false}).waitFor();
+      assert.equal(await summary.evaluate(node => node === document.activeElement && node.parentElement.open), true);
+      const after = (await summary.boundingBox()).y;
+      assert.ok(Math.abs(after - top) <= 1, `the focused invoice stays at its reading position (${top} → ${after})`);
+    } finally {
+      releaseFailure.resolve();
+      releaseRefresh.resolve();
+      await ctx.close();
+    }
+  });
+}
