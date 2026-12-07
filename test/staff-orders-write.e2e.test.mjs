@@ -438,9 +438,12 @@ for (const width of [390, 1440]) {
     await context.addCookies([{ name, value, url: srv.base }]);
     const page = await context.newPage();
     const { promise: maySave, resolve: releaseSave } = Promise.withResolvers();
-    let rejectTick = false;
+    let rejection;
     await page.route("**/orders/" + order.id + "/packing", async route => {
-      if (rejectTick) return route.fulfill({ status: 409, json: { error: "Order changed." } });
+      if (rejection) {
+        await rejection;
+        return route.fulfill({ status: 409, json: { error: "Order changed." } });
+      }
       await maySave;
       await route.continue();
     });
@@ -473,7 +476,7 @@ for (const width of [390, 1440]) {
       const saved = (await call("GET", "/api/admin/wholesale/orders?q=" + order.id)).body.orders[0];
       assert.deepEqual(saved.packedLines, [0]);
 
-      rejectTick = true;
+      rejection = Promise.resolve();
       await second.press("Space");
       const reload = host.getByRole("button", { name: "Reload order" });
       await reload.waitFor();
@@ -486,8 +489,18 @@ for (const width of [390, 1440]) {
       assert.ok(await focused(second), `${width}px returns focus to the next unchecked coffee after reload`);
       assert.ok(await address.getByText(/1 Elm Hill/).isVisible());
 
-      await second.press("Space");
+      const refused = Promise.withResolvers();
+      rejection = refused.promise;
+      try {
+        await host.getByRole("button", { name: "Mark all coffees as bagged" }).press("Enter");
+        await saving.waitFor();
+        assert.ok(await focused(host.getByRole("button", { name: "Mark ready" })),
+          `${width}px focuses the next step when all coffees are ticked`);
+      } finally {
+        refused.resolve();
+      }
       await reload.waitFor();
+      assert.ok(await focused(reload), `${width}px focuses recovery when Mark all is refused`);
       await page.route(url => url.pathname === "/api/staff-orders/orders" && url.searchParams.get("view") === "queue",
         route => route.fulfill({ status: 503 }));
       await reload.press("Enter");

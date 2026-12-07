@@ -401,9 +401,11 @@
  }
  function replacePackingPanel(host,row,...children){
   const sameOrder=row&&host.querySelector('[data-packing-order]')?.dataset.packingOrder===row.id;
-  const focused=sameOrder?document.activeElement:null;
-  const line=host.contains(focused)?focused.dataset.packLine:undefined;
-  const reloadFocused=host.contains(focused)&&focused.matches('.wp-pack-problem button');
+  const focused=sameOrder&&host.contains(document.activeElement)?document.activeElement:null;
+  const line=focused?.dataset.packLine;
+  const allFocused=focused?.hasAttribute('data-pack-all');
+  const nextFocused=focused?.hasAttribute('data-pack-next');
+  const reloadFocused=focused?.matches('.wp-pack-problem button');
   const address=sameOrder?host.querySelector('.packing-destination'):null;
   const addressFocused=address?.querySelector('summary')===focused;
   host.replaceChildren(...children);
@@ -412,12 +414,18 @@
    if(updated)updated.open=true;
   }
   const reload=host.querySelector('.wp-pack-problem button');
+  const next=host.querySelector('[data-pack-next]:enabled');
   if(line!==undefined){
    const checkbox=host.querySelector(`[data-pack-line="${line}"]:enabled`);
    if(checkbox)checkbox.focus({preventScroll:true});
    else reload?.focus();
   }
-  if(reloadFocused)(reload||host.querySelector('[data-pack-line]:enabled:not(:checked)')||host.querySelector('[data-pack-next]:enabled'))?.focus();
+  if(allFocused)(host.querySelector('[data-pack-all]:enabled')||next||reload)?.focus();
+  if(nextFocused){
+   if(next)next.focus({preventScroll:true});
+   else reload?.focus();
+  }
+  if(reloadFocused)(reload||host.querySelector('[data-pack-line]:enabled:not(:checked)')||next)?.focus();
   if(addressFocused)host.querySelector('.packing-destination summary')?.focus({preventScroll:true});
  }
  function drawDesk(){
@@ -427,7 +435,6 @@
   const next=advance.find(item=>rows.indexOf(item)>rows.indexOf(row))||advance[0];
   const focused=document.activeElement;
   const headingFocused=host.contains(focused)&&focused.id==='deskBusiness';
-  const nextFocused=host.contains(focused)&&focused.hasAttribute('data-pack-next');
   const shippingFocused=host.contains(focused)&&focused.hasAttribute('data-royal-mail');
   const manualFocused=host.contains(focused)&&focused.hasAttribute('data-manual-handover');
   const doneFocused=host.contains(focused)&&focused.hasAttribute('data-done-delivery');
@@ -438,7 +445,6 @@
    el('p',{class:'empty'},'Choose an order to start packing.');
   replacePackingPanel(host,row,header,body);
   if(headingFocused)$('deskBusiness')?.focus({preventScroll:true});
-  if(nextFocused)host.querySelector('[data-pack-next]:enabled')?.focus({preventScroll:true});
   if(shippingFocused||doneFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
   if(manualFocused)queueMicrotask(()=>host.querySelector('[data-manual-handover]:not([hidden])')?.focus({preventScroll:true}));
   if(doneFocused)queueMicrotask(()=>host.querySelector('[data-done-delivery]:not([hidden])')?.focus({preventScroll:true}));
