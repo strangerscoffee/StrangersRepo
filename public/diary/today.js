@@ -421,7 +421,11 @@ function renderHandover(R,ids){
   const when=ts=>(dayOf(ts)===today()?"Today":dayOf(ts)===addDays(today(),-1)?"Yesterday":short(dayOf(ts)))+", "+time(ts);
   // Someone typing in a checklist item keeps their box: redraw the rest later.
   const act=document.activeElement,typing=list.contains(act)&&act.matches(".hand-item.editing input");
-  const adding=list.contains(act)&&act.closest(".hand-newitem")?{id:act.closest("[data-note]").dataset.note,value:act.value}:null;
+  const editorSelector=live&&handEdit?`.hand-check[data-note="${CSS.escape(handEdit)}"]`:null;
+  const editor=editorSelector&&list.querySelector(editorSelector);
+  const draft=editor?.querySelector(".hand-newitem input");
+  const focusSelector=[".hand-newitem input",".hand-newitem button",'.hand-head button[aria-pressed="true"]']
+    .find(selector=>editor?.querySelector(selector)===act);
   const rows=notes.map(n=>{
     ids.push(n.by);
     if(n.kind!=="checklist")return el("li",{class:"hand-note","data-note":n.id},
@@ -459,10 +463,15 @@ function renderHandover(R,ids){
     if(rows.length>HAND_SHOWN)list.append(el("li",{class:"hand-more"},el("button",{class:"btn ghost sm",type:"button","aria-expanded":String(handMore),
       onclick:()=>{handMore=!handMore;renderDay()}},handMore?"Show fewer":`Show ${hidden} more`)));
     if(!rows.length)list.append(el("li",{class:"hand-empty s",text:isToday?"Nothing to pass on.":"No notes were open on this day."}));
-    const box=adding&&list.querySelector(`[data-note="${CSS.escape(adding.id)}"] .hand-newitem input`);
-    if(box){box.value=adding.value;box.focus()}
   }
   placeHandover(isToday&&notes.length>0);
+  const nextEditor=editor&&!typing&&list.querySelector(editorSelector);
+  const box=nextEditor&&nextEditor.querySelector(".hand-newitem input");
+  if(box&&draft){
+    box.value=draft.value;
+    box.setSelectionRange(draft.selectionStart,draft.selectionEnd,draft.selectionDirection);
+  }
+  if(nextEditor&&focusSelector)nextEditor.querySelector(focusSelector)?.focus({preventScroll:true});
   const form=$("#handForm");form.hidden=!live;
   setHandKind(handKind);
   const n=notes.length;

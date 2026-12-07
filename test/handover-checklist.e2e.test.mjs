@@ -53,6 +53,40 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
     await old.getByText("1 of 2 complete").waitFor();
     await card.locator(".hand-note", { hasText: "Delivery expected tomorrow" }).waitFor();
 
+    // Another user's note updates while the add-item draft is open.
+    await old.getByRole("button", { name: "Edit" }).click();
+    const draft = old.getByPlaceholder("Add an item");
+    const done = old.getByRole("button", { name: "Done", exact: true });
+    const addItem = old.getByRole("button", { name: "Add item", exact: true });
+    const updateDelivery = async (text) => {
+      await call("POST", "/api/db/update", { path: "handover/plain", patch: { text } });
+      await card.locator(".hand-note").getByText(text, { exact: true }).waitFor({ timeout: 45000 });
+    };
+    await draft.fill("Oat milk cartons");
+    await draft.evaluate(input => input.setSelectionRange(4, 8, "backward"));
+    await updateDelivery("Delivery confirmed");
+    assert.deepEqual(await draft.evaluate(input => ({
+      value: input.value,
+      focused: document.activeElement === input,
+      selection: [input.selectionStart, input.selectionEnd, input.selectionDirection],
+    })), { value: "Oat milk cartons", focused: true, selection: [4, 8, "backward"] });
+
+    await done.focus();
+    await updateDelivery("Delivery delayed");
+    assert.ok(await done.evaluate(button => document.activeElement === button));
+    assert.equal(await draft.inputValue(), "Oat milk cartons");
+
+    await draft.focus();
+    await page.keyboard.press("Tab");
+    assert.ok(await addItem.evaluate(button => document.activeElement === button));
+    await updateDelivery("Delivery rescheduled");
+    assert.ok(await addItem.evaluate(button => document.activeElement === button));
+    assert.equal(await draft.inputValue(), "Oat milk cartons");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => [...document.querySelectorAll('[data-note="old"] .hand-item.editing input')].some(input => input.value === "Oat milk cartons"));
+    await done.click();
+    await old.getByText("1 of 3 complete").waitFor();
+
     // Make the owner's example checklist without leaving Today.
     await card.getByRole("button", { name: "Checklist", exact: true }).click();
     const form = card.locator("#handForm");
