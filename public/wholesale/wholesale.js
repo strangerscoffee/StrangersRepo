@@ -1379,7 +1379,7 @@ function historyCard(order, expanded) {
     ${trackingUrl && order.trackingNumbers?.length === 1 ? `<p class="history-reference">Tracking number <strong>${escape(order.trackingNumbers[0])}</strong></p>` : ""}
     ${trackingUrl ? `<a class="button button-outline history-tracking" data-order-tracking="${escape(order.id)}" href="${escape(trackingUrl)}" target="_blank" rel="noopener noreferrer">Track delivery <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 18 18 6M6 6h12v12"/></svg><span class="sr-only">(opens in a new tab)</span></a>` : ""}
     <details class="history-details" ${expanded.has(order.id) ? "open" : ""}><summary>Order details · ${bagCount(order.packs)}</summary><p class="history-id">${escape(order.id)}</p><ul class="history-lines">${order.lines.map(line => `<li><span>${line.quantity} × ${escape(line.title)}</span><small>${escape(line.packLabel)} · ${escape(line.grindLabel)}</small>${pricesShown() ? `<strong>${money(line.price * line.quantity)}</strong>` : ""}</li>`).join("")}${Number.isSafeInteger(order.deliveryPence) && pricesShown() ? `<li><span>${deliveryLabel}</span><small>${deliveryReason}</small><strong>${order.deliveryPence ? money(order.deliveryPence) : "Free"}</strong></li>` : ""}</ul>${order.customerNote ? `<p class="history-address"><b>Your comments</b><br>${escape(order.customerNote)}</p>` : ""}${snapshot?.address && isDelivery ? `<p class="history-address"><b>Delivery address at order</b><br>${escape(snapshot.address)}<br>${escape(snapshot.postcode || "")}</p>` : ""}${order.deliveryNotes ? `<p class="history-address">${escape(order.deliveryNotes)}</p>` : ""}${order.paymentTerms ? `<p class="payment-terms">Payment terms: ${escape(order.paymentTerms.label)}${order.paymentTerms.note ? `<br>${escape(order.paymentTerms.note)}` : ""}</p>` : ""}</details>
-    ${standingChangeable(order) ? `<div class="standing-actions"><button class="button button-dark" type="button" data-standing-change="${escape(order.id)}">Change bags</button><button class="button button-outline" type="button" data-standing-skip="${escape(order.id)}">Skip this delivery</button></div><p class="standing-hint">You can change or skip this delivery until it's dispatched.</p>` : ""}
+    ${standingChangeable(order) ? `<div class="standing-actions"><button class="button button-dark" type="button" data-standing-change="${escape(order.id)}">Change bags</button><button class="button button-outline" type="button" data-standing-skip="${escape(order.id)}">Skip this delivery</button></div><p class="standing-hint">You can change or skip this delivery until it's dispatched.</p><p class="quantity-error standing-reload-error" role="status" hidden></p>` : ""}
     <button class="button button-outline history-reorder" type="button" data-reorder="${escape(order.id)}" ${pendingAttempt ? "disabled" : ""}>Order again</button></article>`;
 }
 function renderOrderHistory() {
@@ -1419,6 +1419,7 @@ function finishHistoryPage(more, cursor, list, previousCount) {
 let historyCursor = null;
 let historyTotal = 0;
 let historyLoading = false;
+let historyHasEarlier = false;
 let historyViewRevision = 0;
 async function loadOrders({ append = false, refresh = false } = {}) {
   if (historyLoading || !ready) return;
@@ -1426,7 +1427,7 @@ async function loadOrders({ append = false, refresh = false } = {}) {
   historyLoading = true;
   const identity = session.me.id;
   const keepLoaded = refresh && history.length > 0;
-  if (!append && !keepLoaded) { history = []; historyCursor = null; historyTotal = 0; $("#order-history").replaceChildren(SC.skeleton({ label: "Loading your orders…" })); $("#history-more").hidden = true; }
+  if (!append && !keepLoaded) { history = []; historyCursor = null; historyTotal = 0; historyHasEarlier = false; $("#order-history").replaceChildren(SC.skeleton({ label: "Loading your orders…" })); $("#history-more").hidden = true; }
   $("#history-count").textContent = append ? "Loading earlier orders…" : keepLoaded ? "Refreshing orders…" : "Loading orders…";
   $("#order-history").setAttribute("aria-busy", "true");
   const more = $("#history-more");
@@ -1439,8 +1440,9 @@ async function loadOrders({ append = false, refresh = false } = {}) {
     if (session?.me.id !== identity) return;
     const loadedCount = history.length;
     history = append ? [...new Map([...history, ...result.orders].map(order => [order.id, order])).values()] : result.orders;
-    historyTotal = Number.isSafeInteger(result.count) ? result.count : history.length;
     historyCursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : null;
+    historyHasEarlier = append;
+    historyTotal = Number.isSafeInteger(result.count) ? result.count : history.length;
     renderOrderHistory();
     $("#history-count").textContent = historyTotal ? `Showing ${history.length} of ${historyTotal} ${historyTotal === 1 ? "order" : "orders"}` : "";
     finishHistoryPage(more, historyCursor, $("#order-history"), append ? loadedCount : null);
@@ -1587,8 +1589,8 @@ $("#order-history").addEventListener('click', event => {
   const button = event.target.closest('[data-reorder]');
   if (button) reviewReorder(history.find(order => order.id === button.dataset.reorder), button);
   const change = event.target.closest('[data-standing-change]'), skip = event.target.closest('[data-standing-skip]');
-  if (change) openStanding(history.find(order => order.id === change.dataset.standingChange), "change");
-  if (skip) openStanding(history.find(order => order.id === skip.dataset.standingSkip), "skip");
+  if (change) reviewStanding(change.dataset.standingChange, "change", change);
+  if (skip) reviewStanding(skip.dataset.standingSkip, "skip", skip);
 });
 
 // A customer can amend or skip their own standing delivery before dispatch; changed bags still need to meet minimums.
@@ -1596,8 +1598,57 @@ const standingChangeable = (order) => !!session?.customer && !!order?.standing &
 const hasStandingFollowUp = (order) => !!order?.nextRunId && !order.standingIssue;
 const standingDay = (order) => /^\d{4}-\d{2}-\d{2}$/.test(order?.dispatchDate || "") ? new Date(order.dispatchDate + "T12:00:00Z").toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long", timeZone: "UTC" }) : "";
 let standing = null; // { order, lines, mode, busy }
+const staleStandingVersions = new Map();
+let standingReload = null;
+async function fetchStandingOrder(id) {
+  const { order } = await api(`/api/wholesale/orders/${encodeURIComponent(id)}`);
+  if (order?.id !== id || !Array.isArray(order.lines)) throw new Error("Missing order details");
+  return order;
+}
+async function reviewStanding(id, mode, button) {
+  let order = history.find(order => order.id === id);
+  if (standing?.busy || $("#standing-dialog").open || !standingChangeable(order)) return;
+  if (standingReload?.button === button && standingReload.view === historyViewRevision) return;
+  standingReload?.button.removeAttribute("aria-busy");
+  standingReload = null;
+  if (staleStandingVersions.get(id) === order.version) {
+    const view = historyViewRevision;
+    const identity = session.me.id;
+    const errorText = button.closest("[data-history-order]").querySelector(".standing-reload-error");
+    const reload = { button, view };
+    const currentView = () => standingReload === reload && historyViewRevision === view && session?.me.id === identity &&
+      $("#orders-dialog").open && !$("#orders-panel").hidden && !document.querySelector("dialog[open]:not(#orders-dialog)");
+    standingReload = reload;
+    errorText.hidden = true;
+    button.setAttribute("aria-busy", "true");
+    try {
+      const latest = await fetchStandingOrder(id);
+      if (!currentView()) return;
+      order = latest;
+      staleStandingVersions.delete(id);
+      history = history.map(loaded => loaded.id === id ? order : loaded);
+      renderOrderHistory();
+      if (!standingChangeable(order)) {
+        showStandingMessage("This delivery can no longer be changed.");
+        return;
+      }
+    } catch (error) {
+      if (currentView() && error.status !== 401) {
+        errorText.textContent = "Couldn’t reload this delivery. Try opening it again.";
+        errorText.hidden = false;
+      }
+      return;
+    } finally {
+      if (standingReload === reload) {
+        standingReload = null;
+        button.removeAttribute("aria-busy");
+      }
+    }
+    $("#standing-result").hidden = true;
+  }
+  openStanding(order, mode);
+}
 function openStanding(order, mode) {
-  if (standing?.busy || !standingChangeable(order)) return;
   standing = { order, mode, busy: false, lines: order.lines.map(l => ({ productId: l.productId, pack: l.pack, grind: l.grind, quantity: l.quantity, title: l.title, packLabel: l.packLabel, grindLabel: l.grindLabel, price: l.price, grams: l.grams })) };
   const day = standingDay(order);
   $("#standing-title").textContent = mode === "skip" ? "Skip this delivery?" : "Change this delivery";
@@ -1608,7 +1659,6 @@ function openStanding(order, mode) {
   $("#standing-error").hidden = true; $("#standing-skip-error").hidden = true;
   $("#standing-form").elements.scope.value = "once";
   if (mode === "change") { fillStandingCoffees(); drawStanding(); }
-  if ($("#orders-dialog").open) $("#orders-dialog").close();
   $("#standing-dialog").showModal();
 }
 function fillStandingCoffees() {
@@ -1641,7 +1691,7 @@ function drawStandingTotals() {
   const { grams, pence, bags } = standingSums(), min = minimumGrams();
   const short = min && grams < min;
   $("#standing-total").innerHTML = `${bagCount(bags)} · ${escape(weight(grams))}${pricesShown() ? ` · ${money(pence)} of coffee` : ""}${short ? `<br><span class="standing-short">The minimum order is ${escape(weight(min))}.${$("#standing-add-options").disabled ? "" : ` Add ${escape(weight(min - grams))} more.`}</span>` : ""}`;
-  $("#standing-save").disabled = standing.busy || !bags || !!short;
+  $("#standing-save").disabled = standing.busy || standing.stale || !bags || !!short;
 }
 $("#standing-coffee").addEventListener("change", fillStandingOptions);
 $("#standing-lines").addEventListener("input", (event) => {
@@ -1666,7 +1716,7 @@ function lockStanding(draft, busy) {
   if (busy) dialog.setAttribute("aria-busy", "true"); else dialog.removeAttribute("aria-busy");
   dialog.querySelectorAll("[data-close], [data-standing-line], .standing-scope").forEach(control => { control.disabled = busy; });
   $("#standing-add-options").disabled = busy || !isAvailable(productFor($("#standing-coffee").value));
-  $("#standing-skip-confirm").disabled = busy;
+  $("#standing-skip-confirm").disabled = busy || draft.stale;
   $("#standing-save").textContent = busy ? "Saving…" : "Save changes";
   $("#standing-skip-confirm").textContent = busy ? "Skipping…" : "Skip this delivery";
   if (draft.mode === "change") drawStandingTotals();
@@ -1678,20 +1728,25 @@ async function writeStanding(draft, button, path, body, method, success) {
   let result;
   try {
     result = await api(`/api/wholesale/orders/${encodeURIComponent(draft.order.id)}/${path}`, body, method);
-    if (result?.order?.id !== draft.order.id) throw new Error("We couldn’t confirm this change. Check My orders before trying again.");
+    if (result?.order?.id !== draft.order.id || !Array.isArray(result.order.lines)) throw new Error("We couldn’t confirm this change. Check My orders before trying again.");
   } catch (error) {
     if (standing !== draft) return;
+    if (["conflict", "order_closed", "not_standing"].includes(error.code)) {
+      draft.stale = true;
+      staleStandingVersions.set(draft.order.id, draft.order.version);
+    }
     lockStanding(draft, false);
-    errorText.textContent = error.code === "conflict" ? "This delivery was changed somewhere else. Close this and open it again to see the latest." : error.message;
+    const message = error.code === "conflict" ? "This delivery changed." : error.message;
+    errorText.textContent = draft.stale ? `${message} Close this window and reopen the delivery in My orders to see the latest.` : message;
     errorText.hidden = false;
-    button.focus({ preventScroll: true });
+    (draft.stale ? $("#standing-dialog [data-close]") : button).focus({ preventScroll: true });
     return;
   }
   if (standing !== draft) return;
   lockStanding(draft, false);
   standing = null;
   $("#standing-dialog").close();
-  await openOrdersAgain(draft, success(result));
+  await showStandingResult(draft, result.order, success(result));
 }
 $("#standing-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1704,25 +1759,55 @@ $("#standing-form").addEventListener("submit", async (event) => {
 });
 $("#standing-skip-confirm").addEventListener("click", async () => {
   const draft = standing;
-  if (!draft || draft.mode !== "skip" || draft.busy) return;
+  if (!draft || draft.mode !== "skip" || draft.busy || draft.stale) return;
   await writeStanding(draft, $("#standing-skip-confirm"), "skip", { ifVersion: draft.order.version }, "POST",
     ({ order }) => hasStandingFollowUp(order) ? "Delivery skipped. Check the follow-up order’s current status in My orders."
       : "Delivery skipped. Your next delivery isn’t confirmed yet.");
 });
 $("#standing-dialog").addEventListener("close", () => {
-  if (!$("#standing-dialog").open && !standing?.busy) standing = null;
+  if ($("#standing-dialog").open || !standing || standing.busy) return;
+  const draft = standing;
+  standing = null;
+  if (document.activeElement === document.body && $("#orders-dialog").open &&
+    !document.querySelector("dialog[open]:not(#orders-dialog)")) focusStandingOrder(draft);
 });
-async function openOrdersAgain(draft, message) {
-  const orders = $("#orders-dialog");
+function showStandingMessage(message) {
   const result = $("#standing-result");
-  if (!orders.open) { historyViewRevision++; orders.showModal(); }
   result.hidden = false;
   result.textContent = message;
+}
+function focusStandingOrder(draft, saved = false) {
+  const card = $("#order-history").querySelector(`[data-history-order="${CSS.escape(draft.order.id)}"]`);
+  const action = draft.mode === "change" ? "[data-standing-change]" : "[data-standing-skip]";
+  (card?.querySelector(saved && draft.mode === "skip" ? "summary" : action) || card?.querySelector("summary") || $("#orders-body")).focus();
+}
+async function showStandingResult(draft, saved, message) {
+  showStandingMessage(message);
+  history = history.map(order => order.id === saved.id && order.version <= saved.version ? saved : order);
+  renderOrderHistory();
   const previousFocus = document.activeElement;
-  await loadOrders();
-  if (!orders.open || document.activeElement !== previousFocus || document.querySelector("dialog[open]:not(#orders-dialog)")) return;
-  const card = [...$("#order-history").querySelectorAll("[data-history-order]")].find(row => row.dataset.historyOrder === draft.order.id);
-  (card?.querySelector(draft.mode === "skip" ? "summary" : "[data-standing-change]") || $("#orders-body")).focus();
+  if (historyHasEarlier) {
+    if (draft.mode === "skip" && hasStandingFollowUp(saved)) void loadStandingFollowUp(saved.nextRunId);
+  } else {
+    await loadOrders({ refresh: true });
+  }
+  if (!$("#orders-dialog").open || $("#orders-panel").hidden ||
+    document.activeElement !== previousFocus || document.querySelector("dialog[open]:not(#orders-dialog)")) return;
+  focusStandingOrder(draft, true);
+}
+async function loadStandingFollowUp(id) {
+  // Keep the loaded page and its cursor. The new follow-up belongs before the loaded orders.
+  const view = historyViewRevision;
+  const identity = session?.me.id;
+  try {
+    const order = await fetchStandingOrder(id);
+    if (historyViewRevision !== view || session?.me.id !== identity || !$("#orders-dialog").open ||
+      history.some(loaded => loaded.id === id)) return;
+    history = [order, ...history];
+    historyTotal++;
+    renderOrderHistory();
+    $("#history-count").textContent = `Showing ${history.length} of ${historyTotal} orders`;
+  } catch { /* The confirmed skip is already shown. The buyer can refresh to check the follow-up. */ }
 }
 function setRepeatOrder(order) {
   repeatOrder = order || null;
@@ -1855,7 +1940,7 @@ function clearOrderingSession() {
   coffeeChoices.clear(); catalogueSearch.close({ clear: true }); closeAccountMenu();
   repeatOrder = null; $('#repeat-shortcut').hidden = true; $('#repeat-summary').replaceChildren();
   for (const timer of addedTimers.values()) clearTimeout(timer); addedTimers.clear();
-  ready = false; session = null; basket = []; history = []; pendingAttempt = null; $("#announcement").hidden = true;
+  ready = false; session = null; basket = []; history = []; staleStandingVersions.clear(); pendingAttempt = null; $("#announcement").hidden = true;
   accountLocations = []; customerInvoices = []; STORAGE_KEY = null;
   setCatalogue([]); photoIndexes.clear();
   for (const id of ["#products","#order-items","#review-items","#order-history","#customer-invoices-list","#customer-invoice-summary","#history-invoice-note","#account-locations","#signed-in-name","#account-business","#account-payment-terms","#account-payment-note","#review-business","#review-location-name","#delivery-summary","#review-payment-terms","#review-total","#review-grand","#complete-message","#complete-total","#complete-note","#complete-location","#complete-payment-terms","#reorder-items","#reorder-skipped-items","#reorder-summary","#reorder-existing","#location-choices","#location-remove-summary","#grind-product-name",".grind-choices"]) $(id)?.replaceChildren();
