@@ -31,7 +31,7 @@ async function checkPendingSubmit(page, form, endpoint, inspect) {
     await route.continue();
   }, { times: 1 });
   try {
-    await Promise.all([page.waitForRequest(endpoint), page.click(`#${form} button[type=submit]`)]);
+    await Promise.all([page.waitForRequest(endpoint), page.locator(`#${form} button[type=submit]`).press("Enter")]);
     await inspect();
   } finally { release.resolve(); }
 }
@@ -77,8 +77,20 @@ test("staff journey on the real page", async t => {
   await page.fill("#spw2", "admin-pass-1");
   assert.equal(await page.locator("#scode").getAttribute("type"), "password");
   await page.fill("#scode", "wrong code");
-  await page.click("#setup button[type=submit]");
+  const setupSubmit = page.locator("#setup button[type=submit]");
+  let setupAttempts = 0;
+  const countSetup = request => { if (request.url().endsWith("/api/auth/setup")) setupAttempts++; };
+  page.on("request", countSetup);
+  await checkPendingSubmit(page, "setup", "**/api/auth/setup", async () => {
+    assert.equal(await setupSubmit.evaluate(button => button === document.activeElement), true);
+    assert.equal(await setupSubmit.isDisabled(), true);
+    await page.keyboard.press("Enter");
+  });
   await page.locator("#serr", { hasText: "setup code isn't right" }).waitFor();
+  page.off("request", countSetup);
+  assert.equal(setupAttempts, 1, "repeat activation does not submit another request");
+  assert.equal(await setupSubmit.evaluate(button => button === document.activeElement), true);
+  assert.equal(await setupSubmit.isEnabled(), true);
   await page.fill("#scode", SETUP_CODE);
   await page.click("#setup button[type=submit]");
 
@@ -577,10 +589,15 @@ test("staff journey on the real page", async t => {
   await page.click("#recover [data-go=signin]");
   await page.fill("#username", "alex.brown");
   await page.fill("#password", "wrong-password");
+  await page.locator("#signin button[type=submit]").press("Enter");
+  await page.locator("#err", { hasText: "tries left" }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "password", "direct rejection returns focus to the password");
+  assert.equal(await page.inputValue("#password"), "");
+  await page.fill("#password", "wrong-password");
   await checkPendingSubmit(page, "signin", "**/api/auth/login", async () => {
     assert.equal(await page.locator("#username").isEditable(), false);
     assert.equal(await page.locator("#password").isEditable(), false);
-    await page.focus("#username");
+    for (let tab = 0; tab < 3; tab++) await page.keyboard.press("Shift+Tab");
   });
   await page.locator("#err", { hasText: "tries left" }).waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.id), "username", "keep focus where the user moved it");

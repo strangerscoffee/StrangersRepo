@@ -177,13 +177,20 @@
       err.textContent = "";
       btn.textContent = "Please wait…";
       form.setAttribute("aria-busy", "true");
-      const controls = form.querySelectorAll("[data-go], button[type=submit], #passkeySignIn");
+      const controls = [...form.querySelectorAll("[data-go], button[type=submit], #passkeySignIn")]
+        .filter(button => trigger || button !== btn);
+      // Keep the submit button in the tab order during a password request. The busy guard blocks repeat submissions.
+      if (!trigger) btn.setAttribute("aria-disabled", "true");
       controls.forEach((button) => { button.disabled = true; });
       if (id === "signin") $("#quick").inert = true;
       try { await fn(form); } catch (x) { err.textContent = x.message; }
       finally {
         form.removeAttribute("aria-busy");
         btn.textContent = label;
+        if (!trigger) {
+          btn.removeAttribute("aria-disabled");
+          btn.disabled = !!pendingLogout();
+        }
         controls.forEach((button) => { button.disabled = !!pendingLogout(); });
         if (id === "signin") $("#quick").inert = false;
         if (trigger && document.activeElement === document.body) btn.focus();
@@ -231,7 +238,8 @@
     } catch (x) {
       const passwordField = $("#password");
       passwordField.value = "";
-      if (document.activeElement === document.body) passwordField.focus();
+      const active = document.activeElement;
+      if (active === document.body || active === form.querySelector("button[type=submit]")) passwordField.focus();
       throw x;
     }
   });

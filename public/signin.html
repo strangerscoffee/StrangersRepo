@@ -41,7 +41,7 @@
   .pw .show[aria-pressed="true"]{background:var(--tint)}
   .btn{border:0;cursor:pointer;font:inherit;font-weight:600;color:var(--accent-ink);background:var(--accent);min-height:48px;font-size:17px;box-shadow:var(--lift)}
   .btn.secondary{color:var(--accent);background:var(--tint);box-shadow:none}
-  .btn:disabled{opacity:.65;cursor:default}
+  .btn:is(:disabled,[aria-disabled=true]){opacity:.65;cursor:default}
   .note{color:var(--muted);font-size:14px}
   #signinLoading{text-align:center}
   .err{color:var(--bad);background:var(--bad-bg);border-radius:var(--r);padding:9px 12px;font-size:14px;font-weight:600}
