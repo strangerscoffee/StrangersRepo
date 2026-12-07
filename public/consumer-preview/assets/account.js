@@ -377,6 +377,7 @@ export function setupAccount(root, reorder) {
 
   let currentOrders = [];
   let currentSession = null;
+  let savedProfile = null;
   let accountVisible = false;
   let loadSequence = 0;
   let saving = false;
@@ -414,6 +415,7 @@ export function setupAccount(root, reorder) {
   function showAccess() {
     concealAccount();
     currentSession = null;
+    savedProfile = null;
     authMode = null;
     currentOrders = [];
     orderHistory.replaceChildren();
@@ -556,6 +558,7 @@ export function setupAccount(root, reorder) {
 
   async function refreshOrders() {
     const sequence = ++loadSequence;
+    const savedProfileAtStart = savedProfile;
     concealAccount();
     try {
       const account = await getServerAccount();
@@ -574,15 +577,17 @@ export function setupAccount(root, reorder) {
       }
       currentSession = account.profileSession;
       currentOrders = account.orders;
-      const greeting = account.profile.name || account.identity.name || '';
+      const greeting = savedProfile && savedProfile !== savedProfileAtStart
+        ? savedProfile.name
+        : account.profile.name || account.identity.name;
       showDashboard(greeting);
       if (currentOrders.length && !availability.known) void availability.refresh().then(ok => {
         if (ok && sequence === loadSequence && accountVisible) updateOrderAvailability(orderHistory, currentOrders);
       });
     } catch (error) {
       if (sequence !== loadSequence) return;
-      showAccess();
-      accessStatus.textContent = error.message;
+      if (!currentSession) showAccess();
+      showAccessStatus(error.message);
       retry.hidden = false;
     }
   }
@@ -616,7 +621,7 @@ export function setupAccount(root, reorder) {
   syncTab();
 
   retry.addEventListener('click', () => {
-    showAccess();
+    showAccessStatus('Checking your account…');
     void refreshOrders();
   });
 
@@ -673,7 +678,8 @@ export function setupAccount(root, reorder) {
         return;
       }
       if (!result.profile) throw new Error('Your details couldn’t be saved. Try again.');
-      fillProfile(result.profile, email);
+      savedProfile = result.profile;
+      fillProfile(savedProfile, email);
       if (accountVisible) updateGreeting(result.profile.name || '');
       saveStatus.textContent = 'Account details saved.';
     } catch (error) {

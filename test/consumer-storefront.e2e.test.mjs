@@ -739,6 +739,153 @@ test('the mobile coffee catalogue prices the cheapest bag and restores search an
   } finally { await context.close(); }
 });
 
+for (const [device, options] of [
+  ['phone', { viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true }],
+  ['desktop', { viewport: { width: 1440, height: 900 } }],
+]) {
+  test(`retail account keeps an unsaved details draft through a failed account check on ${device}`, async () => {
+    const context = await browser.newContext(options);
+    const saveHeld = Promise.withResolvers();
+    const saveArrived = Promise.withResolvers();
+    try {
+      const account = {
+        identity: { email: 'alice@example.test' },
+        profileSession: 'a'.repeat(64),
+        profile: { name: 'Alice', address: '1 Alice Street' },
+        orders: [],
+      };
+      let failRead = false;
+      await context.route('**/api/account', async route => {
+        if (route.request().method() === 'PUT') {
+          saveArrived.resolve(route.request());
+          await saveHeld.promise;
+          return route.fulfill({ json: { profile: route.request().postDataJSON() } });
+        }
+        if (failRead) return route.fulfill({ status: 503, json: { message: 'Your account is temporarily unavailable. Try again.' } });
+        return route.fulfill({ json: account });
+      });
+      const page = await context.newPage();
+      await page.goto(server.base + '/');
+      if (options.isMobile) {
+        await page.getByRole('button', { name: 'Menu', exact: true }).click();
+        await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'My account' }).click();
+      } else {
+        await page.getByRole('link', { name: 'My account', exact: true }).click();
+      }
+      await page.getByRole('button', { name: 'Account details' }).click();
+
+      const address = page.getByLabel('Street address');
+      const save = page.getByRole('button', { name: 'Save details' });
+      const draft = '3 New Street';
+      await address.fill(draft);
+      await page.getByRole('button', { name: 'Orders', exact: true }).click();
+      failRead = true;
+      await page.goBack();
+      const retry = page.getByRole('button', { name: 'Try again', exact: true });
+      await retry.waitFor();
+      assert.equal(await page.getByRole('heading', { name: 'Welcome back, Alice.' }).isVisible(), false);
+      assert.equal(await address.isVisible(), false);
+
+      failRead = false;
+      await retry.click();
+      await save.waitFor();
+      assert.equal(await address.inputValue(), draft);
+      await save.click();
+      const request = await saveArrived.promise;
+      assert.equal(request.headers()['x-retail-profile-session'], account.profileSession);
+      assert.equal(request.postDataJSON().address, draft);
+      assert.equal(await address.isDisabled(), true);
+      assert.equal(await save.isDisabled(), true);
+      saveHeld.resolve();
+      await page.getByText('Account details saved.').waitFor();
+      assert.equal(await address.inputValue(), draft);
+      assert.equal(await address.isEnabled(), true);
+    } finally {
+      saveHeld.resolve();
+      await context.close();
+    }
+  });
+}
+
+test('retail account keeps the saved name when an older account check finishes after the save', async () => {
+  const context = await browser.newContext();
+  const saveHeld = Promise.withResolvers();
+  const saveArrived = Promise.withResolvers();
+  const readHeld = Promise.withResolvers();
+  const readArrived = Promise.withResolvers();
+  try {
+    const account = {
+      identity: { email: 'alice@example.test' },
+      profileSession: 'a'.repeat(64),
+      profile: { name: 'Alice' },
+      orders: [],
+    };
+    let holdRead = false;
+    await context.route('**/api/account', async route => {
+      if (route.request().method() === 'PUT') {
+        saveArrived.resolve();
+        await saveHeld.promise;
+        return route.fulfill({ json: { profile: route.request().postDataJSON() } });
+      }
+      if (holdRead) {
+        readArrived.resolve();
+        await readHeld.promise;
+      }
+      return route.fulfill({ json: account });
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/');
+    await page.getByRole('link', { name: 'My account', exact: true }).click();
+    await page.getByRole('button', { name: 'Account details' }).click();
+    const name = page.getByLabel('Full name');
+    await name.fill('Alicia');
+    await page.getByRole('button', { name: 'Save details' }).click();
+    await saveArrived.promise;
+    await page.getByRole('button', { name: 'Orders', exact: true }).click();
+    holdRead = true;
+    await page.goBack();
+    await readArrived.promise;
+
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/account') && response.request().method() === 'PUT');
+    saveHeld.resolve();
+    await saved;
+    const status = page.locator('#account-save-status');
+    await page.waitForFunction(node => node.textContent === 'Account details saved.', await status.elementHandle());
+    readHeld.resolve();
+    await name.waitFor();
+    assert.equal(await name.inputValue(), 'Alicia');
+    assert.equal(await page.locator('#account-title').textContent(), 'Welcome back, Alicia.');
+    assert.equal(await status.isVisible(), true);
+  } finally {
+    saveHeld.resolve();
+    readHeld.resolve();
+    await context.close();
+  }
+});
+
+test('retail account restores sign-in after retrying a failed signed-out check', async () => {
+  const context = await browser.newContext();
+  try {
+    let failRead = false;
+    await context.route('**/api/account', route => route.fulfill({
+      status: failRead ? 503 : 401,
+      json: { message: 'Your account is temporarily unavailable. Try again.' },
+    }));
+    const page = await context.newPage();
+    await page.goto(server.base + '/account/');
+    const signIn = page.getByRole('button', { name: 'Sign in', exact: true });
+    await signIn.waitFor();
+
+    failRead = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const retry = page.getByRole('button', { name: 'Try again', exact: true });
+    await retry.waitFor();
+    failRead = false;
+    await retry.click();
+    await signIn.waitFor();
+  } finally { await context.close(); }
+});
+
 test('retail account conceals private details while verifying a restored page and clears the old draft on an auth change', { timeout: 60000 }, async () => {
   const context = await browser.newContext();
   let release;
