@@ -362,6 +362,8 @@ export function setupAccount(root, reorder) {
   const saveStatus = root.querySelector('#account-save-status');
   const cafeField = root.querySelector('#account-cafe-field');
   const details = root.querySelector('#account-details');
+  const detailsTitle = root.querySelector('#account-details-title');
+  const ordersTitle = root.querySelector('#account-orders-title');
   const overview = root.querySelector('#account-overview');
   const tabs = [...root.querySelectorAll('[data-account-tab]')];
   const url = new URL(window.location.href);
@@ -396,13 +398,14 @@ export function setupAccount(root, reorder) {
     }));
   }
 
-  function showAccessStatus(message) {
+  function showAccessStatus(message, showRetry = false) {
     accessTitle.textContent = 'My account';
     accessCopy.textContent = '';
     accessStatus.textContent = message;
     access.hidden = false;
     authPanel.hidden = true;
-    retry.hidden = true;
+    retry.hidden = !showRetry;
+    retry.removeAttribute('aria-disabled');
   }
 
   function concealAccount(message = 'Checking your account…') {
@@ -570,8 +573,10 @@ export function setupAccount(root, reorder) {
     try {
       const account = await getServerAccount();
       if (sequence !== loadSequence) return;
+      const retryFocused = document.activeElement === retry;
       if (!account) {
-        if (authMode !== 'login') showAuth('login');
+        if (authMode !== 'login' || authPanel.hidden) showAuth('login');
+        if (retryFocused) accessTitle.focus({ preventScroll: true });
         return;
       }
       if (!account.identity?.email || !/^[a-f0-9]{64}$/.test(account.profileSession) || !account.profile || !Array.isArray(account.orders)) {
@@ -588,14 +593,13 @@ export function setupAccount(root, reorder) {
         ? savedProfile.name
         : account.profile.name || account.identity.name;
       showDashboard(greeting);
+      if (retryFocused) (details.hidden ? ordersTitle : detailsTitle).focus({ preventScroll: true });
       if (currentOrders.length && !availability.known) void availability.refresh().then(ok => {
         if (ok && sequence === loadSequence && accountVisible) updateOrderAvailability(orderHistory, currentOrders);
       });
     } catch (error) {
       if (sequence !== loadSequence) return;
-      if (!currentSession) showAccess();
-      showAccessStatus(error.message);
-      retry.hidden = false;
+      showAccessStatus(error.message, true);
     }
   }
 
@@ -628,7 +632,9 @@ export function setupAccount(root, reorder) {
   syncTab();
 
   retry.addEventListener('click', () => {
-    showAccessStatus('Checking your account…');
+    if (retry.getAttribute('aria-disabled') === 'true') return;
+    showAccessStatus('Checking your account…', true);
+    retry.setAttribute('aria-disabled', 'true');
     void refreshOrders();
   });
 

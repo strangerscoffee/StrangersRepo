@@ -786,9 +786,17 @@ for (const [device, options] of [
       assert.equal(await page.getByRole('heading', { name: 'Welcome back, Alice.' }).isVisible(), false);
       assert.equal(await address.isVisible(), false);
 
+      await retry.focus();
+      const failedRetry = page.waitForResponse(response => response.url().endsWith('/api/account') && response.status() === 503);
+      await page.keyboard.press('Enter');
+      await failedRetry;
+      await page.getByText('Your account is temporarily unavailable. Try again.').waitFor();
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true);
+
       failRead = false;
-      await retry.click();
+      await page.keyboard.press('Enter');
       await save.waitFor();
+      assert.equal(await page.getByRole('heading', { name: 'Saved details' }).evaluate(node => node === document.activeElement), true);
       assert.equal(await address.inputValue(), draft);
       await save.click();
       const request = await saveArrived.promise;
@@ -938,8 +946,10 @@ test('retail account restores sign-in after retrying a failed signed-out check',
     const retry = page.getByRole('button', { name: 'Try again', exact: true });
     await retry.waitFor();
     failRead = false;
-    await retry.click();
+    await retry.focus();
+    await page.keyboard.press('Enter');
     await signIn.waitFor();
+    assert.equal(await page.locator('#account-access-title').evaluate(node => node === document.activeElement), true);
   } finally { await context.close(); }
 });
 

@@ -607,7 +607,8 @@ details[open] > summary > .account-order-chevron::after {
   flex: none;
 }
 
-.account-profile-actions .button[aria-disabled="true"] {
+.account-profile-actions .button[aria-disabled="true"],
+#account-retry[aria-disabled="true"] {
   cursor: default;
   opacity: .5;
   transform: none;
