@@ -27,7 +27,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   let period = "13", measure = "pence", data = null, stock = {}, loadedAt = 0, loadedFor = null;
   // One customer at a time (their key from the customer list), or everyone.
   let customer = null, workspace = "roast", generation = 0, selection = 0;
-  let accountingYear = "", accountingAccount = "", viewRevision = 0;
+  let accountingYear = "", accountingAccount = "", viewRevision = 0, sessionRevision = 0;
   const roastExpanded = new Set();
   // Switching period or £/kg redraws from what's loaded; anything older than a minute, or changed here, loads afresh.
   async function load(force, read = path => api("GET", path)) {
@@ -463,51 +463,81 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       openSheet(html`<div class="w-sheet ins-import"><h2 id="sheetTitle" tabindex="-1">Import QuickBooks history</h2><p role="alert">QuickBooks history import couldn’t start.</p><div class="row"><button class="btn soft" type="button" data-sheet="close">Close</button><button class="btn" type="button" data-sheet="reload-admin">Reload Admin</button></div></div>`);
       return;
     }
-    let parsed = null;
+    let parsed = null, reading = 0;
     const intro = html`<ol class="ins-steps"><li>In QuickBooks, open <b>Reports</b> → <b>Sales by Product/Service Detail</b>.</li><li>Set the dates (for example, the last three years) and run the report.</li><li>Choose <b>Export</b> → <b>Export to Excel</b> (or CSV) and pick the file here.</li></ol>
       <p class="hint">Only sales are kept: invoices, sales receipts, credit notes and refunds. Importing the same report again adds nothing twice.</p>`;
-    const draw = (body) => put($("#insImportBody"), body);
     openSheet(html`<div class="w-sheet ins-import"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Import QuickBooks history</h2></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
       ${intro}<label class="btn soft ins-file">${svg("plus")}Choose report file<input id="insFile" type="file" accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"></label>
       <div id="insImportBody" aria-live="polite"></div>
       <div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="button" data-sheet="import" id="insImportGo" disabled>Import</button></div></div>`,
     async (action) => {
       if (action !== "import" || !parsed) return;
-      const go = $("#insImportGo"); go.disabled = true;
+      const { rows, fileName } = parsed, session = sessionRevision;
+      fileInput.disabled = true;
       const importId = crypto.randomUUID(); let added = 0, skipped = 0;
       try {
-        for (let i = 0; i < parsed.rows.length; i += 500) {
-          draw(html`<p class="hint">Importing… ${n(Math.min(i + 500, parsed.rows.length))} of ${n(parsed.rows.length)} lines</p>`);
-          const r = await api("POST", root + "/history/rows", { importId, fileName: parsed.fileName, offset: i, rows: parsed.rows.slice(i, i + 500) });
+        for (let i = 0; i < rows.length; i += 500) {
+          if (body.isConnected) draw(html`<p class="hint">Importing… ${n(Math.min(i + 500, rows.length))} of ${n(rows.length)} lines</p>`);
+          const r = await api("POST", root + "/history/rows", { importId, fileName, offset: i, rows: rows.slice(i, i + 500) });
+          if (session !== sessionRevision) return;
           added += r.added; skipped += r.skipped;
         }
-        closeSheet(); toast(added ? `Imported ${n(added)} lines${skipped ? ` (${n(skipped)} already there)` : ""}` : "Nothing new: those lines were already imported");
-        await refresh(); if (added) await openProducts(true);
-      } catch (error) { draw(html`<p class="err">${error.message} Lines already sent are kept; import the file again to finish.</p>`); go.disabled = false; }
+      } catch (error) {
+        if (session !== sessionRevision) return;
+        loadedAt = 0;
+        if (body.isConnected) {
+          draw(html`<p class="err">${error.message} Lines already sent are kept; import the file again to finish.</p>`);
+          fileInput.disabled = false;
+        } else {
+          toast(`Import stopped for ${fileName}. Import the file again to finish.`);
+        }
+        return;
+      }
+      loadedAt = 0;
+      toast(added ? `Imported ${n(added)} lines from ${fileName}${skipped ? ` (${n(skipped)} already there)` : ""}` : `Nothing new from ${fileName}. Those lines were already imported.`);
+      if (!body.isConnected) return;
+      if (!added) closeSheet();
+      await reload();
+      if (added && body.isConnected) {
+        try { await openProducts(true, () => body.isConnected); }
+        catch (error) {
+          if (body.isConnected) toast(error.message || "Could not open QuickBooks products.");
+        }
+        if (body.isConnected) closeSheet();
+      }
     });
-    $("#insFile").addEventListener("change", async (e) => {
-      const file = e.target.files?.[0]; parsed = null; $("#insImportGo").disabled = true;
-      if (!file) return;
+    const fileInput = $("#insFile"), go = $("#insImportGo"), body = $("#insImportBody");
+    const draw = content => put(body, content);
+    fileInput.addEventListener("change", async () => {
+      if (fileInput.disabled) return;
+      const current = ++reading, file = fileInput.files?.[0];
+      const active = () => body.isConnected && current === reading;
+      parsed = null;
+      go.disabled = true;
+      if (!file) { draw(html``); return; }
       draw(html`<p class="hint">Reading ${file.name}…</p>`);
       try {
-        parsed = await SCSalesImport.parseFile(file);
-        if (!parsed.rows.length) throw new Error("No sales lines found in that report. Check it's a sales report with Date, Product/Service, Qty and Amount.");
+        const report = await SCSalesImport.parseFile(file);
+        if (!active()) return;
+        if (!report.rows.length) throw new Error("No sales lines found in that report. Check it's a sales report with Date, Product/Service, Qty and Amount.");
+        parsed = report;
         const dates = parsed.rows.map((r) => r.date).sort(), products = new Set(parsed.rows.map((r) => r.product)), customers = new Set(parsed.rows.map((r) => r.customer));
         const total = parsed.rows.reduce((t, r) => t + r.pence, 0);
-        draw(html`<div class="ins-preview group"><p><b>${n(parsed.rows.length)} sales lines</b> from ${longDay(dates[0])} to ${longDay(dates[dates.length - 1])}</p>
+        draw(html`<div class="ins-preview group"><p class="ins-file-name"><b>${parsed.fileName}</b></p>
+          <p><b>${n(parsed.rows.length)} sales lines</b> from ${longDay(dates[0])} to ${longDay(dates[dates.length - 1])}</p>
           <p>${n(products.size)} products · ${n(customers.size)} customers · ${money(total)} in total</p>
           ${parsed.skipped ? html`<p class="hint">${n(parsed.skipped)} other rows left out (payments, totals and the like).</p>` : ""}
           ${parsed.columns.customer || parsed.columns.product ? "" : html`<p class="hint">No customer column: customers will show as Unknown.</p>`}</div>`);
-        $("#insImportGo").disabled = false;
-      } catch (error) { draw(html`<p class="err">${error.message}</p>`); }
+        go.disabled = false;
+      } catch (error) { if (active()) draw(html`<p class="err">${error.message}</p>`); }
     });
   }
 
   /* ---------- QuickBooks product → coffee and bag size ---------- */
-  async function openProducts(afterImport = false) {
+  async function openProducts(afterImport = false, stillOpen = () => true) {
     const route = location.hash, visit = generation;
     const h = await api("GET", root + "/history"), coffees = h.coffees;
-    if (visit !== generation || route !== location.hash) return;
+    if (!stillOpen() || visit !== generation || route !== location.hash) return;
     const choice = (p, i) => { const m = p.mapping || { pack: "ignore" }, other = m.pack !== "ignore" && !m.coffee;
       return html`<tr data-product-row="${i}"><th scope="row">${p.product}<small>${n(p.qty)} sold · ${money(p.pence)} · ${month(p.first)}–${month(p.last)}</small>${p.mapping && !p.mapping.reviewed ? html`<span class="pill warn">Check</span>` : ""}</th>
         <td><select data-map-coffee aria-label="Coffee for ${p.product}"><option value="">Not coffee</option>${coffees.map((c) => html`<option value="${c.id}" ${m.coffee === c.id ? raw("selected") : ""}>${c.title}</option>`)}<option value="other" ${other ? raw("selected") : ""}>Another coffee…</option></select>
@@ -554,7 +584,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     state: () => ({ workspace, period, measure, customer, accountingYear, accountingAccount }),
     restore(saved) { if (saved) ({ workspace, period, measure, customer, accountingYear = "", accountingAccount = "" } = saved); },
     openRoastPlan() { workspace = "roast"; customer = null; },
-    clear() { generation++; selection++; viewRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = "roast"; period = "13"; measure = "pence"; accountingYear = accountingAccount = ""; roastExpanded.clear(); },
+    clear() { generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = "roast"; period = "13"; measure = "pence"; accountingYear = accountingAccount = ""; roastExpanded.clear(); },
     async act(name, id) {
       if (name === "wh-ins-view" && ["roast","forecast","sales","accounting"].includes(id) && workspace !== id) {
         workspace = id;
