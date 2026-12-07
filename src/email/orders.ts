@@ -29,6 +29,8 @@ interface MailOrder {
   takenFor?: { source?: string } | null; createdName?: string;
   /** Standing orders: the dispatch day, how often, and (for a run made after the last one went out) the run before. */
   dispatchDate?: string; standing?: { every?: number | string } | null; previousRunId?: string;
+  /** The customer asked at checkout for it to repeat; an admin approves or declines. */
+  standingRequest?: { every?: number | string; status?: string } | null;
   customerSnapshot?: { name?: string; contact?: string; email?: string; phone?: string; address?: string; postcode?: string; deliveryNotes?: string } | null;
   paymentTerms?: { label?: string; note?: string } | null;
   trackingUrl?: string;
@@ -61,10 +63,11 @@ export function buildOrderEmail(order: MailOrder, orderUrl: string) {
   const taken = order.takenFor && !nextRun ? `${order.createdName || "Strangers"}${order.takenFor.source ? ` (${order.takenFor.source.toLowerCase()})` : ""}` : "";
   const schedule = order.standing ? `Standing order, ${everyText(order.standing.every)}${order.dispatchDate ? ` · dispatch ${longDay(order.dispatchDate)}` : ""}` : order.dispatchDate ? `Dispatch ${longDay(order.dispatchDate)}` : "";
   const kind = nextRun ? "Next standing order delivery" : "New wholesale order";
+  const asks = order.standingRequest?.status === "requested" && !order.standing ? `Asks for a standing order, ${everyText(order.standingRequest.every)}: approve it in Admin (choose the dispatch day) or decline it` : "";
   const subject = `${kind}${taken ? " (entered by staff)" : ""}: ${business} · ${bags.all} ${bags.all === 1 ? "bag" : "bags"} · ${money(total)}${nextRun && order.dispatchDate ? ` · dispatch ${shortDay(order.dispatchDate)}` : ""}`;
   const lineText = (l: Line) => `${l.quantity} × ${l.title}, ${packName[l.pack] || l.packLabel || l.pack}, ${l.grindLabel || ""}${l.grindHint ? ` (${l.grindHint})` : ""}${l.decaf ? ", decaf" : ""}`;
   const text = [
-    `${kind} ${nextRun ? "for" : "from"} ${business}`, `${order.id} · ${when(order.createdAt)}`, ...(schedule ? [schedule] : []), "",
+    `${kind} ${nextRun ? "for" : "from"} ${business}`, `${order.id} · ${when(order.createdAt)}`, ...(schedule ? [schedule] : []), ...(asks ? [asks] : []), "",
     ...order.lines.map(lineText), "",
     `${bags.quarter} × 250 g · ${bags.kilo} × 1 kg · ${bags.all} bags · ${kg(order.grams)}`,
     `Coffee ${money(order.pence)} · Delivery ${order.deliveryPence ? money(order.deliveryPence) : "free"} · Total ${money(total)}`, "",
@@ -78,7 +81,7 @@ export function buildOrderEmail(order: MailOrder, orderUrl: string) {
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
 <tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">${esc(kind)}</div>
-<h1 style="margin:4px 0 2px;font-size:22px;line-height:1.25;">${esc(business)}</h1><div style="font-size:13px;color:#5d6675;">${esc(order.id)} · ${esc(when(order.createdAt))}</div>${schedule ? `<div style="font-size:14px;font-weight:600;color:#0062cc;margin-top:6px;">${esc(schedule)}</div>` : ""}</td></tr>
+<h1 style="margin:4px 0 2px;font-size:22px;line-height:1.25;">${esc(business)}</h1><div style="font-size:13px;color:#5d6675;">${esc(order.id)} · ${esc(when(order.createdAt))}</div>${schedule ? `<div style="font-size:14px;font-weight:600;color:#0062cc;margin-top:6px;">${esc(schedule)}</div>` : ""}${asks ? `<div style="margin-top:8px;padding:8px 10px;border-radius:8px;background:#fdf1e3;color:#8a4b0b;font-size:14px;font-weight:600;">${esc(asks)}</div>` : ""}</td></tr>
 <tr><td style="padding:14px 24px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
 <tr><th style="${cell}color:#5d6675;font-size:12px;">Bags</th><th style="${cell}color:#5d6675;font-size:12px;">Coffee</th><th style="${cell}color:#5d6675;font-size:12px;">Size</th><th style="${cell}color:#5d6675;font-size:12px;">Grind</th></tr>
 ${order.lines.map((l) => `<tr><td style="${cell}font-weight:700;">${l.quantity}</td><td style="${cell}">${esc(l.title)}${l.decaf ? " <span style=\"font-size:11px;border:1px solid #c9ccd2;border-radius:5px;padding:0 4px;\">Decaf</span>" : ""}</td><td style="${cell}white-space:nowrap;">${esc(packName[l.pack] || l.packLabel || l.pack)}</td><td style="${cell}">${esc(l.grindLabel || "")}${l.grindHint ? `<div style="font-size:12px;color:#5d6675;">${esc(l.grindHint)}</div>` : ""}</td></tr>`).join("")}
@@ -107,8 +110,9 @@ export function buildCustomerConfirmation(order: MailOrder, { showPrices, orders
   const terms = order.paymentTerms?.label ? `${order.paymentTerms.label}${order.paymentTerms.note ? `\n${order.paymentTerms.note}` : ""}` : "";
   const subject = `Order confirmed: ${bags} ${bags === 1 ? "bag" : "bags"} of Strangers Coffee (${order.id.slice(0, 11)})`;
   const lineText = (l: Line) => `${l.quantity} × ${l.title}, ${packName[l.pack] || l.packLabel || l.pack}, ${l.grindLabel || ""}${l.decaf ? ", decaf" : ""}${showPrices && Number.isInteger(l.price) ? ` · ${money(l.price! * l.quantity)}` : ""}`;
+  const asked = order.standingRequest?.status === "requested" ? `You asked for this to be a standing order, ${everyText(order.standingRequest.every)}. We'll email you once we've set it up, with the day it's dispatched.` : "";
   const text = [
-    `${hello ? `Hi ${hello},` : "Hello,"}`, "", `Thanks for your order${order.business ? ` for ${order.business}` : ""}. We've received it and will be in touch if anything changes.`, "",
+    `${hello ? `Hi ${hello},` : "Hello,"}`, "", `Thanks for your order${order.business ? ` for ${order.business}` : ""}. We've received it and will be in touch if anything changes.`, "", ...(asked ? [asked, ""] : []),
     `Order ${order.id} · ${when(order.createdAt)}`, "", ...order.lines.map(lineText), "",
     `${bags} ${bags === 1 ? "bag" : "bags"} · ${kg(order.grams)}`,
     ...(showPrices ? [`Coffee ${money(order.pence)} · ${shipped ? `Delivery ${order.deliveryPence ? money(order.deliveryPence) : "free"}` : "Collection, no charge"} · Total ${money(total)}`] : []), "",
@@ -125,6 +129,7 @@ export function buildCustomerConfirmation(order: MailOrder, { showPrices, orders
 <tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
 <h1 style="margin:4px 0 6px;font-size:22px;line-height:1.25;">Thanks, your order is confirmed</h1>
 <p style="margin:0;font-size:15px;line-height:1.5;">${hello ? `Hi ${esc(hello)}, thanks` : "Thanks"} for your order${order.business ? ` for ${esc(order.business)}` : ""}. We've received it and will be in touch if anything changes.</p>
+${asked ? `<p style="margin:10px 0 0;padding:8px 10px;border-radius:8px;background:#e8f1fd;color:#0b4f9c;font-size:14px;line-height:1.5;">${esc(asked)}</p>` : ""}
 <div style="font-size:13px;color:#5d6675;margin-top:8px;">Order ${esc(order.id)} · ${esc(when(order.createdAt))}</div></td></tr>
 <tr><td style="padding:14px 24px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
 <tr><th style="${cell}color:#5d6675;font-size:12px;">Bags</th><th style="${cell}color:#5d6675;font-size:12px;">Coffee</th><th style="${cell}color:#5d6675;font-size:12px;">Size</th><th style="${cell}color:#5d6675;font-size:12px;">Grind</th>${showPrices ? `<th style="${cell}color:#5d6675;font-size:12px;text-align:right;">Price</th>` : ""}</tr>
@@ -308,6 +313,60 @@ ${lines.map((l) => `<tr><td style="${cell}font-weight:700;width:40px;">${l.quant
 <tr><td style="padding:16px 24px 22px;"><a href="${esc(ordersUrl)}" style="color:#0062cc;font-weight:600;text-decoration:none;">See your orders</a></td></tr>
 </table><div style="font-size:12px;color:#5d6675;padding:12px;">Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.</div></td></tr></table></body></html>`;
   return { subject, html, text };
+}
+
+/** Whether Strangers set up the standing order the customer asked for at checkout (the owner's request, 7 Dec 2026). */
+export function buildStandingRequestEmail(order: MailOrder, decision: "approved" | "declined", ordersUrl: string, nextDispatchDate?: string) {
+  const customer = order.customerSnapshot || {}, place = order.locationSnapshot || {};
+  const hello = (place.contact || customer.contact || "").split(/\s+/)[0];
+  const approved = decision === "approved", ref = order.id.slice(0, 11);
+  const every = everyText((approved ? order.standing?.every : undefined) ?? order.standingRequest?.every);
+  const headline = approved ? "Your standing order is set up" : "We haven't set up a standing order";
+  const subject = approved ? `Standing order set up: Strangers Coffee ${every} (${ref})` : `About your standing order request (${ref})`;
+  const lead = approved
+    ? `Your order will now repeat ${every}, with the same coffee.${nextDispatchDate ? ` Your next delivery is due for dispatch on ${longDay(nextDispatchDate)}.` : ""} You can change the bags or skip a delivery in My orders until it's dispatched.`
+    : `Thanks for asking for this order to repeat ${every}. We haven't set it up as a standing order this time, so it stays a one-off order. Reply to this email if you'd like to talk about a regular order.`;
+  const lineText = (l: Line) => `${l.quantity} × ${l.title}, ${packName[l.pack] || l.packLabel || l.pack}, ${l.grindLabel || ""}${l.decaf ? ", decaf" : ""}`;
+  const lines = approved ? order.lines : [];
+  const text = [
+    hello ? `Hi ${hello},` : "Hello,", "", approved ? "STANDING ORDER SET UP" : "STANDING ORDER REQUEST", lead, "",
+    `Order ${order.id}${order.reference ? ` · your reference ${order.reference}` : ""}`, ...lines.map(lineText), ...(lines.length ? [""] : []),
+    "If this isn't right, just reply to this email.", "", `See your orders: ${ordersUrl}`, "", "Strangers Coffee",
+  ].join("\n");
+  const tone = approved ? { bg: "#e7f6ec", fg: "#146c34", label: `Standing order, ${every}` } : { bg: "#fdf1e3", fg: "#8a4b0b", label: "Standing order request" };
+  const cell = "padding:7px 10px;border-bottom:1px solid #e3e6eb;text-align:left;vertical-align:top;font-size:14px;";
+  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f5f7;padding:20px 0;"><tr><td align="center">
+<table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;">
+<tr><td style="padding:22px 24px 6px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Strangers Coffee · Wholesale</div>
+<div style="display:inline-block;margin:12px 0 4px;padding:6px 12px;border-radius:999px;background:${tone.bg};color:${tone.fg};font-size:13px;font-weight:700;letter-spacing:.02em;">${esc(tone.label)}</div>
+<h1 style="margin:6px 0 6px;font-size:22px;line-height:1.25;">${esc(headline)}</h1>
+<p style="margin:0;font-size:15px;line-height:1.5;">${hello ? `Hi ${esc(hello)}, ` : ""}${esc(lead)}</p></td></tr>
+<tr><td style="padding:16px 24px 0;font-size:13px;color:#5d6675;">Order ${esc(order.id)}${order.reference ? ` · your reference ${esc(order.reference)}` : ""}</td></tr>
+${lines.length ? `<tr><td style="padding:6px 24px 0;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="border-collapse:collapse;">
+${lines.map((l) => `<tr><td style="${cell}font-weight:700;width:40px;">${l.quantity}</td><td style="${cell}">${esc(l.title)}${l.decaf ? " (decaf)" : ""}</td><td style="${cell}white-space:nowrap;">${esc(packName[l.pack] || l.packLabel || l.pack)}</td><td style="${cell}">${esc(l.grindLabel || "")}</td></tr>`).join("")}
+</table></td></tr>` : ""}
+<tr><td style="padding:14px 24px 0;font-size:14px;line-height:1.5;">If this isn't right, just reply to this email.</td></tr>
+<tr><td style="padding:16px 24px 22px;"><a href="${esc(ordersUrl)}" style="color:#0062cc;font-weight:600;text-decoration:none;">See your orders</a></td></tr>
+</table><div style="font-size:12px;color:#5d6675;padding:12px;">Strangers Coffee · 10 Dove Street, Norwich NR2 1DE.</div></td></tr></table></body></html>`;
+  return { subject, html, text };
+}
+
+/** Tells the customer whether their standing order request was set up (background; never throws; same switch as their
+ *  other order emails). */
+export async function standingRequestToCustomer(env: Env, ctx: ExecutionContext | undefined, order: MailOrder, decision: "approved" | "declined", ordersUrl: string, nextDispatchDate?: string) {
+  if (!emailReady(env)) return;
+  const run = (async () => {
+    try {
+      const [settings, email] = await Promise.all([orderEmailSettings(env), orderEmailAddress(env, order.customerId)]);
+      if (!settings.confirmCustomers || !email) return;
+      const mail = buildStandingRequestEmail(order, decision, ordersUrl, nextDispatchDate), name = order.business || "a wholesale customer";
+      await send(env, { to: { id: "customer", name, email, email_prefs: "{}", active: 1 }, kind: "order", mail, about: `standing order request ${decision} ${order.id} to ${name}`, from: FROM(env), replyTo: settings.to[0] || DEFAULT_ORDER_EMAIL });
+    } catch (error) {
+      await audit(env, "wholesale_email_failed", null, `Couldn't email the customer about their standing order request ${order.id}: ${String((error as Error)?.message || error).slice(0, 160)}`).catch(() => {});
+    }
+  })();
+  if (ctx) ctx.waitUntil(run); else await run;
 }
 
 /** Emails the customer that Strangers changed or skipped their standing delivery (background; never throws). Same
