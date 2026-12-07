@@ -194,6 +194,37 @@ test("wholesale staff: signed-out pages require login; staff cannot open the adm
   } finally { await signedOut.close(); await context.close(); }
 });
 
+test("wholesale staff history keeps a preview linked to a real business", async () => {
+  const catalogue = await api("GET", "/api/wholesale/catalogue", undefined, STAFF);
+  const coffee = catalogue.body.products.find(product => product.id === "brazil");
+  const preview = await api("POST", "/api/wholesale/orders", {
+    requestId: crypto.randomUUID(), orderingIdentity: catalogue.body.me.id,
+    lines: [{ productId: coffee.id, pack: "kilo", grind: "beans", quantity: 1, price: coffee.prices.kilo }],
+    delivery: "Roastery collection",
+  }, STAFF);
+  assert.equal(preview.response.status, 201, JSON.stringify(preview.body));
+  const { order } = preview.body;
+  const { body: { customer } } = await api("POST", "/api/admin/wholesale/customers",
+    { business: "Linked Preview Coffee", contact: "Fixture Buyer", email: "linked-preview@example.test", status: "Active" });
+  const context = await contextFor({ width: 393, height: 852 }, "light", STAFF);
+  try {
+    const page = await context.newPage();
+    await page.goto(srv.base + "/wholesale/");
+    await openWholesaleOrders(page);
+    const row = page.locator(`[data-history-order="${order.id}"]`);
+    await row.waitFor();
+    await row.locator("summary").press("Enter");
+    const linked = await api("PATCH", `/api/admin/wholesale/orders/${order.id}`,
+      { ifVersion: order.version, status: "Ready", customerId: customer.id });
+    assert.ok(linked.response.ok, JSON.stringify(linked.body));
+    assert.equal(linked.body.order.customerId, customer.id);
+    assert.equal(linked.body.order.preview, true);
+    await page.locator("#refresh-orders").press("Enter");
+    await row.locator(".order-state").getByText("Ready to collect", { exact: true }).waitFor({ timeout: 5000 });
+    assert.equal(await row.locator("details").getAttribute("open"), "");
+  } finally { await context.close(); }
+});
+
 for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad", { width: 1180, height: 820 }]]) for (const color of ["light", "dark"]) {
   test(`wholesale customer ${device} ${color}: registration, admin approval, delivery, ordering, history and reorder`, async () => {
     const context = await browser.newContext({ viewport, colorScheme: color, hasTouch: true, isMobile: viewport.width < 600 });

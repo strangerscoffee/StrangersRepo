@@ -1466,7 +1466,8 @@ async function loadOrders({ append = false, refresh = false } = {}) {
       visited.add(cursor);
       result = await api("/api/wholesale/orders" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
       if (!current()) return;
-      if (result.orders.some(order => order.customerId !== undefined && order.customerId !== customerId)) {
+      // A staff preview belongs to its creator and may be linked to a business.
+      if (customerId !== null && result.orders.some(order => order.customerId !== undefined && order.customerId !== customerId)) {
         location.reload();
         return;
       }
