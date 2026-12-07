@@ -362,8 +362,10 @@ test('repeat order: current availability and prices, basket merge, cancellation 
     assert.equal(await page.locator('#basket-count').textContent(), '1');
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await page.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/repeat-unavailable-phone-light.png` });
     await page.locator('#reorder-dialog [data-close]').last().click();
+    assert.equal(await page.locator('#orders-dialog').isVisible(), true);
+    await page.waitForFunction(() => document.activeElement?.matches('#order-history [data-reorder]'));
     espresso = (await api('PUT', `/api/admin/wholesale/catalogue/${espresso.id}`, { ifVersion: espresso.version, prices: { ...espresso.prices, kilo: 3300 }, active: true, inStock: true })).body.product;
-    await openWholesaleOrders(page); await page.locator('[data-reorder]').click(); await page.locator('#reorder-dialog').waitFor();
+    await page.locator('[data-reorder]').click(); await page.locator('#reorder-dialog').waitFor();
     assert.match(await page.locator('#reorder-summary').textContent(), /3 bags available to add · £76.00/);
     espresso = (await api('PUT', `/api/admin/wholesale/catalogue/${espresso.id}`, { ifVersion: espresso.version, prices: { ...espresso.prices, kilo: 3400 }, active: true, inStock: true })).body.product;
     await page.locator('#confirm-reorder').click(); await page.locator('#reorder-error', { hasText: 'changed' }).waitFor();

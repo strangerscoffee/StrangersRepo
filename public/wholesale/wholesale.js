@@ -1277,6 +1277,7 @@ $("#account-password-form").addEventListener("submit", async (event) => {
 
 const bagCount = (value) => `${value} ${value === 1 ? "bag" : "bags"}`;
 let reorderPlan = null;
+let reorderHistoryOrderId = null;
 let reordering = false;
 // Set by Strangers in Admin: the day the order is due to go out, its standing order schedule, and whether its bags were
 // changed after it was placed (the lines shown are the current ones).
@@ -1584,7 +1585,7 @@ async function reviewReorder(order, button) {
     }
     applyCatalogue(fresh, false);
     renderReorderPlan(buildReorderPlan(original));
-    if ($("#orders-dialog").open) $("#orders-dialog").close();
+    reorderHistoryOrderId = historyView === null ? null : original.id;
     $("#reorder-dialog").showModal();
   } catch (error) {
     if (!stillReviewing()) return;
@@ -1836,6 +1837,16 @@ async function loadRepeatOrder() {
   } catch { /* A shortcut failure never blocks the catalogue or checkout. */ }
 }
 $('#repeat-last-order').addEventListener('click', event => reviewReorder(repeatOrder, event.currentTarget));
+$("#reorder-dialog").addEventListener("close", () => {
+  if ($("#reorder-dialog").open) return;
+  const orderId = reorderHistoryOrderId;
+  reorderHistoryOrderId = null;
+  reorderPlan = null;
+  if (!orderId || !ready || !$("#orders-dialog").open || $("#orders-panel").hidden ||
+    document.querySelector("dialog[open]:not(#orders-dialog)")) return;
+  const card = $("#order-history").querySelector(`[data-history-order="${CSS.escape(orderId)}"]`);
+  (card?.querySelector("[data-reorder]:enabled") || card?.querySelector("summary") || $("#orders-body")).focus();
+});
 $("#confirm-reorder").addEventListener("click", async () => {
   if (reordering || !reorderPlan?.added.packs || !ready) return;
   if (pendingAttempt) { $("#reorder-error").textContent = "Check your submitted order before building another basket."; $("#reorder-error").hidden = false; return; }
@@ -1850,7 +1861,10 @@ $("#confirm-reorder").addEventListener("click", async () => {
     if (current.signature !== reviewed.signature) { renderReorderPlan(current); $("#reorder-error").textContent = "Prices, availability or your basket changed. Review these updated items before adding."; $("#reorder-error").hidden = false; return; }
     basket = current.next; changedBasket();
     reorderSite = typeof reviewed.order.locationId === "string" ? reviewed.order.locationId : null;
-    $("#reorder-dialog").close(); reorderPlan = null;
+    if (reorderHistoryOrderId && $("#orders-dialog").open) $("#orders-dialog").close();
+    reorderHistoryOrderId = null;
+    reorderPlan = null;
+    $("#reorder-dialog").close();
     toast(`${bagCount(current.added.packs)} added at current prices. Review your basket before placing the order.`);
     openBasket();
     $("#your-order").focus({ preventScroll: true });
