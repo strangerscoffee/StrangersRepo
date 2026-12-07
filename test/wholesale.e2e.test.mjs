@@ -326,6 +326,7 @@ test('repeat order: current availability and prices, basket merge, cancellation 
   let order = (await api('POST', '/api/wholesale/orders', { requestId: crypto.randomUUID(), orderingIdentity: identity.me.id, customerVersion: identity.customer.version, lines: [{ productId: espresso.id, pack: 'kilo', grind: 'beans', quantity: 2, price: 3000 }, { productId: filter.id, pack: 'quarter', grind: 'filter', quantity: 1, price: 1000 }], delivery: 'Roastery collection' }, buyerCookie)).body.order;
   order = (await api('PATCH', `/api/admin/wholesale/orders/${order.id}`, { ifVersion: order.version, status: 'Cancelled', customerId: customer.id, note: 'Internal only' })).body.order;
   const context = await contextFor({ width: 393, height: 852 }, 'light', buyerCookie);
+  const refreshPage = Promise.withResolvers(), releasePage = Promise.withResolvers();
   try {
     const page = await context.newPage(); await page.goto(srv.base + '/wholesale/');
     const card = page.locator(`article[data-product="${filter.id}"]`); await card.waitFor();
@@ -338,12 +339,24 @@ test('repeat order: current availability and prices, basket merge, cancellation 
     if (process.env.WHOLESALE_SCREENSHOT_DIR) { await mkdir(process.env.WHOLESALE_SCREENSHOT_DIR, { recursive: true }); await page.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/history-cancelled-phone-light.png` }); }
     // Page-shaped UI fixtures exercise count, append deduplication and refresh independently of the API's paging tests.
     const earlier = { ...order, id: 'WS-' + crypto.randomUUID().replaceAll('-', '').toUpperCase(), createdAt: order.createdAt - 86400000 };
-    let earlierReads = 0;
+    let earlierReads = 0, refreshPhase = 'initial';
     await page.route('**/api/wholesale/orders*', async route => {
       if (route.request().method() !== 'GET') return route.continue();
-      const more = new URL(route.request().url()).searchParams.has('cursor');
-      if (more) { earlierReads++; await new Promise(resolve => setTimeout(resolve, 250)); }
-      await route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ orders: more ? [order, earlier] : [order], count: 2, nextCursor: more ? null : 'earlier-page' }) });
+      const cursor = new URL(route.request().url()).searchParams.get('cursor');
+      if (!cursor) {
+        const freshOrder = refreshPhase === 'initial' ? order : { ...order, reference: 'Refreshed order' };
+        return route.fulfill({ json: { orders: [freshOrder], count: 2, nextCursor: refreshPhase } });
+      }
+      assert.equal(cursor, refreshPhase, 'refresh follows the cursor from the latest first page');
+      earlierReads++;
+      if (refreshPhase === 'failure') {
+        refreshPage.resolve();
+        await releasePage.promise;
+        return route.fulfill({ status: 503, json: { error: 'Orders unavailable' } });
+      }
+      if (refreshPhase === 'initial') await new Promise(resolve => setTimeout(resolve, 250));
+      const revisedEarlier = refreshPhase === 'initial' ? earlier : { ...earlier, reference: 'Refreshed earlier order' };
+      return route.fulfill({ json: { orders: refreshPhase === 'initial' ? [order, earlier] : [revisedEarlier], count: 2, nextCursor: null } });
     });
     await page.locator('#refresh-orders').click(); await page.locator('#history-count', { hasText: 'Showing 1 of 2 orders' }).waitFor();
     await page.locator('.history-details summary').click();
@@ -352,7 +365,24 @@ test('repeat order: current availability and prices, basket merge, cancellation 
     assert.equal(await page.locator('[data-history-order]').count(), 2, 'appended pages merge duplicate IDs');
     assert.equal(await page.locator('.history-details').first().getAttribute('open'), '', 'loading earlier orders preserves expanded details');
     assert.equal(earlierReads, 1); assert.equal(await page.locator('#history-more').isHidden(), true);
-    await page.locator('#refresh-orders').click(); await page.locator('#history-count', { hasText: 'Showing 1 of 2 orders' }).waitFor();
+    const refresh = page.locator('#refresh-orders');
+    const earlierCard = page.locator(`[data-history-order="${earlier.id}"]`);
+    const earlierSummary = earlierCard.locator('summary');
+    refreshPhase = 'failure';
+    await refresh.press('Enter');
+    await refreshPage.promise;
+    await earlierSummary.press('Enter');
+    releasePage.resolve();
+    await page.getByText('Refresh unavailable. Showing the last loaded orders.').waitFor();
+    assert.equal(await page.locator('[data-history-order]').count(), 2);
+    assert.equal(await page.getByText('Reference: Refreshed order', { exact:true }).count(), 0);
+    assert.equal(await earlierSummary.evaluate(node => node === document.activeElement && node.parentElement.open), true);
+    refreshPhase = 'retry';
+    await refresh.press('Enter');
+    await page.locator('#history-count', { hasText: 'Showing 2 of 2 orders' }).waitFor();
+    await earlierCard.getByText('Reference: Refreshed earlier order', { exact:true }).waitFor();
+    assert.equal(await earlierCard.locator('details').getAttribute('open'), '');
+    assert.equal(earlierReads, 3);
     await page.unroute('**/api/wholesale/orders*');
     await page.locator('#refresh-orders').click(); await page.locator('#history-count', { hasText: 'Showing 1 of 1 order' }).waitFor();
     await page.locator('[data-reorder]').click(); await page.locator('#reorder-dialog[open]').waitFor();
@@ -383,5 +413,5 @@ test('repeat order: current availability and prices, basket merge, cancellation 
     await openWholesaleOrders(page); await page.locator('[data-reorder]').waitFor();
     assert.equal(await page.locator('[data-reorder]').isDisabled(), true, 'an unresolved submission blocks repeat baskets');
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
-  } finally { await context.close(); }
+  } finally { releasePage.resolve(); await context.close(); }
 });

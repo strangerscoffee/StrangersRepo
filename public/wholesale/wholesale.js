@@ -1420,7 +1420,7 @@ function finishHistoryPage(more, cursor, list, previousCount) {
 let historyCursor = null;
 let historyTotal = 0;
 let historyLoading = false;
-let historyHasEarlier = false;
+let historyPages = 0;
 let historyViewRevision = 0;
 let standingWriteRevision = 0;
 function showHistoryCount() {
@@ -1430,10 +1430,24 @@ async function loadOrders({ append = false, refresh = false } = {}) {
   if (historyLoading || !ready) return;
   historyViewRevision++;
   historyLoading = true;
-  const identity = session.me.id;
+  const identity = session.me.id, customerId = session.customer?.id ?? null;
   const writeRevision = standingWriteRevision;
+  const current = () => {
+    if (session?.me.id !== identity || (session.customer?.id ?? null) !== customerId) return false;
+    // Acknowledged standing changes supersede pending reads.
+    if (writeRevision === standingWriteRevision) return true;
+    showHistoryCount();
+    return false;
+  };
+  const confirmOwner = async () => {
+    const account = await api("/api/wholesale/session");
+    if (!current()) return false;
+    if (account.me.id === identity && (account.customer?.id ?? null) === customerId) return true;
+    location.reload();
+    return false;
+  };
   const keepLoaded = refresh && history.length > 0;
-  if (!append && !keepLoaded) { history = []; historyCursor = null; historyTotal = 0; historyHasEarlier = false; $("#order-history").replaceChildren(SC.skeleton({ label: "Loading your orders…" })); $("#history-more").hidden = true; }
+  if (!append && !keepLoaded) { history = []; historyCursor = null; historyTotal = 0; historyPages = 0; $("#order-history").replaceChildren(SC.skeleton({ label: "Loading your orders…" })); $("#history-more").hidden = true; }
   $("#history-count").textContent = append ? "Loading earlier orders…" : keepLoaded ? "Refreshing orders…" : "Loading orders…";
   $("#order-history").setAttribute("aria-busy", "true");
   const more = $("#history-more");
@@ -1441,22 +1455,37 @@ async function loadOrders({ append = false, refresh = false } = {}) {
   // Keep the keyboard anchor while loading: historyLoading blocks further requests.
   more.setAttribute("aria-disabled", "true");
   try {
-    if (!await confirmIdentity()) return;
-    const result = await api("/api/wholesale/orders" + (append && historyCursor ? "?cursor=" + encodeURIComponent(historyCursor) : ""));
-    if (session?.me.id !== identity) return;
-    // This snapshot started before an acknowledged standing write. Keep the confirmed row and loaded page.
-    if (writeRevision !== standingWriteRevision) { showHistoryCount(); return; }
+    if (!await confirmOwner()) return;
+    const pageLimit = refresh ? Math.max(historyPages, 1) : 1;
+    const updated = new Map((append ? history : []).map(order => [order.id, order]));
+    const visited = new Set();
+    let cursor = append ? historyCursor : null;
+    let pages = 0, result;
+    // Follow the refreshed cursors back to the loaded depth before replacing visible orders.
+    do {
+      visited.add(cursor);
+      result = await api("/api/wholesale/orders" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
+      if (!current()) return;
+      if (result.orders.some(order => order.customerId !== undefined && order.customerId !== customerId)) {
+        location.reload();
+        return;
+      }
+      for (const order of result.orders) updated.set(order.id, order);
+      cursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : null;
+      if (visited.has(cursor)) cursor = null;
+      pages++;
+    } while (cursor && pages < pageLimit);
+    if (pages > 1 && !await confirmOwner()) return;
     const loadedCount = history.length;
-    history = append ? [...new Map([...history, ...result.orders].map(order => [order.id, order])).values()] : result.orders;
-    historyCursor = typeof result.nextCursor === "string" && result.nextCursor ? result.nextCursor : null;
-    historyHasEarlier = append;
+    history = [...updated.values()];
+    historyCursor = cursor;
+    historyPages = append ? historyPages + pages : pages;
     historyTotal = Number.isSafeInteger(result.count) ? result.count : history.length;
     renderOrderHistory();
     showHistoryCount();
     finishHistoryPage(more, historyCursor, $("#order-history"), append ? loadedCount : null);
   } catch (error) {
-    if (session?.me.id !== identity) return;
-    if (writeRevision !== standingWriteRevision) { showHistoryCount(); return; }
+    if (!current()) return;
     if (!append && !keepLoaded) $("#order-history").textContent = error.message;
     $("#history-count").textContent = append ? "Couldn’t load earlier orders. Try again." : keepLoaded ? "Refresh unavailable. Showing the last loaded orders." : "";
   }
@@ -1473,7 +1502,7 @@ function applyInvoiceSwitch() {
   document.querySelector(".history-sections").hidden = !shown;
   if (!shown) {
     invoiceAccessRevision++;
-    customerInvoices = []; invoiceCursor = null; invoiceTotal = 0;
+    customerInvoices = []; invoiceCursor = null; invoiceTotal = 0; invoicePages = 0;
     for (const id of ["#customer-invoices-list", "#customer-invoice-summary", "#invoice-count", "#history-invoice-note"]) $(id).replaceChildren();
     $("#history-invoice-note").hidden = true;
     $("#invoice-more").hidden = true;
@@ -1797,7 +1826,7 @@ async function showStandingResult(draft, saved, message) {
   history = history.map(order => order.id === saved.id && order.version <= saved.version ? saved : order);
   renderOrderHistory();
   const previousFocus = document.activeElement;
-  if (historyHasEarlier || historyLoading) {
+  if (historyPages > 1 || historyLoading) {
     if (draft.mode === "skip" && hasStandingFollowUp(saved)) void loadStandingFollowUp(saved.nextRunId);
   } else {
     await loadOrders({ refresh: true });
@@ -1976,7 +2005,7 @@ start();
 
 
 // Issued invoices remain available in My orders even after their source order is removed.
-let customerInvoices = [], invoiceCursor = null, invoiceTotal = 0, invoiceLoading = false;
+let customerInvoices = [], invoiceCursor = null, invoiceTotal = 0, invoicePages = 0, invoiceLoading = false;
 function customerInvoiceCard(invoice, expanded) {
   const review = invoice.accounting?.status === "review", paid = !!invoice.payment?.paid, overdue = !paid && (invoice.payment?.status === "overdue" || !!invoice.payment?.overdue), partial = invoice.payment?.status === "part-paid";
   const voided = invoice.payment?.status === "voided", settled = invoice.payment?.status === "settled";
@@ -2039,23 +2068,56 @@ function setInvoiceLoading(busy) {
 }
 async function loadInvoices(append = false) {
   if (invoiceLoading || !invoicesShown()) return;
-  const identity = session.me.id, revision = invoiceAccessRevision;
-  const current = () => session?.me.id === identity && revision === invoiceAccessRevision && invoicesShown();
+  const identity = session.me.id, customerId = session.customer.id, revision = invoiceAccessRevision;
+  const current = () => session?.me.id === identity && session.customer?.id === customerId &&
+    revision === invoiceAccessRevision && invoicesShown();
+  const clearInvoices = () => { session.invoices = false; applyInvoiceSwitch(); };
   setInvoiceLoading(true);
   const hasInvoices = customerInvoices.length > 0;
   if (!append && !hasInvoices) $("#customer-invoices-list").replaceChildren(SC.skeleton({ label: "Loading your invoices…" }));
   $("#invoice-count").textContent = append ? "Loading earlier invoices…" : hasInvoices ? "Refreshing invoices…" : "Loading invoices…";
   try {
-    if (!await confirmIdentity() || !current()) return;
-    const result = await api("/api/wholesale/invoices" + (append && invoiceCursor ? "?cursor=" + encodeURIComponent(invoiceCursor) : ""));
+    const sameAccount = await confirmIdentity();
     if (!current()) return;
+    if (!sameAccount) { clearInvoices(); return; }
+    const pageLimit = append ? 1 : Math.max(invoicePages, 1);
+    const refreshed = new Map((append ? customerInvoices : []).map(invoice => [invoice.id, invoice]));
+    const visited = new Set();
+    let cursor = append ? invoiceCursor : null;
+    let pages = 0, result;
+    // Follow the fresh cursors to the previously loaded depth before replacing visible data.
+    do {
+      visited.add(cursor);
+      result = await api("/api/wholesale/invoices" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
+      if (!current()) return;
+      if (result.invoices.some(invoice => invoice.customerId && invoice.customerId !== customerId)) {
+        clearInvoices();
+        location.reload();
+        return;
+      }
+      for (const invoice of result.invoices) refreshed.set(invoice.id, invoice);
+      cursor = result.nextCursor || null;
+      if (visited.has(cursor)) cursor = null;
+      pages++;
+    } while (cursor && pages < pageLimit);
+    if (pages > 1) {
+      const verified = await api("/api/wholesale/session");
+      if (!current()) return;
+      if (verified.me.id !== identity || verified.customer?.id !== customerId) {
+        clearInvoices();
+        location.reload();
+        return;
+      }
+      if (verified.invoices !== true) { clearInvoices(); return; }
+    }
     const loadedCount = customerInvoices.length;
-    customerInvoices = append ? [...new Map([...customerInvoices, ...result.invoices].map(invoice => [invoice.id, invoice])).values()] : result.invoices;
-    invoiceCursor = result.nextCursor || null; invoiceTotal = result.count;
+    customerInvoices = [...refreshed.values()];
+    invoiceCursor = cursor; invoiceTotal = result.count;
+    invoicePages = append ? invoicePages + pages : pages;
     renderCustomerInvoices(result.summary, append ? loadedCount : null);
   } catch (error) {
     if (!current()) return;
-    if (error.code === "invoices_unavailable") { session.invoices = false; applyInvoiceSwitch(); return; }
+    if (error.code === "invoices_unavailable" || error.status === 401 || error.status === 403) { clearInvoices(); return; }
     if (!append && !hasInvoices) $("#customer-invoices-list").innerHTML = '<div class="history-empty"><h3>Couldn’t load invoices</h3><p>Use Refresh invoices to try again.</p></div>';
     $("#invoice-count").textContent = append ? "Couldn’t load earlier invoices. Try again." : hasInvoices ? "Refresh unavailable. Showing the last loaded invoices." : error.message;
   } finally {

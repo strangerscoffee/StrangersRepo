@@ -276,3 +276,139 @@ for (const [device, viewport] of [
     }
   });
 }
+
+for (const [device, width] of [['phone', 320], ['desktop', 1440]]) {
+  test(`Refreshing preserves loaded invoice pages and the earlier reading position on ${device}`, { timeout: 30000 }, async () => {
+    const ctx = await browser.newContext({ viewport: { width, height: 852 }, reducedMotion: 'reduce' });
+    const [name, value] = buyer.split('=');
+    await ctx.addCookies([{ name, value, url: srv.base }]);
+    const failedPage = Promise.withResolvers(), failedGate = Promise.withResolvers();
+    const refreshedPage = Promise.withResolvers(), refreshGate = Promise.withResolvers();
+    const newer = invoice('1003', '2026-11-12');
+    const newest = invoice('1006', '2026-11-13');
+    const earlier = invoice('1002', '2026-11-10');
+    const older = invoice('1001', '2026-10-12');
+    const oldest = invoice('1000', '2026-09-12');
+    const refreshedEarlier = {
+      ...earlier,
+      paymentTerms: { label: '14 days from invoice' },
+      payment: { ...earlier.payment, paid: false, status: 'overdue', outstandingPence: 123456789 }
+    };
+    const requests = [];
+    let phase = 'initial';
+    try {
+      const page = await ctx.newPage();
+      await page.route('**/api/wholesale/invoices*', async route => {
+        const cursor = new URL(route.request().url()).searchParams.get('cursor');
+        requests.push(cursor);
+        if (phase === 'initial') {
+          return route.fulfill({ json: cursor
+            ? response([earlier, older], '1001', 5)
+            : response([newer, invoice('1005', '2026-11-13')], '1003', 5) });
+        }
+        if (!cursor) return route.fulfill({ json: response([newest, invoice('1004', '2026-11-13')], '1004', 6) });
+        if (cursor === '1002') return route.fulfill({ json: response([older, oldest], null, 6) });
+        if (phase === 'failure') {
+          failedPage.resolve();
+          await failedGate.promise;
+          return route.fulfill({ status: 503, json: { error: 'Invoices temporarily unavailable' } });
+        }
+        refreshedPage.resolve();
+        await refreshGate.promise;
+        return route.fulfill({ json: response([newer, refreshedEarlier], '1002', 6) });
+      });
+      await page.goto(srv.base + '/wholesale/');
+      await openWholesaleOrders(page);
+      await page.locator('#history-invoices').click();
+      await page.locator('#invoice-more').click();
+      const summary = page.locator('[data-customer-invoice="1002"] summary');
+      await summary.press('Enter');
+      const list = page.locator('#customer-invoices-list');
+      const refresh = page.locator('#refresh-invoices');
+      const idle = () => page.locator('#customer-invoices-list[aria-busy="false"]').waitFor();
+
+      phase = 'failure';
+      await refresh.press('Enter');
+      await Promise.race([failedPage.promise, idle()]);
+      assert.deepEqual(requests, [null, '1003', null, '1004']);
+      assert.equal(await list.locator('[data-customer-invoice="1004"]').count(), 0, 'the fresh first page waits for the earlier page');
+      failedGate.resolve();
+      await page.getByText('Refresh unavailable. Showing the last loaded invoices.').waitFor();
+      assert.ok(await summary.evaluate(el => el.parentElement.open));
+      assert.equal(await list.locator('[data-customer-invoice="1005"]').count(), 1);
+
+      phase = 'success';
+      await refresh.press('Enter');
+      await refreshedPage.promise;
+      await summary.focus();
+      const top = (await summary.boundingBox()).y;
+      refreshGate.resolve();
+      await idle();
+      assert.equal(await list.locator('[data-customer-invoice="1005"]').count(), 0, 'an invoice absent from the refreshed pages is removed');
+      assert.equal(await list.locator('[data-customer-invoice="1002"] .invoice-state').textContent(), 'Overdue');
+      assert.ok(await summary.evaluate(el => el === document.activeElement && el.parentElement.open));
+      assert.ok(Math.abs((await summary.boundingBox()).y - top) <= 1);
+      assert.equal(await page.locator('#invoice-count').textContent(), 'Showing 4 of 6 invoices');
+      await page.locator('#invoice-more').press('Enter');
+      await list.locator('[data-customer-invoice="1000"]').waitFor();
+      assert.deepEqual(requests, [null, '1003', null, '1004', null, '1004', '1002']);
+    } finally {
+      failedGate.resolve();
+      refreshGate.resolve();
+      await ctx.close();
+    }
+  });
+}
+
+for (const scenario of ['different account', 'empty page after account change', 'permission withdrawn']) {
+  test(`A multi-page refresh clears invoices for ${scenario}`, { timeout: 30000 }, async () => {
+    const ctx = await browser.newContext();
+    const [name, value] = buyer.split('=');
+    await ctx.addCookies([{ name, value, url: srv.base }]);
+    const reload = Promise.withResolvers();
+    const earlier = invoice('1001', '2026-10-12');
+    let refreshing = false, switched = false;
+    try {
+      const page = await ctx.newPage();
+      await page.route('**/api/wholesale/invoices*', route => {
+        const cursor = new URL(route.request().url()).searchParams.get('cursor');
+        if (!cursor) return route.fulfill({ json: response([invoice('1002', '2026-11-10')], '1002', 2) });
+        if (!refreshing) return route.fulfill({ json: response([earlier], null, 2) });
+        switched = true;
+        const rows = scenario === 'different account'
+          ? [{ ...earlier, customerId: 'different-business' }]
+          : scenario === 'permission withdrawn' ? [earlier] : [];
+        return route.fulfill({ json: response(rows, null, rows.length) });
+      });
+      await page.route('**/api/wholesale/session', async route => {
+        const result = await route.fetch();
+        if (!switched) return route.fulfill({ response: result });
+        const current = await result.json();
+        return route.fulfill({ json: scenario === 'permission withdrawn'
+          ? { ...current, invoices: false }
+          : { ...current, me: { ...current.me, id: 'different-account' } } });
+      });
+      await page.route('**/wholesale/', async route => {
+        if (!switched) return route.continue();
+        // A 204 lets the test inspect the cleared page after the reload was requested.
+        await route.fulfill({ status: 204 });
+        reload.resolve();
+      });
+      await page.goto(srv.base + '/wholesale/');
+      await openWholesaleOrders(page);
+      const tab = page.locator('#history-invoices');
+      await tab.click();
+      await page.locator('#invoice-more').click();
+      await page.locator('[data-customer-invoice="1001"]').waitFor();
+
+      refreshing = true;
+      await page.locator('#refresh-invoices').click();
+      if (scenario !== 'permission withdrawn') await reload.promise;
+      await tab.waitFor({ state: 'hidden' });
+      assert.equal(await page.locator('[data-customer-invoice]').count(), 0);
+      assert.equal(await page.locator('#customer-invoice-summary').textContent(), '');
+    } finally {
+      await ctx.close();
+    }
+  });
+}
