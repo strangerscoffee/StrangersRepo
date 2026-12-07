@@ -1,4 +1,4 @@
-import { openWholesaleBasket, openWholesaleOrders } from './wholesale-ui-helpers.mjs';
+import { openWholesaleAccount, openWholesaleBasket, openWholesaleOrders } from './wholesale-ui-helpers.mjs';
 // Order again starts on the site the original order went to, and "Send to more sites" places the same bags as one
 // order per ticked location. Phone and iPad, light and dark. Needs Playwright with Chromium.
 import { test, before, after } from "node:test";
@@ -322,5 +322,108 @@ for (const width of [393, 1440]) {
       const orders = (await call('GET', '/api/wholesale/orders', undefined, cookie)).body.orders;
       assert.deepEqual(orders.map(order => order.locationId).sort(), customer.locations.filter(site => site.name !== 'Market').map(site => site.id).sort());
     } finally { catalogueRelease.resolve(); await context.close(); }
+  });
+}
+
+for (const [device, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1440, height: 980 }]]) {
+  test(`repeat cancellation keeps the original order and checkout uses the current saved default (${device})`, { timeout: 60000 }, async () => {
+    const { cookie, customer } = await buyer();
+    const riverside = customer.locations.find(location => location.name === "Riverside");
+    const market = customer.locations.find(location => location.name === "Market");
+    const { products } = (await call("GET", "/api/wholesale/catalogue", undefined, cookie)).body;
+    const product = products.find(entry => entry.prices?.kilo);
+    const original = (await call("POST", "/api/wholesale/orders", {
+      requestId: crypto.randomUUID(), lines: [{ productId: product.id, pack: "kilo", grind: "beans", quantity: 3, price: product.prices.kilo }],
+      delivery: "Delivery", customerVersion: customer.version, locationId: riverside.id,
+    }, cookie)).body.order;
+    assert.equal(original.locationSnapshot.address, "2 River Street");
+    const mobile = device === "phone";
+    const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, reducedMotion: "reduce" });
+    try {
+      const [name, value] = cookie.split("=");
+      await context.addCookies([{ name, value, url: srv.base }]);
+      const page = await context.newPage();
+      const act = locator => mobile ? locator.tap() : locator.click();
+      const orders = async () => (await call("GET", "/api/wholesale/orders", undefined, cookie)).body.orders;
+      const errors = [];
+      const submissions = [];
+      page.on("pageerror", error => errors.push(error.message));
+      page.on("request", request => {
+        if (request.method() === "POST" && new URL(request.url()).pathname === "/api/wholesale/orders") submissions.push(request.postDataJSON());
+      });
+      await page.goto(srv.base + "/wholesale/");
+      await openWholesaleAccount(page);
+      await act(page.locator(`[data-location-default="${market.id}"]`));
+      await act(page.locator(`[data-location-remove="${riverside.id}"]`));
+      await act(page.getByRole("button", { name: "Remove location", exact: true }));
+      await act(page.getByRole("button", { name: "Save details", exact: true }));
+      await page.locator("#account-dialog").waitFor({ state: "hidden" });
+      const latest = (await call("GET", "/api/wholesale/session", undefined, cookie)).body.customer;
+      assert.equal(latest.defaultLocationId, market.id);
+      assert.ok(!latest.locations.some(location => location.id === riverside.id));
+
+      await openWholesaleOrders(page);
+      const history = page.locator(`[data-history-order="${original.id}"]`);
+      await act(history.locator("summary"));
+      const details = await history.locator("details").innerText();
+      assert.match(details, /Riverside/);
+      assert.match(details, /2 River Street/);
+      const repeatAction = history.getByRole("button", { name: "Order again" });
+      const repeat = page.getByRole("dialog", { name: "Build a repeat basket" });
+      for (const dismiss of [
+        () => act(repeat.getByRole("button", { name: "Keep current basket" })),
+        () => act(repeat.getByRole("button", { name: "Close repeat order" })),
+        () => page.keyboard.press("Escape"),
+      ]) {
+        await act(repeatAction);
+        await repeat.waitFor();
+        await dismiss();
+        await repeat.waitFor({ state: "hidden" });
+        assert.equal(await page.locator("#orders-dialog").isVisible(), true);
+        assert.equal(await history.locator("details").getAttribute("open"), "");
+        await page.waitForFunction(() => document.activeElement?.matches("#orders-dialog [data-reorder]"));
+        assert.equal(await repeatAction.evaluate(node => node === document.activeElement), true);
+        assert.equal(await page.locator("#basket-count").textContent(), "0");
+        assert.equal(submissions.length, 0);
+      }
+      await act(repeatAction);
+      await repeat.getByText(/3 bags available to add/).waitFor();
+      await act(repeat.getByRole("button", { name: "Add 3 bags to basket" }));
+      await page.locator("#basket-dialog[open]").waitFor();
+      assert.equal(await page.locator("#orders-dialog").isVisible(), false);
+      assert.equal(await page.locator("#order-items input[type=number]").first().inputValue(), "3");
+      await act(page.getByRole("button", { name: "Review order", exact: true }));
+      const review = page.getByRole("dialog", { name: "Review your order" });
+      await review.waitFor();
+      const reviewAddress = await review.locator("#delivery-summary").innerText();
+      assert.equal(await review.locator("#review-location-name").innerText(), "Market");
+      assert.match(reviewAddress, /3 Market Place.*NR3 3AA/);
+      assert.doesNotMatch(reviewAddress, /2 River Street/);
+      const choose = review.getByRole("button", { name: "Market" });
+      await act(choose);
+      const picker = page.locator("#location-choice-dialog[open]");
+      assert.equal(await picker.getByRole("radio", { name: /Riverside/ }).count(), 0);
+      assert.equal(await picker.getByRole("radio", { name: /Market/ }).isChecked(), true);
+      await act(picker.getByRole("button", { name: "Use this location" }));
+      const place = review.getByRole("button", { name: "Place order", exact: true });
+      assert.equal((await orders()).length, 1);
+      assert.equal(submissions.length, 0);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true);
+      if (process.env.SHOT_DIR) {
+        await choose.scrollIntoViewIfNeeded();
+        await page.screenshot({ path: `${process.env.SHOT_DIR}/review-${device}.png` });
+      }
+      await act(place);
+      await page.locator("#complete-location", { hasText: /Market/ }).waitFor();
+      const saved = await orders();
+      assert.equal(saved.length, 2);
+      assert.equal(submissions.length, 1);
+      assert.equal(submissions[0].locationId, market.id);
+      const repeated = saved.find(order => order.id !== original.id);
+      assert.equal(repeated.locationSnapshot.address, "3 Market Place");
+      assert.equal(repeated.lines[0].quantity, 3);
+      assert.equal(saved.find(order => order.id === original.id).locationSnapshot.address, "2 River Street");
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
   });
 }

@@ -64,6 +64,7 @@ for (const width of [320, 820, 1920]) for (const colorScheme of ['light', 'dark'
       assert.match(await page.locator('#reorder-existing').textContent(), /does not place an order/);
       assert.equal(await page.locator('#basket-count').textContent(), '0');
       await page.locator('#reorder-dialog [data-close]').first().click();
+      assert.equal(await page.locator('#orders-dialog').isVisible(), false, 'closing a catalogue repeat leaves the buyer in the catalogue');
       await card.locator('[data-pack-open]').click(); await page.locator('#coffee-choice-menu:popover-open').waitFor();
       await card.locator('[data-pack-open]').click();
       assert.equal(await page.locator('#coffee-choice-menu').evaluate(node => node.matches(':popover-open')), false, 'pressing the same trigger dismisses its menu');
