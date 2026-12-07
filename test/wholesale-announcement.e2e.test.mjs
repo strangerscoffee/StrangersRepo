@@ -77,3 +77,158 @@ for (const [name, viewport, isMobile] of [["phone", { width: 390, height: 844 },
     await c.ctx.close();
   });
 }
+
+for (const [name, viewport, isMobile] of [["phone", { width: 390, height: 844 }, true], ["desktop", { width: 1440, height: 900 }, false]]) {
+  test(`announcement: a pending save leaves a reopened editor alone on ${name}`, async () => {
+    const { ctx, p, errors } = await page(ADMIN, viewport, isMobile, "light");
+    const endpoint = "/api/admin/wholesale/announcement";
+    const pending = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    try {
+      await p.goto(srv.base + "/admin#wholesale");
+      await openWholesaleSetting(p, "announcement", "wh-announcement");
+      await p.locator("#wAnnMessage").fill("The first edit was submitted.");
+      await p.route("**" + endpoint, async route => {
+        if (route.request().method() !== "PUT") return route.continue();
+        const response = await route.fetch();
+        pending.resolve();
+        await release.promise;
+        await route.fulfill({ response });
+      });
+      await p.locator('#sheet [data-sheet="save"]').click();
+      await pending.promise;
+      await p.getByRole("button", { name: "Close", exact: true }).click();
+      await p.getByRole("button", { name: "Edit announcement", exact: true }).click();
+      const message = p.locator("#wAnnMessage");
+      await message.fill("The reopened editor has a new draft.");
+      const reply = p.waitForResponse(response => response.url().endsWith(endpoint) && response.request().method() === "PUT");
+      release.resolve();
+      const response = await reply;
+      assert.equal(response.status(), 200);
+      await response.finished();
+      await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      assert.equal(await message.isVisible(), true, "the old save cannot close the reopened editor");
+      assert.equal(await message.inputValue(), "The reopened editor has a new draft.");
+      assert.equal(await message.evaluate(node => document.activeElement === node), true);
+      assert.deepEqual(errors, []);
+    } finally {
+      release.resolve();
+      await ctx.close();
+    }
+  });
+}
+
+test("announcement: edits made during a save remain in the current draft", async () => {
+  const { ctx, p, errors } = await page(ADMIN, { width: 390, height: 844 }, true, "light");
+  const endpoint = "/api/admin/wholesale/announcement";
+  const pending = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await p.goto(srv.base + "/admin#wholesale");
+    await openWholesaleSetting(p, "announcement", "wh-announcement");
+    const message = p.locator("#wAnnMessage");
+    const save = p.locator('#sheet [data-sheet="save"]');
+    await message.fill("Submitted draft.");
+    await p.route("**" + endpoint, async route => {
+      if (route.request().method() !== "PUT") return route.continue();
+      const response = await route.fetch();
+      pending.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await save.click();
+    await pending.promise;
+    await message.fill("More edits while saving.");
+    await message.evaluate(node => node.setSelectionRange(5, 10));
+    release.resolve();
+    await p.getByText("Submitted announcement saved. Your newer edits are still open.").waitFor();
+    assert.equal(await message.inputValue(), "More edits while saving.");
+    assert.deepEqual(await message.evaluate(node => [document.activeElement === node, node.selectionStart, node.selectionEnd]), [true, 5, 10]);
+    assert.equal((await call("GET", endpoint)).body.message, "Submitted draft.");
+    await save.click();
+    await message.waitFor({ state: "detached" });
+    assert.equal((await call("GET", endpoint)).body.message, "More edits while saving.");
+    assert.deepEqual(errors, []);
+  } finally {
+    release.resolve();
+    await ctx.close();
+  }
+});
+
+test("announcement: conflict keeps the draft and shows the latest saved settings before retry", async () => {
+  const { ctx, p, errors } = await page(ADMIN, { width: 390, height: 844 }, true, "light");
+  const endpoint = "/api/admin/wholesale/announcement";
+  try {
+    await p.goto(srv.base + "/admin#wholesale");
+    await openWholesaleSetting(p, "announcement", "wh-announcement");
+    const message = p.locator("#wAnnMessage");
+    const save = p.locator('#sheet [data-sheet="save"]');
+    await message.fill("My local draft.");
+    const second = (await call("POST", "/api/auth/login", { username: "owner", password: "owner-password" }, null)).cookie;
+    const { body: current } = await call("GET", endpoint, undefined, second);
+    const latestTitle = "Dispatch dates: https://strangerscoffee.co.uk/wholesale/christmas-dispatch-2026";
+    const latestMessage = "Our last dispatch before Christmas is Monday 21 December. Orders received after noon will be packed when the roastery reopens.\n" +
+      "Local courier collections continue until 22 December. If your regular delivery falls outside those dates, please contact the wholesale team to arrange a collection slot.";
+    await call("PUT", endpoint, {
+      ifVersion: current.version, enabled: true, title: latestTitle,
+      message: latestMessage, tone: "important", from: "2026-12-21", until: "2026-12-22",
+    }, second);
+
+    await p.route("**" + endpoint, route => route.request().method() === "GET" ? route.abort() : route.continue());
+    await save.click();
+    await p.getByText(/couldn’t load the latest version/).waitFor();
+    assert.equal(await message.inputValue(), "My local draft.");
+    assert.equal(await save.innerText(), "Save");
+    assert.equal(await p.locator("#wAnnLatest").isHidden(), true);
+    await p.unroute("**" + endpoint);
+
+    await save.click();
+    await p.getByRole("heading", { name: "Latest saved announcement" }).waitFor();
+    const latest = p.locator("#wAnnLatest");
+    assert.match(await latest.innerText(), /On · Important · 21 Dec 2026 to 22 Dec 2026/);
+    assert.equal(await latest.locator("strong").innerText(), latestTitle);
+    assert.equal(await latest.locator(".w-ann-preview p").innerText(), latestMessage);
+    assert.equal(await latest.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+    assert.equal(await message.inputValue(), "My local draft.");
+    assert.equal((await call("GET", endpoint)).body.message, latestMessage);
+    await p.getByRole("button", { name: "Save my draft" }).click();
+    await message.waitFor({ state: "detached" });
+    assert.equal((await call("GET", endpoint)).body.message, "My local draft.");
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+  }
+});
+
+test("announcement: a late opening response respects a newer account menu visit", async () => {
+  const { ctx, p, errors } = await page(ADMIN, { width: 1440, height: 900 }, false, "light");
+  const endpoint = "/api/admin/wholesale/announcement";
+  const pending = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  try {
+    await p.goto(srv.base + "/admin#settings/announcement");
+    const edit = p.getByRole("button", { name: "Edit announcement", exact: true });
+    await edit.waitFor();
+    await p.route("**" + endpoint, async route => {
+      const response = await route.fetch();
+      pending.resolve();
+      await release.promise;
+      await route.fulfill({ response });
+    });
+    await edit.click();
+    await pending.promise;
+    const account = p.locator("#meBtn:visible, #whoBtn:visible").first();
+    await account.click();
+    await p.getByRole("button", { name: "Close account menu" }).click();
+    const reply = p.waitForResponse(response => response.url().endsWith(endpoint));
+    release.resolve();
+    await (await reply).finished();
+    await p.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await p.locator("#wAnnForm").isHidden(), true);
+    assert.equal(await account.evaluate(node => document.activeElement === node), true);
+    assert.deepEqual(errors, []);
+  } finally {
+    release.resolve();
+    await ctx.close();
+  }
+});

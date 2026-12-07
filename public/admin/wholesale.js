@@ -1,5 +1,5 @@
 // Native Admin → Wholesale view. Uses the admin shell, escaped templates and shared D1 wholesale APIs.
-window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrders, orderListPath, navigationPath, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange = () => {}, onSectionChange = () => {}, onShippingViewChange = () => {} }) {
+window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureForRoute, wideOrders, orderListPath, navigationPath, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange = () => {}, onSectionChange = () => {}, onShippingViewChange = () => {} }) {
   const $ = (selector) => document.querySelector(selector);
   function orderStatusControl() {
     const select = $("#wOrderStatus");
@@ -1167,10 +1167,17 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
     const panel = $("#sheet .w-email-health");
   }
   // The ordering page's announcement bar: a heading, a message, Information or Important, optional dates, on or off.
-  async function openAnnouncement() {
-    const visit = location.hash, session = packingSession, opener = document.activeElement;
-    let a = await api("GET", "/api/admin/wholesale/announcement");
-    if (!isActive() || session !== packingSession || visit !== location.hash) return;
+  let announcementRequest = 0;
+  async function openAnnouncement(opener) {
+    const visit = location.hash, session = packingSession;
+    const routeCurrent = () => isActive() && session === packingSession && visit === location.hash;
+    const sheet = getSheetVersion(), request = ++announcementRequest;
+    const endpoint = "/api/admin/wholesale/announcement";
+    const opening = () => routeCurrent() && opener?.isConnected && sheet === getSheetVersion() && request === announcementRequest;
+    let a;
+    try { a = await api("GET", endpoint); }
+    catch (error) { if (opening()) throw error; return; }
+    if (!opening()) return;
     const fmtDay = (d) => d ? new Date(d + "T12:00:00Z").toLocaleDateString("en-GB", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }) : "";
     const state = () => !a.enabled ? "Off: customers don’t see it." : a.showing ? `Showing on the ordering page now${a.until ? `, until the end of ${fmtDay(a.until)}` : ""}.` : a.from ? `Switched on: shows from ${fmtDay(a.from)}${a.until ? ` to ${fmtDay(a.until)}` : ""}.` : "Switched on, but its dates have passed.";
     const view = () => html`<div class="w-sheet wp-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Announcement</h2><p class="hint">A message at the top of the wholesale ordering page, such as Christmas dispatch dates or a closure. Customers can close it; a new message shows again.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
@@ -1185,30 +1192,78 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
         <h3>Preview</h3>
         <div class="w-ann-preview" id="wAnnPreview" aria-live="polite"></div>
         <p class="err" id="wAnnErr" role="alert" hidden></p>
+        <section id="wAnnLatest" aria-labelledby="wAnnLatestTitle" hidden></section>
       </form>
       <div class="row w-actions"><button class="btn" type="button" data-sheet="save">Save</button></div></div>`;
+    const field = selector => form.querySelector(selector);
+    const draft = () => ({
+      enabled: field("#wAnnOn").checked,
+      title: field("#wAnnTitle").value,
+      message: field("#wAnnMessage").value,
+      tone: field('input[name="wAnnTone"]:checked')?.value || "info",
+      from: field("#wAnnFrom").value,
+      until: field("#wAnnUntil").value,
+    });
     const preview = () => {
-      const box = $("#wAnnPreview"); if (!box) return;
-      const title = $("#wAnnTitle").value.trim(), message = $("#wAnnMessage").value.trim(), important = $('input[name="wAnnTone"]:checked')?.value === "important";
-      $("#wAnnCount").textContent = String($("#wAnnMessage").value.length);
+      const box = field("#wAnnPreview"), values = draft();
+      const title = values.title.trim(), message = values.message.trim(), important = values.tone === "important";
+      field("#wAnnCount").textContent = String(values.message.length);
       box.className = `w-ann-preview${important ? " important" : ""}`;
       box.replaceChildren(...(message ? [Object.assign(document.createElement("strong"), { textContent: title, hidden: !title }), Object.assign(document.createElement("p"), { textContent: message })] : [Object.assign(document.createElement("p"), { className: "hint", textContent: "Write a message to see it here." })]));
     };
-    const fail = (error) => { const box = $("#wAnnErr"); if (box) { box.textContent = error.message; box.hidden = false; } };
-    openSheet(view(), async (action) => {
-      if (action === "close") { closeSheet(); return; }
+    const fail = message => {
+      const box = field("#wAnnErr");
+      box.textContent = message;
+      box.hidden = false;
+    };
+    openSheet(view(), async (action, button) => {
       if (action !== "save") return;
-      $("#wAnnErr").hidden = true;
+      const current = () => routeCurrent() && form.isConnected;
+      const submitted = draft();
+      const latest = field("#wAnnLatest");
+      field("#wAnnErr").hidden = true;
+      let saved;
       try {
-        a = await api("PUT", "/api/admin/wholesale/announcement", { ifVersion: a.version, enabled: $("#wAnnOn").checked, title: $("#wAnnTitle").value, message: $("#wAnnMessage").value, tone: $('input[name="wAnnTone"]:checked')?.value || "info", from: $("#wAnnFrom").value, until: $("#wAnnUntil").value });
-        closeSheet(); toast(a.showing ? "Announcement showing on the ordering page" : a.enabled ? "Announcement saved: it shows on its start date" : "Announcement switched off"); await reload();
+        saved = await api("PUT", endpoint, { ifVersion: a.version, ...submitted });
       } catch (error) {
-        if (error.code === "conflict") { a = await api("GET", "/api/admin/wholesale/announcement"); }
-        fail(error);
+        if (!current()) return;
+        if (error.code !== "conflict") { fail(error.message); return; }
+        try {
+          const newer = await api("GET", endpoint);
+          if (!current()) return;
+          a = newer;
+        } catch {
+          if (!current()) return;
+          latest.hidden = true;
+          button.textContent = "Save";
+          fail("The announcement changed elsewhere. We couldn’t load the latest version. Your draft is still here. Try saving again to check the latest version.");
+          return;
+        }
+        fieldState.textContent = state();
+        put(latest, html`<h3 id="wAnnLatestTitle">Latest saved announcement</h3>
+          <p>${a.enabled ? "On" : "Off"} · ${a.tone === "important" ? "Important" : "Information"} · ${a.from ? fmtDay(a.from) : "No start date"} to ${a.until ? fmtDay(a.until) : "no end date"}</p>
+          <div class="w-ann-preview">${a.title ? html`<strong>${a.title}</strong>` : ""}<p>${a.message || "No message"}</p></div>`);
+        latest.hidden = false;
+        button.textContent = "Save my draft";
+        fail("The announcement changed elsewhere. Compare the latest saved announcement with your draft before saving again.");
+        return;
       }
+      if (!current()) return;
+      a = saved;
+      if (JSON.stringify(draft()) !== JSON.stringify(submitted)) {
+        fieldState.textContent = state();
+        latest.hidden = true;
+        button.textContent = "Save";
+        toast("Submitted announcement saved. Your newer edits are still open.");
+        return;
+      }
+      closeSheet();
+      toast(a.showing ? "Announcement showing on the ordering page" : a.enabled ? "Announcement saved: it shows on its start date" : "Announcement switched off");
+      await reload();
     }, opener);
+    const form = $("#wAnnForm"), fieldState = $("#wAnnState");
     preview();
-    $("#wAnnForm").addEventListener("input", preview);
+    form.addEventListener("input", preview);
   }
   // Mark the picked orders preparing, ready or dispatched: one version-checked save each, the same as the quick
   // step (dispatch emails and standing orders work as usual). Orders only move forward; staff previews are left
@@ -2474,7 +2529,7 @@ window.WholesaleAdmin = function ({ install, isActive, featureForRoute, wideOrde
       }
       if (name === "wh-edit-preview") { editOrder(id); return; }
       if (name === "wh-order-emails") { await openOrderEmails(); return; }
-      if (name === "wh-announcement") { await openAnnouncement(); return; }
+      if (name === "wh-announcement") { await openAnnouncement(el); return; }
       if (name === "wh-print-shown" && data.orders.length && data.orders.length <= 200) { await printUI?.printOrders({ ids: data.orders.map(row => row.id), label: "Orders in this view" }); return; }
       if (name === "wh-print-one" && id) { await printUI?.printOrders({ ids: [id], label: "Order packing list" }); return; }
       if (name === "wh-print-new") { await printUI?.printOrders(printUI.scopes.New); return; }
