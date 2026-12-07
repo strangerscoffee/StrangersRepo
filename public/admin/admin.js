@@ -653,7 +653,7 @@
       Object.assign(P, window.SCWholesalePreparation?.iconPaths);
       wholesale = install(window.WholesaleAdmin, {
         install, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast,
-        featureForRoute: wholesaleFeature, wideOrders: wideWholesaleOrders, orderListPath, navigationPath: wholesaleNavigation,
+        getSheetVersion: () => sheetVersion, featureForRoute: wholesaleFeature, wideOrders: wideWholesaleOrders, orderListPath, navigationPath: wholesaleNavigation,
         isActive: () => Boolean(S.me) && (S.page === "wholesale" || S.page === "settings" && wholesaleSettingTopics.has(settingsTopic)),
         onNavigationChange: () => { if (S.me) renderNav(); },
         onSectionChange: id => act("wh-tab", id),

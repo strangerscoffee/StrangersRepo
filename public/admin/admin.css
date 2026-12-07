@@ -831,6 +831,7 @@ button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,s
 .w-ann-preview{display:grid;gap:3px;padding:14px 16px;border-radius:18px;border:1px solid color-mix(in srgb,var(--accent) 35%,transparent);background:color-mix(in srgb,var(--accent) 10%,transparent)}
 .w-ann-preview.important{border-color:color-mix(in srgb,var(--warn) 55%,transparent);background:var(--warn-bg)}
 .w-ann-preview p{margin:0;white-space:pre-line;line-height:1.45;overflow-wrap:anywhere}
+.w-ann-preview strong{overflow-wrap:anywhere}
 .w-ann-preview strong[hidden]{display:none}
 
 /* Email feedback contains only escaped metadata; long addresses and DNS values stay within the sheet. */
