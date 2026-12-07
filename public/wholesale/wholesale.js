@@ -1659,6 +1659,7 @@ function openStanding(order, mode) {
   $("#standing-error").hidden = true; $("#standing-skip-error").hidden = true;
   $("#standing-form").elements.scope.value = "once";
   if (mode === "change") { fillStandingCoffees(); drawStanding(); }
+  else $("#standing-skip-confirm").disabled = false;
   $("#standing-dialog").showModal();
 }
 function fillStandingCoffees() {

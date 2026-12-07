@@ -424,18 +424,23 @@ for (const [device, viewport, isMobile] of [
     await dialog.waitFor();
     assert.equal(await bags.inputValue(), "5");
     if (otherId) {
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await skip.click();
       await srv.sqlAsync(`UPDATE wholesale_preview SET data=json_set(data,'$.status','Dispatched'), version=version+1 WHERE kind='order' AND id='${id}'`);
-      await bags.fill("4");
-      await save.click();
+      const confirm = dialog.getByRole("button", { name: "Skip this delivery" });
+      await confirm.click();
       await dialog.getByRole("alert").filter({ hasText: "This delivery has been dispatched" }).waitFor();
-      assert.equal(await save.isDisabled(), true);
+      assert.equal(await confirm.isDisabled(), true);
       await dialog.getByRole("button", { name: "Close standing order changes" }).click();
       await dialog.waitFor({ state: "hidden" });
-      await change.click();
+      await skip.click();
       await card.getByText("Dispatched", { exact: true }).waitFor();
       assert.equal(await dialog.isVisible(), false);
       assert.equal(await change.count(), 0);
       assert.equal(await card.locator("summary").evaluate(summary => summary === document.activeElement), true);
+      await orders.locator(`[data-standing-skip="${otherId}"]`).click();
+      assert.equal(await confirm.isEnabled(), true, "a stale Skip does not disable the next order's confirmation");
     }
     assert.deepEqual(errors, []);
   } finally {
