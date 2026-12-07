@@ -762,3 +762,141 @@ for (const log of [
   assert.equal(await rows.count(),0);
   assert.equal(await more.isVisible(),false);
 });
+
+for (const width of [390, 1280]) test(`a delayed task save leaves a different cleaning draft intact at ${width}px`, { timeout: 60000 }, async t => {
+  const { server, seed, openPage } = await fixture(t);
+  const page = await openPage(undefined, width);
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  await seed('cleaning/oven', { name: 'Oven clean', freq: 'weekly' });
+  await seed('cleaning/sinks', { name: 'Clean sinks', freq: 'weekly' });
+  const release = Promise.withResolvers(), started = Promise.withResolvers();
+  await page.route('**/api/db/update', async route => {
+    if (route.request().postDataJSON().path !== 'cleaning/oven') return route.continue();
+    started.resolve();
+    await release.promise;
+    return route.continue();
+  });
+  await page.goto(server.base + '/#day');
+  await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
+  if (width === 390) {
+    await page.locator('#tabbar [data-diary-nav="records"]').click();
+    await page.locator('#recordsHub [data-diary-nav="cleaning"]').click();
+  } else {
+    await page.locator('#snav [data-diary-nav="cleaning"]').click();
+  }
+  const edit = async name => {
+    const row = page.locator('#kList .xrow').filter({ hasText: name });
+    await row.locator('.xmain').click();
+    await row.getByRole('button', { name: 'Edit cleaning task' }).click();
+  };
+  const save = page.locator('#kForm').getByRole('button', { name: 'Save', exact: true });
+  const method = page.locator('#cleaning_f_how');
+  try {
+    await edit('Oven clean');
+    await page.locator('#cleaning_f_name').fill('Clean oven nightly');
+    await save.click();
+    await started.promise;
+    assert.equal(await save.isDisabled(), true);
+    await edit('Clean sinks');
+    await method.fill('Use food-safe sanitiser');
+    assert.equal(await save.isEnabled(), true);
+  } finally {
+    release.resolve();
+  }
+  await page.locator('#toast', { hasText: 'Saved Clean oven nightly' }).waitFor();
+  assert.equal(await page.locator('#kFormPanel').isVisible(), true);
+  assert.equal(await method.inputValue(), 'Use food-safe sanitiser');
+  assert.equal(await method.evaluate(input => document.activeElement === input), true);
+  await save.click();
+  await page.locator('#toast', { hasText: 'Saved Clean sinks' }).waitFor();
+  await page.locator('#kFormPanel').waitFor({ state: 'hidden' });
+});
+
+for (const partial of [false, true]) test(
+  `a ${partial ? 'partially saved' : 'saved'} new task keeps newer edits and retains its original task ID`, { timeout: 60000 }, async t => {
+  const { server, post, openPage } = await fixture(t);
+  const page = await openPage();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const started = Promise.withResolvers(), release = Promise.withResolvers();
+  const localCreates = [];
+  let refused = false;
+  await page.route('**/api/db/set', async route => {
+    const { path } = route.request().postDataJSON();
+    if (path.startsWith('cleaning/')) localCreates.push(path);
+    if (partial && path.startsWith('sites/cafe/cleaning/') && !refused) {
+      refused = true;
+      return route.fulfill({ status: 403, json: { code: 'permission_denied', message: 'Cafe copy refused' } });
+    }
+    if (path.startsWith('cleaning/') && localCreates.length === 1) {
+      started.resolve();
+      await release.promise;
+    }
+    return route.continue();
+  });
+  await page.goto(server.base + '/#cleaning');
+  await page.locator('[data-panel="cleaning"][aria-busy="false"]').waitFor();
+  await page.locator('#addBtn').click();
+  await page.locator('#cleaning_f_name').fill('Wipe prep counter');
+  await page.locator('#kForm label[for="cleaning_sites_cafe"]').click();
+  const save = page.locator('#kForm').getByRole('button', { name: 'Save', exact: true });
+  const method = page.locator('#cleaning_f_how');
+  try {
+    await save.click();
+    await started.promise;
+    await method.fill('Rinse after sanitising');
+  } finally {
+    release.resolve();
+  }
+  await page.locator('#toast', { hasText: partial ? "Couldn't save to Cafe" : 'Saved Wipe prep counter to Roastery, Cafe' }).waitFor();
+  assert.equal(await method.inputValue(), 'Rinse after sanitising');
+  assert.equal(await method.evaluate(input => document.activeElement === input), true);
+  assert.equal(await page.locator('#cleaning_sites_cafe').isChecked(), true);
+  await save.click();
+  await page.locator('#kFormPanel').waitFor({ state: 'hidden' });
+  await page.locator('#toast', { hasText: 'Saved Wipe prep counter to Roastery, Cafe' }).waitFor();
+  assert.equal(localCreates.length, 1);
+  for (const path of ['cleaning', 'sites/cafe/cleaning']) {
+    const { docs } = await (await post('/api/db/query', { path })).json();
+    assert.equal(docs.length, 1);
+    assert.equal(docs[0].data.how, 'Rinse after sanitising');
+  }
+});
+
+test('a refused task save leaves the active draft ready to retry', { timeout: 60000 }, async t => {
+  const { server, seed, post, openPage } = await fixture(t);
+  const page = await openPage();
+  await page.emulateMedia({ reducedMotion: 'reduce' });
+  const path = 'cleaning/oven';
+  await seed(path, { name: 'Oven clean', freq: 'weekly' });
+  const release = Promise.withResolvers(), started = Promise.withResolvers();
+  let attempts = 0;
+  await page.route('**/api/db/update', async route => {
+    if (route.request().postDataJSON().path !== path || ++attempts > 1) return route.continue();
+    started.resolve();
+    await release.promise;
+    return route.fulfill({ status: 403, json: { code: 'permission_denied', message: 'Cleaning save temporarily refused' } });
+  });
+  await page.goto(server.base + '/#cleaning');
+  const row = page.locator('#kList .xrow').filter({ hasText: 'Oven clean' });
+  await row.locator('.xmain').click();
+  await row.getByRole('button', { name: 'Edit cleaning task' }).click();
+  const save = page.locator('#kForm').getByRole('button', { name: 'Save', exact: true });
+  const method = page.locator('#cleaning_f_how');
+  await page.locator('#cleaning_f_name').fill('Oven clean at close');
+  try {
+    await save.click();
+    await started.promise;
+    await method.fill('Wipe the oven after it cools');
+  } finally {
+    release.resolve();
+  }
+  await page.locator('#toast', { hasText: 'Cleaning save temporarily refused' }).waitFor();
+  assert.equal(await method.inputValue(), 'Wipe the oven after it cools');
+  assert.equal(await method.evaluate(input => document.activeElement === input), true);
+  await save.click();
+  await page.locator('#toast', { hasText: 'Saved Oven clean at close' }).waitFor();
+  await page.locator('#kFormPanel').waitFor({ state: 'hidden' });
+  const { data } = await (await post('/api/db/get', { path })).json();
+  assert.equal(data.name, 'Oven clean at close');
+  assert.equal(data.how, 'Wipe the oven after it cools');
+});
