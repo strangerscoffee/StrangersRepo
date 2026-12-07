@@ -575,6 +575,8 @@
       const results = el('div', {class:'crm-stack'});
       const supportArea=el('div',{class:'crm-stack'});
       const feedback=message();
+      const allApplications=data.applicationCount>(data.applications||[]).length?
+        link('All pending applications','#crm/customers?source=wholesale&status=pending'):null;
       let generation=0;
       async function draw() {
         const ticket=++generation;
@@ -585,7 +587,9 @@
         supportArea.replaceChildren();
         const showSupport=enabled('account.support')&&(kind==='all'||kind==='support')&&(state==='all'||state==='ready');
         const candidates=[...(data.followUps||[]),...(data.applications||[]).map(person=>({...person,type:'application',status:'ready',reason:'New wholesale application',dueAt:person.appliedAt}))];
-        const items=candidates.filter(item=>(kind==='all'||kind==='access'&&item.type==='application'||kind==='billing'&&item.type==='invoice')&&(state==='all'||item.status===state));
+        const matches=item=>(kind==='all'||kind==='access'&&item.type==='application'||kind==='billing'&&item.type==='invoice')&&(state==='all'||item.status===state);
+        const items=candidates.filter(matches);
+        if (allApplications) allApplications.hidden=!matches({type:'application',status:'ready'});
         const renderRow=item=>followupRow(item,filters);
         results.replaceChildren(...kids(items.length?list('Customer follow-ups',items.map(renderRow)):!showSupport?empty('No follow-ups match this view.'):null));
         setMessage(feedback,kind==='support'?'':formatCount(items.length)+' '+(items.length===1?'follow-up':'follow-ups'));
@@ -597,8 +601,6 @@
       }
       status.addEventListener('change',draw);
       category.addEventListener('change',draw);
-      const allApplications=data.applicationCount>(data.applications||[]).length?
-        link('All pending applications','#crm/customers?source=wholesale&status=pending'):null;
       content.replaceChildren(card(heading('Customer follow-ups'),el('div',{class:'crm-form'},field('Type',category),field('Status',status),feedback,results,allApplications)),supportArea);
       draw();
     }

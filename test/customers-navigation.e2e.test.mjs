@@ -188,7 +188,7 @@ test("Customer directory recovers a search and keeps keyboard focus with held pa
 test("Follow-ups keeps the selected type and status when reviewing an account and returning", async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());
-  for (const key of ["workspace", "overview", "customers", "followups", "sources.wholesale"]) {
+  for (const key of ["workspace", "overview", "customers", "followups", "sources.wholesale", "account.people", "account.access"]) {
     assert.equal((await fixture.request(admin, "/api/admin/crm/features/" + key, "PUT", {enabled:true}, fixture.cookie)).status, 200, key);
   }
   const db = await fixture.runtime.getD1Database("DB");
@@ -200,6 +200,13 @@ test("Follow-ups keeps the selected type and status when reviewing an account an
     db.prepare("INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,status,order_count,orders_json) VALUES('wholesale',1,'market-hall','Market Hall Coffee','market hall coffee','active',1,'[]')"),
     db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order','WS-FOLLOWUPS',?,1,?)").bind(JSON.stringify(standing), now),
     db.prepare("INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by,paid) VALUES('INV-FOLLOWUPS','WS-FOLLOWUPS','market-hall','fixture',?,?,'fixture',0)").bind(JSON.stringify({dueDate:yesterday,totals:{grossPence:1200}}), now),
+    ...Array.from({length:9}, (_, index) => {
+      const id = "application-" + index;
+      return [
+        db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('customer',?,?,1,?)").bind(id, JSON.stringify({business:"Applicant " + index}), now),
+        db.prepare("INSERT INTO wholesale_accounts(id,customer_id,username,password_hash,password_salt,approval_status,created_at,updated_at) VALUES(?,?,?,'unused-hash','unused-salt','pending',?,?)").bind(id, id, id, now, now),
+      ];
+    }).flat(),
   ]);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
   t.after(() => browser.close());
@@ -217,8 +224,16 @@ test("Follow-ups keeps the selected type and status when reviewing an account an
       const status = main.getByRole("combobox", {name:"Status", exact:true});
       const invoice = main.getByRole("link", {name:/Market Hall Coffee.*Invoice payment overdue/});
       const standingOrder = main.getByRole("link", {name:/Market Hall Coffee.*Standing order needs review/});
+      const pending = main.getByRole("link", {name:"All pending applications", exact:true});
       await standingOrder.waitFor();
+      await pending.waitFor();
+      await type.selectOption("access");
+      await status.selectOption("held");
+      assert.equal(await pending.isVisible(), false);
+      await status.selectOption("ready");
+      assert.ok(await pending.isVisible());
       await type.selectOption("billing");
+      assert.equal(await pending.isVisible(), false);
       await status.selectOption("ready");
       await invoice.click();
       if (width===390) {
