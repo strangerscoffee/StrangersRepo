@@ -2,7 +2,7 @@ import { cartView, quantityMarkup, shelfProducts, giftProducts } from './storefr
 import { products, cafes, availability } from './products.js';
 import { productPath } from './product-paths.js';
 import { escapeHtml as html } from './html.js';
-import { availableTastingFlight, finderMarkup, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
+import { availableTastingFlight, finderMarkup, finderOptions, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
 import { createStore, money, CART_KEY } from './store.js';
 import { fulfilmentMethod, grindLabel, sizeNames } from './checkout.js';
 import { coffeeFilterParams, coffeeSearchLength, matchingCoffees, readCoffeeFilters } from './coffee-filters.js';
@@ -147,6 +147,7 @@ function showPanel(view, label, markup, opener, actions = '') {
 
 function closePanel() {
   if (!dialog.open || dialog.classList.contains('is-closing')) return;
+  takeFinderReturn();
   const sequence = ++dialogCloseSequence;
   const finish = () => {
     if (sequence !== dialogCloseSequence) return;
@@ -210,7 +211,7 @@ function updateProductPrice(form) {
   document.querySelector('#product-error').hidden = true;
 }
 
-function checkDrawerStock(opener, onSuccess) {
+function checkDrawerStock(opener, onSuccess, { force = false } = {}) {
   showPanel('stock', 'Coffee availability', `<p role="status">Checking coffee availability…</p>
     <button class="button outline" type="button" data-retry-drawer-stock hidden>Try again</button>`, opener);
   const sequence = dialogCloseSequence;
@@ -222,7 +223,7 @@ function checkDrawerStock(opener, onSuccess) {
     // Keep the keyboard target in place on refusal, without allowing duplicate checks.
     retry.setAttribute('aria-disabled', 'true');
     if (!retry.hidden) status.textContent = 'Checking coffee availability…';
-    const ok = await availability.refresh();
+    const ok = await availability.refresh(force);
     if (!isCurrent()) return;
     if (ok) {
       refreshStockView();
@@ -273,13 +274,54 @@ function moveFinder(step) {
   showPanel('finder', 'Find my coffee', finderMarkup(step, products, finder));
 }
 
+function finderOpeners() {
+  return [menuButton, ...document.querySelectorAll('[data-find]')];
+}
+
+function saveFinderReturn(event, link) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+      (link.target && link.target !== '_self') || link.hasAttribute('download')) return;
+  history.replaceState({
+    ...history.state,
+    retailFinderReturn: {
+      answers: { ...finder },
+      product: link.dataset.finderProduct,
+      opener: finderOpeners().indexOf(returnFocus),
+    },
+  }, '');
+}
+
+function takeFinderReturn() {
+  const { retailFinderReturn, ...state } = history.state ?? {};
+  if (retailFinderReturn) history.replaceState(state, '');
+  return retailFinderReturn;
+}
+
+function restoreFinderReturn() {
+  const saved = takeFinderReturn();
+  if (!saved || typeof saved.product !== 'string' || !Object.entries(finderOptions).every(([group, options]) =>
+    options.some(option => option.value === saved.answers?.[group]))) return;
+
+  const openers = finderOpeners();
+  const opener = [openers[saved.opener], ...openers].find(control => control?.getClientRects().length);
+  Object.assign(finder, saved.answers);
+  checkDrawerStock(opener, () => {
+    moveFinder('match');
+    const link = body.querySelector(`[data-finder-product="${CSS.escape(saved.product)}"]`);
+    (link ?? body.querySelector('.finder-change')).focus();
+  }, { force: true });
+  return true;
+}
+
 function refreshFinderMatch() {
   if (!dialog.open || dialog.classList.contains('is-closing') || !body.querySelector('#finder-result')) return;
   const focused = document.activeElement;
   const offset = body.scrollTop;
   const add = focused.dataset.finderAdd;
+  const product = focused.dataset.finderProduct;
   const href = focused.getAttribute('href');
   const target = add ? `[data-finder-add="${CSS.escape(add)}"]`
+    : product ? `[data-finder-product="${CSS.escape(product)}"]`
     : href ? `a[href="${CSS.escape(href)}"]`
     : focused.matches('.finder-change') ? '.finder-change' : '.finder-heading';
   const restoreFocus = body.contains(focused);
@@ -410,6 +452,7 @@ document.addEventListener('click', event => {
   } else if (action.product) showProduct(action.product, control);
   else if (action.finderBack !== undefined) moveFinder(action.finderBack);
   else if (action.finderAdd) addFinderCoffee(action.finderAdd, control);
+  else if (action.finderProduct) saveFinderReturn(event, control);
   else if (action.finderGuide !== undefined && location.pathname === '/brewguides/') closePanel();
   else if (action.match) showProduct(action.match, control, { grind: finder.brew, fromFinder: true });
   else if (action.returnCheckout !== undefined) closePanel();
@@ -537,6 +580,8 @@ async function checkStock(force = false) {
   }
   return false;
 }
+if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') restoreFinderReturn();
+else takeFinderReturn();
 if (stockSurface) void checkStock();
 if (home) {
   void import('./home.js').then(({ populateHome }) => populateHome());
@@ -573,7 +618,7 @@ window.addEventListener('storage', event => {
   if ((event.key === CART_KEY || event.key === null) && event.storageArea === localStorage) syncCart();
 });
 window.addEventListener('pageshow', event => {
-  if (event.persisted) {
+  if (event.persisted && !restoreFinderReturn()) {
     if (availability.known && (stockSurface || dialog.open)) void checkStock(true);
     else syncCart();
   }

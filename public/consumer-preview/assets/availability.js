@@ -30,9 +30,10 @@ export function createAvailability(products) {
     pending = Promise.resolve().then(async () => {
       try {
         const seed = globalThis.document?.getElementById('retail-catalogue');
+        // A fresh check supersedes the document's snapshot even if the request fails.
+        seed?.remove();
         let data;
         if (seed && !force) {
-          seed.remove();
           data = JSON.parse(seed.textContent);
         } else {
           const response = await fetch('/api/retail/products', {
