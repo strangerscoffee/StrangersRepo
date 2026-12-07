@@ -3,7 +3,7 @@ import { productFromPath, productPath } from './product-paths.js';
 import { brewGuidance, productContent, productDescription } from './product-content.js';
 import { escapeHtml as html } from './html.js';
 import { money } from './store.js';
-import { grindLabel, sizeNames } from './checkout.js';
+import { grindLabel, lineOptions, sizeNames } from './checkout.js';
 import { coffeeFilterParams, readCoffeeFilters } from './coffee-filters.js';
 
 const assets = '/consumer-preview/assets/';
@@ -33,7 +33,7 @@ function galleryMarkup(photos, name, caption) {
       <figcaption><span>${html(name)}</span><span data-gallery-caption>${html(caption)}</span></figcaption>
     </figure>
     ${photos.length > 1 ? `<div class="retail-product-thumbs" role="group" aria-label="Product photographs">
-      ${photos.map((photo, index) => `<button type="button" data-gallery-index="${index}" aria-pressed="${index === 0}" aria-label="${html(photo.label)}">
+      ${photos.map((photo, index) => `<button type="button" data-gallery-index="${index}" data-gallery-key="${html(photo.key)}" aria-pressed="${index === 0}" aria-label="${html(photo.label)}">
         <img src="${html(photo.src)}" alt="" width="94" height="66" loading="lazy">
       </button>`).join('')}
     </div>` : ''}
@@ -42,9 +42,9 @@ function galleryMarkup(photos, name, caption) {
 
 function productPhotos(product, details, catalogue) {
   const constituents = catalogue.filter(item => product.contents?.includes(item.id));
-  const relatedPhotos = constituents.map(item => ({ src: item.image, label: item.name }));
-  return [{ src: product.image, label: product.category === 'flight' ? 'Strangers Coffee Roastery' : product.name },
-    ...(details.photos ?? []).map((photo, index) => ({ ...photo, label: `${product.name} · ${photo.label} ${index + 1}` })),
+  const relatedPhotos = constituents.map(item => ({ key: `coffee:${item.id}`, src: item.image, label: item.name }));
+  return [{ key: 'cover', src: product.image, label: product.category === 'flight' ? 'Strangers Coffee Roastery' : product.name },
+    ...(details.photos ?? []).map((photo, index) => ({ ...photo, key: `detail:${index}`, label: `${product.name} · ${photo.label} ${index + 1}` })),
     ...relatedPhotos];
 }
 
@@ -76,6 +76,7 @@ function productOptions(product, initialGrind) {
         <input type="number" inputmode="numeric" min="1" max="99" step="1" required name="quantity" id="retail-product-quantity" value="1">
       </div>
     </div>
+    <label class="retail-product-replacement" hidden><input type="checkbox" name="replacement" disabled required><span></span></label>
     <div class="retail-product-purchase">
       <div class="retail-product-price">
         <output aria-live="polite" for="retail-product-quantity" data-product-total>${money(product.prices[firstSize])}</output>
@@ -189,7 +190,15 @@ export function productPageView(id, suggestedGrind, stockKnown, catalogue = prod
   return { markup, description: intro, photos, product, purchasable: stockKnown && product.available !== false };
 }
 
-export function setupProductPage(page, { store, onAdd, stockKnown }) {
+export function setupProductPage(page, { store, onAdd, availability, purchaseDraft }) {
+  const stockKnown = availability.known;
+  const focused = page.querySelector('#retail-product-options :focus');
+  const viewedPhoto = page.querySelector('[data-gallery-key][aria-pressed="true"]')?.dataset.galleryKey;
+  const focusedPhoto = page.querySelector('[data-gallery-key]:focus')?.dataset.galleryKey
+    ?? (page.querySelector('[data-gallery-main]:focus') ? 'cover' : null);
+  const previousLink = page.querySelector('a:focus');
+  const story = page.querySelector('#producer details');
+  const focusedStory = story?.querySelector('summary:focus');
   const baseline = productFromPath(location.pathname);
   const route = baseline && Object.hasOwn(voucherPages, baseline.id)
     ? baseline : productFromPath(location.pathname, products);
@@ -200,6 +209,7 @@ export function setupProductPage(page, { store, onAdd, stockKnown }) {
   if (!view) {
     document.body.classList.remove('has-retail-purchase');
     page.innerHTML = '<h1>Coffee not found</h1><p>This coffee may have rotated out of the range.</p><a href="/coffee/">Shop our current coffees</a>';
+    if (focused || focusedPhoto || previousLink || focusedStory) page.querySelector('a').focus({ preventScroll: true });
     return;
   }
   // The branded Worker renders both search and sharing metadata before hydration.
@@ -209,38 +219,93 @@ export function setupProductPage(page, { store, onAdd, stockKnown }) {
   }
   document.body.classList.toggle('has-retail-purchase', view.purchasable);
   page.innerHTML = view.markup;
+  const newStory = page.querySelector('#producer details');
+  if (story?.open && newStory) newStory.open = true;
+  if (focusedStory || previousLink) {
+    const group = ['[data-product-flight-section]', '[data-product-related-section]'].find(selector => previousLink?.closest(selector)) ?? '';
+    const sameLink = previousLink && [...page.querySelectorAll(`${group} a`)].find(link => link.href === previousLink.href);
+    const target = sameLink || (focusedStory && newStory?.querySelector('summary')) || page.querySelector('.retail-product-crumb a');
+    target?.focus({ preventScroll: true });
+  }
   const { photos, product } = view;
   if (!product) return;
 
   const mainPhoto = page.querySelector('[data-gallery-main]');
   const caption = page.querySelector('[data-gallery-caption]');
   const choices = page.querySelectorAll('[data-gallery-index]');
-  choices.forEach(button => button.addEventListener('click', () => {
-    const index = Number(button.dataset.galleryIndex);
+  function selectPhoto(index) {
     const photo = photos[index];
-    choices.forEach(choice => choice.setAttribute('aria-pressed', String(choice === button)));
+    choices.forEach((choice, i) => choice.setAttribute('aria-pressed', String(i === index)));
     mainPhoto.dataset.galleryCurrent = String(index);
     mainPhoto.src = photo.src;
     mainPhoto.alt = photo.label;
     caption.textContent = index === 0 ? product.region || product.country || 'Strangers Coffee' : photo.label;
-  }));
+  }
+  choices.forEach((button, index) => button.addEventListener('click', () => selectPhoto(index)));
+  const viewedIndex = viewedPhoto ? photos.findIndex(photo => photo.key === viewedPhoto) : 0;
+  if (viewedIndex > 0) selectPhoto(viewedIndex);
+  if (focusedPhoto) {
+    const focusIndex = photos.findIndex(photo => photo.key === focusedPhoto);
+    const target = choices[focusIndex] ?? choices[Math.max(0, viewedIndex)] ?? mainPhoto;
+    if (target === mainPhoto) target.tabIndex = -1;
+    target.focus({ preventScroll: true });
+  }
 
   const form = page.querySelector('#retail-product-options');
-  if (!form) return;
+  if (!form) {
+    if (focused) page.querySelector('.retail-product-config a')?.focus({ preventScroll: true });
+    return;
+  }
   const error = form.querySelector('.retail-product-error');
   const selection = form.querySelector('[data-product-selection]');
-  form.addEventListener('input', () => {
-    const qty = Number(form.elements.quantity.value);
-    const size = form.elements.size.value;
-    if (Number.isInteger(qty) && qty >= 1 && qty <= 99) {
-      form.querySelector('[data-product-total]').value = money(product.prices[size] * qty);
+  const { size, grind, quantity, replacement } = form.elements;
+  function updateTotal() {
+    const qty = quantity.valueAsNumber;
+    form.querySelector('[data-product-total]').value = Number.isInteger(qty) && qty >= 1 && qty <= 99
+      ? money(product.prices[size.value] * qty) : '—';
+    if (selection) selection.textContent = `${sizeLabel(size.value)} · ${grind.value}`;
+    if (!replacement.disabled) {
+      replacement.nextElementSibling.textContent = `Use ${lineOptions({ size: size.value, grind: grind.value })} instead`;
     }
-    if (selection) selection.textContent = `${sizeLabel(size)} · ${form.elements.grind.value}`;
-    error.hidden = true;
+  }
+  let needsReview = false;
+  if (purchaseDraft.id === product.id) {
+    const sizeAvailable = Object.hasOwn(product.prices, purchaseDraft.size);
+    const grindAvailable = product.grinds.includes(purchaseDraft.grind);
+    if (sizeAvailable) size.value = purchaseDraft.size;
+    if (grindAvailable) grind.value = purchaseDraft.grind;
+    quantity.value = purchaseDraft.quantity;
+    needsReview = purchaseDraft.needsReview || !sizeAvailable || !grindAvailable;
+  } else {
+    const suggested = params.get('grind');
+    needsReview = Boolean(suggested && !product.grinds.includes(suggested));
+  }
+  if (needsReview) {
+    replacement.disabled = false;
+    replacement.closest('label').hidden = false;
+    error.textContent = 'Your previous option is unavailable. Confirm the replacement before adding it to your cart.';
+    error.hidden = false;
+  }
+  function rememberSelection() {
+    Object.assign(purchaseDraft, { id: product.id, size: size.value, grind: grind.value,
+      quantity: quantity.value, needsReview: !replacement.disabled && !replacement.checked });
+    updateTotal();
+  }
+  // Finder suggestions and initial options can change even if the shopper never touched a field.
+  rememberSelection();
+  if (focused) {
+    const target = focused.name === 'size' ? form.querySelector('[name=size]:checked')
+      : focused.name ? form.elements.namedItem(focused.name) : form.querySelector('[type=submit]');
+    (target?.getClientRects().length ? target : quantity).focus({ preventScroll: true });
+  }
+  form.addEventListener('input', event => {
+    if (event.target.name === 'size' || event.target === grind) replacement.checked = false;
+    rememberSelection();
+    error.hidden = !purchaseDraft.needsReview;
   });
   form.addEventListener('submit', event => {
     event.preventDefault();
-    const { size, grind, quantity } = form.elements;
+    if (!availability.known || !replacement.reportValidity()) return;
     if (store.add(product.id, size.value, grind.value, Number(quantity.value))) {
       onAdd(product, event.submitter);
       return;

@@ -90,6 +90,16 @@ th{font-size:11px;text-transform:uppercase;letter-spacing:.06em;color:var(--mute
 .doc-table .rowact button{background:none;border:1px solid transparent;border-radius:4px;color:var(--muted);cursor:pointer;padding:3px 7px;font-size:13px}
 .doc-table .rowact button:hover{border-color:var(--line);color:var(--fg)}
 .doc-table .rowact button.armed{color:var(--bad);border-color:var(--bad)}
+@media screen{
+  .plan-table-scroll{padding:3px;scroll-padding-inline:6px;overscroll-behavior-x:contain}
+  .doc-table .plan-check{display:inline-grid;place-items:center;min-width:32px;min-height:32px}
+  .doc-table .rowact button{min-width:32px;min-height:32px;background:var(--sunk)}
+  .doc-table tr:not(.ccp):focus-within td{background:var(--sunk)}
+}
+@media screen and (pointer:coarse){
+  .doc-table :is(.plan-check,.rowact button){min-width:44px;min-height:44px}
+  .doc-table :is(textarea.cell,select,input[type=date]){min-height:44px;font-size:16px}
+}
 .rate{display:inline-block;font-family:var(--mono);font-weight:700;font-size:12px;padding:3px 8px;border-radius:99px;white-space:nowrap;background:var(--sunk);color:var(--muted)}
 .rate.ok{background:var(--ok-bg);color:var(--ok)}.rate.warn{background:var(--warn-bg);color:var(--warn)}.rate.bad{background:var(--bad-bg);color:var(--bad)}
 .title-in{font-family:var(--display)!important;font-stretch:85%;font-weight:750;font-size:22px!important;border-color:transparent!important;background:transparent!important;padding:4px 6px!important}

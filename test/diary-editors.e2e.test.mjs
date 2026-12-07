@@ -8,7 +8,7 @@ const editorModule = /\/diary\/(?:plan-editor|inspection-editor|onboarding-edito
 const plans = /\/diary\/plan-editor\.js(?:\?|$)/;
 const inspections = /\/diary\/inspection-editor\.js(?:\?|$)/;
 
-async function fixture(t) {
+async function fixture(t, desktop = false) {
   const server = await startServer();
   let browser;
   t.after(async () => { await browser?.close(); await server.stop(); });
@@ -20,7 +20,7 @@ async function fixture(t) {
   const cookie = response.headers.getSetCookie().find(v => /^sfbb_session=[\w-]/.test(v)).split(';')[0];
   const [name, value] = cookie.split('=');
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  const context = await browser.newContext(desktop ? { viewport: { width: 1280, height: 900 } } : { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await context.addCookies([{ name, value, url: server.base }]);
   return { server, cookie, context };
 }
@@ -73,6 +73,15 @@ test('Diary starts without secondary forms, loads only the selected editor and r
   assert.equal(await page.locator('#pageTitle').textContent(), 'Today');
   await open('plans');
   await page.locator('#plList').getByText('Packing safety', { exact: true }).click();
+  const table = page.getByRole('region', { name: 'Hazards and controls' });
+  await table.focus();
+  assert.ok(await table.evaluate(region => region.scrollWidth > region.clientWidth && region === document.activeElement));
+  assert.ok(await table.locator('.plan-check').evaluate(label => label.getBoundingClientRect().height >= 44));
+  await table.getByRole('button', { name: 'Add a row below row 1' }).click();
+  assert.ok(await table.locator('tbody tr:nth-child(2) textarea').first().evaluate(input => input === document.activeElement));
+  await table.getByRole('button', { name: 'Delete row 2', exact: true }).click();
+  await table.getByRole('button', { name: 'Confirm delete row 2' }).click();
+  assert.ok(await table.locator('tbody tr textarea').first().evaluate(input => input === document.activeElement));
   await page.locator('#pl_title').fill('Updated packing safety');
   await page.locator('#plSaveBtn').click();
   await page.locator('#plSaveState', { hasText: 'Saved' }).waitFor();
@@ -166,3 +175,160 @@ test('a late create response saves the original site record and leaves the new s
   }
   assert.deepEqual(errors, []);
 });
+
+for (const desktop of [false, true]) {
+  const viewport = desktop ? 'desktop' : 'phone';
+  const scenarios = [
+    ['new edits in the current inspection', false, false],
+    ['a reopened inspection draft', true, false],
+    ['a reopened inspection draft edited before the next poll', true, true],
+  ];
+  for (const [draft, reopen, editAfterAcknowledgment] of scenarios) {
+    test(`Diary keeps ${draft} after a previous save finishes on ${viewport}`, { timeout: 60000 }, async t => {
+      const { server, cookie, context } = await fixture(t, desktop);
+      const page = await context.newPage();
+      const inspectionPath = 'inspections/editor-review';
+      const legacyIssues = [{ issue: 'Check the scales' }, { issue: 'Clean the packing bench' }];
+      const seeded = await fetch(server.base + '/api/db/set', {
+        method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ path: inspectionPath, data: {
+          inspectionDate: '2026-12-01', issues: legacyIssues, history: [], updatedAt: 1,
+        } }),
+      });
+      assert.equal(seeded.status, 200);
+      await page.goto(server.base + '/?site=roastery#eho');
+      await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
+      const summary = page.getByRole('textbox', { name: 'Summary', exact: true });
+      const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
+      const authority = page.getByRole('textbox', { name: 'Local authority', exact: true });
+      await summary.fill('Submitted summary');
+      if (reopen) await authority.fill('First authority');
+      const save = page.locator('#ehoSaveBtn');
+      const back = page.locator('#ehoBack');
+      const sets = response => new URL(response.url()).pathname === '/api/db/set';
+      const settled = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const refusal = message => ({ status: 403, json: { code: 'permission_denied', message } });
+
+      // A refusal keeps the originating draft retryable.
+      const retryMessage = 'The inspection write was refused';
+      await page.route('**/api/db/set', route => route.fulfill(refusal(retryMessage)), { times: 1 });
+      await save.click();
+      await page.getByText(retryMessage, { exact: true }).waitFor();
+      assert.equal(await summary.inputValue(), 'Submitted summary');
+      assert.ok(await save.isEnabled());
+
+      const started = Promise.withResolvers(), send = Promise.withResolvers();
+      const release = Promise.withResolvers(), stored = Promise.withResolvers(), releasePoll = Promise.withResolvers();
+      await page.route('**/api/db/set', async route => {
+        started.resolve();
+        await send.promise;
+        const response = await route.fetch();
+        stored.resolve(response.status());
+        await release.promise;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      try {
+        await save.click();
+        await started.promise;
+        if (!reopen) send.resolve();
+        if (reopen) {
+          await back.click();
+          await page.getByRole('button', { name: 'Discard unsaved changes?' }).click();
+          await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
+        }
+        if (reopen) {
+          await page.route('**/api/db/poll', async route => { await releasePoll.promise; await route.continue(); });
+        }
+        const field = reopen ? notes : summary;
+        if (!editAfterAcknowledgment) {
+          if (reopen) await authority.fill('Later authority');
+          await field.fill('New text still being written');
+          await field.evaluate(input => input.setSelectionRange(3, 7));
+        } else {
+          await field.focus();
+        }
+        assert.ok(await save.isDisabled(), 'The pending write serializes saves of this inspection');
+        send.resolve();
+        assert.equal(await stored.promise, 200);
+        const arrived = page.waitForResponse(sets);
+        release.resolve();
+        await (await arrived).finished();
+        await settled();
+        assert.equal(await summary.isVisible(), true, 'the inspection draft remains open');
+        assert.ok(await field.evaluate(input => input === document.activeElement));
+        if (editAfterAcknowledgment) {
+          assert.equal(await summary.inputValue(), 'Submitted summary');
+          await authority.fill('Later authority');
+          await field.fill('New text still being written');
+        } else {
+          assert.deepEqual(await field.evaluate(input => [input.selectionStart, input.selectionEnd]), [3, 7]);
+        }
+        assert.equal(await field.inputValue(), 'New text still being written');
+        assert.ok(await field.evaluate(input => input === document.activeElement));
+        assert.equal(await page.locator('#ehoSaveState').textContent(), 'Unsaved changes');
+        assert.ok(await save.isEnabled());
+        const saved = page.waitForResponse(sets);
+        await save.click();
+        assert.equal((await saved).status(), 200);
+        if (editAfterAcknowledgment) {
+          await page.locator('#ehoEditView').waitFor({ state: 'hidden' });
+          await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
+          assert.equal(await summary.inputValue(), 'Submitted summary');
+          assert.equal(await notes.inputValue(), 'New text still being written');
+          await page.getByRole('textbox', { name: 'Inspector', exact: true }).fill('Third accepted change');
+          const thirdSave = page.waitForResponse(sets);
+          await save.click();
+          assert.equal((await thirdSave).status(), 200);
+        }
+        releasePoll.resolve();
+        await page.getByText('New text still being written', { exact: true }).waitFor();
+        await page.reload();
+        await page.getByText('New text still being written', { exact: true }).waitFor();
+      } finally { send.resolve(); release.resolve(); releasePoll.resolve(); }
+
+      const storedRecord = await fetch(server.base + '/api/db/get', {
+        method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ path: inspectionPath }),
+      });
+      assert.equal(storedRecord.status, 200);
+      const { data } = await storedRecord.json();
+      if (reopen) {
+        assert.equal(data.summary, 'Submitted summary', 'the reopened save preserves the earlier independent change');
+        assert.equal(data.notes, 'New text still being written');
+        assert.equal(data.authority, 'Later authority', 'the later intentional edit wins when both drafts changed a field');
+      }
+      assert.deepEqual(data.issues, legacyIssues, 'Legacy rows with missing IDs remain separate');
+      if (editAfterAcknowledgment) assert.equal(data.inspector, 'Third accepted change');
+      assert.equal(data.history.filter(entry => entry.what === 'Edited').length, editAfterAcknowledgment ? 3 : 2,
+        'Only accepted writes enter the history');
+
+      if (!reopen || editAfterAcknowledgment) return;
+      await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
+      await summary.fill('Discarded submission');
+      const refused = Promise.withResolvers(), releaseRefusal = Promise.withResolvers();
+      const staleMessage = 'The discarded inspection write was refused';
+      await page.route('**/api/db/set', async route => {
+        refused.resolve();
+        await releaseRefusal.promise;
+        await route.fulfill(refusal(staleMessage));
+      }, { times: 1 });
+      try {
+        await save.click();
+        await refused.promise;
+        await back.click();
+        await page.getByRole('button', { name: 'Discard unsaved changes?' }).click();
+        await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
+        assert.equal(await summary.inputValue(), 'Submitted summary');
+        await notes.fill('Replacement draft after rejection');
+        const arrived = page.waitForResponse(sets);
+        releaseRefusal.resolve();
+        await (await arrived).finished();
+        await settled();
+        assert.equal(await summary.inputValue(), 'Submitted summary', 'a refused discarded draft does not repopulate the reopened inspection');
+        assert.equal(await notes.inputValue(), 'Replacement draft after rejection');
+        assert.equal(await page.getByText(staleMessage, { exact: true }).isVisible(), false);
+        assert.ok(await save.isEnabled());
+      } finally { releaseRefusal.resolve(); }
+    });
+  }
+}

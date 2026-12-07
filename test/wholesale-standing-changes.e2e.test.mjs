@@ -328,3 +328,224 @@ for (const [device, viewport, isMobile] of [
     await ctx.close();
   }
 });
+
+for (const [device, viewport, isMobile] of [
+  ["phone", { width: 390, height: 844 }, true],
+  ["desktop", { width: 1440, height: 980 }, false],
+]) test(`Dismissing standing actions returns to the same order in My orders (${device})`, { timeout: 60000 }, async () => {
+  const id = await standing();
+  const otherId = isMobile ? null : await standing();
+  const { ctx, p, errors } = await page(A, viewport, isMobile, "light");
+  const readStarted = Promise.withResolvers(), releaseRead = Promise.withResolvers();
+  const orders = p.locator("#orders-dialog"), dialog = p.locator("#standing-dialog");
+  const card = orders.locator(`[data-history-order="${id}"]`);
+  const change = card.getByRole("button", { name: "Change bags" });
+  const skip = card.getByRole("button", { name: "Skip this delivery" });
+  try {
+    await p.goto(srv.base + "/wholesale/");
+    await p.locator(".product-card").first().waitFor();
+    await openWholesaleOrders(p);
+    await card.locator("summary").click();
+
+    await change.click();
+    await dialog.locator('[data-standing-line="0"]').fill("4");
+    await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await orders.isVisible(), true, "Cancel returns to My orders");
+    assert.equal(await card.locator("details").getAttribute("open"), "", "order details stay expanded");
+    assert.equal(await change.evaluate(button => button === document.activeElement), true);
+    await change.click();
+    assert.equal(await dialog.locator('[data-standing-line="0"]').inputValue(), "6");
+    await p.keyboard.press("Escape");
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await orders.isVisible(), true);
+    assert.equal(await change.evaluate(button => button === document.activeElement), true);
+
+    await skip.click();
+    await dialog.getByRole("button", { name: "Keep it" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await orders.isVisible(), true);
+    assert.equal(await card.locator("details").getAttribute("open"), "");
+    assert.equal(await skip.evaluate(button => button === document.activeElement), true);
+    const saved = (await call("GET", `/api/wholesale/orders/${id}`, undefined, A)).body.order;
+    assert.equal(saved.status, "New");
+    assert.equal(saved.lines[0].quantity, 6);
+
+    await change.click();
+    const bags = dialog.locator('[data-standing-line="0"]');
+    const save = dialog.getByRole("button", { name: "Save changes" });
+    await bags.fill("3");
+    // Another request updates the fixture while the editor is open.
+    const path = `/api/wholesale/orders/${id}`;
+    const updated = (await call("PUT", path + "/lines", {
+      ifVersion: saved.version,
+      scope: "once",
+      lines: saved.lines.map(({ productId, pack, grind }) => ({ productId, pack, grind, quantity: 5 })),
+    }, A)).body.order;
+    assert.equal(updated.lines[0].quantity, 5);
+    await save.click();
+    await dialog.getByRole("alert").filter({ hasText: "This delivery changed." }).waitFor();
+    assert.equal(await bags.inputValue(), "3", "a conflict leaves the rejected draft visible");
+    assert.equal(await save.isDisabled(), true, "a known-stale version cannot be submitted again");
+    await dialog.getByRole("button", { name: "Close standing order changes" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    assert.equal(await orders.isVisible(), true);
+    assert.equal(await change.evaluate(button => button === document.activeElement), true);
+
+    await p.route("**" + path, route => route.fulfill({
+      status: isMobile ? 403 : 503,
+      json: { message: "Fixture read failed." },
+    }), { times: 1 });
+    await change.click();
+    await card.getByRole("status").filter({ hasText: "Couldn’t reload this delivery." }).waitFor();
+    assert.equal(await dialog.isVisible(), false);
+    if (otherId) {
+      await p.route("**" + path, async route => {
+        const response = await route.fetch();
+        readStarted.resolve();
+        await releaseRead.promise;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      await change.click();
+      await readStarted.promise;
+      const otherChange = orders.locator(`[data-standing-change="${otherId}"]`);
+      await otherChange.click();
+      await dialog.waitFor({ timeout: 3000 });
+      assert.equal(await bags.inputValue(), "6", "another order opens while the first is reloading");
+      const read = p.waitForResponse(response => response.url().endsWith(path));
+      releaseRead.resolve();
+      await read;
+      assert.equal(await bags.inputValue(), "6");
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(await otherChange.evaluate(button => button === document.activeElement), true);
+    }
+    await change.click();
+    await dialog.waitFor();
+    assert.equal(await bags.inputValue(), "5");
+    if (otherId) {
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await skip.click();
+      await srv.sqlAsync(`UPDATE wholesale_preview SET data=json_set(data,'$.status','Dispatched'), version=version+1 WHERE kind='order' AND id='${id}'`);
+      const confirm = dialog.getByRole("button", { name: "Skip this delivery" });
+      await confirm.click();
+      await dialog.getByRole("alert").filter({ hasText: "This delivery has been dispatched" }).waitFor();
+      assert.equal(await confirm.isDisabled(), true);
+      await dialog.getByRole("button", { name: "Close standing order changes" }).click();
+      await dialog.waitFor({ state: "hidden" });
+      await skip.click();
+      await card.locator(".order-state").filter({ hasText: /^Collected$/ }).waitFor();
+      assert.equal(await dialog.isVisible(), false);
+      assert.equal(await change.count(), 0);
+      assert.equal(await card.locator("summary").evaluate(summary => summary === document.activeElement), true);
+      await orders.locator(`[data-standing-skip="${otherId}"]`).click();
+      assert.equal(await confirm.isEnabled(), true, "a stale Skip does not disable the next order's confirmation");
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    releaseRead.resolve();
+    await ctx.close();
+  }
+});
+
+test("Successful standing actions preserve the loaded earlier page and its cursor", { timeout: 60000 }, async () => {
+  const [recentId, changeId, skipId, olderId] = [await standing(), await standing(), await standing(), await standing()];
+  const original = (await call("GET", "/api/wholesale/orders", undefined, A)).body.orders;
+  const order = id => original.find(row => row.id === id);
+  const { ctx, p, errors } = await page(A, { width: 1440, height: 980 }, false, "light");
+  try {
+    const reads = [];
+    await p.route(url => url.pathname === "/api/wholesale/orders", route => {
+      const cursor = new URL(route.request().url()).searchParams.get("cursor");
+      reads.push(cursor);
+      const page = cursor === "older" ? { orders: [order(olderId)] }
+        : cursor === "earlier" ? { orders: [order(changeId), order(skipId)], nextCursor: "older" }
+        : { orders: [order(recentId)], nextCursor: "earlier" };
+      return route.fulfill({ json: { ...page, count: cursor === "older" ? 5 : 4 } });
+    });
+    await p.goto(srv.base + "/wholesale/");
+    await p.locator(".product-card").first().waitFor();
+    await openWholesaleOrders(p);
+    const more = p.getByRole("button", { name: "Load earlier orders" });
+    await more.click();
+    const changeCard = p.locator(`[data-history-order="${changeId}"]`);
+    const skipCard = p.locator(`[data-history-order="${skipId}"]`);
+    const dialog = p.locator("#standing-dialog");
+    await changeCard.locator("summary").click();
+    const change = changeCard.getByRole("button", { name: "Change bags" });
+    await change.click();
+    await dialog.locator('[data-standing-line="0"]').fill("4");
+    await dialog.getByRole("button", { name: "Save changes" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await changeCard.locator(".history-amended").waitFor();
+    assert.equal(await changeCard.locator("details").getAttribute("open"), "");
+    assert.match(await changeCard.locator(".history-lines").innerText(), /4 ×/);
+    assert.equal(await change.evaluate(button => button === document.activeElement), true);
+
+    await skipCard.getByRole("button", { name: "Skip this delivery" }).click();
+    await dialog.getByRole("button", { name: "Skip this delivery" }).click();
+    await dialog.waitFor({ state: "hidden" });
+    await skipCard.locator(".history-cancelled").waitFor();
+    assert.equal(await skipCard.locator("summary").evaluate(summary => summary === document.activeElement), true);
+    const skipped = (await call("GET", `/api/wholesale/orders/${skipId}`, undefined, A)).body.order;
+    await p.locator(`[data-history-order="${skipped.nextRunId}"]`).waitFor();
+    assert.equal(await changeCard.locator("details").getAttribute("open"), "");
+    assert.equal(await p.locator("#order-history .history-card").count(), 4);
+    assert.deepEqual(reads, [null, "earlier"]);
+
+    await more.click();
+    await p.locator(`[data-history-order="${olderId}"]`).waitFor();
+    assert.deepEqual(reads, [null, "earlier", "older"]);
+    assert.equal(await p.locator("#order-history .history-card").count(), 5);
+    assert.equal(await p.locator("#history-count").innerText(), "Showing 5 of 5 orders");
+    assert.deepEqual(errors, []);
+  } finally {
+    await ctx.close();
+  }
+});
+
+for (const mode of ["change", "skip"]) test(`A held refresh cannot undo a confirmed standing ${mode}`, { timeout: 60000 }, async () => {
+  const id = await standing();
+  const { ctx, p, errors } = await page(A, { width: 390, height: 844 }, true, "light");
+  const refreshStarted = Promise.withResolvers(), releaseRefresh = Promise.withResolvers();
+  try {
+    await p.goto(srv.base + "/wholesale/");
+    await openWholesaleOrders(p);
+    const card = p.locator(`[data-history-order="${id}"]`);
+    await card.locator("summary").click();
+    await p.route("**/api/wholesale/orders", async route => {
+      const response = await route.fetch();
+      const { orders } = await response.json();
+      refreshStarted.resolve(orders.find(order => order.id === id));
+      await releaseRefresh.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await p.locator("#refresh-orders").click();
+    const previous = await refreshStarted.promise;
+    assert.equal(previous.lines[0].quantity, 6);
+    assert.equal(previous.status, "New");
+
+    await card.locator(`[data-standing-${mode}]`).click();
+    if (mode === "change") await p.locator('[data-standing-line="0"]').fill("4");
+    await p.locator(mode === "change" ? "#standing-save" : "#standing-skip-confirm").click();
+    await p.locator("#standing-result:not([hidden])").waitFor();
+
+    releaseRefresh.resolve();
+    await p.locator("#order-history[aria-busy='false']").waitFor({ state: "attached" });
+    assert.equal(await card.locator("details").getAttribute("open"), "");
+    if (mode === "change") {
+      assert.match(await card.locator(".history-lines").innerText(), /4 ×/);
+      assert.match(await card.locator(".history-amended").innerText(), /This delivery only/);
+    } else {
+      assert.equal(await card.locator(".order-state").innerText(), "Skipped");
+      assert.equal(await card.locator("[data-standing-change],[data-standing-skip]").count(), 0);
+      const saved = (await call("GET", `/api/wholesale/orders/${id}`, undefined, A)).body.order;
+      await p.locator(`[data-history-order="${saved.nextRunId}"]`).waitFor();
+    }
+    assert.deepEqual(errors, []);
+  } finally {
+    releaseRefresh.resolve();
+    await ctx.close();
+  }
+});

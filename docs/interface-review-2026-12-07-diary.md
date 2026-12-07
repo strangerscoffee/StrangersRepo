@@ -1,0 +1,16 @@
+# Kitchen Diary editor review, 7 December 2026
+
+The review started at `f99e006` and used authenticated local fixtures in Chromium at 390 × 844 and 1280 × 900. The tests controlled when inspection and HACCP plan writes reached the server and when their responses reached the editor.
+
+- In EHO Inspections, a delayed save closed the editor while the manager was still typing, including after they reopened the same inspection. The editor now stays open with the latest draft, keeps the active field focused and makes the newer edits available to save. The same inspection accepts one pending save at a time.
+- A refused inspection write added an Edited history entry when the manager retried successfully. A refusal could also surface after the manager had discarded that draft and opened another. The active draft now stays retryable after a refusal, and its history records the accepted write once. A discarded draft's refusal stays out of the reopened editor.
+- The second review varied when typing began in the reopened inspection. Without a fresh poll, a second save could overwrite the first accepted history entry even when typing started after the first acknowledgement. Both accepted writes now remain in history when the replacement draft saves before the next poll.
+- In HACCP Plans, saving a plan marked newer input as Saved while the earlier write was still the stored version. The newer draft now stays focused and available to save. The browser checks cover retry after a refused write, reopening before the previous write reaches the server, and retrying a partially saved site copy with the same link ID.
+
+All eight tests in `test/diary-editors.e2e.test.mjs` passed against the packaged inspection editor. An independent browser pass verified failure and retry, reopening before the request reached the server, and typing into the reopened editor before the next poll. The packaged plan checks also passed at phone and desktop widths. Independent coverage changed a hazard and site selection during a save and verified that a retry updated the linked Cafe copy. Delete confirmations and the other Kitchen Diary secondary editors were outside the review.
+
+## Reopening before the next poll
+
+A further check at `7f28b06` changed an inspection's Summary in the first save and its Notes in a reopened editor. The second save restored an empty Summary while keeping Notes, with or without typing before the first acknowledgement. The editor now reapplies the reopened draft's edits over the acknowledged inspection. If both drafts changed a field, the later edit wins. Reopening again before polling catches up uses the last acknowledged inspection and preserves the accepted edits and history. The Chromium checks also cover caret position, refusal after discarding the originating draft, and legacy issues without unique IDs.
+
+The plan checks repeated the same pattern with Title and Notes. The reopened editor now starts from the submitted draft and keeps edits made while the save is pending. A separate case reopened after acknowledgement but before the list refreshed. The local Diary data retains the acknowledged plan through the delayed poll, so reopening presents the saved title and the next save preserves it alongside the new Notes. Independent packaged checks also exercised changes to hazard rows and Notes.

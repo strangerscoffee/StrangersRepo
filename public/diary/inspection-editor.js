@@ -1,4 +1,6 @@
 /* ---------- EHO inspections ---------- */
+const pendingInspectionSaves=new Set();
+const acknowledgedInspections=new Map();
 const EHO_AREAS=["Hygienic food handling","Cleanliness and structure","Management of food safety","Allergens","Other"];
 const EHO_PRI=[["must","Must do","bad"],["should","Should do","warn"],["advice","Advice","ok"]];
 const priOf=k=>EHO_PRI.find(p=>p[0]===k)||EHO_PRI[1];
@@ -71,6 +73,7 @@ function issueList(d){
 }
 function renderInspList(){
   const R=mro();const list=inspSorted();const latest=list[0];
+  for(const record of list)acknowledgedInspection(record);
   // header pill
   const hd=$("#ehoHead");hd.replaceChildren();
   if(latest&&latest.inspectionDate){
@@ -104,24 +107,39 @@ function renderInspList(){
   $("#ehoUploadPanel").hidden=R||!!latest;
   renderAddBtn();
 }
+function acknowledgedInspection(record){
+  const path=D("inspections",record.id).path, entry=acknowledgedInspections.get(path);
+  if(!entry)return null;
+  if(entry.stale.has(record.updatedAt))return entry.doc;
+  // This snapshot has observed the acknowledgement or a different device's write.
+  acknowledgedInspections.delete(path);
+  return null;
+}
 function openInsp(id,data){
-  const p=data||S.inspections.find(x=>x.id===id);if(!p)return;
+  const record=data||S.inspections.find(x=>x.id===id);if(!record)return;
+  const p=acknowledgedInspection(record)||record;
   S.insp={id,doc:clone(p),baseAt:p.updatedAt,dirty:false,remote:false};
   $("#ehoListView").hidden=true;$("#ehoEditView").hidden=false;renderInspEditor();window.scrollTo({top:0});renderAddBtn();
 }
 function closeInsp(){S.insp=null;$("#ehoEditView").hidden=true;$("#ehoEditView").replaceChildren();$("#ehoListView").hidden=false;renderInspList()}
-function ehoDirty(){if(S.insp&&!S.insp.dirty){S.insp.dirty=true;ehoSaveBar()}}
+function ehoDirty(){
+  const P=S.insp;if(!P)return;
+  P.editRevision=(P.editRevision||0)+1;
+  if(!P.dirty){P.dirty=true;ehoSaveBar()}
+}
 function ehoSaveBar(){
   const P=S.insp;if(!P)return;
   const st=$("#ehoSaveState"),btn=$("#ehoSaveBtn"),back=$("#ehoBack");
-  if(st){st.textContent=P.dirty?"Unsaved changes":`Saved ${when(P.doc.updatedAt)}`;st.className="pill "+(P.dirty?"warn":"ok")}
-  if(btn)btn.disabled=!P.dirty||mro();
+  const saving=pendingInspectionSaves.has(D("inspections",P.id).path);
+  if(st){st.textContent=saving?"Saving…":P.dirty?"Unsaved changes":`Saved ${when(P.doc.updatedAt)}`;st.className="pill "+(P.dirty||saving?"warn":"ok")}
+  if(btn)btn.disabled=!P.dirty||saving||mro();
   if(back&&back.dataset.armed!=="1")back.textContent="← Back";
   const rb=$("#ehoRemote");if(rb)rb.hidden=!P.remote;
 }
 function renderInspEditor(){
   const P=S.insp,d=P.doc,box=$("#ehoEditView");
   d.issues=d.issues||[];d.scores=d.scores||{};d.goodPoints=d.goodPoints||[];
+  P.baseDoc??=clone(d);
   const back=el("button",{class:"btn ghost sm",id:"ehoBack"},"← Back");
   back.addEventListener("click",()=>{
     if(!P.dirty)return closeInsp();
@@ -171,20 +189,97 @@ function renderInspEditor(){
     el("div",{class:"savebar"},el("span",{class:"pill",id:"ehoSaveState"}),el("div",{class:"row",style:"gap:8px"},delDoc,el("button",{class:"btn",id:"ehoSaveBtn",onclick:saveInsp},"Save changes"))));
   ehoSaveBar();
 }
+// Reapply only the edits made since the inspection was opened. If both saves edited the
+// same field, the value from the reopened draft is the manager's later edit.
+function mergeInspectionDraft(base,draft,saved){
+  if(JSON.stringify(draft)===JSON.stringify(base))return saved;
+  if(!base||!draft||!saved||[base,draft,saved].some(value=>typeof value!=="object"||Array.isArray(value)))return draft;
+  const merged={...saved};
+  for(const key of Object.keys(draft)){
+    merged[key]=mergeInspectionDraft(base[key],draft[key],saved[key]);
+  }
+  return merged;
+}
+function mergeInspectionIssues(base,draft,saved){
+  if(JSON.stringify(draft)===JSON.stringify(base))return saved;
+  if(JSON.stringify(saved)===JSON.stringify(base))return draft;
+  const identifiable=list=>list.every(issue=>issue.id)&&new Set(list.map(issue=>issue.id)).size===list.length;
+  if(![base,draft,saved].every(identifiable)){
+    // Legacy rows may have missing or repeated IDs. Positional matching is safe only
+    // while neither edit changes the number of rows.
+    if(base.length!==draft.length||base.length!==saved.length)return draft;
+    return draft.map((issue,index)=>mergeInspectionDraft(base[index],issue,saved[index]));
+  }
+  const idMap=list=>new Map(list.map(issue=>[issue.id,issue]));
+  const before=idMap(base),mine=idMap(draft),written=idMap(saved);
+  return [...new Set([...written.keys(),...mine.keys()])]
+    .map(id=>mergeInspectionDraft(before.get(id),mine.get(id),written.get(id)))
+    .filter(Boolean);
+}
+function rebaseReopenedInspection(P,saved){
+  const focused=document.activeElement;
+  const field=$("#ehoEditView").contains(focused)&&focused.id;
+  const selection=field&&typeof focused.selectionStart==="number"&&[focused.selectionStart,focused.selectionEnd,focused.selectionDirection];
+  // A preceding save can move a row. Keep focus on the same issue rather than its old index.
+  const issueField=field&&/^(eh_(?:issue|action|area|pri|dl|ref|done)_)(\d+)$/.exec(field);
+  const focusedIssue=issueField&&P.doc.issues[Number(issueField[2])]?.id;
+  const merged=mergeInspectionDraft(P.baseDoc,P.doc,saved);
+  merged.issues=mergeInspectionIssues(P.baseDoc.issues,P.doc.issues,saved.issues);
+  P.baseAt=saved.updatedAt;
+  P.baseDoc=clone(saved);
+  P.doc=merged;
+  P.remote=false;
+  renderInspEditor();
+  const row=focusedIssue&&P.doc.issues.findIndex(issue=>issue.id===focusedIssue);
+  const nextField=focusedIssue ? (row>=0 ? issueField[1]+row : "ehoBack") : field;
+  const next=nextField&&document.getElementById(nextField);
+  if(next){next.focus({preventScroll:true});if(selection&&next.setSelectionRange)next.setSelectionRange(...selection)}
+}
 async function saveInsp(){
   const P=S.insp;if(!P||!P.dirty||mro())return;
-  const d=P.doc,now=Date.now();
+  const ref=D("inspections",P.id);
+  if(pendingInspectionSaves.has(ref.path))return;
+  const user=S.myUserId,submittedRevision=P.editRevision,previousBase=P.baseAt,d=clone(P.doc),now=Math.max(Date.now(),(P.baseAt||0)+1);
   d.issues=d.issues.filter(i=>(i.issue||"").trim()||(i.action||"").trim());
   d.updatedBy=S.me;d.updatedAt=now;
   d.history=[{by:S.me,at:now,what:"Edited"},...(d.history||[])].slice(0,20);
   P.baseAt=now;
-  if(await save(()=>D("inspections",P.id).set(clone(d)))){P.dirty=false;P.remote=false;toast("Saved");closeInsp()}
+  pendingInspectionSaves.add(ref.path);
+  ehoSaveBar();
+  let saved=false;
+  try{saved=(await ref.set(d))!==false}
+  catch(error){if(S.insp===P)fail(error)}
+  finally{pendingInspectionSaves.delete(ref.path)}
+  if(diarySessionEnded||user!==S.myUserId)return;
+  let acknowledged;
+  if(saved){
+    const stale=acknowledgedInspections.get(ref.path)?.stale||new Set();
+    stale.add(previousBase);
+    acknowledged={doc:d,stale};
+    acknowledgedInspections.set(ref.path,acknowledged);
+  }
+  if(S.insp!==P){
+    const reopened=S.insp;
+    if(reopened&&D("inspections",reopened.id).path===ref.path){
+      if(acknowledged?.stale.has(reopened.baseAt)){
+        rebaseReopenedInspection(reopened,d);
+      }
+      ehoSaveBar();
+    }
+    return;
+  }
+  if(!saved){P.baseAt=previousBase;ehoSaveBar();return}
+  Object.assign(P.doc,{updatedBy:d.updatedBy,updatedAt:d.updatedAt,history:d.history});
+  if(P.editRevision!==submittedRevision){ehoSaveBar();return}
+  toast("Saved");
+  closeInsp();
 }
 function onInspSnapshot(){
   renderInspList();
   const P=S.insp;if(!P)return;
-  const p=S.inspections.find(x=>x.id===P.id);
-  if(!p){if(!P.dirty){closeInsp();toast("That inspection was deleted.")}return}
+  const record=S.inspections.find(x=>x.id===P.id);
+  if(!record){if(!P.dirty){closeInsp();toast("That inspection was deleted.")}return}
+  const p=acknowledgedInspection(record)||record;
   if(p.updatedAt!==P.baseAt){
     if(!P.dirty){S.insp={id:P.id,doc:clone(p),baseAt:p.updatedAt,dirty:false,remote:false};renderInspEditor()}
     else{P.remote=true;ehoSaveBar()}

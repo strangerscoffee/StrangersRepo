@@ -2,7 +2,7 @@ import { cartView, quantityMarkup, shelfProducts, giftProducts } from './storefr
 import { products, cafes, availability } from './products.js';
 import { productPath } from './product-paths.js';
 import { escapeHtml as html } from './html.js';
-import { availableTastingFlight, finderMarkup, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
+import { availableTastingFlight, finderMarkup, finderOptions, finderVariant, tastingFlightId, updateFinderAnswers } from './finder.js';
 import { createStore, money, CART_KEY } from './store.js';
 import { fulfilmentMethod, grindLabel, sizeNames } from './checkout.js';
 import { coffeeFilterParams, coffeeSearchLength, matchingCoffees, readCoffeeFilters } from './coffee-filters.js';
@@ -112,7 +112,9 @@ function menuOpen(open, restoreFocus = false) {
     siteMenu.hidden = false;
     return;
   }
-  if (!siteMenu.hidden) {
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches || !menuButton.getClientRects().length) {
+    siteMenu.hidden = true;
+  } else if (!siteMenu.hidden) {
     siteMenu.classList.add('is-closing');
     setTimeout(() => {
       if (sequence === menuCloseSequence) {
@@ -145,6 +147,7 @@ function showPanel(view, label, markup, opener, actions = '') {
 
 function closePanel() {
   if (!dialog.open || dialog.classList.contains('is-closing')) return;
+  takeFinderReturn();
   const sequence = ++dialogCloseSequence;
   const finish = () => {
     if (sequence !== dialogCloseSequence) return;
@@ -208,7 +211,7 @@ function updateProductPrice(form) {
   document.querySelector('#product-error').hidden = true;
 }
 
-function checkDrawerStock(opener, onSuccess) {
+function checkDrawerStock(opener, onSuccess, { force = false } = {}) {
   showPanel('stock', 'Coffee availability', `<p role="status">Checking coffee availability…</p>
     <button class="button outline" type="button" data-retry-drawer-stock hidden>Try again</button>`, opener);
   const sequence = dialogCloseSequence;
@@ -220,7 +223,7 @@ function checkDrawerStock(opener, onSuccess) {
     // Keep the keyboard target in place on refusal, without allowing duplicate checks.
     retry.setAttribute('aria-disabled', 'true');
     if (!retry.hidden) status.textContent = 'Checking coffee availability…';
-    const ok = await availability.refresh();
+    const ok = await availability.refresh(force);
     if (!isCurrent()) return;
     if (ok) {
       refreshStockView();
@@ -236,6 +239,7 @@ function checkDrawerStock(opener, onSuccess) {
 }
 
 function refreshStockView() {
+  const resumeFromRetry = stockNotice?.contains(document.activeElement);
   stockNotice?.remove();
   store.refresh(true);
   if (shelf) {
@@ -248,7 +252,14 @@ function refreshStockView() {
   }
   if (home) void import('./home.js').then(({ showHighlights }) => showHighlights(products));
   renderProductPage?.();
+  refreshFinderMatch();
   syncCart();
+  if (resumeFromRetry && document.activeElement === document.body) {
+    const target = productPage?.querySelector('#retail-product-options input:checked, #retail-product-quantity, .retail-product-config a, a[href="/coffee/"]')
+      ?? search ?? retailCheckout?.querySelector('[data-checkout-focus], h2[tabindex], a')
+      ?? home?.querySelector('#coffee .home-section-head a');
+    target?.focus();
+  }
 }
 
 function showFinder(opener) {
@@ -263,7 +274,68 @@ function moveFinder(step) {
   showPanel('finder', 'Find my coffee', finderMarkup(step, products, finder));
 }
 
+function finderOpeners() {
+  return [menuButton, ...document.querySelectorAll('[data-find]')];
+}
+
+function saveFinderReturn(event, link) {
+  if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey ||
+      (link.target && link.target !== '_self') || link.hasAttribute('download')) return;
+  history.replaceState({
+    ...history.state,
+    retailFinderReturn: {
+      answers: { ...finder },
+      product: link.dataset.finderProduct,
+      opener: finderOpeners().indexOf(returnFocus),
+    },
+  }, '');
+}
+
+function takeFinderReturn() {
+  const { retailFinderReturn, ...state } = history.state ?? {};
+  if (retailFinderReturn) history.replaceState(state, '');
+  return retailFinderReturn;
+}
+
+function restoreFinderReturn() {
+  const saved = takeFinderReturn();
+  if (!saved || typeof saved.product !== 'string' || !Object.entries(finderOptions).every(([group, options]) =>
+    options.some(option => option.value === saved.answers?.[group]))) return;
+
+  const openers = finderOpeners();
+  const opener = [openers[saved.opener], ...openers].find(control => control?.getClientRects().length);
+  Object.assign(finder, saved.answers);
+  checkDrawerStock(opener, () => {
+    moveFinder('match');
+    const link = body.querySelector(`[data-finder-product="${CSS.escape(saved.product)}"]`);
+    (link ?? body.querySelector('.finder-change')).focus();
+  }, { force: true });
+  return true;
+}
+
+function refreshFinderMatch() {
+  if (!dialog.open || dialog.classList.contains('is-closing') || !body.querySelector('#finder-result')) return;
+  const focused = document.activeElement;
+  const offset = body.scrollTop;
+  const add = focused.dataset.finderAdd;
+  const product = focused.dataset.finderProduct;
+  const href = focused.getAttribute('href');
+  const target = add ? `[data-finder-add="${CSS.escape(add)}"]`
+    : product ? `[data-finder-product="${CSS.escape(product)}"]`
+    : href ? `a[href="${CSS.escape(href)}"]`
+    : focused.matches('.finder-change') ? '.finder-change' : '.finder-heading';
+  const restoreFocus = body.contains(focused);
+
+  body.innerHTML = finderMarkup('match', products, finder);
+  body.scrollTop = offset;
+  if (restoreFocus) (body.querySelector(target) ?? body.querySelector('.finder-change')).focus();
+}
+
 function addFinderCoffee(id, control) {
+  if (!availability.known) {
+    checkDrawerStock(control, () => moveFinder('match'));
+    return;
+  }
   const product = currentProduct(id);
   const variant = finderVariant(product, finder.brew);
   const available = id !== tastingFlightId || availableTastingFlight(products);
@@ -329,6 +401,16 @@ export function reorderAccountOrder(order, opener) {
 }
 
 menuButton.addEventListener('click', () => menuOpen(siteMenu.inert));
+function dismissMenuOutside(event) {
+  if (!siteMenu.inert && !siteMenu.contains(event.target) && !menuButton.contains(event.target)) {
+    menuOpen(false);
+  }
+}
+document.addEventListener('click', dismissMenuOutside);
+document.addEventListener('focusin', dismissMenuOutside);
+matchMedia('(max-width: 960px)').addEventListener('change', event => {
+  if (!event.matches && !siteMenu.inert) menuOpen(false);
+});
 closeButton.addEventListener('click', closePanel);
 dialog.addEventListener('cancel', event => {
   event.preventDefault();
@@ -370,6 +452,7 @@ document.addEventListener('click', event => {
   } else if (action.product) showProduct(action.product, control);
   else if (action.finderBack !== undefined) moveFinder(action.finderBack);
   else if (action.finderAdd) addFinderCoffee(action.finderAdd, control);
+  else if (action.finderProduct) saveFinderReturn(event, control);
   else if (action.finderGuide !== undefined && location.pathname === '/brewguides/') closePanel();
   else if (action.match) showProduct(action.match, control, { grind: finder.brew, fromFinder: true });
   else if (action.returnCheckout !== undefined) closePanel();
@@ -440,9 +523,9 @@ bagCount();
 const productPage = document.querySelector('[data-retail-product]');
 if (productPage) {
   void import('./product-page.js').then(({ setupProductPage }) => {
+    const purchaseDraft = {};
     renderProductPage = () => setupProductPage(productPage, {
-      store,
-      stockKnown: availability.known,
+      store, availability, purchaseDraft,
       onAdd(product, opener) {
         bagCount();
         showBag(opener, `${product.name} added to your cart.`);
@@ -453,34 +536,52 @@ if (productPage) {
 }
 const stockSurface = shelf || productPage || retailCheckout || home && document.querySelector('#home-roasting-grid');
 async function checkStock(force = false) {
-  if (stockSurface) {
-    stockNotice?.remove();
+  const addButton = productPage?.querySelector('#retail-product-options [type=submit]');
+  if (addButton) {
+    addButton.setAttribute('aria-disabled', 'true');
+    addButton.textContent = 'Checking stock…';
+  }
+  if (stockSurface && !stockNotice?.isConnected) {
     stockNotice = document.createElement('p');
     stockNotice.className = 'container checkout-note';
-    stockNotice.setAttribute('role', 'status');
+    const status = document.createElement('span');
+    status.setAttribute('role', 'status');
+    const retry = document.createElement('button');
+    retry.type = 'button';
+    retry.className = 'text-button';
+    retry.textContent = 'Try again';
+    retry.hidden = true;
+    retry.addEventListener('click', () => {
+      if (retry.getAttribute('aria-disabled') !== 'true') void checkStock();
+    });
+    stockNotice.append(status, ' ', retry);
     stockSurface.before(stockNotice);
-    stockNotice.replaceChildren('Checking coffee availability…');
   }
+  const status = stockNotice?.querySelector('[role=status]');
+  const retry = stockNotice?.querySelector('button');
+  if (status) status.textContent = 'Checking coffee availability…';
+  retry?.setAttribute('aria-disabled', 'true');
   if (await availability.refresh(force)) {
     refreshStockView();
     return true;
   } else {
+    const focused = document.activeElement;
     renderProductPage?.();
     shelf?.replaceChildren();
     document.querySelectorAll('[data-catalogue-gifts] [data-catalogue-id]').forEach(card => card.remove());
     if (home) document.querySelector('#home-roasting-grid')?.replaceChildren();
     refreshCheckoutCart?.();
-    if (stockNotice) {
-      const retry = document.createElement('button');
-      retry.type = 'button';
-      retry.className = 'text-button';
-      retry.textContent = 'Try again';
-      retry.addEventListener('click', () => void checkStock());
-      stockNotice.replaceChildren('We couldn’t check coffee availability. ', retry);
+    if (status && retry) {
+      status.textContent = 'We couldn’t check coffee availability.';
+      retry.hidden = false;
+      retry.removeAttribute('aria-disabled');
+      if (focused && !focused.isConnected && document.activeElement === document.body) retry.focus();
     }
   }
   return false;
 }
+if (performance.getEntriesByType('navigation')[0]?.type === 'back_forward') restoreFinderReturn();
+else takeFinderReturn();
 if (stockSurface) void checkStock();
 if (home) {
   void import('./home.js').then(({ populateHome }) => populateHome());
@@ -517,7 +618,7 @@ window.addEventListener('storage', event => {
   if ((event.key === CART_KEY || event.key === null) && event.storageArea === localStorage) syncCart();
 });
 window.addEventListener('pageshow', event => {
-  if (event.persisted) {
+  if (event.persisted && !restoreFinderReturn()) {
     if (availability.known && (stockSurface || dialog.open)) void checkStock(true);
     else syncCart();
   }

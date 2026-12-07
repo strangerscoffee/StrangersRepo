@@ -14,6 +14,8 @@
 }
 
 .ch-panel {
+  container-type: inline-size;
+  --ch-bottom-gap: calc(12px + env(safe-area-inset-bottom, 0px));
   display: grid;
   gap: 14px;
   min-width: 0;
@@ -337,25 +339,31 @@
   justify-content: flex-end;
 }
 
-@media (max-width: 1023px) and (min-height: 480px) {
-  .ch-toolbar.ch-has-selection {
-    position: sticky;
-    bottom: calc(84px + env(safe-area-inset-bottom, 0px));
-    box-shadow: 0 6px 22px #0002;
-  }
-
-  .ch-panel input[type="checkbox"] { scroll-margin-block-end: calc(166px + env(safe-area-inset-bottom, 0px)); }
+@media (max-width: 1023px) {
+  .ch-panel { --ch-bottom-gap: calc(84px + env(safe-area-inset-bottom, 0px)); }
 }
 
-@media (min-width: 1024px) {
+@media (min-height: 480px) {
+  @container (width < 42rem) {
+    .ch-toolbar.ch-has-selection {
+      position: sticky;
+      bottom: var(--ch-bottom-gap);
+      box-shadow: 0 6px 22px #0002;
+    }
+    .ch-queue input[type="checkbox"] { scroll-margin-block-end: calc(5.5rem + var(--ch-bottom-gap)); }
+  }
+  @container (min-width: 42rem) {
+    .ch-toolbar { position: sticky; top: 80px; }
+  }
+}
+
+@container (min-width: 42rem) {
   .ch-workspace {
     grid-template-columns: minmax(0, 1fr) minmax(240px, 34%);
     align-items: start;
   }
 
   .ch-toolbar {
-    position: sticky;
-    top: 80px;
     flex-direction: column;
     align-items: stretch;
     gap: 14px;
@@ -368,7 +376,7 @@
   }
 }
 
-@media (max-width: 520px) {
+@container (max-width: 30rem) {
   .ch-heading {
     flex-direction: column;
   }
@@ -396,7 +404,9 @@
   .ch-toolbar .ch-meta {
     display: none;
   }
+}
 
+@media (max-width: 520px) {
   .ch-review[open] {
     width: calc(100% - 16px);
     max-height: calc(100dvh - 16px - env(safe-area-inset-top, 0px) - env(safe-area-inset-bottom, 0px));

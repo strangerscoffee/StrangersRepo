@@ -53,7 +53,7 @@ function lineItems(lines) {
 export function summary(lines, pricing, method, action = '', { showEstimate = true, showProgress = false, deliveryLabel } = {}) {
   const count = lines.reduce((sum, line) => sum + line.qty, 0);
   return `<aside class="retail-checkout-summary" aria-labelledby="retail-summary-heading">
-    <div class="retail-checkout-summary-title"><h2 id="retail-summary-heading">Order summary</h2><span>${count} ${count === 1 ? 'item' : 'items'}</span></div>
+    <div class="retail-checkout-summary-title"><h2 id="retail-summary-heading" tabindex="-1">Order summary</h2><span>${count} ${count === 1 ? 'item' : 'items'}</span></div>
     <button type="button" class="retail-checkout-summary-mobile" data-toggle-summary aria-controls="retail-checkout-summary-body" aria-expanded="false">
       <span>Order summary</span><strong>${money(pricing.total)}<svg aria-hidden="true" viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 6 4 4 4-4"/></svg></strong>
     </button>

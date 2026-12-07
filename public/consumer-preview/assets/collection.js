@@ -46,6 +46,7 @@ export function createCollectionAvailability(update) {
 
   function reset() {
     pending?.abort();
+    pending = undefined;
     active = undefined;
   }
 
@@ -54,13 +55,14 @@ export function createCollectionAvailability(update) {
     reset();
     const request = new AbortController();
     pending = request;
+    const deadline = setTimeout(() => request.abort(), 8000);
     active = { requested: date, loading: true };
     const path = '/api/retail/collection' + (date ? '?' + new URLSearchParams({ date }) : '');
     void (async () => {
       try {
         const response = await fetch(path, { signal: request.signal });
         const model = await response.json();
-        if (request.signal.aborted) return;
+        if (pending !== request) return;
         if (!response.ok) {
           active = { requested: date, error: model.error === 'invalid_collection_date' ? 'Choose today or a future collection date.' : 'Couldn’t check collection hours.' };
         } else {
@@ -77,8 +79,11 @@ export function createCollectionAvailability(update) {
           active = { requested: date, date: model.date, today: model.today, slots };
         }
       } catch {
-        if (request.signal.aborted) return;
+        if (pending !== request) return;
         active = { requested: date, error: 'Couldn’t check collection hours.' };
+      } finally {
+        clearTimeout(deadline);
+        if (pending === request) pending = undefined;
       }
       update();
     })();

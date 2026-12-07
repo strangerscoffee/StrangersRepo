@@ -108,7 +108,15 @@ for (const [width, height] of [[390, 844], [1440, 900]]) {
 }
 
 test("Diary day and week calendars fill compact layouts and support direct date entry", async () => {
-  for (const width of [320, 390, 768, 820, 1024, 1440]) {
+  const monday = new Date(stamp);
+  monday.setUTCDate(monday.getUTCDate() - (monday.getUTCDay() + 6) % 7);
+  const currentWeek = monday.toISOString().slice(0,10);
+  // Include both sides of a Sunday-to-Monday boundary at the turn of a year.
+  for (const [width, today = day, weekStart = currentWeek] of [
+    [320], [390], [768, "2027-01-03", "2026-12-28"], [820, "2027-01-04", "2027-01-04"], [1024], [1440],
+  ]) {
+    const todayStamp = Date.parse(today + "T08:00:00Z");
+    const previousDay = new Date(todayStamp - 864e5).toISOString().slice(0,10);
     const context = await browser.newContext({
       viewport: { width, height: 844 }, isMobile: width < 1024, hasTouch: width < 1024, reducedMotion: "reduce",
     });
@@ -116,8 +124,8 @@ test("Diary day and week calendars fill compact layouts and support direct date 
       const [name, value] = staff.split("=");
       await context.addCookies([{ name, value, url: server.base }]);
       const page = await context.newPage();
-      await page.clock.setFixedTime(stamp);
-      await serverTimeIs(page, stamp);
+      await page.clock.setFixedTime(todayStamp);
+      await serverTimeIs(page, todayStamp);
       const checkLayout = async picker => {
         const { track, input, previous, next, left, right } = await picker.evaluate(group => {
           const rect = el => el.getBoundingClientRect().toJSON();
@@ -138,9 +146,9 @@ test("Diary day and week calendars fill compact layouts and support direct date 
       await page.locator('[data-panel="day"][aria-busy="false"]').waitFor();
       await checkLayout(dayGroup);
       await dayGroup.getByRole("button", { name: "Previous day" }).click();
-      assert.equal(await dayInput.inputValue(), yesterday);
+      assert.equal(await dayInput.inputValue(), previousDay);
       await dayGroup.getByRole("button", { name: "Next day" }).click();
-      assert.equal(await dayInput.inputValue(), day);
+      assert.equal(await dayInput.inputValue(), today);
       assert.equal(await dayGroup.getByRole("button", { name: "Next day" }).isDisabled(), true);
 
       await page.locator('[data-diary-nav="week"]:visible').first().click();
@@ -152,7 +160,7 @@ test("Diary day and week calendars fill compact layouts and support direct date 
         await page.evaluate(()=>window.scrollTo(0,0));
         await page.screenshot({path:`${process.env.SHOT_DIR}/staff-diary-calendar-${width}.png`,animations:"disabled"});
       }
-      assert.equal(await weekInput.inputValue(), "2026-11-30");
+      assert.equal(await weekInput.inputValue(), weekStart);
       await weekInput.fill("2025-12-31");
       assert.equal(await weekInput.inputValue(), "2025-12-29");
       await weekInput.blur();
@@ -166,8 +174,8 @@ test("Diary day and week calendars fill compact layouts and support direct date 
       assert.equal(await weekInput.inputValue(), "2026-01-05");
       await weekGroup.getByRole("button", { name: "Previous week" }).click();
       assert.equal(await weekInput.inputValue(), "2025-12-29");
-      await weekInput.fill(day);
-      assert.equal(await weekInput.inputValue(), "2026-11-30");
+      await weekInput.fill(today);
+      assert.equal(await weekInput.inputValue(), weekStart);
       assert.equal(await weekGroup.getByRole("button", { name: "Next week" }).isDisabled(), true);
     } finally {
       await context.close();

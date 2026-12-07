@@ -271,19 +271,22 @@
   const routeSnapshots = new Map();
   function crmRoute({ section, view, query = "" }) {
     const params = new URLSearchParams(query);
+    const get = (key, pattern) => { const value = params.get(key); return value && pattern.test(value) ? value : undefined; };
+    const followupStatus = /^(ready|held|upcoming)$/;
+    const followupCategory = /^(support|billing|access)$/;
     if (section === "customers") {
       let customerId;
       try { if (view) customerId = decodeURIComponent(view); } catch { /* Open the directory for a malformed account link. */ }
-      const get = (key, pattern) => { const value = params.get(key); return value && pattern.test(value) ? value : undefined; };
+      const from = get("from", /^(today|followups)$/);
       return { section, customerId, item: get("item", /^(?:[0-9a-f-]{36}|HELP-[A-Z0-9-]{1,80})$/i),
         tab: get("tab", /^(overview|coffee|billing|people|onboarding|service|preferences|history)$/),
         order: get("order", /^WS-[a-f0-9]{32}$/i), branch: get("branch", /^[a-z0-9_-]{1,80}$/i),
-        from: get("from", /^(today|followups)$/), source: get("source", /^(wholesale|consumer)$/),
-        status: get("status", /^(pending|active|disabled|declined|none|overdue)$/),
-        category: get("category", /^(support|billing|access)$/) };
+        from, source: get("source", /^(wholesale|consumer)$/),
+        status: get("status", customerId && from === "followups" ? followupStatus : /^(pending|active|disabled|declined|none|overdue)$/),
+        category: get("category", followupCategory) };
     }
     if (section === "drafts") return { section, segmentId: /^[a-z0-9-]{1,80}$/.test(view || "") ? view : undefined };
-    if (section === "followups") return {section, category: ["support","billing","access"].includes(params.get("category")) ? params.get("category") : undefined};
+    if (section === "followups") return {section, category:get("category", followupCategory), status:get("status", followupStatus)};
     return { section: ["segments", "drafts", "messages", "activity", "health", "settings"].includes(section) ? section : "today" };
   }
   const workPaths = new Map([["all","open"],["packing","prepare"],["dispatch","ready"],["attention","attention"],["history","history"]]);
@@ -390,6 +393,7 @@
     if (!owner) return false;
     const legacyTopic = formerPages.get(page);
     const nextPage = legacyTopic ? "settings" : PAGE_LABELS.has(page) ? page : "overview";
+    const startingFocus = nextPage === "settings" ? document.activeElement : null;
     const nextTool = nextPage === "consumer" && ["editor", "products"].includes(consumerSection) ? consumerSection : "";
     if (nextTool && consumerTool === nextTool && $("#consumerToolWorkspace")) return true;
     if (consumerTool && consumerTool !== nextTool) {
@@ -505,6 +509,8 @@
         return show("crm",{crm:{section:"customers",source:"consumer"},fromHistory:true,focusContent:true});
       }
       const peoplePanes = keepScroll ? peoplePaneOffsets() : options.peoplePanes;
+      const settingsFocus = startingFocus && document.activeElement !== startingFocus && document.activeElement !== document.body
+        ? document.activeElement : null;
       put(main, view);
       for (const id of openDetails) {
         const details = main.querySelector(`details[data-preserve-open="${CSS.escape(id)}"]`);
@@ -532,11 +538,11 @@
             customerSidebar = navigation;
             $("#crmSidebarHost")?.replaceChildren(navigation);
           },
-          replaceRoute(section) {
+          replaceRoute(section, filters) {
             if (!current()) return;
             if (section === "settings" && S.page !== "settings") {
               void show("settings", {settingsSection:"crm", fromHistory:true});
-            } else if (S.page === "crm") history.replaceState(history.state, "", routeHash(undefined, {section}));
+            } else if (S.page === "crm") history.replaceState(history.state, "", routeHash(undefined, {section, ...filters}));
           },
           request: (path, { method, body, signal }) => {
             if (!current()) throw new Error("This page changed before the request started.");
@@ -545,7 +551,7 @@
         });
       }
       if (nextPage === "settings") {
-        settingsUI.mounted(focusContent);
+        settingsUI.mounted(focusContent, settingsFocus);
         if (settingsTopic === "carrier-checks") wholesale?.mountSettingsChecks();
       }
       if (nextTool && consumer) {
@@ -899,11 +905,21 @@
       </div>`;
   }
   VIEWS.activity = async read => {
+    const invalidRange = S.activityFrom && S.activityTo && S.activityFrom > S.activityTo;
     const params = new URLSearchParams({ kind: S.feed });
     if (S.fq.trim()) params.set("q", S.fq.trim());
     if (S.activityFrom) params.set("from", S.activityFrom);
     if (S.activityTo) params.set("to", S.activityTo);
-    const { items } = await read("/api/admin/activity?" + params);
+    const items = invalidRange ? [] : (await read("/api/admin/activity?" + params)).items;
+    const filters = html`
+      ${head("Activity", "Review recent changes and errors across the business.")}
+      <div class="toolbar glass activity-tools team-toolbar">
+        <div class="seg admin-filters" role="group" aria-label="Activity type" data-sc-slider="admin-activity-type">${[["all", "Timeline"], ["diary", "Diary"], ["rota", "Rota"], ["account", "Accounts"], ["errors", "Errors"]].map(([k, t]) => html`<button type="button" aria-pressed="${S.feed === k}" data-feed="${k}">${t}</button>`)}</div>
+        <label class="search">${svg("search")}<input id="fq" type="search" placeholder="${S.feed === "errors" ? "Reference, app or device" : "Search a name or site"}" aria-label="Search activity" maxlength="120" value="${S.fq}"></label>
+        <div class="row activity-dates"><label class="field"><span class="fl">From</span><input id="activityFrom" type="date" aria-label="Activity from date" value="${S.activityFrom}"></label><label class="field"><span class="fl">To</span><input id="activityTo" type="date" aria-label="Activity to date" ${invalidRange ? raw('aria-invalid="true" aria-describedby="activityRangeError"') : ""} value="${S.activityTo}"></label>${S.activityFrom || S.activityTo ? html`<button class="btn sm soft" type="button" data-act="activity-clear">Clear dates</button>` : ""}</div>
+        ${invalidRange ? html`<p class="activity-range-error" id="activityRangeError" role="alert">Choose an end date on or after the start date.</p>` : ""}
+      </div>`;
+    if (invalidRange) return filters;
     const groups = [];
     for (const i of items) {
       const k = dayKey(i.at), label = k === dayKey(Date.now()) ? "Today" : k === dayKey(Date.now() - 864e5) ? "Yesterday" : new Date(i.at).toLocaleDateString("en-GB", { ...LON, weekday: "long", day: "numeric", month: "long" });
@@ -912,13 +928,7 @@
     }
     const inspected = $(".activity-view[aria-pressed=true]")?.dataset.id;
     const selected = (inspected && items.find(item => activityIdentity(item) === inspected)) || items[0];
-    return html`
-      ${head("Activity", "Review recent changes and errors across the business.")}
-      <div class="toolbar glass activity-tools team-toolbar">
-        <div class="seg admin-filters" role="group" aria-label="Activity type" data-sc-slider="admin-activity-type">${[["all", "Timeline"], ["diary", "Diary"], ["rota", "Rota"], ["account", "Accounts"], ["errors", "Errors"]].map(([k, t]) => html`<button type="button" aria-pressed="${S.feed === k}" data-feed="${k}">${t}</button>`)}</div>
-        <label class="search">${svg("search")}<input id="fq" type="search" placeholder="${S.feed === "errors" ? "Reference, app or device" : "Search a name or site"}" aria-label="Search activity" maxlength="120" value="${S.fq}"></label>
-        <div class="row activity-dates"><label class="field"><span class="fl">From</span><input id="activityFrom" type="date" aria-label="Activity from date" value="${S.activityFrom}"></label><label class="field"><span class="fl">To</span><input id="activityTo" type="date" aria-label="Activity to date" value="${S.activityTo}"></label>${S.activityFrom || S.activityTo ? html`<button class="btn sm soft" type="button" data-act="activity-clear">Clear dates</button>` : ""}</div>
-      </div>
+    return html`${filters}
       <div class="team-columns activity-workspace">
         <section class="group glass team-panel activity-events">${workspacePanelHead("Audit history", "", plural(items.length, "event"))}
           ${groups.length ? groups.map(([label, list]) => html`<section class="activity-day"><h3 class="day">${label}</h3><div class="group">${list.map((i) => {
@@ -1033,16 +1043,25 @@
   const person = (id) => (cache.people || []).find((p) => p.id === id);
   const usernameFrom = (name) => name.trim().toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/\s+/g, ".").replace(/[^a-z0-9._-]/g, "").slice(0, 32);
 
+  function teamForm(title, fields, submit = "Save", errorId = "fErr") {
+    return html`<form class="sheetform" novalidate>
+      <h2 id="sheetTitle">${title}</h2>
+      <div class="sheetform-body">${fields}</div>
+      <footer class="sheetform-actions">
+        <p class="err" id="${errorId}" role="alert"></p>
+        <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button>
+          ${submit ? html`<button class="btn" type="submit">${submit}</button>` : ""}</div>
+      </footer></form>`;
+  }
+
   function personForm({ title, p, submit }) {
-    return html`<form class="sheetform" novalidate><h2 id="sheetTitle">${title}</h2>
+    return teamForm(title, html`
       <div class="field"><label for="fName">Name (shown on records)</label><input id="fName" maxlength="60" autocapitalize="words" required value="${p ? p.name : ""}" placeholder="e.g. Sam Patel"></div>
       <div class="field"><label for="fUser">Username</label><input id="fUser" maxlength="32" autocapitalize="none" autocorrect="off" spellcheck="false" required value="${p ? p.username : ""}" placeholder="e.g. sam.patel"></div>
       <div class="field"><label for="fEmail">Email (for rota emails, optional)</label><input id="fEmail" type="email" maxlength="254" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off" value="${p && p.email ? p.email : ""}" placeholder="e.g. sam@example.com"></div>
       <div class="field"><label for="fRole">Role</label><select id="fRole">${["staff", "manager", "admin"].map((r) => html`<option value="${r}" ${(p ? p.role : "staff") === r ? raw("selected") : ""}>${ROLE[r]}</option>`)}</select></div>
       ${p ? "" : html`<div class="field"><label for="fPw">Temporary password (optional)</label><input id="fPw" maxlength="128" autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="Leave blank to create one"></div>`}
-      ${p ? "" : html`<p>They sign in with the username and the temporary password, then choose their own. If they've recorded entries before, use exactly the same name to keep their history together.</p>`}
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">${submit}</button></div></form>`;
+      ${p ? "" : html`<p>They sign in with the username and the temporary password, then choose their own. If they've recorded entries before, use exactly the same name to keep their history together.</p>`}`, submit);
   }
 
   const ownsAdminForm = form => !scrim.hidden && sheet.contains(form);
@@ -1100,14 +1119,12 @@
   // The private staff profile (src/profile.ts): admins set the start date and can correct the rest.
   function editProfile(p, opener) {
     const pr = p.profile;
-    openSheet(html`<form class="sheetform staff-profile-edit" novalidate><h2 id="sheetTitle">Edit staff profile</h2>
+    openSheet(teamForm("Edit staff profile", html`
       <p>${p.name} · Visible to this person and admins</p>
       <label class="field"><span class="fl">Start date</span><input id="fStart" type="date" value="${pr.startDate || ""}"></label>
       <label class="field"><span class="fl">Contact number</span><input id="fPhone" type="tel" autocomplete="off" maxlength="30" value="${pr.phone}"></label>
       <label class="field"><span class="fl">Contact email (rota emails go here too)</span><input id="fPEmail" type="email" autocomplete="off" maxlength="254" value="${p.email || ""}"></label>
-      <label class="field"><span class="fl">Home address</span><textarea id="fAddress" rows="4" maxlength="300">${pr.address}</textarea></label>
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save</button></div></form>`,
+      <label class="field"><span class="fl">Home address</span><textarea id="fAddress" rows="4" maxlength="300">${pr.address}</textarea></label>`),
     async (act, form) => {
       if (act !== "submit") return;
       const owner = S.me, visit = seq;
@@ -1134,7 +1151,12 @@
     try {
       const access = await api("GET", `/api/admin/users/${p.id}/orders-access`);
       if (!current() || !(S.page === "people" && S.open === p.id || S.page === "settings" && settingsTopic === "access")) return;
-      openSheet(html`<form class="sheetform"><h2 id="sheetTitle">Wholesale orders access</h2><p>${p.name}</p><p class="hint">View orders and overdue-account warnings; update order statuses, notes and tracking; manage tabs; and print packing lists and bag totals.</p><p class="hint">Includes customer contact and delivery details. This does not grant access to Admin or employee information.</p><fieldset id="orderAccessControls" ${access.inherited?raw("disabled"):""}><label class="checkrow"><input id="orderAccessEnabled" type="checkbox" ${access.enabled?raw("checked"):""}><span>Allow wholesale orders dashboard</span></label></fieldset>${access.inherited?html`<p class="hint">Admins already have access through their role.</p>`:""}<p class="err" id="orderAccessErr" role="alert"></p><div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button>${access.inherited?"":html`<button class="btn" type="submit">Save access</button>`}</div></form>`,async(act,element)=>{
+      openSheet(teamForm("Wholesale orders access", html`
+        <p>${p.name}</p>
+        <p class="hint">View orders and overdue-account warnings; update order statuses, notes and tracking; manage tabs; and print packing lists and bag totals.</p>
+        <p class="hint">Includes customer contact and delivery details. This does not grant access to Admin or employee information.</p>
+        <fieldset id="orderAccessControls" ${access.inherited?raw("disabled"):""}><label class="checkrow"><input id="orderAccessEnabled" type="checkbox" ${access.enabled?raw("checked"):""}><span>Allow wholesale orders dashboard</span></label></fieldset>
+        ${access.inherited?html`<p class="hint">Admins already have access through their role.</p>`:""}`, access.inherited ? null : "Save access", "orderAccessErr"),async(act,element)=>{
         if(act!=="submit"||access.inherited)return;
         const form=element.closest("form"),controls=form.querySelector("#orderAccessControls"),enabled=form.querySelector("#orderAccessEnabled").checked;
         controls.disabled=true;
@@ -1153,12 +1175,10 @@
   }
   function editSummary(p) {
     const on = !!(p.emailPrefs && p.emailPrefs.weekly), sites = p.weeklySites || SITES.map(([id]) => id);
-    openSheet(html`<form class="sheetform" novalidate><h2 id="sheetTitle">${p.name}'s Monday summary</h2>
+    openSheet(teamForm(`${p.name}'s Monday summary`, html`
       <p>Every Monday at 07:30: what needs them at their sites, and last week's diary.${(p.hasEmail ?? p.email) ? "" : " They need an email address first."}</p>
       <label class="checkrow"><input type="checkbox" id="fWeekly" ${on ? raw("checked") : ""}> Send ${p.name.split(" ")[0]} the Monday summary</label>
-      <div class="field"><span class="fl">Sites it covers</span><div class="checks">${SITES.map(([id, n]) => html`<label><input type="checkbox" name="wsite" value="${id}" ${sites.includes(id) ? raw("checked") : ""}>${n}</label>`)}</div></div>
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save</button></div></form>`,
+      <div class="field"><span class="fl">Sites it covers</span><div class="checks">${SITES.map(([id, n]) => html`<label><input type="checkbox" name="wsite" value="${id}" ${sites.includes(id) ? raw("checked") : ""}>${n}</label>`)}</div></div>`),
     async (act, form) => {
       if (act !== "submit") return;
       const owner = S.me, visit = seq;
@@ -1181,7 +1201,8 @@
     const siteNote = (primary) => primary
       ? "Shifts can be assigned at the primary site and any sites selected here."
       : "With no primary site, staff can work at the selected sites or at any site if none are selected.";
-    openSheet(html`<form class="sheetform" novalidate><h2 id="sheetTitle">Work sites and availability</h2>
+    openSheet(teamForm("Work sites and availability", html`
+      <fieldset class="availability-fields">
       <p>${p.name}</p>
       <label class="field"><span class="fl">Primary site</span><select id="fPrimary"><option value="">Not set</option>${ROTA_SITES.map(([id, n]) => html`<option value="${id}" ${p.rota.primarySite === id ? raw("selected") : ""}>${n}</option>`)}</select></label>
       <fieldset class="site-options"><legend>Can also work at</legend><div class="checks">${ROTA_SITES.map(([id, n]) => html`<label ${p.rota.primarySite === id ? raw("hidden") : ""}><input type="checkbox" value="${id}" ${p.rota.sites.includes(id) ? raw("checked") : ""}>${n}</label>`)}</div></fieldset>
@@ -1190,11 +1211,10 @@
       <p class="hint">Only this person and admins can see their availability.</p>
       <div class="avail">${DAYS.map(([k, , full]) => { const v = pat[k], m = mode(v); return html`
         <div class="arow" data-day="${k}"><b>${full.slice(0, 3)}</b>
-          <div class="seg" role="group" aria-label="${full}">${[["any", "Any time"], ["times", "Times"], ["off", "Can't work"]].map(([mk, t]) => html`<button type="button" data-sheet="mode" data-mode="${mk}" aria-pressed="${m === mk}">${t}</button>`)}</div>
+          <div class="seg" role="group" aria-label="${full}">${[["any", "Any time"], ["times", "Times"], ["off", "Can't work"]].map(([mk, t]) => html`<button type="button" data-sheet="mode" data-mode="${mk}" aria-pressed="${String(m === mk)}">${t}</button>`)}</div>
           <div class="times" ${m === "times" ? "" : raw("hidden")}><input type="time" aria-label="${full} from" value="${v && v.from ? v.from : ""}"><span>to</span><input type="time" aria-label="${full} until" value="${v && v.to ? v.to : ""}"></div>
         </div>`; })}</div>
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save</button></div></form>`,
+      </fieldset>`),
     async (act, el) => {
       if (act === "mode") {
         const row = el.closest(".arow");
@@ -1203,16 +1223,36 @@
         return;
       }
       if (act !== "submit") return;
+      const form = el, owner = S.me, visit = seq;
       const pattern = {};
-      document.querySelectorAll("#sheet .arow").forEach((row) => {
+      form.querySelectorAll(".arow").forEach((row) => {
         const m = row.querySelector('.seg button[aria-pressed="true"]').dataset.mode;
         const [a, b] = row.querySelectorAll(".times input");
         pattern[row.dataset.day] = m === "off" ? "off" : m === "times" ? { from: a.value, to: b.value } : "any";
       });
-      const primarySite = $("#fPrimary").value || null;
-      const sites = [...document.querySelectorAll("#sheet .site-options input:checked")].map((i) => i.value).filter((v) => v !== primarySite);
-      try { await api("PUT", `/api/rota/people/${p.id}`, { pattern, sites, primarySite }); closeSheet(); toast("Saved"); reload(); }
-      catch (e) { $("#fErr").textContent = e.message; }
+      const primarySite = form.querySelector("#fPrimary").value || null;
+      const sites = [...form.querySelectorAll(".site-options input:checked")].map((i) => i.value).filter((v) => v !== primarySite);
+      const fields = form.querySelector(".availability-fields");
+      const heading = form.querySelector("#sheetTitle");
+      fields.disabled = true;
+      form.querySelector("#fErr").textContent = "";
+      heading.focus({ preventScroll: true });
+      try {
+        await api("PUT", `/api/rota/people/${p.id}`, { pattern, sites, primarySite });
+        if (S.me !== owner) return;
+        delete cache.peopleData;
+        if (ownsAdminForm(form)) closeSheet();
+        toast("Saved");
+        if (seq === visit) reload();
+      } catch (e) {
+        if (S.me !== owner) return;
+        reportAdminFormError(form, e);
+        if (ownsAdminForm(form) && document.activeElement === heading) {
+          const save = form.querySelector('button[type="submit"]');
+          save.disabled = false;
+          save.focus({ preventScroll: true });
+        }
+      } finally { fields.disabled = false; }
     }, opener);
     // The primary site isn't offered again under "Can also work at".
     const primary = $("#fPrimary");
@@ -1225,11 +1265,9 @@
   async function copySetup(siteId) {
     const target = (cache.sites || []).find((s) => s.id === siteId);
     const from = (cache.sites || []).filter((s) => s.setUp);
-    openSheet(html`<form class="sheetform" novalidate><h2 id="sheetTitle">Set up the ${target.name}</h2>
+    openSheet(teamForm(`Set up the ${target.name}`, html`
       <p>Copies another site's checks, fridges and freezers and closed days into the ${target.name}'s diary Setup. Its diary starts today; managers can change anything in Setup afterwards.</p>
-      <div class="field"><label for="fFrom">Copy from</label><select id="fFrom">${from.map((s) => html`<option value="${s.id}">${s.name}</option>`)}</select></div>
-      <p class="err" id="fErr" role="alert"></p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Copy setup</button></div></form>`,
+      <div class="field"><label for="fFrom">Copy from</label><select id="fFrom">${from.map((s) => html`<option value="${s.id}">${s.name}</option>`)}</select></div>`, "Copy setup"),
     async (act, form) => {
       if (act !== "submit") return;
       const owner = S.me, visit = seq;
@@ -1298,7 +1336,7 @@
       if (await show("people", {focusContent:true}) && S.page === "people" && S.open === id && person(id)) editPerson(person(id));
       return;
     }
-    if (name === "settings-retry") { await reload(); return; }
+    if (name === "settings-retry") { await goSettings(settingsTopic); return; }
     if (name.startsWith("sick-")) { await sickness?.act(name, id); return; }
     if (name === "consumer-tab" && id === "collection") { await goSettings("collection"); return; }
     if (name === "wh-tab" && id === "bike-courier") { await goSettings("bike-courier"); return; }
@@ -1381,7 +1419,11 @@
           const { to } = await api("POST", "/api/admin/email/test", {});
           return "Test email sent to " + to;
         });
-      case "activity-clear": S.activityFrom = S.activityTo = ""; await reload(); return;
+      case "activity-clear":
+        S.activityFrom = S.activityTo = "";
+        $("#activityFrom").focus({ preventScroll: true });
+        await reload();
+        return;
       case "activity-open": {
         const row = el.closest(".activity-event");
         if (!row) return;
@@ -1597,7 +1639,6 @@
     if (event.target.id === "wDispatchScope") act("wh-dispatch-scope", event.target.value, event.target);
     if (["activityFrom", "activityTo"].includes(event.target.id)) {
       const from = $("#activityFrom")?.value, to = $("#activityTo")?.value;
-      if (from && to && from > to) { toast("Choose an end date on or after the start date."); return; }
       S.activityFrom = from || ""; S.activityTo = to || ""; reload();
     }
   });

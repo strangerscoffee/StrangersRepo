@@ -18,13 +18,13 @@ How the Kitchen Diary looks and why, for anyone changing it. The style follows A
 - **List sections** (cleaning, extra checks, allergens, suppliers, contacts, staff training) list items as rows that open in place for details, history and Edit. Their add/edit form stays closed until someone taps **Add …** in the page heading or **Edit** on a row; it closes on save or Cancel.
 - **Quick actions sit on the row**: Done on a cleaning job, a call button on a contact or supplier, "Trained today" on a training topic.
 - **Wide-only views**: the full allergen chart and the admin staff training chart need the width, so they only show from 1024 px; phones get the lists.
-- **Undo instead of "are you sure"**: Done on a job and Tick all show a toast with **Undo** for 5 seconds; sign-off has its own Undo. Deleting still asks twice (tap Remove, then confirm).
+- **Undo instead of "are you sure"**: Done on a job and Tick all show a toast with **Undo** for seven seconds. It stays available while its button has keyboard focus or the pointer is over it. Sign-off has its own Undo. Deleting still asks twice (tap Remove, then confirm).
 - **The Add button** in the heading opens a section's form, starts a document directly, or shows a short menu when there's a choice (HACCP plan or risk assessment).
 - **Records and More rows show live status** (what's overdue, the last result, how many items), so people can see where to go without opening each section. Their keyboard focus ring sits inside the card edge so it remains visible on the first and last rows.
 - **Maintenance** assignment and completion controls stack edge-to-edge on compact phones, while retaining inline fields and actions on desktop.
 - **Intros** are two lines on phones; tapping shows the rest.
 - **Offline**: a small amber label under the top bar ("Offline · 2 changes waiting") appears only while there's no connection or queued changes are saving; "Back online. All changes saved." confirms when they've gone.
-- **Quick switching** uses a 4-digit PIN pad in a bottom sheet (`public/pinpad.js`), with large keys, dots for progress, a shake and message on a wrong PIN, and keyboard support.
+- **Quick switching** uses a 4-digit PIN pad in a bottom sheet (`public/pinpad.js`), with large keys, dots for progress, a shake and message on a wrong PIN, and keyboard support. In short landscape windows the prompt sits beside the keypad so the bottom row stays within reach. Holding a digit key enters it once.
 - **Status colours**: green done or in range, amber part done or due, red missed, overdue or out of range. Status is never colour alone: each also has text or an icon.
 
 ## The rota
@@ -80,6 +80,13 @@ Three stylesheets, loaded in this order (later rules win):
 1. `public/app.css`: base styles: tokens, panels, form fields, tables and the editors for HACCP plans, EHO inspections and onboarding documents.
 2. `public/theme.css`: the Liquid Glass theme: colour tokens for light and dark, glass materials, buttons, fields, checklists, and the accessibility settings below.
 3. `public/ui.css`: the app layout: top bar, tab bar, sidebar, sheets and menus, page heading, section cards, list rows, Today, Week and the Records and More sections.
+
+## Responsive controls
+
+- Size wholesale packing summaries, collection handovers, and Settings exports using the space in their panel. A desktop sidebar can leave these controls with as little space as a phone. Packing quantities keep their units and labels when the table reflows.
+- Staff sign-in, setup and password reset place validation beside the field that needs attention. Correcting the field clears the error and preserves its usual hint. Errors returned by the service stay with the form.
+- The HACCP and risk editors keep their full table inside a named, keyboard-scrollable region. Adding a row moves focus to its first field. Removing a row moves focus to the next available row or the Add row button.
+- On the consumer preview, tabbing past the mobile menu dismisses it. Refreshing checkout totals keeps keyboard focus on the order summary or checkout action when that control is still available.
 
 ## Accessibility
 

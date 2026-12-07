@@ -29,14 +29,19 @@ async function screenshot(page, name) {
 }
 const uuid = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
 
-for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad", { width: 1180, height: 820 }]]) for (const color of ["light", "dark"]) {
+const layouts = [
+  ["phone", { width: 393, height: 852 }],
+  ["iPad", { width: 1180, height: 820 }],
+  ["desktop", { width: 1440, height: 900 }],
+];
+for (const [device, viewport] of layouts) for (const color of ["light", "dark"]) {
   test(`wholesale locations ${device} ${color}: customer drafts/defaults, selected checkout snapshot and admin edits`, { timeout: 150000 }, async () => {
     const username = `locations.${device.toLowerCase()}.${color}`, business = `${device} ${color} Location Coffee`;
     const customer = (await api("POST", "/api/admin/wholesale/customers", { business, contact: "Coffee Buyer", email: `${username}@example.test`, status: "Active", paymentTerms: "net-30", note: "Private account note" })).body.customer;
     const account = (await api("POST", `/api/admin/wholesale/customers/${customer.id}/account`, { username })).body;
     const password = username + "-password";
     await api("POST", "/api/wholesale/auth/change-password", { username, password: account.temporaryPassword, newPassword: password }, null);
-    const options = { viewport, colorScheme: color, hasTouch: true, isMobile: device === "phone" };
+    const options = { viewport, colorScheme: color, hasTouch: device !== "desktop", isMobile: device === "phone" };
     const customerContext = await browser.newContext(options), adminContext = await browser.newContext(options);
     const [cookieName, cookieValue] = ADMIN.split("=");
     await adminContext.addCookies([{ name: cookieName, value: cookieValue, url: srv.base }]);
@@ -165,10 +170,17 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       assert.equal(order.locationSnapshot.contact, "Main Manager");
       await selectWholesaleSection(admin, "orders");
       await admin.locator(`[data-act="wh-order"][data-id="${order.id}"]`).click();
+      if (device === "desktop") {
+        const preview = admin.locator("#wOrderPreview");
+        assert.match(await preview.locator(".w-preview-destination").textContent(), /Main café/);
+        await preview.locator(`[data-act="wh-edit-preview"][data-id="${order.id}"]`).click();
+      }
       assert.match(await admin.locator("#sheet").textContent(), /Main café/);
       assert.match(await admin.locator("#sheet").textContent(), /10 Dove Street/);
       await openWholesaleOrders(page); await page.locator(`[data-history-order="${order.id}"]`).waitFor();
-      await page.locator(`[data-history-order="${order.id}"] summary`).click();
+      const historyCard = page.locator(`[data-history-order="${order.id}"]`);
+      assert.match(await historyCard.locator(".history-summary").first().textContent(), /Main café/);
+      await historyCard.locator("summary").click();
       const details = await page.locator(`[data-history-order="${order.id}"] .history-details`).textContent();
       assert.match(details, /Main café/); assert.match(details, /10 Dove Street/); assert.doesNotMatch(details, /11 Dove Street|Airport kiosk/);
       await screenshot(page, `locations-saved-history-${device}-${color}`);

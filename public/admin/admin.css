@@ -103,6 +103,15 @@ svg.i{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stro
 .more-link svg.i{width:17px;height:17px;color:var(--accent)}
 .more-link .badge{margin-inline-start:auto;flex:none}
 .more-section{display:grid;gap:7px}
+@media (max-width:600px){
+  .more-grid{grid-template-columns:minmax(0,1fr);gap:0;overflow:hidden;border:1px solid var(--line);border-radius:var(--workspace-radius-panel);background:var(--surface)}
+  .more-grid .more-link{--workspace-radius-panel:0px;min-height:50px;border:0;border-radius:0;padding:7px 14px;gap:12px;background:transparent;box-shadow:none;-webkit-backdrop-filter:none;backdrop-filter:none}
+  .more-grid .more-link+.more-link{border-top:1px solid var(--line)}
+  .more-grid .more-link>span:nth-child(2){flex:1}
+  .more-grid .more-link::after{content:"";width:8px;height:8px;flex:none;margin-inline:5px 3px;border:solid var(--muted);border-width:1.5px 1.5px 0 0;transform:rotate(45deg)}
+  .more-grid .more-link:focus-visible{outline-offset:-3px}
+  .more-grid .more-link:is(:hover,:active){background:var(--sunk)}
+}
 @media (min-width:361px) and (max-width:600px){
   .more-account .item.has-action{display:flex;align-items:center}
 }
@@ -270,13 +279,25 @@ html:has(#scrim:not([hidden])){overflow:hidden}
 .sheet :where(p){color:var(--muted)}
 .sheet .row{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end}
 .sheet .row .btn{flex:1 1 140px;min-width:0;white-space:normal;text-align:center;padding-block:8px}
-.sheetform{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.sheet:has(>.sheetform){padding:0}
+.sheetform{--sheet-pad:clamp(16px,3vw,24px);display:grid;grid-template-columns:minmax(0,1fr)}
+.sheetform>:is(h2,.sheetform-body,.sheetform-actions){padding-inline:max(var(--sheet-pad),env(safe-area-inset-left,0px)) max(var(--sheet-pad),env(safe-area-inset-right,0px))}
+.sheetform>h2{padding-block:var(--sheet-pad) 12px}
+.sheetform-body{display:grid;align-content:start;gap:12px;padding-block:4px 16px}
+.sheetform-actions{display:grid;gap:8px;padding-block:12px max(var(--sheet-pad),env(safe-area-inset-bottom,0px));border-top:1px solid var(--line)}
+/* Keep the title, validation message and actions available while a long form scrolls. */
+@media (min-height:460px){
+  .sheetform{max-height:88vh;max-height:88dvh;grid-template-rows:auto minmax(0,1fr) auto}
+  .sheetform-body{overflow:auto;scroll-padding-block:12px}
+}
 .sheetform .row .btn{flex-basis:112px}
 .field{display:grid;gap:6px;min-width:0}
 .field>label,.field>.fl{font-size:13.5px;font-weight:600;color:var(--muted)}
 .field input,.field select{width:100%;min-height:44px;border-radius:12px;border:1px solid var(--line);background:var(--surface);padding:0 12px;font-size:16px}
-.staff-profile-edit textarea{min-width:0;resize:vertical;font:inherit;font-size:16px}
-.site-options{min-inline-size:0;margin:0;padding:0;border:0}
+.sheetform textarea{min-width:0;resize:vertical;font:inherit;font-size:16px}
+.site-options,.availability-fields{min-inline-size:0;margin:0;padding:0;border:0}
+.availability-fields{display:grid;gap:inherit}
+.availability-fields:disabled :is(button,input,select){opacity:.5;cursor:default}
 .site-options legend{margin-bottom:6px;padding:0;font-size:13.5px;font-weight:600;color:var(--muted)}
 .site-options .checks label{min-height:44px}
 .availability-heading{margin:4px 0 0;padding-top:12px;border-top:1px solid var(--line);font-size:16px}

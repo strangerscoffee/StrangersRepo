@@ -24,6 +24,18 @@ async function api(op, body) {
   return r.json();
 }
 
+async function checkPendingSubmit(page, form, endpoint, inspect) {
+  const release = Promise.withResolvers();
+  await page.route(endpoint, async route => {
+    await release.promise;
+    await route.continue();
+  }, { times: 1 });
+  try {
+    await Promise.all([page.waitForRequest(endpoint), page.locator(`#${form} button[type=submit]`).press("Enter")]);
+    await inspect();
+  } finally { release.resolve(); }
+}
+
 const settings = (address) => ({
   units: [{ id: "u1", name: "Fridge 1", kind: "fridge" }],
   opening: [{ id: "o1", t: "Hands washed" }, { id: "o2", t: "Surfaces sanitised" }],
@@ -43,13 +55,42 @@ test("staff journey on the real page", async t => {
   await page.goto(srv.base + "/");
   await page.waitForURL(/\/signin(?:\?[^#]*)?$/);
   await page.locator("#setup").waitFor();
+  await page.click("#setup button[type=submit]");
+  const setupName = page.locator("#sname");
+  assert.equal(await setupName.evaluate(input => input === document.activeElement), true);
+  assert.equal(await setupName.getAttribute("aria-invalid"), "true");
+  await page.locator(".field:has(#sname) .field-error", { hasText: "Enter your name" }).waitFor();
   await page.fill("#sname", "Sam Patel");
   assert.equal(await page.inputValue("#suser"), "sam.patel", "username suggested from the name");
+  assert.equal(await setupName.getAttribute("aria-invalid"), null);
+  assert.equal(await setupName.getAttribute("aria-describedby"), "setup-name-hint");
+  await page.fill("#spw", "admin-pass-1");
+  await page.click("#setup button[type=submit]");
+  await page.locator(".field:has(#spw2) .field-error", { hasText: "passwords don't match" }).waitFor();
+  assert.equal(await page.locator("#spw2").evaluate(input => input === document.activeElement), true);
+  await page.fill("#spw2", "admin-pass-2");
+  await page.click("#setup button[type=submit]");
+  await page.locator(".field:has(#spw2) .field-error").waitFor();
+  await page.fill("#spw", "admin-pass-2");
+  assert.equal(await page.locator("#spw2").getAttribute("aria-invalid"), null);
   await page.fill("#spw", "admin-pass-1");
   await page.fill("#spw2", "admin-pass-1");
+  assert.equal(await page.locator("#scode").getAttribute("type"), "password");
   await page.fill("#scode", "wrong code");
-  await page.click("#setup button[type=submit]");
+  const setupSubmit = page.locator("#setup button[type=submit]");
+  let setupAttempts = 0;
+  const countSetup = request => { if (request.url().endsWith("/api/auth/setup")) setupAttempts++; };
+  page.on("request", countSetup);
+  await checkPendingSubmit(page, "setup", "**/api/auth/setup", async () => {
+    assert.equal(await setupSubmit.evaluate(button => button === document.activeElement), true);
+    assert.equal(await setupSubmit.isDisabled(), true);
+    await page.keyboard.press("Enter");
+  });
   await page.locator("#serr", { hasText: "setup code isn't right" }).waitFor();
+  page.off("request", countSetup);
+  assert.equal(setupAttempts, 1, "repeat activation does not submit another request");
+  assert.equal(await setupSubmit.evaluate(button => button === document.activeElement), true);
+  assert.equal(await setupSubmit.isEnabled(), true);
   await page.fill("#scode", SETUP_CODE);
   await page.click("#setup button[type=submit]");
 
@@ -312,6 +353,16 @@ test("staff journey on the real page", async t => {
   await page.locator("#algList .xrow", { hasText: "Almond croissant" }).waitFor({state: "hidden"});
   assert.equal(await treeNuts.getAttribute("aria-pressed"), "true");
   assert.equal(await page.locator("#algFilterCount").textContent(), "Tree nuts");
+  const allergenSearch = page.getByRole("searchbox", { name: "Search menu items" });
+  await allergenSearch.fill("no matching drink");
+  await page.locator("#algList").getByRole("button", { name: "Clear search" }).click();
+  assert.equal(await allergenSearch.inputValue(), "");
+  assert.ok(await allergenSearch.evaluate(input => input === document.activeElement));
+  assert.equal(await treeNuts.getAttribute("aria-pressed"), "true");
+  assert.equal(await page.locator("#algList .xrow", { hasText: "Almond croissant" }).count(), 0);
+  await page.locator(".allergen-filters summary").click();
+  await page.locator("#algList").getByRole("button", { name: "Edit allergen filters" }).click();
+  assert.ok(await treeNuts.evaluate(button => button === document.activeElement));
   await treeNuts.focus();
   await treeNuts.press("Space");
   assert.ok(await treeNuts.evaluate(button => document.activeElement === button));
@@ -523,16 +574,54 @@ test("staff journey on the real page", async t => {
   // Sign out, then sign in as the new member of staff: username + temporary password, then their own.
   await accountMenu(page, "Sign out");
   await page.waitForURL(/\/signin(?:\?[^#]*)?$/);
+  await page.fill("#username", "sam.patel");
+  await page.click("[data-go=recover]");
+  assert.equal(await page.inputValue("#ruser"), "sam.patel");
+  await page.fill("#rcode", "sample-recovery-code");
+  await page.locator('[aria-controls="rcode"]').click();
+  assert.equal(await page.locator("#rcode").getAttribute("type"), "text");
+  await page.click("#recover [data-go=signin]");
+  await page.fill("#username", "");
+  await page.click("[data-go=recover]");
+  assert.equal(await page.inputValue("#rcode"), "");
+  assert.equal(await page.locator("#rcode").getAttribute("type"), "password");
+  assert.equal(await page.inputValue("#ruser"), "");
+  await page.click("#recover [data-go=signin]");
   await page.fill("#username", "alex.brown");
   await page.fill("#password", "wrong-password");
-  await page.click("#signin button[type=submit]");
+  await page.locator("#signin button[type=submit]").press("Enter");
   await page.locator("#err", { hasText: "tries left" }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "password", "direct rejection returns focus to the password");
+  assert.equal(await page.inputValue("#password"), "");
+  await page.fill("#password", "wrong-password");
+  await checkPendingSubmit(page, "signin", "**/api/auth/login", async () => {
+    assert.equal(await page.locator("#username").isEditable(), false);
+    assert.equal(await page.locator("#password").isEditable(), false);
+    for (let tab = 0; tab < 3; tab++) await page.keyboard.press("Shift+Tab");
+  });
+  await page.locator("#err", { hasText: "tries left" }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement.id), "username", "keep focus where the user moved it");
+  assert.equal(await page.locator("#username").isEditable(), true);
+  assert.equal(await page.inputValue("#password"), "");
   await page.fill("#password", alexTemp);
   await page.click("#signin button[type=submit]");
   await page.locator("#newpw", { hasText: "Hi Alex Brown" }).waitFor();
+  await page.fill("#np1", "unfinished-password");
+  await page.click("#newpw [data-go=signin]");
+  await page.fill("#password", alexTemp);
+  await page.click("#signin button[type=submit]");
+  await page.locator("#newpw", { hasText: "Hi Alex Brown" }).waitFor();
+  assert.equal(await page.inputValue("#np1"), "");
   await page.fill("#np1", "alex-own-pass");
   await page.fill("#np2", "alex-own-pass");
-  await page.click("#newpw button[type=submit]");
+  await checkPendingSubmit(page, "newpw", "**/api/auth/change", async () => {
+    for (const field of ["#np1", "#np2"]) {
+      await page.focus(field);
+      await page.keyboard.type("-edit");
+      assert.equal(await page.inputValue(field), "alex-own-pass");
+    }
+    assert.equal(await page.locator("#newpw [name=username]").evaluate(input => input.readOnly), false);
+  });
 
   // Staff: no admin link, no manager sections, and the server refuses manager changes.
   await page.locator("#avatarBtn", { hasText: "AB" }).waitFor();
@@ -792,6 +881,14 @@ test("staff journey on the real page", async t => {
   // Quick switching: Alex sets a 4-digit PIN, signs out, then signs back in from the list with the PIN.
   await accountMenu(page, "Set a quick PIN");
   const pinPad = page.locator(".pp-sheet[open]");
+  await page.setViewportSize({ width: 568, height: 320 });
+  await pinPad.waitFor();
+  assert.ok(await pinPad.evaluate(pad => pad.scrollHeight <= pad.clientHeight + 1));
+  for (let i = 0; i < 4; i++) await page.keyboard.down("3");
+  await page.keyboard.up("3");
+  assert.equal(await pinPad.locator(".pp-live").innerText(), "1 of 4 digits");
+  await page.keyboard.press("Backspace");
+  await page.setViewportSize({ width: 393, height: 852 });
   for (const prompt of ["Choose a quick PIN", "Enter it again"]) {
     const sheet = pinPad.filter({ has: page.getByRole("heading", { name: prompt, exact: true }) });
     for (const d of "4826") await sheet.getByRole("button", { name: d, exact: true }).click();

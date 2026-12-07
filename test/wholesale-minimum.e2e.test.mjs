@@ -41,7 +41,10 @@ test("the basket shows the 6 kg minimum and an exempt business sees none", async
     await p.waitForFunction(() => /Add 5 kg more to reach the 6 kg minimum/.test(document.querySelector("#minimum-note").textContent));
     assert.equal(await p.locator("#review-order").isDisabled(), true, `${name}: can't review below the minimum`);
     await openWholesaleBasket(p);
-    await p.locator("#order-items input").first().fill("6"); await p.locator("#order-items input").first().press("Tab");
+    const quantity = p.locator("#order-items input").first();
+    await quantity.fill("2");
+    assert.equal(await p.locator("#review-order").isDisabled(), true, `${name}: typing a valid quantity below the minimum keeps Review disabled`);
+    await quantity.fill("6");
     await p.waitForFunction(() => document.querySelector("#minimum-note").hidden);
     assert.equal(await p.locator("#review-order").isEnabled(), true, `${name}: 6 kg can be reviewed`);
     await p.evaluate(() => localStorage.clear());

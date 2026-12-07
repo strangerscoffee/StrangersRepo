@@ -229,9 +229,10 @@
     } catch (e) { /* offline: keep the last count */ }
   }
 
-  let renderSeq = 0, renderKey = "";
+  let renderSeq = 0, renderKey = "", refreshOnClose = false;
   async function render({ animate = false, preserveOverlay = false, loadedWeek } = {}) {
     if (!R.auth) return;
+    refreshOnClose = false;
     let { page, args } = parseHash();
     page = effectivePage(page, R.auth.user.role);
     const restore = page === R.tab ? rememberFocus($("#main")) : () => {};
@@ -392,6 +393,11 @@
     (overlay.matches("[role=menu]") ? overlay.querySelector("[role=menuitem]") : overlay)?.focus({ preventScroll: true });
   }
 
+  function refreshAfterSheet() {
+    if (activeOverlay) refreshOnClose = true;
+    else render();
+  }
+
   function closeSheets() {
     if (!activeOverlay) return;
     activeOverlay.inert = true;
@@ -404,6 +410,13 @@
     const trigger = overlayTrigger?.matches("button:not(:disabled),a[href],input,select,textarea,[tabindex]") && overlayTrigger.getClientRects().length ? overlayTrigger : $("#pageTitle");
     trigger.focus({ preventScroll: true });
     overlayTrigger = null;
+    if (refreshOnClose) {
+      const seq = renderSeq;
+      // A caller may already be about to render or open a replacement sheet.
+      queueMicrotask(() => {
+        if (refreshOnClose && seq === renderSeq) refreshAfterSheet();
+      });
+    }
   }
 
   function handleOverlayKeys(event) {
@@ -635,13 +648,12 @@
     } else {
       const anyAhead = r.published.some((w) => w >= monday(today));
       const last = [...r.shifts].filter((s) => s.day < today).pop();
-      const patText = availText(me.pattern);
       left.push(el("section", { class: "panel mempty" },
         el("h2", { text: anyAhead ? "No upcoming shifts" : "The rota isn't out yet" }),
         el("p", { class: "note", text: (anyAhead ? "New shifts appear here once an admin adds you to a published week." : "Your shifts appear here as soon as an admin publishes the week.") + (last ? ` Your last shift was ${shortM(last.day)} at ${last.siteName}.` : "") }),
         !inWeek.length ? el("div", { class: "msteps" },
-          step("avail", "acc", "Check when you can work", patText ? `Admins plan around it. ${patText}.` : "Admins plan around it.", "Check", () => go("avail")),
-          step("plane", "ok", "Need time off?", "Ask now so it's in before they plan.", "Ask", event => askTimeOff(event, me.holidayManagement))) : null));
+          step("avail", "acc", "Check your availability", () => go("avail")),
+          step("plane", "ok", "Request time off", event => askTimeOff(event, me.holidayManagement), { "data-rota-focus": "request-time-off" })) : null));
     }
     left.push(el("div", { class: "label mlabel" }, el("span", { text: wk === monday(today) ? "Your week" : `Week of ${fmt(wk, { day: "numeric", month: "long" })}` }),
       el("span", { text: weekOut ? plural(inWeek.length, "shift") : "not published yet" })));
@@ -743,13 +755,11 @@
     right.push(el("div", { class: "label mlabel" }, el("span", { text: "When you can work" }), el("a", { href: "#avail", class: "lk", text: "Details" })));
     const chip = (k, i) => {
       const v = me.pattern?.[k];
-      const dn = DAY_NAMES[i].slice(0, 2);
-      if (v === "off") return el("span", { class: "off", "aria-label": `${DAY_NAMES[i]}: can't work` }, dn);
-      const t = v && typeof v === "object" ? `${v.from ? v.from.replace(/:00$/, "") : ""}–${v.to ? v.to.replace(/:00$/, "") : ""}` : "";
-      return el("span", { "aria-label": `${DAY_NAMES[i]}: ${t ? (v.from ? "from " + v.from : "") + (v.to ? " until " + v.to : "") : "any time"}` }, dn, t ? el("small", { text: t }) : null);
+      return el("div", { class: v === "off" ? "off" : "" },
+        el("dt", { text: DAY_NAMES[i] }), el("dd", { text: availabilityLabel(v) }));
     };
     const sitesText = me.primarySite ? `${siteName(me.primarySite)} (primary)${(me.sites || []).length ? ", also " + joinAnd(me.sites.map(siteName)) : ""}` : (me.sites || []).length ? joinAnd(me.sites.map(siteName)) : "Any site";
-    right.push(el("section", { class: "panel mavail" }, el("div", { class: "avail" }, ...DAYS.map(chip)), el("p", { class: "note", text: `${sitesText} · set by an admin` })));
+    right.push(el("section", { class: "panel mavail" }, el("dl", { class: "avail" }, ...DAYS.map(chip)), el("p", { class: "note", text: `${sitesText} · set by an admin` })));
 
     left.push(sicknessLink());
     return [toggle, el("div", { class: "mgrid" }, el("div", { class: "mcol" }, ...left), el("div", { class: "mcol" }, ...right))];
@@ -757,18 +767,16 @@
 
   const SITE_NAMES = { roastery: "Roastery", cafe: "Cafe", asg: "ASG", factory: "Factory", office: "Office" };
   const siteName = (id) => SITE_NAMES[id] || id;
-  // "Mon from 07:00, Sun off".
-  function availText(pattern) {
-    const parts = [];
-    DAYS.forEach((k, i) => {
-      const v = pattern?.[k], dn = DAY_NAMES[i].slice(0, 3);
-      if (v === "off") parts.push(`${dn} off`);
-      else if (v && typeof v === "object") parts.push(`${dn} ${v.from || ""}–${v.to || ""}`);
-    });
-    return parts.join(", ");
+  function availabilityLabel(value) {
+    if (value === "off") return "Can't work";
+    if (value?.from && value.to) return `${value.from}–${value.to}`;
+    if (value?.from) return `From ${value.from}`;
+    if (value?.to) return `Until ${value.to}`;
+    return "Any time";
   }
-  function step(ic, tone, title, text, action, fn) {
-    return el("div", { class: "mstep" }, el("span", { class: "ic " + tone }, svgi(ICON[ic])), el("span", { class: "t" }, el("b", { text: title }), el("span", { class: "s", text })), btn(action, fn, "btn sm soft"));
+  function step(ic, tone, title, fn, extra = {}) {
+    return el("button", { type: "button", class: "mstep", onclick: fn, ...extra },
+      el("span", { class: "ic " + tone }, svgi(ICON[ic])), el("span", { class: "t", text: title }), svgi(ICON.chevR));
   }
   function mineRow(s, cov) {
     const o = s.others.filter((x) => !x.open);
@@ -948,17 +956,16 @@
       const ok = await act(() => other ? api("PUT", "/api/rota/people/" + uid, { pattern, sites, primarySite: primary }) : api("PUT", "/api/rota/me/availability", { pattern, sites, primarySite: primary }), "Saved");
       if (ok && R.weekData) R.weekData._at = 0;
     }, 500); };
-    const dayText = (v) => v === "off" ? "Can't work" : v === "any" ? "Any time" : v.from && v.to ? `${v.from}–${v.to}` : v.from ? `From ${v.from}` : `Until ${v.to}`;
     const SITES = Object.entries(SITE_NAMES);
     if (!canEdit) {
       const rowsRO = el("div", { class: "list glass" }, ...DAYS.map((k, i) => el("div", { class: "lrow avrow" },
-        el("b", { class: "dn", text: fmt(addDays("2026-11-09", i), { weekday: "short" }) }), el("span", { class: "s", text: dayText(pattern[k] ?? "any") }))));
+        el("b", { class: "dn", text: fmt(addDays("2026-11-09", i), { weekday: "short" }) }), el("span", { class: "s", text: availabilityLabel(pattern[k]) }))));
       const names = (ids) => SITES.filter(([id]) => ids.includes(id)).map(([, n]) => n).join(", ");
       const siteText = primary ? `Primary site: ${names([primary])}${sites.length ? ` · also ${names(sites)}` : ""}` : sites.length ? names(sites) : "Any site";
       return [label("Each week"), rowsRO,
         label("Sites"), el("section", { class: "panel" }, el("p", { text: siteText })),
         el("p", { class: "note", text: "Only an admin can change which days and sites you work. Ask them if something here is wrong." }),
-        label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement))), ...emailSettings(me)];
+        label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement), "btn", { "data-rota-focus": "ask-time-off" })), ...emailSettings(me)];
     }
 
     const rows = el("div", { class: "list glass" });
@@ -970,7 +977,7 @@
         const sw = el("input", { type: "checkbox", id: "av_" + k, "data-w": "", "data-rota-focus": "can-work:" + k, "aria-label": `${DAY_NAMES[i]}: can work` });
         sw.checked = on;
         sw.onchange = () => { pattern[k] = sw.checked ? "any" : "off"; drawRows(); saveSoon(); };
-        const desc = dayText(v);
+        const desc = availabilityLabel(v);
         const row = el("div", { class: "lrow avrow" }, el("b", { class: "dn", text: fmt(addDays("2026-11-09", i), { weekday: "short" }) }),
           on ? el("button", { type: "button", class: "tchip" + (v === "any" ? " any" : ""), "data-w": "", "aria-label": `${DAY_NAMES[i]}: ${desc}`, "aria-expanded": "false", "aria-controls": "av_times_" + k, onclick: (e) => {
             times.hidden = !times.hidden;
@@ -1033,7 +1040,7 @@
     }
     return [label("Each week"), rows, el("p", { class: "note", text: "Switch off days you can't work. Tap a day's time to give a from or until time." }),
       label("Primary site"), el("section", { class: "panel" }, primaryBox), label("Can also work at"), el("section", { class: "panel" }, siteBox, siteNote),
-      label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement))), ...emailSettings(me)];
+      label("Time off"), timeOffList(me), el("div", { class: "row" }, btn("Ask for time off", event => askTimeOff(event, me.holidayManagement), "btn", { "data-rota-focus": "ask-time-off" })), ...emailSettings(me)];
   }
 
   // Rota emails: the address an admin set, and which emails this person gets (theirs to choose).
@@ -1366,7 +1373,7 @@
   }
 
   const Leave = rotaFeature('leave', create => create({
-    el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus,
+    el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus, refreshAfterSheet,
   }));
   const Sick = rotaFeature('sickness', create => create({
     el, svgi, btn, api, get, setHead, go, toast, fmt, addDays, monday, londonToday, londonNow, isAdmin, me: () => R.auth.user,

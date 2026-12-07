@@ -111,3 +111,70 @@ for (const [name, viewport, colorScheme] of [["phone", { width: 390, height: 844
     } finally { await ctx.close(); }
   });
 }
+
+test('editing a basket line keeps the next control usable on the first click', async () => {
+  const ctx = await b.newContext({ viewport: { width: 1100, height: 800 } });
+  const [name, value] = BUYER.split('=');
+  await ctx.addCookies([{ name, value, url: srv.base }]);
+  try {
+    const page = await ctx.newPage();
+    await page.goto(srv.base + '/wholesale/');
+    await page.locator('#products[aria-busy="false"]').waitFor();
+    const add = page.locator('.product-card:visible button[type=submit]:enabled');
+    await add.nth(0).click();
+    await add.nth(1).click();
+    await openWholesaleBasket(page);
+    const lines = page.locator('#order-items [data-line]');
+    assert.equal(await lines.count(), 2);
+    await lines.first().locator('input').fill('3');
+    await lines.nth(1).getByRole('button', { name: /^Remove / }).click();
+    assert.equal(await lines.count(), 1, 'a single click commits the first edit and removes the other coffee');
+    assert.equal(await lines.first().locator('input').inputValue(), '3');
+    assert.equal(await page.locator('#basket-count').textContent(), '3');
+    await lines.first().locator('input').fill('4');
+    await lines.first().locator('[data-step="1"]').click();
+    assert.equal(await lines.first().locator('input').inputValue(), '5');
+    assert.equal(await page.locator('#basket-count').textContent(), '5');
+    const quantity = lines.first().locator('input');
+    await quantity.fill('');
+    assert.equal(await page.locator('#review-order').isDisabled(), true);
+    assert.equal(await page.locator('#basket-count').textContent(), '5', 'a temporary empty field preserves the last valid quantity');
+    await quantity.fill('5');
+    assert.equal(await page.locator('#review-order').isEnabled(), true, 'correcting an invalid entry re-enables review');
+    await quantity.fill('2');
+    const decrease = lines.first().locator('[data-step="-1"]');
+    await decrease.focus();
+    await page.keyboard.press('Enter');
+    assert.equal(await quantity.inputValue(), '1');
+    assert.equal(await quantity.evaluate(input => input === document.activeElement), true, 'at the lower limit, focus moves from the disabled step to its quantity');
+  } finally { await ctx.close(); }
+});
+
+test('a basket change in another tab keeps keyboard focus on the same coffee', async () => {
+  const ctx = await b.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const [name, value] = BUYER.split('=');
+  await ctx.addCookies([{ name, value, url: srv.base }]);
+  try {
+    const page = await ctx.newPage();
+    await page.goto(srv.base + '/wholesale/');
+    await page.locator('#products[aria-busy="false"]').waitFor();
+    const add = page.locator('.product-card:visible button[type=submit]:enabled');
+    for (let i = 0; i < 3; i++) await add.nth(i).click();
+    const other = await ctx.newPage();
+    await other.goto(srv.base + '/wholesale/');
+    await other.locator('#products[aria-busy="false"]').waitFor();
+    await openWholesaleBasket(page);
+    await openWholesaleBasket(other);
+    const lines = page.locator('#order-items [data-line]');
+    const quantity = lines.nth(1).locator('input');
+    const label = await quantity.getAttribute('aria-label');
+    await quantity.focus();
+    const otherLines = other.locator('#order-items [data-line]');
+    await otherLines.first().locator('[data-remove]').click();
+    await page.waitForFunction(() => document.querySelectorAll('#order-items [data-line]').length === 2);
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute('aria-label')), label, 'focus stays on the second coffee after the first is removed elsewhere');
+    await otherLines.first().locator('[data-remove]').click();
+    await page.waitForFunction(() => document.querySelectorAll('#order-items [data-line]').length === 1);
+    assert.equal(await page.evaluate(() => document.activeElement.id), 'your-order', 'when the focused coffee is removed, focus returns to the basket heading');
+  } finally { await ctx.close(); }
+});

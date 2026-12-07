@@ -49,6 +49,11 @@ test("Customers navigation keeps daily work accessible on phones and moves into 
   assert.ok(await attention.evaluate((heading, following) =>
     Boolean(heading.compareDocumentPosition(following) & Node.DOCUMENT_POSITION_FOLLOWING), overviewHandle));
   await overviewHandle.dispose();
+  const profiles = main.locator(".crm-number").filter({has:page.getByRole("link",{name:/Browse .* customer profiles/})});
+  await profiles.click({position:{x:10,y:10}});
+  await page.waitForURL("**/#crm/customers");
+  await page.goBack();
+  await overview.waitFor();
 
   for (const width of [320, 390, 768, 1023]) {
     await page.setViewportSize({width, height:844});
@@ -120,4 +125,130 @@ test("Customers navigation keeps daily work accessible on phones and moves into 
   await menu.click();
   assert.equal(await dialog.getByRole("link", {name:"Drafts", exact:true}).count(), 0);
   assert.ok(await dialog.getByRole("link", {name:"Segments", exact:true}).isVisible());
+});
+
+test("Customer directory recovers a search and keeps keyboard focus with held pagination", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  for (const key of ["workspace","customers","sources.wholesale"]) {
+    assert.equal((await fixture.request(admin, "/api/admin/crm/features/"+key, "PUT", {enabled:true}, fixture.cookie)).status, 200);
+  }
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, {width:390,height:844}, true);
+  const page = await context.newPage(), held = Promise.withResolvers(), release = Promise.withResolvers();
+  page.setDefaultTimeout(5000);
+  let fail = true;
+  const account = name => ({id:"wholesale:"+name.toLowerCase(), name, source:"wholesale",status:"active"});
+  await page.route(url => url.pathname === "/api/admin/crm/customers", async route => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.has("q")) return route.fulfill({ json:{customers:[], nextCursor:null} });
+    if (!params.has("cursor")) return route.fulfill({ json:{customers:[account("First")], nextCursor:"page-two"} });
+    if (fail) return route.fulfill({status:503,json:{message:"Directory unavailable"}});
+    held.resolve();
+    await release.promise;
+    return route.fulfill({json:{customers:[account("Second")],nextCursor:null}});
+  });
+  try {
+    await page.goto(admin + "/#crm/customers?source=wholesale");
+    const search = page.getByRole("searchbox", {name:"Search customers"});
+    await page.getByRole("link", {name:/First/}).waitFor();
+    const whileTyping = await search.evaluate(input => {
+      input.focus();
+      input.value = "nonexistent";
+      input.dispatchEvent(new Event("input", {bubbles:true}));
+      const directory = input.closest(".crm-directory");
+      return {
+        rows: directory.querySelectorAll(".crm-directory-row").length,
+        busy: directory.querySelector(".crm-directory-list").getAttribute("aria-busy"),
+        status: directory.querySelector(".crm-directory-heading [role=status]").textContent,
+      };
+    });
+    assert.deepEqual(whileTyping, {rows:0,busy:"true",status:"Finding customers…"});
+    const clear = page.getByRole("button", {name:"Clear search",exact:true});
+    await clear.waitFor();
+    await clear.click();
+    await page.getByRole("link", {name:/First/}).waitFor();
+    assert.ok(await search.evaluate(el => el === document.activeElement));
+    assert.equal(await page.getByRole("group",{name:"Source"}).getByRole("button", {name:"Wholesale",exact:true}).getAttribute("aria-pressed"),"true");
+    const load = page.getByRole("button", {name:"Load more customers"}), retry = page.getByRole("button", {name:"Try again"});
+    await load.press("Enter");
+    await retry.waitFor();
+    assert.ok(await retry.evaluate(el => el === document.activeElement));
+    fail = false;
+    await retry.press("Enter");
+    await held.promise;
+    await search.focus();
+    release.resolve();
+    await page.getByRole("link", {name:/Second/}).waitFor();
+    assert.ok(await search.evaluate(el => el === document.activeElement));
+  } finally { release.resolve(); await context.close(); }
+});
+
+test("Follow-ups keeps the selected type and status when reviewing an account and returning", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  for (const key of ["workspace", "overview", "customers", "followups", "sources.wholesale", "account.people", "account.access"]) {
+    assert.equal((await fixture.request(admin, "/api/admin/crm/features/" + key, "PUT", {enabled:true}, fixture.cookie)).status, 200, key);
+  }
+  const db = await fixture.runtime.getD1Database("DB");
+  const now = Date.now();
+  const yesterday = new Intl.DateTimeFormat("en-CA", {timeZone:"Europe/London", year:"numeric", month:"2-digit", day:"2-digit"}).format(now - 86_400_000);
+  const standing = {customerId:"market-hall", status:"New", preview:false, createdAt:now, dispatchDate:yesterday, standing:{every:1}};
+  await db.batch([
+    db.prepare("UPDATE crm_sources SET generation=1,active_generation=1,last_sync_at=? WHERE id='wholesale'").bind(now),
+    db.prepare("INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,status,order_count,orders_json) VALUES('wholesale',1,'market-hall','Market Hall Coffee','market hall coffee','active',1,'[]')"),
+    db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order','WS-FOLLOWUPS',?,1,?)").bind(JSON.stringify(standing), now),
+    db.prepare("INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by,paid) VALUES('INV-FOLLOWUPS','WS-FOLLOWUPS','market-hall','fixture',?,?,'fixture',0)").bind(JSON.stringify({dueDate:yesterday,totals:{grossPence:1200}}), now),
+    ...Array.from({length:9}, (_, index) => {
+      const id = "application-" + index;
+      return [
+        db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('customer',?,?,1,?)").bind(id, JSON.stringify({business:"Applicant " + index}), now),
+        db.prepare("INSERT INTO wholesale_accounts(id,customer_id,username,password_hash,password_salt,approval_status,created_at,updated_at) VALUES(?,?,?,'unused-hash','unused-salt','pending',?,?)").bind(id, id, id, now, now),
+      ];
+    }).flat(),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+
+  for (const [width, height] of [[390, 844], [1440, 980]]) {
+    const context = await openLocalBrowser(fixture, browser, {width, height}, true, {hasTouch:width===390});
+    try {
+      const page = await context.newPage();
+      page.setDefaultTimeout(5000);
+      await page.goto(admin + "/#crm");
+      const main = page.getByRole("main");
+      const navigation = page.getByRole("navigation", {name:"Customer sections", exact:true});
+      await navigation.getByRole("link", {name:"Follow-ups", exact:true}).click();
+      const type = main.getByRole("combobox", {name:"Type", exact:true});
+      const status = main.getByRole("combobox", {name:"Status", exact:true});
+      const invoice = main.getByRole("link", {name:/Market Hall Coffee.*Invoice payment overdue/});
+      const standingOrder = main.getByRole("link", {name:/Market Hall Coffee.*Standing order needs review/});
+      const pending = main.getByRole("link", {name:"All pending applications", exact:true});
+      await standingOrder.waitFor();
+      await pending.waitFor();
+      await type.selectOption("access");
+      await status.selectOption("held");
+      assert.equal(await pending.isVisible(), false);
+      await status.selectOption("ready");
+      assert.ok(await pending.isVisible());
+      await type.selectOption("billing");
+      assert.equal(await pending.isVisible(), false);
+      await status.selectOption("ready");
+      await invoice.click();
+      if (width===390) {
+        await main.getByRole("link", {name:"‹ Follow-ups", exact:true}).click();
+      } else {
+        await main.getByRole("link", {name:"‹ Follow-ups", exact:true}).waitFor();
+        await page.goBack();
+      }
+      await invoice.waitFor();
+      assert.equal(await type.inputValue(), "billing", "follow-up type at width " + width);
+      assert.equal(await status.inputValue(), "ready", "follow-up status at width " + width);
+      assert.equal(await standingOrder.count(), 0);
+      assert.equal(new URL(page.url()).hash, "#crm/followups?status=ready&category=billing");
+    } finally {
+      await context.close();
+    }
+  }
 });

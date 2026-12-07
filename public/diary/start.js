@@ -133,7 +133,10 @@ function show(tab,opts){
   if(!TABS.includes(tab))tab="day";
   if(!canTab(tab)){if(S.role==="staff"&&MANAGER_TABS.has(tab)&&!(opts&&opts.quiet))toast("That section is for managers.");tab="day"}
   const changed=S.tab!==tab;
-  if(changed)diaryRouteGeneration++;
+  if(changed){
+    diaryRouteGeneration++;
+    if(S.tab==="templog")$("#tlList").replaceChildren();
+  }
   const focusTitle=changed&&!opts?.quiet&&document.activeElement?.matches("button:focus-visible,a:focus-visible");
   if(tab!=="maintenance")pendingMaintJob=null;
   S.tab=tab;
@@ -197,13 +200,12 @@ function switchSite(id){
   S.settings=S.sum[id]&&S.sum[id].ready?S.sum[id].settings:normSettings(null);S.cfg=activeCfg(S.settings);
   diaryFeatures.setup?.clear();
   for(const tab of ["extras","cleaning","fire"])if(initializedForms.has(tab))editTask(tab,null);
-  for(const tab of ["accidents","deliveries","suppliers","contacts","staff"])diaryFeatures[tab]?.clear();
-  diaryFeatures.prove?.refreshFields();
+  for(const tab of ["accidents","deliveries","prove","suppliers","contacts","staff"])diaryFeatures[tab]?.clear();
   diaryFeatures.maintenance?.clear();diaryFeatures.allergens?.clear();
   diaryFeatures.inspect?.clear();
   // Drop private list text from hidden panels as well as active editors when a shared device changes site.
   // Empty the inspection jump list's options, never #inJump itself: its <select> is needed when the report comes back.
-  for(const id of ["#tList","#tMatrix","#cList","#obList","#aList","#inReport","#inSection"])$(id)?.replaceChildren();
+  for(const id of ["#pList","#pPill","#dvList","#dvPill","#tlList","#tlStats","#tlKey","#tList","#tMatrix","#cList","#obList","#aList","#inReport","#inSection"])$(id)?.replaceChildren();
   $("#inJump").hidden=true;
   for(const x of["#problems","#wkNotes","#revNotes"])$(x).value="";
   for(const x of["#pMsg","#algConfirm","#tMsg","#revMsg","#pubMsg","#inMsg"])$(x).textContent="";
@@ -238,7 +240,11 @@ function subscribeHistory(key,full=false){
   if(key==="days"||key==="weeks"){
     const dateKey=key==="days"?"date":"week";
     sub(subs,C(key,site).orderBy(dateKey,"desc").limit(limit),q=>{
-      S[key]=Object.fromEntries(q.docs.map(d=>[d.id,d.data()]));
+      S[key]=Object.fromEntries(q.docs.map(doc=>{
+        const data=doc.data();
+        if(key==="days")temperatureDayVersions.set(data,doc.dataVersion??doc.ver);
+        return [doc.id,data];
+      }));
       if(key==="days")queueDiaryRender(renderSites,renderNav);
       if((DIARY_DATA[S.tab]||[]).includes(key)||(key==="days"&&S.tab==="setup"))queueDiaryRender(renderActiveDiaryPanel);
       inspStale();
@@ -415,13 +421,13 @@ function renderAll(){
 // The shared session guard shields first, then clears the old person's private page before reloading.
 window.addEventListener("sc:session-invalid",()=>{
   diarySessionEnded=true;diaryReady=false;subscribeRequestedRecords=undefined;queuedRenders.clear();rotaRequest=null;
-  Object.assign(S,{staff:[],contacts:[],onboarding:[],accidents:[],team:[],days:{},weeks:{},reviews:[],plans:[],inspections:[],sum:{},names:{},plan:null,onb:null,insp:null,rota:null,editStaff:null,myUserId:"",myName:"",role:"",me:null,db:null,canWrite:false});
+  Object.assign(S,{staff:[],contacts:[],onboarding:[],accidents:[],deliveries:[],prove:[],team:[],days:{},weeks:{},reviews:[],plans:[],inspections:[],sum:{},names:{},plan:null,onb:null,insp:null,rota:null,editStaff:null,myUserId:"",myName:"",role:"",me:null,db:null,canWrite:false});
   diaryFeatures.contacts?.discard();diaryFeatures.inspect?.clear();diaryFeatures.setup?.clear();
   pendingMaintJob=null;
   for(const key of Object.keys(BASE))delete BASE[key];
   closeSheets();
   for(const field of document.querySelectorAll("[data-panel] input,[data-panel] textarea,[data-panel] select")){field.value="";if("checked"in field)field.checked=false;field.disabled=true}
-  for(const id of ["#tList","#tMatrix","#aList","#recordsHub","#moreHub","#cList","#cPrivacy","#obList","#obEditView","#inReport","#inSection","#onShift","#peopleList","#acctMenu","#snav","#tabbar","#avatarBtn"])$(id)?.replaceChildren();
+  for(const id of ["#pList","#pPill","#dvList","#dvPill","#tlList","#tlStats","#tlKey","#tList","#tMatrix","#aList","#recordsHub","#moreHub","#cList","#cPrivacy","#obList","#obEditView","#inReport","#inSection","#onShift","#peopleList","#acctMenu","#snav","#tabbar","#avatarBtn"])$(id)?.replaceChildren();
   $("#inJump").hidden=true;
   SCStaffNavigation.clear();
   diaryLoading={ready:new Set(),failed:new Set()};diaryLoadingKey="";$("#diaryLoading")?.remove();

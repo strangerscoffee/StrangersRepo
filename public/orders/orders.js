@@ -88,6 +88,16 @@
   heading.tabIndex=-1;
   heading.focus({preventScroll:true});
  }
+ // Polling can replace the saved opener while a detail window is open.
+ function openListDialog(dialog,section,selector,fallback){
+  openDialog(dialog);
+  dialog.addEventListener('close',()=>{
+   const focused=document.activeElement;
+   if(view!==section || (focused!==document.body&&!dialog.contains(focused)) || !started || !workspaceAccess ||
+      document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]') || dialogs.some(d=>d.open))return;
+   (document.querySelector(selector)||$(fallback)).focus({preventScroll:true});
+  },{once:true});
+ }
  function closeDialogs(){packing?.dismissConfirmation();for(const dialog of dialogs)if(dialog.open)dialog.close();}
  function currentOrderWorkspace(owner,action){
   return started&&workspaceAccess&&orderingIdentity===owner&&detailAction===action&&!document.documentElement.matches('[data-orders-locked], [data-sc-session-locked]');
@@ -376,7 +386,7 @@
    el('button',{type:'button',class:'btn sm soft',onclick:()=>openOrder(row.id)},'Open order'),
    el('button',{type:'button',class:'btn sm soft',onclick:()=>printOne(row.id)},svg('doc'),'Print order'));
   const controls=packingControls(row,packedDetails?null:orderActions);
-  return el('div',{class:mobile?'mobile-pack-body':'desk-panel-body'},
+  return el('div',{class:mobile?'mobile-pack-body':'desk-panel-body','data-packing-order':row.id},
    el('div',{class:'business-title'},el('h3',mobile?{}:{id:'deskBusiness',tabindex:'-1'},row.business),orderPill(row)),
    el('p',{class:'desk-meta'},[row.reference,row.locationName===row.business?'':row.locationName,`${row.packs} ${row.packs===1?'bag':'bags'}`,weight(row.grams)].filter(Boolean).join(' · ')),
    canViewShipping(row)?deliveryJourney(row,true):packing.stageTrack(row.status),
@@ -389,27 +399,52 @@
    packedDetails?el('details',{class:'delivery-packed'},el('summary',{},'Packed coffees'),controls):controls,
    packedDetails?orderActions:null);
  }
+ function replacePackingPanel(host,row,...children){
+  const sameOrder=row&&host.querySelector('[data-packing-order]')?.dataset.packingOrder===row.id;
+  const focused=sameOrder&&host.contains(document.activeElement)?document.activeElement:null;
+  const line=focused?.dataset.packLine;
+  const allFocused=focused?.hasAttribute('data-pack-all');
+  const nextFocused=focused?.hasAttribute('data-pack-next');
+  const reloadFocused=focused?.matches('.wp-pack-problem button');
+  const address=sameOrder?host.querySelector('.packing-destination'):null;
+  const addressFocused=address?.querySelector('summary')===focused;
+  host.replaceChildren(...children);
+  if(address?.open){
+   const updated=host.querySelector('.packing-destination');
+   if(updated)updated.open=true;
+  }
+  const reload=host.querySelector('.wp-pack-problem button');
+  const next=host.querySelector('[data-pack-next]:enabled');
+  if(line!==undefined){
+   const checkbox=host.querySelector(`[data-pack-line="${line}"]:enabled`);
+   if(checkbox)checkbox.focus({preventScroll:true});
+   else reload?.focus();
+  }
+  if(allFocused)(host.querySelector('[data-pack-all]:enabled')||next||reload)?.focus();
+  if(nextFocused){
+   if(next)next.focus({preventScroll:true});
+   else reload?.focus();
+  }
+  if(reloadFocused)(reload||host.querySelector('[data-pack-line]:enabled:not(:checked)')||next)?.focus();
+  if(addressFocused)host.querySelector('.packing-destination summary')?.focus({preventScroll:true});
+ }
  function drawDesk(){
   if(!wideDesk.matches||view!=='orders')return;
   const host=$('packingDesk'),row=findOrder(activeOrder);
   const advance=rows.filter(item=>item.id!==activeOrder&&['New','Preparing'].includes(item.status));
   const next=advance.find(item=>rows.indexOf(item)>rows.indexOf(row))||advance[0];
   const focused=document.activeElement;
-  const line=host.contains(focused)?focused.dataset.packLine:undefined;
   const headingFocused=host.contains(focused)&&focused.id==='deskBusiness';
-  const nextFocused=host.contains(focused)&&focused.hasAttribute('data-pack-next');
   const shippingFocused=host.contains(focused)&&focused.hasAttribute('data-royal-mail');
   const manualFocused=host.contains(focused)&&focused.hasAttribute('data-manual-handover');
   const doneFocused=host.contains(focused)&&focused.hasAttribute('data-done-delivery');
-  host.replaceChildren(el('header',{class:'panel-head'},el('h2',{},'Active order'),next?el('button',{type:'button',class:'btn soft sm',onclick:async()=>{await chooseDeskOrder(next.id);$('deskBusiness')?.focus({preventScroll:true});}},'Next to pack'):null));
-  if(Array.isArray(row?.lines)&&packing)host.append(packingOrderBody(row));
-  else if(row)host.append(el('div',{class:'desk-panel-body'},
+  const header=el('header',{class:'panel-head'},el('h2',{},'Active order'),next?el('button',{type:'button',class:'btn soft sm',onclick:async()=>{await chooseDeskOrder(next.id);$('deskBusiness')?.focus({preventScroll:true});}},'Next to pack'):null);
+  const body=Array.isArray(row?.lines)&&packing?packingOrderBody(row):row?el('div',{class:'desk-panel-body'},
    el('div',{class:'business-title'},el('h3',{id:'deskBusiness',tabindex:'-1'},row.business),orderPill(row)),
-   Array.isArray(row.lines)?pendingPacking(drawDesk):el('button',{type:'button',class:'btn soft sm',onclick:()=>chooseDeskOrder(row.id)},'Load order details')));
-  else host.append(el('p',{class:'empty'},'Choose an order to start packing.'));
+   Array.isArray(row.lines)?pendingPacking(drawDesk):el('button',{type:'button',class:'btn soft sm',onclick:()=>chooseDeskOrder(row.id)},'Load order details')):
+   el('p',{class:'empty'},'Choose an order to start packing.');
+  replacePackingPanel(host,row,header,body);
   if(headingFocused)$('deskBusiness')?.focus({preventScroll:true});
-  if(line!==undefined)host.querySelector(`[data-pack-line="${line}"]:enabled`)?.focus({preventScroll:true});
-  if(nextFocused)host.querySelector('[data-pack-next]:enabled')?.focus({preventScroll:true});
   if(shippingFocused||doneFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
   if(manualFocused)queueMicrotask(()=>host.querySelector('[data-manual-handover]:not([hidden])')?.focus({preventScroll:true}));
   if(doneFocused)queueMicrotask(()=>host.querySelector('[data-done-delivery]:not([hidden])')?.focus({preventScroll:true}));
@@ -450,7 +485,7 @@
   if(id===activeOrder)drawDesk();
   if(id===selected&&mobilePacking){
    const row=findOrder(id);
-   if(row)$('mobilePacking').replaceChildren(packing?packingOrderBody(row,true):pendingPacking(()=>renderPackingProgress(id)));
+   if(row)replacePackingPanel($('mobilePacking'),row,packing?packingOrderBody(row,true):pendingPacking(()=>renderPackingProgress(id)));
   }
  }
  function setOrderBackLabel(){
@@ -944,7 +979,7 @@
     row.customerId?el('button',{type:'button',class:'btn soft',id:'tabToggle',onclick:()=>toggleTab(row.id)},row.onTab?'Take off tab':'Put on tab'):null,
     row.customerId&&OPEN_STATUSES.includes(row.status)?el('button',{type:'button',class:'btn soft',id:'changeBags',onclick:()=>openAmend(row)},'Change bags'):null,
     row.standingEvery&&OPEN_STATUSES.includes(row.status)?el('button',{type:'button',class:'btn soft',id:'skipDelivery',onclick:()=>askSkip(row)},'Skip this delivery'):null,
-    el('button',{type:'button',class:'btn',id:'saveOrder',onclick:()=>save(row.id)},'Save')));
+    el('button',{type:'button',class:'btn',id:'saveOrder',onclick:()=>save(row)},'Save')));
  }
  // Changing the bags (until dispatched, no invoice: the server checks) and skipping a standing delivery. Bags only:
  // the server prices them. On a standing order, the change is for this delivery or every one from now on.
@@ -981,6 +1016,7 @@
    el('div',{class:'edit-actions'},el('button',{type:'button',class:'btn soft',id:'cancelAmend',onclick:closeAmend},'Cancel'),
     amend.catalogue?el('button',{type:'button',class:'btn',id:'saveAmend',onclick:saveAmend},amend.busy?'Saving…':'Save bags'):null));
   $('orderEdit').replaceChildren(...parts.filter(Boolean));amendTotals();
+  if(amend.busy)for(const control of $('orderEdit').querySelectorAll('input,select,button'))control.disabled=true;
   if(active)$(active)?.focus({preventScroll:true});
  }
  function closeAmend(){const row=amend&&findOrder(amend.row.id);amend=null;editing=false;if(row){renderEdit(row);$('changeBags')?.focus();}}
@@ -989,15 +1025,17 @@
   const row=amend.row,lines=amend.lines.filter(l=>l.productId&&l.quantity>0).map(({productId,pack,grind,quantity})=>({productId,pack,grind,quantity}));
   if(!lines.length){amend.error='Keep at least one bag. To stop this delivery, skip it or cancel the order.';drawAmend();return;}
   amend.busy=true;amend.error='';drawAmend();
+  const button=$('saveAmend'),owner=orderingIdentity;
   try{
    const {order}=await staffJson('PUT','orders/'+encodeURIComponent(row.id)+'/lines',{ifVersion:row.version,lines,...(row.standingEvery?{scope:amend.scope}:{})});
+   const updated=rememberOrderResult(row,order,owner);
+   if(!updated||!currentOrderEditor(row.id,button))return;
    const once=row.standingEvery&&amend.scope==='once';
-   amend=null;editing=false;const updated={...row,...order,account:row.account};
-   const i=rows.findIndex(r=>r.id===row.id);if(i>=0)rows[i]=updated;else heldOrder=updated;draw();renderDetail(updated);
+   amend=null;editing=false;draw();renderDetail(updated);
    toast(`${order.business}: bags changed${once?' for this delivery':''}`);
   }catch(e){
-   if(e.quiet||!amend)return;amend.busy=false;
-   if(e.code==='conflict'){amend=null;editing=false;await load();const r=findOrder(row.id);if(r){renderDetail(r);const box=$('editError');if(box){box.textContent='Someone else changed this order. It has been reloaded: check it and change the bags again.';box.hidden=false;}}return;}
+   if(e.quiet||!currentOrderEditor(row.id,button))return;amend.busy=false;
+   if(e.code==='conflict'){offerOrderReload(row,button,$('orderEdit').querySelector('.edit-error'));return;}
    amend.error=e.message;drawAmend();
   }
  }
@@ -1010,9 +1048,9 @@
   $('keepDelivery').focus();
  }
  async function skipDelivery(row){
-  const button=$('confirmSkip');if(button.disabled)return;button.disabled=true;button.textContent='Skipping…';
-  try{const {order}=await staffJson('POST','orders/'+encodeURIComponent(row.id)+'/skip',{ifVersion:row.version});editing=false;$('orderDialog').close();toast(`${order.business}: delivery skipped${order.bikeCourierNotice==='withdrawn'?'. Check WhatsApp: the courier may already have been told to collect.':''}`);await load();}
-  catch(e){if(e.quiet)return;const box=$('skipError');if(box){box.textContent=e.code==='conflict'?'Someone else changed this order. Close it and open it again.':e.message;box.hidden=false;}button.disabled=false;button.textContent='Skip this delivery';}
+  const button=$('confirmSkip'),owner=orderingIdentity;if(button.disabled)return;button.disabled=$('keepDelivery').disabled=true;button.textContent='Skipping…';
+  try{const {order}=await staffJson('POST','orders/'+encodeURIComponent(row.id)+'/skip',{ifVersion:row.version});if(!rememberOrderResult(row,order,owner)||!currentOrderEditor(row.id,button))return;editing=false;$('orderDialog').close();toast(`${order.business}: delivery skipped${order.bikeCourierNotice==='withdrawn'?'. Check WhatsApp: the courier may already have been told to collect.':''}`);await load();}
+  catch(e){if(e.quiet||!currentOrderEditor(row.id,button))return;const box=$('skipError');if(box){box.textContent=e.code==='conflict'?'Someone else changed this order. Close it and open it again.':e.message;box.hidden=false;}button.disabled=$('keepDelivery').disabled=false;button.textContent='Skip this delivery';}
  }
  function showMobilePacking(){
   setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
@@ -1032,12 +1070,54 @@
   if(response.status===403){lock(true);message('You no longer have access to wholesale orders.',{denied:true});throw Object.assign(new Error('No access.'),{quiet:true});}
   if(!response.ok)throw Object.assign(new Error(data.message||'The order could not be saved. Check your connection and try again.'),{code:data.code});
   if(data.order?.id!==row.id||data.order.status!==expectedStatus||!Number.isSafeInteger(data.order.version)||data.order.version<=row.version)throw new Error('The update could not be confirmed. Refresh orders before trying again.');
-  const index=rows.findIndex(r=>r.id===row.id);if(index>=0&&rows[index].version<=data.order.version)rows[index]={...rows[index],...data.order,account:rows[index].account};
-  if(heldOrder?.id===row.id&&heldOrder.version<=data.order.version)heldOrder={...data.order,account:heldOrder.account};
+  rememberOrderResult(row,data.order,owner);
   return data.order;
  }
- async function save(id){
-  const row=findOrder(id);if(!row)return;
+ // A completed change still belongs in its own cached order when staff have moved elsewhere.
+ function rememberOrderResult(row,order,owner){
+  if(!started||orderingIdentity!==owner||document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]'))return null;
+  if(order?.id!==row.id||!Number.isSafeInteger(order.version)||order.version<row.version)throw new Error('The order update could not be verified. Reopen the order to check.');
+  const index=rows.findIndex(item=>item.id===row.id),known=findOrder(row.id);
+  const updated=known?.version>order.version?known:{...row,...order,account:known?.account??row.account};
+  if(index>=0)rows[index]=updated;
+  if(heldOrder?.id===row.id&&heldOrder.version<=updated.version)heldOrder=updated;
+  return updated;
+ }
+ // Only the editor that submitted a change may display its result. Staff can open another order while saving.
+ function currentOrderEditor(id,control){
+  return selected===id&&$('orderDialog').open&&control.isConnected&&started&&workspaceAccess&&
+   !document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]');
+ }
+ function offerOrderReload(row,submit,error){
+  const focused=document.activeElement===submit||document.activeElement===document.body;
+  const message=el('span',{},'Someone else changed this order. Your draft is still here.');
+  const retry=el('button',{type:'button',class:'btn soft sm'},'Discard draft and reload');
+  const owner=orderingIdentity;
+  retry.onclick=async()=>{
+   if(retry.getAttribute('aria-disabled')==='true')return;
+   retry.setAttribute('aria-disabled','true');retry.textContent='Reloading…';
+   try{
+    const {order}=await staffJson('GET','orders/'+encodeURIComponent(row.id));
+    if(!currentOrderEditor(row.id,retry))return;
+    if(order?.id!==row.id||!Array.isArray(order.lines))throw new Error('Could not verify the order details.');
+    const updated=rememberOrderResult(row,order,owner);
+    if(!updated||!Array.isArray(updated.lines))throw new Error('The order changed again. Try reloading.');
+    const restoreFocus=document.activeElement===retry;
+    editing=false;amend=null;draw();renderDetail(updated);
+    if(restoreFocus)$(submit.id==='saveAmend'?'changeBags':'saveOrder')?.focus({preventScroll:true});
+   }catch(e){
+    if(e.quiet||!currentOrderEditor(row.id,retry))return;
+    message.textContent=(e.message||'Could not reload the order.')+' Your draft is still here.';
+    retry.removeAttribute('aria-disabled');retry.textContent='Discard draft and reload';
+   }
+  };
+  submit.disabled=true;submit.textContent=submit.id==='saveAmend'?'Save bags':'Save';
+  error.classList.add('edit-conflict');error.replaceChildren(message,retry);error.hidden=false;
+  if(focused)retry.focus({preventScroll:true});
+ }
+ async function save(row){
+  const id=row.id,button=$('saveOrder');
+  if(!button||button.getAttribute('aria-disabled')==='true'||!currentOrderEditor(id,button))return;
   if(row.delivery===BIKE_DELIVERY&&row.status==='Preparing'&&$('editStatus').value==='Ready'){
    if(!row.lines.every((_,i)=>row.packedLines?.includes(i))){
     const error=$('editError');error.textContent='Tick each coffee in the packing list before marking this order ready.';error.hidden=false;return;
@@ -1045,16 +1125,25 @@
    reviewBikeParcel(row,{note:$('editNote').value});return;
   }
   if(row.status!=='Dispatched'&&$('editStatus').value==='Dispatched'){reviewDispatch(row,{note:$('editNote').value,trackingUrl:$('editTracking').value.trim()});return;}
-  const button=$('saveOrder'),error=$('editError');error.hidden=true;button.disabled=true;button.textContent='Saving…';
+  const error=$('editError'),controls=[...$('orderEdit').querySelectorAll('input:enabled,textarea:enabled,select:enabled,button:enabled')].filter(item=>item!==button);
+  error.hidden=true;editing=true;button.setAttribute('aria-disabled','true');button.textContent='Saving…';
+  for(const control of controls)control.disabled=true;
   try{
    const order=await patch(row,{status:$('editStatus').value,note:$('editNote').value,trackingUrl:$('editTracking').value.trim()});
+   if(!currentOrderEditor(id,button))return;
+   const restoreFocus=document.activeElement===button;
    editing=false;draw();renderDetail(findOrder(id)||order);toast(`${order.business}: ${order.status}`);
+   if(restoreFocus)$('saveOrder').focus({preventScroll:true});
   }catch(e){
-   if(e.quiet)return;
-   if(e.code==='conflict'){editing=false;await load();error.textContent='Someone else changed this order. It has been reloaded: check it and save again.';}
-   else error.textContent=e.message;
-   const box=$('editError');if(box){box.textContent=error.textContent;box.hidden=false;}
-  }finally{const b=$('saveOrder');if(b){b.disabled=false;b.textContent='Save';}}
+   if(e.quiet||!currentOrderEditor(id,button))return;
+   if(e.code==='conflict')offerOrderReload(row,button,error);
+   else{error.textContent=e.message;error.hidden=false;}
+  }finally{
+   if(currentOrderEditor(id,button)){
+    for(const control of controls)control.disabled=false;
+    button.removeAttribute('aria-disabled');button.textContent='Save';
+   }
+  }
  }
  async function quick(id){
   const row=rows.find(r=>r.id===id),next=row&&NEXT[row.status];if(!next||busy.has(id))return;
@@ -1124,21 +1213,30 @@
   return data;
  }
  async function toggleTab(id){
-  const row=findOrder(id),button=$('tabToggle');if(!row||!button)return;
+  const row=findOrder(id),button=$('tabToggle'),owner=orderingIdentity;if(!row||!button)return;
   button.disabled=true;
   try{const {order}=await tabRequest('PUT','orders/'+encodeURIComponent(id)+'/tab',{ifVersion:row.version,onTab:!row.onTab});
-   const updated={...row,...order,account:row.account};
-   const i=rows.findIndex(r=>r.id===id);if(i>=0)rows[i]=updated;else heldOrder=updated;draw();renderDetail(updated);toast(order.onTab?`${order.business}: on the tab`:`${order.business}: off the tab`);if(view==='tabs')loadTabs();}
-  catch(e){if(e.quiet)return;toast(e.code==='conflict'?'That order changed elsewhere. Reloaded: try again.':e.message);if(e.code==='conflict')await load();}
-  finally{const b=$('tabToggle');if(b)b.disabled=false;}
+   const updated=rememberOrderResult(row,order,owner);
+   if(!updated||!currentOrderEditor(id,button))return;
+   draw();renderDetail(updated);toast(order.onTab?`${order.business}: on the tab`:`${order.business}: off the tab`);if(view==='tabs')loadTabs();}
+  catch(e){if(e.quiet||!currentOrderEditor(id,button))return;toast(e.code==='conflict'?'That order changed elsewhere. Reloaded: try again.':e.message);if(e.code==='conflict')await load();}
+  finally{if(currentOrderEditor(id,button))button.disabled=false;}
  }
  // What's on a tab, itemised by coffee, bag size and grind (no prices), and a shorter version for the cards.
  const itemText=i=>`${i.size} · ${i.grind}${i.decaf?' · Decaf':''}`;
  const tabItemList=items=>el('ul',{class:'tab-items'},...items.map(i=>el('li',{},el('span',{class:'tab-item-n'},`${i.bags} ×`),el('span',{class:'tab-item-t'},el('b',{},i.title),el('span',{class:'row-meta'},itemText(i))),el('span',{class:'tab-item-kg'},weight(i.grams)))));
  const tabItemPeek=items=>{const shown=items.slice(0,3);return el('span',{class:'tab-peek'},...shown.map(i=>el('span',{},`${i.bags} × ${i.title} · ${i.size} · ${i.grind}${i.decaf?' · Decaf':''}`)),items.length>3?el('span',{class:'row-meta'},`and ${items.length-3} more`):null);};
  const orderLineText=o=>(o.lines||[]).map(l=>`${l.bags} × ${l.title} ${l.size} ${l.grind}${l.decaf?' decaf':''}`).join(', ');
- const tabProgress=(t,threshold)=>{const pct=Math.min(100,Math.round(t.grams/threshold*100));return el('div',{class:'tab-progress'+(t.ready?' ready':''),role:'progressbar','aria-valuemin':'0','aria-valuemax':String(threshold/1000),'aria-valuenow':String(t.grams/1000),'aria-label':`${weight(t.grams)} of ${weight(threshold)}`},el('span',{style:`width:${pct}%`}));};
+ function tabProgress(t,threshold){
+  const counted=Math.min(t.grams,threshold),pct=Math.round(counted/threshold*100);
+  return el('div',{class:'tab-progress'+(t.ready?' ready':''),role:'progressbar','aria-label':'Tab weight',
+   'aria-valuemin':'0','aria-valuemax':String(threshold/1000),'aria-valuenow':String(counted/1000),
+   'aria-valuetext':`${weight(t.grams)} of ${weight(threshold)}`},el('span',{style:`width:${pct}%`}));
+ }
  function drawTabs(){
+  const focused=document.activeElement;
+  const opener=focused.dataset.tab?'[data-tab="'+CSS.escape(focused.dataset.tab)+'"]':
+   focused.dataset.cleared?'[data-cleared="'+CSS.escape(focused.dataset.cleared)+'"]':null;
   const open=tabs.open,ready=open.filter(t=>t.ready).length;
   $('tabCount').textContent=open.length?`${open.length} ${open.length===1?'tab':'tabs'}${ready?` · ${ready} ready to clear`:''}`:'';
   $('tabList').replaceChildren(...open.map(t=>el('button',{type:'button',class:'tab-card'+(t.ready?' ready':''),'data-tab':t.customerId,onclick:()=>openTab(t.customerId)},
@@ -1151,6 +1249,7 @@
   // Cleared tabs open to show what was on them.
   $('clearedList').replaceChildren(...tabs.cleared.map(c=>el('button',{type:'button',class:'order-row cleared-row','data-cleared':c.id,onclick:()=>openCleared(c.id)},el('span',{},el('b',{},c.business),el('span',{class:'row-meta'},`${c.kept?.length?'Part cleared':'Cleared'} ${date(c.clearedAt)} by ${c.clearedBy}${c.kept?.length?` · ${c.kept.length} kept on the tab`:''}`)),el('span',{class:'row-end'},el('span',{class:'cleared-kg'},weight(c.grams)),c.kept?.length?pill('Part'):null,c.early?pill('Early'):null,svg('chev')))));
   if(!tabs.cleared.length)$('clearedList').append(el('div',{class:'empty'},'No tabs cleared yet.'));
+  if(opener)($('tabsView').querySelector(opener)||$('refreshTabs')).focus({preventScroll:true});
   if($('tabDialog').open&&tabSelected&&!tabConfirm){const t=open.find(x=>x.customerId===tabSelected);if(t)renderTab(t);else $('tabDialog').close();}
  }
  // Which orders on the open tab are ticked to clear (all of them unless someone unticks some); the rest stay on the tab.
@@ -1199,9 +1298,9 @@
    c.orders?.length?tabOrderList(c.orders,false):el('p',{class:'hint'},'The orders on this tab are no longer available.'),
    ...(c.kept?.length?[el('h3',{class:'packing-heading'},'Kept on the tab'),el('div',{class:'order-list glass'},...c.kept.map(o=>el('div',{class:'order-row tab-order kept'},el('span',{},el('b',{},ordered(o)+(o.reference?' · '+o.reference:'')),el('span',{class:'row-meta'},`${o.packs} ${o.packs===1?'bag':'bags'} · ${weight(o.grams)}`),o.lines?.length?el('span',{class:'row-meta tab-order-lines'},orderLineText(o)):null),el('span',{class:'row-end'},pill(NOW[o.now]||o.now)))))]:[]));
   $('tabFoot').replaceChildren(el('span',{},c.kept?.length?'Part cleared':'Cleared'),el('button',{type:'button',class:'btn soft',onclick:()=>$('tabDialog').close()},'Done'));
-  openDialog($('tabDialog'));
+  openListDialog($('tabDialog'),'tabs','#clearedList [data-cleared="'+CSS.escape(id)+'"]','refreshTabs');
  }
- function openTab(customerId){const t=tabs.open.find(x=>x.customerId===customerId);if(!t)return;tabSelected=customerId;tabConfirm=false;tabPick=new Set(t.orders.map(o=>o.id));renderTab(t);openDialog($('tabDialog'));}
+ function openTab(customerId){const t=tabs.open.find(x=>x.customerId===customerId);if(!t)return;tabSelected=customerId;tabConfirm=false;tabPick=new Set(t.orders.map(o=>o.id));renderTab(t);openListDialog($('tabDialog'),'tabs','#tabList [data-tab="'+CSS.escape(customerId)+'"]','refreshTabs');}
  async function clearTabNow(t){
   const button=$('confirmClear');if(!button||button.disabled)return;
   button.disabled=true;button.textContent='Clearing…';
@@ -1235,14 +1334,24 @@
  // Customers: contact and delivery details, read-only.
  function drawCustomers(){
   const list=$('customerList');
-  const focused=list.contains(document.activeElement)?document.activeElement.dataset.customerId:null;
+  const focused=list.contains(document.activeElement)?document.activeElement:null;
   $('customerCount').textContent=`${customers.length}${customersMore?'+':''} ${customers.length===1?'customer':'customers'}`;
   list.replaceChildren(...customers.map(c=>el('button',{type:'button',class:'order-row customer-row','data-customer-id':c.id,onclick:()=>openCustomer(c.id)},
    el('span',{class:'customer-icon','aria-hidden':'true'},svg('user')),
    el('span',{class:'customer-info'},el('b',{},c.business),el('span',{class:'row-meta'},[c.contact,c.phone].filter(Boolean).join(' · ')||'No contact saved'),el('span',{class:'row-meta'},`${c.locations.length} ${c.locations.length===1?'location':'locations'}${c.locations[0]?.postcode?' · '+c.locations[0].postcode:''}`),c.status==='On hold'?pill('On hold'):null),
    svg('chev'))));
-  if(!customers.length)list.append(el('div',{class:'empty'},$('customerSearch').value.trim()?'No matching customers.':'No customers yet.'));
-  if(focused)(list.querySelector(`[data-customer-id="${CSS.escape(focused)}"]`)||$('customerSearch')).focus({preventScroll:true});
+  if(!customers.length){
+   const search=$('customerSearch');
+   list.append(el('div',{class:'empty directory-feedback'},
+    el('span',{role:'status'},search.value.trim()?'No matching customers.':'No customers yet.'),
+    search.value.trim()?el('button',{type:'button',class:'btn soft sm','data-clear-search':'',onclick:()=>{
+     search.value='';search.focus();search.dispatchEvent(new Event('input'));
+    }},'Clear search'):null));
+  }
+  if(focused){
+   const selector=focused.dataset.customerId?`[data-customer-id="${CSS.escape(focused.dataset.customerId)}"]`:'[data-clear-search]';
+   (list.querySelector(selector)||$('customerSearch')).focus({preventScroll:true});
+  }
  }
  function openCustomer(id){
   const c=customers.find(c=>c.id===id);if(!c)return;
@@ -1252,7 +1361,7 @@
    el('h3',{class:'packing-heading'},c.locations.length===1?'Delivery location':'Delivery locations'),
    ...c.locations.map(l=>el('div',{class:'detail-note location'},el('b',{},l.name+(l.id===c.defaultLocationId&&c.locations.length>1?' (default)':'')),[l.address,l.postcode].filter(Boolean).join('\n')||'No address saved',(l.contact||l.phone)&&(l.contact!==c.contact||l.phone!==c.phone)?el('span',{class:'row-meta'},[l.contact,l.phone].filter(Boolean).join(' · ')):null,l.deliveryNotes?el('span',{class:'row-meta'},'Delivery notes: '+l.deliveryNotes):null)));
   $('customerActions').replaceChildren(el('button',{type:'button',class:'btn',disabled:c.status==='On hold',onclick:()=>{$('customerDialog').close();newOrder(c)}},c.status==='On hold'?'On hold: no new orders':'New order'));
-  openDialog($('customerDialog'));
+  openListDialog($('customerDialog'),'customers','#customerList [data-customer-id="'+CSS.escape(id)+'"]','customerSearch');
  }
 
  // Taking an order for a customer who emailed, phoned or came to the door. Bags and grinds only: the catalogue's
@@ -1473,15 +1582,23 @@
   if(!$('customerList').hasChildNodes())$('customerList').replaceChildren(SC.skeleton({label:'Loading customers…'}));
   $('customerList').setAttribute('aria-busy','true');
   $('refreshCustomers').setAttribute('aria-busy','true');
-  $('refreshCustomers').disabled=true;
+  $('refreshCustomers').setAttribute('aria-disabled','true');
   try{
    const response=await fetch('/api/staff-orders/customers'+(q?'?q='+encodeURIComponent(q):''),{cache:'no-store'});
    if(!isCurrent())return;
    if(response.status===403){lock(true);message('You do not have access to wholesale orders. Ask an admin to enable it.',{denied:true});return;}
    const data=await response.json();if(!response.ok||!Array.isArray(data.customers))throw new Error();
    if(!isCurrent()||q!==$('customerSearch').value.trim())return;customers=data.customers;customersMore=!!data.more;drawCustomers();return true;
-  }catch{if(isCurrent()&&q===$('customerSearch').value.trim())$('customerList').replaceChildren(el('div',{class:'empty'},'Customers could not be loaded. Check your connection and try again.'));}
-  finally{if(request===customerRequest){$('customerList').setAttribute('aria-busy','false');$('refreshCustomers').removeAttribute('aria-busy');$('refreshCustomers').disabled=false;}}
+  }catch{
+   if(isCurrent()&&q===$('customerSearch').value.trim()){
+    customers=[];customersMore=false;$('customerCount').textContent='';
+    const list=$('customerList'),hadFocus=list.contains(document.activeElement);
+    const retry=el('button',{type:'button',class:'btn soft sm',onclick:()=>{$('customerSearch').focus();loadCustomers();}},'Retry search');
+    list.replaceChildren(el('div',{class:'empty directory-feedback'},el('span',{role:'alert'},'Customers could not be loaded. Check your connection and try again.'),retry));
+    if(hadFocus)retry.focus({preventScroll:true});
+   }
+  }
+  finally{if(request===customerRequest){$('customerList').setAttribute('aria-busy','false');$('refreshCustomers').removeAttribute('aria-busy');$('refreshCustomers').removeAttribute('aria-disabled');}}
  }
  function saveNavigation(){
   SCStaffNavigation.save('orders',orderingIdentity,{view,status,dispatch:$('orderDispatchScope').value,method:$('orderMethod').value,sort:$('orderSort').value});
@@ -1776,8 +1893,16 @@
  $('orderSort').onchange=()=>{saveNavigation();load();};
  wideDesk.addEventListener('change',()=>{if(started)load();});
  $('search').oninput=()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>load(),250)};
- $('customerSearch').oninput=()=>{clearTimeout(customerTimer);customerTimer=setTimeout(loadCustomers,250)};
- $('refreshCustomers').onclick=loadCustomers;
+ $('customerSearch').oninput=()=>{
+  clearTimeout(customerTimer);
+  customerRequest++;
+  customers=[];customersMore=false;$('customerCount').textContent='';
+  const list=$('customerList');
+  list.setAttribute('aria-busy','true');
+  if(!list.querySelector('.sc-skeleton'))list.replaceChildren(SC.skeleton({label:'Searching customers…'}));
+  customerTimer=setTimeout(()=>{if(started&&view==='customers'&&!document.documentElement.hasAttribute('data-orders-locked'))loadCustomers();},250);
+ };
+ $('refreshCustomers').onclick=()=>{if(!$('refreshCustomers').hasAttribute('aria-disabled'))loadCustomers();};
  for(const event of ['pointerdown','focusin'])$('orderList').addEventListener(event,({target})=>{
   if(!picking&&target.closest('[data-order-id]'))warmPacking();
  });

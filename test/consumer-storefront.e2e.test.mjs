@@ -395,6 +395,243 @@ for (const [layout, viewport] of [['phone', { width: 393, height: 760 }], ['desk
   });
 }
 
+for (const [layout, viewport] of [['phone', { width: 393, height: 760 }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`retail finder keeps caffeine selected before a taste when going back on ${layout}`, { timeout: 30000 }, async () => {
+    const phone = layout === 'phone';
+    const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone, reducedMotion: 'reduce' });
+    try {
+      await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+      const page = await context.newPage();
+      await page.goto(server.base + '/about/');
+      const menu = page.getByRole('button', { name: 'Menu', exact: true });
+      if (phone) await menu.press('Enter');
+      const navigation = page.getByRole('navigation', { name: phone ? 'Mobile navigation' : 'Main navigation' });
+      const opener = navigation.getByRole('button', { name: 'Find my coffee', exact: true });
+      await opener.press('Enter');
+
+      const finder = page.getByRole('dialog', { name: 'Find my coffee' });
+      const brew = finder.getByRole('heading', { name: 'How do you brew?' });
+      const taste = finder.getByRole('heading', { name: 'What flavours do you enjoy?' });
+      const filter = finder.getByRole('radio', { name: 'Filter Pour-over or drip' });
+      const next = finder.getByRole('button', { name: 'Continue to taste' });
+      const submit = finder.getByRole('button', { name: 'Find my match' });
+      const decaf = finder.getByRole('radio', { name: 'Decaf', exact: true });
+      const chocolate = finder.getByRole('radio', { name: 'Chocolate & nuts Rounded and familiar' });
+      const focused = locator => locator.evaluate(node => node === document.activeElement);
+
+      assert.equal(await focused(brew), true);
+      await filter.press('Space');
+      await next.press('Enter');
+      assert.equal(await focused(taste), true);
+      await decaf.press('Space');
+      assert.ok(await decaf.isChecked());
+      assert.ok(await submit.isDisabled());
+      await finder.getByRole('button', { name: 'Back', exact: true }).press('Enter');
+      assert.equal(await focused(brew), true);
+      assert.ok(await filter.isChecked());
+      await next.press('Enter');
+      assert.equal(await focused(taste), true);
+      assert.ok(await submit.isDisabled(), 'caffeine alone cannot submit the taste step');
+      assert.ok(await decaf.isChecked(), 'caffeine selection survives the return to Brew');
+
+      await chocolate.press('Space');
+      await submit.press('Enter');
+      const match = finder.getByRole('heading', { name: 'Your coffee match' });
+      assert.equal(await focused(match), true);
+      assert.equal(await finder.locator('[data-finder-answer="caffeine"]').textContent(), 'Decaf');
+      const add = finder.getByRole('button', { name: /^Add 250 g/ });
+      await add.press('Enter');
+      const cart = page.getByRole('dialog', { name: 'Your cart' });
+      await cart.getByText(/added to your cart/).waitFor();
+      await page.keyboard.press('Escape');
+      await cart.waitFor({ state: 'hidden' });
+      assert.equal(await focused(phone ? menu : opener), true);
+    } finally { await context.close(); }
+  });
+}
+
+for (const scenario of ['price change', 'sold out', 'background price change']) {
+  test(`retail finder reviews restored stock after ${scenario}`, { timeout: 30000 }, async () => {
+    const viewport = scenario === 'sold out' ? { width: 393, height: 760 } : { width: 1440, height: 900 };
+    const context = await browser.newContext({ viewport, reducedMotion: 'reduce' });
+    let release;
+    const refresh = new Promise(resolve => { release = resolve; });
+    try {
+      const coffee = products.find(product => product.id === 'decaf');
+      const initial = { ...coffee, prices: { '250g': 1500 }, available: true };
+      const revised = { ...initial, prices: { '250g': 1800 }, available: scenario !== 'sold out' };
+      let requests = 0;
+      await context.route('**/api/retail/products', async route => {
+        if (++requests === 1) return route.fulfill({ json: { products: [initial] } });
+        await refresh;
+        return route.fulfill({ json: { products: [revised] } }).catch(() => {});
+      });
+
+      const page = await context.newPage();
+      await page.goto(server.base + '/about/');
+      if (viewport.width < 960) await page.getByRole('button', { name: 'Menu', exact: true }).press('Enter');
+      await page.getByRole('navigation', { name: viewport.width < 960 ? 'Mobile navigation' : 'Main navigation' })
+        .getByRole('button', { name: 'Find my coffee', exact: true }).press('Enter');
+      const finder = page.getByRole('dialog', { name: 'Find my coffee' });
+      await finder.getByRole('radio', { name: /^Filter/ }).press('Space');
+      await finder.getByRole('button', { name: 'Continue to taste' }).press('Enter');
+      await finder.getByRole('radio', { name: /^Chocolate & nuts/ }).press('Space');
+      await finder.getByRole('radio', { name: 'Decaf', exact: true }).press('Space');
+      await finder.getByRole('button', { name: 'Find my match' }).press('Enter');
+
+      const readCart = () => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '[]'), cartKey);
+      const oldAdd = finder.getByRole('button', { name: 'Add 250 g · £15.00', exact: true });
+      const newAdd = finder.getByRole('button', { name: 'Add 250 g · £18.00', exact: true });
+      await oldAdd.focus();
+      const started = page.waitForRequest(request => request.url().endsWith('/api/retail/products'));
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await started;
+      if (scenario !== 'background price change') {
+        await oldAdd.press('Enter');
+        assert.deepEqual(await readCart(), [], 'an unchecked result cannot add a cart line');
+        const checking = page.getByRole('dialog', { name: 'Coffee availability' });
+        await checking.getByRole('status').getByText('Checking coffee availability…').waitFor();
+      }
+      release();
+      const focusTarget = scenario === 'background price change' ? newAdd : finder.getByRole('heading', { name: 'Your coffee match' });
+      await focusTarget.waitFor();
+      assert.equal(await focusTarget.evaluate(node => node === document.activeElement), true);
+      assert.deepEqual(await readCart(), [], 'refresh does not automatically add at the new price');
+      assert.equal(await oldAdd.count(), 0);
+
+      if (scenario === 'sold out') {
+        await finder.getByText(/There isn’t an available coffee/).waitFor();
+      } else {
+        await newAdd.press('Enter');
+        await page.getByRole('dialog', { name: 'Your cart' }).getByText(/added to your cart/).waitFor();
+        assert.deepEqual(await readCart(), [{ id: 'decaf', size: '250g', grind: 'Filter / Medium', qty: 1 }]);
+      }
+      assert.equal(requests, 2);
+    } finally {
+      release();
+      await context.close();
+    }
+  });
+}
+
+for (const [layout, viewport] of [['phone', { width: 393, height: 760 }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`Browser Back restores a finder match with current prices and product focus on ${layout}`, { timeout: 30000 }, async () => {
+    const phone = layout === 'phone';
+    const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone, reducedMotion: 'reduce' });
+    try {
+      const coffee = products.find(product => product.id === 'decaf');
+      let price = 1500;
+      let refuse = false;
+      await context.route('**/api/retail/products', route => route.fulfill(refuse
+        ? { status: 503, json: {} }
+        : { json: { products: [{ ...coffee, prices: { '250g': price }, available: true }] } }));
+      const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+      await context.route('**/coffee/p/**', route => route.fulfill({ contentType: 'text/html', body: template }));
+
+      const page = await context.newPage();
+      await page.goto(server.base + '/about/');
+      const menu = page.getByRole('button', { name: 'Menu', exact: true });
+      if (phone) await menu.press('Enter');
+      const opener = page.getByRole('navigation', { name: phone ? 'Mobile navigation' : 'Main navigation' })
+        .getByRole('button', { name: 'Find my coffee', exact: true });
+      await opener.press('Enter');
+      const finder = page.getByRole('dialog', { name: 'Find my coffee' });
+      await finder.getByRole('radio', { name: /^Filter/ }).press('Space');
+      await finder.getByRole('button', { name: 'Continue to taste' }).press('Enter');
+      await finder.getByRole('radio', { name: /^Chocolate & nuts/ }).press('Space');
+      await finder.getByRole('radio', { name: 'Decaf', exact: true }).press('Space');
+      await finder.getByRole('button', { name: 'Find my match' }).press('Enter');
+
+      const details = finder.getByRole('link', { name: 'Coffee details', exact: true });
+      const productUrl = new URL(await details.getAttribute('href'), server.base);
+      const visitProduct = async () => {
+        await details.press('Enter');
+        await page.waitForURL(productUrl.href);
+        const grind = page.locator('#retail-product-options [name=grind]');
+        await grind.waitFor();
+        assert.equal(await grind.inputValue(), 'Filter / Medium');
+      };
+      await visitProduct();
+      price = 1800;
+      refuse = true;
+      await page.goBack();
+      assert.equal(await page.evaluate(() => performance.getEntriesByType('navigation')[0].type), 'back_forward');
+      const stock = page.getByRole('dialog', { name: 'Coffee availability' });
+      await stock.getByText('We couldn’t check coffee availability.').waitFor();
+      assert.equal(await finder.count(), 0);
+
+      refuse = false;
+      await stock.getByRole('button', { name: 'Try again', exact: true }).press('Enter');
+      await finder.getByRole('button', { name: 'Add 250 g · £18.00', exact: true }).waitFor();
+      assert.equal(await details.evaluate(node => node === document.activeElement), true);
+      assert.equal(await finder.locator('[data-finder-answer="brew"]').textContent(), 'Filter');
+      assert.equal(await finder.locator('[data-finder-answer="taste"]').textContent(), 'Chocolate & nuts');
+      assert.equal(await finder.locator('[data-finder-answer="caffeine"]').textContent(), 'Decaf');
+      assert.equal(await page.evaluate(key => localStorage.getItem(key), cartKey), null);
+
+      await visitProduct();
+      price = 2100;
+      await page.goBack();
+      await finder.getByRole('button', { name: 'Add 250 g · £21.00', exact: true }).waitFor();
+      assert.equal(await details.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Escape');
+      assert.equal(await finder.count(), 0);
+      assert.equal(await (phone ? menu : opener).evaluate(node => node === document.activeElement), true);
+      await page.goForward();
+      await page.goBack();
+      assert.equal(await finder.count(), 0, 'dismissal leaves the originating history entry closed');
+      await page.reload();
+      assert.equal(await finder.count(), 0, 'ordinary reload leaves the finder closed');
+      await page.goto(productUrl.href);
+      await page.goto(server.base + '/about/');
+      assert.equal(await finder.count(), 0, 'a manual revisit leaves the finder closed');
+    } finally { await context.close(); }
+  });
+}
+
+test('a failed finder Back refresh cannot reuse the restored document’s older stock seed', { timeout: 30000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
+  try {
+    const coffee = { ...products.find(product => product.id === 'decaf'), available: true };
+    let refuse = false;
+    await context.route('**/api/retail/products', route => route.fulfill(refuse
+      ? { status: 503, json: {} } : { json: { products: [coffee] } }));
+    // Use the same JSON seed as a server-rendered storefront document for the
+    // page loaded by Back, where a forced refresh must supersede this data.
+    await context.route('**/about/', async route => {
+      if (!refuse) return route.continue();
+      const response = await route.fetch();
+      const body = (await response.text()).replace('</head>', `<script id="retail-catalogue" type="application/json">${JSON.stringify({ products: [coffee] })}</script></head>`);
+      return route.fulfill({ response, body });
+    });
+    const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+    await context.route('**/coffee/p/**', route => route.fulfill({ contentType: 'text/html', body: template }));
+
+    const page = await context.newPage();
+    await page.goto(server.base + '/about/');
+    const opener = page.getByRole('navigation', { name: 'Main navigation' }).getByRole('button', { name: 'Find my coffee', exact: true });
+    await opener.press('Enter');
+    const finder = page.getByRole('dialog', { name: 'Find my coffee' });
+    await finder.getByRole('radio', { name: /^Filter/ }).press('Space');
+    await finder.getByRole('button', { name: 'Continue to taste' }).press('Enter');
+    await finder.getByRole('radio', { name: /^Chocolate & nuts/ }).press('Space');
+    await finder.getByRole('radio', { name: 'Decaf', exact: true }).press('Space');
+    await finder.getByRole('button', { name: 'Find my match' }).press('Enter');
+    await finder.getByRole('link', { name: 'Coffee details', exact: true }).press('Enter');
+    await page.locator('#retail-product-options').waitFor();
+    refuse = true;
+    await page.goBack();
+    const stock = page.getByRole('dialog', { name: 'Coffee availability' });
+    await stock.getByText('We couldn’t check coffee availability.').waitFor();
+    await page.keyboard.press('Escape');
+    await opener.press('Enter');
+    const retry = stock.getByRole('button', { name: 'Try again', exact: true });
+    await retry.or(finder.getByRole('heading', { name: 'How do you brew?' })).waitFor();
+    assert.equal(await finder.count(), 0, 'the old seed cannot reopen the finder after a failed live check');
+    assert.equal(await retry.isVisible(), true);
+  } finally { await context.close(); }
+});
+
 test('retail finder stock retry stays cancellable and ignores duplicate activation while waiting', { timeout: 30000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, reducedMotion: 'reduce' });
   let settle;
@@ -502,6 +739,220 @@ test('the mobile coffee catalogue prices the cheapest bag and restores search an
   } finally { await context.close(); }
 });
 
+for (const [device, options] of [
+  ['phone', { viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true }],
+  ['desktop', { viewport: { width: 1440, height: 900 } }],
+]) {
+  test(`retail account keeps an unsaved details draft through a failed account check on ${device}`, async () => {
+    const context = await browser.newContext(options);
+    const saveHeld = Promise.withResolvers();
+    const saveArrived = Promise.withResolvers();
+    try {
+      const account = {
+        identity: { email: 'alice@example.test' },
+        profileSession: 'a'.repeat(64),
+        profile: { name: 'Alice', address: '1 Alice Street' },
+        orders: [],
+      };
+      let failRead = false;
+      await context.route('**/api/account', async route => {
+        if (route.request().method() === 'PUT') {
+          saveArrived.resolve(route.request());
+          await saveHeld.promise;
+          return route.fulfill({ json: { profile: route.request().postDataJSON() } });
+        }
+        if (failRead) return route.fulfill({ status: 503, json: { message: 'Your account is temporarily unavailable. Try again.' } });
+        return route.fulfill({ json: account });
+      });
+      const page = await context.newPage();
+      await page.goto(server.base + '/');
+      if (options.isMobile) {
+        await page.getByRole('button', { name: 'Menu', exact: true }).click();
+        await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'My account' }).click();
+      } else {
+        await page.getByRole('link', { name: 'My account', exact: true }).click();
+      }
+      await page.getByRole('button', { name: 'Account details' }).click();
+
+      const address = page.getByLabel('Street address');
+      const save = page.getByRole('button', { name: 'Save details' });
+      const draft = '3 New Street';
+      await address.fill(draft);
+      await page.getByRole('button', { name: 'Orders', exact: true }).click();
+      failRead = true;
+      await page.goBack();
+      const retry = page.getByRole('button', { name: 'Try again', exact: true });
+      await retry.waitFor();
+      assert.equal(await page.getByRole('heading', { name: 'Welcome back, Alice.' }).isVisible(), false);
+      assert.equal(await address.isVisible(), false);
+
+      await retry.focus();
+      const failedRetry = page.waitForResponse(response => response.url().endsWith('/api/account') && response.status() === 503);
+      await page.keyboard.press('Enter');
+      await failedRetry;
+      await page.getByText('Your account is temporarily unavailable. Try again.').waitFor();
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true);
+
+      failRead = false;
+      await page.keyboard.press('Enter');
+      await save.waitFor();
+      assert.equal(await page.getByRole('heading', { name: 'Saved details' }).evaluate(node => node === document.activeElement), true);
+      assert.equal(await address.inputValue(), draft);
+      await save.click();
+      const request = await saveArrived.promise;
+      assert.equal(request.headers()['x-retail-profile-session'], account.profileSession);
+      assert.equal(request.postDataJSON().address, draft);
+      assert.equal(await address.isDisabled(), true);
+      assert.equal(await save.isDisabled(), true);
+      saveHeld.resolve();
+      await page.getByText('Account details saved.').waitFor();
+      assert.equal(await address.inputValue(), draft);
+      assert.equal(await address.isEnabled(), true);
+    } finally {
+      saveHeld.resolve();
+      await context.close();
+    }
+  });
+
+  test(`retail account keeps Save details ready for keyboard retry on ${device}`, async () => {
+    const context = await browser.newContext(options);
+    const firstSave = Promise.withResolvers();
+    const firstResponse = Promise.withResolvers();
+    const secondSave = Promise.withResolvers();
+    const secondResponse = Promise.withResolvers();
+    try {
+      const account = {
+        identity: { email: 'alice@example.test' },
+        profileSession: 'a'.repeat(64),
+        profile: { name: 'Alice' },
+        orders: [],
+      };
+      const requests = [];
+      await context.route('**/api/account', async route => {
+        if (route.request().method() !== 'PUT') return route.fulfill({ json: account });
+        const profile = route.request().postDataJSON();
+        requests.push(profile);
+        if (requests.length === 1) {
+          firstSave.resolve();
+          await firstResponse.promise;
+          return route.fulfill({ status: 503, json: { message: 'Couldn’t save details. Try again.' } });
+        }
+        secondSave.resolve();
+        await secondResponse.promise;
+        return route.fulfill({ json: { profile } });
+      });
+      const page = await context.newPage();
+      await page.goto(server.base + '/account/');
+      const details = page.getByRole('button', { name: 'Account details' });
+      await details.click();
+      await page.getByLabel('Full name').fill('Alicia');
+      const save = page.getByRole('button', { name: 'Save details' });
+      await save.focus();
+      await page.keyboard.press('Enter');
+      await firstSave.promise;
+      assert.equal(await save.isDisabled(), true);
+      assert.equal(await save.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      firstResponse.resolve();
+
+      await page.getByText('Couldn’t save details. Try again.').waitFor();
+      assert.equal(await save.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      await secondSave.promise;
+      await details.focus();
+      secondResponse.resolve();
+      await page.getByText('Account details saved.').waitFor();
+      assert.equal(await details.evaluate(node => node === document.activeElement), true);
+      assert.deepEqual(requests.map(profile => profile.name), ['Alicia', 'Alicia']);
+    } finally {
+      firstResponse.resolve();
+      secondResponse.resolve();
+      await context.close();
+    }
+  });
+}
+
+test('retail account keeps the saved name when an older account check finishes after the save', async () => {
+  const context = await browser.newContext();
+  const saveHeld = Promise.withResolvers();
+  const saveArrived = Promise.withResolvers();
+  const readHeld = Promise.withResolvers();
+  const readArrived = Promise.withResolvers();
+  try {
+    const account = {
+      identity: { email: 'alice@example.test' },
+      profileSession: 'a'.repeat(64),
+      profile: { name: 'Alice' },
+      orders: [],
+    };
+    let holdRead = false;
+    await context.route('**/api/account', async route => {
+      if (route.request().method() === 'PUT') {
+        saveArrived.resolve();
+        await saveHeld.promise;
+        return route.fulfill({ json: { profile: route.request().postDataJSON() } });
+      }
+      if (holdRead) {
+        readArrived.resolve();
+        await readHeld.promise;
+      }
+      return route.fulfill({ json: account });
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/');
+    await page.getByRole('link', { name: 'My account', exact: true }).click();
+    await page.getByRole('button', { name: 'Account details' }).click();
+    const name = page.getByLabel('Full name');
+    await name.fill('Alicia');
+    await page.getByRole('button', { name: 'Save details' }).click();
+    await saveArrived.promise;
+    await page.getByRole('button', { name: 'Orders', exact: true }).click();
+    holdRead = true;
+    await page.goBack();
+    await readArrived.promise;
+
+    const saved = page.waitForResponse(response => response.url().endsWith('/api/account') && response.request().method() === 'PUT');
+    saveHeld.resolve();
+    await saved;
+    const status = page.locator('#account-save-status');
+    await page.waitForFunction(node => node.textContent === 'Account details saved.', await status.elementHandle());
+    readHeld.resolve();
+    await name.waitFor();
+    assert.equal(await name.inputValue(), 'Alicia');
+    assert.equal(await page.locator('#account-title').textContent(), 'Welcome back, Alicia.');
+    assert.equal(await status.isVisible(), true);
+  } finally {
+    saveHeld.resolve();
+    readHeld.resolve();
+    await context.close();
+  }
+});
+
+test('retail account restores sign-in after retrying a failed signed-out check', async () => {
+  const context = await browser.newContext();
+  try {
+    let failRead = false;
+    await context.route('**/api/account', route => route.fulfill({
+      status: failRead ? 503 : 401,
+      json: { message: 'Your account is temporarily unavailable. Try again.' },
+    }));
+    const page = await context.newPage();
+    await page.goto(server.base + '/account/');
+    const signIn = page.getByRole('button', { name: 'Sign in', exact: true });
+    await signIn.waitFor();
+
+    failRead = true;
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+    const retry = page.getByRole('button', { name: 'Try again', exact: true });
+    await retry.waitFor();
+    failRead = false;
+    await retry.focus();
+    await page.keyboard.press('Enter');
+    await signIn.waitFor();
+    assert.equal(await page.locator('#account-access-title').evaluate(node => node === document.activeElement), true);
+  } finally { await context.close(); }
+});
+
 test('retail account conceals private details while verifying a restored page and clears the old draft on an auth change', { timeout: 60000 }, async () => {
   const context = await browser.newContext();
   let release;
@@ -534,6 +985,8 @@ test('retail account conceals private details while verifying a restored page an
     await arrived;
     assert.equal(await dashboard.isVisible(), false);
     assert.equal(await title.textContent(), 'My account');
+    assert.equal(await page.getByRole('status').filter({ hasText: 'Checking your account…' }).isVisible(), true);
+    assert.equal(await page.getByRole('button', { name: 'Sign in', exact: true }).isVisible(), false);
 
     active = bob;
     await other.evaluate(() => localStorage.setItem('strangers-retail.account-changed', 'fixture'));
@@ -749,8 +1202,13 @@ test('espresso sign-in tracks the real request and restores the form after refus
 test('reduced-motion sign-in keeps a text status and returns to checkout', { timeout: 30000 }, async () => {
   const context = await browser.newContext({ viewport: { width: 393, height: 785 }, reducedMotion: 'reduce' });
   const release = Promise.withResolvers();
+  let refused = false;
   try {
     await context.route('**/consumer-auth/login', async route => {
+      if (!refused) {
+        refused = true;
+        return route.fulfill({ status: 401, json: { message: 'Check your email and password.' } });
+      }
       await release.promise;
       return route.fulfill({ json: { signedIn: true } });
     });
@@ -759,6 +1217,9 @@ test('reduced-motion sign-in keeps a text status and returns to checkout', { tim
     const form = page.locator('#account-auth-form');
     await form.getByLabel('Email address', { exact: true }).fill('alice@example.test');
     await form.getByLabel('Password', { exact: true }).fill('sample-password');
+    await form.getByRole('button', { name: 'Sign in', exact: true }).click();
+    await form.getByText('Check your email and password.', { exact: true }).waitFor();
+    assert.ok(await form.getByLabel('Password', { exact: true }).evaluate(input => input === document.activeElement));
     await form.getByRole('button', { name: 'Sign in', exact: true }).click();
     await form.getByText('Signing in…', { exact: true }).waitFor();
     assert.equal(await form.locator('.account-login-animation').isHidden(), true);
@@ -1143,5 +1604,316 @@ for (const width of [393, 1440]) {
       release.resolve();
       await context.close();
     }
+  });
+}
+
+test('the storefront menu dismisses when leaving it by keyboard, pointer or desktop resize', async () => {
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 }, reducedMotion: 'reduce' });
+  try {
+    await page.goto(server.base + '/about/');
+    const toggle = page.getByRole('button', { name: 'Menu', exact: true });
+    const menu = page.getByRole('navigation', { name: 'Mobile navigation' });
+    await toggle.click();
+    await menu.getByRole('link', { name: 'My account' }).focus();
+    await page.keyboard.press('Tab');
+    await menu.waitFor({ state: 'hidden' });
+    assert.equal(await page.locator('main').evaluate(node => node.contains(document.activeElement)), true);
+
+    await toggle.click();
+    // Hit non-focusable page content outside the dropdown.
+    const bounds = await menu.boundingBox();
+    await page.mouse.click(4, Math.ceil(bounds.y + bounds.height) + 6);
+    await menu.waitFor({ state: 'hidden' });
+
+    await toggle.click();
+    await page.setViewportSize({ width: 1280, height: 844 });
+    await page.waitForFunction(() => document.querySelector('#menu-button').getAttribute('aria-expanded') === 'false');
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.equal(await menu.isVisible(), false);
+  } finally { await page.close(); }
+});
+
+for (const width of [390, 1280]) {
+  test(`checkout keeps the current action focused when another tab changes the cart at ${width}px`, async () => {
+    const context = await browser.newContext({ viewport: { width, height: 840 }, reducedMotion: 'reduce' });
+    try {
+      await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+      const page = await context.newPage(), other = await context.newPage();
+      await other.goto(server.base + '/about/');
+      const quantity = qty => other.evaluate(([key, qty]) => localStorage.setItem(key, JSON.stringify([
+        { id: 'house-blend', size: '250g', grind: 'Whole bean', qty },
+      ])), [cartKey, qty]);
+      await quantity(1);
+      await page.goto(server.base + '/checkout/');
+      const review = page.getByRole('button', { name: 'Review order' });
+      await page.locator('[form="retail-checkout-form"]:enabled').waitFor();
+      const toggle = page.getByRole('button', { name: /Order summary/ });
+      if (width < 500) await toggle.click();
+      const controls = width < 500 ? [toggle, review] : [review];
+      let qty = 1;
+      for (const control of controls) {
+        await control.focus();
+        await quantity(++qty);
+        await page.locator('.retail-checkout-lines small').filter({ hasText: 'Qty ' + qty }).waitFor();
+        assert.equal(await control.evaluate(node => node === document.activeElement), true);
+      }
+    } finally { await context.close(); }
+  });
+}
+
+test('an emptied basket keeps the checkout draft when items are added back in another tab', async () => {
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  try {
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    const page = await context.newPage(), other = await context.newPage();
+    await other.goto(server.base + '/about/');
+    const updateCart = qty => other.evaluate(([key, qty]) => localStorage.setItem(key, JSON.stringify(qty ? [
+      { id: 'house-blend', size: '250g', grind: 'Whole bean', qty },
+    ] : [])), [cartKey, qty]);
+    await updateCart(1);
+    await page.goto(server.base + '/checkout/');
+    const name = page.getByLabel('Full name');
+    await name.fill('Morgan Example');
+    const address = page.getByLabel('Street address');
+    await address.fill('14 Example Street');
+    await updateCart(0);
+    const emptyHeading = page.getByRole('heading', { name: 'Your cart is empty' });
+    await emptyHeading.waitFor();
+    assert.equal(await emptyHeading.evaluate(node => node === document.activeElement), true);
+    await updateCart(2);
+    await address.waitFor();
+    assert.equal(await address.inputValue(), '14 Example Street');
+    assert.equal(await name.inputValue(), 'Morgan Example');
+    assert.equal(await page.locator('[data-checkout-focus]').evaluate(node => node === document.activeElement), true);
+  } finally { await context.close(); }
+});
+
+test('stalled collection hours offer a retry and a successful check re-enables review', { timeout: 45000 }, async () => {
+  const context = await browser.newContext({ viewport: { width: 390, height: 740 }, hasTouch: true });
+  try {
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    await context.addInitScript(key => localStorage.setItem(key, JSON.stringify([
+      { id: 'house-blend', size: '250g', grind: 'Whole bean', qty: 1 },
+    ])), cartKey);
+    let requests = 0;
+    await context.route('**/api/retail/collection*', route => {
+      if (++requests === 1) return; // Hold the request open until the application times it out.
+      return route.fulfill({ json: { today: '2026-12-06', date: '2026-12-06', cafes: [
+        { id: 'dove-street', status: 'open', opens: '09:00', closes: '16:00', version: 1 },
+      ] } });
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/checkout/?fulfilment=collection', { waitUntil: 'domcontentloaded' });
+    const review = page.getByRole('button', { name: 'Review order' });
+    const retry = page.locator('[data-retry-collection]');
+    await page.getByText('Checking café opening hours…').waitFor();
+    assert.equal(await review.isDisabled(), true);
+    await retry.waitFor({ timeout: 13000 });
+    await retry.click();
+    await page.locator('[data-collection-preview]:visible').waitFor();
+    assert.equal(requests, 2);
+    assert.equal(await review.isEnabled(), true);
+    assert.equal(await page.getByLabel('Collection date').evaluate(node => node === document.activeElement), true);
+  } finally { await context.close(); }
+});
+
+test('a refreshed tasting flight distinguishes coffees that share the same image', async () => {
+  const ctx = await browser.newContext();
+  try {
+    let catalogue = products.map(item => ['rocko', 'bom-jesus'].includes(item.id)
+      ? { ...item, image: '/consumer-preview/assets/mark.svg' } : item);
+    await ctx.route('**/api/retail/products', route => route.fulfill({ json: { products: catalogue } }));
+    const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+    await ctx.route('**/coffee/p/roasters-tasting-flight/', route => route.fulfill({ contentType: 'text/html', body: template }));
+    const page = await ctx.newPage();
+    await page.goto(server.base + '/coffee/p/roasters-tasting-flight/');
+    const form = page.locator('#retail-product-options');
+    await form.waitFor();
+    const rocko = page.getByRole('button', { name: /Ethiopia Rocko Mountain/ });
+    const brazil = page.getByRole('button', { name: /Brazil Fazenda Bom Jesus/ });
+    await rocko.press('Enter');
+    await brazil.focus();
+    for (const items of [catalogue, [...catalogue].reverse(), catalogue.filter(item => item.id !== 'bom-jesus')]) {
+      catalogue = items;
+      await recheckProductStock(page);
+      assert.equal(await rocko.getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('[data-gallery-caption]').textContent(), await rocko.getAttribute('aria-label'));
+      const expectedFocus = catalogue.some(item => item.id === 'bom-jesus') ? brazil : rocko;
+      assert.equal(await expectedFocus.evaluate(node => node === document.activeElement), true);
+    }
+  } finally { await ctx.close(); }
+});
+
+async function recheckProductStock(page) {
+  const originalForm = await page.locator('#retail-product-options').elementHandle();
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+  await originalForm.waitForElementState('hidden');
+  await originalForm.dispose();
+}
+
+for (const width of [390, 1440]) {
+  test(`a stock refresh keeps the viewed photograph and keyboard position at ${width}px`, async () => {
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
+    try {
+      let catalogue = products;
+      await ctx.route('**/api/retail/products', route => route.fulfill({ json: { products: catalogue } }));
+      const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+      await ctx.route('**/coffee/p/ethiopia-rocko-mountain-natural/', route => route.fulfill({ contentType: 'text/html', body: template }));
+      const page = await ctx.newPage();
+      await page.goto(server.base + '/coffee/p/ethiopia-rocko-mountain-natural/');
+      const form = page.locator('#retail-product-options');
+      await form.waitFor();
+      const choices = page.locator('[data-gallery-index]');
+      const main = page.locator('[data-gallery-main]');
+      await choices.nth(1).press('Enter');
+      const photo = await main.getAttribute('src');
+      const caption = await page.locator('[data-gallery-caption]').textContent();
+      await choices.nth(2).focus();
+      await recheckProductStock(page);
+      assert.equal(await main.getAttribute('src'), photo);
+      assert.equal(await choices.nth(1).getAttribute('aria-pressed'), 'true');
+      assert.equal(await page.locator('[data-gallery-caption]').textContent(), caption);
+      assert.equal(await choices.nth(2).evaluate(node => node === document.activeElement), true);
+
+      const story = page.getByText('Read the producer story', { exact: true });
+      await story.press('Enter');
+      await recheckProductStock(page);
+      assert.equal(await story.evaluate(node => node.parentElement.open), true);
+      assert.equal(await story.evaluate(node => node === document.activeElement), true);
+      const shipping = page.getByRole('link', { name: 'UK delivery and returns' });
+      await shipping.focus();
+      await recheckProductStock(page);
+      assert.equal(await shipping.evaluate(node => node === document.activeElement), true);
+      assert.equal(await story.evaluate(node => node.parentElement.open), true);
+
+      const cart = page.getByRole('button', { name: /^Cart\b/ });
+      await cart.focus();
+      await recheckProductStock(page);
+      assert.equal(await main.getAttribute('src'), photo);
+      assert.equal(await cart.evaluate(node => node === document.activeElement), true);
+
+      await choices.nth(1).focus();
+      catalogue = products.filter(item => item.id !== 'rocko');
+      await recheckProductStock(page);
+      const currentCoffees = page.getByRole('link', { name: 'Shop our current coffees' });
+      await currentCoffees.waitFor();
+      assert.equal(await currentCoffees.evaluate(node => node === document.activeElement), true);
+    } finally { await ctx.close(); }
+  });
+
+  test(`returning to a product rechecks stock and keeps the selected purchase options at ${width}px`, { timeout: 45000 }, async () => {
+    const ctx = await browser.newContext({ viewport: { width, height: 800 }, reducedMotion: 'reduce' });
+    let releaseStock;
+    const holdStock = new Promise(resolve => { releaseStock = resolve; });
+    let releaseRetry;
+    const holdRetry = new Promise(resolve => { releaseRetry = resolve; });
+    try {
+      let checks = 0;
+      const product = products.find(item => item.id === 'rocko');
+      const original = { ...product, available: true, prices: { '250g': 900, '500g': 1375 } };
+      const updated = { ...original, prices: { '250g': 950, '500g': 1500 } };
+      await ctx.route('**/api/retail/products', async route => {
+        checks++;
+        if (checks === 2) await holdStock;
+        if (checks === 3 || checks === 4) return route.fulfill({ status: 503, json: {} });
+        if (checks === 5) await holdRetry;
+        const result = checks === 1 ? original : checks === 5 ? { ...updated, prices: { '250g': 950 } } : updated;
+        return route.fulfill({ json: { products: [result] } });
+      });
+      const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+      await ctx.route('**/coffee/p/ethiopia-rocko-mountain-natural/', route => route.fulfill({ contentType: 'text/html', body: template }));
+      const page = await ctx.newPage();
+      await page.goto(server.base + '/coffee/p/ethiopia-rocko-mountain-natural/');
+      const form = page.locator('#retail-product-options'), total = form.locator('[data-product-total]');
+      const quantity = form.getByLabel('Quantity'), grind = form.getByLabel('Grind');
+      await form.locator('[name=size][value="500g"]').check();
+      await grind.selectOption('Filter / Medium');
+      await quantity.fill('3');
+      assert.equal(await total.textContent(), '£41.25');
+      const lookup = page.waitForRequest(request => request.url().endsWith('/api/retail/products'));
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await lookup;
+      await quantity.press('Enter');
+      assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '[]'), cartKey), [],
+        'a restored product must wait for current stock before accepting a purchase');
+      releaseStock();
+      await page.getByText('Checking coffee availability…').waitFor({ state: 'hidden' });
+      assert.deepEqual(await form.evaluate(node => [node.elements.size.value, node.elements.grind.value, node.elements.quantity.value]),
+        ['500g', 'Filter / Medium', '3'], 'a background stock check retains the buyer’s selection');
+      assert.equal(await total.textContent(), '£45.00', 'price uses the new catalogue and selected quantity');
+      assert.equal(await quantity.evaluate(node => node === document.activeElement), true, 'typing can continue in the same field');
+      await form.getByRole('button', { name: 'Add to cart' }).click();
+      await page.getByRole('dialog', { name: 'Your cart' }).waitFor();
+      assert.deepEqual(await page.evaluate(key => JSON.parse(localStorage.getItem(key)), cartKey),
+        [{ id: 'rocko', size: '500g', grind: 'Filter / Medium', qty: 3 }]);
+
+      await page.keyboard.press('Escape');
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      const retry = page.getByRole('button', { name: 'Try again', exact: true });
+      await retry.waitFor();
+      assert.equal(await form.count(), 0);
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true, 'failed verification moves focus from the removed form to retry');
+      const refused = page.waitForResponse(response => response.url().endsWith('/api/retail/products') && response.status() === 503);
+      await retry.press('Enter');
+      await refused;
+      await page.getByText('We couldn’t check coffee availability.').waitFor();
+      assert.equal(await retry.evaluate(node => node === document.activeElement), true, 'a further refusal keeps the retry focused');
+      const retried = page.waitForRequest(request => request.url().endsWith('/api/retail/products'));
+      await retry.press('Enter');
+      await retried;
+      await retry.press('Enter');
+      const other = page.getByRole('button', { name: /^Cart,/ }).first();
+      if (width === 1440) await other.focus();
+      releaseRetry();
+      await form.getByRole('alert').filter({ hasText: 'Your previous option is unavailable' }).waitFor();
+      assert.deepEqual(await form.evaluate(node => [node.elements.size.value, node.elements.grind.value, node.elements.quantity.value]),
+        ['250g', 'Filter / Medium', '3'], 'a withdrawn option is identified and other choices survive the retry');
+      assert.equal(await total.textContent(), '£28.50');
+      assert.equal(checks, 5);
+      if (width === 1440) assert.equal(await other.evaluate(node => node === document.activeElement), true);
+      else assert.equal(await form.evaluate(node => node.contains(document.activeElement)), true);
+    } finally { releaseStock(); releaseRetry(); await ctx.close(); }
+  });
+}
+
+for (const example of [
+  { name: 'Finder grind', id: 'rocko', slug: 'ethiopia-rocko-mountain-natural', query: '?grind=Filter%20%2F%20Medium',
+    initial: { prices: { '250g': 900 }, grinds: ['Whole bean', 'Filter / Medium'] }, change: { grinds: ['Whole bean'] },
+    expected: { size: '250g', grind: 'Whole bean' }, label: 'Use 250 g · Beans instead' },
+  { name: 'default accessory size', id: 'strangers-coffee-tea-towel', slug: 'strangers-coffee-tea-towel', query: '',
+    initial: { prices: { Small: 900, Large: 1200 }, grinds: ['N/A'] }, change: { prices: { Large: 1200 } },
+    expected: { size: 'Large', grind: 'N/A' }, label: 'Use Large instead' },
+]) {
+  test(`a withdrawn ${example.name} needs confirmation before adding the replacement`, async () => {
+    const ctx = await browser.newContext({ viewport: { width: 390, height: 800 }, reducedMotion: 'reduce' });
+    try {
+      const original = { ...products.find(item => item.id === example.id), ...example.initial, available: true };
+      let current = original;
+      await ctx.route('**/api/retail/products', route => route.fulfill({ json: { products: [current] } }));
+      const template = await readFile(new URL('../public/consumer-preview/product/index.html', import.meta.url), 'utf8');
+      await ctx.route('**/coffee/p/**', route => route.fulfill({ contentType: 'text/html', body: template }));
+      const page = await ctx.newPage();
+      await page.goto(server.base + '/coffee/p/' + example.slug + '/' + example.query);
+      const form = page.locator('#retail-product-options');
+      const add = form.getByRole('button', { name: 'Add to cart' });
+      await add.focus();
+      assert.equal(await form.getByRole('checkbox').count(), 0);
+      current = { ...original, ...example.change };
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      const confirm = form.getByRole('checkbox', { name: example.label });
+      await confirm.waitFor();
+      await page.keyboard.press('Enter');
+      const basket = () => page.evaluate(key => JSON.parse(localStorage.getItem(key) ?? '[]'), cartKey);
+      assert.deepEqual(await basket(), [], 'the previously focused Add button cannot silently add a replacement');
+      await form.getByLabel('Quantity').fill('2');
+      await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
+      await page.waitForFunction(() => !document.querySelector('.checkout-note [role=status]'));
+      await form.getByLabel('Quantity').press('Enter');
+      assert.deepEqual(await basket(), [], 'changing quantity and loading fresh stock do not accept the replacement');
+      await confirm.check();
+      await add.click();
+      await page.getByRole('dialog', { name: 'Your cart' }).waitFor();
+      assert.deepEqual(await basket(), [{ id: example.id, ...example.expected, qty: 2 }]);
+    } finally { await ctx.close(); }
   });
 }

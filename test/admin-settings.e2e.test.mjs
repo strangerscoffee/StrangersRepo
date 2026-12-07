@@ -81,6 +81,9 @@ test("Admin Settings opens from More, searches, edits and returns to the directo
   assert.equal(await invoiceLink.evaluate(link => link === document.activeElement), true);
   await search.fill("no such setting");
   await page.getByText("No matching settings.").waitFor();
+  await page.getByRole("button", {name:"Clear search",exact:true}).click();
+  assert.equal(await directory.getByRole("link").count(), 19);
+  assert.equal(await search.evaluate(input => document.activeElement === input), true);
   await search.fill("banner");
   await directory.getByRole("link", {name:"Wholesale announcement"}).click();
   await page.getByRole("button", {name:"Edit announcement"}).click();
@@ -210,4 +213,93 @@ test("every settings function opens on a phone, and draft edits preserve concurr
   await page.getByRole("switch",{name:"New Royal Mail bookings"}).waitFor();
   await capture(page,"settings-iphone-shipping-dark");
   assert.deepEqual(errors,[]);
+});
+
+test("payroll and shift exports use the available panel width inside Settings", async t => {
+  const context = await openLocalBrowser(fixture,browser,{width:1440,height:900},true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(admin + "/#settings/data");
+  const exports = page.locator(".backup-exports");
+  await exports.waitFor();
+  for (const width of [320,390,768,1024,1440]) {
+    await page.setViewportSize({width,height:900});
+    const check = await exports.evaluate(panel => {
+      const bounds = node => node.getBoundingClientRect();
+      const period = panel.querySelector('[aria-label="Payroll period"]'), payroll = period.closest(".item");
+      const dates = [...panel.querySelectorAll(".export-dates input")];
+      return {
+        periodFits: bounds(period).right <= bounds(payroll.querySelector(".tx")).right + 1,
+        datesFit: dates.every(input => bounds(input).width >= 128 && bounds(input).right <= bounds(panel).right),
+        fits: document.documentElement.scrollWidth <= innerWidth + 1
+      };
+    });
+    assert.deepEqual(check,{periodFits:true,datesFit:true,fits:true},`exports at ${width}px`);
+  }
+});
+
+test("loading another settings page preserves later directory input and keyboard focus", async t => {
+  const context = await openLocalBrowser(fixture, browser, {width:1280, height:800}, true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(admin + "/#settings");
+  const search = page.getByRole("searchbox", {name:"Search settings"});
+  const staff = page.getByRole("link", {name:"Staff access", exact:true});
+  let release;
+  const gate = new Promise(resolve => { release = resolve; });
+  await page.route("**/api/admin/settings/team", async route => { await gate; await route.fallback(); });
+  try {
+    await staff.click();
+    await page.locator('.as-detail[aria-busy="true"]').waitFor();
+    assert.equal(await page.locator('.as-detail[aria-busy="true"]').getAttribute("aria-label"), "Staff access");
+    await search.fill("mail");
+    await search.evaluate(input => input.setSelectionRange(1, 3, "backward"));
+  } finally { release(); }
+  await page.getByRole("button", {name:"Edit account"}).first().waitFor();
+  assert.deepEqual(await search.evaluate(input => [document.activeElement === input, input.value,
+    input.selectionStart, input.selectionEnd, input.selectionDirection]), [true,"mail",1,3,"backward"]);
+  await page.keyboard.type("X");
+  assert.equal(await search.inputValue(), "mXl");
+});
+
+test("slow settings navigation honours a later category or sidebar focus", async t => {
+  const context = await openLocalBrowser(fixture, browser, {width:1280,height:800}, true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(admin + "/#settings");
+  const directory = page.getByRole("navigation", {name:"Settings categories"});
+  const access = directory.getByRole("link", {name:"Staff access", exact:true});
+  const notifications = directory.getByRole("link", {name:"Staff notifications", exact:true});
+  let gate;
+  await page.route("**/api/admin/settings/team", async route => { await gate; await route.fallback(); });
+  for (const [open, destination, ready] of [
+    [access, notifications, page.getByRole("button", {name:"Edit account"}).first()],
+    [notifications, page.locator("#whoBtn"), page.getByRole("heading", {name:"Rota emails"})],
+  ]) {
+    let release;
+    gate = new Promise(resolve => { release = resolve; });
+    try {
+      await open.click();
+      await page.locator('.as-detail[aria-busy="true"]').waitFor();
+      await destination.focus();
+    } finally { release(); }
+    await ready.waitFor();
+    assert.equal(await destination.evaluate(node => node === document.activeElement), true);
+  }
+});
+
+test("retrying a settings detail keeps keyboard navigation in the recovered detail", async t => {
+  const context = await openLocalBrowser(fixture, browser, {width:390,height:844}, true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.route("**/api/admin/settings/team", route => route.fulfill({status:503, json:{error:"Unavailable"}}), {times:1});
+  await page.goto(admin + "/#settings/access");
+  const retry = page.getByRole("button", {name:"Try again"});
+  await retry.focus();
+  await retry.press("Enter");
+  await page.getByRole("button", {name:"Edit account"}).first().waitFor();
+  const heading = page.getByRole("heading", {name:"Staff access", exact:true});
+  assert.equal(await heading.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press("Tab");
+  assert.equal(await page.getByRole("button", {name:"Edit account"}).first().evaluate(node => node === document.activeElement), true);
 });

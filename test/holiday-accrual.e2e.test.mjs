@@ -38,6 +38,76 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
 
+test("changing the accrual quarter immediately removes the old award and ignores a late quarter", async () => {
+  const { c, page } = await context({ width: 390, height: 760 }, "light", ADMIN);
+  try {
+    await page.goto(srv.base + "/rota/#leave-admin");
+    const opener = page.getByRole("button", { name: "Review a quarter" });
+    await opener.click();
+    const pick = page.getByLabel("Quarter", { exact: true });
+    await pick.waitFor();
+    const options = await pick.locator("option").evaluateAll(nodes => nodes.map(node => node.value));
+    const add = page.getByRole("button", { name: "Add holiday", exact: true });
+    assert.equal(await add.isEnabled(), true);
+    const held = Promise.withResolvers();
+    await page.route("**/api/rota/leave/accrual?quarter=" + options[1], route => held.resolve(route));
+    await pick.focus();
+    await pick.selectOption(options[1]);
+    const oldRoute = await held.promise;
+    assert.equal(await add.isVisible(), false, "a newly selected quarter cannot award the previous quarter's holiday");
+    assert.equal(await page.locator(".leave-accrual-row").count(), 0);
+    await pick.selectOption(options[2]);
+    await add.waitFor();
+    await oldRoute.fulfill({ response: await oldRoute.fetch() });
+    await page.waitForLoadState("networkidle");
+    assert.equal(await pick.inputValue(), options[2]);
+    assert.equal(await pick.evaluate(node => node === document.activeElement), true);
+    await page.keyboard.press("Escape");
+    assert.equal(await opener.evaluate(node => node === document.activeElement), true);
+  } finally { await c.close(); }
+});
+
+test("a failed accrual quarter check can be retried inside the review", async () => {
+  const { c, page } = await context({ width: 1280, height: 850 }, "dark", ADMIN);
+  try {
+    await page.goto(srv.base + "/rota/#leave-admin");
+    await page.getByRole("button", { name: "Review a quarter" }).click();
+    const pick = page.getByLabel("Quarter", { exact: true });
+    const quarter = await pick.locator("option").nth(1).getAttribute("value");
+    await page.route("**/api/rota/leave/accrual?quarter=" + quarter, route =>
+      route.fulfill({ status: 500, json: { message: "The quarter could not be loaded." } }), { times: 1 });
+    await pick.selectOption(quarter);
+    const retry = page.getByRole("button", { name: "Retry quarter" });
+    await retry.waitFor({ timeout: 4000 });
+    assert.equal(await page.getByRole("button", { name: "Add holiday", exact: true }).isVisible(), false);
+    await retry.press("Enter");
+    await page.getByRole("button", { name: "Add holiday", exact: true }).waitFor();
+    assert.equal(await pick.inputValue(), quarter);
+    assert.equal(await pick.evaluate(node => node === document.activeElement), true);
+  } finally { await c.close(); }
+});
+
+test("an outstanding holiday award keeps its quarter and leaves a later policy edit open", async () => {
+  const { c, page } = await context({ width: 390, height: 760 }, "light", ADMIN);
+  try {
+    await page.goto(srv.base + "/rota/#leave-admin");
+    await page.getByRole("button", { name: "Review a quarter" }).click();
+    const write = Promise.withResolvers();
+    await page.route("**/api/rota/leave/accrual", route => write.resolve(route));
+    await page.getByRole("button", { name: "Add holiday", exact: true }).click();
+    const route = await write.promise;
+    assert.equal(route.request().postDataJSON().quarter, Q.from);
+    assert.equal(await page.getByLabel("Quarter", { exact: true }).isDisabled(), true);
+    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "Policy & limits" }).click();
+    const policy = page.getByRole("dialog", { name: "Leave policy and limits" });
+    await policy.waitFor();
+    await route.fulfill({ json: { added: 1 } });
+    await page.waitForLoadState("networkidle");
+    assert.equal(await policy.isVisible(), true);
+  } finally { await c.close(); }
+});
+
 let added = false;
 for (const [device, viewport] of [["smallphone", { width: 320, height: 740 }], ["phone", { width: 393, height: 852 }], ["portrait iPad", { width: 820, height: 1180 }], ["iPad", { width: 1180, height: 820 }]])
   for (const colorScheme of ["light", "dark"])

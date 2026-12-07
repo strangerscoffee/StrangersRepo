@@ -42,10 +42,20 @@
       el("div", { class: "wp-tile wp-tile-total" }, el("span", {}, "All bags"), el("strong", {}, String(sum.bags)), el("small", {}, `${kg(sum.grams)} of coffee`)));
   }
   function tables(t) {
-    const byCoffee = el("table", { class: "wp-table" }, el("caption", {}, "By coffee"),
-      el("thead", {}, el("tr", {}, th("Coffee"), th("250 g bags"), th("1 kg bags"), t.half ? th("500 g bags") : null, th("All bags"), th("Weight"))),
-      el("tbody", {}, ...t.coffees.map((c) => el("tr", {}, el("th", { scope: "row" }, swatch(c.line), c.title, recipeOf(c.line)), el("td", {}, String(c.quarter || "–")), el("td", {}, String(c.kilo || "–")), t.half ? el("td", {}, String(c.half || "–")) : null, el("td", {}, el("b", {}, String(c.bags))), el("td", {}, kg(c.grams))))),
-      el("tfoot", {}, el("tr", {}, el("th", { scope: "row" }, "Total"), el("td", {}, String(t.sum.quarter)), el("td", {}, String(t.sum.kilo)), t.half ? el("td", {}, String(t.sum.half)) : null, el("td", {}, el("b", {}, String(t.sum.bags))), el("td", {}, kg(t.sum.grams)))));
+    const packSizes = t.half ? packOrder : ["quarter", "kilo"];
+    const packLabel = key => packName[key] + " bags";
+    const amount = (label, value) => el("td", {},
+      el("span", { class: "wp-measure-label", "aria-hidden": "true" }, label), value);
+    const measures = (record, isTotal = false) => [
+      ...packSizes.map(key => amount(packLabel(key), String(record[key] || (isTotal ? 0 : "–")))),
+      amount("All bags", el("b", {}, String(record.bags))),
+      amount("Weight", kg(record.grams))
+    ];
+    const byCoffee = el("table", { class: "wp-table wp-coffee-totals" }, el("caption", {}, "By coffee"),
+      el("thead", {}, el("tr", {}, th("Coffee"), ...packSizes.map(key => th(packLabel(key))), th("All bags"), th("Weight"))),
+      el("tbody", {}, ...t.coffees.map(c => el("tr", { role: "row" },
+        el("th", { scope: "row" }, swatch(c.line), c.title, recipeOf(c.line)), ...measures(c)))),
+      el("tfoot", {}, el("tr", { role: "row" }, el("th", { scope: "row" }, "Total"), ...measures(t.sum, true))));
     const toPack = el("table", { class: "wp-table" }, el("caption", {}, "To pack: by coffee, size and grind"),
       el("thead", {}, el("tr", {}, th("Coffee"), th("Size"), th("Grind"), th("Bags"))),
       el("tbody", {}, ...t.packs.map((p) => el("tr", {}, el("th", { scope: "row" }, swatch(p.line), p.title, decafTag(p.decaf), recipeOf(p.line)), el("td", {}, packName[p.pack]), grindCell(p.grind, p.hint), el("td", {}, el("b", {}, String(p.bags)))))));

@@ -226,6 +226,8 @@
       probe?.abort();
       const controller = new AbortController();
       loading = controller;
+      const fromMore = append && document.activeElement === moreButton;
+      const previousCount = orders.length;
       const currentCursor = append ? cursor : '';
       const params = query(currentCursor);
       if (!append && !orders.length) setStatus('Loading collection orders…');
@@ -263,7 +265,19 @@
       } finally {
         if (loading === controller) {
           loading = null;
-          if (!destroyed) renderOrders();
+          if (!destroyed) {
+            renderOrders();
+            if (fromMore && (document.activeElement === document.body || document.activeElement === moreButton)) {
+              const newRow = list.children[previousCount];
+              // A staff request may be read-only, but it should still be reachable when the page advances.
+              let next = newRow?.querySelector('input:enabled');
+              if (!next && newRow) {
+                next = newRow.querySelector('strong');
+                next.tabIndex = -1;
+              }
+              (next || (moreButton.hidden ? refreshButton : moreButton)).focus();
+            }
+          }
         }
       }
     }

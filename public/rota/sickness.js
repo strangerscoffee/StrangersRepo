@@ -76,11 +76,30 @@ export default function createSicknessUI(c) {
         el("span", { class: "sick-hours" }, el("s", { text: hours(s.hoursBefore) }), " → ", el("b", { text: hours(s.hoursAfter) })))));
   }
 
-  const ready = () => f.kind && f.category && f.details.trim() && QUESTIONS.every(([k]) => typeof f[k] === "boolean") && f.declared;
+  function missingAnswer() {
+    if (!f.kind) return ["kind:off", "Choose whether you were off sick or went home early."];
+    if (!f.category) return [`chip:${CATEGORIES[0]}`, "Choose what was wrong."];
+    if (!f.details.trim()) return ["details", "Tell us a little about what was wrong."];
+    const question = QUESTIONS.find(([key]) => typeof f[key] !== "boolean");
+    if (question) return [`${question[0]}:true`, "Choose Yes or No for this question."];
+    if (!f.declared) return ["declaration", "Tick the declaration to send the form."];
+    return null;
+  }
   async function send(e) {
     e?.preventDefault?.();
     if (f.sending) return;
-    if (!ready()) { f.error = !f.kind ? "Choose whether you were off sick or went home early." : !f.category ? "Choose what was wrong." : !f.details.trim() ? "Tell us a little about what was wrong." : !f.declared ? "Tick the declaration to send the form." : "Answer the three quick questions."; paint(); return; }
+    const missing = missingAnswer();
+    if (missing) {
+      const [field, message] = missing;
+      f.error = message;
+      const target = box.querySelector(`[data-sick-focus="${CSS.escape(field)}"]`);
+      const error = box.querySelector(".sick-err");
+      target.closest(".sick-choices, .sick-chips, .sick-field, .sick-q, .sick-declare").after(error);
+      error.textContent = message;
+      target.setAttribute("aria-describedby", error.id);
+      target.focus();
+      return;
+    }
     const form = f;
     f.sending = true;
     paint();
@@ -105,7 +124,9 @@ export default function createSicknessUI(c) {
   const touched = () => {
     if (f && !f.sent && f.error && !f.error.startsWith("Couldn")) {
       f.error = "";
-      box.querySelector(".sick-err").textContent = "";
+      const error = box.querySelector(".sick-err");
+      error.textContent = "";
+      box.querySelector('[aria-describedby="sickFormError"]')?.removeAttribute("aria-describedby");
     }
   };
   function paint() {
@@ -148,7 +169,7 @@ export default function createSicknessUI(c) {
       f.kind ? el("section", { class: "sick-step glass" }, el("h2", { text: "What was wrong?" }),
         el("div", { class: "sick-chips", role: "group", "aria-label": "What was wrong" }, ...CATEGORIES.map((cat) => chip(cat, f.category === cat, () => { f.category = cat; paint(); }))),
         el("label", { class: "sick-field" }, el("span", { text: "Tell us a little more" }),
-          el("textarea", { rows: 3, maxlength: 1000, placeholder: "For example: temperature and a bad cough", oninput: (e) => { f.details = e.target.value; } }, f.details))) : null,
+          el("textarea", { rows: 3, "data-sick-focus": "details", maxlength: 1000, placeholder: "For example: temperature and a bad cough", oninput: (e) => { f.details = e.target.value; } }, f.details))) : null,
 
       f.kind ? el("section", { class: "sick-step glass" }, el("h2", { text: "Additional details" }),
         ...QUESTIONS.map(([k, q]) => yesNo(k, q)),
@@ -159,11 +180,11 @@ export default function createSicknessUI(c) {
         el("label", { class: "sick-declare" }, el("input", { type: "checkbox", "data-sick-focus": "declaration", checked: f.declared, onchange: (e) => { f.declared = e.target.checked; } }),
           el("span", { text: `I confirm I was unfit for work because of the sickness above, and what I've said is true. Signed: ${me().name}, ${fmt(londonToday(), { day: "numeric", month: "long", year: "numeric" })}.` }))) : null,
 
-      el("p", { class: "smsg sick-err", role: "alert", text: f.error }),
+      el("p", { class: "smsg sick-err", id: "sickFormError", role: "alert", text: f.error }),
       f.kind ? el("div", { class: "sick-send" }, el("button", { type: "submit", class: "btn sick-submit", "data-sick-focus": "submit", "aria-disabled": f.sending ? "true" : null }, f.sending ? "Sending…" : "Send to the office")) : null,
     );
     if (f.sending) form.querySelectorAll("input,select,textarea,button:not([type=submit])").forEach(control => { control.disabled = true; });
-    form.addEventListener("click", touched, true); form.addEventListener("change", touched, true);
+    form.addEventListener("click", touched, true); form.addEventListener("input", touched, true); form.addEventListener("change", touched, true);
     box.replaceChildren(form);
     if (focus) box.querySelector(`[data-sick-focus="${CSS.escape(focus)}"]`)?.focus({ preventScroll: true });
   }

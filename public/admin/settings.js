@@ -87,7 +87,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
         <header class="as-index-head"><h1 tabindex="-1">Settings</h1></header>
         <label class="as-search">${svg("search")}<input id="adminSettingsSearch" type="search" aria-label="Search settings" placeholder="Search settings" value="${query}" maxlength="100"></label>
         <nav aria-label="Settings categories">${groups.map(([label, list]) => html`<section class="as-group" data-settings-group><h2>${label}</h2><div class="as-rows">${list.map(([id, name, glyph, tint]) => html`<a href="#settings/${id}" class="as-setting" data-setting="${id}" aria-current="${id === topic ? "page" : "false"}"><span class="as-icon" data-tone="${tint}">${svg(glyph)}</span><span>${name}</span>${id === "security" ? html`<span class="badge" data-locked-count hidden></span>` : ""}<span class="as-chevron">${svg("chev")}</span></a>`)}</div></section>`)}</nav>
-        <p class="as-empty" role="status" hidden>No matching settings.</p>
+        <div class="as-empty" hidden><p role="status">No matching settings.</p><button class="btn soft" type="button" data-clear-settings>Clear search</button></div>
       </section>
       <section class="as-detail" aria-label="${title}"><a class="as-back" href="#settings">${svg("chev")}Settings</a>
         ${ownHeading ? "" : html`<header class="as-detail-head"><span class="as-detail-icon as-icon" data-tone="${tone}">${svg(icon)}</span><div><h2 tabindex="-1">${title}</h2><p>${description}</p></div></header>`}
@@ -104,6 +104,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     root.dataset.detail = topic ? "open" : "closed";
     for (const anchor of index.querySelectorAll("[data-setting]")) anchor.setAttribute("aria-current", anchor.dataset.setting === topic ? "page" : "false");
     const pane = root.querySelector(".as-detail");
+    pane.setAttribute("aria-label", topics.get(known(topic) || "account")[1]);
     pane.querySelector(".as-detail-head")?.remove();
     pane.querySelector(".as-content").replaceChildren(SC.skeleton({label:"Loading settings…", rows:3}));
     pane.setAttribute("aria-busy", "true");
@@ -117,7 +118,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     badge.textContent = count ? String(count) : "";
     badge.setAttribute("aria-label", count === 1 ? "1 account locked" : count + " accounts locked");
   }
-  function mounted(focus) {
+  function mounted(focus, movedFocus) {
     const root = document.querySelector(".admin-settings");
     if (!root) return;
     updateSecurity();
@@ -142,10 +143,16 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     };
     apply();
     nav.scrollTop = railScroll;
-    input.addEventListener("input", () => {
+    function filterFromStart() {
       apply();
       railScroll = 0;
       nav.scrollTop = 0;
+    }
+    input.addEventListener("input", filterFromStart);
+    root.querySelector("[data-clear-settings]").addEventListener("click", () => {
+      input.value = "";
+      filterFromStart();
+      input.focus();
     });
     input.addEventListener("keydown", event => {
       if (event.key === "ArrowDown") {
@@ -153,6 +160,18 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
         if (first) { event.preventDefault(); first.focus(); }
       }
     });
+    // The directory stays interactive while a detail loads. Honour a later keyboard destination.
+    if (movedFocus?.isConnected) return;
+    if (movedFocus?.closest(".as-index")) {
+      const target = movedFocus.id === input.id ? input : movedFocus.dataset.setting
+        ? nav.querySelector(`[data-setting="${CSS.escape(movedFocus.dataset.setting)}"]`)
+        : movedFocus.hasAttribute("data-clear-settings") ? root.querySelector("[data-clear-settings]") : null;
+      if (target?.getClientRects().length) {
+        target.focus({preventScroll:true});
+        if (target === input) input.setSelectionRange(movedFocus.selectionStart, movedFocus.selectionEnd, movedFocus.selectionDirection);
+        return;
+      }
+    }
     if (focus) {
       const detail = root.dataset.detail === "open";
       const previous = !detail && compact.matches && lastTopic && root.querySelector(`[data-setting="${lastTopic}"]:not([hidden])`);

@@ -25,7 +25,7 @@
 .as-content .btn{max-width:100%}
 .as-back{display:none}.as-content .admin-crm{max-width:100%}.as-content .crm-feature-groups{grid-template-columns:minmax(0,1fr)}.as-content .pagehead{margin:0}
 .as-content .team-columns,.as-content .w-rm-setup-grid,.as-content .w-bike-layout,.as-content .consumer-collection-grid{grid-template-columns:repeat(auto-fit,minmax(min(100%,20rem),1fr))}
-.as-empty{padding:.8rem .5rem}.as-setting[hidden],.as-group[hidden]{display:none}
+.as-empty{display:grid;justify-items:start;gap:.6rem;padding:.8rem .5rem}.as-setting[hidden],.as-group[hidden]{display:none}
 @media(max-width:1023px) and (min-width:760px){.as-index{top:72px;max-height:calc(100dvh - 165px)}}
 @media(max-width:759px){
   .admin-settings{display:block}.as-index{position:static;display:block;max-height:none;padding:0 0 .5rem}.as-index>nav{overflow:visible}

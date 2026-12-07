@@ -74,9 +74,9 @@
     if (from==='today') return {href:'#crm',label:'Today'};
     const followups=from==='followups';
     const params=new URLSearchParams();
-    if (followups && category) params.set('category',category);
     if (!followups && source) params.set('source',source);
-    if (!followups && status) params.set('status',status);
+    if (status) params.set('status',status);
+    if (followups && category) params.set('category',category);
     return {href:'#crm/'+(followups?'followups':'customers')+(params.size?'?'+params:''),label:followups?'Follow-ups':'Directory'};
   };
   let fieldId = 0;
@@ -356,10 +356,10 @@
       const sourceButtons=[['all','All'],['wholesale','Wholesale'],['consumer','Consumer']]
         .filter(([id])=>id==='all'||enabled('sources.'+id)).map(([id,name])=>button(name,()=>{
           sourceValue=id; sourceButtons.forEach(([value,b])=>b.setAttribute('aria-pressed',String(value===id)));
-          clearTimeout(timer);read();
+          read();
         },{class:'crm-filter-option','aria-pressed':String(sourceValue===id),'data-value':id})).map(b=>[b.dataset.value,b]);
       const sourcePicker=el('div',{class:'crm-source-switch',role:'group','aria-label':'Source'},...sourceButtons.map(([,b])=>b));
-      const status=window.AdminCrmAccountDirectory.statusFilter({el,value:route.status,access,billing,onChange:()=>{clearTimeout(timer);read();}});
+      const status=window.AdminCrmAccountDirectory.statusFilter({el,value:route.status,access,billing,onChange:()=>read()});
       const statusControl=access||billing?field('Status',status):null;
       input.setAttribute('aria-label','Search customers');
       const form = el('form', { class:'crm-directory-controls crm-search',role:'search','aria-label':'Find customers' },
@@ -367,12 +367,17 @@
       const results = list('Customers');
       results.classList.add('crm-directory-list');
       const feedback = message();
-      const next = button('Load more customers', () => read(true), { hidden: true });
-      const again = button('Try again', () => read(nextCursor !== null), { hidden: true });
+      const next = button('Load more customers', event => read({append:true, trigger:event.currentTarget}), { hidden: true });
+      const again = button('Try again', event => read({append:nextCursor !== null, trigger:event.currentTarget}), { hidden: true });
+      const clearSearch = button('Clear search', () => {
+        input.value = '';
+        input.focus();
+        read();
+      }, { hidden: true });
       const labels=el('div',{class:'crm-directory-columns','aria-hidden':'true'},
         ...['Account','Source','Latest activity','Status'].map(name=>el('span',{},name)));
       const supportNotice=message();
-      const directory=card(form,el('header',{class:'crm-directory-heading'},el('h2',{},'Accounts'),feedback),labels,results,supportNotice,actions(next,again));
+      const directory=card(form,el('header',{class:'crm-directory-heading'},el('h2',{},'Accounts'),feedback),labels,results,supportNotice,actions(clearSearch,next,again));
       const tools=el('details',{class:'crm-directory-tools'},el('summary',{},'Directory tools'),
         enabled('account.access')?link('Wholesale customer tools','#wholesale/customers/tools'):null,
         enabled('sources.consumer')?link('Find a saved consumer phone number','#consumer/contacts'):null);
@@ -422,7 +427,15 @@
           entry.href='#crm/customers/'+encodeURIComponent(status.customerId)+'?'+filters;
         }
       }
-      async function read(append = false) {
+      function read({append = false, trigger, debounce = false} = {}) {
+        clearTimeout(timer);
+        // The paging/retry button disappears during a read. Return focus only while it is still ours.
+        const activated = trigger && document.activeElement === trigger;
+        const restoreFocus = target => {
+          if (activated && (document.activeElement === trigger || document.activeElement === document.body)) {
+            target?.focus({ preventScroll: true });
+          }
+        };
         loading?.abort();
         const { signal } = loading = new AbortController();
         if (!append) {
@@ -438,9 +451,16 @@
         if (sourceValue !== 'all') query.set('source', sourceValue);
         if ((access||billing) && status.value!=='all') query.set('status',status.value);
         if (append && nextCursor) query.set('cursor', nextCursor);
-        next.hidden = again.hidden = true;
-        results.setAttribute('aria-busy', 'true');
-        setMessage(feedback, 'Finding customers…');
+        next.hidden = again.hidden = clearSearch.hidden = true;
+        if (!results.hasAttribute('aria-busy')) {
+          results.setAttribute('aria-busy', 'true');
+          setMessage(feedback, 'Finding customers…');
+        }
+        if (debounce) timer = setTimeout(() => loadPage(query, signal, restoreFocus), 220);
+        else void loadPage(query, signal, restoreFocus);
+      }
+
+      async function loadPage(query, signal, restoreFocus) {
         try {
           const data = await fetchData(`/customers?${query}`, { signal });
           if (signal.aborted || !current()) return;
@@ -460,24 +480,22 @@
           });
           nextCursor = data.nextCursor || null;
           next.hidden = !nextCursor;
-          setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'} shown` : 'No customers match. Try another name or source.');
-          if (append) firstRow?.focus({ preventScroll: true });
+          const filtered = query.has('q') || query.has('source') || query.has('status');
+          clearSearch.hidden = seen.size > 0 || !query.has('q');
+          setMessage(feedback, seen.size ? `${numbers.format(seen.size)} ${seen.size === 1 ? 'customer' : 'customers'} shown` :
+            filtered ? 'No customers match. Try another name or filter.' : 'No customer records are available yet.');
+          restoreFocus(firstRow || (!next.hidden ? next : input));
         } catch (error) {
           if (signal.aborted || !current() || refreshFeatureAfterError(error)) return;
           setMessage(feedback, error.message || 'Couldn’t search customers. Try again.', true);
           again.hidden = false;
+          restoreFocus(again);
         } finally {
           if (!signal.aborted && current()) results.removeAttribute('aria-busy');
         }
       }
-      form.addEventListener('submit', event => { event.preventDefault(); clearTimeout(timer); read(); });
-      input.addEventListener('input', () => {
-        clearTimeout(timer);
-        loading?.abort();
-        enquiryChecks.abort();
-        next.hidden = again.hidden = true;
-        timer = setTimeout(read, 220);
-      });
+      form.addEventListener('submit', event => { event.preventDefault(); read(); });
+      input.addEventListener('input', () => read({debounce:true}));
       read();
     }
 
@@ -533,23 +551,23 @@
       if (delivery) customerDelivery(customer, delivery);
     }
 
-    function accountCaseUrl(item, from='followups', category) {
+    function accountCaseUrl(item, from='followups', filters) {
       if (!enabled('customers')) return null;
       const tab=item.type==='application'?'people':item.type==='invoice'&&enabled('account.billing')?'billing':
         item.type==='support'||item.item?.startsWith('HELP-')?'history':null;
-      return profileUrl(item.id,{tab,from,branch:item.locationId,item:item.item,category});
+      return profileUrl(item.id,{tab,from,branch:item.locationId,item:item.item,...filters});
     }
-    function followupRow(item, category) {
+    function followupRow(item, filters) {
       const source = sourceBadge(item.source, item.mode);
       const tone = { ready: 'ok', held: 'warn', upcoming: '' };
-      return row(accountCaseUrl(item,'followups',category==='all'?null:category), avatar(item.name),
+      return row(accountCaseUrl(item,'followups',filters), avatar(item.name),
         rowBody(item.name, sub(item.locationName ? `${item.locationName} · ` : '', item.reason), item.detail ? sub(item.detail) : null,
           el('div', { class: 'crm-row-tags' }, source, item.status ? badge(label(item.status), tone[item.status]) : null)),
         item.dueAt ? rowEnd(sub('Due'), date(item.dueAt)) : item.lastOrderAt ? rowEnd(sub('Last order'), date(item.lastOrderAt)) : null);
     }
 
     function followups(data) {
-      const status = select('status', [['all', 'All statuses'], ['ready', 'Ready'], ['held', 'Held'], ['upcoming', 'Upcoming']]);
+      const status = select('status', [['all', 'All statuses'], ['ready', 'Ready'], ['held', 'Held'], ['upcoming', 'Upcoming']], route.status || 'all');
       const choices=[['all','All follow-ups'],['billing','Billing']];
       if (enabled('account.access')) choices.push(['access','Applications']);
       if (enabled('account.support')) choices.push(['support','Support']);
@@ -557,15 +575,22 @@
       const results = el('div', {class:'crm-stack'});
       const supportArea=el('div',{class:'crm-stack'});
       const feedback=message();
+      const allApplications=data.applicationCount>(data.applications||[]).length?
+        link('All pending applications','#crm/customers?source=wholesale&status=pending'):null;
       let generation=0;
       async function draw() {
         const ticket=++generation;
         const kind=category.value;
+        const state=status.value;
+        const filters={status:state==='all'?null:state,category:kind==='all'?null:kind};
+        replaceRoute?.('followups',filters);
         supportArea.replaceChildren();
-        const showSupport=enabled('account.support')&&(kind==='all'||kind==='support')&&(status.value==='all'||status.value==='ready');
+        const showSupport=enabled('account.support')&&(kind==='all'||kind==='support')&&(state==='all'||state==='ready');
         const candidates=[...(data.followUps||[]),...(data.applications||[]).map(person=>({...person,type:'application',status:'ready',reason:'New wholesale application',dueAt:person.appliedAt}))];
-        const items=candidates.filter(item=>(kind==='all'||kind==='access'&&item.type==='application'||kind==='billing'&&item.type==='invoice')&&(status.value==='all'||item.status===status.value));
-        const renderRow=item=>followupRow(item,kind);
+        const matches=item=>(kind==='all'||kind==='access'&&item.type==='application'||kind==='billing'&&item.type==='invoice')&&(state==='all'||item.status===state);
+        const items=candidates.filter(matches);
+        if (allApplications) allApplications.hidden=!matches({type:'application',status:'ready'});
+        const renderRow=item=>followupRow(item,filters);
         results.replaceChildren(...kids(items.length?list('Customer follow-ups',items.map(renderRow)):!showSupport?empty('No follow-ups match this view.'):null));
         setMessage(feedback,kind==='support'?'':formatCount(items.length)+' '+(items.length===1?'follow-up':'follow-ups'));
         if (!showSupport) return;
@@ -576,8 +601,6 @@
       }
       status.addEventListener('change',draw);
       category.addEventListener('change',draw);
-      const allApplications=data.applicationCount>(data.applications||[]).length?
-        link('All pending applications','#crm/customers?source=wholesale&status=pending'):null;
       content.replaceChildren(card(heading('Customer follow-ups'),el('div',{class:'crm-form'},field('Type',category),field('Status',status),feedback,results,allApplications)),supportArea);
       draw();
     }
@@ -1577,7 +1600,7 @@
         statuses.replaceChildren(...(rows.length ? rows : [card(empty('No customer sources are active.'))]));
       }
       content.replaceChildren(
-        el('header', { class: 'crm-panel-head' }, el('div', {}, el('h2', {}, 'Data health'), sub('Monitor the customer sources and when they last refreshed.')),
+        el('header', { class: 'crm-panel-head' }, el('h2', {}, 'Customer sources'),
           enabled('sources.consumer') || enabled('sources.wholesale') ? sync : null),
         feedback, statuses,
         card(heading('Customer identity', null), sub('Profiles are identified by their source account. A matching email address by itself does not join consumer and wholesale records.')));

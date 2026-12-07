@@ -78,7 +78,7 @@
         }
         if (r && typeof r.ver === "number") {
           seen(body.path, r.ver);
-          retainPageWrite(op, body, r.ver);
+          retainConfirmedWrite(op, body, r.ver);
         }
         return guard ? { ...r, checklistBaseVersion: body.ifVersion } : r;
       } catch (e) {
@@ -98,6 +98,7 @@
   const seen = (path, v) => { if (typeof v === "number" && v > (vers.get(path) || 0)) vers.set(path, v); };
   // Day and week pages normally merge without a version. Checklist requests use the guard in send().
   const isPage = (path) => /(^|\/)(days|weeks)\/[^/]+$/.test(path);
+  const isPlanSet = (op, path) => op === "set" && /^(?:sites\/[^/]+\/)?plans\/[^/]+$/.test(path);
   function isChecklistEdit(op, body) {
     if (!isPage(body.path)) return false;
     const edit = op === "set" ? body.data : body.patch;
@@ -245,7 +246,7 @@
         queue = queue.filter(entry => entry.id !== w.id);
         syncQueue();
         announce();
-        if (isPage(w.path)) redeliver();
+        if (isPage(w.path) || isPlanSet(w.op, w.path)) redeliver();
         settleChecklistReport(w.id, refused ? { status: "refused" } :
           { status: "saved", version: result?.ver, baseVersion: result?.checklistBaseVersion });
       }
@@ -303,6 +304,7 @@
       try {
         await send(op, body);
         setOffline(false);
+        if (isPlanSet(op, body.path)) redeliver();
         refresh();
         return;
       } catch (e) {
@@ -387,7 +389,8 @@
       const id = idOf(w.path), i = docs.findIndex((d) => d.id === id);
       if (w.op === "delete") { if (i >= 0) docs.splice(i, 1); continue; }
       const data = applyWrite(docs[i]?.data, w);
-      if (i >= 0) docs[i] = { ...docs[i], data }; else docs.push({ id, data });
+      const updated = { ...docs[i], id, data, ver: w.ver ?? docs[i]?.ver ?? 0 };
+      if (i >= 0) docs[i] = updated; else docs.push(updated);
     }
     return Object.assign({}, res, { docs: ordered(spec, docs) });
   }
@@ -436,8 +439,8 @@
 
   // A poll may have started before a save or queue replay finished. Keep the acknowledged edit on top of
   // each active snapshot until that snapshot actually contains the saved version or a later one.
-  function retainPageWrite(op, body, ver) {
-    if (!isPage(body.path)) return;
+  function retainConfirmedWrite(op, body, ver) {
+    if (!isPage(body.path) && !isPlanSet(op, body.path)) return;
     const parent = parentOf(body.path);
     const write = { ...body, op, ver };
     for (const s of subs.values()) {
@@ -581,7 +584,12 @@
 
   const copy = (v) => (v === undefined ? undefined : JSON.parse(JSON.stringify(v)));
   const docSnap = (id, exists, data, ver) => ({ id, exists, ver: ver || 0, data: () => (exists ? copy(data) : undefined) });
-  const querySnap = (docs, base) => ({ docs: docs.map((d) => ({ id: d.id, ver: (base && vers.get(base + "/" + d.id)) || d.ver || 0, data: () => copy(d.data) })) });
+  // A concurrent write can advance the reference while this query is in flight.
+  // dataVersion belongs to the returned data, including any confirmed write overlaid on it.
+  const querySnap = (docs, base) => ({ docs: docs.map((d) => ({
+    id: d.id, ver: (base && vers.get(base + "/" + d.id)) || d.ver || 0,
+    dataVersion: d.ver || 0, data: () => copy(d.data),
+  })) });
 
   function segments(path) {
     if (typeof path !== "string") throw new TypeError("Path must be a string");

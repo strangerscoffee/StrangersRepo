@@ -129,6 +129,8 @@
   font-weight: 650;
 }
 
+.crm-directory-columns:has(+ .crm-directory-list:empty) { display: none; }
+
 .crm-directory-list {
   margin: 0;
   padding: 0;

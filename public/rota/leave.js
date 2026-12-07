@@ -1,9 +1,10 @@
 // Holiday dashboard. Private state lives only in memory and is cleared with the shared session guard.
 export default function createLeaveUI(c) {
-    const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus } = c;
+    const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus, refreshAfterSheet } = c;
     const storedReviewView = () => { try { return localStorage.getItem('sc.rota.reviewView'); } catch (e) { return null; } };
     let reviewView = (() => { try { return localStorage.getItem('sc.rota.reviewView') === 'calendar' ? 'calendar' : 'list'; } catch (e) { return 'list'; } })();
     let year = '', yearPicked = false, employee = '', generation = 0, view = '', who = 'all', earlier = false;
+    let openingRequest;
     const TYPE = { annual: 'Annual leave', sick: 'Sick leave', unpaid: 'Unpaid leave', unauthorised: 'Unauthorised absence', legacy: 'Unclassified time off' };
     const STAT = { requested: 'Pending', approved: 'Approved', declined: 'Declined', cancelled: 'Cancelled' };
     const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -27,13 +28,13 @@ export default function createLeaveUI(c) {
             await onGo(why.value.trim(), msg);
         }));
     }
-    function clear() { generation++; year = ''; yearPicked = false; employee = ''; who = 'all'; earlier = false; }
+    function clear() { generation++; openingRequest = undefined; year = ''; yearPicked = false; employee = ''; who = 'all'; earlier = false; }
     function dashboard(_args, isCurrent, [data, calendar]) {
         const current = data.balances.find(b => b.from <= londonToday() && b.to >= londonToday());
         const b = yearPicked ? data.balances.find(b => b.from === year) || current : current;
         year = b?.from || '';
         setHead('leave', 'Holidays', b ? `${fmt(b.from, { day: "numeric", month: "short", year: "numeric" })} – ${fmt(b.to, { day: "numeric", month: "short", year: "numeric" })}` : 'Your holiday allowance and team calendar', {
-            actions: [mgr() ? ghost('Manage leave', () => go('leave-admin')) : null, btn('Request leave', (event) => request(undefined, undefined, event.currentTarget), 'btn', { disabled: !data.enabled })].filter(Boolean)
+            actions: [mgr() ? ghost('Manage leave', () => go('leave-admin')) : null, btn('Request leave', (event) => request(undefined, undefined, event.currentTarget), 'btn', { disabled: !data.enabled, 'data-rota-focus': 'request-leave' })].filter(Boolean)
         });
         const out = [];
         if (!data.enabled)
@@ -220,7 +221,7 @@ export default function createLeaveUI(c) {
         for (let i = 0; i < 42; i++) {
             const day = addDays(data.from, i), holidays = data.holidays.filter(h => h.day === day), rules = data.days.find(d => d.day === day);
             const closed = rules?.blocked, mine = holidays.some(h => h.mine), outside = day.slice(0, 7) !== month.slice(0, 7);
-            const tile = el('button', { type: 'button', class: 'leave-day' + (outside ? ' outside' : '') + (closed ? ' blocked' : '') + (rules?.blackouts?.length ? ' blackout' : '') + (rules?.full ? ' full' : '') + (day === londonToday() ? ' today' : ''), 'data-leave-day': day, 'aria-label': `${fmt(day, { weekday: 'long', day: 'numeric', month: 'long' })}${closed ? `, holiday requests blocked: ${rules.reasons.join(', ')}` : ''}${holidays.length ? ', ' + holidays.map(h => `${h.mine ? 'You' : h.name} on ${KIND_WORD[h.kind] || KIND_WORD.annual}`).join(', ') : ''}`, onclick: () => dayDetails(day, holidays, rules, data.enabled, stretches(data, true)) }, el('b', { text: String(Number(day.slice(8))) }), ...(rules?.blackouts || []).slice(0, 1).map(t => el('span', { class: 'leave-block-label blackout', text: t, title: t })), rules?.full ? el('span', { class: 'leave-block-label full' }, rules.full.limit === 0 ? 'No holiday' : 'Full', rules.full.limit === 0 ? null : el('span', { class: 'n', text: ` (${rules.full.off} off)` })) : null, ...holidays.slice(0, 2).map(h => el('span', { class: 'leave-person ' + (h.kind === 'unpaid' ? 'unpaid' : 'holiday') + (h.mine ? ' own' : ''), text: h.mine ? 'You' : h.name })), holidays.length > 2 ? el('span', { class: 'leave-more', text: `+${holidays.length - 2}` }) : null);
+            const tile = el('button', { type: 'button', class: 'leave-day' + (outside ? ' outside' : '') + (closed ? ' blocked' : '') + (rules?.blackouts?.length ? ' blackout' : '') + (rules?.full ? ' full' : '') + (day === londonToday() ? ' today' : ''), 'data-leave-day': day, 'data-rota-focus': 'leave-day:' + day, 'aria-label': `${fmt(day, { weekday: 'long', day: 'numeric', month: 'long' })}${closed ? `, holiday requests blocked: ${rules.reasons.join(', ')}` : ''}${holidays.length ? ', ' + holidays.map(h => `${h.mine ? 'You' : h.name} on ${KIND_WORD[h.kind] || KIND_WORD.annual}`).join(', ') : ''}`, onclick: () => dayDetails(day, holidays, rules, data.enabled, stretches(data, true)) }, el('b', { text: String(Number(day.slice(8))) }), ...(rules?.blackouts || []).slice(0, 1).map(t => el('span', { class: 'leave-block-label blackout', text: t, title: t })), rules?.full ? el('span', { class: 'leave-block-label full' }, rules.full.limit === 0 ? 'No holiday' : 'Full', rules.full.limit === 0 ? null : el('span', { class: 'n', text: ` (${rules.full.off} off)` })) : null, ...holidays.slice(0, 2).map(h => el('span', { class: 'leave-person ' + (h.kind === 'unpaid' ? 'unpaid' : 'holiday') + (h.mine ? ' own' : ''), text: h.mine ? 'You' : h.name })), holidays.length > 2 ? el('span', { class: 'leave-more', text: `+${holidays.length - 2}` }) : null);
             if (mine)
                 tile.dataset.own = '';
             grid.append(tile);
@@ -235,25 +236,39 @@ export default function createLeaveUI(c) {
     function absenceList(absences, admin) {
         if (!absences.length)
             return empty('No leave requests or absence records yet.');
-        return el('div', { class: 'list glass' }, ...absences.map(t => el('div', { class: 'lrow wraprow leave-record', 'data-absence': t.id }, el('span', { class: 'tile ' + ({ annual: 'blue', sick: 'orange', unpaid: 'grey', unauthorised: 'red', legacy: 'grey' }[t.kind] || 'grey'), text: t.kind === 'annual' ? '↗' : '–', 'aria-hidden': 'true' }), el('span', { class: 't' }, el('b', { text: (admin && t.name ? `${t.name} · ` : '') + (TYPE[t.kind] || 'Time off') }), el('span', { class: 's', text: span(t.from, t.to) + (t.fromTime ? ` · ${t.fromTime}–${t.toTime}` : '') }), t.days.length ? el('span', { class: 's', text: chargeText(t.days) }) : null, t.reason ? el('span', { class: 's', text: t.reason }) : null, t.coveredByOpening ? el('span', { class: 's', text: 'Past days reconciled in opening used balance' }) : null), el('span', { class: 'pill ' + ({ requested: 'warn', approved: 'ok', declined: 'bad' }[t.status] || ''), text: STAT[t.status] || t.status }), admin ? ghost('Review', (event) => review(t, event.currentTarget)) : (!t.coveredByOpening && ['requested', 'approved'].includes(t.status) && ['annual', 'unpaid', 'legacy'].includes(t.kind) && (t.status === 'requested' || t.from >= londonToday()) ? ghost('Cancel', () => cancel(t)) : null))));
+        return el('div', { class: 'list glass' }, ...absences.map(t => el('div', { class: 'lrow wraprow leave-record', 'data-absence': t.id }, el('span', { class: 'tile ' + ({ annual: 'blue', sick: 'orange', unpaid: 'grey', unauthorised: 'red', legacy: 'grey' }[t.kind] || 'grey'), text: t.kind === 'annual' ? '↗' : '–', 'aria-hidden': 'true' }), el('span', { class: 't' }, el('b', { text: (admin && t.name ? `${t.name} · ` : '') + (TYPE[t.kind] || 'Time off') }), el('span', { class: 's', text: span(t.from, t.to) + (t.fromTime ? ` · ${t.fromTime}–${t.toTime}` : '') }), t.days.length ? el('span', { class: 's', text: chargeText(t.days) }) : null, t.reason ? el('span', { class: 's', text: t.reason }) : null, t.coveredByOpening ? el('span', { class: 's', text: 'Past days reconciled in opening used balance' }) : null), el('span', { class: 'pill ' + ({ requested: 'warn', approved: 'ok', declined: 'bad' }[t.status] || ''), text: STAT[t.status] || t.status }), admin ? ghost('Review', (event) => review(t, event.currentTarget)) : (!t.coveredByOpening && ['requested', 'approved'].includes(t.status) && ['annual', 'unpaid', 'legacy'].includes(t.kind) && (t.status === 'requested' || t.from >= londonToday()) ? ghost('Cancel', (event) => cancel(t, event.currentTarget), { 'data-rota-focus': 'cancel-leave:' + t.id }) : null))));
     }
-    function cancel(t) {
-        const msg = message();
+    const sheetIsOpen = (content) => content.isConnected && !content.closest('[hidden],[inert]');
+    async function finishRequestMutation(content, token, origin, confirmation) {
+        if (token !== generation) return;
+        if (sheetIsOpen(content)) closeSheets();
+        toast(confirmation);
+        // Opening a new request reads its options before mounting the sheet.
+        // Keep its trigger connected until that read settles.
+        if (openingRequest) await openingRequest.catch(() => {});
+        if (token === generation && location.hash === origin) refreshAfterSheet();
+    }
+    function reportDismissedError(error, token) {
+        if (token === generation && error.status) toast(errorText(error));
+    }
+    function cancel(t, trigger) {
+        const msg = message(), token = generation, origin = location.hash;
         openSheet('Cancel this leave?', el('div', { class: 'sbody' }, note(`${TYPE[t.kind] || 'Time off'} · ${span(t.from, t.to)}`), note('The booking will be removed from the rota and any reserved holiday allowance will be returned.'), msg, el('div', { class: 'sfoot' }, btn('Cancel leave', async () => { try {
             await api('PATCH', `/api/rota/leave/requests/${t.id}`, { status: 'cancelled', ifVersion: t.version });
-            closeSheets();
-            toast('Leave cancelled.');
-            render();
+            await finishRequestMutation(msg, token, origin, 'Leave cancelled.');
         }
         catch (e) {
-            msg.textContent = errorText(e);
-        } }, 'btn danger'))), { left: cancelLink() });
+            if (sheetIsOpen(msg)) msg.textContent = errorText(e);
+            else reportDismissedError(e, token);
+        } }, 'btn danger'))), { left: cancelLink(), trigger });
     }
     async function request(day, uid, trigger) {
-        const token = generation;
+        const token = generation, origin = location.hash;
+        const loading = get('/api/rota/leave/dashboard' + (uid ? '?userId=' + encodeURIComponent(uid) : ''));
+        openingRequest = loading;
         try {
-            const data = await get('/api/rota/leave/dashboard' + (uid ? '?userId=' + encodeURIComponent(uid) : ''));
-            if (token !== generation || !trigger.isConnected || trigger.closest('[hidden]'))
+            const data = await loading;
+            if (token !== generation || openingRequest !== loading || !sheetIsOpen(trigger))
                 return;
             const from = input('leave_from', day || addDays(londonToday(), 14), { type: 'date', min: mgr() ? undefined : londonToday() }), to = input('leave_to', from.value, { type: 'date', min: from.value });
             from.onchange = () => { to.min = from.value; if (portion.value === '0.5' || to.value < from.value)
@@ -278,11 +293,13 @@ export default function createLeaveUI(c) {
                     const saved = await api('POST', '/api/rota/leave/requests', pending);
                     if (!saved.absence?.id)
                         throw Object.assign(new Error('The response could not be confirmed.'), { code: 'unavailable' });
-                    closeSheets();
-                    toast(approved.input.checked && mgr() ? 'Absence recorded.' : 'Request sent for admin approval.');
-                    render();
+                    await finishRequestMutation(form, token, origin, approved.input.checked && mgr() ? 'Absence recorded.' : 'Request sent for admin approval.');
                 }
                 catch (e) {
+                    if (!sheetIsOpen(form)) {
+                        reportDismissedError(e, token);
+                        return;
+                    }
                     if (e.code === 'unavailable' || !e.status) {
                         msg.textContent = 'The response was not confirmed. Check this same request before changing the dates.';
                         confirm.textContent = 'Check request';
@@ -354,7 +371,10 @@ export default function createLeaveUI(c) {
             refreshTeam();
         }
         catch (e) {
-            toast(errorText(e));
+            if (token === generation && location.hash === origin) toast(errorText(e));
+        }
+        finally {
+            if (openingRequest === loading) openingRequest = undefined;
         }
     }
     async function admin() {
@@ -366,12 +386,12 @@ export default function createLeaveUI(c) {
         const [own, takeBy, yearEnd] = await Promise.all([employee ? get('/api/rota/leave/dashboard?userId=' + encodeURIComponent(employee)) : null, get('/api/rota/leave/take-by'), get('/api/rota/leave/year-end')]);
         if (token !== generation)
             return [];
-        setHead('leave-admin', 'Holiday management', 'Allowances, requests and absence records', { back: ['Holidays', 'leave'], actions: [ghost('Policy & limits', () => settings(data)), btn('Record absence', (event) => request(undefined, employee, event.currentTarget), 'btn', { disabled: !employee || !data.settings.enabled })] });
+        setHead('leave-admin', 'Holiday management', 'Allowances, requests and absence records', { back: ['Holidays', 'leave'], actions: [ghost('Policy & limits', () => settings(data)), btn('Record absence', (event) => request(undefined, employee, event.currentTarget), 'btn', { disabled: !employee || !data.settings.enabled, 'data-rota-focus': 'record-absence' })] });
         const pick = select('leave_employee', data.people.map(p => [p.id, p.name]), employee);
         pick.setAttribute('aria-label', 'Employee');
         pick.onchange = () => { employee = pick.value; document.querySelectorAll('#page button,#pageAction button').forEach(b => b.disabled = true); render(); };
         const out = [el('section', { class: 'panel' }, el('div', { class: 'row between' }, el('h2', { text: 'Employee allowance' }), pick), note(`${data.setup.filter(p => !p.configured).length} employees need a current leave-year allowance.`), el('div', { class: 'row' }, btn('Set up a leave year', () => allowance(person, undefined, data.settings)), ghost('Start next year for everyone', (event) => nextYearSheet(event.currentTarget)), ghost('Add blackout dates', () => blackout())), ...(own?.balances || []).map(b => el('div', { class: 'leave-year-row' }, el('span', { class: 't' }, el('b', { text: `${b.from} – ${b.to}` }), el('span', { class: 's', text: `${amount(b.available)} days available · ${amount(b.used)} used · ${amount(b.booked)} booked · ${amount(b.pending)} pending${b.bankHolidayReserved ? ` · ${amount(b.bankHolidayReserved)} reserved for bank holidays` : ''}` })), ghost('Edit', () => allowance(person, b, data.settings)), b.bankHolidayEligible && data.settings.bankHolidayPolicy === 'credit-worked' ? ghost('Bank holiday worked', () => credit(person, b)) : null, ...(b.accruals || []).filter(a => !a.reversedAt).map(a => ghost(`${a.label} +${amount(a.amount)}`, () => reverseAccrual(person, b, a), { 'aria-label': `Holiday for extra hours, ${a.label}: take off` })))))];
-        out.push(el('section', { class: 'panel' }, el('div', { class: 'row between' }, el('h2', { text: 'Holiday for extra hours' }), btn('Review a quarter', (event) => accrualSheet(undefined, event.currentTarget))), note('Each quarter, hours worked above the minimum contract (contracts under 42 hours) earn holiday at 12.07%. Nothing is added until you approve it.')));
+        out.push(el('section', { class: 'panel' }, el('div', { class: 'row between' }, el('h2', { text: 'Holiday for extra hours' }), btn('Review a quarter', (event) => accrualSheet(event.currentTarget))), note('Each quarter, hours worked above the minimum contract (contracts under 42 hours) earn holiday at 12.07%. Nothing is added until you approve it.')));
         out.push(...takeByAdmin(takeBy), ...yearEndAdmin(yearEnd));
         out.push(label(`Requests awaiting a decision · ${data.requests.length}`), absenceList(data.requests, true));
         out.push(label(person ? `${person.name} · absence history` : 'Absence history'), absenceList((own?.absences || []).filter(a => a.status !== 'requested'), true));
@@ -413,15 +433,34 @@ export default function createLeaveUI(c) {
         } }, 'btn', { disabled: !p.next }))), { left: cancelLink() });
     }
     // One quarter: everyone's hours counted, their minimum, the extra and the holiday it earns. Approve to add it.
-    async function accrualSheet(quarter, trigger) {
+    async function accrualSheet(trigger) {
         const token = generation;
+        const visible = node => token === generation && node.isConnected && !node.closest('[hidden],[inert]');
         let data;
-        try { data = await get('/api/rota/leave/accrual' + (quarter ? '?quarter=' + encodeURIComponent(quarter) : '')); }
-        catch (e) { toast(errorText(e)); return; }
-        if (token !== generation || !trigger.isConnected || trigger.closest('[hidden]'))
-            return;
+        try { data = await get('/api/rota/leave/accrual'); }
+        catch (e) { if (visible(trigger)) toast(errorText(e)); return; }
+        if (!visible(trigger)) return;
         const pick = select('accrual_quarter', data.quarters.map(q => [q.from, q.label]), data.quarter.from);
-        pick.onchange = () => accrualSheet(pick.value, pick);
+        const figures = el('div', {}, accrualFigures(data, pick, visible));
+        let revision = 0;
+        async function loadQuarter() {
+            const mine = ++revision;
+            const current = () => mine === revision && visible(pick);
+            figures.replaceChildren(el('p', { class: 'note', role: 'status', text: 'Loading quarter…' }));
+            try {
+                const result = await get('/api/rota/leave/accrual?quarter=' + encodeURIComponent(pick.value));
+                if (current()) figures.replaceChildren(accrualFigures(result, pick, visible));
+            } catch (e) {
+                if (!current()) return;
+                figures.replaceChildren(el('p', { class: 'smsg', role: 'alert', text: errorText(e) }),
+                    ghost('Retry quarter', () => { pick.focus(); return loadQuarter(); }));
+            }
+        }
+        pick.onchange = loadQuarter;
+        openSheet('Holiday for extra hours', el('div', { class: 'sbody leave-accrual-body' },
+            field('accrual_quarter', 'Quarter', pick, true), figures), { left: cancelLink(), trigger });
+    }
+    function accrualFigures(data, pick, visible) {
         const WHY = { 'full-time': 'Contract of 42 hours or more', 'no-contract': 'No contract hours set', 'no-hours': 'No hours on the rota' };
         const ticks = [], msg = message();
         const rows = data.people.filter(p => p.status === 'ready' || p.added).sort((a, b) => b.units - a.units).map(p => {
@@ -438,21 +477,29 @@ export default function createLeaveUI(c) {
         const add = btn('Add holiday', async () => {
             const chosen = ticks.filter(([t]) => t.checked).map(([, p]) => ({ userId: p.userId, units: p.units }));
             if (!chosen.length) { msg.textContent = 'Tick at least one person.'; return; }
+            pick.disabled = true;
+            for (const [tick] of ticks) tick.disabled = true;
             try {
                 const r = await api('POST', '/api/rota/leave/accrual', { quarter: data.quarter.from, people: chosen, ifVersion: data.version });
+                if (!visible(add)) return;
                 closeSheets();
                 toast(`Holiday added for ${r.added} ${r.added === 1 ? 'person' : 'people'}.`);
                 render();
             }
-            catch (e) { msg.textContent = errorText(e); }
-        }, 'btn', { disabled: !ticks.length });
-        openSheet('Holiday for extra hours', el('div', { class: 'sbody leave-accrual-body' }, field('accrual_quarter', 'Quarter', pick, true),
+            catch (e) {
+                if (!visible(add)) return;
+                pick.disabled = false;
+                for (const [tick, person] of ticks) tick.disabled = !person.year;
+                msg.textContent = errorText(e);
+            }
+        }, 'btn', { disabled: !ticks.some(([tick]) => !tick.disabled) });
+        return el('div', { class: 'sbody' },
             note(`Hours counted: paid hours on published rota weeks (amended hours where shifts changed), planned hours missed through sickness, and an average day for each day of holiday. Unpaid leave isn’t counted. Holiday earned is 12.07% of the hours above the minimum contract, turned into days using each person’s average working day, and goes into the leave year that includes ${fmt(data.creditDay, { day: 'numeric', month: 'short', year: 'numeric' })}.`),
             data.unpublished.length ? el('div', { class: 'leave-notice' }, el('b', { text: 'Some weeks aren’t published' }), note(`Hours in ${data.unpublished.map(w => 'the week of ' + fmt(w, { day: 'numeric', month: 'short' })).join(', ')} aren’t counted until they’re published.`)) : null,
             data.rotaStart && data.rotaStart > data.quarter.from ? note(`The rota starts on ${fmt(data.rotaStart, { day: 'numeric', month: 'short', year: 'numeric' })}: hours before then aren’t on it, so they aren’t counted.`) : null,
             rows.length ? el('div', { class: 'leave-accrual-list' }, ...rows) : empty('Nobody worked above their minimum this quarter.'),
             others.length ? el('details', { class: 'leave-accruals' }, el('summary', { text: `Not included · ${others.length}` }), ...others.map(p => note(`${p.name}: ${WHY[p.status] || p.status}`))) : null,
-            msg, el('div', { class: 'sfoot' }, add)), { left: cancelLink(), trigger });
+            msg, el('div', { class: 'sfoot' }, add));
     }
     function reverseAccrual(person, b, a) {
         const reason = input('accrual_correction', '', { maxlength: 300 }), msg = message();

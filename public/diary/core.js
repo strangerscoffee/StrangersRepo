@@ -146,7 +146,7 @@ function withMinus(inp){
   const tidy=()=>{const v=inp.value.trim().replace(/[\u2212\u2013]/g,"-").replace(",",".");if(v!==inp.value)inp.value=v;if(/^-?\.?$/.test(v)&&v)inp.value=""};
   inp.addEventListener("input",()=>{const v=inp.value.replace(/[\u2212\u2013]/g,"-").replace(",",".");if(v!==inp.value)inp.value=v});
   inp.addEventListener("change",tidy);inp.addEventListener("blur",tidy);
-  const btn=el("button",{class:"minus",type:"button","aria-label":"Minus: make this reading below zero",title:"Below zero (−)",
+  const btn=el("button",{class:"minus",type:"button",disabled:inp.disabled,"aria-label":"Minus: make this reading below zero",title:"Below zero (−)",
     onpointerdown:e=>e.preventDefault(), // keep the keyboard open
     onclick:()=>{if(inp.disabled)return;const v=inp.value.trim();
       inp.value=v.startsWith("-")?v.slice(1):"-"+v;inp.focus();
@@ -404,9 +404,12 @@ function checklist(box,checks,items,prefix,onToggle){
 const xOpen={};
 function xrow(key,{lead,title,sub,right,details,cls}){
   const open=!!xOpen[key]&&!!details;
-  const more=details?el("div",{class:"xmore",hidden:!open},...details):null;
+  let build=typeof details==="function"?details:null;
+  const more=details?el("div",{class:"xmore",hidden:!open},...(build?[]:details)):null;
+  const mountDetails=()=>{if(build){more.append(...kids(...build()));build=null}};
+  if(open)mountDetails();
   const main=el("button",{class:"xmain",type:"button","aria-expanded":details?String(open):null,disabled:!details,onclick:()=>{
-    xOpen[key]=!xOpen[key];more.hidden=!xOpen[key];more.classList.add("anim");main.setAttribute("aria-expanded",String(xOpen[key]));row.classList.toggle("open",xOpen[key])}},
+    xOpen[key]=!xOpen[key];if(xOpen[key])mountDetails();more.hidden=!xOpen[key];more.classList.add("anim");main.setAttribute("aria-expanded",String(xOpen[key]));row.classList.toggle("open",xOpen[key])}},
     lead||null,el("span",{class:"t"},el("b",{text:title}),sub?el("span",{class:"s",text:sub}):null));
   const row=el("div",{class:"xrow"+(open?" open":"")+(cls?" "+cls:"")},el("div",{class:"xhead"},main,...(right||[]).filter(Boolean)),more);
   return row;

@@ -41,12 +41,14 @@
   .pw .show[aria-pressed="true"]{background:var(--tint)}
   .btn{border:0;cursor:pointer;font:inherit;font-weight:600;color:var(--accent-ink);background:var(--accent);min-height:48px;font-size:17px;box-shadow:var(--lift)}
   .btn.secondary{color:var(--accent);background:var(--tint);box-shadow:none}
-  .btn:disabled{opacity:.65;cursor:default}
+  .btn:is(:disabled,[aria-disabled=true]){opacity:.65;cursor:default}
   .note{color:var(--muted);font-size:14px}
   #signinLoading{text-align:center}
   .err{color:var(--bad);background:var(--bad-bg);border-radius:var(--r);padding:9px 12px;font-size:14px;font-weight:600}
   h2,.note,.err{overflow-wrap:anywhere}
   .err:empty{display:none}
+  .field input[aria-invalid="true"]{border-color:var(--bad)}
+  .field-error{color:var(--bad);font-size:14px;font-weight:600;line-height:1.4}
   .links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.25rem),1fr));gap:6px}
   .linkbtn{background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--accent);cursor:pointer;min-height:44px;text-align:left}
   .linkbtn:disabled{color:var(--muted);cursor:default}
@@ -183,6 +185,7 @@
       </div>
       <p class="err" id="nperr" role="alert"></p>
       <button class="btn" type="submit">Save and sign in</button>
+      <button type="button" class="linkbtn" data-go="signin">Back to sign in</button>
     </form>
 
     <!-- Change password -->
@@ -216,8 +219,8 @@
       <p class="note">You'll use this account to add everyone else.</p>
       <div class="field">
         <label for="sname">Your name</label>
-        <input type="text" id="sname" autocomplete="name" autocapitalize="words" maxlength="60" placeholder="e.g. Sam Patel" required>
-        <p class="note">Shown on the records you make.</p>
+        <input type="text" id="sname" aria-describedby="setup-name-hint" autocomplete="name" autocapitalize="words" maxlength="60" placeholder="e.g. Sam Patel" required>
+        <p class="note" id="setup-name-hint">Shown on the records you make.</p>
       </div>
       <div class="field">
         <label for="suser">Username</label>
@@ -225,9 +228,9 @@
       </div>
       <div class="field">
         <label for="spw">Password</label>
-        <div class="pw"><input type="password" id="spw" autocomplete="new-password" autocapitalize="none" spellcheck="false" maxlength="128" required>
+        <div class="pw"><input type="password" id="spw" aria-describedby="setup-password-hint" autocomplete="new-password" autocapitalize="none" spellcheck="false" maxlength="128" required>
           <button type="button" class="show" aria-label="Show password" aria-controls="spw" aria-pressed="false">Show</button></div>
-        <p class="note">At least 8 characters.</p>
+        <p class="note" id="setup-password-hint">At least 8 characters.</p>
       </div>
       <div class="field">
         <label for="spw2">Password again</label>
@@ -235,8 +238,9 @@
       </div>
       <div class="field">
         <label for="scode">Setup code</label>
-        <input type="text" id="scode" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-        <p class="note">The SETUP_CODE secret saved in Cloudflare (the Worker → Settings → Variables and Secrets).</p>
+        <div class="pw"><input type="password" id="scode" aria-describedby="scode-hint" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          <button type="button" class="show" aria-label="Show setup code" aria-controls="scode" aria-pressed="false">Show</button></div>
+        <p class="note" id="scode-hint">The SETUP_CODE secret saved in Cloudflare (the Worker → Settings → Variables and Secrets).</p>
       </div>
       <p class="err" id="serr" role="alert"></p>
       <button class="btn" type="submit">Create admin account</button>
@@ -261,8 +265,9 @@
       </div>
       <div class="field">
         <label for="rcode">Setup code</label>
-        <input type="text" id="rcode" autocomplete="off" autocapitalize="none" spellcheck="false" required>
-        <p class="note">The SETUP_CODE secret saved in Cloudflare (the Worker → Settings → Variables and Secrets).</p>
+        <div class="pw"><input type="password" id="rcode" aria-describedby="rcode-hint" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          <button type="button" class="show" aria-label="Show setup code" aria-controls="rcode" aria-pressed="false">Show</button></div>
+        <p class="note" id="rcode-hint">The SETUP_CODE secret saved in Cloudflare (the Worker → Settings → Variables and Secrets).</p>
       </div>
       <p class="err" id="rerr" role="alert"></p>
       <button class="btn" type="submit">Reset password and sign in</button>

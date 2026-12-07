@@ -674,3 +674,47 @@ test("An old site's delivery acknowledgement cannot reset or unlock a newer site
     await page.getByText("1 recorded · 1 rejected",{exact:true}).waitFor();
   }finally{roastery.release.resolve();cafe.release.resolve()}
 });
+
+for (const log of [
+  {tab:'prove', collection:'proveit', list:'#pList', pill:'#pPill', title:'food', item:'Soup batch', more:'Show earlier checks', width:390},
+  {tab:'deliveries', collection:'deliveries', list:'#dvList', pill:'#dvPill', title:'supplier', item:'North Mill Dairy delivery', more:'Show earlier deliveries', width:1280},
+]) test(`the ${log.tab} log keeps older loaded records within reach`, {timeout:60000}, async t => {
+  const {server, openPage, seed} = await fixture(t);
+  const details = log.tab === 'prove' ? "'method','cook','pass',json('true'),'action','Probe verified'" : "'outcome','accepted','packaging','ok','order','ok','note','Probe verified'";
+  server.sql(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM n WHERE i<215)
+    INSERT INTO docs(path,collection,doc_id,data,source,updated_at)
+    SELECT '${log.collection}/record-'||i,'${log.collection}','record-'||i,
+      json_object('date','2026-10-20','at',i,'${log.title}','${log.item} '||i,${details}),'web',i FROM n`);
+  const page = await openPage(undefined,log.width);
+  await page.goto(server.base+'/#'+log.tab);
+  await page.locator(log.pill,{hasText:'215'}).waitFor();
+  const list=page.locator(log.list), rows=list.locator('.xrow');
+  const more=list.getByRole('button',{name:log.more});
+  const initial=await rows.count();
+  assert.ok(initial<215);
+  assert.ok(await more.isVisible(),`only ${initial} of the 215 loaded records are accessible`);
+  assert.equal(await list.locator('.xmore .facts').count(),0,'collapsed records need only summaries');
+  await more.focus();
+  await more.press('Enter');
+  const firstNew=rows.nth(initial).locator('.xmain');
+  assert.equal(await firstNew.evaluate(element=>element===document.activeElement),true);
+  const title=await firstNew.locator('b').innerText();
+  await firstNew.press('Enter');
+  await list.getByText('Probe verified',{exact:true}).waitFor();
+  await seed(log.collection+'/newest',{date:'2026-10-20',at:300,[log.title]:'Newly added',method:'cook',pass:true,outcome:'accepted'});
+  await page.locator(log.pill,{hasText:'216'}).waitFor();
+  assert.equal(await page.evaluate(()=>document.activeElement.querySelector('b')?.textContent),title);
+  assert.equal(await list.getByRole('button',{name:title,exact:false}).first().getAttribute('aria-expanded'),'true');
+  while (await more.isVisible()) await more.click();
+  assert.equal(await rows.count(),216);
+  const oldest=rows.last();
+  assert.equal(await oldest.locator('.xmain b').innerText(),log.item+' 1');
+  await oldest.locator('.xmain').click();
+  assert.equal(await oldest.getByText('Probe verified',{exact:true}).isVisible(),true);
+  if(log.tab==='deliveries') assert.equal(await list.locator('.label').count(),1,'one date heading across all pages');
+  await page.locator('[data-sitebtn]:visible').click();
+  await page.locator('#siteList [data-site="cafe"]').click();
+  await list.locator('.empty').waitFor();
+  assert.equal(await rows.count(),0);
+  assert.equal(await more.isVisible(),false);
+});

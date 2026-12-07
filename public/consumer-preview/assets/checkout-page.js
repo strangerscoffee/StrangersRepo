@@ -89,6 +89,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
   function paintSummary(lines, pricing, kind, unready = false) {
     const slot = root.querySelector('[data-checkout-summary]');
     if (!slot) return;
+    const focus = slot.contains(document.activeElement) ? document.activeElement : null;
     slot.innerHTML = summary(lines, pricing, method, priceAction(kind, pricing, unready), {
       showEstimate: kind !== 'details',
       showProgress: kind === 'details',
@@ -97,6 +98,12 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     if (summaryOpen) {
       toggle.setAttribute('aria-expanded', 'true');
       toggle.closest('aside').classList.add('is-summary-open');
+    }
+    if (focus?.matches('[data-toggle-summary]')) toggle.focus({ preventScroll: true });
+    if (focus?.matches('.retail-checkout-action button')) {
+      const action = slot.querySelector('.retail-checkout-action button');
+      const fallback = toggle.getClientRects().length ? toggle : slot.querySelector('#retail-summary-heading');
+      (action.disabled ? fallback : action).focus({ preventScroll: true });
     }
   }
 
@@ -148,11 +155,14 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     const form = formNow();
     const lines = store.cart();
     if (!lines.length) {
-      renderDetails(false);
+      if (form) {
+        collectForm(form);
+        renderDetails(root.contains(document.activeElement));
+      }
       return;
     }
     if (!form) {
-      renderDetails(false);
+      renderDetails(root.contains(document.activeElement));
       return;
     }
     collectForm(form);
@@ -432,6 +442,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       saveReturnDraft({ contact, method, cafe, collectionDate });
     }
     if (control.hasAttribute('data-retry-collection')) {
+      formNow().elements.collectionDate.focus({ preventScroll: true });
       collectionAvailability.reset();
       updateDetails();
     }

@@ -192,6 +192,10 @@ dialog::backdrop { background: rgba(0,0,0,.3); -webkit-backdrop-filter: blur(6px
 .close-button { display: flex; align-items: center; justify-content: center; width: 44px; height: 44px; padding: 0; border: 0; border-radius: 99px; background: var(--sunk); color: var(--fg); font-size: 27px; line-height: 1; }
 .dialog-inner > .eyebrow, #review-content > .eyebrow { padding-right: 0; }
 .dialog-inner h2 { margin-top: 12px; padding-right: 0; font-size: 28px; line-height: 1.15; }
+dialog:has(.task-dialog-heading) { scroll-padding-block: 5rem 1rem; }
+.task-dialog-heading { justify-content: space-between; gap: 12px; padding-inline: inherit; }
+.dialog-inner .task-dialog-heading h2 { margin: 0; font-size: clamp(20px, 4vw, 24px); line-height: 1.2; overflow-wrap: anywhere; }
+.task-dialog-heading .close-button { flex: none; }
 .dialog-intro { color: var(--muted); font-size: 15px; margin-top: 14px; }
 .review-items { margin-top: 26px; }
 .review-line { display: flex; justify-content: space-between; gap: 18px; padding: 16px 0; border-bottom: 1px solid var(--line); }
@@ -223,7 +227,7 @@ dialog::backdrop { background: rgba(0,0,0,.3); -webkit-backdrop-filter: blur(6px
 .password-settings summary { display: flex; align-items: center; min-height: 44px; color: var(--accent); font-size: 15px; font-weight: 600; }
 .password-settings summary::after { content: "+"; margin-left: auto; font-size: 22px; }
 .password-settings[open] summary::after { content: "−"; }
-.history-card { margin-top: 18px; padding: 18px; border-radius: 18px; background: var(--sunk); }
+.history-card { container: buyer-history / inline-size; margin-top: 18px; padding: 18px; border-radius: 18px; background: var(--sunk); }
 .history-id { color: var(--muted); font: 11px/1.5 var(--mono); overflow-wrap: anywhere; }
 .history-card h3 { margin-top: 10px; font-size: 19px; }
 .history-card p { margin-top: 10px; font-size: 13px; overflow-wrap: anywhere; }
@@ -233,7 +237,6 @@ dialog::backdrop { background: rgba(0,0,0,.3); -webkit-backdrop-filter: blur(6px
 .history-toolbar .text-button { padding-inline: 0; }
 .history-count { color: var(--muted); font-size: 12px; margin-top: 8px; }
 .history-more { display: flex; width: 100%; margin-top: 18px; }
-.history-card { padding: 18px; }
 .history-card-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }
 .history-card-head h3 { font-size: 18px; margin-top: 0; }
 .history-card-head strong { font-size: 20px; white-space: nowrap; letter-spacing: -.025em; }
@@ -247,7 +250,11 @@ dialog::backdrop { background: rgba(0,0,0,.3); -webkit-backdrop-filter: blur(6px
 .order-state.status-ready, .order-state.status-dispatched, .order-state.status-delivered { color: var(--ok); background: var(--ok-bg); }
 .order-state.status-cancelled, .order-state.status-returned-to-sender { color: var(--bad); background: var(--bad-bg); }
 .history-progress { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0,1fr); gap: 5px; padding: 0; margin: 16px 0; list-style: none; }
-.history-progress li { display: grid; justify-items: center; gap: 6px; text-align: center; color: var(--muted); font-size: 10px; }
+.history-progress li { display: grid; justify-items: center; gap: 6px; align-content: start; text-align: center; color: var(--muted); font-size: .75rem; line-height: 1.3; }
+@container buyer-history (max-width: 20rem) {
+  .history-progress { grid-auto-flow: row; gap: 4px; }
+  .history-progress li { grid-template-columns: 25px minmax(0, 1fr); align-items: center; justify-items: start; text-align: start; gap: 8px; }
+}
 .history-progress .progress-marker { display: grid; place-items: center; width: 25px; height: 25px; border: 1px solid var(--line); border-radius: 50%; color: var(--muted); font-size: 11px; font-weight: 650; }
 .history-progress li.done .progress-marker { color: var(--accent-ink); background: var(--accent); border-color: var(--accent); }
 .history-progress li[aria-current="step"] { color: var(--accent); font-weight: 650; }
@@ -259,6 +266,7 @@ dialog::backdrop { background: rgba(0,0,0,.3); -webkit-backdrop-filter: blur(6px
 .history-details[open] summary::after { content: "−"; }
 .history-lines { display: grid; gap: 12px; list-style: none; padding: 10px 0 4px; margin: 0; }
 .history-lines li { display: grid; grid-template-columns: minmax(0,1fr) auto; gap: 4px 12px; font-size: 13px; }
+.history-lines li :is(span, small) { overflow-wrap: anywhere; }
 .history-lines li small { grid-column: 1; color: var(--muted); font-size: 12px; }
 .history-lines li strong { grid-column: 2; grid-row: 1; font-size: 13px; white-space: nowrap; }
 .history-address { white-space: pre-line; overflow-wrap: anywhere; }
@@ -449,8 +457,8 @@ p.history-reference { margin: 0 0 8px; }
 .invoice-card-head h3{margin:0;font-size:17px;line-height:1.25}
 .invoice-card-date,.invoice-card-total>span,.invoice-checked,.customer-invoice-card .history-summary{font-size:12.5px;color:var(--muted);line-height:1.4}
 .invoice-card-date{margin-top:3px}
-.invoice-card-total{display:grid;text-align:end;gap:2px;min-width:0;max-width:128px}
-.invoice-card-total strong{font-size:18px;font-variant-numeric:tabular-nums;letter-spacing:-.02em;line-height:1.2}
+.invoice-card-total{display:grid;text-align:end;gap:2px;min-width:0}
+.invoice-card-total strong{white-space:nowrap;font-size:18px;font-variant-numeric:tabular-nums;letter-spacing:-.02em;line-height:1.2}
 .invoice-status-line{display:flex;align-items:center;flex-wrap:wrap;gap:5px 8px;font-size:13px;color:var(--muted)}
 .invoice-state{display:inline-flex;align-items:center;max-width:100%;min-height:24px;padding:3px 8px;border-radius:99px;font-size:12px;font-weight:650}
 .invoice-state.paid{background:var(--ok-bg);color:var(--ok)}
@@ -479,7 +487,6 @@ p.history-reference { margin: 0 0 8px; }
 }
 @media(max-width:360px){
   .customer-invoice-card{padding:11px}
-  .invoice-card-total{max-width:94px}
   .invoice-card-total strong{font-size:16px}
 }
 
@@ -500,7 +507,7 @@ p.history-reference { margin: 0 0 8px; }
 /* History refresh is a clear circular action; the catalogue filter keeps its own style. */
 .history-toolbar .refresh-button { border: 1px solid transparent; border-radius: 50%; background: var(--tint); }
 .history-toolbar .refresh-button svg { width: 24px; height: 24px; stroke-width: 1.9; transform-origin: center; }
-.history-toolbar .refresh-button:hover:not(:disabled) { background: color-mix(in srgb, var(--accent) 18%, transparent); }
+.history-toolbar .refresh-button:hover:not([aria-disabled="true"]) { background: color-mix(in srgb, var(--accent) 18%, transparent); }
 .history-toolbar .refresh-button:active:not(:disabled) { background: color-mix(in srgb, var(--accent) 25%, transparent); }
 @media (prefers-contrast: more) { .history-toolbar .refresh-button { border-color: var(--accent); } }
 .refresh-button[aria-busy="true"] svg { animation: refresh-spin .8s linear infinite; }
@@ -678,7 +685,7 @@ body[data-auth-view=login] #login-submit { margin-top:3px; }
 .announcement-text strong{font-size:16px}
 .announcement-text strong[hidden]{display:none}
 .announcement-text p{margin:0;white-space:pre-line;line-height:1.45;overflow-wrap:anywhere}
-.announcement-close{flex:none;width:36px;height:36px;margin:-6px -4px 0 0;border:0;border-radius:50%;background:transparent;color:var(--muted);font-size:22px;line-height:1;cursor:pointer}
+.announcement-close{flex:none;width:44px;height:44px;margin:-6px -4px 0 0;border:0;border-radius:50%;background:transparent;color:var(--muted);font-size:22px;line-height:1;cursor:pointer}
 .announcement-close:hover,.announcement-close:focus-visible{background:color-mix(in srgb,var(--fg) 8%,transparent);color:var(--fg)}
 
 /* Send to more sites: the same order, one per ticked location */

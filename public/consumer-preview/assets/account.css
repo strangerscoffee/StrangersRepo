@@ -607,6 +607,13 @@ details[open] > summary > .account-order-chevron::after {
   flex: none;
 }
 
+.account-profile-actions .button[aria-disabled="true"],
+#account-retry[aria-disabled="true"] {
+  cursor: default;
+  opacity: .5;
+  transform: none;
+}
+
 .account-profile-actions .account-save-error {
   color: #943d2e;
 }

@@ -357,10 +357,13 @@ export function setupAccount(root, reorder) {
   const signOut = root.querySelector('#account-sign-out');
   const orderHistory = root.querySelector('#account-order-history');
   const form = root.querySelector('#account-profile');
-  const controls = [...form.querySelectorAll('fieldset, button[type=submit]')];
+  const profileFieldsets = form.querySelectorAll('fieldset');
+  const saveButton = form.querySelector('button[type=submit]');
   const saveStatus = root.querySelector('#account-save-status');
   const cafeField = root.querySelector('#account-cafe-field');
   const details = root.querySelector('#account-details');
+  const detailsTitle = root.querySelector('#account-details-title');
+  const ordersTitle = root.querySelector('#account-orders-title');
   const overview = root.querySelector('#account-overview');
   const tabs = [...root.querySelectorAll('[data-account-tab]')];
   const url = new URL(window.location.href);
@@ -377,6 +380,7 @@ export function setupAccount(root, reorder) {
 
   let currentOrders = [];
   let currentSession = null;
+  let savedProfile = null;
   let accountVisible = false;
   let loadSequence = 0;
   let saving = false;
@@ -394,30 +398,43 @@ export function setupAccount(root, reorder) {
     }));
   }
 
-  function concealAccount() {
+  function showAccessStatus(message, showRetry = false) {
+    accessTitle.textContent = 'My account';
+    accessCopy.textContent = '';
+    accessStatus.textContent = message;
+    access.hidden = false;
+    authPanel.hidden = true;
+    retry.hidden = !showRetry;
+    retry.removeAttribute('aria-disabled');
+  }
+
+  function concealAccount(message = 'Checking your account…') {
+    if (accountVisible) showAccessStatus(message);
     accountVisible = false;
     dashboard.hidden = true;
     session.hidden = true;
     updateGreeting('');
   }
 
+  function syncProfileControls() {
+    profileFieldsets.forEach(fieldset => { fieldset.disabled = !accountVisible || saving; });
+    saveButton.disabled = !accountVisible;
+    saveButton.setAttribute('aria-disabled', String(saving));
+  }
+
   function showAccess() {
     concealAccount();
     currentSession = null;
+    savedProfile = null;
     authMode = null;
     currentOrders = [];
     orderHistory.replaceChildren();
     form.reset();
     saveStatus.textContent = '';
     dashboardStatus.textContent = '';
-    controls.forEach(control => { control.disabled = true; });
-    accessTitle.textContent = 'My account';
-    accessCopy.textContent = '';
-    accessStatus.textContent = 'Loading your account…';
-    access.hidden = false;
-    authPanel.hidden = true;
+    syncProfileControls();
+    showAccessStatus('Loading your account…');
     delete authForm.dataset.loginPhase;
-    retry.hidden = true;
   }
 
   function showAuth(mode, message = '') {
@@ -497,8 +514,8 @@ export function setupAccount(root, reorder) {
         delete authForm.dataset.loginPhase;
         authFields.disabled = false;
         authSubmit.disabled = false;
-        if (animateLogin && document.activeElement === document.body) {
-          authForm.elements.password?.focus({ preventScroll: true });
+        if (!authForm.hidden && document.activeElement === document.body) {
+          (authForm.elements.password ?? authForm.elements.email)?.focus({ preventScroll: true });
         }
       }
     }
@@ -543,7 +560,7 @@ export function setupAccount(root, reorder) {
     const previous = new Map([...orderHistory.querySelectorAll('[data-order-reference]')]
       .map(record => [record.dataset.orderReference, { open: record.open, activityOpen: record.querySelector('.account-order-activity')?.open }]));
     orderHistory.innerHTML = ordersMarkup(currentOrders, previous);
-    controls.forEach(control => { control.disabled = saving; });
+    syncProfileControls();
     access.hidden = true;
     dashboard.hidden = false;
     session.hidden = false;
@@ -551,12 +568,15 @@ export function setupAccount(root, reorder) {
 
   async function refreshOrders() {
     const sequence = ++loadSequence;
+    const savedProfileAtStart = savedProfile;
     concealAccount();
     try {
       const account = await getServerAccount();
       if (sequence !== loadSequence) return;
+      const retryFocused = document.activeElement === retry;
       if (!account) {
-        if (authMode !== 'login') showAuth('login');
+        if (authMode !== 'login' || authPanel.hidden) showAuth('login');
+        if (retryFocused) accessTitle.focus({ preventScroll: true });
         return;
       }
       if (!account.identity?.email || !/^[a-f0-9]{64}$/.test(account.profileSession) || !account.profile || !Array.isArray(account.orders)) {
@@ -569,16 +589,17 @@ export function setupAccount(root, reorder) {
       }
       currentSession = account.profileSession;
       currentOrders = account.orders;
-      const greeting = account.profile.name || account.identity.name || '';
+      const greeting = savedProfile && savedProfile !== savedProfileAtStart
+        ? savedProfile.name
+        : account.profile.name || account.identity.name;
       showDashboard(greeting);
+      if (retryFocused) (details.hidden ? ordersTitle : detailsTitle).focus({ preventScroll: true });
       if (currentOrders.length && !availability.known) void availability.refresh().then(ok => {
         if (ok && sequence === loadSequence && accountVisible) updateOrderAvailability(orderHistory, currentOrders);
       });
     } catch (error) {
       if (sequence !== loadSequence) return;
-      showAccess();
-      accessStatus.textContent = error.message;
-      retry.hidden = false;
+      showAccessStatus(error.message, true);
     }
   }
 
@@ -611,7 +632,9 @@ export function setupAccount(root, reorder) {
   syncTab();
 
   retry.addEventListener('click', () => {
-    showAccess();
+    if (retry.getAttribute('aria-disabled') === 'true') return;
+    showAccessStatus('Checking your account…', true);
+    retry.setAttribute('aria-disabled', 'true');
     void refreshOrders();
   });
 
@@ -619,7 +642,7 @@ export function setupAccount(root, reorder) {
     if (signOut.disabled) return;
     signOut.disabled = true;
     loadSequence += 1;
-    concealAccount();
+    concealAccount('Signing out…');
     try {
       await authRequest('logout', {});
       announceAuthChange();
@@ -653,7 +676,7 @@ export function setupAccount(root, reorder) {
     saving = true;
     saveStatus.textContent = 'Saving details…';
     saveStatus.classList.remove('account-save-error');
-    controls.forEach(control => { control.disabled = true; });
+    syncProfileControls();
 
     try {
       const result = await accountRequest({
@@ -668,7 +691,8 @@ export function setupAccount(root, reorder) {
         return;
       }
       if (!result.profile) throw new Error('Your details couldn’t be saved. Try again.');
-      fillProfile(result.profile, email);
+      savedProfile = result.profile;
+      fillProfile(savedProfile, email);
       if (accountVisible) updateGreeting(result.profile.name || '');
       saveStatus.textContent = 'Account details saved.';
     } catch (error) {
@@ -681,7 +705,7 @@ export function setupAccount(root, reorder) {
       }
     } finally {
       saving = false;
-      if (accountVisible) controls.forEach(control => { control.disabled = false; });
+      syncProfileControls();
     }
   });
 

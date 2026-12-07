@@ -80,6 +80,137 @@ test("the diary opens with recent history, loads the rest when needed, and gets 
   const corrected = page.locator("#tlList .pill", { hasText: "Fridge 1: 4.5°" }).first();
   await corrected.waitFor();
   assert.match(await corrected.innerText(), /✎/, "the merged reading retains its amendment marker");
+  const readingFields = page.locator('#tlList .tlunit input');
+  assert.equal(await readingFields.count(), 0, 'collapsed dates should not mount their reading editors');
+  const historical = page.locator("#tlList .xrow", { hasText: "Fridge 1: 4.5°" }).first();
+  await historical.locator('.xmain').click();
+  const temperature = historical.locator('.tlunit input').first();
+  await temperature.fill('unreadable');
+  await historical.getByRole('button', { name: 'Save changes' }).click();
+  assert.equal(await temperature.evaluate(input => input === document.activeElement), true);
+  await historical.locator('.xmain').click();
+  await historical.locator('.xmain').click();
+  assert.equal(await temperature.inputValue(), 'unreadable', 'folding a row preserves work in progress');
+  assert.equal(await readingFields.count(), 1);
   assert.deepEqual(errors, []);
   await ctx.close();
+});
+
+test("a temperature amendment survives live updates and saves only against the readings it displayed", { timeout: 90000 }, async t => {
+  const date = daysAgo(5);
+  await set(`days/${date}`, { date, temps: { u1: { am: { v: 4.5, by: "web:Will Owner", at: Date.now(), amended: true, note: "Checked probe", was: readingAgo(5) } } } });
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true });
+  t.after(() => ctx.close());
+  const [name, value] = ADMIN.split('=');
+  await ctx.addCookies([{ name, value, url: srv.base }]);
+  const page = await ctx.newPage(), errors = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  await page.goto(srv.base + '/#templog');
+  const historical = page.locator('#tlList .xrow').filter({ has: page.locator('.pill', { hasText: '4.5°' }) }).filter({
+    has: page.getByRole('button', { name: await page.evaluate(d => nice(d), date) })
+  });
+  await historical.locator('.xmain').click();
+  const temperature = historical.locator('.tlunit input');
+  // Another signed-in device records a reading while the amendment is in progress.
+  await temperature.fill('5.1');
+  const reason = historical.getByRole('textbox', { name: /Reason for changing/ });
+  await reason.fill('Probe calibration');
+  await reason.evaluate(field => field.setSelectionRange(3, 7));
+  await set(`days/${daysAgo(2)}`, { date: daysAgo(2), temps: { u1: { am: { ...readingAgo(2, 2.7), late: true } } } });
+  await page.locator('#tlList .pill', { hasText: 'Fridge 1: 2.7°' }).waitFor();
+  assert.equal(await temperature.inputValue(), '5.1', 'a change to another day preserves the amendment');
+  assert.equal(await reason.inputValue(), 'Probe calibration');
+  assert.deepEqual(await reason.evaluate(field => [field === document.activeElement, field.selectionStart, field.selectionEnd]), [true, 3, 7]);
+  const editedDay = page.locator('#tlList .xrow').filter({ has: page.locator(`[id="tl_${date}_u1"]`) });
+  const editedField = editedDay.locator('.tlunit input');
+  const editedReason = editedDay.getByRole('textbox', { name: /Reason for changing/ });
+  await set(`days/${date}`, { date, temps: { u1: { am: { v: 4.7, by: "web:Will Owner", at: Date.now(), amended: true, note: "Checked again", was: readingAgo(5) } } } });
+  await editedDay.getByRole('button', { name: 'Reload readings' }).waitFor();
+  assert.equal(await editedField.inputValue(), '5.1', 'same-day conflicts preserve what was typed');
+  assert.equal(await editedDay.getByRole('button', { name: 'Save changes' }).isDisabled(), true);
+  await editedDay.getByRole('button', { name: 'Reload readings' }).click();
+  assert.equal(await editedField.inputValue(), '4.7');
+  assert.equal(await editedReason.inputValue(), '');
+  await editedField.fill('4.9');
+  await editedReason.fill('Double checked probe');
+  const releaseFailure = Promise.withResolvers(), pendingWrite = Promise.withResolvers();
+  await page.route('**/api/db/update', async route => {
+    pendingWrite.resolve();
+    await releaseFailure.promise;
+    await route.fulfill({ status: 422, json: { code: 'temperature_amendment_required', message: 'Fixture refusal' } });
+  }, { times: 1 });
+  try {
+    await editedDay.getByRole('button', { name: 'Save changes' }).click();
+    await pendingWrite.promise;
+    assert.equal(await editedReason.isDisabled(), true);
+    assert.equal(await editedField.isDisabled(), true);
+    assert.equal(await editedDay.getByRole('button', { name: 'Saving…' }).isDisabled(), true);
+  } finally { releaseFailure.resolve(); }
+  await editedDay.getByRole('button', { name: 'Save changes' }).waitFor();
+  assert.equal(await editedReason.isEditable(), true);
+  assert.equal(await editedReason.inputValue(), 'Double checked probe');
+  // A separate read can finish on the server, then reach the browser after the next write is acknowledged.
+  const capturedQuery = Promise.withResolvers(), releaseQuery = Promise.withResolvers();
+  await page.route('**/api/db/query', async route => {
+    const response = await route.fetch();
+    capturedQuery.resolve();
+    await releaseQuery.promise;
+    await route.fulfill({ response });
+  }, { times: 1 });
+  const oldSnapshot = page.evaluate(async date => {
+    const before = D('days', date).version();
+    const { docs } = await C('days').orderBy('date', 'desc').limit(7).get();
+    const row = docs.find(doc => doc.id === date);
+    return { before, after: row.ver, dataVersion: row.dataVersion, value: row.data().temps.u1.am.v };
+  }, date);
+  await capturedQuery.promise;
+  await page.evaluate(() => {
+    const fetchRequest = window.fetch, pollGate = Promise.withResolvers();
+    window.fetch = async (...args) => {
+      const response = await fetchRequest(...args);
+      if (new URL(response.url).pathname === '/api/db/poll') await pollGate.promise;
+      return response;
+    };
+    window.releaseHistoryPoll = () => {
+      window.fetch = fetchRequest;
+      delete window.releaseHistoryPoll;
+      pollGate.resolve();
+    };
+  });
+  try {
+    await editedDay.getByRole('button', { name: 'Save changes' }).click();
+    await editedDay.getByRole('button', { name: 'Recorded' }).waitFor();
+    assert.equal(await editedField.inputValue(), '4.9', 'an acknowledged save waits for the matching subscription data');
+    assert.equal(await editedField.isDisabled(), true);
+    releaseQuery.resolve();
+    const snapshot = await oldSnapshot;
+    assert.equal(snapshot.value, 4.7);
+    assert.equal(snapshot.dataVersion, snapshot.before);
+    assert.ok(snapshot.dataVersion < snapshot.after, 'delayed query data retains its own version after a write');
+  } finally { releaseQuery.resolve(); await page.evaluate(() => window.releaseHistoryPoll()); }
+  await editedDay.locator('.pill', { hasText: '4.9°' }).waitFor();
+  await page.waitForFunction(() => document.querySelector('#tlList .open .xmore input[aria-label^="Reason"]').value === '');
+  assert.equal(await editedDay.getByRole('button', { name: 'Save changes' }).isEnabled(), true);
+  await editedReason.fill('Unsaved after recording');
+  await page.evaluate(() => show('history'));
+  await page.evaluate(() => show('templog'));
+  assert.equal(await editedReason.inputValue(), '', 'leaving the log releases old drafts');
+  assert.equal(await editedField.inputValue(), '4.9');
+  await editedDay.locator('.xmain').focus();
+  await set(`days/${daysAgo(4)}`, { date: daysAgo(4), temps: { u1: { am: { ...readingAgo(4, 2.4), late: true } } } });
+  await page.locator('#tlList .pill', { hasText: 'Fridge 1: 2.4°' }).waitFor();
+  assert.equal(await editedDay.locator('.xmain').evaluate(button => button === document.activeElement), true, 'background changes preserve disclosure focus');
+  await editedReason.fill('Private draft');
+  await page.evaluate(() => { S.canWrite = false; renderAll(); });
+  assert.equal(await editedReason.count(), 0, 'losing write permission removes the amendment controls');
+  assert.equal(await editedField.isDisabled(), true);
+  await page.evaluate(() => { S.canWrite = true; renderAll(); });
+  assert.equal(await editedReason.inputValue(), '');
+  await editedReason.fill('Roastery draft');
+  await page.evaluate(() => switchSite('cafe'));
+  assert.equal(await page.locator('#tlList input').evaluateAll(fields => fields.some(field => field.value === 'Roastery draft')), false);
+  await page.evaluate(() => switchSite('roastery'));
+  await editedDay.locator('.pill', { hasText: '4.9°' }).waitFor();
+  assert.equal(await editedReason.inputValue(), '');
+  assert.deepEqual(errors, []);
 });
