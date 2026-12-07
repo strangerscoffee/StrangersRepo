@@ -38,6 +38,8 @@ test('a pending plan save leaves newer edits ready to save', { timeout: 90000 },
         const intercepted = Promise.withResolvers(), send = Promise.withResolvers();
         const cleanIntercepted = Promise.withResolvers(), cleanSend = Promise.withResolvers();
         const poll = Promise.withResolvers();
+        const captured = Promise.withResolvers(), releaseStale = Promise.withResolvers(), releaseFresh = Promise.withResolvers();
+        let planPath, capturedPoll = false;
         let refuseCafe = true;
         const request = '**/api/db/set';
         await page.route(request, async route => {
@@ -47,6 +49,7 @@ test('a pending plan save leaves newer edits ready to save', { timeout: 90000 },
             return route.fulfill({ status: 403, json: { code: 'fixture_refused', message: 'Cafe save refused.' } });
           }
           if (!body.path.startsWith('plans/')) return route.continue();
+          planPath = body.path;
           writes.push(body.data);
           if (writes.length === 1) {
             const response = await route.fetch();
@@ -151,6 +154,53 @@ test('a pending plan save leaves newer edits ready to save', { timeout: 90000 },
           await page.locator('#plList').getByText(label + ' clean reopen pending', { exact: true }).click();
           assert.equal(await notes.inputValue(), label + ' notes after acknowledgement');
 
+          // Deliver a genuine pre-save list response after the local write has been acknowledged.
+          const originalResponse = await context.request.post(server.base + '/api/db/get', { data: { path: planPath } });
+          assert.ok(originalResponse.ok());
+          const original = (await originalResponse.json()).data;
+          const triggerTitle = label + ' stale poll trigger';
+          await page.route('**/api/db/poll', async route => {
+            const body = route.request().postDataJSON();
+            const plans = body.queries.find(query => query.path === 'plans');
+            if (!plans) return route.continue();
+            if (capturedPoll) {
+              await releaseFresh.promise;
+              return route.continue();
+            }
+            capturedPoll = true;
+            delete plans.ver;
+            delete plans.delta;
+            const response = await route.fetch({ postData: body });
+            const payload = await response.json();
+            captured.resolve(payload.results[plans.key].docs.find(doc => 'plans/' + doc.id === planPath).data);
+            await releaseStale.promise;
+            await route.fulfill({ response });
+          });
+          const postPlan = (path, data) => context.request.post(server.base + '/api/db/set', { data: { path, data } });
+          assert.ok((await postPlan(planPath + '-trigger', { ...original, title: triggerTitle })).ok());
+          assert.equal((await captured.promise).title, label + ' clean reopen pending');
+          const acceptedTitle = label + ' saved before fresh poll';
+          await title.fill(acceptedTitle);
+          await notes.fill(label + ' saved notes');
+          await save.click();
+          await state.filter({ hasText: /^Saved / }).waitFor();
+          const list = page.locator('#plList');
+          if (label === 'phone') {
+            await page.locator('#plBack').click();
+            await list.getByText(acceptedTitle, { exact: true }).click();
+          }
+          await notes.focus();
+          releaseStale.resolve();
+          await list.getByText(triggerTitle, { exact: true }).waitFor({ state: 'attached' });
+          assert.equal(await title.inputValue(), acceptedTitle);
+          assert.equal(await notes.inputValue(), label + ' saved notes');
+          assert.ok(await notes.evaluate(input => input === document.activeElement), 'the older poll preserves focus');
+
+          const externalTitle = label + ' latest server version';
+          assert.ok((await postPlan(planPath, { ...original, title: externalTitle })).ok());
+          releaseFresh.resolve();
+          await page.waitForFunction(title => document.querySelector('#pl_title').value === title, externalTitle);
+
           await page.locator('#pl_sites_cafe').check();
           await save.click();
           await page.getByText("Couldn't save to Cafe; check the connection and save again.", { exact: true }).waitFor();
@@ -160,8 +210,11 @@ test('a pending plan save leaves newer edits ready to save', { timeout: 90000 },
           await state.filter({ hasText: /^Saved / }).waitFor();
           assert.equal(writes.at(-1).linkId, writes.at(-2).linkId);
           await page.goto(server.base + '/?site=cafe#plans');
-          await page.locator('#plList').getByText(label + ' clean reopen pending', { exact: true }).waitFor();
-        } finally { release.resolve(); send.resolve(); cleanSend.resolve(); poll.resolve(); }
+          await page.locator('#plList').getByText(externalTitle, { exact: true }).waitFor();
+        } finally {
+          release.resolve(); send.resolve(); cleanSend.resolve(); poll.resolve();
+          releaseStale.resolve(); releaseFresh.resolve();
+        }
       } finally { await context.close(); }
     });
   }

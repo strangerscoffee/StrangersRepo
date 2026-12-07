@@ -78,7 +78,7 @@
         }
         if (r && typeof r.ver === "number") {
           seen(body.path, r.ver);
-          retainPageWrite(op, body, r.ver);
+          retainConfirmedWrite(op, body, r.ver);
         }
         return guard ? { ...r, checklistBaseVersion: body.ifVersion } : r;
       } catch (e) {
@@ -98,6 +98,7 @@
   const seen = (path, v) => { if (typeof v === "number" && v > (vers.get(path) || 0)) vers.set(path, v); };
   // Day and week pages normally merge without a version. Checklist requests use the guard in send().
   const isPage = (path) => /(^|\/)(days|weeks)\/[^/]+$/.test(path);
+  const isPlanSet = (op, path) => op === "set" && /^(?:sites\/[^/]+\/)?plans\/[^/]+$/.test(path);
   function isChecklistEdit(op, body) {
     if (!isPage(body.path)) return false;
     const edit = op === "set" ? body.data : body.patch;
@@ -245,7 +246,7 @@
         queue = queue.filter(entry => entry.id !== w.id);
         syncQueue();
         announce();
-        if (isPage(w.path)) redeliver();
+        if (isPage(w.path) || isPlanSet(w.op, w.path)) redeliver();
         settleChecklistReport(w.id, refused ? { status: "refused" } :
           { status: "saved", version: result?.ver, baseVersion: result?.checklistBaseVersion });
       }
@@ -303,6 +304,7 @@
       try {
         await send(op, body);
         setOffline(false);
+        if (isPlanSet(op, body.path)) redeliver();
         refresh();
         return;
       } catch (e) {
@@ -437,8 +439,8 @@
 
   // A poll may have started before a save or queue replay finished. Keep the acknowledged edit on top of
   // each active snapshot until that snapshot actually contains the saved version or a later one.
-  function retainPageWrite(op, body, ver) {
-    if (!isPage(body.path)) return;
+  function retainConfirmedWrite(op, body, ver) {
+    if (!isPage(body.path) && !isPlanSet(op, body.path)) return;
     const parent = parentOf(body.path);
     const write = { ...body, op, ver };
     for (const s of subs.values()) {
