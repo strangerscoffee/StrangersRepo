@@ -451,7 +451,7 @@ test("Tick all refuses Undo based on rendered checklist bits older than a known 
 });
 
 for(const width of [390,1440]) test(`History keeps the selected exception through a live update at ${width}px`,{timeout:30000},async()=>{
-  const old="2026-12-01", path="days/"+old, at=stamp-864e5;
+  const old=width===390?"2026-11-28":"2026-11-27", path="days/"+old, at=Date.parse(old+"T08:00:00Z");
   const temps={f1:{am:{v:12,at,by:"web:Test Owner"}},f2:{am:{v:null,at,was:{v:-10,at:at-1000}}}};
   await set(path,{date:old,temps,problems:{text:"Door seal loose"}});
   const context=await browser.newContext({viewport:{width,height:844},reducedMotion:"reduce"});
@@ -478,11 +478,11 @@ for(const width of [390,1440]) test(`History keeps the selected exception throug
 
     await post("/api/db/update",{path,patch:{problems:{text:""}}});
     await updated.waitFor({state:"detached",timeout:8000});
-    const dayButton=page.locator("#strip").getByRole("button",{name:/Tue.*1 Dec/});
+    const dayButton=page.locator("#strip").getByRole("button",{name:width===390?/Sat.*28 Nov/:/Fri.*27 Nov/});
     assert.equal(await dayButton.evaluate(button=>button===document.activeElement),true,
       "when a focused exception disappears, focus moves to that date");
     await page.keyboard.press("Enter");
-    await page.getByRole("heading",{name:"Yesterday",exact:true}).waitFor();
+    await page.getByRole("heading",{name:"Diary",exact:true}).waitFor();
     assert.equal(await page.locator("#dayDate").inputValue(),old);
   }finally{await context.close()}
 });
