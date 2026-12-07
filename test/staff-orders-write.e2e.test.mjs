@@ -419,6 +419,88 @@ test("packing ticks show at once, all can be ticked together, and an order can g
   }
 });
 
+for (const width of [390, 1440]) {
+  test(`packing ticks keep keyboard focus and the delivery address open at ${width}px`, { timeout: 60000 }, async () => {
+    const session = (await call("GET", "/api/wholesale/session", undefined, BUYER)).body;
+    const { order } = (await call("POST", "/api/wholesale/orders", {
+      requestId: crypto.randomUUID(), delivery: "Delivery", customerVersion: session.customer.version,
+      lines: [
+        { productId: "brazil", pack: "kilo", grind: "beans", quantity: 6, price: 1800 },
+        { productId: "campo", pack: "quarter", grind: "filter", quantity: 4, price: 500 },
+      ],
+    }, BUYER)).body;
+    await call("PATCH", "/api/admin/wholesale/orders/" + order.id, {
+      ifVersion: order.version, customerId: order.customerId, status: "Preparing",
+    });
+    const phone = width < 500;
+    const context = await b.newContext({ viewport: { width, height: 844 }, isMobile: phone, hasTouch: phone });
+    const [name, value] = STAFF.split("=");
+    await context.addCookies([{ name, value, url: srv.base }]);
+    const page = await context.newPage();
+    const { promise: maySave, resolve: releaseSave } = Promise.withResolvers();
+    let rejectTick = false;
+    await page.route("**/orders/" + order.id + "/packing", async route => {
+      if (rejectTick) return route.fulfill({ status: 409, json: { error: "Order changed." } });
+      await maySave;
+      await route.continue();
+    });
+    try {
+      await page.goto(srv.base + "/orders");
+      await page.locator(phone ? `[data-quick="${order.id}"]` : `[data-order-id="${order.id}"]`).click();
+      const host = page.locator(phone ? "#mobilePacking" : "#packingDesk");
+      await host.getByRole("heading", { name: "Pack by coffee" }).waitFor();
+      const address = host.locator(".packing-destination");
+      await address.locator("summary").click();
+      await address.getByText(/1 Elm Hill/).waitFor();
+
+      const boxes = host.getByRole("checkbox");
+      const first = boxes.nth(0);
+      const second = boxes.nth(1);
+      const saving = host.getByRole("status").filter({ hasText: "Saving packing changes" });
+      const focused = control => control.evaluate(node => node === document.activeElement);
+      await first.press("Space");
+      await saving.waitFor();
+      assert.ok(await first.isChecked(), `${width}px shows the tick before the save`);
+      assert.deepEqual([await focused(first), await address.getAttribute("open") !== null], [true, true],
+        `${width}px keeps the active checkbox and address after the tick`);
+      await page.keyboard.press("Tab");
+      assert.ok(await focused(second), `${width}px can tab directly to the next coffee`);
+
+      releaseSave();
+      await saving.waitFor({ state: "detached" });
+      assert.deepEqual([await focused(second), await address.getAttribute("open") !== null], [true, true],
+        `${width}px keeps the current checkbox and address when the save returns`);
+      const saved = (await call("GET", "/api/admin/wholesale/orders?q=" + order.id)).body.orders[0];
+      assert.deepEqual(saved.packedLines, [0]);
+
+      rejectTick = true;
+      await second.press("Space");
+      const reload = host.getByRole("button", { name: "Reload order" });
+      await reload.waitFor();
+      assert.ok(await focused(reload), `${width}px focuses recovery when the active checkbox becomes disabled`);
+      assert.ok(await second.isDisabled());
+      assert.equal(await second.isChecked(), false);
+      assert.ok(await address.getByText(/1 Elm Hill/).isVisible());
+      await page.keyboard.press("Enter");
+      await reload.waitFor({ state: "detached" });
+      assert.ok(await focused(second), `${width}px returns focus to the next unchecked coffee after reload`);
+      assert.ok(await address.getByText(/1 Elm Hill/).isVisible());
+
+      await second.press("Space");
+      await reload.waitFor();
+      await page.route(url => url.pathname === "/api/staff-orders/orders" && url.searchParams.get("view") === "queue",
+        route => route.fulfill({ status: 503 }));
+      await reload.press("Enter");
+      await page.getByText("Orders could not be verified. Reconnect, then try again.").waitFor();
+      assert.equal(await boxes.count(), 0, "an unverified queue leaves no stale checklist controls");
+      assert.equal(await page.locator("#orderDialog[open]").count(), 0);
+    } finally {
+      releaseSave();
+      await context.close();
+    }
+  });
+}
+
 test("Staff Wholesale dialogs keep their controls and keyboard focus on a small screen", async () => {
   const business = "LongWholesaleBusiness".repeat(5);
   await call("POST", "/api/admin/wholesale/customers", {

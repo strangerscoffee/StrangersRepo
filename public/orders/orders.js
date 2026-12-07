@@ -386,7 +386,7 @@
    el('button',{type:'button',class:'btn sm soft',onclick:()=>openOrder(row.id)},'Open order'),
    el('button',{type:'button',class:'btn sm soft',onclick:()=>printOne(row.id)},svg('doc'),'Print order'));
   const controls=packingControls(row,packedDetails?null:orderActions);
-  return el('div',{class:mobile?'mobile-pack-body':'desk-panel-body'},
+  return el('div',{class:mobile?'mobile-pack-body':'desk-panel-body','data-packing-order':row.id},
    el('div',{class:'business-title'},el('h3',mobile?{}:{id:'deskBusiness',tabindex:'-1'},row.business),orderPill(row)),
    el('p',{class:'desk-meta'},[row.reference,row.locationName===row.business?'':row.locationName,`${row.packs} ${row.packs===1?'bag':'bags'}`,weight(row.grams)].filter(Boolean).join(' · ')),
    canViewShipping(row)?deliveryJourney(row,true):packing.stageTrack(row.status),
@@ -399,26 +399,45 @@
    packedDetails?el('details',{class:'delivery-packed'},el('summary',{},'Packed coffees'),controls):controls,
    packedDetails?orderActions:null);
  }
+ function replacePackingPanel(host,row,...children){
+  const sameOrder=row&&host.querySelector('[data-packing-order]')?.dataset.packingOrder===row.id;
+  const focused=sameOrder?document.activeElement:null;
+  const line=host.contains(focused)?focused.dataset.packLine:undefined;
+  const reloadFocused=host.contains(focused)&&focused.matches('.wp-pack-problem button');
+  const address=sameOrder?host.querySelector('.packing-destination'):null;
+  const addressFocused=address?.querySelector('summary')===focused;
+  host.replaceChildren(...children);
+  if(address?.open){
+   const updated=host.querySelector('.packing-destination');
+   if(updated)updated.open=true;
+  }
+  const reload=host.querySelector('.wp-pack-problem button');
+  if(line!==undefined){
+   const checkbox=host.querySelector(`[data-pack-line="${line}"]:enabled`);
+   if(checkbox)checkbox.focus({preventScroll:true});
+   else reload?.focus();
+  }
+  if(reloadFocused)(reload||host.querySelector('[data-pack-line]:enabled:not(:checked)')||host.querySelector('[data-pack-next]:enabled'))?.focus();
+  if(addressFocused)host.querySelector('.packing-destination summary')?.focus({preventScroll:true});
+ }
  function drawDesk(){
   if(!wideDesk.matches||view!=='orders')return;
   const host=$('packingDesk'),row=findOrder(activeOrder);
   const advance=rows.filter(item=>item.id!==activeOrder&&['New','Preparing'].includes(item.status));
   const next=advance.find(item=>rows.indexOf(item)>rows.indexOf(row))||advance[0];
   const focused=document.activeElement;
-  const line=host.contains(focused)?focused.dataset.packLine:undefined;
   const headingFocused=host.contains(focused)&&focused.id==='deskBusiness';
   const nextFocused=host.contains(focused)&&focused.hasAttribute('data-pack-next');
   const shippingFocused=host.contains(focused)&&focused.hasAttribute('data-royal-mail');
   const manualFocused=host.contains(focused)&&focused.hasAttribute('data-manual-handover');
   const doneFocused=host.contains(focused)&&focused.hasAttribute('data-done-delivery');
-  host.replaceChildren(el('header',{class:'panel-head'},el('h2',{},'Active order'),next?el('button',{type:'button',class:'btn soft sm',onclick:async()=>{await chooseDeskOrder(next.id);$('deskBusiness')?.focus({preventScroll:true});}},'Next to pack'):null));
-  if(Array.isArray(row?.lines)&&packing)host.append(packingOrderBody(row));
-  else if(row)host.append(el('div',{class:'desk-panel-body'},
+  const header=el('header',{class:'panel-head'},el('h2',{},'Active order'),next?el('button',{type:'button',class:'btn soft sm',onclick:async()=>{await chooseDeskOrder(next.id);$('deskBusiness')?.focus({preventScroll:true});}},'Next to pack'):null);
+  const body=Array.isArray(row?.lines)&&packing?packingOrderBody(row):row?el('div',{class:'desk-panel-body'},
    el('div',{class:'business-title'},el('h3',{id:'deskBusiness',tabindex:'-1'},row.business),orderPill(row)),
-   Array.isArray(row.lines)?pendingPacking(drawDesk):el('button',{type:'button',class:'btn soft sm',onclick:()=>chooseDeskOrder(row.id)},'Load order details')));
-  else host.append(el('p',{class:'empty'},'Choose an order to start packing.'));
+   Array.isArray(row.lines)?pendingPacking(drawDesk):el('button',{type:'button',class:'btn soft sm',onclick:()=>chooseDeskOrder(row.id)},'Load order details')):
+   el('p',{class:'empty'},'Choose an order to start packing.');
+  replacePackingPanel(host,row,header,body);
   if(headingFocused)$('deskBusiness')?.focus({preventScroll:true});
-  if(line!==undefined)host.querySelector(`[data-pack-line="${line}"]:enabled`)?.focus({preventScroll:true});
   if(nextFocused)host.querySelector('[data-pack-next]:enabled')?.focus({preventScroll:true});
   if(shippingFocused||doneFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
   if(manualFocused)queueMicrotask(()=>host.querySelector('[data-manual-handover]:not([hidden])')?.focus({preventScroll:true}));
@@ -460,7 +479,7 @@
   if(id===activeOrder)drawDesk();
   if(id===selected&&mobilePacking){
    const row=findOrder(id);
-   if(row)$('mobilePacking').replaceChildren(packing?packingOrderBody(row,true):pendingPacking(()=>renderPackingProgress(id)));
+   if(row)replacePackingPanel($('mobilePacking'),row,packing?packingOrderBody(row,true):pendingPacking(()=>renderPackingProgress(id)));
   }
  }
  function setOrderBackLabel(){
