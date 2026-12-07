@@ -1,0 +1,10 @@
+# Kitchen Diary editor review, 7 December 2026
+
+The review started at `f99e006` and used authenticated local fixtures in Chromium at 390 × 844 and 1280 × 900. The tests controlled when inspection and HACCP plan writes reached the server and when their responses reached the editor.
+
+- In EHO Inspections, a delayed save closed the editor while the manager was still typing, including after they reopened the same inspection. The editor now stays open with the latest draft, keeps the active field focused and makes the newer edits available to save. The same inspection accepts one pending save at a time.
+- A refused inspection write added an Edited history entry when the manager retried successfully. A refusal could also surface after the manager had discarded that draft and opened another. The active draft now stays retryable after a refusal, and its history records the accepted write once. A discarded draft's refusal stays out of the reopened editor.
+- The second review varied when typing began in the reopened inspection. Without a fresh poll, a second save could overwrite the first accepted history entry even when typing started after the first acknowledgement. Both accepted writes now remain in history when the replacement draft saves before the next poll.
+- In HACCP Plans, saving a plan marked newer input as Saved while the earlier write was still the stored version. The newer draft now stays focused and available to save. The browser checks cover retry after a refused write, reopening before the previous write reaches the server, and retrying a partially saved site copy with the same link ID.
+
+All eight tests in `test/diary-editors.e2e.test.mjs` passed against the packaged inspection editor. An independent browser pass verified failure and retry, reopening before the request reached the server, and typing into the reopened editor before the next poll. The packaged plan checks also passed at phone and desktop widths. Independent coverage changed a hazard and site selection during a save and verified that a retry updated the linked Cafe copy. Delete confirmations and the other Kitchen Diary secondary editors were outside the review.
