@@ -187,10 +187,22 @@ for (const desktop of [false, true]) {
     test(`Diary keeps ${draft} after a previous save finishes on ${viewport}`, { timeout: 60000 }, async t => {
       const { server, cookie, context } = await fixture(t, desktop);
       const page = await context.newPage();
+      const inspectionPath = 'inspections/editor-review';
+      const legacyIssues = [{ issue: 'Check the scales' }, { issue: 'Clean the packing bench' }];
+      const seeded = await fetch(server.base + '/api/db/set', {
+        method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ path: inspectionPath, data: {
+          inspectionDate: '2026-12-01', issues: legacyIssues, history: [], updatedAt: 1,
+        } }),
+      });
+      assert.equal(seeded.status, 200);
       await page.goto(server.base + '/?site=roastery#eho');
-      await page.locator('#ehoManual').click();
+      await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
       const summary = page.getByRole('textbox', { name: 'Summary', exact: true });
+      const notes = page.getByRole('textbox', { name: 'Notes', exact: true });
+      const authority = page.getByRole('textbox', { name: 'Local authority', exact: true });
       await summary.fill('Submitted summary');
+      if (reopen) await authority.fill('First authority');
       const save = page.locator('#ehoSaveBtn');
       const back = page.locator('#ehoBack');
       const sets = response => new URL(response.url()).pathname === '/api/db/set';
@@ -207,9 +219,7 @@ for (const desktop of [false, true]) {
 
       const started = Promise.withResolvers(), send = Promise.withResolvers();
       const release = Promise.withResolvers(), stored = Promise.withResolvers(), releasePoll = Promise.withResolvers();
-      let inspectionPath;
       await page.route('**/api/db/set', async route => {
-        inspectionPath = route.request().postDataJSON().path;
         started.resolve();
         await send.promise;
         const response = await route.fetch();
@@ -226,10 +236,16 @@ for (const desktop of [false, true]) {
           await page.getByRole('button', { name: 'Discard unsaved changes?' }).click();
           await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
         }
-        if (editAfterAcknowledgment) {
+        if (reopen) {
           await page.route('**/api/db/poll', async route => { await releasePoll.promise; await route.continue(); });
+        }
+        const field = reopen ? notes : summary;
+        if (!editAfterAcknowledgment) {
+          if (reopen) await authority.fill('Later authority');
+          await field.fill('New text still being written');
+          await field.evaluate(input => input.setSelectionRange(3, 7));
         } else {
-          await summary.fill('New summary still being written');
+          await field.focus();
         }
         assert.ok(await save.isDisabled(), 'The pending write serializes saves of this inspection');
         send.resolve();
@@ -239,18 +255,35 @@ for (const desktop of [false, true]) {
         await (await arrived).finished();
         await settled();
         assert.equal(await summary.isVisible(), true, 'the inspection draft remains open');
-        if (editAfterAcknowledgment) await summary.fill('New summary still being written');
-        assert.equal(await summary.inputValue(), 'New summary still being written');
-        assert.ok(await summary.evaluate(input => input === document.activeElement));
+        assert.ok(await field.evaluate(input => input === document.activeElement));
+        if (editAfterAcknowledgment) {
+          assert.equal(await summary.inputValue(), 'Submitted summary');
+          await authority.fill('Later authority');
+          await field.fill('New text still being written');
+        } else {
+          assert.deepEqual(await field.evaluate(input => [input.selectionStart, input.selectionEnd]), [3, 7]);
+        }
+        assert.equal(await field.inputValue(), 'New text still being written');
+        assert.ok(await field.evaluate(input => input === document.activeElement));
         assert.equal(await page.locator('#ehoSaveState').textContent(), 'Unsaved changes');
         assert.ok(await save.isEnabled());
         const saved = page.waitForResponse(sets);
         await save.click();
         assert.equal((await saved).status(), 200);
+        if (editAfterAcknowledgment) {
+          await page.locator('#ehoEditView').waitFor({ state: 'hidden' });
+          await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
+          assert.equal(await summary.inputValue(), 'Submitted summary');
+          assert.equal(await notes.inputValue(), 'New text still being written');
+          await page.getByRole('textbox', { name: 'Inspector', exact: true }).fill('Third accepted change');
+          const thirdSave = page.waitForResponse(sets);
+          await save.click();
+          assert.equal((await thirdSave).status(), 200);
+        }
         releasePoll.resolve();
-        await page.getByText('New summary still being written', { exact: true }).waitFor();
+        await page.getByText('New text still being written', { exact: true }).waitFor();
         await page.reload();
-        await page.getByText('New summary still being written', { exact: true }).waitFor();
+        await page.getByText('New text still being written', { exact: true }).waitFor();
       } finally { send.resolve(); release.resolve(); releasePoll.resolve(); }
 
       const storedRecord = await fetch(server.base + '/api/db/get', {
@@ -259,7 +292,15 @@ for (const desktop of [false, true]) {
       });
       assert.equal(storedRecord.status, 200);
       const { data } = await storedRecord.json();
-      assert.equal(data.history.filter(entry => entry.what === 'Edited').length, 2, 'Only the two successful writes enter the history');
+      if (reopen) {
+        assert.equal(data.summary, 'Submitted summary', 'the reopened save preserves the earlier independent change');
+        assert.equal(data.notes, 'New text still being written');
+        assert.equal(data.authority, 'Later authority', 'the later intentional edit wins when both drafts changed a field');
+      }
+      assert.deepEqual(data.issues, legacyIssues, 'Legacy rows with missing IDs remain separate');
+      if (editAfterAcknowledgment) assert.equal(data.inspector, 'Third accepted change');
+      assert.equal(data.history.filter(entry => entry.what === 'Edited').length, editAfterAcknowledgment ? 3 : 2,
+        'Only accepted writes enter the history');
 
       if (!reopen || editAfterAcknowledgment) return;
       await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
@@ -277,12 +318,14 @@ for (const desktop of [false, true]) {
         await back.click();
         await page.getByRole('button', { name: 'Discard unsaved changes?' }).click();
         await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
-        await summary.fill('Replacement draft after rejection');
+        assert.equal(await summary.inputValue(), 'Submitted summary');
+        await notes.fill('Replacement draft after rejection');
         const arrived = page.waitForResponse(sets);
         releaseRefusal.resolve();
         await (await arrived).finished();
         await settled();
-        assert.equal(await summary.inputValue(), 'Replacement draft after rejection');
+        assert.equal(await summary.inputValue(), 'Submitted summary', 'a refused discarded draft does not repopulate the reopened inspection');
+        assert.equal(await notes.inputValue(), 'Replacement draft after rejection');
         assert.equal(await page.getByText(staleMessage, { exact: true }).isVisible(), false);
         assert.ok(await save.isEnabled());
       } finally { releaseRefusal.resolve(); }
