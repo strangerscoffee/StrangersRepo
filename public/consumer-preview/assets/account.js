@@ -357,7 +357,8 @@ export function setupAccount(root, reorder) {
   const signOut = root.querySelector('#account-sign-out');
   const orderHistory = root.querySelector('#account-order-history');
   const form = root.querySelector('#account-profile');
-  const controls = [...form.querySelectorAll('fieldset, button[type=submit]')];
+  const profileFieldsets = form.querySelectorAll('fieldset');
+  const saveButton = form.querySelector('button[type=submit]');
   const saveStatus = root.querySelector('#account-save-status');
   const cafeField = root.querySelector('#account-cafe-field');
   const details = root.querySelector('#account-details');
@@ -412,6 +413,12 @@ export function setupAccount(root, reorder) {
     updateGreeting('');
   }
 
+  function syncProfileControls() {
+    profileFieldsets.forEach(fieldset => { fieldset.disabled = !accountVisible || saving; });
+    saveButton.disabled = !accountVisible;
+    saveButton.setAttribute('aria-disabled', String(saving));
+  }
+
   function showAccess() {
     concealAccount();
     currentSession = null;
@@ -422,7 +429,7 @@ export function setupAccount(root, reorder) {
     form.reset();
     saveStatus.textContent = '';
     dashboardStatus.textContent = '';
-    controls.forEach(control => { control.disabled = true; });
+    syncProfileControls();
     showAccessStatus('Loading your account…');
     delete authForm.dataset.loginPhase;
   }
@@ -550,7 +557,7 @@ export function setupAccount(root, reorder) {
     const previous = new Map([...orderHistory.querySelectorAll('[data-order-reference]')]
       .map(record => [record.dataset.orderReference, { open: record.open, activityOpen: record.querySelector('.account-order-activity')?.open }]));
     orderHistory.innerHTML = ordersMarkup(currentOrders, previous);
-    controls.forEach(control => { control.disabled = saving; });
+    syncProfileControls();
     access.hidden = true;
     dashboard.hidden = false;
     session.hidden = false;
@@ -663,7 +670,7 @@ export function setupAccount(root, reorder) {
     saving = true;
     saveStatus.textContent = 'Saving details…';
     saveStatus.classList.remove('account-save-error');
-    controls.forEach(control => { control.disabled = true; });
+    syncProfileControls();
 
     try {
       const result = await accountRequest({
@@ -692,7 +699,7 @@ export function setupAccount(root, reorder) {
       }
     } finally {
       saving = false;
-      if (accountVisible) controls.forEach(control => { control.disabled = false; });
+      syncProfileControls();
     }
   });
 

@@ -805,6 +805,63 @@ for (const [device, options] of [
       await context.close();
     }
   });
+
+  test(`retail account keeps Save details ready for keyboard retry on ${device}`, async () => {
+    const context = await browser.newContext(options);
+    const firstSave = Promise.withResolvers();
+    const firstResponse = Promise.withResolvers();
+    const secondSave = Promise.withResolvers();
+    const secondResponse = Promise.withResolvers();
+    try {
+      const account = {
+        identity: { email: 'alice@example.test' },
+        profileSession: 'a'.repeat(64),
+        profile: { name: 'Alice' },
+        orders: [],
+      };
+      const requests = [];
+      await context.route('**/api/account', async route => {
+        if (route.request().method() !== 'PUT') return route.fulfill({ json: account });
+        const profile = route.request().postDataJSON();
+        requests.push(profile);
+        if (requests.length === 1) {
+          firstSave.resolve();
+          await firstResponse.promise;
+          return route.fulfill({ status: 503, json: { message: 'Couldn’t save details. Try again.' } });
+        }
+        secondSave.resolve();
+        await secondResponse.promise;
+        return route.fulfill({ json: { profile } });
+      });
+      const page = await context.newPage();
+      await page.goto(server.base + '/account/');
+      const details = page.getByRole('button', { name: 'Account details' });
+      await details.click();
+      await page.getByLabel('Full name').fill('Alicia');
+      const save = page.getByRole('button', { name: 'Save details' });
+      await save.focus();
+      await page.keyboard.press('Enter');
+      await firstSave.promise;
+      assert.equal(await save.isDisabled(), true);
+      assert.equal(await save.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      firstResponse.resolve();
+
+      await page.getByText('Couldn’t save details. Try again.').waitFor();
+      assert.equal(await save.evaluate(node => node === document.activeElement), true);
+      await page.keyboard.press('Enter');
+      await secondSave.promise;
+      await details.focus();
+      secondResponse.resolve();
+      await page.getByText('Account details saved.').waitFor();
+      assert.equal(await details.evaluate(node => node === document.activeElement), true);
+      assert.deepEqual(requests.map(profile => profile.name), ['Alicia', 'Alicia']);
+    } finally {
+      firstResponse.resolve();
+      secondResponse.resolve();
+      await context.close();
+    }
+  });
 }
 
 test('retail account keeps the saved name when an older account check finishes after the save', async () => {
