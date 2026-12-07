@@ -8,7 +8,7 @@ const editorModule = /\/diary\/(?:plan-editor|inspection-editor|onboarding-edito
 const plans = /\/diary\/plan-editor\.js(?:\?|$)/;
 const inspections = /\/diary\/inspection-editor\.js(?:\?|$)/;
 
-async function fixture(t) {
+async function fixture(t, desktop = false) {
   const server = await startServer();
   let browser;
   t.after(async () => { await browser?.close(); await server.stop(); });
@@ -20,7 +20,7 @@ async function fixture(t) {
   const cookie = response.headers.getSetCookie().find(v => /^sfbb_session=[\w-]/.test(v)).split(';')[0];
   const [name, value] = cookie.split('=');
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
-  const context = await browser.newContext({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
+  const context = await browser.newContext(desktop ? { viewport: { width: 1280, height: 900 } } : { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await context.addCookies([{ name, value, url: server.base }]);
   return { server, cookie, context };
 }
@@ -175,3 +175,117 @@ test('a late create response saves the original site record and leaves the new s
   }
   assert.deepEqual(errors, []);
 });
+
+for (const desktop of [false, true]) {
+  const viewport = desktop ? 'desktop' : 'phone';
+  const scenarios = [
+    ['new edits in the current inspection', false, false],
+    ['a reopened inspection draft', true, false],
+    ['a reopened inspection draft edited before the next poll', true, true],
+  ];
+  for (const [draft, reopen, editAfterAcknowledgment] of scenarios) {
+    test(`Diary keeps ${draft} after a previous save finishes on ${viewport}`, { timeout: 60000 }, async t => {
+      const { server, cookie, context } = await fixture(t, desktop);
+      const page = await context.newPage();
+      await page.goto(server.base + '/?site=roastery#eho');
+      await page.locator('#ehoManual').click();
+      const summary = page.getByRole('textbox', { name: 'Summary', exact: true });
+      await summary.fill('Submitted summary');
+      const save = page.locator('#ehoSaveBtn');
+      const back = page.locator('#ehoBack');
+      const sets = response => new URL(response.url()).pathname === '/api/db/set';
+      const settled = () => page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+      const refusal = message => ({ status: 403, json: { code: 'permission_denied', message } });
+
+      // A refusal keeps the originating draft retryable.
+      const retryMessage = 'The inspection write was refused';
+      await page.route('**/api/db/set', route => route.fulfill(refusal(retryMessage)), { times: 1 });
+      await save.click();
+      await page.getByText(retryMessage, { exact: true }).waitFor();
+      assert.equal(await summary.inputValue(), 'Submitted summary');
+      assert.ok(await save.isEnabled());
+
+      const started = Promise.withResolvers(), send = Promise.withResolvers();
+      const release = Promise.withResolvers(), stored = Promise.withResolvers(), releasePoll = Promise.withResolvers();
+      let inspectionPath;
+      await page.route('**/api/db/set', async route => {
+        inspectionPath = route.request().postDataJSON().path;
+        started.resolve();
+        await send.promise;
+        const response = await route.fetch();
+        stored.resolve(response.status());
+        await release.promise;
+        await route.fulfill({ response });
+      }, { times: 1 });
+      try {
+        await save.click();
+        await started.promise;
+        if (!reopen) send.resolve();
+        if (reopen) {
+          await back.click();
+          await page.getByRole('button', { name: 'Discard unsaved changes?' }).click();
+          await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
+        }
+        if (editAfterAcknowledgment) {
+          await page.route('**/api/db/poll', async route => { await releasePoll.promise; await route.continue(); });
+        } else {
+          await summary.fill('New summary still being written');
+        }
+        assert.ok(await save.isDisabled(), 'The pending write serializes saves of this inspection');
+        send.resolve();
+        assert.equal(await stored.promise, 200);
+        const arrived = page.waitForResponse(sets);
+        release.resolve();
+        await (await arrived).finished();
+        await settled();
+        assert.equal(await summary.isVisible(), true, 'the inspection draft remains open');
+        if (editAfterAcknowledgment) await summary.fill('New summary still being written');
+        assert.equal(await summary.inputValue(), 'New summary still being written');
+        assert.ok(await summary.evaluate(input => input === document.activeElement));
+        assert.equal(await page.locator('#ehoSaveState').textContent(), 'Unsaved changes');
+        assert.ok(await save.isEnabled());
+        const saved = page.waitForResponse(sets);
+        await save.click();
+        assert.equal((await saved).status(), 200);
+        releasePoll.resolve();
+        await page.getByText('New summary still being written', { exact: true }).waitFor();
+        await page.reload();
+        await page.getByText('New summary still being written', { exact: true }).waitFor();
+      } finally { send.resolve(); release.resolve(); releasePoll.resolve(); }
+
+      const storedRecord = await fetch(server.base + '/api/db/get', {
+        method: 'POST', headers: { cookie, 'content-type': 'application/json' },
+        body: JSON.stringify({ path: inspectionPath }),
+      });
+      assert.equal(storedRecord.status, 200);
+      const { data } = await storedRecord.json();
+      assert.equal(data.history.filter(entry => entry.what === 'Edited').length, 2, 'Only the two successful writes enter the history');
+
+      if (!reopen || editAfterAcknowledgment) return;
+      await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
+      await summary.fill('Discarded submission');
+      const refused = Promise.withResolvers(), releaseRefusal = Promise.withResolvers();
+      const staleMessage = 'The discarded inspection write was refused';
+      await page.route('**/api/db/set', async route => {
+        refused.resolve();
+        await releaseRefusal.promise;
+        await route.fulfill(refusal(staleMessage));
+      }, { times: 1 });
+      try {
+        await save.click();
+        await refused.promise;
+        await back.click();
+        await page.getByRole('button', { name: 'Discard unsaved changes?' }).click();
+        await page.getByRole('button', { name: 'Edit inspection', exact: true }).click();
+        await summary.fill('Replacement draft after rejection');
+        const arrived = page.waitForResponse(sets);
+        releaseRefusal.resolve();
+        await (await arrived).finished();
+        await settled();
+        assert.equal(await summary.inputValue(), 'Replacement draft after rejection');
+        assert.equal(await page.getByText(staleMessage, { exact: true }).isVisible(), false);
+        assert.ok(await save.isEnabled());
+      } finally { releaseRefusal.resolve(); }
+    });
+  }
+}

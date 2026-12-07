@@ -1,4 +1,5 @@
 /* ---------- EHO inspections ---------- */
+const pendingInspectionSaves=new Set();
 const EHO_AREAS=["Hygienic food handling","Cleanliness and structure","Management of food safety","Allergens","Other"];
 const EHO_PRI=[["must","Must do","bad"],["should","Should do","warn"],["advice","Advice","ok"]];
 const priOf=k=>EHO_PRI.find(p=>p[0]===k)||EHO_PRI[1];
@@ -110,12 +111,17 @@ function openInsp(id,data){
   $("#ehoListView").hidden=true;$("#ehoEditView").hidden=false;renderInspEditor();window.scrollTo({top:0});renderAddBtn();
 }
 function closeInsp(){S.insp=null;$("#ehoEditView").hidden=true;$("#ehoEditView").replaceChildren();$("#ehoListView").hidden=false;renderInspList()}
-function ehoDirty(){if(S.insp&&!S.insp.dirty){S.insp.dirty=true;ehoSaveBar()}}
+function ehoDirty(){
+  const P=S.insp;if(!P)return;
+  P.editRevision=(P.editRevision||0)+1;
+  if(!P.dirty){P.dirty=true;ehoSaveBar()}
+}
 function ehoSaveBar(){
   const P=S.insp;if(!P)return;
   const st=$("#ehoSaveState"),btn=$("#ehoSaveBtn"),back=$("#ehoBack");
-  if(st){st.textContent=P.dirty?"Unsaved changes":`Saved ${when(P.doc.updatedAt)}`;st.className="pill "+(P.dirty?"warn":"ok")}
-  if(btn)btn.disabled=!P.dirty||mro();
+  const saving=pendingInspectionSaves.has(D("inspections",P.id).path);
+  if(st){st.textContent=saving?"Saving…":P.dirty?"Unsaved changes":`Saved ${when(P.doc.updatedAt)}`;st.className="pill "+(P.dirty||saving?"warn":"ok")}
+  if(btn)btn.disabled=!P.dirty||saving||mro();
   if(back&&back.dataset.armed!=="1")back.textContent="← Back";
   const rb=$("#ehoRemote");if(rb)rb.hidden=!P.remote;
 }
@@ -173,12 +179,35 @@ function renderInspEditor(){
 }
 async function saveInsp(){
   const P=S.insp;if(!P||!P.dirty||mro())return;
-  const d=P.doc,now=Date.now();
+  const ref=D("inspections",P.id);
+  if(pendingInspectionSaves.has(ref.path))return;
+  const submittedRevision=P.editRevision,previousBase=P.baseAt,d=clone(P.doc),now=Date.now();
   d.issues=d.issues.filter(i=>(i.issue||"").trim()||(i.action||"").trim());
   d.updatedBy=S.me;d.updatedAt=now;
   d.history=[{by:S.me,at:now,what:"Edited"},...(d.history||[])].slice(0,20);
   P.baseAt=now;
-  if(await save(()=>D("inspections",P.id).set(clone(d)))){P.dirty=false;P.remote=false;toast("Saved");closeInsp()}
+  pendingInspectionSaves.add(ref.path);
+  ehoSaveBar();
+  let saved=false;
+  try{saved=(await ref.set(d))!==false}
+  catch(error){if(S.insp===P)fail(error)}
+  finally{pendingInspectionSaves.delete(ref.path)}
+  if(S.insp!==P){
+    const reopened=S.insp;
+    if(reopened&&D("inspections",reopened.id).path===ref.path){
+      if(saved&&reopened.baseAt===previousBase){
+        reopened.doc.history=d.history;
+        reopened.remote=true;
+      }
+      ehoSaveBar();
+    }
+    return;
+  }
+  if(!saved){P.baseAt=previousBase;ehoSaveBar();return}
+  Object.assign(P.doc,{updatedBy:d.updatedBy,updatedAt:d.updatedAt,history:d.history});
+  if(P.editRevision!==submittedRevision){ehoSaveBar();return}
+  toast("Saved");
+  closeInsp();
 }
 function onInspSnapshot(){
   renderInspList();
