@@ -1,6 +1,8 @@
 import { PL_COLS, PL_META, PL_NAME, rowsKey, RISK_L, RISK_S, riskOf, riskKeyEl } from './plan-format.js';
 
 const HAZ_TYPES=["","Biological","Chemical","Physical","Allergen"];
+const pendingPlanSaves=new Map();
+const planPath=P=>D("plans",P.id).path;
 function blankRow(k){return k==="haccp"?{step:"",hazard:"",hazardType:"",control:"",ccp:false,criticalLimit:"",monitoring:"",correctiveAction:"",verification:"",records:""}
   :{hazard:"",whoHarmed:"",existingControls:"",likelihood:0,severity:0,furtherAction:"",actionBy:"",dueDate:"",done:false}}
 let createRequest = 0;
@@ -42,12 +44,17 @@ function openPlan(id,data){
   renderEditor();window.scrollTo({top:0});renderAddBtn();
 }
 function closePlan(){S.plan=null;$("#planEditView").hidden=true;$("#planEditView").replaceChildren();$("#planListView").hidden=false;renderPlansList()}
-function markDirty(){if(S.plan&&!S.plan.dirty){S.plan.dirty=true;updateSaveBar()}}
+function markDirty(){
+  const P=S.plan;if(!P)return;
+  if(pendingPlanSaves.has(planPath(P)))P.editedWhileSaving=true;
+  if(!P.dirty){P.dirty=true;updateSaveBar()}
+}
 function updateSaveBar(){
   const P=S.plan;if(!P)return;
+  const saving=pendingPlanSaves.has(planPath(P));
   const st=$("#plSaveState"),btn=$("#plSaveBtn"),back=$("#plBack");
-  if(st){st.textContent=P.dirty?"Unsaved changes":`Saved ${when(P.doc.updatedAt)}`;st.className="pill "+(P.dirty?"warn":"ok")}
-  if(btn)btn.disabled=!P.dirty||mro();
+  if(st){st.textContent=saving?"Saving…":P.dirty?"Unsaved changes":`Saved ${when(P.doc.updatedAt)}`;st.className="pill "+(saving||P.dirty?"warn":"ok")}
+  if(btn)btn.disabled=saving||!P.dirty||mro();
   if(back&&back.dataset.armed!=="1")back.textContent="← All documents";
   const rb=$("#plRemote");if(rb)rb.hidden=!P.remote;
 }
@@ -158,22 +165,44 @@ function renderEditor(){
 }
 async function savePlan(){
   const P=S.plan;if(!P||!P.dirty||mro())return;
-  const d=P.doc,now=Date.now();
-  d.updatedBy=S.me;d.updatedAt=now;
-  d.history=[{by:S.me,at:now,what:"Edited"},...(d.history||[])].slice(0,20);
-  d.linkId=d.linkId||newLinkId();d.sites=P.pick?P.pick.get():[S.site];
+  const path=planPath(P);if(pendingPlanSaves.has(path))return;
+  const d=P.doc,now=Math.max(Date.now(),(P.baseAt||0)+1);
   const body=clone(d);
+  body.updatedBy=S.me;body.updatedAt=now;
+  body.history=[{by:S.me,at:now,what:"Edited"},...(body.history||[])].slice(0,20);
+  body.linkId=body.linkId||newLinkId();body.sites=P.pick?P.pick.get():[S.site];
   if(JSON.stringify(body).length>250000){toast("This document is too large to save. Split it into two documents.");return}
-  P.baseAt=now;
-  const r=await multiSave("plans",d.sites,body,{editId:P.id,old:S.plans.find(x=>x.id===P.id),match:false});
-  if(r){P.dirty=false;P.remote=false;updateSaveBar();toast(`Saved${r.where}.${r.warn}`)}
+  pendingPlanSaves.set(path,now);
+  P.editedWhileSaving=false;
+  updateSaveBar();
+  let refreshEditor=false;
+  try{
+    const r=await multiSave("plans",body.sites,body,{editId:P.id,old:S.plans.find(x=>x.id===P.id),match:false});
+    const active=S.plan;if(!r||!active||planPath(active)!==path)return;
+    const newerEdits=active===P?P.editedWhileSaving:active.dirty;
+    refreshEditor=active!==P&&!newerEdits;
+    if(refreshEditor)active.doc=body;
+    Object.assign(active.doc,{updatedBy:body.updatedBy,updatedAt:now,history:body.history,linkId:r.linkId});
+    if(!newerEdits)active.doc.sites=body.sites;
+    active.baseAt=now;
+    active.dirty=newerEdits||r.fails.length>0;
+    active.remote=false;
+    if(!active.dirty)toast(`Saved${r.where}.`);
+    else if(r.warn)toast(r.warn.trim());
+  }finally{
+    pendingPlanSaves.delete(path);
+    if(S.plan&&planPath(S.plan)===path){
+      if(refreshEditor)renderEditor();
+      else updateSaveBar();
+    }
+  }
 }
 function onPlansSnapshot(){
   renderPlansList();
   const P=S.plan;if(!P)return;
   const p=S.plans.find(x=>x.id===P.id);
   if(!p){if(!P.dirty){closePlan();toast("That document was deleted.")}return}
-  if(p.updatedAt!==P.baseAt){
+  if(p.updatedAt!==P.baseAt&&p.updatedAt!==pendingPlanSaves.get(planPath(P))){
     if(!P.dirty){S.plan={id:P.id,doc:clone(p),baseAt:p.updatedAt,dirty:false,remote:false};renderEditor()}
     else{P.remote=true;updateSaveBar()}
   }
