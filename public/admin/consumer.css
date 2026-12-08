@@ -194,6 +194,7 @@
 .consumer-collection-nav button { min-height:44px; padding:0 4px; border:0; border-bottom:2px solid transparent; background:none; color:var(--muted); font:inherit; font-weight:650; }
 .consumer-collection-nav button[aria-pressed="true"] { border-color:var(--accent); color:var(--fg); }
 .consumer-collection-actions { display:flex; flex-wrap:wrap; gap:8px; }
+.consumer-collection-actions [aria-disabled="true"] { opacity:.5; cursor:wait; }
 .consumer-collection-status:empty { display:none; }
 .consumer-collection-error { color:var(--bad); }
 .consumer-collection-preview small { display:block; margin:4px 0 12px; color:var(--muted); }
