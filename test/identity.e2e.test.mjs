@@ -372,3 +372,143 @@ test("two open Staff tabs recover both queued changes after both tabs close", { 
     assert.equal(reads.data.data.area,"Second tab queued area");
   }finally{await context.close()}
 });
+
+test("Staff Maintenance replays a recovered edit when an older request fails after reconnect", { timeout: 60000 }, async () => {
+  const { cookie } = await api("/api/auth/login", { username: alice.username, password: alice.password }, "");
+  const path = "maintenance/reconnect-queue", title = "Reconnect the grinder", note = "Replaced the cable";
+  await api("/api/db/set", { path, data: { title, status: "open", priority: "soon", area: "Counter" } });
+  const { context, page } = await pageAs(cookie, "/?site=roastery#maintenance");
+  const prefix = "sfbb.queue." + alice.id + ":";
+  const releaseFirst = Promise.withResolvers();
+  const editRequest = request => request.url().endsWith("/api/db/update") && request.postDataJSON()?.path === path;
+  try {
+    const job = page.locator("#mList .xrow", { hasText: title });
+    await job.locator(".xmain").click();
+    await job.getByRole("textbox", { name: "What was done for " + title }).fill(note);
+    await context.setOffline(true);
+    await job.getByRole("button", { name: "Mark as done", exact: true }).click();
+    await page.locator("#conn", { hasText: "Offline · 1 change waiting" }).waitFor();
+    await page.close();
+    await context.setOffline(false);
+
+    const reopened = await context.newPage();
+    await reopened.setViewportSize({ width: 390, height: 844 });
+    await reopened.clock.install();
+    let attempts = 0;
+    await reopened.route("**/api/db/update", async route => {
+      if (editRequest(route.request()) && ++attempts === 1) {
+        await releaseFirst.promise;
+        await route.abort("connectionreset");
+      } else await route.continue();
+    });
+    const started = reopened.waitForRequest(editRequest);
+    await reopened.goto(srv.base + "/?site=roastery#maintenance");
+    const staleRequest = await started;
+    const recovered = await reopened.evaluate(prefix => Object.keys(localStorage).filter(key => key.startsWith(prefix))
+      .map(key => JSON.parse(localStorage.getItem(key))), prefix);
+    assert.equal(recovered.length, 1);
+    assert.equal(recovered[0].path, path);
+    assert.equal(recovered[0].patch.fixNote, note);
+    assert.equal((await api("/api/db/get", { path }, cookie)).data.data.status, "open");
+
+    // Freeze the retry clock so success requires the online event to wake the drain.
+    // The transport first reports the old failure after the browser is back online.
+    await reopened.clock.pauseAt(new Date(Date.now() + 1000));
+    const online = Promise.withResolvers();
+    await reopened.exposeFunction("reconnected", online.resolve);
+    await reopened.evaluate(() => addEventListener("online", () => window.reconnected(navigator.onLine), { once: true }));
+    await context.setOffline(true);
+    assert.equal(await reopened.evaluate(() => navigator.onLine), false);
+    await context.setOffline(false);
+    assert.equal(await online.promise, true);
+    assert.equal(staleRequest.failure(), null, "the old request is still in flight at reconnect");
+
+    const failed = reopened.waitForEvent("requestfailed", request => request === staleRequest);
+    const saved = reopened.waitForResponse(response => editRequest(response.request()) && response.ok(), { timeout: 5000 });
+    releaseFirst.resolve();
+    await failed;
+    assert.match(staleRequest.failure().errorText, /ERR_CONNECTION_RESET/);
+    await reopened.clock.runFor(100);
+    const response = await saved;
+    assert.equal(response.request().headers()["x-expected-user-id"], alice.id);
+    assert.equal(attempts, 2);
+    await reopened.clock.resume();
+    await reopened.waitForFunction(prefix => !Object.keys(localStorage).some(key => key.startsWith(prefix)), prefix);
+    await reopened.locator("#conn").waitFor({ state: "hidden" });
+    const persisted = (await api("/api/db/get", { path }, cookie)).data.data;
+    assert.equal(persisted.status, "done");
+    assert.equal(persisted.fixNote, note);
+  } finally {
+    releaseFirst.resolve();
+    await context.close();
+  }
+});
+
+test("a Staff tab cannot report that a Maintenance edit saved when its peer received a conflict", { timeout: 60000 }, async () => {
+  const { cookie } = await api("/api/auth/login", { username: alice.username, password: alice.password }, "");
+  const path = "maintenance/replay-conflict", title = "Coffee machine service";
+  const newerDetails = "Engineer confirmed the pressure setting";
+  await api("/api/db/set", { path, data: { title, details: "Waiting for an engineer", status: "open", priority: "soon" } });
+  const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
+  context.setDefaultTimeout(30000);
+  const prefix = "sfbb.queue." + alice.id + ":";
+  const editRequest = request => request.url().endsWith("/api/db/update") && request.postDataJSON()?.path === path;
+  const release = Promise.withResolvers();
+  try {
+    await context.addInitScript(() => {
+      window.maintenanceToasts = [];
+      document.addEventListener("DOMContentLoaded", () => {
+        const toast = document.querySelector("#toast");
+        new MutationObserver(() => window.maintenanceToasts.push(toast.textContent))
+          .observe(toast, { childList: true, subtree: true, characterData: true });
+      });
+    });
+    await setIdentity(context, cookie);
+    const writer = await context.newPage();
+    await writer.route("**/api/db/update", route => editRequest(route.request())
+      ? route.fulfill({ status: 503, json: {} }) : route.continue());
+    await writer.goto(srv.base + "/?site=roastery#maintenance");
+    let rejectedAttempts = 0;
+    const blockedReplay = writer.waitForResponse(response => editRequest(response.request()) &&
+      response.status() === 503 && ++rejectedAttempts === 2);
+    await writer.locator("#mList .xmain", { hasText: title }).click();
+    await writer.getByRole("button", { name: "Edit job" }).click();
+    await writer.locator("#mDetails").fill("Check the pressure next time");
+    await writer.locator("#mSave").click();
+    await writer.locator("#conn", { hasText: "Offline · 1 change waiting" }).waitFor();
+    await blockedReplay;
+    await api("/api/db/update", { path, patch: { details: newerDetails } }, bob.cookie);
+
+    const peer = await context.newPage();
+    await peer.route("**/api/db/update", async route => {
+      if (editRequest(route.request())) await release.promise;
+      await route.continue();
+    });
+    const replay = peer.waitForRequest(editRequest);
+    await peer.goto(srv.base + "/?site=roastery#maintenance");
+    const request = await replay;
+    assert.equal(request.headers()["x-expected-user-id"], alice.id);
+    assert.ok(Number.isInteger(request.postDataJSON().ifVersion), "replay retains the original version guard");
+    await peer.getByRole("button", { name: "Report a job" }).click();
+    const draft = peer.locator("#mTitle");
+    await draft.fill("Separate draft");
+    await draft.evaluate(input => input.setSelectionRange(2, 8, "backward"));
+
+    const conflict = peer.waitForResponse(response => editRequest(response.request()) && response.status() === 409);
+    release.resolve();
+    assert.equal((await (await conflict).json()).code, "conflict");
+    await peer.locator("#toast", { hasText: "A change couldn't be saved" }).waitFor();
+    for (const page of [writer, peer]) {
+      await page.waitForFunction(prefix => !Object.keys(localStorage).some(key => key.startsWith(prefix)), prefix);
+      await page.locator("#conn").waitFor({ state: "hidden" });
+      const toasts = await page.evaluate(() => window.maintenanceToasts);
+      assert.ok(!toasts.some(message => message.includes("All changes saved")), JSON.stringify(toasts));
+    }
+    assert.equal((await api("/api/db/get", { path }, cookie)).data.data.details, newerDetails);
+    assert.deepEqual(await draft.evaluate(input => [input.value, input.selectionStart, input.selectionEnd,
+      input.selectionDirection, input === document.activeElement]), ["Separate draft", 2, 8, "backward", true]);
+  } finally {
+    release.resolve();
+    await context.close();
+  }
+});
