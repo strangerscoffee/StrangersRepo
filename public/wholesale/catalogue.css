@@ -98,6 +98,8 @@ main>.page-heading { position:absolute; width:1px; height:1px; margin:-1px; padd
 .add-row>.button[data-added] [data-add-symbol] { display:none; }
 .product-config>.quantity-error { margin:0; }
 .coffee-choice-menu { position:fixed; inset:auto; margin:0; padding:8px; overflow:auto; border:1px solid var(--glass-edge); border-radius:25px; background:var(--glass-thick); color:var(--fg); box-shadow:var(--glass-hi),var(--float); -webkit-backdrop-filter:var(--blur); backdrop-filter:var(--blur); opacity:0; transform:translateY(-7px); transform-origin:top right; transition:opacity var(--motion-close) var(--motion-ease),transform var(--motion-close) var(--motion-ease),display var(--motion-close) allow-discrete,overlay var(--motion-close) allow-discrete; }
+/* Safari samples even transparent popover backdrops when coloring the browser edges. */
+.coffee-choice-menu::backdrop { display:none; }
 .coffee-choice-menu[data-side=above] { transform:translateY(7px); transform-origin:bottom right; }
 .coffee-choice-menu:popover-open { opacity:1; transform:none; transition-duration:var(--motion-open); }
 @starting-style { .coffee-choice-menu:popover-open { opacity:0; transform:translateY(-7px); } .coffee-choice-menu[data-side=above]:popover-open { transform:translateY(7px); } }
