@@ -414,30 +414,45 @@ function checkItems(n){
     .sort((a,b)=>a.n-b.n||a.id.localeCompare(b.id));
 }
 const handId=()=>Date.now().toString(36).slice(-5)+Math.random().toString(36).slice(2,6);
+const handKey=()=>S.site+":"+S.date+":"+S.me;
+function currentHandChecklist(edit,notes=handoverOn(S.date)){
+  if(!edit||edit!==handEdit||edit.key!==handKey()||edit.route!==diaryRouteGeneration||S.tab!=="day"||S.date!==today()||ro()||diarySessionEnded)return null;
+  return notes.find(n=>n.id===edit.id&&n.kind==="checklist");
+}
 function renderHandover(R,ids){
-  const card=$("#handCard"),list=$("#handList"),isToday=S.date===today(),notes=handoverOn(S.date),key=S.site+":"+S.date;
+  const card=$("#handCard"),list=$("#handList"),isToday=S.date===today(),notes=handoverOn(S.date),key=handKey();
   if(handMoreKey!==key){handMore=false;handMoreKey=key;handEdit=null;handScope++}
   const live=isToday&&!R;
   const when=ts=>(dayOf(ts)===today()?"Today":dayOf(ts)===addDays(today(),-1)?"Yesterday":short(dayOf(ts)))+", "+time(ts);
-  // Someone typing in a checklist item keeps their box: redraw the rest later.
-  const act=document.activeElement,typing=list.contains(act)&&act.matches(".hand-item.editing input");
-  const editorSelector=live&&handEdit?`.hand-check[data-note="${CSS.escape(handEdit)}"]`:null;
+  const sameRoute=handEdit?.route===diaryRouteGeneration&&S.tab==="day";
+  const editorSelector=sameRoute?`.hand-check[data-note="${CSS.escape(handEdit.id)}"]`:null;
   const editor=editorSelector&&list.querySelector(editorSelector);
+  if(!currentHandChecklist(handEdit,notes))handEdit=null;
+  const edit=handEdit,act=document.activeElement,editorFocused=editor?.contains(act);
+  const moreFocused=act.matches("#handList > .hand-more button");
+  // Someone renaming an item keeps their input until it commits on blur.
+  const typing=edit&&editorFocused&&act.matches(".hand-item.editing input");
   const draft=editor?.querySelector(".hand-newitem input");
   const focusSelector=[".hand-newitem input",".hand-newitem button",'.hand-head button[aria-pressed="true"]']
     .find(selector=>editor?.querySelector(selector)===act);
-  const rows=notes.map(n=>{
-    ids.push(n.by);
+  // Keep the latest notes visible and make room for the active checklist until editing ends.
+  const compact=notes.filter((n,index)=>index<HAND_SHOWN||n.id===edit?.id);
+  for(const n of notes)ids.push(n.by);
+  const rows=(handMore?notes:compact).map(n=>{
     if(n.kind!=="checklist")return el("li",{class:"hand-note","data-note":n.id},
       el("span",{class:"t"},el("span",{class:"hand-text",text:n.text}),
         el("span",{class:"s",text:`${byName(n.by)} · ${when(n.at)}`})),
       live?el("button",{class:"btn ghost sm",type:"button","aria-label":"Clear note: "+n.text,onclick:()=>clearHandover(n)},svgi(ICON.check),"Clear"):null);
-    const items=checkItems(n),done=items.filter(it=>it.done).length,all=items.length&&done===items.length,editing=live&&handEdit===n.id;
+    const items=checkItems(n),done=items.filter(it=>it.done).length,all=items.length&&done===items.length,editing=edit?.id===n.id;
     const itemRow=it=>{
       if(editing)return el("li",{class:"hand-item editing"},
-        el("input",{type:"text",value:it.t,maxlength:120,"aria-label":"Item",onchange:e=>editItem(n,it,e.target.value),
+        el("input",{type:"text",value:it.t,maxlength:120,"aria-label":"Item",onchange:e=>{
+          if(currentHandChecklist(edit)?.items?.[it.id])editItem(n,it,e.target.value);
+        },
           onkeydown:e=>{if(e.key==="Enter"){e.preventDefault();e.target.blur()}}}),
-        el("button",{class:"btn ghost sm",type:"button","aria-label":"Remove "+it.t,onclick:()=>removeItem(n,it)},"Remove"));
+        el("button",{class:"btn ghost sm",type:"button","aria-label":"Remove "+it.t,onclick:()=>{
+          if(currentHandChecklist(edit)?.items?.[it.id])removeItem(n,it);
+        }},"Remove"));
       return el("li",{class:"hand-item"+(it.done?" done":"")},el("label",{},
         el("input",{type:"checkbox",class:"rc ok",checked:!!it.done,disabled:!live,onchange:e=>tickItem(n,it,e.target.checked)}),
         el("span",{text:it.t})));
@@ -445,38 +460,60 @@ function renderHandover(R,ids){
     return el("li",{class:"hand-note hand-check","data-note":n.id},
       el("div",{class:"hand-head"},
         el("span",{class:"t"},el("b",{class:"hand-text",text:n.text}),el("span",{class:"s",text:`${byName(n.by)} · ${when(n.at)}`})),
-        live?el("button",{class:"btn ghost sm",type:"button","aria-pressed":String(editing),onclick:()=>{handEdit=editing?null:n.id;renderDay()}},editing?"Done":"Edit"):null),
+        live?el("button",{class:"btn ghost sm",type:"button","aria-pressed":String(editing),onclick:e=>{
+          const focused=document.activeElement===e.currentTarget;
+          handEdit=editing?null:{id:n.id,key,route:diaryRouteGeneration};
+          renderDay();
+          if(focused){
+            const toggle=list.querySelector(`[data-note="${CSS.escape(n.id)}"] .hand-head button`);
+            (toggle||list.querySelector(".hand-more button")||card.querySelector(".sec")).focus({preventScroll:true});
+          }
+        }},editing?"Done":"Edit"):null),
       el("div",{class:"hand-prog"},el("span",{class:"s",role:"status",text:`${done} of ${items.length} complete`}),
         el("div",{class:"progress",role:"progressbar","aria-label":n.text+" progress","aria-valuemin":"0","aria-valuemax":String(items.length),"aria-valuenow":String(done)},
           el("i",{style:`width:${items.length?Math.round(100*done/items.length):0}%`}))),
       el("ul",{class:"hand-items"},...items.map(itemRow)),
-      editing&&items.length<HAND_ITEMS?el("form",{class:"hand-row hand-newitem",onsubmit:e=>{e.preventDefault();const box=e.target.querySelector("input"),v=box.value;box.value="";addItem(n,v,items).then(ok=>{if(!ok){const b=list.querySelector(`[data-note="${CSS.escape(n.id)}"] .hand-newitem input`);if(b&&!b.value)b.value=v}})}},
+      editing&&items.length<HAND_ITEMS?el("form",{class:"hand-row hand-newitem",onsubmit:e=>{
+        e.preventDefault();
+        if(!currentHandChecklist(edit))return;
+        const box=e.target.querySelector("input"),v=box.value;box.value="";
+        addItem(n,v,items).then(ok=>{
+          if(ok||!currentHandChecklist(edit))return;
+          const b=list.querySelector(`[data-note="${CSS.escape(n.id)}"] .hand-newitem input`);
+          if(b&&!b.value)b.value=v;
+        });
+      }},
         el("input",{type:"text",maxlength:120,autocomplete:"off","aria-label":"New item for "+n.text,placeholder:"Add an item"}),
         el("button",{class:"btn ghost sm",type:"submit"},"Add item")):null,
       live?el("div",{class:"hand-foot"},
         el("button",{class:"btn ghost sm",type:"button","aria-label":"Clear checklist: "+n.text,onclick:()=>clearHandover(n)},svgi(ICON.check),"Clear checklist"),
         all?null:el("span",{class:"s",text:"Not every item is ticked yet"})):null);
   });
+  let moreButton;
   if(!typing){
-    const hidden=handMore?0:Math.max(0,rows.length-HAND_SHOWN);
-    list.replaceChildren(...(hidden?rows.slice(0,HAND_SHOWN):rows));
-    if(rows.length>HAND_SHOWN)list.append(el("li",{class:"hand-more"},el("button",{class:"btn ghost sm",type:"button","aria-expanded":String(handMore),
-      onclick:()=>{handMore=!handMore;renderDay()}},handMore?"Show fewer":`Show ${hidden} more`)));
+    const hidden=notes.length-compact.length;
+    list.replaceChildren(...rows);
+    if(hidden){
+      moreButton=el("button",{class:"btn ghost sm",type:"button","aria-expanded":String(handMore),
+        onclick:()=>{handMore=!handMore;renderDay()}},handMore?"Show fewer":`Show ${hidden} more`);
+      list.append(el("li",{class:"hand-more"},moreButton));
+    }
     if(!rows.length)list.append(el("li",{class:"hand-empty s",text:isToday?"Nothing to pass on.":"No notes were open on this day."}));
   }
   placeHandover(isToday&&notes.length>0);
-  const nextEditor=editor&&!typing&&list.querySelector(editorSelector);
+  const nextEditor=edit&&editor&&!typing&&list.querySelector(editorSelector);
   const box=nextEditor&&nextEditor.querySelector(".hand-newitem input");
   if(box&&draft){
     box.value=draft.value;
     box.setSelectionRange(draft.selectionStart,draft.selectionEnd,draft.selectionDirection);
   }
-  if(nextEditor&&focusSelector)nextEditor.querySelector(focusSelector)?.focus({preventScroll:true});
   const form=$("#handForm");form.hidden=!live;
   setHandKind(handKind);
   const n=notes.length;
   secCard(card,"handover",!n,badgeEl(n?"acc":"","pen"),"Shop notes & handover",
     n?`${n} note${n===1?"":"s"} to pass on · ${notes[0].text}`:isToday?"Nothing to pass on · Add a note":"No notes open");
+  if(nextEditor&&focusSelector)(nextEditor.querySelector(focusSelector)||nextEditor.querySelector(".hand-head button")).focus({preventScroll:true});
+  else if(!typing&&(moreFocused||editorFocused&&!nextEditor))(moreButton||card.querySelector(".sec")).focus({preventScroll:true});
 }
 /* Mornings (the owner's request, 4 Dec 2026): until midday UK time, today's open notes sit between Temperatures and
    the opening/closing checks, where the morning shift will see them; from 12:00, and with nothing open, the card is back

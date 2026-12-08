@@ -115,6 +115,8 @@ export async function setOrMergeDoc(env: Env, path: string, data: unknown, by: s
 export async function updateDoc(env: Env, path: string, patch: unknown, by: string, o: WriteOpts = {}): Promise<number> {
   const p = parseWebDocPath(path, "write");
   encodeDoc(patch);
+  const changes = patch as Record<string, unknown>;
+  const editsHandoverItems = (p.collection === "handover" || p.collection.endsWith("/handover")) && Object.hasOwn(changes, "items");
   for (let attempt = 0; attempt < 12; attempt++) {
     if (attempt) await new Promise((r) => setTimeout(r, Math.random() * 20 * attempt));
     const row = await env.DB.prepare("SELECT data, deleted, seq FROM docs WHERE path = ?").bind(p.path).first<Row>();
@@ -124,7 +126,11 @@ export async function updateDoc(env: Env, path: string, patch: unknown, by: stri
     }
     if (o.ifVersion !== undefined && row.seq !== o.ifVersion) throw conflict(p.path, { exists: true, data: JSON.parse(row.data), ver: row.seq });
     if (o.guardVer !== undefined && row.seq !== o.guardVer) throw new Recheck();
-    const text = encodeDoc(deepMerge(JSON.parse(row.data), patch as Record<string, unknown>));
+    const current = JSON.parse(row.data);
+    // A clear can land before a queued item edit or while it is saving. Check the same row version the merge will update.
+    if (editsHandoverItems && current?.kind === "checklist" && current.cleared?.at)
+      throw new ApiError(409, "handover_cleared", "This checklist was cleared before your change could be saved.");
+    const text = encodeDoc(deepMerge(current, changes));
     const [, res, seq] = await env.DB.batch([
       env.DB.prepare(BUMP_SEQ),
       env.DB.prepare(

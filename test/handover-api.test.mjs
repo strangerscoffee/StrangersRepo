@@ -12,8 +12,8 @@ async function request(method, path, body, cookie = ADMIN) {
   return { status: response.status, body: await response.json(), cookie: cookieOf(response) };
 }
 const db = (op, body, cookie = ADMIN) => request("POST", "/api/db/" + op, body, cookie);
-async function account(name, username) {
-  const created = await request("POST", "/api/admin/users", { name, username, role: "staff", password: "temporary-private-password" });
+async function account(name, username, role = "staff") {
+  const created = await request("POST", "/api/admin/users", { name, username, role, password: "temporary-private-password" });
   assert.equal(created.status, 200, JSON.stringify(created.body));
   const login = await request("POST", "/api/auth/change", { username, password: "temporary-private-password", newPassword: username + "-own-password" }, null);
   assert.equal(login.status, 200, JSON.stringify(login.body));
@@ -63,8 +63,11 @@ test("checklist notes: items ticked one at a time in your own name, cleared by a
   const items = { a: { t: "Oat milk (6 cartons)", n: 0, done: null }, b: { t: "Takeaway lids", n: 1, done: null } };
   assert.equal((await db("set", { path, data: { kind: "checklist", text: "Stock run needed", items, day: "2026-12-03", by: A.me, at: Date.now(), cleared: null } }, A.cookie)).status, 200);
   // Two people tick different items without overwriting each other.
-  assert.equal((await db("update", { path, patch: { items: { a: { done: { by: A.me, at: Date.now() } } } } }, A.cookie)).status, 200);
-  assert.equal((await db("update", { path, patch: { items: { b: { done: { by: B.me, at: Date.now() } } } } }, B.cookie)).status, 200);
+  const ticks = await Promise.all([
+    db("update", { path, patch: { items: { a: { done: { by: A.me, at: Date.now() } } } } }, A.cookie),
+    db("update", { path, patch: { items: { b: { done: { by: B.me, at: Date.now() } } } } }, B.cookie),
+  ]);
+  assert.deepEqual(ticks.map(tick => tick.status), [200, 200]);
   let saved = (await db("get", { path }, A.cookie)).body.data;
   assert.equal(saved.items.a.done.by, A.me);
   assert.equal(saved.items.b.done.by, B.me);
@@ -88,4 +91,39 @@ test("checklist notes: items ticked one at a time in your own name, cleared by a
   assert.equal(saved.items.c, null);
   const wrong = await db("update", { path, patch: { items: "Oat milk" } }, A.cookie);
   assert.equal(wrong.status, 400);
+  assert.equal(wrong.body.code, "invalid_data");
+});
+
+test("late checklist item edits leave the cleared record intact until it is reopened", async () => {
+  const manager = await account("Hand Manager", "hand.manager", "manager");
+  for (const path of ["handover/closed-stock", "sites/cafe/handover/closed-stock"]) {
+    const data = { kind: "checklist", text: "Count stock", items: { a: { t: "Count beans", n: 0, done: null } },
+      day: "2026-12-03", by: A.me, at: Date.now(), cleared: null };
+    assert.equal((await db("set", { path, data }, A.cookie)).status, 200);
+    assert.equal((await db("update", { path, patch: { items: { a: { t: "Count house beans" } } } }, A.cookie)).status, 200);
+    const cleared = { by: B.me, at: Date.now() };
+    assert.equal((await db("update", { path, patch: { cleared } }, B.cookie)).status, 200);
+    const before = (await db("get", { path }, A.cookie)).body;
+    for (const [items, cookie] of [
+      [{ a: { t: "Count spare beans" } }, A.cookie],
+      [{ a: { done: { by: manager.me, at: Date.now() } } }, manager.cookie],
+      [{ a: null }, ADMIN],
+    ]) {
+      const late = await db("update", { path, patch: { items } }, cookie);
+      assert.equal(late.status, 409, JSON.stringify(late.body));
+      assert.equal(late.body.code, "handover_cleared");
+    }
+    assert.deepEqual((await db("get", { path }, B.cookie)).body, before);
+    assert.equal(before.data.items.a.t, "Count house beans");
+    assert.deepEqual(before.data.cleared, cleared);
+    assert.equal((await db("update", { path, patch: { cleared: null } }, B.cookie)).status, 200);
+    assert.equal((await db("update", { path, patch: { items: { a: { t: "Count fresh beans" } } } }, A.cookie)).status, 200);
+    assert.equal((await db("update", { path, patch: { cleared } }, B.cookie)).status, 200);
+    const reopened = (await db("get", { path }, A.cookie)).body;
+    assert.equal(reopened.data.items.a.t, "Count fresh beans");
+    assert.deepEqual(reopened.data.cleared, cleared);
+    // A versioned whole-record correction remains available to an admin.
+    assert.equal((await db("set", { path, data: before.data, ifVersion: reopened.ver })).status, 200);
+    assert.deepEqual((await db("get", { path }, A.cookie)).body.data, before.data);
+  }
 });
