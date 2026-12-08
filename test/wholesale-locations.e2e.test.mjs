@@ -329,3 +329,58 @@ for (const [device, viewport] of layouts.filter(([device]) => device !== "iPad")
     }
   });
 }
+
+test("wholesale locations phone: reverting a phone edit supersedes a late account save", { timeout: 90000 }, async () => {
+  const username = "locations.late-phone", openingPhone = "01603 111111", draftPhone = "01603 222222";
+  const { body: { customer } } = await api("POST", "/api/admin/wholesale/customers", {
+    business: "Late Phone Café", contact: "Coffee Buyer", phone: openingPhone, status: "Active",
+  });
+  const { body: invitation } = await api("POST", `/api/admin/wholesale/customers/${customer.id}/account`, { username });
+  const { response } = await api("POST", "/api/wholesale/auth/change-password", {
+    username, password: invitation.temporaryPassword, newPassword: `${username}-password`,
+  }, null);
+  const sessionCookie = response.headers.getSetCookie().find(value => /^sf_wholesale_session=[\w-]/.test(value));
+  assert.ok(sessionCookie);
+  const [name, value] = sessionCookie.split(";")[0].split("=");
+  const context = await browser.newContext({ viewport: { width: 393, height: 852 }, hasTouch: true, isMobile: true });
+  try {
+    await context.addCookies([{ name, value, url: srv.base }]);
+    const page = await context.newPage();
+    const account = page.getByRole("dialog", { name: "Business details" });
+    const phone = account.getByLabel("Phone", { exact: true });
+    const save = account.getByRole("button", { name: "Save details", exact: true });
+    const writes = [];
+    page.on("request", request => {
+      if (request.method() === "PUT" && request.url().endsWith("/api/wholesale/account")) writes.push(request.postDataJSON());
+    });
+    await page.goto(srv.base + "/wholesale/");
+    await openWholesaleAccount(page);
+    assert.equal(await phone.inputValue(), openingPhone);
+    await save.click();
+    await account.waitFor({ state: "hidden" });
+    assert.equal(writes.length, 0, "a true no-op does not write a new account version");
+
+    await openWholesaleAccount(page);
+    await phone.fill(draftPhone);
+    // Deliver this request to the worker only after the buyer has reverted and saved.
+    await page.route("**/api/wholesale/account", route => route.abort("failed"), { times: 1 });
+    await save.click();
+    await page.locator("#account-error").waitFor();
+    const [lateWrite] = writes;
+    assert.equal(lateWrite?.phone, draftPhone);
+
+    await phone.fill(openingPhone);
+    await save.click();
+    await account.waitFor({ state: "hidden" });
+    const writesBeforeDelivery = writes.length;
+    const lateStatus = await page.evaluate(async body => (await fetch("/api/wholesale/account", {
+      method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+    })).status, lateWrite);
+    const { body: current } = await api("GET", "/api/wholesale/session", undefined, `${name}=${value}`);
+    assert.equal(current.customer.phone, openingPhone, "the late write cannot restore the abandoned phone edit");
+    assert.equal(lateStatus, 409);
+    assert.equal(writesBeforeDelivery, 2, "the retry orders the reverted edit ahead of the late request");
+  } finally {
+    await context.close();
+  }
+});
