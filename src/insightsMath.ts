@@ -224,13 +224,55 @@ function combinedForecast(series: { week: string; grams: number }[], nextWeek: s
 
 /* ---------- everything for the page ---------- */
 export interface WeekRow { week: string; pence: number; grams: number; bags: number; quarter: number; kilo: number; other: number; orders: number; byCoffee: Record<string, [number, number, number, number]> }
-export function buildInsights(input: { today: string; lines: SaleLine[]; open: OpenLine[]; settings: InsightSettings; ahead?: number }) {
-  const { today, lines, open, settings } = input, ahead = input.ahead ?? 8;
+function customerAccumulator(today: string) {
+  const customers = new Map<string, { name: string; days: Set<string>; orders: Set<string>; pence: number; grams: number; recentPence: number; recentGrams: number; coffees: Map<string, number> }>();
+  function add(l: SaleLine) {
+    const key = customerKey(l.customer);
+    const cu = customers.get(key) || { name: l.customer || "Unknown", days: new Set<string>(), orders: new Set<string>(), pence: 0, grams: 0, recentPence: 0, recentGrams: 0, coffees: new Map<string, number>() };
+    cu.days.add(l.day); cu.orders.add(l.order); cu.pence += l.pence; cu.grams += l.grams;
+    if (daysBetween(l.day, today) < 91) { cu.recentPence += l.pence; cu.recentGrams += l.grams; }
+    cu.coffees.set(l.coffee, (cu.coffees.get(l.coffee) || 0) + l.grams);
+    if (l.source === "site") cu.name = l.customer || cu.name;
+    customers.set(key, cu);
+  }
+  function summaries(titles: Map<string, string>) {
+    // Each customer's usual rhythm: the median gap between order days, and whether they're due or overdue.
+    return [...customers.values()].map((c) => {
+      const days = [...c.days].sort(), last = days[days.length - 1];
+      const gaps = days.slice(1).map((d, i) => daysBetween(days[i], d)).filter((g) => g > 0);
+      const usual = gaps.length >= 2 ? Math.round(median(gaps)) : null;
+      const due = usual ? addDays(last, usual) : null, late = usual && due ? daysBetween(due, today) : null;
+      const status = !usual ? "new" : late! > Math.max(14, usual) ? "quiet" : late! > Math.max(3, Math.round(usual * 0.25)) ? "overdue" : late! >= -3 ? "due" : "ok";
+      const top = [...c.coffees.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => titles.get(k) || k);
+      return { key: customerKey(c.name), name: c.name, orders: c.orders.size, pence: c.pence, grams: c.grams, recentPence: c.recentPence, recentGrams: c.recentGrams, first: days[0], last, usualDays: usual, nextDue: due, status, top };
+    }).sort((a, b) => b.recentGrams - a.recentGrams || b.grams - a.grams);
+  }
+  return { add, summaries };
+}
+
+const endOfNextWeek = (thisWeek: string) => addDays(thisWeek, 13);
+const isLaterOpenLine = (line: OpenLine, lastDispatchDay: string) => !!line.dispatchDate && line.dispatchDate > lastDispatchDay;
+
+/** The whole customer chooser without building weekly totals, forecasts or a roast plan. */
+export function buildCustomerSummaries({ today, lines, open }: { today: string; lines: SaleLine[]; open: OpenLine[] }) {
+  const customers = customerAccumulator(today), titles = new Map<string, string>();
+  for (const line of lines) {
+    if (line.day > today) continue;
+    titles.set(line.coffee, line.title);
+    customers.add(line);
+  }
+  const lastDispatchDay = endOfNextWeek(mondayOf(today));
+  for (const line of open) if (!isLaterOpenLine(line, lastDispatchDay)) titles.set(line.coffee, line.title);
+  return customers.summaries(titles);
+}
+
+export function buildInsights(input: { today: string; lines: SaleLine[]; open: OpenLine[]; settings: InsightSettings; ahead?: number; customers?: ReturnType<typeof buildCustomerSummaries> }) {
+  const { today, lines, open, settings, customers } = input, ahead = input.ahead ?? 8;
   const thisWeek = mondayOf(today), nextWeek = addDays(thisWeek, 7);
   const titles = new Map<string, string>();
   const coffeeStarts = new Map<string, string>();
   const weeks = new Map<string, WeekRow & { orderSet: Set<string> }>();
-  const customers = new Map<string, { name: string; days: Set<string>; orders: Set<string>; pence: number; grams: number; recentPence: number; recentGrams: number; coffees: Map<string, number> }>();
+  const customerTotals = customerAccumulator(today);
   let first: string | null = null;
   for (const l of lines) {
     if (l.day > today) continue;
@@ -244,13 +286,7 @@ export function buildInsights(input: { today: string; lines: SaleLine[]; open: O
     const c = row.byCoffee[l.coffee] || (row.byCoffee[l.coffee] = [0, 0, 0, 0]);
     c[0] += l.grams; c[1] += l.pence; if (l.pack === "quarter") c[2] += l.bags; else if (l.pack === "kilo") c[3] += l.bags;
     weeks.set(w, row);
-    const key = norm(l.customer) || "unknown";
-    const cu = customers.get(key) || { name: l.customer || "Unknown", days: new Set<string>(), orders: new Set<string>(), pence: 0, grams: 0, recentPence: 0, recentGrams: 0, coffees: new Map<string, number>() };
-    cu.days.add(l.day); cu.orders.add(l.order); cu.pence += l.pence; cu.grams += l.grams;
-    if (daysBetween(l.day, today) < 91) { cu.recentPence += l.pence; cu.recentGrams += l.grams; }
-    cu.coffees.set(l.coffee, (cu.coffees.get(l.coffee) || 0) + l.grams);
-    if (l.source === "site") cu.name = l.customer || cu.name;
-    customers.set(key, cu);
+    if (!customers) customerTotals.add(l);
   }
   // A continuous run of weeks from the first sale to this week (empty weeks count as nothing sold).
   const weekly: WeekRow[] = [];
@@ -269,9 +305,10 @@ export function buildInsights(input: { today: string; lines: SaleLine[]; open: O
     .filter((f) => f.recentWeekly > 0 || f.weeks.some((p) => p.grams > 0)).sort((a, b) => b.weeks[0].grams - a.weeks[0].grams);
   // Roast plan for next week: what's ordered but not yet packed, plus what's expected next week, in whole batches.
   const openBy = new Map<string, { backlog: number; committed: number }>();
+  const lastDispatchDay = endOfNextWeek(thisWeek);
   let laterGrams = 0;
   for (const o of open) {
-    if (o.dispatchDate && o.dispatchDate > addDays(nextWeek, 6)) { laterGrams += o.grams; continue; }
+    if (isLaterOpenLine(o, lastDispatchDay)) { laterGrams += o.grams; continue; }
     const e = openBy.get(o.coffee) || { backlog: 0, committed: 0 };
     if (o.dispatchDate && o.dispatchDate >= nextWeek) e.committed += o.grams; else e.backlog += o.grams;
     openBy.set(o.coffee, e); titles.set(o.coffee, o.title);
@@ -285,20 +322,10 @@ export function buildInsights(input: { today: string; lines: SaleLine[]; open: O
     const needed = openGrams + additionalForecastGrams, batches = Math.ceil(needed / yieldG - 1e-9);
     return { key, title: titles.get(key) || key, openGrams, forecastGrams, additionalForecastGrams, backlogGrams: booked.backlog, committedGrams: booked.committed, neededGrams: needed, batches, greenKg: batches * settings.batchKg, roastedKg: batches * settings.yieldKg };
   }).filter((r) => r.neededGrams > 0).sort((a, b) => b.neededGrams - a.neededGrams || a.title.localeCompare(b.title));
-  // Each customer's usual rhythm: the median gap between order days, and whether they're due or overdue.
-  const customerRows = [...customers.values()].map((c) => {
-    const days = [...c.days].sort(), last = days[days.length - 1];
-    const gaps = days.slice(1).map((d, i) => daysBetween(days[i], d)).filter((g) => g > 0);
-    const usual = gaps.length >= 2 ? Math.round(median(gaps)) : null;
-    const due = usual ? addDays(last, usual) : null, late = usual && due ? daysBetween(due, today) : null;
-    const status = !usual ? "new" : late! > Math.max(14, usual) ? "quiet" : late! > Math.max(3, Math.round(usual * 0.25)) ? "overdue" : late! >= -3 ? "due" : "ok";
-    const top = [...c.coffees.entries()].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([k]) => titles.get(k) || k);
-    return { key: customerKey(c.name), name: c.name, orders: c.orders.size, pence: c.pence, grams: c.grams, recentPence: c.recentPence, recentGrams: c.recentGrams, first: days[0], last, usualDays: usual, nextDue: due, status, top };
-  }).sort((a, b) => b.recentGrams - a.recentGrams || b.grams - a.grams);
   return {
     today, thisWeek, nextWeek, firstSale: first,
     coffees: coffeeKeys.map((key) => ({ key, title: titles.get(key)! })).sort((a, b) => a.title.localeCompare(b.title)),
-    weekly, customers: customerRows,
+    weekly, customers: customers ?? customerTotals.summaries(titles),
     forecast: { total, byCoffee },
     roast: { week: nextWeek, laterGrams, batchKg: settings.batchKg, yieldKg: settings.yieldKg, rows: roast, batches: roast.reduce((t, r) => t + r.batches, 0), greenKg: roast.reduce((t, r) => t + r.greenKg, 0) },
   };
