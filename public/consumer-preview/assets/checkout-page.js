@@ -67,6 +67,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
   let sessionSequence = 0;
   let phase = '';
   let reviewed = null;
+  let rejectedOrder;
   let posting = false;
   let trackingSequence = 0;
   let receipt = null;
@@ -197,6 +198,27 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     updateProfileHint();
     updateDetails();
     if (focus) focusHeading(root);
+  }
+
+  function renderOrderCorrection(payload, message) {
+    // The live draft can also include delivery fields hidden during collection.
+    const hasLocalDraft = reviewed?.payload === payload;
+    for (const name of contactFields) {
+      if (!hasLocalDraft) contact[name] = String(payload.contact[name] ?? '');
+      dirty.add(name);
+    }
+    if (!hasLocalDraft) {
+      method = fulfilmentMethod(payload.method) || 'delivery';
+      cafe = cafeById.has(payload.cafe) ? payload.cafe : defaultCafe;
+      collectionDate = method === 'collection' ? payload.collectionDate ?? '' : '';
+    }
+    dirty.add('method');
+    reviewed = null;
+    if (method === 'collection') {
+      dirty.add('cafe');
+      collectionAvailability.reset();
+    }
+    renderDetails(true, message);
   }
 
   function clearContact() {
@@ -397,11 +419,16 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       }
       if ([400, 409, 422].includes(error.status) && error.code !== 'idempotency_conflict') {
         clearOrderAttempt();
-        if (['collection_changed', 'invalid_collection_date'].includes(error.code)) collectionAvailability.reset();
         await refreshCatalogue();
         store.refresh();
         cartChanged();
-        renderDetails(true, error.message);
+        if (guest) {
+          renderOrderCorrection(currentAttempt.payload, error.message);
+        } else if (auth !== 'guest' && ['processing', 'recovery', 'session'].includes(phase)) {
+          // Keep the rejected details private until the account is verified again.
+          rejectedOrder = { email: currentAttempt.identity.email, payload: currentAttempt.payload, message: error.message };
+          if (!document.hidden) void verifySession();
+        }
         return;
       }
       renderRecovery(error.status === 429 ? 'Checkout is busy. Wait a moment and try the same order again.'
@@ -498,10 +525,11 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       ++sessionSequence;
       auth = 'guest';
       accountIdentity = null;
+      rejectedOrder = null;
       clearContact();
       renderDetails(true);
     }
-    if (control.hasAttribute('data-place-retail-order') && phase === 'review') {
+    if (control.hasAttribute('data-place-retail-order') && phase === 'review' && !posting) {
       if (!reviewed || reviewed.identity !== (auth === 'guest' ? 'guest' : accountIdentity) || auth === 'loading') return;
       store.refresh();
       const lines = store.cart();
@@ -625,18 +653,25 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
       }
       return;
     }
-    if (changed) clearContact();
+    const correction = rejectedOrder;
+    rejectedOrder = null;
+    if (correction?.email === email) {
+      renderOrderCorrection(correction.payload, correction.message);
+      return;
+    }
+    const changedAccount = changed || Boolean(correction);
+    if (changedAccount) clearContact();
     if (active && !posting) {
       const sameAccount = active.identity === 'guest' || active.identity?.email === email;
       renderRecovery(sameAccount ? undefined : 'Sign in to the Strangers account that started this order to confirm the same attempt.', !sameAccount);
       return;
     }
     if (posting && phase === 'processing') return;
-    if ((phase === 'receipt' || phase === 'review') && !changed) return;
-    if (phase !== 'details' || changed) renderDetails(false, changed ? 'Your account changed. Review your new checkout details.' : '');
+    if ((phase === 'receipt' || phase === 'review') && !changedAccount) return;
+    if (phase !== 'details' || changedAccount) renderDetails(false, changedAccount ? 'Your account changed. Review your new checkout details.' : '');
     const profile = { ...account.profile, email };
     const form = formNow();
-    if (form && (!resumed || changed)) {
+    if (form && (!resumed || changedAccount)) {
       if (!dirty.has('method')) form.elements.method.value = method = profile.method === 'collection' ? 'collection' : 'delivery';
       if (!dirty.has('cafe')) form.elements.cafe.value = cafe = cafeById.has(profile.cafe) ? profile.cafe : defaultCafe;
     }

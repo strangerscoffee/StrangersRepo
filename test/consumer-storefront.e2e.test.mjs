@@ -1739,6 +1739,129 @@ for (const viewport of [{ width: 393, height: 760 }, { width: 1440, height: 900 
   });
 }
 
+for (const [layout, viewport] of [['phone', { width: 393, height: 760 }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`checkout recovers shopper details after a saved order retry is rejected on ${layout}`, { timeout: 30000 }, async () => {
+    const mobile = layout === 'phone';
+    const context = await browser.newContext({ viewport, isMobile: mobile, hasTouch: mobile, reducedMotion: 'reduce' });
+    try {
+      const house = products.find(product => product.id === 'house-blend');
+      const updatedPrice = house.prices['250g'] + 200;
+      const today = '2026-12-08', collectionDate = '2026-12-10';
+      const method = mobile ? 'collection' : 'delivery';
+      const failure = mobile ? 'A price has changed. Refresh your cart to review the current price before ordering.'
+        : 'A product in your cart is unavailable. Update your cart and try again.';
+      const attempts = [];
+      let catalogue = products;
+      await context.route('**/api/retail/products', route => route.fulfill({ json: { products: catalogue } }));
+      if (mobile) {
+        await context.route('**/api/retail/collection*', route => route.fulfill({ json: {
+          today, date: new URL(route.request().url()).searchParams.get('date') || today,
+          cafes: ['dove-street', 'pottergate'].map(id => ({ id, status: 'open', opens: '09:00', closes: '16:00', version: 1 })),
+        } }));
+      } else {
+        await context.route('**/checkout/?fulfilment=delivery', async route => {
+          const response = await route.fetch();
+          await route.fulfill({ response, body: (await response.text()).replace('<body', '<body data-retail-signed-in') });
+        });
+        await context.route('**/api/account', route => route.fulfill({ json: {
+          ...aliceCheckout, profile: { ...aliceCheckout.profile, phone: '07700 900111' },
+        } }));
+      }
+      await context.route('**/api/retail/orders', route => {
+        const body = route.request().postDataJSON();
+        attempts.push({ body, session: route.request().headers()['x-retail-profile-session'] });
+        if (attempts.length === 1) return route.abort('failed');
+        if (attempts.length === 2) {
+          const changedHouse = mobile
+            ? { ...house, prices: { ...house.prices, '250g': updatedPrice } }
+            : { ...house, available: false };
+          catalogue = products.map(product => product.id === house.id ? changedHouse : product);
+          return route.fulfill({ status: 409, json: { error: mobile ? 'price_changed' : 'coffee_unavailable', message: failure } });
+        }
+        return route.fulfill({ json: { order: { ...checkoutOrder, method, contact: body.contact } } });
+      });
+
+      const page = await context.newPage();
+      await page.goto(server.base + '/coffee/');
+      const cart = page.getByRole('dialog', { name: 'Your cart' });
+      const addCoffee = async name => {
+        await page.getByRole('button', { name: 'Quick view ' + name }).click();
+        await page.getByRole('button', { name: /^Add to cart/ }).click();
+        await cart.waitFor();
+      };
+      await addCoffee('House Blend');
+      if (!mobile) {
+        await cart.getByRole('button', { name: 'Close', exact: true }).click();
+        await addCoffee('Fine City Blend');
+      }
+      await cart.getByRole('link', { name: 'Checkout', exact: true }).click();
+      const checkout = page.locator('#retail-checkout');
+      const field = label => checkout.getByLabel(label, { exact: true });
+      const delivery = { 'Street address': '42 Test Lane', 'Town or city': 'Norwich', 'UK postcode': 'NR2 1AB' };
+      const fields = {
+        'Full name': 'Jamie Reed', 'Email address': mobile ? 'jamie@example.test' : aliceCheckout.identity.email,
+        'Phone Optional': mobile ? '07700 900323' : '', ...(mobile ? {} : delivery),
+      };
+      const fulfilment = checkout.getByRole('radio', { name: mobile ? /^Collect in Norwich/ : /^UK delivery/ });
+      const cafe = checkout.getByRole('radio', { name: /^Strangers Coffee House/ });
+      if (mobile) {
+        await fulfilment.check();
+        await cafe.check();
+        await field('Collection date').fill(collectionDate);
+      } else {
+        await checkout.getByText('Your saved details are filled in.', { exact: false }).waitFor();
+      }
+      for (const [label, value] of Object.entries(fields)) await field(label).fill(value);
+
+      const review = checkout.getByRole('button', { name: 'Review order' });
+      const place = checkout.getByRole('button', { name: 'Place test order' });
+      const confirm = checkout.getByRole('button', { name: 'Confirm order' });
+      await review.click();
+      await place.click();
+      await checkout.getByText(/We couldn’t confirm your order/).waitFor();
+      await page.reload();
+      await confirm.waitFor();
+      assert.equal(attempts.length, 1, 'reopening checkout must not submit an order');
+      await confirm.click();
+      await checkout.getByRole('alert').getByText(failure).waitFor();
+      assert.deepEqual(attempts[1], attempts[0], 'retry must use the same key, payload and shopper session');
+      assert.equal(attempts[0].session, mobile ? 'guest' : aliceCheckout.profileSession);
+
+      for (const [label, value] of Object.entries(fields)) assert.equal(await field(label).inputValue(), value, label);
+      assert.equal(await fulfilment.isChecked(), true);
+      if (mobile) {
+        assert.equal(await field('Collection date').inputValue(), collectionDate);
+        await checkout.getByText(/^Thursday, 10 December 2026/).waitFor();
+        assert.equal(await cafe.isChecked(), true);
+      } else {
+        assert.equal(await review.isDisabled(), true);
+        await checkout.getByRole('button', { name: 'Back to cart' }).click();
+        await cart.getByRole('button', { name: /^Remove House Blend/ }).click();
+        await cart.getByRole('button', { name: 'Resume checkout' }).click();
+      }
+      assert.equal(await place.count(), 0);
+      await review.click();
+      await checkout.getByRole('heading', { name: 'Review your order' }).waitFor();
+      if (mobile) await checkout.getByRole('button', { name: /Order summary.*£12\.50/ }).waitFor();
+      assert.equal(attempts.length, 2, 'correcting and reviewing the order must not place it');
+      await place.click();
+      await checkout.locator('[data-order-confirmed]').waitFor();
+      assert.equal(attempts.length, 3);
+      const { body: original } = attempts[0], { body: corrected } = attempts[2];
+      assert.notEqual(corrected.idempotencyKey, original.idempotencyKey);
+      assert.deepEqual(corrected.contact, original.contact);
+      assert.equal(corrected.method, method);
+      if (mobile) {
+        assert.equal(corrected.cafe, 'pottergate');
+        assert.equal(corrected.collectionDate, collectionDate);
+        assert.deepEqual(corrected.lines.map(line => [line.id, line.expectedUnitPrice]), [[house.id, updatedPrice]]);
+      } else {
+        assert.deepEqual(corrected.lines.map(line => line.id), ['fine-city-blend']);
+      }
+    } finally { await context.close(); }
+  });
+}
+
 test('a placement response from the former account cannot fill the current checkout', { timeout: 60000 }, async () => {
   const context = await browser.newContext({ reducedMotion: 'reduce' });
   let release;
@@ -1840,6 +1963,71 @@ test('a renewed session for the same checkout account retries the same order key
     await context.close();
   }
 });
+
+for (const shopper of ['guest', 'signed-in']) {
+  test(`a rejected saved order leaves the new ${shopper} checkout intact after catalogue refresh`, { timeout: 30000 }, async () => {
+    const context = await browser.newContext({ reducedMotion: 'reduce' });
+    const refreshing = Promise.withResolvers();
+    const finishRefresh = Promise.withResolvers();
+    try {
+      const line = { id: 'house-blend', size: '250g', grind: 'Whole bean', qty: 1 };
+      const contact = { ...checkoutOrder.contact, name: 'Previous signed-in shopper' };
+      await context.addInitScript(({ cartKey, line, contact }) => {
+        localStorage.setItem(cartKey, JSON.stringify([line]));
+        sessionStorage.setItem('strangers-coffee-retail.order-attempt.v2', JSON.stringify({
+          createdAt: Date.now(), key: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', identity: { email: contact.email },
+          payload: { method: 'delivery', contact, lines: [line] },
+        }));
+      }, { cartKey, line, contact });
+      let account = aliceCheckout;
+      await context.route('**/api/account', route => route.fulfill(account ? { json: account } : { status: 401, json: {} }));
+      let rejected = false;
+      const updatedProducts = products.map(product => product.id === line.id
+        ? { ...product, prices: { ...product.prices, '250g': 2000 } } : product);
+      await context.route('**/api/retail/products', async route => {
+        if (!rejected) return route.fulfill({ json: { products } });
+        refreshing.resolve();
+        await finishRefresh.promise;
+        return route.fulfill({ json: { products: updatedProducts } });
+      });
+      const failure = 'A price has changed. Review your order again.';
+      await context.route('**/api/retail/orders', route => {
+        rejected = true;
+        return route.fulfill({ status: 409, json: { error: 'price_changed', message: failure } });
+      });
+      const page = await context.newPage();
+      await Promise.all([
+        page.waitForResponse(response => response.url().endsWith('/api/retail/products')),
+        page.goto(server.base + '/checkout/'),
+      ]);
+      const checkout = page.locator('#retail-checkout');
+      await checkout.getByRole('button', { name: 'Confirm order' }).click();
+      await refreshing.promise;
+      account = null;
+      await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+      await checkout.getByRole('heading', { name: 'Check your checkout session' }).waitFor();
+      if (shopper === 'guest') {
+        await checkout.getByRole('button', { name: 'Continue as a guest' }).click();
+      } else {
+        account = { identity: { email: 'bob@example.test' }, profileSession: 'b'.repeat(64), profile: { name: 'Bob', address: '2 Bob Lane' } };
+        await checkout.getByRole('button', { name: 'Check again' }).click();
+        await checkout.getByText('Your saved details are filled in.', { exact: false }).waitFor();
+      }
+      const name = checkout.getByLabel('Full name');
+      await name.fill('New shopper draft');
+      finishRefresh.resolve();
+
+      await checkout.locator('.grand-total dd').getByText('£23.00').waitFor();
+      assert.equal(await name.inputValue(), 'New shopper draft');
+      assert.equal(await name.evaluate(node => document.activeElement === node), true, 'the new shopper should keep typing in the current field');
+      assert.equal(await checkout.getByLabel('Street address').inputValue(), account?.profile.address ?? '');
+      assert.equal(await checkout.getByText(failure).count(), 0);
+    } finally {
+      finishRefresh.resolve();
+      await context.close();
+    }
+  });
+}
 
 test('edited copy, accessory sizes and coffees without a 250 g bag use the current catalogue', async () => {
   const { productPageView } = await import('../public/consumer-preview/assets/product-page.js');
