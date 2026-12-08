@@ -226,6 +226,7 @@ for (const [width, firstWeek] of [[390, "2036-01-07"], [1440, "2036-02-04"]]) {
   test(`New shift at ${width}px sends one create while the first response is pending`, async () => {
     const { ctx, page, errors } = await pageFor({ width, height: width < 1024 ? 844 : 900 });
     const pending = await holdShiftCreation(page);
+    const releaseSuggestions = Promise.withResolvers();
     try {
       await page.goto(srv.base + "/rota/#week/" + firstWeek);
       await addFromWeek(page, width).click();
@@ -249,16 +250,47 @@ for (const [width, firstWeek] of [[390, "2036-01-07"], [1440, "2036-02-04"]]) {
       pending.release();
       await page.locator("#toast", { hasText: "Shift added" }).waitFor();
       await sheet.waitFor({ state: "hidden" });
+      const suggestionsPath = "/api/rota/suggest";
+      await page.route(url => url.pathname === suggestionsPath && url.searchParams.get("shift") === shift.id, async route => {
+        await releaseSuggestions.promise;
+        await route.fallback();
+      });
+      const patchPath = "/api/rota/shifts/" + shift.id;
+      const updates = [];
+      page.on("request", request => {
+        if (request.method() === "PATCH" && new URL(request.url()).pathname === patchPath) updates.push(request.postDataJSON());
+      });
       const card = page.locator(`[data-shift-id="${shift.id}"]`);
       await activateShiftAction(card, width);
       const existing = page.getByRole("dialog", { name: "Open shift" });
       await existing.getByLabel("Note", { exact: true }).fill("Keep the shift open");
-      await activateShiftAction(existing.getByRole("button", { name: "Offer to everyone" }), width);
+      const offer = existing.getByRole("button", { name: "Offer to everyone", exact: true });
+      await existing.getByText("Checking who's free…", { exact: true }).waitFor();
+      if (width >= 1024) {
+        await offer.focus();
+        assert.ok(await offer.evaluate(button => button === document.activeElement));
+      }
+      releaseSuggestions.resolve();
+      await existing.getByRole("radiogroup").waitFor();
+      if (width >= 1024) {
+        assert.ok(await offer.evaluate(button => button === document.activeElement),
+          "candidate suggestions must preserve the focused Offer to everyone action");
+      }
+      assert.equal(updates.length, 0, "candidate suggestions must not save the shift");
+      const patched = page.waitForResponse(response =>
+        response.request().method() === "PATCH" && new URL(response.url()).pathname === patchPath);
+      if (width < 1024) await offer.tap();
+      else await page.keyboard.press("Enter");
+      const response = await patched;
+      assert.equal(response.status(), 200, await response.text());
       await existing.waitFor({ state: "hidden" });
       const updated = (await call("GET", "/api/rota/week?start=" + firstWeek)).shifts.find(row => row.id === shift.id);
       assert.deepEqual([updated.userId, updated.note], [null, "Keep the shift open"]);
+      assert.deepEqual(updates.map(({userId, note, ifUpdatedAt}) => ({userId, note, ifUpdatedAt})),
+        [{userId:null, note:"Keep the shift open", ifUpdatedAt:shift.updatedAt}]);
+      assert.equal(pending.saved.length, 1);
       assert.deepEqual(errors, []);
-    } finally { pending.release(); await ctx.close(); }
+    } finally { releaseSuggestions.resolve(); pending.release(); await ctx.close(); }
   });
 
   test(`a late shift create at ${width}px leaves the replacement editor and its week alone`, async () => {
@@ -328,6 +360,82 @@ for (const [width, firstWeek] of [[390, "2036-01-07"], [1440, "2036-02-04"]]) {
     } finally { await ctx.close(); }
   });
 }
+
+test("A pointer press on the open-shift offer survives incoming suggestions", async t => {
+  const day = "2036-04-14";
+  for (const releaseAway of [false, true]) {
+    await t.test(releaseAway ? "releasing outside the offer cancels activation" : "releasing on the original offer saves once", async () => {
+      const { shift } = await call("POST", "/api/rota/shifts", {
+        site:"roastery", day, start:"08:00", end:"15:00", breakMins:30, note:"Original open shift",
+      });
+      const { ctx, page, errors } = await pageFor({ width:1440, height:900 });
+      const releaseSuggestions = Promise.withResolvers();
+      const isSuggestions = url => url.pathname === "/api/rota/suggest" && url.searchParams.get("shift") === shift.id;
+      const isUpdate = request => request.method() === "PATCH" &&
+        new URL(request.url()).pathname === "/api/rota/shifts/" + shift.id;
+      const updates = [];
+      page.on("request", request => {
+        if (isUpdate(request)) updates.push(request.postDataJSON());
+      });
+      try {
+        await page.route(isSuggestions, async route => {
+          await releaseSuggestions.promise;
+          await route.fallback();
+        });
+        await page.goto(srv.base + "/rota/#week/" + day);
+        const response = page.waitForResponse(result => isSuggestions(new URL(result.url())));
+        await page.locator(`[data-shift-id="${shift.id}"]`).press("Enter");
+        const sheet = page.getByRole("dialog", { name:"Open shift", exact:true });
+        const note = sheet.getByLabel("Note", { exact:true });
+        const offer = sheet.getByRole("button", { name:"Offer to everyone", exact:true });
+        const candidates = sheet.getByRole("radiogroup");
+        await note.fill("Keep the shift open by pointer");
+        await sheet.getByText("Checking who's free…", { exact:true }).waitFor();
+        await offer.scrollIntoViewIfNeeded();
+        const box = await offer.boundingBox();
+        assert.ok(box);
+        const point = {x:box.x + box.width / 2, y:box.y + box.height / 2};
+        const hitsOffer = ({x, y}) => offer.evaluate((button, position) =>
+          document.elementFromPoint(position.x, position.y)?.closest("button") === button, {x, y});
+        assert.ok(await hitsOffer(point));
+        await page.mouse.move(point.x, point.y);
+        await page.mouse.down();
+
+        releaseSuggestions.resolve();
+        const loaded = await response;
+        assert.equal(loaded.status(), 200);
+        assert.equal(await loaded.finished(), null);
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        assert.equal(updates.length, 0, "receiving suggestions must not save the shift");
+        assert.ok(await hitsOffer(point), "the offer must still be under the pressed pointer after the response");
+
+        if (releaseAway) {
+          const heading = await sheet.getByRole("heading", { name:"Open shift", exact:true }).boundingBox();
+          assert.ok(heading);
+          const away = {x:heading.x + heading.width / 2, y:heading.y + heading.height / 2};
+          assert.equal(await hitsOffer(away), false);
+          await page.mouse.move(away.x, away.y);
+          await page.mouse.up();
+          await candidates.waitFor();
+          assert.equal(await note.inputValue(), "Keep the shift open by pointer");
+        } else {
+          const saved = page.waitForResponse(result => isUpdate(result.request()));
+          await page.mouse.up();
+          const result = await saved;
+          assert.equal(result.status(), 200, await result.text());
+          await sheet.waitFor({ state:"hidden" });
+        }
+
+        const stored = (await call("GET", "/api/rota/week?start=" + day)).shifts.find(row => row.id === shift.id);
+        assert.deepEqual([stored.userId, stored.note],
+          [null, releaseAway ? "Original open shift" : "Keep the shift open by pointer"]);
+        assert.deepEqual(updates.map(({userId, note, ifUpdatedAt}) => ({userId, note, ifUpdatedAt})),
+          releaseAway ? [] : [{userId:null, note:"Keep the shift open by pointer", ifUpdatedAt:shift.updatedAt}]);
+        assert.deepEqual(errors, []);
+      } finally { releaseSuggestions.resolve(); await ctx.close(); }
+    });
+  }
+});
 
 test("an edited recovery draft can review the first saved shift without writing its new details", async () => {
   const week = "2036-03-10", width = 390;

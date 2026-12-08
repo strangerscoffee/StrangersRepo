@@ -2,6 +2,8 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { pbkdf2Sync } from "node:crypto";
+import { Miniflare } from "miniflare";
+import { loadSchemaModule } from "../scripts/migrate-d1.mjs";
 import { startServer } from "./harness.mjs";
 
 // The users table as it was when people signed in with name + PIN.
@@ -95,7 +97,7 @@ test("rota tables from before day-by-day hours, amended shifts and contract rang
 test("migrations run once each, in order, and are recorded; the list indexes are used", async () => {
   await post("/api/auth/login", { username: "nobody", password: "x" }); // any API call sets the schema up
   const done = srv.sql("SELECT id, name FROM schema_migrations ORDER BY id");
-  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 88 }, (_, index) => index + 1));
+  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 89 }, (_, index) => index + 1));
   assert.equal(srv.sql("SELECT COUNT(*) AS n FROM crm_features")[0].n, 0, "upgraded databases start with every CRM switch off");
   assert.equal(srv.sql("SELECT COUNT(*) AS n FROM crm_delivery_outbox")[0].n, 0);
   assert.deepEqual(srv.sql("SELECT id, lease, lease_until, pause_until, unreadable_count FROM wholesale_royal_mail_public_monitor"),
@@ -172,3 +174,31 @@ test("migrations run once each, in order, and are recorded; the list indexes are
   assert.match(plan.map((r) => r.detail).join(" "), /USING INDEX docs_by_date/);
 });
 
+
+test("migration 89 remembers deleted segment IDs on an existing CRM database", async t => {
+  const runtime = new Miniflare({ host: "127.0.0.1", port: 0, cf: false, telemetry: { enabled: false }, workers: [{ config: {
+    name: "crm-upgrade", compatibilityDate: "2026-10-01",
+    manifest: { mainModule: "index.js", modules: { "index.js": { type: "esm", contents: "export default { fetch() { return new Response(); } };" } } },
+    env: { DB: { type: "d1", name: "crm-upgrade" } },
+  } }] });
+  t.after(() => runtime.dispose());
+  const DB = await runtime.getD1Database("DB");
+  const schema = await loadSchemaModule();
+  // Apply the previous release's migrations without installing 89.
+  await DB.batch([
+    DB.prepare("CREATE TABLE schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)"),
+    DB.prepare("INSERT INTO schema_migrations VALUES (89,'reserved for upgrade test',1)"),
+  ]);
+  await schema.applySchema({ DB });
+  await DB.batch([
+    DB.prepare("DELETE FROM schema_migrations WHERE id=89"),
+    DB.prepare("INSERT INTO crm_segments VALUES ('legacy-segment','Legacy audience','all','customers',1,'fixture')"),
+  ]);
+  assert.equal(await schema.schemaCurrent({ DB }), false);
+  assert.equal(await DB.prepare("SELECT name FROM sqlite_master WHERE name='crm_deleted_segment_ids'").first(), null);
+  await schema.ensureSchema({ DB });
+  assert.equal(await schema.schemaCurrent({ DB }), true);
+  assert.equal(await DB.prepare("SELECT name FROM crm_segments WHERE id='legacy-segment'").first("name"), "Legacy audience");
+  await DB.prepare("DELETE FROM crm_segments WHERE id='legacy-segment'").run();
+  assert.deepEqual((await DB.prepare("SELECT * FROM crm_deleted_segment_ids").all()).results, [{ id: "legacy-segment" }]);
+});

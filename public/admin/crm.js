@@ -713,10 +713,11 @@
     function segments({ segments: initial }) {
       const rows = list('Saved segments');
       const savedNote = message();
+      const refreshNote = message();
       const name = el('input', { name: 'name', type: 'text', maxlength: 80, required: true, autocomplete: 'off' });
       const filter = sourceSelect('all', enabled);
       const rule = select('rule', rules);
-      const save = el('button', { class: 'btn', type: 'submit' }, 'Save segment');
+      const save = el('button', { class: 'btn crm-segment-save', type: 'submit' }, 'Save segment');
       const updateRules = () => {
         for (const option of rule.options) {
           if (option.value === 'outstanding') option.disabled = filter.value === 'consumer' || !enabled('sources.wholesale');
@@ -728,71 +729,145 @@
       const formNote = message();
       const newSegment = el('form', { class: 'crm-form' },
         field('Name', name), field('Source', filter), field('Customers who match', rule), actions(save));
-      let entries = initial;
+      const segmentRows = new Map();
       let updating = false;
+      let pendingSave;
+      function setUpdating(value) {
+        updating = value;
+        save.setAttribute('aria-disabled', String(value));
+      }
+      save.addEventListener('click', event => {
+        if (updating) event.preventDefault();
+      });
+      const retry = button('Refresh saved segments', async () => {
+        if (updating) return;
+        setUpdating(true);
+        try { await refreshSavedSegments(); }
+        finally { setUpdating(false); }
+      }, { hidden: true });
       content.replaceChildren(el('div', { class: 'crm-columns' },
-        card(heading('Saved audiences', 'Audience counts reflect the latest customer data.'), rows, savedNote),
+        card(heading('Saved audiences', 'Audience counts reflect the latest customer data.'), rows, savedNote, refreshNote, retry),
         card(heading('New segment', 'Save a customer group to use again.'), newSegment, formNote)));
 
-      function draw() {
-        rows.replaceChildren(...entries.map(segment => el('li', {}, row(null,
-          rowBody(segment.name, sub(sourceChoice(segment.source), ' · ', ruleName(segment.rule))),
-          rowEnd(el('strong', { class: 'num' }, formatCount(segment.count)), sub('matched'))),
-        actions(enabled('drafts') ? link('Use for draft', `#crm/drafts/${encodeURIComponent(segment.id)}`,
-          { class: 'btn soft sm', 'aria-label': `Use ${segment.name} for draft` }) : null,
-        !segment.system ? el('details', { class: 'crm-history crm-delete' }, el('summary', {}, 'Remove'),
-          el('p', { class: 'crm-inline-note' }, `Remove ${segment.name} from saved segments?`),
-          button('Remove segment', () => remove(segment.id), { class: 'btn soft danger sm' })) : null))));
+      function focusRow(item) {
+        item.tabIndex = -1;
+        item.focus({ preventScroll: true });
       }
 
-      async function remove(id) {
+      function draw(segments) {
+        const active = document.activeElement;
+        const focusedIndex = [...rows.children].findIndex(item => item.contains(active));
+        const ids = new Set(segments.map(segment => segment.id));
+        for (const [id, { item }] of segmentRows) {
+          if (!ids.has(id)) {
+            item.remove();
+            segmentRows.delete(id);
+          }
+        }
+        segments.forEach((segment, index) => {
+          let entry = segmentRows.get(segment.id);
+          if (!entry) {
+            const count = el('strong', { class: 'num' });
+            const item = el('li', {}, row(null,
+              rowBody(segment.name, sub(sourceChoice(segment.source), ' · ', ruleName(segment.rule))),
+              rowEnd(count, sub('matched'))),
+            actions(enabled('drafts') ? link('Use for draft', `#crm/drafts/${encodeURIComponent(segment.id)}`,
+              { class: 'btn soft sm', 'aria-label': `Use ${segment.name} for draft` }) : null,
+            !segment.system ? el('details', { class: 'crm-history crm-delete' }, el('summary', {}, 'Remove'),
+              el('p', { class: 'crm-inline-note' }, `Remove ${segment.name} from saved segments?`),
+              button('Remove segment', () => remove(segment.id, item), { class: 'btn soft danger sm' })) : null));
+            entry = { item, count };
+            segmentRows.set(segment.id, entry);
+          }
+          entry.count.textContent = formatCount(segment.count);
+          if (rows.children[index] !== entry.item) rows.insertBefore(entry.item, rows.children[index] || null);
+        });
+        if (focusedIndex >= 0 && document.activeElement !== active) {
+          const replacement = rows.children[focusedIndex] || rows.lastElementChild;
+          if (active.isConnected) active.focus({ preventScroll: true });
+          else if (replacement) focusRow(replacement);
+          else name.focus({ preventScroll: true });
+        }
+      }
+
+      async function refreshSavedSegments() {
+        retry.setAttribute('aria-disabled', 'true');
+        setMessage(refreshNote, 'Refreshing saved segments…');
+        try {
+          const data = await fetchData('/segments');
+          if (!current()) return;
+          draw(data.segments);
+          setMessage(refreshNote);
+          if (document.activeElement === retry) focusRow(rows);
+          retry.hidden = true;
+        } catch (error) {
+          if (!current() || refreshFeatureAfterError(error)) return;
+          setMessage(refreshNote, 'Couldn’t refresh the saved segments.', true);
+          retry.hidden = false;
+        } finally { retry.removeAttribute('aria-disabled'); }
+      }
+
+      async function remove(id, item) {
         if (updating) return;
-        updating = true;
+        setUpdating(true);
         setMessage(savedNote, 'Removing segment…');
         try {
           await fetchData(`/segments/${encodeURIComponent(id)}`, { method: 'DELETE' });
           if (!current()) return;
-          entries = entries.filter(segment => segment.id !== id);
-          draw();
+          const focused = item.contains(document.activeElement);
+          const replacement = item.nextElementSibling || item.previousElementSibling;
+          segmentRows.delete(id);
+          item.remove();
           setMessage(savedNote, 'Segment removed.');
-          name.focus({ preventScroll: true });
+          if (focused) {
+            if (replacement) focusRow(replacement);
+            else name.focus({ preventScroll: true });
+          }
         } catch (error) {
           if (current() && !refreshFeatureAfterError(error)) setMessage(savedNote, error.message || 'Couldn’t remove the segment.', true);
-        } finally { updating = false; }
+        } finally { setUpdating(false); }
       }
 
       newSegment.addEventListener('submit', async event => {
         event.preventDefault();
         if (updating) return;
-        const values = { name: name.value.trim(), source: filter.value, rule: rule.value };
+        const submittedName = name.value;
+        const values = { name: submittedName.trim(), source: filter.value, rule: rule.value };
         if (!values.name) { setMessage(formNote, 'Enter a segment name.', true); return; }
-        updating = true;
-        save.disabled = true;
+        if (!pendingSave || pendingSave.name !== values.name ||
+            pendingSave.source !== values.source || pendingSave.rule !== values.rule) {
+          pendingSave = { ...values, requestId: crypto.randomUUID() };
+        }
+        setUpdating(true);
         setMessage(formNote, 'Saving segment…');
         try {
-          await fetchData('/segments', { method: 'POST', body: values });
+          const saved = await fetchData('/segments', { method: 'POST', body: pendingSave });
           if (!current()) return;
-          newSegment.reset();
-          updateRules();
-          try {
-            const data = await fetchData('/segments');
-            if (current()) {
-              entries = data.segments;
-              draw();
-              setMessage(formNote, 'Segment saved.');
-            }
-          } catch (error) {
-            if (current() && !refreshFeatureAfterError(error)) setMessage(formNote, 'Segment saved. Reopen Segments to refresh the list.', true);
+          if (saved?.id !== pendingSave.requestId) throw new Error('Unconfirmed segment ID');
+          pendingSave = undefined;
+          if (name.value === submittedName && filter.value === values.source && rule.value === values.rule) {
+            newSegment.reset();
+            updateRules();
+            setMessage(formNote, 'Segment saved.');
+          } else {
+            setMessage(formNote, `Segment “${values.name}” saved. Your current changes are unsaved.`);
           }
+          await refreshSavedSegments();
         } catch (error) {
-          if (current() && !refreshFeatureAfterError(error)) setMessage(formNote, error.message || 'Couldn’t save the segment.', true);
-        } finally {
-          updating = false;
-          save.disabled = false;
-        }
+          if (!current() || refreshFeatureAfterError(error)) return;
+          if (error.code === 'segment_conflict') {
+            pendingSave = undefined;
+            setMessage(formNote, 'This segment save request is no longer available. Review the saved segments before saving again to create a new one.', true);
+            await refreshSavedSegments();
+          } else if (error.status >= 400 && error.status < 500 && error.status !== 408) {
+            setMessage(formNote, error.message || 'Couldn’t save the segment.', true);
+          } else {
+            setMessage(formNote, 'Couldn’t confirm whether the segment was saved. Submit the same segment again to check.', true);
+          }
+        } finally { setUpdating(false); }
       });
       updateRules();
-      draw();
+      draw(initial);
     }
 
     function campaignDrafts(data) {

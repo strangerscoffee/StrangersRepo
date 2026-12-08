@@ -1,3 +1,12 @@
+export const SEGMENT_RETRY_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS crm_deleted_segment_ids (id TEXT PRIMARY KEY NOT NULL) WITHOUT ROWID`,
+  // A request can still arrive after another tab deletes the saved segment.
+  `CREATE TRIGGER IF NOT EXISTS crm_remember_deleted_segment
+    AFTER DELETE ON crm_segments BEGIN
+      INSERT OR IGNORE INTO crm_deleted_segment_ids (id) VALUES (OLD.id);
+    END`,
+];
+
 // An account keeps its source ID through checkout upgrades. Readers see the last
 // completed generation until every page in the next refresh has been copied.
 export const CRM_SCHEMA = [

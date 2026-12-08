@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import { Miniflare } from 'miniflare';
 import { loadSchemaModule } from '../scripts/migrate-d1.mjs';
 import {startServer,SETUP_CODE} from './harness.mjs';
+import {CRM_SCHEMA} from '../src/crmSchema.ts';
 import {HISTORY_SCHEMA} from '../src/quickbooks/historySchema.ts';
 import {SMART_HISTORY_SCHEMA} from '../src/quickbooks/historySmartSchema.ts';
 import {migrateQuickBooks} from '../src/quickbooks/schema.ts';
@@ -47,6 +48,8 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   const preSql = `CREATE TABLE schema_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);
     WITH RECURSIVE versions(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM versions WHERE id<82)
     INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
+    -- Migration 77 already created the CRM tables in v82. Migration 89 adds a trigger to crm_segments.
+    ${CRM_SCHEMA.join(';')};
     ${HISTORY_SCHEMA.join(';')};
     ${SMART_HISTORY_SCHEMA[0]};
     ${SMART_HISTORY_SCHEMA[1]};
@@ -80,7 +83,8 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   t.after(()=>old.stop());
   const session = await fetch(old.base+'/api/auth/me');
   assert.equal(session.status, 200, await session.text() + old.log());
-  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 87 ORDER BY id'),[{id:83},{id:84},{id:85},{id:86},{id:87}]);
+  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 89 ORDER BY id'),
+    Array.from({length:7}, (_, index) => ({id:83 + index})));
   assert.deepEqual(old.sql("SELECT order_id,order_version FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82',order_version:1}]);
   old.sql("UPDATE wholesale_preview SET version=2, data=json_set(data,'$.note','Packing note') WHERE kind='order' AND id='order-82'");
   assert.deepEqual(old.sql("SELECT order_id FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82'}]);

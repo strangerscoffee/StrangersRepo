@@ -311,6 +311,7 @@ a.crm-row { text-decoration: none; }
 /* Keep an empty live region available to assistive technology without leaving a blank row. */
 .crm-feedback:empty { position: absolute; inline-size: 1px; block-size: 1px; min-height: 0; overflow: hidden; clip-path: inset(50%); }
 .crm-feedback[role='alert'], .crm-notice[data-tone='bad'] { color: var(--bad); }
+.crm-segment-save[aria-disabled='true'] { opacity: .5; cursor: default; }
 .crm-notice { padding: 11px 13px; border: 1px solid var(--line); border-radius: 13px; background: var(--sunk); font-size: 14px; }
 .crm-notice[data-tone='warn'] { background: var(--warn-bg); }
 .crm-notice:has(a) { display: flex; align-items: center; flex-wrap: wrap; gap: 0 .5rem; padding-block: 6px; }

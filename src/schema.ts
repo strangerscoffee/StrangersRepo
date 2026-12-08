@@ -1,5 +1,5 @@
 // The release applies the schema before activating a Worker. Local and legacy environments can initialise it on demand.
-import { CRM_SCHEMA } from "./crmSchema";
+import { CRM_SCHEMA, SEGMENT_RETRY_SCHEMA } from "./crmSchema";
 import { BIKE_CONNECTION_SCHEMA } from "./bikeCourier/connectionSchema";
 import { BIKE_OUTBOX_SCHEMA } from "./wholesale/bikeCourierOutboxSchema";
 import { ApiError, type Env } from "./http";
@@ -996,6 +996,9 @@ const MIGRATIONS: Migration[] = [
       user_id TEXT NOT NULL, request_key TEXT NOT NULL, shift_id TEXT NOT NULL, created_at INTEGER NOT NULL,
       PRIMARY KEY (user_id, request_key)
     )`).run();
+  } },
+  { id: 89, name: "Remember deleted CRM segment IDs for save retries", run: async env => {
+    await env.DB.batch(SEGMENT_RETRY_SCHEMA.map(sql => env.DB.prepare(sql)));
   } },
 ];
 
