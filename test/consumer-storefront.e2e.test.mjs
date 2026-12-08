@@ -801,12 +801,6 @@ for (const [device, options] of [
       await openRetailAccountDetails(first, options.isMobile);
       const second = await context.newPage();
       await openRetailAccountDetails(second, options.isMobile);
-      if (!options.isMobile) {
-        for (const page of [first, second]) {
-          const cdp = await context.newCDPSession(page);
-          await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
-        }
-      }
 
       const draft = { name: 'Alicia', phone: '07700900002', method: 'collection', cafe: 'all-saints-green' };
       const name = second.getByLabel('Full name');
@@ -820,7 +814,9 @@ for (const [device, options] of [
       await cafe.selectOption(draft.cafe);
       if (!options.isMobile) {
         await phone.focus();
-        await first.bringToFront();
+        // Drive the window events directly so the test also works in Chromium Headless Shell.
+        await second.evaluate(() => window.dispatchEvent(new Event('blur')));
+        assert.equal(await address.isVisible(), false);
       }
 
       const delivery = { address: '2 Saved Lane', town: 'London', postcode: 'SW1A 1AA' };
@@ -837,7 +833,7 @@ for (const [device, options] of [
       }
       const verification = second.waitForResponse(response => response.url().endsWith('/api/account') && response.request().method() === 'GET');
       if (options.isMobile) await second.goBack();
-      else await second.bringToFront();
+      else await second.evaluate(() => window.dispatchEvent(new Event('focus')));
       assert.equal((await verification).status(), options.isMobile ? 503 : 200);
       if (options.isMobile) {
         const retry = second.getByRole('button', { name: 'Try again', exact: true });
