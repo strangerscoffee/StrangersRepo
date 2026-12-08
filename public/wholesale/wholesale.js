@@ -1,6 +1,7 @@
 import { availableGrinds, grindLabel, grindHint, isGrindAvailable } from "./grinds.js";
 import { LOCAL_BIKE_DELIVERY, customerDeliveryMethod, isPostalDelivery, isWholesaleDelivery, shippingFor, SHIPPING_PENCE, FREE_SHIPPING_FROM_PENCE } from "./shipping.js";
 import { createCoffeeChoices, setupCatalogueSearch } from "./catalogue-ui.js";
+import { ACCOUNT_FIELDS, PRIMARY_LOCATION_FIELDS, LOCATION_FIELDS, locationKey, accountDetails, mergeAccountDetails, reconcileAccountAdditions } from "./account-details.js";
 // A fresh module URL avoids reusing a cached pre-migration model that imported the price snapshot.
 // This is not a ?v= fingerprint: it retains the normal short revalidation period for future model changes.
 import { products, setCatalogue, isAvailable, packs, packsFor, sizeFor, lineOrderable, grinds, MAX_QUANTITY, money, weight, productFor, lineKey, unitPrice, validQuantity, sanitiseBasket, addToBasket, totals } from "./order.js?bootstrap=wholesale";
@@ -93,13 +94,12 @@ window.addEventListener("scroll", updateHeaderElevation, { passive: true });
 window.addEventListener("pageshow", updateHeaderElevation);
 updateHeaderElevation();
 
-const LOCATION_FIELDS = ["name", "contact", "phone", "address", "postcode", "deliveryNotes"];
 let accountViewRevision = 0;
 let accountLocations = [], accountDefaultLocation = "primary", editingLocation = null, removingLocation = null, accountSaving = false;
-const locationKey = (location) => location.id || location.draftKey;
+let accountBase = null, accountUnconfirmed = null, accountConflicts = [];
 function locationsFor(customer = session?.customer) {
   if (!customer) return [];
-  return (customer.locations?.length ? customer.locations : [{ id: "primary", name: customer.business || "Main location", ...Object.fromEntries(["contact", "phone", "address", "postcode", "deliveryNotes"].map(key => [key, customer[key] || ""])) }]).map(location => ({ ...location }));
+  return (customer.locations?.length ? customer.locations : [{ id: "primary", name: customer.business || "Main location", ...Object.fromEntries(PRIMARY_LOCATION_FIELDS.map(key => [key, customer[key] || ""])) }]).map(location => ({ ...location }));
 }
 function locationSummary(location) {
   return [location?.contact, location?.phone, location?.address, location?.postcode, location?.deliveryNotes].filter(Boolean).join(" · ");
@@ -170,11 +170,13 @@ function updatePlaceButton() {
 }
 function syncPrimaryLocation() {
   const primary = accountLocations.find(location => location.id === "primary"), form = $("#account-form");
-  if (primary) for (const key of ["contact", "phone", "address", "postcode", "deliveryNotes"]) primary[key] = form.elements[key].value;
+  if (primary) for (const key of PRIMARY_LOCATION_FIELDS) primary[key] = form.elements[key].value;
 }
 function renderAccountLocations() {
+  const openingDefault = accountBase?.defaultLocationId;
+  const defaultId = accountDefaultLocation || (openingDefault && accountLocations.some(location => location.id === openingDefault) ? openingDefault : "primary");
   $("#account-locations").innerHTML = accountLocations.map(location => {
-    const key = locationKey(location), primary = location.id === "primary", currentDefault = location.id === accountDefaultLocation;
+    const key = locationKey(location), primary = location.id === "primary", currentDefault = location.id === defaultId;
     return `<article class="saved-location" data-account-location="${escape(key)}"><div class="location-row-heading"><strong>${escape(location.name)}</strong>${currentDefault ? '<span class="location-default">Default</span>' : ""}</div><p>${escape([location.address, location.postcode].filter(Boolean).join(" · ") || "Add a delivery address")}</p><div class="location-row-actions"><button class="text-button" type="button" data-location-edit="${escape(key)}">Edit location</button>${!currentDefault && location.id ? `<button class="text-button" type="button" data-location-default="${escape(key)}">Make default</button>` : ""}${!primary ? `<button class="text-button location-remove" type="button" data-location-remove="${escape(key)}">Remove</button>` : ""}</div>${!location.id ? '<p class="location-hint">Save account details before making this the default.</p>' : ""}</article>`;
   }).join("");
   $("#add-location").disabled = accountLocations.length >= 20 || accountSaving;
@@ -972,11 +974,14 @@ function offerRemaining(attempt) {
     requestAnimationFrame(() => $("#review-order").click());
   };
 }
-async function confirmIdentity() {
+async function confirmedOrderingSession() {
+  const identity = session?.me.id;
   const current = await api("/api/wholesale/session");
-  if (current.me.id !== session.me.id) { location.reload(); return false; }
-  return true;
+  if (!identity || session?.me.id !== identity) return null;
+  if (current.me.id !== identity) { location.reload(); return null; }
+  return current;
 }
+async function confirmIdentity() { return !!await confirmedOrderingSession(); }
 async function resumeAttempt() {
   const attempt = pendingAttempt;
   try { if (!await confirmIdentity()) return; } catch (error) { toast(error.message); return; }
@@ -1194,10 +1199,13 @@ async function openAccount() {
     renderAccountIdentity();
     if (!session.customer) return;
     showPaymentTerms();
-    for (const key of ["contact", "email", "accountsEmail", "phone", "address", "postcode", "deliveryNotes"]) $("#account-form").elements[key].value = session.customer[key] || "";
+    for (const key of ACCOUNT_FIELDS) $("#account-form").elements[key].value = session.customer[key] || "";
     $("#account-business").textContent = session.customer.business;
     accountLocations = locationsFor();
     accountDefaultLocation = session.customer.defaultLocationId || "primary";
+    accountBase = accountDetails(session.customer, accountLocations, accountDefaultLocation);
+    accountUnconfirmed = null;
+    renderAccountConflicts([]);
     renderAccountLocations();
     $("#account-error").hidden = $("#password-error").hidden = true;
     $("#account-dialog").showModal();
@@ -1206,7 +1214,7 @@ async function openAccount() {
 }
 $("#add-location").addEventListener("click", () => openLocationEditor(null));
 $("#account-form").addEventListener("input", event => {
-  if (!["contact", "phone", "address", "postcode", "deliveryNotes"].includes(event.target.name)) return;
+  if (!PRIMARY_LOCATION_FIELDS.includes(event.target.name)) return;
   syncPrimaryLocation();
   // Preserve location action buttons while a field loses focus during a click.
   const primary = accountLocations.find(location => location.id === "primary");
@@ -1234,7 +1242,7 @@ $("#location-form").addEventListener("submit", event => {
   if (editingLocation && !current) return;
   if (current) {
     Object.assign(current, fields);
-    if (current.id === "primary") for (const key of ["contact", "phone", "address", "postcode", "deliveryNotes"]) $("#account-form").elements[key].value = current[key];
+    if (current.id === "primary") for (const key of PRIMARY_LOCATION_FIELDS) $("#account-form").elements[key].value = current[key];
   } else {
     if (accountLocations.length >= 20) return;
     accountLocations.push({ ...fields, draftKey: "draft-" + crypto.randomUUID() });
@@ -1248,7 +1256,7 @@ $("#confirm-location-remove").addEventListener("click", () => {
   const location = accountLocations.find(row => locationKey(row) === removingLocation);
   if (!location || location.id === "primary") return;
   accountLocations = accountLocations.filter(row => locationKey(row) !== removingLocation);
-  if (location.id === accountDefaultLocation) accountDefaultLocation = "primary";
+  if (location.id === accountDefaultLocation) accountDefaultLocation = null;
   removingLocation = null;
   renderAccountLocations();
   $("#location-remove-dialog").close();
@@ -1256,26 +1264,97 @@ $("#confirm-location-remove").addEventListener("click", () => {
 });
 $("#my-account").addEventListener("click", openAccount);
 $("#review-account").addEventListener("click", () => { if (saving || pendingAttempt) return; $("#review-dialog").close(); openAccount(); });
+function renderAccountConflicts(conflicts) {
+  accountConflicts = conflicts;
+  $("#account-conflicts").hidden = !conflicts.length;
+  $("#account-conflict-choices").innerHTML = conflicts.map((conflict, index) => `<fieldset>
+    <legend>${escape(conflict.label)}</legend>
+    <label><input type="radio" name="account-conflict-${index}" value="saved" ${conflict.choice === "saved" ? "checked" : ""}><span><strong>Use saved value</strong><small>${escape(conflict.saved)}</small></span></label>
+    <label><input type="radio" name="account-conflict-${index}" value="draft" ${conflict.choice === "draft" ? "checked" : ""}><span><strong>Use my edit</strong><small>${escape(conflict.draft)}</small></span></label>
+  </fieldset>`).join("");
+}
+function readAccountConflictChoices() {
+  return new Map(accountConflicts.map(({ key, signature }, index) => [key, {
+    signature, value: $(`#account-conflict-choices [name="account-conflict-${index}"]:checked`)?.value,
+  }]));
+}
 $("#account-form").addEventListener("submit", async (event) => {
   event.preventDefault();
-  const form = event.target;
-  if (accountSaving || !form.reportValidity()) return;
+  const form = event.target, dialog = $("#account-dialog"), save = $("#save-account");
+  if (accountSaving || !dialog.open || !accountBase || !session?.customer || !form.reportValidity()) return;
+  const { me: { id: identity }, customer: { id: customerId } } = session;
+  const revision = accountViewRevision, base = accountBase;
+  const sameView = () => dialog.open && revision === accountViewRevision && session?.me.id === identity && session.customer?.id === customerId;
+  const currentView = () => sameView() && !document.documentElement.hasAttribute("data-sc-session-locked");
+  if (!currentView()) return;
+  syncPrimaryLocation();
+  const fields = Object.fromEntries(ACCOUNT_FIELDS.map(key => [key, form.elements[key].value]));
+  const draft = accountDetails(fields, accountLocations, accountDefaultLocation);
+  const choices = readAccountConflictChoices();
+  let focus = dialog.contains(document.activeElement) ? document.activeElement : save;
+  let locationsChanged = false;
   accountSaving = true;
-  const controls = [...$("#account-dialog").querySelectorAll("button,input,textarea,select")];
+  const controls = [...dialog.querySelectorAll("button,input,textarea,select")].filter(control => !control.disabled);
   controls.forEach(control => { control.disabled = true; });
+  save.setAttribute("aria-busy", "true");
   $("#account-error").hidden = true;
   try {
-    if (!await confirmIdentity()) return;
-    syncPrimaryLocation();
-    const fields = Object.fromEntries(["contact", "email", "accountsEmail", "phone", "address", "postcode", "deliveryNotes"].map((key) => [key, form.elements[key].value]));
-    const locations = accountLocations.map(location => ({ ...(location.id ? { id: location.id } : {}), ...Object.fromEntries(LOCATION_FIELDS.map(key => [key, location[key] || ""])) }));
-    const result = await api("/api/wholesale/account", { ...fields, locations, defaultLocationId: accountDefaultLocation, ifVersion: session.customer.version, orderingIdentity: session.me.id }, "PUT");
-    session.customer = result.customer;
-    showPaymentTerms();
-    renderAccountIdentity();
-    $("#account-dialog").close(); toast("Business details saved.");
-  } catch (error) { $("#account-error").textContent = error.message; $("#account-error").hidden = false; }
-  finally { accountSaving = false; controls.forEach(control => { if (control.isConnected) control.disabled = false; }); if ($("#account-dialog").open) renderAccountLocations(); }
+    for (let retry = 0; retry < 2; retry++) {
+      const current = await confirmedOrderingSession();
+      if (!current || !currentView()) return;
+      if (current.customer?.id !== customerId) { location.reload(); return; }
+      const latest = current.customer;
+      const saved = accountDetails(latest, locationsFor(latest), latest.defaultLocationId || "primary");
+      const { uncertain, matched } = reconcileAccountAdditions(base, draft, { version: latest.version, details: saved }, accountUnconfirmed);
+      if (matched) {
+        accountLocations = draft.locations.map(location => ({ ...location }));
+        accountDefaultLocation = draft.defaultLocationId;
+        locationsChanged = true;
+      }
+      const { changes, conflicts, additions, locationCount } = mergeAccountDetails(base, draft, saved, choices, uncertain);
+      if (conflicts.some(conflict => !conflict.choice)) {
+        renderAccountConflicts(conflicts);
+        focus = $("#account-conflicts-title");
+        return;
+      }
+      if (locationCount > 20) throw new Error("Keep at most 20 locations. Remove a location from your draft to save the rest.");
+
+      let customer = latest;
+      if (Object.keys(changes).length) {
+        try {
+          const result = await api("/api/wholesale/account", { ...changes, ifVersion: latest.version, orderingIdentity: identity }, "PUT");
+          customer = result.customer;
+        } catch (error) {
+          if (error.status === 409 && error.code === "conflict") {
+            if (!currentView()) return;
+            if (!retry) continue;
+            throw new Error("Business details changed again. Your edits are still here. Try Save details again.");
+          }
+          if ((!error.status || error.status >= 500) && additions.length && sameView()) {
+            accountUnconfirmed = { version: latest.version, locationIds: saved.locations.map(location => location.id), additions };
+          }
+          throw error;
+        }
+      }
+      if (!currentView()) return;
+      accountUnconfirmed = null;
+      session.customer = customer;
+      showPaymentTerms();
+      renderAccountIdentity();
+      dialog.close(); toast("Business details saved.");
+      return;
+    }
+  } catch (error) {
+    if (currentView()) { $("#account-error").textContent = error.message; $("#account-error").hidden = false; }
+  } finally {
+    accountSaving = false;
+    controls.forEach(control => { if (control.isConnected) control.disabled = false; });
+    save.removeAttribute("aria-busy");
+    if (currentView()) {
+      if (locationsChanged) renderAccountLocations();
+      if (focus.isConnected) focus.focus({ preventScroll: focus.id !== "account-conflicts-title" });
+    }
+  }
 });
 $("#account-password-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -2014,7 +2093,7 @@ function clearOrderingSession() {
   repeatOrder = null; $('#repeat-shortcut').hidden = true; $('#repeat-summary').replaceChildren();
   for (const timer of addedTimers.values()) clearTimeout(timer); addedTimers.clear();
   ready = false; session = null; basket = []; history = []; staleStandingVersions.clear(); pendingAttempt = null; $("#announcement").hidden = true;
-  accountLocations = []; customerInvoices = []; STORAGE_KEY = null;
+  accountLocations = []; accountBase = accountUnconfirmed = null; renderAccountConflicts([]); customerInvoices = []; STORAGE_KEY = null;
   setCatalogue([]); photoIndexes.clear();
   for (const id of ["#products","#order-items","#review-items","#order-history","#customer-invoices-list","#customer-invoice-summary","#history-invoice-note","#account-locations","#signed-in-name","#account-business","#account-payment-terms","#account-payment-note","#review-business","#review-location-name","#delivery-summary","#review-payment-terms","#review-total","#review-grand","#complete-message","#complete-total","#complete-note","#complete-location","#complete-payment-terms","#reorder-items","#reorder-skipped-items","#reorder-summary","#reorder-existing","#location-choices","#location-remove-summary","#grind-product-name",".grind-choices"]) $(id)?.replaceChildren();
   renderAccountIdentity();

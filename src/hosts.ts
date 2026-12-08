@@ -11,7 +11,7 @@ export function wholesalePath(path: string): string {
 
 /** Data-free browser code can finish loading after a session expires. Prices come from the protected API. */
 export function isWholesaleCode(path: string): boolean {
-  return /^\/wholesale\/(?:wholesale|catalogue-ui|order|grinds|shipping|limits|signin|terms)\.js$/.test(path) ||
+  return /^\/wholesale\/(?:wholesale|catalogue-ui|account-details|order|grinds|shipping|limits|signin|terms)\.js$/.test(path) ||
     /^\/wholesale\/(?:wholesale|catalogue)\.css$/.test(path);
 }
 

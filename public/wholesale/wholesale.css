@@ -417,6 +417,15 @@ p.history-reference { margin: 0 0 8px; }
 .account-card { min-width: 0; padding: 18px; border: 1px solid var(--line); border-radius: 18px; background: var(--surface); }
 .account-card h3 { font-size: 17px; }
 .account-card .form-field { margin-top: 14px; }
+#account-conflicts { margin-bottom: 16px; }
+#account-conflicts h3 { scroll-margin-block: 18px; }
+#account-conflicts p { color: var(--muted); margin: 8px 0 12px; }
+#account-conflicts fieldset { min-width: 0; padding: 8px 12px; margin: 12px 0 0; border: 1px solid var(--line); border-radius: 10px; }
+#account-conflicts legend { padding-inline: 4px; font-weight: 700; }
+#account-conflicts label { display: flex; gap: 10px; align-items: start; min-height: 44px; padding: 8px 4px; line-height: 1.4; cursor: pointer; }
+#account-conflicts input { flex: none; margin-top: 3px; accent-color: var(--accent); }
+#account-conflicts label span { min-width: 0; }
+#account-conflicts small { display: block; color: var(--muted); white-space: pre-wrap; overflow-wrap: anywhere; }
 .account-window .saved-locations { grid-column: 1/-1; padding: 18px; margin: 0; }
 .account-window #account-locations { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 10px; }
 .account-window .saved-location { margin-top: 0; }
