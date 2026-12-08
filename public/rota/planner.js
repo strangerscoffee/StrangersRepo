@@ -615,12 +615,14 @@ export default function createPlanner({
     const who = el("div", { class: "who" });
     const foot = el("div", { class: "sfoot" });
     const preview = el("div", { class: "move-impact", role: "status", "aria-atomic": "true", hidden: true });
-    let pick = null; // chosen person from the suggestions
-    let changing = !s.userId;
+    let pick = isNew ? s.userId : null;
+    let changing = isNew || !s.userId;
     let moving = false;
+    let creating = false;
+    let requestKey, priorCreate;
     let otherWeek, previewTimer;
-    const account = R.auth?.user.id;
-    const sheetOpen = () => account === R.auth?.user.id && f.box.isConnected && !f.box.closest("[hidden]");
+    const account = R.auth;
+    const sheetOpen = () => account === R.auth && f.box.isConnected && !f.box.closest("[hidden]");
 
     function checkMove(userId) {
       if (isNew || (f.day.value === s.day && f.site.value === s.site)) return null;
@@ -643,22 +645,87 @@ export default function createPlanner({
       return moveImpact(d, otherWeek.data, s, { ...f.values(), userId });
     }
 
+    async function createShift(button) {
+      if (creating || !sheetOpen() || R.offline) return;
+      creating = true;
+      const body = { ...f.values(), userId: pick };
+      const hadFocus = document.activeElement === button;
+      const controls = [...editor.querySelectorAll("input:enabled, select:enabled, button:enabled")];
+      controls.forEach(control => { control.disabled = true; });
+      editor.setAttribute("aria-busy", "true");
+      button.textContent = "Adding shift…";
+      msg.textContent = "";
+      let created;
+      try {
+        requestKey ??= crypto.randomUUID();
+        const { shift } = await api("POST", "/api/rota/shifts", { ...body, requestKey });
+        if (!shift?.id) throw new Error("Couldn’t confirm the new shift. Try again to check whether it was saved.");
+        created = shift;
+      } catch (error) {
+        if (sheetOpen()) {
+          msg.textContent = error.message;
+          if (error.code === "shift_already_created" || error.code === "shift_create_removed") {
+            priorCreate = error.shift ?? null;
+            if (R.weekData) R.weekData._at = 0;
+          }
+        }
+      } finally {
+        creating = false;
+        editor.removeAttribute("aria-busy");
+        if (!created && sheetOpen()) {
+          controls.forEach(control => { control.disabled = false; });
+          drawFoot();
+          if (hadFocus && document.activeElement === document.body) foot.firstElementChild.focus({ preventScroll: true });
+        }
+      }
+      if (!created || account !== R.auth) return;
+      const currentEditor = sheetOpen();
+      if (currentEditor) closeSheets();
+      if (R.weekData) R.weekData._at = 0;
+      toast("Shift added", ["Undo", async () => {
+        if (account !== R.auth) return;
+        await act(() => api("DELETE", "/api/rota/shifts/" + created.id + "?ifUpdatedAt=" + created.updatedAt));
+        if (account === R.auth) render({ preserveOverlay: true });
+      }]);
+      if (currentEditor || (R.tab === "week" && R.week === monday(created.day))) render({ preserveOverlay: true });
+    }
+
+    async function checkCreateConnection(button) {
+      try { await readWeek(d.week); }
+      catch (error) { if (sheetOpen()) msg.textContent = error.message; return; }
+      if (!sheetOpen()) return;
+      const restoreFocus = document.activeElement === button || document.activeElement === document.body;
+      msg.textContent = "";
+      drawFoot();
+      if (restoreFocus) foot.firstElementChild.focus({ preventScroll: true });
+    }
+
+    async function reviewCreatedShift() {
+      try {
+        const fresh = await readWeek(monday(priorCreate.day));
+        if (!sheetOpen()) return;
+        const shift = fresh.shifts.find(row => row.id === priorCreate.id);
+        if (!shift) throw new Error("Check the rota for the latest details of the saved shift.");
+        openShift(shift, fresh);
+      } catch (error) {
+        if (sheetOpen()) msg.textContent = error.message;
+      }
+    }
+
     async function save(extra = {}, okText) {
       msg.textContent = "";
       const body = { ...f.values(), ...extra };
       const impact = checkMove(Object.hasOwn(extra, "userId") ? extra.userId : s.userId);
       if (impact?.pending || impact?.error || impact?.blocked) { drawFoot(); return; }
       try {
-        const before = isNew ? null : { site: s.site, day: s.day, start: s.start, end: s.end, breakMins: s.breakMins, job: s.job, note: s.note, userId: s.userId };
+        const before = { site: s.site, day: s.day, start: s.start, end: s.end, breakMins: s.breakMins, job: s.job, note: s.note, userId: s.userId };
         // Sent with the version this sheet opened, so a change someone else made meanwhile isn't overwritten.
-        const r = isNew ? await api("POST", "/api/rota/shifts", { ...body, userId: extra.userId !== undefined ? extra.userId : s.userId })
-          : await api("PATCH", "/api/rota/shifts/" + s.id, { ...body, ifUpdatedAt: s.updatedAt });
+        const r = await api("PATCH", "/api/rota/shifts/" + s.id, { ...body, ifUpdatedAt: s.updatedAt });
         closeSheets();
         if (R.weekData) R.weekData._at = 0;
         if (moving && R.tab === "week") { R.week = monday(r.shift.day); R.pday = dow(r.shift.day); }
-        const undo = isNew ? ["Undo", async () => { await act(() => api("DELETE", "/api/rota/shifts/" + r.shift.id + "?ifUpdatedAt=" + r.shift.updatedAt)); render(); }]
-          : ["Undo", async () => { await act(() => api("PATCH", "/api/rota/shifts/" + s.id, { ...before, ifUpdatedAt: r.shift.updatedAt })); render(); }];
-        toast(okText || (isNew ? "Shift added" : "Shift saved"), undo);
+        const undo = ["Undo", async () => { await act(() => api("PATCH", "/api/rota/shifts/" + s.id, { ...before, ifUpdatedAt: r.shift.updatedAt })); render(); }];
+        toast(okText || "Shift saved", undo);
         render();
         return r;
       } catch (e) {
@@ -690,9 +757,8 @@ export default function createPlanner({
       }
       if (isNew) {
         const sel = el("select", { id: "f_person" }, el("option", { value: "" }, "Open shift (fill it later)"), ...d.people.map((p) => el("option", { value: p.id }, p.name)));
-        sel.value = s.userId || "";
+        sel.value = pick || "";
         sel.onchange = () => { pick = sel.value || null; drawFoot(); };
-        pick = s.userId || null;
         who.append(el("div", { class: "field" }, el("label", { class: "label", for: "f_person", text: "Who" }), sel),
           el("p", { class: "note", text: "Save it as an open shift to see who's free, best fit first." }));
         return;
@@ -719,16 +785,25 @@ export default function createPlanner({
     }
 
     function drawFoot(pickName) {
+      if (isNew) {
+        if (creating) return;
+        if (priorCreate !== undefined) {
+          foot.replaceChildren(priorCreate
+            ? btn("Review saved shift", reviewCreatedShift, "btn", { "data-w": null })
+            : ghost("Close", closeSheets, { "data-w": null }));
+          return;
+        }
+        foot.replaceChildren(R.offline
+          ? btn("Check connection", event => checkCreateConnection(event.currentTarget), "btn", { "data-w": null })
+          : btn(pick ? "Add shift" : "Add open shift", event => createShift(event.currentTarget)));
+        return;
+      }
       const impact = checkMove(moving || !changing ? s.userId : pick);
       showMoveImpact(preview, impact);
       if (impact?.error) preview.append(el("button", { type: "button", class: "linkbtn", text: "Retry check",
         onclick: () => { otherWeek = null; drawFoot(); } }));
       const unavailable = Boolean(impact?.pending || impact?.error || impact?.blocked);
       foot.replaceChildren();
-      if (isNew) {
-        foot.append(btn(pick ? "Add shift" : "Add open shift", () => save({ userId: pick || null })));
-        return;
-      }
       if (moving) {
         foot.append(btn("Move shift", () => save({}, "Shift moved"), "btn", { disabled: !impact || unavailable }));
         return;

@@ -139,6 +139,7 @@ The staff rota (`src/rota/`, at `ROTA_HOST`) uses separate D1 tables. Only admin
 | Table | Columns |
 |---|---|
 | `rota_shifts` | `id, site (roastery\|cafe\|asg\|factory\|office), day, start, end (after start, same day), break_mins (unpaid, 0–180), job ('opens'\|'closes'\|''), user_id (NULL = open shift), note, updated_at, updated_by, actual_start, actual_end, actual_break (as worked when amended on the day; NULL = as planned), adjust_note (why), adjusted_by, adjusted_at` |
+| `rota_shift_creations` | `user_id, request_key, shift_id, created_at`. Migration 88 records the creator and initial shift version for draft retries. The receipt survives shift deletion. |
 | `rota_weeks` | `week (Monday), published_at (NULL = draft), published_by, changed_at, changes (shift changes since it was last published), emailed (JSON: what each person was last emailed about the week, {people:{<userId>:[{id,day,start,end,site,job,hours}]}, open:[shiftIds]}; NULL until first emailed), published_shifts (migration 35: JSON snapshot of every shift and approved absence when last published, compared by `src/rota/changes.ts` for "what's changed")` |
 | `rota_sites` | `site, opens_at, closes_at (the usual hours; NULL = not set), min_people (default 1), day_hours (JSON {"sat"\|"sun"\|…: {"opensAt","closesAt"}}: weekdays with their own hours)` |
 | `rota_people` | `user_id, contract_min, contract_max (contracted hours a week, a range; NULL = none; hours over the max are overtime), contract_hours (kept equal to contract_max for older pages), primary_site (migration 34: their main site, or NULL), sites (JSON other site ids they can also work at, never including primary_site; no primary and [] = any; eligibility is the primary site plus these), pattern (JSON {"mon":"any"\|"off"\|{"from","to"}, …}; a missing day = any), updated_at` |
@@ -166,7 +167,8 @@ Signed out gets 401 `unauthenticated`; writes count towards rate limits. Private
 | Route | Who | What |
 |---|---|---|
 | `GET week?start=` | signed in | Admins receive the full planner. Staff/managers receive only their own person/assigned shifts in published weeks and scrubbed unassigned opportunities; never other employees’ contracts, leave, actual hours, notes or staffing aggregates. |
-| `POST shifts`, `PATCH shifts/:id`, `DELETE shifts/:id` | admin | Assign/create/change/delete shifts, with optional `ifUpdatedAt` and `?with=problems`. Giving a shift to another employee clears predecessor notes and actual-hour metadata. |
+| `POST shifts` | admin | Create a shift, with optional `requestKey` and `?with=problems`. Reusing a key as the same admin returns the original shift when its version and submitted details match. A changed draft or shift returns 409 `shift_already_created` with the saved shift. A removed shift returns 409 `shift_create_removed`. |
+| `PATCH shifts/:id`, `DELETE shifts/:id` | admin | Change or delete a shift, with optional `ifUpdatedAt` and `?with=problems`. Giving a shift to another employee clears predecessor notes and actual-hour metadata. |
 | `PUT shifts/:id/actual` | admin | Amend actual times/break/reason or `{clear:true}`, retaining the plan. |
 | `POST week/copy`, `POST week/publish` | admin | Copy `{from,to,replace?}` or publish `{week,email?}`. Publishing emails only permitted personal content and safe unassigned opportunities. |
 | `GET week/emails?week=` | admin | Preview recipient counts/missing addresses for publication. |

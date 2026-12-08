@@ -186,6 +186,51 @@ test("only admins plan: staff and managers cannot change assigned shifts, publis
   assert.equal((await rota("DELETE", "shifts/" + s.id, undefined, ADMIN)).status, 200, "admins can");
 });
 
+test("shift create retries reserve one write per admin and draft, even when requests race", async () => {
+  const week = "2037-01-05";
+  const otherAdmin = await signUp("Rota Admin", "rota-admin", "admin");
+  const input = { site: "cafe", day: week, start: "09:00", end: "12:00", userId: ids.Alex, requestKey: "shift-create-fixture" };
+  const read = async () => (await rota("GET", "week?start=" + week)).body;
+  assert.equal((await rota("POST", "week/publish", { week })).status, 200);
+  const [first, retry] = await Promise.all([
+    addShift(input),
+    addShift(input),
+  ]);
+  assert.deepEqual(retry.shift, first.shift);
+  const original = first.shift;
+  const published = await read();
+  assert.equal(published.edits, 1);
+  assert.deepEqual(published.shifts.map(shift => shift.id), [original.id]);
+
+  const refused = await rota("POST", "shifts", input, ALEX);
+  assert.equal(refused.status, 403);
+  assert.equal(refused.body.shift, undefined);
+  const editedDraft = await rota("POST", "shifts", { ...input, note: "Edited during recovery" });
+  assert.equal(editedDraft.status, 409);
+  assert.equal(editedDraft.body.code, "shift_already_created");
+  assert.deepEqual(editedDraft.body.shift, original);
+  assert.equal((await read()).edits, 1);
+
+  const distinct = await addShift({ ...input, requestKey: "another-shift-fixture" });
+  const separateActor = await addShift(input, otherAdmin);
+  assert.equal(new Set([distinct.shift.id, separateActor.shift.id, original.id]).size, 3);
+  assert.equal((await read()).edits, 3);
+  const patch = await rota("PATCH", "shifts/" + original.id, { note: "Updated from the rota", ifUpdatedAt: original.updatedAt });
+  assert.equal(patch.status, 200, patch.text);
+  const stale = await rota("POST", "shifts", input);
+  assert.equal(stale.status, 409);
+  assert.equal(stale.body.code, "shift_already_created");
+  assert.deepEqual(stale.body.shift, patch.body.shift);
+  const removed = await rota("DELETE", "shifts/" + original.id + "?ifUpdatedAt=" + patch.body.shift.updatedAt);
+  assert.equal(removed.status, 200, removed.text);
+  const afterDelete = await rota("POST", "shifts", input);
+  assert.equal(afterDelete.status, 409);
+  assert.equal(afterDelete.body.code, "shift_create_removed");
+  const final = await read();
+  assert.equal(final.edits, 5);
+  assert.deepEqual(new Set(final.shifts.map(shift => shift.id)), new Set([distinct.shift.id, separateActor.shift.id]));
+});
+
 test("validation: bad site, date, times, closed day, unknown person", async () => {
   const bad = [
     { site: "moon", day: MON, start: "09:00", end: "12:00" },
@@ -826,6 +871,8 @@ test("privacy: direct IDs and stale writes cannot reveal private records; reassi
 });
 
 test("backups include the rota's tables", async () => {
+  const requestKey = "backup-shift-fixture";
+  const { shift } = await addShift({ site: "cafe", day: "2037-01-12", start: "09:00", end: "12:00", requestKey });
   const made = await req("POST", "/api/admin/backups");
   assert.equal(made.status, 200, made.text);
   const dl = await fetch(`${srv.base}/api/admin/backups/${made.body.backup.id}`, { headers: { cookie: ADMIN } });
@@ -834,6 +881,7 @@ test("backups include the rota's tables", async () => {
   const text = (buf[0] === 0x1f && buf[1] === 0x8b ? zlib.gunzipSync(buf) : buf).toString();
   const b = JSON.parse(text);
   assert.ok(b.rota.rota_shifts.length > 0);
+  assert.equal(b.rota.rota_shift_creations.find(receipt => receipt.request_key === requestKey).shift_id, shift.id);
   assert.ok(Array.isArray(b.rota.rota_requests));
   assert.ok(!/pin_hash|pin_salt|quick_hash/.test(text), "no password or PIN hashes");
 });

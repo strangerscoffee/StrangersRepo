@@ -23,6 +23,11 @@ async function gzip(text: string): Promise<ArrayBuffer> {
 
 export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
   const at = Date.now();
+  const rotaTables = [
+    "rota_shifts", "rota_shift_creations", "rota_weeks", "rota_sites", "rota_people", "rota_time_off", "rota_requests",
+    "rota_leave_state", "rota_leave_settings", "rota_leave_allowances", "rota_leave_days", "rota_leave_blocks",
+    "rota_leave_events", "rota_sickness", "rota_leave_notices", "rota_contract_history", "rota_bradford_review",
+  ];
   // D1 batches run in one transaction: every table and sequence belongs to the same snapshot.
   const reads = [
     { key: "docs", sql: "SELECT path, data, seq, employee_privacy_version, updated_at, updated_by FROM docs WHERE deleted = 0 ORDER BY path" },
@@ -80,7 +85,7 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
     { key: "dispatchOutbox", sql: "SELECT event_key,order_id,payload,CASE WHEN state IN ('sent','skipped') THEN state ELSE 'unknown' END AS state,attempts,created_at,next_attempt_at,attempted_at,first_attempt_at,NULL AS lease_until,NULL AS claim_token,CASE WHEN state IN ('sent','skipped') THEN uncertain ELSE 1 END AS uncertain,sent_at,last_error FROM wholesale_email_outbox ORDER BY created_at,event_key" },
     { key: "staffOutbox", sql: "SELECT event_key,batch_key,scope,user_id,kind,CASE WHEN state IN ('sent','skipped','failed') THEN state ELSE 'unknown' END AS state,attempts,created_at,sent_at,last_error FROM staff_email_outbox ORDER BY created_at,event_key" },
     { key: "weeklyEmailRun", sql: "SELECT v FROM meta WHERE k='weekly_sent'" },
-    ...["rota_shifts", "rota_weeks", "rota_sites", "rota_people", "rota_time_off", "rota_requests", "rota_leave_state", "rota_leave_settings", "rota_leave_allowances", "rota_leave_days", "rota_leave_blocks", "rota_leave_events", "rota_sickness", "rota_leave_notices", "rota_contract_history", "rota_bradford_review"].map(t => ({ key: "rota:" + t, sql: `SELECT * FROM ${t}` })),
+    ...rotaTables.map(t => ({ key: "rota:" + t, sql: `SELECT * FROM ${t}` })),
   ];
   const captured = await env.DB.batch(reads.map(read => env.DB.prepare(read.sql)));
   if (captured.length !== reads.length || captured.some(result => (result as { success?: boolean }).success === false)) throw new Error("The complete backup snapshot could not be read.");
@@ -90,7 +95,7 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
   const users = rows("users");
   // The rota's tables (src/rota.ts). People are users.id, listed (without any password or PIN) under users.
   const rota: Record<string, unknown[]> = {};
-  for (const t of ["rota_shifts", "rota_weeks", "rota_sites", "rota_people", "rota_time_off", "rota_requests", "rota_leave_state", "rota_leave_settings", "rota_leave_allowances", "rota_leave_days", "rota_leave_blocks", "rota_leave_events", "rota_sickness", "rota_leave_notices", "rota_contract_history", "rota_bradford_review"]) {
+  for (const t of rotaTables) {
     rota[t] = rows("rota:" + t);
   }
   // quickbooks_app_settings is intentionally excluded: even encrypted app secrets are not JSON backup data.

@@ -5,10 +5,29 @@ import { getShift, loadCtx, touchWeek } from "../load";
 import { effectsFor } from "../problems";
 import { visibleShift } from "../privacy";
 import { toShift } from "../shift";
-import { RotaRequest, ShiftRow } from "../types";
+import { RotaRequest, ShiftInput, ShiftRow } from "../types";
 import { checkShift } from "../validate";
 import { afterWrite, weekProblems } from "../views";
 import { isTime, londonToday, mins, mondayOf, nowMs, round2, text } from "../util";
+
+async function replayShift(r: RotaRequest, key: string, input: ShiftInput) {
+  const { env, user, withProblems } = r;
+  const previous = await env.DB.prepare(
+    `SELECT s.*, c.created_at AS created_version FROM rota_shift_creations c
+     LEFT JOIN rota_shifts s ON s.id=c.shift_id WHERE c.user_id=? AND c.request_key=?`,
+  ).bind(user.id, key).first<({ id: null } | ShiftRow) & { created_version: number }>();
+  if (!previous) return null;
+  if (previous.id === null) {
+    throw new ApiError(409, "shift_create_removed", "This shift was saved and has since been removed.");
+  }
+  const shift = toShift(previous);
+  if (shift.updatedAt !== previous.created_version || shift.site !== input.site || shift.day !== input.day ||
+      shift.start !== input.start || shift.end !== input.end || shift.breakMins !== input.breakMins ||
+      shift.job !== input.job || shift.userId !== input.userId || shift.note !== input.note) {
+    throw new ApiError(409, "shift_already_created", "The first submission saved a shift. Review the saved shift before making changes.", { shift: visibleShift(shift, user) });
+  }
+  return json({ shift: visibleShift(shift, user), ...(await afterWrite(env, shift.day, withProblems, user)) });
+}
 
 export async function shiftRoutes(r: RotaRequest): Promise<Response | null> {
   const { env, user, route, seg, m, q, needMgr, body, withProblems } = r;
@@ -16,18 +35,38 @@ export async function shiftRoutes(r: RotaRequest): Promise<Response | null> {
   if (route === "shifts" && m === "POST") {
     needMgr();
     const b = await body();
-    const v = await checkShift(env, {
+    const input: ShiftInput = {
       site: b.site, day: b.day, start: b.start, end: b.end, breakMins: b.breakMins ?? 0, job: b.job ?? "",
       userId: b.userId ?? null, note: b.note ?? "",
-    });
-    const id = newId(10);
-    await env.DB.batch([
+    };
+    const key = b.requestKey;
+    if (key !== undefined) {
+      if (typeof key !== "string" || !/^[\w-]{8,100}$/.test(key)) throw invalid("Send a valid request key so this shift cannot be saved twice.");
+      input.note = text(input.note, "The note");
+      const replay = await replayShift(r, key, input);
+      if (replay) return replay;
+    }
+    const v = await checkShift(env, input);
+    const id = newId(10), at = nowMs();
+    const reserve = key === undefined ? [] : [env.DB.prepare(
+      `INSERT INTO rota_shift_creations (user_id, request_key, shift_id, created_at) VALUES (?, ?, ?, ?)
+       ON CONFLICT (user_id, request_key) DO NOTHING`,
+    ).bind(user.id, key, id, at)];
+    // Only the request that reserved this key can insert a shift and count the week change.
+    const gate = key === undefined ? "" : " WHERE EXISTS (SELECT 1 FROM rota_shift_creations WHERE user_id=? AND request_key=? AND shift_id=?)";
+    const writes = await env.DB.batch<ShiftRow>([
+      ...reserve,
       env.DB.prepare(
-        "INSERT INTO rota_shifts (id, site, day, start, end, break_mins, job, user_id, note, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ).bind(id, v.site, v.day, v.start, v.end, v.breakMins, v.job, v.userId, v.note, nowMs(), user.id),
-      touchWeek(env, mondayOf(v.day)),
+        `INSERT INTO rota_shifts (id, site, day, start, end, break_mins, job, user_id, note, updated_at, updated_by)
+         SELECT ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?${gate} RETURNING *`,
+      ).bind(id, v.site, v.day, v.start, v.end, v.breakMins, v.job, v.userId, v.note, at, user.id, ...(key === undefined ? [] : [user.id, key, id])),
+      touchWeek(env, mondayOf(v.day), key === undefined ? undefined : { id, updatedAt: at }),
     ]);
-    return json({ shift: visibleShift(await getShift(env, id), user), ...(await afterWrite(env, v.day, withProblems, user)) });
+    const saved = writes[writes.length - 2].results[0];
+    if (saved) return json({ shift: visibleShift(toShift(saved), user), ...(await afterWrite(env, v.day, withProblems, user)) });
+    const replay = await replayShift(r, key, input);
+    if (replay) return replay;
+    throw new Error("Could not confirm shift creation.");
   }
 
   // Amending a shift on the day: when someone actually started and finished (going home sick, staying late).
