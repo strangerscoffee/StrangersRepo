@@ -2,7 +2,7 @@
 import { checkPassword, checkUsername, hashPassword, newId, tempPassword, type User } from "./auth";
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson, safeEqual, SQL_NOW_MS } from "./http";
-import { locationDefaults, type CustomerLocation } from "./wholesaleCustomers";
+import { locationDefaults, type StoredCustomerLocation } from "./wholesaleCustomers";
 import { handleInvite } from "./wholesaleImport";
 import { handleReset } from "./wholesaleReset";
 
@@ -14,7 +14,7 @@ export interface Customer {
   priceAgreements?: import("./wholesaleAgreements").PriceAgreement[];
   phone?: string; address?: string; postcode?: string; deliveryNotes?: string;
   paymentTerms?: string; paymentNote?: string;
-  locations?: CustomerLocation[]; defaultLocationId?: string;
+  locations?: StoredCustomerLocation[]; defaultLocationId?: string;
   /** Admin-only: no minimum order for this business (invoiced as they go). Never in publicCustomer. */
   noMinimumOrder?: boolean;
   /** Admin-only: the ordering page shows this business no prices or totals (Strangers' own shops). Never in

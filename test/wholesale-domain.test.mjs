@@ -29,6 +29,9 @@ test("wholesale domain: only the canonical customer hostname serves wholesale an
   assert.equal(wholesalePath("/wholesale-preview/order.js"), "/wholesale/order.js");
   assert.equal(wholesalePath("/wholesale-preview-other/order.js"), "/wholesale-preview-other/order.js");
   for (const path of ["/wholesale/catalogue.js", "/wholesale/index.html", "/wholesale/images/brazil.webp", "/admin/admin.js"]) assert.equal(isWholesaleCode(path), false, path);
+  for (const [app, available] of [["preview", true], ["diary", true], ["retail", false], ["admin", false], ["rota", false]]) {
+    assert.equal(isPublicCode(app, "/wholesale/account-details.js"), available, app);
+  }
   assert.equal(isPublicCode("diary", "/wholesale/catalogue.js"), false, "source prices are not public bootstrap code");
   assert.equal(isPublicCode("diary", "/wholesale/images/catalogue-photo.png"), false, "a catalogue photo never enters the generic public code allowlist");
 });
@@ -38,7 +41,7 @@ test("wholesale assets: expired sessions can load the entire app graph at new an
     assert.equal((await call("GET", path)).response.status, 404, "the retail preview is served only on its own address");
   }
   for (const prefix of ["/wholesale/", "/wholesale-preview/"]) {
-    for (const file of ["wholesale.js", "order.js", "grinds.js", "shipping.js", "limits.js", "catalogue-ui.js", "signin.js", "terms.js", "wholesale.css", "catalogue.css"]) {
+    for (const file of ["wholesale.js", "order.js", "grinds.js", "shipping.js", "limits.js", "catalogue-ui.js", "account-details.js", "signin.js", "terms.js", "wholesale.css", "catalogue.css"]) {
       const result = await call("GET", prefix + file + "?v=cached-version");
       assert.equal(result.response.status, 200, prefix + file);
       assert.match(result.response.headers.get("content-type"), file.endsWith(".js") ? /javascript/ : /text\/css/);

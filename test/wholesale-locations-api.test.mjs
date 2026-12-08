@@ -60,9 +60,24 @@ test("wholesale locations: legacy primary is stable, customer business names are
 });
 
 test("wholesale locations: customer/admin edits share CAS, generated owned IDs, defaults and primary legacy-field mirroring", async () => {
-  assert.equal((await profile({ locations: [A.customer.locations[0], extra()] })).status, 200);
+  const draftKey = crypto.randomUUID();
+  async function drafts(cookie) {
+    const response = await call("GET", "/api/wholesale/session?locationDrafts=1", undefined, cookie);
+    assert.equal(response.status, 200);
+    return response.body.locationDrafts;
+  }
+  assert.equal((await profile({ locations: [A.customer.locations[0], { ...extra(), draftKey }] })).status, 200);
   const location = A.customer.locations[1];
   assert.match(location.id, /^[a-f0-9-]{36}$/i); assert.equal(location.name, "Riverside café");
+  assert.equal(location.buyerDraftKey, undefined, "account save responses omit the draft key");
+  const receipt = [{ id: location.id, draftKey }];
+  assert.deepEqual(await drafts(A.cookie), receipt);
+  for (const path of ["/api/wholesale/session", "/api/wholesale/catalogue?locationDrafts=1"]) {
+    const response = await call("GET", path, undefined, A.cookie);
+    assert.equal(response.status, 200, path);
+    assert.equal(response.body.locationDrafts, undefined, path);
+    assert.equal(JSON.stringify(response.body).includes(draftKey), false, path);
+  }
   assert.equal(A.customer.address, "1 Main Street\nNorwich");
   assert.equal((await profile({ defaultLocationId: location.id })).status, 200); assert.equal(A.customer.defaultLocationId, location.id);
   assert.equal((await profile({ business: A.customer.business, address: "3 Updated Main Street" })).status, 200);
@@ -71,9 +86,15 @@ test("wholesale locations: customer/admin edits share CAS, generated owned IDs, 
   const locations = A.customer.locations.map((row) => row.id === "primary" ? { ...row, name: "Head office" } : { ...row, phone: "01603 444444" });
   assert.equal((await adminEdit({ locations, paymentTerms: "net-14", paymentNote: "Quote invoice number" })).status, 200);
   assert.equal(A.customer.locations[0].name, "Head office"); assert.equal(A.customer.locations[1].phone, "01603 444444"); assert.equal(A.customer.paymentTerms.id, "net-14");
+  assert.deepEqual(await drafts(A.cookie), receipt, "an admin edit to the saved location preserves its association");
   assert.equal((await call("PUT", "/api/wholesale/account", { ifVersion: before.version, locations: [] }, A.cookie)).status, 409, "stale versions are rejected before invalid removed-location edits");
-  assert.equal((await profile({ locations: [B.customer.locations[0], extra("Other business branch")] }, B)).status, 200);
+  const otherDraftKey = crypto.randomUUID();
+  assert.equal((await profile({ locations: [B.customer.locations[0], extra("Other business branch"), { ...extra("Another branch"), draftKey: otherDraftKey }] }, B)).status, 200);
   foreignLocation = B.customer.locations[1];
+  assert.match(foreignLocation.id, /^[a-f0-9-]{36}$/i, "legacy clients can still create a location without a draft key");
+  assert.deepEqual(await drafts(B.cookie), [{ id: B.customer.locations[2].id, draftKey: otherDraftKey }]);
+  assert.deepEqual(await drafts(A.cookie), receipt, "an opted-in buyer sees only their own associations");
+  assert.equal(await drafts(STAFF), undefined);
   assert.equal((await profile({ defaultLocationId: foreignLocation.id })).status, 400);
   assert.equal((await profile({ locations: [A.customer.locations[0], foreignLocation] })).status, 400);
   assert.equal((await call("PUT", "/api/admin/wholesale/customers/" + A.customer.id, { business: A.customer.business, status: "Active", ifVersion: A.customer.version, locations: [A.customer.locations[0], foreignLocation] })).status, 400);
@@ -96,6 +117,7 @@ test("wholesale locations: checkout owns business identity, snapshots only the s
   assert.equal(created.status, 201); selectedOrder = created.body.order;
   assert.equal(selectedOrder.business, A.customer.business); assert.equal(selectedOrder.business, "Approved Coffee Group");
   assert.deepEqual(selectedOrder.locationSnapshot, selected);
+  assert.equal(selectedOrder.locationSnapshot.buyerDraftKey, undefined, "order snapshots omit the draft key");
   assert.equal(selectedOrder.customerSnapshot.address, selected.address); assert.equal(selectedOrder.customerSnapshot.contact, selected.contact); assert.equal(selectedOrder.customerSnapshot.phone, selected.phone);
   assert.equal(selectedOrder.customerSnapshot.email, A.customer.email); assert.equal(selectedOrder.deliveryNotes, selected.deliveryNotes);
   assert.equal(selectedOrder.customerSnapshot.locations, undefined); assert.equal(selectedOrder.customerSnapshot.defaultLocationId, undefined);
