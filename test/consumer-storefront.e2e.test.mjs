@@ -801,6 +801,14 @@ for (const [device, options] of [
       await openRetailAccountDetails(first, options.isMobile);
       const second = await context.newPage();
       await openRetailAccountDetails(second, options.isMobile);
+      let dispatchFocusEvents = false;
+      if (!options.isMobile) {
+        for (const page of [first, second]) {
+          const cdp = await context.newCDPSession(page);
+          await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+        }
+        await second.bringToFront();
+      }
 
       const draft = { name: 'Alicia', phone: '07700900002', method: 'collection', cafe: 'all-saints-green' };
       const name = second.getByLabel('Full name');
@@ -814,9 +822,12 @@ for (const [device, options] of [
       await cafe.selectOption(draft.cafe);
       if (!options.isMobile) {
         await phone.focus();
-        // Drive the window events directly so the test also works in Chromium Headless Shell.
-        await second.evaluate(() => window.dispatchEvent(new Event('blur')));
-        assert.equal(await address.isVisible(), false);
+        await first.bringToFront();
+        assert.equal(await first.evaluate(() => document.hasFocus()), true);
+        // Headless Shell keeps both documents focused after bringing the first tab forward.
+        dispatchFocusEvents = await second.evaluate(() => document.hasFocus());
+        if (dispatchFocusEvents) await second.evaluate(() => window.dispatchEvent(new Event('blur')));
+        await address.waitFor({ state: 'hidden' });
       }
 
       const delivery = { address: '2 Saved Lane', town: 'London', postcode: 'SW1A 1AA' };
@@ -832,8 +843,12 @@ for (const [device, options] of [
         setUnavailablePage(second);
       }
       const verification = second.waitForResponse(response => response.url().endsWith('/api/account') && response.request().method() === 'GET');
-      if (options.isMobile) await second.goBack();
-      else await second.evaluate(() => window.dispatchEvent(new Event('focus')));
+      if (options.isMobile) {
+        await second.goBack();
+      } else {
+        await second.bringToFront();
+        if (dispatchFocusEvents) await second.evaluate(() => window.dispatchEvent(new Event('focus')));
+      }
       assert.equal((await verification).status(), options.isMobile ? 503 : 200);
       if (options.isMobile) {
         const retry = second.getByRole('button', { name: 'Try again', exact: true });
