@@ -14,7 +14,7 @@ let requestId = null;
 let reorderSite = null;
 let remainingReview = null;
 let remainingBasket = null;
-let remainingNoticeAction = 0, continuationReviewLoading = 0;
+let basketReviewRevision = 0, basketReviewRequest = null;
 function remainingKey() { return STORAGE_KEY + ".remaining-sites"; }
 function sitePlan() {
   try {
@@ -23,7 +23,7 @@ function sitePlan() {
   } catch { return null; }
 }
 function storeSitePlan(plan) { localStorage.setItem(remainingKey(), JSON.stringify(plan)); }
-function showRemainingSitesProblem(message = "") {
+function showBasketReviewProblem(message = "") {
   const notice = $("#remaining-sites-problem");
   if (!notice) return;
   notice.textContent = message;
@@ -220,6 +220,7 @@ function reconcileStoredBasket() {
   catch { storageAvailable = false; return; }
   if (basketSnapshot(stored) === basketSnapshot(basket)) return;
   basket = stored;
+  invalidateBasketReview();
   renderBasket();
 }
 window.addEventListener("storage", event => {
@@ -487,9 +488,8 @@ function renderBasketSummary() {
   $("#minimum-note").classList.toggle("short", !!(basket.length && short));
   $("#minimum-note").textContent = !minimum ? "" : !basket.length ? `Minimum order ${weight(minimum)} of coffee: any mix of coffees and bag sizes.` : `Add ${weight(short)} more to reach the ${weight(minimum)} minimum order.`;
   const continuation = sitePlan();
-  if (!continuation?.remaining.length || pendingAttempt) showRemainingSitesProblem();
-  const invalidQuantity = $("#order-items input[aria-invalid='true']");
-  $("#review-order").disabled = !pendingAttempt && !continuation?.remaining.length && (!canOrder() || !basket.length || short > 0 || !!invalidQuantity || basket.some((line) => (!isAvailable(productFor(line.productId)) || !lineOrderable(line))));
+  if (!continuation?.remaining.length || pendingAttempt) showBasketReviewProblem();
+  updateReviewOrderButton(continuation, sum.grams);
   $("#leave-remaining-sites").hidden = !!pendingAttempt || !continuation?.remaining.length;
   $("#review-order").textContent = pendingAttempt ? "Check submitted order" : continuation?.remaining.length ? "Review remaining sites" : "Review order";
   lockPendingUi();
@@ -499,8 +499,27 @@ function renderBasketSummary() {
   updateMobileBasket();
 }
 
+function basketReadyToReview(grams = totals(basket).grams) {
+  return canOrder() && basket.length > 0 && grams >= minimumGrams() && !$("#order-items input[aria-invalid='true']")
+    && basket.every(line => isAvailable(productFor(line.productId)) && lineOrderable(line));
+}
+function updateReviewOrderButton(continuation = sitePlan(), grams) {
+  $("#review-order").disabled = !!basketReviewRequest || (!pendingAttempt && !continuation?.remaining.length && !basketReadyToReview(grams));
+}
+function invalidateBasketReview() {
+  ++basketReviewRevision;
+  if (!basketReviewRequest) return;
+  basketReviewRequest.abort();
+  basketReviewRequest = null;
+  updateReviewOrderButton();
+}
+
 function updateMobileBasket() { $("#mobile-basket").hidden = !basket.length || orderVisible; }
-function changedBasket() { saveBasket(); renderBasket(); }
+function changedBasket() {
+  invalidateBasketReview();
+  saveBasket();
+  renderBasket();
+}
 
 $("#products").addEventListener("change", (event) => {
   const form = event.target.closest(".product-config");
@@ -556,13 +575,19 @@ $('#products').addEventListener('keydown', event => {
 
 function updateBasketQuantity(input) {
   const wasInvalid = input.getAttribute("aria-invalid") === "true";
-  if (!validateQuantity(input)) { $("#review-order").disabled = true; return; }
+  if (!validateQuantity(input)) {
+    // An in-flight refresh would replace the input and erase this unfinished edit.
+    invalidateBasketReview();
+    $("#review-order").disabled = true;
+    return;
+  }
   const row = input.closest("[data-line]");
   const line = basket.find(item => lineKey(item) === row.dataset.line);
   if (!line) return;
   const quantity = Number(input.value);
   if (line.quantity === quantity && !wasInvalid) return;
   if (line.quantity !== quantity) {
+    invalidateBasketReview();
     line.quantity = quantity;
     saveBasket();
     const price = row.querySelector(".line-price");
@@ -685,49 +710,67 @@ $("#location-choice-form").addEventListener("submit", event => {
 $("#leave-remaining-sites").addEventListener("click", () => {
   if (saving || pendingAttempt || !sitePlan()?.remaining.length) return;
   if (!confirm("Leave the remaining sites unplaced? Orders already received by Strangers will not change.")) return;
-  ++remainingNoticeAction;
+  invalidateBasketReview();
   localStorage.removeItem(remainingKey());
   remainingReview = null;
   renderBasket();
 });
 $("#review-order").addEventListener("click", async event => {
+  const reviewButton = event.currentTarget, basketDialog = $("#basket-dialog");
+  const basketActive = () => ready && basketDialog.open && !document.querySelector("dialog[open]:not(#basket-dialog)")
+    && !document.documentElement.hasAttribute("data-sc-session-locked");
+  if (!basketActive() || saving || reviewButton.disabled) return;
   if (pendingAttempt) {
-    const button = event.currentTarget;
-    if (saving || button.disabled) return;
     saving = true;
-    button.disabled = true; button.textContent = 'Checking order…'; button.setAttribute('aria-busy', 'true');
+    reviewButton.disabled = true; reviewButton.textContent = 'Checking order…'; reviewButton.setAttribute('aria-busy', 'true');
     try { await resumeAttempt(); }
     finally {
       saving = false;
-      button.removeAttribute('aria-busy');
-      if (ready && pendingAttempt) { button.disabled = false; button.textContent = 'Check submitted order'; }
+      reviewButton.removeAttribute('aria-busy');
+      if (ready && pendingAttempt) { reviewButton.disabled = false; reviewButton.textContent = 'Check submitted order'; }
     }
     return;
   }
-  showRemainingSitesProblem();
-  const noticeAction = ++remainingNoticeAction;
-  const reviewButton = event.currentTarget, basketDialog = $("#basket-dialog");
-  const focusStartedOnReview = document.activeElement === reviewButton && basketDialog.open;
   const requestedPlan = sitePlan();
   const continuing = !!requestedPlan?.remaining.length;
-  remainingReview = null;
-  reviewNeedsRefresh = false;
-  lockReview(false);
-  if (!continuing && (!canOrder() || !basket.length || totals(basket).grams < minimumGrams() || $("#order-items input[aria-invalid='true']") || basket.some((line) => (!isAvailable(productFor(line.productId)) || !lineOrderable(line))))) return;
-  $("#review-order").disabled = true;
-  if (continuing) continuationReviewLoading = noticeAction;
+  if (!continuing && !basketReadyToReview()) return;
+  const revision = ++basketReviewRevision, { id: identity, role } = session.me;
+  const currentReview = () => revision === basketReviewRevision && basketActive() && !saving && !pendingAttempt
+    && session?.me.id === identity && session.me.role === role;
+  const focusStartedOnReview = document.activeElement === reviewButton;
+  const reportBasketChange = message => {
+    const notice = showBasketReviewProblem(message);
+    // Disabling Review can release focus. Leave focus alone if the buyer moved to another control.
+    const active = document.activeElement;
+    if (focusStartedOnReview && (active === reviewButton || active === document.body || active === basketDialog)) notice?.focus();
+  };
+  showBasketReviewProblem();
+  const controller = new AbortController();
+  basketReviewRequest = controller;
+  updateReviewOrderButton();
   try {
-    const fresh = await api("/api/wholesale/catalogue");
-    if (fresh.me.id !== session.me.id) { location.reload(); return; }
-    if (continuing && noticeAction !== remainingNoticeAction) { renderBasket(); return; }
+    // The basket visit owns both the catalogue response and any sign-in redirect.
+    const fresh = await api("/api/wholesale/catalogue", undefined, undefined, { signal: controller.signal, redirectOnUnauthorized: false });
+    if (!currentReview()) return;
+    if (fresh.me.id !== identity || fresh.me.role !== role) { location.reload(); return; }
+    remainingReview = null;
+    const reviewedProducts = continuing ? [] : basket.map(line => productFor(line.productId));
     applyCatalogue(fresh, false);
+    const removed = [...new Set(reviewedProducts.filter(product => !productFor(product.id)).map(product => product.name))];
+    if (removed.length) {
+      const names = new Intl.ListFormat("en-GB").format(removed);
+      reportBasketChange(removed.length === 1
+        ? `${names} is no longer available. We’ve removed it from your basket.`
+        : `${names} are no longer available. We’ve removed them from your basket.`);
+      return;
+    }
     if (continuing) {
       // The prior receipt's delayed close can reset dialog state during this fetch.
       // Continue only from the same plan and remaining sites that this action requested.
       const current = sitePlan();
       if (current?.id !== requestedPlan.id || current.remaining.length !== requestedPlan.remaining.length ||
           requestedPlan.remaining.some(id => !current.remaining.includes(id))) {
-        showRemainingSitesProblem("The remaining sites changed during review. Check My orders and review again.");
+        showBasketReviewProblem("The remaining sites changed during review. Check My orders and review again.");
         return;
       }
       remainingReview = current;
@@ -747,22 +790,33 @@ $("#review-order").addEventListener("click", async event => {
         const done = current.done.map(item => item?.site).filter(Boolean);
         remainingReview = null;
         renderBasket();
-        const notice = showRemainingSitesProblem(loss + " This review didn’t send any orders. "
+        reportBasketChange(loss + " This review didn’t send any orders. "
           + (done.length ? `Already ordered: ${done.join(", ")}. ` : "")
           + "Existing orders won’t change. Try again, or leave the remaining sites unplaced.");
-        // Disabling Review during the fetch may clear focus; don't pull it off another control.
-        const active = document.activeElement;
-        if (noticeAction === remainingNoticeAction && focusStartedOnReview && basketDialog.open && !$("#review-dialog").open
-          && (active === reviewButton || active === document.body || active === basketDialog)) notice?.focus();
         return;
       }
       remainingBasket = basket;
       basket = recovered;
     }
-    if (!canOrder() || !basket.length || totals(basket).grams < minimumGrams() || basket.some((line) => (!isAvailable(productFor(line.productId)) || !lineOrderable(line)))) { if (remainingBasket) { basket = remainingBasket; remainingBasket = null; }
-      renderBasket(); toast(remainingReview ? "These bags are no longer available for the remaining sites. Check the catalogue before ordering again." : "Check the updated basket before ordering."); return; }
-  } catch (error) { toast(error.message); renderBasket(); return; }
-  finally { if (continuationReviewLoading === noticeAction) continuationReviewLoading = 0; }
+    if (!basketReadyToReview()) {
+      if (remainingBasket) { basket = remainingBasket; remainingBasket = null; }
+      renderBasket();
+      toast(remainingReview ? "These bags are no longer available for the remaining sites. Check the catalogue before ordering again." : "Check the updated basket before ordering.");
+      return;
+    }
+  } catch (error) {
+    if (!currentReview()) return;
+    if (error.status === 401) goSignIn();
+    else toast(error.message);
+    return;
+  } finally {
+    if (revision === basketReviewRevision) {
+      basketReviewRequest = null;
+      updateReviewOrderButton();
+    }
+  }
+  reviewNeedsRefresh = false;
+  lockReview(false);
   $("#review-items").innerHTML = basket.map((line) => {
     const product = productFor(line.productId);
     return `<div class="review-line"><div><h3>${escape(product.name)}</h3><p>${line.quantity} × ${escape(packs[line.pack].label)} · ${escape(grindLabel(productFor(line.productId), line.grind))}</p></div>${pricesShown() ? `<strong>${money(unitPrice(product, line.pack) * line.quantity)}</strong>` : ""}</div>`;
@@ -970,8 +1024,11 @@ function offerRemaining(attempt) {
   button.hidden = false;
   button.onclick = () => {
     if (saving || pendingAttempt) return;
+    const revision = basketReviewRevision;
     $("#review-dialog").close();
-    requestAnimationFrame(() => $("#review-order").click());
+    requestAnimationFrame(() => {
+      if (revision === basketReviewRevision) $("#review-order").click();
+    });
   };
 }
 async function confirmedOrderingSession(withLocationDrafts = false) {
@@ -1080,8 +1137,10 @@ document.querySelectorAll("[data-close]").forEach((button) => button.addEventLis
 document.querySelectorAll("dialog").forEach((dialog) => {
   dialog.addEventListener('beforetoggle', event => {
     accountViewRevision++;
-    if (event.newState === 'open') { closeAccountMenu(); closeSortMenu(); coffeeChoices.close(); }
-    else if (dialog.id === "basket-dialog") ++remainingNoticeAction;
+    if (event.newState === 'open') {
+      if (dialog.id !== "basket-dialog" && basketReviewRequest) invalidateBasketReview();
+      closeAccountMenu(); closeSortMenu(); coffeeChoices.close();
+    } else if (dialog.id === "basket-dialog") invalidateBasketReview();
   });
   dialog.addEventListener("cancel", event => { if (dialogBusy(dialog)) event.preventDefault(); });
   dialog.addEventListener("click", (event) => { if (event.target === dialog && !dialogBusy(dialog)) dialog.close(); });
@@ -1090,9 +1149,9 @@ document.querySelectorAll("dialog").forEach((dialog) => {
     $("#review-form").reset();
     if (remainingBasket && !pendingAttempt) { basket = remainingBasket; remainingBasket = null; renderBasket(); }
     remainingReview = null;
-    const closingAction = remainingNoticeAction;
+    const closingAction = basketReviewRevision;
     requestAnimationFrame(() => {
-      if (closingAction !== remainingNoticeAction || continuationReviewLoading || document.activeElement?.id === "remaining-sites-problem"
+      if (closingAction !== basketReviewRevision || basketReviewRequest || !$("#basket-dialog").open || document.activeElement?.id === "remaining-sites-problem"
         || document.querySelector('dialog[open]:not(#basket-dialog)')) return;
       reconcileStoredBasket();
       ($("#review-order").disabled ? $("#your-order") : $("#review-order")).focus({ preventScroll: true });
@@ -1174,6 +1233,7 @@ async function start() {
 }
 $("#preview-sign-out").addEventListener("click", async () => {
   accountViewRevision++;
+  invalidateBasketReview();
   closeAccountMenu();
   if (session?.me.role !== "wholesale") return SC.signOut();
   try { await api("/api/wholesale/auth/logout", {}); goSignIn(); }
@@ -2098,7 +2158,11 @@ headerAccount.addEventListener('keydown', event => {
 window.addEventListener('resize', () => { if (headerAccount.matches(':popover-open')) positionAccountMenu(); }, { passive: true });
 window.addEventListener('scroll', () => { if (headerAccount.matches(':popover-open')) positionAccountMenu(); }, { passive: true });
 window.addEventListener('blur', closeAccountMenu);
-window.addEventListener('pagehide', () => { accountViewRevision++; closeAccountMenu(); });
+window.addEventListener('pagehide', () => {
+  accountViewRevision++;
+  invalidateBasketReview();
+  closeAccountMenu();
+});
 for (const id of ['#account-dialog', '#orders-dialog']) $(id).addEventListener('close', () => {
   if (ready && !document.documentElement.hasAttribute('data-sc-session-locked') && !document.querySelector('dialog[open]')) accountToggle.focus({ preventScroll: true });
 });
@@ -2135,6 +2199,7 @@ $("#announcement-close").addEventListener("click", () => {
 });
 function clearOrderingSession() {
   accountViewRevision++;
+  invalidateBasketReview();
   endOrdersVisit();
   $("#basket-count").getAnimations?.().forEach(animation => animation.cancel());
   coffeeChoices.clear(); catalogueSearch.close({ clear: true }); closeAccountMenu();
