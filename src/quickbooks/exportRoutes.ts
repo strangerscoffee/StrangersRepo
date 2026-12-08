@@ -9,6 +9,7 @@ import { wakeIntegration } from '../integrationSignals';
 import { issuedInvoice } from '../wholesaleInvoices';
 import { loadBillingReview,saveBillingReview } from './billingReviews';
 import { settings } from './settings';
+import { canCorrectInvoiceNumber, correctInvoiceNumber, reviewInvoiceNumberCorrection } from './numberCorrection';
 export async function handleExportRoutes(req:Request,env:Env,action:string,mode:Environment,user:User,ctx?:ExecutionContext):Promise<Response|null>{
   const url=new URL(req.url);
   if(action==='/exports'&&req.method==='GET'){
@@ -28,7 +29,7 @@ export async function handleExportRoutes(req:Request,env:Env,action:string,mode:
     }
     return json({export:await operationResult(env,await operation(env,row.id))},row.state==='linked'?200:202);
   }
-  const found=/^\/exports\/(\d+)(?:\/(retry|refresh|link-existing|review|process|billing-review))?$/.exec(action);if(!found)return null;
+  const found=/^\/exports\/(\d+)(?:\/(retry|refresh|link-existing|review|process|billing-review|correct-number))?$/.exec(action);if(!found)return null;
   const id=Number(found[1]);if(!Number.isSafeInteger(id)||id<1)throw invalid('Choose a valid export.');
   const saved=await operation(env,id);if(saved.environment!==mode)throw new ApiError(404,'not_found','QuickBooks export not found in this environment.');
   if(found[2]==='billing-review'&&(req.method==='GET'||req.method==='POST')){
@@ -59,7 +60,18 @@ export async function handleExportRoutes(req:Request,env:Env,action:string,mode:
     const source=saved.auto||saved.environment==='production'
       ?await env.DB.prepare('SELECT paid,payment_version FROM wholesale_invoices WHERE seq=?').bind(saved.invoice_id).first<{paid:number;payment_version:number}>()
       :null;
-    return json({export:await operationResult(env,saved),preview:JSON.parse(saved.preview),paidLocally:!!source?.paid,paidInvoiceVersion:source?.paid?source.payment_version:null,automatic:!!saved.auto});
+    return json({export:await operationResult(env,saved),preview:JSON.parse(saved.preview),paidLocally:!!source?.paid,paidInvoiceVersion:source?.paid?source.payment_version:null,automatic:!!saved.auto,canCorrectNumber:await canCorrectInvoiceNumber(env,saved)});
+  }
+  if(found[2]==='correct-number'&&req.method==='GET'){
+    return json(await reviewInvoiceNumberCorrection(req,env,saved));
+  }
+  if(found[2]==='correct-number'&&req.method==='POST'){
+    const correction=await correctInvoiceNumber(req,env,saved,object(await readJson(req,2048)),user);
+    if(!correction.repeated&&env.QUICKBOOKS_QUEUE){
+      const delivery=wakeIntegration(env.QUICKBOOKS_QUEUE,{exportId:id},()=>processExport(req,env,id));
+      if(ctx)ctx.waitUntil(delivery);else await delivery;
+    }
+    return json({correction,export:await operationResult(env,await operation(env,id))},202);
   }
   if(found[2]==='process'&&req.method==='POST'){
     await readJson(req,4096);const delivery=wakeIntegration(env.QUICKBOOKS_QUEUE, { exportId:id }, () => processExport(req,env,id));if(ctx)ctx.waitUntil(delivery);else await delivery;

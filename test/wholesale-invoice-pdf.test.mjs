@@ -142,6 +142,20 @@ test("invoice PDF: safe private response and exclusive-price unit display", asyn
   assert.match(invoicePdf(invoice).headers.get("content-disposition"), /^inline; filename="invoice-[a-zA-Z0-9_-]+\.pdf"$/);
 });
 
+test("invoice PDF: a corrected invoice displays the current and original invoice numbers", async () => {
+  const invoice = fixture();
+  const corrected = {...invoice, number: "10483", originalInvoiceNumber: invoice.number};
+  const {bytes, boxes} = capture(corrected);
+  const {strings} = pdfText(bytes);
+  assert.ok(strings.includes(corrected.number));
+  assert.ok(strings.includes("Replaces invoice"));
+  assert.ok(strings.includes(invoice.number));
+  assert.ok(!pdfText(renderWholesaleInvoicePdf(invoice)).strings.includes("Replaces invoice"));
+  assert.ok(!pdfText(renderWholesaleInvoicePdf(corrected, {draft: true})).strings.includes(invoice.number));
+  assert.equal(invoicePdf(corrected).headers.get("content-disposition"), 'inline; filename="invoice-10483.pdf"');
+  assert.deepEqual(geometryProblems(boxes), []);
+});
+
 test("native PDF wrapping: binary prefix search preserves old wrapping with bounded long-token work", () => {
   const pdf = globalThis.DiaryPDF;
   // The previous backwards scan is a compatibility oracle for the shared browser reports.

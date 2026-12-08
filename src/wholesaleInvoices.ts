@@ -40,6 +40,8 @@ export interface InvoiceData {
   orderVersion: number; settingsVersion: number;
   /** A tab invoice (order "TAB-<tab id>") covers these orders. */
   orderIds?: string[];
+  /** The issued reference retained when this invoice's number is corrected. */
+  originalInvoiceNumber?: string;
 }
 export interface InvoiceDocument extends InvoiceData {
   id: number | null; number: string | null; issuedAt: number | null; issuedBy: string | null;

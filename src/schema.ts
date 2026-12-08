@@ -1000,6 +1000,41 @@ const MIGRATIONS: Migration[] = [
   { id: 89, name: "Remember deleted CRM segment IDs for save retries", run: async env => {
     await env.DB.batch(SEGMENT_RETRY_SCHEMA.map(sql => env.DB.prepare(sql)));
   } },
+  { id: 90, name: "Separate QuickBooks export links from invoice number conflicts", run: async env => {
+    const table = "quickbooks_exports", existing = await columns(env, table);
+    for (const [column, definition] of [["number_conflict", "TEXT NOT NULL DEFAULT ''"], ["write_attempted_at", "INTEGER NOT NULL DEFAULT 0"]]) {
+      if (existing.has(column)) continue;
+      try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run(); }
+      catch (error) { if (!(await columns(env, table)).has(column)) throw error; }
+    }
+  } },
+  { id: 91, name: "Record issued invoice number corrections", run: async env => {
+    await env.DB.batch([
+      env.DB.prepare(`CREATE TABLE IF NOT EXISTS wholesale_invoice_number_corrections (
+        invoice_id INTEGER PRIMARY KEY REFERENCES wholesale_invoices(seq),
+        request_key TEXT NOT NULL UNIQUE,
+        original_number TEXT NOT NULL UNIQUE CHECK(length(original_number) BETWEEN 1 AND 21),
+        corrected_number TEXT NOT NULL UNIQUE CHECK(length(corrected_number) BETWEEN 1 AND 12 AND corrected_number NOT GLOB '*[^0-9]*'
+          AND corrected_number<>original_number),
+        export_id INTEGER NOT NULL REFERENCES quickbooks_exports(id),
+        environment TEXT NOT NULL CHECK(environment='production'),
+        realm_id TEXT NOT NULL CHECK(length(realm_id) BETWEEN 1 AND 32 AND realm_id NOT GLOB '*[^0-9]*'),
+        actor_id TEXT NOT NULL,
+        corrected_at INTEGER NOT NULL CHECK(corrected_at>0),
+        original_invoice TEXT NOT NULL CHECK(json_valid(original_invoice)),
+        original_export TEXT NOT NULL CHECK(json_valid(original_export))
+      )`),
+      env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS wholesale_invoice_number_corrections_no_replace
+        BEFORE INSERT ON wholesale_invoice_number_corrections WHEN EXISTS (
+          SELECT 1 FROM wholesale_invoice_number_corrections c WHERE c.invoice_id=NEW.invoice_id OR c.request_key=NEW.request_key
+            OR c.original_number=NEW.original_number OR c.corrected_number=NEW.corrected_number
+        ) BEGIN SELECT RAISE(IGNORE); END`),
+      ...["UPDATE", "DELETE"].map(operation => env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS wholesale_invoice_number_corrections_no_${operation.toLowerCase()}
+        BEFORE ${operation} ON wholesale_invoice_number_corrections BEGIN
+          SELECT RAISE(ABORT,'Invoice number correction records are immutable');
+        END`)),
+    ]);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

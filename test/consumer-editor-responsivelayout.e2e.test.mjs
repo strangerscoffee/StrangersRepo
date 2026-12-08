@@ -51,6 +51,53 @@ async function save(page) {
   await page.getByText('Draft saved. You can return to it before publishing.',{exact:true}).waitFor();
 }
 
+test('the editor can change a heading while the storefront image is still loading', {timeout:60000}, async () => {
+  const imageRequested = Promise.withResolvers(), releaseImage = Promise.withResolvers();
+  const imagePath = editorPath + '/assets/hero.webp';
+  const routedFixture = {...fixture, routeBrowser: (context, handle) => fixture.routeBrowser(context, async route => {
+    const request = route.request(), url = new URL(request.url());
+    if (url.origin === admin && url.pathname === imagePath && request.resourceType() === 'image') {
+      imageRequested.resolve();
+      await releaseImage.promise;
+    }
+    await handle(route);
+  })};
+  const context = await openLocalBrowser(routedFixture,browser,{width:1440,height:960},true);
+  const page = await context.newPage();
+  page.setDefaultTimeout(10000);
+  try {
+    await page.goto(admin + '/#consumer/editor',{waitUntil:'domcontentloaded'});
+    await imageRequested.promise;
+    const canvas = page.frameLocator('iframe[title^="Editable storefront preview"]');
+    const photo = canvas.locator('.home-hero-image img');
+    const title = canvas.locator('#hero-title[data-consumer-editable]');
+    assert.equal(await photo.evaluate(img => img.complete),false);
+    await title.waitFor();
+    const original = await title.textContent();
+    await title.click();
+    const controls = page.locator('.ce-direct[role="dialog"]');
+    const field = controls.locator('[data-direct-kind="text"]');
+    const heading = 'A new heading while the photo loads';
+    await field.fill(heading);
+    const focusedField = await field.elementHandle();
+    assert.equal(await photo.evaluate(img => img.complete),false,'editing does not wait for the image');
+
+    releaseImage.resolve();
+    await photo.evaluate(async img => {
+      await img.decode();
+      const doc = img.ownerDocument;
+      if (doc.readyState !== 'complete') await new Promise(resolve => doc.defaultView.addEventListener('load',resolve,{once:true}));
+    });
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(resolve)));
+    assert.ok(await focusedField.evaluate((node,text) => node === document.activeElement && (node.value ?? node.textContent) === text,heading),
+      'completing the preview leaves the original editor and its edit in place');
+    await controls.getByRole('button',{name:'Done',exact:true}).click();
+    assert.equal(await title.textContent(),heading);
+    await page.getByRole('button',{name:'Undo',exact:true}).click();
+    assert.equal(await title.textContent(),original);
+  } finally { releaseImage.resolve(); await context.close(); }
+});
+
 test('section insertion, duplication, dragging and a mobile-only order survive draft and publish', {timeout:120000}, async () => {
   const current = await documentRequest();
   const seeded = structuredClone(current.draft);

@@ -98,12 +98,35 @@ test('An existing manual invoice requires explicit matching adoption and is neve
  const linked=await ok('POST',root+`/exports/${saved.id}/link-existing`,{ifVersion:saved.version,remoteId:'5000',modeVersion:(await state()).modeVersion,reviewed:true});assert.equal(linked.body.export.state,'linked');assert.equal(linked.body.export.createdRemote,false);assert.equal(posts().length,before);
 });
 
-test('A hand-made invoice that took our number holds the export until it is renumbered, then Try again creates ours',async()=>{
- const invoice=await issued(),clash=structuredClone(template);clash.Id='5100';clash.DocNumber=invoice.number;clash.CustomerRef={value:'99'};clash.PrivateNote='Typed in QuickBooks';provider.state.invoices.sandbox.set(clash.Id,clash);
- const before=posts().length,sent=await send(invoice),saved=await settled(sent.body.export.id);assert.equal(saved.state,'review',JSON.stringify(saved));assert.match(saved.lastError||saved.reason||JSON.stringify(saved),/Number taken: QuickBooks already has an invoice .* that wasn.t made here/);assert.equal(posts().length,before);
+test('A different customer’s QuickBooks invoice holds the export and retry preserves our original number',async()=>{
+ const invoice=await issued(),clash=structuredClone(template);
+ Object.assign(clash,{Id:'5100',DocNumber:invoice.number,CustomerRef:{value:'99',name:'Other Ledger Customer'},TotalAmt:4174.43,TxnDate:'2026-11-09',PrivateNote:'Private QuickBooks bookkeeping entry'});
+ provider.state.invoices.sandbox.set(clash.Id,clash);
+ const prior=structuredClone(clash),before=posts().length,sent=await send(invoice),saved=await settled(sent.body.export.id);
+ assert.equal(saved.state,'review',JSON.stringify(saved));
+ assert.equal(saved.numberConflict,true);
+ assert.ok(!saved.remoteId,'the other customer’s invoice is not an adoption candidate');
+ assert.equal(saved.number,invoice.number);
+ assert.match(saved.lastError,/Number taken:/);
+ for(const detail of [invoice.number,'Other Ledger Customer','Export Cafe','£4,174.43','9 Nov'])assert.ok(saved.lastError.includes(detail),saved.lastError);
+ assert.doesNotMatch(saved.lastError,/Change that invoice's number|next usual number|Private QuickBooks bookkeeping entry/);
+ const buyerCopy=await ok('GET','/api/wholesale/invoices/'+invoice.id,undefined,BUYER);
+ assert.equal(buyerCopy.body.invoice.number,invoice.number);
+ assert.doesNotMatch(buyerCopy.text,/Other Ledger Customer|4,174\.43|Private QuickBooks bookkeeping entry/);
+ const stillHeld=await retry(saved);
+ assert.equal(stillHeld.state,'review');
+ assert.equal(posts().length,before);
+ assert.deepEqual(provider.state.invoices.sandbox.get(clash.Id),prior);
+
+ // A separately reconciled QuickBooks ledger now leaves the original number free.
  clash.DocNumber='10239';clash.SyncToken='1';
- const done=await retry(saved);assert.equal(done.state,'linked',JSON.stringify(done));assert.notEqual(done.remoteId,'5100');assert.equal(posts().length,before+1);
- assert.equal(provider.state.invoices.sandbox.get('5100').DocNumber,'10239','the hand-made invoice is left alone');
+ const reconciled=structuredClone(clash),done=await retry(stillHeld);
+ assert.equal(done.state,'linked',JSON.stringify(done));
+ assert.notEqual(done.remoteId,clash.Id);
+ assert.equal(posts().length,before+1);
+ assert.equal(JSON.parse(posts().at(-1).body).DocNumber,invoice.number);
+ assert.equal(provider.state.invoices.sandbox.get(done.remoteId).DocNumber,invoice.number);
+ assert.deepEqual(provider.state.invoices.sandbox.get(clash.Id),reconciled,'the previously conflicting invoice is left alone');
 });
 test('A customer or coffee linked by another order while this one is sending does not stop it',async()=>{
  const invoice=await issued(),before=posts().length,reviewed=await review(invoice);let release;
@@ -143,6 +166,98 @@ test('Live exports and payment balances are environment scoped, customer owned a
  provider.state.pay('production',saved.remoteId,0);await ok('POST',root+`/exports/${saved.id}/refresh`,{},ADMIN,'production');own=(await ok('GET','/api/wholesale/invoices/'+first.id,undefined,BUYER)).body.invoice;assert.equal(own.payment.paid,true);assert.equal(own.payment.outstandingPence,0);
  assert.equal((await call('PATCH',`/api/admin/wholesale/invoices/${first.id}/payment`,{ifVersion:own.payment.version,paid:false})).status,409,'managed payment metadata cannot be changed through the local paid toggle');
  assert.deepEqual(srv.sql('SELECT data,paid FROM wholesale_invoices WHERE seq='+first.id)[0],before);const pdfAfter=Buffer.from(await(await fetch(srv.base+`/api/wholesale/invoices/${first.id}/pdf`,{headers:{cookie:BUYER}})).arrayBuffer());assert.deepEqual(pdfAfter,pdfBefore);
+});
+test('A verified unsent Live conflict can take the next number once, on the same website invoice and export', async () => {
+ const production='production', numberPath='/api/admin/wholesale/invoice-settings/numbering';
+ const changeNumbering=async shared=>{
+  const current=(await ok('GET','/api/admin/wholesale/invoice-settings')).body;
+  await ok('PUT',numberPath,{ifVersion:current.version,shared});
+ };
+ const originalRemote={...structuredClone(template),Id:'76100',DocNumber:'10292',CustomerRef:{value:'99',name:'Roastery Account'}};
+ provider.state.invoices.production.set(originalRemote.Id,originalRemote);
+ await changeNumbering(true);
+ try {
+  const invoice=await issued();
+  assert.equal(invoice.number,'10293');
+  const foreign={...structuredClone(originalRemote),Id:'76101',DocNumber:'10293',TotalAmt:4174.43,TxnDate:'2026-11-09'};
+  provider.state.invoices.production.set(foreign.Id,foreign);
+  const priorForeign=structuredClone(foreign),before=posts(production).length;
+  const sent=await send(invoice,production),held=await settled(sent.body.export.id,production);
+  assert.equal(held.state,'review');
+  assert.equal(posts(production).length,before);
+  const beforeExport=srv.sql(`SELECT request_id,source_hash,payload FROM quickbooks_exports WHERE id=${held.id}`)[0];
+  const coverage=srv.sql(`SELECT order_id,invoice_id FROM wholesale_invoice_coverage WHERE invoice_id=${invoice.id}`);
+  const route=root+`/exports/${held.id}/correct-number`;
+  const review=(await ok('GET',route,undefined,ADMIN,production)).body;
+  assert.equal(review.number,'10293');
+  assert.equal(review.nextNumber,'10294');
+  assert.equal(review.invoiceId,invoice.id);
+  const confirm={ifVersion:review.version,nextNumber:review.nextNumber,requestKey:crypto.randomUUID(),reviewed:true};
+  assert.equal((await call('POST',route,confirm,STAFF,production)).status,403);
+  assert.ok([401,403].includes((await call('POST',route,confirm,BUYER,production)).status));
+  assert.equal((await call('POST',route,{...confirm,reviewed:false},ADMIN,production)).status,400);
+  assert.equal((await call('POST',route,{...confirm,nextNumber:'10295'},ADMIN,production)).status,409);
+  const allocatedElsewhere={...structuredClone(foreign),Id:'76102',DocNumber:'10294'};
+  provider.state.invoices.production.set(allocatedElsewhere.Id,allocatedElsewhere);
+  assert.equal((await call('POST',route,confirm,ADMIN,production)).status,409,'the displayed number has been taken');
+  provider.state.invoices.production.delete(allocatedElsewhere.Id);
+  srv.sql(`INSERT INTO qb_history_aliases(realm,generation,remote_id,local_id,enabled,source,display_name,evidence_id,verified_at,mutation)
+    SELECT realm_id,generation,'99','${customer.id}',1,'reviewed','Owner alias','fixture',${Date.now()},'fixture-correction' FROM quickbooks_connections WHERE environment='production'`);
+  assert.equal((await call('POST',route,confirm,ADMIN,production)).status,409,'a known QuickBooks alias can belong to the same wholesale business');
+  srv.sql("DELETE FROM qb_history_aliases WHERE mutation='fixture-correction'");
+  const mappedCustomer=provider.state.customers.find(record=>record.Id==='3');
+  mappedCustomer.Active=false;
+  try {
+   const unavailable=await call('POST',route,confirm,ADMIN,production);
+   assert.equal(unavailable.status,400);
+   assert.match(unavailable.body.message,/active QuickBooks customer/);
+  }finally{mappedCustomer.Active=true;}
+  srv.sql(`UPDATE wholesale_invoices SET payment_version=2 WHERE seq=${invoice.id}`);
+  assert.equal((await call('POST',route,confirm,ADMIN,production)).status,409,'past payment activity disqualifies the correction');
+  srv.sql(`UPDATE wholesale_invoices SET payment_version=1 WHERE seq=${invoice.id}`);
+  srv.sql(`UPDATE quickbooks_exports SET write_attempted_at=1 WHERE id=${held.id}`);
+  assert.equal((await call('POST',route,confirm,ADMIN,production)).status,409,'a prior rejected write is still a write attempt');
+  srv.sql(`UPDATE quickbooks_exports SET write_attempted_at=0 WHERE id=${held.id}`);
+
+  const results=await Promise.all([ok('POST',route,confirm,ADMIN,production),ok('POST',route,confirm,ADMIN,production)]);
+  assert.equal(results.filter(result=>!result.body.correction.repeated).length,1);
+  const row=results[0].body.export;
+  assert.equal(row.id,held.id);
+  assert.equal(row.number,'10294');
+  assert.equal(posts(production).length,before,'confirmation queues the reviewed export');
+  assert.deepEqual(srv.sql(`SELECT order_id,invoice_id FROM wholesale_invoice_coverage WHERE invoice_id=${invoice.id}`),coverage);
+  const corrected=(await ok('GET','/api/wholesale/invoices/'+invoice.id,undefined,BUYER)).body.invoice;
+  assert.equal(corrected.number,'10294');
+  assert.equal(corrected.originalInvoiceNumber,'10293');
+  for (const key of ['id','customerId','invoiceDate','supplyDate','dueDate','totals','lines']) assert.deepEqual(corrected[key],invoice[key]);
+  const pdf=await fetch(srv.base+`/api/wholesale/invoices/${invoice.id}/pdf`,{headers:{cookie:BUYER}});
+  assert.equal(pdf.status,200);
+  const pdfText = [...Buffer.from(await pdf.arrayBuffer()).toString('latin1').matchAll(/<([0-9a-f]+)>\s*Tj/g)]
+    .map(match=>new TextDecoder('windows-1252').decode(Buffer.from(match[1],'hex'))).join('\n');
+  assert.match(pdfText,/Replaces invoice\s+10293/);
+  assert.match(pdfText,/10294/);
+  const audit=srv.sql(`SELECT original_number,corrected_number,original_invoice,original_export FROM wholesale_invoice_number_corrections WHERE invoice_id=${invoice.id}`);
+  assert.equal(audit.length,1);
+  assert.equal(audit[0].original_number,'10293');
+  assert.equal(audit[0].corrected_number,'10294');
+  assert.equal(JSON.parse(audit[0].original_invoice).number,'10293');
+  assert.equal(JSON.parse(audit[0].original_export).requestId,beforeExport.request_id);
+  assert.deepEqual(JSON.parse(audit[0].original_export).payload,JSON.parse(beforeExport.payload));
+
+  await ok('POST',root+`/exports/${held.id}/process`,{},ADMIN,production);
+  const linked=await settled(held.id,production);
+  assert.equal(linked.state,'linked',JSON.stringify(linked));
+  assert.equal(posts(production).length,before+1);
+  const sentPayload=JSON.parse(posts(production).at(-1).body);
+  assert.equal(sentPayload.DocNumber,'10294');
+  assert.match(sentPayload.CustomerMemo.value,/Replaces invoice 10293/);
+  assert.equal(provider.state.invoices.production.get(linked.remoteId).DocNumber,'10294');
+  assert.deepEqual(provider.state.invoices.production.get(foreign.Id),priorForeign);
+  const replay=(await ok('POST',route,confirm,ADMIN,production)).body;
+  assert.equal(replay.correction.repeated,true);
+  assert.equal(replay.export.state,'linked');
+  assert.equal(posts(production).length,before+1);
+ }finally{await changeNumbering(false);}
 });
 test('Reminder previews use the current QuickBooks balance and accounts email, and sending rechecks both',async()=>{
  const invoice=await issued(),sent=await send(invoice,'production');

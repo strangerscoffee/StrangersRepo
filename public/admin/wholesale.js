@@ -2630,7 +2630,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       if (name === "wh-royal-mail-credentials") { await openRoyalMailCredentials(id); return; }
       if (name === "wh-royal-mail-toggle" || name === "wh-royal-mail-reload") { await changeRoyalMailSettings(name === "wh-royal-mail-reload"); return; }
       if (name.startsWith("wh-bike-")) { await bikeCourierUI?.act(name, el); return; }
-      if (name.startsWith("wh-invoice-")) { await invoiceUI?.act(name, id); return; }
+      if (name.startsWith("wh-invoice-")) { await invoiceUI?.act(name, id, el); return; }
       if (name.startsWith("wh-ins-")) { await insightsUI?.act(name, id); return; }
       if (name.startsWith("wh-tabs-")) { await tabsUI?.act(name, id); return; }
       if (name === "wh-standing-review") { if (!preparation || !packing) return; selectSection("orders"); query = id; status = "all"; orderQueue = ""; await reload(); editOrder(id); return; }

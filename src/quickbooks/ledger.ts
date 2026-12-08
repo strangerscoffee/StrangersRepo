@@ -4,18 +4,19 @@ import {audit} from '../audit';
 import {ApiError,type Env,invalid} from '../http';
 import {version} from '../wholesaleStore';
 import {issuedInvoice,type InvoiceDocument} from '../wholesaleInvoices';
-import {connection,ProviderError,RefusedWriteRecoveryError,resourceReader,writeWasRefused} from './connection';
+import {connection,ProviderError,RefusedWriteRecoveryError,resourceReader,writeWasRefused,type Connection} from './connection';
 import {mapping,mappingStillMatches,productLinks,verifiedMapping,verifyFrozenReferences,changed} from './mappings';
 import {buildPayload,matchesInvoice,withOnlinePayment} from './payload';
 import {previewInvoice,type Environment,type ExportPreview} from './preview';
 import {requireExportMode,settings} from './settings';
 import {digest} from './crypto';
 import {observe,refreshObservation,observation} from './observations';
-import {operationDTO,sourceHash,type ExportOperation,type Observation} from './operationTypes';
+import {isPrewriteNumberConflict,operationDTO,sourceHash,type ExportOperation,type Observation} from './operationTypes';
 import {automaticAllowed} from './autoPolicy';
 import {wakeIntegration} from '../integrationSignals';
 import {BILLING_EXPORT_HOLD,billingMatchApproved,isBillingIssue,reviewedAccountAddress,reviewedAddress} from './billingReviews';
 import {billingAddressIdentity,invoiceAddressDifference,quickBooksBillingAddress} from './invoiceAddresses';
+import {PLAIN_NUMBER,SHARED_FORMS,salesFormsWithNumber,type SalesForm} from './sharedNumber';
 const autoPermission=automaticAllowed('quickbooks_exports.invoice_id','quickbooks_exports.created_by');
 export async function operation(env:Env,id:number){const row=await env.DB.prepare('SELECT * FROM quickbooks_exports WHERE id=?').bind(id).first<ExportOperation>();if(!row)throw new ApiError(404,'not_found','QuickBooks export not found.');return row;}
 export async function operationResult(env:Env,row:ExportOperation){return{...operationDTO(row),observation:await observation(env,row.id)};}
@@ -104,11 +105,151 @@ export async function retryExport(req:Request,env:Env,id:number,body:Record<stri
     .first<ExportOperation>();if(!saved)throw changed();return saved;
 }
 
-/** A QuickBooks invoice we didn't make already has this number (usually typed in by hand: QuickBooks suggests the number after ours). Say whose it is and what to do. */
-export function clashReason(remote:any,number:string){
+type Read = Awaited<ReturnType<typeof resourceReader>>['read'];
+type NumberedForm = { kind: SalesForm; remote: any };
+type ForeignNumberConflict = { kind: SalesForm; remoteId: string; customerRef: string };
+const reference = (value: unknown): value is string => typeof value === 'string' && /^\d{1,32}$/.test(value);
+const occupiedOnBothSides = 'More than one QuickBooks record has this number. Reconcile the duplicates before continuing.';
+const unverifiedNumberOwner = 'A QuickBooks record already uses this number. Compare the website invoice with the QuickBooks record before retrying.';
+
+async function numberedForms(read: Read, number: string, shared = PLAIN_NUMBER.test(number)) {
+  const forms: readonly SalesForm[] = shared ? SHARED_FORMS : ['Invoice'];
+  return (await Promise.all(forms.map(async kind =>
+    (await salesFormsWithNumber(read, kind, number, 2)).map(remote => ({ kind, remote })),
+  ))).flat();
+}
+
+function hasRequestMarker(remote:any,requestId:string|null){
+  return !!requestId&&String(remote?.PrivateNote||'').trim().split(/\r\n?|\n/).includes('Strangers request: '+requestId);
+}
+
+function foreignNumberProof({kind,remote}:NumberedForm,expected:string|null,requestId:string|null): ForeignNumberConflict | null {
+  const {Id:remoteId,CustomerRef}=remote||{},customerRef=CustomerRef?.value;
+  if(!reference(expected)||!reference(remoteId)||!reference(customerRef)||customerRef===expected||hasRequestMarker(remote,requestId))return null;
+  return{kind,remoteId,customerRef};
+}
+
+export async function verifyForeignNumberConflict(read:Read,preview:ExportPreview,observedRemoteId=''){
+  const candidate=preview.candidate;if(!candidate)return null;
+  const forms=await numberedForms(read,candidate.number,true);
+  if(forms.length!==1||(observedRemoteId&&
+    (forms[0].kind!=='Invoice'||forms[0].remote.Id!==observedRemoteId)))return null;
+  return foreignNumberProof(forms[0],candidate.customerRef,preview.requestId);
+}
+
+/** A different QuickBooks ID can still represent the same wholesale business after an alias or merge.
+ * Arguments are trusted SQL expressions or parameter placeholders. */
+export function foreignCustomerIndependentSql(realm:string,generation:string,foreignRef:string,localId:string,expected:string){
+  return `NOT (
+    EXISTS(SELECT 1 FROM qb_history_aliases a WHERE a.realm=${realm} AND a.generation=${generation} AND a.remote_id=${foreignRef} AND a.local_id=${localId})
+    OR EXISTS(SELECT 1 FROM qb_history_links l WHERE l.realm=${realm} AND l.generation=${generation} AND l.remote_id=${foreignRef} AND l.local_id=${localId})
+    OR EXISTS(SELECT 1 FROM qb_history_auto_owners o WHERE o.realm=${realm} AND o.generation=${generation} AND o.remote_id=${foreignRef} AND o.local_id=${localId})
+    OR EXISTS(SELECT 1 FROM quickbooks_environment_mappings m WHERE m.environment='production' AND m.realm_id=${realm}
+      AND json_extract(m.data,'$.customerLinks.'||json_quote(${localId}))=${foreignRef})
+    OR EXISTS(SELECT 1 FROM qb_history_delta_merges d WHERE d.realm=${realm} AND d.generation=${generation} AND
+      ((d.source_id=${foreignRef} AND d.survivor_id=${expected}) OR (d.source_id=${expected} AND d.survivor_id=${foreignRef}))))`;
+}
+
+export async function foreignCustomerIsIndependent(env:Env,row:ExportOperation,localId:string,foreignRef:string){
+  if(row.environment!=='production')return true;
+  const expected=JSON.parse(row.payload).CustomerRef?.value;
+  if(!reference(expected)||!reference(foreignRef)||expected===foreignRef)return false;
+  const related=await env.DB.prepare(`SELECT ${foreignCustomerIndependentSql('?1','?2','?3','?4','?5')} AS independent`)
+    .bind(row.realm_id,row.connection_generation,foreignRef,localId,expected).first<{independent:number}>();
+  return related?.independent===1;
+}
+
+const formLabel:Record<SalesForm,string>={Invoice:'an invoice',SalesReceipt:'a sales receipt',CreditMemo:'a credit note'};
+const pounds=new Intl.NumberFormat('en-GB',{style:'currency',currency:'GBP'});
+function clashReason({kind,remote}:NumberedForm,number:string,business:string){
   const name=String(remote?.CustomerRef?.name||'another customer').slice(0,80),total=Number(remote?.TotalAmt),date=/^\d{4}-\d{2}-\d{2}$/.test(remote?.TxnDate||'')?new Date(remote.TxnDate+'T12:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',timeZone:'UTC'}):'';
-  const what=[name,Number.isFinite(total)?'£'+total.toFixed(2):'',date].filter(Boolean).join(', ');
-  return `Number taken: QuickBooks already has an invoice ${number} (${what}) that wasn't made here. Change that invoice's number in QuickBooks to your next usual number, then press Try again.`;
+  const what=[name,remote.TotalAmt!=null&&Number.isFinite(total)?pounds.format(total):'',date].filter(Boolean).join(', ');
+  return `Number taken: QuickBooks already has ${formLabel[kind]} ${number} (${what}). Compare it with the website invoice for ${business} and try again once the number is available.`;
+}
+
+function storedConflict(row:ExportOperation):ForeignNumberConflict|null{
+  if(!row.number_conflict)return null;
+  const proof=JSON.parse(row.number_conflict);
+  if(!proof||!SHARED_FORMS.includes(proof.kind)||!reference(proof.remoteId)||!reference(proof.customerRef))return null;
+  return proof;
+}
+
+async function stillForeign(env:Env,read:Read,row:ExportOperation,invoice:InvoiceDocument,proof:ForeignNumberConflict,expected:string|null,allowMissing:boolean){
+  try{
+    const remote=(await read('/'+proof.kind.toLowerCase()+'/'+proof.remoteId+'?minorversion=75'))[proof.kind];
+    const verified=foreignNumberProof({kind:proof.kind,remote},expected,row.request_id);
+    return !!verified&&verified.remoteId===proof.remoteId&&(!proof.customerRef||verified.customerRef===proof.customerRef)
+      &&await foreignCustomerIsIndependent(env,row,invoice.customerId,verified.customerRef);
+  }catch(error){
+    if(error instanceof ProviderError&&error.providerStatus===404)return allowMissing;
+    throw error;
+  }
+}
+
+async function previousNumberClaimCleared(env:Env,read:Read,row:ExportOperation,invoice:InvoiceDocument,expected:string|null){
+  if(row.remote_id)return stillForeign(env,read,row,invoice,{kind:'Invoice',remoteId:row.remote_id,customerRef:''},expected,false);
+  const prior=storedConflict(row);
+  return !!prior&&await foreignCustomerIsIndependent(env,row,invoice.customerId,prior.customerRef)
+    &&await stillForeign(env,read,row,invoice,prior,expected,true);
+}
+
+async function holdNumberConflict(env:Env,row:ExportOperation,owner:string,reason:string,proof:ForeignNumberConflict,company:Connection,modeVersion:number){
+  const now=Date.now();
+  const saved=await env.DB.prepare(`UPDATE quickbooks_exports SET state='review',last_error=?,number_conflict=?,remote_id='',retry_at=0,
+    lease_owner=NULL,lease_until=0,updated_at=?,version=version+1
+    WHERE id=? AND lease_owner=? AND lease_until>? AND created_remote=0 AND write_started_at=0 AND write_attempted_at=0
+      AND EXISTS(SELECT 1 FROM quickbooks_settings WHERE id=1 AND active_environment=? AND version=?)
+      AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment=? AND realm_id=? AND generation=? AND version=? AND status='connected')
+    RETURNING *`)
+    .bind(reason,JSON.stringify(proof),now,row.id,owner,now,row.environment,modeVersion,
+      row.environment,row.realm_id,company.generation,company.version).first<ExportOperation>();
+  return saved||finish(env,row.id,owner,'paused','The QuickBooks connection changed while checking this invoice number.');
+}
+
+/** Due automatic holds recheck the original company, with no write until the original number is confirmed free. */
+export async function recheckAutomaticNumberConflict(req:Request,env:Env,row:ExportOperation,source:string,owner:string){
+  if(!row.auto||row.manual_retry||!isPrewriteNumberConflict(row)||row.lease_until>Date.now())return row;
+  try{
+    const state=await settings(env),company=await connection(env,row.environment);
+    if(state.active_environment!==row.environment||company.status!=='connected'||company.realm_id!==row.realm_id||company.generation!==row.connection_generation)return row;
+    const invoice=await issuedInvoice(env,row.invoice_id),preview=JSON.parse(row.preview) as ExportPreview,candidate=preview.candidate;
+    if(!candidate||invoice.payment.paid||!await frozenExportMatches(row,preview,invoice))return row;
+    const resources=await resourceReader(req,env,company),forms=await numberedForms(resources.read,candidate.number);
+    const occupied=forms[0];
+    let proof=forms.length===1?foreignNumberProof(occupied,candidate.customerRef,row.request_id):null;
+    if(proof&&((row.remote_id&&(occupied.kind!=='Invoice'||row.remote_id!==proof.remoteId))
+      ||!await foreignCustomerIsIndependent(env,row,invoice.customerId,proof.customerRef)))proof=null;
+    if(!occupied&&!await previousNumberClaimCleared(env,resources.read,row,invoice,candidate.customerRef))return row;
+    const evidence=proof?JSON.stringify(proof):row.number_conflict;
+    if(proof&&row.number_conflict===evidence&&!row.remote_id)return row;
+    await resources.check();
+    const now=Date.now();
+    const reason=proof?clashReason(occupied,candidate.number,candidate.billTo.name)
+      :forms.length>1?occupiedOnBothSides:occupied?unverifiedNumberOwner:'';
+    const remoteId=occupied&&!proof?row.remote_id:'';
+    const rechecked=await env.DB.prepare(`UPDATE quickbooks_exports SET state=?,last_error=?,number_conflict=?,remote_id=?,retry_at=0,updated_at=?,version=version+1
+      WHERE id=? AND version=? AND state='review' AND lease_until<=? AND write_started_at=0 AND write_attempted_at=0 AND created_remote=0 AND auto=1 AND manual_retry=0
+        AND EXISTS(SELECT 1 FROM wholesale_auto_invoices a WHERE a.source=? AND a.invoice_id=quickbooks_exports.invoice_id
+          AND a.customer_id=? AND a.state='held' AND a.lease_owner=? AND a.lease_until>?)
+        AND EXISTS(SELECT 1 FROM wholesale_invoices WHERE seq=quickbooks_exports.invoice_id AND paid=0 AND payment_version=?)
+        AND EXISTS(SELECT 1 FROM users WHERE id=quickbooks_exports.created_by AND role='admin' AND active=1)
+        AND EXISTS(SELECT 1 FROM quickbooks_settings WHERE id=1 AND active_environment=? AND version=?)
+        AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment=? AND realm_id=? AND generation=? AND version=? AND status='connected')
+        AND ${autoPermission} RETURNING *`)
+      .bind(occupied?'review':'queued',reason,evidence,remoteId,now,row.id,row.version,now,source,invoice.customerId,owner,now,invoice.payment.version,
+        row.environment,state.version,row.environment,row.realm_id,company.generation,company.version)
+      .first<ExportOperation>();
+    return rechecked||await operation(env,row.id);
+  }catch(error){
+    if(error instanceof ApiError)return row;
+    throw error;
+  }
+}
+
+async function frozenExportMatches(row:ExportOperation,preview:ExportPreview,invoice:InvoiceDocument) {
+  return !!preview.candidate&&await sourceHash(invoice)===row.source_hash&&await digest(row.payload)===row.payload_hash
+    &&preview.fingerprint===row.fingerprint&&await digest(JSON.stringify(preview.candidate))===row.fingerprint
+    &&JSON.stringify(buildPayload(preview).payload)===row.payload;
 }
 
 export async function processExport(req:Request,env:Env,id:number){
@@ -131,29 +272,58 @@ export async function processExport(req:Request,env:Env,id:number){
   try{
     if(row.attempts>8)return finish(env,id,owner,'review','Repeated attempts need an admin review before retrying.');
     const invoice=await issuedInvoice(env,row.invoice_id),preview=JSON.parse(row.preview) as ExportPreview;
-    if(!preview.candidate||await sourceHash(invoice)!==row.source_hash||await digest(row.payload)!==row.payload_hash||preview.fingerprint!==row.fingerprint||await digest(JSON.stringify(preview.candidate))!==row.fingerprint||JSON.stringify(buildPayload(preview).payload)!==row.payload)throw new ApiError(409,'quickbooks_integrity','The invoice or saved export changed. Review it before sending.');
+    if(!preview.candidate||!await frozenExportMatches(row,preview,invoice))throw new ApiError(409,'quickbooks_integrity','The invoice or saved export changed. Review it before sending.');
     const company=await connection(env,row.environment);if(company.status!=='connected'||company.realm_id!==row.realm_id||company.generation!==row.connection_generation)throw new ApiError(409,'quickbooks_connection_changed','The company connection changed. Review the original export before retrying.');
     const currentMap=await mapping(env,row.environment,row.realm_id),products=await productLinks(env,row.environment,row.realm_id,preview.candidate.lines.flatMap(line=>line.productKey?[line.productKey]:[]));if(!mappingStillMatches(currentMap.data,preview.candidate,products)&&(currentMap.version!==row.mapping_version||preview.candidate.lines.some(line=>line.productKey)))throw new ApiError(409,'quickbooks_mapping_changed','Mappings changed after this export was queued. Review the original export.');
     await requireExportMode(req,env,company,JSON.parse(row.profiles),modeState.version);
-    const resources=await resourceReader(req,env,company),startedAt=Date.now();let remote:any=null;
+    const resources=await resourceReader(req,env,company),startedAt=Date.now();let remote:any=null,occupied:NumberedForm|undefined;
     // A clashing invoice found by its number before we wrote anything isn't ours: look the number up again on retry, so renumbering it
     // in QuickBooks lets ours be created (25 Nov 2026). Our own (created or attempted) invoice is always read by its saved ID.
     if(row.remote_id&&(row.created_remote||row.write_started_at)){
       try{remote=(await resources.read('/invoice/'+row.remote_id+'?minorversion=75')).Invoice;}catch(error){if(error instanceof ProviderError&&error.providerStatus===404)return finish(env,id,owner,'review','The linked QuickBooks invoice was removed. It will not be recreated automatically.');throw error;}
     }else{
-      const number=preview.candidate.number.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
-      const data=await resources.read('/query?minorversion=75&query='+encodeURIComponent(`SELECT * FROM Invoice WHERE DocNumber = '${number}' MAXRESULTS 10`)),rows=data.QueryResponse?.Invoice||[];
-      if(!Array.isArray(rows)||rows.length>1)return finish(env,id,owner,'review','More than one QuickBooks invoice has this number. Reconcile the duplicates before continuing.');remote=rows[0]||null;
+      const forms=row.write_started_at
+        ? (await salesFormsWithNumber(resources.read,'Invoice',preview.candidate.number,2)).map(remote=>({kind:'Invoice' as const,remote}))
+        : await numberedForms(resources.read,preview.candidate.number);
+      if(forms.length>1)return finish(env,id,owner,'review',occupiedOnBothSides);
+      occupied=forms[0];
+      if(occupied?.kind==='Invoice')remote=occupied.remote;
+      if(occupied&&occupied.kind!=='Invoice'){
+        const proof=foreignNumberProof(occupied,preview.candidate.customerRef,row.request_id);
+        if(!proof||row.remote_id||row.write_attempted_at||!await foreignCustomerIsIndependent(env,row,invoice.customerId,proof.customerRef))return finish(env,id,owner,'review',unverifiedNumberOwner);
+        await resources.check();
+        return holdNumberConflict(env,row,owner,clashReason(occupied,preview.candidate.number,preview.candidate.billTo.name),proof,company,modeState.version);
+      }
     }
     if(remote){
       let match=matchesInvoice(preview,JSON.parse(row.payload),remote,!!row.created_remote||!!row.write_started_at);
       if(isBillingIssue(match.reason)&&await billingMatchApproved(env,row,remote,preview.candidate.billTo.name)){
         match=matchesInvoice(preview,JSON.parse(row.payload),remote,!!row.created_remote||!!row.write_started_at,true);
       }
-      if(!match.matches){if(row.write_started_at)await env.DB.prepare('UPDATE quickbooks_exports SET sandbox_eligible=0 WHERE id=? AND lease_owner=?').bind(id,owner).run();if(/^\d{1,32}$/.test(remote.Id||''))await saveRemote(env,id,owner,remote.Id);return finish(env,id,owner,'review',!row.created_remote&&!row.write_started_at?clashReason(remote,preview.candidate.number):match.reason);}
+      if(!match.matches){
+        if(!row.created_remote&&!row.write_started_at&&!row.write_attempted_at&&occupied){
+          const proof=foreignNumberProof(occupied,preview.candidate.customerRef,row.request_id);
+          if(!proof||(row.remote_id&&row.remote_id!==proof.remoteId)||!await foreignCustomerIsIndependent(env,row,invoice.customerId,proof.customerRef))return finish(env,id,owner,'review',unverifiedNumberOwner);
+          await resources.check();
+          return holdNumberConflict(env,row,owner,clashReason(occupied,preview.candidate.number,preview.candidate.billTo.name),proof,company,modeState.version);
+        }
+        if(row.write_started_at)await env.DB.prepare('UPDATE quickbooks_exports SET sandbox_eligible=0 WHERE id=? AND lease_owner=?').bind(id,owner).run();
+        if(reference(remote.Id)&&hasRequestMarker(remote,row.request_id))await saveRemote(env,id,owner,remote.Id);
+        return finish(env,id,owner,'review',match.reason);
+      }
       // A matching record found before any create is adopted only after explicit review.
       if(!row.write_started_at&&!row.created_remote){await saveRemote(env,id,owner,remote.Id);return finish(env,id,owner,'review','A matching QuickBooks invoice exists. Review it and choose Link existing invoice.');}
       await resources.check();return link(env,row,owner,remote,true,startedAt);
+    }
+    if(!hadWriteStarted&&(row.remote_id||row.number_conflict)){
+      if(!await previousNumberClaimCleared(env,resources.read,row,invoice,preview.candidate.customerRef))return finish(env,id,owner,'review',unverifiedNumberOwner);
+      if(row.remote_id){
+        await resources.check();
+        const cleared=await env.DB.prepare("UPDATE quickbooks_exports SET remote_id='',updated_at=?,version=version+1 WHERE id=? AND lease_owner=? AND lease_until>? AND write_started_at=0 AND created_remote=0 RETURNING *")
+          .bind(Date.now(),id,owner,Date.now()).first<ExportOperation>();
+        if(!cleared)throw changed();
+        row=cleared;
+      }
     }
     const prefs=(await resources.read('/preferences?minorversion=75')).Preferences;
     if(prefs?.SalesFormsPrefs?.CustomTxnNumbers!==true||prefs?.SalesFormsPrefs?.AllowServiceDate!==true)throw new ApiError(409,'quickbooks_preferences','Enable custom invoice numbers and service dates in QuickBooks before exporting.');
@@ -166,7 +336,8 @@ export async function processExport(req:Request,env:Env,id:number){
       const latestMap=await mapping(env,row.environment,row.realm_id),latestProducts=await productLinks(env,row.environment,row.realm_id,preview.candidate!.lines.flatMap(line=>line.productKey?[line.productKey]:[]));
       if(latestMap.version!==currentMap.version&&!mappingStillMatches(latestMap.data,preview.candidate!,latestProducts))throw new ApiError(409,'quickbooks_mapping_changed','Mappings changed after this export was queued. Review the original export.');
       const at=Date.now();
-      const noted=await env.DB.prepare(`UPDATE quickbooks_exports SET write_started_at=CASE WHEN write_started_at=0 THEN ? ELSE write_started_at END
+      const noted=await env.DB.prepare(`UPDATE quickbooks_exports SET write_started_at=CASE WHEN write_started_at=0 THEN ? ELSE write_started_at END,
+          write_attempted_at=CASE WHEN write_attempted_at=0 THEN ? ELSE write_attempted_at END
         WHERE id=? AND lease_owner=? AND lease_until>? AND state='sending'
           AND EXISTS(SELECT 1 FROM users WHERE id=quickbooks_exports.created_by AND role='admin' AND active=1)
           AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment=? AND generation=? AND version=? AND status='connected')
@@ -176,7 +347,7 @@ export async function processExport(req:Request,env:Env,id:number){
           AND (environment<>'production' OR EXISTS(SELECT 1 FROM wholesale_invoices WHERE seq=quickbooks_exports.invoice_id
             AND (paid=0 OR payment_version=quickbooks_exports.paid_review_version)))
         RETURNING write_started_at`)
-        .bind(at,id,owner,at,row.environment,company.generation,company.version,row.environment,modeState.version,row.environment,row.realm_id,latestMap.version)
+        .bind(at,at,id,owner,at,row.environment,company.generation,company.version,row.environment,modeState.version,row.environment,row.realm_id,latestMap.version)
         .first<{write_started_at:number}>();
       if(!noted){
         if(row.environment==='production'){

@@ -237,7 +237,9 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     const qb = item.quickbooks, where = qb ? (qb.environment === "production" ? "QuickBooks" : "QuickBooks Sandbox") : "";
     const detail = [item.invoiceNumber ? "Invoice " + item.invoiceNumber : "", qb ? `${where}: ${qb.state === "linked" ? "sent" : qb.state}` : "", qb?.email === "sent" ? "emailed" : ""].filter(Boolean).join(" · ");
     const open = ["pending", "issued", "exporting", "held"].includes(item.state);
-    return html`<div class="wi-auto-item" data-state="${item.state}"><div class="tx"><b>${item.business || "Customer"}${item.kind === "tab" ? " · tab" : ""}</b><span class="wi-auto-state">${AUTO_STATES[item.state] || item.state}${detail ? " · " + detail : ""}</span>${item.reason ? html`<span class="hint">${item.reason}</span>` : ""}</div>${open ? html`<div class="row">${qb?.billingReview ? html`<button class="btn sm soft" type="button" data-act="wh-invoice-billing-review" data-id="${item.source}">Review billing address</button>` : html`<button class="btn sm soft" type="button" data-act="wh-invoice-auto-retry" data-id="${item.source}">Try again</button>`}<button class="btn sm soft" type="button" data-act="wh-invoice-auto-skip" data-id="${item.source}">Do by hand</button></div>` : ""}</div>`;
+    const correctNumber = item.state === "held" && qb?.environment === "production" && qb.numberConflict && /^\d{1,12}$/.test(item.invoiceNumber);
+    const reasonId = "wiAutoReason-" + item.source;
+    return html`<div class="wi-auto-item" data-state="${item.state}"><div class="tx"><b>${item.business || "Customer"}${item.kind === "tab" ? " · tab" : ""}</b><span class="wi-auto-state">${AUTO_STATES[item.state] || item.state}${detail ? " · " + detail : ""}</span>${item.reason ? html`<span class="hint" id="${reasonId}">${item.reason}</span>` : ""}</div>${open ? html`<div class="row">${correctNumber ? html`<button class="btn sm" type="button" data-act="wh-invoice-correct-number" data-id="${item.source}" aria-describedby="${reasonId}">Use next available number</button>` : ""}${qb?.billingReview ? html`<button class="btn sm soft" type="button" data-act="wh-invoice-billing-review" data-id="${item.source}">Review billing address</button>` : html`<button class="btn sm soft" type="button" data-act="wh-invoice-auto-retry" data-id="${item.source}">Try again</button>`}<button class="btn sm soft" type="button" data-act="wh-invoice-auto-skip" data-id="${item.source}">Do by hand</button></div>` : ""}</div>`;
   }
   async function settingsView(read, ui) {
     const started = ++generation;
@@ -391,6 +393,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   function details(invoice, accountAction = "") {
     const voided = invoice.payment?.status === "voided";
     const facts = [["Invoice date", date(invoice.invoiceDate)], ["Supply date", date(invoice.supplyDate)]];
+    if (invoice.originalInvoiceNumber) facts.unshift(["Replaces invoice", invoice.originalInvoiceNumber]);
     if (!voided) facts.push(["Payment terms", invoice.paymentTerms.label], ["Payment due", invoice.dueDate ? date(invoice.dueDate) : "No due date recorded"]);
     if (invoice.deliveryLocation?.name) facts.push(["Location", invoice.deliveryLocation.name]);
     return html`
@@ -639,13 +642,22 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     restore(saved) { if (saved) { ({ queue, query, listPages, selectedInvoiceId = "" } = saved); workspace.restore(saved.workspace); } },
     resetList() { clearTimeout(searchTimer); queue = "all"; query = selectedInvoiceId = ""; listPages = 1; },
     clear() { generation++; invoiceOpenRequest++; clearTimeout(searchTimer); queue = "all"; query = selectedInvoiceId = ""; listPages = 1; configCache = null; invoices = []; pendingReviews.clear(); workspace.clear(); },
-    async act(name, id) {
+    async act(name, id, trigger) {
       if (name === "wh-invoice-queue") { setFilter(id); await reload(); return true; }
       if (name === "wh-invoice-quickbooks") { await quickbooks.open(); return true; }
       if (name === "wh-invoice-settings") { await openSettings(); return true; }
       if (name === "wh-invoice-billing-review") {
         const item = autoCache?.items.find((entry) => entry.source === id)?.quickbooks;
         if (item?.billingReview) await workflows.openBilling(item.id, item.environment, async () => { closeSheet(); await reload(); });
+        return true;
+      }
+      if (name === "wh-invoice-correct-number") {
+        const item = autoCache?.items.find((entry) => entry.source === id)?.quickbooks;
+        if (!item?.numberConflict || item.environment !== "production" || trigger?.disabled) return true;
+        if (trigger) { trigger.disabled = true; trigger.setAttribute("aria-busy", "true"); }
+        try { await quickbooks.openNumberCorrection(item.environment, item.id, async () => { closeSheet(); await reload(); }); }
+        catch (error) { toast(error.message); if (trigger) { trigger.disabled = false; trigger.focus({ preventScroll: true }); } }
+        finally { if (trigger) { trigger.disabled = false; trigger.removeAttribute("aria-busy"); } }
         return true;
       }
       if (name === "wh-invoice-customers" && configCache) {

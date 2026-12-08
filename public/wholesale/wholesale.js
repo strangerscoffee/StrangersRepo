@@ -2166,7 +2166,8 @@ function customerInvoiceCard(invoice, expanded) {
   const due = voided ? "Voided in QuickBooks" : review ? "Contact Strangers to confirm the current balance" : settled ? "Settled in QuickBooks" : paid ? (invoice.payment.paidDate ? "Paid " + date(invoice.payment.paidDate) : "£0.00 due") : dueDate ? "Due " + date(dueDate) : "Payment due under the agreed terms";
   return `<article class="customer-invoice-card" data-customer-invoice="${escape(invoice.id)}" aria-labelledby="customer-invoice-${escape(invoice.id)}">
     <div class="invoice-card-head"><div><h3 id="customer-invoice-${escape(invoice.id)}">${escape(invoice.number)}</h3>
-      <p class="invoice-card-date">${escape(date(invoice.invoiceDate))}${invoice.deliveryLocation?.name ? " · " + escape(invoice.deliveryLocation.name) : ""}</p></div>
+      <p class="invoice-card-date">${escape(date(invoice.invoiceDate))}${invoice.deliveryLocation?.name ? " · " + escape(invoice.deliveryLocation.name) : ""}</p>
+      ${invoice.originalInvoiceNumber ? `<p class="invoice-card-date">Replaces invoice ${escape(invoice.originalInvoiceNumber)}</p>` : ""}</div>
       <div class="invoice-card-total"><strong>${voided || settled ? money(0) + " due" : money(invoice.payment.totalPence ?? invoice.totals.grossPence)}</strong>${voided || settled ? "" : "<span>Invoice total</span>"}</div>
     </div>
     <div class="invoice-status-line"><span class="invoice-state ${voided || settled ? "voided" : review ? "review" : paid ? "paid" : overdue ? "overdue" : "unpaid"}">${label}</span>${!voided && invoice.payment.hasVoidedPayment ? '<span class="invoice-state review">Payment voided</span>' : ""}<span>${escape(due)}</span></div>

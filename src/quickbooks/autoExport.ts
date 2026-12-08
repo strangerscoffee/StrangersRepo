@@ -7,7 +7,7 @@ import { cleanEmail } from '../email/address';
 import { issuedInvoice, type InvoiceDocument } from '../wholesaleInvoices';
 import { connection, resourceReader, writeWasRefused } from './connection';
 import { verifiedMapping } from './mappings';
-import { buildPayload, invoiceDetails, matchesInvoice, profileKeys } from './payload';
+import { buildPayload, invoiceCorrectionMemoLine, invoiceDetails, matchesInvoice, profileKeys } from './payload';
 import { previewInvoice, type Environment, type ExportPreview } from './preview';
 import { requireExportMode, settings } from './settings';
 import { digest } from './crypto';
@@ -143,7 +143,14 @@ export async function emailLinkedInvoice(req: Request, env: Env, row: ExportOper
     }
     if (ambiguous) throw new ExportHold('QuickBooks has not confirmed the earlier email attempt. Check the invoice in QuickBooks before sending it by hand.');
     if (!address) throw new ExportHold(row.environment === 'sandbox' ? 'Sandbox: add a valid supplier email in Invoice settings to receive tests.' : 'Add a valid accounts or order email for this business.');
-    const remoteMemo = typeof remote.CustomerMemo?.value === 'string' ? remote.CustomerMemo.value.replace(/\r\n/g, '\n').trim() : '';
+    const memo = remote.CustomerMemo?.value;
+    const remoteMemo = typeof memo === 'string' ? memo.replace(/\r\n/g, '\n').trim() : '';
+    if (invoice.originalInvoiceNumber) {
+      const originalReference = invoiceCorrectionMemoLine(invoice.originalInvoiceNumber);
+      if (!remoteMemo.split('\n').some(line => line.trim() === originalReference)) {
+        throw new ExportHold(`The QuickBooks invoice is missing “${originalReference}”. Add that line to the customer message in QuickBooks and try again.`);
+      }
+    }
     if (preview.candidate.paymentInstructions && (!preview.customerPaymentInstructions ||
       remoteMemo !== payload.CustomerMemo.value.replace(/\r\n/g, '\n').trim())) {
       throw new ExportHold('The QuickBooks invoice does not show the saved payment instructions. Review it before emailing by hand.');
