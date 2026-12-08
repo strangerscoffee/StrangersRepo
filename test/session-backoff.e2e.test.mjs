@@ -19,13 +19,15 @@ async function fixture(t, { scope = 'staff', busy = '' } = {}) {
   await page.clock.pauseAt(time + 1000);
   await page.evaluate(({ scope, busy }) => {
     window.staffFixture = { busy, user: { id: 'first', role: scope === 'staff' ? 'admin' : 'wholesale' } };
-    window.fetch = async (path, options = {}) => {
+    window.fetch = async (input, options = {}) => {
+      const path = typeof input === 'string' ? input : new URL(input.url).pathname;
       const proof = new Headers(options.headers).has('x-sc-session-check');
       const kind = path === '/api/auth/me' || path === '/api/wholesale/session' ? (proof ? 'proof' : 'bootstrap') : path;
       // Retain the call list across the normal account-change reload.
       const calls = JSON.parse(sessionStorage.calls || '[]');
       sessionStorage.calls = JSON.stringify([...calls, kind]);
       if (kind === staffFixture.busy) return Response.json({}, { status: 503, headers: { 'Retry-After': '45' } });
+      if (kind === '/api/admin/conflict') return staffFixture.conflict();
       return Response.json({ user: staffFixture.user });
     };
   }, { scope, busy });
@@ -89,5 +91,45 @@ test('explicit staff sign-out completes during a sign-in proof cooldown', async 
   await page.evaluate(() => { void SC.signOut(); });
   await page.waitForURL('**/signin');
   assert.deepEqual(await calls(page), ['bootstrap', 'proof', 'proof', '/api/auth/logout']);
+  assert.equal(await page.evaluate(() => sessionStorage.cleared), 'yes');
+});
+
+test('an aborted Request cannot invalidate the session while its 409 body is pending', async t => {
+  const page = await fixture(t);
+  await page.evaluate(() => bootstrap);
+  const workspace = 'http://session.test/';
+  const keepPage = route => route.abort('aborted');
+  await page.route(workspace, keepPage);
+  const canceled = await page.evaluate(async () => {
+    const reading = Promise.withResolvers(), release = Promise.withResolvers();
+    const response = new Response(new ReadableStream({
+      async start(stream) {
+        await release.promise;
+        stream.enqueue(new TextEncoder().encode('{"code":"session_changed"}'));
+        stream.close();
+      },
+    }), { status: 409 });
+    const clone = response.clone.bind(response);
+    response.clone = () => { reading.resolve(); return clone(); };
+    staffFixture.conflict = () => response;
+    const controller = new AbortController();
+    staffFixture.request = new Request(location.origin + '/api/admin/conflict', { signal: controller.signal });
+    const result = fetch(staffFixture.request).then(reply => reply.status, error => error.name);
+    await reading.promise;
+    controller.abort();
+    release.resolve();
+    return { result: await result, cleared: sessionStorage.cleared ?? null };
+  });
+  assert.deepEqual(canceled, { result: 'AbortError', cleared: null });
+  assert.equal(await page.getByText('Private workspace').isVisible(), true);
+
+  await page.unroute(workspace, keepPage);
+  const reload = page.waitForEvent('framenavigated', { predicate: frame => frame === page.mainFrame() });
+  await page.evaluate(() => {
+    staffFixture.conflict = () => Response.json({ code: 'session_changed' }, { status: 409 });
+    // An explicit RequestInit signal must override the aborted Request signal.
+    void fetch(staffFixture.request, { signal: null }).catch(() => {});
+  });
+  await reload;
   assert.equal(await page.evaluate(() => sessionStorage.cleared), 'yes');
 });

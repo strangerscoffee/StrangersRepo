@@ -73,22 +73,57 @@ test('search and sharing edits update the correct preview, save privately and pu
 });
 
 test('a phone editor previews product template inheritance and clears a single product SEO override', {timeout:90000}, async () => {
-  const {context,page,panel,pages} = await show({width:393,height:852});
+  const {context,page,seoTab,panel,pages} = await show({width:393,height:852});
+  const previewRequested = Promise.withResolvers(), releasePreview = Promise.withResolvers();
   try {
+    await page.route(url => url.origin === admin && url.pathname === editorPath + '/canvas' &&
+      url.searchParams.get('page') === 'product:bom-jesus', async route => {
+      previewRequested.resolve();
+      await releasePreview.promise;
+      const request = route.request();
+      const response = await fixture.runtime.dispatchFetch(request.url(), {
+        method:request.method(), headers:await request.allHeaders(), redirect:'manual',
+      });
+      assert.equal(response.status,200,'the authenticated fixture returns the requested product canvas');
+      const headers = Object.fromEntries(response.headers);
+      delete headers['content-length'];
+      delete headers['content-encoding'];
+      await route.fulfill({status:response.status,headers,body:Buffer.from(await response.arrayBuffer())});
+    }, {times:1});
     await pages.selectOption('product');
     await panel.getByLabel('Search title',{exact:true}).fill('Coffee from our roastery');
     await panel.getByRole('button',{name:'Indexing',exact:true}).click();
     assert.equal(await panel.getByLabel('Canonical address',{exact:true}).count(),0);
     await pages.selectOption('product:bom-jesus');
+    await previewRequested.promise;
     await panel.getByRole('button',{name:'Search',exact:true}).click();
     const title = panel.getByLabel('Search title',{exact:true});
+    const description = panel.getByLabel('Search description',{exact:true});
+    const productDescription = 'A single-origin coffee from Bom Jesus.';
     assert.equal(await title.getAttribute('placeholder'),'Coffee from our roastery');
+    await description.fill(productDescription);
     await title.fill('Brazil Fazenda Bom Jesus | Strangers');
-    await panel.getByRole('button',{name:'Use automatic search title'}).click();
+    const reset = panel.getByRole('button',{name:'Use automatic search title',exact:true});
+    await reset.scrollIntoViewIfNeeded();
+    const bounds = await reset.boundingBox();
+    assert.ok(bounds);
+    const point = {x:bounds.x + bounds.width / 2,y:bounds.y + bounds.height / 2};
+    assert.ok(await reset.evaluate((button,{x,y}) => button.contains(document.elementFromPoint(x,y)),point));
+    const previewHeight = () => page.locator('.ce-viewport').evaluate(view => view.getBoundingClientRect().height);
+    const loadingHeight = await previewHeight();
+    // The product preview can finish between choosing the reset target and touching it.
+    releasePreview.resolve();
+    await page.locator('.ce-stage:not([hidden]) iframe').waitFor();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    await page.touchscreen.tap(point.x,point.y);
+    assert.equal(await seoTab.getAttribute('aria-pressed'),'true','preview arrival keeps the intended tap in Page SEO');
+    assert.equal(await previewHeight(),loadingHeight,'loading and ready previews occupy the same height');
     assert.equal(await title.inputValue(),'');
     assert.equal(await panel.locator('.ce-seo-search-card strong').textContent(),'Coffee from our roastery');
+    assert.equal(await description.inputValue(),productDescription);
     await page.getByRole('button',{name:'Undo',exact:true}).click();
     assert.equal(await title.inputValue(),'Brazil Fazenda Bom Jesus | Strangers');
+    assert.equal(await description.inputValue(),productDescription);
     await panel.getByRole('button',{name:'Sharing',exact:true}).click();
     await panel.locator('.ce-seo-social-card img').waitFor();
     await page.locator('.ce-inspector').evaluate(el => el.scrollIntoView({block:'start'}));
@@ -103,7 +138,7 @@ test('a phone editor previews product template inheritance and clears a single p
       }));
       assert.ok(tabsFit, 'Inspector tool names fit their buttons at ' + width + 'px');
     }
-  } finally { await context.close(); }
+  } finally { releasePreview.resolve(); await context.close(); }
 });
 
 test('an admin can edit a custom subpage and a canonical reference identifies the source before removal', {timeout:90000}, async () => {

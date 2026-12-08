@@ -104,13 +104,21 @@ test('reopening history waits for invoice visibility before displaying a previou
   await ctx.addCookies([{ name, value, url: srv.base }]);
   const started = Promise.withResolvers(), gate = Promise.withResolvers();
   const invoiceStarted = Promise.withResolvers(), invoiceGate = Promise.withResolvers();
+  const invoiceSettled = Promise.withResolvers();
   let revoked = false, invoiceReads = 0;
   const page = await ctx.newPage();
   try {
     await page.route('**/api/wholesale/invoices*', async route => {
       if (++invoiceReads > 1) {
         invoiceStarted.resolve(); await invoiceGate.promise;
-        return route.fulfill({ json: response([invoice('late', '2026-11-11')], null) });
+        try {
+          await route.fulfill({ json: response([invoice('late', '2026-11-11')], null) });
+        } catch (error) {
+          if (!route.request().failure()) throw error;
+        } finally {
+          invoiceSettled.resolve();
+        }
+        return;
       }
       return route.fulfill({ json: response([invoice('old', '2026-11-10')], null) });
     });
@@ -140,11 +148,98 @@ test('reopening history waits for invoice visibility before displaying a previou
     await page.locator('#order-history[aria-busy="false"]').waitFor();
     assert.equal(await old.count(), 0, 'a revoked permission clears previously available invoice details');
     assert.equal(await page.locator('#customer-invoice-summary').textContent(), '');
-    const lateRead = page.waitForResponse(res => new URL(res.url()).pathname === '/api/wholesale/invoices');
-    invoiceGate.resolve(); await lateRead;
+    invoiceGate.resolve(); await invoiceSettled.promise;
     await page.evaluate(() => new Promise(requestAnimationFrame));
     assert.equal(await page.locator('[data-customer-invoice]').count(), 0, 'a held refresh cannot restore the withdrawn invoices');
   } finally { gate.resolve(); invoiceGate.resolve(); await page.unrouteAll({behavior:'wait'}); await ctx.close(); }
+});
+
+test('an expired invoice visibility check cannot sign out a later My orders visit', { timeout: 30000 }, async () => {
+  const ctx = await browser.newContext({ viewport: { width: 393, height: 852 }, reducedMotion: 'reduce' });
+  const page = await ctx.newPage();
+  const previousStarted = Promise.withResolvers(), checkPrevious = Promise.withResolvers();
+  const previousStatus = Promise.withResolvers(), releasePrevious = Promise.withResolvers();
+  try {
+    const credentials = { username: 'invoice.buyer', password: 'local-buyer-password' };
+    const previous = (await post('/api/wholesale/auth/login', credentials)).cookie;
+    async function useSession(cookie) {
+      const [name, value] = cookie.split('=');
+      await ctx.addCookies([{ name, value, url: srv.base }]);
+    }
+    await useSession(previous);
+    await page.addInitScript(() => {
+      const send = window.fetch;
+      let tracking = false, historyChecks = 0;
+      window.addEventListener('fixture:track-invoice-check', () => { tracking = true; }, { once: true });
+      window.fetch = async function (input, options) {
+        const headers = new Headers(options?.headers);
+        // The first opening checks the orders owner, then checks invoice visibility.
+        if (!tracking || input !== '/api/wholesale/session' || headers.has('x-sc-session-check') || ++historyChecks !== 2) {
+          return send.call(this, input, options);
+        }
+        headers.set('x-fixture-previous-visit', '1');
+        // The shared fetch wrapper retains the signal while the test delays its transport.
+        const response = await send.call(this, input, { ...options, headers, signal: undefined });
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          document.documentElement.dataset.previousInvoiceCheckSettled = 'true';
+        }));
+        return response;
+      };
+    });
+    await page.goto(srv.base + '/wholesale/');
+    await page.locator('#products[aria-busy="false"]').waitFor();
+    await page.evaluate(() => dispatchEvent(new Event('fixture:track-invoice-check')));
+    await page.route('**/api/wholesale/session', async route => {
+      const headers = await route.request().allHeaders();
+      if (!headers['x-fixture-previous-visit']) return route.continue();
+      previousStarted.resolve();
+      await checkPrevious.promise;
+      const response = await route.fetch({ headers: { ...headers, cookie: previous } });
+      previousStatus.resolve(response.status());
+      await releasePrevious.promise;
+      await route.fulfill({ response });
+    });
+    await page.route('**/api/wholesale/invoices', route => route.fulfill({
+      json: response([invoice('current-visit', '2026-11-10')], null, 1),
+    }));
+
+    await openWholesaleOrders(page);
+    await previousStarted.promise;
+    await page.locator('#order-history[aria-busy="false"]').waitFor();
+    const tab = page.getByRole('button', { name: 'Invoices', exact: true });
+    assert.ok(await tab.isHidden(), 'the first visit is still checking invoice access');
+    await post('/api/wholesale/auth/logout', {}, previous);
+    checkPrevious.resolve();
+    assert.equal(await previousStatus.promise, 401);
+    await page.getByRole('button', { name: 'Close order history' }).click();
+
+    const current = (await post('/api/wholesale/auth/login', credentials)).cookie;
+    await useSession(current);
+    await openWholesaleOrders(page);
+    await tab.click();
+    const currentInvoice = page.locator('[data-customer-invoice="current-visit"]');
+    await currentInvoice.waitFor();
+    const signIn = /\/wholesale\/signin\/?$/;
+    const previousFinished = Promise.any([
+      page.waitForURL(signIn, { timeout: 5000 }),
+      page.locator('html[data-previous-invoice-check-settled]').waitFor({ state: 'attached', timeout: 5000 }),
+    ]);
+    releasePrevious.resolve();
+    await previousFinished;
+    assert.equal(new URL(page.url()).pathname, '/wholesale/', 'an old 401 leaves the renewed session in place');
+    assert.ok(await currentInvoice.isVisible());
+
+    await post('/api/wholesale/auth/logout', {}, current);
+    await Promise.all([
+      page.waitForURL(signIn, { timeout: 5000 }),
+      page.getByRole('button', { name: 'Refresh invoices', exact: true }).click(),
+    ]);
+  } finally {
+    checkPrevious.resolve();
+    releasePrevious.resolve();
+    await page.unrouteAll({ behavior: 'ignoreErrors' });
+    await ctx.close();
+  }
 });
 
 for (const allowed of [true, false]) test(`invoice verification retry respects a confirmed ${allowed ? 'grant' : 'denial'}`, async () => {
