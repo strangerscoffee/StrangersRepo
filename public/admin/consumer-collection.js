@@ -13,17 +13,18 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
     return day === 0 ? 'sunday' : day === 6 ? 'saturday' : 'weekday';
   };
 
-  let cafes, picked, pending = false, writing = false, generation = 0, failure = '', status = '';
-  let tab = 'regular', period = 'weekday', holiday = today(), emptyCustomDate = '';
+  let cafes, picked, pending = false, writing = false, generation = 0, loadFailure = '';
+  let tab = 'regular', period = 'weekday', holiday = today();
   const drafts = new Map();
+  const reloads = new Set();
+  const feedback = new Map();
 
   const root = () => document.getElementById('consumerCollection');
   const active = () => cafes?.find(cafe => cafe.id === picked) ?? cafes?.[0];
   const draftFor = cafe => drafts.get(cafe.id) ?? cafe;
-  function editCafe(cafe) {
-    if (!drafts.has(cafe.id)) drafts.set(cafe.id, structuredClone(cafe));
-    return drafts.get(cafe.id);
-  }
+  const statusFor = cafe => reloads.has(cafe.id) ? 'Reloading saved settings…' :
+    feedback.get(cafe.id)?.status || (drafts.has(cafe.id) ? 'Unsaved changes' : '');
+  const failureFor = cafe => feedback.get(cafe.id)?.failure || '';
 
   function previewDate() {
     if (tab === 'holiday') return holiday;
@@ -35,8 +36,7 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
   function preview(cafe) {
     const day = previewDate();
     const hours = Object.hasOwn(cafe.exceptions, day) ? cafe.exceptions[day] : cafe.regular[periodFor(day)];
-    return html`<aside class="group glass consumer-card consumer-collection-preview" aria-labelledby="consumerCollectionPreview">
-      <header class="consumer-panel-title"><h2 id="consumerCollectionPreview">Customer preview</h2><p>Shows the hours saved for this date.</p></header>
+    return html`<header class="consumer-panel-title"><h2 id="consumerCollectionPreview">Customer preview</h2><p>Shows the hours saved for this date.</p></header>
       <div>
         <strong>${cafe.name}</strong><small>${cafe.address}</small>
         <dl class="consumer-detail-summary">
@@ -44,8 +44,7 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
           <div><dt>${cafe.available && hours ? 'Opening hours' : 'Availability'}</dt>
           <dd>${!cafe.available ? 'Collection unavailable' : hours ? hours.opens + '–' + hours.closes : 'Closed for collection'}</dd></div>
         </dl>
-      </div>
-    </aside>`;
+      </div>`;
   }
 
   function timeFields(hours, off = false) {
@@ -68,7 +67,7 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
 
   function holidaySchedule(draft) {
     const hours = draft.exceptions[holiday];
-    const mode = emptyCustomDate === holiday || hours ? 'custom' : hours === null ? 'closed' : 'regular';
+    const mode = hours ? 'custom' : hours === null ? 'closed' : 'regular';
     const exceptions = Object.entries(draft.exceptions).filter(([day]) => day >= today()).sort(([a], [b]) => a.localeCompare(b));
     return html`<fieldset class="consumer-collection-fields" aria-label="Holiday hours">
       <label class="field"><span class="fl">Date</span><input id="consumerCollectionDate" name="holiday" type="date" required value="${holiday}"></label>
@@ -88,10 +87,12 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
     const cafe = active();
     if (!cafe) return html`<section class="group glass consumer-card">
       <header class="consumer-panel-title"><h2>Collection settings</h2></header>
-      <p role="status">${failure || 'Checking collection settings…'}</p>
-      ${failure ? html`<button class="btn soft" type="button" data-collection-reload>Try again</button>` : ''}
+      <p role="status">${loadFailure || 'Checking collection settings…'}</p>
+      ${loadFailure ? html`<button class="btn soft" type="button" data-collection-reload>Try again</button>` : ''}
     </section>`;
     const draft = draftFor(cafe);
+    const reloading = reloads.has(cafe.id);
+    const failure = failureFor(cafe);
     return html`<div class="consumer-collection-layout">
       <form class="group glass consumer-card consumer-collection-form" id="consumerCollectionForm" aria-busy="${writing}">
         <header class="consumer-panel-title"><h2>Collection settings</h2></header>
@@ -109,38 +110,69 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
           </div>
           ${tab === 'holiday' ? holidaySchedule(draft) : regularSchedule(draft)}
           <div class="consumer-collection-actions">
-            <button class="btn" type="submit" id="consumerCollectionSave">${writing ? 'Saving…' : 'Save settings'}</button>
-            ${drafts.has(cafe.id) && !writing ? html`<button class="btn soft" type="button" data-collection-reload>Reload saved settings</button>` : ''}
+            <button class="btn" type="submit" id="consumerCollectionSave" ${reloading ? raw('disabled') : ''}>${writing ? 'Saving…' : 'Save settings'}</button>
+            <button class="btn soft" type="button" data-collection-reload aria-disabled="${reloading}" ${!drafts.has(cafe.id) || writing ? raw('hidden') : ''}>Reload saved settings</button>
           </div>
         </fieldset>
-        <p class="hint consumer-collection-status" id="consumerCollectionStatus" role="status">${status}</p>
-        ${failure ? html`<p class="consumer-collection-error" role="alert">${failure}</p>` : ''}
+        <p class="hint consumer-collection-status" id="consumerCollectionStatus" role="status">${statusFor(cafe)}</p>
+        <p class="consumer-collection-error" role="alert" ${failure ? '' : raw('hidden')}>${failure}</p>
       </form>
-      ${preview(cafe)}
+      <aside class="group glass consumer-card consumer-collection-preview" aria-labelledby="consumerCollectionPreview">${preview(cafe)}</aside>
     </div>`;
   }
 
   function render(focus) {
     const element = root();
     if (!element) return;
+    const focused = document.activeElement;
+    if (!focus && element.contains(focused)) {
+      if (focused.id) focus = '#' + focused.id;
+      else if (focused.name) focus = '[name="' + focused.name + '"]';
+      else if (focused.hasAttribute('data-collection-reload')) {
+        focus = focused.form ? '[data-collection-reload]:not([hidden])' : '#consumerCollectionCafe, [data-collection-reload]';
+      }
+      else if (focused.dataset.collectionTab) focus = '[data-collection-tab="' + focused.dataset.collectionTab + '"]';
+      else if (focused.closest('.consumer-collection-exceptions')) focus = '.consumer-collection-exceptions summary';
+    }
     put(element, content());
-    if (focus) element.querySelector(focus)?.focus({ preventScroll: true });
+    if (focus) {
+      const target = element.querySelector(focus);
+      if (target?.matches('.consumer-collection-exceptions summary')) target.parentElement.open = true;
+      const available = target && !target.matches(':disabled, [hidden]') ? target : null;
+      (available ?? element.querySelector('#consumerCollectionSave:enabled') ??
+        element.querySelector('#consumerCollectionCafe:enabled'))?.focus({ preventScroll: true });
+    }
   }
 
-  async function load(force = false) {
-    if (pending || !force && cafes) return;
-    const started = ++generation;
+  function renderFeedback(cafe) {
+    const form = root()?.querySelector('#consumerCollectionForm');
+    if (!form) return;
+    const reloading = reloads.has(cafe.id);
+    const reload = form.querySelector('[data-collection-reload]');
+    reload.hidden = !drafts.has(cafe.id) || writing;
+    reload.setAttribute('aria-disabled', reloading);
+    form.querySelector('#consumerCollectionSave').disabled = reloading;
+    const status = form.querySelector('#consumerCollectionStatus');
+    const message = statusFor(cafe);
+    if (status.textContent !== message) status.textContent = message;
+    const alert = form.querySelector('[role="alert"]');
+    const failure = failureFor(cafe);
+    alert.hidden = !failure;
+    alert.textContent = failure;
+  }
+
+  async function load() {
+    if (pending || cafes) return;
+    const started = generation;
     pending = true;
     try {
       const result = await api('GET', endpoint);
       if (started !== generation) return;
-      if (!result.cafes?.length) throw new Error('No collection locations are configured.');
+      if (!Array.isArray(result.cafes) || !result.cafes.length) throw new Error('No collection locations are configured.');
       cafes = result.cafes;
-      failure = status = '';
-      drafts.clear();
-      emptyCustomDate = '';
+      loadFailure = '';
     } catch (error) {
-      if (started === generation) failure = error.message;
+      if (started === generation) loadFailure = error.message;
     } finally {
       if (started === generation) {
         pending = false;
@@ -149,8 +181,49 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
     }
   }
 
+  async function reload(cafe) {
+    const draft = drafts.get(cafe.id);
+    if (!draft || writing || reloads.has(cafe.id)) return;
+    const started = generation;
+    reloads.add(cafe.id);
+    feedback.delete(cafe.id);
+    renderFeedback(cafe);
+    let discarded = false;
+    try {
+      const result = await api('GET', endpoint);
+      if (started !== generation) return;
+      const latest = Array.isArray(result.cafes) && result.cafes.find(item => item?.id === cafe.id);
+      if (!latest || !Number.isSafeInteger(latest.version) || latest.version < cafe.version) {
+        throw new Error('Saved settings for this café could not be loaded. Try again.');
+      }
+      cafes = cafes.map(item => item.id === cafe.id ? latest : item);
+      // Only discard the draft the user had when they requested the reload.
+      if (drafts.get(cafe.id) === draft) {
+        drafts.delete(cafe.id);
+        discarded = true;
+        feedback.set(cafe.id, { status: 'Saved settings reloaded.' });
+      }
+    } catch (error) {
+      if (started === generation) feedback.set(cafe.id, { failure: error.message });
+    } finally {
+      if (started === generation) {
+        reloads.delete(cafe.id);
+        const current = active();
+        if (current?.id === cafe.id) {
+          if (discarded) render();
+          else {
+            renderFeedback(current);
+            const card = root()?.querySelector('.consumer-collection-preview');
+            if (card) put(card, preview(current));
+          }
+        }
+      }
+    }
+  }
+
   function readDraft(form) {
-    const draft = editCafe(active());
+    const cafe = active();
+    const draft = structuredClone(draftFor(cafe));
     const fields = form.elements;
     draft.available = fields.available.checked;
     const slot = () => ({ opens: fields.opens?.value ?? '', closes: fields.closes?.value ?? '' });
@@ -159,21 +232,24 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
       if (fields.mode.value === 'regular') delete draft.exceptions[holiday];
       else draft.exceptions[holiday] = fields.mode.value === 'closed' ? null : slot();
     }
-    emptyCustomDate = '';
+    drafts.set(cafe.id, draft);
     return draft;
   }
 
   async function save(form) {
-    if (writing || !form.reportValidity()) return;
     const cafe = active();
+    if (!cafe || writing || reloads.has(cafe.id) || !form.reportValidity()) return;
     const draft = readDraft(form);
     const started = generation;
+    const collection = root();
+    const restoreFocus = form.contains(document.activeElement);
     writing = true;
-    status = failure = '';
+    feedback.delete(cafe.id);
     render();
     try {
+      // A newer preview may have arrived after this full schedule was edited.
       const { cafe: result } = await api('PUT', endpoint + '/' + encodeURIComponent(cafe.id), {
-        ifVersion: cafe.version, available: draft.available, regular: draft.regular, exceptions: draft.exceptions,
+        ifVersion: draft.version, available: draft.available, regular: draft.regular, exceptions: draft.exceptions,
       });
       if (started !== generation) return;
       if (result?.id !== cafe.id || !Number.isSafeInteger(result.version) || result.version <= cafe.version) {
@@ -181,42 +257,63 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
       }
       cafes = cafes.map(item => item.id === cafe.id ? result : item);
       drafts.delete(cafe.id);
-      status = 'Collection settings saved.';
+      feedback.set(cafe.id, { status: 'Collection settings saved.' });
     } catch (error) {
-      if (started === generation) failure = error.message;
+      if (started === generation) feedback.set(cafe.id, { failure: error.message });
     } finally {
       if (started === generation) {
         writing = false;
-        render('#consumerCollectionSave');
+        const focus = restoreFocus && collection === root() && document.activeElement === document.body;
+        render(focus ? '#consumerCollectionSave' : undefined);
       }
     }
   }
 
+  function editTime(event) {
+    const { name, value } = event.target;
+    if (name !== 'opens' && name !== 'closes') return;
+    const form = event.target.closest('#consumerCollectionForm');
+    const cafe = active();
+    if (!form || !cafe || writing) return;
+    if (event.type === 'change') {
+      const draft = draftFor(cafe);
+      const hours = tab === 'regular' ? draft.regular[period] : draft.exceptions[holiday];
+      if ((hours?.[name] ?? '') === value) return;
+    }
+    feedback.delete(cafe.id);
+    readDraft(form);
+    renderFeedback(cafe);
+  }
+
+  document.addEventListener('input', editTime);
   document.addEventListener('change', event => {
     const form = event.target.closest('#consumerCollectionForm');
-    if (!form || !active()) return;
-    const { name, value } = event.target;
-    failure = '';
+    const cafe = active();
+    if (!form || !cafe || writing) return;
+    const { name, value, id } = event.target;
+    if (name === 'opens' || name === 'closes') {
+      editTime(event);
+      return;
+    }
     if (name === 'cafe') picked = value;
     else if (name === 'period') period = value;
     else if (name === 'holiday') holiday = value;
     else {
+      feedback.delete(cafe.id);
       readDraft(form);
-      if (name === 'mode' && value === 'custom') emptyCustomDate = holiday;
     }
-    status = drafts.has(active().id) ? 'Unsaved changes' : '';
-    if (name === 'opens' || name === 'closes') {
-      form.querySelector('#consumerCollectionStatus').textContent = status;
-      form.querySelector('[role="alert"]')?.remove();
-    } else {
-      render(name === 'cafe' || name === 'period' || name === 'holiday' || name === 'mode' ? '#' + event.target.id : '[name="' + name + '"]');
-    }
+    render(id ? '#' + id : '[name="' + name + '"]');
   });
 
   document.addEventListener('click', event => {
     const button = event.target.closest('#consumerCollection button');
     if (!button) return;
-    if (button.hasAttribute('data-collection-reload')) void load(true);
+    if (button.hasAttribute('data-collection-reload')) {
+      const cafe = active();
+      if (cafe) void reload(cafe);
+      else void load();
+      return;
+    }
     if (button.dataset.collectionTab) {
       tab = button.dataset.collectionTab;
       render('[data-collection-tab="' + tab + '"]');
@@ -240,11 +337,13 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
       ++generation;
       pending = writing = false;
       cafes = picked = undefined;
-      failure = status = emptyCustomDate = '';
+      loadFailure = '';
       tab = 'regular';
       period = 'weekday';
       holiday = today();
       drafts.clear();
+      feedback.clear();
+      reloads.clear();
     },
   };
 };
