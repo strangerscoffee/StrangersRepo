@@ -22,6 +22,70 @@ before(async () => {
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
 });
 after(async () => { await browser?.close(); await server?.stop(); });
+
+for (const [device, viewport] of [['phone', { width: 393, height: 720 }], ['desktop', { width: 1440, height: 900 }]]) {
+  test(`scrolled Anserma choices keep the viewport edges clear on ${device}`, { timeout: 60000 }, async () => {
+    const phone = device === 'phone';
+    const context = await browser.newContext({ viewport, isMobile: phone, hasTouch: phone, reducedMotion: 'reduce' });
+    const [name, value] = customerCookie.split('=');
+    await context.addCookies([{ name, value, url: server.base }]);
+    try {
+      const page = await context.newPage();
+      await page.goto(server.base + '/wholesale/');
+      await page.locator('#products[aria-busy="false"]').waitFor();
+      const grind = page.getByRole('button', { name: 'Choose grind for Anserma' });
+      const pack = page.getByRole('button', { name: 'Choose bag weight for Anserma' });
+      const menu = page.getByRole('menu', { name: / · Anserma$/ });
+      const openPicker = trigger => phone ? trigger.tap() : trigger.click();
+      const viewportState = () => page.evaluate(() => ({
+        scrollY,
+        documentSize: [document.scrollingElement.scrollWidth, document.scrollingElement.scrollHeight],
+        viewportSize: [visualViewport.width, visualViewport.height, visualViewport.offsetTop],
+        overflow: getComputedStyle(document.body).overflowY,
+      }));
+      await grind.evaluate(button => scrollBy({
+        top: button.getBoundingClientRect().top - innerHeight * 0.55,
+        behavior: 'instant',
+      }));
+      const before = await viewportState();
+      assert.ok(before.scrollY > 0, 'the customer is scrolled into the catalogue');
+
+      const backdropDisplays = {};
+      for (const [trigger, title] of [[grind, 'Bean / grind'], [pack, 'Bag weight']]) {
+        await openPicker(trigger);
+        await menu.getByRole('menuitemradio', { checked: true }).waitFor();
+        assert.equal(await menu.getAttribute('aria-label'), `${title} · Anserma`);
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'true');
+        assert.deepEqual(await viewportState(), before, 'opening the picker preserves the scrolled catalogue');
+        const [opener, popup] = await Promise.all([trigger.boundingBox(), menu.boundingBox()]);
+        assert.ok(popup.x >= 12 && popup.x + popup.width <= viewport.width - 12, 'the menu stays within the horizontal viewport margins');
+        assert.ok(popup.y >= 12 && popup.y + popup.height <= viewport.height - 12, 'the menu stays within the vertical viewport margins');
+        const gap = popup.y > opener.y ? popup.y - opener.y - opener.height : opener.y - popup.y - popup.height;
+        assert.ok(gap >= 0 && gap <= 16, 'the menu stays attached to its trigger');
+        // Safari's browser edge sampling can include even a transparent popover backdrop.
+        backdropDisplays[title] = await menu.evaluate(node => getComputedStyle(node, '::backdrop').display);
+        if (trigger === grind) {
+          await openPicker(menu.getByRole('menuitemradio', { name: /Medium/ }));
+          assert.equal(await grind.evaluate(node => node === document.activeElement), true, 'choosing a grind restores focus');
+          assert.equal(await page.locator('article[data-product="colombia"] select[name="grind"]').inputValue(), 'filter');
+        } else if (phone) await page.touchscreen.tap(4, viewport.height / 2);
+        else await page.mouse.click(4, viewport.height / 2);
+        await menu.waitFor({ state: 'hidden' });
+        assert.equal(await trigger.getAttribute('aria-expanded'), 'false');
+        assert.deepEqual(await viewportState(), before, 'dismissing the picker preserves the scrolled catalogue');
+      }
+
+      await openPicker(page.getByRole('button', { name: /View your order/ }));
+      const basket = page.getByRole('dialog', { name: 'Your order' });
+      await basket.waitFor();
+      assert.notEqual(await basket.evaluate(node => getComputedStyle(node, '::backdrop').display), 'none', 'the basket still uses its modal backdrop');
+      await basket.getByRole('button', { name: 'Close basket' }).click();
+      await basket.waitFor({ state: 'hidden' });
+      assert.deepEqual(backdropDisplays, { 'Bean / grind': 'none', 'Bag weight': 'none' }, 'neither picker leaves a fullscreen backdrop for Safari to sample');
+    } finally { await context.close(); }
+  });
+}
+
 for (const width of [320, 820, 1920]) for (const colorScheme of ['light', 'dark']) {
   test(`approved catalogue ${width} ${colorScheme}: account orders, animated choices, search, repeat and basket`, { timeout: 120000 }, async () => {
     const context = await browser.newContext({ viewport: { width, height: 1080 }, colorScheme });
