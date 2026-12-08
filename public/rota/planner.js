@@ -622,8 +622,35 @@ export default function createPlanner({
     let requestKey, priorCreate;
     let otherWeek, previewTimer;
     let offer, assign, previewOpen, assignmentName;
+    let readingSuggestions = false, footerPress;
     const account = R.auth;
     const sheetOpen = () => account === R.auth && f.box.isConnected && !f.box.closest("[hidden]");
+
+    foot.addEventListener("pointerdown", event => {
+      if (!readingSuggestions || !event.isPrimary || event.button !== 0 || !event.target.closest("button:enabled")) return;
+      const pointer = event.pointerId;
+      const listeners = new AbortController();
+      const gesture = new Promise(resolve => {
+        const finish = () => {
+          observer.disconnect();
+          listeners.abort();
+          // Allow the browser to dispatch the native click before suggestions can move the footer.
+          setTimeout(() => {
+            if (footerPress === gesture) footerPress = null;
+            resolve();
+          }, 0);
+        };
+        const release = event => { if (event.pointerId === pointer) finish(); };
+        const observer = new MutationObserver(() => { if (!sheetOpen()) finish(); });
+        observer.observe(foot.closest("#sheet"), { childList: true, attributes: true, attributeFilter: ["hidden"] });
+        const options = { capture: true, signal: listeners.signal };
+        window.addEventListener("pointerup", release, options);
+        window.addEventListener("pointercancel", release, options);
+        window.addEventListener("dragend", finish, options);
+        window.addEventListener("blur", finish, { signal: listeners.signal });
+      });
+      footerPress = gesture;
+    });
 
     function checkMove(userId) {
       if (isNew || (f.day.value === s.day && f.site.value === s.site)) return null;
@@ -765,8 +792,13 @@ export default function createPlanner({
         return;
       }
       who.append(label("Who can do it"), el("div", { class: "list glass" }, empty("Checking who's free…")));
-      let r;
-      try { r = await get("/api/rota/suggest?shift=" + s.id); } catch (e) { who.lastChild.replaceChildren(empty(e.message)); return; }
+      let r, error;
+      readingSuggestions = true;
+      try { r = await get("/api/rota/suggest?shift=" + s.id); } catch (e) { error = e; }
+      while (footerPress) await footerPress;
+      readingSuggestions = false;
+      if (!sheetOpen()) return;
+      if (error) { who.lastChild.replaceChildren(empty(error.message)); return; }
       const rows = r.candidates.map((c) => {
         const flag = c.flags[0];
         const pill = c.best ? el("span", { class: "pill ok", text: "Best fit" })
