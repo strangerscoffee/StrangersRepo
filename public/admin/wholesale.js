@@ -1821,7 +1821,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       rows.length ? rows.map((row) => html`<div class="item w-coffee w-coffee-tone" style="${coffeeStyle(row)}">${row.imageUrls.length ? html`<img src="${row.imageUrls[0]}" alt="" width="52" height="52" loading="lazy">` : html`<span class="ic mut">${svg("coffee")}</span>`}<span class="tx"><b><span class="w-coffee-swatch" aria-hidden="true"></span>${row.title}${custom ? html`<span class="w-wl-tag">Custom</span>` : ""}</b><span>${sizesText(row)}</span>${custom ? html`<span>${assignedNames(row).length ? `For ${assignedNames(row).join(", ")}` : row.whiteLabel?.length ? `For ${row.whiteLabel.length} selected ${row.whiteLabel.length === 1 ? "customer" : "customers"}` : "No customers selected · Hidden from customers"}</span>` : ""}${row.recipe?.length ? html`<span>Made from ${row.recipe.map((p) => `${p.percent}% ${p.name}`).join(" · ")}</span>` : ""}<span>${row.notes}</span></span><span class="end"><span class="w-coffee-state">${pill(custom && !row.whiteLabel?.length ? "Needs customers" : row.active ? "Visible" : "Hidden")}${pill(row.inStock ? "In stock" : "Out of stock")}</span><button class="btn sm soft" type="button" data-act="wh-coffee" data-id="${row.id}" aria-label="Edit ${row.name || row.title}">Edit</button></span></div>`) : emptyState(query.trim() ? "search" : "coffee", query.trim() ? "No matching coffees" : custom ? "Your custom coffees" : "Your catalogue starts here", query.trim() ? "Try another search or clear your filters to see all coffees." : custom ? "Add a coffee and choose the customers who can see and order it." : "Add your first coffee, with its prices, photos and availability.", !!query.trim()),
       html`<p class="hint">${custom ? "Only selected customers can see and order these coffees. Unassigned custom coffees stay private. Staff preview includes all coffees." : "Edit coffees, bag prices, photos and availability. Manage customer-specific products in Custom coffees."} Existing orders retain their original details.</p>`);
   }
-  function scheduleSection(row, draft) {
+  function scheduleSection(row, draft, requestConflict) {
     const dispatchDate = draft ? draft.dispatchDate || "" : row.dispatchDate || "", every = draft ? draft.every : row.standing?.every || 0;
     const closed = ["Dispatched", "Cancelled"].includes(row.status);
     const locationIssue = row.standingIssue?.code === "delivery_location_missing"
@@ -1833,9 +1833,10 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     // standing order here approves it; Decline keeps it a one-off. Either way the customer is emailed.
     const request = row.standingRequest, asking = request?.status === "requested" && !row.standing;
     const requestNote = asking ? html`<div class="w-order-feedback w-standing-request" id="wStandingRequest" role="status"><b>${row.business || "The customer"} asked for this order to repeat ${everyText(request.every)}</b><p>Choose the day it's dispatched, then Save order to set it up. They're emailed when you set it up or decline it.</p><div class="toolbar"><button class="btn sm" type="button" data-sheet="standing-accept">Set up ${everyText(request.every)}</button><button class="btn sm soft" type="button" data-sheet="standing-decline">Decline request</button></div></div>`
-      : request && request.status !== "requested" ? html`<p class="hint">The customer asked for a standing order ${everyText(request.every)} when ordering. ${request.status === "approved" ? "Set up" : "Declined"}${request.decidedBy ? ` by ${request.decidedBy}` : ""}${request.decidedAt ? ` on ${date(request.decidedAt)}` : ""}.</p>` : "";
-    return html`<section class="w-order-section w-schedule" aria-labelledby="wScheduleTitle"><h3 id="wScheduleTitle">Dispatch and standing order</h3>
+      : request && request.status !== "requested" ? html`<p class="hint" id="wStandingDecision" tabindex="-1">The customer asked for a standing order ${everyText(request.every)} when ordering. ${request.status === "approved" ? "Set up" : "Declined"}${request.decidedBy ? ` by ${request.decidedBy}` : ""}${request.decidedAt ? ` on ${date(request.decidedAt)}` : ""}.</p>` : "";
+    return html`<section class="w-order-section w-schedule" aria-labelledby="wScheduleTitle"><h3 id="wScheduleTitle" tabindex="-1">Dispatch and standing order</h3>
       ${requestNote}
+      ${request ? html`<div id="wStandingConflict" ${requestConflict ? "" : raw("hidden")}><p class="err" role="alert">${requestConflict || ""}</p><button class="btn sm soft" type="button" data-sheet="standing-reload">Reload latest order</button></div>` : ""}
       ${locationIssue ? html`<p class="w-order-feedback" role="status">${locationIssue}</p>` : ""}
       ${field("Dispatch day", html`<input id="wDispatchDate" type="date" min="${dispatchDate && dispatchDate < today() ? dispatchDate : today()}" value="${dispatchDate}">`)}
       <div class="checks"><label><input id="wStanding" type="checkbox" ${every ? raw("checked") : ""}>Standing order</label></div>
@@ -1912,6 +1913,71 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       select.after(retry);
     } finally { select.removeAttribute("aria-busy"); }
   }
+  async function readStandingOrder(id) {
+    const { orders } = await api("GET", orderListPath(new URLSearchParams({ q: id })));
+    return orders.find(order => order.id === id);
+  }
+  const standingConflictMessage = "This order changed on another device. Reload the latest order to review it with your unsaved edits.";
+  function standingOrderDraft(form, row, latest) {
+    const draft = draftOf(form, row), overlaps = [];
+    const fields = [["status", "order status"], ["note", "internal note"], ["trackingUrl", "tracking link"]];
+    for (const [key, label] of fields) {
+      const previous = row[key] || "", saved = latest[key] || "";
+      if (draft[key] === previous) delete draft[key];
+      else if (saved !== previous && draft[key] !== saved) overlaps.push({ key, label, saved, draft: draft[key] });
+    }
+    const previousDay = row.dispatchDate || null, latestDay = latest.dispatchDate || null;
+    if (draft.schedule.dispatchDate === previousDay) draft.schedule.dispatchDate = latestDay;
+    else if (latestDay !== previousDay && draft.schedule.dispatchDate !== latestDay) {
+      overlaps.push({ key: "dispatchDate", label: "dispatch day", saved: latestDay, draft: draft.schedule.dispatchDate });
+    }
+    if (!requestedStanding(latest)) draft.schedule.every = latest.standing?.every || 0;
+    return { draft, overlaps };
+  }
+  function reviewStandingEdits(form, opener, latest, draft, overlaps) {
+    const dialog = document.createElement("dialog");
+    dialog.className = "wp-confirm";
+    dialog.setAttribute("aria-labelledby", "wStandingReviewTitle");
+    put(dialog, html`<div class="w-sheet"><h2 id="wStandingReviewTitle">Review conflicting order edits</h2>
+      ${overlaps.map(field => html`<section class="w-order-section"><h3>${field.label}</h3>
+        <p class="w-address"><strong>Saved value</strong><br>${field.saved || "Blank"}</p>
+        <p class="w-address"><strong>Your draft</strong><br>${field.draft || "Blank"}</p></section>`)}
+      <div class="wp-confirm-actions"><button class="btn soft" type="button" value="cancel" autofocus>Cancel</button>
+        <button class="btn soft" type="button" value="saved">Use saved values</button><button class="btn" type="button" value="draft">Keep my edits</button></div></div>`);
+    dialog.addEventListener("click", event => {
+      const choice = event.target.closest("button");
+      if (choice) dialog.close(choice.value);
+    });
+    dialog.addEventListener("close", () => {
+      dialog.remove();
+      if (!form.isConnected || !isActive()) return;
+      if (dialog.returnValue === "saved") {
+        for (const field of overlaps) {
+          if (field.key === "dispatchDate") draft.schedule.dispatchDate = field.saved;
+          else delete draft[field.key];
+        }
+      } else if (dialog.returnValue !== "draft") {
+        opener.focus({ preventScroll: true });
+        return;
+      }
+      restoreStandingEditor(form, latest, draft);
+    }, { once: true });
+    form.append(dialog);
+    dialog.showModal();
+  }
+  function restoreStandingEditor(form, latest, draft) {
+    const active = document.activeElement;
+    const field = form.contains(active) && active.matches("input, select, textarea") ? active : null;
+    const selection = field?.selectionStart != null ? [field.selectionStart, field.selectionEnd, field.selectionDirection] : null;
+    const body = form.querySelector(".w-editor-body"), scroll = body.scrollTop;
+    editOrder(latest.id, draft, latest);
+    const editor = $("#sheet .w-order-sheet");
+    editor.querySelector(".w-editor-body").scrollTop = scroll;
+    const target = (field && editor.querySelector(`#${field.id}`)) || editor.querySelector("#wStandingDecision") || editor.querySelector("#wScheduleTitle");
+    target?.focus({ preventScroll: true });
+    if (selection && target?.id === field.id) target.setSelectionRange(...selection);
+    target?.scrollIntoView({ block: "nearest" });
+  }
   function editOrder(id, draft = null, displayed = null) {
     const row = displayed || data.orders.find((row) => row.id === id);
     if (!row || quickBusy.has(id)) return;
@@ -1930,7 +1996,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       ${orderPanel(row)}
       ${row.preview === false && row.customerId ? html`<section class="w-order-section" aria-labelledby="wTabTitle"><div class="w-section-head"><h3 id="wTabTitle">Customer tab</h3>${row.tabClearedId ? "" : html`<button class="btn sm soft" type="button" data-sheet="tab-toggle">${row.tab ? "Take off tab" : "Put on tab"}</button>`}</div>
         <p class="hint">${row.tabClearedId ? "On a tab that has been cleared." : row.tab ? `On this customer’s tab${row.tab.auto ? " (added automatically)" : row.tab.by ? ` (added by ${row.tab.by})` : ""}.` : "Not on a tab."} Tabs are cleared in Wholesale → Tabs here, or on the staff <a href="${(data.links?.diary || "").replace(/\/$/, "")}/orders#tabs">Wholesale orders page</a>.</p></section>` : ""}
-      ${row.preview === false ? scheduleSection(row, draft?.schedule) : ""}
+      ${row.preview === false ? scheduleSection(row, draft?.schedule, draft?.standingConflict) : ""}
       <section class="w-order-section w-order-management" aria-labelledby="wManageTitle"><h3 id="wManageTitle">Manage order</h3>${field("Order status", html`<select id="wStatus">${data.statuses.filter(value => value !== "Dispatched" || row.status === value || !guided && (!bikeOrder(row) || row.status === "Ready" && row.bikeParcel)).map((value) => html`<option ${value === (draft?.status ?? row.status) ? raw("selected") : ""}>${value}</option>`)}</select>`)}
       ${row.bikeCourierPausedUntil && row.status === "Preparing" ? html`<p class="hint">Bike pickup paused for a closure. Mark Ready again on or after ${day(row.bikeCourierPausedUntil)}.</p>` : ""}
       ${needsBikeParcel ? html`<fieldset class="w-bike-parcel-fields" id="wBikeParcel"><legend>Bike courier parcel</legend><p class="hint">Enter the actual number of boxes and their combined weight, including packaging.</p>
@@ -2041,16 +2107,50 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       if (action === "standing-decline") {
         const approved = await confirmAction({
           title: `Decline ${row.business}'s standing order request?`,
-          detail: "This order stays a one-off. The customer is emailed that it hasn't been set up as a standing order.",
+          detail: "This order stays a one-off.",
           accept: "Decline request",
           opener: element,
         });
         if (!approved || !form.isConnected || !isActive()) return;
-        const draft = draftOf(form, row);
+        const session = packingSession, current = () => form.isConnected && isActive() && session === packingSession;
         await saveForm(form, async () => {
-          await api("PATCH", `/api/admin/wholesale/orders/${row.id}`, { ifVersion: row.version, status: row.status, customerId: row.customerId, note: row.note || "", trackingUrl: row.trackingUrl || "", standingRequest: "decline" });
-          await reload(); toast("Standing order request declined. The customer has been emailed.");
-          const fresh = data.orders.find((r) => r.id === row.id); if (fresh) editOrder(row.id, { ...draft, status: fresh.status, schedule: undefined }, fresh);
+          let saved;
+          try {
+            ({ order: saved } = await api("PATCH", `/api/admin/wholesale/orders/${row.id}`, { ifVersion: row.version, status: row.status, customerId: row.customerId, standingRequest: "decline" }));
+          } catch (problem) {
+            if (problem.code !== "conflict") throw problem;
+            if (current()) showStandingConflict(standingConflictMessage);
+            return;
+          }
+          if (saved?.id !== row.id || saved.standingRequest?.status !== "declined" || !Number.isSafeInteger(saved.version) || saved.version <= row.version) {
+            throw new Error("Could not confirm the decision. Reload the order to check the request.");
+          }
+          if (session !== packingSession) return;
+          if (isActive() && tab === "orders") await reload();
+          if (current()) {
+            const listed = data?.orders?.find(order => order.id === row.id && order.version >= saved.version);
+            const found = listed || await readStandingOrder(row.id).catch(() => null);
+            if (current()) {
+              const latest = found?.version >= saved.version ? found : saved;
+              const { draft, overlaps } = standingOrderDraft(form, row, latest);
+              if (overlaps.length) {
+                // Keep the saved version until the admin explicitly reviews the overlapping changes.
+                restoreStandingEditor(form, saved, { ...standingOrderDraft(form, row, saved).draft, standingConflict: standingConflictMessage });
+              } else restoreStandingEditor(form, latest, draft);
+            }
+          }
+          if (session === packingSession) toast("Standing order request declined.");
+        });
+        return;
+      }
+      if (action === "standing-reload") {
+        await saveForm(form, async () => {
+          const latest = await readStandingOrder(row.id).catch(() => null);
+          if (!form.isConnected || !isActive()) return;
+          if (!latest) { showStandingConflict("Could not reload this order. Try again."); return; }
+          const { draft, overlaps } = standingOrderDraft(form, row, latest);
+          if (overlaps.length) reviewStandingEdits(form, element, latest, draft, overlaps);
+          else restoreStandingEditor(form, latest, draft);
         });
         return;
       }
@@ -2068,6 +2168,12 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         const approvedNow = requestedStanding(row) && result.order?.standing;
         toast((result.order?.nextRunId && !row.nextRunId ? `Order saved. The next standing order run is ready${nextRun?.dispatchDate ? ` for ${day(nextRun.dispatchDate)}` : ""}.` : approvedNow ? "Standing order set up." : "Order saved.") + (approvedNow ? " The customer has been emailed." : ""));
       });
+      function showStandingConflict(message) {
+        const panel = form.querySelector("#wStandingConflict");
+        panel.hidden = false;
+        panel.querySelector("[role=alert]").textContent = message;
+        panel.scrollIntoView({ block: "nearest" });
+      }
     });
     const bikeFields = $("#sheet #wBikeParcel");
     if (bikeFields) {
