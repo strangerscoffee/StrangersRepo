@@ -4,7 +4,7 @@
   gap: clamp(13px, 2.4vw, 22px);
 }
 
-.retail-checkout-page:has(.retail-confirmation, .retail-guest-receipt) .retail-checkout-heading h1 {
+.retail-checkout-page:has(.retail-confirmation, .retail-guest-receipt, .retail-tracking-refresh) .retail-checkout-heading h1 {
   font-size: clamp(1.4rem, 3.5vw, 2rem);
   letter-spacing: -.035em;
 }
@@ -240,6 +240,15 @@
   gap: 0 10px;
   padding-top: 2px;
   border-top: 1px solid var(--border);
+}
+
+.retail-tracking-refresh {
+  padding-inline: clamp(17px, 3vw, 28px);
+}
+
+.retail-tracking-refresh p {
+  margin: 0;
+  color: var(--soft);
 }
 
 .retail-confirmation-layout .retail-checkout-summary { position: static; }
