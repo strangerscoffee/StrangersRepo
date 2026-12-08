@@ -89,12 +89,13 @@ test("rota tables from before day-by-day hours, amended shifts and contract rang
   assert.deepEqual([w.shifts[0].hours, w.shifts[0].adjusted, w.shifts[0].actualStart], [7.5, false, null]);
   const cafe = w.sites.find((s) => s.id === "cafe");
   assert.deepEqual([cafe.opensAt, cafe.minPeople, cafe.dayHours], ["07:00", 2, {}]);
+  assert.deepEqual(srv.sql("SELECT * FROM rota_shift_creations"), [], "existing shifts have no draft creation receipt");
 });
 
 test("migrations run once each, in order, and are recorded; the list indexes are used", async () => {
   await post("/api/auth/login", { username: "nobody", password: "x" }); // any API call sets the schema up
   const done = srv.sql("SELECT id, name FROM schema_migrations ORDER BY id");
-  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 87 }, (_, index) => index + 1));
+  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 88 }, (_, index) => index + 1));
   assert.equal(srv.sql("SELECT COUNT(*) AS n FROM crm_features")[0].n, 0, "upgraded databases start with every CRM switch off");
   assert.equal(srv.sql("SELECT COUNT(*) AS n FROM crm_delivery_outbox")[0].n, 0);
   assert.deepEqual(srv.sql("SELECT id, lease, lease_until, pause_until, unreadable_count FROM wholesale_royal_mail_public_monitor"),

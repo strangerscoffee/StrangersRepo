@@ -990,6 +990,13 @@ const MIGRATIONS: Migration[] = [
         END`),
     ]);
   } },
+  { id: 88, name: "Record completed rota shift creates", run: async env => {
+    // Keep the receipt when a shift is deleted so a delayed retry cannot restore it.
+    await env.DB.prepare(`CREATE TABLE IF NOT EXISTS rota_shift_creations (
+      user_id TEXT NOT NULL, request_key TEXT NOT NULL, shift_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY (user_id, request_key)
+    )`).run();
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

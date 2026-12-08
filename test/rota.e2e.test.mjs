@@ -77,7 +77,8 @@ test("narrow Rota section buttons keep Holidays and Requests intact", async () =
     await page.goto(srv.base + "/rota/#requests");
     await page.locator("body[data-page=requests] #page[aria-busy=false]").waitFor();
     await page.addStyleTag({ content: "#tabbar .tab { font-family: monospace; font-size: 12px; }" });
-    const labels = await page.locator("#tabbar .tab > span:first-of-type").evaluateAll(nodes => nodes.map(node => {
+    // The requests badge can redraw the tab bar while the page is already ready.
+    const labels = await page.evaluate(() => [...document.querySelectorAll("#tabbar .tab > span:first-of-type")].map(node => {
       const range = new Range();
       range.selectNodeContents(node);
       return { text: node.textContent, lines: range.getClientRects().length, width: node.parentNode.getBoundingClientRect().width };
@@ -199,6 +200,259 @@ test("rotating the Rota keeps the open shift draft and returns focus to the page
     await page.keyboard.press("Escape");
     await page.locator("#sheet").waitFor({ state: "hidden" });
     assert.equal(await page.locator("#pageTitle").evaluate(node => node === document.activeElement), true);
+  } finally { await ctx.close(); }
+});
+
+const addFromWeek = (page, width) => width < 1024
+  ? page.locator('.sitecard[data-move-site="roastery"] .scardh .addshift')
+  : page.locator('[data-move-site="roastery"] .gadd').first();
+const activateShiftAction = (button, width) => width < 1024 ? button.tap() : button.press("Enter");
+
+async function holdShiftCreation(page) {
+  const first = Promise.withResolvers(), second = Promise.withResolvers(), release = Promise.withResolvers();
+  const saved = [];
+  await page.route("**/api/rota/shifts", async route => {
+    const response = await route.fetch();
+    const body = await response.json();
+    saved.push(body);
+    (saved.length === 1 ? first : second).resolve(body);
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  return { first: first.promise, second: second.promise, release: release.resolve, saved };
+}
+
+for (const [width, firstWeek] of [[390, "2036-01-07"], [1440, "2036-02-04"]]) {
+  test(`New shift at ${width}px sends one create while the first response is pending`, async () => {
+    const { ctx, page, errors } = await pageFor({ width, height: width < 1024 ? 844 : 900 });
+    const pending = await holdShiftCreation(page);
+    try {
+      await page.goto(srv.base + "/rota/#week/" + firstWeek);
+      await addFromWeek(page, width).click();
+      const sheet = page.getByRole("dialog", { name: "New shift" });
+      await sheet.getByLabel("Note", { exact: true }).fill("Only one shift");
+      await activateShiftAction(sheet.getByRole("button", { name: "Add open shift" }), width);
+      const { shift } = await pending.first;
+      assert.equal(shift.userId, null);
+      const who = sheet.getByLabel("Who", { exact: true });
+      if (await who.isEnabled()) {
+        // The old editor lets the administrator change assignment and submit again before the first create returns.
+        await who.selectOption(ALEX_ID);
+        await activateShiftAction(sheet.getByRole("button", { name: "Add shift", exact: true }), width);
+        await pending.second;
+      }
+      const { shifts } = await call("GET", "/api/rota/week?start=" + firstWeek);
+      assert.deepEqual(shifts.filter(row => row.note === "Only one shift").map(row => row.userId), [null]);
+      assert.equal(pending.saved.length, 1);
+      assert.equal(await who.isDisabled(), true);
+      assert.equal(await sheet.getByRole("button", { name: "Adding shift…" }).isDisabled(), true);
+      pending.release();
+      await page.locator("#toast", { hasText: "Shift added" }).waitFor();
+      await sheet.waitFor({ state: "hidden" });
+      const card = page.locator(`[data-shift-id="${shift.id}"]`);
+      await activateShiftAction(card, width);
+      const existing = page.getByRole("dialog", { name: "Open shift" });
+      await existing.getByLabel("Note", { exact: true }).fill("Keep the shift open");
+      await activateShiftAction(existing.getByRole("button", { name: "Offer to everyone" }), width);
+      await existing.waitFor({ state: "hidden" });
+      const updated = (await call("GET", "/api/rota/week?start=" + firstWeek)).shifts.find(row => row.id === shift.id);
+      assert.deepEqual([updated.userId, updated.note], [null, "Keep the shift open"]);
+      assert.deepEqual(errors, []);
+    } finally { pending.release(); await ctx.close(); }
+  });
+
+  test(`a late shift create at ${width}px leaves the replacement editor and its week alone`, async () => {
+    const week = addDays(firstWeek, 7), replacementWeek = width < 1024 ? week : addDays(week, 7);
+    const { ctx, page, errors } = await pageFor({ width, height: width < 1024 ? 844 : 900 });
+    const pending = await holdShiftCreation(page);
+    try {
+      await page.goto(srv.base + "/rota/#week/" + week);
+      await addFromWeek(page, width).click();
+      const sheet = page.getByRole("dialog", { name: "New shift" });
+      const note = sheet.getByLabel("Note", { exact: true });
+      await note.fill("Saved shift");
+      await activateShiftAction(sheet.getByRole("button", { name: "Add open shift" }), width);
+      assert.equal((await pending.first).shift.note, "Saved shift");
+      if (width < 1024) await sheet.getByRole("button", { name: "Cancel" }).tap();
+      else await page.keyboard.press("Escape");
+      await sheet.waitFor({ state: "hidden" });
+      const weekPicker = page.getByLabel("Choose a week by date");
+      if (replacementWeek !== week) {
+        await weekPicker.fill(replacementWeek);
+        await page.waitForFunction(current => document.querySelector("[data-calendar-field] input")?.value === current, replacementWeek);
+      }
+      await addFromWeek(page, width).click();
+      await note.fill("A different draft");
+      pending.release();
+      await page.locator("#toast", { hasText: "Shift added" }).waitFor();
+      assert.equal(await sheet.isVisible(), true);
+      assert.equal(await note.inputValue(), "A different draft");
+      assert.equal(await note.evaluate(node => node === document.activeElement), true);
+      assert.equal(await weekPicker.inputValue(), replacementWeek);
+      assert.deepEqual(errors, []);
+    } finally { pending.release(); await ctx.close(); }
+  });
+
+  test(`retrying a committed New shift at ${width}px preserves a single saved shift`, async () => {
+    const week = addDays(firstWeek, 21);
+    const { ctx, page, errors } = await pageFor({ width, height: width < 1024 ? 844 : 900 });
+    const read = async () => (await call("GET", "/api/rota/week?start=" + week)).shifts;
+    try {
+      await page.route("**/api/rota/shifts", async route => {
+        await route.fetch();
+        await route.abort("failed");
+      }, { times: 1 });
+      await page.goto(srv.base + "/rota/#week/" + week);
+      await addFromWeek(page, width).click();
+      const sheet = page.getByRole("dialog", { name: "New shift" });
+      const note = sheet.getByLabel("Note", { exact: true });
+      await note.fill("Saved before the connection dropped");
+      const add = sheet.getByRole("button", { name: "Add open shift" });
+      await activateShiftAction(add, width);
+      const check = sheet.getByRole("button", { name: "Check connection" });
+      await check.waitFor();
+      const before = await read();
+      assert.deepEqual(before.map(shift => shift.note), ["Saved before the connection dropped"]);
+      await activateShiftAction(check, width);
+      assert.equal((await read()).length, 1);
+      await activateShiftAction(add, width);
+      await sheet.waitFor({ state: "hidden" });
+      assert.deepEqual((await read()).map(shift => shift.id), [before[0].id]);
+      const undo = page.waitForResponse(response => response.request().method() === "DELETE" && response.url().includes("/api/rota/shifts/"));
+      await activateShiftAction(page.getByRole("button", { name: "Undo", exact: true }), width);
+      const undone = await undo;
+      assert.ok(undone.ok());
+      assert.equal(new URL(undone.url()).searchParams.get("ifUpdatedAt"), String(before[0].updatedAt));
+      assert.deepEqual(await read(), []);
+      assert.deepEqual(errors, []);
+    } finally { await ctx.close(); }
+  });
+}
+
+test("an edited recovery draft can review the first saved shift without writing its new details", async () => {
+  const week = "2036-03-10", width = 390;
+  const { ctx, page, errors } = await pageFor({ width, height: 844 });
+  const read = async () => (await call("GET", "/api/rota/week?start=" + week)).shifts;
+  try {
+    await page.route("**/api/rota/shifts", async route => {
+      const saved = await route.fetch();
+      assert.ok(saved.ok());
+      await route.fulfill({ status: 503, json: { code: "unavailable" } });
+    }, { times: 1 });
+    await page.goto(srv.base + "/rota/#week/" + week);
+    await addFromWeek(page, width).click();
+    const sheet = page.getByRole("dialog", { name: "New shift" });
+    const note = sheet.getByLabel("Note", { exact: true });
+    await note.fill("First saved note");
+    await sheet.getByRole("button", { name: "Add open shift" }).tap();
+    await sheet.getByRole("button", { name: "Check connection" }).tap();
+    await note.fill("Later draft");
+    await sheet.getByLabel("Who", { exact: true }).selectOption(ALEX_ID);
+    await sheet.getByRole("button", { name: "Add shift", exact: true }).tap();
+    await sheet.locator("[role=alert]", { hasText: "The first submission saved a shift" }).waitFor();
+    assert.equal(await note.inputValue(), "Later draft");
+    const [saved, ...others] = await read();
+    assert.deepEqual([saved.note, saved.userId, others.length], ["First saved note", null, 0]);
+    await sheet.getByRole("button", { name: "Review saved shift" }).tap();
+    const existing = page.getByRole("dialog", { name: "Open shift" });
+    assert.equal(await existing.getByLabel("Note", { exact: true }).inputValue(), "First saved note");
+    assert.deepEqual((await read()).map(shift => shift.id), [saved.id]);
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("By person opens a preassigned New shift and still allows choosing open", async () => {
+  const week = "2036-03-17", width = 1440;
+  const { ctx, page, errors } = await pageFor({ width, height: 900 });
+  try {
+    await page.goto(srv.base + "/rota/#week/" + week);
+    await page.getByRole("button", { name: "By person", exact: true }).click();
+    const addForAlex = day => page.locator(`button[data-move-person="${ALEX_ID}"][data-move-day="${day}"]`);
+    const sheet = page.getByRole("dialog", { name: "New shift" });
+    const who = sheet.getByLabel("Who", { exact: true });
+    const note = sheet.getByLabel("Note", { exact: true });
+    await addForAlex(week).press("Enter");
+    assert.equal(await who.inputValue(), ALEX_ID);
+    await note.fill("Assigned from By person");
+    await sheet.getByRole("button", { name: "Add shift", exact: true }).press("Enter");
+    await sheet.waitFor({ state: "hidden" });
+    await addForAlex(addDays(week, 1)).press("Enter");
+    assert.equal(await who.inputValue(), ALEX_ID);
+    await who.selectOption("");
+    await note.fill("Opened from By person");
+    await sheet.getByRole("button", { name: "Add open shift" }).press("Enter");
+    await sheet.waitFor({ state: "hidden" });
+    const { shifts } = await call("GET", "/api/rota/week?start=" + week);
+    assert.deepEqual(shifts.map(shift => [shift.note, shift.userId]), [
+      ["Assigned from By person", ALEX_ID], ["Opened from By person", null],
+    ]);
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("a failed New shift can reconnect without resubmitting and keeps its assigned draft", async () => {
+  const week = "2036-03-03", width = 390;
+  const { ctx, page, errors } = await pageFor({ width, height: 844 });
+  const shifts = async () => (await call("GET", "/api/rota/week?start=" + week)).shifts;
+  try {
+    const writes = [];
+    page.on("request", request => {
+      if (request.method() === "POST" && request.url().endsWith("/api/rota/shifts")) writes.push(request.postDataJSON());
+    });
+    await page.route("**/api/rota/shifts", route => route.fulfill({ status: 503, json: { code: "unavailable" } }), { times: 1 });
+    await page.goto(srv.base + "/rota/#week/" + week);
+    await addFromWeek(page, width).click();
+    const sheet = page.getByRole("dialog", { name: "New shift" });
+    const note = sheet.getByLabel("Note", { exact: true });
+    const who = sheet.getByLabel("Who", { exact: true });
+    await who.selectOption(ALEX_ID);
+    await note.fill("First assigned shift");
+    const add = sheet.getByRole("button", { name: "Add shift", exact: true });
+    await add.tap();
+    await sheet.locator("[role=alert]", { hasText: /didn't respond/i }).waitFor();
+    assert.equal(await note.inputValue(), "First assigned shift");
+    assert.equal(await who.inputValue(), ALEX_ID);
+    assert.equal((await shifts()).length, 0);
+    const check = sheet.getByRole("button", { name: "Check connection" });
+    await check.tap({ timeout: 5000 });
+    await add.waitFor();
+    assert.equal(writes.length, 1, "checking the connection sends no create");
+    assert.equal(await who.inputValue(), ALEX_ID);
+    await note.fill("First assigned shift after reconnecting");
+    await add.tap();
+    await sheet.waitFor({ state: "hidden" });
+    const [first] = await shifts();
+    assert.deepEqual([first.userId, first.note], [ALEX_ID, "First assigned shift after reconnecting"]);
+
+    // An intentional second assignment for the same slot is still allowed.
+    await addFromWeek(page, width).click();
+    await who.selectOption({ label: "Will Owner" });
+    await sheet.locator("#f_day").fill(first.day);
+    await sheet.locator("#f_start").fill(first.start);
+    await sheet.locator("#f_end").fill(first.end);
+    await note.fill("Second person in the same slot");
+    await add.tap();
+    await sheet.waitFor({ state: "hidden" });
+    const both = await shifts();
+    assert.equal(both.length, 2);
+    assert.equal(new Set(both.map(shift => shift.userId)).size, 2);
+    assert.equal(new Set(both.map(shift => [shift.site, shift.day, shift.start, shift.end].join(" "))).size, 1);
+    const undo = page.waitForResponse(response => response.request().method() === "DELETE" && response.url().includes("/api/rota/shifts/"));
+    await page.getByRole("button", { name: "Undo", exact: true }).tap();
+    const undone = await undo;
+    const second = both.find(shift => shift.id !== first.id);
+    assert.ok(undone.ok());
+    assert.equal(new URL(undone.url()).searchParams.get("ifUpdatedAt"), String(second.updatedAt));
+    assert.deepEqual((await shifts()).map(shift => shift.id), [first.id]);
+
+    await page.locator(`[data-shift-id="${first.id}"]`).tap();
+    const existing = page.getByRole("dialog", { name: "Alex's shift" });
+    await existing.getByLabel("Note", { exact: true }).fill("Updated assigned shift");
+    await existing.getByRole("button", { name: "Save changes" }).tap();
+    await existing.waitFor({ state: "hidden" });
+    const [edited] = await shifts();
+    assert.deepEqual([edited.id, edited.userId, edited.note], [first.id, ALEX_ID, "Updated assigned shift"]);
+    assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
 });
 
