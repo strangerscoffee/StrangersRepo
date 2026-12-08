@@ -1100,11 +1100,14 @@ document.querySelectorAll("dialog").forEach((dialog) => {
   });
 });
 
-async function api(path, body, method) {
+async function api(path, body, method, { signal, redirectOnUnauthorized = true } = {}) {
   let response;
-  try { response = await fetch(path, { method: method || (body ? "POST" : "GET"), cache: "no-store", credentials: "same-origin", headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined }); }
+  try { response = await fetch(path, { method: method || (body ? "POST" : "GET"), cache: "no-store", credentials: "same-origin", headers: body ? { "content-type": "application/json" } : {}, body: body ? JSON.stringify(body) : undefined, signal }); }
   catch { throw new Error("Couldn’t reach the site. Check your connection and try again."); }
-  if (response.status === 401 && !path.startsWith("/api/wholesale/auth/")) { goSignIn(); throw Object.assign(new Error("Sign in to continue."), { status: 401 }); }
+  if (response.status === 401 && !path.startsWith("/api/wholesale/auth/")) {
+    if (redirectOnUnauthorized) goSignIn();
+    throw Object.assign(new Error("Sign in to continue."), { status: 401 });
+  }
   const data = await response.json();
   if (!response.ok) throw Object.assign(new Error(data.message || "Couldn’t save. Try again."), { status: response.status, code: data.code });
   return data;
@@ -1526,28 +1529,55 @@ function finishHistoryPage(more, cursor, list, previousCount) {
 }
 let historyCursor = null;
 let historyTotal = 0;
-let historyLoading = false;
 let historyPages = 0;
+const ordersDialog = $("#orders-dialog");
+let ordersVisit = null;
 let historyViewRevision = 0;
 let standingWriteRevision = 0;
 function showHistoryCount() {
   $("#history-count").textContent = historyTotal ? `Showing ${history.length} of ${historyTotal} ${historyTotal === 1 ? "order" : "orders"}` : "";
 }
-async function loadOrders({ append = false, refresh = false } = {}) {
-  if (historyLoading || !ready) return;
+function setHistoryLoading(visit, busy) {
+  visit.loadingHistory = busy;
+  $("#order-history").setAttribute("aria-busy", String(busy));
+  refreshBusy("#refresh-orders", busy);
+  // Keep the paging button available as a keyboard anchor while the request is pending.
+  if (busy) $("#history-more").setAttribute("aria-disabled", "true");
+  else $("#history-more").removeAttribute("aria-disabled");
+}
+function endOrdersVisit() {
   historyViewRevision++;
-  historyLoading = true;
+  const visit = ordersVisit;
+  if (!visit) return;
+  ordersVisit = null;
+  visit.controller.abort();
+  if (visit.loadingHistory) setHistoryLoading(visit, false);
+  if (invoiceLoading) setInvoiceLoading(false);
+}
+const currentOrdersVisit = visit => !!visit && ordersVisit === visit && ordersDialog.open;
+// Only the visit that issued a read can act on an expired-session response.
+const readOrdersVisit = (visit, path) => api(path, undefined, undefined, { signal: visit.controller.signal, redirectOnUnauthorized: false });
+ordersDialog.addEventListener("beforetoggle", event => {
+  if (event.newState === "closed") endOrdersVisit();
+});
+ordersDialog.addEventListener("close", () => {
+  // This event can arrive after a new visit has started.
+  if (!ordersDialog.open && ordersVisit) endOrdersVisit();
+});
+window.addEventListener("pagehide", endOrdersVisit);
+async function loadOrders({ append = false, refresh = false } = {}) {
+  const visit = ordersVisit;
+  if (!currentOrdersVisit(visit) || visit.loadingHistory || !ready) return;
+  historyViewRevision++;
+  setHistoryLoading(visit, true);
   const identity = session.me.id, customerId = session.customer?.id ?? null;
   const writeRevision = standingWriteRevision;
-  const current = () => {
-    if (session?.me.id !== identity || (session.customer?.id ?? null) !== customerId) return false;
-    // Acknowledged standing changes supersede pending reads.
-    if (writeRevision === standingWriteRevision) return true;
-    showHistoryCount();
-    return false;
-  };
+  const ownsRead = () => currentOrdersVisit(visit) &&
+    session?.me.id === identity && (session.customer?.id ?? null) === customerId;
+  // Acknowledged standing changes supersede pending reads in the same visit.
+  const current = () => ownsRead() && writeRevision === standingWriteRevision;
   const confirmOwner = async () => {
-    const account = await api("/api/wholesale/session");
+    const account = await readOrdersVisit(visit, "/api/wholesale/session");
     if (!current()) return false;
     if (account.me.id === identity && (account.customer?.id ?? null) === customerId) return true;
     location.reload();
@@ -1556,13 +1586,9 @@ async function loadOrders({ append = false, refresh = false } = {}) {
   const keepLoaded = refresh && history.length > 0;
   if (!append && !keepLoaded) { history = []; historyCursor = null; historyTotal = 0; historyPages = 0; $("#order-history").replaceChildren(SC.skeleton({ label: "Loading your orders…" })); $("#history-more").hidden = true; }
   $("#history-count").textContent = append ? "Loading earlier orders…" : keepLoaded ? "Refreshing orders…" : "Loading orders…";
-  $("#order-history").setAttribute("aria-busy", "true");
   const more = $("#history-more");
-  refreshBusy("#refresh-orders", true);
-  // Keep the keyboard anchor while loading: historyLoading blocks further requests.
-  more.setAttribute("aria-disabled", "true");
   try {
-    if (!await confirmOwner()) return;
+    if (!await confirmOwner() || !current()) return;
     const pageLimit = refresh ? Math.max(historyPages, 1) : 1;
     const updated = new Map((append ? history : []).map(order => [order.id, order]));
     const visited = new Set();
@@ -1571,7 +1597,7 @@ async function loadOrders({ append = false, refresh = false } = {}) {
     // Follow the refreshed cursors back to the loaded depth before replacing visible orders.
     do {
       visited.add(cursor);
-      result = await api("/api/wholesale/orders" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
+      result = await readOrdersVisit(visit, "/api/wholesale/orders" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
       if (!current()) return;
       // A staff preview belongs to its creator and may be linked to a business.
       if (customerId !== null && result.orders.some(order => order.customerId !== undefined && order.customerId !== customerId)) {
@@ -1583,7 +1609,7 @@ async function loadOrders({ append = false, refresh = false } = {}) {
       if (visited.has(cursor)) cursor = null;
       pages++;
     } while (cursor && pages < pageLimit);
-    if (pages > 1 && !await confirmOwner()) return;
+    if (pages > 1 && (!await confirmOwner() || !current())) return;
     const loadedCount = history.length;
     history = [...updated.values()];
     historyCursor = cursor;
@@ -1594,10 +1620,15 @@ async function loadOrders({ append = false, refresh = false } = {}) {
     finishHistoryPage(more, historyCursor, $("#order-history"), append ? loadedCount : null);
   } catch (error) {
     if (!current()) return;
+    if (error.status === 401) { goSignIn(); return; }
     if (!append && !keepLoaded) $("#order-history").textContent = error.message;
     $("#history-count").textContent = append ? "Couldn’t load earlier orders. Try again." : keepLoaded ? "Refresh unavailable. Showing the last loaded orders." : "";
+  } finally {
+    if (currentOrdersVisit(visit)) {
+      if (ownsRead() && writeRevision !== standingWriteRevision) showHistoryCount();
+      setHistoryLoading(visit, false);
+    }
   }
-  finally { historyLoading = false; $("#order-history").setAttribute("aria-busy", "false"); refreshBusy("#refresh-orders", false); more.removeAttribute("aria-disabled"); }
 }
 // Admin can switch invoices off for customers: then My orders has no Invoices tab, balance note or invoice loading.
 let invoiceAccessRevision = 0;
@@ -1620,26 +1651,30 @@ function applyInvoiceSwitch() {
   }
 }
 async function refreshInvoiceSwitch(retrying = false) {
+  const visit = ordersVisit;
+  if (!currentOrdersVisit(visit) || !session?.customer) return;
   const notice = $("#invoice-access-notice"), button = $("#retry-invoice-access"), message = $("#invoice-access-message");
   if (retrying && (notice.hidden || button.getAttribute("aria-disabled") === "true")) return;
   if (!retrying) notice.hidden = true;
   else message.textContent = "Checking invoice availability…";
   button.setAttribute("aria-disabled", "true");
   // A new opening needs its own visibility check before exposing financial history.
-  const identity = session.me.id;
+  const identity = session.me.id, customerId = session.customer.id;
   session.invoices = false; applyInvoiceSwitch();
   const revision = invoiceAccessRevision;
-  const currentCheck = () => revision === invoiceAccessRevision && session?.me.id === identity && $("#orders-dialog").open;
+  const currentCheck = () => currentOrdersVisit(visit) && revision === invoiceAccessRevision &&
+    session?.me.id === identity && session.customer?.id === customerId;
   let allowed = false;
   try {
-    const current = await api("/api/wholesale/session");
+    const current = await readOrdersVisit(visit, "/api/wholesale/session");
     if (!currentCheck()) return;
-    if (current.me.id !== identity) { location.reload(); return; }
+    if (current.me.id !== identity || current.customer?.id !== customerId) { location.reload(); return; }
     if (typeof current.invoices !== "boolean") throw new Error("Missing invoice visibility");
     allowed = current.invoices;
   } catch (error) {
     if (!currentCheck()) return;
-    if (error.status !== 401 && error.status !== 403) {
+    if (error.status === 401) { goSignIn(); return; }
+    if (error.status !== 403) {
       notice.hidden = false;
       message.textContent = "Invoice availability couldn’t be checked.";
       button.removeAttribute("aria-disabled");
@@ -1663,7 +1698,11 @@ function showHistorySection(section) {
   $("#orders-body").scrollTop = 0;
 }
 document.querySelectorAll("#my-orders,[data-order-history]").forEach(button => button.addEventListener("click", () => {
-  closeAccountMenu(); showHistorySection("orders"); $("#standing-result").hidden = true; $("#orders-dialog").showModal(); loadOrders();
+  if (!ready || ordersDialog.open) return;
+  if (ordersVisit) endOrdersVisit();
+  closeAccountMenu(); showHistorySection("orders"); $("#standing-result").hidden = true; ordersDialog.showModal();
+  ordersVisit = { controller: new AbortController(), loadingHistory: false };
+  loadOrders();
   if (session.customer) refreshInvoiceSwitch();
 }));
 $("#history-orders").addEventListener("click", () => showHistorySection("orders"));
@@ -1934,12 +1973,11 @@ async function showStandingResult(draft, saved, message) {
   history = history.map(order => order.id === saved.id && order.version <= saved.version ? saved : order);
   renderOrderHistory();
   const previousFocus = document.activeElement;
-  if (historyPages > 1 || historyLoading) {
-    if (draft.mode === "skip" && hasStandingFollowUp(saved)) void loadStandingFollowUp(saved.nextRunId);
-  } else {
-    await loadOrders({ refresh: true });
-  }
-  if (!$("#orders-dialog").open || $("#orders-panel").hidden ||
+  const refresh = historyPages > 1 || ordersVisit?.loadingHistory ? null : loadOrders({ refresh: true });
+  const view = historyViewRevision;
+  if (refresh) await refresh;
+  else if (draft.mode === "skip" && hasStandingFollowUp(saved)) void loadStandingFollowUp(saved.nextRunId);
+  if (view !== historyViewRevision || !ordersDialog.open || $("#orders-panel").hidden ||
     document.activeElement !== previousFocus || document.querySelector("dialog[open]:not(#orders-dialog)")) return;
   focusStandingOrder(draft, true);
 }
@@ -2097,6 +2135,7 @@ $("#announcement-close").addEventListener("click", () => {
 });
 function clearOrderingSession() {
   accountViewRevision++;
+  endOrdersVisit();
   $("#basket-count").getAnimations?.().forEach(animation => animation.cancel());
   coffeeChoices.clear(); catalogueSearch.close({ clear: true }); closeAccountMenu();
   repeatOrder = null; $('#repeat-shortcut').hidden = true; $('#repeat-summary').replaceChildren();
@@ -2175,9 +2214,10 @@ function setInvoiceLoading(busy) {
   else $("#invoice-more").removeAttribute("aria-disabled");
 }
 async function loadInvoices(append = false) {
-  if (invoiceLoading || !invoicesShown()) return;
+  const visit = ordersVisit;
+  if (!currentOrdersVisit(visit) || invoiceLoading || !invoicesShown()) return;
   const identity = session.me.id, customerId = session.customer.id, revision = invoiceAccessRevision;
-  const current = () => session?.me.id === identity && session.customer?.id === customerId &&
+  const current = () => currentOrdersVisit(visit) && session?.me.id === identity && session.customer?.id === customerId &&
     revision === invoiceAccessRevision && invoicesShown();
   const clearInvoices = () => { session.invoices = false; applyInvoiceSwitch(); };
   setInvoiceLoading(true);
@@ -2185,9 +2225,14 @@ async function loadInvoices(append = false) {
   if (!append && !hasInvoices) $("#customer-invoices-list").replaceChildren(SC.skeleton({ label: "Loading your invoices…" }));
   $("#invoice-count").textContent = append ? "Loading earlier invoices…" : hasInvoices ? "Refreshing invoices…" : "Loading invoices…";
   try {
-    const sameAccount = await confirmIdentity();
+    const account = await readOrdersVisit(visit, "/api/wholesale/session");
     if (!current()) return;
-    if (!sameAccount) { clearInvoices(); return; }
+    if (account.me.id !== identity || account.customer?.id !== customerId) {
+      clearInvoices();
+      location.reload();
+      return;
+    }
+    if (account.invoices === false) { clearInvoices(); return; }
     const pageLimit = append ? 1 : Math.max(invoicePages, 1);
     const refreshed = new Map((append ? customerInvoices : []).map(invoice => [invoice.id, invoice]));
     const visited = new Set();
@@ -2196,7 +2241,7 @@ async function loadInvoices(append = false) {
     // Follow the fresh cursors to the previously loaded depth before replacing visible data.
     do {
       visited.add(cursor);
-      result = await api("/api/wholesale/invoices" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
+      result = await readOrdersVisit(visit, "/api/wholesale/invoices" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
       if (!current()) return;
       if (result.invoices.some(invoice => invoice.customerId && invoice.customerId !== customerId)) {
         clearInvoices();
@@ -2209,7 +2254,7 @@ async function loadInvoices(append = false) {
       pages++;
     } while (cursor && pages < pageLimit);
     if (pages > 1) {
-      const verified = await api("/api/wholesale/session");
+      const verified = await readOrdersVisit(visit, "/api/wholesale/session");
       if (!current()) return;
       if (verified.me.id !== identity || verified.customer?.id !== customerId) {
         clearInvoices();
@@ -2225,7 +2270,11 @@ async function loadInvoices(append = false) {
     renderCustomerInvoices(result.summary, append ? loadedCount : null);
   } catch (error) {
     if (!current()) return;
-    if (error.code === "invoices_unavailable" || error.status === 401 || error.status === 403) { clearInvoices(); return; }
+    if (error.code === "invoices_unavailable" || error.status === 401 || error.status === 403) {
+      clearInvoices();
+      if (error.status === 401) goSignIn();
+      return;
+    }
     if (!append && !hasInvoices) $("#customer-invoices-list").innerHTML = '<div class="history-empty"><h3>Couldn’t load invoices</h3><p>Use Refresh invoices to try again.</p></div>';
     $("#invoice-count").textContent = append ? "Couldn’t load earlier invoices. Try again." : hasInvoices ? "Refresh unavailable. Showing the last loaded invoices." : error.message;
   } finally {

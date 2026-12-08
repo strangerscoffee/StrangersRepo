@@ -237,6 +237,123 @@ for (const width of [360, 1440]) test(`Trade collection history uses collection 
   } finally { await context.close(); }
 });
 
+for (const [device, width] of [['phone', 393], ['desktop', 1440]]) {
+  test(`reopening My orders replaces a pending earlier-page read on ${device}`, { timeout: 30000 }, async () => {
+    const phone = device === 'phone';
+    const context = await browser.newContext({ viewport: { width, height: 852 }, hasTouch: phone, reducedMotion: 'reduce' });
+    const previousStarted = Promise.withResolvers(), releasePrevious = Promise.withResolvers();
+    const currentStarted = Promise.withResolvers(), releaseCurrent = Promise.withResolvers();
+    const previousCancelled = Promise.withResolvers();
+    const page = await context.newPage();
+    try {
+      const [name, value] = cookie.split('=');
+      await context.addCookies([{ name, value, url: srv.base }]);
+      const order = (suffix, status, day) => ({
+        id: `WS-${'0'.repeat(29)}${suffix}`, status, createdAt: Date.UTC(2026, 11, day),
+        delivery: 'Delivery', packs: 1, pence: 2500, grams: 1000, lines: [],
+      });
+      const original = order('H01', 'New', 7);
+      const updated = { ...original, status: 'Preparing' };
+      const previous = order('H02', 'Dispatched', 5);
+      const earlier = order('H03', 'Dispatched', 6);
+      const result = (order, nextCursor) => ({ json: { count: 2, orders: [order], nextCursor } });
+      const previousUrl = '/api/wholesale/orders?cursor=previous-page';
+      let firstPages = 0;
+      page.on('requestfailed', request => {
+        if (request.url().endsWith(previousUrl)) previousCancelled.resolve();
+      });
+      // If the browser receives the old response, wait for its JSON handler and UI updates.
+      await page.addInitScript(() => {
+        const json = Response.prototype.json;
+        Response.prototype.json = function (...args) {
+          const parsed = json.apply(this, args);
+          if (this.headers.has('x-fixture-previous-history')) parsed.then(() => setTimeout(() => {
+            document.documentElement.dataset.previousHistorySettled = 'true';
+          }, 0));
+          return parsed;
+        };
+      });
+      await page.route(url => url.pathname === '/api/wholesale/orders', async route => {
+        if (route.request().method() !== 'GET') return route.abort();
+        const cursor = new URL(route.request().url()).searchParams.get('cursor');
+        if (cursor === 'previous-page') {
+          previousStarted.resolve();
+          await releasePrevious.promise;
+          const response = phone ? { status: 503, json: { message: 'Previous history read failed' } } : result(previous, null);
+          return route.fulfill({ ...response, headers: { 'x-fixture-previous-history': '1' } }).catch(() => {});
+        }
+        if (cursor === 'current-page') return route.fulfill(result(earlier, null));
+        assert.equal(cursor, null);
+        if (++firstPages === 1) return route.fulfill(result(original, 'previous-page'));
+        if (firstPages === 2) {
+          currentStarted.resolve();
+          await releaseCurrent.promise;
+          if (phone) return route.fulfill({ status: 503, json: { message: 'Current history read failed' } });
+        }
+        return route.fulfill(result(updated, 'current-page'));
+      });
+      async function settlePrevious() {
+        releasePrevious.resolve();
+        await Promise.race([
+          previousCancelled.promise,
+          page.locator('[data-previous-history-settled]').waitFor({ state: 'attached', timeout: 8000 }),
+        ]);
+      }
+
+      await page.goto(srv.base + '/wholesale/');
+      await openWholesaleOrders(page);
+      const count = page.locator('#history-count');
+      const more = page.getByRole('button', { name: 'Load earlier orders' });
+      const refresh = page.getByRole('button', { name: 'Refresh orders' });
+      const history = page.locator('#order-history');
+      const card = id => history.locator(`[data-history-order="${id}"]`);
+      await card(original.id).getByText('New', { exact: true }).waitFor();
+      await more.click();
+      await previousStarted.promise;
+      const close = page.getByRole('button', { name: 'Close order history' });
+      if (phone) await close.tap(); else await close.press('Escape');
+      await openWholesaleOrders(page);
+      await count.getByText('Loading orders…', { exact: true }).waitFor({ timeout: 5000 });
+      await currentStarted.promise;
+      assert.equal(await card(original.id).count(), 0, 'the reopened sheet is loading its own first page');
+
+      if (phone) {
+        const invoices = page.getByRole('button', { name: 'Invoices', exact: true });
+        await invoices.tap();
+        await settlePrevious();
+        assert.equal(await history.getAttribute('aria-busy'), 'true', 'the previous error cannot clear the current load');
+        assert.equal(await count.textContent(), 'Loading orders…');
+        releaseCurrent.resolve();
+        await history.getByText('Current history read failed', { exact: true }).waitFor({ state: 'attached' });
+        assert.equal(await invoices.getAttribute('aria-pressed'), 'true', 'the current read finishes behind the Invoices tab');
+        await page.getByRole('button', { name: 'Orders', exact: true }).tap();
+        assert.equal(await history.getByText('Current history read failed', { exact: true }).isVisible(), true);
+        await refresh.tap();
+      } else {
+        releaseCurrent.resolve();
+      }
+
+      await card(updated.id).getByText('Preparing', { exact: true }).waitFor();
+      const summary = card(updated.id).locator('summary');
+      await summary.press('Enter');
+      if (!phone) await settlePrevious();
+      assert.equal(await card(updated.id).locator('.order-state').innerText(), 'Preparing');
+      assert.equal(await card(previous.id).count(), 0, 'an earlier page from the closed sheet cannot overwrite this one');
+      assert.equal(await count.textContent(), 'Showing 1 of 2 orders');
+      assert.equal(await summary.evaluate(node => node.parentElement.open && document.activeElement === node), true);
+      await more.press('Enter');
+      await card(earlier.id).waitFor();
+      assert.equal(await count.textContent(), 'Showing 2 of 2 orders');
+      assert.equal(firstPages, phone ? 3 : 2);
+    } finally {
+      releasePrevious.resolve();
+      releaseCurrent.resolve();
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
+      await context.close();
+    }
+  });
+}
+
 for (const [device, viewport, leave] of [
   ['phone', {width:393,height:852}, 'close'],
   ['desktop', {width:1440,height:1000}, 'invoices'],

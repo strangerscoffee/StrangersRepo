@@ -21,6 +21,7 @@
   }
   window.Date = ServerDate;
   const realFetch = window.fetch.bind(window);
+  const requestSignal = (input, init) => init?.signal === undefined ? input?.signal : init.signal;
   window.fetch = async (input, init) => {
     const url = typeof input === "string" ? input : input instanceof URL ? input.href : (input && input.url) || "";
     const own = !!url && new URL(url, location.origin).origin === location.origin;
@@ -40,15 +41,24 @@
     const t0 = RealDate.now();
     const send = /^\/api\/auth\/(?:me|logout)$/.test(path) ? authRequest : realFetch;
     const sessionRead = path === "/api/auth/me" || path === "/api/wholesale/session";
+    const signal = requestSignal(input, init);
     const res = await (sessionRead ? readSession(input, init, send) : send(input, init));
+    // A response can arrive after its caller aborts. Check before applying session effects.
+    signal?.throwIfAborted();
     if (path === "/api/auth/me" && res.ok) {
       const me = await res.clone().json().catch(() => null);
+      signal?.throwIfAborted();
       rememberCookieDomain(me && me.cookieDomain);
     }
     if (protectedCall && sessionIdentity) {
       if (res.status === 401) invalidateSession(true);
-      if (res.status === 409 && (await res.clone().json().catch(() => null))?.code === "session_changed") invalidateSession();
+      if (res.status === 409) {
+        const conflict = await res.clone().json().catch(() => null);
+        signal?.throwIfAborted();
+        if (conflict?.code === "session_changed") invalidateSession();
+      }
       if (sessionInvalid || ((sessionCheck || sessionLocked || generation !== sessionGeneration) && !(await ensureSession()))) throw sessionError();
+      signal?.throwIfAborted();
     }
     if (/^\/api\/auth\/(?:login|switch|change|setup|recover|logout)$/.test(path) && res.ok) notifyAuthChange();
     if (/^\/api\/wholesale\/auth\/(?:login|change-password|invite|logout)$/.test(path) && res.ok) notifyAuthChange();
@@ -279,7 +289,7 @@
   const sessionUrl = () => sessionScope === "wholesale" ? "/api/wholesale/session" : "/api/auth/me";
   const sessionData = raw => sessionScope === "wholesale" ? { ...raw, user: Object.hasOwn(raw || {}, "user") ? raw.user : raw?.me ?? null } : raw;
   async function authRequest(input, init = {}) {
-    const controller = new AbortController(), outer = init.signal;
+    const controller = new AbortController(), outer = requestSignal(input, init);
     const abort = () => controller.abort();
     if (outer?.aborted) abort(); else outer?.addEventListener("abort", abort, { once: true });
     const timeout = setTimeout(abort, 10000);
@@ -297,6 +307,7 @@
     // Bootstrap, identity proofs and the staff navigation read share the same server limit.
     if (sessionRetryRemaining()) throw sessionError();
     const response = await send(input, init);
+    requestSignal(input, init)?.throwIfAborted();
     if (response.status === 429 || response.status === 503) {
       const delay = retryAfterMs(response);
       if (delay > 0) sessionRetryAt = Math.max(sessionRetryAt, performance.now() + delay);
