@@ -40,6 +40,15 @@ test("Customers navigation keeps daily work accessible on phones and moves into 
   const dialog = page.getByRole("dialog", {name:"Customer menu", exact:true});
   const sidebar = page.locator("#sideNav");
   const desktop = sidebar.getByRole("navigation", {name:"Customer sections", exact:true});
+  const readDailyNavigation = nav => nav.evaluate(element => {
+    const links = [...element.querySelectorAll(":scope > a[href]")];
+    const bounds = links.map(link => link.getBoundingClientRect());
+    return {
+      labels: links.map(link => link.textContent),
+      allVisible: links.every((link, i) => getComputedStyle(link).visibility === "visible" && bounds[i].width > 0 && bounds[i].height > 0),
+      singleRow: bounds.every(rect => Math.abs(rect.top - bounds[0].top) < 1 && rect.height >= 44),
+    };
+  });
   const attention = main.getByRole("heading", {name:/Needs attention/i});
   const overview = main.getByRole("heading", {name:"Customer overview", exact:true});
   await main.getByText("Market Hall Coffee", {exact:true}).waitFor();
@@ -52,19 +61,16 @@ test("Customers navigation keeps daily work accessible on phones and moves into 
   const profiles = main.locator(".crm-number").filter({has:page.getByRole("link",{name:/Browse .* customer profiles/})});
   await profiles.click({position:{x:10,y:10}});
   await page.waitForURL("**/#crm/customers");
+  await main.getByRole("searchbox", {name:"Search customers", exact:true}).waitFor();
   await page.goBack();
   await overview.waitFor();
 
   for (const width of [320, 390, 768, 1023]) {
     await page.setViewportSize({width, height:844});
-    await primary.getByRole("link", {name:"Directory", exact:true}).waitFor();
-    assert.deepEqual(await primary.getByRole("link").allTextContents(), daily);
-    const singleRow = await primary.getByRole("link").evaluateAll(links => {
-      const bounds = links.map(link => link.getBoundingClientRect());
-      return bounds.every(rect => Math.abs(rect.top - bounds[0].top) < 1 && rect.height >= 44);
-    });
-    assert.ok(singleRow, "daily links fit one accessible row at " + width);
-    assert.ok(await menu.isVisible());
+    const {labels, allVisible, singleRow} = await readDailyNavigation(primary);
+    assert.deepEqual(labels, daily, "daily links at " + width);
+    assert.ok(allVisible && singleRow, "daily links fit one accessible row at " + width);
+    await menu.waitFor();
     assert.equal(await sidebar.isVisible(), false);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "overflow at " + width);
   }
@@ -99,13 +105,15 @@ test("Customers navigation keeps daily work accessible on phones and moves into 
   assert.equal(await menu.isVisible(), false);
   assert.equal(await primary.isVisible(), false);
   assert.ok(await sidebar.getByRole("button", {name:"Customers", exact:true}).isVisible());
-  for (const name of daily) assert.ok(await desktop.getByRole("link", {name, exact:true}).isVisible());
+  const desktopDaily = await readDailyNavigation(desktop);
+  assert.deepEqual(desktopDaily.labels, daily);
+  assert.ok(desktopDaily.allVisible);
   const customerButton = sidebar.getByRole("button", {name:"Customers", exact:true});
   await customerButton.click();
   assert.equal(await customerButton.getAttribute("aria-expanded"), "false");
   assert.equal(await desktop.isVisible(), false);
   await customerButton.click();
-  assert.ok(await desktop.isVisible());
+  assert.deepEqual((await readDailyNavigation(desktop)).labels, daily);
   const campaigns = desktop.getByText("Campaigns", {exact:true});
   await campaigns.click();
   await desktop.getByRole("link", {name:"Segments", exact:true}).click();
@@ -118,10 +126,10 @@ test("Customers navigation keeps daily work accessible on phones and moves into 
   await page.goto(admin + "/#crm");
   await page.reload();
   await overview.waitFor();
-  assert.equal(await sidebar.getByRole("link", {name:"Follow-ups", exact:true}).count(), 0);
+  const enabledDaily = ["Today", "Directory"];
+  assert.deepEqual((await readDailyNavigation(desktop)).labels, enabledDaily);
   await page.setViewportSize({width:390, height:844});
-  await primary.getByRole("link", {name:"Today", exact:true}).waitFor();
-  assert.equal(await primary.getByRole("link", {name:"Follow-ups", exact:true}).count(), 0);
+  assert.deepEqual((await readDailyNavigation(primary)).labels, enabledDaily);
   await menu.click();
   assert.equal(await dialog.getByRole("link", {name:"Drafts", exact:true}).count(), 0);
   assert.ok(await dialog.getByRole("link", {name:"Segments", exact:true}).isVisible());
