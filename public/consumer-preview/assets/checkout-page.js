@@ -424,7 +424,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         cartChanged();
         if (guest) {
           renderOrderCorrection(currentAttempt.payload, error.message);
-        } else if (auth !== 'guest') {
+        } else if (auth !== 'guest' && ['processing', 'recovery', 'session'].includes(phase)) {
           // Keep the rejected details private until the account is verified again.
           rejectedOrder = { email: currentAttempt.identity.email, payload: currentAttempt.payload, message: error.message };
           if (!document.hidden) void verifySession();
