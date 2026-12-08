@@ -87,22 +87,40 @@ async function fields(req: Request, keys: string[], maxBytes = 4096) {
 }
 
 async function createSegment(req: Request, env: Env, actor: Actor) {
-  const body = await fields(req, ["name", "source", "rule"]);
+  const body = await fields(req, ["name", "source", "rule", "requestId"]);
   const name = field(body.name, 80, "segment name");
   if (typeof body.source !== "string" || !sourceNames.has(body.source) || !builtInSegments.some(segment => segment.rule === body.rule)) {
     throw invalid("Choose a source and a supported segment rule.");
   }
   if (body.rule === "outstanding" && body.source === "consumer") throw invalid("Outstanding balances are available for wholesale accounts.");
   if (body.rule === "single_paid" && body.source === "wholesale") throw invalid("The first paid order audience is for consumer accounts.");
-  const id = crypto.randomUUID();
-  const [insert] = await env.DB.batch([
+  const { requestId, source, rule } = body;
+  if (requestId !== undefined && (typeof requestId !== "string" || requestId.length !== 36 ||
+    !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(requestId))) {
+    throw invalid("Check the segment request ID.");
+  }
+  const id = requestId?.toLowerCase() ?? crypto.randomUUID();
+  const at = Date.now(), enabled = crmFeatureSQL("segments");
+  const [, , read] = await env.DB.batch<{ enabled: number; deleted: number; matches: number | null }>([
     env.DB.prepare(`INSERT INTO crm_segments (id,name,source,rule,created_at,created_by)
-      SELECT ?,?,?,?,?,? WHERE ${crmFeatureSQL("segments")} AND (SELECT COUNT(*) FROM crm_segments)<100`).bind(id, name, body.source, body.rule, Date.now(), actor.id),
+      SELECT ?,?,?,?,?,? WHERE ${enabled} AND (SELECT COUNT(*) FROM crm_segments)<100
+        AND NOT EXISTS (SELECT 1 FROM crm_deleted_segment_ids WHERE id=?)
+      ON CONFLICT(id) DO NOTHING`).bind(id, name, source, rule, at, actor.id, id),
     env.DB.prepare(`INSERT INTO audit_log (at,kind,actor,text)
-      SELECT ?,'crm',?,'Saved CRM segment' WHERE EXISTS (SELECT 1 FROM crm_segments WHERE id=?)`).bind(Date.now(), actor.name, id),
+      SELECT ?,'crm',?,'Saved CRM segment' WHERE changes()>0`).bind(at, actor.name),
+    // Read the result inside the write batch so a concurrent delete cannot change the outcome.
+    env.DB.prepare(`SELECT ${enabled} AS enabled,
+      EXISTS (SELECT 1 FROM crm_deleted_segment_ids WHERE id=?) AS deleted,
+      (SELECT name=? AND source=? AND rule=? AND created_by=? FROM crm_segments WHERE id=?) AS matches`)
+      .bind(id, name, source, rule, actor.id, id),
   ]);
-  if (!insert.meta.changes) throw new ApiError(409, "segment_limit", "Remove a saved segment before creating another.");
-  return json({ id }, 201);
+  const result = read.results[0];
+  if (!result.enabled) throw crmDisabled();
+  if (result.matches) return json({ id }, 201);
+  if (result.deleted || result.matches === 0) {
+    throw new ApiError(409, "segment_conflict", "This segment save request is no longer available. Review the saved segments before trying again.");
+  }
+  throw new ApiError(409, "segment_limit", "Remove a saved segment before creating another.");
 }
 
 async function deleteSegment(env: Env, id: string, actor: Actor) {

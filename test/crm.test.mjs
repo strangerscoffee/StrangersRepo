@@ -221,6 +221,80 @@ test("saved segments and drafts are durable, validated and isolated from commerc
   assert.deepEqual(await (await source.fetch(sourceStatus)).json(), callsBefore, "drafting does not contact the commerce provider");
 });
 
+test("segment save retries reuse the original record and never restore a deleted segment", async () => {
+  const db = await fixture.runtime.getD1Database("DB");
+  const path = "/segments";
+  const segment = { name: "Replay-safe audience", source: "consumer", rule: "customers" };
+  const requestId = crypto.randomUUID();
+  const submit = (body, cookie) => request(path, "POST", body, cookie);
+  const expectError = async (response, status, code) => {
+    assert.equal(response.status, status);
+    assert.equal((await response.json()).code, code);
+  };
+  const expectCreated = async response => {
+    assert.equal(response.status, 201);
+    assert.deepEqual(await response.json(), { id: requestId });
+  };
+  const audits = () => db.prepare("SELECT COUNT(*) AS n FROM audit_log WHERE kind='crm' AND text='Saved CRM segment'").first("n");
+  const initialAudits = await audits();
+
+  for (const invalidId of ["invalid", null, requestId + "\n"]) {
+    assert.equal((await submit({ ...segment, requestId: invalidId })).status, 400);
+  }
+  assert.equal((await submit({ ...segment, requestId }, manager)).status, 403);
+  const results = await Promise.all([
+    submit({ ...segment, requestId }),
+    submit({ ...segment, requestId: requestId.toUpperCase(), name: " " + segment.name + " " }),
+  ]);
+  for (const response of results) await expectCreated(response);
+  await expectCreated(await submit({ ...segment, requestId }));
+  assert.equal(await audits(), initialAudits + 1);
+  assert.deepEqual(await db.prepare("SELECT name,source,rule FROM crm_segments WHERE id=?").bind(requestId).first(), segment);
+  await expectError(await submit({ ...segment, requestId, name: "Different audience" }), 409, "segment_conflict");
+
+  const other = { name: "CRM Second Admin", username: "crm.second.admin", role: "admin", password: "temporary-password" };
+  await successful(await fixture.request(admin, "/api/admin/users", "POST", other, fixture.cookie));
+  const login = await fixture.request(diary, "/api/auth/change", "POST", {
+    username: other.username, password: other.password, newPassword: "second-admin-fixture-password",
+  });
+  const otherAdmin = cookieOf(login);
+  assert.ok(otherAdmin);
+  await expectError(await submit({ ...segment, requestId }, otherAdmin), 409, "segment_conflict");
+
+  await successful(await switchFeature("segments", false));
+  try {
+    await expectError(await submit({ ...segment, requestId }), 409, "crm_feature_off");
+  } finally {
+    await successful(await switchFeature("segments", true));
+  }
+
+  const filler = db.prepare(`INSERT INTO crm_segments (id,name,source,rule,created_at,created_by)
+    SELECT 'capacity-'||value,'Capacity fixture','all','customers',0,'fixture' FROM json_each(?)
+    LIMIT (SELECT 100-COUNT(*) FROM crm_segments)`);
+  await filler.bind(JSON.stringify(Array.from({ length: 100 }, (_, index) => index))).run();
+  try {
+    assert.equal(await db.prepare("SELECT COUNT(*) AS n FROM crm_segments").first("n"), 100);
+    await expectCreated(await submit({ ...segment, requestId }));
+    await expectError(await submit({ ...segment, requestId: crypto.randomUUID() }), 409, "segment_limit");
+  } finally {
+    await db.prepare("DELETE FROM crm_segments WHERE id LIKE 'capacity-%'").run();
+  }
+  assert.equal(await audits(), initialAudits + 1);
+
+  await successful(await request(path + "/" + requestId, "DELETE", {}));
+  assert.deepEqual(await db.prepare("SELECT * FROM crm_deleted_segment_ids WHERE id=?").bind(requestId).first(), { id: requestId });
+  await expectError(await submit({ ...segment, requestId }), 409, "segment_conflict");
+  assert.equal(await db.prepare("SELECT 1 FROM crm_segments WHERE id=?").bind(requestId).first(), null);
+  assert.equal(await audits(), initialAudits + 1);
+
+  const freshRequestId = crypto.randomUUID();
+  assert.deepEqual(await successful(await submit({ ...segment, requestId: freshRequestId })), { id: freshRequestId });
+  const legacyIds = [];
+  for (let i = 0; i < 2; i++) legacyIds.push((await successful(await submit(segment))).id);
+  assert.equal(new Set([requestId, freshRequestId, ...legacyIds]).size, 4);
+  assert.equal(await audits(), initialAudits + 4);
+});
+
 test("an incomplete source refresh leaves the completed directory available", async () => {
   await successful(await request("/sync", "POST", {}));
   await source.fetch(sourceStatus, { method: "POST" });
