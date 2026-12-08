@@ -1320,7 +1320,9 @@ $("#account-form").addEventListener("submit", async (event) => {
       if (locationCount > 20) throw new Error("Keep at most 20 locations. Remove a location from your draft to save the rest.");
 
       let customer = latest;
-      if (Object.keys(changes).length) {
+      // A disconnected request can still commit. A version-only save lets the worker order it with this retry.
+      const unconfirmedAtVersion = accountUnconfirmed.some(attempt => attempt.version === latest.version);
+      if (Object.keys(changes).length || unconfirmedAtVersion) {
         const payload = { ...changes, ifVersion: latest.version, orderingIdentity: identity };
         const submitted = additions.map(location => ({ ...location, receiptKey: crypto.randomUUID() }));
         if (submitted.length) {
