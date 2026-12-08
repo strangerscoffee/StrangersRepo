@@ -273,7 +273,27 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     if (focus) focusHeading(root, { pageTop: confirmed });
   }
 
+  function trackingRefreshStatus() {
+    return root.querySelector('[data-tracking-refresh]');
+  }
+
+  function startTrackingRefresh(control) {
+    const bounds = root.getBoundingClientRect();
+    const action = control.getBoundingClientRect();
+    const focused = document.activeElement === control;
+    const pending = document.createElement('div');
+    pending.className = 'retail-tracking-refresh';
+    pending.style.minBlockSize = `${bounds.height}px`;
+    pending.style.paddingBlockStart = `${Math.max(0, Math.min(action.top - bounds.top, bounds.height - action.height))}px`;
+    pending.innerHTML = '<p role="status" tabindex="-1" data-tracking-refresh>Refreshing order status…</p>';
+    // Keep the reader's place while the previous order details are removed.
+    root.replaceChildren(pending);
+    if (focused) trackingRefreshStatus().focus({ preventScroll: true });
+  }
+
   function renderTrackingFailure(message) {
+    const pending = trackingRefreshStatus();
+    const focus = !pending || document.activeElement === pending;
     receipt = null;
     phase = 'tracking';
     root.hidden = false;
@@ -284,26 +304,35 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     root.innerHTML = `<div class="retail-checkout-message"><h2 tabindex="-1">Order unavailable</h2><p>${html(message)}</p>
       <div class="retail-checkout-receipt-actions"><button type="button" class="button" data-retry-retail-tracking>Try again</button>
       ${help ? `<a class="button outline" href="${html(help)}">Get order help</a>` : '<a class="button outline" href="/account/#orders">My account</a>'}</div></div>`;
-    focusHeading(root);
+    if (focus) focusHeading(root);
   }
 
-  async function loadReceipt(reference, token, refreshing = false, identity) {
+  async function loadReceipt(reference, token, identity) {
     const request = ++trackingSequence, session = sessionSequence;
     const current = () => request === trackingSequence && session === sessionSequence;
+    const pending = trackingRefreshStatus();
     phase = 'tracking';
     root.hidden = false;
-    header.textContent = 'Track your order';
-    root.innerHTML = '<p class="retail-checkout-message" role="status">Opening your order…</p>';
+    if (!pending) {
+      header.textContent = 'Track your order';
+      root.innerHTML = '<p class="retail-checkout-message" role="status">Opening your order…</p>';
+    }
     try {
       const result = await loadRetailOrder(reference, token, identity?.session);
       if (!current()) return;
+      const focus = document.activeElement === pending;
       receipt = result.order;
       receiptReference = reference;
       receiptIdentity = identity?.email;
       trackingToken = token;
-      renderReceipt(false, !refreshing);
+      renderReceipt(false, !pending);
       const feedback = root.querySelector('[data-track-feedback]');
-      if (refreshing && feedback) feedback.textContent = 'Order status refreshed.';
+      if (pending && feedback) feedback.textContent = 'Order status refreshed.';
+      if (focus) {
+        const action = root.querySelector('[data-checkout-refresh]');
+        if (action) action.focus({ preventScroll: true });
+        else focusHeading(root);
+      }
     } catch (error) {
       if (!current()) return;
       renderTrackingFailure([401, 403, 404, 409].includes(error.status)
@@ -494,8 +523,10 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
     if (control.hasAttribute('data-checkout-refresh') || control.hasAttribute('data-retry-retail-tracking')) {
       const reference = receiptReference || requestedOrder;
       const token = trackingToken || requestedToken;
-      if (reference && token) await loadReceipt(reference, token, true);
-      else if (reference) await verifySession(true);
+      if (!reference) return;
+      startTrackingRefresh(control);
+      if (token) await loadReceipt(reference, token);
+      else await verifySession();
     }
     if (control.hasAttribute('data-copy-tracking')) {
       const fallback = root.querySelector('[data-tracking-fallback]');
@@ -545,11 +576,11 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
   function suspendSession() {
     if (auth === 'guest') return;
     ++sessionSequence;
-    root.hidden = true;
+    if (!trackingRefreshStatus()) root.hidden = true;
     auth = 'loading';
   }
 
-  async function verifySession(refreshingReceipt = false) {
+  async function verifySession() {
     if (auth === 'guest') return;
     suspendSession();
     const sequence = sessionSequence;
@@ -588,7 +619,7 @@ export function setupRetailCheckout(root, { cafes, store, cartChanged, availabil
         renderTrackingFailure('Open this order from the Strangers account that placed it.');
         return;
       }
-      await loadReceipt(signedReceipt, '', refreshingReceipt, accountIdentity);
+      await loadReceipt(signedReceipt, '', accountIdentity);
       if (sequence === sessionSequence && receipt && !requestedOrder) {
         history.replaceState(history.state, '', trackingPath(receipt.reference));
       }

@@ -1400,6 +1400,132 @@ test('a hosted receipt opens from account history and restores the receipt link 
   }
 });
 
+for (const width of [390, 1440]) for (const guest of [true, false]) {
+  test(`${guest ? 'guest' : 'signed'} order status refresh keeps the reader’s place at ${width}px`, { timeout: 30000 }, async () => {
+    const context = await browser.newContext({
+      viewport: { width, height: width === 390 ? 740 : 900 }, isMobile: width === 390, hasTouch: width === 390,
+    });
+    const authStarted = Promise.withResolvers(), authReply = Promise.withResolvers();
+    const started = Promise.withResolvers(), reply = Promise.withResolvers();
+    const secondStarted = Promise.withResolvers(), secondReply = Promise.withResolvers();
+    try {
+      const claim = 'c'.repeat(42) + 'A';
+      const product = products.find(item => item.id === 'house-blend');
+      const order = { ...checkoutOrder, contact: guest ? null : checkoutOrder.contact,
+        lines: [{ id: product.id, size: '250g', grind: 'Whole bean', qty: 1, unitPrice: 1050, product }] };
+      let checkAccount = false, reads = 0;
+      await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+      await context.route('**/api/account', async route => {
+        if (checkAccount) {
+          authStarted.resolve();
+          await authReply.promise;
+        }
+        return route.fulfill({ json: aliceCheckout });
+      });
+      await context.route('**/api/retail/orders/*', async route => {
+        assert.equal(route.request().headers()['x-retail-profile-session'], guest ? 'guest' : aliceCheckout.profileSession);
+        const read = ++reads;
+        if (read === 2) {
+          started.resolve();
+          await reply.promise;
+        }
+        if (read === 3) {
+          secondStarted.resolve();
+          await secondReply.promise;
+        }
+        return route.fulfill({ json: { order: { ...order, status: ['placed', 'preparing', 'ready'][read - 1] } } });
+      });
+      const page = await context.newPage();
+      await page.goto(server.base + '/checkout/?order=' + order.reference + (guest ? '#' + claim : ''));
+      const refresh = page.getByRole('button', { name: 'Refresh order status' });
+      await page.evaluate(() => document.fonts.ready);
+      await refresh.evaluate(node => {
+        node.scrollIntoView({ block: 'center', behavior: 'instant' });
+        node.focus({ preventScroll: true });
+      });
+      const focusOn = locator => locator.evaluate(node => node === document.activeElement);
+      const scroll = () => page.evaluate(() => scrollY);
+      const before = await scroll();
+      const status = page.getByRole('status').filter({ hasText: 'Refreshing order status…' });
+      checkAccount = true;
+      await page.keyboard.press('Enter');
+      if (!guest) await authStarted.promise;
+      await status.waitFor();
+      assert.ok(Math.abs(await scroll() - before) <= 2);
+      assert.equal(await focusOn(status), true);
+      assert.equal(await page.getByText('1 Alice Street', { exact: true }).count(), 0);
+      assert.equal(await page.locator('.retail-confirmation').count(), 0);
+      authReply.resolve();
+      await started.promise;
+      assert.ok(Math.abs(await scroll() - before) <= 2);
+      assert.equal(await focusOn(status), true);
+      reply.resolve();
+      await page.getByText('Preparing your coffee').waitFor();
+      await page.getByText('Order status refreshed.').waitFor();
+      assert.equal(await focusOn(refresh), true);
+
+      await page.keyboard.press('Enter');
+      await secondStarted.promise;
+      const shop = page.locator('.retail-checkout-shop');
+      await shop.evaluate(link => link.focus({ preventScroll: true }));
+      secondReply.resolve();
+      await page.getByText('Packed at the roastery').waitFor();
+      assert.equal(await focusOn(shop), true);
+      assert.equal(reads, 3);
+    } finally {
+      authReply.resolve();
+      reply.resolve();
+      secondReply.resolve();
+      await context.close();
+    }
+  });
+}
+
+test('an older signed order refresh cannot restore details after a session change', { timeout: 30000 }, async () => {
+  const context = await browser.newContext({
+    viewport: { width: 390, height: 740 }, isMobile: true, hasTouch: true,
+  });
+  const started = Promise.withResolvers(), reply = Promise.withResolvers();
+  try {
+    let account = aliceCheckout, reads = 0;
+    await context.route('**/api/retail/products', route => route.fulfill({ json: { products } }));
+    await context.route('**/api/account', route => route.fulfill({ json: account }));
+    await context.route('**/api/retail/orders/*', async route => {
+      if (++reads === 2) {
+        started.resolve();
+        await reply.promise;
+      }
+      return route.fulfill({ json: { order: checkoutOrder } });
+    });
+    const page = await context.newPage();
+    await page.goto(server.base + '/checkout/?order=' + checkoutOrder.reference);
+    await page.getByText('1 Alice Street').waitFor();
+    await page.getByRole('button', { name: 'Refresh order status' }).press('Enter');
+    await started.promise;
+    assert.equal(await page.getByText('1 Alice Street').count(), 0);
+    account = { identity: { email: 'bob@example.test' }, profileSession: 'b'.repeat(64), profile: { name: 'Bob' } };
+    await page.evaluate(() => dispatchEvent(new Event('focus')));
+    const failure = page.getByRole('heading', { name: 'Order unavailable' });
+    await failure.waitFor();
+    assert.equal(await failure.evaluate(node => node === document.activeElement), true);
+    const oldRead = page.waitForResponse(response => response.url().endsWith('/api/retail/orders/' + checkoutOrder.reference));
+    reply.resolve();
+    await (await oldRead).finished();
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await page.getByText('1 Alice Street').count(), 0);
+    assert.equal(await failure.isVisible(), true);
+    assert.equal(reads, 2);
+
+    account = aliceCheckout;
+    await page.getByRole('button', { name: 'Try again', exact: true }).press('Enter');
+    await page.getByText('1 Alice Street').waitFor();
+    assert.equal(await page.getByRole('button', { name: 'Refresh order status' }).evaluate(node => node === document.activeElement), true);
+  } finally {
+    reply.resolve();
+    await context.close();
+  }
+});
+
 test('signed receipt conceals private information on lifecycle restore and removes it when access is lost', { timeout: 60000 }, async () => {
   const context = await browser.newContext();
   let release;
