@@ -629,8 +629,9 @@ export function setupAccount(root, reorder) {
     const controls = {};
     for (const name of profileFields) {
       const { options } = form.elements[name];
-      const value = profileValue(name, profile[name] ?? options?.[0].value ?? '');
-      values[name] = value;
+      const value = profileValue(name, profile[name] ?? options?.[0]?.value ?? '');
+      // The service chooses the default café when omitted. The select's first option may differ.
+      values[name] = name === 'cafe' && profile[name] == null ? undefined : value;
       controls[name] = options && !Array.from(options).some(option => option.value === value)
         ? options[0].value
         : value;
