@@ -2,7 +2,7 @@
 // (green tick, struck through), "n of m complete" with a progress bar, items added, edited and removed later, progress
 // carried over to later days, and anyone can clear it, ticked or not. Text notes work as before.
 // Phone and iPad, light and dark. Run with `npm run test:e2e`.
-import { test, before, after } from "node:test";
+import { test, before, beforeEach, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { join } from "node:path";
@@ -30,18 +30,25 @@ before(async () => {
   STAFF = (await call("POST", "/api/auth/change", { username: "sam.staff", password: "temporary-private-password", newPassword: "sam-own-password-1" }, "")).cookie;
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
+beforeEach(async () => {
+  const listing = await call("POST", "/api/db/query", { path: "handover" });
+  for (const doc of listing.body.docs || []) await call("POST", "/api/db/delete", { path: "handover/" + doc.id });
+});
+
+async function staffContext(viewport, hasTouch, colorScheme) {
+  const ctx = await browser.newContext({ viewport, colorScheme, hasTouch, isMobile: viewport.width < 1024 });
+  const [name, value] = STAFF.split("=");
+  await ctx.addCookies([{ name, value, url: srv.base }]);
+  return ctx;
+}
 
 const runs = [["compact-phone", { width: 320, height: 740 }, "light"], ["phone", { width: 390, height: 844 }, "light"], ["phone", { width: 390, height: 844 }, "dark"], ["iPad", { width: 820, height: 1180 }, "light"], ["iPad", { width: 1180, height: 820 }, "dark"], ["desktop", { width: 1440, height: 900 }, "light"]];
 for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label} (${scheme})`, { timeout: 90000 }, async () => {
-  const listing = await call("POST", "/api/db/query", { path: "handover" });
-  for (const doc of listing.body.docs || []) await call("POST", "/api/db/delete", { path: "handover/" + doc.id });
   // Left yesterday with one item already ticked: it carries over with its progress.
   await call("POST", "/api/db/set", { path: "handover/old", data: { kind: "checklist", text: "Bake list", day: "2026-01-01", by: "web:Will Owner", at: Date.now() - DAY, cleared: null,
     items: { x: { t: "Scones", n: 0, done: { by: "web:Will Owner", at: Date.now() - DAY } }, y: { t: "Flapjacks", n: 1, done: null } } } });
   await call("POST", "/api/db/set", { path: "handover/plain", data: { text: "Delivery expected tomorrow", day: "2026-01-01", by: "web:Will Owner", at: Date.now() - DAY - 1000, cleared: null } });
-  const ctx = await browser.newContext({ viewport, colorScheme: scheme, hasTouch: label !== "desktop", isMobile: viewport.width < 1024 });
-  const [name, value] = STAFF.split("=");
-  await ctx.addCookies([{ name, value, url: srv.base }]);
+  const ctx = await staffContext(viewport, label !== "desktop", scheme);
   const page = await ctx.newPage(), errors = [];
   page.on("pageerror", (e) => errors.push(String(e)));
   try {
@@ -167,3 +174,105 @@ for (const [label, viewport, scheme] of runs) test(`checklist notes on a ${label
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
 });
+
+for (const [label, viewport] of [["phone", { width: 390, height: 844 }], ["desktop", { width: 1440, height: 900 }]]) {
+  test(`keeps a checklist draft visible on a ${label} when a new note arrives`, { timeout: 90000 }, async () => {
+    const at = Date.now() - DAY;
+    const note = { day: "2026-01-01", by: "web:Will Owner", cleared: null };
+    for (const [id, text, item, offset] of [["prep", "Prep list", "Scones", 0], ["closing", "Closing list", "Sweep", 2000]]) {
+      await call("POST", "/api/db/set", { path: "handover/" + id, data: { ...note, at: at + offset, kind: "checklist", text,
+        items: { first: { t: item, n: 0, done: null } } } });
+    }
+    await call("POST", "/api/db/set", { path: "handover/delivery", data: { ...note, at: at + 1000, text: "Delivery expected tomorrow" } });
+
+    const ctx = await staffContext(viewport, label === "phone");
+    const page = await ctx.newPage();
+    try {
+      await page.goto(srv.base + "/");
+      const card = page.locator("#handCard");
+      await card.getByText("3 notes to pass on · Closing list", { exact: true }).waitFor({ timeout: 20000 });
+      if (await page.locator("#handList").isHidden()) await card.locator(".sec").click();
+      const prep = card.locator(".hand-check", { hasText: "Prep list" });
+      await prep.getByRole("button", { name: "Edit" }).click();
+      const draft = prep.getByRole("textbox", { name: "New item for Prep list" });
+      const draftState = () => draft.evaluate(input => ({
+        value: input.value,
+        focused: document.activeElement === input,
+        selection: [input.selectionStart, input.selectionEnd, input.selectionDirection],
+      }));
+      const expectedDraft = { value: "Oat milk cartons", focused: true, selection: [4, 8, "backward"] };
+      await draft.pressSequentially("Oat milk cartons");
+      await draft.evaluate(input => input.setSelectionRange(4, 8, "backward"));
+
+      await call("POST", "/api/db/set", { path: "handover/urgent", data: { ...note, at: at + 3000, text: "Cup delivery moved" } });
+      await card.getByText("4 notes to pass on · Cup delivery moved", { exact: true }).waitFor({ timeout: 45000 });
+      await card.locator(".hand-note").getByText("Cup delivery moved", { exact: true }).waitFor();
+      assert.ok(await draft.isVisible(), "the open checklist editor stays visible when it falls below the newest three notes");
+      assert.deepEqual(await draftState(), expectedDraft);
+      assert.equal(await card.locator(".hand-note").count(), 4);
+      assert.equal(await card.getByRole("button", { name: /^Show \d+ more$/ }).count(), 0);
+
+      await call("POST", "/api/db/set", { path: "handover/machine", data: { ...note, at: at + 4000, text: "Grinder serviced" } });
+      const delivery = card.getByText("Delivery expected tomorrow", { exact: true });
+      const showOne = card.getByRole("button", { name: "Show 1 more", exact: true });
+      await showOne.waitFor({ timeout: 45000 });
+      assert.equal(await delivery.count(), 0);
+      assert.deepEqual(await draftState(), expectedDraft);
+      await showOne.click();
+      await delivery.waitFor();
+      await card.getByRole("button", { name: "Show fewer", exact: true }).click();
+      await delivery.waitFor({ state: "detached" });
+      await showOne.waitFor();
+      await draft.focus();
+      assert.deepEqual(await draftState(), expectedDraft);
+
+      await page.keyboard.type("cream");
+      await page.keyboard.press("Enter");
+      await prep.getByText("0 of 2 complete", { exact: true }).waitFor();
+      const saved = (await call("POST", "/api/db/query", { path: "handover" })).body.docs;
+      assert.deepEqual(saved.filter(doc => doc.data.kind === "checklist").map(doc => [
+        doc.id, Object.values(doc.data.items).map(item => item.t).sort(),
+      ]).sort(), [["closing", ["Sweep"]], ["prep", ["Oat cream cartons", "Scones"]]]);
+
+      await prep.getByRole("button", { name: "Done", exact: true }).focus();
+      await page.keyboard.press("Enter");
+      await prep.waitFor({ state: "detached" });
+      const showTwo = card.getByRole("button", { name: "Show 2 more", exact: true });
+      assert.ok(await showTwo.evaluate(button => document.activeElement === button));
+      await page.keyboard.press("Enter");
+      await prep.getByLabel("Oat cream cartons", { exact: true }).waitFor();
+      assert.equal(await draft.count(), 0);
+    } finally { await ctx.close(); }
+  });
+
+  test(`discards a checklist item rename on a ${label} when another user clears it`, { timeout: 90000 }, async () => {
+    const at = Date.now() - DAY;
+    const note = { day: "2026-01-01", by: "web:Will Owner", cleared: null };
+    const path = "handover/stock";
+    await call("POST", "/api/db/set", { path, data: { ...note, at, kind: "checklist", text: "Stock check",
+      items: { beans: { t: "Count beans", n: 0, done: null } } } });
+    await call("POST", "/api/db/set", { path: "handover/delivery", data: { ...note, at: at + 1000, text: "Delivery expected tomorrow" } });
+
+    const ctx = await staffContext(viewport, label === "phone");
+    try {
+      const page = await ctx.newPage();
+      await page.goto(srv.base + "/");
+      const card = page.locator("#handCard");
+      await card.getByText("2 notes to pass on · Delivery expected tomorrow", { exact: true }).waitFor({ timeout: 20000 });
+      if (await page.locator("#handList").isHidden()) await card.locator(".sec").click();
+      const stock = card.locator(".hand-check", { hasText: "Stock check" });
+      await stock.getByRole("button", { name: "Edit" }).click();
+      await stock.getByRole("textbox", { name: "Item", exact: true }).fill("Count spare beans");
+
+      const cleared = { by: note.by, at: Date.now() };
+      await call("POST", "/api/db/update", { path, patch: { cleared } });
+      await card.getByText("1 note to pass on · Delivery expected tomorrow", { exact: true }).waitFor({ timeout: 45000 });
+      assert.equal(await stock.count(), 0, "a cleared checklist's edit controls are removed on the live update");
+      await page.keyboard.press("Enter");
+      const { body } = await call("POST", "/api/db/query", { path: "handover" });
+      const saved = body.docs.find(doc => doc.id === "stock").data;
+      assert.deepEqual(saved.cleared, cleared);
+      assert.equal(saved.items.beans.t, "Count beans");
+    } finally { await ctx.close(); }
+  });
+}
