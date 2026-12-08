@@ -5,7 +5,14 @@ import { availability, products } from './products.js';
 import { money } from './store.js';
 
 const dateFormat = new Intl.DateTimeFormat('en-GB', { dateStyle: 'medium', timeZone: 'Europe/London' });
-const profileFields = ['name', 'phone', 'address', 'town', 'postcode', 'method', 'cafe'];
+const profileGroups = [
+  { label: 'Full name', fields: ['name'] },
+  { label: 'Phone number', fields: ['phone'] },
+  { label: 'Delivery address', fields: ['address', 'town', 'postcode'] },
+  { label: 'Delivery and collection preference', fields: ['method', 'cafe'] },
+];
+const profileFields = profileGroups.flatMap(group => group.fields);
+const profileSaveLock = 'strangers-retail.profile-save';
 export { authChangeKey };
 const fallbackImage = '/consumer-preview/assets/mark.svg';
 const orderReference = /^SC-[A-F0-9]{8}$/;
@@ -248,6 +255,28 @@ export function getServerAccount() {
   return accountRequest();
 }
 
+function isAccountProfile(profile) {
+  return profile && typeof profile === 'object' && !Array.isArray(profile)
+    && profileFields.every(name => profile[name] == null || typeof profile[name] === 'string');
+}
+
+function checkAccountProfile(account) {
+  if (typeof account.identity?.email !== 'string' || !account.identity.email
+      || !/^[a-f0-9]{64}$/.test(account.profileSession) || !isAccountProfile(account.profile)) {
+    throw new Error('Your account is temporarily unavailable. Try again.');
+  }
+}
+
+function profileValue(name, value) {
+  const trimmed = value.trim();
+  if (name !== 'postcode' || !trimmed) return trimmed;
+  const postcode = trimmed.toUpperCase().replace(/ /g, '');
+  return `${postcode.slice(0, -3)} ${postcode.slice(-3)}`;
+}
+
+function profileGroupChanged(group, before, after) {
+  return group.fields.some(name => before[name] !== after[name]);
+}
 
 const passwordMin = 12;
 export const authModes = {
@@ -360,6 +389,9 @@ export function setupAccount(root, reorder) {
   const profileFieldsets = form.querySelectorAll('fieldset');
   const saveButton = form.querySelector('button[type=submit]');
   const saveStatus = root.querySelector('#account-save-status');
+  const conflictNotice = form.querySelector('.account-profile-conflicts');
+  const conflictStatus = conflictNotice.querySelector('[role=status]');
+  const conflictList = conflictNotice.querySelector('ul');
   const cafeField = root.querySelector('#account-cafe-field');
   const details = root.querySelector('#account-details');
   const detailsTitle = root.querySelector('#account-details-title');
@@ -380,10 +412,13 @@ export function setupAccount(root, reorder) {
 
   let currentOrders = [];
   let currentSession = null;
-  let savedProfile = null;
+  let profileBaseline = null;
+  const profileConflicts = new Set();
+  const conflictRows = new Map();
+  let suspendedFocus = null;
   let accountVisible = false;
   let loadSequence = 0;
-  let saving = false;
+  let pendingSave = null;
   let authPending = false;
   let authMode = null;
 
@@ -410,7 +445,10 @@ export function setupAccount(root, reorder) {
   }
 
   function concealAccount(message = 'Checking your account…') {
-    if (accountVisible) showAccessStatus(message);
+    if (accountVisible) {
+      suspendedFocus = details.hidden ? null : captureProfileFocus();
+      showAccessStatus(message);
+    }
     accountVisible = false;
     dashboard.hidden = true;
     session.hidden = true;
@@ -418,19 +456,27 @@ export function setupAccount(root, reorder) {
   }
 
   function syncProfileControls() {
+    const saving = Boolean(pendingSave);
     profileFieldsets.forEach(fieldset => { fieldset.disabled = !accountVisible || saving; });
     saveButton.disabled = !accountVisible;
     saveButton.setAttribute('aria-disabled', String(saving));
+    for (const { button } of conflictRows.values()) button.disabled = !accountVisible || saving;
   }
 
   function showAccess() {
     concealAccount();
     currentSession = null;
-    savedProfile = null;
+    profileBaseline = null;
+    pendingSave = null;
+    profileConflicts.clear();
+    suspendedFocus = null;
     authMode = null;
     currentOrders = [];
     orderHistory.replaceChildren();
     form.reset();
+    form.elements.phone.setCustomValidity('');
+    syncCafeField();
+    syncProfileConflicts();
     saveStatus.textContent = '';
     dashboardStatus.textContent = '';
     syncProfileControls();
@@ -549,12 +595,152 @@ export function setupAccount(root, reorder) {
     form.elements.cafe.disabled = cafeField.hidden;
   }
 
+  function captureProfileFocus() {
+    const control = document.activeElement;
+    if (!form.contains(control)) return null;
+    return {
+      control,
+      selection: typeof control.selectionStart === 'number'
+        ? [control.selectionStart, control.selectionEnd, control.selectionDirection]
+        : null,
+    };
+  }
+
+  function restoreProfileFocus(focus) {
+    if (!focus || !accountVisible || details.hidden) return;
+    const { control, selection } = focus;
+    if (document.activeElement !== document.body && document.activeElement !== control) return;
+    if (control.disabled || !control.getClientRects().length) {
+      const group = profileGroups.find(group => conflictRows.get(group)?.button === control);
+      const fallback = control === form.elements.cafe ? form.elements.method : form.elements[group?.fields[0]];
+      (fallback ?? saveButton).focus({ preventScroll: true });
+      return;
+    }
+    control.focus({ preventScroll: true });
+    if (selection) control.setSelectionRange(...selection);
+  }
+
+  function profileControls() {
+    return Object.fromEntries(profileFields.map(name => [name, profileValue(name, form.elements[name].value)]));
+  }
+
+  function profileSnapshot(profile) {
+    const values = {};
+    const controls = {};
+    for (const name of profileFields) {
+      const { options } = form.elements[name];
+      const value = profileValue(name, profile[name] ?? options?.[0]?.value ?? '');
+      // The service chooses the default café when omitted. The select's first option may differ.
+      values[name] = name === 'cafe' && profile[name] == null ? undefined : value;
+      controls[name] = options && !Array.from(options).some(option => option.value === value)
+        ? options[0].value
+        : value;
+    }
+    return { values, controls };
+  }
+
+  function setProfileGroup(group, controls) {
+    for (const name of group.fields) {
+      const control = form.elements[name];
+      if (control.value !== controls[name]) control.value = controls[name];
+    }
+    if (group.fields.includes('phone')) form.elements.phone.setCustomValidity('');
+    if (group.fields.includes('method')) syncCafeField();
+  }
+
+  function profileGroupText(group, valueFor) {
+    const labels = group.fields.map(name => {
+      const value = valueFor(name)?.trim();
+      const options = form.elements[name].options;
+      const label = options && Array.from(options).find(option => option.value === value)?.textContent || value;
+      return name === 'cafe' && label ? `Preferred café ${label}` : label;
+    });
+    return labels.filter(Boolean).join(', ') || 'Blank';
+  }
+
+  function conflictRow(group) {
+    const row = document.createElement('li');
+    const summary = document.createElement('div');
+    const title = document.createElement('h3');
+    const comparison = document.createElement('dl');
+    const [draft, saved] = ['Your changes', 'Saved value'].map(text => {
+      const cell = document.createElement('div');
+      const label = document.createElement('dt');
+      const value = document.createElement('dd');
+      label.textContent = text;
+      cell.append(label, value);
+      comparison.append(cell);
+      return value;
+    });
+    title.textContent = group.label;
+    summary.className = 'account-conflict-values';
+    summary.append(title, comparison);
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'button outline';
+    button.textContent = `Use saved ${group.label.toLowerCase()}`;
+    button.addEventListener('click', () => {
+      if (!accountVisible || pendingSave || !profileConflicts.has(group)) return;
+      setProfileGroup(group, profileBaseline.controls);
+      profileConflicts.delete(group);
+      saveStatus.textContent = '';
+      form.elements[group.fields[0]].focus();
+      syncProfileConflicts();
+    });
+    row.append(summary, button);
+    conflictList.append(row);
+    const entry = { row, draft, saved, button };
+    conflictRows.set(group, entry);
+    return entry;
+  }
+
+  function syncProfileConflicts() {
+    for (const group of profileGroups) {
+      const conflicting = profileConflicts.has(group);
+      const entry = conflictRows.get(group) ?? (conflicting ? conflictRow(group) : null);
+      if (!entry) continue;
+      entry.row.hidden = !conflicting;
+      entry.button.disabled = !accountVisible || Boolean(pendingSave);
+      const draft = conflicting ? profileGroupText(group, name => form.elements[name].value) : '';
+      const saved = conflicting ? profileGroupText(group, name => profileBaseline.values[name]) : '';
+      if (entry.draft.textContent !== draft) entry.draft.textContent = draft;
+      if (entry.saved.textContent !== saved) entry.saved.textContent = saved;
+    }
+    const hasConflicts = profileConflicts.size > 0;
+    const message = hasConflicts
+      ? 'Some details changed in another tab or device. Compare your changes with the saved values before saving.'
+      : '';
+    const action = hasConflicts ? 'Save my changes' : 'Save details';
+    conflictNotice.hidden = !hasConflicts;
+    if (conflictStatus.textContent !== message) conflictStatus.textContent = message;
+    if (saveButton.textContent !== action) saveButton.textContent = action;
+  }
+
   function fillProfile(profile, email) {
-    for (const name of profileFields) form.elements[name].value = profile[name] ?? '';
+    profileBaseline = profileSnapshot(profile);
+    for (const group of profileGroups) setProfileGroup(group, profileBaseline.controls);
     form.elements.email.value = email;
-    if (!form.elements.method.value) form.elements.method.value = 'delivery';
-    if (!form.elements.cafe.value) form.elements.cafe.selectedIndex = 0;
-    syncCafeField();
+    profileConflicts.clear();
+    syncProfileConflicts();
+  }
+
+  function rebaseProfile(profile, draft = profileControls()) {
+    const next = profileSnapshot(profile);
+    for (const group of profileGroups) {
+      const changedHere = profileGroupChanged(group, profileBaseline.controls, draft);
+      if (!changedHere || !profileGroupChanged(group, next.controls, draft)) {
+        setProfileGroup(group, next.controls);
+        profileConflicts.delete(group);
+      } else if (profileGroupChanged(group, profileBaseline.values, next.values)) {
+        profileConflicts.add(group);
+      }
+    }
+    profileBaseline = next;
+    syncProfileConflicts();
+  }
+
+  function sameProfileSession(account) {
+    return currentSession === account.profileSession && form.elements.email.value === account.identity.email;
   }
 
   function updateGreeting(name) {
@@ -580,7 +766,7 @@ export function setupAccount(root, reorder) {
 
   async function refreshOrders() {
     const sequence = ++loadSequence;
-    const savedProfileAtStart = savedProfile;
+    const profileAtStart = profileBaseline;
     concealAccount();
     try {
       const account = await getServerAccount();
@@ -591,21 +777,23 @@ export function setupAccount(root, reorder) {
         if (retryFocused) accessTitle.focus({ preventScroll: true });
         return;
       }
-      if (!account.identity?.email || !/^[a-f0-9]{64}$/.test(account.profileSession) || !account.profile || !Array.isArray(account.orders)) {
+      checkAccountProfile(account);
+      if (!Array.isArray(account.orders)) {
         throw new Error('Your account is temporarily unavailable. Try again.');
       }
-      const email = account.identity.email;
-      if (currentSession !== account.profileSession) {
+      if (!sameProfileSession(account)) {
         showAccess();
-        fillProfile(account.profile, email);
+        currentSession = account.profileSession;
+        fillProfile(account.profile, account.identity.email);
+      } else if (!pendingSave && profileBaseline === profileAtStart) {
+        // The save check or write may have applied a newer profile while this read was pending.
+        rebaseProfile(account.profile);
       }
-      currentSession = account.profileSession;
       currentOrders = account.orders;
-      const greeting = savedProfile && savedProfile !== savedProfileAtStart
-        ? savedProfile.name
-        : account.profile.name || account.identity.name;
-      showDashboard(greeting);
+      showDashboard(profileBaseline.values.name || account.identity.name);
       if (retryFocused) (details.hidden ? ordersTitle : detailsTitle).focus({ preventScroll: true });
+      else restoreProfileFocus(suspendedFocus);
+      suspendedFocus = null;
       if (currentOrders.length && !availability.known) void availability.refresh().then(ok => {
         if (ok && sequence === loadSequence && accountVisible) updateOrderAvailability(orderHistory, currentOrders);
       });
@@ -671,53 +859,110 @@ export function setupAccount(root, reorder) {
   form.addEventListener('input', event => {
     saveStatus.textContent = '';
     if (event.target === form.elements.phone) form.elements.phone.setCustomValidity('');
+    if (!profileConflicts.size) return;
+    const group = profileGroups.find(group => group.fields.includes(event.target.name));
+    if (!profileConflicts.has(group)) return;
+    if (!profileGroupChanged(group, profileBaseline.controls, profileControls())) profileConflicts.delete(group);
+    syncProfileConflicts();
   });
+
+  function expiredProfileSession() {
+    loadSequence += 1;
+    showAuth('login', 'Sign in again to update your account details.');
+    accessTitle.focus({ preventScroll: true });
+  }
+
+  function changedProfileSession() {
+    showAccess();
+    void refreshOrders();
+  }
+
   form.addEventListener('submit', async event => {
     event.preventDefault();
-    if (saving || !accountVisible || !currentSession) return;
-    const profileSession = currentSession;
-    const email = form.elements.email.value;
-    const values = Object.fromEntries(profileFields.map(name => [name, form.elements[name].value.trim()]));
-    if (values.phone && (!/^\+?[0-9 ().-]+$/.test(values.phone) || !/^\d{7,15}$/.test(values.phone.replace(/\D/g, '')))) {
+    if (pendingSave || !accountVisible || !currentSession) return;
+    const draft = profileControls();
+    if (draft.phone && (!/^\+?[0-9 ().-]+$/.test(draft.phone) || !/^\d{7,15}$/.test(draft.phone.replace(/\D/g, '')))) {
       form.elements.phone.setCustomValidity('Enter a phone number with 7 to 15 digits.');
       form.elements.phone.reportValidity();
       return;
     }
-    const postcode = values.postcode.toUpperCase().replace(/ /g, '');
-    values.postcode = postcode ? `${postcode.slice(0, -3)} ${postcode.slice(-3)}` : '';
-    saving = true;
+    const profileSession = currentSession;
+    const email = form.elements.email.value;
+    const submission = {
+      baseline: profileBaseline,
+      reviewed: new Set(profileConflicts),
+      focus: captureProfileFocus(),
+    };
+    pendingSave = submission;
     saveStatus.textContent = 'Saving details…';
     saveStatus.classList.remove('account-save-error');
     syncProfileControls();
 
-    try {
+    const save = async () => {
+      if (pendingSave !== submission) return;
+      const latest = await getServerAccount();
+      if (pendingSave !== submission) return;
+      if (!latest) {
+        expiredProfileSession();
+        return;
+      }
+      checkAccountProfile(latest);
+      if (!sameProfileSession(latest)) {
+        changedProfileSession();
+        return;
+      }
+      rebaseProfile(latest.profile, draft);
+      if (accountVisible) updateGreeting(profileBaseline.values.name || latest.identity.name);
+      for (const group of profileConflicts) {
+        if (!submission.reviewed.has(group) || profileGroupChanged(group, submission.baseline.values, profileBaseline.values)) {
+          saveStatus.textContent = submission.reviewed.has(group) ? 'Review the latest saved values before saving.' : '';
+          return;
+        }
+      }
+
+      const rebased = profileControls();
+      const changedGroups = profileGroups.filter(group => profileGroupChanged(group, profileBaseline.controls, rebased));
+      if (!changedGroups.length) {
+        saveStatus.textContent = 'Account details saved.';
+        return;
+      }
+      const values = { ...profileBaseline.values };
+      for (const group of changedGroups) {
+        for (const name of group.fields) values[name] = rebased[name];
+      }
       const result = await accountRequest({
         method: 'PUT',
         headers: { 'Content-Type': 'application/json', 'X-Retail-Profile-Session': profileSession },
         body: JSON.stringify(values),
       });
-      if (currentSession !== profileSession) return;
+      if (pendingSave !== submission) return;
       if (!result) {
-        showAuth('login', 'Sign in again to update your account details.');
-        accessTitle.focus({ preventScroll: true });
+        expiredProfileSession();
         return;
       }
-      if (!result.profile) throw new Error('Your details couldn’t be saved. Try again.');
-      savedProfile = result.profile;
-      fillProfile(savedProfile, email);
+      if (!isAccountProfile(result.profile)) throw new Error('Your details couldn’t be saved. Try again.');
+      fillProfile(result.profile, email);
       if (accountVisible) updateGreeting(result.profile.name || '');
       saveStatus.textContent = 'Account details saved.';
+    };
+
+    try {
+      // The account service replaces the whole profile. Serialize the fresh read and write across tabs.
+      if (navigator.locks) await navigator.locks.request(profileSaveLock, { signal: AbortSignal.timeout(10000) }, save);
+      else await save();
     } catch (error) {
-      if (currentSession === profileSession && error.code === 'account_changed') {
-        showAccess();
-        void refreshOrders();
-      } else if (currentSession === profileSession) {
-        saveStatus.textContent = error.message;
+      if (pendingSave !== submission) return;
+      if (error.code === 'account_changed') changedProfileSession();
+      else {
+        saveStatus.textContent = error.name === 'TimeoutError' ? 'Another tab is still saving your details. Try again.' : error.message;
         saveStatus.classList.add('account-save-error');
       }
     } finally {
-      saving = false;
-      syncProfileControls();
+      if (pendingSave === submission) {
+        pendingSave = null;
+        syncProfileControls();
+        restoreProfileFocus(submission.focus);
+      }
     }
   });
 

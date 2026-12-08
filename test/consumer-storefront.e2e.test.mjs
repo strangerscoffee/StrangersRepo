@@ -739,10 +739,215 @@ test('the mobile coffee catalogue prices the cheapest bag and restores search an
   } finally { await context.close(); }
 });
 
+async function stubStoredRetailProfile(context, { beforeWrite, loseResponseFor } = {}) {
+  const identity = { name: 'Alice', email: 'alice@example.test' };
+  const account = {
+    identity,
+    profileSession: 'a'.repeat(64),
+    profile: {
+      ...identity, phone: '07700900001', address: '1 Old Road', town: 'Norwich', postcode: 'NR1 1AA',
+      method: 'delivery', cafe: 'pottergate',
+    },
+    orders: [],
+  };
+  const writes = [];
+  let unavailablePage;
+  await context.route('**/api/account', async route => {
+    const request = route.request();
+    if (request.method() === 'GET') {
+      if (request.frame().page() === unavailablePage) {
+        return route.fulfill({ status: 503, json: { message: 'Your account is temporarily unavailable. Try again.' } });
+      }
+      return route.fulfill({ json: account });
+    }
+    if (request.method() !== 'PUT') return route.fulfill({ status: 405, json: { error: 'method_not_allowed' } });
+    if (request.headers()['x-retail-profile-session'] !== account.profileSession) {
+      return route.fulfill({ status: 409, json: { error: 'account_changed' } });
+    }
+    const submitted = request.postDataJSON();
+    writes.push(submitted);
+    const writeNumber = writes.length;
+    await beforeWrite?.(writeNumber);
+    // The account service replaces the saved profile and supplies defaults for omitted fields.
+    const { name = '', phone = '', address = '', town = '', postcode = '', method = 'delivery', cafe = 'dove-street' } = submitted;
+    account.profile = { name, email: identity.email, phone, address, town, postcode, method, cafe };
+    if (writeNumber === loseResponseFor) return route.abort();
+    return route.fulfill({ json: { profile: account.profile } });
+  });
+  return { account, writes, setUnavailablePage: page => { unavailablePage = page; } };
+}
+
+async function openRetailAccountDetails(page, mobile) {
+  await page.goto(server.base + '/');
+  if (mobile) {
+    await page.getByRole('button', { name: 'Menu', exact: true }).click();
+    await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'My account' }).click();
+  } else {
+    await page.getByRole('link', { name: 'My account', exact: true }).click();
+  }
+  await page.getByRole('button', { name: 'Account details' }).click();
+  await page.getByLabel('Street address').waitFor();
+}
+
 for (const [device, options] of [
   ['phone', { viewport: { width: 393, height: 852 }, isMobile: true, hasTouch: true }],
   ['desktop', { viewport: { width: 1440, height: 900 } }],
 ]) {
+  test(`retail account keeps a second tab's details draft and the first tab's saved address on ${device}`, { timeout: 30000 }, async () => {
+    const context = await browser.newContext(options);
+    try {
+      const { account, writes, setUnavailablePage } = await stubStoredRetailProfile(context);
+      const first = await context.newPage();
+      await openRetailAccountDetails(first, options.isMobile);
+      const second = await context.newPage();
+      await openRetailAccountDetails(second, options.isMobile);
+      let dispatchFocusEvents = false;
+      if (!options.isMobile) {
+        for (const page of [first, second]) {
+          const cdp = await context.newCDPSession(page);
+          await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: false });
+        }
+        await second.bringToFront();
+      }
+
+      const draft = { name: 'Alicia', phone: '07700900002', method: 'collection', cafe: 'all-saints-green' };
+      const name = second.getByLabel('Full name');
+      const phone = second.getByLabel('Phone number');
+      const method = second.getByLabel('Preferred method');
+      const cafe = second.getByLabel('Preferred café');
+      const address = second.getByLabel('Street address');
+      await name.fill(draft.name);
+      await phone.fill(draft.phone);
+      await method.selectOption(draft.method);
+      await cafe.selectOption(draft.cafe);
+      if (!options.isMobile) {
+        await phone.focus();
+        await first.bringToFront();
+        assert.equal(await first.evaluate(() => document.hasFocus()), true);
+        // Headless Shell keeps both documents focused after bringing the first tab forward.
+        dispatchFocusEvents = await second.evaluate(() => document.hasFocus());
+        if (dispatchFocusEvents) await second.evaluate(() => window.dispatchEvent(new Event('blur')));
+        await address.waitFor({ state: 'hidden' });
+      }
+
+      const delivery = { address: '2 Saved Lane', town: 'London', postcode: 'SW1A 1AA' };
+      await first.getByLabel('Street address').fill(delivery.address);
+      await first.getByLabel('Town or city').fill(delivery.town);
+      await first.getByLabel('UK postcode').fill(delivery.postcode);
+      await first.getByRole('button', { name: 'Save details' }).click();
+      await first.getByText('Account details saved.', { exact: true }).waitFor();
+      assert.equal(account.profile.address, delivery.address);
+
+      if (options.isMobile) {
+        await second.getByRole('button', { name: 'Orders', exact: true }).click();
+        setUnavailablePage(second);
+      }
+      const verification = second.waitForResponse(response => response.url().endsWith('/api/account') && response.request().method() === 'GET');
+      if (options.isMobile) {
+        await second.goBack();
+      } else {
+        await second.bringToFront();
+        if (dispatchFocusEvents) await second.evaluate(() => window.dispatchEvent(new Event('focus')));
+      }
+      assert.equal((await verification).status(), options.isMobile ? 503 : 200);
+      if (options.isMobile) {
+        const retry = second.getByRole('button', { name: 'Try again', exact: true });
+        await retry.waitFor();
+        assert.equal(await address.isVisible(), false);
+        setUnavailablePage();
+        await retry.click();
+      }
+
+      await address.waitFor();
+      const returnedAddress = await address.inputValue();
+      assert.equal(await name.inputValue(), draft.name);
+      assert.equal(await phone.inputValue(), draft.phone);
+      assert.equal(await method.inputValue(), draft.method);
+      assert.equal(await cafe.inputValue(), draft.cafe);
+      const phoneFocused = await phone.evaluate(node => node === document.activeElement);
+      await second.getByRole('button', { name: 'Save details' }).press('Enter');
+      await second.getByText('Account details saved.', { exact: true }).waitFor();
+      assert.equal(writes.length, 2);
+      assert.deepEqual(account.profile, { ...draft, ...delivery, email: account.identity.email });
+      assert.equal(returnedAddress, delivery.address);
+      if (!options.isMobile) assert.equal(phoneFocused, true);
+
+      await second.reload();
+      await address.waitFor();
+      assert.equal(await address.inputValue(), delivery.address);
+      assert.equal(await phone.inputValue(), draft.phone);
+      assert.equal(await cafe.inputValue(), draft.cafe);
+    } finally { await context.close(); }
+  });
+
+  const conflictChoice = options.isMobile ? 'keeps the draft' : 'uses the saved address';
+  test(`retail account ${conflictChoice} after reviewing overlapping delivery changes on ${device}`, { timeout: 30000 }, async () => {
+    const context = await browser.newContext(options);
+    try {
+      const { account, writes } = await stubStoredRetailProfile(context);
+      const original = { ...account.profile };
+      const first = await context.newPage();
+      await openRetailAccountDetails(first, options.isMobile);
+      const second = await context.newPage();
+      await openRetailAccountDetails(second, options.isMobile);
+
+      const name = second.getByLabel('Full name');
+      const street = second.getByLabel('Street address');
+      const town = second.getByLabel('Town or city');
+      const postcode = second.getByLabel('UK postcode');
+      const draftPostcode = 'NR2 2BB';
+      const updatedPostcode = 'NR2 3BB';
+      await name.fill('Alicia');
+      await postcode.fill(draftPostcode);
+      await first.getByLabel('Street address').fill('2 Saved Lane');
+      await first.getByLabel('Town or city').fill('London');
+      await first.getByLabel('UK postcode').fill('SW1A 1AA');
+      await first.getByRole('button', { name: 'Save details' }).click();
+      await first.getByText('Account details saved.', { exact: true }).waitFor();
+
+      const confirm = second.getByRole('button', { name: 'Save my changes', exact: true });
+      const saved = second.getByText('Account details saved.', { exact: true });
+      await second.getByRole('button', { name: 'Save details', exact: true }).press('Enter');
+      await confirm.or(saved).waitFor();
+      assert.equal(writes.length, 1, 'the save pauses for conflict review');
+      assert.equal(await street.inputValue(), original.address);
+      assert.equal(await town.inputValue(), original.town);
+      assert.equal(await postcode.inputValue(), draftPostcode);
+      assert.equal(await name.inputValue(), 'Alicia');
+      await second.getByRole('status').filter({ hasText: 'Some details changed in another tab or device.' }).waitFor();
+      const useSaved = second.getByRole('button', { name: 'Use saved delivery address', exact: true });
+      const comparison = second.getByRole('listitem').filter({ has: useSaved });
+      const draftAddress = comparison.getByText('Your changes', { exact: true }).locator('xpath=following-sibling::dd');
+      const savedAddress = comparison.getByText('Saved value', { exact: true }).locator('xpath=following-sibling::dd');
+      await draftAddress.waitFor();
+      await savedAddress.waitFor();
+      assert.equal(await draftAddress.textContent(), `${original.address}, ${original.town}, ${draftPostcode}`);
+      assert.equal(await savedAddress.textContent(), '2 Saved Lane, London, SW1A 1AA');
+
+      if (options.isMobile) {
+        await postcode.fill(updatedPostcode);
+        assert.equal(await draftAddress.textContent(), `${original.address}, ${original.town}, ${updatedPostcode}`);
+        assert.equal(await savedAddress.textContent(), '2 Saved Lane, London, SW1A 1AA');
+        await confirm.press('Enter');
+      } else {
+        await useSaved.press('Enter');
+        assert.equal(await comparison.isVisible(), false);
+        assert.equal(await street.inputValue(), '2 Saved Lane');
+        assert.equal(await town.inputValue(), 'London');
+        assert.equal(await postcode.inputValue(), 'SW1A 1AA');
+        assert.equal(await name.inputValue(), 'Alicia');
+        assert.equal(await street.evaluate(node => node === document.activeElement), true);
+        await second.getByRole('button', { name: 'Save details', exact: true }).press('Enter');
+      }
+      await saved.waitFor();
+      assert.equal(writes.length, 2);
+      assert.equal(account.profile.address, options.isMobile ? original.address : '2 Saved Lane');
+      assert.equal(account.profile.town, options.isMobile ? original.town : 'London');
+      assert.equal(account.profile.postcode, options.isMobile ? updatedPostcode : 'SW1A 1AA');
+      assert.equal(account.profile.name, 'Alicia');
+    } finally { await context.close(); }
+  });
+
   test(`retail account keeps an unsaved details draft through a failed account check on ${device}`, async () => {
     const context = await browser.newContext(options);
     const saveHeld = Promise.withResolvers();
@@ -765,14 +970,7 @@ for (const [device, options] of [
         return route.fulfill({ json: account });
       });
       const page = await context.newPage();
-      await page.goto(server.base + '/');
-      if (options.isMobile) {
-        await page.getByRole('button', { name: 'Menu', exact: true }).click();
-        await page.getByRole('navigation', { name: 'Mobile navigation' }).getByRole('link', { name: 'My account' }).click();
-      } else {
-        await page.getByRole('link', { name: 'My account', exact: true }).click();
-      }
-      await page.getByRole('button', { name: 'Account details' }).click();
+      await openRetailAccountDetails(page, options.isMobile);
 
       const address = page.getByLabel('Street address');
       const save = page.getByRole('button', { name: 'Save details' });
@@ -872,6 +1070,84 @@ for (const [device, options] of [
   });
 }
 
+test('retail account serializes two tabs saving different details at once', { timeout: 30000 }, async () => {
+  const context = await browser.newContext();
+  const firstWriteArrived = Promise.withResolvers();
+  const resumeFirstWrite = Promise.withResolvers();
+  try {
+    const { account, writes } = await stubStoredRetailProfile(context, {
+      async beforeWrite(number) {
+        if (number === 1) {
+          firstWriteArrived.resolve();
+          await resumeFirstWrite.promise;
+        }
+      },
+    });
+    const first = await context.newPage();
+    await openRetailAccountDetails(first, false);
+    const second = await context.newPage();
+    await openRetailAccountDetails(second, false);
+    await first.getByLabel('Street address').fill('2 Saved Lane');
+    await second.getByLabel('Phone number').fill('07700900002');
+
+    const save = page => page.getByRole('button', { name: 'Save details', exact: true });
+    await save(first).click();
+    await firstWriteArrived.promise;
+    const secondWrite = second.waitForRequest(request => request.url().endsWith('/api/account') && request.method() === 'PUT');
+    await save(second).click();
+    const waitingToSave = second.waitForFunction(async () => {
+      const { held, pending } = await navigator.locks.query();
+      return pending.some(waiting => held.some(active => active.name === waiting.name));
+    });
+    const outcome = await Promise.race([secondWrite.then(() => 'wrote'), waitingToSave.then(() => 'queued')]);
+    assert.equal(outcome, 'queued', 'the second save waits while the first write is in flight');
+    assert.equal(writes.length, 1);
+    resumeFirstWrite.resolve();
+
+    const saved = page => page.getByText('Account details saved.', { exact: true });
+    await saved(first).waitFor();
+    await saved(second).waitFor();
+    assert.equal(writes.length, 2);
+    assert.equal(account.profile.address, '2 Saved Lane');
+    assert.equal(account.profile.phone, '07700900002');
+  } finally {
+    resumeFirstWrite.resolve();
+    await context.close();
+  }
+});
+
+test('retail account checks newer details on Save and recovers a lost response without browser locks', { timeout: 30000 }, async () => {
+  const context = await browser.newContext();
+  try {
+    await context.addInitScript(() => { Object.defineProperty(navigator, 'locks', { value: undefined }); });
+    const { account, writes } = await stubStoredRetailProfile(context, { loseResponseFor: 2 });
+    const first = await context.newPage();
+    await openRetailAccountDetails(first, false);
+    const second = await context.newPage();
+    await openRetailAccountDetails(second, false);
+    const street = second.getByLabel('Street address');
+    const phone = second.getByLabel('Phone number');
+    const save = second.getByRole('button', { name: 'Save details', exact: true });
+    await phone.fill('07700900002');
+    await first.getByLabel('Street address').fill('2 Saved Lane');
+    await first.getByRole('button', { name: 'Save details', exact: true }).click();
+    await first.getByText('Account details saved.', { exact: true }).waitFor();
+    assert.equal(await street.inputValue(), '1 Old Road', 'the second tab has yet to load the current address');
+
+    await save.press('Enter');
+    await second.getByText('We couldn’t reach your account. Try again.', { exact: true }).waitFor();
+    assert.equal(account.profile.address, '2 Saved Lane');
+    assert.equal(account.profile.phone, '07700900002');
+    assert.equal(await save.evaluate(node => node === document.activeElement), true);
+
+    await save.press('Enter');
+    await second.getByText('Account details saved.', { exact: true }).waitFor();
+    assert.equal(writes.length, 2, 'the retry recognizes that the previous write committed');
+    assert.equal(await street.inputValue(), '2 Saved Lane');
+    assert.equal(await phone.inputValue(), '07700900002');
+  } finally { await context.close(); }
+});
+
 test('retail account keeps the saved name when an older account check finishes after the save', async () => {
   const context = await browser.newContext();
   const saveHeld = Promise.withResolvers();
@@ -959,13 +1235,14 @@ test('retail account conceals private details while verifying a restored page an
   try {
     const alice = { identity: { email: 'alice@example.test' }, profileSession: 'a'.repeat(64), profile: { name: 'Alice', address: '1 Alice Street' }, orders: [] };
     const bob = { identity: { email: 'bob@example.test' }, profileSession: 'b'.repeat(64), profile: { name: 'Bob', address: '2 Bob Street' }, orders: [] };
-    let active = alice, hold, requested, profileWrite;
+    let active = alice, hold, requested, profileWrite, submittedProfile;
     const held = new Promise(resolve => { release = resolve; });
     const arrived = new Promise(resolve => { requested = resolve; });
     await context.route('**/api/account', async route => {
       if (route.request().method() === 'PUT') {
         profileWrite = route.request().headers()['x-retail-profile-session'];
-        return route.fulfill({ json: { profile: route.request().postDataJSON() } });
+        submittedProfile = route.request().postDataJSON();
+        return route.fulfill({ json: { profile: submittedProfile } });
       }
       if (hold) { requested(); await held; }
       return route.fulfill({ json: active });
@@ -995,9 +1272,12 @@ test('retail account conceals private details while verifying a restored page an
     await page.waitForFunction(() => document.querySelector('#account-title').textContent.includes('Bob'));
     assert.equal(await address.inputValue(), bob.profile.address);
     assert.equal(await page.getByText('1 Alice Street', { exact: true }).count(), 0);
+    await page.getByLabel('Phone number').fill('07700900002');
     await page.locator('#account-profile button[type="submit"]').click();
     await page.getByText('Account details saved.').waitFor();
     assert.equal(profileWrite, bob.profileSession);
+    assert.equal(submittedProfile.address, bob.profile.address);
+    assert.equal(submittedProfile.phone, '07700900002');
   } finally {
     release?.();
     await context.close();
