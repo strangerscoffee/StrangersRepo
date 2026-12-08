@@ -1300,7 +1300,7 @@ $("#account-form").addEventListener("submit", async (event) => {
   $("#account-error").hidden = true;
   try {
     for (let retry = 0; retry < 2; retry++) {
-      const current = await confirmedOrderingSession(accountUnconfirmed.length > 0);
+      const current = await confirmedOrderingSession(accountUnconfirmed.some(attempt => attempt.additions.length));
       if (!current || !currentView()) return;
       if (current.customer?.id !== customerId) { location.reload(); return; }
       const latest = current.customer;
@@ -1311,7 +1311,8 @@ $("#account-form").addEventListener("submit", async (event) => {
         accountDefaultLocation = draft.defaultLocationId;
         locationsChanged = true;
       }
-      const { changes, conflicts, additions, locationCount } = mergeAccountDetails(base, draft, saved, choices, uncertain);
+      const uncertainFields = new Set(accountUnconfirmed.filter(attempt => attempt.version < latest.version).flatMap(attempt => attempt.fields));
+      const { changes, conflicts, submittedFields, additions, locationCount } = mergeAccountDetails(base, draft, saved, choices, uncertain, uncertainFields);
       if (conflicts.some(conflict => !conflict.choice)) {
         renderAccountConflicts(conflicts);
         focus = $("#account-conflicts-title");
@@ -1338,8 +1339,8 @@ $("#account-form").addEventListener("submit", async (event) => {
             if (!retry) continue;
             throw new Error("Business details changed again. Your edits are still here. Try Save details again.");
           }
-          if ((!error.status || error.status >= 500) && submitted.length && sameView()) {
-            accountUnconfirmed.push({ version: latest.version, additions: submitted });
+          if ((!error.status || error.status >= 500) && sameView()) {
+            accountUnconfirmed.push({ version: latest.version, additions: submitted, fields: submittedFields });
           }
           throw error;
         }

@@ -28,8 +28,9 @@ export function accountDetails(fields, locations, defaultLocationId) {
   };
 }
 
-export function mergeAccountDetails(base, draft, saved, choices, uncertainAdditions = []) {
+export function mergeAccountDetails(base, draft, saved, choices, uncertainAdditions = [], uncertainFields = new Set()) {
   const conflicts = [];
+  const submittedFields = [];
   function review(key, label, mine, theirs, draftText, savedText) {
     const signature = JSON.stringify([mine, theirs, draftText, savedText]);
     const selected = choices.get(key);
@@ -38,9 +39,11 @@ export function mergeAccountDetails(base, draft, saved, choices, uncertainAdditi
     return choice === "draft" ? mine : theirs;
   }
   function merge(before, mine, theirs, key, label, describe = describeValues) {
-    if (same(mine, before) || same(mine, theirs)) return theirs;
-    if (same(theirs, before)) return mine;
-    return review(key, label, mine, theirs, describe(mine), describe(theirs));
+    // An edit back to the opening value can be intentional after a reply went missing.
+    if (same(mine, theirs) || (same(mine, before) && !uncertainFields.has(key))) return theirs;
+    const value = same(theirs, before) ? mine : review(key, label, mine, theirs, describe(mine), describe(theirs));
+    if (!same(value, theirs)) submittedFields.push(key);
+    return value;
   }
 
   const openingLocations = knownLocations(base.locations), draftLocations = knownLocations(draft.locations);
@@ -96,7 +99,7 @@ export function mergeAccountDetails(base, draft, saved, choices, uncertainAdditi
   const savedDefault = saved.defaultLocationId, draftDefault = draft.defaultLocationId;
   let defaultLocationId = hasLocation(savedDefault) ? savedDefault : "primary";
   const pendingDefaultRemoval = conflicts.some(conflict => conflict.key === `location:${savedDefault}` && !conflict.choice);
-  if (draftDefault && draftDefault !== base.defaultLocationId && hasLocation(draftDefault) && !pendingDefaultRemoval) {
+  if (draftDefault && (draftDefault !== base.defaultLocationId || uncertainFields.has("defaultLocationId")) && hasLocation(draftDefault) && !pendingDefaultRemoval) {
     defaultLocationId = hasLocation(savedDefault)
       ? merge(base.defaultLocationId, draftDefault, savedDefault, "defaultLocationId", "Default location",
         id => locations.find(location => location.id === id).name)
@@ -112,7 +115,7 @@ export function mergeAccountDetails(base, draft, saved, choices, uncertainAdditi
   } else {
     for (const key of PRIMARY_LOCATION_FIELDS) if (main[key] !== savedMain[key]) changes[key] = main[key];
   }
-  return { changes, conflicts, additions: locations.filter(location => !location.id), locationCount: locations.length };
+  return { changes, conflicts, submittedFields, additions: locations.filter(location => !location.id), locationCount: locations.length };
 }
 
 export function reconcileAccountAdditions(base, draft, saved, attempts) {
