@@ -621,6 +621,7 @@ export default function createPlanner({
     let creating = false;
     let requestKey, priorCreate;
     let otherWeek, previewTimer;
+    let offer, assign, previewOpen, assignmentName;
     const account = R.auth;
     const sheetOpen = () => account === R.auth && f.box.isConnected && !f.box.closest("[hidden]");
 
@@ -803,26 +804,30 @@ export default function createPlanner({
       if (impact?.error) preview.append(el("button", { type: "button", class: "linkbtn", text: "Retry check",
         onclick: () => { otherWeek = null; drawFoot(); } }));
       const unavailable = Boolean(impact?.pending || impact?.error || impact?.blocked);
-      foot.replaceChildren();
       if (moving) {
-        foot.append(btn("Move shift", () => save({}, "Shift moved"), "btn", { disabled: !impact || unavailable }));
+        foot.replaceChildren(btn("Move shift", () => save({}, "Shift moved"), "btn", { disabled: !impact || unavailable }));
         return;
       }
       if (changing || !s.userId) {
-        const nm = pickName || (pick ? nameOf(d, pick) : null);
-        const previewOpen = impact && pick != null;
+        assignmentName = pickName || (pick ? nameOf(d, pick) : null);
+        previewOpen = impact && pick != null;
         const openAction = s.userId ? "Make it open" : "Offer to everyone";
-        foot.append(ghost(previewOpen ? "Preview as open shift" : openAction, () => {
+        // Suggestions can finish while a keyboard or pointer activation is in progress.
+        offer ??= ghost("", () => {
           if (!previewOpen) return save({ userId: null }, s.userId ? "Shift is open now" : "Left open. Staff who could take it see it once the week is published.");
           pick = null;
           who.querySelector('[aria-checked="true"]')?.setAttribute("aria-checked", "false");
           drawFoot();
-          foot.firstChild.focus();
-        }),
-          btn(nm ? `Give to ${first(nm)}` : "Choose someone", () => pick && save({ userId: pick }, `Given to ${first(nm)}`), "btn", { disabled: !pick || unavailable }));
-        if (unavailable) foot.firstChild.disabled = true;
+          offer.focus();
+        });
+        assign ??= btn("", () => pick && save({ userId: pick }, `Given to ${first(assignmentName)}`));
+        offer.textContent = previewOpen ? "Preview as open shift" : openAction;
+        offer.disabled = unavailable || Boolean(offer.dataset.busy);
+        assign.textContent = assignmentName ? `Give to ${first(assignmentName)}` : "Choose someone";
+        assign.disabled = !pick || unavailable || Boolean(assign.dataset.busy);
+        if (offer.parentNode !== foot) foot.replaceChildren(offer, assign);
       } else {
-        foot.append(btn("Save changes", () => save(), "btn", { disabled: unavailable }));
+        foot.replaceChildren(btn("Save changes", () => save(), "btn", { disabled: unavailable }));
       }
     }
 
