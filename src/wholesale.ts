@@ -18,7 +18,7 @@ import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson, SQL_NOW_MS } from "./http";
 import { handleAutoInvoiceAdmin, startAutoInvoice } from "./autoInvoice";
 import { manageWholesaleAccount, publicCustomer, wholesaleAccounts, wholesaleCustomer, paymentTermsFor, PAYMENT_TERMS, WHOLESALE_SESSION_SQL, wholesaleSessionHash, type Customer, type OrderingUser } from "./wholesaleAccounts";
-import { customerLocations, editedCustomerLocations, locationDefaults, validLocationId, type CustomerLocation } from "./wholesaleCustomers";
+import { buyerLocationDrafts, customerLocations, editedCustomerLocations, locationDefaults, validLocationId, type CustomerLocation } from "./wholesaleCustomers";
 import { notifyCustomerChange, standingChangeToCustomer, standingRequestToCustomer, prepareCheckoutEmails, prepareDispatchEmail, prepareReadyEmail, handleOrderEmailsAdmin } from "./email/orders";
 import { DEFAULT_ORDER_EMAIL, orderEmailSettings } from "./email/orderSettings";
 import { checkoutEmailEvent, dispatchEvent, deliverDispatchEmails } from "./email/outbox";
@@ -367,7 +367,10 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
   if (invoiceResponse) return invoiceResponse;
   const needsProfile = route === "catalogue" || route === "session" || route === "account" || (route === "orders" && req.method === "GET");
   const customer = needsProfile && user.role === "wholesale" ? await wholesaleCustomer(env, user.customerId) : null;
-  if ((route === "catalogue" || route === "session") && req.method === "GET") return json({ ...(route === "catalogue" ? { products: catalogueFor(agreedCatalogue(await catalogue(env), customer?.priceAgreements), user.role === "wholesale" ? user.customerId : null), sourceDate: catalogueRetrievedAt } : {}), stage: "beta", invoices: !customer?.hidePrices && await customersSeeInvoices(env), minimumOrderGrams: minimumOrderGrams(env, customer), showPrices: !customer?.hidePrices, ...(customer?.freeDelivery ? { freeDelivery: true } : {}), announcement: await activeAnnouncement(env), me: user, customer: customer ? publicCustomer(customer) : null, links: { ...(user.role === "wholesale" ? {} : links), preview: links.preview || "/wholesale/" }, preview: user.role !== "wholesale" });
+  if ((route === "catalogue" || route === "session") && req.method === "GET") {
+    const drafts = route === "session" && customer && new URL(req.url).searchParams.get("locationDrafts") === "1";
+    return json({ ...(route === "catalogue" ? { products: catalogueFor(agreedCatalogue(await catalogue(env), customer?.priceAgreements), user.role === "wholesale" ? user.customerId : null), sourceDate: catalogueRetrievedAt } : {}), ...(drafts ? { locationDrafts: buyerLocationDrafts(customer) } : {}), stage: "beta", invoices: !customer?.hidePrices && await customersSeeInvoices(env), minimumOrderGrams: minimumOrderGrams(env, customer), showPrices: !customer?.hidePrices, ...(customer?.freeDelivery ? { freeDelivery: true } : {}), announcement: await activeAnnouncement(env), me: user, customer: customer ? publicCustomer(customer) : null, links: { ...(user.role === "wholesale" ? {} : links), preview: links.preview || "/wholesale/" }, preview: user.role !== "wholesale" });
+  }
   if (route === "account" && req.method === "PUT" && customer) {
     const body = object(await readJson(req, 64 * 1024));
     if (body.orderingIdentity !== undefined && body.orderingIdentity !== user.id) throw new ApiError(409, "account_changed", "The signed-in account changed. Reload ordering before saving business details.");
@@ -378,7 +381,7 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
     if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw invalid("Check the contact email.");
     const accountsEmail = accountsEmailFrom(body.accountsEmail, customer.accountsEmail);
     const { id, version: oldVersion, updatedAt, accountsEmail: _old, ...current } = customer;
-    const data = editedCustomerLocations({ ...current, business: customer.business, contact: body.contact === undefined ? customer.contact : text(body.contact, "contact name", 120), email, ...(accountsEmail ? { accountsEmail } : {}), phone: body.phone === undefined ? customer.phone || "" : text(body.phone, "phone number", 40), address: body.address === undefined ? customer.address || "" : text(body.address, "delivery address", 500), postcode: body.postcode === undefined ? customer.postcode || "" : text(body.postcode, "postcode", 20), deliveryNotes: body.deliveryNotes === undefined ? customer.deliveryNotes || "" : text(body.deliveryNotes, "delivery notes", 1000) }, body);
+    const data = editedCustomerLocations({ ...current, business: customer.business, contact: body.contact === undefined ? customer.contact : text(body.contact, "contact name", 120), email, ...(accountsEmail ? { accountsEmail } : {}), phone: body.phone === undefined ? customer.phone || "" : text(body.phone, "phone number", 40), address: body.address === undefined ? customer.address || "" : text(body.address, "delivery address", 500), postcode: body.postcode === undefined ? customer.postcode || "" : text(body.postcode, "postcode", 20), deliveryNotes: body.deliveryNotes === undefined ? customer.deliveryNotes || "" : text(body.deliveryNotes, "delivery notes", 1000) }, body, { buyerDrafts: true });
     const saved = await save(env, "customer", id, data, expected);
     await audit(env, "wholesale_profile", user.name, `${user.name} updated their wholesale business details.`);
     return json({ customer: publicCustomer(saved) });
@@ -845,7 +848,7 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     if (oldCustomer?.quickbooksName) data.quickbooksName = oldCustomer.quickbooksName;
     data.paymentNote = body.paymentNote === undefined ? oldCustomer?.paymentNote || "" : text(body.paymentNote, "payment instructions", 500);
     if (paymentTerms === "custom" && !data.paymentNote.trim()) throw invalid("Add the agreed custom payment terms in payment instructions.");
-    const customer = await save(env, "customer", customerMatch?.[1] || crypto.randomUUID(), editedCustomerLocations(data, body, oldCustomer?.business), expected,
+    const customer = await save(env, "customer", customerMatch?.[1] || crypto.randomUUID(), editedCustomerLocations(data, body, { previousBusiness: oldCustomer?.business }), expected,
       [email !== oldCustomer?.email ? email : "", accountsEmail !== oldCustomer?.accountsEmail ? accountsEmail : ""]);
     await audit(env, "wholesale_preview_customer", user.name, `${user.name} ${customerMatch ? "updated" : "added"} wholesale customer ${business}.`);
     return json({ customer: locationDefaults(customer) }, customerMatch ? 200 : 201);

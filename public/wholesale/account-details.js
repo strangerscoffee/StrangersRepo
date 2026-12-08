@@ -108,35 +108,39 @@ export function mergeAccountDetails(base, draft, saved, choices, uncertainAdditi
   const [main, ...others] = locations;
   const [savedMain, ...savedOthers] = saved.locations;
   if (main.name !== savedMain.name || !same(others, savedOthers)) {
-    changes.locations = locations.map(({ draftKey, ...location }) => location);
+    changes.locations = locations;
   } else {
     for (const key of PRIMARY_LOCATION_FIELDS) if (main[key] !== savedMain[key]) changes[key] = main[key];
   }
   return { changes, conflicts, additions: locations.filter(location => !location.id), locationCount: locations.length };
 }
 
-export function reconcileAccountAdditions(base, draft, saved, attempt) {
-  if (!attempt || saved.version <= attempt.version) return { uncertain: [], matched: false };
-  const existingIds = new Set([...attempt.locationIds, ...base.locations.map(location => location.id)]);
-  const added = saved.details.locations.filter(location => !existingIds.has(location.id));
-  const uncertain = [];
-  let matched = false;
-  for (const submitted of attempt.additions) {
-    const key = locationKey(submitted), mine = draft.locations.find(location => locationKey(location) === key);
-    if (!mine) continue;
-    const index = added.findIndex(location => same(groupValues(location, LOCATION_FIELDS), groupValues(submitted, LOCATION_FIELDS)));
-    if (index < 0) {
-      // Several newer versions can mean a confirmed addition was subsequently edited or removed.
-      if (saved.version > attempt.version + 1) uncertain.push(submitted);
-      continue;
+export function reconcileAccountAdditions(base, draft, saved, attempts) {
+  const savedLocations = knownLocations(saved.details.locations);
+  const idsByDraft = new Map(saved.locationDrafts?.map(({ id, draftKey }) => [draftKey, id]));
+  const confirmed = new Map(), uncertain = new Map();
+  for (const attempt of attempts) {
+    if (saved.version <= attempt.version) continue;
+    for (const submitted of attempt.additions) {
+      const id = idsByDraft.get(submitted.receiptKey);
+      if (savedLocations.has(id)) confirmed.set(submitted.draftKey, { id, submitted });
+      // No receipt can also mean the location was subsequently removed or saved by an older Worker.
+      else if (!saved.locationDrafts || saved.version > attempt.version + 1) uncertain.set(submitted.draftKey, submitted);
     }
-    const [confirmed] = added.splice(index, 1);
-    matched = true;
-    base.locations = base.locations.filter(location => location.id !== mine.id);
-    base.locations.push(confirmed);
+  }
+
+  let remapped = false;
+  for (const [key, { id, submitted }] of confirmed) {
+    uncertain.delete(key);
+    const mine = draft.locations.find(location => locationKey(location) === key);
+    // Use what was submitted, so a later edit to the confirmed row still conflicts with removal.
+    base.locations = base.locations.filter(location => location.id !== id && location.id !== key);
+    base.locations.push({ id, ...Object.fromEntries(LOCATION_FIELDS.map(field => [field, submitted[field]])) });
+    if (!mine) continue;
     delete mine.draftKey;
     if (draft.defaultLocationId === mine.id) draft.defaultLocationId = null;
-    mine.id = confirmed.id;
+    mine.id = id;
+    remapped = true;
   }
-  return { uncertain, matched };
+  return { uncertain: [...uncertain.values()], remapped };
 }

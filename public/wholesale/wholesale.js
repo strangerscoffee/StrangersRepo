@@ -96,7 +96,7 @@ updateHeaderElevation();
 
 let accountViewRevision = 0;
 let accountLocations = [], accountDefaultLocation = "primary", editingLocation = null, removingLocation = null, accountSaving = false;
-let accountBase = null, accountUnconfirmed = null, accountConflicts = [];
+let accountBase = null, accountUnconfirmed = [], accountConflicts = [];
 function locationsFor(customer = session?.customer) {
   if (!customer) return [];
   return (customer.locations?.length ? customer.locations : [{ id: "primary", name: customer.business || "Main location", ...Object.fromEntries(PRIMARY_LOCATION_FIELDS.map(key => [key, customer[key] || ""])) }]).map(location => ({ ...location }));
@@ -974,9 +974,9 @@ function offerRemaining(attempt) {
     requestAnimationFrame(() => $("#review-order").click());
   };
 }
-async function confirmedOrderingSession() {
+async function confirmedOrderingSession(withLocationDrafts = false) {
   const identity = session?.me.id;
-  const current = await api("/api/wholesale/session");
+  const current = await api(withLocationDrafts ? "/api/wholesale/session?locationDrafts=1" : "/api/wholesale/session");
   if (!identity || session?.me.id !== identity) return null;
   if (current.me.id !== identity) { location.reload(); return null; }
   return current;
@@ -1204,7 +1204,7 @@ async function openAccount() {
     accountLocations = locationsFor();
     accountDefaultLocation = session.customer.defaultLocationId || "primary";
     accountBase = accountDetails(session.customer, accountLocations, accountDefaultLocation);
-    accountUnconfirmed = null;
+    accountUnconfirmed = [];
     renderAccountConflicts([]);
     renderAccountLocations();
     $("#account-error").hidden = $("#password-error").hidden = true;
@@ -1300,13 +1300,13 @@ $("#account-form").addEventListener("submit", async (event) => {
   $("#account-error").hidden = true;
   try {
     for (let retry = 0; retry < 2; retry++) {
-      const current = await confirmedOrderingSession();
+      const current = await confirmedOrderingSession(accountUnconfirmed.length > 0);
       if (!current || !currentView()) return;
       if (current.customer?.id !== customerId) { location.reload(); return; }
       const latest = current.customer;
       const saved = accountDetails(latest, locationsFor(latest), latest.defaultLocationId || "primary");
-      const { uncertain, matched } = reconcileAccountAdditions(base, draft, { version: latest.version, details: saved }, accountUnconfirmed);
-      if (matched) {
+      const { uncertain, remapped } = reconcileAccountAdditions(base, draft, { version: latest.version, details: saved, locationDrafts: current.locationDrafts }, accountUnconfirmed);
+      if (remapped) {
         accountLocations = draft.locations.map(location => ({ ...location }));
         accountDefaultLocation = draft.defaultLocationId;
         locationsChanged = true;
@@ -1321,8 +1321,14 @@ $("#account-form").addEventListener("submit", async (event) => {
 
       let customer = latest;
       if (Object.keys(changes).length) {
+        const payload = { ...changes, ifVersion: latest.version, orderingIdentity: identity };
+        const submitted = additions.map(location => ({ ...location, receiptKey: crypto.randomUUID() }));
+        if (submitted.length) {
+          const keys = new Map(submitted.map(({ draftKey, receiptKey }) => [draftKey, receiptKey]));
+          payload.locations = changes.locations.map(location => location.id ? location : { ...location, draftKey: keys.get(location.draftKey) });
+        }
         try {
-          const result = await api("/api/wholesale/account", { ...changes, ifVersion: latest.version, orderingIdentity: identity }, "PUT");
+          const result = await api("/api/wholesale/account", payload, "PUT");
           customer = result.customer;
         } catch (error) {
           if (error.status === 409 && error.code === "conflict") {
@@ -1330,14 +1336,14 @@ $("#account-form").addEventListener("submit", async (event) => {
             if (!retry) continue;
             throw new Error("Business details changed again. Your edits are still here. Try Save details again.");
           }
-          if ((!error.status || error.status >= 500) && additions.length && sameView()) {
-            accountUnconfirmed = { version: latest.version, locationIds: saved.locations.map(location => location.id), additions };
+          if ((!error.status || error.status >= 500) && submitted.length && sameView()) {
+            accountUnconfirmed.push({ version: latest.version, additions: submitted });
           }
           throw error;
         }
       }
       if (!currentView()) return;
-      accountUnconfirmed = null;
+      accountUnconfirmed = [];
       session.customer = customer;
       showPaymentTerms();
       renderAccountIdentity();
@@ -2093,7 +2099,7 @@ function clearOrderingSession() {
   repeatOrder = null; $('#repeat-shortcut').hidden = true; $('#repeat-summary').replaceChildren();
   for (const timer of addedTimers.values()) clearTimeout(timer); addedTimers.clear();
   ready = false; session = null; basket = []; history = []; staleStandingVersions.clear(); pendingAttempt = null; $("#announcement").hidden = true;
-  accountLocations = []; accountBase = accountUnconfirmed = null; renderAccountConflicts([]); customerInvoices = []; STORAGE_KEY = null;
+  accountLocations = []; accountBase = null; accountUnconfirmed = []; renderAccountConflicts([]); customerInvoices = []; STORAGE_KEY = null;
   setCatalogue([]); photoIndexes.clear();
   for (const id of ["#products","#order-items","#review-items","#order-history","#customer-invoices-list","#customer-invoice-summary","#history-invoice-note","#account-locations","#signed-in-name","#account-business","#account-payment-terms","#account-payment-note","#review-business","#review-location-name","#delivery-summary","#review-payment-terms","#review-total","#review-grand","#complete-message","#complete-total","#complete-note","#complete-location","#complete-payment-terms","#reorder-items","#reorder-skipped-items","#reorder-summary","#reorder-existing","#location-choices","#location-remove-summary","#grind-product-name",".grind-choices"]) $(id)?.replaceChildren();
   renderAccountIdentity();
