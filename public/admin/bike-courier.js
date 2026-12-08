@@ -26,6 +26,7 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
         ${!s.connected && s.redirectUri ? html`<details class="w-bike-callback"><summary>OAuth callback address</summary><p class="hint">Add this exact address to the Meta app’s valid OAuth redirect URIs.</p><code>${s.redirectUri}</code></details>` : ""}
         ${s.expiresAt > 0 ? html`<p class="hint">Connection expires ${dates.format(s.expiresAt)} UK time.</p>` : ""}
         <div class="w-bike-actions"><button class="btn" type="button" data-act="wh-bike-connect" ${disabled(!s.configured)}>${s.connected ? "Reconnect" : "Connect WhatsApp"}</button>
+        <button class="btn soft" type="button" data-act="wh-bike-key" ${disabled(!s.configured)}>Use a system user key</button>
         ${s.connected ? html`<button class="btn soft" type="button" data-act="wh-bike-disconnect">Disconnect</button>` : ""}</div>
       </section>
       <section class="glass w-bike-panel" aria-labelledby="wBikeRecipient">
@@ -160,9 +161,33 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
       edit(undefined, latest, merged, true);
     });
   }
+  // A system user's key (the owner's choice, 8 Dec 2026): Meta's sign-in can't reach a WhatsApp account in the app's own
+  // business, so an admin makes a system user in Meta Business settings and pastes its key here. Sent once, never shown again.
+  function useKey(opener) {
+    openSheet(html`<form class="w-sheet w-bike-form" autocomplete="off">${editorHeading("Use a system user key")}
+      <p class="hint">In Meta Business settings → Users → System users, add an admin system user, assign it the Strangers Courier app and the Strangers Coffee WhatsApp account (full control), then Generate token for Strangers Courier with <code>whatsapp_business_messaging</code> and <code>whatsapp_business_management</code>, set to never expire. Paste it here. It’s checked with Meta, stored encrypted and never shown again.</p>
+      <label class="field"><span class="fl">Access token</span><input type="password" name="token" required autocomplete="off" autocapitalize="none" spellcheck="false" minlength="20"></label>
+      <p class="err" role="alert"></p><div class="row w-actions">${cancel()}<button class="btn" type="submit">Check and connect</button></div>
+      </form>`, async (act, form) => {
+      if (act !== "submit") return;
+      const error = form.querySelector(".err"), input = form.elements.token, token = input.value.trim();
+      error.textContent = ""; input.disabled = true;
+      try {
+        const saved = await api("POST", base + "/token", { token, ifVersion: settings.version });
+        input.value = "";
+        if (!form.isConnected) return;
+        remember(saved); closeSheet(); toast("WhatsApp connected."); await reload();
+      } catch (e) {
+        if (!form.isConnected) return;
+        input.disabled = false;
+        error.textContent = e.message + (e.code === "bike_courier_provider" ? " Admin → Activity shows the reason Meta gave." : "");
+      }
+    }, opener);
+  }
   async function act(name, button) {
     if (!settings || !button?.isConnected || button.disabled) return;
     if (name === "wh-bike-edit") { edit(button); return; }
+    if (name === "wh-bike-key") { useKey(button); return; }
     if (name === "wh-bike-disconnect" && !await confirmAction({title:"Disconnect WhatsApp?",detail:"Courier messages will pause until WhatsApp is connected again.",accept:"Disconnect",opener:button})) return;
     button.disabled = true;
     try {

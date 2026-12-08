@@ -161,3 +161,26 @@ test("verifying a revoked provider token clears local access without exposing th
   assert.equal(state.connected,false); assert.equal(state.ready,false);
   assert.equal(await bikeSender(env),null);
 });
+
+test("a system user key can connect instead (8 Dec 2026): checked with Meta, stored encrypted, never returned",async()=>{
+  await call("disconnect",{method:"POST"});
+  let details=await (await call()).json();
+  await assert.rejects(call("token",{method:"POST",body:{token:testToken,ifVersion:details.version},user:{...admin,role:"manager"}}),{status:403});
+  await assert.rejects(call("token",{method:"POST",body:{token:"short",ifVersion:details.version}}),{status:400});
+  await assert.rejects(call("token",{method:"POST",body:{token:testToken,ifVersion:details.version-1}}),{status:409});
+  // A key without access to this WhatsApp account is refused and the reason logged.
+  const wrong=fakeGraph({wrongGrant:true});
+  await assert.rejects(call("token",{method:"POST",body:{token:testToken,ifVersion:details.version},provider:wrong.fetch}),{status:503});
+  assert.match((await env.DB.prepare("SELECT text FROM audit_log ORDER BY id DESC LIMIT 1").first()).text,/system user key.*different WhatsApp account/);
+  assert.equal((await (await call()).json()).connected,false);
+  const provider=fakeGraph();
+  const response=await call("token",{method:"POST",body:{token:testToken,ifVersion:details.version},provider:provider.fetch});
+  details=await response.json();
+  assert.equal(details.connected,true);
+  assert.equal(details.sender,"+44 7700 900100");
+  assert.ok(!JSON.stringify(details).includes(testToken));
+  assert.deepEqual(provider.calls,["debug_token","103/phone_numbers"]);
+  const stored=await env.DB.prepare("SELECT token_data FROM bike_courier_connection").first();
+  assert.ok(stored.token_data && !stored.token_data.includes(testToken));
+  assert.match((await env.DB.prepare("SELECT kind,text FROM audit_log ORDER BY id DESC LIMIT 1").first()).text,/Connected WhatsApp \(\+44 7700 900100\) with a system user key/);
+});

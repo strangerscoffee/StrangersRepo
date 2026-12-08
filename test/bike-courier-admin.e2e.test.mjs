@@ -34,6 +34,7 @@ for (const [screen, width, height] of [["phone",390,844], ["desktop",1440,900]])
       await page.goto(server.base + "/admin#wholesale");
       await selectWholesaleSection(page, "bike-courier");
       assert.ok(await page.getByRole("button", {name:"Connect WhatsApp"}).isDisabled());
+      assert.ok(await page.getByRole("button", {name:"Use a system user key"}).isDisabled());
       await page.getByRole("button", {name:"Edit settings"}).click();
       const form = page.locator(".w-bike-form");
       await form.getByLabel("Courier WhatsApp number").fill("+447700900123");
