@@ -288,7 +288,8 @@ async function currentSession(req: Request, env: Env, read?: SessionRead): Promi
       `SELECT id, name, role, active, session_ver, ${extraColumns}
        EXISTS (SELECT 1 FROM revoked_sessions WHERE sid = ?) AS revoked FROM users WHERE id = ?`,
     ).bind(sid, s.u).first<User & { active: number; session_ver: number; revoked: number } & AccountFlags & ChangeCounters>();
-    if (!row || !row.active || row.session_ver !== s.v || row.revoked) continue;
+    // The selected signed cookie fixes the identity even when that session has ended.
+    if (!row || !row.active || row.session_ver !== s.v || row.revoked) return null;
     const session: StaffSession = { user: { id: row.id, name: row.name, role: row.role }, sessionVersion: row.session_ver, sid, exp: s.e };
     if (read === "account") session.account = { has: row.has, notif_seen: row.notif_seen, staff_orders: row.staff_orders };
     if (read === "changes") session.changes = { docs: row.docs, rota: row.rota, accounts: row.accounts };

@@ -21,8 +21,8 @@ export async function wakeIntegration(
     try {
       await queue.send(signal);
       return;
-    } catch (error) {
-      console.warn("Integration wake-up failed; checking the durable work directly", error);
+    } catch {
+      console.warn("Integration wake-up failed. Checking the durable work directly.");
     }
   }
   await fallback();

@@ -66,6 +66,7 @@ test("CRM billing uses owned invoices, exact Live balances and branch allocation
     save("order", id(10), order(customer, branch, { preview: true })),
     save("order", id(11), order(customer, branch, { deletedAt: now })),
     save("order", id(12), order(customer, branch, { status: "Ready" })),
+    save("order", id(13), order(other, "other-business-branch")),
     db.prepare("UPDATE crm_sources SET generation=1,active_generation=1,last_sync_at=? WHERE id='wholesale'").bind(now),
     ...[[customer, company.business], [other, "Other Business"]].map(([id, name]) => db.prepare(`INSERT INTO crm_profiles(
       source,generation,external_id,name,sort_name,email,status,order_count,outstanding_pence,orders_json)
@@ -73,7 +74,8 @@ test("CRM billing uses owned invoices, exact Live balances and branch allocation
   ]);
   const first = await issued("LEDGER-PRIMARY", id(1), customer, 1000, "primary");
   const second = await issued("LEDGER-SECOND", id(2), customer, 2000, branch);
-  const shared = await issued("LEDGER-SHARED", "TAB-fixture", customer, 3000, branch, [id(3), id(4)]);
+  // A legacy coverage entry can disagree with the invoice's customer.
+  const shared = await issued("LEDGER-SHARED", "TAB-fixture", customer, 3000, branch, [id(3), id(4), id(13)]);
   const unconfirmed = await issued("LEDGER-CHECK", id(6), customer, 4000, branch);
   const foreign = await issued("LEDGER-FOREIGN", id(9), other, 6000, branch);
   await link(first, "sandbox");
@@ -112,6 +114,9 @@ test("CRM billing uses owned invoices, exact Live balances and branch allocation
   await flag("account.access", false);
   assert.equal((await legacy("/" + customer)).business, company.business);
   assert.equal((await call("", "GET", undefined, "")).status, 401);
+  const facts = await successful(await f.request(admin, route.replace(/\/ledger$/, ""), "GET", undefined, f.cookie));
+  const branches = facts.wholesale.invoices.find(invoice => invoice.seq === shared).branches.split(",");
+  assert.deepEqual(branches.sort(), [branch, "primary"]);
   const all = await successful(await call());
   assert.deepEqual(all.balance, { balancePence: 1375, overduePence: 1375, invoiceCount: 4, unconfirmed: 1, sharedCount: 0 });
   assert.deepEqual(all.invoices.map(row => row.id), [unconfirmed, shared, second, first]);
@@ -134,6 +139,7 @@ test("CRM billing uses owned invoices, exact Live balances and branch allocation
   }
   const ownedPdf = await call("/invoices/" + second + "/pdf?branch=" + branch);
   assert.equal(ownedPdf.status, 200);
+  assert.equal(ownedPdf.headers.get("cache-control"), "private, no-store");
   assert.match(ownedPdf.headers.get("content-type"), /application\/pdf/);
   assert.equal((await ownedPdf.text()).slice(0, 4), "%PDF");
   const statement = await successful(await call("/statement?branch=" + branch));

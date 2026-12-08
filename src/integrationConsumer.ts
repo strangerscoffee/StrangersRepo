@@ -35,8 +35,8 @@ export async function deliverIntegrationBatch(batch: MessageBatch<IntegrationSig
           throw new Error("Unknown integration queue");
       }
       message.ack();
-    } catch (error) {
-      console.error("Integration queue processing failed", batch.queue, error);
+    } catch {
+      console.error("Integration queue processing failed", batch.queue);
       message.retry({ delaySeconds: 30 });
     }
   }

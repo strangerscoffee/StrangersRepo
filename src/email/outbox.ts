@@ -6,7 +6,6 @@ import { ApiError, type Env } from "../http";
 import { get } from "../wholesaleStore";
 import { DEFAULT_ORDER_EMAIL, orderEmailAddress, orderEmailSettings } from "./orderSettings";
 import { emailReady, sendOutcome, type Outgoing } from "./send";
-import type { ShippingGuard } from "../wholesaleRoyalMail";
 
 const LEASE = 2 * 60000, MAX_ATTEMPTS = 8, SAFE_REPLAY = 23 * 3600000;
 interface Row { event_key: string; order_id: string; payload: string; state: string; attempts: number; attempted_at: number | null; lease_until: number | null; uncertain: number }
@@ -17,20 +16,19 @@ export function checkoutEmailEvent(env: Env, id: string, record: string, key: st
     .bind(key,id,JSON.stringify(outgoing),now,now,id,record);
 }
 
-/** Insert BEFORE the guarded order update in the same D1 batch. A failed update cannot strand an event. */
 /** An order email queued with its status change: "dispatch:<id>" (shipped or collected) or "ready:<id>" (a collection
  *  order is ready to collect). Each is sent at most once per order. */
-export function dispatchEvent(env: Env, id: string, reviewedVersion: number, outgoing: Outgoing, kind: "dispatch" | "ready" = "dispatch", guard?: ShippingGuard) {
+export function dispatchEvent(env: Env, id: string, reviewedVersion: number, outgoing: Outgoing, kind: "dispatch" | "ready" = "dispatch", afterOrderWrite = false) {
   const now = Date.now();
   return env.DB.prepare(`INSERT INTO wholesale_email_outbox(event_key,order_id,payload,state,attempts,created_at,next_attempt_at)
     SELECT ?,?,?,'queued',0,?,? WHERE EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=?
-    AND json_extract(data,'$.deletedAt') IS NULL${guard?.sql ?? ""})
+    AND json_extract(data,'$.deletedAt') IS NULL${afterOrderWrite ? " AND changes()=1" : ""})
     ON CONFLICT(event_key) DO UPDATE SET payload=excluded.payload,state='queued',attempts=0,
       next_attempt_at=excluded.next_attempt_at,attempted_at=NULL,first_attempt_at=NULL,last_error=NULL
     WHERE excluded.event_key GLOB 'ready:*' AND wholesale_email_outbox.state='skipped'
       AND wholesale_email_outbox.uncertain=0 AND wholesale_email_outbox.sent_at IS NULL
       AND wholesale_email_outbox.last_error='the order is no longer ready to collect'`)
-    .bind(kind + ":" + id, id, JSON.stringify(outgoing), now, now, id, reviewedVersion, ...(guard?.args ?? []));
+    .bind(kind + ":" + id, id, JSON.stringify(outgoing), now, now, id, reviewedVersion);
 }
 
 async function reviewExpiredDispatchClaims(env: Env) {

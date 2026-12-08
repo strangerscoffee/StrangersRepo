@@ -18,9 +18,9 @@ async function customer(username) {
   assert.equal(login.status, 200);
   return { cookie: login.cookie, ...(await call("GET", "/api/wholesale/session", undefined, login.cookie)).body };
 }
-async function newOrder(reference = "INV-PO") {
-  const session = (await call("GET", "/api/wholesale/session", undefined, A.cookie)).body;
-  const result = await call("POST", "/api/wholesale/orders", { requestId: crypto.randomUUID(), customerVersion: session.customer.version, orderingIdentity: session.me.id, locationId: "primary", lines: [{ productId: "brazil", pack: "quarter", grind: "beans", quantity: 3, price: 500 }, { productId: "brazil", pack: "kilo", grind: "filter", quantity: 1, price: 1800 }], delivery: "Roastery collection", reference }, A.cookie);
+async function newOrder(reference = "INV-PO", buyer = A) {
+  const session = (await call("GET", "/api/wholesale/session", undefined, buyer.cookie)).body;
+  const result = await call("POST", "/api/wholesale/orders", { requestId: crypto.randomUUID(), customerVersion: session.customer.version, orderingIdentity: session.me.id, locationId: "primary", lines: [{ productId: "brazil", pack: "quarter", grind: "beans", quantity: 3, price: 500 }, { productId: "brazil", pack: "kilo", grind: "filter", quantity: 1, price: 1800 }], delivery: "Roastery collection", reference }, buyer.cookie);
   assert.equal(result.status, 201); return result.body.order;
 }
 async function saveSettings(fields = {}) {
@@ -140,16 +140,65 @@ test("wholesale invoices: only admins configure/issue/record payment; customers 
     for (const cookie of [STAFF, MANAGER]) assert.equal((await call(method, path, body, cookie)).status, 403);
   }
   assert.equal((await call("POST", `/api/admin/wholesale/orders/${sourceOrder.id}/invoice`, issuedPayload, ADMIN, { origin: "https://foreign.example" })).status, 403);
-  const own = (await call("GET", "/api/wholesale/invoices", undefined, A.cookie)).body;
+  const list = await call("GET", "/api/wholesale/invoices", undefined, A.cookie);
+  assert.equal(list.headers.get("cache-control"), "no-store");
+  const own = list.body;
   assert.equal(own.count, 2); assert.equal(own.summary.count, 2); assert.equal(own.summary.overdueCount, 2);
   assert.equal((await call("GET", "/api/wholesale/invoices", undefined, B.cookie)).body.count, 0);
-  for (const path of [`/api/wholesale/invoices/${issued.id}`, `/api/wholesale/invoices/${issued.id}/pdf`, `/api/wholesale/orders/${sourceOrder.id}/invoice`]) {
-    assert.equal((await call("GET", path, undefined, A.cookie)).status, 200); assert.equal((await call("GET", path, undefined, B.cookie)).status, 404);
+  for (const path of ["/api/wholesale/session", "/api/wholesale/catalogue"]) {
+    const preview = (await call("GET", path, undefined, STAFF)).body;
+    assert.equal(preview.preview, true);
+    assert.equal(preview.invoices, false);
+  }
+  for (const path of [`/api/wholesale/invoices/${issued.id}`, `/api/wholesale/invoices/${issued.id}/pdf`, `/api/wholesale/orders/${sourceOrder.id}/invoice`, `/api/wholesale/orders/${sourceOrder.id}/invoice/pdf`]) {
+    const allowed = await call("GET", path, undefined, A.cookie);
+    assert.equal(allowed.status, 200);
+    assert.equal(allowed.headers.get("cache-control"), path.endsWith("/pdf") ? "private, no-store" : "no-store");
+    if (path.endsWith("/pdf")) assert.deepEqual(allowed.bytes, originalPdf);
+    assert.equal((await call("GET", path, undefined, null)).status, 401);
+    const foreign = await call("GET", path, undefined, B.cookie);
+    assert.equal(foreign.status, 404);
+    assert.deepEqual(foreign.body, { code: "not_found", message: "Invoice not found." });
     assert.equal((await call("GET", path, undefined, STAFF)).status, 403);
   }
   assert.equal((await call("PATCH", `/api/wholesale/invoices/${issued.id}`, {}, A.cookie)).status, 403);
   const history = (await call("GET", "/api/wholesale/orders", undefined, A.cookie)).body.orders.find((order) => order.id === sourceOrder.id);
   assert.deepEqual(history.invoice, { id: issued.id, number: issued.number });
+});
+
+test("wholesale order history uses only current, visible invoice links for the signed-in business", async () => {
+  const otherOrder = await newOrder("OTHER-UNBILLED", B);
+  const previewOrder = (await call("GET", "/api/wholesale/orders", undefined, STAFF)).body.orders[0];
+  const orderIds = [sourceOrder.id, otherOrder.id, previewOrder.id].map(id => `'${id}'`).join(",");
+  // Model stale invoice links in restored orders and a legacy coverage row with a different owner.
+  srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.invoice',json_object('id',999,'number','STALE-RESTORED-LINK'))
+    WHERE kind='order' AND id IN (${orderIds})`);
+  srv.sql(`INSERT INTO wholesale_invoice_coverage(order_id,invoice_id) VALUES('${otherOrder.id}',${issued.id})`);
+  try {
+    const ownHistory = (await call("GET", "/api/wholesale/orders", undefined, A.cookie)).body.orders;
+    const otherHistory = await call("GET", "/api/wholesale/orders", undefined, B.cookie);
+    assert.deepEqual(ownHistory.find(order => order.id === sourceOrder.id).invoice, { id: issued.id, number: issued.number });
+    assert.equal(otherHistory.status, 200);
+    assert.equal(otherHistory.body.orders.find(order => order.id === otherOrder.id).invoice, undefined);
+    assert.ok(!otherHistory.bytes.toString().includes(issued.number));
+    const previewHistory = await call("GET", "/api/wholesale/orders", undefined, STAFF);
+    assert.equal(previewHistory.status, 200);
+    assert.equal(previewHistory.body.orders.find(order => order.id === previewOrder.id).invoice, undefined);
+    for (const { cookie } of [A, B]) {
+      assert.equal((await call("GET", `/api/wholesale/orders/${otherOrder.id}/invoice`, undefined, cookie)).status, 404);
+      assert.equal((await call("GET", `/api/wholesale/orders/${otherOrder.id}/invoice/pdf`, undefined, cookie)).status, 404);
+    }
+    assert.equal((await call("GET", `/api/wholesale/invoices/${issued.id}`, undefined, A.cookie)).status, 200);
+    srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.hidePrices',json('true')) WHERE kind='customer' AND id='${A.customer.id}'`);
+    const hiddenHistory = await call("GET", "/api/wholesale/orders", undefined, A.cookie);
+    assert.equal(hiddenHistory.status, 200);
+    assert.equal(hiddenHistory.body.orders.find(order => order.id === sourceOrder.id).invoice, undefined);
+    assert.ok(!hiddenHistory.bytes.toString().includes("STALE-RESTORED-LINK"));
+  } finally {
+    srv.sql(`DELETE FROM wholesale_invoice_coverage WHERE order_id='${otherOrder.id}'`);
+    srv.sql(`UPDATE wholesale_preview SET data=json_remove(data,'$.invoice') WHERE kind='order' AND id IN (${orderIds})`);
+    srv.sql(`UPDATE wholesale_preview SET data=json_remove(data,'$.hidePrices') WHERE kind='customer' AND id='${A.customer.id}'`);
+  }
 });
 
 test("wholesale invoices: admins can switch invoices off for customers; the customer side follows and admin invoicing keeps working", async () => {
@@ -183,6 +232,10 @@ test("wholesale invoices: admins can switch invoices off for customers; the cust
   srv.sql(`UPDATE wholesale_preview SET data=json_set(data,'$.hidePrices',json('true')) WHERE kind='customer' AND id='${issued.customerId}'`);
   try {
     assert.equal((await call("GET", "/api/wholesale/session", undefined, A.cookie)).body.invoices, false);
+    assert.equal((await call("GET", "/api/wholesale/catalogue", undefined, A.cookie)).body.invoices, false);
+    assert.equal((await call("GET", "/api/wholesale/session", undefined, B.cookie)).body.invoices, true);
+    const history = (await call("GET", "/api/wholesale/orders", undefined, A.cookie)).body.orders;
+    assert.equal(history.find(order => order.id === sourceOrder.id).invoice, undefined);
     assert.equal((await call("GET", `/api/wholesale/invoices/${issued.id}/pdf`, undefined, A.cookie)).status, 403);
     assert.equal((await call("GET", `/api/admin/wholesale/invoices/${issued.id}/pdf`)).status, 200);
   } finally {
@@ -214,6 +267,11 @@ test("wholesale invoices: deleting the source order keeps issued invoices readab
   assert.equal((await call("DELETE", `/api/admin/wholesale/invoices/${issued.id}`, {})).status, 404);
   assert.equal((await call("PUT", `/api/admin/wholesale/invoices/${issued.id}`, {})).status, 404);
   assert.equal((await call("GET", "/api/wholesale/invoices", undefined, A.cookie)).body.count, 2);
+  srv.sql(`DELETE FROM wholesale_preview WHERE kind='order' AND id='${sourceOrder.id}'`);
+  assert.equal((await call("GET", `/api/wholesale/orders/${sourceOrder.id}/invoice`, undefined, A.cookie)).status, 200);
+  const archivedPdf = await call("GET", `/api/wholesale/orders/${sourceOrder.id}/invoice/pdf`, undefined, A.cookie);
+  assert.equal(archivedPdf.status, 200);
+  assert.deepEqual(archivedPdf.bytes, originalPdf);
 });
 
 test("wholesale invoices: backups retain invoice settings, numbering sequence, immutable documents and separate payment records", async () => {

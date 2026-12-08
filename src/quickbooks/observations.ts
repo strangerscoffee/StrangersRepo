@@ -1,6 +1,6 @@
 import {ApiError,type Env,json} from '../http';
 import type {InvoiceDocument} from '../wholesaleInvoices';
-import {connection,resourceReader,ProviderError} from './connection';
+import {activeCompany,companyScope,connection,current,resourceReader,ProviderError,type Connection} from './connection';
 import {ADAPTER_VERSION,matchesInvoice,vatKey} from './payload';
 import {reconcileInvoice,type ExportPreview,type Reconciliation} from './preview';
 import {digest} from './crypto';
@@ -21,14 +21,16 @@ export const OUTSTANDING_BALANCE_SQL = `CASE WHEN ${UNCONFIRMED_BALANCE_SQL} OR 
   WHEN e.id IS NOT NULL THEN COALESCE(o.outstanding_pence,0)
   WHEN i.paid=0 THEN json_extract(i.data,'$.totals.grossPence') ELSE 0 END`;
 export async function observation(env:Env,id:number){return env.DB.prepare('SELECT * FROM quickbooks_observations WHERE export_id=?').bind(id).first<Observation>();}
-async function recordEvidence(env:Env,operation:ExportOperation,preview:ExportPreview,status:string){
+async function recordEvidence(env:Env,operation:ExportOperation,preview:ExportPreview,status:string,company?:Connection){
   if(operation.environment!=='sandbox'||!operation.created_remote||!operation.sandbox_eligible||operation.state!=='linked'||!preview.candidate)return;
   const vat=vatKey(preview.candidate.supplierVat),rows=JSON.parse(operation.profiles).map((profile:string)=>({kind:'profile',profile}));
   if(['part-paid','paid'].includes(status))rows.push({kind:ADAPTER_VERSION+':'+status,profile:''});
-  const statements=[];for(const row of rows)statements.push(env.DB.prepare('INSERT OR IGNORE INTO quickbooks_verifications(key,vat_number,kind,profile,export_id,observed_at) VALUES(?,?,?,?,?,?)').bind(await digest(JSON.stringify([vat,row.kind,row.profile])),vat,row.kind,row.profile,operation.id,Date.now()));
+  const statements=[];for(const row of rows)statements.push(env.DB.prepare(`INSERT OR IGNORE INTO quickbooks_verifications(key,vat_number,kind,profile,export_id,observed_at)
+    SELECT ?,?,?,?,?,? ${company?`WHERE ${activeCompany}`:''}`)
+    .bind(await digest(JSON.stringify([vat,row.kind,row.profile])),vat,row.kind,row.profile,operation.id,Date.now(),...(company?companyScope(company):[])));
   if(statements.length)await env.DB.batch(statements);
 }
-export async function observe(env:Env,operation:ExportOperation,remote:any,startedAt:number){
+export async function observe(env:Env,operation:ExportOperation,remote:any,startedAt:number,company?:Connection){
   const preview=JSON.parse(operation.preview) as ExportPreview,payload=JSON.parse(operation.payload),scope={environment:operation.environment,realmId:operation.realm_id};
   const source=await env.DB.prepare('SELECT seq,invoice_number,data,paid FROM wholesale_invoices WHERE seq=?').bind(operation.invoice_id).first<{seq:number;invoice_number:string;data:string;paid:number}>();
   let result:Reconciliation={status:'review',reason:'The website invoice needs review.'};
@@ -52,7 +54,7 @@ export async function observe(env:Env,operation:ExportOperation,remote:any,start
         if(result.status!=='review'){
           currentPayments=invoicePaymentIds(remote);
           openBalance=result.outstandingPence;
-          await rememberInvoicePayments(env,operation,currentPayments);
+          await rememberInvoicePayments(env,operation,currentPayments,company);
           paymentVoided=await hasVoidedPayment(env,operation,startedAt);
         }
       }
@@ -67,27 +69,31 @@ export async function observe(env:Env,operation:ExportOperation,remote:any,start
     if(old&&((token&&old.sync_token&&BigInt(token)<BigInt(old.sync_token))||((!token||token===old.sync_token)&&startedAt<old.read_started_at)))return old;
     if(!remote&&old?.status==='voided')return old;
     if(old && openBalance !== null && old.outstanding_pence !== null && openBalance > old.outstanding_pence){
-      await checkMissingPayments(env,operation,currentPayments,startedAt);
+      await checkMissingPayments(env,operation,currentPayments,startedAt,company);
     }
     const values=[result.status,result.status==='review'?null:result.outstandingPence,result.status==='review'?null:result.paidPence,
       token||old?.sync_token||'',result.status==='review'?result.reason:paymentIssue,startedAt,Date.now(),paymentVoided?1:0,
       result.status==='review'?null:result.dueDate,invoiceIssue];
+    const guard=company?companyScope(company):[];
     const saved=old
       ? await env.DB.prepare(`UPDATE quickbooks_observations SET status=?,outstanding_pence=?,paid_pence=?,sync_token=?,reason=?,read_started_at=?,observed_at=?,
-        payment_voided=MAX(payment_voided,?),due_date=?,invoice_issue=?,version=version+1 WHERE export_id=? AND version=? RETURNING *`)
-        .bind(...values,operation.id,old.version).first<Observation>()
+        payment_voided=MAX(payment_voided,?),due_date=?,invoice_issue=?,version=version+1 WHERE export_id=? AND version=?
+        ${company?`AND ${activeCompany}`:''} RETURNING *`)
+        .bind(...values,operation.id,old.version,...guard).first<Observation>()
       : await env.DB.prepare(`INSERT INTO quickbooks_observations(export_id,status,outstanding_pence,paid_pence,sync_token,reason,read_started_at,observed_at,payment_voided,due_date,invoice_issue)
-        VALUES(?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(export_id) DO NOTHING RETURNING *`).bind(operation.id,...values).first<Observation>();
-    if(saved){if(result.status!=='review'&&result.status!=='voided')await recordEvidence(env,operation,preview,result.status);return saved;}
+        SELECT ?,?,?,?,?,?,?,?,?,?,? WHERE ${company?activeCompany:'1=1'} ON CONFLICT(export_id) DO NOTHING RETURNING *`)
+        .bind(operation.id,...values,...guard).first<Observation>();
+    if(saved){if(result.status!=='review'&&result.status!=='voided')await recordEvidence(env,operation,preview,result.status,company);return saved;}
+    if(company)await current(env,company);
   }
   return observation(env,operation.id);
 }
-export async function refreshObservation(req:Request,env:Env,operation:ExportOperation){
+export async function refreshObservation(req:Request,env:Env,operation:ExportOperation,company?:Connection){
   if(operation.state!=='linked'||!operation.remote_id)throw new ApiError(409,'quickbooks_unlinked','Link this invoice before refreshing its payment status.');
-  const row=await connection(env,operation.environment);if(row.realm_id!==operation.realm_id)throw new ApiError(409,'quickbooks_company_changed','Reconnect the original company before refreshing this invoice.');
+  const row=company??await connection(env,operation.environment);if(row.environment!==operation.environment||row.realm_id!==operation.realm_id)throw new ApiError(409,'quickbooks_company_changed','Reconnect the original company before refreshing this invoice.');
   const resources=await resourceReader(req,env,row),startedAt=Date.now();let remote:any=null;
   try{remote=(await resources.read('/invoice/'+operation.remote_id+'?minorversion=75')).Invoice;}catch(error){if(!(error instanceof ProviderError&&error.providerStatus===404))throw error;}
-  await resources.check();return observe(env,operation,remote,startedAt);
+  await resources.check();return observe(env,operation,remote,startedAt,row);
 }
 export async function withAccounting(env:Env,invoices:InvoiceDocument[],admin=false):Promise<InvoiceDocument[]>{
   if(!admin)invoices=invoices.map(invoice=>({...invoice,issuedBy:null,payment:{...invoice.payment,reference:''}}));

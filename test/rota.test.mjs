@@ -933,6 +933,7 @@ test("shared sign-in: login sets COOKIE_DOMAIN, identity reads are side-effect-f
   const D = "Domain=(?:staffstrangerscoffee\\.com|127\\.0\\.0\\.1)";
   try {
     const setCookies = (res) => res.headers.getSetCookie();
+    const get = (p, cookie) => fetch(host.base + p, { headers: cookie ? { cookie } : {} });
     const post = (p, body, cookie) => fetch(host.base + p, { method: "POST", headers: { "content-type": "application/json", ...(cookie ? { cookie } : {}) }, body: JSON.stringify(body) });
     const r = await post("/api/auth/setup", { name: "Shared Admin", username: "shared", password: "admin-pass-1", code: SETUP_CODE });
     assert.equal(r.status, 200);
@@ -948,31 +949,39 @@ test("shared sign-in: login sets COOKIE_DOMAIN, identity reads are side-effect-f
     const device = sc.find((c) => /^sfbb_device=[\w-]/.test(c)).split(";")[0];
 
     // A delayed identity read must not restore an old cookie after another person signs in.
-    const me = await fetch(host.base + "/api/auth/me", { headers: { cookie: `${session}; ${device}` } });
+    const me = await get("/api/auth/me", `${session}; ${device}`);
     assert.equal((await me.json()).user.name, "Shared Admin");
     assert.deepEqual(setCookies(me), [], "GET /me never mutates session or trusted-device cookies");
 
     // Signed out reads are side-effect-free too.
-    assert.deepEqual(setCookies(await fetch(host.base + "/api/auth/me")), []);
-    // A stale cookie sent alongside the live one doesn't get in the way.
-    const both = await fetch(host.base + "/api/auth/me", { headers: { cookie: `sfbb_session=eyJ1IjoieCJ9.bad; ${session}` } });
+    assert.deepEqual(setCookies(await get("/api/auth/me")), []);
+    // A malformed cookie sent alongside the live one doesn't get in the way.
+    const both = await get("/api/auth/me", `${session}; sfbb_session=eyJ1IjoieCJ9.bad`);
     assert.equal((await both.json()).user.name, "Shared Admin");
 
     // Duplicate cookies: the newer shared one, listed last by browsers, wins without reissuing either.
-    const b = await post("/api/auth/login", { username: "shared", password: "admin-pass-1" });
-    const later = b.headers.getSetCookie().find((c) => /^sfbb_session=[\w-]/.test(c)).split(";")[0];
-    const two = await fetch(host.base + "/api/auth/me", { headers: { cookie: `${session}; ${later}` } });
-    assert.equal(two.status, 200);
-    assert.deepEqual(setCookies(two), []);
-    await post("/api/auth/logout", {}, `${session}; ${later}`);
-    assert.equal((await (await fetch(host.base + "/api/auth/me", { headers: { cookie: later } })).json()).user, null, "the newer session was selected for sign-out");
-    assert.equal((await (await fetch(host.base + "/api/auth/me", { headers: { cookie: session } })).json()).user.name, "Shared Admin", "the older independent session is unchanged");
+    const created = await post("/api/admin/users", { name: "Shared Staff", username: "shared-staff", role: "staff", password: "temp-pass-1" }, session);
+    assert.equal(created.status, 200);
+    const staffSignIn = await post("/api/auth/change", { username: "shared-staff", password: "temp-pass-1", newPassword: "staff-pass-1" });
+    assert.equal(staffSignIn.status, 200);
+    const later = cookieOf(staffSignIn);
+    const bothSessions = `${session}; ${later}`;
+    const combinedIdentity = await get("/api/auth/me", bothSessions);
+    assert.equal(combinedIdentity.status, 200);
+    assert.equal((await combinedIdentity.json()).user.name, "Shared Staff");
+    assert.deepEqual(setCookies(combinedIdentity), []);
 
     // Signing out removes both copies, so it signs out of the diary and the rota.
-    const out = setCookies(await post("/api/auth/logout", {}, session)).filter((c) => c.startsWith("sfbb_session="));
+    const signedOut = await post("/api/auth/logout", {}, bothSessions);
+    assert.equal(signedOut.status, 200);
+    const out = setCookies(signedOut).filter((c) => c.startsWith("sfbb_session="));
     assert.equal(out.length, 2);
     assert.ok(out.every((c) => /^sfbb_session=;.*Max-Age=0$/.test(c)));
     assert.ok(out.some((c) => c.includes("Domain=")) && out.some((c) => !c.includes("Domain=")));
+    assert.equal((await (await get("/api/auth/me", later)).json()).user, null, "the newer session was selected for sign-out");
+    assert.equal((await (await get("/api/auth/me", bothSessions)).json()).user, null, "the signed-out browser does not switch identities");
+    assert.equal((await get("/api/admin/users", bothSessions)).status, 401);
+    assert.equal((await (await get("/api/auth/me", session)).json()).user.name, "Shared Admin", "the older independent session stays active");
   } finally { await host.stop(); }
 });
 

@@ -1,4 +1,4 @@
-import type {User} from '../auth';
+import type {StaffSession,User} from '../auth';
 import {audit} from '../audit';
 import {ApiError,type Env,invalid,json,readJson} from '../http';
 import {object} from '../wholesaleStore';
@@ -10,7 +10,7 @@ import { issuedInvoice } from '../wholesaleInvoices';
 import { loadBillingReview,saveBillingReview } from './billingReviews';
 import { settings } from './settings';
 import { canCorrectInvoiceNumber, correctInvoiceNumber, reviewInvoiceNumberCorrection } from './numberCorrection';
-export async function handleExportRoutes(req:Request,env:Env,action:string,mode:Environment,user:User,ctx?:ExecutionContext):Promise<Response|null>{
+export async function handleExportRoutes(req:Request,env:Env,action:string,mode:Environment,user:User,ctx?:ExecutionContext,session?:StaffSession):Promise<Response|null>{
   const url=new URL(req.url);
   if(action==='/exports'&&req.method==='GET'){
     const invoice=url.searchParams.get('invoiceId'),invoiceId=invoice?Number(invoice):undefined;if(invoiceId!==undefined&&(!Number.isSafeInteger(invoiceId)||invoiceId<1))throw invalid('Choose a valid invoice.');
@@ -20,7 +20,7 @@ export async function handleExportRoutes(req:Request,env:Env,action:string,mode:
   }
   const send=/^\/invoices\/(\d+)\/export$/.exec(action);
   if(send&&req.method==='POST'){
-    const row=await queueInvoice(req,env,mode,Number(send[1]),object(await readJson(req,8192)),user);
+    const row=await queueInvoice(req,env,mode,Number(send[1]),object(await readJson(req,8192)),user,session);
     // The browser starts processing in a separate invocation after this durable acknowledgement.
     // Scheduled recovery also picks it up if that follow-up request never arrives.
     if (env.QUICKBOOKS_QUEUE && row.state !== 'linked') {

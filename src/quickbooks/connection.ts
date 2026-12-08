@@ -4,6 +4,9 @@ import {appCredentials} from './appSettings';
 import type {Environment} from './preview';
 export const QB_ROOT='/api/admin/wholesale/quickbooks';
 export interface Connection {environment:Environment;status:string;generation:string;version:number;realm_id:string;company_name:string;country:string;currency:string;vat_number:string;token_data:string|null;token_version:number;lease_owner:string|null;lease_until:number;updated_at:number}
+export const activeCompany = `EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment=? AND realm_id=?
+  AND generation=? AND version=? AND status='connected')`;
+export const companyScope = (row:Connection) => [row.environment,row.realm_id,row.generation,row.version] as const;
 interface Tokens {access:string;refresh:string;expiresAt:number;refreshExpiresAt:number|null}
 export interface Config {appVersion:number;environment:Environment;clientId:string;clientSecret:string;key:string;redirect:string;authorize:string;token:string;revoke:string;api:string}
 export function environment(value:unknown):Environment {if(value!=='sandbox'&&value!=='production')throw invalid('Choose Sandbox or Live.');return value;}
@@ -44,6 +47,14 @@ export async function configuration(req:Request,env:Env,mode:Environment='sandbo
   return{missing:[],config:{appVersion:saved.version,environment:mode,clientId:saved.clientId!,clientSecret:saved.clientSecret!,key:env.QUICKBOOKS_TOKEN_KEY!,redirect,authorize:fake?fake+'/authorize':'https://appcenter.intuit.com/connect/oauth2',token:fake?fake+'/token':'https://oauth.platform.intuit.com/oauth2/v1/tokens/bearer',revoke:fake?fake+'/revoke':'https://developer.api.intuit.com/v2/oauth2/tokens/revoke',api:fake?fake+'/'+mode:mode==='sandbox'?'https://sandbox-quickbooks.api.intuit.com':'https://quickbooks.api.intuit.com'}};
 }
 export async function configured(req:Request,env:Env,mode:Environment='sandbox'):Promise<Config> {const result=await configuration(req,env,mode);if(!result.config)throw new ApiError(409,'quickbooks_not_configured',`QuickBooks ${mode==='sandbox'?'sandbox':'production'} credentials need to be configured by the site owner.`);return result.config;}
+function providerOperation(url:string) {
+  const path=new URL(url).pathname;
+  const resource=/\/v3\/company\/\d+\/(cdc|companyinfo|customer|invoice|item|payment|preferences|query|reports)(?:\/|$)/.exec(path);
+  if(resource)return resource[1];
+  if(path.endsWith('/tokens/bearer')||path==='/token')return 'token';
+  if(path.endsWith('/tokens/revoke')||path==='/revoke')return 'revoke';
+  return 'request';
+}
 export async function provider(url:string,init:RequestInit,oauth=false):Promise<any>{
   let res:Response;try{res=await fetch(url,{...init,redirect:'manual',signal:AbortSignal.timeout(10000)});}catch{throw qbError();}
   let text='',size=0;const reader=res.body?.getReader(),decoder=new TextDecoder();
@@ -62,7 +73,7 @@ export async function provider(url:string,init:RequestInit,oauth=false):Promise<
   }
   text+=decoder.decode();
   let data:any;try{data=text?JSON.parse(text):{};}catch{if(res.ok)throw qbError();}
-  if(!res.ok){const raw=data?.Fault?.Error?.[0]?.code,fault=typeof raw==='string'&&/^\d{1,6}$/.test(raw)?raw:'';let retryAt=Date.now()+60000;const retry=res.headers.get('retry-after');if(retry){const delay=/^\d+$/.test(retry)?Number(retry)*1000:Date.parse(retry)-Date.now();if(Number.isFinite(delay))retryAt=Date.now()+Math.min(86400000,Math.max(1000,delay));}const rawTid=res.headers.get('intuit_tid')||'',tid=/^[\w.-]{1,100}$/.test(rawTid)?rawTid:'';if(tid)console.log(JSON.stringify({quickbooks:'error',status:res.status,fault,intuit_tid:tid,path:new URL(url).pathname.replace(/\/company\/\d+/,'/company/…')}));throw new ProviderError(res.status,fault,retryAt,oauth,tid);}
+  if(!res.ok){const raw=data?.Fault?.Error?.[0]?.code,fault=typeof raw==='string'&&/^\d{1,6}$/.test(raw)?raw:'';let retryAt=Date.now()+60000;const retry=res.headers.get('retry-after');if(retry){const delay=/^\d+$/.test(retry)?Number(retry)*1000:Date.parse(retry)-Date.now();if(Number.isFinite(delay))retryAt=Date.now()+Math.min(86400000,Math.max(1000,delay));}const rawTid=res.headers.get('intuit_tid')||'',tid=/^[\w.-]{1,100}$/.test(rawTid)?rawTid:'';if(tid)console.log(JSON.stringify({quickbooks:'error',status:res.status,fault,intuit_tid:tid,operation:providerOperation(url)}));throw new ProviderError(res.status,fault,retryAt,oauth,tid);}
   if(!data||typeof data!=='object')throw qbError();return data;
 }
 export async function exchange(config:Config,values:Record<string,string>):Promise<Tokens>{

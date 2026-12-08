@@ -11,7 +11,7 @@ const bundle=await build({entryPoints:['src/quickbooks/jobs.ts'],bundle:true,for
     b.onResolve({filter:/^\.\/(connection|observations|ledger|matchedObservations|settings)$/},args=>args.importer.endsWith('/jobs.ts')?
       {path:args.path,namespace:'provider-stubs'}:undefined);
     const modules={
-      './connection':`export const connection=(env,environment)=>({status:'connected',realm_id:env.realm[environment]});
+      './connection':`export {activeCompany,companyScope,connection,current} from './src/quickbooks/connection';
         export class ProviderError extends Error {
           constructor(providerStatus,retryAt){super('Synthetic provider retry'); this.providerStatus=providerStatus;this.retryAt=retryAt;this.code='quickbooks_busy';}
         }
@@ -34,8 +34,8 @@ const {processEvents,pruneQuickBooksPaymentEvents,runQuickBooksJobs}=await impor
 function fixture(t){
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
   const ddl=source('src/quickbooks/runtimeSchema.ts').match(/CREATE TABLE IF NOT EXISTS quickbooks_(?:events|reconciliation)\([^"]*?\)"/g).map(sql=>sql.slice(0,-1));
-  db.exec(ddl.join(';')+`; CREATE TABLE quickbooks_connections(environment,realm_id,status);
-    INSERT INTO quickbooks_connections VALUES('production','1','connected');
+  db.exec(ddl.join(';')+`; CREATE TABLE quickbooks_connections(environment,realm_id,status,generation,version);
+    INSERT INTO quickbooks_connections VALUES('production','1','connected','reviewed',1);
     CREATE TABLE quickbooks_exports(id INTEGER PRIMARY KEY,environment,realm_id,remote_id,state,retry_at DEFAULT 0,created_at DEFAULT 1,lease_until DEFAULT 0);
     INSERT INTO quickbooks_exports(environment,realm_id,remote_id,state) VALUES('production','1','10','linked'),('production','1','20','linked');
     CREATE TABLE wholesale_invoiced_elsewhere(environment,realm_id,remote_id);

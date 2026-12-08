@@ -2,7 +2,7 @@ import { wakeIntegration } from "../integrationSignals";
 // Public machine endpoint: authenticated by Intuit's signature, never a staff/customer session.
 import {ApiError,type Env,invalid,json} from '../http';
 import {ensureSchema} from '../schema';
-import {connection,environment} from './connection';
+import {activeCompany,companyScope,connection,environment} from './connection';
 import {digest} from './crypto';
 import {appCredentials} from './appSettings';
 import type {Environment} from './preview';
@@ -66,19 +66,22 @@ export async function handleWebhook(req:Request,env:Env,ctx:ExecutionContext,pro
   const parsed=notifications(input,mode,await digest(raw));
   if(!parsed.length)return json({accepted:true});
   const company=await connection(env,mode),owned=parsed.filter(row=>row.realmId===company.realm_id);
-  if(!owned.length)return json({accepted:true});
+  if(!owned.length||company.status!=='connected')return json({accepted:true});
   const now=Date.now(),scope={realm:company.realm_id,generation:company.generation};
   const ledger=owned.filter(row=>row.entity==='Invoice'||row.entity==='Payment');
   // A late event from a previous authorisation can wake a fresh read, but its historic
   // merge ID cannot establish identity in the newly connected generation.
-  const history=mode==='production'&&company.status==='connected'&&company.country==='GB'&&company.currency==='GBP'?
+  const history=mode==='production'&&company.country==='GB'&&company.currency==='GBP'?
     owned.map(row=>row.mergedId && row.at<company.updated_at ? {...row,mergedId:undefined} : row):[];
   const writes:D1PreparedStatement[]=[];
+  // The ledger is company-scoped. A receipt racing a disconnect must not add work
+  // after that connection has been retired, even if the realm is later reconnected.
   for(let i=0;i<ledger.length;i+=200){
     writes.push(env.DB.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
       SELECT json_extract(value,'$.key'),json_extract(value,'$.environment'),json_extract(value,'$.realmId'),
         json_extract(value,'$.entity'),json_extract(value,'$.entityId'),json_extract(value,'$.operation'),json_extract(value,'$.at'),?
-      FROM json_each(?) WHERE 1=1 ON CONFLICT(event_key) DO NOTHING`).bind(now,JSON.stringify(ledger.slice(i,i+200))));
+      FROM json_each(?) WHERE ${activeCompany} ON CONFLICT(event_key) DO NOTHING RETURNING event_key`)
+      .bind(now,JSON.stringify(ledger.slice(i,i+200)),...companyScope(company)));
   }
   const ledgerWrites=writes.length;
   writes.push(...feedInserts(env,scope,history,'webhook',now));
@@ -88,13 +91,15 @@ export async function handleWebhook(req:Request,env:Env,ctx:ExecutionContext,pro
   if(!writes.length)return json({accepted:true});
   // The two inboxes commit together before acknowledging Intuit. Only normalized
   // identifiers are persisted, and duplicated notifications create no history drain.
-  const committed=await env.DB.batch(writes);
-  if(ledger.length){
-    const keys=ledger.map(row=>row.key);
-    ctx.waitUntil(wakeIntegration(env.QUICKBOOKS_QUEUE,{eventKeys:keys.slice(0,100)},()=>process(req,env,2,keys)));
+  const committed=await env.DB.batch<{event_key:string}>(writes);
+  const keys=committed.slice(0,ledgerWrites).flatMap(result=>result.results.map(row=>row.event_key));
+  if(keys.length){
+    ctx.waitUntil(wakeIntegration(env.QUICKBOOKS_QUEUE,{eventKeys:keys.slice(0,100)},()=>process(req,env,2,keys))
+      .catch(()=>console.error('QuickBooks webhook payment checks did not complete.')));
   }
   if(committed.slice(ledgerWrites,inboxEnd).some(result=>result.meta.changes>0)){
-    ctx.waitUntil(import('./historyFeed').then(({drainHistoryEvents})=>drainHistoryEvents(env,req)));
+    ctx.waitUntil(import('./historyFeed').then(({drainHistoryEvents})=>drainHistoryEvents(env,req))
+      .catch(()=>console.error('QuickBooks webhook history checks did not complete.')));
   }
   return json({accepted:true});
 }

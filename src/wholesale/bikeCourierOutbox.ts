@@ -36,8 +36,8 @@ export function pauseBikePickup(env: Env, id: string, version: number, until: st
     .bind(pausedPickup, pausedBeforeSend, at, id, id, version, at, until);
 }
 
-/** Called before the order write, in the same transaction as its version check and optional email.
- * Only Ready tells the courier anything (the owner's decision, 2 Dec 2026): he knows when he's collected the parcel,
+/** Insert immediately after the order write in its D1 batch. Only Ready tells the courier anything
+ * (the owner's decision, 2 Dec 2026): he knows when he's collected the parcel,
  * so marking it Dispatched sends him nothing. */
 export async function bikeCourierEvent(env: Env, id: string, version: number, previous: string, order: BikeOrder) {
   const { bikeParcel: parcel } = order;
@@ -64,7 +64,7 @@ export async function bikeCourierEvent(env: Env, id: string, version: number, pr
     SELECT ?,?,number,?,CASE WHEN number='' THEN 'cancelled' ELSE 'pending' END,?,?,?,
       CASE WHEN number='' THEN ? ELSE ? END
     FROM chosen WHERE EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=?
-      AND json_extract(data,'$.deletedAt') IS NULL)
+      AND json_extract(data,'$.deletedAt') IS NULL AND changes()=1)
     ON CONFLICT(order_id,kind) DO UPDATE SET
       recipient=CASE WHEN state IN ('pending','cancelled') THEN excluded.recipient ELSE recipient END,
       parameters=CASE WHEN state IN ('pending','cancelled') THEN excluded.parameters ELSE parameters END,
