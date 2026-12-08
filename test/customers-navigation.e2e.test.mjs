@@ -299,18 +299,22 @@ test("Campaign segments preserve edits made while saving an audience", async t =
       const releasePost = Promise.withResolvers(), releaseRefresh = Promise.withResolvers();
       const releaseRetry = Promise.withResolvers();
       const posted = [];
-      let segmentReads = 0;
+      let refreshReads;
+      let nextRead;
       await page.route(url => url.pathname === segmentsEndpoint, async route => {
         if (route.request().method() === "POST") {
           const {name, source, rule} = route.request().postDataJSON();
           posted.push({name, source, rule});
           if (posted.length === 1) return route.fulfill({status:400, json:{message:"Check the segment fields."}});
           if (posted.length === 2) await releasePost.promise;
-        } else if (++segmentReads === 2) {
-          await releaseRefresh.promise;
-          if (device === "Desktop") return route.fulfill({status:503, json:{message:"Segment service unavailable"}});
-        } else if (device === "Desktop" && segmentReads === 3) {
-          await releaseRetry.promise;
+        } else if (refreshReads !== undefined) {
+          refreshReads++;
+          const read = nextRead;
+          nextRead = undefined;
+          if (read) {
+            await read.release.promise;
+            if (read.fail) return route.fulfill({status:503, json:{message:"Segment service unavailable"}});
+          }
         }
         return route.fallback();
       });
@@ -354,6 +358,9 @@ test("Campaign segments preserve edits made while saving an audience", async t =
         await name.press("Enter");
         assert.deepEqual(await storedAudiences(), []);
 
+        // Navigation can issue more than one read before any save is submitted.
+        refreshReads = 0;
+        nextRead = {release:releaseRefresh, fail:device === "Desktop"};
         const refresh = page.waitForRequest(request => new URL(request.url()).pathname === segmentsEndpoint && request.method() === "GET");
         releasePost.resolve();
         await refresh;
@@ -371,6 +378,7 @@ test("Campaign segments preserve edits made while saving an audience", async t =
           await main.getByRole("alert").filter({hasText:"Couldn’t refresh the saved segments."}).waitFor();
           assert.ok(await saved.isVisible());
           const retry = main.getByRole("button", {name:"Refresh saved segments", exact:true});
+          nextRead = {release:releaseRetry};
           const retried = page.waitForRequest(request => new URL(request.url()).pathname === segmentsEndpoint && request.method() === "GET");
           await retry.press("Enter");
           await retried;
@@ -391,12 +399,14 @@ test("Campaign segments preserve edits made while saving an audience", async t =
         assert.ok(await retainedFocus.evaluate(el => el === document.activeElement));
         assert.ok(await save.isEnabled());
         assert.deepEqual(posted, [first, first], "refreshing the list must not resubmit the segment");
-        assert.equal(segmentReads, device === "Desktop" ? 3 : 2);
+        assert.equal(refreshReads, device === "Desktop" ? 2 : 1);
 
+        refreshReads = 0;
         await name.press("Enter");
         const nextRow = savedAudience(next.name);
         await nextRow.waitFor();
         assert.ok(await nextRow.getByText(device === "Phone" ? "1" : "2", {exact:true}).isVisible());
+        assert.equal(refreshReads, 1, "the next confirmed save refreshes the list once");
         assert.deepEqual(posted, [first, first, next]);
         assert.deepEqual(await storedAudiences(), [first, next]);
         assert.equal(await name.inputValue(), "");
