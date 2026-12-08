@@ -181,7 +181,12 @@ test('a phone tap edits the custom page title and exact widget part within the v
   design.pages['custom:roastery-weekends'] = {title:'Open roastery',inNavigation:true,sections:[widget.id],widgets:[widget]};
   await setLiveDesign(design);
   const {context,page,canvas,panel} = await openEditor({width:393,height:852},true);
+  const releasePhoto = Promise.withResolvers();
   try {
+    await page.route('**/api/admin/consumer/editor/assets/roastery.webp', async route => {
+      await releasePhoto.promise;
+      await route.fallback();
+    });
     const choices = page.getByRole('combobox', {name:'Storefront page or surface'});
     await choices.selectOption('custom:roastery-weekends');
     const title = canvas.getByRole('heading',{name:'Open roastery',exact:true});
@@ -221,7 +226,18 @@ test('a phone tap edits the custom page title and exact widget part within the v
 
     const photo = card.locator('img');
     await photo.tap();
+    assert.equal(await panel.locator('[data-direct-kind=alt]').inputValue(), widget.alt);
+    assert.deepEqual(await photo.evaluate(image => [image.complete, image.naturalWidth]), [false, 0],
+      'the photo editor opens while the image is still downloading');
     await panel.locator('[data-direct-action=replace]').tap();
+    releasePhoto.resolve();
+    const geometry = await photo.evaluate(async image => {
+      await image.decode();
+      const {width,height} = image.getBoundingClientRect();
+      const naturalHeight = width * image.naturalHeight / image.naturalWidth;
+      return {height, expected:Math.min(naturalHeight, parseFloat(getComputedStyle(image).maxHeight))};
+    });
+    assert.ok(Math.abs(geometry.height - geometry.expected) < 1, 'the loaded photo uses its natural aspect ratio');
     const samples = panel.locator('[data-direct-photo]');
     await samples.first().waitFor();
     assert.ok(await samples.evaluateAll(items => items.slice(0, 6).every(button => {
@@ -266,7 +282,7 @@ test('a phone tap edits the custom page title and exact widget part within the v
     await shopper.getByRole('heading',{name:renamed,exact:true}).waitFor();
     await shopper.getByRole('link',{name:'Meet Strangers',exact:true}).click();
     await shopper.waitForURL(retail+'/about/');
-  } finally { await context.close(); }
+  } finally { releasePhoto.resolve(); await context.close(); }
 });
 
 test('a shelf photo opens its product editor and publishes to the homepage, shop and product gallery', {timeout:90000}, async () => {
