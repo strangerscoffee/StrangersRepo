@@ -6,7 +6,7 @@ import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
 import { catalogue } from "./wholesaleCatalogue";
 import { reportSnapshot } from "./reporting";
-import { buildInsights, customerKey, type InsightSettings, type Mapping, type OpenLine, type Pack, type SaleLine, suggestMapping, ukDay } from "./insightsMath";
+import { buildCustomerSummaries, buildInsights, customerKey, type InsightSettings, type Mapping, type OpenLine, type Pack, type SaleLine, suggestMapping, ukDay } from "./insightsMath";
 
 const DEFAULTS: InsightSettings = { batchKg: 10, yieldKg: 8, historyUntil: null };
 const MAX_ROWS = 500;
@@ -74,15 +74,15 @@ async function calculateInsights(env: Env, today: string, only: string | null) {
   const span = await env.DB.prepare("SELECT COUNT(*) AS n, MIN(date) AS first, MAX(date) AS last FROM sales_history").first<{ n: number; first: string | null; last: string | null }>();
   const unreviewed = await env.DB.prepare("SELECT COUNT(*) AS n FROM sales_history_products WHERE reviewed = 0").first<{ n: number }>();
   const all = [...history, ...site.lines];
-  let result = buildInsights({ today, lines: all, open: site.open, settings: s });
   // One customer: their own sales, forecast and share of the roast plan; the customer list stays whole for choosing.
-  let customer = null;
-  if (only) {
-    customer = result.customers.find((c) => c.key === only) || null;
-    if (!customer) throw new ApiError(404, "not_found", "That customer has no sales to show.");
-    const mine = buildInsights({ today, lines: all.filter((l) => customerKey(l.customer) === only), open: site.open.filter((o) => customerKey(o.customer || "") === only), settings: s });
-    result = { ...mine, customers: result.customers };
-  }
+  const customers = only ? buildCustomerSummaries({ today, lines: all, open: site.open }) : undefined;
+  const customer = customers?.find((c) => c.key === only) || null;
+  if (only && !customer) throw new ApiError(404, "not_found", "That customer has no sales to show.");
+  const result = buildInsights({
+    today, settings: s, customers,
+    lines: only ? all.filter((l) => customerKey(l.customer) === only) : all,
+    open: only ? site.open.filter((o) => customerKey(o.customer || "") === only) : site.open,
+  });
   // Each coffee's packaging colours as saved in Admin, so the page draws every coffee in its own colour.
   const palette = (await catalogue(env, true)).map((c: any) => ({ id: c.id, title: c.title, name: c.name, ...(Array.isArray(c.colours) && c.colours.length ? { colours: c.colours, colourStyle: c.colourStyle } : {}) }));
   return { ...result, customer, palette, settings: s, sources: { siteOrders: site.count, firstSiteOrder: site.first, historyRows: span?.n || 0, historyFirst: span?.first || null, historyLast: span?.last || null, historyUntil: until, historyUsed: history.length, unreviewedProducts: unreviewed?.n || 0 } };

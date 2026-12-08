@@ -113,6 +113,36 @@ test("rows are checked: only sales, real dates, sensible numbers, up to 500 at a
   assert.equal((await call("POST", "/api/admin/wholesale/insights/history/rows", { importId: "nope", fileName: "x.csv", rows: [row] })).status, 400);
 });
 
+test("one customer: their own sales and forecast, with the whole customer list to choose from", async () => {
+  const path = "/api/admin/wholesale/insights";
+  const all = (await call("GET", path)).body;
+  const lune = all.customers.find((c) => c.key === "cafe lune");
+  const bakehouse = all.customers.find((c) => c.key === "bakehouse");
+  assert.equal(lune.name, "Café Lune");
+  const luneReport = (await call("GET", path + "?customer=" + encodeURIComponent(lune.key))).body;
+  assert.deepEqual(luneReport.customer, lune);
+  assert.equal(luneReport.weekly.reduce((t, w) => t + w.grams, 0), lune.grams);
+  assert.equal(luneReport.weekly.reduce((t, w) => t + w.pence, 0), lune.pence);
+
+  const selected = path + "?customer=bakehouse";
+  const r = await call("GET", selected);
+  assert.equal(r.status, 200, r.text);
+  const ins = r.body;
+  assert.deepEqual(ins.customer, bakehouse);
+  for (const field of ["today", "thisWeek", "nextWeek", "customers", "palette", "settings", "sources"]) {
+    assert.deepEqual(ins[field], all[field], field);
+  }
+  assert.equal(ins.firstSale, bakehouse.first);
+  assert.ok(ins.firstSale > all.firstSale);
+  assert.equal(ins.weekly.reduce((t, w) => t + w.grams, 0), bakehouse.grams);
+  assert.deepEqual(ins.coffees.map((c) => c.key), ["rosalina"]);
+  assert.deepEqual(ins.forecast.byCoffee.map((c) => c.key), ["rosalina"]);
+  assert.deepEqual(ins.roast.rows.map((c) => [c.key, c.openGrams]), [["rosalina", 0]]);
+  assert.deepEqual((await call("GET", selected)).body, ins);
+  assert.equal((await call("GET", path + "?customer=nobody")).status, 404);
+  assert.equal((await call("GET", path + "?customer=" + "x".repeat(201))).status, 400);
+});
+
 test("roasting settings and where history stops; versioned", async () => {
   let s = (await call("GET", "/api/admin/wholesale/insights")).body.settings;
   assert.equal((await call("PUT", "/api/admin/wholesale/insights/settings", { ifVersion: s.version, batchKg: 10, yieldKg: 12, historyUntil: null })).status, 400, "can't roast more than went in");
@@ -125,6 +155,10 @@ test("roasting settings and where history stops; versioned", async () => {
   assert.ok(ins.weekly.find((w) => w.week === addDays(thisWeek, -21)).grams > 0);
   assert.equal(ins.roast.yieldKg, 10);
   for (const r of ins.roast.rows) assert.equal(r.greenKg, r.batches * 12);
+  const filtered = (await call("GET", "/api/admin/wholesale/insights?customer=bakehouse")).body;
+  assert.deepEqual(filtered.settings, s, "changing settings invalidates a cached customer report");
+  assert.deepEqual(filtered.customers, ins.customers);
+  assert.equal(filtered.roast.yieldKg, 10);
 });
 
 test("removing an import takes its lines (and products only it had) out", async () => {
@@ -135,21 +169,6 @@ test("removing an import takes its lines (and products only it had) out", async 
   const after = (await call("GET", "/api/admin/wholesale/insights/history")).body;
   assert.deepEqual(after.imports.map((x) => x.fileName), ["dupes.csv"]);
   assert.ok(!after.products.some((p) => p.product === "Rosalina 250g"), "only the removed file had it");
-});
-
-test("one customer: their own sales and forecast, with the whole customer list to choose from", async () => {
-  const all = (await call("GET", "/api/admin/wholesale/insights")).body;
-  const lune = all.customers.find((c) => c.name === "Café Lune");
-  assert.equal(lune.key, "cafe lune");
-  const r = await call("GET", "/api/admin/wholesale/insights?customer=" + encodeURIComponent(lune.key));
-  assert.equal(r.status, 200, r.text);
-  assert.equal(r.body.customer.name, "Café Lune");
-  assert.equal(r.body.customers.length, all.customers.length, "the list stays whole for choosing");
-  const sum = (ins) => ins.weekly.reduce((t, w) => t + w.grams, 0);
-  assert.ok(sum(r.body) > 0 && sum(r.body) < sum(all) + 1);
-  assert.equal(sum(r.body), lune.grams, "only their coffee");
-  assert.equal((await call("GET", "/api/admin/wholesale/insights?customer=nobody")).status, 404);
-  assert.equal((await call("GET", "/api/admin/wholesale/insights?customer=" + "x".repeat(201))).status, 400);
 });
 
 test("admins only: staff, customers and signed-out requests can't read or change Insights", async () => {

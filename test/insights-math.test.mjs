@@ -2,7 +2,7 @@
 // at which coffee and bag a QuickBooks product name means.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { addDays, mondayOf, forecastSeries, buildInsights, suggestMapping } from "../src/insightsMath.ts";
+import { addDays, mondayOf, forecastSeries, buildCustomerSummaries, buildInsights, suggestMapping } from "../src/insightsMath.ts";
 
 const weeksBack = (from, n) => Array.from({ length: n }, (_, i) => addDays(from, -7 * (n - i)));
 
@@ -131,6 +131,37 @@ test("customers: their usual gap between orders, and whether they're due, overdu
   assert.deepEqual(status["Late Café"], ["overdue", 14]);
   assert.deepEqual(status["Gone Café"], ["quiet", 14]);
   assert.deepEqual(status["New Café"], ["new", null]);
+});
+
+test("chooser summaries keep sales history, tie order and titles from open orders through next week", () => {
+  const today = "2026-11-12";
+  const line = (age, customer, order, grams, source = "history") => ({
+    day: addDays(today, -age), customer, coffee: "brazil", title: "Historical Brazil", pack: "kilo",
+    bags: grams / 1000, grams, pence: grams * 2, source, order,
+  });
+  const input = { today, settings: { batchKg: 10, yieldKg: 8, historyUntil: null }, lines: [
+    line(91, "CAFE-LUNE", "old", 6000),
+    line(90, "Cafe Lune", "recent", 4000),
+    line(90, "Cafe Lune", "recent", 2000),
+    line(14, "Cafe Lune", "credit", -2000),
+    line(0, "Café Lune", "live", 1000, "site"),
+    line(0, "Second", "second", 5000),
+    line(0, "First alphabetically", "tie", 5000),
+    line(0, "☕", "unknown", 1000),
+    line(-1, "Unstarted", "future", 50000),
+  ], open: [
+    { coffee: "brazil", title: "Backlog Brazil", grams: 1000, bags: 1 },
+    { coffee: "brazil", title: "Live Brazil", grams: 1000, bags: 1, dispatchDate: "2026-11-22" },
+    { coffee: "brazil", title: "Later Brazil", grams: 1000, bags: 1, dispatchDate: "2026-11-23" },
+  ] };
+  const customers = buildCustomerSummaries(input);
+  assert.deepEqual(customers, buildInsights(input).customers);
+  assert.deepEqual(customers.map((c) => c.key), ["cafe lune", "second", "first alphabetically", "unknown"]);
+  assert.deepEqual(customers[0], {
+    key: "cafe lune", name: "Café Lune", orders: 4, pence: 22000, grams: 11000,
+    recentPence: 10000, recentGrams: 5000, first: addDays(today, -91), last: today,
+    usualDays: 14, nextDue: addDays(today, 14), status: "ok", top: ["Live Brazil"],
+  });
 });
 
 test("QuickBooks product names: coffee and bag size guessed; anything else is Not coffee", () => {
