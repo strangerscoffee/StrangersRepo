@@ -173,10 +173,18 @@ export default {
       ctx.waitUntil(afterSchema(async()=>{
         // Each job is tried again once if the database dropped out for a moment (it runs again in five minutes anyway);
         // a failure that's left is recorded with what went wrong, so it can be fixed.
+        const quickBooksPaymentJob = "QuickBooks jobs";
         const run = async (name: string, task: () => Promise<unknown>) => {
           try { await task(); } catch (first) {
             let error = first;
             if (isTransient(first)) { await new Promise((r) => setTimeout(r, 1500)); try { await task(); return; } catch (again) { error = again; } }
+            if (name === quickBooksPaymentJob) {
+              const limit = d1CapacityLimit(error);
+              const ref = await recordError(env, { source: "server", app: "worker", page: "scheduled / five-minute jobs",
+                message: `${name} did not complete.`, detail: limit ? `D1 capacity limit: ${limit}.` : undefined });
+              console.error("Scheduled QuickBooks jobs did not complete", { ref, limit });
+              return;
+            }
             console.error(`Scheduled task failed: ${name}`, error);
             const e = error as Error;
             await recordError(env, { source: "server", app: "worker", page: "scheduled / five-minute jobs", message: `${name} did not complete.`, detail: [String(e?.message || e), ...(String(e?.stack || "").split("\n").slice(1, 8))].join("\n") });
@@ -200,7 +208,7 @@ export default {
           run("Staff email delivery", () => deliverStaffEmails(env)),
           run("Diary reminders", () => deliverDiaryReminders(env)),
           run("Holiday reminders", () => runHolidayReminders(env, { diary: `https://${domain}/`, rota: env.ROTA_HOST ? `https://${env.ROTA_HOST}/` : `https://${domain}/rota/` }, at)),
-          run("QuickBooks jobs", async () => {
+          run(quickBooksPaymentJob, async () => {
             if (env.QUICKBOOKS_CLIENT_ID || env.QUICKBOOKS_PRODUCTION_CLIENT_ID || await env.DB.prepare('SELECT 1 FROM quickbooks_app_settings WHERE data IS NOT NULL LIMIT 1').first()) await runQuickBooksJobs(env);
           }),
         ]);
@@ -520,7 +528,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   if(p.startsWith("/api/staff-orders/")){
     if(app!=="diary")throw new ApiError(404,"not_found","Not available on this address.");
     if(!isGet)await limitWrites(req,env,ctx,user.id);
-    const response=await handleStaffOrders(req,env,p.slice("/api/staff-orders/".length),user,links,ctx);
+    const response=await handleStaffOrders(req,env,p.slice("/api/staff-orders/".length),user,links,ctx,caller);
     if(!isGet&&response.ok)await bumpChanges(env,ctx,p,"accounts");
     return response;
   }
@@ -600,8 +608,8 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     let res;
     if (r === "wholesale" || r.startsWith("wholesale/")) {
       if (!isGet) await limitWrites(req, env, ctx, user.id);
-      res = await handleWholesaleAdmin(req, env, r === "wholesale" ? "" : r.slice("wholesale/".length), user, links, ctx);
-    } else res = (await handleAdminView(req, env, r, user, links)) ?? (await handleAdmin(req, env, r, user));
+      res = await handleWholesaleAdmin(req, env, r === "wholesale" ? "" : r.slice("wholesale/".length), user, links, ctx, caller);
+    } else res = (await handleAdminView(req, env, r, user, links)) ?? (await handleAdmin(req, env, r, caller));
     // Accounts and sites show on the rota too (names, who's switched off, opening hours).
     if (!isGet && res.ok) await bumpChanges(env, ctx, p, "accounts", "rota");
     return res;

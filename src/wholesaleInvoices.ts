@@ -117,11 +117,11 @@ export async function settings(env: Env) {
   return { settings: value, version: row?.version || 0, updatedAt: row?.updated_at || null, ...readiness(value) };
 }
 /** Admin's switch for the customer side of invoicing; issuing and payment records in Admin are unaffected. */
-export async function customersSeeInvoices(env: Env, customerId?: string) {
+export async function customersSeeInvoices(env: Env, customerId: string) {
   const row = await env.DB.prepare(`SELECT
     (SELECT json_extract(data,'$.customersSeeInvoices') FROM wholesale_invoice_settings WHERE id=1) AS enabled,
     (SELECT json_extract(data,'$.hidePrices') FROM wholesale_preview WHERE kind='customer' AND id=?) AS hidden`)
-    .bind(customerId ?? null).first<{ enabled: number | null; hidden: number | null }>();
+    .bind(customerId).first<{ enabled: number | null; hidden: number | null }>();
   return row?.enabled !== 0 && row?.hidden !== 1;
 }
 const invoicesOff = () => new ApiError(403, "invoices_unavailable", "Invoices aren’t shown here at the moment. Contact Strangers if you need a copy.");
@@ -650,24 +650,25 @@ export async function handleInvoiceCustomer(req: Request, env: Env, route: strin
   if (route === "invoices") return invoiceList(req, env, user.customerId);
   const id = /^invoices\/(\d+)(\/pdf)?$/.exec(route);
   const orderId = route.split("/")[1];
+  // Keep old aliases for missing source orders, but require any saved source to belong to the invoice's customer.
   const row = id ? await env.DB.prepare("SELECT * FROM wholesale_invoices WHERE seq=? AND customer_id=?").bind(integer(Number(id[1]), "invoice ID", 1, Number.MAX_SAFE_INTEGER), user.customerId).first<InvoiceRow>()
-    : await env.DB.prepare("SELECT i.* FROM wholesale_invoice_coverage c JOIN wholesale_invoices i ON i.seq=c.invoice_id WHERE i.customer_id=? AND c.order_id=?").bind(user.customerId, orderId).first<InvoiceRow>();
+    : await env.DB.prepare(`SELECT i.* FROM wholesale_invoice_coverage c JOIN wholesale_invoices i ON i.seq=c.invoice_id
+      WHERE i.customer_id=? AND c.order_id=? AND NOT EXISTS(
+        SELECT 1 FROM wholesale_preview o WHERE o.kind='order' AND o.id=c.order_id
+        AND (json_extract(o.data,'$.customerId') IS NOT i.customer_id OR json_extract(o.data,'$.preview') IS NOT 0)
+      )`).bind(user.customerId, orderId).first<InvoiceRow>();
   if (!row) throw missing(); return route.endsWith("/pdf") ? issuedPdf(env,row) : json({ invoice: await presented(env,row,false) });
 }
 
-export async function invoiceLinks<T extends { id: string; tabClearedId?: string }>(env: Env, orders: T[]) {
-  if (!orders.length) return orders;
+export async function invoiceLinks(env: Env, customerId: string, orders: { id: string }[]) {
   const invoices = new Map<string, { id: number; number: string }>();
   const keys = [...new Set(orders.map(order => order.id))];
   for (let start = 0; start < keys.length; start += 80) {
     const chunk = keys.slice(start, start + 80);
     const result = await env.DB.prepare(`SELECT c.order_id,i.seq,i.invoice_number FROM wholesale_invoice_coverage c
-      JOIN wholesale_invoices i ON i.seq=c.invoice_id WHERE c.order_id IN (${chunk.map(() => "?").join(",")})`)
-      .bind(...chunk).all<{ seq: number; invoice_number: string; order_id: string }>();
+      JOIN wholesale_invoices i ON i.seq=c.invoice_id WHERE i.customer_id=? AND c.order_id IN (${chunk.map(() => "?").join(",")})`)
+      .bind(customerId, ...chunk).all<{ seq: number; invoice_number: string; order_id: string }>();
     for (const row of result.results) invoices.set(row.order_id, { id: row.seq, number: row.invoice_number });
   }
-  return orders.map((order) => {
-    const invoice = invoices.get(order.id);
-    return invoice ? { ...order, invoice } : order;
-  });
+  return invoices;
 }

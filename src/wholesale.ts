@@ -9,7 +9,7 @@ import { validGrindId } from "../public/wholesale/grinds.js";
 import { LOCAL_BIKE_DELIVERY, customerDeliveryMethod, isPostalDelivery, isWholesaleDelivery, shippingFor } from "../public/wholesale/shipping.js";
 import { MAX_QUANTITY, MINIMUM_ORDER_GRAMS } from "../public/wholesale/limits.js";
 import { catalogueRetrievedAt } from "./wholesale/catalogue.js";
-import { staffSessionForWrite, type User } from "./auth";
+import { staffSessionForWrite, type StaffSession, type User } from "./auth";
 import { object, text, version, decode, get, save, type Row, type Versioned } from "./wholesaleStore";
 import { catalogue, handleCatalogueAdmin, serveCatalogueImage, packsOf, catalogueRevisions, CATALOGUE_REVISIONS_MATCH_SQL } from "./wholesaleCatalogue";
 import { adminOrderReferences, adminStandingIssues, adminStandingRequests, adminWholesalePage, adminWholesaleStats, pendingWholesaleAccounts } from "./wholesaleAdminLists";
@@ -48,7 +48,8 @@ import { handleTrackingReconciliation } from "./wholesale/trackingReconciliation
 import { listDeliveryAttention } from "./wholesale/deliveryAttention";
 import { listTrackedParcels } from "./wholesale/trackedParcels";
 import { listRoyalMailLabels } from "./wholesale/labelLibrary";
-import { handleWholesaleRoyalMail, requireStaffLabelEligibility, resolveWholesaleHandover, ROYAL_MAIL_ORDER_ROUTE } from "./wholesaleRoyalMail";
+import { handleWholesaleRoyalMail, requireStaffLabelEligibility, resolveWholesaleHandover, ROYAL_MAIL_ORDER_ROUTE, type ShippingGuard } from "./wholesaleRoyalMail";
+import { staffWritePermission, type StaffWritePermission } from "./access";
 
 type Pack = "quarter" | "half" | "kilo";
 /** The minimum this business must order, in grams of coffee (0 when Admin has exempted it). */
@@ -145,7 +146,9 @@ export function visibleOrder(order: Order & Versioned, admin = false) {
   const tracking = refs.length ? { trackingNumbers: refs } : {};
   if (admin) return { ...visible, ...tracking, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}) };
   // Customers never see which member of staff took, changed or skipped an order: only whether they did it themselves.
-  const { createdBy, createdName, skipped, standingRequest, ...rest } = visible as typeof visible & { createdBy?: string; createdName?: string; skipped?: { customer?: boolean; at?: number } };
+  const { createdBy, createdName, skipped, standingRequest, invoice: _storedInvoice, ...rest } = visible as typeof visible & {
+    createdBy?: string; createdName?: string; skipped?: { customer?: boolean; at?: number }; invoice?: unknown;
+  };
   const own = order.takenFor ? rest : { ...rest, ...(createdBy !== undefined ? { createdBy } : {}), ...(createdName !== undefined ? { createdName } : {}) };
   return {
     ...own, ...tracking, lines: customerLines(rest.lines)!, ...(rest.originalLines ? { originalLines: customerLines(rest.originalLines) } : {}),
@@ -365,11 +368,12 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
   if(route==='session'&&req.method==='GET'&&req.headers.get('x-sc-session-check')==='1')return json({user:{id:user.id,role:user.role},...(user.role!=='wholesale'&&env.COOKIE_DOMAIN?{cookieDomain:env.COOKIE_DOMAIN}:{})});
   const invoiceResponse = await handleInvoiceCustomer(req, env, route, user);
   if (invoiceResponse) return invoiceResponse;
-  const needsProfile = route === "catalogue" || route === "session" || route === "account" || (route === "orders" && req.method === "GET");
+  const needsProfile = route === "catalogue" || route === "session" || route === "account";
   const customer = needsProfile && user.role === "wholesale" ? await wholesaleCustomer(env, user.customerId) : null;
   if ((route === "catalogue" || route === "session") && req.method === "GET") {
     const drafts = route === "session" && customer && new URL(req.url).searchParams.get("locationDrafts") === "1";
-    return json({ ...(route === "catalogue" ? { products: catalogueFor(agreedCatalogue(await catalogue(env), customer?.priceAgreements), user.role === "wholesale" ? user.customerId : null), sourceDate: catalogueRetrievedAt } : {}), ...(drafts ? { locationDrafts: buyerLocationDrafts(customer) } : {}), stage: "beta", invoices: !customer?.hidePrices && await customersSeeInvoices(env), minimumOrderGrams: minimumOrderGrams(env, customer), showPrices: !customer?.hidePrices, ...(customer?.freeDelivery ? { freeDelivery: true } : {}), announcement: await activeAnnouncement(env), me: user, customer: customer ? publicCustomer(customer) : null, links: { ...(user.role === "wholesale" ? {} : links), preview: links.preview || "/wholesale/" }, preview: user.role !== "wholesale" });
+    const invoices = !!customer && await customersSeeInvoices(env, customer.id);
+    return json({ ...(route === "catalogue" ? { products: catalogueFor(agreedCatalogue(await catalogue(env), customer?.priceAgreements), user.role === "wholesale" ? user.customerId : null), sourceDate: catalogueRetrievedAt } : {}), ...(drafts ? { locationDrafts: buyerLocationDrafts(customer) } : {}), stage: "beta", invoices, minimumOrderGrams: minimumOrderGrams(env, customer), showPrices: !customer?.hidePrices, ...(customer?.freeDelivery ? { freeDelivery: true } : {}), announcement: await activeAnnouncement(env), me: user, customer: customer ? publicCustomer(customer) : null, links: { ...(user.role === "wholesale" ? {} : links), preview: links.preview || "/wholesale/" }, preview: user.role !== "wholesale" });
   }
   if (route === "account" && req.method === "PUT" && customer) {
     const body = object(await readJson(req, 64 * 1024));
@@ -413,16 +417,15 @@ export async function handleWholesale(req: Request, env: Env, route: string, use
     ]);
     const page = rows.results.slice(0, 200);
     const last = page.at(-1);
-    // Invoice links are found from the full orders (an order invoiced with its tab links to the tab's invoice), then
-    // only the link is kept with what the customer sees.
+    // Coverage includes tab and consolidated invoices. Only the buyer's invoice number and link are added.
     const decoded = page.map(row => decode<Order>(row));
-    const [linked, parcels] = await Promise.all([
-      !customer?.hidePrices && await customersSeeInvoices(env) ? invoiceLinks(env, decoded) : decoded,
+    const [invoices, parcels] = await Promise.all([
+      user.role === "wholesale" && await customersSeeInvoices(env, user.customerId) ? invoiceLinks(env, user.customerId, decoded) : undefined,
       user.role === "wholesale" ? customerParcelDeliveries(env, user.customerId, decoded) : undefined,
     ]);
-    const visible = linked.map(order => {
-      const shown = visibleOrder(order as Order & Versioned);
-      const invoice = (order as { invoice?: unknown }).invoice;
+    const visible = decoded.map(order => {
+      const shown = visibleOrder(order);
+      const invoice = invoices?.get(order.id);
       const deliveryParcels = parcels?.get(order.id);
       return { ...shown, ...(invoice ? { invoice } : {}), ...customerDeliveryFields(deliveryParcels) };
     });
@@ -479,7 +482,7 @@ export async function ordersToPrint(env: Env, query: URLSearchParams, { customer
 
 /** Changes an order's status, internal note and (optionally) tracking link, version-checked. Shared by Admin and the
  * staff orders page; only Admin may relink a staff preview to a customer. */
-export async function updatePackingLine(env: Env, id: string, body: Record<string, any>) {
+export async function updatePackingLine(env: Env, id: string, body: Record<string, any>, permission?: StaffWritePermission) {
   const expected = version(body.ifVersion);
   const order = await get<Order>(env, "order", id);
   if (!order || order.deletedAt != null || order.preview !== false) throw new ApiError(404, "not_found", "Order not found.");
@@ -500,14 +503,27 @@ export async function updatePackingLine(env: Env, id: string, body: Record<strin
   const next = [...marks].sort((a, b) => a - b), now = [...(order.packedLines || [])].sort((a, b) => a - b);
   if (next.join() === now.join()) return order;
   const { id: savedId, version: oldVersion, updatedAt, ...data } = order;
-  return save(env, "order", savedId, { ...data, packedLines: next }, expected);
+  const packed = { ...data, packedLines: next };
+  const at = Date.now();
+  const result = await orderUpdate(env, savedId, JSON.stringify(packed), expected, at, undefined, permission).run();
+  if (!result.meta.changes) {
+    await permission?.check(env);
+    throw new ApiError(409, "conflict", "This order changed. Review the latest packing list before checking any more bags.");
+  }
+  return { ...packed, id: savedId, version: expected + 1, updatedAt: at };
+}
+
+function orderUpdate(env: Env, id: string, data: string, expected: number, at: number, shipping?: ShippingGuard, permission?: StaffWritePermission) {
+  return env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=?
+    WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL${shipping?.sql ?? ""}${permission?.sql ?? ""}`)
+    .bind(data, at, id, expected, ...(shipping?.args ?? []), ...(permission?.args ?? []));
 }
 
 export async function updateOrderStatus(env: Env, id: string, body: Record<string, any>, actor: string, options: {
   allowRelink?: boolean; customerOnly?: boolean; allowSchedule?: boolean; staffHandover?: boolean; carrierScan?: boolean; allowManualHandover?: boolean;
-  collection?: CollectionDispatch; notify?: { ctx?: ExecutionContext; ordersUrl: string };
+  collection?: CollectionDispatch; notify?: { ctx?: ExecutionContext; ordersUrl: string }; permission?: StaffWritePermission;
 } = {}): Promise<Order & Versioned> {
-  const { allowRelink, customerOnly, allowSchedule, staffHandover, carrierScan, allowManualHandover, collection, notify } = options;
+  const { allowRelink, customerOnly, allowSchedule, staffHandover, carrierScan, allowManualHandover, collection, notify, permission } = options;
   const order = await get<Order>(env, "order", id);
   if (!order || order.deletedAt != null || (customerOnly && order.preview !== false)) throw new ApiError(404, "not_found", "Order not found.");
   if (!STATUSES.includes(body.status)) throw invalid("Choose a listed order status.");
@@ -603,42 +619,30 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
   const outgoing = emailKind && notify ? await (emailKind === "ready" ? prepareReadyEmail : prepareDispatchEmail)(
     env, { ...data, id, shippingDestination: handover?.destination, deliveryParcels: handover?.deliveryParcels }, notify.ordersUrl,
   ) : null;
-  const bikeEvent = await bikeCourierEvent(env, id, expected, order.status, data);
-  let updated: Order & Versioned;
-  let emailQueued = false;
-  if (outgoing || guard || bikeEvent) {
-    const at = Date.now();
-    // The dispatch event and order update use the same order and shipment conditions in one transaction.
-    const write = env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=?
-      WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL${guard?.sql ?? ""}`)
-      .bind(JSON.stringify(data), at, id, expected, ...(guard?.args ?? []));
-    const statements = [];
-    if (outgoing) statements.push(dispatchEvent(env, id, expected, outgoing, emailKind!, guard));
-    if (bikeEvent) statements.push(bikeEvent);
-    // Before versioning the order, pin a legacy single booking to the verified shipping details.
-    // Subsequent downloads can then validate the label after this dispatch changed the order version.
-    if (!collection && handover?.legacyFingerprint && guard) statements.push(env.DB.prepare(`UPDATE wholesale_royal_mail_shipments
-      SET shipping_fingerprint=? WHERE order_id=? AND shipping_fingerprint IS NULL AND EXISTS (
-        SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL${guard.sql})`)
-      .bind(handover.legacyFingerprint, id, id, expected, ...guard.args));
-    const orderWriteIndex = statements.length;
-    statements.push(write);
-    // The collection fence compares the original fingerprint. Pin it after (and only if) that exact order write applied.
-    if (collection && handover?.legacyFingerprint && guard) statements.push(env.DB.prepare(`UPDATE wholesale_royal_mail_shipments
-      SET shipping_fingerprint=? WHERE order_id=? AND shipping_fingerprint IS NULL AND EXISTS (
-        SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.manualDispatch.collectionToken')=?${guard.sql})`)
-      .bind(handover.legacyFingerprint, id, id, expected + 1, collection.selection.token, ...guard.args));
-    const writes = statements.length > 1 ? await env.DB.batch(statements) : [await write.run()];
-    if (!writes[orderWriteIndex].meta.changes) {
-      if (guard && (await get<Order>(env, "order", id))?.version === expected) {
-        if (handover?.staffRoyalMail) await requireStaffLabelEligibility(env, order);
-        throw new ApiError(409, "royal_mail_handover_review", "Royal Mail shipping changed while confirming dispatch. Review the shipment and try again.");
-      }
-      throw new ApiError(409, "conflict", "This order changed on another device. Reload it before saving.");
+  const bikeEvent = await bikeCourierEvent(env, id, expected + 1, order.status, data);
+  const at = Date.now(), record = JSON.stringify(data);
+  const write = orderUpdate(env, id, record, expected, at, guard, permission);
+  const statements = [write];
+  // Email and bicycle pickup are mutually exclusive. The applicable event follows the update
+  // immediately, so changes() ties it to the successful order write in the same transaction.
+  if (outgoing) statements.push(dispatchEvent(env, id, expected + 1, outgoing, emailKind!, true));
+  else if (bikeEvent) statements.push(bikeEvent);
+  // Pin legacy labels only for the committed order and the reviewed shipping details.
+  if (handover?.legacyFingerprint && guard) statements.push(env.DB.prepare(`UPDATE wholesale_royal_mail_shipments
+    SET shipping_fingerprint=? WHERE order_id=? AND shipping_fingerprint IS NULL AND EXISTS (
+      SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND updated_at=? AND data=?${guard.sql})`)
+    .bind(handover.legacyFingerprint, id, id, expected + 1, at, record, ...guard.args));
+  const writes = statements.length > 1 ? await env.DB.batch(statements) : [await write.run()];
+  if (!writes[0].meta.changes) {
+    await permission?.check(env);
+    if (guard && (await get<Order>(env, "order", id))?.version === expected) {
+      if (handover?.staffRoyalMail) await requireStaffLabelEligibility(env, order);
+      throw new ApiError(409, "royal_mail_handover_review", "Royal Mail shipping changed while confirming dispatch. Review the shipment and try again.");
     }
-    emailQueued = !!outgoing && !!writes[0].meta.changes;
-    updated = { ...data, id, version: expected + 1, updatedAt: at };
-  } else updated = await save(env, "order", id, data, expected);
+    throw new ApiError(409, "conflict", "This order changed on another device. Reload it before saving.");
+  }
+  const emailQueued = !!outgoing && !!writes[1].meta.changes;
+  const updated = { ...data, id, version: expected + 1, updatedAt: at };
   await audit(env, order.preview === false ? "wholesale_order_status" : "wholesale_preview_status", actor,
     `${actor} marked ${order.preview === false ? "wholesale" : "staff preview"} order ${id} as ${body.status}${manualHandover ? " without a Royal Mail scan" : ""}.${collection?.request ? ` Handover reported by ${collection.request.by}.` : ""}${emailQueued ? " Customer email queued." : ""}${requestDecision ? ` ${requestDecision === "approved" ? "Approved" : "Declined"} the customer's standing order request.` : ""}`);
   if ((body.status === "Dispatched" || emailQueued && emailKind === "ready") && notify) {
@@ -668,11 +672,14 @@ async function adminOrderViews(env: Env, orders: (Order & Versioned)[]) {
 }
 
 /** Both desks confirm the same verified booking, subject to the caller's existing role. */
-export function handleOrderCollection(req: Request, env: Env, user: User, links: { preview?: string }, ctx?: ExecutionContext, orderId?: string) {
+export async function handleOrderCollection(req: Request, env: Env, user: User, links: { preview?: string }, ctx?: ExecutionContext, orderId?: string, session?: StaffSession) {
+  const permission = req.method === "POST" && user.role === "admin" ? await staffWritePermission(req, env, user, "admin", session) : undefined;
   const dispatch = (collection: CollectionDispatch) => updateOrderStatus(env, collection.selection.id,
     { status: "Dispatched", ifVersion: collection.selection.version, manualHandover: true }, user.name,
-    { customerOnly: true, allowManualHandover: true, collection, notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) } });
-  return handleCollectionHandovers(req, env, user, user.role === "admin" ? dispatch : undefined, orderId);
+    { customerOnly: true, allowManualHandover: true, collection, notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) }, permission });
+  const result = await handleCollectionHandovers(req, env, user, user.role === "admin" ? dispatch : undefined, orderId);
+  await permission?.check(env);
+  return result;
 }
 
 async function adminCustomerLinks(env: Env, customers: (Customer & Versioned)[]) {
@@ -685,8 +692,8 @@ async function adminCustomerLinks(env: Env, customers: (Customer & Versioned)[])
   return customers.map(customer=>({...locationDefaults(customer), ...(synced.has(customer.id)?{crmProfile:true}:{})}));
 }
 
-export async function handleWholesaleAdmin(req: Request, env: Env, route: string, user: User, links: Links, ctx?:ExecutionContext): Promise<Response> {
-  const quickbooks = await handleQuickBooks(req, env, route, user, ctx); if (quickbooks) return quickbooks;
+export async function handleWholesaleAdmin(req: Request, env: Env, route: string, user: User, links: Links, ctx?:ExecutionContext, session?: StaffSession): Promise<Response> {
+  const quickbooks = await handleQuickBooks(req, env, route, user, ctx, session); if (quickbooks) return quickbooks;
   if (user.role !== "admin") throw denied();
   if (route === "navigation" && req.method === "GET") {
     const [pendingAccounts, customerDirectory] = await Promise.all([
@@ -699,9 +706,9 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     return handleBikeConnection(req, env, route.slice("bike-courier/".length), user);
   }
   if (route === "dispatch-queue") return dispatchQueue(req, env, "admin");
-  if (route === "handover") return handleOrderCollection(req, env, user, links, ctx);
+  if (route === "handover") return handleOrderCollection(req, env, user, links, ctx, undefined, session);
   const orderHandover = /^orders\/(WS-[A-F0-9]{32})\/handover$/.exec(route);
-  if (orderHandover) return handleOrderCollection(req, env, user, links, ctx, orderHandover[1]);
+  if (orderHandover) return handleOrderCollection(req, env, user, links, ctx, orderHandover[1], session);
   if (route === "royal-mail/reconciliation") return handleTrackingReconciliation(req, env, user);
   if (route === "royal-mail/attention") return listDeliveryAttention(req, env);
   if (route === "royal-mail/tracked-parcels") return listTrackedParcels(req, env);
@@ -753,7 +760,10 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   if (optionsOrder && req.method === "GET") return json({ products: await bagOptions(env, optionsOrder[1]) });
   const packingOrder = /^orders\/(WS-[A-F0-9]{32})\/packing$/.exec(route);
   if (packingOrder && req.method === "PATCH") {
-    return json({ order: visibleOrder(await updatePackingLine(env, packingOrder[1], object(await readJson(req, 2048))), true) });
+    const permission = await staffWritePermission(req, env, user, "admin", session);
+    const order = await updatePackingLine(env, packingOrder[1], object(await readJson(req, 2048)), permission);
+    await permission.check(env);
+    return json({ order: visibleOrder(order, true) });
   }
   if ((route === "orders" || route === "customers") && req.method === "GET") {
     const query = new URL(req.url).searchParams;
@@ -875,7 +885,10 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
     return json({ order: visibleOrder(saved as Order & Versioned, true) });
   }
   if (orderMatch && req.method === "PATCH") {
-    const updated = await updateOrderStatus(env, orderMatch[1], body, user.name, { allowRelink: true, allowSchedule: true, allowManualHandover: true, notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) } });
+    const permission = await staffWritePermission(req, env, user, "admin", session);
+    const updated = await updateOrderStatus(env, orderMatch[1], body, user.name, { allowRelink: true, allowSchedule: true, allowManualHandover: true,
+      notify: { ctx, ordersUrl: customerOrdersUrl(env, links, req) }, permission });
+    await permission.check(env);
     return json({ order: visibleOrder(updated, true) });
   }
   throw new ApiError(404, "not_found", "Unknown wholesale management route.");

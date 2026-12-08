@@ -1,5 +1,6 @@
 // A durable frozen operation is recorded before any Accounting API create.
-import type {User} from '../auth';
+import {staffWritePermission} from '../access';
+import type {StaffSession,User} from '../auth';
 import {audit} from '../audit';
 import {ApiError,type Env,invalid} from '../http';
 import {version} from '../wholesaleStore';
@@ -52,7 +53,8 @@ async function applyBillingReview(env:Env,row:ExportOperation,preview:ExportPrev
   if(!saved)throw changed();
   return saved;
 }
-export async function queueInvoice(req:Request,env:Env,mode:Environment,invoiceId:number,body:Record<string,any>,user:User){
+export async function queueInvoice(req:Request,env:Env,mode:Environment,invoiceId:number,body:Record<string,any>,user:User,session?:StaffSession){
+  const permission=await staffWritePermission(req,env,user,'admin',session);
   const invoice=await issuedInvoice(env,invoiceId),row=await connection(env,mode);
   const existing=await env.DB.prepare('SELECT * FROM quickbooks_exports WHERE environment=? AND realm_id=? AND invoice_id=?').bind(mode,row.realm_id,invoiceId).first<ExportOperation>();
   if(existing){if(existing.fingerprint!==body.fingerprint)throw new ApiError(409,'quickbooks_saved_export','This invoice already has a saved export. Open its original export before continuing.');return existing;}
@@ -65,11 +67,22 @@ export async function queueInvoice(req:Request,env:Env,mode:Environment,invoiceI
   await requireExportMode(req,env,row,built.profiles,state.version);await verified.resources.check();
   const payload=JSON.stringify(built.payload),at=Date.now();
   const saved=await env.DB.prepare(`INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,created_at,updated_at,paid_review_version)
-    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,? WHERE EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment=? AND generation=? AND version=? AND status='connected') AND EXISTS(SELECT 1 FROM quickbooks_settings WHERE id=1 AND active_environment=? AND version=?) AND EXISTS(SELECT 1 FROM quickbooks_environment_mappings WHERE environment=? AND realm_id=? AND version=?) AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND active=1)
-    AND EXISTS(SELECT 1 FROM wholesale_invoices WHERE seq=? AND (paid=0 OR payment_version=?))
+    SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
+    WHERE EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment=? AND generation=? AND version=? AND status='connected')
+    AND EXISTS(SELECT 1 FROM quickbooks_settings WHERE id=1 AND active_environment=? AND version=?)
+    AND EXISTS(SELECT 1 FROM quickbooks_environment_mappings WHERE environment=? AND realm_id=? AND version=?)
+    AND EXISTS(SELECT 1 FROM wholesale_invoices WHERE seq=? AND (paid=0 OR payment_version=?))${permission.sql}
     ON CONFLICT DO NOTHING RETURNING *`)
-    .bind(mode,row.realm_id,row.company_name,row.vat_number,invoiceId,preview.requestId,preview.fingerprint,payload,await digest(payload),await sourceHash(invoice),user.id,JSON.stringify(preview),JSON.stringify(built.profiles),row.generation,verified.mappingVersion,at,at,paidReview,mode,row.generation,row.version,mode,state.version,mode,row.realm_id,verified.mappingVersion,user.id,invoiceId,paidReview).first<ExportOperation>();
-  if(!saved){const raced=await env.DB.prepare('SELECT * FROM quickbooks_exports WHERE environment=? AND realm_id=? AND invoice_id=?').bind(mode,row.realm_id,invoiceId).first<ExportOperation>();if(raced?.fingerprint===preview.fingerprint)return raced;throw changed();}
+    .bind(mode,row.realm_id,row.company_name,row.vat_number,invoiceId,preview.requestId,preview.fingerprint,payload,
+      await digest(payload),await sourceHash(invoice),user.id,JSON.stringify(preview),JSON.stringify(built.profiles),
+      row.generation,verified.mappingVersion,at,at,paidReview,mode,row.generation,row.version,mode,state.version,
+      mode,row.realm_id,verified.mappingVersion,invoiceId,paidReview,...permission.args).first<ExportOperation>();
+  if(!saved){
+    await permission.check(env);
+    const raced=await env.DB.prepare('SELECT * FROM quickbooks_exports WHERE environment=? AND realm_id=? AND invoice_id=?').bind(mode,row.realm_id,invoiceId).first<ExportOperation>();
+    if(raced?.fingerprint===preview.fingerprint)return raced;
+    throw changed();
+  }
   await audit(env,'quickbooks_export_queued',user.name,`${user.name} queued invoice ${invoice.number} for QuickBooks ${mode==='production'?'Live':'Sandbox'}.`);return saved;
 }
 async function finish(env:Env,id:number,owner:string,state:string,error='',retryAt=0){

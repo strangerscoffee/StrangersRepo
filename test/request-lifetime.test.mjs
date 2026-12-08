@@ -114,22 +114,24 @@ test('resolved signing keys remain scoped to their database and preserve token v
  assert.equal(a.calls.insertKey,0);assert.equal(b.calls.insertKey,0);
 });
 
-function sqliteBinding(t, beforeStatement=()=>{}) {
+function sqliteBinding(t, beforeStatement=()=>{}, beforeBatch=()=>{}) {
  const sqlite=new DatabaseSync(':memory:');
  t.after(()=>sqlite.close());
  function statement(sql, args=[]) {
   return {
+   sql,
    bind(...values){return statement(sql,values);},
    async first(){await beforeStatement(sql);return sqlite.prepare(sql).get(...args)??null;},
    async all(){await beforeStatement(sql);return {results:sqlite.prepare(sql).all(...args)};},
    async run(){
     await beforeStatement(sql);
     const prepared=sqlite.prepare(sql);
-    return /\bRETURNING\b/i.test(sql)?{results:prepared.all(...args)}:{meta:prepared.run(...args)};
+    return prepared.columns().length ? {results:prepared.all(...args)} : {meta:prepared.run(...args)};
    },
   };
  }
  const DB={prepare:statement,async batch(statements){
+  await beforeBatch(statements.map(statement => statement.sql));
   sqlite.exec('BEGIN');
   try {
    const results=[];
@@ -728,4 +730,134 @@ test('change polling rechecks revocation after an interrupted read and never ser
   assert.equal('docs' in await unavailable.json(), false);
   assert.equal(tries, 1, 'do not amplify a CPU limit by replaying the request');
   await Promise.all(jobs);
+});
+
+test('Staff and Admin order commits require the original session and current permission', async t => {
+  workerCrypto(t);
+  const worker = (await load('../src/index.ts')).default;
+  let delay;
+  const grantWrite = /^(?:INSERT INTO|UPDATE) staff_order_access/;
+  const orderWrite = /^UPDATE wholesale_preview SET data\s*=/;
+  const holdWrite = async statements => {
+    if (!delay || !statements.some(sql => delay.match.test(sql))) return;
+    const { entered, resume } = delay;
+    delay = null;
+    entered.resolve();
+    await resume.promise;
+  };
+  const { env, sqlite } = sqliteBinding(t, sql => holdWrite([sql]), holdWrite);
+  const owner = cookieOf(await setupAccount(env));
+  Object.assign(env, { ADMIN_HOST: 'admin.staff.example', RESEND_API_KEY: 'fixture', RESEND_API_URL: 'https://provider.example/emails' });
+  const signals = [], jobs = [];
+  env.DISPATCH_EMAIL_QUEUE = { async send(signal) { signals.push(signal); } };
+  const ctx = { waitUntil(work) { jobs.push(work); } };
+  const perform = (method, path, cookie, body, host = 'staff.example') => worker.fetch(new Request(`https://${host}${path}`, {
+    method, headers: { 'content-type': 'application/json', ...(cookie && { cookie }) },
+    ...(body !== undefined && { body: JSON.stringify(body) }),
+  }), env, ctx);
+  const send = async (...args) => {
+    const response = await perform(...args);
+    assert.equal(response.status, 200, await response.clone().text());
+    return response;
+  };
+  const admin = (method, path, body, cookie = owner) => send(method, '/api/admin/' + path, cookie, body, env.ADMIN_HOST);
+  const create = async (username, role) => {
+    const { user } = await (await admin('POST', 'users', { username, name: username, role, password: 'fixture-temporary' })).json();
+    const changed = await send('POST', '/api/auth/change', null, { username, password: 'fixture-temporary', newPassword: 'fixture-permanent' });
+    return { ...user, cookie: cookieOf(changed) };
+  };
+  const login = async username => cookieOf(await send('POST', '/api/auth/login', null, { username, password: 'fixture-permanent' }));
+  const staff = await create('packing-staff', 'staff');
+  const delegate = await create('dispatch-admin', 'admin');
+  const accessPath = 'users/' + staff.id + '/orders-access';
+  const setAccess = (enabled, ifVersion) => admin('PUT', accessPath, { enabled, ifVersion });
+  await setAccess(true, 0);
+
+  const id = 'WS-' + '1'.repeat(32);
+  const ready = 'ready:' + id;
+  const staffOrder = '/api/staff-orders/orders/' + id;
+  const adminOrder = '/api/admin/wholesale/orders/' + id;
+  const customer = 'fixture-buyer';
+  const insert = sqlite.prepare('INSERT INTO wholesale_preview (kind,id,version,data,updated_at) VALUES (?,?,1,?,0)');
+  insert.run('customer', customer, JSON.stringify({ business: 'Fixture Café', email: 'buyer@example.test', status: 'Active' }));
+  insert.run('order', id, JSON.stringify({ customerId: customer, business: 'Fixture Café', preview: false, status: 'Preparing', delivery: 'Roastery collection',
+    grams: 1000, packs: 1, pence: 1800, lines: [{ title: 'Fixture coffee', pack: 'kilo', quantity: 1 }] }));
+  const update = { ifVersion: 1, status: 'Ready' };
+  const stored = () => sqlite.prepare("SELECT version, json_extract(data,'$.status') status FROM wholesale_preview WHERE kind='order' AND id=?").get(id);
+  const queued = () => sqlite.prepare('SELECT state FROM wholesale_email_outbox WHERE event_key=?').get(ready)?.state;
+  const assertUnchanged = () => {
+    assert.deepEqual({ ...stored() }, { version: 1, status: 'Preparing' });
+    assert.equal(queued(), undefined);
+    assert.deepEqual(signals, []);
+    assert.equal(sqlite.prepare("SELECT COUNT(*) n FROM audit_log WHERE kind='wholesale_order_status'").get().n, 0);
+  };
+  const finish = async (match, action, revoke) => {
+    const entered = deferred(), resume = deferred();
+    delay = { match, entered, resume };
+    const pending = action();
+    try {
+      const held = await Promise.race([entered.promise.then(() => true), pending.then(() => false)]);
+      assert.equal(held, true, 'request reached the expected database write');
+      await revoke();
+    } finally { resume.resolve(); }
+    return pending;
+  };
+  const assertRefused = async (response, status, code) => {
+    assert.equal(response.status, status, await response.clone().text());
+    assert.equal((await response.json()).code, code);
+  };
+
+  await assertRefused(await perform('PATCH', staffOrder, staff.cookie, update, env.ADMIN_HOST), 404, 'not_found');
+  const staffRetry = await login(staff.username);
+  const originalSignOut = () => send('POST', '/api/auth/logout', staff.cookie, {});
+  await assertRefused(await finish(orderWrite, () => perform('PATCH', staffOrder, staff.cookie, update), originalSignOut), 401, 'unauthenticated');
+  assertUnchanged();
+  await assertRefused(await perform('PATCH', staffOrder, staff.cookie, update), 401, 'unauthenticated');
+  assert.equal((await (await send('GET', staffOrder, staffRetry)).json()).order.version, 1, 'another session for the same staff member survives');
+
+  await assertRefused(await finish(orderWrite, () => perform('PATCH', staffOrder, staffRetry, update), () => setAccess(false, 1)), 403, 'permission_denied');
+  assertUnchanged();
+
+  await assertRefused(await finish(orderWrite, () => perform('PATCH', adminOrder, delegate.cookie, { ...update, customerId: customer }, env.ADMIN_HOST),
+    () => admin('PATCH', 'users/' + delegate.id, { role: 'manager' })), 403, 'permission_denied');
+  assertUnchanged();
+  await assertRefused(await perform('PATCH', adminOrder, delegate.cookie, update, env.ADMIN_HOST), 403, 'permission_denied');
+
+  await setAccess(true, 2);
+  const packing = { ifVersion: 1, packedLines: [0] };
+  await assertRefused(await finish(orderWrite, () => perform('PATCH', staffOrder + '/packing', staffRetry, packing),
+    () => admin('PATCH', 'users/' + staff.id, { signOut: true })), 401, 'unauthenticated');
+  assertUnchanged();
+
+  const actor = await login(staff.username);
+  await send('PATCH', staffOrder, actor, update);
+  await Promise.all(jobs);
+  assert.deepEqual({ ...stored() }, { version: 2, status: 'Ready' });
+  assert.equal(queued(), 'queued');
+  assert.deepEqual(signals, [{ key: ready }]);
+  await send('POST', '/api/auth/logout', actor, {});
+  const mail = [];
+  t.mock.method(globalThis, 'fetch', async (url, init) => {
+    assert.equal(url, env.RESEND_API_URL);
+    assert.equal(init.headers['idempotency-key'], ready);
+    mail.push(JSON.parse(init.body));
+    return Response.json({ id: 'fixture-email' });
+  });
+  let acknowledgements = 0;
+  const batch = { queue: 'strangers-dispatch-email', messages: [{ body: signals[0], ack() { acknowledgements++; }, retry() { assert.fail('Provider delivery must succeed'); } }] };
+  await worker.queue(batch, env);
+  await worker.queue(batch, env);
+  assert.equal(acknowledgements, 2);
+  assert.equal(queued(), 'sent');
+  assert.equal(mail.length, 1);
+  assert.deepEqual(mail[0].to, ['buyer@example.test']);
+
+  await admin('PATCH', 'users/' + delegate.id, { role: 'admin' });
+  const grant = { ifVersion: 3, enabled: false };
+  await assertRefused(await finish(grantWrite, () => perform('PUT', '/api/admin/' + accessPath, delegate.cookie, grant, env.ADMIN_HOST),
+    () => send('POST', '/api/auth/logout', delegate.cookie, {})), 401, 'unauthenticated');
+  const current = await (await admin('GET', accessPath)).json();
+  assert.deepEqual([current.enabled, current.version], [true, 3]);
+  const revised = await (await admin('PUT', accessPath, grant)).json();
+  assert.deepEqual([revised.enabled, revised.version], [false, 4]);
 });

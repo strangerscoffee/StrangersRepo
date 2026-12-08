@@ -1,5 +1,5 @@
 import { type SessionRead, type StaffSession, type User, staffSessionForWrite } from "./auth";
-import { ApiError, Env } from "./http";
+import { ApiError, Env, SQL_NOW_MS } from "./http";
 
 /** Who is making a request. */
 export type Caller =
@@ -16,6 +16,37 @@ export type Caller =
 export async function authorize(req: Request, env: Env, read?: SessionRead): Promise<Caller> {
   const session = await staffSessionForWrite(req, env, read);
   return session ? { kind: "user", ...session } : { kind: "anon" };
+}
+
+export interface StaffWritePermission {
+  sql: string;
+  args: (string | number | null)[];
+  check(env: Env): Promise<void>;
+}
+
+/** Match the original signed session and its current privileges in the protected write itself. */
+export async function staffWritePermission(req: Request, env: Env, actor: User, scope: "staff-orders" | "admin", session?: StaffSession): Promise<StaffWritePermission> {
+  const signIn = () => new ApiError(401, "unauthenticated", "Sign in to continue.");
+  const denied = () => new ApiError(403, "permission_denied", scope === "admin"
+    ? "Only admins can do this." : "An admin needs to give you access to wholesale orders.");
+  const original = session ?? await staffSessionForWrite(req, env);
+  if (!original || original.user.id !== actor.id) throw signIn();
+  if (original.user.role !== actor.role || (scope === "admin" && actor.role !== "admin")) throw denied();
+  const valid = `FROM users u WHERE u.id=? AND u.active=1 AND u.session_ver=? AND ?>=${SQL_NOW_MS}
+    AND NOT EXISTS (SELECT 1 FROM revoked_sessions WHERE sid=?)`;
+  const args = [actor.id, original.sessionVersion, original.exp, original.sid];
+  const hasGrant = "EXISTS (SELECT 1 FROM staff_order_access WHERE user_id=u.id AND enabled=1)";
+  const needsGrant = scope === "staff-orders" && actor.role !== "admin";
+  return {
+    sql: ` AND EXISTS (SELECT 1 ${valid} AND u.role=?${needsGrant ? ` AND ${hasGrant}` : ""})`,
+    args: [...args, actor.role],
+    async check(env) {
+      const current = await env.DB.prepare(`SELECT u.role, ${needsGrant ? hasGrant : "1"} AS allowed ${valid}`)
+        .bind(...args).first<{ role: string; allowed: number }>();
+      if (!current) throw signIn();
+      if (current.role !== actor.role || !current.allowed) throw denied();
+    },
+  };
 }
 
 /** Pages and files anyone may load: the sign-in screen and what it needs. */

@@ -16,18 +16,25 @@ const base = {status:"Ready",preview:false,business:"Norwich Coffee",delivery:"D
 const binding = value => ({type:"text",value});
 
 test("Staff and Admin dispatch queue share accurate role-limited packing, label and carrier-scan stages with guarded paging", async t => {
+  const exp = Date.now() + 60 * 60 * 1000;
+  const sessions = {
+    staff: { user: { id: "queue-staff", name: "Queue Staff", role: "staff" }, sessionVersion: 1, sid: "queue-staff-session", exp },
+    admin: { user: { id: "queue-admin", name: "Queue Admin", role: "admin" }, sessionVersion: 1, sid: "queue-admin-session", exp },
+  };
   const bundle = await build({stdin:{resolveDir:root,contents:`
     import { ensureSchema } from "./src/schema";
     import { handleStaffOrders } from "./src/staffOrders";
     import { handleWholesaleAdmin } from "./src/wholesale";
     import { errorResponse } from "./src/http";
+    const sessions = ${JSON.stringify(sessions)};
     export default { async fetch(req,env) {
       await ensureSchema(env);
-      const user={role:req.headers.get("role"),name:"Queue tester",id:"tester"};
+      const session = sessions[req.headers.get("role")];
+      const { user } = session;
       const [workspace,...parts]=new URL(req.url).pathname.slice(1).split("/");
       try {
-        return workspace==="admin" ? await handleWholesaleAdmin(req,env,parts.join("/"),user,{})
-          : await handleStaffOrders(req,env,parts.join("/"),user);
+        return workspace==="admin" ? await handleWholesaleAdmin(req,env,parts.join("/"),user,{},undefined,session)
+          : await handleStaffOrders(req,env,parts.join("/"),user,{},undefined,session);
       } catch(error) { if(error.status) return errorResponse(error); throw error; }
     }};
   `}, format:"esm",platform:"browser",target:"es2022",bundle:true,write:false,external:["cloudflare:*"]});
@@ -49,12 +56,15 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
     return result.json();
   }
   assert.equal((await req("staff","admin")).status,403);
-  assert.equal((await req("staff")).status,403);
   const db=await worker.getD1Database("DB");
   const query=(sql,...args)=>db.prepare(sql).bind(...args);
+  await db.batch(Object.values(sessions).map(({ user, sessionVersion }) => query(
+    `INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at,active,session_ver)
+     VALUES (?,?,?,?,'x','x',0,0,1,?)`, user.id, user.name, user.name.toLowerCase(), user.role, sessionVersion,
+  )));
+  assert.equal((await req("staff")).status,403);
   await db.batch([
-    query("INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at) VALUES('tester','Tester','tester','staff','x','x',0,0)"),
-    query("INSERT INTO staff_order_access(user_id,enabled,updated_at,updated_by) VALUES('tester',1,0,'fixture')"),
+    query("INSERT INTO staff_order_access(user_id,enabled,updated_at,updated_by) VALUES(?,1,0,?)", sessions.staff.user.id, sessions.admin.user.id),
     query("INSERT INTO wholesale_preview(kind,id,data,updated_at) VALUES('customer','account',?,0)",JSON.stringify({status:"Active"})),
     query("INSERT INTO wholesale_preview(kind,id,data,updated_at) VALUES('customer','held',?,0)",JSON.stringify({status:"On hold"})),
     query("UPDATE wholesale_royal_mail_settings SET enabled=1"),
@@ -348,7 +358,7 @@ test("Staff and Admin dispatch queue share accurate role-limited packing, label 
   }
   assert.equal((await queue("staff","?stage=handover")).orders.length,0);
   assert.equal(await query("SELECT json_extract(data,'$.status') AS status FROM wholesale_preview WHERE id=?",id(3)).first("status"),"Ready");
-  await query("UPDATE staff_order_access SET enabled=0 WHERE user_id='tester'").run();
+  await query("UPDATE staff_order_access SET enabled=0 WHERE user_id=?", sessions.staff.user.id).run();
   assert.equal((await req("staff")).status,403);
 
 });

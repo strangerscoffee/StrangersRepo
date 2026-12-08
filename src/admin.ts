@@ -1,5 +1,5 @@
 // Admin API (/api/admin/*): manage accounts. Admins only (enforced in index.ts).
-import { ROLES, Role, User, UserRow, checkPassword, checkUsername, cleanName, hashPassword, nameKey, newId, tempPassword, usernameFrom } from "./auth";
+import { ROLES, Role, type StaffSession, UserRow, checkPassword, checkUsername, cleanName, hashPassword, nameKey, newId, tempPassword, usernameFrom } from "./auth";
 import { audit } from "./audit";
 import { cleanAddress, cleanPhone, cleanStartDate, listOf, profileRow } from "./profile";
 import { cleanEmail, emailReady, linksFor, savePrefs, send } from "./email/send";
@@ -49,9 +49,10 @@ async function usernameTaken(env: Env, username: string, exceptId = ""): Promise
   return !!(await env.DB.prepare("SELECT 1 FROM users WHERE username = ? AND id != ?").bind(username, exceptId).first());
 }
 
-export async function handleAdmin(req: Request, env: Env, route: string, admin: User): Promise<Response> {
+export async function handleAdmin(req: Request, env: Env, route: string, session: StaffSession): Promise<Response> {
+  const admin = session.user;
   const orderAccess=route.match(/^users\/([0-9a-f]{24})\/orders-access$/);
-  if(orderAccess)return handleStaffOrderAccess(req,env,orderAccess[1],admin);
+  if(orderAccess)return handleStaffOrderAccess(req,env,orderAccess[1],session);
   // GET /api/admin/users
   if (route === "users" && req.method === "GET") {
     const { results } = await env.DB.prepare("SELECT * FROM users ORDER BY active DESC, name_key").all<UserRow>();

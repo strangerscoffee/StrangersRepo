@@ -119,7 +119,9 @@ async function wholesaleFacts(env:Env,b:CustomerRecord,enabled:Set<string>){
     enabled.has("billing") ? env.DB.prepare(`SELECT i.seq,i.invoice_number,${PAYMENT_DUE_SQL} due_date,json_extract(i.data,'$.totals.grossPence') gross,
       CASE WHEN ${UNCONFIRMED_BALANCE_SQL} THEN NULL ELSE ${OUTSTANDING_BALANCE_SQL} END outstanding,
       (SELECT group_concat(DISTINCT COALESCE(json_extract(ord.data,'$.locationId'),'primary')) FROM wholesale_invoice_coverage cover
-       JOIN wholesale_preview ord ON ord.kind='order' AND ord.id=cover.order_id WHERE cover.invoice_id=i.seq) branches
+       JOIN wholesale_preview ord ON ord.kind='order' AND ord.id=cover.order_id
+         AND json_extract(ord.data,'$.customerId')=i.customer_id AND json_extract(ord.data,'$.preview')=0
+       WHERE cover.invoice_id=i.seq) branches
       FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN} WHERE i.customer_id=? ORDER BY i.seq DESC LIMIT 25`).bind(b.id).all() : {results:[]},
     enabled.has("billing")&&!b.noInvoice&&!b.hidePrices ? accountDetails(env,b.id) : null
   ]);

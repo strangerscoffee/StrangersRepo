@@ -64,6 +64,35 @@ test('Concurrent sends and exact retries recover one durable operation and one r
  const responses=await Promise.all(Array.from({length:6},()=>call('POST',root+`/invoices/${invoice.id}/export`,body)));assert.ok(responses.every(r=>[200,202].includes(r.status)),responses.map(r=>r.text).join('\n'));assert.equal(new Set(responses.map(r=>r.body.export.id)).size,1);
  await Promise.all(responses.map(response=>ok('POST',root+'/exports/'+response.body.export.id+'/process',{})));const saved=await settled(responses[0].body.export.id);assert.equal(saved.state,'linked',JSON.stringify(saved));assert.equal(posts().length-before,1);const again=await call('POST',root+`/invoices/${invoice.id}/export`,body);assert.equal(again.body.export.id,saved.id);assert.equal(posts().length-before,1);
 });
+test('Manual export queueing requires the initiating Admin session until the job is saved',async()=>{
+ const invoice=await issued(),reviewed=await review(invoice),before=posts().length;
+ const path=root+`/invoices/${invoice.id}/export`;
+ const body={fingerprint:reviewed.preview.fingerprint,connectionVersion:reviewed.connectionVersion,mappingVersion:reviewed.mappingVersion,modeVersion:reviewed.modeVersion,reviewed:true};
+ const signIn=()=>ok('POST','/api/auth/login',{username:'other',password:'other-password'},null);
+ const {cookie:reviewer}=await signIn();
+ const {promise:wait,resolve:release}=Promise.withResolvers();
+ provider.state.readGate={path:'/preferences',wait,once:true};
+ const sending=call('POST',path,body,reviewer);
+ try{
+  for(let i=0;i<200&&provider.state.readGate;i++)await new Promise(resolve=>setTimeout(resolve,25));
+  assert.equal(provider.state.readGate,null,'the local company check is in progress');
+  await ok('POST','/api/auth/logout',{},reviewer);
+  release();
+  const response=await sending;
+  assert.equal(response.status,401,response.text);
+  assert.equal(response.body.code,'unauthenticated');
+  assert.deepEqual((await ok('GET',root+`/exports?invoiceId=${invoice.id}`)).body.exports,[]);
+  assert.equal(posts().length,before);
+ }finally{release();provider.state.readGate=null;await sending.catch(()=>{});}
+
+ const {cookie:replacement}=await signIn();
+ const sent=await ok('POST',path,body,replacement);
+ await ok('POST','/api/auth/logout',{},replacement);
+ await ok('POST',root+`/exports/${sent.body.export.id}/process`,{});
+ const saved=await settled(sent.body.export.id);
+ assert.equal(saved.state,'linked',JSON.stringify(saved));
+ assert.equal(posts().length,before+1);
+});
 test('An accepted invoice with a lost response is recovered by its original number and request marker',async()=>{
  const invoice=await issued();provider.state.dropCreateResponse=true;const before=provider.state.invoices.sandbox.size,sent=await send(invoice),uncertain=await settled(sent.body.export.id);provider.state.dropCreateResponse=false;
  assert.equal(uncertain.state,'uncertain',JSON.stringify(uncertain));assert.equal(provider.state.invoices.sandbox.size,before+1);const callsBefore=posts().length,saved=await retry(uncertain);assert.equal(saved.state,'linked',JSON.stringify(saved));assert.equal(posts().length,callsBefore);assert.equal(provider.state.invoices.sandbox.size,before+1);

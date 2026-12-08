@@ -1,7 +1,7 @@
 // A bounded D1 inbox and scheduled reconciliation recover missed/out-of-order notifications.
 import {ApiError,type Env} from '../http';
 import {decimalPence,isVoided,type Environment,type TransactionStatus} from './preview';
-import {connection,configuration,ProviderError,resourceReader,type Connection} from './connection';
+import {activeCompany,companyScope,connection,configuration,current,ProviderError,resourceReader,type Connection} from './connection';
 import {processExport} from './ledger';
 import {refreshObservation} from './observations';
 import {observeMatched} from './matchedObservations';
@@ -9,6 +9,7 @@ import {settings} from './settings';
 import type {ExportOperation} from './operationTypes';
 import {confirmPaymentVoid,paymentInvoiceIds,rememberPaymentInvoices} from './paymentLinks';
 interface Event {event_key:string;environment:Environment;realm_id:string;entity:string;entity_id:string;operation:string;event_at:number;state:string;attempts:number;retry_at:number;lease_owner:string|null;lease_until:number;created_at:number}
+interface ClaimedEvent extends Event {connection_generation:string;connection_version:number}
 interface ReconcileState {environment:Environment;realm_id:string;checkpoint:string;cursor:number;updated_at:number;last_full_at:number;last_error:string;retry_at:number;lease_owner:string|null;lease_until:number}
 // Retain notices received during a point read, but don't let another notice for
 // that same record bypass a live lease or the provider's retry delay.
@@ -21,8 +22,10 @@ const readyEvent = `e.state IN ('queued','processing') AND e.lease_until<=?1
   )`;
 const pollLeaseCurrent = `lease_until>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)`;
 export const machineRequest=(env:Env)=>new Request(env.QUICKBOOKS_REDIRECT_URI||'https://'+(env.ADMIN_HOST||env.COOKIE_DOMAIN||'staffstrangerscoffee.com')+'/api/admin/wholesale/quickbooks/status');
-async function enqueueInvoices(env:Env,mode:Environment,realm:string,prefix:string,ids?:string[],pollOwner?:string){
+async function enqueueInvoices(env:Env,mode:Environment,realm:string,prefix:string,ids?:string[],fence?:{pollOwner:string}|{company:Connection}){
   const filtered=ids?.filter(id=>/^\d{1,32}$/.test(id));
+  const pollOwner=fence&&'pollOwner' in fence?fence.pollOwner:undefined;
+  const company=fence&&'company' in fence?fence.company:undefined;
   const result=await env.DB.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
     SELECT ?||':'||e.remote_id,e.environment,e.realm_id,'Invoice',e.remote_id,'refresh',?,? FROM (
       SELECT environment,realm_id,remote_id FROM quickbooks_exports WHERE state='linked'
@@ -31,10 +34,12 @@ async function enqueueInvoices(env:Env,mode:Environment,realm:string,prefix:stri
       ${filtered?'AND e.remote_id IN (SELECT value FROM json_each(?))':''}
       ${pollOwner?`AND EXISTS(SELECT 1 FROM quickbooks_reconciliation r WHERE r.environment=e.environment AND r.realm_id=e.realm_id
         AND r.lease_owner=? AND ${pollLeaseCurrent})`:''}
+      ${company?`AND ${activeCompany}`:''}
       AND NOT EXISTS(SELECT 1 FROM quickbooks_events q WHERE q.environment=e.environment AND q.realm_id=e.realm_id
         AND q.entity='Invoice' AND q.entity_id=e.remote_id AND q.state='queued' AND q.retry_at<=?)
     ON CONFLICT(event_key) DO NOTHING`)
-    .bind(prefix,Date.now(),Date.now(),mode,realm,...(filtered?[JSON.stringify(filtered)]:[]),...(pollOwner?[pollOwner]:[]),Date.now()).run();return result.meta.changes||0;
+    .bind(prefix,Date.now(),Date.now(),mode,realm,...(filtered?[JSON.stringify(filtered)]:[]),
+      ...(pollOwner?[pollOwner]:[]),...(company?companyScope(company):[]),Date.now()).run();return result.meta.changes||0;
 }
 export async function requestReconciliation(env:Env,mode:Environment){
   const company=await connection(env,mode);if(company.status!=='connected')throw new ApiError(409,'quickbooks_reconnect','Connect this company before refreshing its payments.');
@@ -53,11 +58,10 @@ async function paymentEventInvoices(req: Request, env: Env, company: Connection,
   await resources.check();
   if (!payment || String(payment.Id)!==row.entity_id) return row.operation==='check'?[]:undefined;
 
-  const scope = { environment: row.environment, realmId: row.realm_id };
   const ids = paymentInvoiceIds(payment);
-  await rememberPaymentInvoices(env,scope,row.entity_id,ids);
+  await rememberPaymentInvoices(env,company,row.entity_id,ids);
   if (isVoided(payment)&&decimalPence(payment.TotalAmt)===0) {
-    const affected = await confirmPaymentVoid(env,scope,row.entity_id);
+    const affected = await confirmPaymentVoid(env,company,row.entity_id);
     return affected.length || row.operation==='check' ? affected : undefined;
   }
   // A void notice can reach us before QuickBooks serves the revised Payment record.
@@ -72,14 +76,21 @@ export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:s
       WHERE event_key=(SELECT e.event_key FROM quickbooks_events e JOIN quickbooks_connections c
         ON c.environment=e.environment AND c.realm_id=e.realm_id AND c.status='connected'
         WHERE ${readyEvent} ${preferredKeys?'AND e.event_key IN (SELECT value FROM json_each(?4))':''}
-        ORDER BY e.created_at,e.event_key LIMIT 1) RETURNING *`)
-      .bind(now,owner,now+90000,...(preferredKeys?[JSON.stringify(preferredKeys)]:[])).first<Event>();
+        ORDER BY e.created_at,e.event_key LIMIT 1) RETURNING *,
+        (SELECT generation FROM quickbooks_connections WHERE environment=quickbooks_events.environment) AS connection_generation,
+        (SELECT version FROM quickbooks_connections WHERE environment=quickbooks_events.environment) AS connection_version`)
+      .bind(now,owner,now+90000,...(preferredKeys?[JSON.stringify(preferredKeys)]:[])).first<ClaimedEvent>();
     if(!row)return;
     try{
       if(row.attempts>8){await completeEvent(env,row,owner,'review','Repeated payment refresh attempts need review.');continue;}
-      const company=await connection(env,row.environment);if(company.status!=='connected'||company.realm_id!==row.realm_id){await completeEvent(env,row,owner,'paused','The original company connection needs review.');continue;}
+      // Older notices in this realm can still wake a fresh read. An in-flight claim
+      // must finish with the same authorisation under which it was selected.
+      const company=await connection(env,row.environment);
+      if(company.status!=='connected'||company.realm_id!==row.realm_id||company.generation!==row.connection_generation||company.version!==row.connection_version){
+        throw new ApiError(409,'quickbooks_changed','The QuickBooks connection changed before the payment check.');
+      }
       if(row.entity==='Invoice'){
-        const linked=await env.DB.prepare("SELECT * FROM quickbooks_exports WHERE environment=? AND realm_id=? AND remote_id=? AND state='linked'").bind(row.environment,row.realm_id,row.entity_id).first<ExportOperation>();if(linked)await refreshObservation(req,env,linked);
+        const linked=await env.DB.prepare("SELECT * FROM quickbooks_exports WHERE environment=? AND realm_id=? AND remote_id=? AND state='linked'").bind(row.environment,row.realm_id,row.entity_id).first<ExportOperation>();if(linked)await refreshObservation(req,env,linked,company);
         else if(await env.DB.prepare('SELECT 1 FROM wholesale_invoiced_elsewhere WHERE environment=? AND realm_id=? AND remote_id=?').bind(row.environment,row.realm_id,row.entity_id).first()){
           // An invoice raised by hand in QuickBooks and matched to an order: only its balance is kept.
           const resources=await resourceReader(req,env,company),startedAt=Date.now();let remote:any=null;
@@ -90,7 +101,7 @@ export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:s
         const ids=await paymentEventInvoices(req,env,company,row);
         // Unknown allocations still need the existing company-wide balance recheck.
         const prefix='payment:'+row.event_key;
-        if(ids?.length!==0)await enqueueInvoices(env,row.environment,row.realm_id,prefix,ids);
+        if(ids?.length!==0)await enqueueInvoices(env,row.environment,row.realm_id,prefix,ids,{company});
         if(preferredKeys&&ids?.length!==0){
           // Spend the remaining notification budget on its authoritative invoice reads.
           const children=(await env.DB.prepare(`SELECT q.event_key FROM quickbooks_events q
@@ -101,9 +112,10 @@ export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:s
           preferredKeys=[...preferredKeys,...children.map(child=>child.event_key)];
         }
       }
+      await current(env,company);
       await completeEvent(env,row,owner);
     }catch(error){
-      const retryable=!(error instanceof ApiError)||error instanceof ProviderError&&(error.providerStatus===429||error.providerStatus>=500)||error.code==='quickbooks_busy';
+      const retryable=!(error instanceof ApiError)||error instanceof ProviderError&&(error.providerStatus===429||error.providerStatus>=500)||['quickbooks_busy','quickbooks_changed'].includes(error.code);
       const message=error instanceof ApiError?error.message:'The payment check could not be saved. It will retry automatically.';
       await completeEvent(env,row,owner,retryable?'queued':'paused',message,retryable?Math.max(Date.now()+Math.min(21600000,60000*2**Math.min(row.attempts-1,8)),error instanceof ProviderError?error.retryAt:0):0);
     }
@@ -148,7 +160,7 @@ async function pollChanges(req:Request,env:Env){
     const through=new Date(page.through).toISOString();
     // A capped response is recovered by the point-read sweep before the cursor advances.
     requiresSweep=page.capped||!Number.isFinite(since)||since<oldest;
-    if(!requiresSweep)await enqueueInvoices(env,row.environment,row.realm_id,'cdc:'+row.environment+':'+row.realm_id+':'+through,page.ids,owner);
+    if(!requiresSweep)await enqueueInvoices(env,row.environment,row.realm_id,'cdc:'+row.environment+':'+row.realm_id+':'+through,page.ids,{pollOwner:owner});
     checkpoint=through;
   }catch(error){lastError=error instanceof ApiError?error.message:'QuickBooks change reconciliation needs review.';retryAt=error instanceof ProviderError?Math.max(Date.now()+60000,error.retryAt):Date.now()+300000;}
   try{
@@ -156,14 +168,14 @@ async function pollChanges(req:Request,env:Env){
       // Two capped windows on the same day can affect different invoices. A previous
       // completed sweep must not collide with the work keys needed for this window.
       const key=requiresSweep?owner:Math.floor(Date.now()/86400000);
-      await enqueueInvoices(env,row.environment,row.realm_id,'sweep:'+row.environment+':'+row.realm_id+':'+key,undefined,owner);
+      await enqueueInvoices(env,row.environment,row.realm_id,'sweep:'+row.environment+':'+row.realm_id+':'+key,undefined,{pollOwner:owner});
       fullAt=Date.now();
     }
     // Invoices matched by hand that haven't been read yet (new matches, and those made before their balances were kept).
     const unseen=(await env.DB.prepare(`SELECT DISTINCT x.remote_id FROM wholesale_invoiced_elsewhere x LEFT JOIN quickbooks_matched_observations m
       ON m.environment=x.environment AND m.realm_id=x.realm_id AND m.remote_id=x.remote_id
       WHERE x.environment=? AND x.realm_id=? AND (m.remote_id IS NULL OR m.observed_at=0) LIMIT 100`).bind(row.environment,row.realm_id).all<{remote_id:string}>()).results.map(r=>r.remote_id);
-    if(unseen.length)await enqueueInvoices(env,row.environment,row.realm_id,'matched:'+row.environment+':'+row.realm_id+':'+Math.floor(Date.now()/60000),unseen,owner);
+    if(unseen.length)await enqueueInvoices(env,row.environment,row.realm_id,'matched:'+row.environment+':'+row.realm_id+':'+Math.floor(Date.now()/60000),unseen,{pollOwner:owner});
     await env.DB.prepare(`UPDATE quickbooks_reconciliation SET checkpoint=?,updated_at=?,last_full_at=?,last_error=?,retry_at=?,lease_owner=NULL,lease_until=0
       WHERE environment=? AND realm_id=? AND lease_owner=? AND ${pollLeaseCurrent}`)
       .bind(checkpoint,Date.now(),fullAt,lastError,retryAt,row.environment,row.realm_id,owner).run();

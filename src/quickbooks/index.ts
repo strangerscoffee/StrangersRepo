@@ -1,5 +1,5 @@
 // Admin-only QuickBooks connection, reviewed mappings and environment controls.
-import type {User} from '../auth';
+import type {StaffSession,User} from '../auth';
 import {audit} from '../audit';
 import {ApiError,type Env,invalid,json,readJson} from '../http';
 import {object,text,version} from '../wholesaleStore';
@@ -17,7 +17,7 @@ import {publicAppSettings,saveAppSettings} from './appSettings';
 const sessionHash=(req:Request)=>digest((/(?:^|;\s*)sfbb_session=([^;]+)/.exec(req.headers.get('cookie')||'')||[])[1]||'');
 const publicConnection=(row:Awaited<ReturnType<typeof connection>>)=>({status:row.status,version:row.version,realmId:row.realm_id,name:row.company_name,country:row.country,currency:row.currency,vatNumber:row.vat_number,updatedAt:row.updated_at});
 const publicReadiness=(value:Awaited<ReturnType<typeof readiness>>)=>({ready:value.ready,checks:value.checks,fingerprint:value.fingerprint,approvedAt:value.approvedAt,connectionVersion:value.connection.version,webhookConfigured:value.webhookConfigured});
-export async function handleQuickBooks(req:Request,env:Env,route:string,user:User,ctx?:ExecutionContext):Promise<Response|null>{
+export async function handleQuickBooks(req:Request,env:Env,route:string,user:User,ctx?:ExecutionContext,session?:StaffSession):Promise<Response|null>{
   if(route!=='quickbooks'&&!route.startsWith('quickbooks/'))return null;
   if(user.role!=='admin')throw new ApiError(403,'permission_denied','Only admins can manage QuickBooks.');
   const action=route.slice('quickbooks'.length),url=new URL(req.url),mode=environment(url.searchParams.get('environment')||'sandbox');
@@ -89,6 +89,6 @@ export async function handleQuickBooks(req:Request,env:Env,route:string,user:Use
     if(review.state==='blocked')exportReasons.push(...review.blockers.map(issue=>issue.message));else try{const built=buildPayload(review);await requireExportMode(req,env,verified.connection,built.profiles,state.version);exportReady=true;}catch(error){if(error instanceof ApiError)exportReasons.push(error.message);else throw error;}
     return json({preview:review,exportReady,exportReasons,connectionVersion:verified.connection.version,mappingVersion:verified.mappingVersion,modeVersion:state.version});
   }
-  const exported=await handleExportRoutes(req,env,action,mode,user,ctx);if(exported)return exported;
+  const exported=await handleExportRoutes(req,env,action,mode,user,ctx,session);if(exported)return exported;
   throw new ApiError(404,'not_found','Unknown QuickBooks operation.');
 }

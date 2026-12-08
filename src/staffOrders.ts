@@ -4,7 +4,7 @@ import { startAutoInvoice } from "./autoInvoice";
 // status, internal note and tracking link (the same version-checked update as Admin), print orders and bag totals,
 // and read customers' contact and delivery details (never payment terms, internal customer notes, the minimum-order
 // exemption or login details).
-import type {User} from "./auth";
+import type {StaffSession,User} from "./auth";
 import {ApiError,type Env,invalid,json,readJson} from "./http";
 import {customerOrdersUrl,handleOrderCollection,ordersToPrint,takeOrderFor,TAKEN_SOURCES,tellCustomerStandingChange,updateOrderStatus,updatePackingLine} from "./wholesale";
 import {deliveryMethodFilter,dispatchFilter,orderSort,packingTotals} from "./wholesalePacking";
@@ -16,6 +16,7 @@ import {get,object} from "./wholesaleStore";
 import {audit} from "./audit";
 import {clearTab,listTabs,setOnTab} from "./wholesaleTabs";
 import {amendLines,skipRun} from "./wholesaleStanding";
+import {staffWritePermission} from "./access";
 import {requireStaffOrders} from "./staffOrdersAccess";
 import {dispatchQueue,attentionWorkSteps,matchAttention,visibleWorkSteps} from "./wholesale/dispatchQueue";
 import {handleCollectionHandovers} from "./wholesale/collectionHandover";
@@ -110,7 +111,7 @@ async function customers(req:Request,env:Env){
   const rows=await env.DB.prepare(`SELECT id,data FROM wholesale_preview WHERE ${where.join(' AND ')} ORDER BY json_extract(data,'$.business') COLLATE NOCASE,id LIMIT 501`).bind(...values).all<{id:string;data:string}>();
   return {customers:rows.results.slice(0,500).map(staffCustomer),more:rows.results.length>500};
 }
-export async function handleStaffOrders(req:Request,env:Env,route:string,user:User,links:{preview?:string;diary?:string}={},ctx?:ExecutionContext):Promise<Response>{
+export async function handleStaffOrders(req:Request,env:Env,route:string,user:User,links:{preview?:string;diary?:string}={},ctx?:ExecutionContext,session?:StaffSession):Promise<Response>{
   await requireStaffOrders(env,user);
   if(route==="handover"){
     if(req.method==="HEAD")return new Response(null,{status:204,headers:{"cache-control":"no-store"}});
@@ -120,7 +121,7 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   }
   const orderHandover=/^orders\/(WS-[A-F0-9]{32})\/handover$/.exec(route);
   if(orderHandover){
-    const response=await handleOrderCollection(req,env,user,links,ctx,orderHandover[1]);
+    const response=await handleOrderCollection(req,env,user,links,ctx,orderHandover[1],session);
     await requireStaffOrders(env,user);
     return response;
   }
@@ -173,16 +174,18 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     }
     if(req.method!=="PATCH")return json({code:"method_not_allowed",message:"Use GET to read or PATCH to change an order."},405,{Allow:"GET, PATCH"});
     const body=object(await readJson(req,8192));
-    const updated=await updateOrderStatus(env,orderMatch[1],{ifVersion:body.ifVersion,status:body.status,note:body.note,trackingUrl:body.trackingUrl,requirePacked:body.requirePacked,bikeParcel:body.bikeParcel,queueHandover:body.queueHandover},user.name,{customerOnly:true,staffHandover:true,notify:{ctx,ordersUrl:customerOrdersUrl(env,links,req)}});
+    const permission = await staffWritePermission(req, env, user, "staff-orders", session);
+    const updated=await updateOrderStatus(env,orderMatch[1],{ifVersion:body.ifVersion,status:body.status,note:body.note,trackingUrl:body.trackingUrl,requirePacked:body.requirePacked,bikeParcel:body.bikeParcel,queueHandover:body.queueHandover},user.name,{customerOnly:true,staffHandover:true,notify:{ctx,ordersUrl:customerOrdersUrl(env,links,req)},permission});
     const courierNotice=await bikeCourierOrderNotice(env,updated);
-    await requireStaffOrders(env,user);
+    await permission.check(env);
     return json({order:staffView(updated,undefined,undefined,courierNotice)});
   }
   const packingOrder=/^orders\/(WS-[A-F0-9]{32})\/packing$/.exec(route);
   if(packingOrder&&req.method==="PATCH"){
-    const order=await updatePackingLine(env,packingOrder[1],object(await readJson(req,2048)));
+    const permission = await staffWritePermission(req, env, user, "staff-orders", session);
+    const order=await updatePackingLine(env,packingOrder[1],object(await readJson(req,2048)),permission);
     const flags=await paymentFlags(env,order.customerId?[order.customerId]:[]);
-    await requireStaffOrders(env,user);
+    await permission.check(env);
     return json({order:staffView(order,order.customerId?flags.get(order.customerId):undefined)});
   }
   if(route==="packing-totals"&&req.method==="GET"){
