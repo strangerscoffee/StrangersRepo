@@ -596,6 +596,41 @@ details[open] > summary > .account-order-chevron::after {
   grid-template-columns: minmax(0, 1fr);
 }
 
+.account-profile-conflicts {
+  grid-column: 1 / -1;
+  display: grid;
+  gap: 10px;
+  padding: 12px 15px;
+  border: 1px solid var(--account-rule);
+  border-radius: 9px;
+  background: var(--account-tint);
+  color: var(--deep);
+  font-size: .9rem;
+  overflow-wrap: anywhere;
+}
+
+.account-profile-conflicts ul {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+}
+
+.account-profile-conflicts li {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  align-items: center;
+}
+
+.account-profile-conflicts li p {
+  display: grid;
+  gap: 2px;
+}
+
+.account-profile-conflicts .button {
+  min-height: 44px;
+}
+
 .account-profile-actions {
   display: flex;
   flex-wrap: wrap;
