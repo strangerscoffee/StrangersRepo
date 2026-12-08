@@ -340,8 +340,9 @@ test("two open Staff tabs recover both queued changes after both tabs close", { 
   try {
     await b.goto(srv.base+"/");
     for (const page of [a,b]) await page.waitForFunction(id => typeof S !== "undefined" && S.myUserId === id, alice.id);
-    const hold=route=>route.fulfill({status:503,contentType:"application/json",body:"{}"});
-    await context.route("**/api/db/update",hold);
+    let reachable = false;
+    await context.route("**/api/db/update", route => reachable || route.request().postDataJSON()?.path !== path
+      ? route.continue() : route.fulfill({ status: 503, contentType: "application/json", body: "{}" }));
     await a.evaluate(path=>S.db.doc(path).update({details:"First tab queued detail"}),path);
     await b.evaluate(path=>S.db.doc(path).update({area:"Second tab queued area"}),path);
     // Each writer must have journaled its own edit before it resolves. Chromium can
@@ -364,7 +365,8 @@ test("two open Staff tabs recover both queued changes after both tabs close", { 
         writes.some(item=>item.patch?.area==="Second tab queued area");
     },{key,path},{timeout:5000});
     await reopened.waitForFunction(id => typeof S !== "undefined" && S.myUserId === id, alice.id);
-    await context.unroute("**/api/db/update",hold);
+    // Keep interception installed so an in-flight request retains its route during reconnect.
+    reachable = true;
     await reopened.evaluate(() => dispatchEvent(new Event("online")));
     await reopened.waitForFunction(prefix=>!Object.keys(localStorage).some(k=>k.startsWith(prefix)),key);
     const reads=await api("/api/db/get",{path},login.cookie);
