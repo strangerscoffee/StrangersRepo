@@ -120,7 +120,13 @@ async function accessToken(c: Config, code: string, redirectUri: string, read: M
   endpoint.search = new URLSearchParams({client_id:c.appId,client_secret:c.secret,code,redirect_uri:redirectUri}).toString();
   const exchange = await graph(read,endpoint,{},"Code exchange");
   if (typeof exchange.access_token !== "string" || !exchange.access_token || exchange.access_token.length > 8192) throw unavailable("Code exchange: no access token");
-  const token = exchange.access_token as string, check = new URL(GRAPH + "/debug_token");
+  return checkToken(c,exchange.access_token as string,Number(exchange.expires_in),read);
+}
+
+/** Checks a token (from the sign-in, or a system user's key pasted in Admin) belongs to this app with both WhatsApp
+ *  permissions for this account, and works out when it stops working (0 = never). */
+async function checkToken(c: Config, token: string, expiresIn: number, read: MetaFetch) {
+  const check = new URL(GRAPH + "/debug_token");
   check.searchParams.set("input_token",token);
   const info = (await graph(read,check,{headers:{authorization:"Bearer " + c.appId + "|" + c.secret}},"Token check")).data;
   if (!info?.is_valid || info.app_id !== c.appId || !Array.isArray(info.scopes) ||
@@ -131,7 +137,7 @@ async function accessToken(c: Config, code: string, redirectUri: string, read: M
     ["whatsapp_business_messaging","whatsapp_business_management"].includes(grant.scope) && Array.isArray(grant.target_ids) &&
     grant.target_ids.length>0 && !grant.target_ids.includes(c.account))) throw unavailable("Token check: permissions granted for a different WhatsApp account than WHATSAPP_BUSINESS_ACCOUNT_ID");
   const expirations = [Number(info.expires_at)*1000,Number(info.data_access_expires_at)*1000];
-  if (Number(exchange.expires_in)>0) expirations.push(Date.now()+Number(exchange.expires_in)*1000);
+  if (expiresIn>0) expirations.push(Date.now()+expiresIn*1000);
   const limits = expirations.filter(x => Number.isFinite(x) && x > 0), expires = limits.length ? Math.min(...limits) : 0;
   if (expires && expires <= Date.now()) throw unavailable("Token check: already expired");
   return { token,expires };
@@ -254,6 +260,27 @@ export async function handleBikeConnection(req: Request, env: Env, route: string
     const url = new URL("https://www.facebook.com/" + GRAPH_VERSION + "/dialog/oauth");
     url.search = new URLSearchParams({client_id:c.appId,config_id:c.loginId,response_type:"code",redirect_uri:callbackUrl(req,env),state}).toString();
     return json({url:url.href});
+  } else if (route==="token" && req.method==="POST") {
+    // A system user's key, made in Meta Business settings with the WhatsApp account assigned (the owner's choice,
+    // 8 Dec 2026): the sign-in can't reach a WhatsApp account in the app's own business. Checked like the sign-in's
+    // token, stored encrypted, never returned.
+    if (!c) throw invalid("Configure the Meta app, sender and token encryption key before connecting.");
+    const body = await readJson(req,16384) as { token?: unknown; ifVersion?: unknown };
+    const token = typeof body.token === "string" ? body.token.trim() : "";
+    if (!/^[A-Za-z0-9_-]{20,8192}$/.test(token)) throw invalid("Paste the whole access token Meta gave you for the system user.");
+    if (body.ifVersion !== row.version) throw conflict();
+    let checked: { token: string; expires: number }, sender: string;
+    try { checked = await checkToken(c,token,0,read); sender = await senderName(c,token,read); }
+    catch (error) {
+      await audit(env,"bike_courier_connect_failed",user.name,`WhatsApp didn't connect with a system user key. ${(error as {reason?:string})?.reason || "Unexpected error"}.`);
+      throw error;
+    }
+    const generation = newId(16), encrypted = await seal(checked.token,c.key,c.context,generation,"bike-courier");
+    const saved = await env.DB.prepare(`UPDATE bike_courier_connection SET token_data=?,token_context=?,generation=?,sender=?,expires_at=?,
+      templates_verified=0,state_hash=NULL,session_hash=NULL,state_admin=NULL,state_expires=NULL,state_context=NULL,version=version+1
+      WHERE id=1 AND version=?`).bind(encrypted,c.context,generation,sender,checked.expires,row.version).run();
+    if (!saved.meta.changes) throw conflict();
+    await audit(env,"bike_courier_connected",user.name,`Connected WhatsApp (${sender}) with a system user key.`);
   } else if (route==="verify" && req.method==="POST") {
     if (!c) throw invalid("Configure the WhatsApp app and sender first.");
     try { await verify(env,row,c,read); }
