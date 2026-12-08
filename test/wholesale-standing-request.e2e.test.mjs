@@ -135,3 +135,170 @@ test("Admin sets one up with a dispatch day and declines another; on a phone and
   assert.deepEqual(c.errors, []);
   await c.ctx.close();
 });
+
+async function placeRequest() {
+  const { customer } = (await call("GET", "/api/wholesale/session", undefined, BUYER)).body;
+  const placed = await call("POST", "/api/wholesale/orders", {
+    requestId: crypto.randomUUID(), customerVersion: customer.version, delivery: "Delivery",
+    lines: [{ productId: "campo", pack: "kilo", grind: "beans", quantity: 6, price: 1800 }],
+    standingRequest: { every: 2 },
+  }, BUYER);
+  assert.equal(placed.status, 201, placed.text);
+  return placed.body.order;
+}
+
+async function confirmDecline(p) {
+  await p.locator('#sheet [data-sheet="standing-decline"]').click();
+  await p.getByRole("dialog", { name: /Decline Café Repeat's standing order request/ }).getByRole("button", { name: "Decline request" }).click();
+}
+
+async function openDesktopOrder(p, id) {
+  await p.locator(`[data-act="wh-order"][data-id="${id}"]`).click();
+  await p.locator(`[data-act="wh-edit-preview"][data-id="${id}"]`).click();
+}
+
+async function holdDecline(p, id) {
+  const committed = Promise.withResolvers(), release = Promise.withResolvers();
+  await p.route(`**/api/admin/wholesale/orders/${id}`, async route => {
+    const response = await route.fetch();
+    if (route.request().postDataJSON()?.standingRequest === "decline") {
+      committed.resolve(await response.json());
+      await release.promise;
+    }
+    await route.fulfill({ response });
+  });
+  return { committed: committed.promise, release: release.resolve };
+}
+
+test("declining on a phone keeps the order draft, including edits made while it saves", async () => {
+  const { id } = await placeRequest();
+  const { ctx, p, errors } = await page(ADMIN, { width: 390, height: 844 }, "light");
+  const pending = await holdDecline(p, id);
+  try {
+    await p.goto(srv.base + "/admin#wholesale/orders");
+    await p.locator(`#wStandingRequests [data-id="${id}"]`).click();
+    const sheet = p.locator("#sheet .w-order-sheet");
+    await sheet.getByRole("button", { name: "Set up every 2 weeks" }).click();
+    const dispatchDay = ukDay(Date.now() + 4 * 864e5);
+    await sheet.locator("#wDispatchDate").fill(dispatchDay);
+    await sheet.locator("#wStatus").selectOption("Preparing");
+    await confirmDecline(p);
+    const { order } = await pending.committed;
+    assert.deepEqual([order.standingRequest.status, order.status, order.dispatchDate], ["declined", "New", undefined]);
+    // An untouched field should use the latest saved value. A field edited during the request stays a draft.
+    await sheet.locator("#wNote").fill("Use the side door");
+    const concurrent = await call("PATCH", `/api/admin/wholesale/orders/${id}`, {
+      ifVersion: order.version, status: order.status, customerId: order.customerId, trackingUrl: "https://example.com/parcel",
+    });
+    assert.equal(concurrent.status, 200, concurrent.text);
+    pending.release();
+    await sheet.locator(".w-schedule", { hasText: "Declined by Admin" }).waitFor();
+    assert.equal(await sheet.locator("#wStatus").inputValue(), "Preparing", "the status is still a draft");
+    assert.equal(await sheet.locator("#wDispatchDate").inputValue(), dispatchDay);
+    assert.equal(await sheet.locator("#wNote").inputValue(), "Use the side door");
+    assert.equal(await sheet.locator("#wTrackingUrl").inputValue(), "https://example.com/parcel");
+    assert.equal(await p.evaluate(() => document.activeElement.id), "wNote");
+    assert.equal(await sheet.locator("#wStanding").isChecked(), false);
+    await sheet.getByRole("button", { name: "Save order" }).click();
+    await sheet.waitFor({ state: "detached" });
+    const saved = (await call("GET", `/api/admin/wholesale/orders?q=${id}`)).body.orders[0];
+    assert.deepEqual([saved.status, saved.dispatchDate, saved.note, saved.trackingUrl, saved.standing], ["Preparing", dispatchDay, "Use the side door", "https://example.com/parcel", undefined]);
+    assert.deepEqual(errors, []);
+  } finally { pending.release(); await ctx.close(); }
+});
+
+test("a late decline on desktop leaves the replacement order editor and its draft open", async () => {
+  const { id } = await placeRequest();
+  const other = await placeRequest();
+  const { ctx, p, errors } = await page(ADMIN, { width: 1440, height: 900 }, "light");
+  const pending = await holdDecline(p, id);
+  try {
+    await p.goto(srv.base + "/admin#wholesale/orders");
+    await openDesktopOrder(p, id);
+    await confirmDecline(p);
+    assert.equal((await pending.committed).order.standingRequest.status, "declined");
+    await p.keyboard.press("Escape");
+    const sheet = p.locator("#sheet .w-order-sheet");
+    await sheet.waitFor({ state: "detached" });
+    await openDesktopOrder(p, other.id);
+    await sheet.locator("#wNote").fill("Draft for the other order");
+    pending.release();
+    await p.locator(".toast, #toast", { hasText: "Standing order request declined" }).first().waitFor();
+    assert.equal(await sheet.locator(".w-id").textContent(), other.id);
+    assert.equal(await sheet.locator("#wNote").inputValue(), "Draft for the other order");
+    assert.equal(await p.evaluate(() => document.activeElement.id), "wNote");
+    assert.deepEqual(errors, []);
+  } finally { pending.release(); await ctx.close(); }
+});
+
+test("declining still updates the open editor when the order leaves the filtered queue", async () => {
+  const { id } = await placeRequest();
+  const { ctx, p, errors } = await page(ADMIN, { width: 1440, height: 900 }, "light");
+  const pending = await holdDecline(p, id);
+  try {
+    await p.goto(srv.base + "/admin#wholesale/orders");
+    await p.locator('[data-act="wh-status"][data-id="New"]').click();
+    const entry = p.locator(`[data-act="wh-order"][data-id="${id}"]`);
+    await openDesktopOrder(p, id);
+    const sheet = p.locator("#sheet .w-order-sheet");
+    await confirmDecline(p);
+    const { order } = await pending.committed;
+    const concurrent = await call("PATCH", `/api/admin/wholesale/orders/${id}`, {
+      ifVersion: order.version, status: "Preparing", customerId: order.customerId,
+    });
+    assert.equal(concurrent.status, 200, concurrent.text);
+    pending.release();
+    await entry.waitFor({ state: "detached" });
+    await sheet.locator(".w-schedule", { hasText: "Declined by Admin" }).waitFor({ timeout: 5000 });
+    assert.equal(await sheet.locator("#wStatus").inputValue(), "Preparing");
+    assert.deepEqual(errors, []);
+  } finally { pending.release(); await ctx.close(); }
+});
+
+test("a stale decline can reload the current order without losing the draft or overwriting a conflicting edit", async () => {
+  const order = await placeRequest();
+  const { id, version, customerId } = order;
+  const { ctx, p, errors } = await page(ADMIN, { width: 390, height: 844 }, "light");
+  try {
+    await p.goto(srv.base + "/admin#wholesale/orders");
+    await p.locator(`#wStandingRequests [data-id="${id}"]`).click();
+    const sheet = p.locator("#sheet .w-order-sheet"), note = sheet.locator("#wNote");
+    const draftNote = "Draft note\nUse the <strong>marked</strong> door";
+    const savedNote = `Other admin's note\n${"longreference".repeat(22)}`;
+    const dispatchDay = ukDay(Date.now() + 4 * 864e5);
+    await note.fill(draftNote);
+    await sheet.locator("#wDispatchDate").fill(dispatchDay);
+    const concurrent = await call("PATCH", `/api/admin/wholesale/orders/${id}`, {
+      ifVersion: version, customerId, status: "Preparing", note: savedNote,
+    });
+    assert.equal(concurrent.status, 200, concurrent.text);
+    await confirmDecline(p);
+    const reload = sheet.getByRole("button", { name: "Reload latest order" });
+    await reload.waitFor({ timeout: 5000 });
+    assert.equal(await note.inputValue(), draftNote);
+    await reload.click();
+    const review = p.getByRole("dialog", { name: "Review conflicting order edits" });
+    const reviewText = await review.innerText();
+    assert.match(reviewText, /internal note/);
+    assert.ok(reviewText.includes(savedNote));
+    assert.ok(reviewText.includes(draftNote));
+    assert.ok(await sideways(p) <= 1);
+    await review.getByRole("button", { name: "Cancel" }).click();
+    await p.waitForFunction(() => document.activeElement?.dataset.sheet === "standing-reload" && !document.activeElement.disabled);
+    assert.equal(await note.inputValue(), draftNote);
+    assert.equal((await call("GET", `/api/admin/wholesale/orders?q=${id}`)).body.orders[0].note, savedNote);
+    await reload.click();
+    await review.getByRole("button", { name: "Use saved values" }).click();
+    await reload.waitFor({ state: "hidden" });
+    assert.equal(await sheet.locator("#wStatus").inputValue(), "Preparing");
+    assert.equal(await note.inputValue(), savedNote);
+    assert.equal(await sheet.locator("#wDispatchDate").inputValue(), dispatchDay);
+    await confirmDecline(p);
+    await sheet.locator("#wStandingDecision", { hasText: "Declined by Admin" }).waitFor();
+    assert.equal(await note.inputValue(), savedNote);
+    assert.equal(await sheet.locator("#wDispatchDate").inputValue(), dispatchDay);
+    const saved = (await call("GET", `/api/admin/wholesale/orders?q=${id}`)).body.orders[0];
+    assert.deepEqual([saved.standingRequest.status, saved.note, saved.dispatchDate], ["declined", savedNote, undefined]);
+    assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
