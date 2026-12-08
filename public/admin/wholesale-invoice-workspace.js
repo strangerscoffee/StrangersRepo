@@ -318,32 +318,90 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
     if (after) query.set("after", after);
     if (limit) query.set("limit", limit);
     const data = await api("GET", root + "/quickbooks-matches" + (query.size ? "?" + query : ""));
-    const shrink = data.complete === false && data.limit > 1;
-    const groups = [["exact", "Found in QuickBooks", "Same customer and total."],
-      ["amount", "Found with a different total", "Check these before ticking: the QuickBooks invoice's total isn't the order's."],
+    const limitedChoices = data.suggestions.some(entry => entry.candidateCount > entry.candidates?.length);
+    const shrink = data.limit > 1 && (data.complete === false || limitedChoices);
+    const groups = [["exact", "Found in QuickBooks", "One eligible order and one invoice share a customer and total. Check the details before marking the order."],
+      ["ambiguous", "Choose a QuickBooks invoice", "An invoice could match several orders, or an order could match several invoices. Check the invoice number and date against the order before choosing."],
+      ["amount", "Found with a different total", "Check the invoice before ticking an order with a different total."],
       ["none", "Not found in QuickBooks", "No matching QuickBooks invoice. These stay unbilled."]];
     const when = (entry) => "Ordered " + checked(entry.createdAt) + (entry.dispatchedAt ? " · dispatched " + checked(entry.dispatchedAt) : "") + (entry.onTab ? " · on a tab" : "");
-    const row = (entry) => entry.invoice ? html`<label class="item wi-check iw-batch-check"><input type="checkbox" name="match" value="${entry.orderId}" ${entry.match === "exact" ? raw("checked") : ""}>
-        <span class="tx"><b>${entry.business}</b><span>Order ${money(entry.totalPence)} · ${when(entry)}</span>
-        <span>QuickBooks ${entry.invoice.number || "invoice"} · ${money(entry.invoice.totalPence)} · ${date(entry.invoice.date)}${entry.invoice.balancePence === 0 ? " · paid" : ""}</span></span>
-        ${entry.match === "amount" ? tag("Total differs", "warn") : tag("Match", "ok")}</label>`
-      : item(entry.business, "Order " + money(entry.totalPence) + " · " + when(entry), "doc", "mut", "");
+    const orderDetails = (entry) => "Order " + (entry.orderReference ? entry.orderReference + " · " : "") + money(entry.totalPence) + " · " + when(entry);
+    const invoiceDates = new Map(), invoiceTotals = new Map();
+    const invoiceDetails = (invoice) => {
+      if (!invoiceDates.has(invoice.date)) invoiceDates.set(invoice.date, date(invoice.date));
+      if (!invoiceTotals.has(invoice.totalPence)) invoiceTotals.set(invoice.totalPence, money(invoice.totalPence));
+      return invoiceDates.get(invoice.date) + " · " + invoiceTotals.get(invoice.totalPence) + (invoice.balancePence === 0 ? " · paid" : "");
+    };
+    const invoiceLabel = (invoice, includeId = false) => [
+      invoice.number, !invoice.number || includeId ? "Invoice ID " + invoice.id : "", invoiceDetails(invoice)
+    ].filter(Boolean).join(" · ");
+    const labelCounts = (labels) => {
+      const counts = new Map();
+      for (const label of labels) counts.set(label, (counts.get(label) || 0) + 1);
+      return counts;
+    };
+    const orderLabels = new Map(data.suggestions.map(entry => [entry.orderId, orderDetails(entry)]));
+    const orderLabelKey = (entry) => entry.business + "\n" + orderLabels.get(entry.orderId);
+    const orderLabelCounts = labelCounts(data.suggestions.filter(entry => entry.match === "ambiguous").map(orderLabelKey));
+    const choice = (entry) => {
+      const id = "iwQb-" + entry.orderId;
+      const limited = entry.candidateCount > entry.candidates.length;
+      const includeOrderId = !entry.orderReference || orderLabelCounts.get(orderLabelKey(entry)) > 1;
+      const options = entry.candidates.map(invoice => ({ invoice, label: invoiceLabel(invoice) }));
+      const optionLabelCounts = labelCounts(options.map(option => option.label));
+      return html`<div class="iw-panel-body iw-qb-match-choice">
+        <div class="iw-qb-match-order"><b id="${id}-business">${entry.business}</b>
+          <span id="${id}-order">${orderLabels.get(entry.orderId)}${includeOrderId ? " · Order ID " + entry.orderId : ""}</span>
+        </div>
+        <label class="field iw-qb-match-field"><span class="fl" id="${id}-label">QuickBooks invoice</span>
+          <select class="wi-picker" name="invoice-choice" data-order-id="${entry.orderId}" aria-labelledby="${id}-label ${id}-business ${id}-order"
+            ${limited ? html`aria-describedby="${id}-limit"` : ""}>
+            <option value="">Choose an invoice</option>
+            ${options.map(({ invoice, label }) => html`<option value="${invoice.id}">${optionLabelCounts.get(label) > 1 ? invoiceLabel(invoice, true) : label}</option>`)}
+          </select>
+        </label>
+        <p class="hint iw-note iw-qb-match-mask-note">Show figures to choose an invoice.</p>
+        ${limited ? html`<p class="hint iw-note" id="${id}-limit">Showing ${entry.candidates.length} of ${entry.candidateCount} possible invoices. Review fewer orders to see more choices.</p>` : ""}
+      </div>`;
+    };
+    const row = (entry) => {
+      if (entry.match === "ambiguous") return choice(entry);
+      if (!entry.invoice) return item(entry.business, orderLabels.get(entry.orderId), "doc", "mut", "");
+      return html`<label class="item wi-check iw-batch-check"><input type="checkbox" name="match" value="${entry.orderId}"
+          data-remote-id="${entry.invoice.id}" ${entry.match === "exact" ? raw("checked") : ""}>
+        <span class="tx"><b>${entry.business}</b><span>${orderLabels.get(entry.orderId)}</span>
+        <span>QuickBooks ${invoiceLabel(entry.invoice)}</span></span>
+        ${entry.match === "amount" ? tag("Total differs", "warn") : tag("Suggested", "ok")}</label>`;
+    };
+    const selection = (form) => {
+      const picks = new Map(), counts = new Map();
+      for (const control of form.querySelectorAll("[name=match]:checked, [name=invoice-choice]")) {
+        if (!control.value) continue;
+        const remoteId = control.dataset.remoteId || control.value;
+        picks.set(control.dataset.orderId || control.value, remoteId);
+        counts.set(remoteId, (counts.get(remoteId) || 0) + 1);
+      }
+      return { picks, counts, conflict: counts.size < picks.size };
+    };
+    const conflictMessage = "Each QuickBooks invoice can be linked to one order. Clear the duplicate selections to continue.";
     const form = show(html`<form id="iwQbMatches" class="wi-sheet wi-wide iw-batch w-sensitive">
       ${title("Match with QuickBooks", data.company ? "QuickBooks Live · " + data.company : "QuickBooks Live")}
-      <div class="wi-body"><p class="hint">For orders already invoiced by hand in QuickBooks. Ticked orders are marked as invoiced, so they stop showing as unbilled. Nothing is sent to customers, and nothing changes in QuickBooks.</p>
+      <div class="wi-body"><p class="hint">For orders already invoiced by hand in QuickBooks. Mark the selected orders as invoiced to remove them from unbilled orders. Nothing is sent to customers, and nothing changes in QuickBooks.</p>
         ${data.suggestions.length ? groups.map(([kind, name, hint]) => {
           const entries = data.suggestions.filter(entry => entry.match === kind);
-          return entries.length ? panel(name, html`<div class="iw-panel-body">${note(hint)}</div><div class="iw-list">${entries.map(row)}</div>`, tag(String(entries.length))) : "";
+          return entries.length ? panel(name, html`<div class="iw-panel-body">${note(hint)}
+            ${kind === "ambiguous" && shrink && limitedChoices ? html`<div class="wi-workflow-actions">${inSheet("Review fewer orders", "wi-matches-smaller")}</div>` : ""}
+          </div><div class="iw-list">${entries.map(row)}</div>`, tag(String(entries.length))) : "";
         }) : data.complete === false
           ? note("This date range contains too many orders or QuickBooks invoices to confirm matches." + (shrink ? " Try reviewing fewer orders at once." : data.next ? " Continue to the next order to keep reviewing." : ""))
           : note("No unbilled dispatches on this page.")}
-        ${shrink ? inSheet("Review fewer orders", "wi-matches-smaller") : ""}
-      </div><footer class="wi-foot"><p class="err" id="wiError" role="alert"></p><div class="row">
+        ${shrink && data.complete === false ? inSheet("Review fewer orders", "wi-matches-smaller") : ""}
+      </div><footer class="wi-foot"><p class="err" id="wiError" role="alert"></p><p class="err" id="iwQbConflict" role="alert"></p><div class="row">
         <span class="iw-batch-progress" data-selection role="status"></span>
         ${inSheet("Back", "wi-back")}
         ${previous.length ? inSheet("Previous orders", "wi-matches-previous") : ""}
         ${data.next ? inSheet("Next orders", "wi-matches-next") : ""}
-        ${data.suggestions.some(entry => entry.invoice) ? html`<button type="submit" class="btn">Mark as already invoiced</button>` : ""}
+        ${data.suggestions.some(entry => entry.invoice || entry.candidates?.length) ? html`<button type="submit" class="btn">Mark as already invoiced</button>` : ""}
       </div></footer></form>`, async (name, _element, form) => {
       if (name === "wi-matches-smaller") return busy(form, () => quickbooksMatches(back, after, Math.ceil(data.limit / 2), previous));
       if (name === "wi-matches-next") return busy(form, () => quickbooksMatches(back, data.next, limit, [...previous, { after, limit }]));
@@ -353,20 +411,33 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
       }
       if (name !== "submit") return;
       await busy(form, async () => {
-        const chosen = new Set([...form.querySelectorAll("[name=match]:checked")].map(input => input.value));
-        const matches = data.suggestions.filter(entry => entry.invoice && chosen.has(entry.orderId))
-          .map(entry => ({ orderId: entry.orderId, version: entry.version, remoteId: entry.invoice.id }));
-        if (!matches.length) throw new Error("Tick the orders to mark as already invoiced.");
+        const { picks, conflict } = selection(form);
+        if (conflict) throw new Error(conflictMessage);
+        const matches = data.suggestions.filter(entry => picks.has(entry.orderId))
+          .map(entry => ({ orderId: entry.orderId, version: entry.version, remoteId: picks.get(entry.orderId) }));
+        if (!matches.length) throw new Error("Select the orders to mark as already invoiced.");
         const result = await api("POST", root + "/quickbooks-matches", { matches, review: data.review, after, limit });
         toast(countLabel(result.recorded, "order") + " marked as invoiced in QuickBooks. Nothing was emailed.");
         await back();
       });
     }, back);
     const update = () => {
-      const size = form.querySelectorAll("[name=match]:checked").length;
-      form.querySelector("[data-selection]").textContent = size + " ticked";
+      const { picks, counts, conflict } = selection(form);
+      const size = picks.size;
+      form.querySelector("[data-selection]").textContent = size + " selected";
+      const feedback = form.querySelector("#iwQbConflict");
+      feedback.textContent = conflict ? conflictMessage : "";
+      for (const control of form.querySelectorAll("[name=invoice-choice]")) {
+        if (counts.get(control.value) > 1) {
+          control.setAttribute("aria-invalid", "true");
+          control.setAttribute("aria-errormessage", feedback.id);
+        } else {
+          control.removeAttribute("aria-invalid");
+          control.removeAttribute("aria-errormessage");
+        }
+      }
       const submit = form.querySelector("[type=submit]");
-      if (submit) { submit.disabled = !size; submit.textContent = size ? "Mark " + countLabel(size, "order") + " as already invoiced" : "Mark as already invoiced"; }
+      if (submit) { submit.disabled = !size || conflict; submit.textContent = size ? "Mark " + countLabel(size, "order") + " as already invoiced" : "Mark as already invoiced"; }
     };
     form.addEventListener("change", update);
     update();

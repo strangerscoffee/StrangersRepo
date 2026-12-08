@@ -36,14 +36,37 @@ test("pairs each order with one QuickBooks invoice: same customer and total, dat
     invoice("902", "Cafe Umlaut", 3000, "2026-11-20", "already-used"),
   ];
   const result = Object.fromEntries(pairUp(orders, remote, { "c-Linked Ltd": "q-linked" }, new Set(["902"]), "2026-11-26").map(s => [s.orderId, s]));
-  assert.deepEqual([result.A.match, result.A.invoice.id], ["exact", "10205"], "the first order takes the earlier invoice");
-  assert.deepEqual([result.B.match, result.B.invoice.id], ["exact", "10237"]);
+  for (const suggestion of [result.A, result.B]) {
+    assert.deepEqual([suggestion.match, suggestion.invoice, suggestion.candidates?.map(candidate => candidate.id)],
+      ["ambiguous", null, ["10205", "10237"]], "overlapping equal orders need a choice even with two available invoices");
+  }
   assert.deepEqual([result.C.match, result.C.invoice.id], ["amount", "10231"], "a different total is offered, not assumed");
   assert.equal(result.D.match, "none", "an invoice from before the order was placed isn't its invoice");
   assert.deepEqual([result.E.match, result.E.invoice.id], ["exact", "10206"], "the QuickBooks name is used");
   assert.equal(result.F.match, "none", "a voided (£0) invoice never counts");
   assert.deepEqual([result.G.match, result.G.invoice.id], ["exact", "900"], "a linked QuickBooks customer matches whatever it's called");
   assert.deepEqual([result.H.match, result.H.invoice.id], ["exact", "901"], "accents and punctuation are ignored; used invoices aren't offered again");
+});
+
+test("an exact invoice contested by another order cannot be offered to a differing-total order", () => {
+  const today = "2026-11-26";
+  const orders = [
+    order("A", "Weekly Cafe", 6000, "2026-11-17", "2026-11-18"),
+    order("B", "Weekly Cafe", 6000, "2026-11-24", "2026-11-25"),
+    order("C", "Weekly Cafe", 6400, "2026-11-24", "2026-11-25"),
+  ];
+  const suggestions = pairUp(orders, [invoice("1", "Weekly Cafe", 6000, today)], {}, new Set(), today);
+  assert.deepEqual(suggestions.map(({ match, invoice, candidateCount }) => [match, invoice, candidateCount]),
+    [["ambiguous", null, 1], ["ambiguous", null, 1], ["none", null, 0]]);
+});
+
+test("one order with two exact invoices requires a choice", () => {
+  const today = "2026-11-26";
+  const local = order("A", "Weekly Cafe", 6000, today, today);
+  const remote = [invoice("2", "Weekly Cafe", 6000, today), invoice("1", "Weekly Cafe", 6000, "2026-11-25")];
+  const [result] = pairUp([local], remote, {}, new Set(), today);
+  assert.deepEqual([result.match, result.invoice, result.candidateCount, result.candidates.map(candidate => candidate.id)],
+    ["ambiguous", null, 2, ["1", "2"]]);
 });
 
 test("an invoice too long after dispatch, or for another customer, isn't offered", () => {
@@ -348,4 +371,101 @@ test("a paired QuickBooks invoice shows on the business's Billing tab; Check Qui
   assert.match(elsewhere.problem, /linked to a different QuickBooks customer/);
   assert.equal(srv.sql("SELECT remote_customer_id FROM wholesale_invoiced_elsewhere WHERE remote_id='1201'")[0].remote_customer_id, "");
   assert.ok(provider.state.calls.filter(c => c.path.includes("/invoice/1201")).every(c => c.method === "GET"), "QuickBooks is only read");
+});
+
+test("overlapping weekly £60 orders on different pages need an explicit QuickBooks invoice selection", async () => {
+  const realm = "1234567890";
+  const status = (await ok("GET", root + "/quickbooks/status?environment=production")).body;
+  if (status.connection.status !== "connected") await connectFixture();
+  else if (status.activeEnvironment !== "production") {
+    srv.sql("UPDATE quickbooks_settings SET active_environment='production',version=version+1 WHERE id=1");
+  }
+  const business = "Weekly Cafe";
+  const { body: { customer } } = await ok("POST", root + "/customers", { business, address: "3 Road", postcode: "NR1 1AA", status: "Active" });
+  const day = 86400000;
+  const created = Date.now() - 60 * day;
+  const local = ["A", "B", "C"].map((character, index) => ({
+    id: "WS-" + character.repeat(32),
+    reference: "WEEK-" + (index + 1),
+    createdAt: created + index * 7 * day,
+    total: index === 2 ? 7500 : 6000,
+  }));
+  for (const { id, reference, createdAt, total } of local) {
+    srv.sql(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
+      VALUES ('order','${id}',json_object('preview',0,'status','Dispatched','customerId','${customer.id}',
+        'reference','${reference}','totalPence',${total},'createdAt',${createdAt},'dispatchedAt',${createdAt}),1,${createdAt})`);
+  }
+  const date = ukDay(local[1].createdAt);
+  const remote = provider.state.invoices.production;
+  const manual = { Id: "9101", DocNumber: "MANUAL-61", TxnDate: date, TotalAmt: 60, Balance: 60, CustomerRef: { value: "51", name: business }, CurrencyRef: { value: "GBP" } };
+  const add = (id, extra = {}) => remote.set(id, { ...manual, Id: id, ...extra });
+  add("9101");
+  add("9102", { DocNumber: "USED" });
+  add("9103", { CurrencyRef: { value: "EUR" } });
+  add("9104", { CustomerRef: { value: "52", name: "Another Cafe" } });
+  add("9105", { PrivateNote: "sc-qbo-invoice-v1" });
+  add("9107", { TotalAmt: 75, TxnDate: ukDay(local[2].createdAt) });
+  srv.sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
+    VALUES ('WS-${"D".repeat(32)}','${customer.id}','production','${realm}','9102','USED','${date}',6000,6000,'Owner',${created})`);
+
+  const route = root + "/invoicing/quickbooks-matches";
+  const read = async (after, limit = 1) => (await ok("GET", route + "?" + new URLSearchParams({ limit, ...(after ? { after } : {}) }))).body;
+  const beforeReads = provider.state.calls.length;
+  const first = await read();
+  const second = await read(first.next);
+  const unique = await read(second.next);
+  const summarize = page => page.suggestions.map(row => [row.orderId, row.orderReference, row.match, row.invoice?.id, row.candidateCount, row.candidates?.map(candidate => candidate.id)]);
+  assert.deepEqual([summarize(first), summarize(second), summarize(unique)], [
+    [[local[0].id, "WEEK-1", "ambiguous", undefined, 1, ["9101"]]],
+    [[local[1].id, "WEEK-2", "ambiguous", undefined, 1, ["9101"]]],
+    [[local[2].id, "WEEK-3", "exact", "9107", 0, []]],
+  ]);
+  assert.equal(second.suggestions[0].invoice, null);
+  assert.deepEqual(second.suggestions[0].candidates[0], {
+    id: "9101", number: "MANUAL-61", date, totalPence: 6000, balancePence: 6000,
+    customerId: "51", customerName: business, currency: "GBP",
+  });
+
+  const picked = (row, remoteId) => ({ orderId: row.orderId, version: row.version, remoteId });
+  const confirm = (page, matches, after) => call("POST", route, { review: page.review, limit: page.limit, after, matches });
+  const selected = picked(second.suggestions[0], "9101");
+  add("9106", { TotalAmt: 64 });
+  const withDifferentTotal = await read(first.next);
+  const both = await read(undefined, 2);
+  assert.equal((await confirm(both, both.suggestions.map(row => picked(row, "9101")))).status, 400, "one invoice cannot be selected twice");
+  for (const id of ["9102", "9103", "9104", "9105", "9106", "9107"]) {
+    const refused = await confirm(withDifferentTotal, [picked(withDifferentTotal.suggestions[0], id)], first.next);
+    assert.deepEqual([refused.status, refused.body.code], [409, "quickbooks_match_changed"], `invoice ${id}: ${refused.text}`);
+  }
+  const outsidePage = await confirm(await read(), [selected]);
+  assert.deepEqual([outsidePage.status, outsidePage.body.code], [409, "quickbooks_match_changed"], outsidePage.text);
+
+  const extraExact = Array.from({ length: 20 }, (_, index) => String(9201 + index));
+  for (const id of extraExact) add(id, { DocNumber: "MANUAL-" + id });
+  const capped = await read(undefined, 200);
+  const cappedOrder = capped.suggestions.find(row => row.orderId === local[1].id);
+  assert.deepEqual([cappedOrder.candidateCount, cappedOrder.candidates.map(candidate => candidate.id)],
+    [21, ["9101", ...extraExact.slice(0, -1)]]);
+  const lastCandidate = extraExact.at(-1);
+  const hidden = await confirm(capped, [picked(cappedOrder, lastCandidate)]);
+  assert.deepEqual([hidden.status, hidden.body.code], [409, "quickbooks_match_changed"], hidden.text);
+  const expanded = (await read(first.next)).suggestions[0];
+  assert.deepEqual([expanded.candidateCount, expanded.candidates.map(candidate => candidate.id)], [21, ["9101", ...extraExact]]);
+  for (const id of extraExact) remote.delete(id);
+
+  const beforeChange = await read(first.next);
+  remote.get("9101").DocNumber = "MANUAL-61-CORRECTED";
+  const stale = await confirm(beforeChange, [selected], first.next);
+  assert.deepEqual([stale.status, stale.body.code], [409, "quickbooks_match_changed"], stale.text);
+  assert.equal(srv.sql("SELECT COUNT(*) AS n FROM wholesale_invoiced_elsewhere WHERE remote_id='9101'")[0].n, 0);
+
+  const fresh = await read(first.next);
+  const confirmed = await confirm(fresh, [selected], first.next);
+  assert.deepEqual([confirmed.status, confirmed.body.recorded], [200, 1], confirmed.text);
+  const recorded = srv.sql("SELECT order_id,doc_number,total_pence FROM wholesale_invoiced_elsewhere WHERE remote_id='9101'");
+  assert.deepEqual(recorded, [{ order_id: local[1].id, doc_number: "MANUAL-61-CORRECTED", total_pence: 6000 }]);
+  assert.equal(srv.sql(`SELECT COUNT(*) AS n FROM wholesale_billed_orders WHERE order_id='${local[0].id}'`)[0].n, 0);
+  const reused = await confirm(fresh, [selected], first.next);
+  assert.deepEqual([reused.status, reused.body.code], [409, "quickbooks_match_changed"], reused.text);
+  assert.ok(provider.state.calls.slice(beforeReads).every(call => call.method === "GET"), "matching only reads from QuickBooks");
 });
