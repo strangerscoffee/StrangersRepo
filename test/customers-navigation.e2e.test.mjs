@@ -252,3 +252,332 @@ test("Follow-ups keeps the selected type and status when reviewing an account an
     }
   }
 });
+
+const segmentsEndpoint = "/api/admin/crm/segments";
+
+async function enableCampaignSegments(fixture) {
+  for (const key of ["workspace", "overview", "segments", "sources.wholesale"]) {
+    assert.equal((await fixture.request(admin, "/api/admin/crm/features/" + key, "PUT", {enabled:true}, fixture.cookie)).status, 200, key);
+  }
+}
+
+async function openCampaignSegments(page, phone = false) {
+  page.setDefaultTimeout(5000);
+  await page.goto(admin + "/#crm");
+  const main = page.getByRole("main");
+  await main.getByRole("heading", {name:"Customer overview", exact:true}).waitFor();
+  const navigation = phone
+    ? page.getByRole("dialog", {name:"Customer menu", exact:true})
+    : page.locator("#sideNav").getByRole("navigation", {name:"Customer sections", exact:true});
+  if (phone) await page.getByRole("button", {name:"Customer menu", exact:true}).click();
+  else await navigation.getByText("Campaigns", {exact:true}).click();
+  await navigation.getByRole("link", {name:"Segments", exact:true}).click();
+  return main;
+}
+
+test("Campaign segments preserve edits made while saving an audience", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await enableCampaignSegments(fixture);
+  const existingName = "Existing audience";
+  const existing = await fixture.request(admin, segmentsEndpoint, "POST",
+    {name:existingName, source:"all", rule:"customers"}, fixture.cookie);
+  assert.equal(existing.status, 201);
+  const db = await fixture.runtime.getD1Database("DB");
+  const now = Date.now();
+  await db.batch([
+    db.prepare("UPDATE crm_sources SET generation=1,active_generation=1,last_sync_at=? WHERE id='wholesale'").bind(now),
+    db.prepare("INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,status,order_count,outstanding_pence,orders_json) VALUES('wholesale',1,'first','First','first','active',1,1200,'[]'),('wholesale',1,'second','Second','second','active',2,800,'[]'),('wholesale',1,'third','Third','third','active',0,0,'[]')"),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+
+  for (const [device, width, height] of [["Phone", 390, 844], ["Desktop", 1440, 980]]) {
+    await t.test(device, {timeout:20000}, async () => {
+      const context = await openLocalBrowser(fixture, browser, {width, height}, true, {hasTouch:device === "Phone"});
+      const page = await context.newPage();
+      const releasePost = Promise.withResolvers(), releaseRefresh = Promise.withResolvers();
+      const releaseRetry = Promise.withResolvers();
+      const posted = [];
+      let segmentReads = 0;
+      await page.route(url => url.pathname === segmentsEndpoint, async route => {
+        if (route.request().method() === "POST") {
+          const {name, source, rule} = route.request().postDataJSON();
+          posted.push({name, source, rule});
+          if (posted.length === 1) return route.fulfill({status:400, json:{message:"Check the segment fields."}});
+          if (posted.length === 2) await releasePost.promise;
+        } else if (++segmentReads === 2) {
+          await releaseRefresh.promise;
+          if (device === "Desktop") return route.fulfill({status:503, json:{message:"Segment service unavailable"}});
+        } else if (device === "Desktop" && segmentReads === 3) {
+          await releaseRetry.promise;
+        }
+        return route.fallback();
+      });
+
+      try {
+        const main = await openCampaignSegments(page, device === "Phone");
+        const name = main.getByRole("textbox", {name:"Name", exact:true});
+        const source = main.getByRole("combobox", {name:"Source", exact:true});
+        const rule = main.getByRole("combobox", {name:"Customers who match", exact:true});
+        const save = main.getByRole("button", {name:"Save segment", exact:true});
+        const saving = main.getByRole("status").filter({hasText:"Saving segment…"});
+        const savedAudience = label => main.getByRole("list", {name:"Saved segments", exact:true})
+          .getByRole("listitem").filter({has:page.getByText(label, {exact:true})});
+        const first = {name:device + " balance reminders", source:"wholesale", rule:"outstanding"};
+        const next = {...first, name:device + " next reminders",
+          ...(device === "Phone" ? {source:"all", rule:"never_ordered"} : {})};
+        const saved = main.getByRole("status").filter({hasText:"Segment “" + first.name + "” saved. Your current changes are unsaved."});
+        const storedAudiences = async () => (await db.prepare("SELECT name,source,rule FROM crm_segments WHERE name LIKE ? ORDER BY name")
+          .bind(device + " %").all()).results;
+
+        await name.fill(first.name);
+        await source.selectOption(first.source);
+        await rule.selectOption(first.rule);
+        await save.click();
+        await main.getByRole("alert").filter({hasText:"Check the segment fields."}).waitFor();
+        assert.deepEqual(await storedAudiences(), []);
+        assert.equal(await name.inputValue(), first.name);
+        assert.equal(await source.inputValue(), first.source);
+        assert.equal(await rule.inputValue(), first.rule);
+        assert.ok(await save.isEnabled());
+
+        const post = page.waitForRequest(request => new URL(request.url()).pathname === segmentsEndpoint && request.method() === "POST");
+        await save.click();
+        await saving.waitFor();
+        await post;
+        assert.deepEqual(posted, [first, first]);
+        assert.ok(await save.isDisabled());
+        await source.selectOption(next.source);
+        await rule.selectOption(next.rule);
+        await name.fill(next.name);
+        await name.press("Enter");
+        assert.deepEqual(await storedAudiences(), []);
+
+        const refresh = page.waitForRequest(request => new URL(request.url()).pathname === segmentsEndpoint && request.method() === "GET");
+        releasePost.resolve();
+        await refresh;
+        assert.deepEqual(await storedAudiences(), [first]);
+        assert.equal(await name.inputValue(), next.name, "the POST must preserve edits typed while the save was pending");
+        assert.equal(await source.inputValue(), next.source);
+        assert.equal(await rule.inputValue(), next.rule);
+        assert.ok(await name.evaluate(el => el === document.activeElement));
+        assert.ok(await save.isDisabled());
+
+        releaseRefresh.resolve();
+        const existingRow = savedAudience(existingName);
+        const existingConfirmation = existingRow.getByRole("button", {name:"Remove segment", exact:true});
+        if (device === "Desktop") {
+          await main.getByRole("alert").filter({hasText:"Couldn’t refresh the saved segments."}).waitFor();
+          assert.ok(await saved.isVisible());
+          const retry = main.getByRole("button", {name:"Refresh saved segments", exact:true});
+          const retried = page.waitForRequest(request => new URL(request.url()).pathname === segmentsEndpoint && request.method() === "GET");
+          await retry.press("Enter");
+          await retried;
+          assert.ok(await save.isDisabled());
+          await existingRow.getByText("Remove", {exact:true}).press("Enter");
+          await existingConfirmation.focus();
+          releaseRetry.resolve();
+        }
+        await saved.waitFor();
+        const firstRow = savedAudience(first.name);
+        await firstRow.waitFor();
+        assert.ok(await firstRow.getByText("2", {exact:true}).isVisible());
+        assert.equal(await name.inputValue(), next.name);
+        assert.equal(await source.inputValue(), next.source);
+        assert.equal(await rule.inputValue(), next.rule);
+        const retainedFocus = device === "Desktop" ? existingConfirmation : name;
+        assert.ok(await retainedFocus.isVisible());
+        assert.ok(await retainedFocus.evaluate(el => el === document.activeElement));
+        assert.ok(await save.isEnabled());
+        assert.deepEqual(posted, [first, first], "refreshing the list must not resubmit the segment");
+        assert.equal(segmentReads, device === "Desktop" ? 3 : 2);
+
+        await name.press("Enter");
+        const nextRow = savedAudience(next.name);
+        await nextRow.waitFor();
+        assert.ok(await nextRow.getByText(device === "Phone" ? "1" : "2", {exact:true}).isVisible());
+        assert.deepEqual(posted, [first, first, next]);
+        assert.deepEqual(await storedAudiences(), [first, next]);
+        assert.equal(await name.inputValue(), "");
+        assert.equal(await source.inputValue(), "all");
+        assert.equal(await rule.inputValue(), "customers");
+      } finally {
+        releasePost.resolve();
+        releaseRefresh.resolve();
+        releaseRetry.resolve();
+        await context.close();
+      }
+    });
+  }
+});
+
+test("Removing a saved campaign segment preserves draft focus and restores focus from a removed row", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await enableCampaignSegments(fixture);
+  const create = async name => {
+    const response = await fixture.request(admin, segmentsEndpoint, "POST", {name, source:"wholesale", rule:"customers"}, fixture.cookie);
+    assert.equal(response.status, 201);
+    return (await response.json()).id;
+  };
+  const remaining = await create("Regulars");
+  const removed = await create("Local cafés");
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, {width:1440, height:980}, true);
+  const page = await context.newPage();
+  const releaseDelete = Promise.withResolvers();
+  await page.route(url => url.pathname === segmentsEndpoint + "/" + removed, async route => {
+    await releaseDelete.promise;
+    return route.fallback();
+  });
+
+  try {
+    const main = await openCampaignSegments(page);
+    const list = main.getByRole("list", {name:"Saved segments", exact:true});
+    const item = label => list.getByRole("listitem").filter({has:page.getByText(label, {exact:true})});
+    const confirmRemove = async row => {
+      await row.getByText("Remove", {exact:true}).press("Enter");
+      await row.getByRole("button", {name:"Remove segment", exact:true}).press("Enter");
+    };
+    const ids = async () => (await (await fixture.request(admin, segmentsEndpoint, "GET", undefined, fixture.cookie)).json())
+      .segments.filter(segment => !segment.system).map(segment => segment.id);
+    const cafes = item("Local cafés");
+    const regulars = item("Regulars");
+
+    const deleting = page.waitForRequest(request => new URL(request.url()).pathname === segmentsEndpoint + "/" + removed && request.method() === "DELETE");
+    await confirmRemove(cafes);
+    await deleting;
+    const name = main.getByRole("textbox", {name:"Name", exact:true});
+    const source = main.getByRole("combobox", {name:"Source", exact:true});
+    const rule = main.getByRole("combobox", {name:"Customers who match", exact:true});
+    await name.fill("Unsent audience");
+    await source.selectOption("wholesale");
+    await rule.selectOption("outstanding");
+    await rule.focus();
+    assert.deepEqual(new Set(await ids()), new Set([removed, remaining]));
+
+    releaseDelete.resolve();
+    await cafes.waitFor({state:"hidden"});
+    assert.deepEqual(await ids(), [remaining]);
+    assert.equal(await name.inputValue(), "Unsent audience");
+    assert.equal(await source.inputValue(), "wholesale");
+    assert.equal(await rule.inputValue(), "outstanding");
+    assert.ok(await rule.evaluate(el => el === document.activeElement), "deletion must keep focus where the user moved it");
+
+    await confirmRemove(regulars);
+    await regulars.waitFor({state:"hidden"});
+    assert.deepEqual(await ids(), []);
+    const preceding = item("Outstanding balance");
+    assert.ok(await preceding.evaluate(el => el === document.activeElement), "a neighboring audience receives focus when the focused row is removed");
+  } finally {
+    releaseDelete.resolve();
+    await context.close();
+  }
+});
+
+test("Retrying a campaign segment whose save response was lost records one audience and one audit event", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await enableCampaignSegments(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath: process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, {width:1440, height:980}, true);
+  const page = await context.newPage();
+  const db = await fixture.runtime.getD1Database("DB");
+  const posted = [];
+  const lostStatuses = [];
+  const storedAudiences = async () => (await db.prepare("SELECT name,source,rule FROM crm_segments ORDER BY name,source,rule").all()).results;
+  const auditCount = async () => (await db.prepare("SELECT COUNT(*) AS count FROM audit_log WHERE kind='crm' AND text='Saved CRM segment'").first()).count;
+
+  await page.route(url => url.pathname === segmentsEndpoint, async route => {
+    const request = route.request();
+    if (request.method() !== "POST") return route.fallback();
+    posted.push(request.postDataJSON());
+    if (posted.length === 2) return route.fulfill({status:429, json:{message:"Segment service is busy."}});
+    if (posted.length === 1 || posted.length === 5) {
+      // Commit the real Worker write before simulating the browser losing the response.
+      const response = await fixture.runtime.dispatchFetch(request.url(), {
+        method:"POST", headers:await request.allHeaders(), body:request.postDataBuffer(),
+      });
+      lostStatuses.push(response.status);
+      await response.arrayBuffer();
+      return route.abort("connectionreset");
+    }
+    return route.fallback();
+  });
+
+  try {
+    const main = await openCampaignSegments(page);
+    const name = main.getByRole("textbox", {name:"Name", exact:true});
+    const source = main.getByRole("combobox", {name:"Source", exact:true});
+    const rule = main.getByRole("combobox", {name:"Customers who match", exact:true});
+    const save = main.getByRole("button", {name:"Save segment", exact:true});
+    const alert = main.getByRole("alert");
+    const saved = main.getByRole("status").filter({hasText:"Segment saved."});
+    const ready = save.and(page.locator(":enabled"));
+    const audience = {name:"Lost acknowledgement", source:"wholesale", rule:"outstanding"};
+    const original = {...audience, name:"Next audience"};
+    const updated = {...original, rule:"never_ordered"};
+
+    async function fill(values) {
+      await name.fill(values.name);
+      await source.selectOption(values.source);
+      await rule.selectOption(values.rule);
+    }
+
+    async function waitForSaved() {
+      await saved.waitFor();
+      await ready.waitFor();
+    }
+
+    await fill(audience);
+    await save.click();
+    await alert.waitFor();
+    assert.deepEqual(lostStatuses, [201]);
+    assert.deepEqual(await storedAudiences(), [audience]);
+    assert.equal(await auditCount(), 1);
+    assert.equal(await name.inputValue(), audience.name);
+    assert.equal(await source.inputValue(), audience.source);
+    assert.equal(await rule.inputValue(), audience.rule);
+
+    await name.press("Enter");
+    await alert.filter({hasText:"Segment service is busy."}).waitFor();
+    assert.deepEqual(await storedAudiences(), [audience]);
+    assert.equal(await auditCount(), 1);
+
+    await name.press("Enter");
+    await waitForSaved();
+    assert.deepEqual(await storedAudiences(), [audience]);
+    assert.equal(await auditCount(), 1);
+    assert.deepEqual(posted.slice(1, 3), [posted[0], posted[0]]);
+    assert.match(posted[0].requestId, /^[\da-f]{8}-(?:[\da-f]{4}-){3}[\da-f]{12}$/i);
+    assert.equal(await name.inputValue(), "");
+
+    await fill(audience);
+    await save.click();
+    await waitForSaved();
+    assert.notEqual(posted[3].requestId, posted[0].requestId);
+    assert.deepEqual({...audience, requestId:posted[3].requestId}, posted[3]);
+    assert.deepEqual(await storedAudiences(), [audience, audience]);
+    assert.equal(await auditCount(), 2);
+
+    await fill(original);
+    await save.click();
+    await alert.waitFor();
+    assert.deepEqual(lostStatuses, [201, 201]);
+    assert.deepEqual(await storedAudiences(), [audience, audience, original]);
+    assert.equal(await auditCount(), 3);
+
+    await rule.selectOption(updated.rule);
+    await save.click();
+    await waitForSaved();
+    assert.notEqual(posted[5].requestId, posted[4].requestId);
+    assert.deepEqual({...updated, requestId:posted[5].requestId}, posted[5]);
+    assert.deepEqual(await storedAudiences(), [audience, audience, updated, original]);
+    assert.equal(await auditCount(), 4);
+  } finally {
+    await context.close();
+  }
+});
