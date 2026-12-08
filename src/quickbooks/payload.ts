@@ -14,8 +14,11 @@ function address(value:{name:string;address:string;postcode:string}){
   if(parts.length>5)throw invalid('The invoice address needs more than five QuickBooks address lines. Review it before exporting.');
   return{...Object.fromEntries(parts.map((line,index)=>['Line'+(index+1),line])),PostalCode:value.postcode};
 }
+export const invoiceCorrectionMemoLine = (number: string) => 'Replaces invoice ' + number;
+
 export function invoiceDetails(value:InvoiceCandidate,requestId:string,customerPaymentInstructions:boolean){
-  const memo=['Supply date: '+value.supplyDate,'Payment terms: '+value.paymentTerms.label,value.paymentTerms.note,
+  const memo=[value.originalInvoiceNumber ? invoiceCorrectionMemoLine(value.originalInvoiceNumber) : '',
+    'Supply date: '+value.supplyDate,'Payment terms: '+value.paymentTerms.label,value.paymentTerms.note,
     customerPaymentInstructions ? value.paymentInstructions : ''].filter(Boolean).join('\n');
   const note=[ADAPTER_VERSION,'Strangers request: '+requestId,'Strangers invoice: '+value.number,'Payment instructions:',value.paymentInstructions].join('\n');
   if(memo.length>1000||note.length>4000)throw invalid('Payment information exceeds the QuickBooks memo limits. Review it before exporting.');

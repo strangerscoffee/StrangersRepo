@@ -21,7 +21,11 @@ function setup(t) {
   db.exec(`
     CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,country TEXT,currency TEXT,realm_id TEXT,generation TEXT,version INTEGER);
     CREATE TABLE quickbooks_environment_mappings(environment TEXT,realm_id TEXT,version INTEGER,data TEXT,PRIMARY KEY(environment,realm_id));
-    CREATE TABLE quickbooks_exports(id INTEGER PRIMARY KEY,environment TEXT,realm_id TEXT,remote_id TEXT,state TEXT,invoice_id INTEGER,payload TEXT NOT NULL DEFAULT '{}');
+    CREATE TABLE quickbooks_exports(id INTEGER PRIMARY KEY,environment TEXT,realm_id TEXT,remote_id TEXT,state TEXT,invoice_id INTEGER,
+      payload TEXT NOT NULL DEFAULT '{}',connection_generation TEXT NOT NULL DEFAULT '',write_started_at INTEGER NOT NULL DEFAULT 0,
+      write_attempted_at INTEGER NOT NULL DEFAULT 0,
+      created_remote INTEGER NOT NULL DEFAULT 0,number_conflict TEXT NOT NULL DEFAULT '');
+    CREATE INDEX quickbooks_export_invoice ON quickbooks_exports(invoice_id,environment);
     CREATE UNIQUE INDEX quickbooks_remote_link ON quickbooks_exports(environment,realm_id,remote_id) WHERE remote_id<>'';
     CREATE TABLE wholesale_preview(kind TEXT,id TEXT,data TEXT,PRIMARY KEY(kind,id));
     CREATE TABLE wholesale_invoices(seq INTEGER PRIMARY KEY,invoice_number TEXT UNIQUE,customer_id TEXT,data TEXT);
@@ -164,6 +168,70 @@ test("already represented identities, unresolved exports and financial overlap c
   const contested = rows().find(row => row.id === "1012");
   assert.equal(contested.disposition, "conflict", "a frozen Live invoice attributes that exact remote customer to another business");
   assert.equal(contested.owner, null);
+});
+
+test("a verified foreign invoice keeps its history when a website invoice shares its number", t => {
+  const { db, stage, rows } = setup(t);
+  const number = "10482";
+  const proof = JSON.stringify({kind: "Invoice", remoteId: "2100", customerRef: "103"});
+  const payload = JSON.stringify({DocNumber: number, CustomerRef: {value: "101"}});
+  db.prepare("INSERT INTO wholesale_invoices VALUES(1,?,'reviewed',?)").run(number,
+    JSON.stringify({invoiceDate: day, totals: {netPence: 1000, grossPence: 1200}}));
+  db.prepare(`INSERT INTO quickbooks_exports(id,environment,realm_id,connection_generation,remote_id,state,invoice_id,payload)
+    VALUES(1,'production',?,?,'2100','review',1,?)`).run(connection.realm, connection.generation, payload);
+  stage(2100, 103, {number});
+  const current = () => rows().find(row => row.id === "2100");
+  const hold = () => assert.match(current().reason, /already uses this number/);
+  assert.match(current().reason, /website export/);
+  db.prepare("UPDATE quickbooks_exports SET remote_id='',number_conflict=?").run(proof);
+  assert.deepEqual(current(), {kind: "Invoice", id: "2100", customer: "103", owner: "history-only", disposition: "matched", reason: "",
+    net: 1000, gross: 1200, balance: 400});
+
+  // One observation may release only the precise invoice, customer's reference and company it proves.
+  stage(2101, 110, {number});
+  assert.match(rows().find(row => row.id === "2101").reason, /already uses this number/);
+  const setEvidence = db.prepare("UPDATE quickbooks_exports SET number_conflict=?");
+  for (const evidence of ["", "malformed", ...[
+    {kind: "SalesReceipt", remoteId: "2100", customerRef: "103"},
+    {kind: "Invoice", remoteId: "2101", customerRef: "103"},
+    {kind: "Invoice", remoteId: "2100", customerRef: "101"},
+  ].map(record => JSON.stringify(record))]) {
+    setEvidence.run(evidence);
+    hold();
+  }
+  setEvidence.run(proof);
+  db.exec("UPDATE quickbooks_exports SET connection_generation='retired'");
+  hold();
+  db.prepare("UPDATE quickbooks_exports SET connection_generation=?").run(connection.generation);
+  db.exec("UPDATE quickbooks_exports SET environment='sandbox'");
+  hold();
+  db.exec("UPDATE quickbooks_exports SET environment='production',realm_id='previous-company'");
+  hold();
+  db.prepare("UPDATE quickbooks_exports SET realm_id=?").run(connection.realm);
+  const setTarget = db.prepare("UPDATE quickbooks_exports SET payload=?");
+  setTarget.run(JSON.stringify({DocNumber: number, CustomerRef: {value: "103"}}));
+  hold();
+  setTarget.run(payload);
+  db.exec("UPDATE quickbooks_exports SET write_attempted_at=1");
+  hold();
+  db.exec("UPDATE quickbooks_exports SET state='uncertain',write_started_at=1");
+  hold();
+  db.exec("UPDATE quickbooks_exports SET state='review',remote_id='2100'");
+  assert.match(current().reason, /website export/);
+
+  // Separate link completion preserves historical attribution and the linked invoice guard.
+  db.exec("UPDATE quickbooks_exports SET state='linked',remote_id='3000',created_remote=1");
+  stage(3000, 101, {number});
+  assert.equal(current().owner, "history-only");
+  assert.equal(rows().find(row => row.id === "3000").disposition, "duplicate");
+  db.exec("UPDATE qb_history_runs SET state='published'");
+  assert.match(current().reason, /was not the reviewed owner/);
+  db.exec("UPDATE qb_history_docs SET approved_owner='history-only' WHERE remote_id='2100'");
+  assert.equal(current().owner, "history-only");
+  db.exec("UPDATE wholesale_invoices SET invoice_number='10483' WHERE seq=1; UPDATE quickbooks_exports SET number_conflict=''");
+  assert.equal(current().owner, "history-only", "correcting the issued number removes the collision without losing the foreign history");
+  db.exec("DELETE FROM qb_history_links WHERE local_id='history-only'");
+  assert.equal(current().disposition, "unmatched");
 });
 
 test("approval keeps only the same exact reviewed owner and rechecks later billing conflicts", t => {
@@ -357,6 +425,8 @@ test('1,500 reviewed documents reconcile and paginate with indexed customer look
     'the remote ID lookup seeks the exact wholesale business');
   assert.ok(plan.some(step=>step.includes('qb_history_alias_document_ref (run_id=? AND kind=? AND doc_number=? AND day=? AND gross=?)')),
     'each duplicate check among linked historical IDs seeks the exact document facts');
+  assert.ok(plan.some(step=>step.includes('SEARCH clash USING INDEX quickbooks_export_invoice (invoice_id=? AND environment=?)')),
+    'a shared invoice number checks conflict evidence for the exact website invoice');
   assert.deepEqual([first.total,first.matches.length,first.nextOffset],[1500,30,30]);
   const second=await matchedPage(env,'run',first.nextOffset,'');
   assert.equal(new Set([...first.matches,...second.matches].map(row=>row.documentId)).size,60);

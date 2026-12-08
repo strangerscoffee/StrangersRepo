@@ -29,6 +29,36 @@ before(async()=>{
 });
 after(async()=>{await browser?.close();await srv?.stop();await provider?.stop();});
 async function context(cookie,viewport,colorScheme){const context=await browser.newContext({viewport,colorScheme});const [name,value]=cookie.split('=');await context.addCookies([{name,value,url:srv.base}]);return context;}
+
+test('Manual export review explains a number conflict and withholds the link action on a phone', {timeout:30000}, async () => {
+ const invoice=await issued(),adminContext=await context(ADMIN,{width:393,height:852},'light');
+ const page=await adminContext.newPage(),realmId='1234567890';
+ const row={id:987,environment:'sandbox',realmId,companyName:'Example company',number:invoice.number,state:'review',createdAt:Date.now(),attempts:1,
+  numberConflict:true,remoteId:'5100',lastError:`Number taken: ${invoice.number} belongs to Other Ledger Customer (£4,174.43) in QuickBooks. The export for Example QB Cafe is on hold.`};
+ try{
+  await page.route('**/quickbooks/status?**',async route=>{
+   const response=await route.fetch(),data=await response.json();
+   await route.fulfill({response,json:{...data,connection:{...data.connection,realmId}}});
+  });
+  await page.route('**/quickbooks/exports?**',route=>route.fulfill({json:{exports:[row]}}));
+  await page.route('**/quickbooks/exports/987/review?**',route=>route.fulfill({json:{export:row,preview:{}}}));
+  await page.goto(srv.base+'/admin#wholesale');
+  await selectWholesaleSection(page,'invoices');
+  await selectInvoiceView(page,'invoices');
+  await page.locator(`[data-act="wh-invoice-open"][data-id="${invoice.id}"]`).click();
+  await page.getByRole('button',{name:'Open QuickBooks'}).click();
+  const detail=page.locator('#qbExportDetail');
+  await detail.getByText('Not linked',{exact:true}).waitFor();
+  assert.equal(await detail.getByRole('button',{name:'Link existing invoice'}).count(),0);
+  const retry=detail.getByRole('button',{name:'Review and retry original export'});
+  assert.equal(await retry.getAttribute('aria-describedby'),'qbExportReason');
+  assert.equal(await detail.locator('#qbExportReason').textContent(),row.lastError);
+  await retry.focus();
+  assert.equal(await retry.evaluate(button=>button===document.activeElement),true);
+  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth+1),true);
+ }finally{await adminContext.close();}
+});
+
 for(const [device,viewport]of [['phone',{width:393,height:852}],['ipad',{width:820,height:1180}],['desktop',{width:1440,height:1000}]])for(const colorScheme of ['light','dark']){
  test(`QuickBooks ${device} ${colorScheme}: tested Sandbox export, Live readiness, switching and customer balances`,{timeout:180000},async()=>{
   const invoice=await issued(),adminContext=await context(ADMIN,viewport,colorScheme),customerContext=await context(BUYER,viewport,colorScheme);

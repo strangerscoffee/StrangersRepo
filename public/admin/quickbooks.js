@@ -259,15 +259,16 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
     const billing=sameCompany&&!working&&workflows?.billingIssue(linked?observed?.invoice_issue:row.lastError);
     const balanceLabels={voided:"Voided",settled:"No payment due",paid:"Paid","part-paid":"Part paid",unpaid:"Unpaid"};
     const form=show(html`<div id="qbExportDetail" class="wi-sheet wi-wide">${title(row.number+" · QuickBooks "+modeName(scope),row.companyName+" · Company #"+row.realmId)}<div class="wi-body wi-section"><div class="wi-section-heading"><span class="pill ${linked?"ok":"warn"}" id="qbExportState">${states[row.state]||row.state}</span>${refreshButton("qb-operation-status","Refresh export status")}</div>
-      ${row.lastError?html`<div class="wi-reasons">${row.lastError}</div>`:""}${!sameCompany?html`<p class="wi-reasons">This export belongs to a different company. Reconnect its original ${modeName(scope)} company to continue.</p>`:""}${!active&&!linked?html`<p class="wi-reasons">${modeName(scope)} is inactive. Switch environments before retrying this saved export.</p>`:""}
-      <dl class="qb-meta"><div class="kv"><span>Saved</span><span>${stamp(row.createdAt)}</span></div><div class="kv"><span>QuickBooks invoice ID</span><span>${row.remoteId||"Awaiting confirmation"}</span></div><div class="kv"><span>Attempts</span><span>${row.attempts}</span></div>${row.retryAt&&working?html`<div class="kv"><span>Next scheduled attempt</span><span>${stamp(row.retryAt)}</span></div>`:""}</dl>
+      ${row.lastError?html`<div class="wi-reasons" id="qbExportReason">${row.lastError}</div>`:""}${!sameCompany?html`<p class="wi-reasons">This export belongs to a different company. Reconnect its original ${modeName(scope)} company to continue.</p>`:""}${!active&&!linked?html`<p class="wi-reasons">${modeName(scope)} is inactive. Switch environments before retrying this saved export.</p>`:""}
+      <dl class="qb-meta"><div class="kv"><span>Saved</span><span>${stamp(row.createdAt)}</span></div><div class="kv"><span>QuickBooks invoice ID</span><span>${row.numberConflict?"Not linked":row.remoteId||"Awaiting confirmation"}</span></div><div class="kv"><span>Attempts</span><span>${row.attempts}</span></div>${row.retryAt&&working?html`<div class="kv"><span>Next scheduled attempt</span><span>${stamp(row.retryAt)}</span></div>`:""}</dl>
       ${linked?html`<section class="wi-section"><div class="wi-section-heading"><h3>Payment status</h3>${sameCompany?refreshButton("qb-balance","Check payment in QuickBooks"):""}</div><p><strong>${balanceLabels[observed?.status]||"Balance unconfirmed"}</strong>${observed?.status&&observed.status!=="review"?" · "+money(observed.outstanding_pence)+" outstanding":""}</p>${observed?.payment_voided&&observed.status!=="voided"?html`<p class="hint">Payment voided in QuickBooks.</p>`:""}${observed?.invoice_issue?html`<p class="hint">${observed.invoice_issue}</p>`:""}${observed?.reason?html`<p class="wi-reasons">${observed.reason}</p>`:""}<p class="hint">Checked ${stamp(observed?.observed_at)}. ${scope==="sandbox"?"Sandbox balances are for testing and are never shown to customers.":"Record payments in QuickBooks. Verified remaining balances appear in the customer’s invoices."}</p></section>`:""}
       <details class="qb-review" ${!linked?raw("open"):""}><summary>Saved invoice review</summary>${financialReview(result.preview)}</details>
       ${billing?html`<div class="row"><button class="btn soft" type="button" data-sheet="qb-review-billing">Review billing address</button></div>`:""}
-      ${!linked&&!working&&active&&sameCompany?html`<div class="row"><button class="btn" type="button" data-sheet="qb-retry">Review and retry original export</button>${row.remoteId?html`<button class="btn soft" type="button" data-sheet="qb-adopt">Link existing invoice</button>`:""}</div>`:""}<p class="hint">An existing export is never moved to another company or given a new request ID.</p></div>${footer(null,"Back")}</div>`,async(action,element,current)=>{
+      ${!linked&&!working&&active&&sameCompany?html`<div class="row">${result.canCorrectNumber?html`<button class="btn" type="button" data-sheet="qb-correct-number" aria-describedby="qbExportReason">Use next available number</button>`:""}<button class="btn ${result.canCorrectNumber?"soft":""}" type="button" data-sheet="qb-retry" ${row.numberConflict&&row.lastError?raw('aria-describedby="qbExportReason"'):""}>Review and retry original export</button>${row.remoteId&&!row.numberConflict?html`<button class="btn soft" type="button" data-sheet="qb-adopt">Link existing invoice</button>`:""}</div>`:""}<p class="hint">Retrying the same invoice uses its existing company and request ID.</p></div>${footer(null,"Back")}</div>`,async(action,element,current)=>{
       if(action==="qb-retry"||action==="qb-adopt"){operationConfirmation(action,row,result,state,back);return;}
       await busy(current,async()=>{
         if(action==="qb-review-billing"){await workflows.openBilling(id,scope,()=>openOperation(scope,id,back));return;}
+        if(action==="qb-correct-number"){await openNumberCorrection(scope,id,()=>openOperation(scope,id,back));return;}
         if(action==="qb-balance"){await api("POST",path("/exports/"+id+"/refresh",scope),{});notify("Payment status checked.");}
         await openOperation(scope,id,back);
       });
@@ -279,6 +280,32 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       catch(error){if(form.isConnected&&!$("#scrim")?.hidden){const output=form.querySelector("#wiError");if(output)output.textContent=error.message;}}
     },2000);
     return form;
+  }
+  async function openNumberCorrection(scope,id,back){
+    const endpoint=path("/exports/"+id+"/correct-number",scope),review=await api("GET",endpoint);
+    const requestKey=crypto.randomUUID();
+    show(html`<form id="qbNumberCorrection" class="wi-sheet wi-choice">${title("Use next available number",review.business)}
+      <div class="wi-body wi-section"><dl class="qb-meta"><div class="kv"><dt>Issued invoice number</dt><dd>${review.number}</dd></div><div class="kv"><dt>Next available number</dt><dd>${review.nextNumber}</dd></div><div class="kv"><dt>QuickBooks company</dt><dd>${review.company}</dd></div></dl>
+      ${review.blockingRecord?html`<p class="hint">${review.blockingRecord}</p>`:""}
+      <p>The website invoice, PDF and QuickBooks export for ${review.business} will use ${review.nextNumber}. Dates and amounts stay the same. The corrected copy shows the former number.</p>
+      ${review.automatic?html`<p class="hint">QuickBooks email follows your automatic invoicing settings after export.</p>`:""}
+      <button class="btn soft" type="button" data-sheet="qb-number-refresh" hidden>Check next number again</button>
+      <label class="wi-check"><input id="qbNumberReviewed" type="checkbox" required><span>I’ve checked the customer, company and invoice numbers.</span></label></div>${footer("Use "+review.nextNumber+" and retry export","Back")}</form>`,async(action,_element,form)=>{
+      if(action==="qb-number-refresh"){await busy(form,()=>openNumberCorrection(scope,id,back));return;}
+      if(action!=="submit")return;
+      await busy(form,async()=>{
+        if(!form.querySelector("#qbNumberReviewed").checked)throw new Error("Review the invoice number correction first.");
+        let saved;
+        try { saved=await api("POST",endpoint,{ifVersion:review.version,nextNumber:review.nextNumber,requestKey,reviewed:true}); }
+        catch (error) {
+          if(error.status===409)form.querySelector('[data-sheet="qb-number-refresh"]').hidden=false;
+          throw error;
+        }
+        await processQueued(scope,saved.export);
+        await back();
+        toast("Corrected invoice number to "+saved.correction.number+".");
+      });
+    },back);
   }
   function operationConfirmation(action,row,result,state,back){
     const adopt=action==="qb-adopt";
@@ -297,5 +324,5 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       });
     },()=>openOperation(row.environment,row.id,back));
   }
-  return{open,openInvoice};
+  return{open,openInvoice,openNumberCorrection};
 };

@@ -18,6 +18,7 @@ export interface QuickBooksMappings extends CompanyScope {
 export interface Issue { code: string; message: string }
 export interface InvoiceCandidate {
   localInvoiceId: number; number: string; localCustomerId: string; customerRef: string | null;
+  originalInvoiceNumber?: string;
   invoiceDate: string; supplyDate: string; dueDate: string | null;
   supplierVat:string;
   currency: "GBP"; priceBasis: "inclusive" | "exclusive";
@@ -41,6 +42,8 @@ const installationId = (value: unknown): value is string => typeof value === "st
 const vatNumber = (value: string) => value.replace(/[^A-Za-z0-9]/g, "").replace(/^GB/i, "").toUpperCase();
 const hash = async (value: unknown) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value))))].map(value => value.toString(16).padStart(2, "0")).join("");
 const reference = (value: ScopedReference | undefined, scope: CompanyScope) => value && value.active === true && validId(value.id) && value.realmId === scope.realmId && value.environment === scope.environment ? value.id : null;
+export const correctedInvoiceRequestId = async (previousRequestId: string, number: string) =>
+  "sc-inv-" + (await hash([previousRequestId, number])).slice(0, 40);
 
 /** Inputs are authoritative local invoice snapshots and separately reviewed company mappings, never customer POST data. */
 export async function previewInvoice(invoice: InvoiceDocument, mappings: QuickBooksMappings, preparingCustomer = false): Promise<ExportPreview> {
@@ -83,10 +86,13 @@ export async function previewInvoice(invoice: InvoiceDocument, mappings: QuickBo
   if (amountFields.some(key => !money(invoice.totals[key]) || !money(sums[key]) || sums[key] !== invoice.totals[key])) add("invoice_totals", "Saved line totals must exactly match the issued invoice totals.");
   const breakdown = Array.isArray(invoice.vatBreakdown) ? invoice.vatBreakdown : [];
   if (breakdown.length !== groups.size || new Set(breakdown.map(row => row.rateId)).size !== breakdown.length || breakdown.some(row => { const group = groups.get(row.rateId); return !group || group.basisPoints !== row.basisPoints || amountFields.some(key => row[key] !== group[key]); })) add("vat_breakdown", "Saved VAT breakdown must exactly match the issued lines.");
-  const candidate: InvoiceCandidate = { localInvoiceId: invoice.id!, number: invoice.number!, localCustomerId: invoice.customerId, customerRef, invoiceDate: invoice.invoiceDate, supplyDate: invoice.supplyDate, dueDate: invoice.dueDate, supplierVat:invoice.seller.vatNumber,currency: "GBP", priceBasis: invoice.priceBasis, billTo: { ...invoice.billTo }, shipping:{name:String(invoice.deliveryLocation?.name||invoice.billTo.name),address:String(invoice.deliveryLocation?.address||invoice.billTo.address),postcode:String(invoice.deliveryLocation?.postcode||invoice.billTo.postcode)},termRef:reference(mappings.termRef,scope),paymentTerms: { ...invoice.paymentTerms }, paymentInstructions: invoice.paymentInstructions, lines, totals: { ...invoice.totals } };
+  const candidate: InvoiceCandidate = { localInvoiceId: invoice.id!, number: invoice.number!, localCustomerId: invoice.customerId, customerRef, invoiceDate: invoice.invoiceDate, supplyDate: invoice.supplyDate, dueDate: invoice.dueDate, supplierVat:invoice.seller.vatNumber,currency: "GBP", priceBasis: invoice.priceBasis, billTo: { ...invoice.billTo }, shipping:{name:String(invoice.deliveryLocation?.name||invoice.billTo.name),address:String(invoice.deliveryLocation?.address||invoice.billTo.address),postcode:String(invoice.deliveryLocation?.postcode||invoice.billTo.postcode)},termRef:reference(mappings.termRef,scope),paymentTerms: { ...invoice.paymentTerms }, paymentInstructions: invoice.paymentInstructions, lines, totals: { ...invoice.totals },
+    ...(invoice.originalInvoiceNumber ? {originalInvoiceNumber:invoice.originalInvoiceNumber} : {}) };
   // Fingerprint only the export content. Payment/employee metadata is not part of a create operation.
   const fingerprint = await hash(candidate);
-  const requestId = Number.isSafeInteger(invoice.id) && invoice.id! > 0 && validId(scope.realmId) && installationId(mappings.installationId) ? "sc-inv-" + (await hash([mappings.installationId, scope.environment, scope.realmId, invoice.id])).slice(0, 40) : null;
+  const baseRequestId = Number.isSafeInteger(invoice.id) && invoice.id! > 0 && validId(scope.realmId) && installationId(mappings.installationId) ? "sc-inv-" + (await hash([mappings.installationId, scope.environment, scope.realmId, invoice.id])).slice(0, 40) : null;
+  const requestId = baseRequestId && invoice.originalInvoiceNumber && invoice.number
+    ? await correctedInvoiceRequestId(baseRequestId, invoice.number) : baseRequestId;
   return { mode: "preview-only", canTransmit: false, state: blockers.length ? "blocked" : scope.environment==="sandbox"?"ready-for-sandbox-review":"ready-for-live-review", scope, requestId, fingerprint, blockers, candidate: blockers.length ? null : candidate, customerPaymentInstructions: true, notes: ["This review is built from the issued invoice snapshot.", "Live export requires reviewed production settings and successful sandbox evidence.", "Manual paid status is not proof of a QuickBooks payment; no payment transaction is generated.", "Supply date, agreed terms and payment instructions must be preserved in the reviewed API mapping."] };
 }
 

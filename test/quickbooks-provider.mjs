@@ -6,6 +6,7 @@ export function historyQuery(query, rowsByType, pageLimit) {
   if (!entity) return null;
   const name = Object.keys(rowsByType).find(type => type.toLowerCase() === entity.toLowerCase()) || entity;
   let rows = [...(rowsByType[name] || [])];
+  rows = withDocumentNumber(query, rows);
   const idFilter=/\bId IN \(([^)]+)\)/i.exec(query);
   if(idFilter) {
     const ids=new Set([...idFilter[1].matchAll(/'(\d+)'/g)].map(match=>match[1]));
@@ -39,6 +40,15 @@ export function historyQuery(query, rowsByType, pageLimit) {
   return { [name]: records, startPosition: position, maxResults: pageLimit ? size : records.length };
 }
 
+function withDocumentNumber(query, rows) {
+  const exact = /DocNumber\s*=\s*'([^']*)'/i.exec(query)?.[1];
+  if (exact !== undefined) return rows.filter(row => row.DocNumber === exact);
+  const list = /DocNumber\s+IN\s*\(([^)]+)\)/i.exec(query)?.[1];
+  if (list === undefined) return rows;
+  const numbers = new Set(Array.from(list.matchAll(/'(\d+)'/g), match => match[1]));
+  return rows.filter(row => numbers.has(row.DocNumber));
+}
+
 export async function startQuickBooksProvider(){
   const state={calls:[],country:'GB',currency:'GBP',expires:3600,refreshes:0,sequence:0,refreshGate:null,readGate:null,fail:null,code:'test-code',customNumbers:true,serviceDates:true,invoices:{sandbox:new Map(),production:new Map()},payments:{sandbox:new Map(),production:new Map()},requests:{sandbox:new Map(),production:new Map()},dropCreateResponse:false,createTransform:null,rateLimitNext:false};
   const tokenEnvironment=new Map(),revoked=new Set();
@@ -69,8 +79,10 @@ export async function startQuickBooksProvider(){
     if(url.pathname==='/revoke'){const value=JSON.parse(body).token;revoked.add(value);reply(200,{});return;}
     const environment=url.pathname.startsWith('/production/')?'production':'sandbox',access=(req.headers.authorization||'').replace(/^Bearer /,'');
     if(!/^fake-access-\d+$/.test(access)||tokenEnvironment.get(access)!==environment||revoked.has(access)){reply(401,{});return;}
-    if(state.readGate&&url.pathname.includes(state.readGate.path)&&state.readGate.skip>0)state.readGate.skip--;
-    else if(state.readGate&&url.pathname.includes(state.readGate.path)){const gate=state.readGate;if(gate.once)state.readGate=null;await gate.wait;if(gate.response){reply(200,gate.response);return;}}
+    const gate=state.readGate,queryText=url.searchParams.get('query');
+    const atGate=gate&&url.pathname.includes(gate.path)&&(!gate.query||queryText?.includes(gate.query));
+    if(atGate&&gate.skip>0)gate.skip--;
+    else if(atGate){if(gate.once)state.readGate=null;await gate.wait;if(gate.response){reply(200,gate.response);return;}}
     const realmId=state.realmId||'1234567890';
     if(url.pathname.endsWith('/companyinfo/'+realmId)){reply(200,{CompanyInfo:{Id:realmId,CompanyName:'Example UK '+environment,LegalName:state.companyName||(environment==='sandbox'?'Example UK Sandbox Ltd':'Example UK Live Ltd'),Country:state.country}});return;}
     if(url.pathname.endsWith('/preferences')){reply(200,{Preferences:{CurrencyPrefs:{HomeCurrency:{value:state.currency}},SalesFormsPrefs:{CustomTxnNumbers:state.customNumbers,AllowServiceDate:state.serviceDates}}});return;}
@@ -107,9 +119,10 @@ export async function startQuickBooksProvider(){
       const query=url.searchParams.get('query')||'';
       const imported=state.historyTransactions?.[environment]&&historyQuery(query,state.historyTransactions[environment],state.historyPageLimit);
       if(imported){reply(200,{QueryResponse:imported});return;}
-      const name=/FROM (Customer|Item|TaxCode|Term|Invoice|SalesReceipt|CreditMemo)\b/.exec(query)?.[1],position=Number(/STARTPOSITION (\d+)/.exec(query)?.[1]||1),document=/DocNumber\s*=\s*'([^']*)'/.exec(query)?.[1];
+      const name=/FROM (Customer|Item|TaxCode|Term|Invoice|SalesReceipt|CreditMemo)\b/.exec(query)?.[1],position=Number(/STARTPOSITION (\d+)/.exec(query)?.[1]||1);
       const named=/WHERE (DisplayName|Name) = '((?:[^'\\]|\\.)*)'/.exec(query),wanted=named?named[2].replace(/\\(.)/g,'$1').toLowerCase():null;
-      let rows=name==='Customer'?customers:name==='Item'?items:name==='TaxCode'?taxes:name==='Term'?terms:name==='SalesReceipt'||name==='CreditMemo'?(state.otherForms?.[environment]?.[name]||[]):[...state.invoices[environment].values()].filter(invoice=>!document||invoice.DocNumber===document);
+      let rows=name==='Customer'?customers:name==='Item'?items:name==='TaxCode'?taxes:name==='Term'?terms:name==='SalesReceipt'||name==='CreditMemo'?(state.otherForms?.[environment]?.[name]||[]):[...state.invoices[environment].values()];
+      rows=withDocumentNumber(query,rows);
       if(name==='Customer' && query.includes('Active IN (true, false)')) {
         const changed=/MetaData\.LastUpdatedTime > '([^']+)'/.exec(query);
         const created=/MetaData\.CreateTime <= '([^']+)'/.exec(query);
@@ -158,6 +171,7 @@ export async function startQuickBooksProvider(){
       reply(200,{Invoice:row});return;
     }
     const invoice=/\/invoice\/(\d+)$/.exec(url.pathname);if(invoice){const row=state.invoices[environment].get(invoice[1]);reply(row?200:404,row?{Invoice:row}:{});return;}
+    const salesForm=/\/(salesreceipt|creditmemo)\/(\d+)$/.exec(url.pathname);if(salesForm){const key=salesForm[1]==='salesreceipt'?'SalesReceipt':'CreditMemo',row=state.otherForms?.[environment]?.[key]?.find(form=>form.Id===salesForm[2]);reply(row?200:404,row?{[key]:row}:{});return;}
     const found=/\/(customer|item|taxcode|taxrate|account|term)\/(\d+)$/.exec(url.pathname);
     if(found){const [_,kind,id]=found,key={customer:'Customer',item:'Item',taxcode:'TaxCode',taxrate:'TaxRate',account:'Account',term:'Term'}[kind],rows=kind==='customer'?customers:kind==='item'?items:kind==='taxcode'?taxes:kind==='term'?terms:kind==='account'?[{Id:'1',Active:true,AccountType:'Income'}]:[{Id:'7',Active:true,RateValue:20},{Id:'8',Active:true,RateValue:0}],row=rows.find(row=>row.Id===id);reply(row?200:404,row?{[key]:row}:{});return;}
     reply(404,{});

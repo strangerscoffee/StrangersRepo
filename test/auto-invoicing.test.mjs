@@ -45,6 +45,19 @@ const autoRow=source=>srv.sql(`SELECT * FROM wholesale_auto_invoices WHERE sourc
 const exportFor=source=>srv.sql(`SELECT e.* FROM quickbooks_exports e JOIN wholesale_auto_invoices a ON a.invoice_id=e.invoice_id WHERE a.source='${source}' ORDER BY e.id`)[0];
 const attemptedEmails=()=>provider.state.calls.filter(c=>c.method==='POST'&&c.path.endsWith('/send'));
 
+async function connectSandbox() {
+ let state=(await ok('GET',qb+'/status')).body;
+ if(state.connection.status==='connected')return;
+ const started=(await ok('POST',qb+'/connect',{})).body;
+ const nonce=new URL(started.authorizeUrl).searchParams.get('state');
+ assert.ok((await call('GET',qb+'/callback?code=test-code&realmId=1234567890&state='+nonce)).status<400);
+ state=(await ok('GET',qb+'/status')).body;
+ await ok('POST',qb+'/confirm',{ifVersion:state.connection.version,vatNumber:'GB123456789',confirmed:true});
+ state=(await ok('GET',qb+'/status')).body;
+ const mappings=(await ok('GET',qb+'/mappings')).body;
+ await ok('PUT',qb+'/mappings',{ifVersion:mappings.version,connectionVersion:state.connection.version,coffeeItemId:'50',deliveryItemId:'51',taxMappings:[{rateId:'standard',basisPoints:2000,taxCodeId:'3'},{rateId:'zero',basisPoints:0,taxCodeId:'4'}],term:{localId:'net-30',quickbooksId:'30'},reviewed:true});
+}
+
 before(async()=>{
  provider=await startQuickBooksProvider();
  srv=await startServer({scheduled:true,writeLimit:5000,vars:({base})=>({...quickBooksVars(provider.origin),QUICKBOOKS_REDIRECT_URI:base+qb+'/callback'})});
@@ -138,12 +151,7 @@ test('Cleared tabs with different agreed terms wait for individual invoices',asy
 });
 
 test('With QuickBooks: missing customers and coffee items are made (or existing ones used), the invoice is exported and QuickBooks emails it',async()=>{
- // Connect the Sandbox company and choose the general coffee item, VAT codes and terms (as an admin does once).
- const started=(await ok('POST',qb+'/connect',{})).body,nonce=new URL(started.authorizeUrl).searchParams.get('state');
- assert.ok((await call('GET',qb+'/callback?code=test-code&realmId=1234567890&state='+nonce)).status<400);let s=(await ok('GET',qb+'/status')).body;
- await ok('POST',qb+'/confirm',{ifVersion:s.connection.version,vatNumber:'GB123456789',confirmed:true});s=(await ok('GET',qb+'/status')).body;
- const mappings=(await ok('GET',qb+'/mappings')).body;
- await ok('PUT',qb+'/mappings',{ifVersion:mappings.version,connectionVersion:s.connection.version,coffeeItemId:'50',deliveryItemId:'51',taxMappings:[{rateId:'standard',basisPoints:2000,taxCodeId:'3'},{rateId:'zero',basisPoints:0,taxCodeId:'4'}],term:{localId:'net-30',quickbooksId:'30'},reviewed:true});
+ await connectSandbox();
  await switches(true,true,true);
  const fresh=await business('Brand New Roasters',{accountsEmail:'accounts@brandnew.example'});
  const o=await order(fresh.cookie,{quantity:6});await status(o,'Dispatched');
@@ -314,24 +322,57 @@ test('An order placed before the business had an address is invoiced with the ad
  assert.equal((await latest(o.id)).customerSnapshot?.address||'','');
 });
 
-test('A number already taken by an invoice typed into QuickBooks says whose it is, shows on the Overview, and Try again sends ours once renumbered',async()=>{
+test('Scheduled automatic invoicing rechecks a number taken by another customer and sends the original invoice after renumbering',async()=>{
+ await connectSandbox();
  await switches(true,true,true);
- // QuickBooks suggests the number after ours for invoices typed in by hand, so one may already hold the next number (25 Nov 2026).
- const lastNumber=srv.sql("SELECT invoice_number FROM wholesale_invoices ORDER BY seq DESC LIMIT 1")[0].invoice_number,digits=/(\d+)$/.exec(lastNumber)[1];
- const next=lastNumber.slice(0,-digits.length)+String(Number(digits)+1).padStart(digits.length,'0');
- const template=[...provider.state.invoices.sandbox.values()].at(-1),typed={...structuredClone(template),Id:'7100',DocNumber:next,CustomerRef:{value:'99',name:'Strangers Roastery'},TotalAmt:3914.06,TxnDate:'2026-11-24',SyncToken:'0'};
+ const {settings}=(await ok('GET',root+'/invoice-settings')).body;
+ const seq=srv.sql("SELECT COALESCE((SELECT seq FROM sqlite_sequence WHERE name='wholesale_invoices'),0) AS seq")[0].seq;
+ const next=settings.invoicePrefix+String(settings.firstInvoiceNumber+seq).padStart(6,'0');
+ const typed={Id:'7100',DocNumber:next,CustomerRef:{value:'99',name:'Strangers Roastery'},TotalAmt:3914.06,TxnDate:'2026-11-24',SyncToken:'0'};
  provider.state.invoices.sandbox.set(typed.Id,typed);
- const {cookie}=await business('Clash Cafe');const o=await order(cookie);await status(o,'Dispatched');
- await waitForAuto('order:'+o.id,row=>row.state==='held','held on the taken number');
- const held=autoRow('order:'+o.id);assert.match(held.reason,new RegExp(`Number taken: QuickBooks already has an invoice ${next} \\(Strangers Roastery, £3914\\.06, 24 Nov\\)`));
- assert.equal(exportFor('order:'+o.id).state,'review');const sentBefore=attemptedEmails().length;
+ const {cookie}=await business('Clash Cafe'),o=await order(cookie),source='order:'+o.id;
+ const invoicePosts=()=>provider.state.calls.filter(c=>c.method==='POST'&&c.path.endsWith('/invoice')&&JSON.parse(c.body).DocNumber===next);
+ const sentBefore=attemptedEmails().length;
+ await status(o,'Dispatched');
+ await waitForAuto(source,row=>row.state==='held','held on the taken number');
+ const held=autoRow(source);assert.match(held.reason,new RegExp(`Number taken: QuickBooks already has an invoice ${next} \\(Strangers Roastery, £3,914\\.06, 24 Nov\\)`));
+ assert.match(held.reason,/website invoice for Clash Cafe/);
+ const saved=exportFor(source);
+ assert.equal(saved.state,'review');
+ assert.equal(saved.remote_id,'','another customer’s invoice is never a linked export');
+ assert.deepEqual(JSON.parse(saved.number_conflict),{kind:'Invoice',remoteId:typed.Id,customerRef:'99'});
+ assert.equal(saved.write_started_at,0);
  const overview=(await ok('GET','/api/admin/overview')).body;
  const notice=overview.attention.find(a=>/Clash Cafe's invoice needs attention/.test(a.title));assert.ok(notice,JSON.stringify(overview.attention.map(a=>a.title)));assert.match(notice.detail,/Strangers Roastery/);assert.equal(notice.action.href,'#wholesale/invoices');
- // Renumbered in QuickBooks: Try again under Automatic invoicing sends ours and emails it as usual.
+
+ async function dueRecheck() {
+  await srv.sqlAsync(`UPDATE wholesale_auto_invoices SET retry_at=0 WHERE source='${source}'`);
+  await cron();
+  return waitForAuto(source,row=>row.state!=='held'||row.retryAt,'scheduled recheck completed');
+ }
+ const stillHeld=await dueRecheck();
+ assert.equal(stillHeld.state,'held');
+ assert.ok(stillHeld.retryAt>Date.now());
+ assert.equal(invoicePosts().length,0);
+ assert.equal(attemptedEmails().length,sentBefore);
+
  typed.DocNumber='10239';typed.SyncToken='1';
- await ok('POST',`${root}/auto-invoicing/order:${o.id}/retry`,{});
- await waitForAuto('order:'+o.id,row=>row.state==='done','sent after renumbering');
- const exported=exportFor('order:'+o.id);assert.equal(exported.state,'linked');assert.notEqual(exported.remote_id,'7100');assert.equal(exported.created_remote,1);
+ // An older row with only a hold message cannot establish who owned the number.
+ await srv.sqlAsync(`UPDATE quickbooks_exports SET number_conflict='' WHERE id=${saved.id}`);
+ assert.equal((await dueRecheck()).state,'held');
+ assert.equal(invoicePosts().length,0);
+ // Older rows stored the foreign invoice under remote_id. Recheck it in the original company before resuming.
+ await srv.sqlAsync(`UPDATE quickbooks_exports SET remote_id='${typed.Id}' WHERE id=${saved.id}`);
+ const resumed=await dueRecheck();
+ assert.notEqual(resumed.state,'held',resumed.reason);
+ await waitForAuto(source,row=>row.state==='done','sent after renumbering');
+ const exported=exportFor(source);
+ assert.equal(exported.id,saved.id);assert.equal(exported.request_id,saved.request_id);assert.equal(exported.payload,saved.payload);
+ assert.equal(exported.state,'linked');assert.notEqual(exported.remote_id,typed.Id);assert.equal(exported.created_remote,1);
+ assert.equal(invoiceOf(o.id).invoice_number,next);
+ assert.equal(provider.state.invoices.sandbox.get(exported.remote_id).DocNumber,next);
+ await cron();
+ assert.equal(invoicePosts().length,1,'only one invoice create for its original reserved number');
  assert.equal(attemptedEmails().length,sentBefore+1,'emailed automatically, nothing having gone before');
  assert.equal(provider.state.invoices.sandbox.get('7100').DocNumber,'10239','the typed-in invoice is left alone');
  assert.ok(!(await ok('GET','/api/admin/overview')).body.attention.some(a=>/Clash Cafe/.test(a.title)),'notice gone once sent');
@@ -419,6 +460,53 @@ test('Using QuickBooks invoice numbers: the next after the highest there, waitin
  },'batch invoice recovered when QuickBooks returned');
  assert.equal(invoiceOf(batched.id).invoice_number,'10301','approved batch uses the shared sequence');
  await ok('PUT',root+'/invoice-settings/numbering',{ifVersion:saved.version,shared:false});
+});
+
+test('Automatic email waits for the original reference on a corrected invoice with no payment instructions',async()=>{
+ await connectSandbox();
+ await switches(true,false,false);
+ const cafe=await business('Corrected Invoice Email Cafe');
+ const correctedOrder=await order(cafe.cookie),legacyOrder=await order(cafe.cookie);
+ const correctedSource='order:'+correctedOrder.id,legacySource='order:'+legacyOrder.id;
+ await status(correctedOrder,'Dispatched');
+ await status(legacyOrder,'Dispatched');
+ const corrected=await waitForAuto(correctedSource,row=>row.state==='done','issue corrected invoice fixture');
+ const legacy=await waitForAuto(legacySource,row=>row.state==='done','issue uncorrected invoice fixture');
+ // Supply the issued snapshot that the correction leaves, before exports are queued.
+ await srv.sqlAsync(`UPDATE wholesale_invoices SET invoice_number='41083',data=json_set(data,'$.originalInvoiceNumber','41082','$.paymentInstructions','') WHERE seq=${corrected.invoiceId};
+   UPDATE wholesale_invoices SET data=json_set(data,'$.paymentInstructions','') WHERE seq=${legacy.invoiceId};`);
+ await switches(true,true,false);
+ await srv.sqlAsync(`UPDATE wholesale_auto_invoices SET state='issued',retry_at=0 WHERE source IN ('${correctedSource}','${legacySource}')`);
+ await cron();
+ await waitForAuto(correctedSource,row=>row.state==='done'&&row.quickbooks?.state==='linked','link corrected invoice without emailing yet');
+ await waitForAuto(legacySource,row=>row.state==='done'&&row.quickbooks?.state==='linked','link uncorrected invoice without emailing yet');
+ const saved=exportFor(correctedSource),old=exportFor(legacySource);
+ const remote=provider.state.invoices.sandbox.get(saved.remote_id),originalMemo=remote.CustomerMemo.value;
+ assert.equal(JSON.parse(saved.preview).candidate.paymentInstructions,'');
+ assert.match(originalMemo,/^Replaces invoice 41082\n/);
+ remote.CustomerMemo.value=originalMemo.replace(/^Replaces invoice 41082\n/,'');
+ await srv.sqlAsync(`UPDATE quickbooks_exports SET preview=json_remove(preview,'$.customerPaymentInstructions') WHERE id=${old.id};
+   UPDATE wholesale_auto_invoices SET state='held',retry_at=0 WHERE source IN ('${correctedSource}','${legacySource}');`);
+ await switches(true,true,true);
+ await cron();
+ const outcome=()=>waitForAuto(correctedSource,row=>row.state==='done'||row.state==='held'&&row.retryAt,'check corrected email');
+ const emailCalls=operation=>attemptedEmails().filter(call=>call.path.endsWith('/invoice/'+operation.remote_id+'/send'));
+ const held=await outcome();
+ assert.deepEqual([held.state,emailCalls(saved).length],['held',0],held.reason);
+ assert.match(held.reason,/Replaces invoice 41082/);
+ assert.equal(exportFor(correctedSource).email_state,'retryable');
+ await waitForAuto(legacySource,row=>row.state==='done','email uncorrected legacy invoice');
+ assert.equal(emailCalls(old).length,1);
+
+ remote.CustomerMemo.value=originalMemo.replace('41082','410820');
+ await ok('POST',`${root}/auto-invoicing/${correctedSource}/retry`,{});
+ assert.equal((await outcome()).state,'held');
+ assert.equal(emailCalls(saved).length,0,'another number must not match as a prefix');
+ remote.CustomerMemo.value=originalMemo.replaceAll('\n','\r\n');
+ await ok('POST',`${root}/auto-invoicing/${correctedSource}/retry`,{});
+ await waitForAuto(correctedSource,row=>row.state==='done','email corrected copy after fixing the memo');
+ assert.equal(exportFor(correctedSource).email_state,'sent');
+ assert.equal(emailCalls(saved).length,1);
 });
 
 test('A held automatic export rechecks the chosen billing address and retries the same invoice',async()=>{

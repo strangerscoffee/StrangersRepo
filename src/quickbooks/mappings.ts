@@ -168,8 +168,12 @@ export async function productLinks(env:Env,mode:Environment,realm:string,keys:st
 export function mappingStillMatches(data:MappingData,value:InvoiceCandidate,products:Map<string,string>=new Map()){
   return data.customerLinks[value.localCustomerId]===value.customerRef&&(data.termLinks[value.paymentTerms.id]||null)===value.termRef&&value.lines.every(line=>(line.productKey?products.get(line.productKey):line.kind==='coffee'?data.coffeeItemId:data.deliveryItemId)===line.itemRef&&data.taxMappings.some(rate=>rate.rateId===line.localRateId&&rate.basisPoints===line.vatBasisPoints&&rate.taxCodeId===line.taxCodeRef));
 }
-export async function verifyFrozenReferences(read:Read,value:InvoiceCandidate){
+export async function verifyFrozenCustomer(read:Read,value:InvoiceCandidate){
   const customer=await entity(read,'customer',value.customerRef!);if(customer.CurrencyRef?.value&&customer.CurrencyRef.value!=='GBP')throw invalid('The saved QuickBooks customer no longer uses GBP.');
+  return customer;
+}
+export async function verifyFrozenReferences(read:Read,value:InvoiceCandidate){
+  const customer=await verifyFrozenCustomer(read,value);
   for(const ref of new Set(value.lines.map(line=>line.itemRef!)))await salesItem(read,ref);
   for(const line of new Map(value.lines.map(line=>[line.taxCodeRef+':'+line.vatBasisPoints,line])).values()){const tax=await salesTax(read,line.taxCodeRef!,line.vatBasisPoints);if(tax.taxable!==line.taxable||tax.taxRateRef!==line.taxRateRef)throw invalid('A saved VAT treatment changed in QuickBooks. Review the original export.');}
   if(value.termRef)await term(read,value.termRef,value.paymentTerms.id);

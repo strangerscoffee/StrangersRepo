@@ -13,7 +13,8 @@ import { issueForOrder, issueForTab, InvoiceHold } from "./wholesaleInvoices";
 import { wakeIntegration } from "./integrationSignals";
 import { machineRequest } from "./quickbooks/jobs";
 import { emailLinkedInvoice, ExportHold, queueAutomaticExport } from "./quickbooks/autoExport";
-import type { ExportOperation } from "./quickbooks/operationTypes";
+import { recheckAutomaticNumberConflict } from "./quickbooks/ledger";
+import { isPrewriteNumberConflict, numberConflictMessage, type ExportOperation } from "./quickbooks/operationTypes";
 import { isBillingIssue } from "./quickbooks/billingReviews";
 
 export interface AutoSettings { issue: boolean; quickbooks: boolean; email: boolean; since: number; enabledBy: string; enabledByName: string }
@@ -98,8 +99,12 @@ export async function processAutoInvoice(env: Env, source: string, req: Request 
     if (source.startsWith("batch:") && !approved) return await finish(env, source, owner, "held", "Review this approved invoice batch.", holdDelay(row.attempts), invoiceId);
     if (!approved && !settings.quickbooks) return await finish(env, source, owner, "done", "", 0, invoiceId);
     let exported: ExportOperation | null;
-    try { exported = await queueAutomaticExport(req, env, invoiceId, approved?.by_id || settings.enabledBy, source, owner); }
-    catch (error) {
+    try {
+      exported = await queueAutomaticExport(req, env, invoiceId, approved?.by_id || settings.enabledBy, source, owner);
+      if (row.state === "held" && exported?.auto && !exported.manual_retry && isPrewriteNumberConflict(exported)) {
+        exported = await recheckAutomaticNumberConflict(req, env, exported, source, owner);
+      }
+    } catch (error) {
       if (error instanceof ExportHold || (error instanceof ApiError && error.status < 500 && error.code !== "quickbooks_busy")) return await finish(env, source, owner, "held", "QuickBooks: " + error.message, holdDelay(row.attempts), invoiceId);
       throw error;
     }
@@ -140,16 +145,30 @@ export async function runAutoInvoicing(env: Env) {
 async function overview(env: Env) {
   const [{ settings, version: v }, rows, waiting] = await Promise.all([
     autoSettings(env),
-    env.DB.prepare(`SELECT a.*, i.invoice_number, e.id AS export_id, e.state AS export_state, e.last_error AS export_error, e.environment, e.email_state FROM wholesale_auto_invoices a
+    env.DB.prepare(`SELECT a.*, i.invoice_number, e.id AS export_id, e.state AS export_state, e.last_error AS export_error, e.environment, e.email_state,
+      CASE WHEN a.state='held' AND i.paid=0 AND e.environment='production' AND e.state='review' AND e.auto=1 AND e.manual_retry=0
+        AND e.write_started_at=0 AND e.write_attempted_at=0 AND e.created_remote=0 AND e.last_error LIKE 'Number taken: %'
+        AND length(i.invoice_number) BETWEEN 1 AND 12 AND i.invoice_number NOT GLOB '*[^0-9]*'
+        AND (e.remote_id<>'' OR CASE WHEN json_valid(e.number_conflict) THEN json_extract(e.number_conflict,'$.kind')='Invoice' ELSE 0 END)
+        THEN 1 ELSE 0 END AS number_conflict
+      FROM wholesale_auto_invoices a
       LEFT JOIN wholesale_invoices i ON i.seq=a.invoice_id
       LEFT JOIN quickbooks_exports e ON e.id=(SELECT id FROM quickbooks_exports WHERE invoice_id=a.invoice_id ORDER BY auto DESC,id DESC LIMIT 1)
-      ORDER BY CASE WHEN a.state='held' THEN 0 ELSE 1 END, a.updated_at DESC LIMIT 60`).all<AutoRow & { invoice_number: string | null; export_id: number | null; export_state: string | null; export_error: string | null; environment: string | null; email_state: string | null }>(),
+      ORDER BY CASE WHEN a.state='held' THEN 0 ELSE 1 END, a.updated_at DESC LIMIT 60`).all<AutoRow & { invoice_number: string | null; export_id: number | null; export_state: string | null; export_error: string | null; environment: string | null; email_state: string | null; number_conflict: number }>(),
     env.DB.prepare("SELECT state, COUNT(*) AS n FROM wholesale_auto_invoices WHERE state IN ('pending','issued','exporting','held') GROUP BY state").all<{ state: string; n: number }>(),
   ]);
   return {
     settings: { issue: settings.issue, quickbooks: settings.quickbooks, email: settings.email, since: settings.since || null, enabledByName: settings.enabledByName },
     version: v, counts: Object.fromEntries(waiting.results.map((r) => [r.state, r.n])),
-    items: rows.results.map((r) => ({ source: r.source, kind: r.source.startsWith("tab:") ? "tab" : r.source.startsWith("batch:") ? "batch" : "order", orderId: r.source.startsWith("order:") ? r.source.slice(6) : null, business: r.business, invoiceId: r.invoice_id, invoiceNumber: r.invoice_number, state: r.state, reason: r.reason, retryAt: r.retry_at || null, updatedAt: r.updated_at, quickbooks: r.export_state ? { id: r.export_id, state: r.export_state, environment: r.environment, email: r.email_state || "", billingReview: r.export_state === "review" && isBillingIssue(r.export_error || "") } : null })),
+    items: rows.results.map((r) => ({
+      source: r.source, kind: r.source.startsWith("tab:") ? "tab" : r.source.startsWith("batch:") ? "batch" : "order",
+      orderId: r.source.startsWith("order:") ? r.source.slice(6) : null, business: r.business, invoiceId: r.invoice_id, invoiceNumber: r.invoice_number,
+      state: r.state, reason: numberConflictMessage(r.reason), retryAt: r.retry_at || null, updatedAt: r.updated_at,
+      quickbooks: r.export_state ? {
+        id: r.export_id, state: r.export_state, environment: r.environment, email: r.email_state || "",
+        billingReview: r.export_state === "review" && isBillingIssue(r.export_error || ""), numberConflict: !!r.number_conflict,
+      } : null,
+    })),
   };
 }
 
@@ -183,13 +202,13 @@ export async function handleAutoInvoiceAdmin(req: Request, env: Env, route: stri
   if (item && req.method === "POST") {
     await readJson(req, 1024);
     const [, source, action] = item;
-    // Try again also restarts this invoice's QuickBooks send when it stopped for review before anything was written there (25 Nov 2026):
-    // usually a number already taken by an invoice typed into QuickBooks. Every check runs again before anything is sent, and the
-    // invoice is still emailed automatically, as nothing went out before.
+    // Restart pre-write setup holds. Invoice number conflicts go through the same scoped recheck as scheduled work.
     if (action === "retry") {
+      const at = Date.now();
       const restarted = await env.DB.prepare(`UPDATE quickbooks_exports SET state='queued',retry_at=0,attempts=0,last_error='',lease_owner=NULL,lease_until=0,updated_at=?,version=version+1
-        WHERE auto=1 AND manual_retry=0 AND state='review' AND created_remote=0 AND write_started_at=0 AND lease_until<=?
-          AND invoice_id=(SELECT invoice_id FROM wholesale_auto_invoices WHERE source=? AND state='held')`).bind(Date.now(), Date.now(), source).run();
+        WHERE auto=1 AND manual_retry=0 AND state='review' AND created_remote=0 AND write_started_at=0 AND write_attempted_at=0 AND lease_until<=?
+          AND remote_id='' AND number_conflict='' AND last_error NOT LIKE 'Number taken: %' AND last_error NOT LIKE 'A matching QuickBooks invoice exists.%'
+          AND invoice_id=(SELECT invoice_id FROM wholesale_auto_invoices WHERE source=? AND state='held' AND lease_until<=?)`).bind(at, at, source, at).run();
       if (restarted.meta.changes) await audit(env, "wholesale_auto_invoicing", user.name, `${user.name} tried ${source} again in QuickBooks.`);
     }
     const result = action === "retry"

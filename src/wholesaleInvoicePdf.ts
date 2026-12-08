@@ -127,6 +127,7 @@ export function renderWholesaleInvoicePdf(invoice: InvoiceDocument, options: { d
   const reference = (invoice as InvoiceDocument & { orderReference?: string }).orderReference;
   flow.gap(9).facts([
     ["Invoice number", pdf.fit(number, 280, 10, true) === number ? null : number],
+    ["Replaces invoice", draft ? null : invoice.originalInvoiceNumber],
     ["Order", invoice.orderId], ["Purchase reference", reference],
   ], { size: 8.5, labelW: 112 });
   flow.gap(13);

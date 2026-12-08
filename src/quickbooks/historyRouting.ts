@@ -19,7 +19,25 @@ const localId = (value: string) => `(typeof(${value})='text' AND length(${value}
   AND ${value} NOT GLOB '*[^A-Za-z0-9:._-]*')`;
 const safeJson = (value: string) => `(CASE WHEN json_valid(${value}) THEN ${value} ELSE '{}' END)`;
 const siteGross = `json_extract(${safeJson("site.data")},'$.totals.grossPence')`;
-export const HISTORY_FROZEN_CUSTOMER_REF = `json_extract(${safeJson("e.payload")},'$.CustomerRef.value')`;
+const frozenCustomerRef = (payload: string) => `json_extract(${safeJson(payload)},'$.CustomerRef.value')`;
+export const HISTORY_FROZEN_CUSTOMER_REF = frozenCustomerRef("e.payload");
+
+// Only the exact foreign document observed before an export write can share a
+// website number. Keep that proof if the export later links to a different ID.
+const clashEvidence = safeJson("clash.number_conflict");
+const clashPayload = safeJson("clash.payload");
+const clashTarget = frozenCustomerRef("clash.payload");
+const foreignInvoiceWithSameNumber = `site.customer_id<>own.confirmed_owner AND EXISTS (
+  SELECT 1 FROM quickbooks_exports clash WHERE clash.invoice_id=site.seq AND clash.environment='production'
+    AND clash.realm_id=r.realm AND clash.connection_generation=r.generation
+    AND ((clash.state='review' AND clash.remote_id='' AND clash.write_started_at=0 AND clash.write_attempted_at=0 AND clash.created_remote=0)
+      OR (clash.state='linked' AND ${remoteRef("clash.remote_id")} AND clash.remote_id<>d.remote_id))
+    AND json_extract(${clashEvidence},'$.kind')='Invoice'
+    AND json_type(${clashEvidence},'$.remoteId')='text' AND json_extract(${clashEvidence},'$.remoteId')=d.remote_id
+    AND json_type(${clashEvidence},'$.customerRef')='text' AND json_extract(${clashEvidence},'$.customerRef')=d.customer_ref
+    AND json_type(${clashPayload},'$.DocNumber')='text' AND json_extract(${clashPayload},'$.DocNumber')=site.invoice_number
+    AND ${remoteRef(clashTarget)} AND ${clashTarget}<>d.customer_ref
+)`;
 
 // Use the same conservative key for the local record, the provider directory and older report files.
 export const historyNameKey = (value: string) => {
@@ -265,6 +283,7 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
       ) THEN 'same-invoice'
       WHEN d.kind='Invoice' AND COALESCE(d.doc_number,'')<>'' AND EXISTS (
         SELECT 1 FROM wholesale_invoices site WHERE site.invoice_number=d.doc_number
+          AND NOT (${foreignInvoiceWithSameNumber})
       ) THEN 'same-number'
       WHEN d.kind IN ('Invoice','SalesReceipt') AND d.gross>0 AND EXISTS (
         SELECT 1 FROM site_amount_dates site

@@ -44,7 +44,8 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   const runtime=[];
   await migrateQuickBooksRuntime({DB:{prepare:sql=>{runtime.push(sql);return{};},batch:async()=>[]}});
   const eventsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_events('));
-  assert.ok(eventsTable);
+  const exportsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_exports('));
+  assert.ok(eventsTable && exportsTable);
   const preSql = `CREATE TABLE schema_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);
     WITH RECURSIVE versions(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM versions WHERE id<82)
     INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
@@ -57,8 +58,12 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
     UPDATE qb_history_settings SET customers=1 WHERE id=1;
     CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER,country TEXT,currency TEXT);
     ${eventsTable};
+    ${exportsTable};
     INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,retry_at,created_at)
       VALUES('pending-82','production','123','Invoice','456','update',1,1000,1);
+    INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,
+      payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,created_at,updated_at,state,remote_id,last_error)
+      VALUES('production','123','Original company','',1,'legacy-request','','{}','','','fixture','{}','{}','original',1,1,1,'review','789','Number taken: previous review');
     -- Migrations 11 and 74 already ran in v82. Newer releases replace the original handover trigger.
     CREATE TABLE wholesale_preview (kind TEXT NOT NULL CHECK(kind IN ('order','customer','catalogue')),
       id TEXT NOT NULL, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL, PRIMARY KEY(kind,id));
@@ -83,8 +88,10 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   t.after(()=>old.stop());
   const session = await fetch(old.base+'/api/auth/me');
   assert.equal(session.status, 200, await session.text() + old.log());
-  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 89 ORDER BY id'),
-    Array.from({length:7}, (_, index) => ({id:83 + index})));
+  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 91 ORDER BY id'),
+    Array.from({length:9}, (_, index) => ({id:83 + index})));
+  assert.deepEqual(old.sql("SELECT state,remote_id,number_conflict,write_attempted_at FROM quickbooks_exports WHERE request_id='legacy-request'"),
+    [{state:'review',remote_id:'789',number_conflict:'',write_attempted_at:0}]);
   assert.deepEqual(old.sql("SELECT order_id,order_version FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82',order_version:1}]);
   old.sql("UPDATE wholesale_preview SET version=2, data=json_set(data,'$.note','Packing note') WHERE kind='order' AND id='order-82'");
   assert.deepEqual(old.sql("SELECT order_id FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82'}]);
@@ -132,7 +139,7 @@ test('upgrading a published v84 history preserves its accounting owner, visibili
   ]);
   for (let attempt=0; attempt<2; attempt++) {
     // D1 can commit the DDL before the separate migration receipt is written.
-    if (attempt) await DB.prepare('DELETE FROM schema_migrations WHERE id IN (85,86)').run();
+    if (attempt) await DB.prepare('DELETE FROM schema_migrations WHERE id IN (85,86,90,91)').run();
     assert.equal(await schema.schemaCurrent({DB}), false);
     await schema.applySchema({DB});
     assert.equal(await schema.schemaCurrent({DB}), true);
@@ -148,4 +155,27 @@ test('upgrading a published v84 history preserves its accounting owner, visibili
     assert.deepEqual((await DB.prepare("SELECT entity,signed_received_at,catchup_through FROM qb_history_feed_health WHERE realm='100' AND generation='previous' ORDER BY entity").all()).results,
       [{entity:'Invoice',signed_received_at:18,catchup_through:0},{entity:'Payment',signed_received_at:0,catchup_through:17}]);
   }
+
+  const originalInvoice = JSON.stringify({totals:{netPence:10000,vatPence:2000,grossPence:12000}});
+  const originalExport = JSON.stringify({request_id:'saved-request', payload:{DocNumber:'10482',CustomerRef:{value:'21'}}});
+  await DB.batch([
+    DB.prepare(`INSERT INTO wholesale_invoices(seq,invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+      VALUES(1,'10482','order-correction','old-dairy','issue-request',?,10,'owner')`).bind(originalInvoice),
+    DB.prepare(`INSERT INTO quickbooks_exports(id,environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,
+      payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,created_at,updated_at)
+      VALUES(1,'production','100','Original company','',1,'saved-request','','{}','','','owner','{}','{}','previous',3,'review',10,11)`),
+    DB.prepare(`INSERT INTO wholesale_invoice_number_corrections(invoice_id,request_key,original_number,corrected_number,export_id,environment,
+      realm_id,actor_id,corrected_at,original_invoice,original_export)
+      VALUES(1,'correct-request','10482','10483',1,'production','100','owner',15,?,?)`).bind(originalInvoice, originalExport),
+    DB.prepare(`UPDATE wholesale_invoices SET invoice_number='10483',data=json_set(data,'$.originalInvoiceNumber','10482') WHERE seq=1`),
+  ]);
+  await assert.rejects(DB.prepare("UPDATE wholesale_invoice_number_corrections SET original_number='10481' WHERE invoice_id=1").run(), /immutable/);
+  await assert.rejects(DB.prepare("DELETE FROM wholesale_invoice_number_corrections WHERE invoice_id=1").run(), /immutable/);
+  const replaced = await DB.prepare(`INSERT OR REPLACE INTO wholesale_invoice_number_corrections
+    SELECT invoice_id,request_key,original_number,'10484',export_id,environment,realm_id,actor_id,corrected_at,original_invoice,original_export
+    FROM wholesale_invoice_number_corrections WHERE invoice_id=1`).run();
+  assert.equal(replaced.meta.changes, 0);
+  assert.deepEqual(await DB.prepare("SELECT original_number,corrected_number,original_invoice,original_export FROM wholesale_invoice_number_corrections WHERE invoice_id=1").first(),
+    {original_number:'10482',corrected_number:'10483',original_invoice:originalInvoice,original_export:originalExport});
+  assert.deepEqual(await DB.prepare("SELECT seq,invoice_number FROM wholesale_invoices").first(), {seq:1,invoice_number:'10483'});
 });
