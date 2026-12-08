@@ -75,21 +75,24 @@ test('search and sharing edits update the correct preview, save privately and pu
 test('a phone editor previews product template inheritance and clears a single product SEO override', {timeout:90000}, async () => {
   const {context,page,seoTab,panel,pages} = await show({width:393,height:852});
   const previewRequested = Promise.withResolvers(), releasePreview = Promise.withResolvers();
+  const dispatchFetch = fixture.runtime.dispatchFetch;
+  let waitingForProduct = true;
   try {
-    await page.route(url => url.origin === admin && url.pathname === editorPath + '/canvas' &&
-      url.searchParams.get('page') === 'product:bom-jesus', async route => {
-      previewRequested.resolve();
-      await releasePreview.promise;
-      const request = route.request();
-      const response = await fixture.runtime.dispatchFetch(request.url(), {
-        method:request.method(), headers:await request.allHeaders(), redirect:'manual',
-      });
-      assert.equal(response.status,200,'the authenticated fixture returns the requested product canvas');
-      const headers = Object.fromEntries(response.headers);
-      delete headers['content-length'];
-      delete headers['content-encoding'];
-      await route.fulfill({status:response.status,headers,body:Buffer.from(await response.arrayBuffer())});
-    }, {times:1});
+    // Keep the fixture's tracked browser route responsible for delivering the response.
+    fixture.runtime.dispatchFetch = async (target, options) => {
+      const url = new URL(target);
+      const productCanvas = waitingForProduct && options?.method === 'GET' &&
+        url.origin === admin && url.pathname === editorPath + '/canvas' &&
+        url.searchParams.get('page') === 'product:bom-jesus';
+      if (productCanvas) {
+        waitingForProduct = false;
+        previewRequested.resolve();
+        await releasePreview.promise;
+      }
+      const response = await dispatchFetch.call(fixture.runtime, target, options);
+      if (productCanvas) assert.equal(response.status,200,'the authenticated fixture returns the requested product canvas');
+      return response;
+    };
     await pages.selectOption('product');
     await panel.getByLabel('Search title',{exact:true}).fill('Coffee from our roastery');
     await panel.getByRole('button',{name:'Indexing',exact:true}).click();
@@ -138,7 +141,11 @@ test('a phone editor previews product template inheritance and clears a single p
       }));
       assert.ok(tabsFit, 'Inspector tool names fit their buttons at ' + width + 'px');
     }
-  } finally { releasePreview.resolve(); await context.close(); }
+  } finally {
+    fixture.runtime.dispatchFetch = dispatchFetch;
+    releasePreview.resolve();
+    await context.close();
+  }
 });
 
 test('an admin can edit a custom subpage and a canonical reference identifies the source before removal', {timeout:90000}, async () => {
