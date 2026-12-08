@@ -14,7 +14,7 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
       url.searchParams.delete("bike_connection");
       window.history.replaceState(window.history.state, "", url);
     }
-    const notices = { cancelled:"WhatsApp connection cancelled.", failed:"WhatsApp could not connect. Check the app settings and try again.", expired:"The connection link expired. Start a new connection." };
+    const notices = { cancelled:"WhatsApp connection cancelled.", failed:"WhatsApp could not connect. Admin → Activity shows the reason Meta gave. Check the app settings and try again.", expired:"The connection link expired. Start a new connection." };
     const notice = Object.hasOwn(notices, callback) && notices[callback];
     const list = history?.notifications;
     return html`<div class="w-bike-layout" id="wBikeSettings">

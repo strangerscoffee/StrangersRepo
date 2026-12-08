@@ -1,6 +1,7 @@
 import { newId, type User } from "../auth";
 import { ApiError, invalid, json, readJson, type Env } from "../http";
 import { digest, keyBytes, seal, unseal } from "../quickbooks/crypto";
+import { audit } from "../audit";
 
 const ROOT = "/api/admin/wholesale/bike-courier";
 const GRAPH_VERSION = "v27.0";
@@ -13,7 +14,15 @@ interface Row {
 }
 type MetaFetch = (input: string, init?: RequestInit) => Promise<Response>;
 const conflict = () => new ApiError(409, "bike_courier_changed", "Courier settings changed. Reload and try again.");
-const unavailable = () => new ApiError(503, "bike_courier_provider", "Meta could not verify the WhatsApp connection. Check the app and sender settings, then try again.");
+/** Why a connection failed, for Admin's activity log (the owner's setup, 8 Dec 2026): a fixed step name plus Meta's own
+ *  error code and type when it gave one. Never tokens, secrets, codes or URLs. */
+const unavailable = (reason = "") => Object.assign(new ApiError(503, "bike_courier_provider", "Meta could not verify the WhatsApp connection. Check the app and sender settings, then try again."), { reason });
+const metaReason = (step: string, error?: { code?: unknown; error_subcode?: unknown; type?: unknown; message?: unknown } | null, status?: number) =>
+  [step, status ? `HTTP ${status}` : "", error?.code != null ? `code ${String(error.code).slice(0, 12)}` : "",
+    error?.error_subcode != null ? `subcode ${String(error.error_subcode).slice(0, 12)}` : "",
+    typeof error?.type === "string" ? error.type.replace(/[^\w ]/g, "").slice(0, 40) : "",
+    typeof error?.message === "string" ? error.message.replace(/[A-Za-z0-9_-]{24,}/g, "…").replace(/https?:\S+/g, "…").slice(0, 160) : ""]
+    .filter(Boolean).join(", ");
 
 async function readRow(env: Env) {
   const row = await env.DB.prepare("SELECT * FROM bike_courier_connection WHERE id=1").first<Row>();
@@ -92,38 +101,39 @@ function sessionKey(req: Request) {
   return digest(session);
 }
 
-async function graph(read: MetaFetch, url: URL, init: RequestInit = {}) {
+async function graph(read: MetaFetch, url: URL, init: RequestInit = {}, step = "Meta request") {
   let response: Response;
   try { response = await read(url.href,{...init,cache:"no-store",redirect:"manual",signal:AbortSignal.timeout(10000)}); }
-  catch { throw unavailable(); }
+  catch { throw unavailable(metaReason(step + ": no reply")); }
   if (!response.ok) {
-    if (response.status < 400 || response.status === 408 || response.status >= 500) throw unavailable();
     const value = await response.json<{error?:{code?:number}}>().catch(()=>null);
-    if (value?.error?.code===190) throw new ApiError(409,"bike_courier_reconnect","Meta no longer accepts this connection. Reconnect WhatsApp Business.");
-    throw unavailable();
+    if (response.status < 400 || response.status === 408 || response.status >= 500) throw unavailable(metaReason(step, value?.error, response.status));
+    if (value?.error?.code===190) throw Object.assign(new ApiError(409,"bike_courier_reconnect","Meta no longer accepts this connection. Reconnect WhatsApp Business."), { reason: metaReason(step, value.error, response.status) });
+    throw unavailable(metaReason(step, value?.error, response.status));
   }
-  try { return await response.json<any>(); } catch { throw unavailable(); }
+  try { return await response.json<any>(); } catch { throw unavailable(metaReason(step + ": unreadable reply")); }
 }
 
 async function accessToken(c: Config, code: string, redirectUri: string, read: MetaFetch) {
   // Meta's server-side code exchange uses GET. Neither the URL nor the provider response leaves this Worker.
   const endpoint = new URL(GRAPH + "/oauth/access_token");
   endpoint.search = new URLSearchParams({client_id:c.appId,client_secret:c.secret,code,redirect_uri:redirectUri}).toString();
-  const exchange = await graph(read,endpoint);
-  if (typeof exchange.access_token !== "string" || !exchange.access_token || exchange.access_token.length > 8192) throw unavailable();
+  const exchange = await graph(read,endpoint,{},"Code exchange");
+  if (typeof exchange.access_token !== "string" || !exchange.access_token || exchange.access_token.length > 8192) throw unavailable("Code exchange: no access token");
   const token = exchange.access_token as string, check = new URL(GRAPH + "/debug_token");
   check.searchParams.set("input_token",token);
-  const info = (await graph(read,check,{headers:{authorization:"Bearer " + c.appId + "|" + c.secret}})).data;
+  const info = (await graph(read,check,{headers:{authorization:"Bearer " + c.appId + "|" + c.secret}},"Token check")).data;
   if (!info?.is_valid || info.app_id !== c.appId || !Array.isArray(info.scopes) ||
-      !["whatsapp_business_messaging","whatsapp_business_management"].every(scope=>info.scopes.includes(scope))) throw unavailable();
+      !["whatsapp_business_messaging","whatsapp_business_management"].every(scope=>info.scopes.includes(scope)))
+    throw unavailable(`Token check: ${!info?.is_valid ? "not valid" : info.app_id !== c.appId ? "another app" : "missing WhatsApp permissions (" + (Array.isArray(info.scopes) ? info.scopes.join(" ").slice(0, 120) : "none") + ")"}`);
   // Meta may grant management and messaging to different business assets even when both scopes are present.
   if (Array.isArray(info.granular_scopes) && info.granular_scopes.some((grant:{scope:string;target_ids?:string[]})=>
     ["whatsapp_business_messaging","whatsapp_business_management"].includes(grant.scope) && Array.isArray(grant.target_ids) &&
-    grant.target_ids.length>0 && !grant.target_ids.includes(c.account))) throw unavailable();
+    grant.target_ids.length>0 && !grant.target_ids.includes(c.account))) throw unavailable("Token check: permissions granted for a different WhatsApp account than WHATSAPP_BUSINESS_ACCOUNT_ID");
   const expirations = [Number(info.expires_at)*1000,Number(info.data_access_expires_at)*1000];
   if (Number(exchange.expires_in)>0) expirations.push(Date.now()+Number(exchange.expires_in)*1000);
   const limits = expirations.filter(x => Number.isFinite(x) && x > 0), expires = limits.length ? Math.min(...limits) : 0;
-  if (expires && expires <= Date.now()) throw unavailable();
+  if (expires && expires <= Date.now()) throw unavailable("Token check: already expired");
   return { token,expires };
 }
 
@@ -135,7 +145,7 @@ async function senderName(c: Config, token: string, read: MetaFetch) {
   // Rebuild each page on our fixed Graph origin. Never follow a provider-supplied next URL with credentials.
   const cursors = new Set<string>();
   for (;;) {
-    const page = await graph(read,url,{headers:{authorization:"Bearer " + token}});
+    const page = await graph(read,url,{headers:{authorization:"Bearer " + token}},"Reading the WhatsApp account's numbers");
     const sender = Array.isArray(page.data) && page.data.find((number:{id:string})=>number.id===c.phone);
     if (sender && typeof sender.display_phone_number === "string" && sender.display_phone_number.length) return sender.display_phone_number.slice(0,60);
     const next = page.paging?.cursors?.after;
@@ -143,7 +153,7 @@ async function senderName(c: Config, token: string, read: MetaFetch) {
     cursors.add(next);
     url.searchParams.set("after",next);
   }
-  throw unavailable();
+  throw unavailable("Reading the WhatsApp account's numbers: WHATSAPP_PHONE_NUMBER_ID isn't one of them");
 }
 
 async function callback(req: Request, env: Env, user: User, read: MetaFetch) {
@@ -165,7 +175,10 @@ async function callback(req: Request, env: Env, user: User, read: MetaFetch) {
       templates_verified=0,version=version+1 WHERE id=1 AND version=? AND state_hash IS NULL`)
       .bind(encrypted,c.context,generation,sender,expires,claim.version).run();
     if (!saved.meta.changes) return finish(req,env,"expired");
-  } catch { return finish(req,env,"failed"); }
+  } catch (error) {
+    await audit(env,"bike_courier_connect_failed",user.name,`WhatsApp didn't connect. ${(error as {reason?:string})?.reason || "Unexpected error"}.`);
+    return finish(req,env,"failed");
+  }
   return finish(req,env);
 }
 

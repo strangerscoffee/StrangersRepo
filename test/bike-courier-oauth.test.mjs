@@ -23,6 +23,7 @@ before(async()=>{
   }}]});
   const DB = await runtime.getD1Database("DB","bike-connect");
   await DB.batch(BIKE_CONNECTION_SCHEMA.map(s=>DB.prepare(s)));
+  await DB.prepare("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at INTEGER, kind TEXT, actor TEXT, text TEXT)").run();
   env = {DB, ADMIN_HOST:"admin.example.test",WHATSAPP_APP_ID:"101",WHATSAPP_LOGIN_CONFIG_ID:"102",WHATSAPP_BUSINESS_ACCOUNT_ID:"103",
     WHATSAPP_PHONE_NUMBER_ID:"104",WHATSAPP_APP_SECRET:"fixture-app-secret",WHATSAPP_TOKEN_KEY:Buffer.alloc(32,17).toString("base64")};
 });
@@ -40,6 +41,7 @@ function fakeGraph(options={}) {
       assert.equal(url.searchParams.get("redirect_uri"),base+"/callback");
       assert.equal(url.searchParams.get("code"),"fixture-code");
       assert.equal(url.searchParams.get("client_secret"),env.WHATSAPP_APP_SECRET);
+      if(options.exchangeError) return Response.json({error:{message:"Error validating client secret. token=EAAGabcdefghijklmnopqrstuvwxyz0123456789",type:"OAuthException",code:1,error_subcode:463}},{status:400});
       return Response.json({access_token:testToken,expires_in:1800});
     }
     if(path==="debug_token"){
@@ -102,10 +104,17 @@ test("only the initiating administrator and browser can complete OAuth once; tok
 });
 
 test("OAuth rejects different Meta apps and sender phone IDs, and cancellation uses no provider calls",async()=>{
-  for(const options of [{wrongApp:true},{wrongPhone:true},{wrongGrant:true}]) {
-    const provider=fakeGraph(options);
+  // Each failure records why in Admin's activity log (8 Dec 2026), with Meta's code but never a token or secret.
+  const reasons={wrongApp:/Token check: another app/,wrongPhone:/WHATSAPP_PHONE_NUMBER_ID isn't one of them/,
+    wrongGrant:/different WhatsApp account/,exchangeError:/Code exchange, HTTP 400, code 1, subcode 463, OAuthException, Error validating client secret/};
+  for(const [name,reason] of Object.entries(reasons)) {
+    const provider=fakeGraph({[name]:true});
     const callback=await call("callback",{params:await authorize(),provider:provider.fetch});
     assert.match(callback.headers.get("location"),/bike_connection=failed/);
+    const logged=await env.DB.prepare("SELECT kind,text FROM audit_log ORDER BY id DESC LIMIT 1").first();
+    assert.equal(logged.kind,"bike_courier_connect_failed");
+    assert.match(logged.text,reason);
+    assert.doesNotMatch(logged.text,/EAAG|fixture-app-secret|fixture-code/);
   }
   const denied=await call("callback",{params:{...await authorize(),error:"access_denied"}});
   assert.match(denied.headers.get("location"),/bike_connection=cancelled/);
