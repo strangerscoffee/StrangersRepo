@@ -226,6 +226,7 @@ for (const [width, firstWeek] of [[390, "2036-01-07"], [1440, "2036-02-04"]]) {
   test(`New shift at ${width}px sends one create while the first response is pending`, async () => {
     const { ctx, page, errors } = await pageFor({ width, height: width < 1024 ? 844 : 900 });
     const pending = await holdShiftCreation(page);
+    const releaseSuggestions = Promise.withResolvers();
     try {
       await page.goto(srv.base + "/rota/#week/" + firstWeek);
       await addFromWeek(page, width).click();
@@ -249,16 +250,47 @@ for (const [width, firstWeek] of [[390, "2036-01-07"], [1440, "2036-02-04"]]) {
       pending.release();
       await page.locator("#toast", { hasText: "Shift added" }).waitFor();
       await sheet.waitFor({ state: "hidden" });
+      const suggestionsPath = "/api/rota/suggest";
+      await page.route(url => url.pathname === suggestionsPath && url.searchParams.get("shift") === shift.id, async route => {
+        await releaseSuggestions.promise;
+        await route.fallback();
+      });
+      const patchPath = "/api/rota/shifts/" + shift.id;
+      const updates = [];
+      page.on("request", request => {
+        if (request.method() === "PATCH" && new URL(request.url()).pathname === patchPath) updates.push(request.postDataJSON());
+      });
       const card = page.locator(`[data-shift-id="${shift.id}"]`);
       await activateShiftAction(card, width);
       const existing = page.getByRole("dialog", { name: "Open shift" });
       await existing.getByLabel("Note", { exact: true }).fill("Keep the shift open");
-      await activateShiftAction(existing.getByRole("button", { name: "Offer to everyone" }), width);
+      const offer = existing.getByRole("button", { name: "Offer to everyone", exact: true });
+      await existing.getByText("Checking who's free…", { exact: true }).waitFor();
+      if (width >= 1024) {
+        await offer.focus();
+        assert.ok(await offer.evaluate(button => button === document.activeElement));
+      }
+      releaseSuggestions.resolve();
+      await existing.getByRole("radiogroup").waitFor();
+      if (width >= 1024) {
+        assert.ok(await offer.evaluate(button => button === document.activeElement),
+          "candidate suggestions must preserve the focused Offer to everyone action");
+      }
+      assert.equal(updates.length, 0, "candidate suggestions must not save the shift");
+      const patched = page.waitForResponse(response =>
+        response.request().method() === "PATCH" && new URL(response.url()).pathname === patchPath);
+      if (width < 1024) await offer.tap();
+      else await page.keyboard.press("Enter");
+      const response = await patched;
+      assert.equal(response.status(), 200, await response.text());
       await existing.waitFor({ state: "hidden" });
       const updated = (await call("GET", "/api/rota/week?start=" + firstWeek)).shifts.find(row => row.id === shift.id);
       assert.deepEqual([updated.userId, updated.note], [null, "Keep the shift open"]);
+      assert.deepEqual(updates.map(({userId, note, ifUpdatedAt}) => ({userId, note, ifUpdatedAt})),
+        [{userId:null, note:"Keep the shift open", ifUpdatedAt:shift.updatedAt}]);
+      assert.equal(pending.saved.length, 1);
       assert.deepEqual(errors, []);
-    } finally { pending.release(); await ctx.close(); }
+    } finally { releaseSuggestions.resolve(); pending.release(); await ctx.close(); }
   });
 
   test(`a late shift create at ${width}px leaves the replacement editor and its week alone`, async () => {
