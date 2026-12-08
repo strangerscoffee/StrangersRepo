@@ -411,17 +411,24 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
       if (!active || token !== previewGeneration) return;
       const preview = element('iframe', { title: 'Editable storefront preview · ' + pages()[scope].label, sandbox: 'allow-same-origin', tabindex:'-1', 'aria-describedby':'ce-canvas-hint', referrerpolicy: 'no-referrer' });
       frame = preview;
-      function openPreview() {
-        if (!active || token !== previewGeneration) {
-          preview.removeEventListener('load', openPreview);
-          return;
-        }
-        const doc = preview.contentDocument;
-        // The browser can load its initial empty document before the srcdoc.
-        if (doc?.URL === 'about:blank') return;
-        preview.removeEventListener('load', openPreview);
+      const styles = 'link[rel~="stylesheet"][href]';
+      const settledStyles = new WeakSet();
+      let checkFrame = 0, previewDocument, watching = true;
+      function stopWatching() {
+        watching = false;
+        cancelAnimationFrame(checkFrame);
+        preview.removeEventListener('load', previewLoaded);
+        request.signal.removeEventListener('abort', stopWatching);
+        previewDocument?.removeEventListener('readystatechange', documentReady);
+        previewDocument?.removeEventListener('load', styleSettled, true);
+        previewDocument?.removeEventListener('error', styleSettled, true);
+      }
+      const currentPreview = () => watching && active && token === previewGeneration;
+      function openPreview(doc) {
+        if (!currentPreview()) { stopWatching(); return; }
+        stopWatching();
         try {
-          if (!doc || !doc.querySelector('main')) throw new Error('The storefront returned an incomplete preview.');
+          if (doc?.URL !== 'about:srcdoc' || !doc.querySelector('main')) throw new Error('The storefront returned an incomplete preview.');
           canvas = mountEditorCanvas(doc, { scope, document: draft, onSelect: pickOnCanvas });
           previewReady = true;
           pickerToggle.disabled = false;
@@ -431,9 +438,42 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
           canvas.select(pick);
         } catch { showFrameError(); }
       }
-      preview.addEventListener('load', openPreview);
+      function previewLoaded() {
+        const doc = preview.contentDocument;
+        if (doc?.URL !== 'about:blank') openPreview(doc);
+      }
+      function documentReady() {
+        const doc = previewDocument;
+        if (preview.contentDocument !== doc || doc.readyState === 'loading') return;
+        if (doc.readyState !== 'complete' && [...doc.querySelectorAll(styles)].some(link =>
+          !link.disabled && !link.sheet && !settledStyles.has(link))) return;
+        openPreview(doc);
+      }
+      function styleSettled(event) {
+        if (!event.target?.matches?.(styles)) return;
+        settledStyles.add(event.target);
+        documentReady();
+      }
+      function findPreviewDocument() {
+        if (!currentPreview()) { stopWatching(); return; }
+        const doc = preview.contentDocument;
+        // The srcdoc replaces an initial about:blank document. Once it exists,
+        // wait for markup and styles without blocking on the preview's photos.
+        if (doc?.URL !== 'about:srcdoc') {
+          checkFrame = requestAnimationFrame(findPreviewDocument);
+          return;
+        }
+        previewDocument = doc;
+        doc.addEventListener('readystatechange', documentReady);
+        doc.addEventListener('load', styleSettled, true);
+        doc.addEventListener('error', styleSettled, true);
+        documentReady();
+      }
+      preview.addEventListener('load', previewLoaded);
+      request.signal.addEventListener('abort', stopWatching, {once:true});
       preview.srcdoc = canvasMarkup;
       stage.append(preview);
+      checkFrame = requestAnimationFrame(findPreviewDocument);
     } catch { if (active && token === previewGeneration && !request.signal.aborted) showFrameError(); }
   }
   function showFrameError() {
