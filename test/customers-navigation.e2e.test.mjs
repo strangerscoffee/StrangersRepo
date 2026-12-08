@@ -486,6 +486,7 @@ test("Retrying a campaign segment whose save response was lost records one audie
   const context = await openLocalBrowser(fixture, browser, {width:1440, height:980}, true);
   const page = await context.newPage();
   const db = await fixture.runtime.getD1Database("DB");
+  const releaseFirstPost = Promise.withResolvers();
   const posted = [];
   const lostStatuses = [];
   const storedAudiences = async () => (await db.prepare("SELECT name,source,rule FROM crm_segments ORDER BY name,source,rule").all()).results;
@@ -494,9 +495,10 @@ test("Retrying a campaign segment whose save response was lost records one audie
   await page.route(url => url.pathname === segmentsEndpoint, async route => {
     const request = route.request();
     if (request.method() !== "POST") return route.fallback();
-    posted.push(request.postDataJSON());
-    if (posted.length === 2) return route.fulfill({status:429, json:{message:"Segment service is busy."}});
-    if (posted.length === 1 || posted.length === 5) {
+    const attempt = posted.push(request.postDataJSON());
+    if (attempt === 2) return route.fulfill({status:429, json:{message:"Segment service is busy."}});
+    if (attempt === 1) await releaseFirstPost.promise;
+    if (attempt === 1 || attempt === 5) {
       // Commit the real Worker write before simulating the browser losing the response.
       const response = await fixture.runtime.dispatchFetch(request.url(), {
         method:"POST", headers:await request.allHeaders(), body:request.postDataBuffer(),
@@ -516,7 +518,8 @@ test("Retrying a campaign segment whose save response was lost records one audie
     const save = main.getByRole("button", {name:"Save segment", exact:true});
     const alert = main.getByRole("alert");
     const saved = main.getByRole("status").filter({hasText:"Segment saved."});
-    const ready = save.and(page.locator(":enabled"));
+    const ready = save.and(page.locator(':enabled:not([aria-disabled="true"])'));
+    const saveHasFocus = () => save.evaluate(button => button === document.activeElement);
     const audience = {name:"Lost acknowledgement", source:"wholesale", rule:"outstanding"};
     const original = {...audience, name:"Next audience"};
     const updated = {...original, rule:"never_ordered"};
@@ -533,8 +536,17 @@ test("Retrying a campaign segment whose save response was lost records one audie
     }
 
     await fill(audience);
-    await save.click();
+    await save.focus();
+    const firstPost = page.waitForRequest(request => new URL(request.url()).pathname === segmentsEndpoint && request.method() === "POST");
+    await page.keyboard.press("Enter");
+    await firstPost;
+    assert.ok(await save.isDisabled());
+    assert.ok(await saveHasFocus(), "the pending save must keep the keyboard on Save segment");
+    await page.keyboard.press("Enter");
+    assert.equal(posted.length, 1);
+    releaseFirstPost.resolve();
     await alert.waitFor();
+    assert.ok(await saveHasFocus(), "Enter must be able to retry after a lost response");
     assert.deepEqual(lostStatuses, [201]);
     assert.deepEqual(await storedAudiences(), [audience]);
     assert.equal(await auditCount(), 1);
@@ -542,13 +554,16 @@ test("Retrying a campaign segment whose save response was lost records one audie
     assert.equal(await source.inputValue(), audience.source);
     assert.equal(await rule.inputValue(), audience.rule);
 
-    await name.press("Enter");
+    await page.keyboard.press("Enter");
     await alert.filter({hasText:"Segment service is busy."}).waitFor();
+    assert.ok(await saveHasFocus(), "Enter must still be able to retry after rate limiting");
     assert.deepEqual(await storedAudiences(), [audience]);
     assert.equal(await auditCount(), 1);
 
-    await name.press("Enter");
+    await page.keyboard.press("Enter");
     await waitForSaved();
+    assert.ok(await saveHasFocus());
+    assert.equal(posted.length, 3);
     assert.deepEqual(await storedAudiences(), [audience]);
     assert.equal(await auditCount(), 1);
     assert.deepEqual(posted.slice(1, 3), [posted[0], posted[0]]);
@@ -578,6 +593,7 @@ test("Retrying a campaign segment whose save response was lost records one audie
     assert.deepEqual(await storedAudiences(), [audience, audience, updated, original]);
     assert.equal(await auditCount(), 4);
   } finally {
+    releaseFirstPost.resolve();
     await context.close();
   }
 });
