@@ -61,7 +61,14 @@
     "LEGACY_PREVIEW_HOST": "preview.staffstrangerscoffee.com",
     // Sign-in is shared across this domain and its subdomains, so one sign-in covers the diary and the rota
     // (src/auth.ts). `wrangler dev` rewrites the cookie's Domain to the local address, so local dev still works.
-    "COOKIE_DOMAIN": "staffstrangerscoffee.com"
+    "COOKIE_DOMAIN": "staffstrangerscoffee.com",
+    // Bike courier WhatsApp sender (README-deploy.md, "Local bike delivery"): Meta app "Strangers Courier", its
+    // Facebook Login for Business configuration, the Strangers Coffee WhatsApp Business account and +44 7864 336866.
+    // IDs only; the app secret and token key are Worker secrets. Kept here because a deploy replaces dashboard vars.
+    "WHATSAPP_APP_ID": "1476442707908541",
+    "WHATSAPP_LOGIN_CONFIG_ID": "2215545126023860",
+    "WHATSAPP_BUSINESS_ACCOUNT_ID": "1168181729288107",
+    "WHATSAPP_PHONE_NUMBER_ID": "1486850007847427"
   },
 
   // Custom domains. staffstrangerscoffee.com must be a zone in the same Cloudflare account; on deploy,
