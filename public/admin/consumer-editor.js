@@ -316,14 +316,12 @@ export function mountConsumerEditor(host, { api, confirmSheet, seoProduct }) {
 
   function fitPreview() {
     if (!canvasArea || !frame) return;
-    const width = sizes[device], available = canvasArea.clientWidth;
+    const width = sizes[device], available = canvasArea.clientWidth, height = canvasArea.clientHeight;
     if (!available) return;
     const scale = Math.min(1, available / width);
-    const height = Math.round(Math.max(370, Math.min(window.innerHeight * .66, 780)) / scale);
     stage.style.width = Math.ceil(width * scale) + 'px';
-    stage.style.height = Math.ceil(height * scale) + 'px';
     frame.style.width = width + 'px';
-    frame.style.height = height + 'px';
+    frame.style.height = Math.ceil(height / scale) + 'px';
     frame.style.transform = 'scale(' + scale + ')';
   }
   function expandCanvas(value) {

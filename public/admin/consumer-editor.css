@@ -45,8 +45,9 @@
 .ce-tabs { display: flex; max-width: 100%; }
 .ce-tabs button { min-height: 40px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
 .ce-tabs button[aria-pressed=true] { color: var(--accent); background: var(--surface); box-shadow: 0 1px 3px var(--line); }
-.ce-viewport { min-width: 0; background: var(--sunk); overflow: clip; }
-.ce-stage { transform-origin: top left; margin-inline: auto; overflow: hidden; background: var(--surface); }
+/* Keep the inspector in place while a preview loads or offers a retry. */
+.ce-viewport { min-width: 0; block-size: clamp(370px, 66vh, 780px); background: var(--sunk); overflow: clip; }
+.ce-stage { block-size: 100%; transform-origin: top left; margin-inline: auto; overflow: hidden; background: var(--surface); }
 .ce-stage iframe { display: block; transform-origin: top left; border: 0; color-scheme: light; background: white; }
 .ce-frame-message, .ce-start-error { display: grid; gap: 12px; justify-items: start; padding: 20px; color: var(--muted); font-size: .93rem; }
 .ce-inspector { padding: 12px; gap: 14px; }
