@@ -884,8 +884,10 @@ for (const [device, options] of [
       const street = second.getByLabel('Street address');
       const town = second.getByLabel('Town or city');
       const postcode = second.getByLabel('UK postcode');
+      const draftPostcode = 'NR2 2BB';
+      const updatedPostcode = 'NR2 3BB';
       await name.fill('Alicia');
-      await postcode.fill('NR2 2BB');
+      await postcode.fill(draftPostcode);
       await first.getByLabel('Street address').fill('2 Saved Lane');
       await first.getByLabel('Town or city').fill('London');
       await first.getByLabel('UK postcode').fill('SW1A 1AA');
@@ -899,15 +901,26 @@ for (const [device, options] of [
       assert.equal(writes.length, 1, 'the save pauses for conflict review');
       assert.equal(await street.inputValue(), original.address);
       assert.equal(await town.inputValue(), original.town);
-      assert.equal(await postcode.inputValue(), 'NR2 2BB');
+      assert.equal(await postcode.inputValue(), draftPostcode);
       assert.equal(await name.inputValue(), 'Alicia');
       await second.getByRole('status').filter({ hasText: 'Some details changed in another tab or device.' }).waitFor();
-      await second.getByText(/2 Saved Lane/).waitFor();
+      const useSaved = second.getByRole('button', { name: 'Use saved delivery address', exact: true });
+      const comparison = second.getByRole('listitem').filter({ has: useSaved });
+      const draftAddress = comparison.getByText('Your changes', { exact: true }).locator('xpath=following-sibling::dd');
+      const savedAddress = comparison.getByText('Saved value', { exact: true }).locator('xpath=following-sibling::dd');
+      await draftAddress.waitFor();
+      await savedAddress.waitFor();
+      assert.equal(await draftAddress.textContent(), `${original.address}, ${original.town}, ${draftPostcode}`);
+      assert.equal(await savedAddress.textContent(), '2 Saved Lane, London, SW1A 1AA');
 
       if (options.isMobile) {
+        await postcode.fill(updatedPostcode);
+        assert.equal(await draftAddress.textContent(), `${original.address}, ${original.town}, ${updatedPostcode}`);
+        assert.equal(await savedAddress.textContent(), '2 Saved Lane, London, SW1A 1AA');
         await confirm.press('Enter');
       } else {
-        await second.getByRole('button', { name: 'Use saved delivery address', exact: true }).press('Enter');
+        await useSaved.press('Enter');
+        assert.equal(await comparison.isVisible(), false);
         assert.equal(await street.inputValue(), '2 Saved Lane');
         assert.equal(await town.inputValue(), 'London');
         assert.equal(await postcode.inputValue(), 'SW1A 1AA');
@@ -919,7 +932,7 @@ for (const [device, options] of [
       assert.equal(writes.length, 2);
       assert.equal(account.profile.address, options.isMobile ? original.address : '2 Saved Lane');
       assert.equal(account.profile.town, options.isMobile ? original.town : 'London');
-      assert.equal(account.profile.postcode, options.isMobile ? 'NR2 2BB' : 'SW1A 1AA');
+      assert.equal(account.profile.postcode, options.isMobile ? updatedPostcode : 'SW1A 1AA');
       assert.equal(account.profile.name, 'Alicia');
     } finally { await context.close(); }
   });
