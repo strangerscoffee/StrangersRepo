@@ -648,12 +648,11 @@ export function setupAccount(root, reorder) {
     if (group.fields.includes('method')) syncCafeField();
   }
 
-  function savedGroupText(group) {
-    const { values } = profileBaseline;
+  function profileGroupText(group, valueFor) {
     const labels = group.fields.map(name => {
-      const saved = values[name];
+      const value = valueFor(name)?.trim();
       const options = form.elements[name].options;
-      const label = options && Array.from(options).find(option => option.value === saved)?.textContent || saved;
+      const label = options && Array.from(options).find(option => option.value === value)?.textContent || value;
       return name === 'cafe' && label ? `Preferred café ${label}` : label;
     });
     return labels.filter(Boolean).join(', ') || 'Blank';
@@ -661,12 +660,22 @@ export function setupAccount(root, reorder) {
 
   function conflictRow(group) {
     const row = document.createElement('li');
-    const summary = document.createElement('p');
-    const label = document.createElement('strong');
-    const value = document.createElement('span');
+    const summary = document.createElement('div');
+    const title = document.createElement('h3');
+    const comparison = document.createElement('dl');
+    const [draft, saved] = ['Your changes', 'Saved value'].map(text => {
+      const cell = document.createElement('div');
+      const label = document.createElement('dt');
+      const value = document.createElement('dd');
+      label.textContent = text;
+      cell.append(label, value);
+      comparison.append(cell);
+      return value;
+    });
+    title.textContent = group.label;
+    summary.className = 'account-conflict-values';
+    summary.append(title, comparison);
     const button = document.createElement('button');
-    label.textContent = `Saved ${group.label.toLowerCase()}`;
-    summary.append(label, value);
     button.type = 'button';
     button.className = 'button outline';
     button.textContent = `Use saved ${group.label.toLowerCase()}`;
@@ -680,7 +689,7 @@ export function setupAccount(root, reorder) {
     });
     row.append(summary, button);
     conflictList.append(row);
-    const entry = { row, value, button };
+    const entry = { row, draft, saved, button };
     conflictRows.set(group, entry);
     return entry;
   }
@@ -692,11 +701,14 @@ export function setupAccount(root, reorder) {
       if (!entry) continue;
       entry.row.hidden = !conflicting;
       entry.button.disabled = !accountVisible || Boolean(pendingSave);
-      entry.value.textContent = conflicting ? savedGroupText(group) : '';
+      const draft = conflicting ? profileGroupText(group, name => form.elements[name].value) : '';
+      const saved = conflicting ? profileGroupText(group, name => profileBaseline.values[name]) : '';
+      if (entry.draft.textContent !== draft) entry.draft.textContent = draft;
+      if (entry.saved.textContent !== saved) entry.saved.textContent = saved;
     }
     const hasConflicts = profileConflicts.size > 0;
     const message = hasConflicts
-      ? 'Some details changed in another tab or device. Review the saved values below before saving your changes.'
+      ? 'Some details changed in another tab or device. Compare your changes with the saved values before saving.'
       : '';
     const action = hasConflicts ? 'Save my changes' : 'Save details';
     conflictNotice.hidden = !hasConflicts;
@@ -849,10 +861,9 @@ export function setupAccount(root, reorder) {
     if (event.target === form.elements.phone) form.elements.phone.setCustomValidity('');
     if (!profileConflicts.size) return;
     const group = profileGroups.find(group => group.fields.includes(event.target.name));
-    if (profileConflicts.has(group) && !profileGroupChanged(group, profileBaseline.controls, profileControls())) {
-      profileConflicts.delete(group);
-      syncProfileConflicts();
-    }
+    if (!profileConflicts.has(group)) return;
+    if (!profileGroupChanged(group, profileBaseline.controls, profileControls())) profileConflicts.delete(group);
+    syncProfileConflicts();
   });
 
   function expiredProfileSession() {
