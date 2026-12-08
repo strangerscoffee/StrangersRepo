@@ -6,9 +6,15 @@ import {admin, retail, openLocalBrowser, startEditorFixture} from "./editor-inte
 
 let fixture, browser;
 const settings = "/api/admin/consumer/settings";
+const collectionSettings = "/api/admin/consumer/collection";
 // Only the remote storefront is simulated. Authentication, Admin APIs and D1 run in the test Worker.
 const storefront = `
 let available = true;
+const cafes = [
+  {id:"market",name:"Market café",address:"Market Place"},
+  {id:"harbour",name:"Harbour café",address:"Harbour Road"},
+].map(cafe => ({...cafe,available:true,version:1,
+  regular:{weekday:{opens:"08:00",closes:"16:00"},saturday:null,sunday:null},exceptions:{}}));
 export default {async fetch(request) {
   const route = new URL(request.url).pathname;
   if (route === "/api/control/consumer" && request.method === "GET")
@@ -17,10 +23,14 @@ export default {async fetch(request) {
     available = (await request.json()).acceptOrders;
     return Response.json({acceptOrders:available});
   }
-  if (route === "/api/control/consumer/collection") return Response.json({cafes:[{
-    id:"market",name:"Market café",address:"Market Place",version:1,
-    regular:{weekday:{opens:"08:00",closes:"16:00"},saturday:null,sunday:null},exceptions:{}
-  }]});
+  if (route === "/api/control/consumer/collection") return Response.json({cafes});
+  const cafe = cafes.find(cafe => route === "/api/control/consumer/collection/" + cafe.id);
+  if (cafe && request.method === "PUT") {
+    const {ifVersion, available, regular, exceptions} = await request.json();
+    if (ifVersion !== cafe.version) return Response.json({message:"Collection hours changed. Reload saved settings."}, {status:409});
+    Object.assign(cafe, {available, regular, exceptions, version:cafe.version + 1});
+    return Response.json({cafe});
+  }
   return Response.json({}, {status:404});
 }};
 `;
@@ -303,3 +313,99 @@ test("retrying a settings detail keeps keyboard navigation in the recovered deta
   await page.keyboard.press("Tab");
   assert.equal(await page.getByRole("button", {name:"Edit account"}).first().evaluate(node => node === document.activeElement), true);
 });
+
+async function openCollectionSettings(t, viewport, hasTouch) {
+  const context = await openLocalBrowser(fixture, browser, viewport, true, {hasTouch});
+  t.after(() => context.close());
+  const page = await context.newPage();
+  page.setDefaultTimeout(7000);
+  await page.goto(admin + "/#settings");
+  await page.getByRole("link", {name:"Café collection", exact:true}).click();
+  const cafe = page.locator("#consumerCollectionCafe");
+  await cafe.waitFor();
+  return {page, cafe, opens:page.getByLabel("Opens"), closes:page.getByLabel("Closes"),
+    reload:page.getByRole("button", {name:"Reload saved settings"}),
+    preview:page.getByRole("complementary", {name:"Customer preview"})};
+}
+
+async function readCafes() {
+  const response = await fixture.request(admin,collectionSettings,"GET",undefined,fixture.cookie);
+  assert.equal(response.status, 200);
+  return (await response.json()).cafes;
+}
+
+async function changeSavedClosingTime(id, closes) {
+  const cafe = (await readCafes()).find(cafe => cafe.id === id);
+  cafe.regular.weekday.closes = closes;
+  const response = await fixture.request(admin,collectionSettings + "/" + id,"PUT",{
+    ifVersion:cafe.version, available:cafe.available, regular:cafe.regular, exceptions:cafe.exceptions,
+  },fixture.cookie);
+  assert.equal(response.status, 200);
+  return (await response.json()).cafe;
+}
+
+test("a time-only collection draft can be reloaded before saving", async t => {
+  const {page, opens, reload} = await openCollectionSettings(t, {width:390,height:844}, true);
+  const writes = [];
+  page.on("request", request => {
+    if (request.method() === "PUT" && request.url().includes(collectionSettings)) writes.push(request.url());
+  });
+  await opens.fill("09:45");
+  assert.ok(await reload.isVisible(), "editing only a time makes Reload saved settings available");
+  assert.deepEqual(writes, []);
+});
+
+for (const [screen, width, height, savedMarketClose, savedHarbourClose, laterMarketClose] of [
+  ["phone",390,844,"17:00","18:15","19:00"], ["desktop",1440,900,"17:30","18:45","19:30"],
+]) {
+  test("reloading one café preserves the other café’s draft and its conflict protection on " + screen, async t => {
+    const {page, cafe, opens, reload, preview} = await openCollectionSettings(t, {width,height}, screen === "phone");
+    await cafe.selectOption("harbour");
+    await opens.fill("09:30");
+    await cafe.selectOption("market");
+    await opens.fill("09:45");
+    await cafe.selectOption("harbour");
+    await cafe.selectOption("market");
+    const savedHarbour = await changeSavedClosingTime("harbour", savedHarbourClose);
+    await changeSavedClosingTime("market", savedMarketClose);
+
+    await page.route("**" + collectionSettings, route => route.fulfill({status:503, json:{message:"Collection hours unavailable."}}), {times:1});
+    await reload.click();
+    await page.getByRole("alert").filter({hasText:"Collection hours unavailable."}).waitFor();
+    assert.equal(await opens.inputValue(), "09:45", "a failed reload keeps the selected café’s draft");
+    await reload.click();
+    await preview.getByText("08:00–" + savedMarketClose, {exact:true}).waitFor();
+    assert.equal(await opens.inputValue(), "08:00", "a successful reload restores the selected café’s saved hours");
+
+    await cafe.selectOption("harbour");
+    assert.equal(await opens.inputValue(), "09:30", "reloading Market keeps the Harbour draft");
+    const saved = page.waitForResponse(response => response.url().endsWith(collectionSettings + "/harbour") &&
+      response.request().method() === "PUT");
+    await page.getByRole("button", {name:"Save settings"}).click();
+    assert.equal((await saved).status(), 409, "the Harbour draft was made before the other administrator’s change");
+    assert.deepEqual((await readCafes()).find(cafe => cafe.id === "harbour"), savedHarbour);
+  });
+
+  test("later collection edits survive a slow reload on " + screen, async t => {
+    const {page, cafe, opens, closes, reload, preview} = await openCollectionSettings(t, {width,height}, screen === "phone");
+    await opens.fill("09:45");
+    await cafe.selectOption("harbour");
+    await cafe.selectOption("market");
+    await changeSavedClosingTime("market", laterMarketClose);
+    const release = Promise.withResolvers();
+    await page.route("**" + collectionSettings, async route => {
+      const cafes = await readCafes();
+      await release.promise;
+      await route.fulfill({json:{cafes}});
+    }, {times:1});
+    try {
+      const requested = page.waitForRequest(request => request.url().endsWith(collectionSettings));
+      await reload.click();
+      await requested;
+      await closes.fill("20:30");
+      await closes.focus();
+    } finally { release.resolve(); }
+    await preview.getByText("08:00–" + laterMarketClose, {exact:true}).waitFor();
+    assert.deepEqual(await closes.evaluate(input => [input.value, input === document.activeElement]), ["20:30",true]);
+  });
+}
