@@ -243,17 +243,30 @@ document.addEventListener("visibilitychange",()=>{if(!document.hidden)rollDay()}
 addEventListener("pageshow",rollDay);addEventListener("focus",rollDay);
 
 /* ---------- connection: changes made offline wait on this device (claude-shim.js) ---------- */
-let recoveringDiaryConnection=false;
+let recoveringDiaryConnection=false,diaryPeerSettled=false;
 window.addEventListener("diary:connection",e=>{
-  const{offline,pending,volatile}=e.detail,c=$("#conn");
+  const{offline,pending,volatile,recovering,retrying,peerSettled}=e.detail,c=$("#conn");
   if(offline)recoveringDiaryConnection=true;
-  c.hidden=!offline&&!(recoveringDiaryConnection&&pending);
-  c.textContent=offline?`Offline${pending?` · ${pending} change${pending===1?"":"s"} waiting`:""}`:`Saving ${pending} change${pending===1?"":"s"}…`;
-  if(volatile){c.hidden=false;c.textContent="Changes may be lost if you close this tab. Keep it open to sync.";c.title="This browser could not store pending changes.";return}
-  c.title=offline?"No connection. Changes are kept on this device and save when it's back.":"";
+  if(peerSettled)diaryPeerSettled=true;
+  const changes=`${pending} change${pending===1?"":"s"}`;
+  let text="",title="";
+  if(volatile){
+    text="Changes may be lost if you close this tab. Keep it open to sync.";
+    title="This browser could not store pending changes.";
+  }else if(offline){
+    text=pending?`Offline · ${changes} waiting`:"Offline";
+    title="No connection. Changes are kept on this device and save when it's back.";
+  }else if(pending&&retrying){
+    text=`Sync delayed · ${changes} waiting`;
+  }else if(pending&&(recovering||recoveringDiaryConnection)){
+    text=`Saving ${changes}…`;
+  }
+  c.hidden=!text;
+  if(c.textContent!==text){c.textContent=text;$("#connStatus").textContent=text}
+  c.title=title;
   if(!offline&&!pending){
-    if(recoveringDiaryConnection&&!S.droppedSince)toast("Back online. All changes saved.");
-    recoveringDiaryConnection=false;S.droppedSince=0;
+    if(recoveringDiaryConnection&&!S.droppedSince)toast(diaryPeerSettled?"Back online.":"Back online. All changes saved.");
+    recoveringDiaryConnection=false;diaryPeerSettled=false;S.droppedSince=0;
   }
 });
 window.addEventListener("diary:dropped",e=>{S.droppedSince=(S.droppedSince||0)+1;toast("A change couldn't be saved: "+(e.detail.message||"refused by the diary"))});

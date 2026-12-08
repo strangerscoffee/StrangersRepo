@@ -121,8 +121,11 @@
 
   let queue = [];     // projection of the device journal, shared by tabs for this account
   let queueKey = "";
+  let recoveringQueue = false;
+  let peerSettledWrite = false;
   let offline = false;
   let flushing = null;
+  let onlineGeneration = 0;
   let lastQueuedAt = 0;
   const consumed = new Set(); // avoid retrying in this tab if acknowledging storage fails
   const volatile = new Map(); // storage failure: still try to send, but never claim this survives closing
@@ -151,7 +154,17 @@
         if (!item?.id || consumed.has(item.id) || !item.path || isPrivateWrite(item.path)) continue;
         loaded.set(item.id, item);
       }
+      // This tab removes its own acknowledged and refused entries before resyncing.
+      // The journal carries no outcome for a pending entry removed by a peer.
+      const known = new Set(queue.map(w => w.id));
+      const peerSettled = queue.some(w => !loaded.has(w.id));
       queue = [...loaded.values()].sort((a,b) => a.queuedAt-b.queuedAt || (a.legacyIndex??0)-(b.legacyIndex??0) || a.id.localeCompare(b.id));
+      // Non-checklist writes are journaled only after a failed save or behind an existing wait.
+      // Ordinary online checklist taps use the journal too, so their arrival alone is expected.
+      const peerRecovery = queue.some(w => !known.has(w.id) && !isChecklistEdit(w.op, w));
+      recoveringQueue ||= peerRecovery;
+      peerSettledWrite ||= peerSettled;
+      return peerSettled || peerRecovery;
     } catch {
       // Retain known data while blocked from storage rather than replacing the queue with an empty one.
       queue = [...new Map([...queue.map(w => [w.id,w]), ...volatile]).values()];
@@ -161,7 +174,10 @@
     if (identityInvalid) return;
     queueKey = "sfbb.queue." + me.user.id;
     syncQueue();
-    if (queue.length) { announce(); flush(); }
+    if (queue.length) {
+      recoveringQueue = true;
+      announce(); flush();
+    }
   });
   window.addEventListener("storage", e => {
     if (identityInvalid || !queueKey || (e.key != null && e.key !== queueKey && !e.key.startsWith(journalPrefix()))) return;
@@ -185,7 +201,12 @@
   }
 
   function announce() {
-    window.dispatchEvent(new CustomEvent("diary:connection", { detail: { offline, pending: queue.length, volatile: volatile.size } }));
+    const pending = queue.length, peerSettled = peerSettledWrite;
+    if (!pending) { recoveringQueue = false; peerSettledWrite = false; }
+    window.dispatchEvent(new CustomEvent("diary:connection", { detail: {
+      offline, pending, volatile: volatile.size, recovering: recoveringQueue,
+      retrying: recoveringQueue && retryTimer !== null, peerSettled,
+    } }));
   }
 
   function setOffline(v) {
@@ -203,9 +224,15 @@
   let dropped = 0; // changes refused for good since the page loaded (the page says so rather than "all saved")
   let retryWait = 0, retryTimer = null;
   function retryLater() {
+    if (identityInvalid) return;
     retryWait = Math.min(retryWait ? retryWait * 2 : 5000, 120000);
     clearTimeout(retryTimer);
-    retryTimer = setTimeout(() => { retryTimer = null; flush(); }, retryWait);
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      if (recoveringQueue) announce();
+      flush();
+    }, retryWait);
+    if (recoveringQueue) announce();
   }
 
   /** Sends queued changes in order. Stops at the first that can't get through (still offline). */
@@ -213,9 +240,10 @@
     if (flushing) return flushing;
     if (!queue.length || identityInvalid || retryTimer) return;
     const drain = async () => {
-      syncQueue();
+      if (syncQueue()) announce();
       while (queue.length && !identityInvalid) {
         const w = queue[0];
+        const startedOnlineGeneration = onlineGeneration;
         let result, refused = false;
         const ifVersion = w.after && !isPage(w.path) ? vers.get(w.path) : w.ifVersion;
         try {
@@ -231,10 +259,17 @@
           } else if (w.op === "set") result = await send("set", { path: w.path, data: w.data, ifVersion });
           else await send("delete", { path: w.path, ifVersion });
         } catch (e) {
-          if (e && e.code === OFFLINE) { setOffline(true); retryLater(); break; }
+          if (identityInvalid) return;
+          if (e && e.code === OFFLINE) {
+            // A failed attempt may have been in flight when the browser reconnected. Retry this
+            // entry under the same lock, with current session proof, before arming a backoff.
+            if (startedOnlineGeneration !== onlineGeneration && navigator.onLine !== false && !e.httpStatus) continue;
+            setOffline(true); retryLater(); break;
+          }
           // Signed out, busy or a fault on the server: keep everything and try again later (after signing in,
           // for a session that ended). Only a change that's refused for good is dropped.
           if (e && (e.code === "unauthenticated" || e.code === "session_changed" || e.code === "session_unverified" || e.code === "rate_limited" || e.code === "internal" || e.code === "quota_exceeded" || e.code === "aborted" || e.retry)) {
+            recoveringQueue = true;
             retryLater();
             break;
           }
@@ -263,9 +298,12 @@
   }
 
   window.addEventListener("online", () => {
+    onlineGeneration++;
+    const wasWaiting = retryTimer !== null;
     clearTimeout(retryTimer);
     retryTimer = null;
     retryWait = 0;
+    if (wasWaiting && recoveringQueue) announce();
     flush();
   });
 

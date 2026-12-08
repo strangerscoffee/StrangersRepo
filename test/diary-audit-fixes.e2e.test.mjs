@@ -487,3 +487,65 @@ for(const width of [390,1440]) test(`History keeps the selected exception throug
     assert.equal(await page.locator("#dayDate").inputValue(),old);
   }finally{await context.close()}
 });
+
+test("a restored Maintenance report shows its sync status without disturbing a new draft", {timeout:30000}, async()=>{
+  const context=await browser.newContext({viewport:{width:390,height:844},reducedMotion:"reduce"});
+  const [name,value]=staff.split("=");
+  await context.addCookies([{name,value,url:server.base}]);
+  const title="Service the fixture grinder", draft="Check the fixture fridge";
+  const busyReply=Promise.withResolvers();
+  try{
+    let path;
+    const writeURL="**/api/db/set";
+    const url=server.base+"/?site=roastery#maintenance";
+    const initial=await context.newPage();
+    await initial.route(writeURL,route=>{
+      const body=route.request().postDataJSON();
+      if(body.data?.title!==title)return route.continue();
+      path=body.path;
+      return route.fulfill({status:503,json:{code:"unavailable"}});
+    });
+    await initial.goto(url);
+    await initial.getByRole("button",{name:"Report a job"}).click();
+    await initial.getByLabel("What needs doing").fill(title);
+    let unavailableReplies=0;
+    await Promise.all([
+      initial.waitForResponse(response=>response.status()===503&&response.url().endsWith("/api/db/set")&&
+        response.request().postDataJSON().data?.title===title&&++unavailableReplies===2,{timeout:6000}),
+      initial.getByRole("button",{name:"Save job"}).click(),
+    ]);
+    await initial.locator("#conn",{hasText:"1 change waiting"}).waitFor({timeout:6000});
+    await initial.close();
+
+    const page=await context.newPage();
+    let busy=true;
+    await page.route(writeURL,async route=>{
+      if(!busy||route.request().postDataJSON().path!==path)return route.continue();
+      busy=false;
+      await busyReply.promise;
+      return route.fulfill({status:429,json:{code:"rate_limited",message:"Try again later."}});
+    });
+    await page.goto(url);
+    await page.locator("#mList .xmain",{hasText:title}).waitFor({timeout:6000});
+    const banner=page.locator("#conn"),status=page.getByRole("status").and(page.locator("#connStatus"));
+    await banner.filter({hasText:"Saving 1 change…"}).waitFor({timeout:4000});
+    assert.equal(await status.textContent(),"Saving 1 change…");
+    assert.equal((await(await post("/api/db/get",{path})).json()).exists,false);
+
+    await page.getByRole("button",{name:"Report a job"}).click();
+    const draftTitle=page.getByLabel("What needs doing");
+    await draftTitle.fill(draft);
+    await draftTitle.evaluate(input=>input.setSelectionRange(2,9,"backward"));
+    busyReply.resolve();
+    await banner.filter({hasText:"Sync delayed · 1 change waiting"}).waitFor({timeout:4000});
+    assert.equal(await status.textContent(),"Sync delayed · 1 change waiting");
+    await page.evaluate(()=>dispatchEvent(new Event("online")));
+    await page.locator("#conn[hidden]").waitFor({state:"attached",timeout:8000});
+    assert.equal(await status.textContent(),"");
+    assert.equal((await(await post("/api/db/get",{path})).json()).data.title,title);
+    assert.equal(await page.locator("#toast",{hasText:"Back online"}).isVisible(),false);
+    assert.deepEqual(await draftTitle.evaluate(input=>[
+      input.value,input.selectionStart,input.selectionEnd,input.selectionDirection,document.activeElement===input,
+    ]),[draft,2,9,"backward",true]);
+  }finally{busyReply.resolve();await context.close()}
+});
