@@ -356,7 +356,11 @@
 
   /* ---------- sheets and the account menu ---------- */
 
-  let activeOverlay = null, overlayTrigger = null, previousInert = [];
+  let activeOverlay = null, overlayTrigger = null, previousInert = [], overlayRevision = 0;
+  function sheetContext() {
+    const renderAtStart = renderSeq, overlayAtStart = overlayRevision;
+    return () => renderAtStart === renderSeq && overlayAtStart === overlayRevision;
+  }
   const overlayBackground = ["#main", "#appbar", "#sidebar", ".staff-workspaces-dock"];
   function fitShiftEditor() {
     const viewport = window.visualViewport;
@@ -373,6 +377,7 @@
     }
   }
   function showOverlay(overlay, trigger = document.activeElement) {
+    overlayRevision++;
     if (!activeOverlay) {
       overlayTrigger = trigger;
       previousInert = overlayBackground.map(selector => {
@@ -400,6 +405,7 @@
 
   function closeSheets() {
     if (!activeOverlay) return;
+    overlayRevision++;
     activeOverlay.inert = true;
     activeOverlay.hidden = true;
     activeOverlay = null;
@@ -1139,9 +1145,9 @@
         el("span", { class: "s", text: (t.from === t.to ? shortM(t.from) : `${shortM(t.from)} – ${shortM(t.to)}`) + (t.fromTime ? ` · ${t.fromTime}–${t.toTime}` : "") }),
         t.reason ? el("span", { class: "request-note", text: t.reason }) : null),
       el("span", { class: "acts" }, btn("Review request", event => {
-        const trigger = event.currentTarget;
-        return leaveAction(trigger, ui => ui.review({...t, days: t.days || []}, trigger));
-      }, "btn request-review")))))
+        const trigger = event.currentTarget, hadFocus = document.activeElement === trigger;
+        return leaveAction(trigger, ui => ui.review({...t, days: t.days || []}, trigger, hadFocus));
+      }, "btn request-review", { "data-rota-focus": "review-absence:" + t.id })))))
       : noRequests("No leave requests waiting", "New requests will appear here for review."));
     out.push(label("Pickups and covers"));
     const rows = r.requests.map((q) => {
@@ -1373,7 +1379,7 @@
   }
 
   const Leave = rotaFeature('leave', create => create({
-    el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus, refreshAfterSheet,
+    el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus, refreshAfterSheet, sheetContext,
   }));
   const Sick = rotaFeature('sickness', create => create({
     el, svgi, btn, api, get, setHead, go, toast, fmt, addDays, monday, londonToday, londonNow, isAdmin, me: () => R.auth.user,
@@ -1388,11 +1394,11 @@
   }));
 
   async function leaveAction(trigger, action) {
-    const seq = renderSeq;
+    const contextIsCurrent = sheetContext();
     try {
       const ui = await Leave.load();
-      if (seq === renderSeq && trigger.isConnected) return await action(ui);
-    } catch (error) { if (seq === renderSeq) toast(error.message); }
+      if (contextIsCurrent() && trigger.isConnected) return await action(ui);
+    } catch (error) { if (contextIsCurrent()) toast(error.message); }
   }
 
   function featurePage(feature, method, read) {

@@ -176,3 +176,288 @@ for (const [label, viewport] of layouts) for (const scheme of ['light', 'dark'])
         assert.deepEqual(errors, []);
     } finally { await ctx.close(); }
 });
+
+let pendingReviews;
+async function openRequestQueue(device) {
+    pendingReviews ??= [
+        await book(S.Alice, '2031-02-10', '2031-02-10', { reason: 'Alice pending review' }),
+        await book(S.Beth, '2031-02-14', '2031-02-14', { reason: 'Beth pending review' }),
+    ];
+    const viewport = layouts.find(([label]) => label === device)[1];
+    const phone = device === 'phone';
+    const ctx = await browser.newContext({ viewport, hasTouch: phone, isMobile: phone });
+    const [name, value] = ADMIN.split('=');
+    await ctx.addCookies([{ name, value, url: srv.base }]);
+    const page = await ctx.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const activate = locator => phone ? locator.tap() : locator.press('Enter');
+    const nav = tab => page.locator(phone ? `#tabbar [data-rota-focus="tab:${tab}"]` : `#snav a[href="#${tab}"]`);
+    const opener = record => page.locator(`[data-leave-request="${record.id}"]`).getByRole('button', { name: 'Review request', exact: true });
+    try {
+        await page.goto(srv.base + '/rota/');
+        await activate(nav('requests'));
+        await opener(pendingReviews[0]).waitFor();
+        return { ctx, page, nav, opener, activate, errors, sheet: page.getByRole('dialog', { name: 'Review absence' }) };
+    } catch (error) {
+        await ctx.close();
+        throw error;
+    }
+}
+
+const reviewPath = record => '/api/rota/leave/requests/' + record.id;
+async function holdReview(page, record, failure) {
+    const received = Promise.withResolvers(), hold = Promise.withResolvers();
+    const path = reviewPath(record), pattern = '**' + path;
+    await page.route(pattern, async route => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        const response = failure ? undefined : await route.fetch();
+        received.resolve();
+        await hold.promise;
+        if (failure) await route.fulfill({ status: 500, json: { message: failure } });
+        else await route.fulfill({ response });
+    });
+    return {
+        received: received.promise,
+        release: hold.resolve,
+        async complete() {
+            const completed = page.waitForResponse(response => response.url().endsWith(path) && response.request().method() === 'GET');
+            hold.resolve();
+            await (await completed).finished();
+            // Let the response body and the review's continuation settle before checking the existing UI.
+            await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+            await page.unroute(pattern);
+        },
+    };
+}
+
+for (const device of ['phone', 'desktop']) {
+    test(`a delayed absence review preserves the selected request on ${device}`, { timeout: 60000 }, async () => {
+        const { ctx, page, opener, activate, errors, sheet } = await openRequestQueue(device);
+        const [older, newer] = pendingReviews;
+        const delayed = await holdReview(page, older);
+        try {
+            await activate(opener(older));
+            await delayed.received;
+            await activate(opener(newer));
+            await sheet.getByRole('heading', { name: 'Beth', exact: true }).waitFor();
+            const decline = sheet.getByRole('button', { name: 'Decline', exact: true });
+            if (device === 'desktop') await decline.focus();
+
+            await delayed.complete();
+            const displayed = await sheet.locator('h3').innerText();
+            const note = await sheet.innerText();
+            const decision = Promise.withResolvers();
+            await page.route('**/api/rota/leave/requests/*', async route => {
+                if (route.request().method() !== 'PATCH') return route.fallback();
+                decision.resolve({ path: new URL(route.request().url()).pathname, body: route.request().postDataJSON() });
+                // Keep the sheet open after exercising the action and preserve the pending records for other tests.
+                await route.fulfill({ status: 409, json: { message: 'Fixture decision was intercepted.' } });
+            });
+            const keptDecisionFocus = device === 'desktop' ? await decline.evaluate(button => button === document.activeElement) : undefined;
+            await activate(decline);
+            const attempted = await decision.promise;
+            await sheet.getByRole('alert').filter({ hasText: 'Fixture decision was intercepted.' }).waitFor();
+            await page.keyboard.press('Escape');
+            await sheet.waitFor({ state: 'hidden' });
+            const restoredFocus = device === 'desktop' ? await opener(newer).evaluate(button => button === document.activeElement) : undefined;
+            assert.deepEqual({
+                displayed,
+                note: note.includes('Beth pending review'),
+                path: attempted.path,
+                status: attempted.body.status,
+                keptDecisionFocus,
+                restoredFocus,
+            }, {
+                displayed: 'Beth',
+                note: true,
+                path: reviewPath(newer),
+                status: 'declined',
+                keptDecisionFocus: device === 'desktop' ? true : undefined,
+                restoredFocus: device === 'desktop' ? true : undefined,
+            });
+            assert.deepEqual(errors, []);
+        } finally {
+            delayed.release();
+            await ctx.close();
+        }
+    });
+}
+
+test('a superseded absence review failure is silent and the current review can be retried', { timeout: 60000 }, async () => {
+    const { ctx, page, nav, opener, activate, errors, sheet } = await openRequestQueue('desktop');
+    const [older, newer] = pendingReviews;
+    const staleMessage = 'The earlier review failed.';
+    const currentMessage = 'The selected review failed. Try again.';
+    const stale = await holdReview(page, older, staleMessage);
+    const current = await holdReview(page, newer, currentMessage);
+    const toast = page.locator('#toast');
+    let movedFocus;
+    try {
+        await activate(opener(older));
+        await stale.received;
+        await opener(newer).focus();
+        await page.keyboard.press('Enter');
+        await current.received;
+        await current.complete();
+        await toast.filter({ hasText: currentMessage }).waitFor();
+        await stale.complete();
+        assert.equal(await toast.innerText(), currentMessage);
+        assert.equal(await sheet.isVisible(), false);
+        await page.waitForFunction(button => !button.disabled && button === document.activeElement, await opener(newer).elementHandle());
+
+        await page.keyboard.press('Enter');
+        await sheet.getByRole('heading', { name: 'Beth', exact: true }).waitFor();
+        await page.keyboard.press('Escape');
+
+        const movedMessage = 'The review failed after focus moved.';
+        movedFocus = await holdReview(page, newer, movedMessage);
+        await opener(newer).focus();
+        await page.keyboard.press('Enter');
+        await movedFocus.received;
+        const holidays = nav('leave');
+        await holidays.focus();
+        await movedFocus.complete();
+        await toast.filter({ hasText: movedMessage }).waitFor();
+        assert.equal(await holidays.evaluate(link => link === document.activeElement), true);
+        assert.deepEqual(errors, []);
+    } finally {
+        stale.release();
+        current.release();
+        movedFocus?.release();
+        await ctx.close();
+    }
+});
+
+test('a delayed absence review does not reopen a dismissed review on phone', { timeout: 60000 }, async () => {
+    const { ctx, page, opener, activate, sheet } = await openRequestQueue('phone');
+    const [older, newer] = pendingReviews;
+    const delayed = await holdReview(page, older);
+    try {
+        await activate(opener(older));
+        await delayed.received;
+        await activate(opener(newer));
+        await sheet.getByRole('heading', { name: 'Beth', exact: true }).waitFor();
+        await activate(sheet.getByRole('button', { name: 'Cancel', exact: true }));
+        await sheet.waitFor({ state: 'hidden' });
+        await delayed.complete();
+        assert.equal(await sheet.isVisible(), false);
+        assert.equal(await opener(newer).isVisible(), true);
+    } finally {
+        delayed.release();
+        await ctx.close();
+    }
+});
+
+test('an absence review failure after navigation stays on the new page', { timeout: 60000 }, async () => {
+    const { ctx, page, nav, opener, activate, sheet } = await openRequestQueue('desktop');
+    const [older] = pendingReviews;
+    const failure = 'The review from the previous page failed.';
+    const delayed = await holdReview(page, older, failure);
+    try {
+        await activate(opener(older));
+        await delayed.received;
+        await activate(nav('leave'));
+        await page.locator('#pageTitle', { hasText: 'Holidays' }).waitFor();
+        await delayed.complete();
+        assert.equal(await sheet.isVisible(), false);
+        assert.equal(await page.locator('#toast').filter({ hasText: failure }).isVisible(), false);
+    } finally {
+        delayed.release();
+        await ctx.close();
+    }
+});
+
+test('a delayed absence review preserves an employee absence draft', { timeout: 60000 }, async () => {
+    const { ctx, page, nav, activate } = await openRequestQueue('desktop');
+    const [older] = pendingReviews;
+    const delayed = await holdReview(page, older);
+    try {
+        await activate(nav('leave-admin'));
+        const review = page.locator(`[data-absence="${older.id}"]`).getByRole('button', { name: 'Review', exact: true });
+        await activate(review);
+        await delayed.received;
+        const record = page.getByRole('button', { name: 'Record absence', exact: true });
+        await activate(record);
+        const draft = page.getByRole('dialog', { name: 'Record employee absence' });
+        const reason = draft.locator('#leave_reason');
+        const typed = 'This draft belongs to the current sheet.';
+        await reason.fill(typed);
+        await delayed.complete();
+
+        assert.equal(await draft.isVisible(), true);
+        assert.equal(await reason.inputValue(), typed);
+        assert.equal(await reason.evaluate(input => input === document.activeElement), true);
+        await page.keyboard.press('Escape');
+        assert.equal(await record.evaluate(button => button === document.activeElement), true);
+    } finally {
+        delayed.release();
+        await ctx.close();
+    }
+});
+
+test('opening and dismissing leave policy invalidates a delayed absence review', { timeout: 60000 }, async () => {
+    const { ctx, page, nav, activate, sheet } = await openRequestQueue('desktop');
+    const [older] = pendingReviews;
+    const delayed = await holdReview(page, older);
+    try {
+        await activate(nav('leave-admin'));
+        const review = page.locator(`[data-absence="${older.id}"]`).getByRole('button', { name: 'Review', exact: true });
+        await activate(review);
+        await delayed.received;
+        await activate(page.getByRole('button', { name: 'Policy & limits', exact: true }));
+        const policy = page.getByRole('dialog', { name: 'Leave policy and limits' });
+        await policy.waitFor();
+        await page.keyboard.press('Escape');
+        await policy.waitFor({ state: 'hidden' });
+        await delayed.complete();
+        assert.equal(await sheet.isVisible(), false);
+
+        await activate(review);
+        await sheet.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+    } finally {
+        delayed.release();
+        await ctx.close();
+    }
+});
+
+test('a delayed absence decision preserves a newer review and its keyboard focus through refresh', { timeout: 60000 }, async () => {
+    const { ctx, page, opener, activate, sheet, errors } = await openRequestQueue('desktop');
+    const [older, newer] = pendingReviews;
+    const received = Promise.withResolvers(), hold = Promise.withResolvers();
+    const confirmation = page.locator('#toast').filter({ hasText: 'Absence approved.' });
+    try {
+        await page.route('**' + reviewPath(older), async route => {
+            if (route.request().method() !== 'PATCH') return route.fallback();
+            received.resolve();
+            await hold.promise;
+            await route.fulfill({ json: { absence: { ...older, status: 'approved' } } });
+        });
+        await activate(opener(older));
+        await sheet.getByRole('heading', { name: 'Alice', exact: true }).waitFor();
+        await activate(sheet.getByRole('button', { name: 'Approve', exact: true }));
+        await received.promise;
+        await page.keyboard.press('Escape');
+        const newerOpener = opener(newer);
+        const originalOpener = await newerOpener.elementHandle();
+        await activate(newerOpener);
+        const heading = sheet.getByRole('heading', { name: 'Beth', exact: true });
+        await heading.waitFor();
+        const approve = sheet.getByRole('button', { name: 'Approve', exact: true });
+        await approve.focus();
+        hold.resolve();
+        await confirmation.waitFor();
+        assert.equal(await heading.isVisible(), true);
+        assert.equal(await approve.evaluate(button => button === document.activeElement), true);
+
+        await page.keyboard.press('Escape');
+        // A's success refreshes the queue when B's sheet closes, replacing B's original opener.
+        await page.waitForFunction(button => !button.isConnected, originalOpener);
+        await newerOpener.waitFor();
+        assert.equal(await newerOpener.evaluate(button => button === document.activeElement), true);
+        assert.deepEqual(errors, []);
+    } finally {
+        hold.resolve();
+        await ctx.close();
+    }
+});

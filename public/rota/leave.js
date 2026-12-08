@@ -1,10 +1,10 @@
 // Holiday dashboard. Private state lives only in memory and is cleared with the shared session guard.
 export default function createLeaveUI(c) {
-    const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus, refreshAfterSheet } = c;
+    const { el, btn, ghost, label, empty, api, get, openSheet, closeSheets, cancelLink, setHead, go, R, mgr, toast, render, fmt, shortM, addDays, monday, londonToday, periodNav, sicknessLink, rememberFocus, refreshAfterSheet, sheetContext } = c;
     const storedReviewView = () => { try { return localStorage.getItem('sc.rota.reviewView'); } catch (e) { return null; } };
     let reviewView = (() => { try { return localStorage.getItem('sc.rota.reviewView') === 'calendar' ? 'calendar' : 'list'; } catch (e) { return 'list'; } })();
     let year = '', yearPicked = false, employee = '', generation = 0, view = '', who = 'all', earlier = false;
-    let openingRequest;
+    let leaveSheetRead;
     const TYPE = { annual: 'Annual leave', sick: 'Sick leave', unpaid: 'Unpaid leave', unauthorised: 'Unauthorised absence', legacy: 'Unclassified time off' };
     const STAT = { requested: 'Pending', approved: 'Approved', declined: 'Declined', cancelled: 'Cancelled' };
     const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
@@ -28,7 +28,7 @@ export default function createLeaveUI(c) {
             await onGo(why.value.trim(), msg);
         }));
     }
-    function clear() { generation++; openingRequest = undefined; year = ''; yearPicked = false; employee = ''; who = 'all'; earlier = false; }
+    function clear() { generation++; leaveSheetRead = undefined; year = ''; yearPicked = false; employee = ''; who = 'all'; earlier = false; }
     function dashboard(_args, isCurrent, [data, calendar]) {
         const current = data.balances.find(b => b.from <= londonToday() && b.to >= londonToday());
         const b = yearPicked ? data.balances.find(b => b.from === year) || current : current;
@@ -236,16 +236,25 @@ export default function createLeaveUI(c) {
     function absenceList(absences, admin) {
         if (!absences.length)
             return empty('No leave requests or absence records yet.');
-        return el('div', { class: 'list glass' }, ...absences.map(t => el('div', { class: 'lrow wraprow leave-record', 'data-absence': t.id }, el('span', { class: 'tile ' + ({ annual: 'blue', sick: 'orange', unpaid: 'grey', unauthorised: 'red', legacy: 'grey' }[t.kind] || 'grey'), text: t.kind === 'annual' ? '↗' : '–', 'aria-hidden': 'true' }), el('span', { class: 't' }, el('b', { text: (admin && t.name ? `${t.name} · ` : '') + (TYPE[t.kind] || 'Time off') }), el('span', { class: 's', text: span(t.from, t.to) + (t.fromTime ? ` · ${t.fromTime}–${t.toTime}` : '') }), t.days.length ? el('span', { class: 's', text: chargeText(t.days) }) : null, t.reason ? el('span', { class: 's', text: t.reason }) : null, t.coveredByOpening ? el('span', { class: 's', text: 'Past days reconciled in opening used balance' }) : null), el('span', { class: 'pill ' + ({ requested: 'warn', approved: 'ok', declined: 'bad' }[t.status] || ''), text: STAT[t.status] || t.status }), admin ? ghost('Review', (event) => review(t, event.currentTarget)) : (!t.coveredByOpening && ['requested', 'approved'].includes(t.status) && ['annual', 'unpaid', 'legacy'].includes(t.kind) && (t.status === 'requested' || t.from >= londonToday()) ? ghost('Cancel', (event) => cancel(t, event.currentTarget), { 'data-rota-focus': 'cancel-leave:' + t.id }) : null))));
+        return el('div', { class: 'list glass' }, ...absences.map(t => el('div', { class: 'lrow wraprow leave-record', 'data-absence': t.id }, el('span', { class: 'tile ' + ({ annual: 'blue', sick: 'orange', unpaid: 'grey', unauthorised: 'red', legacy: 'grey' }[t.kind] || 'grey'), text: t.kind === 'annual' ? '↗' : '–', 'aria-hidden': 'true' }), el('span', { class: 't' }, el('b', { text: (admin && t.name ? `${t.name} · ` : '') + (TYPE[t.kind] || 'Time off') }), el('span', { class: 's', text: span(t.from, t.to) + (t.fromTime ? ` · ${t.fromTime}–${t.toTime}` : '') }), t.days.length ? el('span', { class: 's', text: chargeText(t.days) }) : null, t.reason ? el('span', { class: 's', text: t.reason }) : null, t.coveredByOpening ? el('span', { class: 's', text: 'Past days reconciled in opening used balance' }) : null), el('span', { class: 'pill ' + ({ requested: 'warn', approved: 'ok', declined: 'bad' }[t.status] || ''), text: STAT[t.status] || t.status }), admin ? ghost('Review', (event) => review(t, event.currentTarget), { 'data-rota-focus': 'review-absence:' + t.id }) : (!t.coveredByOpening && ['requested', 'approved'].includes(t.status) && ['annual', 'unpaid', 'legacy'].includes(t.kind) && (t.status === 'requested' || t.from >= londonToday()) ? ghost('Cancel', (event) => cancel(t, event.currentTarget), { 'data-rota-focus': 'cancel-leave:' + t.id }) : null))));
     }
     const sheetIsOpen = (content) => content.isConnected && !content.closest('[hidden],[inert]');
-    async function finishRequestMutation(content, token, origin, confirmation) {
+    function readForLeaveSheet(path, trigger) {
+        const token = generation, origin = location.hash, contextIsCurrent = sheetContext();
+        const loading = get(path), read = { loading };
+        leaveSheetRead = read;
+        const isCurrent = () => leaveSheetRead === read && token === generation && location.hash === origin &&
+            contextIsCurrent() && sheetIsOpen(trigger);
+        const finish = () => { read.loading = undefined; };
+        return { token, origin, loading, isCurrent, finish };
+    }
+    async function finishLeaveMutation(content, token, origin, confirmation) {
         if (token !== generation) return;
         if (sheetIsOpen(content)) closeSheets();
-        toast(confirmation);
-        // Opening a new request reads its options before mounting the sheet.
-        // Keep its trigger connected until that read settles.
-        if (openingRequest) await openingRequest.catch(() => {});
+        if (confirmation) toast(confirmation);
+        // Keep the next leave sheet's trigger connected until its data has loaded.
+        while (leaveSheetRead?.loading && token === generation && location.hash === origin)
+            await leaveSheetRead.loading.catch(() => {});
         if (token === generation && location.hash === origin) refreshAfterSheet();
     }
     function reportDismissedError(error, token) {
@@ -255,7 +264,7 @@ export default function createLeaveUI(c) {
         const msg = message(), token = generation, origin = location.hash;
         openSheet('Cancel this leave?', el('div', { class: 'sbody' }, note(`${TYPE[t.kind] || 'Time off'} · ${span(t.from, t.to)}`), note('The booking will be removed from the rota and any reserved holiday allowance will be returned.'), msg, el('div', { class: 'sfoot' }, btn('Cancel leave', async () => { try {
             await api('PATCH', `/api/rota/leave/requests/${t.id}`, { status: 'cancelled', ifVersion: t.version });
-            await finishRequestMutation(msg, token, origin, 'Leave cancelled.');
+            await finishLeaveMutation(msg, token, origin, 'Leave cancelled.');
         }
         catch (e) {
             if (sheetIsOpen(msg)) msg.textContent = errorText(e);
@@ -263,12 +272,11 @@ export default function createLeaveUI(c) {
         } }, 'btn danger'))), { left: cancelLink(), trigger });
     }
     async function request(day, uid, trigger) {
-        const token = generation, origin = location.hash;
-        const loading = get('/api/rota/leave/dashboard' + (uid ? '?userId=' + encodeURIComponent(uid) : ''));
-        openingRequest = loading;
+        const { token, origin, loading, isCurrent, finish } = readForLeaveSheet(
+            '/api/rota/leave/dashboard' + (uid ? '?userId=' + encodeURIComponent(uid) : ''), trigger);
         try {
             const data = await loading;
-            if (token !== generation || openingRequest !== loading || !sheetIsOpen(trigger))
+            if (!isCurrent())
                 return;
             const from = input('leave_from', day || addDays(londonToday(), 14), { type: 'date', min: mgr() ? undefined : londonToday() }), to = input('leave_to', from.value, { type: 'date', min: from.value });
             from.onchange = () => { to.min = from.value; if (portion.value === '0.5' || to.value < from.value)
@@ -293,7 +301,7 @@ export default function createLeaveUI(c) {
                     const saved = await api('POST', '/api/rota/leave/requests', pending);
                     if (!saved.absence?.id)
                         throw Object.assign(new Error('The response could not be confirmed.'), { code: 'unavailable' });
-                    await finishRequestMutation(form, token, origin, approved.input.checked && mgr() ? 'Absence recorded.' : 'Request sent for admin approval.');
+                    await finishLeaveMutation(form, token, origin, approved.input.checked && mgr() ? 'Absence recorded.' : 'Request sent for admin approval.');
                 }
                 catch (e) {
                     if (!sheetIsOpen(form)) {
@@ -371,10 +379,10 @@ export default function createLeaveUI(c) {
             refreshTeam();
         }
         catch (e) {
-            if (token === generation && location.hash === origin) toast(errorText(e));
+            if (isCurrent()) toast(errorText(e));
         }
         finally {
-            if (openingRequest === loading) openingRequest = undefined;
+            finish();
         }
     }
     async function admin() {
@@ -506,7 +514,7 @@ export default function createLeaveUI(c) {
         const token = generation, origin = location.hash;
         openSheet('Take off holiday for extra hours', el('div', { class: 'sbody' }, note(`${person.name} · ${a.label} · ${amount(a.amount)} days. The record is kept.`), field('accrual_correction', 'Reason', reason, true), msg, el('div', { class: 'sfoot' }, btn('Take it off', async () => { try {
             await api('POST', '/api/rota/leave/accrual/reverse', { userId: person.id, year: b.from, key: a.key, reason: reason.value, ifVersion: b.version });
-            await finishRequestMutation(msg, token, origin, 'Holiday for extra hours taken off.');
+            await finishLeaveMutation(msg, token, origin, 'Holiday for extra hours taken off.');
         }
         catch (e) {
             if (sheetIsOpen(msg)) msg.textContent = errorText(e);
@@ -779,28 +787,38 @@ export default function createLeaveUI(c) {
             el('div', { class: 'tcal-grid' }, ...['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].map(w => el('span', { class: 'tcal-dow', text: w })), ...cells),
             detail);
     }
-    async function review(t, trigger) {
-        const token = generation;
+    async function review(t, trigger, hadFocus = document.activeElement === trigger) {
+        const { token, origin, loading, isCurrent, finish } = readForLeaveSheet(
+            '/api/rota/leave/requests/' + encodeURIComponent(t.id), trigger);
         try {
-            const data = await get('/api/rota/leave/requests/' + encodeURIComponent(t.id));
-            if (token !== generation || !trigger.isConnected || trigger.closest('[hidden]'))
+            const data = await loading;
+            if (!isCurrent())
                 return;
             t = { ...t, ...data.absence, balances: data.balances, shiftConflicts: data.shiftConflicts, teamOff: data.teamOff };
         }
         catch (e) {
-            toast(errorText(e));
+            if (isCurrent()) {
+                toast(errorText(e));
+                // Wait for the button's async handler to re-enable it before giving focus back.
+                if (hadFocus) requestAnimationFrame(() => {
+                    if (isCurrent() && !trigger.disabled && document.activeElement === document.body)
+                        trigger.focus({ preventScroll: true });
+                });
+            }
             return;
+        }
+        finally {
+            finish();
         }
         const covered = check('legacy_opening', 'The historical days are already included in the opening used balance');
         const classification = select('absence_classification', [['', 'Choose original absence type'], ...Object.entries(TYPE).filter(([k]) => k !== 'legacy')], ''), why = input('classify_reason', '', { maxlength: 300, placeholder: 'Why this historical record is being reconciled' }), msg = message();
         const exceptionBox = el('div');
         const action = async (status, overrideReason) => { try {
             await api('PATCH', `/api/rota/leave/requests/${t.id}`, { status, ifVersion: t.version, kind: classification.value || undefined, coveredByOpening: covered.input.checked, ...(overrideReason ? { overrideBlocked: true, overrideReason } : {}) });
-            closeSheets();
-            toast(overrideReason ? 'Absence approved as an exception.' : `Absence ${status}.`);
-            render();
+            await finishLeaveMutation(msg, token, origin, overrideReason ? 'Absence approved as an exception.' : `Absence ${status}.`);
         }
         catch (e) {
+            if (!sheetIsOpen(msg)) return;
             if (e.code === 'leave_blocked' && status === 'approved' && !overrideReason) {
                 msg.textContent = '';
                 exceptionBox.replaceChildren(exceptionPanel(e, 'Approve anyway', (text) => action('approved', text)));
@@ -810,11 +828,10 @@ export default function createLeaveUI(c) {
         } };
         openSheet('Review absence', el('div', { class: 'sbody' }, el('h3', { text: t.name || TYPE[t.kind] }), note(`${TYPE[t.kind]} · ${span(t.from, t.to)}${t.fromTime ? ` · ${t.fromTime}–${t.toTime}` : ''} · ${STAT[t.status]}`), t.days.length ? note(chargeText(t.days)) : null, t.reason ? note(t.reason) : null, t.coveredByOpening ? note('Historical days are included in the opening used balance. If you cancel this record, reconcile the opening used figure separately; it cannot be refunded twice automatically.') : null, ...(t.balances || []).map(b => note(`${b.from} leave year: ${amount(b.available)} days available after pending requests.`)), t.teamOff ? teamOffPanel(t) : null, (t.shiftConflicts || []).length ? el('div', { class: 'leave-notice' }, el('b', { text: 'Assigned shifts need review' }), ...t.shiftConflicts.map(s => note(`${shortM(s.day)} · ${SITES[s.site] || s.site} · ${s.start}–${s.end}`)), note('Approval marks this absence on the rota. Existing assignments are retained for you to resolve.')) : null, t.kind === 'legacy' ? field('absence_classification', 'Classify existing time off', classification, true) : null, t.kind === 'legacy' ? covered.node : null, t.kind === 'legacy' && t.status === 'approved' ? field('classify_reason', 'Reason for reconciliation', why, true) : null, exceptionBox, msg, el('div', { class: 'sfoot' }, t.status === 'requested' ? ghost('Decline', () => action('declined')) : null, t.status === 'requested' ? btn('Approve', () => action('approved')) : null, t.kind === 'legacy' && t.status === 'approved' ? btn('Reconcile record', async () => { try {
             await api('PATCH', `/api/rota/leave/requests/${t.id}/classify`, { kind: classification.value, changeReason: why.value, coveredByOpening: covered.input.checked, ifVersion: t.version });
-            closeSheets();
-            render();
+            await finishLeaveMutation(msg, token, origin);
         }
         catch (e) {
-            msg.textContent = errorText(e);
+            if (sheetIsOpen(msg)) msg.textContent = errorText(e);
         } }) : null, t.status === 'approved' ? ghost('Cancel absence', () => action('cancelled')) : null, ['requested', 'approved'].includes(t.status) && t.kind !== 'legacy' && !t.coveredByOpening ? ghost('Change dates', (ev) => changeDates(t, ev.currentTarget)) : null)), { left: cancelLink(), trigger });
     }
     // Change the dates of a booked or requested absence (the owner's request, 18 Nov 2026): check the new dates (the
