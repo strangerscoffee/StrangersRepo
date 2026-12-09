@@ -1,14 +1,14 @@
 // A durable frozen operation is recorded before any Accounting API create.
-import {staffWritePermission} from '../access';
+import {staffWritePermission,type StaffWritePermission} from '../access';
 import type {StaffSession,User} from '../auth';
 import {audit} from '../audit';
 import {ApiError,type Env,invalid} from '../http';
 import {version} from '../wholesaleStore';
-import {issuedInvoice,type InvoiceDocument} from '../wholesaleInvoices';
-import {connection,ProviderError,RefusedWriteRecoveryError,resourceReader,writeWasRefused,type Connection} from './connection';
+import {issuedInvoice,issuedInvoiceSnapshot,type InvoiceDocument} from '../wholesaleInvoices';
+import {activeCompany,companyScope,connection,ProviderError,qbError,RefusedWriteRecoveryError,resourceReader,writeWasRefused,type Connection} from './connection';
 import {mapping,mappingStillMatches,productLinks,verifiedMapping,verifyFrozenReferences,changed} from './mappings';
-import {buildPayload,matchesInvoice,withOnlinePayment} from './payload';
-import {previewInvoice,type Environment,type ExportPreview} from './preview';
+import {buildPayload,matchesInvoice,vatKey,withOnlinePayment} from './payload';
+import {decimalPence,previewInvoice,type Environment,type ExportPreview} from './preview';
 import {requireExportMode,settings} from './settings';
 import {digest} from './crypto';
 import {observe,refreshObservation,observation} from './observations';
@@ -18,6 +18,7 @@ import {wakeIntegration} from '../integrationSignals';
 import {BILLING_EXPORT_HOLD,billingMatchApproved,isBillingIssue,reviewedAccountAddress,reviewedAddress} from './billingReviews';
 import {billingAddressIdentity,invoiceAddressDifference,quickBooksBillingAddress} from './invoiceAddresses';
 import {PLAIN_NUMBER,SHARED_FORMS,salesFormsWithNumber,type SalesForm} from './sharedNumber';
+import {hasRefusalProof,needsRecovery,originalRetryCompany,recoveryDTO,refusalProof,savedChecks,type RecoveryCheck} from './recoveryState';
 const autoPermission=automaticAllowed('quickbooks_exports.invoice_id','quickbooks_exports.created_by');
 export async function operation(env:Env,id:number){const row=await env.DB.prepare('SELECT * FROM quickbooks_exports WHERE id=?').bind(id).first<ExportOperation>();if(!row)throw new ApiError(404,'not_found','QuickBooks export not found.');return row;}
 export async function operationResult(env:Env,row:ExportOperation){return{...operationDTO(row),observation:await observation(env,row.id)};}
@@ -33,7 +34,7 @@ function paidReviewVersion(invoice: InvoiceDocument, review: { paidInvoiceConfir
 
 /** Only an export that has never made a write can take a newly reviewed billing address. */
 async function applyBillingReview(env:Env,row:ExportOperation,preview:ExportPreview,customer:any,owner:string){
-  if(row.write_started_at || row.remote_id || !preview.candidate)return row;
+  if(row.write_started_at || row.remote_id || row.recovery_retry_at || !preview.candidate)return row;
   const {billTo}=preview.candidate;
   const observed=quickBooksBillingAddress(customer.BillAddr,billTo.name,customer.DisplayName);
   if(!observed)return row;
@@ -86,18 +87,50 @@ export async function queueInvoice(req:Request,env:Env,mode:Environment,invoiceI
   await audit(env,'quickbooks_export_queued',user.name,`${user.name} queued invoice ${invoice.number} for QuickBooks ${mode==='production'?'Live':'Sandbox'}.`);return saved;
 }
 async function finish(env:Env,id:number,owner:string,state:string,error='',retryAt=0){
-  await env.DB.prepare('UPDATE quickbooks_exports SET state=?,last_error=?,retry_at=?,lease_owner=NULL,lease_until=0,updated_at=?,version=version+1 WHERE id=? AND lease_owner=? AND lease_until>?').bind(state,error,retryAt,Date.now(),id,owner,Date.now()).run();return operation(env,id);
+  await env.DB.prepare(`UPDATE quickbooks_exports SET state=?,last_error=?,retry_at=?,lease_owner=NULL,lease_until=0,updated_at=?,version=version+1,
+    recovery_state=CASE WHEN recovery_state='retrying' AND ? IN ('review','paused','uncertain') THEN 'unconfirmed' ELSE recovery_state END
+    WHERE id=? AND lease_owner=? AND lease_until>?`).bind(state,error,retryAt,Date.now(),state,id,owner,Date.now()).run();return operation(env,id);
 }
 async function saveRemote(env:Env,id:number,owner:string,remoteId:string){
   const other=await env.DB.prepare('SELECT id FROM quickbooks_exports WHERE environment=(SELECT environment FROM quickbooks_exports WHERE id=?) AND realm_id=(SELECT realm_id FROM quickbooks_exports WHERE id=?) AND remote_id=? AND id<>?').bind(id,id,remoteId,id).first();
   if(other)throw new ApiError(409,'quickbooks_remote_conflict','This QuickBooks invoice is already linked to another website invoice.');
   await env.DB.prepare('UPDATE quickbooks_exports SET remote_id=?,updated_at=? WHERE id=? AND lease_owner=? AND lease_until>?').bind(remoteId,Date.now(),id,owner,Date.now()).run();
 }
-async function link(env:Env,row:ExportOperation,owner:string,remote:any,created:boolean,startedAt:number){
-  const saved=await env.DB.prepare("UPDATE quickbooks_exports SET state='linked',remote_id=?,sync_token=?,created_remote=?,last_error='',lease_owner=NULL,lease_until=0,updated_at=?,version=version+1 WHERE id=? AND lease_owner=? AND lease_until>? RETURNING *").bind(remote.Id,remote.SyncToken,created?1:0,Date.now(),row.id,owner,Date.now()).first<ExportOperation>();
-  if(!saved)return operation(env,row.id);
-  await observe(env,saved,remote,startedAt);
-  await audit(env,'quickbooks_invoice_linked','QuickBooks',`Invoice ${JSON.parse(saved.preview).candidate.number} linked to QuickBooks ${saved.environment==='production'?'Live':'Sandbox'}.`);
+const modeGuard = "EXISTS(SELECT 1 FROM quickbooks_settings WHERE id=1 AND active_environment='production' AND version=?)";
+const sourceGuard = 'EXISTS(SELECT 1 FROM wholesale_invoices i WHERE i.seq=quickbooks_exports.invoice_id AND i.data=? AND i.invoice_number=?)';
+const savedExportGuard = 'payload=? AND payload_hash=? AND request_id=? AND preview=? AND fingerprint=? AND source_hash=? AND connection_generation=?';
+const savedExportScope = (row: ExportOperation) => [row.payload,row.payload_hash,row.request_id,row.preview,row.fingerprint,row.source_hash,row.connection_generation];
+const activeAuthor = "EXISTS(SELECT 1 FROM users WHERE id=quickbooks_exports.created_by AND role='admin' AND active=1)";
+const availableRemote = `NOT EXISTS(SELECT 1 FROM quickbooks_exports e WHERE e.environment=quickbooks_exports.environment
+    AND e.realm_id=quickbooks_exports.realm_id AND e.remote_id=? AND e.id<>quickbooks_exports.id)
+  AND NOT EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere m WHERE m.environment=quickbooks_exports.environment
+    AND m.realm_id=quickbooks_exports.realm_id AND m.remote_id=?)`;
+type RecoveryLink = { company: Connection; modeVersion: number; sourceData: string; sourceNumber: string; state: 'linked' | 'posted';
+  permission?: StaffWritePermission; actor?: User };
+
+async function link(env:Env,row:ExportOperation,owner:string|null,remote:any,created:boolean,startedAt:number,recovery?:RecoveryLink){
+  const at=Date.now();
+  const ownership=owner?['lease_owner=? AND lease_until>?',owner,at] as const:['version=? AND lease_until<=?',row.version,at] as const;
+  const saved=await env.DB.prepare(`UPDATE quickbooks_exports SET state='linked',remote_id=?,sync_token=?,created_remote=?,last_error='',
+    lease_owner=NULL,lease_until=0,updated_at=?,version=version+1
+    ${recovery?`,manual_retry=CASE WHEN ? THEN auto ELSE manual_retry END,recovery_state=?,recovery_resolved_at=?,recovery_refusal='',
+      recovery_checked_at=CASE WHEN ? THEN ? ELSE recovery_checked_at END`:''}
+    WHERE id=? AND ${ownership[0]}
+    ${recovery?`AND state<>'linked' AND ${activeCompany} AND ${modeGuard} AND ${sourceGuard} AND ${savedExportGuard} AND ${availableRemote}
+      ${recovery.permission?.sql || `AND ${activeAuthor}`}`:''}
+    RETURNING *`).bind(remote.Id,remote.SyncToken,created?1:0,at,...(recovery?[recovery.actor||row.recovery_retry_at?1:0,recovery.state,at,recovery.actor?1:0,at]:[]),
+      row.id,ownership[1],ownership[2],...(recovery?[...companyScope(recovery.company),recovery.modeVersion,recovery.sourceData,recovery.sourceNumber,
+        ...savedExportScope(row),remote.Id,remote.Id,...(recovery.permission?.args||[])]:[])).first<ExportOperation>();
+  if(!saved){
+    await recovery?.permission?.check(env);
+    if(recovery)throw changed();
+    return operation(env,row.id);
+  }
+  try { await observe(env,saved,remote,startedAt,recovery?.company); }
+  catch(error) {
+    if(!recovery||!(error instanceof ApiError)||error.code!=='quickbooks_changed')throw error;
+  }
+  await audit(env,'quickbooks_invoice_linked',recovery?.actor?.name||'QuickBooks',`Invoice ${JSON.parse(saved.preview).candidate.number} linked to QuickBooks ${saved.environment==='production'?'Live':'Sandbox'}.`);
   if(saved.auto&&!saved.manual_retry&&env.QUICKBOOKS_QUEUE){
     const job=await env.DB.prepare("SELECT source FROM wholesale_auto_invoices WHERE invoice_id=? AND state='exporting'").bind(saved.invoice_id).first<{source:string}>();
     if(job)await wakeIntegration(env.QUICKBOOKS_QUEUE,{key:'auto:'+job.source},async()=>{});
@@ -107,6 +140,7 @@ async function link(env:Env,row:ExportOperation,owner:string,remote:any,created:
 export async function retryExport(req:Request,env:Env,id:number,body:Record<string,any>,user:User){
   const old=await operation(env,id);if(old.version!==version(body.ifVersion))throw changed();if(body.reviewed!==true)throw invalid('Review the original saved export before retrying.');
   if(old.state==='linked')return old;if(old.lease_until>Date.now())throw new ApiError(409,'quickbooks_busy','This export is already being processed.');
+  if(needsRecovery(old))throw new ApiError(409,'quickbooks_recovery_required','Check the original posting in Invoicing → Today before retrying.');
   const row=await connection(env,old.environment);if(row.status!=='connected'||row.realm_id!==old.realm_id)throw new ApiError(409,'quickbooks_company_changed','Connect the original company before retrying this export.');
   await requireExportMode(req,env,row,JSON.parse(old.profiles),version(body.modeVersion));
   const paidReview=old.environment==='production'||old.auto ? paidReviewVersion(await issuedInvoice(env,old.invoice_id),body) : 0;
@@ -265,9 +299,149 @@ async function frozenExportMatches(row:ExportOperation,preview:ExportPreview,inv
     &&JSON.stringify(buildPayload(preview).payload)===row.payload;
 }
 
+async function recoverySource(env: Env, row: ExportOperation) {
+  const { invoice, data } = await issuedInvoiceSnapshot(env, row.invoice_id);
+  const preview = JSON.parse(row.preview) as ExportPreview;
+  if (preview.scope?.environment !== row.environment || preview.scope.realmId !== row.realm_id || preview.requestId !== row.request_id
+    || preview.candidate?.localInvoiceId !== row.invoice_id || preview.candidate.number !== invoice.number
+    || !await frozenExportMatches(row, preview, invoice)) {
+    throw new ApiError(409, 'quickbooks_integrity', 'The issued invoice or saved posting changed. Review them before continuing.');
+  }
+  return { invoice, preview, sourceData: data, sourceNumber: invoice.number };
+}
+
+function exactRecoveryMatch(preview: ExportPreview, payload: any, remote: any, expectedId: string) {
+  const validLine = (line: unknown) => !!line && typeof line === 'object' && !Array.isArray(line);
+  if (!reference(expectedId) || remote?.Id !== expectedId || !reference(remote?.SyncToken)
+    || !Array.isArray(remote.Line) || !remote.Line.every(validLine)
+    || (Array.isArray(remote.TxnTaxDetail?.TaxLine) && !remote.TxnTaxDetail.TaxLine.every(validLine))
+    || !matchesInvoice(preview, payload, remote, true).matches) return false;
+  const normal = (value: unknown) => typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : '';
+  if (normal(remote.PrivateNote) !== normal(payload.PrivateNote) || normal(remote.CustomerMemo?.value) !== normal(payload.CustomerMemo?.value)) return false;
+  const extra = remote.Line.filter((line: any) => line.DetailType !== 'SalesItemLineDetail');
+  return extra.length === 0 || extra.length === 1 && extra[0].DetailType === 'SubTotalLineDetail'
+    && decimalPence(extra[0].Amount) === preview.candidate?.totals.netPence;
+}
+
+async function recoveryRead(read: Read, row: ExportOperation, preview: ExportPreview) {
+  const readChecked: Read = async path => {
+    const data = await read(path);
+    if (data.Fault) throw qbError();
+    return data;
+  };
+  let remoteId = row.remote_id;
+  if (!remoteId) {
+    const forms = await numberedForms(readChecked, preview.candidate!.number);
+    if (forms.length === 0) return { empty: true, remote: null };
+    if (forms.length !== 1 || forms[0].kind !== 'Invoice' || !reference(forms[0].remote?.Id)) return { empty: false, remote: null };
+    remoteId = forms[0].remote.Id;
+  }
+  if (!reference(remoteId)) return { empty: false, remote: null };
+  let remote: any;
+  try { remote = (await readChecked('/invoice/'+remoteId+'?minorversion=75')).Invoice; }
+  catch (error) {
+    if (!(error instanceof ProviderError) || error.providerStatus !== 404) throw error;
+    return { empty: false, remote: null };
+  }
+  const matches = exactRecoveryMatch(preview, JSON.parse(row.payload), remote, remoteId);
+  return { empty: false, remote: matches ? remote : null };
+}
+
+const unresolvedPosting = 'QuickBooks did not confirm the original posting. Check the invoice in Invoicing → Today.';
+
+export async function recoveryResult(env: Env, row: ExportOperation) {
+  const [invoice, scope] = await Promise.all([
+    issuedInvoice(env, row.invoice_id),
+    row.recovery_state === 'retryable' ? env.DB.prepare(`SELECT 1 FROM quickbooks_exports e WHERE e.id=? AND e.version=? AND ${originalRetryCompany('e')}`)
+      .bind(row.id,row.version).first() : null,
+  ]);
+  const recovery = recoveryDTO(row, invoice, invoice.payment.paid, !!scope);
+  if (!recovery) throw new ApiError(404, 'quickbooks_recovery_missing', 'This export does not need posting recovery.');
+  return { recovery, export: await operationResult(env, row) };
+}
+
+export async function checkRecovery(req: Request, env: Env, row: ExportOperation, body: Record<string, unknown>, user: User, session?: StaffSession) {
+  const permission = await staffWritePermission(req, env, user, 'admin', session);
+  if (row.version !== version(body.ifVersion)) throw changed();
+  if (row.recovery_resolved_at) return row;
+  if (!needsRecovery(row)) throw new ApiError(404, 'quickbooks_recovery_missing', 'This export does not need posting recovery.');
+  if (row.lease_until > Date.now() || row.recovery_state === 'retrying') throw new ApiError(409, 'quickbooks_busy', 'This export is already being processed.');
+  const [{ preview, invoice, sourceData, sourceNumber }, company, mode] = await Promise.all([
+    recoverySource(env, row), connection(env, 'production'), settings(env),
+  ]);
+  if (mode.active_environment !== 'production' || (company.realm_id && company.realm_id !== row.realm_id)) {
+    throw new ApiError(409, 'quickbooks_company_changed', 'Connect the original Live QuickBooks company before checking this invoice.');
+  }
+  const startedAt = Date.now();
+  let result: RecoveryCheck = 'unavailable';
+  let remote: any;
+  if (company.status === 'connected') {
+    if (company.country !== 'GB' || company.currency !== 'GBP' || (row.company_vat && vatKey(row.company_vat) !== vatKey(company.vat_number))) {
+      throw new ApiError(409, 'quickbooks_company_changed', 'Confirm the original UK QuickBooks company before checking this invoice.');
+    }
+    try {
+      const resources = await resourceReader(req, env, company);
+      const checked = await recoveryRead(resources.read, row, preview);
+      await resources.check();
+      remote = checked.remote;
+      result = checked.empty && company.generation === row.connection_generation && !invoice.payment.paid && await hasRefusalProof(row) ? 'retryable' : 'unresolved';
+    } catch (error) {
+      if (!(error instanceof ApiError)) throw error;
+    }
+  }
+  await permission.check(env);
+  if (remote) {
+    const owner = await env.DB.prepare(`SELECT 1 FROM quickbooks_exports WHERE id=? AND ${availableRemote}`).bind(row.id, remote.Id, remote.Id).first();
+    if (owner) return link(env, row, null, remote, true, startedAt, { company, modeVersion: mode.version, sourceData, sourceNumber, state: 'linked', permission, actor: user });
+    result = 'unresolved';
+  }
+  const at = Date.now();
+  const latest = await connection(env, 'production');
+  if (latest.realm_id !== company.realm_id || latest.generation !== company.generation || (result !== 'unavailable' && latest.version !== company.version)) throw changed();
+  const checks = JSON.stringify([...savedChecks(row).slice(-5), { type: result, at }]);
+  const saved = await env.DB.prepare(`UPDATE quickbooks_exports SET recovery_state=?,recovery_checks=?,recovery_checked_at=?,version=version+1
+    WHERE id=? AND version=? AND lease_until<=? AND ${modeGuard} AND ${sourceGuard} AND ${savedExportGuard}
+      AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production' AND realm_id=? AND generation=? AND version=?)${permission.sql} RETURNING *`)
+    .bind(result, checks, at, row.id, row.version, at, mode.version, sourceData, sourceNumber, ...savedExportScope(row), latest.realm_id, latest.generation, latest.version, ...permission.args)
+    .first<ExportOperation>();
+  if (!saved) { await permission.check(env); throw changed(); }
+  await audit(env, 'quickbooks_posting_checked', user.name, `Checked the original QuickBooks posting for invoice ${sourceNumber}: ${result}.`);
+  return saved;
+}
+
+export async function retryRecovery(req: Request, env: Env, row: ExportOperation, body: Record<string, unknown>, user: User, session?: StaffSession) {
+  const permission = await staffWritePermission(req, env, user, 'admin', session);
+  if (body.confirmed !== true) throw invalid('Confirm retrying the same QuickBooks invoice.');
+  if (row.version !== version(body.ifVersion)) throw changed();
+  if (row.environment !== 'production' || row.recovery_state !== 'retryable' || row.state === 'linked'
+    || !await hasRefusalProof(row)) throw new ApiError(409, 'quickbooks_retry_unverified', 'The original posting has not been verified as safe to retry.');
+  const [{ invoice, sourceData, sourceNumber }, company] = await Promise.all([recoverySource(env, row), connection(env, 'production')]);
+  if (invoice.payment.paid) throw new ApiError(409, 'quickbooks_paid_invoice', 'The website records this invoice as paid. Reconcile its payment before retrying.');
+  if (company.status !== 'connected' || company.realm_id !== row.realm_id || company.generation !== row.connection_generation
+    || company.country !== 'GB' || company.currency !== 'GBP' || (row.company_vat && vatKey(row.company_vat) !== vatKey(company.vat_number))) throw changed();
+  const mode = await requireExportMode(req, env, company, JSON.parse(row.profiles));
+  const at = Date.now();
+  const saved = await env.DB.prepare(`UPDATE quickbooks_exports SET state='queued',retry_at=0,attempts=0,created_by=?,manual_retry=auto,
+    paid_review_version=0,last_error='',lease_owner=NULL,lease_until=0,updated_at=?,version=version+1,recovery_state='retrying',recovery_retry_at=?
+    WHERE id=? AND version=? AND lease_until<=? AND ${activeCompany} AND ${modeGuard} AND ${sourceGuard} AND ${savedExportGuard}
+      AND EXISTS(SELECT 1 FROM wholesale_invoices WHERE seq=quickbooks_exports.invoice_id AND paid=0)${permission.sql} RETURNING *`)
+    .bind(user.id, at, at, row.id, row.version, at, ...companyScope(company), mode.version, sourceData, sourceNumber, ...savedExportScope(row), ...permission.args).first<ExportOperation>();
+  if (!saved) { await permission.check(env); throw changed(); }
+  await audit(env, 'quickbooks_posting_retry_queued', user.name, `Confirmed retrying the saved QuickBooks posting for invoice ${sourceNumber}.`);
+  return saved;
+}
+
 export async function processExport(req:Request,env:Env,id:number){
   let row=await operation(env,id);if(!['queued','uncertain','sending'].includes(row.state)||row.lease_until>Date.now()||row.retry_at>Date.now())return row;
-  const modeState=await settings(env);if(modeState.active_environment!==row.environment)return row;
+  const modeState=await settings(env);
+  if(modeState.active_environment!==row.environment){
+    if(row.recovery_state==='retrying'){
+      await env.DB.prepare(`UPDATE quickbooks_exports SET state='paused',recovery_state='unconfirmed',last_error='Switch back to Live QuickBooks before checking this invoice.',
+        version=version+1 WHERE id=? AND version=? AND lease_until<=?`).bind(id,row.version,Date.now()).run();
+      return operation(env,id);
+    }
+    return row;
+  }
   if(row.auto&&!row.manual_retry){
     const paused=await env.DB.prepare(`UPDATE quickbooks_exports SET state='paused',last_error='Automatic export was stopped. Review the saved export before sending it by hand.',
       lease_owner=NULL,lease_until=0,updated_at=?,version=version+1 WHERE id=? AND version=? AND lease_until<=? AND NOT ${autoPermission} RETURNING *`)
@@ -275,21 +449,37 @@ export async function processExport(req:Request,env:Env,id:number){
     if(paused)return paused;
   }
   const ownerRecord=await env.DB.prepare('SELECT role,active FROM users WHERE id=?').bind(row.created_by).first<{role:string;active:number}>();
-  if(ownerRecord?.role!=='admin'||!ownerRecord.active){await env.DB.prepare("UPDATE quickbooks_exports SET state='review',last_error='A current admin must review this export.',version=version+1 WHERE id=? AND version=? AND lease_until<=?").bind(id,row.version,Date.now()).run();return operation(env,id);}
+  if(ownerRecord?.role!=='admin'||!ownerRecord.active){await env.DB.prepare(`UPDATE quickbooks_exports SET state='review',last_error='A current admin must review this export.',
+    recovery_state=CASE WHEN recovery_state='retrying' THEN 'unconfirmed' ELSE recovery_state END,version=version+1
+    WHERE id=? AND version=? AND lease_until<=?`).bind(id,row.version,Date.now()).run();return operation(env,id);}
   const owner=crypto.randomUUID(),locked=await env.DB.prepare(`UPDATE quickbooks_exports SET state='sending',attempts=attempts+1,lease_owner=?,lease_until=?,updated_at=?,version=version+1 WHERE id=? AND version=? AND state IN ('queued','uncertain','sending') AND lease_until<=? AND EXISTS(SELECT 1 FROM quickbooks_settings WHERE id=1 AND active_environment=? AND version=?)
     AND (auto=0 OR manual_retry=1 OR ${autoPermission}) RETURNING *`).bind(owner,Date.now()+90000,Date.now(),id,row.version,Date.now(),row.environment,modeState.version).first<ExportOperation>();
   if(!locked)return operation(env,id);
   row=locked;
   const hadWriteStarted=!!row.write_started_at;
+  const firstWrite=!row.write_attempted_at&&!hadWriteStarted;
+  const recovering=needsRecovery(row), confirmedRecovery=row.recovery_state==='retrying';
   let writeStarted=false;
   try{
     if(row.attempts>8)return finish(env,id,owner,'review','Repeated attempts need an admin review before retrying.');
-    const invoice=await issuedInvoice(env,row.invoice_id),preview=JSON.parse(row.preview) as ExportPreview;
+    const recoveryDetails=recovering?await recoverySource(env,row):null;
+    const invoice=recoveryDetails?.invoice||await issuedInvoice(env,row.invoice_id),preview=recoveryDetails?.preview||JSON.parse(row.preview) as ExportPreview;
     if(!preview.candidate||!await frozenExportMatches(row,preview,invoice))throw new ApiError(409,'quickbooks_integrity','The invoice or saved export changed. Review it before sending.');
     const company=await connection(env,row.environment);if(company.status!=='connected'||company.realm_id!==row.realm_id||company.generation!==row.connection_generation)throw new ApiError(409,'quickbooks_connection_changed','The company connection changed. Review the original export before retrying.');
+    const recoveryLink=recoveryDetails&&{company,modeVersion:modeState.version,sourceData:recoveryDetails.sourceData,sourceNumber:recoveryDetails.sourceNumber};
+    const recoveryResources=recoveryLink?await resourceReader(req,env,company):null;
+    if(recoveryLink&&recoveryResources){
+      const startedAt=Date.now();
+      const checked=await recoveryRead(recoveryResources.read,row,preview);
+      await recoveryResources.check();
+      if(checked.remote)return await link(env,row,owner,checked.remote,true,startedAt,{...recoveryLink,state:'linked'});
+      // A missed reply is ambiguous even if this complete provider query is empty.
+      if(!checked.empty||!confirmedRecovery||!await hasRefusalProof(row))return finish(env,id,owner,'review',unresolvedPosting);
+    }
     const currentMap=await mapping(env,row.environment,row.realm_id),products=await productLinks(env,row.environment,row.realm_id,preview.candidate.lines.flatMap(line=>line.productKey?[line.productKey]:[]));if(!mappingStillMatches(currentMap.data,preview.candidate,products)&&(currentMap.version!==row.mapping_version||preview.candidate.lines.some(line=>line.productKey)))throw new ApiError(409,'quickbooks_mapping_changed','Mappings changed after this export was queued. Review the original export.');
     await requireExportMode(req,env,company,JSON.parse(row.profiles),modeState.version);
-    const resources=await resourceReader(req,env,company),startedAt=Date.now();let remote:any=null,occupied:NumberedForm|undefined;
+    const resources=recoveryResources||await resourceReader(req,env,company),startedAt=Date.now();
+    let remote:any=null,occupied:NumberedForm|undefined;
     // A clashing invoice found by its number before we wrote anything isn't ours: look the number up again on retry, so renumbering it
     // in QuickBooks lets ours be created (25 Nov 2026). Our own (created or attempted) invoice is always read by its saved ID.
     if(row.remote_id&&(row.created_remote||row.write_started_at)){
@@ -350,18 +540,22 @@ export async function processExport(req:Request,env:Env,id:number){
       if(latestMap.version!==currentMap.version&&!mappingStillMatches(latestMap.data,preview.candidate!,latestProducts))throw new ApiError(409,'quickbooks_mapping_changed','Mappings changed after this export was queued. Review the original export.');
       const at=Date.now();
       const noted=await env.DB.prepare(`UPDATE quickbooks_exports SET write_started_at=CASE WHEN write_started_at=0 THEN ? ELSE write_started_at END,
-          write_attempted_at=CASE WHEN write_attempted_at=0 THEN ? ELSE write_attempted_at END
+          write_attempted_at=CASE WHEN write_attempted_at=0 THEN ? ELSE write_attempted_at END,
+          recovery_refusal=CASE WHEN recovery_state='retrying' THEN '' ELSE recovery_refusal END
         WHERE id=? AND lease_owner=? AND lease_until>? AND state='sending'
-          AND EXISTS(SELECT 1 FROM users WHERE id=quickbooks_exports.created_by AND role='admin' AND active=1)
+          AND ${activeAuthor}
           AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment=? AND generation=? AND version=? AND status='connected')
           AND EXISTS(SELECT 1 FROM quickbooks_settings WHERE id=1 AND active_environment=? AND version=?)
           AND EXISTS(SELECT 1 FROM quickbooks_environment_mappings WHERE environment=? AND realm_id=? AND version=?)
           AND (auto=0 OR manual_retry=1 OR (${autoPermission} AND EXISTS(SELECT 1 FROM wholesale_invoices WHERE seq=quickbooks_exports.invoice_id AND paid=0)))
           AND (environment<>'production' OR EXISTS(SELECT 1 FROM wholesale_invoices WHERE seq=quickbooks_exports.invoice_id
             AND (paid=0 OR payment_version=quickbooks_exports.paid_review_version)))
-        RETURNING write_started_at`)
-        .bind(at,at,id,owner,at,row.environment,company.generation,company.version,row.environment,modeState.version,row.environment,row.realm_id,latestMap.version)
-        .first<{write_started_at:number}>();
+          ${recoveryLink?`AND recovery_state='retrying' AND write_started_at=0 AND recovery_refusal<>'' AND recovery_refusal=?
+            AND ${savedExportGuard} AND ${sourceGuard}`:"AND (environment<>'production' OR (write_started_at=0 AND recovery_state='' AND recovery_refusal=''))"}
+        RETURNING write_started_at,write_attempted_at`)
+        .bind(at,at,id,owner,at,row.environment,company.generation,company.version,row.environment,modeState.version,row.environment,row.realm_id,latestMap.version,
+          ...(recoveryLink?[row.recovery_refusal,...savedExportScope(row),recoveryLink.sourceData,recoveryLink.sourceNumber]:[]))
+        .first<{write_started_at:number;write_attempted_at:number}>();
       if(!noted){
         if(row.environment==='production'){
           const {payment}=await issuedInvoice(env,row.invoice_id);
@@ -369,16 +563,28 @@ export async function processExport(req:Request,env:Env,id:number){
         }
         throw new ApiError(409,'quickbooks_permission_changed','Administrator access changed or the invoice is no longer approved for sending. Review the export and its payment and accounting settings.');
       }
-      writeStarted=true;row.write_started_at=noted.write_started_at;
+      writeStarted=true;row.write_started_at=noted.write_started_at;row.write_attempted_at=noted.write_attempted_at;
     })).Invoice;
     if(/^\d{1,32}$/.test(remote?.Id||''))await saveRemote(env,id,owner,remote.Id);
     const match=matchesInvoice(preview,JSON.parse(row.payload),remote,true);if(!match.matches){await env.DB.prepare('UPDATE quickbooks_exports SET sandbox_eligible=0 WHERE id=? AND lease_owner=?').bind(id,owner).run();return finish(env,id,owner,'review',match.reason);}
-    return link(env,row,owner,remote,true,startedAt);
+    if(recoveryLink&&!exactRecoveryMatch(preview,JSON.parse(row.payload),remote,remote.Id))return finish(env,id,owner,'review',unresolvedPosting);
+    return await link(env,row,owner,remote,true,startedAt,recoveryLink?{...recoveryLink,state:'posted'}:undefined);
   }catch(failure){
     const error=failure instanceof RefusedWriteRecoveryError?failure.recovery:failure;
     const known=error instanceof ApiError,message=known?error.message:'The saved export needs review. Try refreshing its status.';
+    // The actual first invoice POST was refused before processing, and this company session was renewed.
+    if(row.environment==='production'&&writeStarted&&firstWrite&&failure instanceof ProviderError
+      &&failure.providerStatus===401&&failure.accessRenewed){
+      const at=Date.now();
+      const saved=await env.DB.prepare(`UPDATE quickbooks_exports SET state='review',write_started_at=0,retry_at=0,
+        recovery_refusal=?,last_error=?,lease_owner=NULL,lease_until=0,updated_at=?,version=version+1
+        WHERE id=? AND lease_owner=? AND lease_until>? AND state='sending' AND write_attempted_at=? RETURNING *`)
+        .bind(await refusalProof(row,row.write_attempted_at),'QuickBooks rejected the original posting. Check it in Invoicing → Today.',at,id,owner,at,row.write_attempted_at).first<ExportOperation>();
+      if(saved)return saved;
+      return operation(env,id);
+    }
     // Unlock local payment only if Live definitively rejected its first create. Older attempts could still have succeeded.
-    if(row.environment==='production'&&writeStarted&&!hadWriteStarted&&writeWasRefused(failure)
+    if(row.environment==='production'&&writeStarted&&!hadWriteStarted&&!confirmedRecovery&&writeWasRefused(failure)
       &&!(failure instanceof ProviderError&&failure.code==='quickbooks_duplicate')){
       await env.DB.prepare('UPDATE quickbooks_exports SET write_started_at=0 WHERE id=? AND lease_owner=? AND lease_until>?').bind(id,owner,Date.now()).run();
       writeStarted=false;row.write_started_at=0;
@@ -394,6 +600,7 @@ export async function processExport(req:Request,env:Env,id:number){
 export async function adoptExisting(req:Request,env:Env,id:number,body:Record<string,any>,user:User){
   const old=await operation(env,id);if(old.version!==version(body.ifVersion))throw changed();if(body.reviewed!==true)throw invalid('Review the existing invoice and its financial details before linking.');
   if(old.state==='linked')return old;if(old.lease_until>Date.now())throw new ApiError(409,'quickbooks_busy','This export is already being processed.');
+  if(needsRecovery(old))throw new ApiError(409,'quickbooks_recovery_required','Check the original posting in Invoicing → Today before linking.');
   const preview=JSON.parse(old.preview) as ExportPreview,remoteId=String(body.remoteId||'');if(!/^\d{1,32}$/.test(remoteId))throw invalid('Choose the existing QuickBooks invoice ID.');
   const company=await connection(env,old.environment);if(company.realm_id!==old.realm_id)throw new ApiError(409,'quickbooks_company_changed','Connect the original company before linking.');
   const modeState=await requireExportMode(req,env,company,JSON.parse(old.profiles),version(body.modeVersion));

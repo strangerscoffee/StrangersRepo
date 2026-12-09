@@ -7,7 +7,7 @@ import type { Customer, OrderingUser } from "./wholesaleAccounts";
 import { tidyPostalAddress } from "./wholesaleCustomers";
 import { invoicePdf } from "./wholesaleInvoicePdf";
 import { billingAddressFor, billingException, billingHistory } from "./quickbooks/billingReviews";
-import {withAccounting,accountingSummary,LIVE_ACCOUNTING_JOIN,INVOICE_REVIEW_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
+import {withAccounting,accountingSummary,LIVE_ACCOUNTING_JOIN,INVOICE_WORK_REVIEW_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
 import { nextSharedNumber, NumberUnavailable, type NumberingCompany } from "./quickbooks/sharedNumber";
 
 export interface VatRate { id: string; label: string; basisPoints: number }
@@ -155,8 +155,12 @@ async function presented(env: Env, row: InvoiceRow, admin = true) {
 }
 async function issuedPdf(env: Env, row: InvoiceRow) { return invoicePdf(await presented(env,row,false)); }
 export async function issuedInvoice(env: Env, id: number): Promise<InvoiceDocument> {
+  return (await issuedInvoiceSnapshot(env, id)).invoice;
+}
+export async function issuedInvoiceSnapshot(env: Env, id: number) {
   const row = await env.DB.prepare("SELECT * FROM wholesale_invoices WHERE seq=?").bind(integer(id, "invoice ID", 1, Number.MAX_SAFE_INTEGER)).first<InvoiceRow>();
-  if (!row) throw missing(); return document(row);
+  if (!row) throw missing();
+  return { invoice: document(row), data: row.data };
 }
 /** SQL: whether an order is covered by its own, a tab or a consolidated invoice. */
 export const INVOICED_SQL = "EXISTS(SELECT 1 FROM wholesale_billed_orders WHERE order_id=?)";
@@ -618,7 +622,7 @@ async function invoiceList(req: Request, env: Env, customerId?: string): Promise
     }
     if (queue !== "all") {
       joins = " " + LIVE_ACCOUNTING_JOIN;
-      if (queue === "review") conditions.push(INVOICE_REVIEW_SQL);
+      if (queue === "review") conditions.push(INVOICE_WORK_REVIEW_SQL);
       else {
         conditions.push(OUTSTANDING_BALANCE_SQL + ">0");
         if (queue === "overdue") { conditions.push(PAYMENT_DUE_SQL + "<?"); bindings.push(today()); }
@@ -636,7 +640,7 @@ async function invoiceList(req: Request, env: Env, customerId?: string): Promise
   if (cursor) values.push(integer(Number(cursor), "invoice page", 1, Number.MAX_SAFE_INTEGER));
   const [rows, summary, matching] = await Promise.all([
     env.DB.prepare(`SELECT i.* FROM wholesale_invoices i${joins} WHERE ${where}${after} ORDER BY i.seq DESC LIMIT 201`).bind(...values).all<InvoiceRow>(),
-    accountingSummary(env, customerId),
+    accountingSummary(env, customerId, !customerId),
     !customerId && conditions.length ? env.DB.prepare(`SELECT COUNT(*) AS n FROM wholesale_invoices i${joins} WHERE ${where}`).bind(...bindings).first<{n:number}>() : null,
   ]);
   const records = rows.results.slice(0, 200);

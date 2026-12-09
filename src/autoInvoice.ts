@@ -16,6 +16,7 @@ import { emailLinkedInvoice, ExportHold, queueAutomaticExport } from "./quickboo
 import { recheckAutomaticNumberConflict } from "./quickbooks/ledger";
 import { isPrewriteNumberConflict, numberConflictMessage, type ExportOperation } from "./quickbooks/operationTypes";
 import { isBillingIssue } from "./quickbooks/billingReviews";
+import { recoveryPending } from "./quickbooks/recoveryState";
 
 export interface AutoSettings { issue: boolean; quickbooks: boolean; email: boolean; since: number; enabledBy: string; enabledByName: string }
 const OFF: AutoSettings = { issue: false, quickbooks: false, email: false, since: 0, enabledBy: "", enabledByName: "" };
@@ -146,6 +147,7 @@ async function overview(env: Env) {
   const [{ settings, version: v }, rows, waiting] = await Promise.all([
     autoSettings(env),
     env.DB.prepare(`SELECT a.*, i.invoice_number, e.id AS export_id, e.state AS export_state, e.last_error AS export_error, e.environment, e.email_state,
+      ${recoveryPending('e')} AS recovery_required,
       CASE WHEN a.state='held' AND i.paid=0 AND e.environment='production' AND e.state='review' AND e.auto=1 AND e.manual_retry=0
         AND e.write_started_at=0 AND e.write_attempted_at=0 AND e.created_remote=0 AND e.last_error LIKE 'Number taken: %'
         AND length(i.invoice_number) BETWEEN 1 AND 12 AND i.invoice_number NOT GLOB '*[^0-9]*'
@@ -154,7 +156,7 @@ async function overview(env: Env) {
       FROM wholesale_auto_invoices a
       LEFT JOIN wholesale_invoices i ON i.seq=a.invoice_id
       LEFT JOIN quickbooks_exports e ON e.id=(SELECT id FROM quickbooks_exports WHERE invoice_id=a.invoice_id ORDER BY auto DESC,id DESC LIMIT 1)
-      ORDER BY CASE WHEN a.state='held' THEN 0 ELSE 1 END, a.updated_at DESC LIMIT 60`).all<AutoRow & { invoice_number: string | null; export_id: number | null; export_state: string | null; export_error: string | null; environment: string | null; email_state: string | null; number_conflict: number }>(),
+      ORDER BY CASE WHEN a.state='held' THEN 0 ELSE 1 END, a.updated_at DESC LIMIT 60`).all<AutoRow & { invoice_number: string | null; export_id: number | null; export_state: string | null; export_error: string | null; environment: string | null; email_state: string | null; number_conflict: number; recovery_required: number }>(),
     env.DB.prepare("SELECT state, COUNT(*) AS n FROM wholesale_auto_invoices WHERE state IN ('pending','issued','exporting','held') GROUP BY state").all<{ state: string; n: number }>(),
   ]);
   return {
@@ -167,6 +169,7 @@ async function overview(env: Env) {
       quickbooks: r.export_state ? {
         id: r.export_id, state: r.export_state, environment: r.environment, email: r.email_state || "",
         billingReview: r.export_state === "review" && isBillingIssue(r.export_error || ""), numberConflict: !!r.number_conflict,
+        recoveryRequired: !!r.recovery_required,
       } : null,
     })),
   };

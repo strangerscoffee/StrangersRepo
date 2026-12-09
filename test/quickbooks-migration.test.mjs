@@ -88,8 +88,8 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   t.after(()=>old.stop());
   const session = await fetch(old.base+'/api/auth/me');
   assert.equal(session.status, 200, await session.text() + old.log());
-  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 91 ORDER BY id'),
-    Array.from({length:9}, (_, index) => ({id:83 + index})));
+  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 93 ORDER BY id'),
+    Array.from({length:11}, (_, index) => ({id:83 + index})));
   assert.deepEqual(old.sql("SELECT state,remote_id,number_conflict,write_attempted_at FROM quickbooks_exports WHERE request_id='legacy-request'"),
     [{state:'review',remote_id:'789',number_conflict:'',write_attempted_at:0}]);
   assert.deepEqual(old.sql("SELECT order_id,order_version FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82',order_version:1}]);
@@ -135,11 +135,21 @@ test('upgrading a published v84 history preserves its accounting owner, visibili
     DB.prepare("INSERT INTO qb_history_report_months(realm,generation,month,connection_version,mapping_version,link_version,run_id,checked_at,verified,result) VALUES ('100','previous','2025-03',2,3,0,'published-84',19,1,?)").bind(savedReport),
     DB.prepare("INSERT INTO qb_history_feed_events(realm,generation,event_key,entity,entity_id,operation,event_at,source,state,created_at) VALUES ('100','previous','old-hook','Invoice','1','update',11,'webhook','done',18), ('100','previous','old-poll','Payment','7','update',12,'cdc','done',19)"),
     DB.prepare("INSERT INTO qb_history_feed_cursors(realm,generation,entity,through_at,last_checked_at,retry_at) VALUES ('100','previous','Payment',17,19,86400019)"),
+    DB.prepare(`INSERT INTO quickbooks_exports(id,environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,
+      payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,write_started_at,created_at,updated_at)
+      VALUES(19,'production','100','Example company','',19,'lost-response-84','','{}','','','owner','{}','[]','previous',3,'uncertain',12,10,13)`),
     DB.prepare('DELETE FROM schema_migrations WHERE id>84'),
   ]);
+  const savedRecovery = JSON.stringify([{ type: "unresolved", at: 23 }]);
+  const recovery = () => DB.prepare(`SELECT state,write_started_at,recovery_state,recovery_checks,recovery_checked_at,
+    recovery_retry_at,recovery_resolved_at,recovery_refusal FROM quickbooks_exports WHERE request_id='lost-response-84'`).first();
   for (let attempt=0; attempt<2; attempt++) {
     // D1 can commit the DDL before the separate migration receipt is written.
-    if (attempt) await DB.prepare('DELETE FROM schema_migrations WHERE id IN (85,86,90,91)').run();
+    if (attempt) {
+      await DB.prepare("UPDATE quickbooks_exports SET recovery_state='unresolved',recovery_checks=?,recovery_checked_at=23 WHERE request_id='lost-response-84'")
+        .bind(savedRecovery).run();
+      await DB.prepare('DELETE FROM schema_migrations WHERE id IN (85,86,90,91,93)').run();
+    }
     assert.equal(await schema.schemaCurrent({DB}), false);
     await schema.applySchema({DB});
     assert.equal(await schema.schemaCurrent({DB}), true);
@@ -154,6 +164,11 @@ test('upgrading a published v84 history preserves its accounting owner, visibili
     assert.equal(await DB.prepare("SELECT COUNT(*) AS n FROM qb_history_publication_checks WHERE run_id='published-84'").first('n'), 0);
     assert.deepEqual((await DB.prepare("SELECT entity,signed_received_at,catchup_through FROM qb_history_feed_health WHERE realm='100' AND generation='previous' ORDER BY entity").all()).results,
       [{entity:'Invoice',signed_received_at:18,catchup_through:0},{entity:'Payment',signed_received_at:0,catchup_through:17}]);
+    assert.deepEqual(await recovery(), {
+      state: "uncertain", write_started_at: 12, recovery_state: attempt ? "unresolved" : "",
+      recovery_checks: attempt ? savedRecovery : "[]", recovery_checked_at: attempt ? 23 : 0,
+      recovery_retry_at: 0, recovery_resolved_at: 0, recovery_refusal: "",
+    });
   }
 
   const originalInvoice = JSON.stringify({totals:{netPence:10000,vatPence:2000,grossPence:12000}});

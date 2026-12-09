@@ -7,7 +7,7 @@ export const day = () => ukDay(Date.now());
 export const month = () => day().slice(0, 7);
 export const money = (pence: number) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format(pence / 100);
 const zoneOffset = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", timeZoneName: "longOffset" });
-function midnight(date: string) {
+export function midnight(date: string) {
   const utc = Date.parse(date + "T00:00:00Z");
   const offset = zoneOffset.formatToParts(utc).find(value => value.type === "timeZoneName")?.value;
   const sign = offset?.startsWith("GMT-") ? -1 : 1;

@@ -3,7 +3,7 @@ import {audit} from '../audit';
 import {ApiError,type Env,invalid,json,readJson} from '../http';
 import {object} from '../wholesaleStore';
 import type {Environment} from './preview';
-import {adoptExisting,exportList,operation,operationResult,processExport,queueInvoice,retryExport} from './ledger';
+import {adoptExisting,checkRecovery,exportList,operation,operationResult,processExport,queueInvoice,recoveryResult,retryExport,retryRecovery} from './ledger';
 import {refreshObservation} from './observations';
 import { wakeIntegration } from '../integrationSignals';
 import { issuedInvoice } from '../wholesaleInvoices';
@@ -29,9 +29,20 @@ export async function handleExportRoutes(req:Request,env:Env,action:string,mode:
     }
     return json({export:await operationResult(env,await operation(env,row.id))},row.state==='linked'?200:202);
   }
-  const found=/^\/exports\/(\d+)(?:\/(retry|refresh|link-existing|review|process|billing-review|correct-number))?$/.exec(action);if(!found)return null;
+  const found=/^\/exports\/(\d+)(?:\/(retry|refresh|link-existing|review|process|billing-review|correct-number|recovery|recovery-check|recovery-retry))?$/.exec(action);if(!found)return null;
   const id=Number(found[1]);if(!Number.isSafeInteger(id)||id<1)throw invalid('Choose a valid export.');
   const saved=await operation(env,id);if(saved.environment!==mode)throw new ApiError(404,'not_found','QuickBooks export not found in this environment.');
+  if(mode==='production'&&found[2]==='recovery'&&req.method==='GET')return json(await recoveryResult(env,saved));
+  if(mode==='production'&&found[2]==='recovery-check'&&req.method==='POST'){
+    const row=await checkRecovery(req,env,saved,object(await readJson(req,2048)),user,session);
+    return json(await recoveryResult(env,row));
+  }
+  if(mode==='production'&&found[2]==='recovery-retry'&&req.method==='POST'){
+    await retryRecovery(req,env,saved,object(await readJson(req,2048)),user,session);
+    const delivery=wakeIntegration(env.QUICKBOOKS_QUEUE,{exportId:id},()=>processExport(req,env,id));
+    if(ctx)ctx.waitUntil(delivery);else await delivery;
+    return json(await recoveryResult(env,await operation(env,id)),202);
+  }
   if(found[2]==='billing-review'&&(req.method==='GET'||req.method==='POST')){
     const body=req.method==='POST'?object(await readJson(req,2048)):null;
     const review=await loadBillingReview(req,env,saved,await issuedInvoice(env,saved.invoice_id));

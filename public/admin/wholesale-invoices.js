@@ -48,7 +48,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   }
   const workflows = window.WholesaleInvoiceWorkflows({ api, html, title, footer, field, show, busy, money, date, checked });
   const quickbooks = window.WholesaleQuickBooks({api,html,raw,svg,show,title,footer,field,busy,closeSheet,reload,toast,workflows});
-  const workspace = window.WholesaleInvoiceWorkspace({api,html,raw,svg,show,title,footer,field,busy,closeSheet,reload,toast,money,date,today,checked,openInvoice,openReminder,openBillingReview});
+  const workspace = window.WholesaleInvoiceWorkspace({api,html,raw,svg,put,show,title,footer,field,busy,closeSheet,reload,toast,money,date,today,checked,openInvoice,openReminder,openBillingReview});
 
   // Each nested picker has one parent draft; gestures restore it instead of discarding edits.
   function show(content, handler, back) {
@@ -239,7 +239,17 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     const open = ["pending", "issued", "exporting", "held"].includes(item.state);
     const correctNumber = item.state === "held" && qb?.environment === "production" && qb.numberConflict && /^\d{1,12}$/.test(item.invoiceNumber);
     const reasonId = "wiAutoReason-" + item.source;
-    return html`<div class="wi-auto-item" data-state="${item.state}"><div class="tx"><b>${item.business || "Customer"}${item.kind === "tab" ? " · tab" : ""}</b><span class="wi-auto-state">${AUTO_STATES[item.state] || item.state}${detail ? " · " + detail : ""}</span>${item.reason ? html`<span class="hint" id="${reasonId}">${item.reason}</span>` : ""}</div>${open ? html`<div class="row">${correctNumber ? html`<button class="btn sm" type="button" data-act="wh-invoice-correct-number" data-id="${item.source}" aria-describedby="${reasonId}">Use next available number</button>` : ""}${qb?.billingReview ? html`<button class="btn sm soft" type="button" data-act="wh-invoice-billing-review" data-id="${item.source}">Review billing address</button>` : html`<button class="btn sm soft" type="button" data-act="wh-invoice-auto-retry" data-id="${item.source}">Try again</button>`}<button class="btn sm soft" type="button" data-act="wh-invoice-auto-skip" data-id="${item.source}">Do by hand</button></div>` : ""}</div>`;
+    return html`<div class="wi-auto-item" data-state="${item.state}"><div class="tx">
+      <b>${item.business || "Customer"}${item.kind === "tab" ? " · tab" : ""}</b>
+      <span class="wi-auto-state">${AUTO_STATES[item.state] || item.state}${detail ? " · " + detail : ""}</span>
+      ${item.reason ? html`<span class="hint" id="${reasonId}">${item.reason}</span>` : ""}
+      ${qb?.recoveryRequired ? html`<span class="hint">Review QuickBooks posting under Needs attention.</span>` : ""}
+    </div>${open ? html`<div class="row">
+      ${correctNumber ? html`<button class="btn sm" type="button" data-act="wh-invoice-correct-number" data-id="${item.source}" aria-describedby="${reasonId}">Use next available number</button>` : ""}
+      ${qb?.billingReview ? html`<button class="btn sm soft" type="button" data-act="wh-invoice-billing-review" data-id="${item.source}">Review billing address</button>`
+        : !qb?.recoveryRequired ? html`<button class="btn sm soft" type="button" data-act="wh-invoice-auto-retry" data-id="${item.source}">Try again</button>` : ""}
+      <button class="btn sm soft" type="button" data-act="wh-invoice-auto-skip" data-id="${item.source}">Do by hand</button>
+    </div>` : ""}</div>`;
   }
   async function settingsView(read, ui) {
     const started = ++generation;
@@ -640,7 +650,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     workspaceChange: workspace.change, accountsSearch: workspace.searchAccounts,
     state: () => ({ queue, query, listPages, selectedInvoiceId, workspace: workspace.state() }),
     restore(saved) { if (saved) { ({ queue, query, listPages, selectedInvoiceId = "" } = saved); workspace.restore(saved.workspace); } },
-    resetList() { clearTimeout(searchTimer); queue = "all"; query = selectedInvoiceId = ""; listPages = 1; },
+    resetList() { workspace.resetToday(); clearTimeout(searchTimer); queue = "all"; query = selectedInvoiceId = ""; listPages = 1; },
     clear() { generation++; invoiceOpenRequest++; clearTimeout(searchTimer); queue = "all"; query = selectedInvoiceId = ""; listPages = 1; configCache = null; invoices = []; pendingReviews.clear(); workspace.clear(); },
     async act(name, id, trigger) {
       if (name === "wh-invoice-queue") { setFilter(id); await reload(); return true; }
@@ -701,7 +711,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
         return true;
       }
       if (name === "wh-invoice-more" && cursor && !loadingMore) { loadingMore = true; try { listPages++; await reload(); } finally { loadingMore = false; } return true; }
-      return workspace.act(name.slice("wh-invoice-".length), id);
+      return workspace.act(name.slice("wh-invoice-".length), id, trigger);
     },
   };
 };

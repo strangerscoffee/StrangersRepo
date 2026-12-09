@@ -2,32 +2,55 @@ import { audit } from "../audit";
 import type { User } from "../auth";
 import { ApiError, type Env, invalid, json, readJson } from "../http";
 import {
-  accountingSummary, INVOICE_REVIEW_SQL, LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, UNCONFIRMED_BALANCE_SQL,
+  accountingSummary, INVOICE_REVIEW_SQL, LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, POSTING_REVIEW_SQL, UNCONFIRMED_BALANCE_SQL,
 } from "../quickbooks/observations";
+import type { ExportOperation } from "../quickbooks/operationTypes";
+import { originalRetryCompany, recoveryDTO, recoveryPending } from "../quickbooks/recoveryState";
 import { digest } from "../quickbooks/crypto";
 import { object, text } from "../wholesaleStore";
-import { day, DISPATCHED, month, OUTSIDE_TAB, periodOf, UNBILLED_ORDERS } from "./billingData";
+import type { InvoiceDocument } from "../wholesaleInvoices";
+import { day, DISPATCHED, midnight, month, OUTSIDE_TAB, periodOf, UNBILLED_ORDERS } from "./billingData";
 
 const issuedOn = "json_extract(i.data,'$.invoiceDate')";
 const checklist = ["dispatches", "monthly", "posting", "verification", "overdue"];
 const revisions = (counts: object, due: object, unbilled: object, exceptions: unknown[]) =>
   digest(JSON.stringify([counts, due, unbilled, exceptions]));
 
-async function reviewQueue(env: Env, before?: string) {
+async function reviewQueue(env: Env, before?: string, separatePostingRecovery = false) {
   const { results } = await env.DB.prepare(`SELECT i.seq AS id,i.invoice_number AS number,json_extract(i.data,'$.billTo.name') AS business,
       COALESCE(NULLIF(o.invoice_issue,''),NULLIF(o.reason,''),
         (SELECT NULLIF(p.last_error,'') FROM quickbooks_exports p WHERE p.invoice_id=i.seq AND p.state='review' ORDER BY p.id DESC LIMIT 1),
         'QuickBooks balance needs a check') AS reason
     FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN} WHERE ${INVOICE_REVIEW_SQL}
+      ${separatePostingRecovery ? `AND NOT ${POSTING_REVIEW_SQL}` : ""}
       ${before ? "AND " + issuedOn + "<?" : ""} ORDER BY i.seq DESC LIMIT 8`).bind(...(before ? [before] : [])).all();
   return results;
 }
 
-export async function todayWorkspace(env: Env) {
+async function postingRecovery(env: Env, after: number | null, now: number) {
+  type RecoveryRow = ExportOperation & { number: string; data: string; paid: number; retry_company: number };
+  const selection = `SELECT p.*,i.invoice_number AS number,i.data,i.paid,${originalRetryCompany('p')} AS retry_company
+    FROM quickbooks_exports p JOIN wholesale_invoices i ON i.seq=p.invoice_id`;
+  const [pending, resolved] = await Promise.all([
+    env.DB.prepare(`${selection} WHERE ${recoveryPending('p')} ${after ? "AND p.id<?" : ""} ORDER BY p.id DESC LIMIT 9`)
+      .bind(...(after ? [after] : [])).all<RecoveryRow>(),
+    env.DB.prepare(`${selection} WHERE p.environment='production' AND p.state='linked' AND p.recovery_resolved_at>0 AND p.recovery_resolved_at>=?
+      ORDER BY p.recovery_resolved_at DESC,p.id DESC LIMIT 8`).bind(now).all<RecoveryRow>(),
+  ]);
+  const item = (row: RecoveryRow) => {
+    const invoice = JSON.parse(row.data) as InvoiceDocument;
+    return { id: row.invoice_id, number: row.number, business: invoice.billTo.name, reason: row.last_error,
+      recovery: recoveryDTO(row, invoice, !!row.paid, !!row.retry_company) };
+  };
+  return { issues: pending.results.slice(0,8).map(item), resolved: resolved.results.map(item),
+    next: pending.results.length > 8 ? String(pending.results[7].id) : null };
+}
+
+export async function todayWorkspace(env: Env, recoveryAfter: number | null = null) {
   const period = periodOf(month());
-  const [summary, issues, dues, dispatches] = await Promise.all([
-    accountingSummary(env),
-    reviewQueue(env),
+  const [summary, issues, dues, dispatches, recovery] = await Promise.all([
+    accountingSummary(env, undefined, true),
+    reviewQueue(env, undefined, true),
     env.DB.prepare(`SELECT i.seq AS id,i.invoice_number AS number,json_extract(i.data,'$.billTo.name') AS business,
         ${PAYMENT_DUE_SQL} AS due,${OUTSTANDING_BALANCE_SQL} AS balancePence,CASE WHEN e.id IS NULL THEN 0 ELSE 1 END AS linked
       FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
@@ -35,8 +58,10 @@ export async function todayWorkspace(env: Env) {
     env.DB.prepare(`SELECT COUNT(*) AS count ${UNBILLED_ORDERS}
       AND ${OUTSIDE_TAB} AND ${DISPATCHED}>=? AND ${DISPATCHED}<? AND COALESCE(a.cadence,'dispatch')='dispatch'`)
       .bind(period.from, period.until).first<{ count: number }>(),
+    postingRecovery(env, recoveryAfter, midnight(day())),
   ]);
-  return { summary, issues, overdue: dues.results, dispatched: dispatches?.count || 0 };
+  return { summary, issues: [...recovery.issues, ...issues], resolved: recovery.resolved, recoveryNext: recovery.next,
+    overdue: dues.results, dispatched: dispatches?.count || 0 };
 }
 
 const emptyTotals = {
@@ -85,7 +110,12 @@ async function snapshots(env: Env, period: string) {
 }
 
 export async function handleReconciliation(req: Request, env: Env, route: string, user: User): Promise<Response | null> {
-  if (route === "today" && req.method === "GET") return json(await todayWorkspace(env));
+  if (route === "today" && req.method === "GET") {
+    const rawCursor = new URL(req.url).searchParams.get('recoveryAfter');
+    const cursor = rawCursor === null ? null : Number(rawCursor);
+    if (cursor !== null && (!/^\d+$/.test(rawCursor!) || !Number.isSafeInteger(cursor) || cursor < 1)) throw invalid('Choose a valid posting recovery page.');
+    return json(await todayWorkspace(env, cursor));
+  }
   if (route !== "reconciliation") return null;
   const period = periodOf(new URL(req.url).searchParams.get("period") || month());
   if (req.method === "GET") {
