@@ -18,10 +18,12 @@ const INVOICE_PAGE = 250;
 const MAX_INVOICE_PAGES = 40;
 const ORDER_PAGE = 200;
 const PEER_LIMIT = 2000;
+const CANDIDATE_PAGE_BUDGET = 4000;
 const CREATED = "CAST(json_extract(o.data,'$.createdAt') AS INTEGER)";
 const DISPATCH_DATE = "CAST(json_extract(o.data,'$.dispatchedAt') AS INTEGER)";
 const ORDER_FIELDS = `o.id,o.version,c.id AS customerId,c.version AS customerVersion,
   json_extract(c.data,'$.business') AS business,json_extract(c.data,'$.quickbooksName') AS quickbooksName,
+  CASE WHEN json_type(o.data,'$.reference')='text' THEN json_extract(o.data,'$.reference') END AS reference,
   CAST(COALESCE(json_extract(o.data,'$.totalPence'),json_extract(o.data,'$.pence') + COALESCE(json_extract(o.data,'$.deliveryPence'),0)) AS INTEGER) AS totalPence,
   ${CREATED} AS createdAt,${DISPATCH_DATE} AS dispatchedAt,
   CASE WHEN json_extract(o.data,'$.tab') IS NULL AND json_extract(o.data,'$.tabClearedId') IS NULL THEN 0 ELSE 1 END AS onTab`;
@@ -168,8 +170,9 @@ async function suggestions(req: Request, env: Env, page: ReturnType<typeof revie
   if (!remote.complete) return { ...base, mappingVersion: saved.version, complete: false };
   const customerNames = customers ?? "[]";
   const identities = JSON.parse(customerNames) as Pick<OrderRow, "customerId" | "business" | "quickbooksName">[];
-  const list = pairUp(peers, remote.invoices, links, new Set([...used, ...remote.excluded]), today, identities)
-    .filter(suggestion => visible.has(suggestion.orderId));
+  // A one-order review can show all its choices. Broader pages share a bounded display budget.
+  const candidateLimit = page.size === 1 ? INVOICE_PAGE * MAX_INVOICE_PAGES : Math.floor(CANDIDATE_PAGE_BUDGET / page.size);
+  const list = pairUp(peers, remote.invoices, links, new Set([...used, ...remote.excluded]), today, identities, { orderIds: visible, candidateLimit });
   const review = await digest(JSON.stringify([company.realm_id, company.generation, company.version, settingsVersion, saved.version, page.after, page.size, list]));
   return { ...base, mappingVersion: saved.version, suggestions: list, review, scope, related, customerNames };
 }
@@ -194,15 +197,18 @@ async function apply(req: Request, env: Env, user: User) {
   const { company, settingsVersion, mappingVersion, orders, suggestions: fresh, complete, review, scope, related, customerNames } = await suggestions(req, env, page);
   if (!complete) throw incomplete();
   if (review !== body.review) throw changed();
-  const recorded = fresh.filter(suggestion => wanted.has(suggestion.orderId));
-  if (recorded.length !== wanted.size || recorded.some(suggestion => {
+  const selected = fresh.filter(suggestion => wanted.has(suggestion.orderId));
+  if (selected.length !== wanted.size) throw changed();
+  const recorded = selected.map(suggestion => {
     const want = wanted.get(suggestion.orderId)!;
-    return suggestion.invoice?.id !== want.remoteId || suggestion.version !== want.version;
-  })) throw changed();
+    const invoice = suggestion.match === "ambiguous" ? suggestion.candidates.find(candidate => candidate.id === want.remoteId) : suggestion.invoice;
+    if (invoice?.id !== want.remoteId || suggestion.version !== want.version) throw changed();
+    return { ...suggestion, invoice };
+  });
   const customerVersions = new Map(orders.map(order => [order.id, order.customerVersion]));
   const rows = recorded.map(entry => ({
     order: entry.orderId, orderVersion: entry.version, customer: entry.customerId, customerVersion: customerVersions.get(entry.orderId),
-    remote: entry.invoice!.id, remoteCustomer: entry.invoice!.customerId, number: entry.invoice!.number, date: entry.invoice!.date, total: entry.invoice!.totalPence, orderTotal: entry.totalPence,
+    remote: entry.invoice.id, remoteCustomer: entry.invoice.customerId, number: entry.invoice.number, date: entry.invoice.date, total: entry.invoice.totalPence, orderTotal: entry.totalPence,
   }));
   // Recheck the eligible peer set and selected invoices before recording any of the matches.
   const result = await env.DB.prepare(`
@@ -240,7 +246,7 @@ async function apply(req: Request, env: Env, user: User) {
       JSON.stringify(related.map(order => [order.id, order.version, order.customerId, order.customerVersion])), customerNames).run();
   if (result.meta.changes !== rows.length) throw changed();
   await audit(env, "wholesale_invoiced_elsewhere", user.name, "Marked " + recorded.length + " order" + (recorded.length === 1 ? "" : "s")
-    + " as already invoiced in QuickBooks: " + recorded.map(entry => entry.business + " " + entry.orderId + " = QuickBooks " + (entry.invoice!.number || "#" + entry.invoice!.id)
+    + " as already invoiced in QuickBooks: " + recorded.map(entry => entry.business + " " + entry.orderId + " = QuickBooks " + (entry.invoice.number || "#" + entry.invoice.id)
       + (entry.match === "amount" ? " (different total)" : "")).join("; ") + ". Nothing was emailed or posted.");
   return { recorded: recorded.length };
 }

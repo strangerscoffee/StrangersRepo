@@ -395,3 +395,10 @@ html[data-hide-figures] .w-sensitive :is(.iw-table td,.iw-register-date,.wi-head
 @media(forced-colors:active){.wi-switch-track{border:1px solid CanvasText}.wi-switch[aria-checked=true] .wi-switch-track{background:Highlight}}
 .iw-qb-match-link{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 12px;margin-top:12px}
 .iw-qb-match-link .hint{margin:0}
+.iw-qb-match-choice+.iw-qb-match-choice{border-top:1px solid var(--line)}
+.iw-qb-match-order{display:grid;gap:3px;overflow-wrap:anywhere}
+.iw-qb-match-order>span{color:var(--muted);font-size:14px;line-height:1.4}
+.iw-qb-match-choice select[aria-invalid=true]{border-color:var(--bad)}
+.iw-qb-match-mask-note,html[data-hide-figures] #iwQbMatches .iw-qb-match-field{display:none}
+html[data-hide-figures] #iwQbMatches .iw-qb-match-mask-note{display:block}
+html[data-hide-figures] #iwQbMatches .wi-check .tx{filter:blur(7px);user-select:none}

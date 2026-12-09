@@ -8,17 +8,19 @@ export const shift = (date: string, days: number) => new Date(Date.parse(date + 
 
 export interface OrderRow {
   id: string; version: number; customerId: string; customerVersion?: number; business: string; quickbooksName: string | null;
-  totalPence: number; createdAt: number; dispatchedAt: number | null; onTab: number;
+  totalPence: number; createdAt: number; dispatchedAt: number | null; onTab: number; reference?: string | null;
 }
 export interface Remote { id: string; number: string; date: string; totalPence: number; customerId: string; customerName: string; balancePence: number | null; currency?: string }
 export interface Suggestion {
   orderId: string; version: number; customerId: string; business: string; totalPence: number; createdAt: number;
-  dispatchedAt: number | null; onTab: boolean; match: "exact" | "amount" | "none"; invoice: Remote | null;
+  dispatchedAt: number | null; onTab: boolean; orderReference: string | null;
+  match: "exact" | "ambiguous" | "amount" | "none"; invoice: Remote | null; candidates: Remote[]; candidateCount: number;
 }
 export const orderWindow = (order: OrderRow, today: string) => ({ from: shift(ukDay(order.createdAt), -1),
   to: shift(order.dispatchedAt ? ukDay(order.dispatchedAt) : today, 14) });
 
 type CustomerName = Pick<OrderRow, "customerId" | "quickbooksName" | "business">;
+type ReviewScope = { orderIds: ReadonlySet<string>; candidateLimit: number };
 const namesOf = (customer: CustomerName) => [...new Set([nameKey(customer.quickbooksName), nameKey(customer.business)].filter(Boolean))];
 
 function addOwner(owners: Map<string, Set<string>>, name: string, id: string) {
@@ -37,26 +39,34 @@ function firstDate(invoices: Remote[], from: string) {
   return low;
 }
 
-/** Exact totals take priority. A different total is offered for manual review. */
-export function pairUp(orders: OrderRow[], invoices: Remote[], links: Record<string, string>, used: Set<string>, today: string, customers: CustomerName[] = orders): Suggestion[] {
-  const taken = new Set(used);
+/** An exact suggestion requires a unique order and invoice. A different total is offered for manual review. */
+export function pairUp(orders: OrderRow[], invoices: Remote[], links: Record<string, string>, used: Set<string>, today: string,
+  customers: CustomerName[] = orders, review?: ReviewScope): Suggestion[] {
   const localOwners = new Map<string, Set<string>>(), remoteOwners = new Map<string, Set<string>>();
   for (const customer of customers) for (const name of namesOf(customer)) addOwner(localOwners, name, customer.customerId);
   const linked = new Set(Object.values(links));
-  const byCustomer = new Map<string, Remote[]>();
+  const byCustomer = new Map<string, { invoices: Remote[]; byTotal: Map<number, Remote[]> }>();
   const remoteNames = new Map<string, string>();
   for (const invoice of [...invoices].sort((a, b) => a.date.localeCompare(b.date) || a.id.localeCompare(b.id))) {
     const name = nameKey(invoice.customerName);
     remoteNames.set(invoice.id, name);
     addOwner(remoteOwners, name, invoice.customerId);
-    if (!invoice.customerId || !Number.isSafeInteger(invoice.totalPence) || invoice.totalPence <= 0 || (invoice.currency !== undefined && invoice.currency !== "GBP")) continue;
-    if (!byCustomer.has(invoice.customerId)) byCustomer.set(invoice.customerId, []);
-    byCustomer.get(invoice.customerId)!.push(invoice);
+    if (used.has(invoice.id) || !invoice.customerId || !Number.isSafeInteger(invoice.totalPence) || invoice.totalPence <= 0 ||
+      (invoice.currency !== undefined && invoice.currency !== "GBP")) continue;
+    let customer = byCustomer.get(invoice.customerId);
+    if (!customer) {
+      customer = { invoices: [], byTotal: new Map() };
+      byCustomer.set(invoice.customerId, customer);
+    }
+    customer.invoices.push(invoice);
+    if (!customer.byTotal.has(invoice.totalPence)) customer.byTotal.set(invoice.totalPence, []);
+    customer.byTotal.get(invoice.totalPence)!.push(invoice);
   }
   const fallbackOwners = new Map<string, Set<string>>();
   for (const [name, ids] of remoteOwners) {
     for (const id of ids) for (const local of localOwners.get(name) ?? []) addOwner(fallbackOwners, id, local);
   }
+  const uniqueExact = new Map<string, boolean>();
   const prepared = orders.map(order => {
     let customerId = links[order.customerId];
     let acceptedNames: Set<string> | null = null;
@@ -71,28 +81,45 @@ export function pairUp(orders: OrderRow[], invoices: Remote[], links: Record<str
         }
       }
     }
-    const candidates = byCustomer.get(customerId) || [];
+    const customer = byCustomer.get(customerId);
     const { from, to } = orderWindow(order, today);
-    return { order, candidates, acceptedNames, first: firstDate(candidates, from), to };
+    const exact = customer?.byTotal.get(order.totalPence) ?? [];
+    const visible = review?.orderIds.has(order.id) ?? true;
+    const candidateLimit = visible ? review?.candidateLimit ?? exact.length : 0;
+    const candidates: Remote[] = [];
+    let candidateCount = 0;
+    for (let i = firstDate(exact, from); i < exact.length && exact[i].date <= to; i++) {
+      const invoice = exact[i];
+      if (acceptedNames && !acceptedNames.has(remoteNames.get(invoice.id)!)) continue;
+      if (candidateCount < candidateLimit) candidates.push(invoice);
+      candidateCount++;
+      const unique = uniqueExact.get(invoice.id);
+      if (unique !== false) uniqueExact.set(invoice.id, unique === undefined);
+    }
+    return { order, invoices: customer?.invoices ?? [], acceptedNames, from, to, visible, candidates, candidateCount };
   });
-  const chosen = new Map<string, { match: "exact" | "amount"; invoice: Remote }>();
-  for (const exact of [true, false]) {
-    for (const { order, candidates, acceptedNames, first, to } of prepared) {
-      if (chosen.has(order.id)) continue;
-      for (let i = first; i < candidates.length && candidates[i].date <= to; i++) {
-        const invoice = candidates[i];
-        if (taken.has(invoice.id) || (acceptedNames && !acceptedNames.has(remoteNames.get(invoice.id)!)) ||
-          (exact && invoice.totalPence !== order.totalPence)) continue;
-        taken.add(invoice.id);
-        chosen.set(order.id, { match: exact ? "exact" : "amount", invoice });
-        break;
-      }
+  const taken = new Set<string>();
+  const amountMatches = new Map<string, Remote>();
+  for (const { order, invoices, acceptedNames, from, to, visible, candidateCount } of prepared) {
+    if (candidateCount) continue;
+    for (let i = firstDate(invoices, from); i < invoices.length && invoices[i].date <= to; i++) {
+      const invoice = invoices[i];
+      // Keep all exact candidates available to their eligible orders, including the unresolved ones.
+      if (uniqueExact.has(invoice.id) || taken.has(invoice.id) || (acceptedNames && !acceptedNames.has(remoteNames.get(invoice.id)!))) continue;
+      taken.add(invoice.id);
+      if (visible) amountMatches.set(order.id, invoice);
+      break;
     }
   }
-  return orders.map(order => {
-    const pick = chosen.get(order.id);
-    return { orderId: order.id, version: order.version, customerId: order.customerId, business: order.business, totalPence: order.totalPence,
-      createdAt: order.createdAt, dispatchedAt: order.dispatchedAt || null, onTab: !!order.onTab, match: pick?.match || "none", invoice: pick?.invoice || null };
+  return prepared.filter(row => row.visible).map(({ order, candidates, candidateCount }) => {
+    const row = { orderId: order.id, version: order.version, customerId: order.customerId, business: order.business, totalPence: order.totalPence,
+      createdAt: order.createdAt, dispatchedAt: order.dispatchedAt || null, onTab: !!order.onTab, orderReference: order.reference || null };
+    if (candidateCount === 1 && uniqueExact.get(candidates[0].id)) {
+      return { ...row, match: "exact", invoice: candidates[0], candidates: [], candidateCount: 0 };
+    }
+    if (candidateCount) return { ...row, match: "ambiguous", invoice: null, candidates, candidateCount };
+    const invoice = amountMatches.get(order.id) ?? null;
+    return { ...row, match: invoice ? "amount" : "none", invoice, candidates: [], candidateCount: 0 };
   });
 }
 
