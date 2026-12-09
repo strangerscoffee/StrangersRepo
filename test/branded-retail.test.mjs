@@ -137,7 +137,7 @@ describe("branded retail routes on the Worker", () => {
       ["GET", "/wholesale/signin.js?v=existing"], ["GET", "/_releases/ffffffffffffffffffff/wholesale/signin.js"],
       ["GET", "/api/wholesale/catalogue"], ["POST", "/api/wholesale/auth/login"],
       ["GET", "/admin/"], ["GET", "/api/admin/consumer"], ["GET", "/api/auth/me"],
-      ["POST", "/api/email/resend-webhook"], ["POST", "/api/quickbooks/webhook/live"],
+      ["POST", "/api/email/resend-webhook"], ["POST", "/api/quickbooks/webhook/live"], ["POST", "/api/whatsapp/webhook"], ["GET", "/api/whatsapp/webhook"],
     ];
     for (const cookie of [undefined, staffCookies]) {
       for (const [method, path] of unavailable) {

@@ -436,6 +436,23 @@ export async function notifyCustomerChange(env: Env, ctx: ExecutionContext | und
   if (ctx) ctx.waitUntil(run); else await run;
 }
 
+/** The bike courier replied on WhatsApp (the owner's request, 9 Dec 2026): the Order alerts addresses get his words and
+ *  a link to the order. Awaited by the webhook's background task; failures are logged there. */
+export async function notifyCourierReply(env: Env, reply: { orderId: string | null; business: string | null; matched: string; text: string; sentAt: number }, diaryBase: string) {
+  if (!emailReady(env)) return;
+  const settings = await orderEmailSettings(env);
+  if (!settings.enabled) return;
+  const url = ordersPageUrl(diaryBase, reply.orderId || undefined);
+  const when = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", timeZone: "Europe/London" }).format(new Date(reply.sentAt));
+  const about = reply.orderId
+    ? `${reply.business || "A customer"} · ${reply.orderId}${reply.matched === "only" ? " (the only order waiting for him)" : ""}`
+    : "Not sure which order: more than one is waiting for him, or none is.";
+  const subject = `Bike courier replied${reply.orderId ? ": " + (reply.business || reply.orderId) : ""}`;
+  const text = ["The bike courier replied on WhatsApp.", "", about, "", reply.text, "", when, "", `Open ${reply.orderId ? "the order" : "wholesale orders"}: ${url}`].join("\n");
+  const html = `<!doctype html><html><body style="margin:0;background:#f4f5f7;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:#14181f;"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:20px 0;"><tr><td align="center"><table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:620px;background:#fff;border-radius:14px;border:1px solid #e3e6eb;"><tr><td style="padding:22px 24px;"><div style="font-size:12px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;color:#5d6675;">Bike courier replied</div><h1 style="margin:4px 0 8px;font-size:20px;">${esc(reply.orderId ? reply.business || "A customer" : "Which order?")}</h1><p style="font-size:14px;margin:0 0 12px;color:#5d6675;">${esc(about)}</p><blockquote style="margin:0 0 12px;padding:10px 14px;border-left:4px solid #0062cc;background:#f4f7fb;font-size:16px;white-space:pre-wrap;">${esc(reply.text)}</blockquote><p style="font-size:13px;margin:0 0 14px;color:#5d6675;">${esc(when)} UK time</p><a href="${esc(url)}" style="display:inline-block;background:#0062cc;color:#fff;text-decoration:none;font-weight:600;padding:11px 18px;border-radius:10px;">Open ${reply.orderId ? "the order" : "wholesale orders"}</a></td></tr></table></td></tr></table></body></html>`;
+  for (const to of settings.to) await send(env, { to: { id: "orders", name: to, email: to, email_prefs: "{}", active: 1 }, kind: "order", mail: { subject, text, html }, about: `bike courier reply${reply.orderId ? " about " + reply.orderId : ""}`, from: FROM(env) });
+}
+
 /** Admin: GET/PUT order-emails ({ifVersion, enabled, to}) and POST order-emails/test. */
 export async function handleOrderEmailsAdmin(req: Request, env: Env, route: string, actor: string, diaryBase: string, ctx?: ExecutionContext): Promise<Response | null> {
   if (route === "order-emails/delivery/dns" && req.method === "GET") return json(await emailDns(env,req.url));

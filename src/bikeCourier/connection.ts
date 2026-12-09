@@ -11,6 +11,7 @@ const ID = /^[1-9][0-9]{0,31}$/;
 interface Row {
   version:number; courier_number:string; opted_in:number; ready_template:string; dispatch_template:string; language:string;
   templates_verified:number; token_data:string|null; token_context:string|null; generation:string|null; sender:string; expires_at:number;
+  webhook_verified_at?:number; subscribed_at?:number;
 }
 type MetaFetch = (input: string, init?: RequestInit) => Promise<Response>;
 const conflict = () => new ApiError(409, "bike_courier_changed", "Courier settings changed. Reload and try again.");
@@ -45,6 +46,14 @@ async function proof(secret: string, token: string) {
   const signed = new Uint8Array(await crypto.subtle.sign("HMAC",key,utf8.encode(token)));
   return [...signed].map(byte=>byte.toString(16).padStart(2,"0")).join("");
 }
+
+/** The verify token Meta's webhook setup asks for: worked out from the app secret, so there's nothing extra to store,
+ *  and safe to show admins (it can't be turned back into the secret). */
+export async function webhookVerifyToken(env: Env) {
+  const secret = env.WHATSAPP_APP_SECRET;
+  return secret ? "sc-" + (await proof(secret, "strangers bike courier replies v1")).slice(0, 40) : null;
+}
+export const WEBHOOK_PATH = "/api/whatsapp/webhook";
 
 function connected(row: Row, c: Config|null) {
   return !!c && !!row.token_data && !!row.generation && row.token_context === c.context && (!row.expires_at || row.expires_at > Date.now());
@@ -81,11 +90,36 @@ function callbackUrl(req: Request, env: Env) {
   return new URL(ROOT + "/callback", env.ADMIN_HOST ? "https://" + env.ADMIN_HOST : req.url).href;
 }
 
-function present(row: Row, req: Request, env: Env) {
+async function present(row: Row, req: Request, env: Env) {
   const c = config(env), active = connected(row,c);
   return { configured:!!c, connected:active, ready:ready(row,c), sender:active ? row.sender : "", expiresAt:row.expires_at,
     courierNumber:row.courier_number, optedIn:!!row.opted_in, readyTemplate:row.ready_template, dispatchTemplate:row.dispatch_template,
-    language:row.language, templatesVerified:active && !!row.templates_verified, version:row.version, redirectUri:callbackUrl(req,env) };
+    language:row.language, templatesVerified:active && !!row.templates_verified, version:row.version, redirectUri:callbackUrl(req,env),
+    // Courier replies (the owner's request, 9 Dec 2026): what Meta's webhook setup needs, and how far it's got.
+    replies:{ webhookUrl:new URL(WEBHOOK_PATH, env.ADMIN_HOST ? "https://" + env.ADMIN_HOST : req.url).href,
+      verifyToken:await webhookVerifyToken(env), verifiedAt:row.webhook_verified_at || 0, subscribedAt:row.subscribed_at || 0,
+      lastReplyAt:(await env.DB.prepare("SELECT max(received_at) AS at FROM bike_courier_replies").first<{at:number|null}>())?.at || 0 } };
+}
+
+/** Admin: the courier's latest replies, newest first, with the order each one was about (when it could tell). */
+async function replies(env: Env) {
+  const { results } = await env.DB.prepare(`SELECT r.order_id AS orderId,r.matched,r.text,r.sent_at AS sentAt,
+    json_extract(o.data,'$.business') AS business FROM bike_courier_replies r
+    LEFT JOIN wholesale_preview o ON o.kind='order' AND o.id=r.order_id ORDER BY r.sent_at DESC,r.received_at DESC LIMIT 30`).all();
+  return json({replies:results});
+}
+
+/** Asks Meta to send this WhatsApp account's incoming messages to the app's webhook. */
+async function subscribe(env: Env, row: Row, c: Config, user: User, read: MetaFetch) {
+  if (!connected(row,c)) throw invalid("Connect WhatsApp Business before turning on replies.");
+  const token = await unseal<string>(row.token_data!,c.key,c.context,row.generation!,"bike-courier");
+  const url = new URL(GRAPH + "/" + c.account + "/subscribed_apps");
+  url.searchParams.set("appsecret_proof",await proof(c.secret,token));
+  const result = await graph(read,url,{method:"POST",headers:{authorization:"Bearer " + token}},"Subscribing the app to the WhatsApp account");
+  if (result?.success !== true) throw unavailable("Subscribing the app to the WhatsApp account: Meta didn't confirm");
+  const saved = await env.DB.prepare("UPDATE bike_courier_connection SET subscribed_at=?,version=version+1 WHERE id=1 AND version=?").bind(Date.now(),row.version).run();
+  if (!saved.meta.changes) throw conflict();
+  await audit(env,"bike_courier_replies",user.name,"Turned on WhatsApp replies from the bike courier.");
 }
 
 function finish(req: Request, env: Env, error?: "cancelled" | "failed" | "expired") {
@@ -250,7 +284,8 @@ export async function handleBikeConnection(req: Request, env: Env, route: string
   const c = config(env);
   if (route==="callback" && req.method==="GET") return callback(req,env,user,read);
   const row = await readRow(env);
-  if (route==="" && req.method==="GET") return json(present(row,req,env));
+  if (route==="" && req.method==="GET") return json(await present(row,req,env));
+  if (route==="replies" && req.method==="GET") return replies(env);
   if (route==="settings" && req.method==="PUT") await settings(req,env,user,row);
   else if (route==="connect" && req.method==="POST") {
     if (!c) throw invalid("Configure the Meta app, sender and token encryption key before connecting.");
@@ -291,10 +326,26 @@ export async function handleBikeConnection(req: Request, env: Env, route: string
       }
       throw error;
     }
+  } else if (route==="subscribe" && req.method==="POST") {
+    if (!c) throw invalid("Configure the WhatsApp app and sender first.");
+    try { await subscribe(env,row,c,user,read); }
+    catch (error) {
+      if ((error as {reason?:string})?.reason) await audit(env,"bike_courier_connect_failed",user.name,`WhatsApp replies weren't turned on. ${(error as {reason:string}).reason}.`);
+      throw error;
+    }
   } else if (route==="disconnect" && req.method==="POST") {
     const saved = await env.DB.prepare(`UPDATE bike_courier_connection SET token_data=NULL,token_context=NULL,generation=NULL,expires_at=0,sender='',
       templates_verified=0,state_hash=NULL,session_hash=NULL,state_admin=NULL,state_expires=NULL,state_context=NULL,version=version+1 WHERE id=1 AND version=?`).bind(row.version).run();
     if (!saved.meta.changes) throw conflict();
   } else throw new ApiError(404,"not_found","Bike courier action not found.");
-  return json(present(await readRow(env),req,env));
+  return json(await present(await readRow(env),req,env));
+}
+
+/** For the webhook: the courier number replies are accepted from, and records that Meta checked the webhook. */
+export async function bikeReplyNumber(env: Env) {
+  const row = await readRow(env);
+  return optedIn(row) ? row.courier_number : null;
+}
+export async function markWebhookVerified(env: Env) {
+  await env.DB.prepare("UPDATE bike_courier_connection SET webhook_verified_at=? WHERE id=1").bind(Date.now()).run();
 }

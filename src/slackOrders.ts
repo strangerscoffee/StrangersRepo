@@ -9,7 +9,7 @@
 import { audit } from "./audit";
 import { ApiError, Env } from "./http";
 import { wakeIntegration } from "./integrationSignals";
-import { buildSlackChange, buildSlackOrder, SlackChange, SlackOrder, slackPostTime } from "./slackOrderText";
+import { buildSlackChange, buildSlackCourierReply, buildSlackOrder, SlackChange, SlackOrder, slackPostTime } from "./slackOrderText";
 
 export const slackReady = (env: Env) => /^https:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+$/.test(env.SLACK_ORDERS_WEBHOOK_URL || "")
   || (env.SLACK_TEST_HOOKS === "1" && /^http:\/\/127\.0\.0\.1:\d+\//.test(env.SLACK_ORDERS_WEBHOOK_URL || ""));
@@ -128,6 +128,17 @@ export async function notifySlackChange(env: Env, ctx: ExecutionContext | undefi
   } catch (error) {
     await audit(env, "slack_failed", null, `Couldn't post a standing order change ${order.id} to Slack: ${String((error as Error)?.message || error).slice(0, 160)}`).catch(() => {});
   }
+}
+
+/** A reply from the bike courier, posted straight away whatever the time (he only replies when he's working).
+ *  Queued like every other post, keyed by WhatsApp's message ID, so it goes once and a refusal is retried. */
+export async function notifySlackCourierReply(env: Env, reply: { messageId: string; orderId: string | null; business: string | null; matched: string; text: string; sentAt: number }, diaryBase: string) {
+  if (!slackReady(env)) return;
+  const key = `courier-reply:${reply.messageId}`, now = Date.now();
+  const url = `${diaryBase.replace(/\/$/, "")}/orders${reply.orderId ? "#" + encodeURIComponent(reply.orderId) : ""}`;
+  await env.DB.prepare("INSERT OR IGNORE INTO slack_order_posts (order_id, payload, send_after, created_at, attempts) VALUES (?, ?, ?, ?, 0)")
+    .bind(key, JSON.stringify(buildSlackCourierReply(reply, url)), now, now).run();
+  await deliverSlackPosts(env, key);
 }
 
 /** The 5-minute cron: posts held for the morning, and retries of any Slack refused. */

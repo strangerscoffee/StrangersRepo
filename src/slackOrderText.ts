@@ -90,3 +90,14 @@ export function buildSlackChange(order: SlackChange, change: "skipped" | "once" 
   const text = [head, ...warn, `${esc(order.id)} · ${esc(placed(at))}${held ? " (overnight, posted this morning)" : ""}`, what, ...bags].join("\n") + (/^https?:\/\//.test(ordersUrl) ? `\n<${ordersUrl}|Open wholesale orders>` : "");
   return { text, unfurl_links: false, unfurl_media: false };
 }
+
+/** The bike courier answered a Ready for collection WhatsApp (the owner's request, 9 Dec 2026). His words, quoted. */
+export function buildSlackCourierReply(reply: { orderId: string | null; business: string | null; matched: string; text: string; sentAt: number }, ordersUrl: string) {
+  const about = reply.orderId
+    ? `${esc(reply.business || "A customer")} · ${esc(reply.orderId)}${reply.matched === "only" ? " (the only order waiting for him)" : ""}`
+    : "Not sure which order: more than one is waiting, or none is";
+  const quote = reply.text.split("\n").map(line => "> " + esc(line)).join("\n");
+  const text = [":bike: *The bike courier replied on WhatsApp*", about, quote, esc(placed(reply.sentAt))].join("\n")
+    + (/^https?:\/\//.test(ordersUrl) ? `\n<${ordersUrl}|Open ${reply.orderId ? "the order" : "wholesale orders"}>` : "");
+  return { text, unfurl_links: false, unfurl_media: false };
+}

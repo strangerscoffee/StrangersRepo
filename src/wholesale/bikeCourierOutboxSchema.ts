@@ -8,3 +8,13 @@ export const BIKE_OUTBOX_SCHEMA = [
   )`,
   "CREATE INDEX IF NOT EXISTS bike_courier_due ON bike_courier_notifications(state,next_at)",
 ];
+// Replies the courier sends to the business number (the owner's request, 9 Dec 2026), from Meta's webhook.
+// Keyed by WhatsApp's message ID so Meta's retries store and announce each reply once. Not in backups.
+export const BIKE_REPLY_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS bike_courier_replies (
+    message_id TEXT PRIMARY KEY, order_id TEXT, matched TEXT NOT NULL DEFAULT '' CHECK(matched IN ('','reply','only')),
+    text TEXT NOT NULL, sent_at INTEGER NOT NULL, received_at INTEGER NOT NULL
+  )`,
+  "CREATE INDEX IF NOT EXISTS bike_courier_replies_order ON bike_courier_replies(order_id,sent_at)",
+  "CREATE INDEX IF NOT EXISTS bike_courier_replies_recent ON bike_courier_replies(received_at)",
+];

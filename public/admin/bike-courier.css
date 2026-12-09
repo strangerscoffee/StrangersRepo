@@ -8,15 +8,17 @@
 .w-bike-actions .btn,.w-bike-panel header .btn{min-height:44px}
 .w-bike-details{margin:0}
 .w-bike-details>div{display:flex;align-items:baseline;justify-content:space-between;flex-wrap:wrap;gap:4px 12px;padding:9px 0;border-bottom:1px solid var(--line)}
-.w-bike-details dt,.w-bike-history li p{color:var(--muted)}
+.w-bike-details dt,.w-bike-history li p,.w-bike-replies li p{color:var(--muted)}
 .w-bike-details dd{font-weight:650;margin:0;overflow-wrap:anywhere}
-.w-bike-history ul{list-style:none;margin:0;padding:0}
-.w-bike-history li{display:flex;align-items:start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
-.w-bike-history li>div{min-width:0}
-.w-bike-history li>div:last-child{text-align:right;flex-shrink:0;max-width:45%}
-.w-bike-history li p{font-size:.875rem}
+.w-bike-history ul,.w-bike-replies ul{list-style:none;margin:0;padding:0}
+.w-bike-history li,.w-bike-replies li{display:flex;align-items:start;justify-content:space-between;gap:12px;padding:12px 0;border-top:1px solid var(--line)}
+.w-bike-history li>div,.w-bike-replies li>div{min-width:0}
+.w-bike-history li>div:last-child,.w-bike-replies li>div:last-child{text-align:right;flex-shrink:0;max-width:45%}
+.w-bike-history li p,.w-bike-replies li p{font-size:.875rem}
+.w-bike-replies .w-bike-reply{color:var(--fg);white-space:pre-wrap;overflow-wrap:anywhere}
+.w-bike-replies code{overflow-wrap:anywhere;word-break:break-all}
 .w-bike-form .checks label{align-items:start}
-@media(min-width:1050px){.w-bike-layout{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}.w-bike-panel{display:flex;flex-direction:column}.w-bike-panel .w-bike-actions{margin-top:auto;padding-top:15px}.w-bike-history,.w-bike-layout>.callout{grid-column:1/-1}}
+@media(min-width:1050px){.w-bike-layout{grid-template-columns:repeat(2,minmax(0,1fr));align-items:stretch}.w-bike-panel{display:flex;flex-direction:column}.w-bike-panel .w-bike-actions{margin-top:auto;padding-top:15px}.w-bike-history,.w-bike-replies,.w-bike-layout>.callout{grid-column:1/-1}}
 @media(max-width:530px){.w-bike-actions{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr))}.w-bike-panel header{align-items:start}.w-bike-panel .ic{display:none}}
 .w-bike-callback{margin-top:12px}.w-bike-callback summary{cursor:pointer;font-weight:650}.w-bike-callback code{display:block;margin-top:8px;overflow-wrap:anywhere}
 .w-bike-fields,.w-bike-choice{display:grid;grid-template-columns:minmax(0,1fr);min-width:0;margin:0}

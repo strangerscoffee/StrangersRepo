@@ -889,7 +889,17 @@
    el('h3',{},BIKE_DELIVERY),
    el('p',{},row.bikeCourierPausedUntil&&row.status==='Preparing'?'Pickup paused for a closure. Review the boxes and mark Ready on or after '+dispatchDay(row.bikeCourierPausedUntil)+'.':messages[row.status]||'Pack the coffee, then weigh the sealed boxes.'),
    notice?el('p',{class:'hint'},notice):null,
-   row.bikeParcel?el('strong',{},bikeParcelSummary(row.bikeParcel)):null);
+   row.bikeParcel?el('strong',{},bikeParcelSummary(row.bikeParcel)):null,
+   courierReplies(row));
+ }
+ // The courier's WhatsApp replies about this order (the owner's request, 9 Dec 2026), newest first.
+ const replyTime=new Intl.DateTimeFormat('en-GB',{weekday:'short',hour:'2-digit',minute:'2-digit',timeZone:'Europe/London'});
+ function courierReplies(row){
+  const replies=Array.isArray(row.bikeCourierReplies)?row.bikeCourierReplies:[];
+  if(!replies.length)return null;
+  return el('div',{class:'courier-replies'},el('h4',{},'Courier replied'),
+   el('ul',{},...replies.map(reply=>el('li',{},el('time',{datetime:new Date(reply.sentAt).toISOString()},replyTime.format(reply.sentAt)),
+    el('q',{},reply.text),reply.matched==='only'?el('span',{class:'hint'},'Matched as the only order waiting for him'):null))));
  }
  function reviewBikeParcel(row,changes={}){
   const boxes=el('input',{id:'bikeBoxes',type:'number',min:1,max:100,step:1,inputmode:'numeric',required:true});

@@ -7,7 +7,7 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
   const disabled = condition => condition ? raw("disabled") : "";
   let settings;
   async function view(read) {
-    const [s, history] = await Promise.all([read(base), read(base + "/notifications").catch(() => null)]);
+    const [s, history, answers] = await Promise.all([read(base), read(base + "/notifications").catch(() => null), read(base + "/replies").catch(() => null)]);
     remember(s);
     const url = new URL(location.href), callback = url.searchParams.get("bike_connection");
     if (callback) {
@@ -16,7 +16,8 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
     }
     const notices = { cancelled:"WhatsApp connection cancelled.", failed:"WhatsApp could not connect. Admin → Activity shows the reason Meta gave. Check the app settings and try again.", expired:"The connection link expired. Start a new connection." };
     const notice = Object.hasOwn(notices, callback) && notices[callback];
-    const list = history?.notifications;
+    const list = history?.notifications, replies = answers?.replies, r = s.replies || {};
+    const receiving = r.verifiedAt > 0 && r.subscribedAt > 0;
     return html`<div class="w-bike-layout" id="wBikeSettings">
       ${notice ? html`<p class="callout" role="status">${svg("warn")}${notice}</p>` : ""}
       <section class="glass w-bike-panel w-bike-connection" aria-labelledby="wBikeConnection">
@@ -37,6 +38,22 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
         <div><dt>Sent</dt><dd>Mon–Thu 8am–4pm, Fri 8am–11am. Orders marked Ready at other times wait until 8am on the next collection day.</dd></div></dl>
         <div class="w-bike-actions"><button type="button" class="btn soft" data-act="wh-bike-edit">${svg("tune")} Edit settings</button>
         <button type="button" class="btn soft" data-act="wh-bike-verify" ${disabled(!s.connected)}>Verify template</button></div>
+      </section>
+      <section class="glass w-bike-panel w-bike-replies" aria-labelledby="wBikeReplies">
+        <header><h2 id="wBikeReplies">Courier replies</h2>${pill(receiving ? "Receiving replies" : "Setup needed", receiving ? "ok" : "warn")}</header>
+        <p class="hint">When the courier replies to a collection message, it shows on the order and is posted in the orders Slack channel and emailed to the Order alerts addresses.</p>
+        <details class="w-bike-callback" ${receiving ? "" : raw("open")}><summary>Webhook setup in Meta</summary>
+          <p class="hint">In the Meta app → WhatsApp → Configuration → Webhook, set the callback URL and verify token below, then tick <strong>messages</strong> under Webhook fields. Then turn on replies here.</p>
+          <dl class="w-bike-details"><div><dt>Callback URL</dt><dd><code>${r.webhookUrl || ""}</code></dd></div>
+          <div><dt>Verify token</dt><dd>${r.verifyToken ? html`<code>${r.verifyToken}</code>` : "Finish the Meta app setup first"}</dd></div>
+          <div><dt>Checked by Meta</dt><dd>${r.verifiedAt ? dates.format(r.verifiedAt) : "Not yet"}</dd></div>
+          <div><dt>Replies turned on</dt><dd>${r.subscribedAt ? dates.format(r.subscribedAt) : "Not yet"}</dd></div></dl>
+          <div class="w-bike-actions"><button type="button" class="btn soft" data-act="wh-bike-subscribe" ${disabled(!s.connected)}>${r.subscribedAt ? "Turn on replies again" : "Turn on replies"}</button></div>
+        </details>
+        ${!replies ? html`<p class="hint" role="status">Replies could not load. Refresh to try again.</p>`
+          : !replies.length ? html`<p class="hint">No replies yet.</p>`
+          : html`<ul>${replies.map(x => html`<li><div><strong>${x.orderId ? x.business || x.orderId : "Order not known"}</strong>${x.orderId ? html`<p class="num">${x.orderId}</p>` : ""}<p class="w-bike-reply">“${x.text}”</p></div>
+            <div><p>${dates.format(x.sentAt)}</p></div></li>`)}</ul>`}
       </section>
       <section class="glass w-bike-panel w-bike-history" aria-labelledby="wBikeHistory">
         <header><h2 id="wBikeHistory">Recent notifications</h2><button class="btn sm soft" type="button" data-act="wh-bike-refresh">Refresh</button></header>
@@ -196,8 +213,9 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
         if (button.isConnected) location.assign(result.url);
       } else {
         if (name === "wh-bike-verify") await api("POST", base + "/verify", {});
+        if (name === "wh-bike-subscribe") await api("POST", base + "/subscribe", {});
         if (name === "wh-bike-disconnect") await api("POST", base + "/disconnect", {});
-        if (button.isConnected) { await reload(); if (name === "wh-bike-verify") toast("Templates verified."); }
+        if (button.isConnected) { await reload(); if (name === "wh-bike-verify") toast("Templates verified."); if (name === "wh-bike-subscribe") toast("Replies turned on."); }
       }
     } finally { button.disabled = false; }
   }

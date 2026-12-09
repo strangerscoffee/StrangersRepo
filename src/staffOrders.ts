@@ -22,6 +22,8 @@ import {dispatchQueue,attentionWorkSteps,matchAttention,visibleWorkSteps} from "
 import {handleCollectionHandovers} from "./wholesale/collectionHandover";
 import {orderTrackingNumbers} from "./wholesale/orderTracking";
 import {bikeCourierOrderNotice,type BikeCourierNotice} from "./wholesale/bikeCourierOutbox";
+import {bikeCourierReplies,bikeCourierRepliesFor} from "./bikeCourier/replies";
+import {LOCAL_BIKE_DELIVERY} from "../public/wholesale/shipping.js";
 import {wholesaleDeliveryProgress} from "./wholesale/customerParcels";
 import {handleWholesaleRoyalMail,ROYAL_MAIL_ORDER_ROUTE} from "./wholesaleRoyalMail";
 import {LIVE_ACCOUNTING_JOIN,UNCONFIRMED_BALANCE_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
@@ -81,11 +83,11 @@ async function readStaffOrder(env: Env, id: string) {
   return row && { ...JSON.parse(row.data), id, version: row.version };
 }
 /** What the staff orders page sees of an order: fulfilment details, never prices, invoices or who placed it. */
-function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: number; total: number },bikeCourierNotice?:BikeCourierNotice){
+function staffView(o:any,account?:PaymentFlags,deliveryProgress?:{ delivered: number; total: number },bikeCourierNotice?:BikeCourierNotice,bikeCourierReplies?:{text:string;sentAt:number;matched:string}[]){
   const trackingNumbers = orderTrackingNumbers(o);
   return {
     ...(trackingNumbers.length ? { trackingNumbers } : {}),
-    id:o.id,version:o.version,deliveryProgress,...(bikeCourierNotice ? {bikeCourierNotice} : {}),...(o.bikeParcel ? {bikeParcel:o.bikeParcel} : {}),bikeCourierPausedUntil:o.bikeCourierPausedUntil||"",business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
+    id:o.id,version:o.version,deliveryProgress,...(bikeCourierNotice ? {bikeCourierNotice} : {}),...(bikeCourierReplies?.length ? {bikeCourierReplies} : {}),...(o.bikeParcel ? {bikeParcel:o.bikeParcel} : {}),bikeCourierPausedUntil:o.bikeCourierPausedUntil||"",business:o.business,reference:o.reference,status:o.status,delivery:o.delivery,createdAt:o.createdAt,
     locationName:o.locationSnapshot?.name||'Main location',
     address:o.locationSnapshot?.address??o.customerSnapshot?.address??'',postcode:o.locationSnapshot?.postcode??o.customerSnapshot?.postcode??'',
     deliveryNotes:o.locationSnapshot?.deliveryNotes??o.deliveryNotes??'',customerNote:o.customerNote||'',note:o.note||'',takenSource:o.takenFor?.source||'',trackingUrl:o.trackingUrl||'',dispatchDate:o.dispatchDate||'',standingEvery:o.standing?.every||0,onTab:!!o.tab&&!o.tabClearedId,customerId:o.customerId||null,packs:o.packs,grams:o.grams,
@@ -166,19 +168,21 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     if (req.method === "GET") {
       const order = orderMatch[1].startsWith("WS-") ? await readStaffOrder(env, orderMatch[1]) : null;
       if (!order) throw new ApiError(404, "not_found", "Order not found.");
-      const [flags, progress, courierNotice] = await Promise.all([
+      const [flags, progress, courierNotice, courierReplies] = await Promise.all([
         paymentFlags(env, order.customerId ? [order.customerId] : []), wholesaleDeliveryProgress(env, [order]), bikeCourierOrderNotice(env, order),
+        order.delivery === LOCAL_BIKE_DELIVERY ? bikeCourierReplies(env, order.id) : [],
       ]);
       await requireStaffOrders(env, user);
-      return json({ order: staffView(order, flags.get(order.customerId), progress.get(order.id), courierNotice) });
+      return json({ order: staffView(order, flags.get(order.customerId), progress.get(order.id), courierNotice, courierReplies) });
     }
     if(req.method!=="PATCH")return json({code:"method_not_allowed",message:"Use GET to read or PATCH to change an order."},405,{Allow:"GET, PATCH"});
     const body=object(await readJson(req,8192));
     const permission = await staffWritePermission(req, env, user, "staff-orders", session);
     const updated=await updateOrderStatus(env,orderMatch[1],{ifVersion:body.ifVersion,status:body.status,note:body.note,trackingUrl:body.trackingUrl,requirePacked:body.requirePacked,bikeParcel:body.bikeParcel,queueHandover:body.queueHandover},user.name,{customerOnly:true,staffHandover:true,notify:{ctx,ordersUrl:customerOrdersUrl(env,links,req)},permission});
     const courierNotice=await bikeCourierOrderNotice(env,updated);
+    const courierReplies=updated.delivery===LOCAL_BIKE_DELIVERY?await bikeCourierReplies(env,updated.id):[];
     await permission.check(env);
-    return json({order:staffView(updated,undefined,undefined,courierNotice)});
+    return json({order:staffView(updated,undefined,undefined,courierNotice,courierReplies)});
   }
   const packingOrder=/^orders\/(WS-[A-F0-9]{32})\/packing$/.exec(route);
   if(packingOrder&&req.method==="PATCH"){
@@ -272,16 +276,19 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   ]);
   const records = rows.results.slice(0, 100).map(row => ({ ...row, order: JSON.parse(row.payload) }));
   const selected = detail && records.length ? records.find(row => row.id === detail) || records[0] : null;
-  const [flags, full, progress, steps] = await Promise.all([
+  const [flags, full, progress, steps, courierReplies] = await Promise.all([
     paymentFlags(env, records.map(row => row.order.customerId).filter(id => typeof id === 'string' && id)),
     selected ? readStaffOrder(env, selected.id) : null,
     wholesaleDeliveryProgress(env, records.map(({ id, version, order }) => ({ id, version, status: order.status }))),
     attention ?? (queue && query.get('fulfilment')==='1' ? visibleWorkSteps(env,'staff',records.map(({id,version,order})=>({id,version,status:order.status,delivery:order.delivery}))) : null),
+    // The courier's WhatsApp replies on bike orders shown in full here (the owner's request, 9 Dec 2026).
+    bikeCourierRepliesFor(env, [...records.filter(row => !queue && row.order.delivery === LOCAL_BIKE_DELIVERY).map(row => row.id),
+      ...(selected?.order.delivery === LOCAL_BIKE_DELIVERY ? [selected.id] : [])]),
   ]);
   const orders = records.map(({ id, version, order }) => {
     const account = flags.get(order.customerId);
     const deliveryProgress = progress.get(id);
-    if (!queue) return staffView({ ...order, id, version }, account, deliveryProgress);
+    if (!queue) return staffView({ ...order, id, version }, account, deliveryProgress, undefined, courierReplies.get(id));
     const { customerId, onTab, hasCustomerNote, ...summary } = order;
     const step = steps?.get(id);
     return { id, version, ...summary, ...(step?.version===version ? {dispatchStep:step} : {}),
@@ -290,5 +297,5 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
   await requireStaffOrders(env, user);
   const last = records.at(-1);
   return json({ orders, count: total?.n || 0, nextCursor: rows.results.length > 100 && last ? `${last.sort_key}:${last.id}` : null,
-    ...(detail ? { detail: full && full.version === selected?.version ? staffView(full, flags.get(full.customerId), progress.get(full.id)) : null } : {}) });
+    ...(detail ? { detail: full && full.version === selected?.version ? staffView(full, flags.get(full.customerId), progress.get(full.id), undefined, courierReplies.get(full.id)) : null } : {}) });
 }
