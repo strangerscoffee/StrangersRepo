@@ -21,11 +21,11 @@ async function connect(environment='sandbox'){
  const mappings=(await ok('GET',root+'/mappings',undefined,ADMIN,environment)).body;
  await ok('PUT',root+'/mappings',{ifVersion:mappings.version,connectionVersion:(await state(environment)).connection.version,customer:{localId:customer.id,quickbooksId:'3'},coffeeItemId:'50',deliveryItemId:'51',taxMappings:[{rateId:'standard',basisPoints:2000,taxCodeId:'3'},{rateId:'zero',basisPoints:0,taxCodeId:'4'},{rateId:'exempt',basisPoints:0,taxCodeId:'5'}],term:{localId:'net-30',quickbooksId:'30'},reviewed:true},ADMIN,environment);
 }
-async function issued({basis='inclusive',quantity=2,rate='standard',delivery=0,pack='kilo',fulfilment='Roastery collection'}={}){
+async function issued({basis='inclusive',quantity=2,rate='standard',delivery=0,pack='kilo',fulfilment='Roastery collection',reference=''}={}){
  const old=(await ok('GET','/api/admin/wholesale/invoice-settings')).body;
  const saved=(await ok('PUT','/api/admin/wholesale/invoice-settings',{ifVersion:old.version,seller:{legalName:'Example Merchant Ltd',address:'Test merchant address',vatNumber:'GB123456789',companyNumber:'',email:'',phone:''},priceBasis:basis,vatRates:[{id:'standard',label:'Standard',basisPoints:2000},{id:'zero',label:'Zero rated',basisPoints:0},{id:'exempt',label:'Exempt',basisPoints:0}],defaultCoffeeRateId:rate,deliveryRateId:'standard',invoicePrefix:'QB-',firstInvoiceNumber:1,paymentInstructions:'Test bank instructions',confirmed:true})).body;
  const profile=(await ok('GET','/api/wholesale/session',undefined,BUYER)).body.customer;
- const order=(await ok('POST','/api/wholesale/orders',{requestId:crypto.randomUUID(),customerVersion:profile.version,delivery:fulfilment,lines:[{productId:'brazil',pack,grind:'beans',quantity,price:pack==='quarter'?500:1800}]},BUYER)).body.order;
+ const order=(await ok('POST','/api/wholesale/orders',{requestId:crypto.randomUUID(),customerVersion:profile.version,delivery:fulfilment,reference,lines:[{productId:'brazil',pack,grind:'beans',quantity,price:pack==='quarter'?500:1800}]},BUYER)).body.order;
  return(await ok('POST',`/api/admin/wholesale/orders/${order.id}/invoice`,{orderVersion:order.version,settingsVersion:saved.version,invoiceDate:'2026-11-10',supplyDate:'2026-11-09',deliveryCharge:{pence:delivery,description:'Delivery',vatRateId:'standard'}})).body.invoice;
 }
 async function review(invoice,environment='sandbox'){return(await ok('GET',root+`/invoices/${invoice.id}/preview`,undefined,ADMIN,environment)).body;}
@@ -196,6 +196,199 @@ test('Live exports and payment balances are environment scoped, customer owned a
  assert.equal((await call('PATCH',`/api/admin/wholesale/invoices/${first.id}/payment`,{ifVersion:own.payment.version,paid:false})).status,409,'managed payment metadata cannot be changed through the local paid toggle');
  assert.deepEqual(srv.sql('SELECT data,paid FROM wholesale_invoices WHERE seq='+first.id)[0],before);const pdfAfter=Buffer.from(await(await fetch(srv.base+`/api/wholesale/invoices/${first.id}/pdf`,{headers:{cookie:BUYER}})).arrayBuffer());assert.deepEqual(pdfAfter,pdfBefore);
 });
+const live = "production";
+const todayPath = "/api/admin/wholesale/invoicing/today";
+const recoveryPath = (id, action = "") => `${root}/exports/${id}/recovery${action}`;
+const readRecovery = async id => (await ok("GET", recoveryPath(id), undefined, ADMIN, live)).body.recovery;
+const checkRecovery = async recovery => (await ok("POST", recoveryPath(recovery.exportId, "-check"), { ifVersion: recovery.version }, ADMIN, live)).body.recovery;
+const retryRecovery = (recovery, confirmed = true, cookie = ADMIN) =>
+  call("POST", recoveryPath(recovery.exportId, "-retry"), { ifVersion: recovery.version, confirmed }, cookie, live);
+const accountingWrites = () => provider.state.calls.filter(call => call.method === "POST" && /\/invoice(?:\/\d+\/send)?$/.test(call.path));
+
+test("Live posting recovery links the accepted invoice through a read-only check and leaves its automatic customer email pending", async () => {
+  const autoPath = "/api/admin/wholesale/auto-invoicing";
+  const switches = (await ok("GET", autoPath)).body;
+  const profile = (await ok("GET", "/api/wholesale/session", undefined, BUYER)).body.customer;
+  const reference = "TEST-RECOVERY-ACCEPTED";
+  const order = (await ok("POST", "/api/wholesale/orders", {
+    requestId: crypto.randomUUID(), customerVersion: profile.version, delivery: "Roastery collection", reference,
+    lines: [{ productId: "brazil", pack: "kilo", grind: "beans", quantity: 2, price: 1800 }],
+  }, BUYER)).body.order;
+  const source = `order:${order.id}`;
+  const before = accountingWrites().length;
+  let exported, autoItem;
+  await ok("PUT", autoPath, { ifVersion: switches.version, issue: true, quickbooks: true, email: true });
+  try {
+    provider.state.dropCreateResponse = true;
+    await ok("PATCH", `/api/admin/wholesale/orders/${order.id}`, { ifVersion: order.version, status: "Dispatched", customerId: order.customerId, note: "" });
+    for (let attempt = 0; attempt < 100; attempt++) {
+      autoItem = (await ok("GET", autoPath)).body.items.find(row => row.source === source);
+      if (autoItem?.quickbooks?.state === "queued") await ok("POST", `${root}/exports/${autoItem.quickbooks.id}/process`, {}, ADMIN, live);
+      if (autoItem?.quickbooks?.state === "uncertain") {
+        exported = (await ok("GET", `${root}/exports/${autoItem.quickbooks.id}`, undefined, ADMIN, live)).body.export;
+        break;
+      }
+      if (attempt % 8 === 7) await cron();
+      await new Promise(resolve => setTimeout(resolve, 50));
+    }
+    assert.ok(exported, `Automatic invoicing did not reach the provider write: ${JSON.stringify(autoItem)}`);
+    assert.equal(exported.state, "uncertain");
+    assert.equal(exported.remoteId, "");
+    assert.equal(accountingWrites().length, before + 1);
+    const retained = [...provider.state.invoices.production.values()].find(invoice => invoice.DocNumber === exported.number);
+    assert.ok(retained, "the provider accepted the original invoice before its socket closed");
+    assert.equal(retained.EmailStatus, "NotSet");
+    provider.state.dropCreateResponse = false;
+
+    const today = () => ok("GET", todayPath).then(response => response.body);
+    const row = (await today()).issues.find(issue => issue.id === exported.invoiceId);
+    assert.equal(row.recovery.state, "unconfirmed");
+    assert.equal(row.recovery.orderReference, reference);
+    assert.equal(row.recovery.totalPence, 3600);
+    assert.ok(row.recovery.attemptedAt > 0);
+    const beforeCheck = provider.state.calls.length;
+    const checked = await checkRecovery(row.recovery);
+    assert.equal(checked.state, "linked");
+    assert.equal(checked.remoteNumber, exported.number);
+    assert.equal(checked.emailState, "pending");
+    assert.equal(checked.canRetry, false);
+    assert.ok(checked.checkedAt >= checked.attemptedAt);
+    assert.ok(checked.resolvedAt >= checked.checkedAt);
+    assert.ok(checked.activity.length >= 2);
+    const checkedCalls = provider.state.calls.slice(beforeCheck).filter(call => call.path.startsWith("/production/"));
+    assert.ok(checkedCalls.length > 0, "the check consulted the original Live QuickBooks company");
+    assert.ok(checkedCalls.every(call => call.method === "GET"), "the check is read-only in QuickBooks");
+
+    const reloaded = await readRecovery(exported.id);
+    assert.deepEqual(reloaded, checked);
+    const workspace = await today();
+    assert.ok(!workspace.issues.some(issue => issue.id === exported.invoiceId));
+    assert.deepEqual(workspace.resolved.find(issue => issue.id === exported.invoiceId).recovery, checked);
+    const [operation] = await srv.sqlAsync(`SELECT state,remote_id,email_state FROM quickbooks_exports WHERE id=${exported.id}`);
+    assert.deepEqual(operation, { state: "linked", remote_id: retained.Id, email_state: "" });
+
+    await srv.sqlAsync(`UPDATE wholesale_auto_invoices SET retry_at=0 WHERE source='${source}'`);
+    let job;
+    for (let attempt = 0; attempt < 8; attempt++) {
+      await cron();
+      job = (await ok("GET", autoPath)).body.items.find(row => row.source === source);
+      if (job?.state === "done") break;
+    }
+    assert.equal(job?.state, "done", "the automatic job finished without emailing the recovered invoice");
+    assert.equal(accountingWrites().length, before + 1, "the read-only check and scheduled pass neither post nor email");
+    assert.equal(retained.EmailStatus, "NotSet");
+  } finally {
+    provider.state.dropCreateResponse = false;
+    const current = (await ok("GET", autoPath)).body;
+    await ok("PUT", autoPath, { ifVersion: current.version, issue: false, quickbooks: false, email: false });
+  }
+});
+
+test("Live posting recovery holds an incomplete, empty, wrong-customer or duplicate lookup", async () => {
+  const invoice = await issued({ reference: "TEST-RECOVERY-HELD" });
+  const before = accountingWrites().length;
+  let pending;
+  provider.state.dropCreateResponse = true;
+  try {
+    const sent = await send(invoice, live);
+    pending = await settled(sent.body.export.id, live, ["uncertain"]);
+  } finally {
+    provider.state.dropCreateResponse = false;
+  }
+  assert.equal(accountingWrites().length, before + 1);
+  const original = [...provider.state.invoices.production.values()].find(remote => remote.DocNumber === invoice.number);
+  assert.ok(original);
+  const lookupPath = "/production/v3/company/1234567890/query";
+  let recovery = await readRecovery(pending.id);
+  try {
+    provider.state.fail = { path: lookupPath, status: 503 };
+    recovery = await checkRecovery(recovery);
+    assert.equal(recovery.state, "unavailable");
+    assert.equal(recovery.canRetry, false);
+    assert.ok(recovery.checkedAt >= recovery.attemptedAt);
+  } finally {
+    provider.state.fail = null;
+  }
+
+  const held = async () => {
+    recovery = await checkRecovery(recovery);
+    assert.equal(recovery.state, "unresolved");
+    assert.equal(recovery.canRetry, false);
+    assert.equal((await retryRecovery(recovery)).status, 409);
+    assert.equal((await ok("GET", root + "/exports/" + pending.id, undefined, ADMIN, live)).body.export.remoteId, "");
+  };
+  provider.state.invoices.production.delete(original.Id);
+  try {
+    // A successful query can omit the invoice while there is still no proof of rejection.
+    await held();
+    await srv.sqlAsync(`UPDATE quickbooks_exports SET retry_at=0 WHERE id=${pending.id}`);
+    await ok("POST", `${root}/exports/${pending.id}/process`, {}, ADMIN, live);
+    assert.equal(accountingWrites().length, before + 1, "a due worker cannot repeat a posting whose outcome is unknown");
+    recovery = await readRecovery(pending.id);
+    const { PrivateNote, ...withoutRequestMarker } = original;
+    assert.ok(PrivateNote);
+    provider.state.invoices.production.set(original.Id, withoutRequestMarker);
+    await held();
+    provider.state.invoices.production.set(original.Id, { ...original, CustomerRef: { value: "99" } });
+    await held();
+    provider.state.invoices.production.set(original.Id, original);
+    provider.state.invoices.production.set("77101", { ...original, Id: "77101" });
+    await held();
+  } finally {
+    provider.state.invoices.production.delete("77101");
+    provider.state.invoices.production.set(original.Id, original);
+  }
+
+  const beforeDenied = provider.state.calls.length;
+  for (const cookie of [null, STAFF, BUYER]) {
+    const body = { ifVersion: recovery.version };
+    assert.ok([401, 403].includes((await call("GET", recoveryPath(pending.id), undefined, cookie, live)).status));
+    assert.ok([401, 403].includes((await call("POST", recoveryPath(pending.id, "-check"), body, cookie, live)).status));
+    assert.ok([401, 403].includes((await retryRecovery(recovery, true, cookie)).status));
+  }
+  assert.equal(provider.state.calls.length, beforeDenied, "denied recovery requests do not read or write QuickBooks");
+  assert.equal(accountingWrites().length, before + 1);
+});
+
+test("Live posting recovery requires a new confirmation for a verified first rejection and reuses the frozen request", async () => {
+  const invoice = await issued({ reference: "TEST-RECOVERY-RETRY" });
+  const before = accountingWrites().length;
+  provider.state.rejectNextInvoiceToken = true;
+  let pending;
+  try {
+    const sent = await send(invoice, live);
+    pending = await settled(sent.body.export.id, live, ["review", "queued", "uncertain"]);
+  } finally {
+    provider.state.rejectNextInvoiceToken = false;
+  }
+  const original = accountingWrites().at(-1);
+  assert.equal(accountingWrites().length, before + 1);
+  assert.equal([...provider.state.invoices.production.values()].some(remote => remote.DocNumber === invoice.number), false);
+  const unconfirmed = await readRecovery(pending.id);
+  const verified = await checkRecovery(unconfirmed);
+  assert.equal(verified.state, "retryable");
+  assert.equal(verified.canRetry, true);
+  assert.equal(accountingWrites().length, before + 1);
+  assert.equal((await retryRecovery(verified, false)).status, 400);
+
+  const rechecked = await checkRecovery(verified);
+  assert.ok(rechecked.version > verified.version);
+  assert.equal((await retryRecovery(verified)).status, 409, "an older check cannot approve the retry");
+  assert.equal(accountingWrites().length, before + 1);
+
+  const results = await Promise.all([retryRecovery(rechecked), retryRecovery(rechecked)]);
+  assert.deepEqual(results.map(result => result.status).sort(), [202, 409], results.map(result => result.text).join("\n"));
+  await ok("POST", `${root}/exports/${pending.id}/process`, {}, ADMIN, live);
+  const linked = await settled(pending.id, live, ["linked"]);
+  assert.equal((await readRecovery(pending.id)).state, "posted");
+  assert.equal(accountingWrites().length, before + 2);
+  const retried = accountingWrites().at(-1);
+  assert.equal(retried.path, original.path);
+  assert.equal(retried.query, original.query, "the provider receives the original request ID");
+  assert.equal(retried.body, original.body, "the provider receives the frozen posting payload");
+  assert.deepEqual([...provider.state.invoices.production.values()].filter(remote => remote.DocNumber === invoice.number).map(remote => remote.Id), [linked.remoteId]);
+});
+
 test('A verified unsent Live conflict can take the next number once, on the same website invoice and export', async () => {
  const production='production', numberPath='/api/admin/wholesale/invoice-settings/numbering';
  const changeNumbering=async shared=>{
@@ -465,10 +658,11 @@ test('a refused Live write followed by a token outage keeps the provider backoff
   assert.equal(pending.state,'queued',JSON.stringify(pending));
   assert.ok(pending.retryAt>=started+600000);
   assert.equal((await recordPayment(refused)).status,200);
-  provider.state.rejectNextInvoiceToken=true;
-  assert.equal((await retry(uncertain,'production')).state,'uncertain');
+  const retrying=await call('POST',root+`/exports/${uncertain.id}/retry`,{ifVersion:uncertain.version,modeVersion:(await state('production')).modeVersion,reviewed:true},ADMIN,'production');
+  assert.equal(retrying.status,409,retrying.text);
+  assert.equal(retrying.body.code,'quickbooks_recovery_required');
   assert.equal((await recordPayment(previouslyUncertain)).body.code,'quickbooks_managed_payment');
-  assert.equal(posts('production').length,before+3);
+  assert.equal(posts('production').length,before+2);
   assert.equal(provider.state.invoices.production.size,remoteCount);
  }finally{provider.state.rejectNextInvoiceToken=false;provider.state.fail=null;}
 });
@@ -574,11 +768,13 @@ const waitBalance=(invoiceId,expected)=>waitForInvoice(invoiceId,invoice=>invoic
 async function cron(){const response=await fetch(srv.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'));assert.equal(response.status,200,await response.text());await new Promise(r=>setTimeout(r,50));}
 test('Webhook signatures, environment isolation, unknown companies and unsupported employee data fail closed',async()=>{
  const before=provider.state.calls.length;
+ const eventKeys=()=>srv.sql('SELECT event_key FROM quickbooks_events ORDER BY event_key');
+ const existingEvents=eventKeys();
  const bad=await fetch(srv.base+'/api/quickbooks/webhook/production',{method:'POST',headers:{'content-type':'application/json','intuit-signature':'invalid'},body:'{}'});assert.equal(bad.status,401);
  assert.equal((await webhook('production',event('wrong-key','1000'),'sandbox-verifier-secret-for-tests')).status,401);
  assert.equal((await webhook('production',event('unknown-realm','1000','invoice','updated','999999'))).status,200);
  assert.equal((await webhook('production',event('employee-event','1000','employee'))).status,200);
- assert.equal(provider.state.calls.length,before);assert.equal(srv.sql('SELECT COUNT(*) AS n FROM quickbooks_events')[0].n,0);
+ assert.equal(provider.state.calls.length,before);assert.deepEqual(eventKeys(),existingEvents);
 });
 test('Signed invoice events update only Live balances and exact webhook replays remain idempotent',async()=>{
  const live=(await ok('GET',root+'/exports?invoiceId='+first.id,undefined,ADMIN,'production')).body.exports[0];provider.state.pay('production',live.remoteId,18);

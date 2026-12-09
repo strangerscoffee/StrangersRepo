@@ -1,5 +1,5 @@
 // The Admin invoicing workspace shares the site's grouped lists, controls and invoice sheets.
-window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, footer, field, show, busy, reload, closeSheet, toast,
+window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, footer, field, show, busy, reload, closeSheet, toast,
   money, date, today, checked, openInvoice, openReminder, openBillingReview }) {
   const root = "/api/admin/wholesale/invoicing";
   const tabs = [["today", "Today"], ["accounts", "Billing accounts"], ["invoices", "Invoices"], ["collections", "Collections"], ["reconciliation", "Reconciliation"]];
@@ -11,6 +11,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
   let active = "today", accountId = "", accountSearch = "", directory = null, searchTimer, accountSheetRequest = 0;
   let reviewMonth = "", reviewData = null;
   let picker = null;
+  let todayData, todayRequest = 0, recoveryReview;
   const done = async () => { closeSheet(); await reload(); };
   const accountEndpoint = (id) => root + "/accounts/" + encodeURIComponent(id);
   const crmBillingPath = (id) => "#crm/customers/" + encodeURIComponent("wholesale:" + id) + "?tab=billing&source=wholesale";
@@ -42,23 +43,353 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
     </div>`;
   }
 
-  async function todayView(read) {
-    const { summary, issues, overdue, dispatched } = await read(root + "/today");
+  const recoveryStates = {
+    unconfirmed: ["Posting unconfirmed", "Check whether QuickBooks received the original invoice.", "QuickBooks posting unconfirmed", "Pending"],
+    unavailable: ["QuickBooks unavailable", "QuickBooks could not be reached. Check again when it’s available.", "QuickBooks unavailable", "Pending"],
+    unresolved: ["Posting still unconfirmed", "The check did not verify that QuickBooks received or rejected the original invoice.", "Posting still unconfirmed", "Pending"],
+    retryable: ["Ready to retry", "QuickBooks rejected the original posting. You can retry the same invoice.", "Original posting rejected", "Ready to retry"],
+    retrying: ["Retry requested", "QuickBooks posting is in progress. Check for the result here.", "Retry requested", "In progress"],
+    linked: ["Linked to existing invoice", "An existing QuickBooks invoice matched the original posting request and was linked.", "Linked to existing QuickBooks invoice", "Linked"],
+    posted: ["Posted to QuickBooks", "QuickBooks posted the invoice from the original request and linked it to your records.", "Posted to QuickBooks", "Posted"],
+  };
+  const recoveryActivity = {
+    attempted: "Original QuickBooks posting attempted",
+    unavailable: "QuickBooks check unavailable",
+    unresolved: "QuickBooks check left posting unconfirmed",
+    retryable: "QuickBooks rejected the original posting",
+    retrying: "Retry requested for the original invoice",
+    linked: "Existing QuickBooks invoice found and linked",
+    posted: "Retry posted and linked the invoice",
+  };
+  const emailLabels = { pending: "Pending", sending: "Sending", sent: "Sent", unconfirmed: "Unconfirmed", not_requested: "Not requested" };
+  const recoveryDone = (entry) => ["linked", "posted"].includes(entry.state);
+  const recoveryLabel = (entry) => entry.state === "retryable" && entry.canRetry !== true
+    ? ["Retry unavailable", "QuickBooks rejected the original posting. A retry is unavailable for this invoice.", "Original posting rejected", "On hold"]
+    : recoveryStates[entry.state] || recoveryStates.unconfirmed;
+  const recoveryRows = (data) => [...data.issues, ...(data.resolved || [])].filter(row => row.recovery);
+  const recoveryRow = (data, id) => recoveryRows(data).find(row => String(row.recovery.exportId) === id);
+  const invoiceNumber = (number) => number ? "#" + String(number).replace(/^#/, "") : "Unavailable";
+  const privateValue = (value) => html`<span class="iw-recovery-value"><span class="iw-recovery-private">${value}</span><span class="iw-recovery-hidden">Hidden</span></span>`;
+  const recoveryTime = (value) => html`<time datetime="${new Date(value).toISOString()}">${checked(value)}</time>`;
+  const recoveryPath = (id, suffix = "") => "/api/admin/wholesale/quickbooks/exports/" + encodeURIComponent(id) + "/recovery" + suffix + "?environment=production";
+  const recoveryButton = (label, name, id, primary = false) => html`<button type="button" class="btn ${primary ? "" : "soft"} sm"
+    data-act="wh-invoice-recovery-${name}" data-id="${id}">${label}</button>`;
+
+  function recoveryItem(row, model, review) {
+    const entry = row.recovery, id = String(entry.exportId), done = recoveryDone(entry), selected = review?.id === id;
+    const status = recoveryLabel(entry)[2];
+    return html`<div class="iw-recovery-row" data-iw-recovery-id="${id}">${item(
+      privateValue(row.business || "Customer"),
+      html`<span class="iw-recovery-identity">${privateValue(invoiceNumber(row.number))}${Number.isFinite(entry.totalPence) ? html` · ${privateValue(money(entry.totalPence))}` : ""}</span>
+        <span class="iw-recovery-label">${status}</span>
+        <small class="iw-recovery-label">${done && entry.resolvedAt ? html`Resolved ${recoveryTime(entry.resolvedAt)}` : entry.checkedAt ? html`Last checked ${recoveryTime(entry.checkedAt)}` : entry.attemptedAt ? html`Attempted ${recoveryTime(entry.attemptedAt)} · Check pending` : "Check pending"}</small>`,
+      done ? "ok" : "warn", done ? "ok" : "warn",
+      html`<button type="button" class="btn soft sm" data-act="wh-invoice-recovery-open" data-id="${id}"
+        aria-expanded="${String(selected)}" ${selected ? raw('aria-controls="iwRecovery"') : ""}>${done ? "View result" : "Review invoice"}</button>`)}
+      ${selected ? recoveryDetail(row, model, review) : ""}</div>`;
+  }
+
+  function recoveryDetail(row, model, review) {
+    const entry = row.recovery, id = review.id, done = recoveryDone(entry), retrying = entry.state === "retrying";
+    const pending = model.pending.get(id), failure = model.failures.get(id);
+    const canRetry = entry.state === "retryable" && entry.canRetry === true && !failure;
+    const [headline, detail, , posting] = recoveryLabel(entry);
+    const amount = Number.isFinite(entry.totalPence) ? money(entry.totalPence) : "Unavailable";
+    const activity = [...(entry.activity || [])].filter(event => Object.hasOwn(recoveryActivity, event.type)).sort((a, b) => b.at - a.at);
+    const stamp = entry.checkedAt ? html`Last checked ${recoveryTime(entry.checkedAt)}` : "Not checked yet";
+    return html`<section class="glass group iw-panel iw-recovery-panel" id="iwRecovery" aria-labelledby="iwRecoveryTitle">
+      <header><div><h3 id="iwRecoveryTitle" tabindex="-1">QuickBooks posting</h3><p class="hint">Invoice ${privateValue(invoiceNumber(row.number))}</p></div>
+        <button type="button" class="btn soft sm iw-recovery-close" data-act="wh-invoice-recovery-close" data-id="${id}" aria-label="Close invoice review">${svg("x")}</button></header>
+      <div class="iw-panel-body">
+        ${keyValues([["Customer", privateValue(row.business || "Customer")], ["Order", entry.orderReference ? privateValue(entry.orderReference) : "Unavailable"],
+          ["Invoice total", privateValue(amount)], ...(entry.remoteNumber ? [["QuickBooks invoice", privateValue(invoiceNumber(entry.remoteNumber))]] : [])])}
+        <section class="iw-recovery-status" data-tone="${done ? "ok" : "warn"}" aria-labelledby="iwRecoveryStatus">
+          <span class="ic ${done ? "ok" : "warn"}">${svg(done ? "ok" : retrying ? "clock" : "warn")}</span>
+          <div><h4 id="iwRecoveryStatus" tabindex="-1">${headline}</h4><p class="hint">${detail}</p><p class="hint iw-recovery-stamp">${stamp}</p></div>
+        </section>
+        <dl class="iw-recovery-delivery" aria-label="Posting and delivery status">
+          <div><dt>QuickBooks</dt><dd>${tag(posting, done ? "ok" : "warn")}</dd></div>
+          <div><dt>Customer email</dt><dd>${tag(emailLabels[entry.emailState] || "Pending", entry.emailState === "sent" ? "ok" : "")}</dd></div>
+        </dl>
+        ${failure ? html`<p class="wi-reasons">${failure}</p>` : ""}
+        ${pending ? html`<p class="hint iw-recovery-progress">${pending}</p>`
+          : review.confirm && canRetry ? html`<section class="iw-recovery-confirm" aria-labelledby="iwRecoveryConfirm">
+            <h4 id="iwRecoveryConfirm" tabindex="-1">Retry QuickBooks posting?</h4>
+            <p class="hint">Post invoice ${privateValue(invoiceNumber(row.number))} for ${privateValue(amount)} with its original request reference. Customer email is a separate step.</p>
+            <div class="iw-recovery-actions">${recoveryButton("Back", "cancel", id)}${recoveryButton("Confirm retry", "retry", id, true)}</div>
+          </section>`
+          : failure || retrying ? html`<div class="iw-recovery-actions">${recoveryButton("Refresh status", "refresh", id, true)}</div>`
+          : !done ? html`<div class="iw-recovery-actions">
+            <p class="hint">${canRetry ? "Uses the original posting request" : "Read-only check in QuickBooks"}</p>
+            ${recoveryButton(canRetry ? "Retry same invoice" : entry.checkedAt ? "Check again" : "Check QuickBooks", canRetry ? "confirm" : "check", id, true)}</div>` : ""}
+        ${activity.length ? html`<section class="iw-recovery-activity" aria-labelledby="iwRecoveryActivity">
+          <h4 id="iwRecoveryActivity">Activity</h4><ol>${activity.map(event => html`<li><span class="iw-recovery-label">${recoveryActivity[event.type]}</span>${recoveryTime(event.at)}</li>`)}</ol>
+        </section>` : ""}
+      </div>
+    </section>`;
+  }
+
+  function todayContent(model, review) {
+    const { summary, issues, resolved = [], overdue, dispatched, recoveryNext } = model.data;
     const { reviewCount = 0, overdueCount = 0, overduePence = 0, outstandingPence = 0 } = summary || {};
-    return html`${heading("Today", "Billing and collections", action("Create batch", "batch", "", true))}
-      ${stats([["Needs review", reviewCount], ["Outstanding", money(outstandingPence)], ["Overdue", money(overduePence), countLabel(overdueCount, "invoice")]])}
+    return html`${stats([["Needs review", reviewCount], ["Outstanding", money(outstandingPence)], ["Overdue", money(overduePence), countLabel(overdueCount, "invoice")]])}
       ${split(
         html`${panel("Needs attention", issues.length ? html`<div class="iw-list">${issues.map(invoice => {
+          if (invoice.recovery) return recoveryItem(invoice, model, review);
           const billing = /billing (?:address|postcode)/.test(invoice.reason);
           return item(invoice.business, invoice.number + " · " + invoice.reason,
             "warn", "warn", action(billing ? "Review billing" : "Review invoice", billing ? "review-billing" : "open", invoice.id));
-        })}</div>`
+        })}</div>${recoveryNext ? html`<div class="w-more iw-recovery-pages">
+          ${model.pageFailed ? html`<p class="hint" role="status">Couldn’t load more QuickBooks reviews.</p>` : ""}
+          <button class="btn soft sm" type="button" data-act="wh-invoice-recovery-more" data-id="" aria-disabled="${String(!!model.loadingPage)}">
+            ${model.loadingPage ? "Loading QuickBooks reviews…" : "Load more QuickBooks reviews"}
+          </button></div>` : ""}`
           : note("No billing or balance exceptions."), reviewCount > issues.length ? action("View all", "queue", "review") : "")}
+        ${resolved.some(invoice => invoice.recovery) ? panel("Resolved today", html`<div class="iw-list">${resolved.filter(invoice => invoice.recovery).map(invoice => recoveryItem(invoice, model, review))}</div>`) : ""}
         ${panel("Overdue follow-up", overdue.length ? html`<div class="iw-list">${overdue.map(invoice => item(invoice.business, money(invoice.balancePence) + " · Due " + date(invoice.due),
             "clock", "warn", invoice.linked ? action("Preview reminder", "reminder", invoice.id) : action("Open invoice", "open", invoice.id)))}</div>`
             : note("No overdue invoices."), overdueCount > overdue.length ? action("Collections", "view", "collections") : "")}`,
-        panel("Dispatches to invoice", item(countLabel(dispatched, "order"), dispatched ? "Ready this month" : "No eligible dispatches this month", "doc", dispatched ? "acc" : "mut", ""))
+        html`<div class="iw-recovery-desktop"></div>${panel("Dispatches to invoice", item(countLabel(dispatched, "order"), dispatched ? "Ready this month" : "No eligible dispatches this month", "doc", dispatched ? "acc" : "mut", ""))}`
       )}`;
+  }
+
+  async function todayView(read) {
+    resetToday();
+    const request = todayRequest, route = location.hash;
+    const model = { data: await read(root + "/today"), route, request, revision: 0, pending: new Map(), failures: new Map() };
+    if (request === todayRequest && route === location.hash && active === "today") todayData = model;
+    return html`${heading("Today", "Billing and collections", action("Create batch", "batch", "", true))}
+      <div id="iwToday" data-today-request="${request}"><div class="iw-today-content">${todayContent(model)}</div><p class="sc-sr-only" data-iw-recovery-notice role="status"></p></div>`;
+  }
+
+  const visibleToday = (model, host) => todayData === model && host?.isConnected && host.dataset.todayRequest === String(model.request)
+    && model.route === location.hash && active === "today";
+  const reviewButton = (host, id) => host.querySelector(`[data-act="wh-invoice-recovery-open"][data-id="${CSS.escape(id)}"]`);
+
+  function positionRecovery(review) {
+    const pane = review.host.querySelector("#iwRecovery");
+    const wide = review.workspace.getBoundingClientRect().width > 740;
+    const slot = wide ? review.host.querySelector(".iw-recovery-desktop") : pane && reviewButton(review.host, review.id)?.closest(".iw-recovery-row");
+    if (!pane || !slot || pane.parentElement === slot) return;
+    const focused = pane.contains(document.activeElement) ? document.activeElement : null;
+    slot.append(pane);
+    focused?.focus({ preventScroll: true });
+  }
+
+  function drawToday(model, host, focus) {
+    const review = recoveryReview?.host === host ? recoveryReview : null;
+    const previous = document.activeElement;
+    const ownedFocus = host.contains(previous);
+    const previousControl = ownedFocus && previous.dataset.act && `[data-act="${CSS.escape(previous.dataset.act)}"][data-id="${CSS.escape(previous.dataset.id || "")}"]`;
+    const previousHeading = ownedFocus && previous.id && "#" + CSS.escape(previous.id);
+    put(host.querySelector(".iw-today-content"), todayContent(model, review));
+    if (review) positionRecovery(review);
+    if (ownedFocus || focus && previous === document.body) {
+      const target = (focus && host.querySelector(focus)) || (previousControl && host.querySelector(previousControl)) ||
+        (previousHeading && host.querySelector(previousHeading)) || (review && host.querySelector("#iwRecoveryTitle"));
+      target?.focus?.({ preventScroll: true });
+      return target;
+    }
+  }
+
+  function stopRecovery() {
+    if (!recoveryReview) return;
+    recoveryReview.observer.disconnect();
+    recoveryReview.events.abort();
+    clearTimeout(recoveryReview.timer);
+    recoveryReview = null;
+  }
+
+  function resetToday() {
+    stopRecovery();
+    todayData = undefined;
+    todayRequest++;
+  }
+
+  function closeRecovery(model, host) {
+    const id = recoveryReview.id;
+    stopRecovery();
+    drawToday(model, host, `[data-act="wh-invoice-recovery-open"][data-id="${CSS.escape(id)}"]`);
+    reviewButton(host, id)?.scrollIntoView({ block: "nearest", behavior: "instant" });
+  }
+
+  function openRecovery(model, host, id) {
+    stopRecovery();
+    const events = new AbortController();
+    const review = { host, id, workspace: host.closest(".iw-workspace"), events, confirm: false, polls: 0 };
+    review.observer = new ResizeObserver(() => {
+      if (visibleToday(model, host)) positionRecovery(review);
+      else if (recoveryReview === review) stopRecovery();
+    });
+    review.observer.observe(review.workspace);
+    host.addEventListener("keydown", event => {
+      if (event.key !== "Escape" || !event.target.closest("#iwRecovery") || !visibleToday(model, host)) return;
+      event.preventDefault();
+      event.stopPropagation();
+      closeRecovery(model, host);
+    }, { signal: events.signal });
+    recoveryReview = review;
+    const target = drawToday(model, host, "#iwRecoveryTitle");
+    target?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    scheduleRecoveryPoll(model, review);
+  }
+
+  function saveRecovery(model, id, entry) {
+    const row = recoveryRow(model.data, id);
+    if (!row || String(entry?.exportId) !== id) throw new Error("Missing recovery status");
+    const becameResolved = recoveryDone(entry) && !recoveryDone(row.recovery);
+    row.recovery = entry;
+    model.revision++;
+    if (becameResolved && model.data.issues.includes(row)) {
+      model.data.issues = model.data.issues.filter(invoice => invoice !== row);
+      model.data.resolved = [row, ...(model.data.resolved || [])];
+      if (model.data.summary?.reviewCount > 0) model.data.summary.reviewCount--;
+    }
+    return becameResolved;
+  }
+
+  async function syncRecoveryToday(model, host, id) {
+    if (model.paged || model.loadingPage) return;
+    const revision = model.revision;
+    try {
+      const data = await api("GET", root + "/today");
+      if (!visibleToday(model, host) || model.revision !== revision || model.pending.size || model.loadingPage || !recoveryRow(data, id)) return;
+      if (recoveryReview?.host === host && !recoveryRow(data, recoveryReview.id)) return;
+      model.data = data;
+      drawToday(model, host);
+    } catch {
+      // The returned recovery result stays visible if the Today list cannot refresh.
+    }
+  }
+
+  async function loadRecoveryPage(model, host) {
+    if (!model.data.recoveryNext || model.loadingPage) return;
+    const cursor = model.data.recoveryNext, focus = '[data-act="wh-invoice-recovery-more"]';
+    model.loadingPage = true;
+    model.pageFailed = false;
+    drawToday(model, host, focus);
+    let added = [];
+    try {
+      const next = await api("GET", root + "/today?recoveryAfter=" + query(cursor));
+      if (!visibleToday(model, host)) return;
+      const known = new Set(recoveryRows(model.data).map(row => String(row.recovery.exportId)));
+      added = next.issues.filter(row => row.recovery && !known.has(String(row.recovery.exportId)));
+      model.data.issues.push(...added);
+      model.data.recoveryNext = next.recoveryNext;
+      model.paged = true;
+      model.revision++;
+    } catch {
+      model.pageFailed = true;
+    } finally {
+      model.loadingPage = false;
+      if (visibleToday(model, host)) {
+        const current = document.activeElement.matches(focus);
+        const next = added.length ? `[data-act="wh-invoice-recovery-open"][data-id="${CSS.escape(String(added[0].recovery.exportId))}"]` : focus;
+        drawToday(model, host, current ? next : "");
+        if (added.length) host.querySelector("[data-iw-recovery-notice]").textContent = countLabel(added.length, "QuickBooks review") + " loaded.";
+      }
+    }
+  }
+
+  function scheduleRecoveryPoll(model, review) {
+    clearTimeout(review.timer);
+    if (review.polls >= 8 || model.failures.has(review.id) || model.pending.has(review.id) ||
+      recoveryRow(model.data, review.id)?.recovery.state !== "retrying") return;
+    review.timer = setTimeout(() => {
+      if (review !== recoveryReview || !visibleToday(model, review.host) || document.hidden) return;
+      review.polls++;
+      void runRecovery(model, review.host, review.id, "poll");
+    }, 1800);
+  }
+
+  async function runRecovery(model, host, id, operation) {
+    const row = recoveryRow(model.data, id), poll = operation === "poll";
+    if (!row || !visibleToday(model, host) || model.pending.has(id)) return;
+    const previous = row.recovery, read = poll || operation === "refresh", retry = operation === "retry";
+    const progress = { check: "Checking QuickBooks…", retry: "Requesting retry…", refresh: "Refreshing posting status…", poll: "Refreshing posting status…" }[operation];
+    const notice = (message) => { host.querySelector("[data-iw-recovery-notice]").textContent = message; };
+    model.pending.set(id, poll ? "" : progress);
+    if (!poll) {
+      model.failures.delete(id);
+      drawToday(model, host, "#iwRecoveryStatus");
+      notice(progress);
+    }
+    let becameResolved = false;
+    try {
+      const result = read ? await api("GET", recoveryPath(id))
+        : await api("POST", recoveryPath(id, "-" + operation), { ifVersion: previous.version, ...(retry ? { confirmed: true } : {}) });
+      if (!visibleToday(model, host)) return;
+      if (poll && result.recovery?.version === previous.version && result.recovery?.state === previous.state) return;
+      becameResolved = saveRecovery(model, id, result.recovery);
+    } catch (error) {
+      if (!visibleToday(model, host)) return;
+      if (!read && error.status !== 403) {
+        try {
+          const result = await api("GET", recoveryPath(id));
+          if (!visibleToday(model, host)) return;
+          becameResolved = saveRecovery(model, id, result.recovery);
+          if (becameResolved || row.recovery.state === "retrying") return;
+        } catch {
+          if (!visibleToday(model, host)) return;
+        }
+      }
+      const messages = {
+        quickbooks_company_changed: "Connect the original Live QuickBooks company before checking this invoice.",
+        quickbooks_busy: "QuickBooks posting is in progress. Refresh its status to see the result.",
+        quickbooks_paid_invoice: "This invoice has been marked paid. Review the payment before retrying.",
+        quickbooks_recovery_missing: "Recovery is no longer available for this invoice. Refresh Today to see its current status.",
+      };
+      const message = error.status === 403 ? "Your account can’t perform this action."
+        : messages[error.code] || (error.status === 409 ? "The invoice changed. Refresh its status before continuing."
+          : "Couldn’t confirm the result. Refresh the posting status to continue.");
+      model.failures.set(id, message);
+    } finally {
+      model.pending.delete(id);
+      if (visibleToday(model, host)) {
+        const current = recoveryReview?.host === host && recoveryReview.id === id ? recoveryReview : null;
+        const changed = row.recovery !== previous || model.failures.has(id);
+        if (!poll || changed) {
+          const focus = current && document.activeElement.id === "iwRecoveryStatus"
+            ? "#iwRecovery .iw-recovery-actions .btn:not(.soft)" : "";
+          const target = drawToday(model, host, focus);
+          if (current && (focus || becameResolved)) target?.scrollIntoView({ block: "nearest", behavior: "instant" });
+          if (current) notice(model.failures.get(id) || recoveryLabel(row.recovery)[0]);
+        }
+        if (current) scheduleRecoveryPoll(model, current);
+        if (becameResolved) void syncRecoveryToday(model, host, id);
+      }
+    }
+  }
+
+  async function recoveryAct(name, id, trigger) {
+    const model = todayData, host = trigger?.closest("#iwToday");
+    if (!model || !visibleToday(model, host) || host.closest('#main[aria-busy="true"]')) return;
+    if (name === "more") { await loadRecoveryPage(model, host); return; }
+    const entry = recoveryRow(model.data, id)?.recovery;
+    if (!entry) return;
+    const review = recoveryReview;
+    if (name === "open") {
+      if (review?.id === id) closeRecovery(model, host);
+      else openRecovery(model, host, id);
+      return;
+    }
+    if (review?.id !== id || review.host !== host) return;
+    if (name === "close") { closeRecovery(model, host); return; }
+    if (model.pending.has(id)) return;
+    const canRetry = entry.state === "retryable" && entry.canRetry === true && !model.failures.has(id);
+    if (name === "confirm" && canRetry) {
+      review.confirm = true;
+      drawToday(model, host, "#iwRecoveryConfirm")?.scrollIntoView({ block: "nearest", behavior: "instant" });
+    } else if (name === "cancel") {
+      review.confirm = false;
+      drawToday(model, host, '[data-act="wh-invoice-recovery-confirm"]');
+    } else if (name === "retry" && review.confirm && canRetry) {
+      review.confirm = false;
+      await runRecovery(model, host, id, name);
+    } else if (name === "refresh" || name === "check" && !recoveryDone(entry) && entry.state !== "retrying" && !model.failures.has(id)) {
+      if (name === "refresh") review.polls = 0;
+      await runRecovery(model, host, id, name);
+    }
   }
 
   function ledgerRows(lines, sheet) {
@@ -495,7 +826,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
 
   function select(id) {
     if (id === "accounts" && active !== id) directory = null;
-    if (tabs.some(([key]) => key === id)) active = id;
+    if (active !== id && tabs.some(([key]) => key === id)) { resetToday(); active = id; }
   }
   function searchAccounts(value) {
     accountSearch = value; directory = null;
@@ -515,7 +846,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
       });
     }
   }
-  async function act(name, id) {
+  async function act(name, id, trigger) {
+    if (name.startsWith("recovery-")) { await recoveryAct(name.slice("recovery-".length), id, trigger); return true; }
     if (name === "view") { select(id); await reload(); return true; }
     if (name === "account") {
       accountId = id;
@@ -546,7 +878,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
   }
 
   return {
-    nav, heading, todayView, accountsView, reconciliationView, openAccount, change, act, searchAccounts, select,
+    nav, heading, todayView, accountsView, reconciliationView, openAccount, change, act, searchAccounts, select, resetToday,
     current: () => active,
     state: () => ({ active, accountId, accountSearch, reviewMonth }),
     restore(saved) {
@@ -554,6 +886,6 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, title, foote
       select(saved.active); accountId = saved.accountId || ""; accountSearch = saved.accountSearch || "";
       reviewMonth = saved.reviewMonth || ""; directory = null;
     },
-    clear() { accountSheetRequest++; active = "today"; accountId = accountSearch = reviewMonth = ""; directory = reviewData = picker = null; clearTimeout(searchTimer); },
+    clear() { resetToday(); accountSheetRequest++; active = "today"; accountId = accountSearch = reviewMonth = ""; directory = reviewData = picker = null; clearTimeout(searchTimer); },
   };
 };

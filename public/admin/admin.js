@@ -1678,11 +1678,11 @@
 
   /* ---------- several admins (or devices) at once ----------
      Every 15 seconds while the page is in view, ask whether accounts, the rota or the diary changed elsewhere and,
-     if so, redraw the page, unless a sheet is open or something is being typed. */
+     if so, redraw the page once any open review or edits are finished. */
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function watchAdminChanges() {
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
-      () => !!S.me && S.page !== "consumer" && S.page !== "crm" && S.page !== "settings" && $("#scrim").hidden && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
+      () => !!S.me && S.page !== "consumer" && S.page !== "crm" && S.page !== "settings" && $("#scrim").hidden && !$("#iwRecovery") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
   }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {

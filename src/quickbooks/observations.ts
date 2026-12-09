@@ -7,6 +7,7 @@ import {digest} from './crypto';
 import {sourceHash,type ExportOperation,type Observation} from './operationTypes';
 import {checkMissingPayments,hasVoidedPayment,invoicePaymentIds,rememberInvoicePayments} from './paymentLinks';
 import {BILLING_ISSUES,billingMatchApproved,isBillingIssue} from './billingReviews';
+import {recoveryPending} from './recoveryState';
 const dayFormat=new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'});
 const today=()=>dayFormat.format(new Date());
 // Shared by invoice lists and staff account flags. These queries use i for the invoice, e for its Live link and o for its observation.
@@ -16,6 +17,8 @@ export const UNCONFIRMED_BALANCE_SQL = "(e.id IS NOT NULL AND (o.status IS NULL 
 export const INVOICE_REVIEW_SQL = `(${UNCONFIRMED_BALANCE_SQL} OR (e.id IS NOT NULL AND (o.invoice_issue<>'' OR o.reason<>''))
   OR EXISTS(SELECT 1 FROM quickbooks_exports pending WHERE pending.invoice_id=i.seq AND pending.state='review' AND
     pending.last_error IN (${BILLING_ISSUES.map(issue=>"'"+issue+"'").join(',')})))`;
+export const POSTING_REVIEW_SQL = `EXISTS(SELECT 1 FROM quickbooks_exports recovery WHERE recovery.invoice_id=i.seq AND ${recoveryPending('recovery')})`;
+export const INVOICE_WORK_REVIEW_SQL = `(${INVOICE_REVIEW_SQL} OR ${POSTING_REVIEW_SQL})`;
 export const PAYMENT_DUE_SQL = "COALESCE(o.due_date,json_extract(i.data,'$.dueDate'))";
 export const OUTSTANDING_BALANCE_SQL = `CASE WHEN ${UNCONFIRMED_BALANCE_SQL} OR o.status='voided' THEN 0
   WHEN e.id IS NOT NULL THEN COALESCE(o.outstanding_pence,0)
@@ -116,10 +119,10 @@ export async function withAccounting(env:Env,invoices:InvoiceDocument[],admin=fa
         ...(admin?{exportId:row.export_id,reason:row.reason||'',invoiceIssue:row.invoice_issue||''}:{})}} as InvoiceDocument;
   });
 }
-export async function accountingSummary(env:Env,customerId?:string){
+export async function accountingSummary(env:Env,customerId?:string,includePostingRecovery=false){
   const result=await env.DB.prepare(`WITH balances AS (
     SELECT ${PAYMENT_DUE_SQL} AS due_date, ${OUTSTANDING_BALANCE_SQL} AS outstanding,
-      ${customerId?UNCONFIRMED_BALANCE_SQL:INVOICE_REVIEW_SQL} AS review
+      ${customerId?UNCONFIRMED_BALANCE_SQL:includePostingRecovery?INVOICE_WORK_REVIEW_SQL:INVOICE_REVIEW_SQL} AS review
     FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
     WHERE ${customerId?'i.customer_id=?2':'1=1'}
   )

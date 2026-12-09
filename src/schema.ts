@@ -1045,6 +1045,23 @@ const MIGRATIONS: Migration[] = [
       catch (error) { if (!(await columns(env, "bike_courier_connection")).has(column)) throw error; }
     }
   } },
+  { id: 93, name: "Record QuickBooks invoice posting recovery", run: async env => {
+    const table = "quickbooks_exports", existing = await columns(env, table);
+    for (const [column, definition] of [
+      ["recovery_state", "TEXT NOT NULL DEFAULT ''"],
+      ["recovery_checks", "TEXT NOT NULL DEFAULT '[]'"],
+      ["recovery_checked_at", "INTEGER NOT NULL DEFAULT 0"],
+      ["recovery_retry_at", "INTEGER NOT NULL DEFAULT 0"],
+      ["recovery_resolved_at", "INTEGER NOT NULL DEFAULT 0"],
+      ["recovery_refusal", "TEXT NOT NULL DEFAULT ''"],
+    ]) {
+      if (existing.has(column)) continue;
+      try { await env.DB.prepare(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`).run(); }
+      catch (error) { if (!(await columns(env, table)).has(column)) throw error; }
+    }
+    await env.DB.prepare(`CREATE INDEX IF NOT EXISTS quickbooks_recovered_today ON quickbooks_exports(recovery_resolved_at DESC,id DESC)
+      WHERE environment='production' AND state='linked' AND recovery_resolved_at>0`).run();
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

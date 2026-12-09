@@ -13,15 +13,15 @@ let srv,provider,browser,ADMIN,BUYER,customer,settings;
 const root='/api/admin/wholesale/quickbooks';
 const webhookToken='live-webhook-token-for-browser-tests';
 async function api(method,path,body,cookie=ADMIN){const r=await fetch(srv.base+path,{method,redirect:'manual',headers:{'content-type':'application/json',...(cookie?{cookie}:{})},body:body===undefined?undefined:JSON.stringify(body)});const data=await r.json();assert.ok(r.ok,path+': '+JSON.stringify(data));return{data,cookie:(r.headers.getSetCookie().find(v=>/^sf(?:bb|_wholesale)_session=[\w-]/.test(v))||'').split(';')[0]};}
-async function issued(){
+async function issued(reference = ""){
  const profile=(await api('GET','/api/wholesale/session',undefined,BUYER)).data.customer;
- const order=(await api('POST','/api/wholesale/orders',{requestId:crypto.randomUUID(),customerVersion:profile.version,delivery:'Roastery collection',lines:[{productId:'brazil',pack:'kilo',grind:'beans',quantity:2,price:1800}]},BUYER)).data.order;
+ const order=(await api('POST','/api/wholesale/orders',{requestId:crypto.randomUUID(),customerVersion:profile.version,delivery:'Roastery collection',reference,lines:[{productId:'brazil',pack:'kilo',grind:'beans',quantity:2,price:1800}]},BUYER)).data.order;
  return(await api('POST',`/api/admin/wholesale/orders/${order.id}/invoice`,{orderVersion:order.version,settingsVersion:settings.version,invoiceDate:'2026-11-10',supplyDate:'2026-11-09'})).data.invoice;
 }
 before(async()=>{
  provider=await startQuickBooksProvider();srv=await startServer({writeLimit:5000,vars:({base})=>({...quickBooksVars(provider.origin),QUICKBOOKS_REDIRECT_URI:base+root+'/callback',QUICKBOOKS_PRODUCTION_WEBHOOK_TOKEN:webhookToken})});
  ADMIN=(await api('POST','/api/auth/setup',{name:'QB UI Owner',username:'owner',password:'owner-password',code:SETUP_CODE},null)).cookie;
- customer=(await api('POST','/api/admin/wholesale/customers',{business:'Example QB Cafe',address:'Test address',postcode:'NR1 1AA',status:'Active',paymentTerms:'net-30'})).data.customer;
+ customer=(await api('POST','/api/admin/wholesale/customers',{business:'Example QB Cafe',address:'Test address',postcode:'NR1 1AA',accountsEmail:'billing@example.test',status:'Active',paymentTerms:'net-30'})).data.customer;
  const account=(await api('POST',`/api/admin/wholesale/customers/${customer.id}/account`,{username:'ui.buyer'})).data;
  BUYER=(await api('POST','/api/wholesale/auth/change-password',{username:'ui.buyer',password:account.temporaryPassword,newPassword:'buyer-password'},null)).cookie;
  settings=(await api('PUT','/api/admin/wholesale/invoice-settings',{ifVersion:0,seller:{legalName:'Example UK Sandbox Ltd',address:'Test business address',vatNumber:'GB123456789',companyNumber:'',email:'',phone:''},priceBasis:'inclusive',vatRates:[{id:'standard',label:'Standard sales VAT',basisPoints:2000}],defaultCoffeeRateId:'standard',deliveryRateId:'standard',invoicePrefix:'SC-',firstInvoiceNumber:1,paymentInstructions:'Test instructions',confirmed:true})).data;
@@ -162,3 +162,212 @@ for(const [device,viewport]of [['phone',{width:393,height:852}],['ipad',{width:8
   }finally{await adminContext.close();await customerContext.close();}
  });
 }
+
+const browserQuickBooks = (environment, path, method = "GET", body) =>
+  api(method, root + path + (path.includes("?") ? "&" : "?") + "environment=" + environment, body).then(result => result.data);
+
+async function postBrowserFixture(invoice, environment) {
+  const reviewed = await browserQuickBooks(environment, `/invoices/${invoice.id}/preview`);
+  assert.equal(reviewed.exportReady, true, JSON.stringify(reviewed.exportReasons));
+  const { export: queued } = await browserQuickBooks(environment, `/invoices/${invoice.id}/export`, "POST", {
+    fingerprint: reviewed.preview.fingerprint, connectionVersion: reviewed.connectionVersion,
+    mappingVersion: reviewed.mappingVersion, modeVersion: reviewed.modeVersion, reviewed: true,
+  });
+  await browserQuickBooks(environment, `/exports/${queued.id}/process`, "POST", {});
+  let saved;
+  for (let attempt = 0; attempt < 100; attempt++) {
+    ({ export: saved } = await browserQuickBooks(environment, `/exports/${queued.id}`));
+    if (["linked", "uncertain", "review"].includes(saved.state)) return saved;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail(`Export did not settle: ${JSON.stringify(saved)}`);
+}
+
+async function prepareRecoveryLive() {
+  for (const environment of ["sandbox", "production"]) {
+    let { connection } = await browserQuickBooks(environment, "/status");
+    if (connection.status === "connected") continue;
+    const { authorizeUrl } = await browserQuickBooks(environment, "/connect", "POST", {});
+    const nonce = new URL(authorizeUrl).searchParams.get("state");
+    const callback = await fetch(srv.base + root + `/callback?code=test-code&realmId=1234567890&state=${nonce}`, {
+      headers: { cookie: ADMIN }, redirect: "manual",
+    });
+    assert.equal(callback.status, 303, await callback.text());
+    ({ connection } = await browserQuickBooks(environment, "/status"));
+    await browserQuickBooks(environment, "/confirm", "POST", { ifVersion: connection.version, vatNumber: "GB123456789", confirmed: true });
+    const mappings = await browserQuickBooks(environment, "/mappings");
+    await browserQuickBooks(environment, "/mappings", "PUT", {
+      ifVersion: mappings.version, connectionVersion: mappings.connectionVersion, customer: { localId: customer.id, quickbooksId: "3" },
+      coffeeItemId: "50", deliveryItemId: "51", taxMappings: [{ rateId: "standard", basisPoints: 2000, taxCodeId: "3" }],
+      term: { localId: "net-30", quickbooksId: "30" }, reviewed: true,
+    });
+  }
+  let ready = await browserQuickBooks("production", "/readiness");
+  if (ready.checks.some(check => !check.ok)) {
+    const invoice = await issued("TEST-RECOVERY-SANDBOX");
+    const saved = await postBrowserFixture(invoice, "sandbox");
+    assert.equal(saved.state, "linked");
+    for (const balance of [18, 0]) {
+      provider.state.pay("sandbox", saved.remoteId, balance);
+      await browserQuickBooks("sandbox", `/exports/${saved.id}/refresh`, "POST", {});
+    }
+    ready = await browserQuickBooks("production", "/readiness");
+  }
+  if (!ready.ready) {
+    ready = await browserQuickBooks("production", "/approve-live", "POST", {
+      ifVersion: ready.modeVersion, connectionVersion: ready.connectionVersion, fingerprint: ready.fingerprint,
+      reviewed: true, attestations: { company: true, vat: true, rounding: true, payments: true, fees: true },
+    });
+  }
+  await browserQuickBooks("production", "/mode", "PUT", { ifVersion: ready.modeVersion, environment: "production", reviewed: true });
+}
+
+test("Today posting recovery checks a real provider on phone and desktop and confirms a retry separately", { timeout: 120000 }, async () => {
+  await prepareRecoveryLive();
+  const writes = () => provider.state.calls.filter(call => call.method === "POST" && /\/(invoice(?:\/\d+\/send)?|resend)$/.test(call.path));
+  const issueFor = async ({ page, recoverBy, invoice, device, baseline }) => {
+    await page.goto(srv.base + "/admin#wholesale");
+    await selectWholesaleSection(page, "invoices");
+    await selectInvoiceView(page, "today");
+    const row = page.locator(".iw-item").filter({ hasText: invoice.number }).filter({
+      has: page.getByRole("button", { name: "Review invoice", exact: true }),
+    });
+    const open = row.getByRole("button", { name: "Review invoice", exact: true });
+    await open.click();
+    const panel = page.getByRole("region", { name: "QuickBooks posting", exact: true });
+    await panel.waitFor();
+    assert.equal(await panel.getByRole("heading", { name: "QuickBooks posting", exact: true }).evaluate(heading => document.activeElement === heading), true);
+    assert.match(await panel.textContent(), new RegExp(invoice.orderReference));
+    assert.equal(await panel.getByText("Customer email", { exact: true }).count(), 1);
+    const check = panel.getByRole("button", { name: "Check QuickBooks", exact: true });
+    const fits = async (action, name) => {
+      await action.scrollIntoViewIfNeeded();
+      assert.equal(await action.evaluate(button => {
+        const box = button.getBoundingClientRect();
+        return box.width >= 44 && box.height >= 40 && box.left >= 0 && box.right <= innerWidth + 1 &&
+          box.top >= 0 && box.bottom <= innerHeight + 1 && document.documentElement.scrollWidth <= innerWidth + 1 &&
+          button.scrollWidth <= button.clientWidth + 1;
+      }), true, `${name} fits and can be tapped at the ${device} viewport`);
+    };
+    const checkViaPage = async (button, expected) => {
+      const response = page.waitForResponse(value => value.url().includes("/recovery-check?") && value.request().method() === "POST");
+      await button.click();
+      const checked = await response;
+      const body = await checked.json();
+      assert.equal(checked.status(), 200, JSON.stringify(body));
+      assert.equal(body.recovery.state, expected);
+    };
+    const screenshot = async name => {
+      const folder = process.env.WHOLESALE_SCREENSHOT_DIR;
+      if (!folder) return;
+      await mkdir(folder, { recursive: true });
+      await page.screenshot({ path: `${folder}/invoice-recovery-${device}-${name}.png` });
+    };
+    const rowBox = await row.boundingBox(), panelBox = await panel.boundingBox();
+    assert.ok(rowBox && panelBox);
+    if (device === "phone") assert.ok(panelBox.y >= rowBox.y + rowBox.height - 1, "the recovery panel follows the invoice on a phone");
+    else assert.ok(panelBox.x >= rowBox.x + rowBox.width - 1, "the recovery panel is beside the invoice on desktop");
+    await fits(check, "Check QuickBooks");
+    await screenshot(recoverBy === "retry" ? "retry-initial" : "unconfirmed");
+
+    if (recoverBy === "retry") {
+      await checkViaPage(check, "retryable");
+      const retry = panel.getByRole("button", { name: "Retry same invoice", exact: true });
+      await retry.waitFor();
+      assert.equal(writes().length, baseline, "a verified check didn't send an invoice");
+      await fits(retry, "Retry same invoice");
+      await retry.click();
+      await panel.getByRole("heading", { name: "Retry QuickBooks posting?", exact: true }).waitFor();
+      const confirm = panel.getByRole("button", { name: "Confirm retry", exact: true });
+      await fits(confirm, "Confirm retry");
+      await screenshot("retry-confirmation");
+      assert.equal(writes().length, baseline, "opening the confirmation didn't send an invoice");
+      await panel.getByRole("button", { name: "Back", exact: true }).click();
+      await confirm.waitFor({ state: "hidden" });
+      assert.equal(writes().length, baseline);
+      await retry.click();
+      await confirm.click();
+      await panel.getByRole("heading", { name: "Posted to QuickBooks", exact: true }).waitFor();
+      assert.equal(writes().length, baseline + 1);
+      assert.equal(writes().at(-1).query, writes().at(-2).query);
+      assert.equal(writes().at(-1).body, writes().at(-2).body);
+    } else {
+      if (device === "phone") {
+        provider.state.fail = { path: "/production/v3/company/1234567890/query", status: 503 };
+        try {
+          await checkViaPage(check, "unavailable");
+          await panel.getByRole("heading", { name: "QuickBooks unavailable", exact: true }).waitFor();
+          const again = panel.getByRole("button", { name: "Check again", exact: true });
+          await fits(again, "Check again");
+          await screenshot("unavailable");
+          assert.equal(await panel.getByRole("button", { name: "Retry same invoice" }).count(), 0);
+          assert.equal(writes().length, baseline);
+        } finally {
+          provider.state.fail = null;
+        }
+        await checkViaPage(panel.getByRole("button", { name: "Check again", exact: true }), "linked");
+      } else {
+        await checkViaPage(check, "linked");
+      }
+      await panel.getByRole("heading", { name: "Linked to existing invoice", exact: true }).waitFor();
+      assert.equal(writes().length, baseline);
+    }
+    const email = panel.locator(".iw-recovery-delivery > div").filter({ hasText: "Customer email" });
+    await email.getByText("Pending", { exact: true }).waitFor();
+    await screenshot(recoverBy === "retry" ? "posted" : "linked");
+    const resolvedHeading = page.getByRole("heading", { name: "Resolved today", exact: true });
+    await resolvedHeading.waitFor();
+    assert.equal(await row.count(), 0);
+    const viewResult = page.locator(".iw-item").filter({ hasText: invoice.number }).getByRole("button", { name: "View result", exact: true });
+    await panel.getByRole("button", { name: "Close invoice review" }).click();
+    await panel.waitFor({ state: "hidden" });
+    assert.equal(await viewResult.evaluate(button => button === document.activeElement), true);
+    await page.reload();
+    await selectWholesaleSection(page, "invoices");
+    await selectInvoiceView(page, "today");
+    await viewResult.click();
+    await panel.getByRole("heading", { name: recoverBy === "retry" ? "Posted to QuickBooks" : "Linked to existing invoice", exact: true }).waitFor();
+    assert.equal(await panel.getByText("Customer email", { exact: true }).count(), 1);
+    assert.equal(writes().length, baseline + (recoverBy === "retry" ? 1 : 0));
+    await panel.getByRole("button", { name: "Close invoice review" }).click();
+  };
+
+  for (const [device, viewport, colorScheme] of [
+    ["phone", { width: 390, height: 844 }, "dark"],
+    ["desktop", { width: 1440, height: 1000 }, "light"],
+  ]) {
+    const admin = await browser.newContext({ viewport, colorScheme, isMobile: device === "phone", hasTouch: device === "phone" });
+    const [name, value] = ADMIN.split("=");
+    await admin.addCookies([{ name, value, url: srv.base }]);
+    const page = await admin.newPage(), errors = [];
+    page.on("pageerror", error => errors.push(error.message));
+    try {
+      const invoice = await issued(`TEST-RECOVERY-${device.toUpperCase()}`);
+      const baseline = writes().length;
+      provider.state.dropCreateResponse = true;
+      try {
+        assert.equal((await postBrowserFixture(invoice, "production")).state, "uncertain");
+      } finally {
+        provider.state.dropCreateResponse = false;
+      }
+      assert.equal(writes().length, baseline + 1);
+      await issueFor({ page, recoverBy: "check", invoice, device, baseline: baseline + 1 });
+
+      if (device === "desktop") {
+        const refused = await issued("TEST-RECOVERY-RETRY");
+        const beforeRejected = writes().length;
+        provider.state.rejectNextInvoiceToken = true;
+        try {
+          assert.equal((await postBrowserFixture(refused, "production")).state, "review");
+        } finally {
+          provider.state.rejectNextInvoiceToken = false;
+        }
+        assert.equal(writes().length, beforeRejected + 1);
+        await issueFor({ page, recoverBy: "retry", invoice: refused, device, baseline: beforeRejected + 1 });
+      }
+      assert.deepEqual(errors, []);
+    } finally {
+      await admin.close();
+    }
+  }
+});
