@@ -7,8 +7,10 @@ import { deliverIntegrationBatch } from "./integrationConsumer";
 import type { IntegrationSignal } from "./integrationSignals";
 import { runHolidayReminders } from "./rota/leave/notify";
 import { repairStandingRuns } from "./wholesaleStanding";
-import { deliverSlackPosts } from "./slackOrders";
+import { deliverSlackPosts, notifySlackCourierReply } from "./slackOrders";
 import { handleResendWebhook } from "./email/delivery";
+import { handleWhatsAppWebhook, WEBHOOK_PATH as WHATSAPP_WEBHOOK_PATH } from "./bikeCourier/replies";
+import { notifyCourierReply } from "./email/orders";
 import { deliverDispatchEmails } from "./email/outbox";
 import { deliverStaffEmails } from "./email/staffOutbox";
 import { deliverDiaryReminders } from "./slackDiary";
@@ -374,6 +376,17 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   }
   if (isRetailShopPath(p)) return new Response("Not found", { status: 404 });
   if (p === "/api/email/resend-webhook") return handleResendWebhook(req, env, () => ensureSchema(env));
+  if (p === WHATSAPP_WEBHOOK_PATH) {
+    // Bike courier replies: Slack and the Order alerts emails, each linking to the order on the staff orders page.
+    const diaryBase = new URL(appLinks(url, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST).diary, url).href;
+    return handleWhatsAppWebhook(req, env, ctx, () => ensureSchema(env), async reply => {
+      // Open staff orders pages redraw with the reply.
+      await bumpChanges(env, ctx, p, "accounts");
+      const results = await Promise.allSettled([notifySlackCourierReply(env, reply, diaryBase), notifyCourierReply(env, reply, diaryBase)]);
+      const failed = results.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (failed) throw failed.reason;
+    });
+  }
   if(p.startsWith("/api/quickbooks/webhook/"))return handleWebhook(req,env,ctx,processEvents);
   const links = appLinks(url, env.ROTA_HOST, env.ADMIN_HOST, env.PREVIEW_HOST, env.LEGACY_PREVIEW_HOST);
   // The wholesale customer domain must not mint staff cookies or accept them for ordering.

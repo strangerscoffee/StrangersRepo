@@ -1,7 +1,7 @@
 // The release applies the schema before activating a Worker. Local and legacy environments can initialise it on demand.
 import { CRM_SCHEMA, SEGMENT_RETRY_SCHEMA } from "./crmSchema";
 import { BIKE_CONNECTION_SCHEMA } from "./bikeCourier/connectionSchema";
-import { BIKE_OUTBOX_SCHEMA } from "./wholesale/bikeCourierOutboxSchema";
+import { BIKE_OUTBOX_SCHEMA, BIKE_REPLY_SCHEMA } from "./wholesale/bikeCourierOutboxSchema";
 import { ApiError, type Env } from "./http";
 import { DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_ORDERS, LEGACY_DISPATCH_QUEUE_ORDERS } from "./wholesale/dispatchQueueCandidates";
 import { ensureTrackingBrowserUsage } from "./wholesale/trackingBrowserUsage";
@@ -1034,6 +1034,15 @@ const MIGRATIONS: Migration[] = [
           SELECT RAISE(ABORT,'Invoice number correction records are immutable');
         END`)),
     ]);
+  } },
+  { id: 92, name: "Bike courier WhatsApp replies", run: async env => {
+    await env.DB.batch(BIKE_REPLY_SCHEMA.map(statement => env.DB.prepare(statement)));
+    const existing = await columns(env, "bike_courier_connection");
+    for (const column of ["webhook_verified_at", "subscribed_at"]) {
+      if (existing.has(column)) continue;
+      try { await env.DB.prepare(`ALTER TABLE bike_courier_connection ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`).run(); }
+      catch (error) { if (!(await columns(env, "bike_courier_connection")).has(column)) throw error; }
+    }
   } },
 ];
 
