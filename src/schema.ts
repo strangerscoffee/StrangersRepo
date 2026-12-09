@@ -1036,7 +1036,8 @@ const MIGRATIONS: Migration[] = [
     ]);
   } },
   { id: 92, name: "Bike courier WhatsApp replies", run: async env => {
-    await env.DB.batch(BIKE_REPLY_SCHEMA.map(statement => env.DB.prepare(statement)));
+    // The connection table is migration 75's; created here too (unchanged) for databases that never had it.
+    await env.DB.batch([...BIKE_CONNECTION_SCHEMA, ...BIKE_REPLY_SCHEMA].map(statement => env.DB.prepare(statement)));
     const existing = await columns(env, "bike_courier_connection");
     for (const column of ["webhook_verified_at", "subscribed_at"]) {
       if (existing.has(column)) continue;
