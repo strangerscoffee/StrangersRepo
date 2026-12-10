@@ -93,12 +93,20 @@ export async function handleWhatsAppWebhook(req: Request, env: Env, ctx: Executi
   await ready();
   const courier = await bikeReplyNumber(env);
   const fresh: CourierReply[] = [];
+  // Messages Meta delivered that weren't stored, counted by reason (no content), so Admin → Activity shows why.
+  const ignored: string[] = [];
   for (const entry of payload.entry.slice(0, 20)) {
     for (const change of Array.isArray(entry?.changes) ? entry.changes.slice(0, 20) : []) {
       const value = change?.value;
-      if (change?.field !== "messages" || value?.metadata?.phone_number_id !== phone || !Array.isArray(value.messages)) continue;
+      if (change?.field !== "messages" || !Array.isArray(value?.messages)) continue;
+      if (value?.metadata?.phone_number_id !== phone) { ignored.push(`${value.messages.length} sent to another WhatsApp number`); continue; }
       for (const message of value.messages.slice(0, 50)) {
-        if (!courier || typeof message?.from !== "string" || message.from !== courier.replace(/^\+/, "")) continue;
+        if (!courier) { ignored.push("a message, but no opted-in courier number is set"); continue; }
+        if (typeof message?.from !== "string" || message.from !== courier.replace(/^\+/, "")) {
+          const from = typeof message?.from === "string" && /^\d{6,}$/.test(message.from) ? "a number ending " + message.from.slice(-3) : "a sender WhatsApp didn't give a number for";
+          ignored.push(`a message from ${from}, not the courier's number (ending ${courier.slice(-3)})`);
+          continue;
+        }
         if (typeof message.id !== "string" || !MESSAGE_ID.test(message.id)) continue;
         const stamp = Number(message.timestamp) * 1000, now = Date.now();
         const sentAt = Number.isFinite(stamp) && stamp > 0 && stamp <= now + 300_000 ? stamp : now;
@@ -113,6 +121,9 @@ export async function handleWhatsAppWebhook(req: Request, env: Env, ctx: Executi
         fresh.push({ messageId: message.id, orderId, matched, business, text, sentAt });
       }
     }
+  }
+  if (ignored.length) {
+    await audit(env, "bike_courier_reply_ignored", null, `WhatsApp passed on ${ignored.slice(0, 5).join("; ")}. Not stored.`).catch(() => {});
   }
   if (fresh.length) {
     const run = (async () => {
