@@ -773,6 +773,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   }
   return {
     view, settingsView, openOrder, openSettings, search, setFilter, selectRoute, afterRoute, openBillingAccount: workspace.openAccount,
+    mountReceiptCoverage: receipts.mountCoverage,
     navigation: view => html`<div class="wi-workspace iw-workspace">${workspace.nav(undefined, view)}</div>`,
     billingAccounts: workspace.accountsView,
     workspaceChange: workspace.change, accountsSearch: workspace.searchAccounts,

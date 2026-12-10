@@ -19,6 +19,7 @@ import { migrateInsights } from "./insights";
 import { migrateReporting } from "./reporting";
 import { migrateQuickBooks } from "./quickbooks/schema";
 import { migratePaymentReservations } from "./quickbooks/paymentReservationSchema";
+import { migrateInternalShopPayments } from "./quickbooks/internalShopPayments";
 import { migrateQuickBooksRuntime } from "./quickbooks/runtimeSchema";
 import { digest as sha256 } from "./quickbooks/crypto";
 
@@ -1091,6 +1092,7 @@ const MIGRATIONS: Migration[] = [
     await migratePaymentReceipts(env);
   } },
   { id: 102, name: "QuickBooks payment reservations and reviewed applications", run: migratePaymentReservations },
+  { id: 103, name: "QuickBooks internal shop payment identity", run: migrateInternalShopPayments },
 ];
 
 async function migrate(env: Env): Promise<void> {

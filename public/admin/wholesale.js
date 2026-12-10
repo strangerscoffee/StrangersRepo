@@ -2810,6 +2810,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     currentShippingView: () => shippingView,
     workspaceState, restoreWorkspace,
     paymentHub,
+    mountPaymentHubReceiptSync: host => invoiceUI?.mountReceiptCoverage(host),
     saveBillingPolicy,
     paymentHubState: () => ({invoice: invoiceUI?.state(), insights: insightsUI?.state()}),
     afterPaymentHubRoute(route) {

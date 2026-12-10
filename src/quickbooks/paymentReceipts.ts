@@ -1,6 +1,7 @@
 import { ApiError, type Env } from '../http';
 import { activeCompany, companyScope, id, ProviderError, resourceReader, type Connection } from './connection';
 import { digest } from './crypto';
+import { bindInternalShopFromReceipt } from './internalShopPayments';
 import { decimalPence, isVoided, type Environment, type TransactionStatus } from './preview';
 
 interface RemotePayment extends TransactionStatus {
@@ -228,6 +229,8 @@ export async function projectPayment(env: Env, company: Connection, paymentId: s
       ON CONFLICT(environment,realm_id,payment_id,line_number,link_number) DO NOTHING`)
       .bind(...key, terminal ? 1000 : 0, terminal ? 1 : 0, JSON.stringify(evidence.allocations), ...key, writeKey, ...(terminal ? key : [])));
   }
+  const binding = bindInternalShopFromReceipt(env, company, paymentId, writeKey);
+  if (binding) statements.push(binding);
   const [written] = await env.DB.batch(statements);
   return { saved: Boolean(written.meta.changes), previousInvoiceIds };
 }

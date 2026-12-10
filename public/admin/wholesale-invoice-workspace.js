@@ -47,9 +47,9 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     <div class="iw-panel-body">${body}${actions ? html`<div class="ph-record-actions">${actions}</div>` : ""}</div>
   </section>`;
   const register = (queue, selection, open = false) => html`<div class="iw-register ph-register${open ? " ph-detail-open" : ""}"><div class="ph-register-queue">${queue}</div><div class="iw-stack iw-register-context ph-register-detail">${selection}</div></div>`;
-  const row = ({ name, detail, amount, status, tone = "acc", icon = "doc", action, id }) => html`<button class="item ph-row" type="button" data-act="wh-invoice-${action}" data-id="${id}" data-ph-row>
+  const row = ({ name, detail, amount, status, classification, tone = "acc", icon = "doc", action, id }) => html`<button class="item ph-row" type="button" data-act="wh-invoice-${action}" data-id="${id}" data-ph-row>
     <span class="ic ${tone}">${svg(icon)}</span><span class="tx"><b>${privateValue(name)}</b>${detail ? html`<span>${privateValue(detail)}</span>` : ""}</span>
-    <span class="ph-row-end">${amount ? html`<strong class="num">${privateValue(amount)}</strong>` : ""}${status ? tag(status, tone) : ""}</span><span class="chev">${svg("chev")}</span></button>`;
+    <span class="ph-row-end">${amount ? html`<strong class="num">${privateValue(amount)}</strong>` : ""}${status ? tag(status, tone) : ""}${classification ? tag(classification) : ""}</span><span class="chev">${svg("chev")}</span></button>`;
   const ui = { action, tag, stats, heading, panel, note, keyValues, privateValue: (value) => privateValue(value), register, filters, balances, detail, row, link, accountLink: crmBillingPath, countLabel };
 
   function nav(search, view = active) {

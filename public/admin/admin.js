@@ -262,7 +262,7 @@
   }
 
   let settingsTopic = "";
-  let seq = 0, routeEntry = 0, consumerTool = "", toolSession, leavingTool, pageRequest, crmDispose;
+  let seq = 0, routeEntry = 0, consumerTool = "", toolSession, leavingTool, pageRequest, crmDispose, paymentHubSyncDispose;
   function closeConsumerTool() {
     toolSession?.destroy();
     toolSession = undefined;
@@ -471,6 +471,8 @@
     else { settingsTopic = ""; settingsUI?.clear(); }
     crmDispose?.();
     crmDispose = undefined;
+    paymentHubSyncDispose?.();
+    paymentHubSyncDispose = undefined;
     customerSidebar = undefined;
     const crm = nextPage === "crm" ? options.crm || crmRoute(keepScroll ? parseRoute() : {}) : undefined;
     consumerTool = nextTool;
@@ -593,6 +595,7 @@
       const orderSearch = keepScroll && nextPage === "wholesale" && document.activeElement?.id === "wq" ? document.activeElement : null;
       const orderSelection = orderSearch ? [orderSearch.selectionStart, orderSearch.selectionEnd, orderSearch.selectionDirection] : null;
       put(main, view);
+      if (nextPage === "payment-hub") paymentHubSyncDispose = wholesale.mountPaymentHubReceiptSync(main);
       if (orderSelection) {
         const search = main.querySelector("#wq");
         search?.focus({preventScroll:true});
@@ -1918,6 +1921,8 @@
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
         seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; paymentHubRoute = undefined; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
+        paymentHubSyncDispose?.();
+        paymentHubSyncDispose = undefined;
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();
