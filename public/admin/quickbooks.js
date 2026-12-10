@@ -258,19 +258,22 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       await busy(form,async()=>{if(action==="qb-next")await history(scope,back,result.nextCursor);if(action==="qb-open-export")await openOperation(scope,Number(element.dataset.id),()=>history(scope,back,cursor));});
     },back);
   }
-  async function openOperation(scope,id,back,poll=0,previous=null){
-    const [result,state]=await Promise.all([api("GET",path("/exports/"+id+"/review",scope)),api("GET",path("/status",scope))]);
+  async function openOperation(scope,id,back,{poll=0,previous=null,allocation=null,isCurrent=()=>true}={}){
+    const query=allocation?new URLSearchParams({realmId:allocation.realmId,remoteId:allocation.remoteId}):"";
+    const [result,state]=await Promise.all([api("GET",path("/exports/"+id+"/review",scope,query)),allocation?null:api("GET",path("/status",scope))]);
+    if(!isCurrent())return;
     if(previous&&(!previous.isConnected||$("#scrim")?.hidden||previous.dataset.wiBusy))return;
-    const row=result.export,observed=row.observation,active=scope===state.activeEnvironment,sameCompany=row.realmId===state.connection.realmId,linked=row.state==="linked",working=["queued","sending","uncertain"].includes(row.state);
+    const row=result.export,observed=row.observation,active=scope===state?.activeEnvironment,sameCompany=row.realmId===state?.connection.realmId,linked=row.state==="linked",working=["queued","sending","uncertain"].includes(row.state);
     const billing=sameCompany&&!working&&workflows?.billingIssue(linked?observed?.invoice_issue:row.lastError);
     const balanceLabels={voided:"Voided",settled:"No payment due",paid:"Paid","part-paid":"Part paid",unpaid:"Unpaid"};
-    const form=show(html`<div id="qbExportDetail" class="wi-sheet wi-wide">${title(row.number+" · QuickBooks "+modeName(scope),row.companyName+" · Company #"+row.realmId)}<div class="wi-body wi-section"><div class="wi-section-heading"><span class="pill ${linked?"ok":"warn"}" id="qbExportState">${states[row.state]||row.state}</span>${refreshButton("qb-operation-status","Refresh export status")}</div>
-      ${row.lastError?html`<div class="wi-reasons" id="qbExportReason">${row.lastError}</div>`:""}${!sameCompany?html`<p class="wi-reasons">This export belongs to a different company. Reconnect its original ${modeName(scope)} company to continue.</p>`:""}${!active&&!linked?html`<p class="wi-reasons">${modeName(scope)} is inactive. Switch environments before retrying this saved export.</p>`:""}
+    const form=show(html`<div id="qbExportDetail" class="wi-sheet wi-wide ${allocation?"w-sensitive":""}">${title(row.number+" · QuickBooks "+modeName(scope),row.companyName+" · Company #"+row.realmId)}<div class="wi-body wi-section"><div class="wi-section-heading"><span class="pill ${linked?"ok":"warn"}" id="qbExportState">${states[row.state]||row.state}</span>${allocation?"":refreshButton("qb-operation-status","Refresh export status")}</div>
+      ${row.lastError?html`<div class="wi-reasons" id="qbExportReason">${row.lastError}</div>`:""}${!allocation&&!sameCompany?html`<p class="wi-reasons">This export belongs to a different company. Reconnect its original ${modeName(scope)} company to continue.</p>`:""}${!active&&!linked?html`<p class="wi-reasons">${modeName(scope)} is inactive. Switch environments before retrying this saved export.</p>`:""}
       <dl class="qb-meta"><div class="kv"><span>Saved</span><span>${stamp(row.createdAt)}</span></div><div class="kv"><span>QuickBooks invoice ID</span><span>${row.numberConflict?"Not linked":row.remoteId||"Awaiting confirmation"}</span></div><div class="kv"><span>Attempts</span><span>${row.attempts}</span></div>${row.retryAt&&working?html`<div class="kv"><span>Next scheduled attempt</span><span>${stamp(row.retryAt)}</span></div>`:""}</dl>
-      ${linked?html`<section class="wi-section"><div class="wi-section-heading"><h3>Payment status</h3>${sameCompany?refreshButton("qb-balance","Check payment in QuickBooks"):""}</div><p><strong>${balanceLabels[observed?.status]||"Balance unconfirmed"}</strong>${observed?.status&&observed.status!=="review"?" · "+money(observed.outstanding_pence)+" outstanding":""}</p>${observed?.payment_voided&&observed.status!=="voided"?html`<p class="hint">Payment voided in QuickBooks.</p>`:""}${observed?.invoice_issue?html`<p class="hint">${observed.invoice_issue}</p>`:""}${observed?.reason?html`<p class="wi-reasons">${observed.reason}</p>`:""}<p class="hint">Checked ${stamp(observed?.observed_at)}. ${scope==="sandbox"?"Sandbox balances are for testing and are never shown to customers.":"Record payments in QuickBooks. Verified remaining balances appear in the customer’s invoices."}</p></section>`:""}
+      ${linked?html`<section class="wi-section"><div class="wi-section-heading"><h3>Payment status</h3>${sameCompany?refreshButton("qb-balance","Check payment in QuickBooks"):""}</div><p><strong>${balanceLabels[observed?.status]||"Balance unconfirmed"}</strong>${observed?.status&&observed.status!=="review"&&Number.isSafeInteger(observed.outstanding_pence)?html`<span class="num"> · ${money(observed.outstanding_pence)} outstanding</span>`:""}</p>${observed?.payment_voided&&observed.status!=="voided"?html`<p class="hint">Payment voided in QuickBooks.</p>`:""}${observed?.invoice_issue?html`<p class="hint">${observed.invoice_issue}</p>`:""}${observed?.reason?html`<p class="wi-reasons">${observed.reason}</p>`:""}<p class="hint">Checked ${stamp(observed?.observed_at)}. ${scope==="sandbox"?"Sandbox balances are for testing and are never shown to customers.":"Record payments in QuickBooks. Verified remaining balances appear in the customer’s invoices."}</p></section>`:""}
       <details class="qb-review" ${!linked?raw("open"):""}><summary>Saved invoice review</summary>${financialReview(result.preview)}</details>
       ${billing?html`<div class="row"><button class="btn soft" type="button" data-sheet="qb-review-billing">Review billing address</button></div>`:""}
-      ${!linked&&!working&&active&&sameCompany?html`<div class="row">${result.canCorrectNumber?html`<button class="btn" type="button" data-sheet="qb-correct-number" aria-describedby="qbExportReason">Use next available number</button>`:""}<button class="btn ${result.canCorrectNumber?"soft":""}" type="button" data-sheet="qb-retry" ${row.numberConflict&&row.lastError?raw('aria-describedby="qbExportReason"'):""}>Review and retry original export</button>${row.remoteId&&!row.numberConflict?html`<button class="btn soft" type="button" data-sheet="qb-adopt">Link existing invoice</button>`:""}</div>`:""}<p class="hint">Retrying the same invoice uses its existing company and request ID.</p></div>${footer(null,"Back")}</div>`,async(action,element,current)=>{
+      ${!linked&&!working&&active&&sameCompany?html`<div class="row">${result.canCorrectNumber?html`<button class="btn" type="button" data-sheet="qb-correct-number" aria-describedby="qbExportReason">Use next available number</button>`:""}<button class="btn ${result.canCorrectNumber?"soft":""}" type="button" data-sheet="qb-retry" ${row.numberConflict&&row.lastError?raw('aria-describedby="qbExportReason"'):""}>Review and retry original export</button>${row.remoteId&&!row.numberConflict?html`<button class="btn soft" type="button" data-sheet="qb-adopt">Link existing invoice</button>`:""}</div>`:""}${allocation?"":html`<p class="hint">Retrying the same invoice uses its existing company and request ID.</p>`}</div>${footer(null,allocation?"Back to receipt":"Back")}</div>`,async(action,element,current)=>{
+      if(allocation)return;
       if(action==="qb-retry"||action==="qb-adopt"){operationConfirmation(action,row,result,state,back);return;}
       await busy(current,async()=>{
         if(action==="qb-review-billing"){await workflows.openBilling(id,scope,()=>openOperation(scope,id,back));return;}
@@ -280,9 +283,9 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       });
     },back);
     // Short polling only while this exact window is open; scheduled recovery continues on the server.
-    if(working&&poll<8)setTimeout(async()=>{
+    if(!allocation&&working&&poll<8)setTimeout(async()=>{
       if(!form.isConnected||$("#scrim")?.hidden||form.dataset.wiBusy||document.hidden)return;
-      try{await openOperation(scope,id,back,poll+1,form);}
+      try{await openOperation(scope,id,back,{poll:poll+1,previous:form});}
       catch(error){if(form.isConnected&&!$("#scrim")?.hidden){const output=form.querySelector("#wiError");if(output)output.textContent=error.message;}}
     },2000);
     return form;
@@ -336,6 +339,7 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       connect:returnToHistory=>open(returnToHistory,"production")});
   }
   return{open,openActivity:()=>open(done,null,true),openInvoice,openNumberCorrection,
+    openReceiptAllocation: (allocation,back,isCurrent) => openOperation("sandbox",allocation.exportId,back,{allocation,isCurrent}),
     async reviewReceiptMatch(data, back, finish) { return (await customerHistory()).openReceiptLink(data, back, finish); },
     openSandboxMappings: back => open(back, "sandbox"),
   };

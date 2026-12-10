@@ -3,13 +3,17 @@ import type { StaffWritePermission } from '../access';
 import { type Env, json, readJson } from '../http';
 import { object, version } from '../wholesaleStore';
 import { activeCompany, companyScope, resourceReader, writeWasRefused, type Connection } from './connection';
+import {
+  allocationToClaim, ambiguousAllocationReview, changedAllocationReview, claimedAmount, competingInvoiceBaseline,
+  invoiceAllocation, invoiceClaims, reservationAllocation, unclaimedAllocation, type InvoiceAllocation,
+} from './paymentAllocationEvidence';
 import { observe } from './observations';
 import { invoicePaymentIds } from './paymentLinks';
 import { newerPaymentEvidence } from './paymentReceipts';
 import type { ExportOperation } from './operationTypes';
 import type { Reservation, ReservationReceipt } from './paymentReservations';
 import { ownerBindings, paymentBlocked, paymentReceiptNow, receiptChanged, reservationDto, revalidatePaymentReservations, savedReservation, verifiedOwners, verifiedPaymentCustomers } from './paymentReservations';
-import { ORDER_PAYMENT_CEILING, PAYABLE_ORDER } from './paymentReservationSchema';
+import { legacyAllocationReview, ORDER_PAYMENT_CEILING, PAYABLE_ORDER } from './paymentReservationSchema';
 import { decimalPence } from './preview';
 import { readiness } from './settings';
 import { paymentCapabilities, realPaymentProvider, sandboxApplicationGate, sandboxApplicationScope } from './paymentCapabilities';
@@ -156,46 +160,69 @@ const validReceipt = (receipt: ReservationReceipt, row: Reservation) => ['availa
 const result = (row: Reservation, outstanding: number | null, status: string = row.status, reason: string = row.reason) => ({
   reservation: reservationDto(row), status, reason, invoiceOutstandingPence: outstanding,
 });
-const relatedClaimed = `COALESCE((SELECT SUM(x.applied_pence) FROM qb_payment_reservations x WHERE x.environment=r.environment
-  AND x.realm_id=r.realm_id AND x.payment_id=r.payment_id AND x.provider_invoice_id=? AND x.id<>r.id AND x.status<>'released'),0)`;
-const attributed = (env: Env, row: Reservation, remoteId: string) => env.DB.prepare(`SELECT ${relatedClaimed} AS claimed FROM qb_payment_reservations r WHERE r.id=?`)
-  .bind(remoteId, row.id).first<number>('claimed');
-const providerApplied = `COALESCE((SELECT SUM(a.amount_pence) FROM qb_payment_allocations a WHERE a.environment=r.environment
-  AND a.realm_id=r.realm_id AND a.payment_id=r.payment_id AND a.txn_type='Invoice' AND a.txn_id=? AND a.reversed=0),0)`;
+const reviewEarlierHold = 'Check the earlier payment reservation on this invoice before changing this hold.';
+const priorInvoiceHolds = `(SELECT CASE WHEN MAX(other.status='review'
+    OR (other.payment_id<>r.payment_id AND other.payment_id IN (SELECT value FROM json_each(target.payments)))
+    OR EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.reservation_id=other.id AND a.${sending}))=1
+  THEN NULL ELSE COALESCE(SUM(other.amount_pence),0) END
+  FROM qb_payment_reservations other JOIN wholesale_invoice_coverage c ON c.order_id=other.order_id
+  JOIN quickbooks_exports e ON e.invoice_id=c.invoice_id AND e.environment=other.environment AND e.realm_id=other.realm_id
+    AND e.state='linked' AND e.remote_id=target.id
+  WHERE other.environment=r.environment AND other.realm_id=r.realm_id AND other.status IN ('reserved','review') AND other.amount_pence>0
+    AND (other.created_at<r.created_at OR (other.created_at=r.created_at AND other.id<r.id)))`;
+type CheckedAllocation = InvoiceAllocation & { prior_holds: number | null };
+
+const allocationState = (env: Env, row: Reservation, check: CheckedTarget) => env.DB.prepare(`SELECT
+  ${invoiceAllocation('target.id')} AS total,${invoiceClaims('target.id')} AS claims,${competingInvoiceBaseline('target.id')} AS competing_baseline,
+  ${priorInvoiceHolds} AS prior_holds
+  FROM qb_payment_reservations r CROSS JOIN (SELECT ? AS id,? AS payments) target WHERE r.id=?`)
+  .bind(check.target.remote_id, JSON.stringify(invoicePaymentIds(check.remote)), row.id).first<CheckedAllocation>();
+
+const noPendingPayment = `NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.environment=r.environment
+  AND a.realm_id=r.realm_id AND a.payment_id=r.payment_id AND a.${sending})`;
 
 async function confirm(env: Env, company: Connection, receipt: ReservationReceipt, row: Reservation, check: CheckedTarget, actor: User,
-  appliedByPayment: number, application?: Application) {
+  state: CheckedAllocation, ranges: NonNullable<ReturnType<typeof unclaimedAllocation>>, application?: Application) {
   const remoteId = check.target.remote_id;
-  const claimed = await attributed(env, row, remoteId) ?? 0;
-  const confirmed = Math.min(row.requested_pence, Math.max(0, appliedByPayment - claimed), check.target.order_ceiling);
-  if (!confirmed || confirmed < row.applied_pence || (application && confirmed !== row.applied_pence + application.amount_pence) ||
-      !invoicePaymentIds(check.remote).includes(row.payment_id) || (check.observation.paid_pence ?? 0) < appliedByPayment) {
+  const amount = claimedAmount(ranges);
+  if ((amount && (!invoicePaymentIds(check.remote).includes(row.payment_id) || (check.observation.paid_pence ?? 0) < state.total)) ||
+      (application && amount !== application.amount_pence)) {
     return result(row, check.observation.outstanding_pence, application ? 'uncertain' : 'review',
       application ? reviewApplication : 'QuickBooks has not confirmed this receipt’s allocation to this order invoice.');
   }
-  const outstanding = check.observation.outstanding_pence!;
-  const remaining = Math.min(row.amount_pence, Math.max(0, row.requested_pence - confirmed), receipt.unapplied_pence ?? 0, outstanding,
-    Math.max(0, check.target.order_ceiling - confirmed));
+  const uncertainHistorical = row.allocation_baseline === null && row.allocation_claims === '[]' ? row.applied_pence : 0;
+  const baseline = row.allocation_baseline ?? (uncertainHistorical ? null : application?.baseline_links ?? null);
+  const claims = JSON.stringify([...JSON.parse(row.allocation_claims), ...ranges]);
+  const confirmed = row.applied_pence + amount - uncertainHistorical;
+  const remaining = baseline && state.prior_holds !== null ? Math.min(row.amount_pence - amount, receipt.unapplied_pence ?? 0,
+    Math.max(0, check.observation.outstanding_pence! - state.prior_holds), Math.max(0, check.target.order_ceiling - confirmed))
+    : row.amount_pence - amount + uncertainHistorical;
   const at = Date.now();
-  const statements = [env.DB.prepare(`WITH ${verifiedOwners} UPDATE qb_payment_reservations AS r SET status=?,reason='',amount_pence=?,applied_pence=?,
-      invoice_id=?,provider_invoice_id=?,version=version+1,updated_at=?,updated_by=?
+  const status = !baseline ? 'review' : remaining ? 'reserved' : confirmed ? 'applied' : 'released';
+  const reason = !baseline ? legacyAllocationReview : amount ? '' : 'The confirmed balance on the linked QuickBooks invoice fell.';
+  const statements = [env.DB.prepare(`WITH ${verifiedOwners} UPDATE qb_payment_reservations AS r SET status=?,reason=?,amount_pence=?,applied_pence=?,
+      invoice_id=?,provider_invoice_id=?,allocation_baseline=?,allocation_claims=?,version=version+1,updated_at=?,updated_by=?
     WHERE r.id=? AND r.version=? AND r.status IN ('reserved','review','applied') AND ${activeCompany} AND ${admin} AND ${targetFence}
       AND ${verifiedApplicationOwner(!!application)}
       AND EXISTS(SELECT 1 FROM qb_payment_receipts p WHERE p.environment=r.environment AND p.realm_id=r.realm_id AND p.payment_id=r.payment_id
         AND p.version=? AND p.observed_at>=? AND p.customer_id=r.customer_id AND p.currency=r.currency AND NOT ${newerPaymentEvidence})
-      AND ${providerApplied}=? AND ${relatedClaimed}=?
-      ${application ? `AND EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.id=? AND a.reservation_id=r.id AND a.${sending})` : ''}
+      AND EXISTS(SELECT 1 FROM (SELECT ? AS id,? AS payments) AS target WHERE ${invoiceAllocation('target.id')}=? AND ${invoiceClaims('target.id')}=?
+        ${application ? '' : `AND ${competingInvoiceBaseline('target.id')} IS ? AND ${priorInvoiceHolds} IS ?`})
+      AND ${application ? `EXISTS(SELECT 1 FROM qb_payment_applications a
+        WHERE a.id=? AND a.reservation_id=r.id AND a.submitted_at>0 AND a.${sending})` : noPendingPayment}
     RETURNING *`)
-      .bind(...ownerBindings(company, [row.customer_id]), remaining ? 'reserved' : 'applied', remaining, confirmed, check.target.invoice_id, remoteId, at, actor.id, row.id, row.version,
-        ...companyScope(company), actor.id, ...targetScope(check, row), receipt.version, receipt.observed_at,
-        remoteId, appliedByPayment, remoteId, claimed, ...(application ? [application.id] : []))];
+      .bind(...ownerBindings(company, [row.customer_id]), status, reason, remaining, confirmed,
+        amount ? check.target.invoice_id : row.invoice_id, amount ? remoteId : row.provider_invoice_id,
+        baseline, claims, at, actor.id, row.id, row.version,
+        ...companyScope(company), actor.id, ...targetScope(check, row), receipt.version, receipt.observed_at, remoteId, JSON.stringify(invoicePaymentIds(check.remote)), state.total,
+        state.claims, ...(application ? [application.id] : [state.competing_baseline, state.prior_holds]))];
   if (application) statements.push(env.DB.prepare(`UPDATE qb_payment_applications SET status='confirmed',reason='',checked_at=?
     WHERE id=? AND ${sending} AND EXISTS(SELECT 1 FROM qb_payment_reservations WHERE id=? AND version=? AND updated_at=?)`)
     .bind(at, application.id, row.id, row.version + 1, at));
   const [saved] = await env.DB.batch<Reservation>(statements);
   if (!saved.results[0]) throw receiptChanged();
   await revalidatePaymentReservations(env, company, row.payment_id).catch(() => console.warn('QuickBooks reservation follow-up needs rechecking', row.id));
-  return result(saved.results[0], outstanding);
+  return result(saved.results[0], check.observation.outstanding_pence);
 }
 
 async function markOutcome(env: Env, app: Application, status: 'refused' | 'uncertain', reason: string) {
@@ -211,14 +238,21 @@ async function readApplication(req: Request, env: Env, company: Connection, row:
     const owners = await verifiedPaymentCustomers(env, company, [row.customer_id], true);
     const actual = invoiceLinks(payment?.Line);
     const expected = new Map<string, number>(JSON.parse(app.baseline_links));
-    expected.set(app.provider_invoice_id, (expected.get(app.provider_invoice_id) ?? 0) + app.amount_pence);
+    const before = expected.get(app.provider_invoice_id) ?? 0;
+    const expectedTotal = before + app.amount_pence;
+    expected.set(app.provider_invoice_id, expectedTotal);
     const preserved = !!actual && actual.size === expected.size && [...expected].every(([id, amount]) => actual.get(id) === amount);
     const token = payment?.SyncToken ?? '';
     if (checked.target.invoice_id === app.invoice_id && checked.target.remote_id === app.provider_invoice_id && validReceipt(receipt, row) &&
         owners.get(row.customer_id)?.id === row.local_customer_id && preserved && /^\d+$/.test(token) && BigInt(token) > BigInt(app.payment_token) &&
         receipt.unapplied_pence === app.payment_before_pence - app.amount_pence &&
         checked.observation.outstanding_pence === app.invoice_before_pence - app.amount_pence) {
-      return await confirm(env, company, receipt, row, checked, actor, expected.get(app.provider_invoice_id)!, app);
+      const state = await allocationState(env, row, checked);
+      const delta = state && unclaimedAllocation(before, state.total, JSON.parse(state.claims));
+      if (state?.total === expectedTotal && delta && claimedAmount(delta) === app.amount_pence) {
+        const outcome = await confirm(env, company, receipt, row, checked, actor, state, delta, app);
+        if (outcome.status !== 'uncertain') return outcome;
+      }
     }
   } catch (error) {
     if (error instanceof Error) console.warn('QuickBooks payment application read-back', app.id, error.name);
@@ -316,10 +350,33 @@ export async function reviewPaymentApplication(req: Request, env: Env, company: 
   }
   const links = invoiceLinks(payment.Line);
   if (!links) throw paymentBlocked('QuickBooks returned linked transactions that need accounting review.');
-  const applied = links.get(check.target.remote_id) ?? 0;
-  const claimed = await attributed(env, row, check.target.remote_id) ?? 0;
-  if (applied > claimed + row.applied_pence || row.status === 'applied') return confirm(env, company, receipt, row, check, actor, applied);
-  if (!apply) return result(row, check.observation.outstanding_pence, 'review', 'QuickBooks has yet to confirm an allocation to this order invoice.');
+  const remoteId = check.target.remote_id;
+  const state = await allocationState(env, row, check);
+  if (!state || state.total !== (links.get(remoteId) ?? 0)) throw receiptChanged();
+  if (row.allocation_baseline === null) {
+    if (apply) throw paymentBlocked(legacyAllocationReview);
+    return result(row, check.observation.outstanding_pence, 'review', legacyAllocationReview);
+  }
+  const delta = reservationAllocation(row.allocation_baseline, remoteId, state);
+  if (!delta.unclaimed || (row.provider_invoice_id && row.provider_invoice_id !== remoteId)) {
+    if (apply) throw paymentBlocked(changedAllocationReview);
+    return result(row, check.observation.outstanding_pence, 'review', changedAllocationReview);
+  }
+  if (row.amount_pence > 0 && delta.unclaimed.length) {
+    const claim = allocationToClaim(delta.exclusive ?? [], Math.min(row.amount_pence, check.target.order_ceiling - row.applied_pence));
+    if (claim.length) return confirm(env, company, receipt, row, check, actor, state, claim);
+    if (apply) throw paymentBlocked(ambiguousAllocationReview);
+    return result(row, check.observation.outstanding_pence, 'review', ambiguousAllocationReview);
+  }
+  if (row.amount_pence > 0 && state.prior_holds === null) {
+    if (apply) throw paymentBlocked(reviewEarlierHold);
+    return result(row, check.observation.outstanding_pence, 'review', reviewEarlierHold);
+  }
+  if (row.amount_pence > Math.max(0, check.observation.outstanding_pence! - (state.prior_holds ?? 0))) {
+    return confirm(env, company, receipt, row, check, actor, state, []);
+  }
+  if (!apply) return result(row, check.observation.outstanding_pence, row.status,
+    row.status === 'applied' ? row.reason : 'QuickBooks has yet to confirm a new allocation to this order invoice.');
   if (row.version !== reviewedRow.version || receipt.version !== reviewedReceipt.version || row.status !== 'reserved') throw receiptChanged();
   return submit(req, env, company, receipt, row, actor, check, payment, links, permission);
 }

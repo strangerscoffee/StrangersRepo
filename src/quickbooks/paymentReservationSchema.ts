@@ -1,4 +1,8 @@
 import type { Env } from '../http';
+export const legacyAllocationReview = 'The original QuickBooks allocation was not recorded for this reservation. Review the receipt in QuickBooks and release the hold before reserving it again.';
+
+const activeReservationIndex = `CREATE UNIQUE INDEX IF NOT EXISTS qb_payment_reservation_active_evidence ON qb_payment_reservations(environment,realm_id,payment_id,order_id)
+  WHERE status='reserved' OR (status='review' AND allocation_baseline IS NOT NULL AND amount_pence>0)`;
 
 // A saved order amount is the early-payment ceiling. Older orders have the item total
 // and delivery stored separately. The provider invoice adds a further ceiling once linked.
@@ -15,6 +19,7 @@ export const PAYMENT_RESERVATION_SCHEMA = [
     applied_pence INTEGER NOT NULL DEFAULT 0 CHECK(applied_pence>=0), status TEXT NOT NULL
       CHECK(status IN ('reserved','released','applied','review')), reason TEXT NOT NULL DEFAULT '',
     invoice_id INTEGER, provider_invoice_id TEXT, version INTEGER NOT NULL DEFAULT 1,
+    allocation_baseline TEXT, allocation_claims TEXT NOT NULL DEFAULT '[]',
     created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, updated_by TEXT NOT NULL,
     CHECK(amount_pence+applied_pence<=requested_pence)
   )`,
@@ -122,4 +127,67 @@ export const PAYMENT_RESERVATION_SCHEMA = [
 
 export async function migratePaymentReservations(env: Env) {
   await env.DB.batch(PAYMENT_RESERVATION_SCHEMA.map(sql => env.DB.prepare(sql)));
+}
+
+
+export async function migratePaymentAllocationEvidence(env: Env) {
+  const existing = () => env.DB.prepare('PRAGMA table_info(qb_payment_reservations)').all<{ name: string }>();
+  for (const [column, definition] of [
+    ['allocation_baseline', 'TEXT'],
+    ['allocation_claims', "TEXT NOT NULL DEFAULT '[]'"],
+  ]) {
+    if ((await existing()).results.some(row => row.name === column)) continue;
+    try { await env.DB.prepare(`ALTER TABLE qb_payment_reservations ADD COLUMN ${column} ${definition}`).run(); }
+    catch (error) {
+      if (!(await existing()).results.some(row => row.name === column)) throw error;
+    }
+  }
+  const at = Date.now();
+  // Only a completed write with exact read-back can supply a historical claim.
+  // Exclude overlapping historical writes and preserve their original audit evidence.
+  const exactClaims = env.DB.prepare(`WITH exact AS MATERIALIZED (
+      SELECT a.id,a.reservation_id,a.environment,a.realm_id,a.payment_id,a.provider_invoice_id,a.baseline_links,a.amount_pence,
+        COALESCE((SELECT json_extract(entry.value,'$[1]') FROM json_each(a.baseline_links) entry
+          WHERE json_extract(entry.value,'$[0]')=a.provider_invoice_id),0) AS start
+      FROM qb_payment_applications a JOIN qb_payment_reservations r ON r.id=a.reservation_id
+      WHERE a.status='confirmed' AND a.submitted_at>0 AND a.checked_at>=a.submitted_at
+        AND a.amount_pence<=a.payment_before_pence AND a.amount_pence<=a.invoice_before_pence
+        AND a.environment=r.environment AND a.realm_id=r.realm_id AND a.payment_id=r.payment_id
+        AND a.invoice_id=r.invoice_id AND a.provider_invoice_id=r.provider_invoice_id
+    ), disjoint AS MATERIALIZED (
+      SELECT q.* FROM exact q WHERE NOT EXISTS(SELECT 1 FROM exact other
+        WHERE other.id<>q.id AND other.environment=q.environment AND other.realm_id=q.realm_id AND other.payment_id=q.payment_id
+          AND other.provider_invoice_id=q.provider_invoice_id AND other.start<q.start+q.amount_pence AND q.start<other.start+other.amount_pence)
+    ), proved AS (
+      SELECT reservation_id,SUM(amount_pence) AS total,json_group_array(json_array(start,start+amount_pence)) AS claims
+      FROM disjoint GROUP BY reservation_id
+    )
+    UPDATE qb_payment_reservations AS r SET allocation_claims=proved.claims,
+      allocation_baseline=CASE WHEN r.status IN ('applied','released') AND r.amount_pence=0 AND r.applied_pence=proved.total
+        THEN (SELECT baseline_links FROM disjoint WHERE reservation_id=r.id ORDER BY start,id LIMIT 1) END,
+      amount_pence=CASE WHEN r.status='released' THEN r.amount_pence ELSE r.amount_pence+r.applied_pence-proved.total END,
+      applied_pence=CASE WHEN r.status='released' THEN r.applied_pence ELSE proved.total END,
+      status=CASE WHEN r.status='released' THEN 'released'
+        WHEN r.status='applied' AND r.amount_pence=0 AND r.applied_pence=proved.total THEN 'applied' ELSE 'review' END,
+      reason=CASE WHEN r.status='released' OR (r.status='applied' AND r.amount_pence=0 AND r.applied_pence=proved.total)
+        THEN r.reason ELSE ? END,
+      version=version+1,updated_at=?,updated_by='Allocation evidence migration'
+    FROM proved WHERE proved.reservation_id=r.id AND proved.total<=r.applied_pence AND r.allocation_baseline IS NULL AND r.allocation_claims='[]'
+      AND NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.reservation_id=r.id AND a.status IN ('sending','uncertain'))`)
+    .bind(legacyAllocationReview, at);
+  // Quarantine disputed pence without colliding with an existing active hold for
+  // an order that also had a historical applied row. Reservation creation still
+  // checks for any reserved or review row for this order and receipt atomically.
+  const quarantine = env.DB.prepare(`UPDATE qb_payment_reservations AS r SET status='review',reason=?,amount_pence=amount_pence+applied_pence,
+      applied_pence=0,version=version+1,updated_at=?,updated_by='Allocation evidence migration'
+    WHERE r.status<>'released' AND r.allocation_baseline IS NULL AND r.allocation_claims='[]'
+      AND (r.status<>'review' OR r.reason<>? OR r.applied_pence<>0)
+      AND NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.reservation_id=r.id AND a.status IN ('sending','uncertain'))`)
+    .bind(legacyAllocationReview, at, legacyAllocationReview);
+  await env.DB.batch([
+    env.DB.prepare(activeReservationIndex),
+    env.DB.prepare('DROP INDEX IF EXISTS qb_payment_reservation_active'),
+    exactClaims,
+    quarantine,
+  ]);
 }

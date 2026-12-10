@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
 import { test } from 'node:test';
-import { PAYMENT_RESERVATION_SCHEMA } from '../src/quickbooks/paymentReservationSchema.ts';
+import { migratePaymentAllocationEvidence, PAYMENT_RESERVATION_SCHEMA } from '../src/quickbooks/paymentReservationSchema.ts';
 import { SETUP_CODE, startServer } from './harness.mjs';
 import { quickBooksVars, startQuickBooksProvider } from './quickbooks-provider.mjs';
 
@@ -40,6 +40,56 @@ test('order amounts cap all receipt reservations, and cancellation records the r
   assert.deepEqual(db.prepare('SELECT version,status,amount_pence FROM qb_payment_reservation_audit WHERE reservation_id=\'second\' ORDER BY version').all().map(row => ({ ...row })), [
     { version: 1, status: 'reserved', amount_pence: 2400 }, { version: 2, status: 'reserved', amount_pence: 800 }, { version: 3, status: 'released', amount_pence: 0 },
   ]);
+});
+
+test('allocation evidence migration preserves proved old applications and quarantines the unproved remainder', async t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  db.exec('CREATE TABLE wholesale_preview(kind TEXT,id TEXT,data TEXT,version INTEGER)');
+  for (const statement of PAYMENT_RESERVATION_SCHEMA) {
+    db.exec(statement.replace("    allocation_baseline TEXT, allocation_claims TEXT NOT NULL DEFAULT '[]',\n", ''));
+  }
+  const reserve = db.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
+    amount_pence,requested_pence,applied_pence,status,invoice_id,provider_invoice_id,created_at,updated_at,updated_by)
+    VALUES(?,'sandbox',?,'900',?,?,'3','GBP',?,?,?,?,1,'10',1,1,'admin')`);
+  reserve.run('incorrect', realm, stableOrder(1), localId, 0, 4800, 4800, 'applied');
+  reserve.run('later', realm, stableOrder(1), localId, 5200, 5200, 0, 'reserved');
+  reserve.run('confirmed', realm, stableOrder(2), localId, 0, 3200, 3200, 'applied');
+  reserve.run('mixed', realm, stableOrder(3), localId, 0, 10000, 10000, 'applied');
+  reserve.run('pending', realm, stableOrder(4), localId, 5200, 10000, 4800, 'reserved');
+  const prove = db.prepare(`INSERT INTO qb_payment_applications(id,reservation_id,environment,realm_id,payment_id,invoice_id,
+      provider_invoice_id,connection_generation,connection_version,receipt_version,reservation_version,export_id,export_version,order_version,
+      payment_token,amount_pence,payment_before_pence,invoice_before_pence,baseline_links,payload,provider,status,submitted_at,checked_at,actor,created_at)
+    VALUES(?,?,'sandbox',?,'900',1,'10','setup',1,1,1,1,1,1,'1',?,18000,15600,?,'{}','fixture',?,2,3,'admin',1)`);
+  prove.run('proved-whole', 'confirmed', realm, 3200, '[["10",4800]]', 'confirmed');
+  prove.run('proved-part', 'mixed', realm, 3200, '[["10",8000]]', 'confirmed');
+  prove.run('waiting', 'pending', realm, 5200, '[["10",11200]]', 'uncertain');
+  const env = { DB: { prepare: sql => {
+    const statement = db.prepare(sql);
+    return { all: async () => ({ results: statement.all() }), run: () => statement.run(), bind: (...args) => ({ run: () => statement.run(...args) }) };
+  }, batch: async statements => {
+    db.exec('BEGIN');
+    try {
+      for (const statement of statements) await statement.run();
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  } } };
+  await migratePaymentAllocationEvidence(env);
+  await migratePaymentAllocationEvidence(env);
+  const states = db.prepare(`SELECT id,status,applied_pence,amount_pence,allocation_baseline,allocation_claims,version
+    FROM qb_payment_reservations ORDER BY id`).all().map(row => Object.values(row));
+  assert.deepEqual(states, [
+    ['confirmed', 'applied', 3200, 0, '[["10",4800]]', '[[4800,8000]]', 2],
+    ['incorrect', 'review', 0, 4800, null, '[]', 2],
+    ['later', 'review', 0, 5200, null, '[]', 2],
+    ['mixed', 'review', 3200, 6800, null, '[[8000,11200]]', 2],
+    ['pending', 'reserved', 4800, 5200, null, '[]', 1],
+  ]);
+  assert.equal(db.prepare("SELECT applied_pence FROM qb_payment_reservation_audit WHERE reservation_id='incorrect' AND version=1").get().applied_pence, 4800);
+  assert.equal(db.prepare("SELECT COUNT(*) AS n FROM qb_payment_applications WHERE status='confirmed'").get().n, 2);
 });
 
 test('Live payment readiness requires real Sandbox proof, an active approval, and the same company revision', async t => {
@@ -236,11 +286,63 @@ test('reviewed Sandbox allocation moves the original receipt, keeps prior links 
   const readHold = async id => (await srv.sqlAsync(`SELECT version,status,amount_pence FROM qb_payment_reservations WHERE id=${quotes(id)}`))[0];
   const reviewMonthly = await readHold(firstMonthly.id);
   const external = await call('POST', combinedPath('reconcile'), { version: afterBookkeeper.version, reservationId: firstMonthly.id, reservationVersion: reviewMonthly.version });
-  assert.equal(external.reservation.appliedPence, 9000);
+  assert.equal(external.status, 'review');
+  assert.equal(external.reservation.appliedPence, 0);
+  assert.equal(external.reservation.amountPence, 9000);
   assert.equal(external.invoiceOutstandingPence, 6000);
-  const remainingHold = await readHold(secondMonthly.id);
-  assert.equal(remainingHold.status, 'reserved');
-  assert.equal(remainingHold.amount_pence, 6000);
+  const otherMonthly = await readHold(secondMonthly.id);
+  assert.equal(otherMonthly.status, 'review');
+  assert.equal(otherMonthly.amount_pence, 6000);
+  await call('POST', combinedPath('release'), { version: afterBookkeeper.version, reservationId: secondMonthly.id, reservationVersion: otherMonthly.version });
+  const confirmedMonthly = await call('POST', combinedPath('reconcile'),
+    { version: afterBookkeeper.version, reservationId: firstMonthly.id, reservationVersion: (await readHold(firstMonthly.id)).version });
+  assert.equal(confirmedMonthly.reservation.appliedPence, 9000);
+  assert.equal(confirmedMonthly.invoiceOutstandingPence, 6000);
+  const reservedAgain = await call('POST', combinedPath('reserve'), { version: afterBookkeeper.version, orderId: stableOrder(5) });
+  assert.equal(reservedAgain.reservation.amountPence, 6000);
+  const noDuplicateClaim = await call('POST', combinedPath('reconcile'), { version: afterBookkeeper.version,
+    reservationId: reservedAgain.reservation.id, reservationVersion: reservedAgain.reservation.version });
+  assert.equal(noDuplicateClaim.reservation.appliedPence, 0);
+  assert.equal(noDuplicateClaim.reservation.amountPence, 6000);
+
+  const historical = { ...payment, Id: '905', PaymentRefNum: 'ORDER-1' };
+  provider.state.payments.sandbox.set(historical.Id, historical);
+  earlierInvoice.LinkedTxn = [{ TxnId: historical.Id, TxnType: 'Payment' }];
+  const projectedHistorical = await notify(historical, 'created');
+  const historicalPath = verb => path(verb).replace(paymentId, historical.Id);
+  const historicalHold = (await call('POST', historicalPath('reserve'), { version: projectedHistorical.version, orderId: stableOrder(1) })).reservation;
+  assert.equal(historicalHold.amountPence, 10000);
+  const unchanged = await call('POST', historicalPath('reconcile'), { version: projectedHistorical.version,
+    reservationId: historicalHold.id, reservationVersion: historicalHold.version });
+  assert.equal(unchanged.reservation.appliedPence, 0);
+  assert.equal(unchanged.reservation.amountPence, 10000);
+  assert.equal(projectedHistorical.unapplied_pence - unchanged.reservation.amountPence, 3200);
+  assert.equal(unchanged.invoiceOutstandingPence, 10000);
+  const genuineLine = { ...originalLink, Amount: 20 };
+  const genuine = { ...historical, SyncToken: '2', UnappliedAmt: 112, Line: [originalLink, genuineLine],
+    MetaData: { LastUpdatedTime: new Date().toISOString() } };
+  earlierInvoice.Balance = 80;
+  provider.state.payments.sandbox.set(genuine.Id, genuine);
+  const projectedGenuine = await notify(genuine, 'updated');
+  const externalCheck = await call('POST', historicalPath('reconcile'), { version: projectedGenuine.version, reservationId: historicalHold.id,
+    reservationVersion: (await readHold(historicalHold.id)).version });
+  assert.equal(externalCheck.reservation.appliedPence, 2000);
+  assert.equal(externalCheck.reservation.amountPence, 8000);
+  assert.equal(projectedGenuine.unapplied_pence - externalCheck.reservation.amountPence, 3200);
+  provider.state.paymentUpdate = (environment, update) => {
+    assert.equal(update.Id, historical.Id);
+    assert.deepEqual(update.Line, [originalLink, genuineLine, { ...originalLink, Amount: 80 }]);
+    earlierInvoice.Balance = 0;
+    provider.state.payments[environment].set(historical.Id, { ...genuine, SyncToken: '3', Line: update.Line, UnappliedAmt: 32,
+      MetaData: { LastUpdatedTime: new Date().toISOString() } });
+    return { drop: true };
+  };
+  const settled = await call('POST', historicalPath('apply'), { version: projectedGenuine.version, reservationId: historicalHold.id,
+    reservationVersion: externalCheck.reservation.version });
+  assert.equal(settled.reservation.appliedPence, 10000);
+  assert.equal(settled.reservation.amountPence, 0);
+  assert.equal(settled.invoiceOutstandingPence, 0);
+  assert.equal(provider.state.calls.filter(row => row.method === 'POST' && row.path.endsWith('/payment')).length, 2);
 
   // A provider reversal keeps the historical application but surfaces the affected order for review.
   const reopened = provider.state.pay('sandbox', target.remoteId, 156);

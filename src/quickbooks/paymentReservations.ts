@@ -2,13 +2,17 @@ import type { StaffSession, User } from '../auth';
 import { staffWritePermission, type StaffWritePermission } from '../access';
 import { ApiError, type Env, invalid, json, readJson } from '../http';
 import { object, text, version } from '../wholesaleStore';
+import {
+  ambiguousAllocationReview, changedAllocationReview, competingInvoiceBaseline, heldReservationAmount, invoiceAllocation,
+  invoiceBaseline, invoiceClaims, reservationAllocation, type InvoiceAllocation,
+} from './paymentAllocationEvidence';
 import { activeCompany, companyScope, connection, environment, resourceReader, type Connection } from './connection';
 import { internalShopCustomer, internalShopReceipt } from './internalShopPayments';
 import { newerPaymentEvidence } from './paymentReceipts';
 import { refreshObservation } from './observations';
 import type { ExportOperation } from './operationTypes';
 import { HISTORY_FROZEN_CUSTOMER_REF } from './historyRouting';
-import { ORDER_PAYMENT_CEILING, PAYABLE_ORDER } from './paymentReservationSchema';
+import { legacyAllocationReview, ORDER_PAYMENT_CEILING, PAYABLE_ORDER } from './paymentReservationSchema';
 import { settings } from './settings';
 import { automaticReservationGate, automaticReservationScope, handlePaymentCapabilities, paymentCapabilities } from './paymentCapabilities';
 
@@ -22,6 +26,7 @@ export interface Reservation {
   local_customer_id: string; currency: string; amount_pence: number; applied_pence: number; requested_pence: number;
   status: 'reserved' | 'released' | 'applied' | 'review'; reason: string; invoice_id: number | null;
   provider_invoice_id: string | null; version: number; updated_at: number;
+  allocation_baseline: string | null; allocation_claims: string;
 }
 interface Order { id: string; ceiling: number; version: number; reference: string }
 export const receiptChanged = () => new ApiError(409, 'payment_changed', 'The receipt, order or reservation changed. Open the latest record to review it again.');
@@ -99,7 +104,7 @@ export async function receiptReservations(env: Env, company: Connection, receipt
     const canReconcile = row.status !== 'released' && !!row.linked_invoice_id && (!receipt.internal_shop || !!row.pending);
     return { ...reservationDto(row), status: row.pending ? 'uncertain' : row.status,
       invoiceId: row.invoice_id ?? row.covered_invoice_id, invoiceNumber: row.invoice_number, orderReference: row.order_reference,
-      canReconcile, canApply: canReconcile && row.status === 'reserved' && !row.pending &&
+      canReconcile, canApply: canReconcile && row.status === 'reserved' && row.allocation_baseline !== null && !row.pending &&
         receiptCurrent(company, receipt) && receipt.status === 'available' && applyEnabled };
   });
 }
@@ -121,8 +126,16 @@ async function findOrder(env: Env, localId: string, reference: string) {
     .bind(localId, reference).all<Order>();
   return rows.results.length === 1 && Number.isSafeInteger(rows.results[0].ceiling) && rows.results[0].ceiling > 0 ? rows.results[0] : null;
 }
-const reservedAgainstOrder = `COALESCE((SELECT SUM(r.amount_pence+r.applied_pence) FROM qb_payment_reservations r
-  WHERE r.environment=p.environment AND r.realm_id=p.realm_id AND r.order_id=o.id AND r.status<>'released'),0)`;
+// Releasing a remainder does not erase proved pence that still pay this order.
+const releasedOrderClaim = `COALESCE((SELECT CASE WHEN MAX(json_extract(span.value,'$[1]'))<=${invoiceAllocation('r.provider_invoice_id')}
+    THEN SUM(json_extract(span.value,'$[1]')-json_extract(span.value,'$[0]')) END
+  FROM json_each(r.allocation_claims) span WHERE EXISTS(SELECT 1 FROM qb_payment_receipts previous
+    WHERE previous.environment=r.environment AND previous.realm_id=r.realm_id AND previous.payment_id=r.payment_id
+      AND previous.connection_generation=p.connection_generation AND previous.connection_version=p.connection_version
+      AND previous.customer_id=r.customer_id AND previous.currency=r.currency AND previous.effect='cash'
+      AND previous.status IN ('available','applied'))),0)`;
+const reservedAgainstOrder = `COALESCE((SELECT SUM(CASE WHEN r.status='released' THEN ${releasedOrderClaim} ELSE r.amount_pence+r.applied_pence END)
+  FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id AND r.order_id=o.id),0)`;
 const linkedInvoiceFunds = `COALESCE((SELECT CASE WHEN k.status IN ('unpaid','part-paid') AND k.reason='' AND k.invoice_issue=''
       THEN MAX(0,k.outstanding_pence-COALESCE((SELECT SUM(other.amount_pence) FROM wholesale_invoice_coverage all_orders
         JOIN qb_payment_reservations other ON other.order_id=all_orders.order_id
@@ -130,7 +143,7 @@ const linkedInvoiceFunds = `COALESCE((SELECT CASE WHEN k.status IN ('unpaid','pa
           AND other.status IN ('reserved','review')),0)) ELSE 0 END
     FROM wholesale_invoice_coverage c JOIN quickbooks_exports e ON e.invoice_id=c.invoice_id AND e.environment=p.environment
       AND e.realm_id=p.realm_id AND e.state='linked' LEFT JOIN quickbooks_observations k ON k.export_id=e.id WHERE c.order_id=o.id),p.unapplied_pence)`;
-const assignedFromReceipt = `COALESCE((SELECT SUM(r.amount_pence) FROM qb_payment_reservations r
+const assignedFromReceipt = `COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r
   WHERE r.environment=p.environment AND r.realm_id=p.realm_id AND r.payment_id=p.payment_id AND r.status IN ('reserved','review')),0)`;
 
 async function insertReservation(env: Env, company: Connection, receipt: ReservationReceipt, owner: string, order: Order, actor: string, permission?: StaffWritePermission) {
@@ -138,7 +151,7 @@ async function insertReservation(env: Env, company: Connection, receipt: Reserva
   const now = Date.now();
   // The available pence, order ceiling, identity, user and both revisions are evaluated inside the insert.
   return env.DB.prepare(`WITH ${verifiedOwners}, eligible AS (
-      SELECT p.*,o.id AS order_id,MIN(p.unapplied_pence-${assignedFromReceipt},${ORDER_PAYMENT_CEILING}-${reservedAgainstOrder},${linkedInvoiceFunds}) AS cap
+      SELECT p.*,o.id AS order_id,${invoiceBaseline} AS baseline,MIN(p.unapplied_pence-${assignedFromReceipt},${ORDER_PAYMENT_CEILING}-${reservedAgainstOrder},${linkedInvoiceFunds}) AS cap
       FROM qb_payment_receipts p CROSS JOIN wholesale_preview o
       JOIN owners v ON v.remote_id=p.customer_id AND v.local_id=json_extract(o.data,'$.customerId')
       WHERE p.environment=? AND p.realm_id=? AND p.payment_id=? AND p.version=?
@@ -155,8 +168,8 @@ async function insertReservation(env: Env, company: Connection, receipt: Reserva
         AND NOT EXISTS(SELECT 1 FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
           AND r.payment_id=p.payment_id AND ${auto ? '1=1' : "r.order_id=o.id AND r.status IN ('reserved','review')"})
     ) INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
-      amount_pence,requested_pence,status,created_at,updated_at,updated_by)
-    SELECT ?,environment,realm_id,payment_id,order_id,?,customer_id,currency,cap,cap,'reserved',?,?,? FROM eligible WHERE cap>0${permission?.sql ?? ''}
+      amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline)
+    SELECT ?,environment,realm_id,payment_id,order_id,?,customer_id,currency,cap,cap,'reserved',?,?,?,baseline FROM eligible WHERE cap>0${permission?.sql ?? ''}
     ON CONFLICT DO NOTHING RETURNING *`)
     .bind(...ownerBindings(company, [receipt.customer_id]), ...receiptScope(company, receipt.payment_id), receipt.version,
       company.generation, company.version, receipt.customer_id, owner, order.id, order.version, ...companyScope(company),
@@ -269,24 +282,21 @@ export async function revalidatePaymentReservations(env: Env, company: Connectio
   const evidence = await Promise.all(active.results.map(async row => {
     const [order, possible] = await Promise.all([
       findOrder(env, row.local_customer_id, row.order_id),
-      env.DB.prepare(`SELECT e.remote_id AS invoice_id,COALESCE((SELECT SUM(a.amount_pence) FROM qb_payment_allocations a
-          WHERE a.environment=r.environment AND a.realm_id=r.realm_id AND a.payment_id=r.payment_id AND a.txn_type='Invoice'
-            AND a.txn_id=e.remote_id AND a.reversed=0),0)-COALESCE((SELECT SUM(other.applied_pence)
-          FROM qb_payment_reservations other WHERE other.environment=r.environment AND other.realm_id=r.realm_id
-            AND other.payment_id=r.payment_id AND other.provider_invoice_id=e.remote_id AND other.id<>r.id
-            AND other.status<>'released'),0) AS applied
+      env.DB.prepare(`SELECT e.remote_id AS invoice_id,${invoiceAllocation('e.remote_id')} AS total,
+          ${invoiceClaims('e.remote_id')} AS claims,${competingInvoiceBaseline('e.remote_id')} AS competing_baseline
         FROM qb_payment_reservations r JOIN wholesale_invoice_coverage c ON c.order_id=r.order_id
         JOIN quickbooks_exports e ON e.invoice_id=c.invoice_id AND e.environment=r.environment AND e.realm_id=r.realm_id AND e.state='linked'
-        WHERE r.id=? AND e.remote_id<>''`).bind(row.id).first<{ invoice_id: string; applied: number }>(),
+        WHERE r.id=? AND e.remote_id<>''`).bind(row.id).first<InvoiceAllocation & { invoice_id: string }>(),
     ]);
-    return { row, order, possible };
+    const delta = row.allocation_baseline && possible ? reservationAllocation(row.allocation_baseline, possible.invoice_id, possible) : null;
+    return { row, order, possible, delta };
   }));
-  // An external allocation may cover several reservations on a consolidated invoice. Until an
-  // Admin confirms the allocation, retain the other holds so one receipt cannot clear them twice.
-  const awaitingInvoice = evidence.some(({ row, possible }) => possible && possible.applied > row.applied_pence);
+  // Keep every hold while a new invoice allocation still needs attribution. The
+  // reduced provider unapplied balance may already reflect those same holds.
+  const awaitingInvoice = evidence.some(({ row, delta }) => row.amount_pence > 0 && !!delta?.unclaimed?.length);
   let remaining = receipt.unapplied_pence ?? 0;
-  for (const { row, order, possible } of evidence) {
-    let { status, reason, amount_pence: amount } = row;
+  for (const { row, order, possible, delta } of evidence) {
+    let { status, reason, amount_pence: amount, applied_pence: applied } = row;
     if (receipt.status === 'void' || receipt.status === 'deleted' || receipt.customer_id !== row.customer_id || receipt.currency !== row.currency || !order) {
       status = row.applied_pence ? 'review' : 'released';
       amount = 0;
@@ -294,29 +304,37 @@ export async function revalidatePaymentReservations(env: Env, company: Connectio
     } else if (receipt.internal_shop && status === 'reserved') {
       status = 'review';
       reason = 'This order has a reservation against an internal shop receipt.';
-    } else if ((!receipt.internal_shop && (!owner || owner.id !== row.local_customer_id)) || receipt.status === 'review') {
+    } else if ((!receipt.internal_shop && (!owner || owner.id !== row.local_customer_id)) || receipt.status === 'review' || receipt.effect !== 'cash') {
       status = 'review';
       reason = 'QuickBooks has not confirmed the funds and accounting customer.';
-    } else if (row.applied_pence > 0 && (!possible || possible.invoice_id !== row.provider_invoice_id || possible.applied < row.applied_pence)) {
+    } else if (row.allocation_baseline === null) {
       status = 'review';
-      amount = 0;
-      reason = 'The QuickBooks allocation changed. Recheck the original receipt and invoice.';
-    } else if (!receipt.internal_shop && possible && possible.applied > row.applied_pence) {
+      if (row.allocation_claims === '[]') {
+        amount += applied;
+        applied = 0;
+      }
+      reason = legacyAllocationReview;
+    } else if ((row.applied_pence > 0 && possible?.invoice_id !== row.provider_invoice_id) || (delta && delta.unclaimed === null)) {
       status = 'review';
-      reason = 'QuickBooks shows an allocation to this order’s invoice. Recheck the invoice balance to confirm it.';
+      reason = changedAllocationReview;
+    } else if (!receipt.internal_shop && row.amount_pence > 0 && delta?.unclaimed?.length) {
+      status = 'review';
+      reason = delta.exclusive?.length ? 'QuickBooks shows an allocation to this order’s invoice. Recheck the invoice balance to confirm it.'
+        : ambiguousAllocationReview;
     } else if (!receipt.internal_shop && !awaitingInvoice) {
       amount = Math.min(row.amount_pence, remaining, Math.max(0, order.ceiling - row.applied_pence));
       status = amount ? 'reserved' : row.applied_pence ? 'applied' : 'released';
       if (amount < row.amount_pence) reason = 'The confirmed unapplied funds or saved order amount fell.';
-      else if (status === 'reserved' && row.status === 'review') reason = '';
+      else if (row.status === 'review') reason = '';
     }
-    remaining = Math.max(0, remaining - amount);
-    if (status === row.status && reason === row.reason && amount === row.amount_pence) continue;
-    await env.DB.prepare(`UPDATE qb_payment_reservations AS r SET status=?,reason=?,amount_pence=?,version=version+1,updated_at=?,updated_by='QuickBooks receipt check'
+    const retained = reason === changedAllocationReview ? amount + applied : amount;
+    remaining = Math.max(0, remaining - retained);
+    if (status === row.status && reason === row.reason && amount === row.amount_pence && applied === row.applied_pence) continue;
+    await env.DB.prepare(`UPDATE qb_payment_reservations AS r SET status=?,reason=?,amount_pence=?,applied_pence=?,version=version+1,updated_at=?,updated_by='QuickBooks receipt check'
       WHERE r.id=? AND r.version=? AND NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.environment=r.environment
         AND a.realm_id=r.realm_id AND a.payment_id=r.payment_id AND a.status IN ('sending','uncertain'))
         AND EXISTS(SELECT 1 FROM qb_payment_receipts p WHERE p.environment=r.environment AND p.realm_id=r.realm_id AND p.payment_id=r.payment_id AND p.version=? AND NOT ${newerPaymentEvidence})
         AND ${activeCompany}`)
-      .bind(status, reason, amount, Date.now(), row.id, row.version, receipt.version, ...companyScope(company)).run();
+      .bind(status, reason, amount, applied, Date.now(), row.id, row.version, receipt.version, ...companyScope(company)).run();
   }
 }

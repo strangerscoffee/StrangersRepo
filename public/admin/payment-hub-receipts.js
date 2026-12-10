@@ -180,7 +180,12 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
       action: businessFirst ? "today-payment" : "payment-select", id: receipt.paymentId });
   }
 
-  function receiptDetail(data, back = "Back to payments") {
+  function registerReceiptDetail(data) {
+    const { accountId, orderId, from, to, q } = model.exportFilter;
+    return receiptDetail(data, undefined, { accountId, orderId, from, to, q, queue: filter === "all" ? "" : filter });
+  }
+
+  function receiptDetail(data, back = "Back to payments", register = {}) {
     const { receipt, company } = data, ccy = currency(receipt, company);
     const [label, tone] = status(receipt);
     const internalShop = receipt.internalShop;
@@ -205,6 +210,14 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     }
     const privateText = ui.privateValue;
     const orderLinks = (ids) => ids.map(id => html`<a href="${orderHref(id)}">${privateText(id)}</a>`);
+    const allocationLink = entry => {
+      const label = privateText(entry.invoiceNumber || `Invoice ${entry.invoiceId}`);
+      if (company.environment === "sandbox") {
+        const href = ui.link("payments", { ...register, payment: receipt.paymentId, ...scoped(company), exportId: entry.exportId, remoteId: entry.id });
+        return html`<a href="${href}">${label} · QuickBooks Sandbox</a>`;
+      }
+      return html`<a href="${invoiceHref(entry.invoiceId)}">${label}</a>`;
+    };
     const adjustment = entry => html`<details class="ph-related-record"><summary><span>${relatedTypes[entry.type] || "Related transaction"} ${privateText(entry.invoiceNumber || entry.id)}</span>${entry.amountPence !== null && entry.amountPence !== undefined ? privateText(amount(entry.amountPence, ccy)) : ""}</summary>
       <div class="ph-related-evidence">${ui.keyValues([["QuickBooks reference", privateText(entry.id)], ["Transaction type", relatedTypes[entry.type] || entry.type], ...(entry.status ? [["Status", entry.status]] : [])])}${entry.orderIds?.length ? html`<div class="ph-record-links">${orderLinks(entry.orderIds)}</div>` : ""}</div>
     </details>`;
@@ -228,8 +241,8 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
         ${entry.appliedPence > 0 ? html`<strong>${privateText(amount(entry.appliedPence, ccy))} applied</strong>` : ""}
         ${!entry.amountPence && !entry.appliedPence && entry.requestedPence > 0 ? html`<strong>${privateText(amount(entry.requestedPence, ccy))} originally reserved</strong>` : ""}
       </div><div class="ph-reservation-actions">${reservationAction(entry)}${["reserved", "review"].includes(entry.status) ? ui.action("Release reservation", "payment-release", entry.id) : ""}</div></div>`)}</section>` : ""}
-      ${allocations.length ? html`<section class="ph-related"><h4>QuickBooks allocations</h4>${allocations.map(entry => entry.invoiceId ? html`<div class="ph-related-line"><div>
-        <a href="${invoiceHref(entry.invoiceId)}">${privateText(entry.invoiceNumber || `Invoice ${entry.invoiceId}`)}</a>${entry.orderIds?.length ? orderLinks(entry.orderIds) : ""}${entry.reversed ? ui.tag("Reversed", "bad") : ""}
+      ${allocations.length ? html`<section class="ph-related"><h4>QuickBooks allocations</h4>${allocations.map(entry => entry.invoiceId && (company.environment === "production" || entry.exportId) ? html`<div class="ph-related-line"><div>
+        ${allocationLink(entry)}${entry.orderIds?.length ? orderLinks(entry.orderIds) : ""}${entry.reversed ? ui.tag("Reversed", "bad") : ""}
       </div>${entry.amountPence == null ? "" : html`<strong>${privateText(amount(entry.amountPence, ccy))}</strong>`}</div>` : adjustment(entry))}</section>` : ""}`,
       actions: bestAction ? ui.action(bestAction[0], `payment-${bestAction[1]}`, "", true) : "" });
   }
@@ -276,7 +289,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
         <div class="iw-list">${page.receipts?.length ? page.receipts.map(receipt => row(receipt, page.company)) : ui.note(empty)}</div>
         ${page.nextCursor ? html`<div class="w-more">${ui.action("Load more receipts", "payment-more")}</div>` : ""}`,
         Number.isSafeInteger(page.count) ? ui.tag(ui.countLabel(page.count, "receipt")) : ""),
-        detail ? receiptDetail(detail) : detailError ? ui.detail({ title: "Payment receipt", back: "Back to payments", body: ui.note(detailError) }) : ui.panel("Payment receipt", ui.note("Select a receipt to see its details.")), detailOpen)}
+        detail ? registerReceiptDetail(detail) : detailError ? ui.detail({ title: "Payment receipt", back: "Back to payments", body: ui.note(detailError) }) : ui.panel("Payment receipt", ui.note("Select a receipt to see its details.")), detailOpen)}
       ${receiptSettings(page.company, capabilities, readiness)}`;
   }
 
@@ -439,7 +452,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
         const detail = await api("GET", url(resource(id), scoped(company)));
         if (request !== opening || !host.isConnected) return true;
         model.detail = detail;
-        put(preview, receiptDetail(detail));
+        put(preview, registerReceiptDetail(detail));
       } catch (error) {
         if (request !== opening || !host.isConnected) return true;
         model.detail = null;
@@ -466,6 +479,11 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
   }
 
   return { view, review, search, row, coverage, mountCoverage, act, receiptDetail,
+    hasSandboxAllocation({ paymentId, realmId, exportId, remoteId }) {
+      const { company, receipt } = model?.detail || {};
+      return company?.environment === "sandbox" && company.realmId === realmId && receipt?.paymentId === paymentId &&
+        receipt.allocations?.some(entry => entry.type === "Invoice" && entry.exportId && String(entry.exportId) === exportId && entry.id === remoteId);
+    },
     async accountData(accountId, orderId) {
       const params = { env: "production", accountId, orderId };
       try { return await api("GET", url("", params)); } catch { return null; }
