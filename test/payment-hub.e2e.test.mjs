@@ -28,8 +28,8 @@ async function seedLedger(fixture) {
     VALUES('production',?,?,'live-fixture',1,?,?,?,?,'GBP',?,?,'cash','available','',0,?,?,?,?,'fixture')`)
     .bind(realm, id, owner, name, reference, today, pence, pence, now, now, now, `evidence-${id}`);
   const reservation = (id, orderId, pence) => db.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,
-    local_customer_id,customer_id,currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by)
-    VALUES(?,'production',?,'72',?,?,'23','GBP',?,?,'reserved',?,?,'Fixture')`).bind(id, realm, orderId, customer, pence, pence, now, now);
+    local_customer_id,customer_id,currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline)
+    VALUES(?,'production',?,'72',?,?,'23','GBP',?,?,'reserved',?,?,'Fixture','[]')`).bind(id, realm, orderId, customer, pence, pence, now, now);
   await db.batch([
     db.prepare(`UPDATE quickbooks_connections SET realm_id=?,generation='live-fixture',company_name='Fixture QuickBooks Live',status='connected',
       country='GB',currency='GBP',version=1 WHERE environment='production'`).bind(realm),
@@ -215,6 +215,115 @@ test('Payment Hub keeps own-shop receipts searchable with their QuickBooks evide
   assert.equal(await shop.count(), 0);
   assert.equal(await detail.getByRole('button', { name:'Review match', exact:true }).count(), 0);
   await confirmNoOverflow(page);
+});
+
+test('Sandbox receipt allocations open the saved balance for their company and return to the same receipt', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedLedger(fixture), now = Date.now();
+  const oldRealm = '9876543210', sandboxNumber = 'FIX-SBX-10234', liveNumber = 'FIX-LIVE-10235';
+  const address = { name:'Maple & Rye', address:'10 Fixture Lane', postcode:'NR1 1AA', vatNumber:'' };
+  async function addExport(environment, companyRealm, number, orderId, grossPence, status, outstandingPence) {
+    const invoice = { orderId, customerId:customer, orderReference:'WS-1042', invoiceDate:today, supplyDate:today, dueDate:today,
+      billTo:address, seller:{ ...address, legalName:'Strangers Coffee' }, paymentTerms:{ id:'net-30', label:'30 days', note:'' },
+      paymentInstructions:'', totals:{ grossPence, netPence:grossPence, vatPence:0 }, lines:[], vatBreakdown:[], priceBasis:'inclusive' };
+    const invoiceId = await db.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+      VALUES(?,?,?,?,?,?,'Fixture Admin') RETURNING seq`).bind(number,orderId,customer,number,JSON.stringify(invoice),now).first('seq');
+    const exportId = await db.prepare(`INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,
+      request_id,fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,remote_id,created_at,updated_at)
+      VALUES(?,?,?,'',?,?,'fixture','{}','fixture','fixture','fixture',?,'[]',?,1,'linked','6400',?,?) RETURNING id`)
+      .bind(environment,companyRealm,`Fixture ${companyRealm === oldRealm ? 'Previous Sandbox' : environment === 'sandbox' ? 'Sandbox' : 'Live'}`,
+        invoiceId,number,JSON.stringify({ candidate:{ ...invoice, number, customerRef:'23' } }),`${environment}-fixture`,now,now).first('id');
+    await db.prepare(`INSERT INTO quickbooks_observations(export_id,status,outstanding_pence,paid_pence,read_started_at,observed_at)
+      VALUES(?,?,?,?,?,?)`).bind(exportId,status,outstandingPence,grossPence-outstandingPence,now,now).run();
+    return { invoiceId, exportId };
+  }
+  const sandbox = await addExport('sandbox', realm, sandboxNumber, orderOne, 2544, 'paid', 0);
+  const live = await addExport('production', realm, liveNumber, orderTwo, 3000, 'part-paid', 2000);
+  const previous = await addExport('sandbox', oldRealm, 'FIX-OLD-10236', 'WS-' + '3'.repeat(32), 1500, 'unpaid', 1500);
+  const receipt = (environment, id, ref, pence) => db.prepare(`INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,
+    connection_generation,connection_version,customer_id,customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,
+    reason,sync_token,provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
+    VALUES(?,?,?,?,1,'23','Maple & Rye',?,?,'GBP',?,0,'cash','applied','',0,?,?,?,?,'fixture')`)
+    .bind(environment,realm,id,environment === 'sandbox' ? 'sandbox-fixture' : 'live-fixture',ref,today,pence,now,now,now,`allocation-${id}`);
+  const allocation = (environment, paymentId, remoteId, pence) => db.prepare(`INSERT INTO qb_payment_allocations(environment,realm_id,
+    payment_id,line_number,link_number,txn_type,txn_id,amount_pence) VALUES(?,?,?,0,0,'Invoice',?,?)`)
+    .bind(environment,realm,paymentId,remoteId,pence);
+  await db.batch([
+    db.prepare(`UPDATE quickbooks_connections SET realm_id=?,generation='sandbox-fixture',company_name='Fixture Sandbox',status='connected',
+      country='GB',currency='GBP',version=1 WHERE environment='sandbox'`).bind(realm),
+    db.prepare(`INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at) VALUES('sandbox',?,?,1,?)`)
+      .bind(realm, JSON.stringify({ customerLinks:{ [customer]:'23' } }),now),
+    receipt('sandbox','72','SBX-72',1000), allocation('sandbox','72','6400',1000),
+    receipt('sandbox','73','SBX-73',1544), allocation('sandbox','73','6400',1544),
+    receipt('sandbox','74','SBX-74',100), allocation('sandbox','74','6500',100),
+    receipt('production','78','LIVE-78',1000), allocation('production','78','6400',1000),
+  ]);
+
+  const get = path => fixture.request(admin, '/api/admin/wholesale' + path, 'GET', undefined, fixture.cookie);
+  const reviewPath = (id, environment, companyRealm, remoteId) => `/quickbooks/exports/${id}/review?` +
+    new URLSearchParams({ environment, realmId:companyRealm, remoteId });
+  assert.equal((await get(reviewPath(sandbox.exportId, 'sandbox', realm, '6400'))).status, 200);
+  assert.equal((await get(reviewPath(sandbox.exportId, 'sandbox', realm, '6401'))).status, 404);
+  assert.equal((await get(reviewPath(previous.exportId, 'sandbox', realm, '6400'))).status, 404);
+  assert.equal((await get(reviewPath(live.exportId, 'sandbox', realm, '6400'))).status, 404);
+  const { invoice, evidence } = await (await get(`/invoices/${sandbox.invoiceId}?environment=sandbox&realmId=${realm}`)).json();
+  assert.equal(invoice.payment.status, 'unpaid');
+  assert.equal(invoice.payment.outstandingPence, 2544);
+  assert.equal(evidence.posting, null);
+  assert.deepEqual(evidence.providerReceipts, []);
+
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width:390, height:844 }, true, { hasTouch:true });
+  const page = await context.newPage();
+  const accountingWrites = [];
+  page.on('request', request => {
+    if (request.url().includes('/quickbooks/') && request.method() !== 'GET') accountingWrites.push(request.url());
+  });
+  const detail = page.locator('.ph-record-detail'), exportDetail = page.locator('#qbExportDetail');
+  const receiptUrl = (payment, environment = 'sandbox', companyRealm = realm) =>
+    `${hub}/payments?` + new URLSearchParams({ q:environment === 'sandbox' ? 'SBX' : 'LIVE', queue:'applied', payment, env:environment, realmId:companyRealm });
+  for (const [payment, amount] of [['72','£10.00'],['73','£15.44']]) {
+    await page.goto(receiptUrl(payment));
+    await detail.getByRole('heading', { name:`SBX-${payment}`, exact:true }).waitFor();
+    await detail.getByRole('heading', { name:'QuickBooks allocations' }).waitFor();
+    await detail.locator('.ph-related-line').getByText(amount, { exact:true }).waitFor();
+    const link = detail.getByRole('link', { name:`${sandboxNumber} · QuickBooks Sandbox`, exact:true });
+    assert.equal(await link.getAttribute('href'), new URL(receiptUrl(payment)).hash + `&exportId=${sandbox.exportId}&remoteId=6400`);
+    await link.click();
+    await exportDetail.getByRole('heading', { name:`${sandboxNumber} · QuickBooks Sandbox`, exact:true }).waitFor();
+    await exportDetail.getByText(`Fixture Sandbox · Company #${realm}`, { exact:true }).waitFor();
+    await exportDetail.getByText('Paid', { exact:true }).waitFor();
+    await exportDetail.getByText(/£0\.00 outstanding/).waitFor();
+    assert.equal(await exportDetail.locator('button:not([data-sheet="wi-back"])').count(), 0);
+    await exportDetail.getByRole('button', { name:'Back to receipt', exact:true }).click();
+    await page.waitForURL(receiptUrl(payment));
+    await detail.getByRole('heading', { name:`SBX-${payment}`, exact:true }).waitFor();
+    assert.equal(await page.getByRole('searchbox', { name:'Search Payment Hub' }).inputValue(), 'SBX');
+    assert.equal(await page.locator('[data-act="wh-invoice-payment-filter"][data-id="applied"]').getAttribute('aria-pressed'), 'true');
+    await confirmNoOverflow(page);
+  }
+
+  await page.goto(receiptUrl('74'));
+  await detail.getByRole('heading', { name:'SBX-74', exact:true }).waitFor();
+  await detail.locator('.ph-related-record summary').getByText('6500', { exact:true }).waitFor();
+  assert.equal(await detail.getByRole('link', { name:/6500|QuickBooks Sandbox/ }).count(), 0);
+  for (const [companyRealm, id] of [[realm,previous.exportId],[oldRealm,previous.exportId]]) {
+    await page.goto(receiptUrl('72', 'sandbox', companyRealm) + `&exportId=${id}&remoteId=6400`);
+    await page.getByRole('heading', { name:'Sandbox invoice unavailable', exact:true }).waitFor();
+    assert.equal(await exportDetail.count(), 0);
+    await page.getByRole('button', { name:'Back to receipt', exact:true }).click();
+    await page.waitForURL(receiptUrl('72', 'sandbox', companyRealm));
+  }
+  await page.goto(receiptUrl('78', 'production'));
+  const liveLink = detail.getByRole('link', { name:liveNumber, exact:true });
+  assert.equal(await liveLink.getAttribute('href'), `#payment-hub/invoices?invoice=${live.invoiceId}`);
+  await liveLink.click();
+  await detail.getByText('Posted', { exact:true }).waitFor();
+  assert.equal(await detail.locator('.ph-balances > div').filter({ hasText:'Balance due' }).locator('dd').innerText(), '£20.00');
+  assert.equal(await db.prepare('SELECT active_environment FROM quickbooks_settings WHERE id=1').first('active_environment'), 'production');
+  assert.deepEqual(accountingWrites, []);
 });
 
 test('phone returns from a selected receipt to the same filter and scroll position', { timeout:60_000 }, async t => {

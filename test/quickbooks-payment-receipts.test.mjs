@@ -283,8 +283,8 @@ test('older unapplied receipts backfill; CDC advances only after point reads and
   sqlite.prepare("INSERT INTO wholesale_preview(kind,id,data,updated_at,version) VALUES('order',?,?,1,1)")
     .run(order, JSON.stringify({ customerId:'maple', reference:'WS-1042', totalPence:13200, preview:false }));
   sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,
-    currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by) VALUES('hold-88','production',?,'88',?,'maple',
-    '23','GBP',1000,1000,'reserved',1,1,'admin')`).run(realm,order);
+    currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline) VALUES('hold-88','production',?,'88',?,'maple',
+    '23','GBP',1000,1000,'reserved',1,1,'admin','[]')`).run(realm,order);
   await poll(); // verify inventory count
   await poll(); // sweep absent records
   const correction = cash('88',{SyncToken:'1',UnappliedAmt:32,Line:[line(100,'Invoice','51')]});

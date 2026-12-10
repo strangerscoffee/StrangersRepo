@@ -2821,7 +2821,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         const id = params.get("customer") || "";
         if (/^[A-Za-z0-9_-]{1,100}$/.test(id)) return invoiceUI?.openBillingAccount(id, () => { closeSheet(); history.back(); });
       }
-      if (!tool) return invoiceUI?.afterRoute?.();
+      if (!tool) return invoiceUI?.afterRoute?.(route);
     },
     openRoastPlan: () => { pendingRoastPlan = true; },
     searchInvoices: query => invoiceUI?.search(query),

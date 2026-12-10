@@ -310,7 +310,23 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     detailFocus = null; detailScroll = 0;
   }
   let pendingRecovery = "";
-  async function afterRoute() {
+  async function afterRoute(route) {
+    const params = new URLSearchParams(route.query);
+    if (route.view === "payments" && params.has("exportId")) {
+      const locationAtOpen = location.href, workspaceAtOpen = $(".iw-workspace");
+      const isCurrent = () => location.href === locationAtOpen && workspaceAtOpen?.isConnected;
+      const allocation = { paymentId: params.get("payment"), realmId: params.get("realmId"),
+        exportId: params.get("exportId"), remoteId: params.get("remoteId") };
+      params.delete("exportId"); params.delete("remoteId");
+      const back = () => { closeSheet(); location.replace(ui.link("payments") + (params.size ? `?${params}` : "")); };
+      if (params.get("env") === "sandbox" && receipts.hasSandboxAllocation(allocation)) {
+        try { await quickbooks.openReceiptAllocation(allocation, back, isCurrent); return; }
+        catch { /* The export may have been unlinked since the receipt was opened. */ }
+      }
+      if (isCurrent()) show(html`<div class="wi-sheet wi-choice">${title("Sandbox invoice unavailable")}
+        <div class="wi-body">${ui.note("The saved QuickBooks invoice link is unavailable for this receipt.")}</div>${footer(null, "Back to receipt")}</div>`, () => {}, back);
+      return;
+    }
     if (pendingRecovery && workspace.current() === "today") {
       const id = pendingRecovery; pendingRecovery = "";
       const button = Array.from(document.querySelectorAll('[data-act="wh-invoice-recovery-open"]')).find(button => button.dataset.id === id);

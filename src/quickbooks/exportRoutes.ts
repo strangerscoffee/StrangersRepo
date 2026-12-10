@@ -2,6 +2,7 @@ import type {StaffSession,User} from '../auth';
 import {audit} from '../audit';
 import {ApiError,type Env,invalid,json,readJson} from '../http';
 import {object} from '../wholesaleStore';
+import {id as providerId} from './connection';
 import type {Environment} from './preview';
 import {adoptExisting,checkRecovery,exportList,operation,operationResult,processExport,queueInvoice,recoveryResult,retryExport,retryRecovery} from './ledger';
 import {refreshObservation} from './observations';
@@ -68,6 +69,10 @@ export async function handleExportRoutes(req:Request,env:Env,action:string,mode:
   }
   if(!found[2]&&req.method==='GET')return json({export:await operationResult(env,saved)});
   if(found[2]==='review'&&req.method==='GET'){
+    if(url.searchParams.has('realmId')||url.searchParams.has('remoteId')){
+      const realm=providerId(url.searchParams.get('realmId')),remote=providerId(url.searchParams.get('remoteId'));
+      if(saved.realm_id!==realm||saved.remote_id!==remote||saved.state!=='linked')throw new ApiError(404,'not_found','The linked QuickBooks export is unavailable.');
+    }
     const source=saved.auto||saved.environment==='production'
       ?await env.DB.prepare('SELECT paid,payment_version FROM wholesale_invoices WHERE seq=?').bind(saved.invoice_id).first<{paid:number;payment_version:number}>()
       :null;

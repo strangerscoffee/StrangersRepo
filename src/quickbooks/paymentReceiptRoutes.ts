@@ -2,6 +2,7 @@ import { ApiError, type Env, invalid, json, readJson } from '../http';
 import { csvCell } from '../../public/shared/csv.js';
 import { connection, environment, id, type Connection } from './connection';
 import { processEvents } from './jobs';
+import { heldReservationAmount } from './paymentAllocationEvidence';
 import { applicationEnabled } from './paymentApplications';
 import { settings } from './settings';
 import { object, version } from '../wholesaleStore';
@@ -86,7 +87,7 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
     WHEN EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.environment=p.environment AND a.realm_id=p.realm_id
       AND a.payment_id=p.payment_id AND a.status IN ('sending','uncertain')) THEN 'The outcome of the payment application needs confirmation.'
     WHEN EXISTS(SELECT 1 FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
-      AND r.payment_id=p.payment_id AND (r.status='review' OR (shop.customer_id IS NOT NULL AND r.status='reserved')))
+      AND r.payment_id=p.payment_id AND (r.status='review' OR (r.status='reserved' AND (shop.customer_id IS NOT NULL OR r.allocation_baseline IS NULL))))
       THEN 'The order reservation needs a QuickBooks check.'
     ELSE '' END`;
   const search = `?8='' OR instr(lower(v.business),?8)>0 OR instr(lower(p.customer_name),?8)>0 OR instr(p.customer_id,?8)>0
@@ -112,9 +113,9 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
     )`;
   const query = `WITH ${verifiedOwners}, receipts AS (
     SELECT p.*,v.local_id AS account_id,v.business AS account_name,(shop.customer_id IS NOT NULL) AS internal_shop,${status} AS review_reason,
-      COALESCE((SELECT SUM(r.amount_pence) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
+      COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
         AND r.payment_id=p.payment_id AND r.status IN ('reserved','review')),0) AS reserved_pence,
-      COALESCE((SELECT SUM(r.amount_pence) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
+      COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
         AND r.payment_id=p.payment_id AND r.status IN ('reserved','review') AND r.order_id=?14),0) AS order_reserved_pence,
       (p.effect='cash' AND p.connection_generation=?3 AND p.connection_version=?5 AND (?6=0 OR p.observed_at>=?7)
         AND NOT ${pendingPaymentEvidence}) AS counted
@@ -240,7 +241,7 @@ async function receiptDetail(env: Env, company: Connection, paymentId: string) {
   if (!receipt) throw missing();
   const [allocations, reservations] = await Promise.all([
     env.DB.prepare(`SELECT a.txn_type AS type,a.txn_id AS id,a.amount_pence AS amountPence,a.reversed,a.line_number AS lineNumber,
-      i.seq AS invoiceId,COALESCE(i.invoice_number,(
+      i.seq AS invoiceId,CASE WHEN i.seq IS NOT NULL THEN e.id END AS exportId,COALESCE(i.invoice_number,(
         SELECT MIN(x.doc_number) FROM wholesale_invoiced_elsewhere x WHERE a.txn_type='Invoice'
           AND x.environment=a.environment AND x.realm_id=a.realm_id AND x.remote_id=a.txn_id
       )) AS invoiceNumber,(
@@ -256,7 +257,7 @@ async function receiptDetail(env: Env, company: Connection, paymentId: string) {
       WHERE a.environment=? AND a.realm_id=? AND a.payment_id=? ORDER BY a.line_number,a.link_number`)
       .bind(company.environment, company.realm_id, paymentId)
       .all<{type: string; id: string; amountPence: number | null; reversed: number; lineNumber: number; invoiceId: number | null;
-        invoiceNumber: string | null; orderIds: string}>(),
+        exportId: number | null; invoiceNumber: string | null; orderIds: string}>(),
     receiptReservations(env, company, receipt),
   ]);
   await assertCompany(env, company);

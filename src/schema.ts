@@ -18,7 +18,7 @@ import { migrateResets } from "./wholesaleReset";
 import { migrateInsights } from "./insights";
 import { migrateReporting } from "./reporting";
 import { migrateQuickBooks } from "./quickbooks/schema";
-import { migratePaymentReservations } from "./quickbooks/paymentReservationSchema";
+import { migratePaymentAllocationEvidence, migratePaymentReservations } from "./quickbooks/paymentReservationSchema";
 import { migrateInternalShopPayments } from "./quickbooks/internalShopPayments";
 import { migrateQuickBooksRuntime } from "./quickbooks/runtimeSchema";
 import { digest as sha256 } from "./quickbooks/crypto";
@@ -1093,6 +1093,7 @@ const MIGRATIONS: Migration[] = [
   } },
   { id: 102, name: "QuickBooks payment reservations and reviewed applications", run: migratePaymentReservations },
   { id: 103, name: "QuickBooks internal shop payment identity", run: migrateInternalShopPayments },
+  { id: 104, name: "QuickBooks reservation allocation evidence", run: migratePaymentAllocationEvidence },
 ];
 
 async function migrate(env: Env): Promise<void> {
