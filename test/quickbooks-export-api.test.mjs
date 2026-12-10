@@ -20,6 +20,15 @@ async function connect(environment='sandbox'){
  await ok('POST',root+'/confirm',{ifVersion:pending.connection.version,vatNumber:'GB123456789',confirmed:true},ADMIN,environment);
  const mappings=(await ok('GET',root+'/mappings',undefined,ADMIN,environment)).body;
  await ok('PUT',root+'/mappings',{ifVersion:mappings.version,connectionVersion:(await state(environment)).connection.version,customer:{localId:customer.id,quickbooksId:'3'},coffeeItemId:'50',deliveryItemId:'51',taxMappings:[{rateId:'standard',basisPoints:2000,taxCodeId:'3'},{rateId:'zero',basisPoints:0,taxCodeId:'4'},{rateId:'exempt',basisPoints:0,taxCodeId:'5'}],term:{localId:'net-30',quickbooksId:'30'},reviewed:true},ADMIN,environment);
+ // This suite observes every provider call for export and webhook authorization.
+ // Start each connected company with a completed receipt poll and a future due time.
+ // The QuickBooks app settings suite exercises the real scheduled receipt alarms.
+ const now=Date.now();
+ const [receiptCursor]=await srv.sqlAsync(`INSERT OR REPLACE INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,
+   phase,scan_started_at,snapshot_count,covered_through,last_success_at,next_at)
+   SELECT environment,realm_id,generation,version,'cdc',${now},0,${now},${now},${now+86_400_000}
+   FROM quickbooks_connections WHERE environment='${environment}' AND status='connected' RETURNING environment`);
+ assert.equal(receiptCursor?.environment,environment);
 }
 async function issued({basis='inclusive',quantity=2,rate='standard',delivery=0,pack='kilo',fulfilment='Roastery collection',reference=''}={}){
  const old=(await ok('GET','/api/admin/wholesale/invoice-settings')).body;
@@ -35,6 +44,7 @@ async function settled(id,environment='sandbox',states=['linked','review','pause
 }
 async function retry(saved,environment='sandbox'){await ok('POST',root+`/exports/${saved.id}/retry`,{ifVersion:saved.version,modeVersion:(await state(environment)).modeVersion,reviewed:true},ADMIN,environment);await ok('POST',root+'/exports/'+saved.id+'/process',{},ADMIN,environment);return settled(saved.id,environment);}
 const posts=(environment='sandbox')=>provider.state.calls.filter(c=>c.method==='POST'&&c.path.endsWith('/invoice')&&c.path.startsWith('/'+environment+'/'));
+const assertNoProviderCalls=(since,message)=>assert.deepEqual(provider.state.calls.slice(since).map(({method,path})=>({method,path})),[],message);
 before(async()=>{
  provider=await startQuickBooksProvider();srv=await startServer({scheduled:true,writeLimit:5000,vars:({base})=>({...quickBooksVars(provider.origin),QUICKBOOKS_SANDBOX_WEBHOOK_TOKEN:'sandbox-verifier-secret-for-tests',QUICKBOOKS_PRODUCTION_WEBHOOK_TOKEN:'production-verifier-secret-for-tests',QUICKBOOKS_REDIRECT_URI:base+root+'/callback',RESEND_API_KEY:'fixture-resend-key',RESEND_API_URL:provider.origin+'/resend'})});
  ADMIN=(await ok('POST','/api/auth/setup',{name:'Integration Owner',username:'owner',password:'owner-password',code:SETUP_CODE},null)).cookie;
@@ -47,7 +57,7 @@ after(async()=>{await srv?.stop();await provider?.stop();});
 test('Exports and environment controls require a current admin; production stays gated until testing is complete',async()=>{
  const before=provider.state.calls.length;
  for(const cookie of [null,STAFF,BUYER])for(const [method,path,body]of [['PUT','/mode',{}],['POST','/approve-live',{}],['POST','/invoices/1/export',{}],['POST','/exports/1/retry',{}],['POST','/exports/1/process',{}],['POST','/exports/1/link-existing',{}],['POST','/exports/1/refresh',{}],['GET','/exports']])assert.ok([401,403].includes((await call(method,root+path,body,cookie)).status));
- assert.equal(provider.state.calls.length,before);const s=await state();assert.equal(s.activeEnvironment,'sandbox');assert.equal((await call('PUT',root+'/mode',{ifVersion:s.modeVersion,environment:'production',reviewed:true})).status,409);
+ assertNoProviderCalls(before,'denied export and environment controls do not contact QuickBooks');const s=await state();assert.equal(s.activeEnvironment,'sandbox');assert.equal((await call('PUT',root+'/mode',{ifVersion:s.modeVersion,environment:'production',reviewed:true})).status,409);
 });
 test('Sandbox export preserves prices, VAT, terms, supply dates, addresses and source identity without customer payment changes',async()=>{
  first=await issued();const sent=await send(first);assert.equal(sent.status,202,sent.text);const saved=await settled(sent.body.export.id);assert.equal(saved.state,'linked',JSON.stringify(saved));assert.equal(saved.observation.status,'unpaid');
@@ -346,7 +356,7 @@ test("Live posting recovery holds an incomplete, empty, wrong-customer or duplic
     assert.ok([401, 403].includes((await call("POST", recoveryPath(pending.id, "-check"), body, cookie, live)).status));
     assert.ok([401, 403].includes((await retryRecovery(recovery, true, cookie)).status));
   }
-  assert.equal(provider.state.calls.length, beforeDenied, "denied recovery requests do not read or write QuickBooks");
+  assertNoProviderCalls(beforeDenied, "denied recovery requests do not read or write QuickBooks");
   assert.equal(accountingWrites().length, before + 1);
 });
 
@@ -774,7 +784,7 @@ test('Webhook signatures, environment isolation, unknown companies and unsupport
  assert.equal((await webhook('production',event('wrong-key','1000'),'sandbox-verifier-secret-for-tests')).status,401);
  assert.equal((await webhook('production',event('unknown-realm','1000','invoice','updated','999999'))).status,200);
  assert.equal((await webhook('production',event('employee-event','1000','employee'))).status,200);
- assert.equal(provider.state.calls.length,before);assert.deepEqual(eventKeys(),existingEvents);
+ assertNoProviderCalls(before,'invalid or unsupported webhooks do not contact QuickBooks');assert.deepEqual(eventKeys(),existingEvents);
 });
 test('Signed invoice events update only Live balances and exact webhook replays remain idempotent',async()=>{
  const live=(await ok('GET',root+'/exports?invoiceId='+first.id,undefined,ADMIN,'production')).body.exports[0];provider.state.pay('production',live.remoteId,18);

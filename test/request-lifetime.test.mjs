@@ -61,18 +61,19 @@ test('a failed schema request can retry without caching the failure',async()=>{
 });
 test('each cron event shares one schema check across its jobs and owns its own pending I/O', async t => {
  const worker = (await load('../src/index.ts')).default;
- const gate = deferred();
+ const gates = [deferred(), deferred()];
  let checks = 0;
  const env = {
    DB: {prepare(sql) {
      assert.match(sql, /SELECT COUNT\(\*\) AS applied FROM schema_migrations/);
-     checks++;
+     const gate = gates[checks++];
+     assert.ok(gate, 'the jobs in each event share their readiness read');
      return {first: () => gate.promise};
    }},
    SCHEMA_DEPLOY_ONLY: '1', WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING: 'yes',
    WHOLESALE_ROYAL_MAIL_PUBLIC_TRACKING_PROFILE: 'busy', ROYAL_MAIL_BROWSER: {},
  };
- t.mock.method(console, 'error', () => {});
+ const errors = t.mock.method(console, 'error', () => {});
  const tick = async () => {
    const jobs = [];
    await worker.scheduled({cron: '*/5 * * * *', scheduledTime: Date.now()}, env, {
@@ -81,10 +82,19 @@ test('each cron event shares one schema check across its jobs and owns its own p
    return jobs;
  };
  const first = await tick(), second = await tick();
- gate.resolve({applied: 0});
- const outcomes = await Promise.all([Promise.all(first), Promise.all(second)]);
- assert.deepEqual(outcomes, [[undefined, undefined, 'schema_pending'], [undefined, undefined, 'schema_pending']]);
  assert.equal(checks, 2, 'one readiness read for each of the two overlapping events');
+ // Royal Mail, the receipt wake and CRM handle pending schema independently.
+ // The remaining five-minute job group propagates the readiness error.
+ const expected = [undefined, undefined, undefined, 'schema_pending'];
+ try {
+   gates[1].resolve({applied: 0});
+   assert.deepEqual(await promptly(Promise.all(second)), expected);
+   assert.equal(errors.mock.calls.filter(call => call.arguments[0] === 'Scheduled QuickBooks receipt sync did not start').length, 1);
+ } finally {
+   gates[0].resolve({applied: 0});
+ }
+ assert.deepEqual(await promptly(Promise.all(first)), expected);
+ assert.equal(errors.mock.calls.filter(call => call.arguments[0] === 'Scheduled QuickBooks receipt sync did not start').length, 2);
 });
 test('a token request can recover while an earlier key lookup belongs to an ended request',async()=>{
  const abandoned=deferred(),{env,calls}=database({firstKeyRead:abandoned});
