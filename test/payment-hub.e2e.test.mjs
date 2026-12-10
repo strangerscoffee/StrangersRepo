@@ -53,6 +53,26 @@ async function waitForView(page, view) {
   await page.locator('#main').getByRole('heading', { name:view, exact:true }).waitFor();
 }
 
+async function holdSearchTimer(page) {
+  await page.evaluate(() => {
+    const schedule = window.setTimeout, cancel = window.clearTimeout, held = -1;
+    let pending;
+    window.setTimeout = (callback, delay, ...args) => {
+      if (delay !== 220) return schedule(callback, delay, ...args);
+      pending = () => callback(...args);
+      return held;
+    };
+    window.clearTimeout = id => { if (id === held) pending = undefined; else cancel(id); };
+    window.finishHeldSearch = () => {
+      window.setTimeout = schedule;
+      window.clearTimeout = cancel;
+      if (!pending) return false;
+      pending();
+      return true;
+    };
+  });
+}
+
 async function capture(page, file) {
   const directory = process.env.PAYMENT_HUB_SCREENSHOTS;
   if (!directory) return;
@@ -183,6 +203,7 @@ test('Payment Hub keeps own-shop receipts searchable with their QuickBooks evide
   await search.fill('Strangers Roastery');
   await page.getByRole('button', { name:/BANK-72/ }).waitFor({ state:'detached' });
   await shop.getByText('Internal shop', { exact:true }).waitFor();
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'wiSearch');
   await external.click();
   await detail.getByRole('button', { name:'Review match' }).waitFor();
   assert.equal(await detail.getByText('Internal shop', { exact:true }).count(), 0);
@@ -205,16 +226,86 @@ test('Payment Hub keeps own-shop receipts searchable with their QuickBooks evide
   await detail.getByText('£100.00', { exact:true }).waitFor();
   assert.match(await detail.getByRole('link', { name:shopOrder, exact:true }).getAttribute('href'), new RegExp(`order=${shopOrder}`));
 
+  // Hold the debounced search until the filter has already loaded the cleared query.
+  await holdSearchTimer(page);
   await search.fill('');
   await page.getByRole('button', { name:'In review', exact:true }).click();
   await external.waitFor();
-  await needsCheck.click();
-  await detail.getByText(incident, { exact:true }).waitFor();
+
+  // If a duplicate read starts, let the newer selection finish before its response arrives.
+  const {promise: duplicateRead, resolve: started} = Promise.withResolvers();
+  const {promise: finishRead, resolve: releaseRead} = Promise.withResolvers();
+  await page.route(url => url.pathname === receiptPath && url.searchParams.get('status') === 'review', async route => {
+    started();
+    await finishRead;
+    return route.fallback();
+  });
+  try {
+    if (await page.evaluate(() => window.finishHeldSearch())) await duplicateRead;
+    await needsCheck.click();
+    await detail.getByText(incident, { exact:true }).waitFor();
+  } finally { releaseRead(); }
+  await page.locator('#main[aria-busy=false]').waitFor();
+  assert.equal(await detail.getByRole('heading', { name:'SHOP-75', exact:true }).count(), 1);
+  assert.equal(await page.evaluate(() => document.activeElement?.id), 'phDetailTitle');
   await detail.getByText('Internal shop', { exact:true }).waitFor();
   await detail.getByRole('button', { name:'Check QuickBooks', exact:true }).waitFor();
   assert.equal(await shop.count(), 0);
   assert.equal(await detail.getByRole('button', { name:'Review match', exact:true }).count(), 0);
   await confirmNoOverflow(page);
+});
+
+test('opening a receipt takes precedence over a pending search and keeps the results for Back', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await seedLedger(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+
+  for (const inFlight of [false, true]) {
+    const context = await openLocalBrowser(fixture,browser,{width:390,height:844},true,{hasTouch:true});
+    const {promise: searchStarted, resolve: started} = Promise.withResolvers();
+    const {promise: releaseSearch, resolve: release} = Promise.withResolvers();
+    try {
+      const page = await context.newPage();
+      const search = page.getByRole('searchbox',{name:'Search Payment Hub'});
+      const receipt = page.getByRole('button',{name:/BANK-72/});
+      const match = page.getByRole('button',{name:/BANK-73/});
+      await page.goto(hub + '/payments?q=');
+      await receipt.waitFor();
+      if (!inFlight) await holdSearchTimer(page);
+      else {
+        let first = true;
+        await page.route(url => url.pathname === receiptPath && url.searchParams.get('q') === 'BANK-73', async route => {
+          if (first) {
+            first = false;
+            started();
+            await releaseSearch;
+          }
+          return route.fallback();
+        });
+      }
+      await search.fill('BANK-73');
+      if (inFlight) await searchStarted;
+      await receipt.click();
+      const title = page.getByRole('heading',{name:'BANK-72',exact:true});
+      await title.waitFor();
+      if (!inFlight) await page.evaluate(() => window.finishHeldSearch());
+      release();
+      await page.locator('#main[aria-busy=false]').waitFor();
+      assert.equal(await title.evaluate(node => node === document.activeElement),true);
+      assert.equal(await receipt.isVisible(),false);
+
+      await page.getByRole('button',{name:'Back to payments'}).click();
+      await match.waitFor();
+      assert.equal(await search.inputValue(),'BANK-73');
+      assert.equal(await receipt.count(),0);
+      assert.equal(await page.getByRole('heading',{name:'Payment register',exact:true}).evaluate(node => node === document.activeElement),true);
+    } finally {
+      release();
+      await context.close();
+    }
+  }
 });
 
 test('Sandbox receipt allocations open the saved balance for their company and return to the same receipt', { timeout:60_000 }, async t => {
@@ -372,6 +463,63 @@ test('phone returns from a selected receipt to the same filter and scroll positi
   }
 });
 
+test('closing a bookmarked receipt keeps the register scope and restores keyboard focus', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await seedLedger(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width:390, height:844 }, true, { hasTouch:true });
+  const page = await context.newPage();
+  for (const q of ['BANK-72', 'no-matching-receipt']) {
+    const scope = new URLSearchParams({env:'production',realmId:realm,queue:'reserved',accountId:customer,from:today,to:today,q});
+    const register = `${hub}/payments?${scope}`;
+    await page.goto(register + '&payment=72');
+    const back = page.getByRole('button', { name:'Back to payments', exact:true });
+    await back.waitFor();
+    await back.press('Enter');
+    await page.waitForURL(register);
+    const focus = q === 'BANK-72' ? page.getByRole('button', { name:/BANK-72/ }) : page.getByRole('heading', { name:'Payment register', exact:true });
+    await focus.waitFor();
+    assert.equal(await focus.evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.getByRole('button', { name:'Reserved', exact:true }).getAttribute('aria-pressed'), 'true');
+    assert.equal(await page.getByRole('searchbox', { name:'Search Payment Hub' }).inputValue(), q);
+    await page.reload();
+    await focus.waitFor();
+    assert.equal(await back.isVisible(), false);
+  }
+});
+
+test('keyboard focus moves to the first appended receipt when the final page loads', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedLedger(fixture);
+  await db.prepare(`WITH RECURSIVE sequence(n) AS (VALUES(100) UNION ALL SELECT n+1 FROM sequence WHERE n<153)
+    INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,connection_generation,connection_version,customer_id,
+      customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
+      provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
+    SELECT environment,realm_id,sequence.n,connection_generation,connection_version,customer_id,customer_name,
+      'PAGE-'||sequence.n,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
+      provider_updated_at,read_started_at,observed_at,'fixture-'||sequence.n,write_key
+    FROM qb_payment_receipts CROSS JOIN sequence WHERE payment_id='72'`).run();
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
+  const page = await context.newPage();
+  await page.goto(`${hub}/payments?env=production&realmId=${realm}`);
+  const more = page.getByRole('button', { name:'Load more receipts', exact:true });
+  await more.waitFor();
+  const rows = page.locator('[data-act="wh-invoice-payment-select"]');
+  const before = new Set(await rows.evaluateAll(nodes => nodes.map(node => node.dataset.id)));
+  await more.press('Enter');
+  await more.waitFor({ state:'detached' });
+  const after = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.id));
+  assert.equal(before.size,50);
+  assert.equal(after.length,56);
+  const first = after.find(id => !before.has(id));
+  await page.waitForFunction(id => document.activeElement.dataset.id === id, first, { timeout:5000 });
+});
+
 test('a branch order shows only its own Live reservation when Sandbox is selected', { timeout:60_000 }, async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());
@@ -410,6 +558,110 @@ test('a branch order shows only its own Live reservation when Sandbox is selecte
   await page.reload();
   await available.getByText('Unconfirmed', { exact:true }).waitFor();
   assert.equal(await reservation.locator('dd').innerText(), 'Unconfirmed');
+});
+
+test('invoice actions fit together on phone and scroll independently of a long desktop register', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedLedger(fixture), now = Date.now();
+  const address = {name:'Maple & Rye',address:'10 Fixture Lane',postcode:'NR1 1AA',vatNumber:''};
+  const orderId = 'WS-' + 'A1'.repeat(16);
+  const base = {orderId,customerId:customer,invoiceDate:today,supplyDate:today,dueDate:today,billTo:address,
+    seller:{...address,legalName:'Strangers Coffee'},paymentTerms:{id:'net-30',label:'30 days',note:''},
+    totals:{grossPence:1700,netPence:1700,vatPence:0},vatBreakdown:[],priceBasis:'inclusive',lines:[]};
+  const addInvoice = (number, data) => db.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+    VALUES(?,?,?,?,?,?,'Fixture Admin') RETURNING seq`).bind(number,data.orderId,customer,number,JSON.stringify(data),now).first('seq');
+  const short = await addInvoice('INV-LAYOUT-SHORT', base);
+  const tall = await addInvoice('INV-LAYOUT-TALL', {...base,orderId:orderTwo,orderReference:'WS-1043'});
+  const exportId = await db.prepare(`INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,
+    request_id,fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,remote_id,created_at,updated_at)
+    VALUES('production',?,'Fixture Live','',?,'fixture-layout','fixture','{}','fixture','fixture','fixture',?,'[]','live-fixture',1,'linked','6400',?,?) RETURNING id`)
+    .bind(realm,tall,JSON.stringify({candidate:{...base,orderId:orderTwo,number:'INV-LAYOUT-TALL',customerRef:'23'}}),now,now).first('id');
+  await db.batch([
+    db.prepare(`UPDATE qb_payment_reservations SET status='released',amount_pence=0,version=version+1 WHERE order_id=?`).bind(orderTwo),
+    db.prepare(`INSERT INTO quickbooks_observations(export_id,status,outstanding_pence,paid_pence,read_started_at,observed_at,due_date)
+      VALUES(?,'paid',0,1700,?,?,?)`).bind(exportId,now,now,today),
+    db.prepare(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<34)
+      INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+      SELECT 'LAYOUT-FILLER-'||i,printf('WS-%032d',i+10),?,'fixture-invoice-'||i,
+        json_set(?,'$.orderId',printf('WS-%032d',i+10)),?,'Fixture Admin' FROM seq`).bind(customer,JSON.stringify(base),now-1000),
+    db.prepare(`WITH RECURSIVE seq(i) AS (SELECT 100 UNION ALL SELECT i+1 FROM seq WHERE i<116)
+      INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,connection_generation,connection_version,customer_id,customer_name,
+        reference,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
+      SELECT 'production',?,CAST(i AS TEXT),'live-fixture',1,'23','Maple & Rye','LAYOUT-RECEIPT-'||i,?,'GBP',100,0,'cash','applied','',0,?,?,?,
+        'layout-payment-'||i,'fixture' FROM seq`).bind(realm,today,now,now,now),
+    db.prepare(`WITH RECURSIVE seq(i) AS (SELECT 100 UNION ALL SELECT i+1 FROM seq WHERE i<116)
+      INSERT INTO qb_payment_allocations(environment,realm_id,payment_id,line_number,link_number,txn_type,txn_id,amount_pence)
+      SELECT 'production',?,CAST(i AS TEXT),0,0,'Invoice','6400',100 FROM seq`).bind(realm),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  const targetBoxIsClear = control => control.evaluate(node => {
+    const {top,bottom,left,width,height} = node.getBoundingClientRect();
+    const bar = document.getElementById('tabBar');
+    return top>=0 && bottom<=(bar.getClientRects().length ? bar.getBoundingClientRect().top : innerHeight)
+      && node.contains(document.elementFromPoint(left+width/2,top+height/2));
+  });
+
+  const phone = await openLocalBrowser(fixture,browser,{width:390,height:844},true,{hasTouch:true});
+  const mobile = await phone.newPage();
+  await mobile.goto(hub + '/invoices?invoice=' + short);
+  const mobileDetail = mobile.locator('.ph-record-detail');
+  const reference = mobileDetail.getByRole('link',{name:orderId,exact:true});
+  await reference.waitFor();
+  assert.equal(await reference.getAttribute('href'), '#payment-hub?order=' + orderId);
+  const selection = await reference.evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return {reference:range.toString(),lines:Array.from(range.getClientRects()).filter(rect => rect.width).length};
+  });
+  assert.deepEqual(selection,{reference:orderId,lines:1});
+  const geometry = await mobileDetail.locator('.ph-record-actions>.btn').evaluateAll(buttons => buttons.map(node => {
+    const {height,top,width} = node.getBoundingClientRect();
+    return [Math.round(top),Math.round(width),Math.round(height)];
+  }));
+  assert.equal(geometry.length,3);
+  assert.ok(geometry[0][2]>=44);
+  assert.deepEqual(geometry[1],geometry[0]);
+  assert.deepEqual(geometry[2],geometry[0]);
+
+  const accountTools = mobile.getByRole('navigation',{name:'Invoice account tools'});
+  await accountTools.getByRole('link',{name:'Customer tabs'}).waitFor();
+  const billing = accountTools.getByRole('link',{name:'Billing accounts',exact:true});
+  const billingImport = accountTools.getByRole('link',{name:'Import account emails',exact:true});
+  assert.equal(await billingImport.getAttribute('href'), '#payment-hub/invoices?tool=account-emails');
+  assert.ok(await billingImport.evaluate(node => node.getBoundingClientRect().top - node.previousElementSibling.getBoundingClientRect().bottom>=8));
+  for (const control of [mobileDetail.getByRole('link',{name:'PDF'}),billing,billingImport]) {
+    await control.focus();
+    assert.equal(await targetBoxIsClear(control),true, `${await control.innerText()} at ${JSON.stringify(await control.boundingBox())}`);
+  }
+  await confirmNoOverflow(mobile);
+  await mobile.getByRole('button',{name:'Hide figures',exact:true}).click();
+  assert.equal(await reference.count(),0);
+  assert.equal(await mobileDetail.locator(`a[href="#payment-hub?order=${orderId}"]`).isVisible(),false);
+  await phone.close();
+
+  const desktop = await openLocalBrowser(fixture,browser,{width:1440,height:920},true);
+  const page = await desktop.newPage();
+  await page.goto(hub + '/invoices?invoice=' + tall);
+  const pane = page.locator('.ph-register-detail');
+  await pane.getByRole('link',{name:'WS-1043',exact:true}).waitFor();
+  await pane.getByRole('heading',{name:'Related receipts'}).waitFor();
+  await page.locator('.ph-register').evaluate(node => node.scrollIntoView({block:'start'}));
+  const geometryBefore = await pane.evaluate(node => ({
+    innerHeight:node.clientHeight,innerContent:node.scrollHeight,pageY:window.scrollY,pageHeight:document.documentElement.scrollHeight,
+  }));
+  assert.ok(geometryBefore.innerContent>geometryBefore.innerHeight+100);
+  assert.ok(geometryBefore.pageHeight-geometryBefore.pageY>2*920);
+  await pane.evaluate(node => { node.scrollTop=node.scrollHeight; });
+  for (const control of [pane.getByRole('button',{name:'Open invoice'}),pane.getByRole('link',{name:'PDF'}),pane.getByRole('link',{name:'Billing account',exact:true})]) {
+    assert.equal(await targetBoxIsClear(control),true);
+  }
+  assert.equal(await page.evaluate(() => window.scrollY),geometryBefore.pageY);
+  await page.locator('.ph-register-queue').getByRole('button',{name:/INV-LAYOUT-TALL/}).click();
+  await pane.getByRole('heading',{name:'Related receipts'}).waitFor();
+  assert.equal(await pane.evaluate(node => node.scrollTop),0);
+  await confirmNoOverflow(page);
 });
 
 test('invoice search, detail and CSV agree on the selected customer branch', { timeout:60_000 }, async t => {
