@@ -1,0 +1,212 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import { admin, openLocalBrowser, startEditorFixture } from './editor-integration-fixture.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const hub = admin + '/#payment-hub';
+const shortBusiness = 'Acacia';
+const longBusiness = 'Starlight International Coffee and Hospitality Partnership';
+const longBusinessId = 'starlight';
+const invoiceBusiness = 'Beech Coffee Services';
+const invoiceNumber = 'INV-FIXTURE-BILLING';
+
+async function seedAccounts(fixture) {
+  const db = await fixture.runtime.getD1Database('DB');
+  const now = Date.now();
+  await db.batch([
+    ['acacia', shortBusiness, 'acacia'],
+    ['beech', invoiceBusiness, 'beech'],
+    [longBusinessId, longBusiness, 'starlight'],
+  ].map(([id, business, contact]) => db.prepare(
+    "INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('customer',?,?,1,?)"
+  ).bind(id, JSON.stringify({
+    business, status:'Active', address:'10 Fixture Lane', postcode:'NR1 1AA',
+    accountsEmail:contact + '@accounts.fixture.invalid',
+  }), now)));
+
+  const date = new Date(now).toISOString().slice(0, 10);
+  const billTo = { name:invoiceBusiness, address:'10 Fixture Lane', postcode:'NR1 1AA', vatNumber:'' };
+  const totals = { grossPence:1700, netPence:1700, vatPence:0 };
+  const invoice = {
+    orderId:'WS-' + '1'.repeat(32), customerId:'beech', orderReference:'WS-1042',
+    invoiceDate:date, supplyDate:date, dueDate:date, billTo,
+    seller:{ ...billTo, legalName:'Strangers Coffee' },
+    paymentTerms:{ id:'net-30', label:'30 days', note:'' },
+    totals, vatBreakdown:[], priceBasis:'inclusive',
+    lines:[{ kind:'coffee', description:'House coffee', quantity:1, rateId:'zero', rateLabel:'Zero rated',
+      ratePence:0, unitPricePence:1700, ...totals }],
+  };
+  return db.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+    VALUES(?,?,?,?,?,?,'Fixture Admin') RETURNING seq`)
+    .bind(invoiceNumber, invoice.orderId, invoice.customerId, invoiceNumber, JSON.stringify(invoice), now).first('seq');
+}
+
+async function capture(page, file) {
+  const directory = process.env.PAYMENT_HUB_SCREENSHOTS;
+  if (!directory) return;
+  await mkdir(directory, { recursive:true });
+  await page.screenshot({ animations:'disabled', path:directory + '/' + file + '.png' });
+}
+
+const heading = (page, name) => page.getByRole('heading', { name, exact:true });
+const searchBox = page => page.getByRole('searchbox', { name:'Search billing accounts' });
+const accountRow = (page, name) => page.getByRole('button', { name:new RegExp('^' + name) });
+
+async function openDirectory(page) {
+  await page.goto(hub);
+  const view = page.getByRole('combobox', { name:'Payment Hub view' });
+  if ((await page.viewportSize()).width < 700) await view.selectOption('invoices');
+  else await page.getByRole('navigation', { name:'Payment Hub views' }).getByRole('link', { name:'Invoices', exact:true }).click();
+  await page.getByRole('navigation', { name:'Invoice account tools' })
+    .getByRole('link', { name:'Billing accounts', exact:true }).click();
+  await heading(page, 'Billing accounts').waitFor();
+  await accountRow(page, shortBusiness).waitFor();
+}
+
+async function checkTouchTarget(control) {
+  await control.scrollIntoViewIfNeeded();
+  const bounds = await control.evaluate(node => {
+    const { left, right, top, bottom, height } = node.getBoundingClientRect();
+    const tabBar = document.getElementById('tabBar');
+    const visibleBottom = !node.closest('#sheet') && tabBar?.getClientRects().length ? tabBar.getBoundingClientRect().top : innerHeight;
+    return { left, right, top, bottom, height, visibleBottom, width:innerWidth,
+      hit:node.contains(document.elementFromPoint((left + right) / 2, (top + bottom) / 2)) };
+  });
+  assert.ok(bounds.height >= 44, JSON.stringify(bounds));
+  assert.ok(bounds.left >= 0 && bounds.right <= bounds.width && bounds.top >= 0 && bounds.bottom <= bounds.visibleBottom,
+    JSON.stringify(bounds));
+  assert.ok(bounds.hit, JSON.stringify(bounds));
+}
+
+async function checkNoOverflow(page) {
+  const dimensions = await page.evaluate(() => ({
+    documentWidth:document.documentElement.scrollWidth, viewportWidth:innerWidth,
+  }));
+  assert.ok(dimensions.documentWidth <= dimensions.viewportWidth, JSON.stringify(dimensions));
+}
+
+test('Billing accounts uses a single phone pane and preserves the desktop directory', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const invoiceId = await seedAccounts(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+
+  const phone = await openLocalBrowser(fixture, browser, { width:390, height:844 }, true, { hasTouch:true });
+  const mobile = await phone.newPage();
+  await mobile.emulateMedia({ colorScheme:'dark' });
+  await openDirectory(mobile);
+  await capture(mobile, 'billing-accounts-phone-list');
+  assert.equal(await heading(mobile, 'Billing details').isVisible(), false);
+  const search = searchBox(mobile);
+  const chosen = accountRow(mobile, longBusiness);
+  await checkTouchTarget(chosen);
+  await search.fill('hospitality');
+  await accountRow(mobile, shortBusiness).waitFor({ state:'hidden' });
+  assert.equal(await search.evaluate(node => node === document.activeElement), true);
+  await chosen.tap();
+
+  const sheet = mobile.locator('#sheet');
+  const details = heading(sheet, 'Billing account');
+  await details.waitFor();
+  await sheet.getByText(longBusiness, { exact:true }).waitFor();
+  await capture(mobile, 'billing-accounts-phone-detail');
+  assert.equal(await heading(mobile.locator('#main'), 'Billing details').isVisible(), false);
+  await checkNoOverflow(mobile);
+  const back = sheet.getByRole('button', { name:'Back', exact:true });
+  const statement = sheet.getByRole('button', { name:'Preview statement' });
+  const schedule = sheet.getByRole('button', { name:'Billing schedule' });
+  for (const control of [back, statement, schedule]) await checkTouchTarget(control);
+
+  await statement.tap();
+  await heading(sheet, 'Account statement').waitFor();
+  await back.tap();
+  await details.waitFor();
+  await schedule.tap();
+  await heading(sheet, 'Billing schedule').waitFor();
+  await back.tap();
+  await details.waitFor();
+
+  await back.tap();
+  await details.waitFor({ state:'hidden' });
+  await chosen.waitFor();
+  assert.equal(await search.inputValue(), 'hospitality');
+  await chosen.and(mobile.locator(':focus')).waitFor();
+  await search.fill('nonexistent example');
+  await mobile.getByText('No matching billing accounts.', { exact:true }).waitFor();
+  assert.equal(await search.isVisible(), true);
+  assert.equal(await details.isVisible(), false);
+  await checkNoOverflow(mobile);
+  await search.fill('');
+  await accountRow(mobile, shortBusiness).waitFor();
+
+  const narrow = await openLocalBrowser(fixture, browser, { width:320, height:700 }, true, { hasTouch:true });
+  const narrowPage = await narrow.newPage();
+  await narrowPage.goto(hub + '/invoices?tool=accounts');
+  await accountRow(narrowPage, shortBusiness).tap();
+  const narrowSheet = narrowPage.locator('#sheet');
+  const shortTitle = narrowSheet.getByText(shortBusiness, { exact:true });
+  await shortTitle.waitFor();
+  assert.equal(await shortTitle.evaluate(node => {
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    return Array.from(range.getClientRects()).filter(rect => rect.width > 0 && rect.height > 0)
+      .map(rect => Math.round(rect.top)).filter((top, index, rows) => rows.indexOf(top) === index).length;
+  }), 1);
+  await checkNoOverflow(narrowPage);
+  await checkTouchTarget(narrowSheet.getByRole('button', { name:'Preview statement' }));
+
+  await narrowPage.goto(hub + '/invoices?tool=legacy-account&customer=' + longBusinessId);
+  const legacyOpener = narrowPage.getByRole('button', { name:'Open account statement and schedule' });
+  await checkTouchTarget(legacyOpener);
+  await legacyOpener.tap();
+  await narrowSheet.getByText(longBusiness, { exact:true }).waitFor();
+  await checkNoOverflow(narrowPage);
+  await narrowSheet.getByRole('button', { name:'Back', exact:true }).tap();
+  await legacyOpener.and(narrowPage.locator(':focus')).waitFor();
+
+  await narrowPage.setViewportSize({ width:700, height:900 });
+  await narrowPage.goto(hub + '/invoices?tool=accounts');
+  await accountRow(narrowPage, shortBusiness).waitFor();
+  assert.equal(await heading(narrowPage, 'Billing details').isVisible(), false);
+  await checkNoOverflow(narrowPage);
+
+  const desktop = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
+  const page = await desktop.newPage();
+  await openDirectory(page);
+  await heading(page, shortBusiness).waitFor();
+  const desktopSearch = searchBox(page);
+  const desktopDetail = heading(page, 'Billing details');
+  assert.ok((await desktopSearch.boundingBox()).x < (await desktopDetail.boundingBox()).x);
+  await accountRow(page, longBusiness).click();
+  await heading(page, longBusiness).waitFor();
+  assert.equal(await desktopSearch.isVisible(), true);
+  assert.equal(await page.locator('#sheet').isVisible(), false);
+  await checkNoOverflow(page);
+  await capture(page, 'billing-accounts-desktop');
+
+  await page.setViewportSize({ width:1024, height:920 });
+  assert.ok((await desktopSearch.boundingBox()).x < (await desktopDetail.boundingBox()).x);
+  await checkNoOverflow(page);
+  await desktopSearch.fill('no such account');
+  await page.getByText('No matching billing accounts.', { exact:true }).waitFor();
+  assert.equal(await desktopDetail.isVisible(), false);
+  await checkNoOverflow(page);
+
+  await mobile.goto(hub + '/invoices?invoice=' + invoiceId);
+  await mobile.locator('.ph-register-detail').getByRole('button', { name:'Open invoice', exact:true }).tap();
+  const invoiceHeading = heading(sheet, invoiceNumber);
+  await invoiceHeading.waitFor();
+  await sheet.getByRole('button', { name:'Billing account', exact:true }).tap();
+  await details.waitFor();
+  await sheet.getByText(invoiceBusiness, { exact:true }).waitFor();
+  await statement.tap();
+  await heading(sheet, 'Account statement').waitFor();
+  await back.tap();
+  await details.waitFor({ timeout:10_000 });
+  await sheet.getByText(invoiceBusiness, { exact:true }).waitFor();
+  await back.tap();
+  await invoiceHeading.waitFor();
+});

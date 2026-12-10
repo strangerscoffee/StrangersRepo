@@ -30,7 +30,9 @@
 .iw-stats .v{font-size:clamp(22px,2.6vw,31px);overflow-wrap:anywhere}
 .iw-stats .s{line-height:1.35}
 .iw-split{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(0,1fr);gap:var(--wi-gap);align-items:start;min-width:0}
-.iw-split.iw-accounts{grid-template-columns:minmax(210px,.7fr) minmax(0,1.6fr)}
+.iw-split.iw-accounts{grid-template-columns:minmax(252px,.7fr) minmax(0,1.6fr)}
+.iw-accounts .iw-heading{flex-wrap:wrap}
+.iw-accounts .iw-heading>div{flex:1 1 220px}
 .iw-stack{display:grid;align-content:start;gap:var(--wi-gap);min-width:0}
 .iw-panel{min-width:0;overflow:hidden}
 .iw-panel>header{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:6px 10px;padding:12px var(--wi-inset);min-height:49px;border-bottom:1px solid var(--line)}
@@ -330,14 +332,17 @@ html[data-hide-figures] .w-sensitive :is(.iw-table td,.iw-register-date,.wi-head
   #iwRegisterPreview{display:none}
   .iw-register-row:has(.wi-invoice-row[data-selected=true]){background:none}
 }
-@container invoice-workspace (max-width:620px){
-  .iw-tabs.seg,.iw-accounts>.iw-stack:last-child{display:none}
-  .iw-view-picker{display:grid;gap:4px}
-  .iw-view-picker{flex:1;min-width:0}
+@container invoice-workspace (max-width:700px){
   .iw-split.iw-accounts{grid-template-columns:minmax(0,1fr)}
+  .iw-accounts>.iw-stack:last-child{display:none}
   .iw-account-list{max-height:none;overflow:visible}
   .iw-account-list .item[aria-pressed=true]{background:none}
   .iw-account-list .item[aria-pressed=true] .chev{color:var(--muted)}
+}
+@container invoice-workspace (max-width:620px){
+  .iw-tabs.seg{display:none}
+  .iw-view-picker{display:grid;gap:4px}
+  .iw-view-picker{flex:1;min-width:0}
   .wi-invoice-row{grid-template-columns:30px minmax(0,1fr) minmax(0,auto) 14px;grid-template-areas:"icon identity status arrow" ". amount status arrow";gap:4px 8px}
   .wi-invoice-row .ic{grid-area:icon;width:30px;height:30px}
   .wi-invoice-row .tx{grid-area:identity;align-self:center}
@@ -365,8 +370,6 @@ html[data-hide-figures] .w-sensitive :is(.iw-table td,.iw-register-date,.wi-head
   .iw-recovery-panel .iw-pairs>div{padding-block:6px}
   .iw-recovery-actions>.btn{flex:1 1 auto}
   .iw-recovery-actions>.hint{flex-basis:100%}
-  .iw-account-details .iw-pairs>div:nth-child(-n+2){grid-template-columns:minmax(0,1fr);gap:3px}
-  .iw-account-details .iw-pairs>div:nth-child(-n+2) dd{text-align:start}
   .wi-auto-row{grid-template-areas:"title switch" "hint hint";align-items:start}
   .wi-auto-row h4{align-self:center}
   .wi-auto-item{grid-template-columns:minmax(0,1fr)}
@@ -409,6 +412,9 @@ html[data-hide-figures] .w-sensitive :is(.iw-table td,.iw-register-date,.wi-head
   .iw-batch-entry-end{max-width:112px}
   .iw-batch-entry-end .btn{min-height:44px}
   .wi-workflow .item.has-action{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:start}
+  .iw-account-sheet .iw-item-action{grid-column:2;justify-content:start}
+  .iw-account-details .iw-pairs>div:nth-child(-n+2){grid-template-columns:minmax(0,1fr);gap:3px}
+  .iw-account-details .iw-pairs>div:nth-child(-n+2) dd{text-align:start}
   .wi-workflow-log>li{display:grid}
 }
 @container invoice-sheet (max-width:365px){

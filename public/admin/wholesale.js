@@ -491,7 +491,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       title = "Billing account";
       const id = params.get("customer") || "";
       content = /^[A-Za-z0-9_-]{1,100}$/.test(id)
-        ? html`${await accountPaymentSummary(read, id)}<div class="row"><button class="btn soft" type="button" data-act="wh-billing-account" data-id="${id}">Open account statement and schedule</button>
+        ? html`${await accountPaymentSummary(read, id)}<div class="wi-workflow-actions"><button class="btn soft" type="button" data-act="wh-billing-account" data-id="${id}">Open account statement and schedule</button>
           <a class="btn soft" href="${hubHref("invoices", {tool:"policy",customer:id})}">Edit billing policy</a></div>`
         : html`<p class="hint">Choose a customer account.</p>`;
     } else if (route.view === "invoices" && tool === "account-emails") {
@@ -535,8 +535,9 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     }
     const customer = params.get("customer");
     const back = hubHref(route.view, route.view === "invoices" && customer ? {customer, branch:params.get("branch") || "all"} : null);
+    const accountWorkspace = route.view === "invoices" && ["accounts", "legacy-account"].includes(tool);
     return html`<div class="w-workspace w-operations w-invoicing">${head("Payment Hub", "", privacyToggle())}
-      <div class="w-content w-sensitive">${title ? html`${invoiceUI.navigation?.(route.view) || ""}<p><a class="btn sm soft" href="${back}">Back to ${route.view === "invoices" ? "Invoices" : "Reconciliation"}</a></p>
+      <div class="w-content w-sensitive${accountWorkspace ? " wi-workspace iw-workspace" : ""}">${title ? html`${invoiceUI.navigation?.(route.view) || ""}<p><a class="btn sm soft" href="${back}">Back to ${route.view === "invoices" ? "Invoices" : "Reconciliation"}</a></p>
         ${["tabs","accounts"].includes(tool) ? "" : html`<h2>${title}</h2>`}` : ""}${content}</div></div>`;
   }
   const policyPath = id => "/api/admin/wholesale/customers/" + encodeURIComponent(id) + "/billing";
@@ -2828,7 +2829,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     searchBillingAccounts: query => invoiceUI?.accountsSearch(query),
     invoicingChange: (...args) => invoiceUI?.workspaceChange(...args),
     async act(name, id, el) {
-      if (name === "wh-billing-account") { await invoiceUI?.openBillingAccount(id, () => closeSheet()); return; }
+      if (name === "wh-billing-account") { await invoiceUI?.openBillingAccount(id, closeSheet, undefined, { opener: el }); return; }
       if (name === "wh-royal-mail-credentials") { await openRoyalMailCredentials(id); return; }
       if (name === "wh-royal-mail-toggle" || name === "wh-royal-mail-reload") { await changeRoyalMailSettings(name === "wh-royal-mail-reload"); return; }
       if (name.startsWith("wh-bike-")) { await bikeCourierUI?.act(name, el); return; }

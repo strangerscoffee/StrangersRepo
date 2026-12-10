@@ -73,14 +73,14 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   workspace.registerReceipts(receipts);
 
   // Each nested picker has one parent draft; gestures restore it instead of discarding edits.
-  function show(content, handler, back) {
+  function show(content, handler, back, opener) {
     let cleanup = () => {};
     openSheet(content, async (action, element) => {
       const form = element.closest(".wi-sheet");
       if (form?.dataset.wiBusy) return;
       if (action === "wi-back") { await busy(form, back); return; }
       await handler(action, element, form);
-    });
+    }, opener);
     const form = $("#sheet .wi-sheet"), controller = new AbortController(), scrim = $("#scrim");
     const observer = new MutationObserver(() => { if (!form?.isConnected) cleanup(); });
     cleanup = () => { controller.abort(); observer.disconnect(); };
