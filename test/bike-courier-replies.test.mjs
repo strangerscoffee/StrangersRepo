@@ -32,6 +32,7 @@ before(async () => {
   await DB.batch([...lib.BIKE_CONNECTION_SCHEMA, ...lib.BIKE_OUTBOX_SCHEMA, ...lib.BIKE_REPLY_SCHEMA,
     "ALTER TABLE bike_courier_connection ADD COLUMN webhook_verified_at INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE bike_courier_connection ADD COLUMN subscribed_at INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE bike_courier_connection ADD COLUMN hours TEXT",
     "CREATE TABLE wholesale_preview (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL, PRIMARY KEY(kind,id))",
     "CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at INTEGER, kind TEXT, actor TEXT, text TEXT)",
   ].map(s => DB.prepare(s)));
@@ -199,4 +200,27 @@ test("turning on replies subscribes the app to the WhatsApp account", async () =
   assert.match((await env.DB.prepare("SELECT text FROM audit_log WHERE kind='bike_courier_test'").first()).text, /ending 200/);
   await assert.rejects(handleBikeConnection(new Request("https://admin.example.test/api/admin/wholesale/bike-courier/subscribe", { method: "POST" }),
     env, "subscribe", { id: "s", name: "Staff", role: "manager" }, graph), { status: 403 });
+});
+
+test("admins change the collection hours; messages held for the old hours move to the new ones", async () => {
+  const put = (body, user = admin) => handleBikeConnection(new Request("https://admin.example.test/api/admin/wholesale/bike-courier/hours",
+    { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(body) }), env, "hours", user);
+  const before = await (await handleBikeConnection(new Request("https://admin.example.test/api/admin/wholesale/bike-courier"), env, "", admin)).json();
+  assert.equal(before.hoursSummary, "Mon–Thu 8am–4pm, Fri 8am–11am");
+  const now = Date.now();
+  await env.DB.prepare(`INSERT INTO bike_courier_notifications(order_id,kind,recipient,parameters,state,next_at,created_at,updated_at,detail)
+    VALUES('WS-HELD','ready','+447700900200','[]','pending',?,?,?,'Held until the courier''s hours; eligible to send Mon 1 Jan, 08:00.')`).bind(now + 9e7, now, now).run();
+  // Every day, all day: a held message is due now.
+  const always = Array.from({ length: 7 }, () => ({ open: 0, close: 1440 }));
+  await assert.rejects(put({ version: before.version, hours: always }, { id: "m", name: "Manager", role: "manager" }), { status: 403 });
+  await assert.rejects(put({ version: before.version, hours: Array(7).fill(null) }), { status: 400 });
+  await assert.rejects(put({ version: before.version - 1, hours: always }), { status: 409 });
+  const saved = await (await put({ version: before.version, hours: always })).json();
+  assert.equal(saved.hoursSummary, "Mon–Sun 12am–midnight");
+  assert.equal(saved.version, before.version + 1);
+  const held = await env.DB.prepare("SELECT next_at,detail FROM bike_courier_notifications WHERE order_id='WS-HELD'").first();
+  assert.ok(held.next_at <= Date.now());
+  assert.equal(held.detail, "");
+  assert.match((await env.DB.prepare("SELECT text FROM audit_log WHERE kind='bike_courier_hours'").first()).text, /Mon–Sun/);
+  await env.DB.prepare("DELETE FROM bike_courier_notifications WHERE order_id='WS-HELD'").run();
 });

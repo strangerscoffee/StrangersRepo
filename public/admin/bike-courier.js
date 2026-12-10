@@ -35,8 +35,9 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
         <dl class="w-bike-details"><div><dt>Courier number</dt><dd>${s.courierNumber || "Not set"}</dd></div>
         <div><dt>Message consent</dt><dd>${s.optedIn ? "Confirmed" : "Not confirmed"}</dd></div>
         <div><dt>Template</dt><dd>${s.templatesVerified ? "Verified" : "Verification needed"}</dd></div>
-        <div><dt>Sent</dt><dd>Mon–Thu 8am–4pm, Fri 8am–11am. Orders marked Ready at other times wait until 8am on the next collection day.</dd></div></dl>
+        <div><dt>Collection hours</dt><dd>${s.hoursSummary || "Not set"}. Orders marked Ready at other times wait until the next collection day starts.</dd></div></dl>
         <div class="w-bike-actions"><button type="button" class="btn soft" data-act="wh-bike-edit">${svg("tune")} Edit settings</button>
+        <button type="button" class="btn soft" data-act="wh-bike-hours">Edit hours</button>
         <button type="button" class="btn soft" data-act="wh-bike-verify" ${disabled(!s.connected)}>Verify template</button>
         <button type="button" class="btn soft" data-act="wh-bike-test" ${disabled(!s.ready)}>Send a test message</button></div>
       </section>
@@ -202,9 +203,55 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
       }
     }, opener);
   }
+  // Collection hours (the owner's request, 10 Dec 2026): a start and finish for each day, or no collections that day.
+  const DAYS = [[1,"Monday"],[2,"Tuesday"],[3,"Wednesday"],[4,"Thursday"],[5,"Friday"],[6,"Saturday"],[0,"Sunday"]];
+  const timeOf = minutes => String(Math.floor(minutes / 60) % 24).padStart(2, "0") + ":" + String(minutes % 60).padStart(2, "0");
+  const minutesOf = value => { const m = /^(\d{2}):(\d{2})$/.exec(value || ""); return m ? Number(m[1]) * 60 + Number(m[2]) : NaN; };
+  function editHours(opener) {
+    const week = settings.hours || [];
+    openSheet(html`<form class="w-sheet w-bike-form w-bike-hours" novalidate>${editorHeading("Collection hours")}
+      <p class="hint">Collection messages go only within these hours, UK time. A bike order marked Ready at other times waits until the next collection day starts.</p>
+      <fieldset class="w-bike-fields">${DAYS.map(([day, name]) => {
+        const hours = week[day];
+        return html`<div class="w-bike-day" data-day="${day}">
+          <label class="w-bike-day-on"><input type="checkbox" name="on${day}" ${hours ? raw("checked") : ""}><span>${name}</span></label>
+          <label class="field"><span class="fl">From</span><input type="time" name="open${day}" step="300" value="${timeOf(hours?.open ?? 480)}" ${hours ? "" : raw("disabled")}></label>
+          <label class="field"><span class="fl">Until</span><input type="time" name="close${day}" step="300" value="${timeOf(hours?.close ?? 960)}" ${hours ? "" : raw("disabled")}></label>
+        </div>`;
+      })}</fieldset>
+      <p class="err" role="alert"></p><div class="row w-actions">${cancel()}<button class="btn" type="submit">Save hours</button></div>
+      </form>`, async (act, form) => {
+      if (act !== "submit") return;
+      const error = form.querySelector(".err"), fields = form.elements, group = form.querySelector("fieldset");
+      const hours = [0,1,2,3,4,5,6].map(day => fields["on" + day].checked
+        ? {open:minutesOf(fields["open" + day].value), close:fields["close" + day].value === "00:00" ? 1440 : minutesOf(fields["close" + day].value)} : null);
+      const bad = DAYS.find(([day]) => hours[day] && !(hours[day].open < hours[day].close));
+      if (bad) { error.textContent = bad[1] + ": the finish must be after the start."; fields["close" + bad[0]].focus(); return; }
+      if (hours.every(day => !day)) { error.textContent = "Keep at least one collection day."; return; }
+      error.textContent = "";
+      group.disabled = true;
+      try {
+        const saved = await api("PUT", base + "/hours", {version:settings.version, hours});
+        if (!form.isConnected) return;
+        remember(saved); closeSheet(); toast("Collection hours saved."); await reload();
+      } catch (e) {
+        if (!form.isConnected) return;
+        group.disabled = false;
+        error.textContent = e.status === 409 ? "The courier settings changed on another device. Close this and open Edit hours again." : e.message;
+      }
+    }, opener);
+    const form = document.querySelector("#sheet .w-bike-hours");
+    form.addEventListener("input", () => { form.querySelector(".err").textContent = ""; });
+    form.addEventListener("change", event => {
+      const day = /^on(\d)$/.exec(event.target.name || "")?.[1];
+      if (day === undefined) return;
+      form.elements["open" + day].disabled = form.elements["close" + day].disabled = !event.target.checked;
+    });
+  }
   async function act(name, button) {
     if (!settings || !button?.isConnected || button.disabled) return;
     if (name === "wh-bike-edit") { edit(button); return; }
+    if (name === "wh-bike-hours") { editHours(button); return; }
     if (name === "wh-bike-key") { useKey(button); return; }
     if (name === "wh-bike-disconnect" && !await confirmAction({title:"Disconnect WhatsApp?",detail:"Courier messages will pause until WhatsApp is connected again.",accept:"Disconnect",opener:button})) return;
     button.disabled = true;

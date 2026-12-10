@@ -2,6 +2,7 @@ import { newId, type User } from "../auth";
 import { ApiError, invalid, json, readJson, type Env } from "../http";
 import { digest, keyBytes, seal, unseal } from "../quickbooks/crypto";
 import { audit } from "../audit";
+import { bikeSendLabel, bikeSendTime, checkHours, hoursSummary, readHours } from "../wholesale/bikeCourierHours";
 
 const ROOT = "/api/admin/wholesale/bike-courier";
 const GRAPH_VERSION = "v27.0";
@@ -11,7 +12,7 @@ const ID = /^[1-9][0-9]{0,31}$/;
 interface Row {
   version:number; courier_number:string; opted_in:number; ready_template:string; dispatch_template:string; language:string;
   templates_verified:number; token_data:string|null; token_context:string|null; generation:string|null; sender:string; expires_at:number;
-  webhook_verified_at?:number; subscribed_at?:number;
+  webhook_verified_at?:number; subscribed_at?:number; hours?:string|null;
 }
 type MetaFetch = (input: string, init?: RequestInit) => Promise<Response>;
 const conflict = () => new ApiError(409, "bike_courier_changed", "Courier settings changed. Reload and try again.");
@@ -24,6 +25,12 @@ const metaReason = (step: string, error?: { code?: unknown; error_subcode?: unkn
     typeof error?.type === "string" ? error.type.replace(/[^\w ]/g, "").slice(0, 40) : "",
     typeof error?.message === "string" ? error.message.replace(/[A-Za-z0-9_-]{24,}/g, "…").replace(/https?:\S+/g, "…").slice(0, 160) : ""]
     .filter(Boolean).join(", ");
+
+/** The courier's collection hours as saved in Admin, else the usual ones. */
+export async function courierHours(env: Env) {
+  const row = await env.DB.prepare("SELECT hours FROM bike_courier_connection WHERE id=1").first<{hours:string|null}>().catch(() => null);
+  return readHours(row?.hours);
+}
 
 async function readRow(env: Env) {
   const row = await env.DB.prepare("SELECT * FROM bike_courier_connection WHERE id=1").first<Row>();
@@ -95,6 +102,7 @@ async function present(row: Row, req: Request, env: Env) {
   return { configured:!!c, connected:active, ready:ready(row,c), sender:active ? row.sender : "", expiresAt:row.expires_at,
     courierNumber:row.courier_number, optedIn:!!row.opted_in, readyTemplate:row.ready_template, dispatchTemplate:row.dispatch_template,
     language:row.language, templatesVerified:active && !!row.templates_verified, version:row.version, redirectUri:callbackUrl(req,env),
+    hours:readHours(row.hours), hoursSummary:hoursSummary(readHours(row.hours)),
     // Courier replies (the owner's request, 9 Dec 2026): what Meta's webhook setup needs, and how far it's got.
     replies:{ webhookUrl:new URL(WEBHOOK_PATH, env.ADMIN_HOST ? "https://" + env.ADMIN_HOST : req.url).href,
       verifyToken:await webhookVerifyToken(env), verifiedAt:row.webhook_verified_at || 0, subscribedAt:row.subscribed_at || 0,
@@ -274,6 +282,25 @@ async function verify(env: Env, row: Row, c: Config, read: MetaFetch) {
   if (!approved) throw invalid("The Ready for collection template must be an approved utility template in the selected language with six numbered body parameters.");
 }
 
+/** Admin → Bike courier → Collection hours (the owner's request, 10 Dec 2026): when collection messages may go.
+ *  Messages already held for the old hours are moved to the new ones. */
+async function saveHours(req: Request, env: Env, user: User, row: Row) {
+  const body = await readJson(req,2048);
+  if (!body || typeof body!=="object" || Array.isArray(body) || !Number.isInteger(body.version)) throw invalid("A settings version is required.");
+  if (body.version !== row.version) throw conflict();
+  const week = checkHours(body.hours);
+  if (!week) throw invalid("Give each collection day a start before its finish, and keep at least one day.");
+  const now = Date.now(), sendAt = bikeSendTime(now, week);
+  const held = sendAt > now ? "Held until the courier's hours; eligible to send " + bikeSendLabel(sendAt) + "." : "";
+  const results = await env.DB.batch([
+    env.DB.prepare("UPDATE bike_courier_connection SET version=version+1,hours=? WHERE id=1 AND version=?").bind(JSON.stringify(week),row.version),
+    env.DB.prepare(`UPDATE bike_courier_notifications SET next_at=?,detail=?,updated_at=? WHERE state='pending' AND detail LIKE 'Held until the courier''s hours%'
+      AND changes()=1`).bind(sendAt,held,now),
+  ]);
+  if (!results[0].meta.changes) throw conflict();
+  await audit(env,"bike_courier_hours",user.name,`Changed the bike courier's collection hours to ${hoursSummary(week)}.`);
+}
+
 async function settings(req: Request, env: Env, user: User, row: Row) {
   const body = await readJson(req,4096);
   if (!body || typeof body!=="object" || Array.isArray(body) || !Number.isInteger(body.version)) throw invalid("A settings version is required.");
@@ -305,6 +332,7 @@ export async function handleBikeConnection(req: Request, env: Env, route: string
   if (route==="" && req.method==="GET") return json(await present(row,req,env));
   if (route==="replies" && req.method==="GET") return replies(env);
   if (route==="settings" && req.method==="PUT") await settings(req,env,user,row);
+  else if (route==="hours" && req.method==="PUT") await saveHours(req,env,user,row);
   else if (route==="connect" && req.method==="POST") {
     if (!c) throw invalid("Configure the Meta app, sender and token encryption key before connecting.");
     const state = newId(32);
