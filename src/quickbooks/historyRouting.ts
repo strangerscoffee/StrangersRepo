@@ -19,7 +19,7 @@ const localId = (value: string) => `(typeof(${value})='text' AND length(${value}
   AND ${value} NOT GLOB '*[^A-Za-z0-9:._-]*')`;
 const safeJson = (value: string) => `(CASE WHEN json_valid(${value}) THEN ${value} ELSE '{}' END)`;
 const siteGross = `json_extract(${safeJson("site.data")},'$.totals.grossPence')`;
-const frozenCustomerRef = (payload: string) => `json_extract(${safeJson(payload)},'$.CustomerRef.value')`;
+export const frozenCustomerRef = (payload: string) => `json_extract(${safeJson(payload)},'$.CustomerRef.value')`;
 export const HISTORY_FROZEN_CUSTOMER_REF = frozenCustomerRef("e.payload");
 
 // Only the exact foreign document observed before an export write can share a

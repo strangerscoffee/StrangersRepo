@@ -1,5 +1,6 @@
+import { openBillingPolicy, saveBillingPolicy } from "./wholesale-ui-helpers.mjs";
 import { selectWholesaleSection } from "./admin-workspace-helpers.mjs";
-// The accounts email in the browser: applying for an account (phone, light and dark), Admin's customer form (iPad) and
+// The accounts email in the browser: applying for an account (phone, light and dark), Admin's Payment Hub (iPad) and
 // My account (phone).
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -54,18 +55,19 @@ test("applying for an account takes an accounts email if it's different", async 
   assert.equal(lune.accountsEmail, "accounts@lune.example");
 });
 
-test("Admin edits it on the customer, and the business sees it in My account", async () => {
+test("Admin edits it in Payment Hub, and the business sees it in My account", async () => {
   const lune = (await call("GET", "/api/admin/wholesale")).body.customers.find((c) => c.business === "Lune House light");
   for (const colorScheme of ["light", "dark"]) {
     const { ctx, p, errors } = await page(ADMIN, { width: 820, height: 1180 }, { colorScheme, isMobile: true, hasTouch: true });
     await p.goto(srv.base + "/admin#wholesale");
     await selectWholesaleSection(p, "customers");
     await p.locator('[data-act="wh-customer"]', { hasText: "Lune House light" }).click();
-    assert.equal(await p.locator("#wAccountsEmail").inputValue(), colorScheme === "light" ? "accounts@lune.example" : "finance@lune.example");
-    await p.locator("#wAccountsEmail").fill("finance@lune.example");
+    const policy = await openBillingPolicy(p);
+    const email = policy.locator('[name="accountsEmail"]');
+    assert.equal(await email.inputValue(), colorScheme === "light" ? "accounts@lune.example" : "finance@lune.example");
+    await email.fill("finance@lune.example");
     await shot(p, `admin-${colorScheme}`);
-    await p.locator('#wCustomerForm button[type="submit"]').click();
-    await p.locator("#wCustomerForm").waitFor({ state: "detached" });
+    await saveBillingPolicy(p, policy);
     assert.deepEqual(errors, []);
     await ctx.close();
   }

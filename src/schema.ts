@@ -18,6 +18,7 @@ import { migrateResets } from "./wholesaleReset";
 import { migrateInsights } from "./insights";
 import { migrateReporting } from "./reporting";
 import { migrateQuickBooks } from "./quickbooks/schema";
+import { migratePaymentReservations } from "./quickbooks/paymentReservationSchema";
 import { migrateQuickBooksRuntime } from "./quickbooks/runtimeSchema";
 import { digest as sha256 } from "./quickbooks/crypto";
 
@@ -1085,6 +1086,11 @@ const MIGRATIONS: Migration[] = [
   { id: 98, name: "Guard reviewed staff rota week changes", run: migrateWeekReviews },
   { id: 99, name: "Staff rota occurrence overrides and routine history", run: migrateRoutineOccurrences },
   { id: 100, name: "Staff rota payroll sign-offs", run: migratePayroll },
+  { id: 101, name: "QuickBooks receipt register and catch-up", run: async env => {
+    const { migratePaymentReceipts } = await import("./quickbooks/paymentReceiptSchema");
+    await migratePaymentReceipts(env);
+  } },
+  { id: 102, name: "QuickBooks payment reservations and reviewed applications", run: migratePaymentReservations },
 ];
 
 async function migrate(env: Env): Promise<void> {

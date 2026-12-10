@@ -221,10 +221,24 @@ test("Staff and Admin share the destination and queue as an uncertain purchase i
   await admin.reload();
   const held = await rowAt(admin, "attention");
   assert.match(await held.innerText(), /account|hold/i);
-  await held.getByRole("button").click();
-  await admin.getByRole("heading", {name: "Billing account"}).waitFor();
-  assert.match(await adminSheet.innerText(), /Dove Street Café/);
+  const dispatchHash = new URL(admin.url()).hash;
+  const accountRead = Promise.withResolvers(), releaseAccount = Promise.withResolvers();
+  await admin.route("**/api/admin/wholesale/invoicing/accounts/" + customerId, async route => {
+    accountRead.resolve();
+    await releaseAccount.promise;
+    await route.continue();
+  }, {times:1});
+  try {
+    await held.getByRole("button").click();
+    await admin.waitForURL(url => url.hash === "#payment-hub/invoices?tool=legacy-account&customer=" + customerId + "&from=dispatch");
+    await accountRead.promise;
+    await admin.locator("#main").getByRole("heading", {name:"Billing account", exact:true}).waitFor();
+    assert.equal(await adminSheet.getByText("Dove Street Café", {exact:true}).count(), 0);
+  } finally { releaseAccount.resolve(); }
+  await adminSheet.getByRole("heading", {name:"Billing account", exact:true}).waitFor();
+  await adminSheet.getByText("Dove Street Café", {exact:true}).waitFor();
   await adminSheet.getByRole("button", {name: "Back", exact: true}).click();
+  await admin.waitForURL(url => url.hash === dispatchHash);
   assert.equal(await (await rowAt(admin, "attention")).getByRole("button", {name:"Manual dispatch"}).count(), 0);
   await db.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.status','Active'), version=version+1 WHERE kind='customer' AND id=?").bind(customerId).run();
   await admin.reload();

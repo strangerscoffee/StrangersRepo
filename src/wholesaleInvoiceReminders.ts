@@ -8,6 +8,8 @@ import { ApiError, type Env, invalid, json, readJson } from './http';
 import { ukDay } from './insightsMath';
 import { connection } from './quickbooks/connection';
 import { digest } from './quickbooks/crypto';
+import { paymentApplicationHold } from './quickbooks/paymentApplications';
+import { paymentEvidenceHold } from './quickbooks/paymentReceipts';
 import { refreshObservation } from './quickbooks/observations';
 import type { ExportOperation } from './quickbooks/operationTypes';
 import type { Customer } from './wholesaleAccounts';
@@ -62,6 +64,9 @@ async function verifiedDraft(req: Request, env: Env, invoice: InvoiceDocument) {
     throw block('reminder_unconfirmed', 'Confirm the previous reminder’s outcome before preparing another.');
   }
   if (!exported) throw block('reminder_unlinked', 'Link this invoice to QuickBooks Live before preparing a payment reminder.');
+  const hold = await env.DB.prepare(`SELECT (${paymentApplicationHold('i.seq', 'e.realm_id')} OR ${paymentEvidenceHold('e')}) AS held
+    FROM wholesale_invoices i JOIN quickbooks_exports e ON e.invoice_id=i.seq WHERE e.id=?`).bind(exported.id).first<number>('held');
+  if (hold) throw block('reminder_payment_review', 'Review the reserved receipt or unconfirmed payment application before sending a reminder.');
   if (!emailReady(env)) throw block('email_off', 'Payment reminder emails need the site’s email service to be set up.');
   const customer = contact ? JSON.parse(contact.data) as Customer : null;
   const accounts = customer?.accountsEmail?.trim();
@@ -137,7 +142,8 @@ async function sendReminder(req: Request, env: Env, invoice: InvoiceDocument, us
       (review_key,invoice_id,recipient,amount_pence,due_date,actor,status,created_at,updated_at)
       SELECT ?,?,?,?,?,?,'sending',?,?
       WHERE EXISTS(SELECT 1 FROM quickbooks_exports e JOIN quickbooks_observations o ON o.export_id=e.id
-        WHERE e.id=? AND e.invoice_id=? AND e.environment='production' AND e.state='linked' AND e.remote_id=? AND o.version=?)
+        WHERE e.id=? AND e.invoice_id=? AND e.environment='production' AND e.state='linked' AND e.remote_id=? AND o.version=?
+          AND NOT ${paymentApplicationHold('e.invoice_id', 'e.realm_id')} AND NOT (${paymentEvidenceHold('e')}))
         AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production' AND realm_id=? AND version=? AND generation=? AND status='connected')
         AND EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=?)
         AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND active=1)

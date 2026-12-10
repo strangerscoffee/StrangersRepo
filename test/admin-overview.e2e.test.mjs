@@ -1,4 +1,4 @@
-import { selectInvoiceView, selectWholesaleSection } from './admin-workspace-helpers.mjs';
+import { openInvoiceDocument, openPaymentHub, selectInvoiceView } from './admin-workspace-helpers.mjs';
 import{test,before,after}from'node:test';import assert from'node:assert/strict';import{createRequire}from'node:module';import{mkdir}from'node:fs/promises';
 import{startServer,SETUP_CODE}from'./harness.mjs';import{quoted,seedOverview}from'./admin-overview-fixture.mjs';
 const{chromium}=createRequire(import.meta.url)('playwright');let srv,browser,admin;
@@ -40,9 +40,10 @@ test("Overview links its approval total to the review list and its overdue total
   const overdue = page.locator('.admin-overview [data-id="invoices"]');
   assert.equal(await overdue.count(), 1);
   await overdue.press("Enter");
+  await page.waitForURL(url => url.hash === "#payment-hub/invoices?queue=overdue");
   await page.locator('#main[aria-busy=false] [data-act="wh-invoice-queue"][data-id="overdue"][aria-pressed=true]').waitFor();
   assert.equal(await page.evaluate(() => document.activeElement.id), "main");
-  await page.locator('.wi-invoice-row', {hasText:"OV-1"}).click();
+  await openInvoiceDocument(page, page.locator('.wi-invoice-row', {hasText:"OV-1"}));
   await page.locator("#sheetTitle").filter({hasText:"OV-1"}).waitFor();
   assert.deepEqual(errors, []);
  } finally { await ctx.close(); }
@@ -71,6 +72,7 @@ test("Overview keeps urgent alerts and payment exceptions alongside empty or mix
    assert.equal(await review.count(), mixed ? 1 : 0);
    if (mixed) {
     await review.click();
+    await page.waitForURL(url => url.hash === "#payment-hub/invoices?queue=review");
     await page.locator('[data-act="wh-invoice-queue"][data-id="review"][aria-pressed=true]').waitFor();
    }
   }
@@ -121,13 +123,18 @@ test("Admin mobile section links restore the active order search when going back
   await page.waitForFunction(() => document.activeElement.matches('#sideNav [data-id="orders"]'));
   await page.setViewportSize({ width: 320, height: 1000 });
   await page.waitForFunction(() => document.activeElement.id === "wSection");
-  await selectWholesaleSection(page, "invoices");
-  assert.equal(await page.locator("#wSection").evaluate(element => element === document.activeElement), true);
-  assert.equal(new URL(page.url()).hash, "#wholesale/invoices");
-  await selectInvoiceView(page, "collections");
+  await openPaymentHub(page);
+  assert.equal(await page.evaluate(() => document.activeElement.id), "main");
+  await selectInvoiceView(page, "invoices");
+  await page.waitForURL(url => url.hash === "#payment-hub/invoices");
+  await page.getByRole("group", {name:"Invoice queues"}).getByRole("button", {name:"Overdue", exact:true}).click();
   await page.locator('[data-act="wh-invoice-queue"][data-id="overdue"][aria-pressed="true"]').waitFor();
-  await page.getByRole("searchbox",{name:"Search invoices"}).fill("OV-1");
+  await page.getByRole("searchbox",{name:"Search Payment Hub"}).fill("OV-1");
   await page.locator('.wi-invoice-row', {hasText:"OV-1"}).waitFor();
+  await page.goBack();
+  await page.waitForURL(url => url.hash === "#payment-hub");
+  await page.goBack();
+  await page.waitForURL(url => url.hash === "#more");
   await page.goBack();
   await page.locator(".w-active-filters",{hasText:"Overview test"}).waitFor();
   assert.equal(await page.locator("#wSection .w-section-value").innerText(), "Orders & dispatch");
@@ -439,10 +446,29 @@ test("A preview order can be linked to a customer outside the loaded queue witho
   });
   try {
     await page.locator("#tabBar [data-go=wholesale]").click();
-    await page.getByRole("combobox", {name:"Order status",exact:true}).selectOption("all");
-    await page.locator("#wq").fill(id);
+    const filterStarted = Promise.withResolvers(), releaseFilter = Promise.withResolvers();
+    await page.route(url => url.pathname === "/api/admin/wholesale/orders" && url.searchParams.get("workspace") === "1"
+      && !url.searchParams.has("status") && !url.searchParams.has("q"), async route => {
+      filterStarted.resolve();
+      await releaseFilter.promise;
+      await route.continue();
+    }, { times: 1 });
+    const search = page.locator("#wq");
+    try {
+      await page.getByRole("combobox", {name:"Order status",exact:true}).selectOption("all");
+      await filterStarted.promise;
+      await search.focus();
+      assert.equal(await search.evaluate(input => document.activeElement === input), true);
+      await page.keyboard.type(id[0]);
+    } finally { releaseFilter.resolve(); }
+    await page.locator('#main[aria-busy="false"] #wOrderStatus').waitFor();
+    await page.keyboard.type(id.slice(1));
+    assert.equal(await search.inputValue(), id, "the filter response must not send typing to the status chooser");
     const order = page.locator('[data-act="wh-order"][data-id="' + id + '"]');
-    await page.waitForFunction(() => document.querySelectorAll('[data-act="wh-order"]').length === 1);
+    await page.waitForFunction(expected => {
+      const rows = document.querySelectorAll('[data-act="wh-order"]');
+      return rows.length === 1 && rows[0].dataset.id === expected;
+    }, id);
     assert.equal(reads.includes("/api/admin/wholesale/customers/names"), false);
     await order.click();
     await page.locator("#wCustomer").selectOption({label: business});

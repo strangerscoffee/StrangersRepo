@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {mkdir} from 'node:fs/promises';
 import {startServer,SETUP_CODE} from './harness.mjs';
+import {selectInvoiceView} from './admin-workspace-helpers.mjs';
 // Production assets may use a content-addressed release path; fault injection
 // and message assertions should target the same logical asset in either build.
 const logicalPath = pathname => pathname.replace(/^\/_releases\/[a-f0-9]{20}(?=\/)/, '');
@@ -59,8 +60,8 @@ test('Overview loads its own assets and switching sections loads the requested w
  try {
   await page.goto(srv.base+'/admin');
   await page.locator('#main[aria-busy="false"] .admin-overview').waitFor();
-  const heavySections=/(?:wholesale[^/]*|consumer[^/]*|royal-mail[^/]*|dispatch-queue|quickbooks)\.(?:js|css)$/;
-  assert.deepEqual(paths.filter(path=>heavySections.test(path)),[],'no Wholesale, Royal Mail or Consumer scripts or styles on Overview');
+  const heavySections=/(?:wholesale[^/]*|consumer[^/]*|royal-mail[^/]*|dispatch-queue|quickbooks|payment-hub[^/]*)\.(?:js|css)$/;
+  assert.deepEqual(paths.filter(path=>heavySections.test(path)),[],'no Wholesale, Payment Hub, Royal Mail or Consumer scripts or styles on Overview');
   assert.ok(paths.some(path=>path.endsWith('/admin/overview.js')));
 
   const nav=page.locator('#sideNav');
@@ -76,7 +77,7 @@ test('Overview loads its own assets and switching sections loads the requested w
   await page.mouse.up();
   await page.getByRole('heading',{name:'Orders & dispatch',exact:true}).waitFor();
   assert.ok(paths.some(path=>path.endsWith('/admin/wholesale.js')));
-  for(const feature of ['consumer','royal-mail-labels','wholesale-invoices','wholesale-boxes','dispatch-queue','wholesale-shipping']){
+  for(const feature of ['consumer','royal-mail-labels','wholesale-invoices','payment-hub-receipts','wholesale-boxes','dispatch-queue','wholesale-shipping']){
    assert.equal(paths.some(path => path.endsWith('/'+feature+'.js') || path.endsWith('/'+feature+'.css')), false, feature+' is deferred on the Orders route');
   }
 
@@ -93,7 +94,7 @@ test('Overview loads its own assets and switching sections loads the requested w
  } finally {await ctx.close();}
 });
 
-test('Orders opens before Invoicing downloads, and a missing invoice dependency leaves People working',async()=>{
+test('Orders opens before Payment Hub downloads, and a missing invoice dependency leaves People working',async()=>{
  const ctx=await context({width:1440,height:900}),page=await ctx.newPage(),errors=[],reports=[];
  const invoicesMayFinish = Promise.withResolvers();
  page.on('pageerror',error=>errors.push(error.message));
@@ -108,10 +109,10 @@ test('Orders opens before Invoicing downloads, and a missing invoice dependency 
   const downloads = Promise.all(['wholesale-invoice-workflows.js','wholesale-invoice-workspace.js'].map(file=>
    page.waitForRequest(request=>new URL(request.url()).pathname.endsWith('/admin/'+file))
   ));
-  await page.locator('#sideNav').getByRole('button',{name:'Invoicing',exact:true}).click();
+  await page.locator('#sideNav').getByRole('button',{name:'Payment Hub',exact:true}).click();
   await downloads;
   invoicesMayFinish.resolve();
-  await page.locator('#main').getByText('Invoicing couldn’t start.').waitFor();
+  await page.locator('#main').getByText('Payment Hub couldn’t start.').waitFor();
   await page.locator('#main').getByRole('button',{name:'Reload Admin'}).waitFor();
   await page.locator('#sideNav').getByRole('button',{name:'People',exact:true}).click();
   await page.getByRole('heading',{name:'People',exact:true}).waitFor();
@@ -121,16 +122,16 @@ test('Orders opens before Invoicing downloads, and a missing invoice dependency 
  } finally {invoicesMayFinish.resolve();await ctx.close();}
 });
 
-test('verified Invoicing opens with one set of dedicated reads while its code loads', { timeout: 30000 }, async () => {
+test('the old Invoicing URL opens Payment Hub with verified, coalesced reads while its code loads', { timeout: 30000 }, async () => {
  const ctx = await context({ width: 1440, height: 900 }), page = await ctx.newPage();
  const proof = Promise.withResolvers(), allowProof = Promise.withResolvers();
  const code = Promise.withResolvers(), allowCode = Promise.withResolvers();
  const root = '/api/admin/wholesale';
- const dedicated = ['/navigation', '/invoice-settings', '/invoicing/today', '/auto-invoicing'].map(path => root + path);
+ const dedicated = ['/navigation', '/quickbooks/receipts?status=review', '/invoicing/today', '/auto-invoicing'].map(path => root + path);
  const requests = [], privateReads = Promise.withResolvers();
  let proofs = 0;
  page.on('request', request => {
-  const path = new URL(request.url()).pathname;
+  const url = new URL(request.url()), path = url.pathname + url.search;
   if (!path.startsWith(root)) return;
   requests.push({ path, role: request.headers()['x-expected-user-role'] });
   if (dedicated.every(path => requests.some(request => request.path === path))) privateReads.resolve();
@@ -157,7 +158,10 @@ test('verified Invoicing opens with one set of dedicated reads while its code lo
   await privateReads.promise;
   assert.equal(await page.evaluate(() => typeof WholesaleInvoices), 'undefined');
   allowCode.resolve();
-  await page.getByRole('heading', { name: 'Invoicing', exact: true }).waitFor();
+  await page.waitForURL(url => url.hash === '#payment-hub');
+  await page.getByRole('heading', { name: 'Payment Hub', exact: true }).waitFor();
+  await page.getByRole('heading', { name: 'Work queue', exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Expand Wholesale sections', exact: true }).click();
   await page.getByRole('button', { name: '2 accounts await review', exact: true }).waitFor();
   assert.deepEqual(requests.map(request => request.path).sort(), [...dedicated].sort());
   assert.equal(proofs, 2, 'one fresh check protects all four reads after the public assets load');
@@ -169,7 +173,54 @@ test('verified Invoicing opens with one set of dedicated reads while its code lo
  }
 });
 
-test('a revoked session cannot reveal prepared Invoicing after its asset finishes', { timeout: 30000 }, async () => {
+for (const [device, viewport] of [
+ ['phone', { width: 390, height: 844 }], ['desktop', { width: 1440, height: 900 }],
+]) test(`Payment Hub navigation follows its responsive layout after delayed styles on ${device}`, { timeout: 30000 }, async () => {
+ const ctx = await context(viewport), page = await ctx.newPage();
+ const requested = Promise.withResolvers(), release = Promise.withResolvers();
+ await page.route('**/admin/wholesale-invoices.css*', async route => {
+  requested.resolve();
+  await release.promise;
+  await route.continue();
+ });
+ try {
+  await page.goto(srv.base + '/admin#payment-hub', { waitUntil: 'domcontentloaded' });
+  await requested.promise;
+  await page.locator('#main[aria-busy="true"]').waitFor({ state: 'attached' });
+  assert.equal(await page.locator('#main .iw-navigation').count(), 0, 'the Hub waits for its stylesheet before rendering navigation');
+  release.resolve();
+  await selectInvoiceView(page, 'invoices');
+  await page.locator('#main[aria-busy="false"] .wi-records').waitFor();
+  const payments = page.locator('nav.iw-tabs [data-id="payments"]');
+  const picker = page.locator('#iwView');
+  assert.equal(await picker.isVisible(), device === 'phone');
+  assert.equal(await payments.isVisible(), device === 'desktop');
+  if (device === 'desktop') {
+   // Reflow the real browser after the helper chooses the desktop link, before Playwright clicks it.
+   const resizeBeforeClick = target => new Proxy(target, {
+    get(object, key) {
+     if (key === 'locator') return (...args) => resizeBeforeClick(object.locator(...args));
+     if (key === 'click') return async (...args) => {
+      await page.setViewportSize({ width: 390, height: 844 });
+      await picker.waitFor();
+      return object.click(...args);
+     };
+     const value = Reflect.get(object, key);
+     return typeof value === 'function' ? value.bind(object) : value;
+    },
+   });
+   await selectInvoiceView(resizeBeforeClick(page), 'payments');
+   await page.locator('#main[aria-busy="false"]').getByRole('heading', { name: 'Payments', exact: true }).waitFor();
+   assert.equal(await picker.inputValue(), 'payments');
+   assert.equal(await payments.isVisible(), false);
+  }
+ } finally {
+  release.resolve();
+  await ctx.close();
+ }
+});
+
+test('a revoked session cannot reveal prepared Payment Hub data after its asset finishes', { timeout: 30000 }, async () => {
  const ctx = await context({ width: 1440, height: 900 }), page = await ctx.newPage();
  const code = Promise.withResolvers(), allowCode = Promise.withResolvers();
  const proof = Promise.withResolvers();
@@ -193,7 +244,7 @@ test('a revoked session cannot reveal prepared Invoicing after its asset finishe
  });
  try {
   const prepared = page.waitForResponse(response => new URL(response.url()).pathname === '/api/admin/wholesale/invoicing/today' && response.ok());
-  await page.goto(srv.base + '/admin#wholesale/invoices', { waitUntil: 'domcontentloaded' });
+  await page.goto(srv.base + '/admin#payment-hub', { waitUntil: 'domcontentloaded' });
   const [, response] = await Promise.all([code.promise, prepared]);
   await response.finished();
   await ctx.clearCookies();

@@ -10,7 +10,7 @@ import { LOCAL_BIKE_DELIVERY, customerDeliveryMethod, isPostalDelivery, isWholes
 import { MAX_QUANTITY, MINIMUM_ORDER_GRAMS } from "../public/wholesale/limits.js";
 import { catalogueRetrievedAt } from "./wholesale/catalogue.js";
 import { staffSessionForWrite, type StaffSession, type User } from "./auth";
-import { object, text, version, decode, get, save, type Row, type Versioned } from "./wholesaleStore";
+import { object, text, version, decode, get, save, recordAdminEmails, type Row, type Versioned } from "./wholesaleStore";
 import { catalogue, handleCatalogueAdmin, serveCatalogueImage, packsOf, catalogueRevisions, CATALOGUE_REVISIONS_MATCH_SQL } from "./wholesaleCatalogue";
 import { adminOrderReferences, adminStandingIssues, adminStandingRequests, adminWholesalePage, adminWholesaleStats, pendingWholesaleAccounts } from "./wholesaleAdminLists";
 import { packingTotals } from "./wholesalePacking";
@@ -723,8 +723,22 @@ export async function updateOrderStatus(env: Env, id: string, body: Record<strin
 }
 
 async function adminOrderViews(env: Env, orders: (Order & Versioned)[]) {
-  const progress = await wholesaleDeliveryProgress(env, orders);
-  return orders.map(order => ({ ...visibleOrder(order, true), deliveryProgress: progress.get(order.id) }));
+  const customers = orders.filter(order => order.preview === false && order.customerId).map(({ id, customerId }) => ({ id, customerId }));
+  const [progress, documents] = await Promise.all([
+    wholesaleDeliveryProgress(env, orders),
+    customers.length ? env.DB.prepare(`WITH owned AS (
+      SELECT json_extract(value,'$.id') AS id,json_extract(value,'$.customerId') AS customer FROM json_each(?)
+    ) SELECT owned.id AS orderId,i.seq AS id,i.invoice_number AS number,0 AS paired
+      FROM owned JOIN wholesale_invoice_coverage c ON c.order_id=owned.id
+      JOIN wholesale_invoices i ON i.seq=c.invoice_id AND i.customer_id=owned.customer
+    UNION ALL SELECT owned.id,NULL,x.doc_number,1
+      FROM owned JOIN wholesale_invoiced_elsewhere x ON x.order_id=owned.id AND x.customer_id=owned.customer
+      JOIN quickbooks_connections q ON q.environment=x.environment AND q.realm_id=x.realm_id
+      WHERE x.environment='production' AND x.remote_id NOT GLOB 'none:*'
+    ORDER BY paired DESC`).bind(JSON.stringify(customers)).all<{ orderId: string; id: number | null; number: string; paired: number }>() : null,
+  ]);
+  const invoices = new Map(documents?.results.map(({ orderId, id, number, paired }) => [orderId, { id, number, paired: !!paired }]));
+  return orders.map(order => ({ ...visibleOrder(order, true), deliveryProgress: progress.get(order.id), invoice: invoices.get(order.id) }));
 }
 
 /** Both desks confirm the same verified booking, subject to the caller's existing role. */
@@ -870,6 +884,36 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   if (route === "customers/invites" && req.method === "GET") return json({ invites: await inviteStates(env) });
   if (route === "customers/import" && req.method === "POST") return json(await importCustomers(env, await readJson(req, 512 * 1024), user.name));
   if (route === "customers/accounts-emails" && req.method === "POST") return json(await matchAccountsEmails(env, await readJson(req, 512 * 1024), user.name));
+  const billingPolicy = /^customers\/([A-Za-z0-9_-]{1,100})\/billing$/.exec(route);
+  if (billingPolicy && (req.method === "GET" || req.method === "PUT")) {
+    const id = billingPolicy[1];
+    const account = await get<Customer>(env, "customer", id);
+    if (!account) throw new ApiError(404, "not_found", "Billing account not found.");
+    if (req.method === "GET") return json({
+      business: account.business, email: account.email, accountsEmail: account.accountsEmail || "",
+      terms: paymentTermsFor(account), choices: PAYMENT_TERMS, hidePrices: !!account.hidePrices,
+      noInvoice: !!account.noInvoice, version: account.version,
+    });
+    const permission = await staffWritePermission(req, env, user, "admin", session);
+    const body = object(await readJson(req, 2048));
+    const expected = version(body.ifVersion);
+    const terms = body.paymentTerms, note = text(body.paymentNote, "payment instructions", 500);
+    const email = accountsEmailFrom(body.accountsEmail, account.accountsEmail);
+    if (!PAYMENT_TERMS.some(term => term.id === terms) || terms === "custom" && !note
+      || typeof body.noInvoice !== "boolean" || typeof body.hidePrices !== "boolean") throw invalid("Check the payment terms and invoice policy.");
+    const update = env.DB.prepare(`UPDATE wholesale_preview SET data=json_set(data,'$.paymentTerms',?,'$.paymentNote',?,
+      '$.accountsEmail',?,'$.noInvoice',json(?),'$.hidePrices',json(?)),version=version+1,updated_at=?
+      WHERE kind='customer' AND id=? AND version=?${permission.sql}`)
+      .bind(terms,note,email,JSON.stringify(body.noInvoice),JSON.stringify(body.hidePrices),Date.now(),id,expected,...permission.args);
+    const proof = email !== account.accountsEmail ? recordAdminEmails(env,id,[email]) : [];
+    const [saved] = await env.DB.batch([update,...proof]);
+    if (!saved.meta.changes) {
+      await permission.check(env);
+      throw new ApiError(409, "conflict", "This billing policy changed. Reload the account before saving.");
+    }
+    await audit(env, "wholesale_billing_policy", user.name, `Updated billing policy for wholesale account ${id}.`);
+    return json({saved:true});
+  }
   const inviteOne = /^customers\/([a-f0-9-]{36})\/invite$/.exec(route);
   if ((inviteOne || route === "customers/invites") && req.method === "POST") {
     const ids: unknown = inviteOne ? [inviteOne[1]] : (await readJson<Record<string, unknown>>(req, 64 * 1024))?.customerIds;

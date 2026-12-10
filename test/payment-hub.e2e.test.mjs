@@ -1,0 +1,307 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { mkdir, readFile } from 'node:fs/promises';
+import { test } from 'node:test';
+import { admin, openLocalBrowser, startEditorFixture } from './editor-integration-fixture.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const realm = '1234567890';
+const customer = '9e743597-a14b-4999-825a-f24fbc4e5601';
+const orderOne = 'WS-' + '1'.repeat(32);
+const orderTwo = 'WS-' + '2'.repeat(32);
+const receiptPath = '/api/admin/wholesale/quickbooks/receipts';
+const hub = admin + '/#payment-hub';
+const today = new Intl.DateTimeFormat('en-CA', { year:'numeric', month:'2-digit', day:'2-digit', timeZone:'Europe/London' }).format(new Date());
+
+async function seedLedger(fixture) {
+  const db = await fixture.runtime.getD1Database('DB');
+  const now = Date.now();
+  const save = (kind, id, data) => db.prepare('INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES(?,?,?,1,?)')
+    .bind(kind, id, JSON.stringify(data), now);
+  const order = (id, reference, totalPence) => save('order', id, {
+    customerId: customer, business: 'Maple & Rye', preview: false, status: 'Dispatched', reference,
+    createdAt: now - 90_000, dispatchedAt: now - 60_000, totalPence,
+  });
+  const receipt = (id, owner, name, reference, pence) => db.prepare(`INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,
+    connection_generation,connection_version,customer_id,customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,
+    reason,sync_token,provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
+    VALUES('production',?,?,'live-fixture',1,?,?,?,?,'GBP',?,?,'cash','available','',0,?,?,?,?,'fixture')`)
+    .bind(realm, id, owner, name, reference, today, pence, pence, now, now, now, `evidence-${id}`);
+  const reservation = (id, orderId, pence) => db.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,
+    local_customer_id,customer_id,currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by)
+    VALUES(?,'production',?,'72',?,?,'23','GBP',?,?,'reserved',?,?,'Fixture')`).bind(id, realm, orderId, customer, pence, pence, now, now);
+  await db.batch([
+    db.prepare(`UPDATE quickbooks_connections SET realm_id=?,generation='live-fixture',company_name='Fixture QuickBooks Live',status='connected',
+      country='GB',currency='GBP',version=1 WHERE environment='production'`).bind(realm),
+    db.prepare("UPDATE quickbooks_settings SET active_environment='production'"),
+    db.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,phase,scan_started_at,
+      covered_from,covered_through,last_success_at) VALUES('production',?,'live-fixture',1,'cdc',?,?,?,?)`).bind(realm, now, today, now, now),
+    save('customer', customer, { business:'Maple & Rye', status:'Active', email:'accounts@example.invalid' }),
+    order(orderOne, 'WS-1042', 13200), order(orderTwo, 'WS-1043', 2400),
+    db.prepare(`INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at) VALUES('production',?,?,1,?)`)
+      .bind(realm, JSON.stringify({ customerLinks:{ [customer]:'23' } }), now),
+    receipt('72', '23', 'Maple Rye QB', 'BANK-72', 18000),
+    receipt('73', '90', 'Unknown Coffee', 'BANK-73', 6500),
+    reservation('11111111-1111-4111-8111-111111111111', orderOne, 13200),
+    reservation('22222222-2222-4222-8222-222222222222', orderTwo, 2400),
+  ]);
+  return db;
+}
+
+async function waitForView(page, view) {
+  await page.getByRole('heading', { name:'Payment Hub', exact:true }).first().waitFor();
+  await page.locator('#main').getByRole('heading', { name:view, exact:true }).waitFor();
+}
+
+async function capture(page, file) {
+  const directory = process.env.PAYMENT_HUB_SCREENSHOTS;
+  if (!directory) return;
+  await mkdir(directory, { recursive:true });
+  await page.screenshot({ path:`${directory}/${file}.png` });
+}
+
+async function confirmNoOverflow(page) {
+  assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+}
+
+test('desktop Payment Hub shows persisted receipt evidence, releases the selected order and guards company links', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedLedger(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
+  const page = await context.newPage();
+  const failures = [];
+  page.on('pageerror', error => failures.push(error.message));
+  await page.goto(hub);
+  await waitForView(page, 'Today');
+  await page.getByRole('heading', { name:'Orders ready to invoice' }).waitFor();
+  await page.getByRole('button', { name:/Maple & Rye.*WS-1042/ }).waitFor();
+  await capture(page, 'desktop-today');
+  await page.locator('.iw-tabs').getByRole('link', { name:'Payments', exact:true }).click();
+  await waitForView(page, 'Payments');
+  await page.getByRole('button', { name:/BANK-72/ }).click();
+  const detail = page.locator('.ph-record-detail');
+  await detail.getByRole('heading', { name:'BANK-72' }).waitFor();
+  await detail.getByText('£156.00', { exact:true }).waitFor();
+  await detail.getByText('£24.00', { exact:true }).first().waitFor();
+  const reservation = detail.locator('.ph-related-line').filter({ hasText:"WS-1043" });
+  await reservation.getByRole('button', { name:'Release reservation' }).click();
+  const sheet = page.locator('#phReceiptReview');
+  await sheet.getByText('WS-1043', { exact:true }).waitFor();
+  const released = page.waitForResponse(response => response.url().includes(`${receiptPath}/72/release`) && response.request().method() === 'POST');
+  await sheet.getByRole('button', { name:'Release reservation' }).click();
+  assert.equal((await released).status(), 200);
+  await detail.getByText('£48.00', { exact:true }).waitFor();
+  const reservations = await db.prepare('SELECT order_id,status,amount_pence FROM qb_payment_reservations ORDER BY order_id').all();
+  assert.deepEqual(reservations.results, [{ order_id:orderOne, status:'reserved', amount_pence:13200 }, { order_id:orderTwo, status:'released', amount_pence:0 }]);
+  await page.locator('[data-act="wh-privacy"]').first().click();
+  assert.equal(await detail.getByText('BANK-72', { exact:true }).isVisible(), false);
+  assert.equal(await detail.getByText('£48.00', { exact:true }).isVisible(), false);
+  await page.locator('[data-act="wh-privacy"]').first().click();
+  await detail.getByText('£48.00', { exact:true }).waitFor();
+  await capture(page, 'desktop-payments');
+  await page.getByRole('button', { name:'Export receipts' }).click();
+  await page.getByLabel('From', { exact:true }).fill(today);
+  await page.getByLabel('To', { exact:true }).fill(today);
+  const download = page.waitForEvent('download');
+  await page.getByRole('button', { name:'Download CSV' }).click();
+  const csv = await readFile(await (await download).path(), 'utf8');
+  assert.match(csv, /BANK-72/);
+  assert.match(csv, /BANK-73/);
+  await page.goto(hub + '/payments?payment=72&env=production&realmId=999');
+  await page.getByText('The QuickBooks company changed.', { exact:false }).waitFor({ timeout:7000 }).catch(async error => {
+    throw new Error(`${page.url()} opened with ${await page.locator('#main').innerText()}`, { cause:error });
+  });
+  assert.equal(await page.getByRole('heading', { name:'BANK-72', exact:true }).count(), 0);
+  await page.getByRole('link', { name:'Open current company' }).click();
+  await waitForView(page, 'Payments');
+  await page.getByRole('button', { name:'In review', exact:true }).click();
+  await page.getByRole('button', { name:/BANK-73/ }).waitFor();
+  await detail.getByRole('heading', { name:'BANK-73' }).waitFor();
+  await detail.getByRole('button', { name:'Review match' }).click();
+  await sheet.getByText('Unknown Coffee', { exact:true }).waitFor();
+  await sheet.getByRole('button', { name:'Confirm customer match' }).click();
+  const match = page.locator('#qbHistoryCustomerLink');
+  await match.getByText('QuickBooks customer #90').waitFor();
+  assert.equal(await match.getByRole('button', { name:'Choose a Live QuickBooks customer' }).count(), 0);
+  await match.getByRole('button', { name:'Choose a wholesale business' }).click();
+  await page.getByRole('button', { name:/Maple & Rye/ }).last().click();
+  await match.getByRole('checkbox', { name:'I confirm these records belong to the same business.' }).waitFor();
+  await match.getByRole('button', { name:'Back to receipt' }).click();
+  await sheet.getByRole('button', { name:'Back', exact:true }).click();
+  await page.getByRole('searchbox', { name:'Search Payment Hub' }).fill('no-existing-receipt');
+  await page.getByText('No matching receipts.', { exact:true }).waitFor();
+  await page.locator('.ph-receipt-settings summary').click();
+  await page.getByRole('link', { name:'View Sandbox receipts' }).click();
+  await page.locator('.ph-coverage').getByText('QuickBooks Online · Sandbox', { exact:true }).waitFor();
+  assert.equal(await db.prepare('SELECT active_environment FROM quickbooks_settings WHERE id=1').first('active_environment'), 'production');
+  await confirmNoOverflow(page);
+  assert.deepEqual(failures, []);
+});
+
+test('phone returns from a selected receipt to the same filter and scroll position', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await seedLedger(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  for (const width of [360, 390]) {
+    const context = await openLocalBrowser(fixture, browser, { width, height:844 }, true, { hasTouch:true });
+    const page = await context.newPage();
+    try {
+      await page.goto(hub + '/payments?queue=reserved');
+      await waitForView(page, 'Payments');
+      const row = page.getByRole('button', { name:/BANK-72/ });
+      await row.scrollIntoViewIfNeeded();
+      const previousScroll = await page.evaluate(() => window.scrollY);
+      await row.click();
+      await page.getByRole('heading', { name:'BANK-72' }).waitFor();
+      assert.equal(await row.isVisible(), false);
+      const detail = page.locator('.ph-record-detail');
+      const amount = detail.locator('.ph-balances').getByText('£180.00', { exact:true });
+      await amount.waitFor();
+      const privacy = page.locator('[data-act="wh-privacy"]').first();
+      await privacy.click();
+      assert.equal(await privacy.getAttribute('aria-pressed'), 'true');
+      assert.equal(await detail.getByText('BANK-72', { exact:true }).isVisible(), false);
+      assert.equal(await amount.isVisible(), false);
+      await detail.getByText('Hidden', { exact:true }).first().waitFor();
+      await privacy.click();
+      await page.getByRole('heading', { name:'BANK-72' }).waitFor();
+      await amount.waitFor();
+      await capture(page, `phone-${width}-payment-detail`);
+      await page.getByRole('button', { name:'Back to payments' }).click();
+      assert.equal(await page.getByRole('button', { name:'Reserved', exact:true }).getAttribute('aria-pressed'), 'true');
+      assert.ok(Math.abs(await page.evaluate(() => window.scrollY) - previousScroll) < 32);
+      assert.equal(await row.evaluate(node => node === document.activeElement), true);
+      await page.locator('#iwView').selectOption('reconciliation');
+      await waitForView(page, 'Reconciliation');
+      assert.equal(await page.locator('#iwView').inputValue(), 'reconciliation');
+      await page.getByRole('link', { name:'Export invoice register' }).waitFor();
+      await page.getByRole('link', { name:'Export receipts for month' }).waitFor();
+      await confirmNoOverflow(page);
+      await capture(page, `phone-${width}-reconciliation`);
+    } finally { await context.close(); }
+  }
+});
+
+test('a branch order shows only its own Live reservation when Sandbox is selected', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedLedger(fixture);
+  const branch = { id:'market', name:'Market', address:'10 Fixture Lane', postcode:'NR1 1AA' };
+  await db.batch([
+    db.prepare("UPDATE quickbooks_settings SET active_environment='sandbox'"),
+    db.prepare(`UPDATE wholesale_preview SET data=json_set(data,'$.locations',json(?)) WHERE kind='customer' AND id=?`)
+      .bind(JSON.stringify([branch]), customer),
+    db.prepare(`UPDATE wholesale_preview SET data=json_set(data,'$.locationId',?) WHERE kind='order' AND id=?`).bind(branch.id, orderOne),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
+  const page = await context.newPage();
+  const route = scope => hub + '/invoices?' + new URLSearchParams({ customer, branch:scope, order:orderOne });
+  const detail = page.locator('.ph-record-detail');
+  await page.goto(route(branch.id));
+  await detail.getByText('Payment reserved', { exact:true }).waitFor();
+  const reservation = detail.locator('.ph-balances > div').filter({hasText:'Reserved for this order'});
+  assert.equal(await reservation.locator('dd').innerText(), '£132.00');
+  assert.equal(await detail.getByText('Account still due', { exact:true }).count(), 0);
+  assert.equal(await detail.getByText('Available credit', { exact:true }).count(), 0);
+  const href = await detail.getByRole('link', { name:'BANK-72' }).getAttribute('href');
+  assert.match(href, /env=production/);
+  assert.match(href, new RegExp(`realmId=${realm}`));
+  await page.goto(route('all'));
+  await detail.getByText('Available credit', { exact:true }).waitFor();
+  assert.equal(await detail.locator('.ph-balances > div').filter({hasText:'Available credit'}).locator('dd').innerText(), '£24.00');
+  assert.equal(await detail.getByText('Account still due', { exact:true }).count(), 1);
+  await db.prepare("UPDATE qb_payment_sync SET phase='snapshot' WHERE environment='production'").run();
+  await page.reload();
+  const available = detail.locator('.ph-balances > div').filter({hasText:'Available credit'}).locator('dd');
+  await available.getByText('£24.00', { exact:true }).waitFor();
+  await db.prepare("UPDATE quickbooks_environment_mappings SET data='{}' WHERE environment='production'").run();
+  await page.reload();
+  await available.getByText('Unconfirmed', { exact:true }).waitFor();
+  assert.equal(await reservation.locator('dd').innerText(), 'Unconfirmed');
+});
+
+test('invoice search, detail and CSV agree on the selected customer branch', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedLedger(fixture);
+  const branch = { id:'market', name:'Market', address:'10 Fixture Lane', postcode:'NR1 1AA' };
+  const address = { name:'Maple & Rye', address:branch.address, postcode:branch.postcode, vatNumber:'' };
+  const invoiceOrder = async (orderId, reference, locationId, number, amount) => {
+    const now = Date.now();
+    await db.prepare(`UPDATE wholesale_preview SET data=json_set(data,'$.locationId',?),version=version+1 WHERE kind='order' AND id=?`)
+      .bind(locationId, orderId).run();
+    const invoice = { orderId, customerId:customer, orderReference:reference, invoiceDate:today, supplyDate:today, dueDate:today,
+      billTo:address, seller:{ ...address, legalName:'Strangers Coffee' }, paymentTerms:{ id:'net-30', label:'30 days', note:'' },
+      paymentInstructions:'', deliveryLocation:{ id:locationId, name:locationId === branch.id ? branch.name : 'Primary' },
+      totals:{ grossPence:amount, netPence:amount, vatPence:0 }, vatBreakdown:[],
+      lines:[{ kind:'coffee', description:'House coffee', quantity:1, rateId:'zero', rateLabel:'Zero rated', ratePence:0,
+        unitPricePence:amount, grossPence:amount, netPence:amount, vatPence:0 }], priceBasis:'inclusive' };
+    return db.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+      VALUES(?,?,?,?,?,?,'Fixture Admin') RETURNING seq`).bind(number, orderId, customer, number, JSON.stringify(invoice), now).first('seq');
+  };
+  await db.prepare(`UPDATE wholesale_preview SET data=json_set(data,'$.locations',json(?)) WHERE kind='customer' AND id=?`)
+    .bind(JSON.stringify([branch]), customer).run();
+  const matching = await invoiceOrder(orderOne, 'WS-1042', branch.id, 'INV-1042', 13200);
+  const unrelated = await invoiceOrder(orderTwo, 'WS-1043', 'primary', 'INV-1043', 2400);
+  const scope = `customer=${customer}&branch=${branch.id}`;
+  const get = path => fixture.request(admin, `/api/admin/wholesale/invoices${path}`, 'GET', undefined, fixture.cookie);
+  const list = await get(`?${scope}&q=WS-1042&queue=open`);
+  assert.equal(list.status, 200);
+  const contents = await list.json();
+  assert.deepEqual(contents.invoices.map(invoice => invoice.id), [matching]);
+  assert.equal(contents.summary.outstandingPence, 13200);
+  const detail = await get(`/${matching}?${scope}`);
+  assert.equal(detail.status, 200);
+  const detailBody = await detail.json();
+  assert.equal(detailBody.evidence.receiptReservations[0].paymentId, '72');
+  assert.equal(Object.hasOwn(detailBody.invoice, 'receiptReservations'), false);
+  assert.equal((await get(`/${unrelated}?${scope}`)).status, 404);
+  const csv = await get(`/register.csv?period=${today.slice(0,7)}&${scope}`);
+  assert.equal(csv.status, 200);
+  const body = await csv.text();
+  assert.match(body, /INV-1042/);
+  assert.doesNotMatch(body, /INV-1043/);
+});
+
+test('whole account keeps earlier invoices due and reserved receipts separate from available credit', {timeout:60_000}, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedLedger(fixture);
+  const address = {name:'Maple & Rye',address:'10 Fixture Lane',postcode:'NR1 1AA',vatNumber:''};
+  const invoice = {
+    orderId:orderTwo, customerId:customer, orderReference:'WS-1043', invoiceDate:today, supplyDate:today, dueDate:today,
+    billTo:address, seller:{...address,legalName:'Strangers Coffee'}, paymentTerms:{id:'net-30',label:'30 days',note:''},
+    totals:{grossPence:10000,netPence:10000,vatPence:0}, vatBreakdown:[], priceBasis:'inclusive', lines:[],
+  };
+  await db.batch([
+    db.prepare("UPDATE qb_payment_receipts SET total_pence=13200,unapplied_pence=13200 WHERE payment_id='72'"),
+    db.prepare("UPDATE qb_payment_reservations SET status='released',amount_pence=0,version=version+1 WHERE order_id=?").bind(orderTwo),
+    db.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+      VALUES('INV-1038',?,?,?, ?,?,'Fixture Admin')`).bind(orderTwo,customer,'earlier-invoice',JSON.stringify(invoice),Date.now()),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture,browser,{width:1440,height:920},true);
+  const page = await context.newPage();
+  const account = hub + '/invoices?customer=' + customer;
+  await page.goto(account + '&branch=all');
+  await page.locator('section').filter({has:page.getByRole('heading',{name:'Ledger totals',exact:true})})
+    .getByText('£100.00',{exact:true}).first().waitFor();
+  const receipts = page.getByRole('region',{name:'Account payments'});
+  await receipts.getByText('£132.00',{exact:true}).waitFor();
+  await receipts.getByText('£0.00',{exact:true}).waitFor();
+  await receipts.getByRole('link',{name:'View account payments'}).click();
+  await page.waitForURL(url => url.hash === '#payment-hub/payments?env=production&realmId=' + realm + '&accountId=' + customer);
+  await page.getByRole('button',{name:/BANK-72/}).waitFor();
+  assert.equal(await page.getByText('BANK-73',{exact:true}).count(),0);
+  await page.goto(account + '&branch=primary');
+  await page.getByRole('link',{name:'Whole account',exact:true}).waitFor();
+  assert.equal(await page.getByRole('region',{name:'Account payments'}).count(),0);
+});

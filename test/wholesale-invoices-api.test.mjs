@@ -349,3 +349,31 @@ test("invoicing workspace groups monthly dispatches, saves a close and downloads
   assert.equal(after.snapshots[0].orders.unbilled, initial.orders.unbilled);
   assert.equal((await call("POST", monthReview, { revision: initial.revision, checked: ["monthly"] })).status, 409);
 });
+
+test("Payment Hub policy edits preserve booked order terms and apply the current invoice policy", async () => {
+  assert.equal((await saveSettings(validSettings())).status, 200);
+  const original = await newOrder("Terms saved before review", B);
+  const path = "/api/admin/wholesale/customers/" + B.customer.id + "/billing";
+  const previous = await call("GET", path);
+  assert.equal(previous.status, 200);
+  assert.equal(previous.body.terms.id, original.paymentTerms.id);
+  const update = {
+    ifVersion: previous.body.version, paymentTerms: "net-60", paymentNote: "Agreed sixty days.",
+    accountsEmail: "accounts-b@example.com", noInvoice: false, hidePrices: false,
+  };
+  assert.equal((await call("PUT", path, update, MANAGER)).status, 403);
+  assert.equal((await call("PUT", path, update)).status, 200);
+  assert.equal((await call("PUT", path, update)).status, 409);
+
+  const current = (await call("GET", path)).body;
+  assert.equal(current.accountsEmail, update.accountsEmail);
+  const next = await newOrder("Terms agreed after review", B);
+  assert.equal(next.paymentTerms.id, "net-60");
+  const saved = (await call("GET", "/api/admin/wholesale/orders?q=" + original.id)).body.orders[0];
+  assert.deepEqual(saved.paymentTerms, original.paymentTerms);
+  const change = await call("PUT", path, {...update, ifVersion:current.version, noInvoice:true});
+  assert.equal(change.status, 200);
+  const preview = await call("POST", "/api/admin/wholesale/orders/" + next.id + "/invoice/preview", invoiceRequest(next));
+  assert.equal(preview.status, 409);
+  assert.equal(preview.body.code, "no_invoice");
+});

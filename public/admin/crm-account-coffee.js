@@ -10,7 +10,7 @@
   const compactWeight = new Intl.NumberFormat('en-GB',{notation:'compact',maximumFractionDigits:1});
 
   function render(ui) {
-    const {state, branch, has, signal, accountRequest, el, block, row, rows, note, badge, action,
+    const {customer, state, branch, has, signal, accountRequest, el, block, row, rows, note, badge, action,
       field, input, select, money, dayLabel, locationName, editor} = ui;
     const fragment = document.createDocumentFragment();
     const panels = new Map();
@@ -110,45 +110,11 @@
         () => request('/tab','PUT',{revision:tab.revision,autoTab:automatic.checked}),{hint:'Existing orders stay as they are.'});
     }
 
-    function clearOrders(tab) {
-      const preview = el('div',{class:'ac-review ac-tab-preview',role:'status'});
-      const checks = tab.orders.map(order => {
-        const box = input(order.id,'checkbox',{'aria-label':'Select ' + order.reference + ' (' + order.id + ')'});
-        const detail = [orderLocation(order),dayLabel(order.at),order.status,order.counts ? weight(order.grams) : null].filter(Boolean).join(' · ');
-        return { order, box, label: el('label',{class:'ac-tab-pick'},box,el('span',{},el('strong',{},order.reference),el('small',{},detail))) };
-      });
-      const list = el('fieldset',{class:'ac-tab-picks'},el('legend',{},'Orders to clear'),...checks.map(item => item.label));
-      const setAll = action('Select all',() => {
-        if (dialog.querySelector('[type=submit]').disabled) return;
-        for (const {box} of checks) box.checked = true;
-        resetReview();
-      });
-      let approved = null;
-      const dialog = editor('Review tab clearance',[setAll,list,preview],async button => {
-        if (approved) return request('/tab-clear','POST',approved);
-        const selected = checks.filter(item => item.box.checked).map(item => item.order);
-        if (!selected.length) throw new Error('Select at least one order to clear.');
-        const totals = selected.filter(o => o.counts).reduce((value,o) => ({grams:value.grams+o.grams,pence:value.pence+o.pence}),{grams:0,pence:0});
-        approved = {orderIds:selected.map(o => o.id),seen:tab.orders.map(o => o.id),seenVersions:Object.fromEntries(tab.orders.map(o => [o.id,o.version]))};
-        const remaining = tab.orders.length - selected.length;
-        preview.replaceChildren(el('strong',{},`Clear ${orders(selected.length)} · ${weight(totals.grams)} · ${money(totals.pence)}`),
-          note(remaining ? `${orders(remaining)} will stay on this business’s tab.` : 'No orders will stay on this business’s tab.'));
-        button.textContent = 'Confirm clearing';
-        return false;
-      },{submit:'Review selection',hint:'Review the whole business tab, including orders that will stay on it.'});
-      function resetReview() {
-        approved = null;
-        preview.replaceChildren();
-        dialog.querySelector('[type=submit]').textContent = 'Review selection';
-      }
-      list.addEventListener('change',resetReview);
-    }
-
     function showTab(tab) {
       const panel = panels.get('tab');
       if (!tab || !active(panel)) return;
       panel.tools.replaceChildren(...[action('Automatic tabs',() => editAutomaticTab(tab)),
-        tab.orders.length ? action('Clear orders',() => clearOrders(tab),true) : null].filter(Boolean));
+        tab.orders.length ? el('a',{class:'ac-button ac-primary',href:'#payment-hub/invoices?' + new URLSearchParams({tool:'tabs',customer:customer.id.replace(/^wholesale:/,'')})},'Review tab in Payment Hub') : null].filter(Boolean));
       const status = tab.oversize ? 'This tab has too many orders to review here.' : tab.orders.length ? `${weight(tab.grams)} · ${bags(tab.bags)} · ${money(tab.pence)}` : 'No orders on the tab.';
       const lastClear = tab.lastClear;
       const breakdown = tab.items?.length ? el('details',{class:'ac-tab-breakdown'},
@@ -161,7 +127,7 @@
           'aria-label':'Progress towards ' + weight(tab.threshold), 'aria-valuetext':weight(tab.grams) + ' of ' + weight(tab.threshold)}) : null,
         tab.orders.length ? rows(...tab.orders.slice(0,3).map(order => row(order.reference,
           [orderLocation(order),dayLabel(order.at),order.status].filter(Boolean).join(' · '),order.counts ? badge(weight(order.grams)) : null))) : null,
-        tab.orders.length > 3 ? note(`${orders(tab.orders.length)} on this tab. Open Clear orders to review the full list.`) : null,
+        tab.orders.length > 3 ? note(`${orders(tab.orders.length)} on this tab. Open the tab in Payment Hub to view all orders.`) : null,
         breakdown, lastClear ? row('Last cleared', [dayLabel(lastClear.at),lastClear.by].filter(Boolean).join(' · '),
           badge(orders(lastClear.orders) + ' · ' + weight(lastClear.grams))) : null].filter(Boolean));
     }

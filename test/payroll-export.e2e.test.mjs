@@ -45,6 +45,8 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
   page.on("pageerror", (e) => errors.push(String(e)));
   try {
     await page.goto(srv.base + "/admin#data");
+    await page.getByRole("link", { name: "Payroll review and CSV" }).click();
+    await page.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=payroll");
     const month = page.locator("#hoursMonth");
     await month.waitFor();
     assert.equal(await page.locator("#hoursWeekPick").isHidden(), true, "Month is the default");
@@ -56,18 +58,18 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `payroll-${label}-${scheme}.png`) });
     await page.locator('[data-act="hours"]').click();
-    await page.waitForURL(`**/#hours/month/${last}`);
+    await page.waitForURL(url => url.hash === `#payment-hub/reconciliation?tool=payroll&mode=month&period=${last}`);
     let d = await signAndDownload(page);
     assert.equal(d.suggestedFilename(), `payroll-hours-${last}.csv`);
     // Week.
-    await page.goto(srv.base + "/admin#data");
+    await page.goto(srv.base + "/admin#payment-hub/reconciliation?tool=payroll");
     await page.locator('[data-act="hours-mode"][data-id="week"]').click();
     assert.equal(await page.locator("#hoursMonthPick").isHidden(), true);
     await page.locator("#hoursWeek").waitFor();
     assert.match(await page.locator("#hoursHint").innerText(), /for a week/);
     const week = await page.locator("#hoursWeek").inputValue();
     await page.locator('[data-act="hours"]').click();
-    await page.waitForURL(`**/#hours/pay-week/${week}`);
+    await page.waitForURL(url => url.hash === `#payment-hub/reconciliation?tool=payroll&mode=week&period=${week}`);
     d = await signAndDownload(page);
     assert.equal(d.suggestedFilename(), `payroll-hours-week-of-${week}.csv`);
     await page.getByRole("link", { name: "Weekly rota hours" }).click();

@@ -19,26 +19,30 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   const checked = (value) => value ? new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(new Date(value)) : "Not checked yet";
   const title = (heading, subtitle = "", returnToRegister = false) => html`<header class="wi-head">
     ${returnToRegister ? html`<button class="btn soft wi-register-back" type="button" data-sheet="wi-back">${svg("chev")}Back to invoices</button>` : ""}
-    <div><h2 id="sheetTitle" tabindex="-1">${heading}</h2>${subtitle ? html`<p>${subtitle}</p>` : ""}</div>
+    <div><h2 id="sheetTitle" tabindex="-1">${heading}</h2>${subtitle ? html`<p><span class="ph-private"><span class="ph-private-value">${subtitle}</span><span class="ph-private-mask">Hidden</span></span></p>` : ""}</div>
     <button class="btn soft wi-close" type="button" data-sheet="wi-back" aria-label="Close invoice window">${svg("x")}</button>
   </header>`;
   const footer = (submit, back = "Cancel") => html`<footer class="wi-foot"><p class="err" id="wiError" role="alert"></p><div class="row"><button class="btn soft" type="button" data-sheet="wi-back">${back}</button>${submit ? html`<button class="btn" type="submit">${submit}</button>` : ""}</div></footer>`;
   let invoices = [], count = 0, cursor = null, listPages = 1, loadingMore = false, configCache = null, autoCache = null;
   let queue = "all", query = "", selectedInvoiceId = "", searchTimer, generation = 0, invoiceOpenRequest = 0, savingPreference = false;
+  let scope = {}, routeOrder = "", routeStatement = false, detailOpen = false, detailFocus, detailScroll, detailRequest = 0;
+  const invoiceFilters = [["all", "All"], ["review", "Needs review"], ["open", "Open"], ["overdue", "Overdue"], ["soon", "Due in 7 days"], ["settled", "Settled"]];
   const pendingReviews = new Map();
   function setFilter(value) {
-    queue = value; listPages = 1; selectedInvoiceId = "";
-    workspace.select(value === "overdue" || value === "soon" ? "collections" : "invoices");
+    queue = invoiceFilters.some(([id]) => id === value) ? value : "all";
+    listPages = 1; selectedInvoiceId = ""; detailOpen = false;
+    workspace.select("invoices");
   }
   function listUrl(filter, after) {
     const params = new URLSearchParams();
     if (filter !== "all") params.set("queue", filter);
     if (query.trim()) params.set("q", query.trim());
     if (after) params.set("cursor", after);
+    for (const [key, value] of Object.entries(scope)) if (value) params.set(key, value);
     return root + "/invoices" + (params.size ? "?" + params : "");
   }
   function search(value) {
-    query = value; listPages = 1;
+    query = value; listPages = 1; selectedInvoiceId = ""; detailOpen = false; routeOrder = ""; receipts.resetSearch(); workspace.resetTodaySelection();
     clearTimeout(searchTimer);
     searchTimer = setTimeout(async () => {
       if (!$("#wiSearch")) return;
@@ -48,7 +52,10 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   }
   const workflows = window.WholesaleInvoiceWorkflows({ api, html, title, footer, field, show, busy, money, date, checked });
   const quickbooks = window.WholesaleQuickBooks({api,html,raw,svg,show,title,footer,field,busy,closeSheet,reload,toast,workflows});
-  const workspace = window.WholesaleInvoiceWorkspace({api,html,raw,svg,put,show,title,footer,field,busy,closeSheet,reload,toast,money,date,today,checked,openInvoice,openReminder,openBillingReview});
+  const workspace = window.WholesaleInvoiceWorkspace({api,html,raw,svg,put,show,title,footer,field,busy,closeSheet,reload,toast,money,date,today,checked,openInvoice,openReminder,openBillingReview,orderDetail, renderInvoice: async (id, back) => registerPreview(await invoiceDetail(id), back)});
+  const ui = workspace.ui;
+  const receipts = window.PaymentHubReceipts({ api, html, raw, svg, put, show, title, footer, field, busy, closeSheet, reload, toast, date, checked, ui, reviewReceiptMatch: quickbooks.reviewReceiptMatch, openSandboxMappings: quickbooks.openSandboxMappings });
+  workspace.registerReceipts(receipts);
 
   // Each nested picker has one parent draft; gestures restore it instead of discarding edits.
   function show(content, handler, back) {
@@ -96,104 +103,223 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     show(html`<div class="wi-sheet wi-choice">${title(heading)}<div class="wi-body"><div class="group" id="wiChoiceList">${choices.map((choice) => html`<button class="item" type="button" data-sheet="wi-choice" data-value="${choice.id}" aria-pressed="${String(choice.id === selected)}"><span class="tx"><b>${choice.label}</b>${choice.note ? html`<span>${choice.note}</span>` : ""}</span><span class="end">${choice.id === selected ? svg("ok") : ""}</span></button>`)}</div></div>${footer(null, "Keep current choice")}</div>`, (action, element) => { if (action === "wi-choice") apply(element.dataset.value); }, back);
   }
   function summary(data) {
-    return html`<section class="glass group iw-panel iw-register-summary"><header><h3>Ledger totals</h3></header><dl class="iw-pairs">
-      ${[["Issued invoices", data.count], ["Outstanding", money(data.outstandingPence)], ["Overdue", money(data.overduePence)]].map(([label, value]) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`)}
-      </dl>${data.reviewCount ? html`<p class="hint iw-note"><span class="num">${data.reviewCount}</span> ${data.reviewCount === 1 ? "invoice needs" : "invoices need"} review. Totals use verified balances.</p>` : ""}</section>`;
+    return ui.panel("Ledger totals", html`<div class="iw-panel-body">${ui.keyValues([["Issued invoices", data.count], ["Confirmed outstanding", ui.privateValue(money(data.outstandingPence))],
+      ["Overdue", ui.privateValue(money(data.overduePence))]])}${data.reviewCount ? html`<p class="hint">${ui.countLabel(data.reviewCount, "invoice")} in review. Confirmed totals use QuickBooks and Strangers records.</p>` : ""}</div>`);
   }
   function balanceText(payment) {
     if (payment.status === "review" || payment.outstandingPence == null) return "Balance unconfirmed";
     if (payment.status === "voided") return "Voided in QuickBooks · £0.00 due";
     return payment.outstandingPence ? money(payment.outstandingPence) + " outstanding" : "£0.00 due";
   }
-  function registerPreview(invoice) {
+  const scopedParams = () => Object.keys(scope).length ? "?" + new URLSearchParams(scope) : "";
+  const invoicePath = id => `${root}/invoices/${encodeURIComponent(id)}`;
+  const emailStates = { sent: "Sent", sending: "Sending", unconfirmed: "Unconfirmed", pending: "Pending", not_requested: "Not requested" };
+  function registerPreview(invoice, back = "Back to invoices") {
     const { payment } = invoice;
     const due = payment.dueDate ?? invoice.dueDate;
     const total = payment.totalPence ?? invoice.totals.grossPence;
     const issue = invoice.accounting?.invoiceIssue || invoice.billingException?.reason || invoice.accounting?.reason;
-    return html`<section class="glass group iw-panel iw-register-preview" aria-label="Selected invoice">
-      <div class="iw-panel-body">
-        <div class="wi-issued-status">${status(invoice)}</div>
-        <div class="iw-preview-title"><h3><span class="num">${invoice.billTo.name}</span></h3><p class="hint"><span class="num">${invoice.number}</span> · ${date(invoice.invoiceDate)}</p></div>
-        <dl class="iw-pairs">
-          <div><dt>Invoice total</dt><dd>${money(total)}</dd></div>
-          <div><dt>Payment balance</dt><dd>${balanceText(payment)}</dd></div>
-          ${due && payment.outstandingPence > 0 ? html`<div><dt>Payment due</dt><dd>${date(due)}</dd></div>` : ""}
-          ${payment.checkedAt ? html`<div><dt>Last checked</dt><dd>${checked(payment.checkedAt)}</dd></div>` : ""}
-        </dl>
+    const source = payment.source === "quickbooks" ? "QuickBooks" : "Strangers invoice register";
+    const posting = invoice.posting?.status || (payment.source === "quickbooks" ? "linked" : "local");
+    const postingLabel = ({ linked: "Posted", review: "Needs review", pending: "Pending", posting: "Posting", uncertain: "Unconfirmed" })[posting] || "Not posted";
+    const email = emailStates[invoice.posting?.emailState] || "Not recorded";
+    const orders = (invoice.orderIds || [invoice.orderId]).filter(id => /^WS-[A-F0-9]{32}$/.test(id));
+    const orderLink = id => html`<a href="${ui.link("today", { order: id })}">${ui.privateValue(orders.length === 1 && invoice.orderReference || id)}</a>`;
+    const reminder = payment.source === "quickbooks" && payment.outstandingPence > 0 && (payment.overdue || payment.status === "overdue");
+    const recoveryId = invoice.posting?.recoveryExportId;
+    const firstReservation = invoice.receiptReservations?.[0];
+    const receiptLink = receipt => ui.link("payments", { payment: receipt.paymentId, env: "production", realmId: receipt.realmId });
+    const receiptRows = (records, verb) => records.map(receipt => html`<div class="ph-related-line"><div>
+      <a href="${receiptLink(receipt)}">${ui.privateValue(receipt.reference || "Payment " + receipt.paymentId)}</a>${receipt.reversed ? ui.tag("Reversed", "bad") : ""}
+    </div>${receipt.amountPence == null ? "" : html`<strong>${ui.privateValue(money(receipt.amountPence))} ${verb}</strong>`}</div>`);
+    return ui.detail({ title: invoice.billTo.name, subtitle: `${invoice.number} · ${date(invoice.invoiceDate)}`, status: html`<span class="wi-issued-status">${status(invoice)}</span>`, back,
+      body: html`${ui.balances([["Invoice total", money(total)], ["Balance due", payment.outstandingPence == null ? "Unconfirmed" : money(payment.outstandingPence)],
+        ["Applied", Number.isSafeInteger(payment.paidPence) ? money(payment.paidPence) : "—"]])}
         ${issue ? html`<p class="wi-workflow-note">${issue}</p>` : ""}
-        <div class="wi-workflow-actions">
-          <button class="btn soft sm" type="button" data-act="wh-invoice-document" data-id="${invoice.id}">Open invoice</button>
-          <a class="btn soft sm" href="${root}/invoices/${invoice.id}/pdf" target="_blank" rel="noopener">${svg("dl")}PDF</a>
-        </div>
-      </div>
-    </section>`;
+        ${ui.keyValues([["Balance source", source], ["QuickBooks posting", ui.tag(postingLabel, posting === "linked" ? "ok" : ["review", "uncertain"].includes(posting) ? "warn" : "")],
+          ["Invoice email", ui.tag(email, email === "Sent" ? "ok" : "")], ...(payment.checkedAt ? [["Last confirmed check", checked(payment.checkedAt)]] : []),
+          ...(due ? [["Payment due", date(due)]] : []), ...(orders.length ? [[orders.length === 1 ? "Order" : "Orders", html`<span class="ph-record-links">${orders.map(orderLink)}</span>`]] : [])])}
+        ${invoice.providerReceipts?.length || firstReservation ? html`<section class="ph-related"><h4>Related receipts</h4>
+          ${receiptRows(invoice.receiptReservations || [], "reserved")}${receiptRows(invoice.providerReceipts || [], "recorded")}</section>` : ""}`,
+      actions: html`${recoveryId ? html`<a class="btn sm" href="${ui.link("today", { recovery: recoveryId })}">Check QuickBooks</a>`
+        : firstReservation ? html`<a class="btn sm" href="${receiptLink(firstReservation)}">Review reserved payment</a>`
+        : reminder ? ui.action("Preview reminder", "reminder", invoice.id, true) : ""}
+        ${ui.action("Open invoice", "document", invoice.id, !reminder && !recoveryId && !firstReservation)}
+        <a class="btn soft sm" href="${invoicePath(invoice.id)}/pdf${scopedParams()}" target="_blank" rel="noopener">${svg("dl")}PDF</a>
+        ${invoice.customerId ? html`<a class="btn soft sm" href="${ui.link("invoices", { tool: "account", customer: invoice.customerId, branch: scope.branch || "all" })}">Billing account</a>` : ""}` });
   }
-  function invoiceRow(invoice, collections) {
+  function invoiceRow(invoice, filter) {
     const { payment } = invoice;
-    const closed = payment.status === "voided" || payment.status === "settled";
+    const closed = ["voided", "settled"].includes(payment.status);
     const dueDate = payment.dueDate ?? invoice.dueDate;
     const due = closed || payment.paid || payment.status === "review" ? "" : dueDate ? "Due " + date(dueDate) : invoice.paymentTerms.label;
-    const amount = closed ? money(0) : collections && payment.outstandingPence !== null ? money(payment.outstandingPence) : money(payment.totalPence ?? invoice.totals.grossPence);
+    const byBalance = ["open", "overdue", "soon"].includes(filter);
+    const amount = closed ? money(0) : money((byBalance ? payment.outstandingPence : payment.totalPence) ?? invoice.totals.grossPence);
     const tone = payment.status === "paid" ? "ok" : payment.status === "overdue" || payment.overdue ? "bad" : payment.status === "review" ? "warn" : closed ? "mut" : "acc";
-    const icon = tone === "ok" ? "ok" : tone === "warn" ? "warn" : "doc";
     const location = invoice.deliveryLocation?.name;
-    return html`<button class="item wi-invoice-row" type="button" data-act="wh-invoice-open" data-id="${invoice.id}" data-selected="${String(String(invoice.id) === selectedInvoiceId)}" aria-haspopup="dialog">
-      <span class="ic ${tone}">${svg(icon)}</span>
-      <span class="tx"><b>${invoice.billTo.name}</b>${location && location !== invoice.billTo.name ? html`<span class="num iw-register-origin">${location}</span>` : ""}
-        <span class="iw-register-meta"><span class="num">${invoice.number}</span><span aria-hidden="true">·</span><span class="num">${due || date(invoice.invoiceDate)}</span></span></span>
-      <span class="iw-register-money"><b class="num">${amount}</b><span>${closed || collections ? "Due" : "Invoice total"}</span></span>
-      <span class="wi-issued-status">${status(invoice)}</span>
-      <span class="chev">${svg("chev")}</span>
+    return html`<button class="item wi-invoice-row ph-row" type="button" data-act="wh-invoice-open" data-id="${invoice.id}" data-selected="${String(String(invoice.id) === selectedInvoiceId)}" data-ph-row>
+      <span class="ic ${tone}">${svg(tone === "ok" ? "ok" : tone === "warn" ? "warn" : "doc")}</span>
+      <span class="tx"><b>${ui.privateValue(invoice.billTo.name)}</b>${location && location !== invoice.billTo.name ? html`<span class="num iw-register-origin">${ui.privateValue(location)}</span>` : ""}
+        <span class="iw-register-meta">${ui.privateValue(invoice.number)}<span aria-hidden="true">·</span><span>${due || date(invoice.invoiceDate)}</span></span></span>
+      <span class="iw-register-money"><b class="num">${ui.privateValue(amount)}</b><span>${closed || byBalance ? "Due" : "Invoice total"}</span></span>
+      <span class="wi-issued-status">${status(invoice)}</span><span class="chev">${svg("chev")}</span>
     </button>`;
+  }
+
+  async function invoiceDetail(id, read = path => api("GET", path)) {
+    const { invoice, evidence } = await read(invoicePath(id) + scopedParams());
+    return { ...invoice, ...evidence };
+  }
+  async function orderRecord(orderId) {
+    if (!/^WS-[A-F0-9]{32}$/.test(orderId)) throw new Error("Choose a saved wholesale order.");
+    const { orders } = await api("GET", root + "/orders?" + new URLSearchParams({ q: orderId }));
+    const order = orders.find(row => row.id === orderId && row.preview === false);
+    if (!order) throw new Error("This wholesale order is unavailable.");
+    return order;
+  }
+  async function orderDetail(id, order, back = "Back to work queue") {
+    try {
+      const fromQueue = Boolean(order);
+      const branch = scope.customer && scope.branch !== "all";
+      if (scope.customer) {
+        order = await orderRecord(id);
+        const location = order.locationSnapshot?.id || order.locationId || "primary";
+        if (order.customerId !== scope.customer || branch && scope.branch !== location) throw new Error("This order is unavailable for the selected account and location.");
+      }
+      const existing = fromQueue ? null : (await api("GET", `${root}/orders/${encodeURIComponent(id)}/invoice`)).invoice;
+      if (existing) return registerPreview(scope.customer ? await invoiceDetail(existing.id) : existing, back);
+      order ||= await orderRecord(id);
+      const reference = order.reference || order.id;
+      const [account, credit, reservations] = order.customerId ? await Promise.all([
+        branch ? null : api("GET", root + "/invoicing/accounts/" + encodeURIComponent(order.customerId)).catch(() => null),
+        branch ? null : receipts.accountData(order.customerId), receipts.accountData(order.customerId, id),
+      ]) : [];
+      const verified = data => data?.company?.status === "connected" && data.accountEvidence?.verified;
+      const receiptPence = (data, key) => {
+        const pence = data?.summary?.[key], sync = data?.sync;
+        const complete = sync?.coveredThrough && !sync.stale && !sync.pending && !sync.lastError && !data?.summary?.reviewCount;
+        return verified(data) && Number.isSafeInteger(pence) && (pence > 0 || complete) ? pence : null;
+      };
+      const reserved = receiptPence(reservations, "reservedPence"), available = receiptPence(credit, "availablePence");
+      const extra = verified(reservations) ? reservations.summary.heldPence : 0;
+      const receiptAmount = pence => pence === null ? "Unconfirmed" : money(pence);
+      return ui.detail({ title: order.business || order.createdName || reference, subtitle: reference, back, status: ui.tag(reserved ? "Payment reserved" : order.status || "Ready to invoice", reserved ? "ok" : "acc"),
+        body: html`${order.customerId ? ui.balances([
+          ...(!branch ? [["Account still due", account?.balance ? money(account.balance.balancePence) : "Unavailable"]] : []),
+          ["Reserved for this order", receiptAmount(reserved)],
+          ...(!branch ? [["Available credit", receiptAmount(available)]] : []),
+        ]) : ""}
+          ${extra ? html`<p class="wi-workflow-note">${ui.privateValue(money(extra))} held for review.</p>` : ""}
+          ${ui.keyValues([["Order", ui.privateValue(reference)], ...(order.dispatchedAt ? [["Dispatch", checked(order.dispatchedAt)]] : []),
+            ["Invoice schedule", order.cadence === "monthly" ? "Monthly" : "On dispatch"],
+            ...(order.totalPence != null ? [["Order total", ui.privateValue(money(order.totalPence))]] : [])])}
+          ${reservations?.receipts?.length ? html`<section class="ph-related"><h4>Related receipts</h4>${reservations.receipts.map(receipt => html`<div class="ph-related-line">
+            <a href="${ui.link("payments", { payment: receipt.paymentId, env: reservations.company.environment, realmId: reservations.company.realmId })}">${ui.privateValue(receipt.reference || "Payment " + receipt.paymentId)}</a>
+          </div>`)}</section>` : ""}`,
+        actions: html`${order.status === "Cancelled" ? "" : order.cadence === "monthly" ? ui.action("Review monthly batch", "batch", "", true) : ui.action("Issue invoice", "issue-order", order.id, true)}
+          <a href="#wholesale/orders?order=${encodeURIComponent(order.id)}" class="btn soft sm">Open order</a>` });
+    } catch (error) { return ui.detail({ title: "Order unavailable", back, body: ui.note(error.message) }); }
   }
   async function view(read) {
     const started = ++generation;
-    const active = workspace.current(), collections = active === "collections";
-    const configFetch = read(root + "/invoice-settings");
-    if (active !== "invoices" && !collections) {
-      const [config, content, automatic] = await Promise.all([
-        configFetch,
-        active === "accounts" ? workspace.accountsView() : active === "reconciliation" ? workspace.reconciliationView() : workspace.todayView(read),
+    const active = workspace.current();
+    const wrapper = (content, config) => html`<section class="wi-workspace iw-workspace" aria-label="Payment Hub">
+      ${workspace.nav(query)}${config && !config.ready && active === "invoices" ? setupPanel() : ""}${content}</section>`;
+    if (active !== "invoices") {
+      const [content, automatic] = await Promise.all([
+        active === "payments" ? receipts.view(read, query.trim(), detailOpen) : active === "accounts" ? workspace.accountsView()
+          : active === "reconciliation" ? workspace.reconciliationView(read, query.trim()) : workspace.todayView(read, query.trim(), { order: routeOrder, recovery: pendingRecovery }),
         active === "today" ? read(root + "/auto-invoicing").catch(() => null) : null,
       ]);
       if (started !== generation) return html``;
-      configCache = config; autoCache = automatic;
-      return html`<section class="wi-workspace iw-workspace" aria-label="Invoicing">
-        ${workspace.nav()}${!config.ready ? setupPanel() : ""}${content}
-        ${active === "today" ? html`<a class="btn sm soft" href="#settings/invoices">Invoicing settings</a>` : ""}${automatic ? autoQueue(automatic) : ""}
-      </section>`;
+      autoCache = automatic;
+      return wrapper(html`${content}${automatic ? autoQueue(automatic) : ""}`);
     }
-    const filter = collections ? (queue === "soon" ? "soon" : "overdue") : (queue === "review" ? "review" : "all");
-    const [config, first] = await Promise.all([configFetch, read(listUrl(filter))]);
+    const filter = queue;
+    const [config, first] = await Promise.all([read(root + "/invoice-settings"), read(listUrl(filter))]);
     if (started !== generation) return html``;
     configCache = config; invoices = first.invoices; cursor = first.nextCursor; count = first.count;
     for (let page = 1; page < listPages && cursor; page++) {
       const next = await read(listUrl(filter, cursor));
       if (started !== generation) return html``;
-      invoices = [...new Map([...invoices, ...next.invoices].map((invoice) => [invoice.id, invoice])).values()]; cursor = next.nextCursor; count = next.count;
+      invoices = [...new Map([...invoices, ...next.invoices].map(invoice => [invoice.id, invoice])).values()]; cursor = next.nextCursor; count = next.count;
     }
-    const filters = collections ? [["overdue", "Overdue"], ["soon", "Due in 7 days"]] : [["all", "All invoices"], ["review", "Needs review"]];
-    const selected = invoices.find(invoice => String(invoice.id) === selectedInvoiceId) || invoices[0];
+    let selected = invoices.find(invoice => String(invoice.id) === selectedInvoiceId) || invoices[0];
+    let issue = "";
+    if (selectedInvoiceId || selected) {
+      try { selected = await invoiceDetail(selectedInvoiceId || selected.id, read); }
+      catch (error) { if (selectedInvoiceId && !invoices.some(invoice => String(invoice.id) === selectedInvoiceId)) { selected = null; issue = error.message; } }
+    }
+    if (started !== generation) return html``;
     selectedInvoiceId = selected ? String(selected.id) : "";
-    return html`<section class="wi-workspace iw-workspace" aria-label="Invoicing">${workspace.nav()}
-      ${collections ? workspace.heading("Collections", "Outstanding balances and payment reminders.") : ""}
-      ${!config.ready ? setupPanel() : ""}
-      <div class="iw-register">
-      <section class="wi-records group glass iw-panel" aria-labelledby="wiListTitle"><header>
-        <div class="iw-records-heading"><h3 id="wiListTitle">${collections ? filter === "overdue" ? "Overdue invoices" : "Due in 7 days" : "Issued invoices"}</h3>
-          <span class="hint" aria-live="polite">${invoices.length} of ${count}</span></div>
-        ${collections ? "" : html`<button class="btn sm" type="button" data-act="wh-invoice-batch">Create batch</button>`}
-      </header>
-        <div class="iw-list-tools"><label class="search">${svg("search")}<input id="wiSearch" type="search" aria-label="Search invoices" placeholder="Search invoice number or business" maxlength="120" value="${query}"></label>
-          <div class="w-queue-controls" role="group" aria-label="Invoice queues">${filters.map(([id,label]) => html`<button class="btn sm soft" type="button" data-act="wh-invoice-queue" data-id="${id}" aria-pressed="${String(filter === id)}">${label}</button>`)}</div>
-        </div>
-        <div class="iw-list">${invoices.length ? invoices.map(invoice => html`<div class="iw-register-row">${invoiceRow(invoice, collections)}
-          ${collections && filter === "overdue" && invoice.payment.source === "quickbooks" ? html`<div class="iw-register-actions"><button class="btn soft sm" type="button" data-act="wh-invoice-reminder" data-id="${invoice.id}">${svg("mail")}Preview reminder</button></div>` : ""}
-        </div>`) : html`<div class="w-empty"><span class="ic mut">${svg("dl")}</span><h3>${filter !== "all" || query.trim() ? "No matching invoices" : "No invoices yet"}</h3></div>`}</div>
-        ${cursor ? html`<div class="w-more"><button class="btn soft" type="button" data-act="wh-invoice-more">Load earlier invoices</button></div>` : ""}
-      </section>
-      <div class="iw-stack iw-register-context"><div id="iwRegisterPreview">${selected ? registerPreview(selected) : ""}</div>${summary(first.summary)}</div>
-      </div></section>`;
+    const scoped = first.scope;
+    const caption = scoped ? html`${ui.privateValue(scoped.business)} · ${ui.privateValue(scoped.branchLabel)}` : "Wholesale invoice register";
+    const queueContent = html`<section class="wi-records group glass iw-panel" aria-labelledby="wiListTitle"><header>
+      <div class="iw-records-heading"><h3 id="wiListTitle">Invoice register</h3><span class="hint" aria-live="polite">${invoices.length} of ${count}</span></div>
+      ${scope.customer ? html`<a class="btn sm soft" href="${ui.link("invoices", { ...scope, tool: "account", statement: "1" })}">Account statement</a>` : ""}
+    </header>${ui.filters(invoiceFilters, filter, "queue", "Invoice queues")}
+    ${scoped?.sharedCount ? ui.note(ui.countLabel(scoped.sharedCount, "shared invoice") + " listed in Whole account.") : ""}
+    <div class="iw-list">${invoices.length ? invoices.map(invoice => html`<div class="iw-register-row">${invoiceRow(invoice, filter)}</div>`)
+      : html`<div class="w-empty"><span class="ic mut">${svg("doc")}</span><h3>${filter !== "all" || query.trim() ? "No matching invoices" : "No invoices yet"}</h3></div>`}</div>
+    ${cursor ? html`<div class="w-more">${ui.action("Load earlier invoices", "more")}</div>` : ""}</section>`;
+    const preview = routeOrder ? await orderDetail(routeOrder, undefined, "Back to invoices")
+      : selected ? registerPreview(selected) : issue ? ui.detail({ title: "Invoice unavailable", body: ui.note(issue), back: "Back to invoices" }) : "";
+    if (started !== generation) return html``;
+    return wrapper(html`${ui.heading("Invoices", caption, scope.customer ? html`<a class="btn soft sm" href="${ui.link("invoices")}">All accounts</a>` : ui.action("Monthly batch", "batch", "", true))}
+      ${ui.register(queueContent, html`<div id="iwRegisterPreview">${preview}</div>${summary(first.summary)}`, detailOpen && !!preview)}`, config);
+  }
+
+  function showDetail(trigger) {
+    const register = document.querySelector(".ph-register");
+    if (!register) return;
+    if (!register.classList.contains("ph-detail-open")) detailScroll = window.scrollY;
+    detailFocus = trigger ? { action: trigger.dataset.act, id: trigger.dataset.id } : null;
+    detailOpen = true;
+    register.classList.add("ph-detail-open");
+    for (const row of register.querySelectorAll("[data-ph-row]")) row.dataset.selected = String(row === trigger);
+    document.getElementById("phDetailTitle")?.focus({ preventScroll: true });
+    if (register.querySelector(".ph-back")?.getClientRects().length) register.scrollIntoView({ block: "start" });
+  }
+  function hideDetail() {
+    const register = document.querySelector(".ph-register");
+    detailOpen = false;
+    workspace.hideDetail();
+    register?.classList.remove("ph-detail-open");
+    window.scrollTo({ top: detailScroll || 0, behavior: "instant" });
+    if (register && detailFocus) Array.from(register.querySelectorAll("[data-ph-row]")).find(row => row.dataset.act === detailFocus.action && row.dataset.id === detailFocus.id)?.focus({ preventScroll: true });
+  }
+  function selectRoute({ view = "today", query: params = "" } = {}) {
+    const q = params instanceof URLSearchParams ? params : new URLSearchParams(params);
+    detailRequest++; invoiceOpenRequest++;
+    workspace.select(view);
+    workspace.resetTodaySelection();
+    routeOrder = q.get("order") || "";
+    routeStatement = q.get("statement") === "1";
+    selectedInvoiceId = q.get("invoice") || "";
+    const customer = q.get("customer") || "";
+    scope = view === "invoices" && customer ? { customer, branch: q.get("branch") || "all" } : {};
+    const nextQueue = q.get("queue");
+    queue = invoiceFilters.some(([id]) => id === nextQueue) ? nextQueue : "all";
+    if (q.has("q")) query = q.get("q").slice(0, 120);
+    listPages = 1;
+    receipts.select(q.get("payment") || "", nextQueue, { environment: q.get("env"), realmId: q.get("realmId"),
+      accountId: q.get("accountId") || q.get("customer"), orderId: q.get("orderId") || (view === "payments" ? routeOrder : ""),
+      from: q.get("from"), to: q.get("to") });
+    detailOpen = Boolean(routeOrder || selectedInvoiceId || q.get("payment"));
+    pendingRecovery = q.get("recovery") || "";
+    detailFocus = null; detailScroll = 0;
+  }
+  let pendingRecovery = "";
+  async function afterRoute() {
+    if (pendingRecovery && workspace.current() === "today") {
+      const id = pendingRecovery; pendingRecovery = "";
+      const button = Array.from(document.querySelectorAll('[data-act="wh-invoice-recovery-open"]')).find(button => button.dataset.id === id);
+      if (button) await workspace.act("recovery-open", id, button);
+    }
+    if (routeStatement && scope.customer && (!scope.branch || scope.branch === "all")) {
+      routeStatement = false;
+      await workspace.openStatement(scope.customer);
+    }
   }
   function setupPanel() {
     return html`<div class="wi-setup group"><h3>Complete your invoice settings</h3><p>Add your legal business details, VAT rates and invoice numbering before issuing an invoice.</p><button class="btn soft" type="button" data-act="wh-invoice-settings">Set up invoicing</button></div>`;
@@ -579,9 +705,9 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     const refreshInvoice = async () => { const fresh = await api("GET", root + "/invoices/" + invoice.id); reopen(fresh.invoice); };
     const exception = invoice.billingException;
     const accountAction = invoice.customerId ? html`<button class="btn soft sm" type="button" data-sheet="wi-billing-account">Billing account</button>` : "";
-    const panel = show(html`<div id="wiIssuedInvoice" class="wi-sheet wi-wide w-sensitive ${returnToRegister ? "wi-register-document" : ""}">${title(invoice.number, invoice.billTo.name, returnToRegister)}<div class="wi-body"><div class="wi-issued-heading wi-document-toolbar">
+    const panel = show(html`<div id="wiIssuedInvoice" class="wi-sheet wi-wide w-sensitive ${returnToRegister ? "wi-register-document" : ""}">${title(ui.privateValue(invoice.number), invoice.billTo.name, returnToRegister)}<div class="wi-body"><div class="wi-issued-heading wi-document-toolbar">
       <div class="wi-issued-status">${status(invoice)}</div><div class="wi-document-actions">
-        <a class="btn" id="wiDownloadPdf" href="${root}/invoices/${invoice.id}/pdf" target="_blank" rel="noopener">${svg("dl")}Download PDF</a>
+        <a class="btn" id="wiDownloadPdf" href="${invoicePath(invoice.id)}/pdf${returnToRegister ? scopedParams() : ""}" target="_blank" rel="noopener">${svg("dl")}Download PDF</a>
         <button class="btn soft" type="button" data-sheet="wi-quickbooks">${svg("db")}Open QuickBooks</button>
       </div></div>
       ${managed ? linkedBalance(invoice) : ""}
@@ -628,7 +754,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   async function openInvoice(id, back, returnToRegister = false) {
     const opened = ++invoiceOpenRequest;
     const route = location.hash, view = workspace.current();
-    const result = await api("GET", root + "/invoices/" + encodeURIComponent(id));
+    const result = await api("GET", invoicePath(id) + (returnToRegister ? scopedParams() : ""));
     if (opened !== invoiceOpenRequest || (returnToRegister && (route !== location.hash || view !== workspace.current()))) return;
     return showIssued(result.invoice, back, null, true, returnToRegister);
   }
@@ -646,15 +772,37 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     return workflows.openReminders(invoice, async () => { await openInvoice(id); });
   }
   return {
-    view, settingsView, openOrder, openSettings, search, setFilter, openBillingAccount: workspace.openAccount,
+    view, settingsView, openOrder, openSettings, search, setFilter, selectRoute, afterRoute, openBillingAccount: workspace.openAccount,
+    navigation: view => html`<div class="wi-workspace iw-workspace">${workspace.nav(undefined, view)}</div>`,
+    billingAccounts: workspace.accountsView,
     workspaceChange: workspace.change, accountsSearch: workspace.searchAccounts,
-    state: () => ({ queue, query, listPages, selectedInvoiceId, workspace: workspace.state() }),
-    restore(saved) { if (saved) { ({ queue, query, listPages, selectedInvoiceId = "" } = saved); workspace.restore(saved.workspace); } },
-    resetList() { workspace.resetToday(); clearTimeout(searchTimer); queue = "all"; query = selectedInvoiceId = ""; listPages = 1; },
-    clear() { generation++; invoiceOpenRequest++; clearTimeout(searchTimer); queue = "all"; query = selectedInvoiceId = ""; listPages = 1; configCache = null; invoices = []; pendingReviews.clear(); workspace.clear(); },
+    state: () => ({ queue, query, listPages, selectedInvoiceId, scope, routeOrder, detailOpen, detailScroll, receipts: receipts.state(), workspace: workspace.state() }),
+    restore(saved) {
+      if (!saved) return;
+      ({ queue, query, listPages, selectedInvoiceId = "", scope = {}, routeOrder = "", detailOpen = false, detailScroll = 0 } = saved);
+      workspace.restore(saved.workspace);
+      receipts.restore(saved.receipts);
+    },
+    resetList() { workspace.resetToday(); clearTimeout(searchTimer); queue = "all"; query = selectedInvoiceId = routeOrder = ""; listPages = 1; scope = {}; detailOpen = false; receipts.restore(); },
+    clear() { generation++; detailRequest++; invoiceOpenRequest++; clearTimeout(searchTimer); queue = "all"; query = selectedInvoiceId = routeOrder = ""; listPages = 1; scope = {}; detailOpen = false; configCache = null; invoices = []; pendingReviews.clear(); workspace.clear(); receipts.restore(); },
     async act(name, id, trigger) {
       if (name === "wh-invoice-queue") { setFilter(id); await reload(); return true; }
+      if (name === "wh-invoice-detail-back") { hideDetail(); return true; }
+      if (name === "wh-invoice-today-invoice" || name === "wh-invoice-today-order") {
+        await workspace.selectToday(name.endsWith("order") ? "order" : "invoice", id, trigger, showDetail);
+        return true;
+      }
+      if (name === "wh-invoice-issue-order") {
+        await openOrder(await orderRecord(id), async () => { closeSheet(); await reload(); });
+        return true;
+      }
+      if (name === "wh-invoice-payment-filter") detailOpen = false;
+      if (name.startsWith("wh-invoice-payment-") || name === "wh-invoice-today-payment") {
+        return receipts.act(name.slice("wh-invoice-".length), id, trigger, { openDetail: showDetail,
+          startToday: (paymentId, row) => workspace.selectToday("payment", paymentId, row, showDetail) });
+      }
       if (name === "wh-invoice-quickbooks") { await quickbooks.open(); return true; }
+      if (name === "wh-invoice-quickbooks-activity") { await quickbooks.openActivity(); return true; }
       if (name === "wh-invoice-settings") { await openSettings(); return true; }
       if (name === "wh-invoice-billing-review") {
         const item = autoCache?.items.find((entry) => entry.source === id)?.quickbooks;
@@ -699,15 +847,29 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
         else await save();
         return true;
       }
-      if (name === "wh-invoice-open" || name === "wh-invoice-document") {
-        const preview = $("#iwRegisterPreview");
-        const selected = preview && invoices.find(invoice => String(invoice.id) === id);
-        if (selected && selectedInvoiceId !== id) {
-          selectedInvoiceId = id;
-          for (const row of document.querySelectorAll(".wi-invoice-row")) row.dataset.selected = String(row.dataset.id === id);
-          put(preview, registerPreview(selected));
-        }
-        await openInvoice(id, undefined, !!selected);
+      if (name === "wh-invoice-document" || name === "wh-invoice-open" && workspace.current() !== "invoices") {
+        await openInvoice(id, () => { closeSheet(); trigger?.focus({ preventScroll: true }); }, workspace.current() === "invoices");
+        return true;
+      }
+      if (name === "wh-invoice-open") {
+        const request = ++detailRequest, preview = $("#iwRegisterPreview");
+        if (!preview) return true;
+        const row = invoices.find(invoice => String(invoice.id) === id);
+        selectedInvoiceId = id; routeOrder = "";
+        if (row) { put(preview, registerPreview(row)); showDetail(trigger); }
+        preview.setAttribute("aria-busy", "true");
+        try {
+          const invoice = await invoiceDetail(id);
+          if (request !== detailRequest || !preview.isConnected) return true;
+          const focused = preview.contains(document.activeElement);
+          put(preview, registerPreview(invoice));
+          if (focused || !row) showDetail(trigger);
+        } catch (error) {
+          if (request === detailRequest && preview.isConnected) {
+            put(preview, ui.detail({ title: "Invoice unavailable", back: "Back to invoices", body: ui.note(error.message) }));
+            showDetail(trigger);
+          }
+        } finally { if (request === detailRequest) preview.removeAttribute("aria-busy"); }
         return true;
       }
       if (name === "wh-invoice-more" && cursor && !loadingMore) { loadingMore = true; try { listPages++; await reload(); } finally { loadingMore = false; } return true; }

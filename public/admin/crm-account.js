@@ -32,7 +32,7 @@
   const names = {task:'Task',contact:'Contact',onboarding:'Onboarding',equipment:'Equipment',training:'Training',preferences:'Coffee preferences'};
   const stageNames = ['Enquiry','Sample sent','Tasting','Pricing agreed','First order'];
   const roles = ['Purchasing','Delivery','Billing','Manager'];
-  function mount(host,{customer,data,accountRequest,signal,item,history,back,route={}}) {
+  function mount(host,{customer,data,accountRequest,signal,item,history=[],back,route={},financeOnly=false,onBranch}) {
     const tabNames={overview:'Overview',coffee:'Coffee & orders',billing:'Billing & delivery',people:data.features.includes('access')?'People & access':'People',
       onboarding:'Onboarding',service:'Service & training',preferences:'Coffee preferences',history:'History'};
     let state=data, tab=tabNames[route.tab] || 'Overview', branch='all', orderId=route.order, viewController;
@@ -54,6 +54,7 @@
     const schedule=()=>company().standing.filter(o=>branch==='all'||o.branch===branch);
     const dueRecords=()=>saved().filter(r=>!r.complete&&r.due&&r.due<=day(Date.now()+7*86400000)&&['task','equipment','onboarding','training'].includes(r.kind));
     const shell=el('article',{class:'ac-workspace ac-consolidated','data-source':customer.source});
+    const billingHref = (params = {}) => '#payment-hub/invoices?' + new URLSearchParams({tool:'account', customer:customer.id.replace(/^wholesale:/, ''), branch, ...params});
     const stage=el('div',{class:'ac-stage'});
     const status=el('p',{class:'ac-status',role:'status'});
     host.replaceChildren(shell);
@@ -61,7 +62,7 @@
     const choices=()=>[['all','Whole account'],...locs().map(l=>[l.id,l.name])];
     const showStatus=s=>{status.textContent=s;};
     function focusSection() {
-      const current=[...shell.querySelectorAll('.ac-nav [aria-current], .ac-mobile-nav select')].find(node=>node.getClientRects().length);
+      const current=[...shell.querySelectorAll('.ac-nav [aria-current], .ac-mobile-nav select, [data-hub-billing-title]')].find(node=>node.getClientRects().length);
       current?.focus({preventScroll:true});
     }
     async function refresh() {
@@ -82,7 +83,7 @@
     function extension(group, name, method) {
       const holder=el('div',{class:'ac-section-panels','data-account-tool':group,'aria-busy':'true'});
       const viewSignal=viewController.signal;
-      const context={customer,state,branch,has,signal:viewSignal,item,orderId,
+      const context={customer,state,branch,has,signal:viewSignal,item,orderId,financeOnly,statement:route.statement,billingHref,
         accountRequest:(path='',options={})=>accountRequest(path,{signal:viewSignal,...options}),
         refresh,showStatus,el,block,row,rows,note,badge,action,field,input,select,money,dayLabel,locationName,editor,openSection};
       async function load() {
@@ -108,6 +109,13 @@
       shell.dataset.overview=String(tab==='Overview');
       const identity = wholesale?'Wholesale account':customer.mode==='preview'?'Consumer preview':'Consumer account';
       const chooser=wholesale?select(choices(),branch):null;
+      if (financeOnly) {
+        if (chooser) chooser.onchange=()=>onBranch(chooser.value);
+        shell.replaceChildren(el('div',{class:'ac-top'},el('a',{href:back.href},'‹  '+back.label),chooser?field('Location',chooser):null),
+          el('h3',{tabindex:-1,'data-hub-billing-title':''},el('span',{class:'num'},customer.name)),status,stage);
+        stage.replaceChildren(has('billing') || has('ledger') ? billing() : note('Billing tools are unavailable for this account.'));
+        return;
+      }
       if (chooser) chooser.onchange=()=>{branch=chooser.value;orderId=undefined;draw();shell.querySelector('.ac-top select')?.focus({preventScroll:true});};
       const hero=el('header',{class:'ac-hero'},el('div',{class:'ac-hero-main'},
         el('span',{class:'ac-monogram','aria-hidden':'true'},initials(customer.name)),
@@ -161,18 +169,20 @@
       const invoices=c.invoices.filter(i=>branch==='all'||(i.branches||'').split(',').includes(branch));
       return el('div',{class:'ac-grid'},
         has('ledger')?extension('crm-ledger','AdminCrmAccountBilling','render'):null,
-        has('shipping')?extension('crm-shipping','AdminCrmAccountShipping','delivery'):null,
-        block('Payment terms',rows(row(c.terms.label,'Company-wide',badge(c.hidePrices||c.noInvoice?'Never invoice':c.billing?.schedule.cadence==='monthly'?'Monthly invoicing':'Invoice on dispatch','neutral')),row('Billing email',c.billingEmail||'No billing email recorded'),c.billing?row('Billing address',[c.billing.address,c.billing.postcode].filter(Boolean).join(', ')):null,c.terms.note?note(c.terms.note):null),action('Edit billing',billingForm)),
-        block('Delivery locations',listOr(visibleLocations().map(l=>row(l.name,[l.address,l.postcode].filter(Boolean).join(', '),
-          action('Edit',()=>addressForm(l)),[l.id===c.defaultLocation?'Default location':'',l.deliveryNotes].filter(Boolean).join(' · '))),'No locations.')),
-        !has('ledger')?block('Invoices',listOr(invoices.map(i=>row(i.invoice_number||String(i.seq),[i.due_date?'Due '+dayLabel(i.due_date):'',i.outstanding==null?'Balance unconfirmed':'Balance '+money(i.outstanding)].filter(Boolean).join(' · '),
+        !financeOnly&&has('shipping')?extension('crm-shipping','AdminCrmAccountShipping','delivery'):null,
+        has('billing')?block('Payment terms',rows(row(c.terms.label,'Company-wide',badge(c.hidePrices||c.noInvoice?'Never invoice':c.billing?.schedule.cadence==='monthly'?'Monthly invoicing':'Invoice on dispatch','neutral')),row('Billing email',c.billingEmail||'No billing email recorded'),c.billing?row('Billing address',[c.billing.address,c.billing.postcode].filter(Boolean).join(', ')):null,c.terms.note?note(c.terms.note):null),
+          financeOnly ? branch==='all' ? el('a',{class:'ac-button',href:billingHref({tool:'policy'})},'Edit billing policy') : null
+            : !has('ledger') ? el('a',{class:'ac-button',href:billingHref()},'Open billing in Payment Hub') : null):null,
+        !financeOnly?block('Delivery locations',listOr(visibleLocations().map(l=>row(l.name,[l.address,l.postcode].filter(Boolean).join(', '),
+          action('Edit',()=>addressForm(l)),[l.id===c.defaultLocation?'Default location':'',l.deliveryNotes].filter(Boolean).join(' · '))),'No locations.')):null,
+        financeOnly&&!has('ledger')?block('Invoices',listOr(invoices.map(i=>row(i.invoice_number||String(i.seq),[i.due_date?'Due '+dayLabel(i.due_date):'',i.outstanding==null?'Balance unconfirmed':'Balance '+money(i.outstanding)].filter(Boolean).join(' · '),
           el('a',{class:'ac-button',href:'/api/admin/wholesale/invoices/'+i.seq+'/pdf',target:'_blank',rel:'noopener'},'Open PDF'))),'No recorded invoices for this view.'),branch==='all'&&Number.isFinite(customer.outstandingPence)?badge('Recorded balance '+money(customer.outstandingPence)):null):null,
-        quickbooksInvoices());
+        financeOnly ? quickbooksInvoices() : null);
     }
     // Invoices raised by hand in QuickBooks and paired with this business's orders (the owner's request, 7 Dec 2026):
     // their QuickBooks balance, and Check QuickBooks to read it now or confirm the invoice's QuickBooks customer.
     const QB_ISSUE={unverified:'Not yet confirmed as this business\'s invoice. Check QuickBooks to confirm it.',unread:'Balance not read from QuickBooks yet.',
-      changed:'QuickBooks now shows this invoice under a different customer.',ambiguous:'Paired with more than one business. Check it in Invoicing.',
+      changed:'QuickBooks now shows this invoice under a different customer.',ambiguous:'Paired with more than one business. Check it in Payment Hub.',
       unclear:'QuickBooks didn\'t give a clear balance.',placeholder:'Marked as not needing an invoice.'};
     function qbBadge(i){
       if(i.status==='unconfirmed')return badge('Unconfirmed','amber');
@@ -180,13 +190,13 @@
       return badge({paid:'Paid',settled:'Settled',voided:'Voided',unpaid:'Unpaid','part-paid':'Part paid'}[i.status]||'Unconfirmed',['paid','settled'].includes(i.status)?'teal':'neutral');
     }
     function quickbooksInvoices(){
-      const list=(company().quickbooksInvoices||[]).filter(i=>branch==='all'||i.branch===branch);
+      const list=(company().quickbooksInvoices||[]).filter(i=>(branch==='all'||i.branch===branch) && (!financeOnly || !route.paired || route.paired===i.orderId));
       if(!list.length)return null;
       return block('Invoiced in QuickBooks',el('div',{class:'ac-form-stack'},
-        note('Invoices raised in QuickBooks and paired with this business\'s orders. Nothing here changes QuickBooks.'),
+        note('Invoices raised in QuickBooks and paired with this business\'s orders.'),
         el('div',{class:'ac-qb-paired'},rows(...list.map(i=>row(i.number?'Invoice '+i.number:'QuickBooks invoice',
           [dayLabel(i.date),money(i.totalPence),Number.isFinite(i.outstandingPence)&&i.outstandingPence>0?money(i.outstandingPence)+' due':'',i.dueDate&&i.outstandingPence>0?'Due '+dayLabel(i.dueDate):''].filter(Boolean).join(' · '),
-          el('div',{class:'ac-row-actions'},qbBadge(i),i.canCheck?action('Check QuickBooks',()=>checkQuickBooks(i)):null),
+          el('div',{class:'ac-row-actions'},qbBadge(i),i.canCheck ? action('Check QuickBooks',()=>checkQuickBooks(i)) : null),
           [QB_ISSUE[i.issue]||'',i.checkedAt?'Last checked '+dayLabel(i.checkedAt):''].filter(Boolean).join(' ')))))));
     }
     function checkQuickBooks(i){
@@ -323,10 +333,6 @@
       function bags(){const p=c.coffees.find(k=>k.id===product.value);size.replaceChildren(...p.packs.map(s=>el('option',{value:s},pack(s))));amount.value=(p.prices[size.value]/100).toFixed(2);}
       bags();product.onchange=bags;size.onchange=()=>{amount.value=(c.coffees.find(p=>p.id===product.value).prices[size.value]/100).toFixed(2);};
       editor('Add price agreement',[field('Coffee',product),field('Bag size',size),field('Price per bag (£)',amount),field('Effective from',from)],()=>accountRequest('/price',{method:'PUT',body:{revision:c.version,productId:product.value,pack:size.value,pence:Math.round(Number(amount.value)*100),from:from.value}}),{hint:'This company price applies to orders placed from the effective date. Booked prices are preserved.'});
-    }
-    function billingForm(){
-      const c=company(),terms=select(c.termsOptions.map(t=>[t.id,t.label]),c.terms.id),email=input(c.accountsEmail,'email',{placeholder:customer.email||'',maxlength:150}),notes=area(c.terms.note),never=input('on','checkbox',{checked:c.noInvoice});
-      editor('Edit billing',[field('Payment terms',terms),field('Accounts email',email),field('Payment instructions',notes),field('Never raise an invoice',never)],()=>accountRequest('/billing',{method:'PUT',body:{revision:c.version,terms:terms.value,email:email.value,note:notes.value,noInvoice:never.checked}}),{hint:'Applies across every location on this account.'});
     }
     function addressForm(l){
       const c=company(),address=area(l.address),postcode=input(l.postcode,'text',{required:true}),notes=area(l.deliveryNotes),primary=input('on','checkbox',{checked:l.id===c.defaultLocation,disabled:l.id===c.defaultLocation});

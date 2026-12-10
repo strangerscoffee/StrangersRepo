@@ -343,7 +343,7 @@ test('Scheduled automatic invoicing rechecks a number taken by another customer 
  assert.deepEqual(JSON.parse(saved.number_conflict),{kind:'Invoice',remoteId:typed.Id,customerRef:'99'});
  assert.equal(saved.write_started_at,0);
  const overview=(await ok('GET','/api/admin/overview')).body;
- const notice=overview.attention.find(a=>/Clash Cafe's invoice needs attention/.test(a.title));assert.ok(notice,JSON.stringify(overview.attention.map(a=>a.title)));assert.match(notice.detail,/Strangers Roastery/);assert.equal(notice.action.href,'#wholesale/invoices');
+ const notice=overview.attention.find(a=>/Clash Cafe's invoice needs attention/.test(a.title));assert.ok(notice,JSON.stringify(overview.attention.map(a=>a.title)));assert.match(notice.detail,/Strangers Roastery/);assert.equal(notice.action.href,'#payment-hub');
 
  async function dueRecheck() {
   await srv.sqlAsync(`UPDATE wholesale_auto_invoices SET retry_at=0 WHERE source='${source}'`);

@@ -6,10 +6,13 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
   const stamp=value=>value?new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeStyle:"short",timeZone:"Europe/London"}).format(new Date(value)):"Not checked yet";
   const day=value=>value?new Intl.DateTimeFormat("en-GB",{dateStyle:"medium",timeZone:"Europe/London"}).format(new Date(value+"T12:00:00Z")):"As agreed";
   const path=(suffix,mode,query="")=>root+suffix+"?environment="+mode+(query?"&"+query:"");
+  const hubReturn=hash=>typeof hash==="string" && /^#payment-hub(?:[/?]|$)/.test(hash) ? hash : null;
   const done=()=>{
     closeSheet();
-    if(location.hash==="#settings/quickbooks" && window.history.state?.quickBooksFromInvoices) location.replace("#wholesale/invoices");
-    else reload();
+    const target=location.hash==="#settings/quickbooks" && hubReturn(window.history.state?.quickBooksHubReturn);
+    if (!target) return reload();
+    if (window.history.state?.quickBooksHubBack) window.history.back();
+    else location.replace(target);
   };
   const processQueued=async(scope,row)=>{if(["queued","uncertain"].includes(row.state))await api("POST",path("/exports/"+row.id+"/process",scope),{}).catch(()=>notify("Export saved. Scheduled processing will continue if this request cannot finish."));};
   // Keep confirmations in the current native window, away from its action buttons.
@@ -23,7 +26,9 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
   const returnKey="sc-quickbooks-return";
   if(callbackScope) {
     try {
-      if(sessionStorage.getItem(returnKey)==="invoices") window.history.replaceState({...window.history.state,quickBooksFromInvoices:true},"");
+      const saved=sessionStorage.getItem(returnKey);
+      const target=saved==="invoices" ? "#payment-hub" : hubReturn(saved);
+      if(target) window.history.replaceState({...window.history.state,quickBooksHubReturn:target},"");
       sessionStorage.removeItem(returnKey);
     } catch { /* The connection can still be reviewed when tab storage is unavailable. */ }
   }
@@ -39,7 +44,7 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
     if(company.vatNumber)rows.push(["VAT registration",company.vatNumber]);
     return html`<dl class="iw-pairs qb-meta">${rows.map(([name,value])=>html`<div><dt>${name}</dt><dd>${value}</dd></div>`)}</dl>`;
   };
-  async function open(back=done,scope=null){
+  async function open(back=done,scope=null,operations=false){
     const route=location.href;
     scope=scope||callbackScope;callbackScope=null;
     let state=await api("GET",path("/status",scope||"sandbox"));
@@ -47,46 +52,46 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
     if(scope!==state.environment)state=await api("GET",path("/status",scope));
     if(location.href!==route)return;
     const connection=state.connection;
+    const reopen=(mode=scope)=>open(back,mode,operations);
     const form=show(html`<form id="qbConnectionForm" class="wi-sheet wi-wide qb-connection">${title("QuickBooks Online",modeName(state.activeEnvironment)+" active for new exports")}
-      <div class="wi-body"><section class="wi-section qb-environment"><div class="qb-modes seg" role="group" aria-label="Accounting environment">${["sandbox","production"].map(mode=>html`<button class="btn" type="button" data-sheet="qb-mode" data-mode="${mode}" aria-pressed="${String(mode===state.activeEnvironment)}">${modeName(mode)}${mode===state.activeEnvironment?svg("ok"):""}</button>`)}</div><p class="hint">The active company receives new exports. Existing Live invoices keep receiving payment updates.</p></section>
+      <div class="wi-body">${operations?"":html`<section class="wi-section qb-environment"><div class="qb-modes seg" role="group" aria-label="Accounting environment">${["sandbox","production"].map(mode=>html`<button class="btn" type="button" data-sheet="qb-mode" data-mode="${mode}" aria-pressed="${String(mode===state.activeEnvironment)}">${modeName(mode)}${mode===state.activeEnvironment?svg("ok"):""}</button>`)}</div><p class="hint">The active company receives new exports. Existing Live invoices keep receiving payment updates.</p></section>`}
       <div class="wi-settings-grid wi-editor-grid"><section class="wi-section wi-form-section"><div class="wi-section-heading"><h3>${modeName(scope)} connection</h3><span class="pill ${connection.status==="connected"?"ok":"warn"}">${label[connection.status]||"Not connected"}</span></div>
       ${scope!==state.activeEnvironment?html`<div class="wi-draft-banner"><strong>${modeName(scope)} setup</strong><span>${modeName(state.activeEnvironment)} remains active. Reviewing this connection does not switch environments.</span></div>`:""}${companyDetails(state)}
-      ${!state.configured?html`<p>Add your ${modeName(scope)} app credentials to connect QuickBooks.</p><a class="btn soft" href="https://github.com/strangerscoffee/StrangersRepo/blob/main/docs/quickbooks-integration.md" target="_blank" rel="noopener">Setup guide ${svg("out")}</a>`:
+      ${operations?"":html`${!state.configured?html`<p>Add your ${modeName(scope)} app credentials to connect QuickBooks.</p><a class="btn soft" href="https://github.com/strangerscoffee/StrangersRepo/blob/main/docs/quickbooks-integration.md" target="_blank" rel="noopener">Setup guide ${svg("out")}</a>`:
         connection.status==="pending"?html`${field("Company VAT registration",html`<input id="qbVatNumber" maxlength="40" required autocomplete="off">`)}<label class="wi-check"><input id="qbConfirmCompany" type="checkbox" required><span>I’ve checked this is the intended UK ${modeName(scope)} company and its VAT registration.</span></label>`:
         connection.status==="connected"?html`<div class="group qb-link-group">${[["customer","Customers"],["item","Sales items"],["taxcode","Sales VAT codes"],["term","Payment terms"]].map(([kind,name])=>html`<button class="item" type="button" data-sheet="qb-browse" data-kind="${kind}"><span class="tx"><b>${name}</b></span><span class="chev">${svg("chev")}</span></button>`)}</div><button class="btn soft" type="button" data-sheet="qb-map-invoice">Review invoice mappings</button>`:
         html`<button class="btn" type="button" data-sheet="qb-connect">Connect QuickBooks ${modeName(scope)}</button>`}
       <div class="wi-quick-actions"><button class="btn soft" type="button" data-sheet="qb-app-settings">App credentials and setup</button>
-      ${connection.status!=="disconnected"?html`<button class="btn bad" type="button" data-sheet="qb-disconnect">Disconnect ${modeName(scope)}</button>`:""}</div></section>
+      ${connection.status!=="disconnected"?html`<button class="btn bad" type="button" data-sheet="qb-disconnect">Disconnect ${modeName(scope)}</button>`:""}</div>`}</section>
       <section class="wi-section wi-form-section"><div class="wi-section-heading"><h3>Accounting activity</h3>${refreshButton("qb-refresh-status","Refresh accounting status")}</div>
       <dl class="iw-pairs qb-meta"><div><dt>Pending exports</dt><dd>${state.health.exports.pending}</dd></div><div><dt>Exports to review</dt><dd>${state.health.exports.review}</dd></div><div><dt>Payment updates queued</dt><dd>${state.health.events.pending}</dd></div></dl>
       <p class="hint">Last payment reconciliation: ${stamp(state.health.sync?.updated_at)}${state.health.sync?.last_error?" · "+state.health.sync.last_error:""}</p>
-      ${state.health.ownership?.length?html`<details><summary>Matched invoices awaiting customer verification</summary>
+      ${operations&&state.health.ownership?.length?html`<details><summary>Matched invoices awaiting customer verification</summary>
         <p class="hint">These balances are withheld. Check the invoice’s customer in QuickBooks and its wholesale account link, then check payment updates again.</p>
         <ul>${state.health.ownership.slice(0,5).map(x=>html`<li><strong>${x.invoiceNumber||"Invoice"}</strong> · ${x.orderId} · ${x.reason==="changed"?"Customer changed in QuickBooks":x.reason==="ambiguous"?"Conflicting account links":"Customer link unverified"}</li>`)}</ul>
         ${state.health.ownership.length>5?html`<p class="hint">Showing the five most recently checked.</p>`:""}</details>`:""}
-      <div class="wi-quick-actions"><button class="btn soft" type="button" data-sheet="qb-history">Export history</button>
+      ${operations?html`<div class="wi-quick-actions"><button class="btn soft" type="button" data-sheet="qb-history">Export history</button>
       ${connection.status==="connected"?html`<button class="btn soft" type="button" data-sheet="qb-payments">${refreshIcon()}Check payment updates</button>`:""}</div>
-      <button class="btn soft" type="button" data-sheet="qb-customer-history">Live customer history ${svg("chev")}</button>
-      <div class="wi-quick-actions"><button class="btn soft" type="button" data-sheet="qb-readiness">${state.live.ready?"Review Live readiness":"Set up Live"}</button>
+      <button class="btn soft" type="button" data-sheet="qb-customer-history">Live customer history ${svg("chev")}</button>`:html`<a class="btn soft" href="#payment-hub/reconciliation?tool=quickbooks">Open accounting activity in Payment Hub</a>`}
+      <div class="wi-quick-actions">${operations?"":html`<button class="btn soft" type="button" data-sheet="qb-readiness">${state.live.ready?"Review Live readiness":"Set up Live"}</button>`}
       <button class="btn soft" type="button" data-sheet="qb-scope">View ${modeName(scope==="sandbox"?"production":"sandbox")} connection</button></div>
-      <p class="hint">Automatic sends follow your invoicing settings. Payment records are managed in QuickBooks.</p></section></div></div>
-      ${footer(state.configured&&connection.status==="pending"?"Confirm company":null,"Done")}</form>`,async(action,element,current)=>{
+      </section></div></div>
+      ${footer(!operations&&state.configured&&connection.status==="pending"?"Confirm company":null,"Done")}</form>`,async(action,element,current)=>{
       if(action==="qb-disconnect"){disconnect(state,back,scope);return;}
       if(action==="qb-mode"){if(element.dataset.mode!==state.activeEnvironment)await busy(current,()=>selectMode(element.dataset.mode,back,scope));return;}
       await busy(current,async()=>{
         if(action==="qb-app-settings")await appSettings(scope,()=>open(back,scope));
         if(action==="qb-browse")await references(scope,element.dataset.kind,()=>open(back,scope));
-        if(action==="qb-history")await history(scope,()=>open(back,scope));
+        if(action==="qb-history")await history(scope,()=>reopen());
         if(action==="qb-customer-history"){
-          await window.SCAdminAssets.load("qb-customer-history");
-          await window.WholesaleQuickBooksHistory({api,html,raw,svg,show,title,footer,field,busy,money,stamp,day,
-            connect:returnToHistory=>open(returnToHistory,"production")}).open(()=>open(back,scope));
+          const history = await customerHistory();
+          await history.open(()=>reopen());
         }
         if(action==="qb-map-invoice")await invoicePicker(scope,()=>open(back,scope));
         if(action==="qb-readiness")await liveReview(()=>open(back,scope));
-        if(action==="qb-scope")await open(back,scope==="sandbox"?"production":"sandbox");
-        if(action==="qb-refresh-status")await open(back,scope);
-        if(action==="qb-payments"){await api("POST",path("/refresh-payments",scope),{});await open(back,scope);notify("Payment reconciliation queued.");}
+        if(action==="qb-scope")await reopen(scope==="sandbox"?"production":"sandbox");
+        if(action==="qb-refresh-status")await reopen();
+        if(action==="qb-payments"){await api("POST",path("/refresh-payments",scope),{});await reopen();notify("Payment reconciliation queued.");}
         if(action==="submit"){
           if(!current.querySelector("#qbConfirmCompany").checked)throw new Error("Check the company before confirming.");
           await api("POST",path("/confirm",scope),{ifVersion:connection.version,vatNumber:current.querySelector("#qbVatNumber").value.trim(),confirmed:true});await open(back,scope);notify("QuickBooks "+modeName(scope)+" confirmed.");
@@ -95,7 +100,8 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
           const result=await api("POST",path("/connect",scope),{}),url=new URL(result.authorizeUrl),local=["127.0.0.1","localhost"].includes(location.hostname);
           if(!((url.protocol==="https:"&&url.hostname==="appcenter.intuit.com")||(local&&url.protocol==="http:"&&url.hostname==="127.0.0.1")))throw new Error("QuickBooks returned an unexpected sign-in address.");
           try {
-            if(window.history.state?.quickBooksFromInvoices || location.hash==="#wholesale/invoices") sessionStorage.setItem(returnKey,"invoices");
+            const target=hubReturn(window.history.state?.quickBooksHubReturn) || hubReturn(location.hash);
+            if(target) sessionStorage.setItem(returnKey,target);
             else sessionStorage.removeItem(returnKey);
           } catch { /* The callback will use the QuickBooks settings page. */ }
           location.assign(url.href);
@@ -324,5 +330,13 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       });
     },()=>openOperation(row.environment,row.id,back));
   }
-  return{open,openInvoice,openNumberCorrection};
+  async function customerHistory() {
+    await window.SCAdminAssets.load("qb-customer-history");
+    return window.WholesaleQuickBooksHistory({api,html,raw,svg,show,title,footer,field,busy,money,stamp,day,
+      connect:returnToHistory=>open(returnToHistory,"production")});
+  }
+  return{open,openActivity:()=>open(done,null,true),openInvoice,openNumberCorrection,
+    async reviewReceiptMatch(data, back, finish) { return (await customerHistory()).openReceiptLink(data, back, finish); },
+    openSandboxMappings: back => open(back, "sandbox"),
+  };
 };

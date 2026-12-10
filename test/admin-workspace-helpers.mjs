@@ -22,19 +22,60 @@ export async function selectWholesaleSection(page, id) {
     document.querySelector('#main[aria-busy="false"] .w-content'), id);
 }
 
-export async function revealAdminOptions(page, selector) {
-  const details = page.locator(selector);
-  if (await details.getAttribute("open") === null) await details.locator("summary").click();
-}
-
 export async function openWholesaleSetting(page, topic, action) {
   await page.getByRole("link", {name:"Wholesale settings", exact:true}).click();
   await page.locator(`.as-index [data-setting="${topic}"]`).click();
   await page.locator(`.as-content [data-act="${action}"]`).click();
 }
 
+export async function openPaymentHub(page) {
+  const current = new URL(page.url()).hash;
+  if (current.startsWith("#payment-hub/") || current.startsWith("#payment-hub?")) {
+    if (new URLSearchParams(current.split("?")[1]).has("tool")) {
+      await page.getByRole("link", { name: /^Back to (Invoices|Reconciliation)$/ }).click();
+    }
+    await selectInvoiceView(page, "today");
+    await page.waitForURL(url => url.hash === "#payment-hub");
+    return;
+  }
+  const desktop = page.locator('#sideNav [data-go="payment-hub"]');
+  const more = page.locator('#tabBar [data-go="more"]');
+  await page.locator('#sideNav [data-go="payment-hub"]:visible, #tabBar [data-go="more"]:visible').first().waitFor();
+  if (await desktop.isVisible()) await desktop.click();
+  else {
+    const link = page.locator('#main [data-go="payment-hub"]');
+    if (!await link.isVisible()) await more.click();
+    await link.click();
+  }
+  await page.waitForURL(url => url.hash === "#payment-hub");
+  await page.getByRole("heading", {name:"Payment Hub", exact:true}).waitFor();
+}
+
 export async function selectInvoiceView(page, id) {
-  await page.locator('#iwView:visible, nav.iw-tabs:visible').first().waitFor();
-  if (await page.locator('#iwView').isVisible()) await page.locator('#iwView').selectOption(id);
-  else await page.locator(`nav.iw-tabs [data-id="${id}"]`).click();
+  const main = page.locator('#main[aria-busy="false"]');
+  const picker = main.locator('.iw-view-picker:visible #iwView:visible');
+  const tab = main.locator(`nav.iw-tabs [data-id="${id}"]:visible`);
+  for (let attempt = 0; attempt < 2; attempt++) {
+    await picker.or(tab).first().waitFor();
+    const usePicker = await picker.isVisible();
+    const control = usePicker ? picker : tab;
+    try {
+      if (usePicker) await control.selectOption(id, { timeout: 2500 });
+      else await control.click({ timeout: 2500 });
+      break;
+    } catch (error) {
+      // A responsive reflow can replace the control between detection and action.
+      // Retry only if it disappeared. Other actionability failures still fail the test.
+      if (attempt || error.name !== 'TimeoutError' || await control.isVisible()) throw error;
+    }
+  }
+  const hash = id === 'today' ? '#payment-hub' : '#payment-hub/' + id;
+  await page.waitForURL(url => url.hash.split('?')[0] === hash);
+  await main.locator(`nav.iw-tabs [data-id="${id}"][aria-current="page"]`).waitFor({ state: 'attached' });
+}
+
+export async function openInvoiceDocument(page, row) {
+  const id = await row.getAttribute("data-id");
+  await row.click();
+  await page.locator(`#iwRegisterPreview [data-act="wh-invoice-document"][data-id="${id}"]`).click();
 }

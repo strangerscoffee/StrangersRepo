@@ -21,8 +21,8 @@ test("reviewed accounting trends, exact coffee volumes and account selection wor
       const page = await context.newPage();
       const errors = [];
       page.on("pageerror",error=>errors.push(error.message));
-      await page.goto(admin+"/#wholesale/insights");
-      await page.getByRole("button",{name:"QuickBooks accounting",exact:true}).click();
+      await page.goto(admin+"/#wholesale/insights/accounting");
+      await page.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=accounting");
       await page.getByRole("heading",{name:"Reviewed QuickBooks accounting"}).waitFor();
       assert.equal(await page.locator('[data-act="wh-ins-csv"]').count(),0,"legacy sales exports stay in the sales workspace");
       const totals = page.getByRole("group",{name:"Accounting totals"});
@@ -58,8 +58,9 @@ test("reviewed accounting trends, exact coffee volumes and account selection wor
       assert.match(await totals.getByText("£170.00",{exact:true}).evaluate(element=>getComputedStyle(element).filter),/blur/);
       if (name==="phone") {
         await enable(false);
-        await page.getByRole("button",{name:"Roast plan",exact:true}).click();
-        await page.getByRole("button",{name:"QuickBooks accounting",exact:true}).waitFor({state:"hidden"});
+        await page.getByRole("link",{name:"Back to Reconciliation",exact:true}).click();
+        await page.getByRole("heading",{name:"Reporting and payroll",exact:true}).waitFor();
+        assert.equal(await page.getByRole("link",{name:"QuickBooks accounting",exact:true}).count(),0);
         await page.getByRole("heading",{name:"Reviewed QuickBooks accounting"}).waitFor({state:"hidden"});
       }
       assert.deepEqual(errors,[]);
@@ -87,8 +88,8 @@ test("the accounting account picker keeps keyboard focus on its All accounts act
         if (new URL(route.request().url()).searchParams.get("q") === "twin") { start(); await hold; }
         await route.fallback();
       });
-      await page.goto(admin+"/#wholesale/insights");
-      await page.getByRole("button",{name:"QuickBooks accounting",exact:true}).click();
+      await page.goto(admin+"/#payment-hub/reconciliation");
+      await page.getByRole("link",{name:"QuickBooks accounting",exact:true}).click();
       await page.getByRole("button",{name:"All matched accounts",exact:true}).click();
       const search = page.getByRole("searchbox",{name:"Search reviewed accounts"});
       await search.fill("twin");

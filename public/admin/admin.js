@@ -184,7 +184,7 @@
 
   /* ---------- navigation ---------- */
   const NAV_GROUPS = [
-    ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customers", "people"]]],
+    ["Work", [["overview", "Overview", "grid"], ["wholesale", "Wholesale", "coffee"], ["consumer", "Consumer (Preview)", "bag"], ["crm", "Customers", "people"], ["payment-hub", "Payment Hub", "doc"]]],
     ["Team and sites", [["people", "People", "people"], ["sickness", "Sickness", "heart"]]],
     ["System", [["activity", "Activity", "pulse"], ["settings", "Settings", "tune"]]],
   ];
@@ -290,8 +290,25 @@
     return { section: ["segments", "drafts", "messages", "activity", "health", "settings"].includes(section) ? section : "today" };
   }
   const workPaths = new Map([["all","open"],["packing","prepare"],["dispatch","ready"],["attention","attention"],["history","history"]]);
+  const hubViews = new Set(["invoices", "payments", "reconciliation"]);
+  const wholesaleOrderId = /^WS-[A-F0-9]{32}$/;
+  const legacyHubViews = new Map([["collections", "invoices"], ["accounts", "invoices"], ["billing", "invoices"], ["invoice", "invoices"], ["payroll", "reconciliation"], ["tabs", "invoices"]]);
+  let paymentHubRoute;
+  function hubRoute(section, query, legacy = false) {
+    const params = new URLSearchParams(query);
+    if (section === "collections" && !params.has("queue")) params.set("queue", "overdue");
+    if (section === "accounts") params.set("tool", params.has("customer") ? "account" : "accounts");
+    if (section === "tabs") params.set("tool", "tabs");
+    if (section === "payroll") params.set("tool", "payroll");
+    const view = legacyHubViews.get(section) ?? (hubViews.has(section) ? section : legacy && params.size ? "invoices" : "today");
+    return {view, query: params.toString()};
+  }
+  function hubHash({view, query} = hubRoute()) {
+    return "#payment-hub" + (hubViews.has(view) ? "/" + view : "") + (query ? "?" + query : "");
+  }
   function routeHash(wholesaleRoute, crm, consumerSection = consumer?.currentSection(), orderReference = consumer?.currentOrderReference?.()) {
     if (S.page === "settings") return "#settings" + (settingsTopic ? "/" + settingsTopic : "");
+    if (S.page === "payment-hub") return hubHash(paymentHubRoute);
     if (S.page === "crm") {
       const target = crm ?? crmRoute(parseRoute());
       const { section, customerId, segmentId } = target;
@@ -313,7 +330,9 @@
     const view = section === "royal-mail" && (wholesaleRoute?.view || wholesale?.currentShippingView());
     if (section === "royal-mail" && (!view || view === "queue" || view === "collection")) return "#wholesale/orders/" + (view === "collection" ? "handover" : "postal");
     if (section === "orders") {
+      if (wholesaleOrderId.test(wholesaleRoute?.order || "")) return "#wholesale/orders?order=" + wholesaleRoute.order;
       if (workPaths.has(wholesaleRoute?.view)) return "#wholesale/orders/" + wholesaleRoute.view;
+      if (!wholesaleRoute && /^#wholesale\/orders\?order=WS-[A-F0-9]{32}$/.test(location.hash)) return location.hash;
       const prefix = "#wholesale/orders/";
       const path = location.hash.startsWith(prefix) && location.hash.slice(prefix.length);
       if (!wholesaleRoute && workPaths.has(path) && workPaths.get(path) === wholesale?.currentWorkStage()) return location.hash;
@@ -328,19 +347,48 @@
   function saveRoute() {
     if (!history.state?.adminEntry) return;
     routeSnapshots.set(history.state.adminEntry, {
-      wholesale: wholesale?.workspaceState(), open: S.open, filter: S.filter, q: S.q, peoplePanes: peoplePaneOffsets(),
+      hash: location.hash,
+      wholesale: wholesale?.workspaceState(), paymentHub: S.page === "payment-hub" ? wholesale?.paymentHubState() : undefined,
+      open: S.open, filter: S.filter, q: S.q, peoplePanes: peoplePaneOffsets(),
       feed: S.feed, fq: S.fq, from: S.activityFrom, to: S.activityTo, scroll: window.scrollY, consumerSection: consumer?.currentSection(),
     });
     if (routeSnapshots.size > 60) routeSnapshots.delete(routeSnapshots.keys().next().value);
   }
-  function parseRoute() {
-    const [path, query] = location.hash.slice(1).split("?");
-    const [page, section, view] = path.split("/");
+  function parseRoute(hash = location.hash) {
+    const [path, query] = hash.slice(1).split(/\?(.*)/s);
+    const [page, section, view, record] = path.split("/");
+    if (page === "payment-hub") return {page, paymentHubRoute: hubRoute(section, query)};
+    if (["invoicing", "invoices", "invoice", "payments", "billing", "payroll"].includes(page)) {
+      return {page: "payment-hub", paymentHubRoute: hubRoute(section || (page === "invoicing" || page === "invoices" ? undefined : page), query, true)};
+    }
     if (formerPages.has(page)) return {page:"settings", section:formerPages.get(page)};
     if (page === "crm" && section === "settings") return {page:"settings", section:"crm"};
     if (page === "consumer" && section === "collection") return {page:"settings", section:"collection"};
     if (page === "wholesale") {
+      if (["invoices", "invoicing", "tabs", "payments", "billing"].includes(section)) {
+        if (view === "accounts" && /^[A-Za-z0-9_-]{1,100}$/.test(record || "")) {
+          const params = new URLSearchParams(query);
+          params.set("customer", record);
+          return {page: "payment-hub", paymentHubRoute: hubRoute("accounts", params)};
+        }
+        if (section === "invoices" && (/^[0-9]+$/.test(view || "") || wholesaleOrderId.test(view || ""))) {
+          const params = new URLSearchParams(query);
+          params.set(wholesaleOrderId.test(view) ? "order" : "invoice", view);
+          return {page: "payment-hub", paymentHubRoute: hubRoute("invoices", params)};
+        }
+        const target = section === "invoices" || section === "invoicing" ? view : section;
+        return {page: "payment-hub", paymentHubRoute: hubRoute(target, query, true)};
+      }
+      if (section === "insights" && ["accounting", "sales", "data", "export"].includes(view)) {
+        const params = new URLSearchParams(query);
+        params.set("tool", view === "accounting" ? "accounting" : "sales");
+        return {page: "payment-hub", paymentHubRoute: hubRoute("reconciliation", params)};
+      }
       if (section === "orders" && (view === "postal" || view === "handover")) return {page,section:"royal-mail",view:view==="handover"?"collection":"queue"};
+      if (section === "orders") {
+        const order = new URLSearchParams(query).get("order") || "";
+        if (wholesaleOrderId.test(order)) return {page,section,order};
+      }
       if (section === "bike-courier") return {page:"settings", section:"bike-courier"};
       if (section === "royal-mail" && (view === "settings" || view === "checks")) return {page:"settings", section:view === "checks" ? "carrier-checks" : "royal-mail"};
     }
@@ -354,26 +402,36 @@
     }
     return parseRoute();
   }
-  function preloadRoute({ page, section, view }) {
+  function preloadRoute({ page, section, view, paymentHubRoute: hub }) {
     const group = sectionGroups[page];
     if (group) window.SCAdminAssets.preload(group);
     if (page === "settings") {
       for (const asset of settingAssets(section)) window.SCAdminAssets.preload(asset);
+    }
+    if (page === "payment-hub") {
+      window.SCAdminAssets.preload("wh-invoices");
+      const tool = new URLSearchParams(hub?.query).get("tool");
+      if (tool === "tabs") window.SCAdminAssets.preload("wh-tabs");
+      if (tool === "payroll") window.SCAdminAssets.preload("hub-payroll");
+      if (tool === "sales" || tool === "accounting") window.SCAdminAssets.preload("wh-insights");
+      if (tool === "account-emails") window.SCAdminAssets.preload("wh-customers");
     }
     const feature = page === "wholesale" && wholesaleFeature(section, view);
     if (feature) window.SCAdminAssets.preload(feature);
   }
   async function restoreRoute() {
     if (!S.me) return;
-    const { page, section, view, query, consumerOrder } = parseRoute();
-    const saved = routeSnapshots.get(history.state?.adminEntry);
+    const { page, section, view, query, consumerOrder, order, paymentHubRoute: hub } = parseRoute();
+    const snapshot = routeSnapshots.get(history.state?.adminEntry);
+    const saved = snapshot?.hash === location.hash ? snapshot : undefined;
     if (saved) {
-      if (page !== "wholesale") wholesale?.restoreWorkspace(saved.wholesale);
+      if (page !== "wholesale" && page !== "payment-hub") wholesale?.restoreWorkspace(saved.wholesale);
       Object.assign(S, { open: saved.open, filter: saved.filter, q: saved.q, feed: saved.feed, fq: saved.fq, activityFrom: saved.from, activityTo: saved.to });
     }
-    const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", workspace: saved?.wholesale } : undefined;
+    const dispatchFocus = history.state?.adminRoute === location.hash ? history.state?.dispatchFocus : undefined;
+    const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", order, workspace: saved?.wholesale, dispatchFocus } : undefined;
     closeSheet();
-    await show(page, { fromHistory: true, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: page === "crm" || page === "settings" });
+    await show(page, { fromHistory: true, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, paymentHubRoute: hub, paymentHubState: saved?.paymentHub, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: ["crm", "settings", "payment-hub"].includes(page) });
   }
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
@@ -382,8 +440,8 @@
       wholesale.selectSection(route.section, route.section==="customers" ? {...route.options,tools:route.view==="tools"} : route.options);
     }
     if (workStage && !route.workspace) wholesale.selectWorkStage(workStage);
+    if (route.order && !route.workspace) wholesale.selectOrder(route.order);
     if (route.section === "royal-mail" && route.view) wholesale.selectShippingView(route.view, { requestedOnly: route.requestedOnly });
-    if (route.invoiceQueue) wholesale.openInvoiceQueue(route.invoiceQueue);
     if (route.roastPlan) wholesale.openRoastPlan?.();
   }
   let retryPage;
@@ -421,11 +479,14 @@
       if (nextPage === "crm") customersExpanded = true;
     }
     S.page = nextPage;
+    if (nextPage === "payment-hub" && !keepScroll) paymentHubRoute = options.paymentHubRoute || hubRoute();
     const consumerOrder = options.consumerOrder || (keepScroll ? consumer?.currentOrderReference?.() : null);
     const hash = routeHash(wholesaleRoute, crm, consumerSection, consumerOrder);
     if (!keepScroll) {
       routeEntry = Math.max(routeEntry, Number(history.state?.adminEntry) || 0);
-      const entry = { adminEntry: fromHistory && history.state?.adminEntry ? history.state.adminEntry : ++routeEntry };
+      const previous = history.state;
+      const sameEntry = fromHistory && previous?.adminEntry && previous.adminRoute === location.hash;
+      const entry = {...(sameEntry ? previous : {}), adminEntry: sameEntry ? previous.adminEntry : ++routeEntry, adminRoute:hash};
       if (nextPage === "settings" && settingsTopic && (fromHistory ? history.state?.fromSettingsIndex : fromSettingsIndex)) entry.fromSettingsIndex = true;
       if (!fromHistory && location.hash !== hash && history.state?.adminEntry) history.pushState(entry, "", hash);
       else history.replaceState(entry, "", hash);
@@ -478,18 +539,32 @@
         if (section === "orders") {
           const params = new URLSearchParams({ workspace: "1", fulfilment: "1" });
           const stage = workPaths.get(wholesaleRoute.view) || "open";
-          if (["prepare","ready"].includes(stage)) params.set("queue",stage); else params.set("status",stage);
+          if (wholesaleRoute.order) {
+            params.set("q", wholesaleRoute.order);
+          } else if (["prepare","ready"].includes(stage)) params.set("queue",stage);
+          else params.set("status",stage);
           warm(orderListPath(params));
         } else if (Object.hasOwn(initialWholesaleReads, section)) {
           for (const path of initialWholesaleReads[section]) warm(path);
         }
       }
-      if (wholesaleRoute) preloadRoute({ page: nextPage, ...wholesaleRoute });
+      if (initial && nextPage === "payment-hub" && paymentHubRoute.view === "today") {
+        const params = new URLSearchParams(paymentHubRoute.query);
+        const q = (params.get("q") || "").slice(0,120).trim();
+        const recovery = params.get("recovery");
+        const today = new URLSearchParams(q ? {q} : {});
+        if (recovery) today.set("recovery", recovery);
+        const receipts = new URLSearchParams({status:"review"});
+        if (q) receipts.set("q", q);
+        for (const path of [wholesaleNavigation, wholesaleRoot + "/invoicing/today" + (today.size ? "?" + today : ""),
+          wholesaleRoot + "/auto-invoicing", wholesaleRoot + "/quickbooks/receipts?" + receipts]) warm(path);
+      }
+      if (wholesaleRoute || nextPage === "payment-hub") preloadRoute({ page: nextPage, ...wholesaleRoute, paymentHubRoute });
       if (!await loadSection(nextPage, current)) return false;
       if (wholesaleRoute && wholesale) {
         selectWholesaleRoute(wholesaleRoute);
         const selectedHash = routeHash();
-        if (location.hash === hash && selectedHash !== hash) history.replaceState(history.state, "", selectedHash);
+        if (location.hash === hash && selectedHash !== hash) history.replaceState({...history.state, adminRoute:selectedHash}, "", selectedHash);
       }
       if (consumerSection) consumer?.setSection(consumerSection, consumerOrder);
       if (nextPage === "settings") {
@@ -501,7 +576,11 @@
         }
         document.title = [settingsUI.title(valid), "Settings", "Strangers Coffee Admin"].filter(Boolean).join(" · ");
       }
-      const view = nextTool && consumer ? consumer.toolView(nextTool) : await VIEWS[nextPage](read);
+      const view = nextTool && consumer ? consumer.toolView(nextTool)
+        : nextPage === "payment-hub" ? await wholesale.paymentHub(read, paymentHubRoute, {
+          refresh: keepScroll, saved: options.paymentHubState, payroll: payrollView,
+        })
+        : await VIEWS[nextPage](read);
       if (!current()) return;
       const openDetails = keepScroll ? [...main.querySelectorAll("details[open][data-preserve-open]")].map(el => el.dataset.preserveOpen) : [];
       // Only restore the same result set and person. A different profile starts at its heading.
@@ -511,7 +590,14 @@
       const peoplePanes = keepScroll ? peoplePaneOffsets() : options.peoplePanes;
       const settingsFocus = startingFocus && document.activeElement !== startingFocus && document.activeElement !== document.body
         ? document.activeElement : null;
+      const orderSearch = keepScroll && nextPage === "wholesale" && document.activeElement?.id === "wq" ? document.activeElement : null;
+      const orderSelection = orderSearch ? [orderSearch.selectionStart, orderSearch.selectionEnd, orderSearch.selectionDirection] : null;
       put(main, view);
+      if (orderSelection) {
+        const search = main.querySelector("#wq");
+        search?.focus({preventScroll:true});
+        search?.setSelectionRange(...orderSelection);
+      }
       for (const id of openDetails) {
         const details = main.querySelector(`details[data-preserve-open="${CSS.escape(id)}"]`);
         if (!details) continue;
@@ -561,10 +647,24 @@
         document.title = (nextTool === "editor" ? "Site editor" : "Products") + " · Strangers Coffee Admin";
       }
       if (!keepScroll) SC.reveal(main);
-      if (S.page === "wholesale") wholesale?.syncNavigation(desktopNav.matches);
+      if (S.page === "wholesale") wholesale?.syncNavigation(desktopNav.matches, true, false, wholesaleRoute?.dispatchFocus);
+      if (nextPage === "payment-hub" && current() && $("#paymentHubAccount")) {
+        await mountPaymentHubAccount($("#paymentHubAccount"), paymentHubRoute, current, read);
+      }
+      if (nextPage === "payment-hub" && current() && $("#paymentHubPayroll")) {
+        await mountPaymentHubPayroll($("#paymentHubPayroll"), paymentHubRoute, current, read);
+      }
+      if (!current()) return false;
       if (scroll != null) window.scrollTo(0, scroll);
       if (focusContent && document.activeElement === document.body) main.focus({ preventScroll: true });
       saveRoute();
+      if (nextPage === "wholesale" && wholesaleRoute?.order && !wholesaleRoute.workspace) {
+        wholesale.openSelectedOrder(wholesaleRoute.order);
+      }
+      if (nextPage === "payment-hub" && !keepScroll) {
+        main.setAttribute("aria-busy", "false");
+        await wholesale.afterPaymentHubRoute(paymentHubRoute);
+      }
       if (options.quickbooksReview && nextPage === "settings" && settingsTopic === "quickbooks") {
         // The QuickBooks factory reads the callback environment before the query is cleared.
         const clean = new URL(location.href);
@@ -621,7 +721,7 @@
   let cache = {};
   const initializedSections = new Set();
   const sectionGroups = {
-    overview: "overview", wholesale: "wholesale", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
+    overview: "overview", wholesale: "wholesale", "payment-hub": "wholesale", consumer: "consumer", sickness: "sickness", crm: "crm", settings: "settings",
     people: "team", sites: "team", activity: "team", security: "team", data: "team",
   };
   const pageReadPaths = {
@@ -634,13 +734,13 @@
     "bike-courier": [wholesaleNavigation, wholesaleRoot + "/bike-courier", wholesaleRoot + "/bike-courier/notifications"],
     tabs: [wholesaleNavigation, wholesaleRoot + "/tabs"],
     insights: [wholesaleNavigation, wholesaleRoot + "/insights"],
-    invoices: [wholesaleNavigation, wholesaleRoot + "/invoice-settings", wholesaleRoot + "/invoicing/today", wholesaleRoot + "/auto-invoicing"],
   };
   const orderListPath = params => wholesaleRoot + "/orders?" + params;
   const wholesaleSections = new Map([["bike-courier", "wh-bike"], ["customers", "wh-customers"], ["invoices", "wh-invoices"], ["insights", "wh-insights"], ["tabs", "wh-tabs"]]);
   const shippingViews = new Map([["queue", "wh-queue"], ["collection", "wh-collection"], ["attention", "wh-attention"], ["checks", "wh-checks"], ["labels", "wh-labels"], ["tracking", "wh-tracking"]]);
   const wholesaleFeature = (section, view) => section === "royal-mail" ? shippingViews.get(view || "queue") : wholesaleSections.get(section);
   async function loadSection(page, current) {
+    if (page === "payment-hub") return loadSection("wholesale", current);
     const group = sectionGroups[page];
     if (group) await window.SCAdminAssets.load(group);
     if (!current()) return false;
@@ -654,10 +754,11 @@
       wholesale = install(window.WholesaleAdmin, {
         install, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast,
         getSheetVersion: () => sheetVersion, featureForRoute: wholesaleFeature, wideOrders: wideWholesaleOrders, orderListPath, navigationPath: wholesaleNavigation,
-        isActive: () => Boolean(S.me) && (S.page === "wholesale" || S.page === "settings" && wholesaleSettingTopics.has(settingsTopic)),
+        isActive: () => Boolean(S.me) && (S.page === "wholesale" || S.page === "payment-hub" || S.page === "settings" && wholesaleSettingTopics.has(settingsTopic)),
         onNavigationChange: () => { if (S.me) renderNav(); },
         onSectionChange: id => act("wh-tab", id),
         onShippingViewChange: id => act("wh-royal-mail-view", id),
+        onPaymentHub: (target, dispatchFocus) => goPaymentHub(parseRoute(target).paymentHubRoute, dispatchFocus),
       });
       renderNav();
     } else if (page === "sickness") {
@@ -668,7 +769,7 @@
           const target = routeHash(undefined, undefined, id, null);
           if (S.page !== "consumer" || target === location.hash) return;
           saveRoute();
-          history.pushState({adminEntry: ++routeEntry}, "", target);
+          history.pushState({adminEntry: ++routeEntry, adminRoute:target}, "", target);
         },
         openSection(id, seoProduct) {
           if (id === "collection") return goSettings("collection");
@@ -691,12 +792,23 @@
     const feature = { "carrier-checks":"wh-checks", "bike-courier":"wh-bike", invoices:"wh-invoices", quickbooks:"wh-invoices", roasting:"wh-insights" }[topic];
     return feature ? ["wholesale", feature] : ["wholesale"];
   }
+  function goPaymentHub(route, dispatchFocus) {
+    if (!route || location.hash === hubHash(route) && S.page === "payment-hub") return;
+    saveRoute();
+    if (dispatchFocus && history.state?.adminEntry) {
+      history.replaceState({...history.state, dispatchFocus:{...dispatchFocus, scroll:window.scrollY}}, "");
+    }
+    closeSheet();
+    return show("payment-hub", {paymentHubRoute: route, focusContent:true});
+  }
   const goSettings = (topic, edit, settingsSearch) => {
-    const fromInvoices = edit === "wh-invoice-quickbooks" && S.page === "wholesale" && wholesale?.currentSection() === "invoices";
+    const hubReturn = topic === "quickbooks" && S.page === "payment-hub" ? location.hash : undefined;
     saveRoute();
     return show("settings", {settingsSection:topic, settingsSearch, focusContent:true}).then(async shown => {
+      if (shown && hubReturn && S.page === "settings" && settingsTopic === topic) {
+        history.replaceState({...history.state, quickBooksHubReturn:hubReturn, quickBooksHubBack:true}, "");
+      }
       if (shown && edit && S.page === "settings" && settingsTopic === topic) {
-        if (fromInvoices) history.replaceState({...history.state, quickBooksFromInvoices:true}, "");
         const control = document.querySelector(`.as-content [data-act="${CSS.escape(edit)}"]:enabled`);
         if (control) {
           control.focus({preventScroll:true});
@@ -730,6 +842,74 @@
   VIEWS.settings = read => settingsUI.view(settingsTopic, read);
   VIEWS.crm = () => html`<div id="crmWorkspace"></div>`;
   VIEWS.wholesale = read => wholesale ? wholesale.view(read) : unavailable("wholesale");
+  async function mountPaymentHubAccount(host, route, current, read) {
+    const params = new URLSearchParams(route.query);
+    const id = params.get("customer") || "";
+    const branch = params.get("branch") || "all";
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id) || !/^[A-Za-z0-9_-]{1,80}$/.test(branch)) {
+      put(host, html`<p role="status">Choose a billing account and location.</p>`);
+      return;
+    }
+    const customerId = "wholesale:" + id;
+    const endpoint = "/api/admin/crm/customers/" + encodeURIComponent(customerId);
+    const controller = new AbortController();
+    const signal = controller.signal;
+    crmDispose = () => controller.abort();
+    put(host, html`<p role="status">Loading billing account…</p>`);
+    try {
+      const [data, profile] = await Promise.all([
+        read(endpoint + "/account"), read(endpoint), window.SCAdminAssets.load("crm-account"), window.SCAdminAssets.load("crm"),
+      ]);
+      if (!current() || signal.aborted) return;
+      if (branch !== "all" && !data.wholesale?.locations.some(location => location.id === branch)) {
+        put(host, html`<p role="status">This location is unavailable for the billing account.</p>`);
+        return;
+      }
+      window.AdminCrmAccount.mount(host, {
+        data, customer: profile.customer, signal, accountRequest: (path = "", options = {}) => {
+          if (!current() || signal.aborted) throw new Error("This billing account changed before the request started.");
+          return api(options.method || "GET", endpoint + "/account" + path, options.body, options.signal || signal);
+        },
+        route: {tab:"billing", branch, statement:params.get("statement") === "1", paired:params.get("paired")},
+        financeOnly: true,
+        back: {href:"#crm/customers/" + encodeURIComponent(customerId) + "?" + new URLSearchParams({tab:"billing",branch}), label:"Customer billing"},
+        onBranch: location => goPaymentHub(hubRoute("invoices", {tool:"account", customer:id, branch:location})),
+      });
+    } catch (error) {
+      if (current() && !signal.aborted) put(host, html`<p role="alert">${error.message}</p><div class="row">
+        <a class="btn soft" href="#payment-hub/invoices?customer=${id}&branch=${branch}">Open invoice register</a>
+        ${branch === "all" && [403,404].includes(error.status) ? html`
+          <a class="btn soft" href="#payment-hub/invoices?tool=legacy-account&customer=${id}">Open account statement and schedule</a>
+          <a class="btn soft" href="#payment-hub/invoices?tool=policy&customer=${id}">Edit billing policy</a>` : ""}
+      </div>`);
+    }
+  }
+  async function mountPaymentHubPayroll(host, route, current, read) {
+    const params = new URLSearchParams(route.query);
+    const period = params.get("period") || "";
+    const monthly = params.get("mode") !== "week";
+    const valid = monthly ? /^\d{4}-(0[1-9]|1[0-2])$/.test(period)
+      : /^\d{4}-\d{2}-\d{2}$/.test(period) && Number.isFinite(Date.parse(period)) && monday(period) === period;
+    if (!period || !valid) {
+      if (period) put(host, html`<p role="status">Choose a valid payroll period.</p>`);
+      return;
+    }
+    put(host, html`<p role="status">Loading payroll review…</p>`);
+    const query = "/api/rota/hours?" + new URLSearchParams({[monthly ? "month" : "payWeek"]:period});
+    const active = () => current() && host.isConnected;
+    try {
+      const [result] = await Promise.all([read(query), window.SCAdminAssets.load("hub-payroll")]);
+      if (!active()) return;
+      const refresh = async () => {
+        if (!active() || !await reload()) return;
+        $("#paymentHubPayroll [data-payroll-focus]")?.focus({preventScroll:true});
+      };
+      host.replaceChildren(...SCPayroll.review(result, monthly),
+        SCPayroll.signoffActions(result, {query, isCurrent:active, api, toast, refresh}));
+    } catch (error) {
+      if (active()) put(host, html`<p role="alert">${error.message}</p><button class="btn soft" type="button" data-act="reload-payroll">Try again</button>`);
+    }
+  }
   VIEWS.sickness = () => sickness ? sickness.view() : unavailable("sickness");
   VIEWS.consumer = () => consumer ? consumer.view() : unavailable("consumer");
   VIEWS.overview = async read => {
@@ -978,21 +1158,38 @@
       </section></div></div>`;
   };
 
-  VIEWS.data = async read => {
-    const d = await read(pageReadPaths.data);
+  function payrollView(params) {
     const mon = new Date(monday(londonToday()) + "T00:00:00Z");
     const weeks = Array.from({ length: 8 }, (_, i) => { const w = new Date(mon); w.setUTCDate(w.getUTCDate() - 7 * i); return w.toISOString().slice(0, 10); });
-    const today = dayKey(Date.now());
-    const monthAgo = dayKey(Date.now() - 30 * 864e5);
     // Payroll months (the owner's request, 18 Nov 2026): this month and the 11 before; early in a month, last month is
     // the one being paid, so it's chosen first.
     const thisMonth = londonToday().slice(0, 7);
     const months = Array.from({ length: 12 }, (_, i) => { const d = new Date(Date.UTC(Number(thisMonth.slice(0, 4)), Number(thisMonth.slice(5, 7)) - 1 - i, 1)); return d.toISOString().slice(0, 7); });
-    const pickMonth = Number(londonToday().slice(8, 10)) <= 10 ? months[1] : months[0];
+    const chosen = params.get("period") || "";
+    const pickMonth = /^\d{4}-(0[1-9]|1[0-2])$/.test(chosen) ? chosen : Number(londonToday().slice(8, 10)) <= 10 ? months[1] : months[0];
+    const pickWeek = /^\d{4}-\d{2}-\d{2}$/.test(chosen) && Number.isFinite(Date.parse(chosen)) ? chosen : weeks[0];
+    if (!months.includes(pickMonth)) months.unshift(pickMonth);
+    if (!weeks.includes(pickWeek)) weeks.unshift(pickWeek);
     const monthName = (m) => new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(m + "-01T12:00:00Z"));
-    const hoursMode = S.hoursMode === "week" ? "week" : "month";
+    const hoursMode = chosen ? params.get("mode") === "week" ? "week" : "month" : S.hoursMode || "month";
+    S.hoursMode = hoursMode;
+    const rota = new URL(S.links.rota, location.origin);
+    rota.hash = "hours";
+    return html`<section class="group glass"><div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>Hours for payroll</b><span id="hoursHint">${hoursMode === "month" ? "Review and sign off hours and paid leave for a calendar month" : "Review and sign off hours and paid leave for a week"}</span>
+          <span class="inline"><span class="seg" role="group" aria-label="Payroll period">${[["month", "Month"], ["week", "Week"]].map(([v, t]) => html`<button type="button" data-act="hours-mode" data-id="${v}" aria-pressed="${String(v === hoursMode)}">${t}</button>`)}</span>
+            <span class="inline" id="hoursMonthPick" ${hoursMode === "month" ? "" : raw("hidden")}><label class="fl" for="hoursMonth">Month</label><select id="hoursMonth">${months.map(m => html`<option value="${m}" ${m === pickMonth ? raw("selected") : ""}>${monthName(m)}</option>`)}</select></span>
+            <span class="inline" id="hoursWeekPick" ${hoursMode === "week" ? "" : raw("hidden")}><label class="fl" for="hoursWeek">Week of</label><select id="hoursWeek">${weeks.map(w => html`<option value="${w}" ${w === pickWeek ? raw("selected") : ""}>${isoShort(w)}</option>`)}</select></span></span></span>
+          <span class="end"><button class="btn sm soft" type="button" data-act="hours">Review payroll</button></span></div></section>
+      <p><a class="btn sm soft" href="${rota.href}">Weekly rota hours</a></p>
+      <div id="paymentHubPayroll" class="ph-payroll-review"></div>`;
+  }
+
+  VIEWS.data = async read => {
+    const d = await read(pageReadPaths.data);
+    const today = dayKey(Date.now());
+    const monthAgo = dayKey(Date.now() - 30 * 864e5);
     return html`
-      ${head("Backups & exports", "Download nightly backups, payroll hours and operating records.", html`<button class="btn" type="button" data-act="backup">${svg("db")}Back up now</button>`)}
+      ${head("Backups & exports", "Download nightly backups and operating records.", html`<button class="btn" type="button" data-act="backup">${svg("db")}Back up now</button>`)}
       <div class="team-columns backup-workspace">
       <section class="group glass team-panel backup-history">${workspacePanelHead("Backup history", "", `${d.backups.length} of ${d.keep} kept`)}
         <div class="item backup-latest"><span class="ic ${d.backups.length ? "ok" : "warn"}">${svg("db")}</span><span class="tx"><b>${d.backups.length ? "Last completed backup" : "No completed backup"}</b><span>${d.backups.length ? cap(when(d.backups[0].at)) : "Use Back up now to create the first copy."}</span></span></div>
@@ -1001,11 +1198,7 @@
         <p class="team-panel-note">Backups contain the diary, rota, wholesale and account records. Passwords and allergen PDFs are excluded.</p>
       </section>
       <section class="group glass team-panel backup-exports">${workspacePanelHead("Exports")}
-        <div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>Hours for payroll</b><span id="hoursHint">${hoursMode === "month" ? "Review and sign off hours and paid leave for a calendar month" : "Review and sign off hours and paid leave for a week"}</span>
-          <span class="inline"><span class="seg" role="group" aria-label="Payroll period">${[["month", "Month"], ["week", "Week"]].map(([v, t]) => html`<button type="button" data-act="hours-mode" data-id="${v}" aria-pressed="${String(v === hoursMode)}">${t}</button>`)}</span>
-            <span class="inline" id="hoursMonthPick" ${hoursMode === "month" ? "" : raw("hidden")}><label class="fl" for="hoursMonth">Month</label><select id="hoursMonth">${months.map(m => html`<option value="${m}" ${m === pickMonth ? raw("selected") : ""}>${monthName(m)}</option>`)}</select></span>
-            <span class="inline" id="hoursWeekPick" ${hoursMode === "week" ? "" : raw("hidden")}><label class="fl" for="hoursWeek">Week of</label><select id="hoursWeek">${weeks.map(w => html`<option value="${w}">${isoShort(w)}</option>`)}</select></span></span></span>
-          <span class="end"><button class="btn sm soft" type="button" data-act="hours">Review payroll</button></span></div>
+        <a class="item" href="#payment-hub/reconciliation?tool=payroll"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>Payroll review and CSV</b><span>Payment Hub</span></span><span class="end"><span class="chev">${svg("chev")}</span></span></a>
         <div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>All shifts</b><span>Rota · CSV, planned and as worked</span>
           <span class="export-dates"><label><span>From</span><input type="date" id="shFrom" value="${monthAgo}" aria-label="From"></label><label><span>To</span><input type="date" id="shTo" value="${today}" aria-label="To"></label></span></span>
           <span class="end"><button class="btn sm soft" type="button" data-act="shifts" aria-label="Download all shifts CSV">${svg("dl")}Download CSV</button></span></div>
@@ -1023,7 +1216,7 @@
       <div class="more-grid">
         ${items.filter(([id]) => !TABS.some(([tab]) => tab === id)).map(([id, name, icon]) => html`
           <button class="glass more-link" type="button" data-go="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span>${id === "settings" && S.locked ? html`<span class="badge" aria-label="${plural(S.locked, "account")} locked">${S.locked > 99 ? "99+" : S.locked}</span>` : ""}</button>`)}
-        ${title === "Work" ? [["invoices", "Invoicing", "doc"], ["royal-mail", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]].map(([id, name, icon]) => html`
+        ${title === "Work" ? [["royal-mail", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]].map(([id, name, icon]) => html`
           <button class="glass more-link" type="button" data-act="wh-tab" data-id="${id}"><span class="ic acc" aria-hidden="true">${svg(icon)}</span><span>${name}</span></button>`) : ""}
       </div>
     </section>`)}
@@ -1291,7 +1484,7 @@
     if (name !== "overview-wholesale") return;
     if (id === "staff-handovers") return { section: "royal-mail", view: "collection", requestedOnly: true };
     const options = { queue: id, resetStatus: true };
-    if (id === "invoices" || id === "invoice-review") return { section: "invoices", options, invoiceQueue: id === "invoice-review" ? "review" : "overdue" };
+    if (id === "invoices" || id === "invoice-review") return { paymentHubRoute: hubRoute("invoices", {queue: id === "invoice-review" ? "review" : "overdue"}) };
     return { section: "orders", options };
   }
   const pendingNotificationTests = new Set();
@@ -1326,6 +1519,7 @@
     if (name === "overview-site") { overviewUI?.site(id); return; }
     const shortcut = overviewShortcut(name, id);
     if (shortcut) {
+      if (shortcut.paymentHubRoute) return goPaymentHub(shortcut.paymentHubRoute);
       saveRoute();
       await show("wholesale", { wholesaleRoute: shortcut, focusContent: true });
       return;
@@ -1339,9 +1533,10 @@
     if (name === "settings-retry") { await goSettings(settingsTopic); return; }
     if (name.startsWith("sick-")) { await sickness?.act(name, id); return; }
     if (name === "consumer-tab" && id === "collection") { await goSettings("collection"); return; }
+    if (name === "wh-tab" && (id === "invoices" || id === "tabs")) return goPaymentHub(hubRoute(id === "invoices" ? undefined : id));
     if (name === "wh-tab" && id === "bike-courier") { await goSettings("bike-courier"); return; }
     if (name === "wh-royal-mail-view" && (id === "settings" || id === "checks")) { await goSettings(id === "checks" ? "carrier-checks" : "royal-mail"); return; }
-    const settingActions = {"wh-invoice-quickbooks":"quickbooks","wh-invoice-settings":"invoices","wh-announcement":"announcement","wh-order-emails":"order-alerts","wh-ins-batch":"roasting","wh-ins-products":"roasting"};
+    const settingActions = {"wh-invoice-quickbooks":"quickbooks","wh-invoice-settings":"invoices","wh-announcement":"announcement","wh-order-emails":"order-alerts","wh-ins-batch":"roasting"};
     if (settingActions[name] && (S.page !== "settings" || settingsTopic !== settingActions[name])) {
       await goSettings(settingActions[name], name); return;
     }
@@ -1500,12 +1695,12 @@
         try { await api("POST", "/api/admin/backups"); toast("Backup made"); reload(); } catch (e) { toast(e.message); el.disabled = false; }
         return;
       case "hours": {
-        const selection = S.hoursMode === "week" ? `pay-week/${$("#hoursWeek").value}` : `month/${$("#hoursMonth").value}`;
-        const rota = new URL(S.links.rota, location.origin);
-        rota.hash = "hours/" + selection;
-        location.href = rota.href;
+        const mode = S.hoursMode === "week" ? "week" : "month";
+        const period = $(mode === "week" ? "#hoursWeek" : "#hoursMonth")?.value;
+        if (period) return goPaymentHub(hubRoute("reconciliation", {tool:"payroll",mode,period}));
         return;
       }
+      case "reload-payroll": return reload();
       case "hours-mode": {
         S.hoursMode = id === "week" ? "week" : "month";
         document.querySelectorAll('[data-act="hours-mode"]').forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === S.hoursMode)));
@@ -1548,7 +1743,7 @@
       preloadRoute({ page: go, section: wholesale?.currentSection(), view: wholesale?.currentShippingView() });
     } else {
       const target = overviewShortcut(act, id);
-      if (target) preloadRoute({ page: "wholesale", ...target });
+      if (target) preloadRoute({ page: target.paymentHubRoute ? "payment-hub" : "wholesale", ...target });
     }
   }
   document.addEventListener("pointerdown", event => {
@@ -1557,7 +1752,26 @@
   document.addEventListener("keydown", event => {
     if (!event.repeat && (event.key === "Enter" || event.key === " ")) preloadControl(event);
   });
+  document.addEventListener("submit", event => {
+    if (S.page !== "payment-hub" || event.target.id !== "wBillingPolicy") return;
+    event.preventDefault();
+    void wholesale.saveBillingPolicy(event.target);
+  });
   document.addEventListener("click", (e) => {
+    const hubLink = e.target.closest('a[href^="#payment-hub"], a[href^="#wholesale/invoices"], a[href^="#wholesale/tabs"], a[href^="#wholesale/orders?order="]');
+    if (hubLink && !e.defaultPrevented && !hubLink.target && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
+      const target = parseRoute(hubLink.hash);
+      if (target.paymentHubRoute || target.order) {
+        e.preventDefault();
+        if (target.paymentHubRoute) goPaymentHub(target.paymentHubRoute);
+        else {
+          saveRoute();
+          closeSheet();
+          show("wholesale", {wholesaleRoute:{section:"orders",order:target.order},focusContent:true});
+        }
+        return;
+      }
+    }
     if (e.target.closest("#sheet")) return;
     const setting = e.target.closest('a[href="#settings"], a[href^="#settings/"]');
     if (setting && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey && e.button === 0) {
@@ -1688,7 +1902,7 @@
   const typing = () => document.activeElement && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName);
   function watchAdminChanges() {
     SC.watchChanges(15000, (c) => `${c.accounts}.${c.rota}.${S.page === "overview" || S.page === "activity" ? c.docs : ""}`,
-      () => !!S.me && S.page !== "consumer" && S.page !== "crm" && S.page !== "settings" && $("#scrim").hidden && !$("#iwRecovery") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
+      () => !!S.me && S.page !== "consumer" && S.page !== "crm" && S.page !== "settings" && $("#scrim").hidden && !$("#iwRecovery, dialog[open]") && !typing() && $("#main").getAttribute("aria-busy") !== "true", () => reload());
   }
   // Deadlines and the UK date can change without a write. Never refresh over an open editor.
   setInterval(() => {
@@ -1703,7 +1917,7 @@
     try {
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
-        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
+        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; paymentHubRoute = undefined; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
         $("#workspaceContext").hidden = true;
         closeSheet(); for (const id of ["#main", "#sheet", "#sideNav", "#tabBar", "#whoName", "#whoInit"]) $(id)?.replaceChildren();
@@ -1727,9 +1941,9 @@
       $("#whoInit").textContent = ini(S.me.name); $("#whoName").textContent = S.me.name;
       watchAdminChanges();
       const route = startupRoute();
-      const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue" } : undefined;
+      const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue", order:route.order } : undefined;
       history.scrollRestoration = "manual";
-      const shown = await show(route.page, { fromHistory: true, initial: true, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, consumerSection: route.page === "consumer" ? route.section : undefined, consumerOrder: route.consumerOrder, crm: route.page === "crm" ? crmRoute(route) : undefined });
+      const shown = await show(route.page, { fromHistory: true, initial: true, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, paymentHubRoute:route.paymentHubRoute, consumerSection: route.page === "consumer" ? route.section : undefined, consumerOrder: route.consumerOrder, crm: route.page === "crm" ? crmRoute(route) : undefined });
       if (S.me && (!shown || !["overview", "security"].includes(S.page))) refreshBadge();
     } catch (e) {
       checkingStartup = false;

@@ -11,7 +11,7 @@ const buyAt = n => Date.now() - n * 86_400_000;
 const ref = n => 'WS-' + String(n).padStart(32,'0');
 const london = new Intl.DateTimeFormat('en-CA',{timeZone:'Europe/London',year:'numeric',month:'2-digit',day:'2-digit'});
 
-test('Admin can review branch buying and clear selected tab orders on the profile',async t => {
+test('Admin can review branch buying and clear selected tab orders in Payment Hub',async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());
   const db = await fixture.runtime.getD1Database('DB');
@@ -117,16 +117,22 @@ test('Admin can review branch buying and clear selected tab orders on the profil
         await dialog.getByRole('button',{name:'Save changes'}).click();
         await range.getByText('Harbour Bridge Signature',{exact:true}).waitFor();
 
-        await tab.getByRole('button',{name:'Clear orders',exact:true}).click();
-        await dialog.getByRole('checkbox',{name:/Select HB-TAB-1025/}).check();
-        await dialog.getByRole('button',{name:'Review selection'}).click();
-        await dialog.getByText('3 orders will stay on this business’s tab.',{exact:true}).waitFor();
+        await tab.getByRole('link',{name:'Review tab in Payment Hub',exact:true}).click();
+        await page.waitForURL(url => url.hash === '#payment-hub/invoices?tool=tabs&customer=' + customerId);
+        await page.getByRole('region',{name:'Customer tabs'}).getByRole('button',{name:/Harbour Bridge Coffee/}).click();
+        await dialog.getByText('HB-TAB-1025',{exact:false}).waitFor();
+        for (const index of [2,5,6]) await dialog.locator(`[data-sheet="tab-pick"][data-id="${ref(index)}"]`).uncheck();
+        assert.equal(await dialog.locator(`[data-sheet="tab-pick"][data-id="${ref(1)}"]`).isChecked(),true);
+        await dialog.getByRole('button',{name:'Clear 1 of 4',exact:true}).click();
+        await dialog.getByText('3 orders stay on the tab.',{exact:false}).waitFor();
         if(output) await page.screenshot({path:output+'/phone-tab-review.png',animations:'disabled'});
         assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true,'tab review fits the phone');
-        await dialog.getByRole('button',{name:'Confirm clearing'}).click();
+        await dialog.getByRole('button',{name:'Clear these',exact:true}).click();
         await dialog.waitFor({state:'hidden'});
-        await tab.getByText('4 orders on this tab.',{exact:false}).waitFor({state:'hidden'});
+        await page.getByRole('region',{name:'Customer tabs'}).getByRole('button',{name:/Harbour Bridge Coffee.*Part cleared/}).waitFor();
+        await page.goBack();
         await tab.getByText('HB-TAB-1012',{exact:true}).waitFor();
+        await tab.getByText('4 orders on this tab.',{exact:false}).waitFor({state:'hidden'});
         await tab.getByText('Last cleared',{exact:true}).waitFor();
         const cleared = JSON.parse(await db.prepare('SELECT data FROM wholesale_tabs WHERE customer_id=?').bind(customerId).first('data'));
         assert.deepEqual(cleared.orderIds,[ref(1)]);

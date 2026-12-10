@@ -155,11 +155,15 @@ test('Customers layout keeps source, branch, and parcel context through phone an
       const change = page.getByRole('button', { name: 'Change service', exact: true });
       await change.waitFor();
       await fitScreen('billing');
+      await page.getByRole('link', { name: 'Open billing in Payment Hub' }).click();
+      await page.waitForURL(url => url.hash.startsWith('#payment-hub/invoices?tool=account&'));
       await page.getByRole('button', { name: 'Preview statement' }).click();
       const statement = page.getByRole('dialog', { name: 'Account statement' });
       await statement.getByText('SC-8010', { exact: true }).waitFor();
       await fitScreen('statement');
       await statement.getByRole('button', { name: 'Done', exact: true }).click();
+      await page.getByRole('link', { name: /Customer billing/ }).click();
+      await change.waitFor();
       if (width === 390) {
         await change.click();
         const dialog = page.getByRole('dialog', { name: 'Change Royal Mail service' });

@@ -857,11 +857,22 @@ test("an unconfirmed purchase shows its evidence and next check without tracking
 test("Admin can open a held order’s billing account and return to the queue", async t => {
   const { page, action } = await adminDispatchPage(t, desktop,
     { stage: "attention", stageLabel: "Needs attention", action: "account", actionLabel: "Review billing account" }, route => route.abort());
-  await action.click();
-  await page.getByRole("heading", { name: "Billing account", exact: true }).waitFor();
+  const stage = page.locator('[data-queue-stage="attention"]');
+  await stage.click();
+  const dispatchHash = new URL(page.url()).hash;
+  await action.press("Enter");
+  await page.waitForURL(url => url.hash === "#payment-hub/invoices?tool=legacy-account&customer=" + order.customerId + "&from=dispatch");
+  await page.locator("#sheet").getByRole("heading", {name:"Billing account", exact:true}).waitFor();
   await page.keyboard.press("Escape");
-  await page.waitForFunction(() => document.activeElement?.closest("[data-queue-order]"));
-  assert.equal(await action.isVisible(), true);
+  await page.waitForURL(url => url.hash === dispatchHash);
+  await page.waitForFunction(id => document.activeElement?.closest("[data-queue-order]")?.dataset.queueOrder === id, order.id);
+  // A separate hashchange can arrive after the popstate render has already saved its scroll and queue state.
+  const firstQueue = await stage.elementHandle();
+  await page.evaluate(() => window.dispatchEvent(new HashChangeEvent("hashchange")));
+  await page.waitForFunction(node => !node.isConnected, firstQueue);
+  await page.waitForFunction(id => document.activeElement?.closest("[data-queue-order]")?.dataset.queueOrder === id, order.id);
+  assert.equal(await action.evaluate(button => document.activeElement === button), true);
+  assert.equal(await stage.getAttribute("aria-pressed"), "true");
 });
 
 // The owner's request, 27 Nov 2026: request the label from the order's dispatch step, then mark it dispatched or keep it

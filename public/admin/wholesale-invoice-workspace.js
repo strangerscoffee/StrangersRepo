@@ -1,8 +1,8 @@
-// The Admin invoicing workspace shares the site's grouped lists, controls and invoice sheets.
+// Payment Hub shares Admin controls and the existing invoice workflow sheets.
 window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, footer, field, show, busy, reload, closeSheet, toast,
-  money, date, today, checked, openInvoice, openReminder, openBillingReview }) {
+  money, date, today, checked, openInvoice, openReminder, openBillingReview, orderDetail, renderInvoice }) {
   const root = "/api/admin/wholesale/invoicing";
-  const tabs = [["today", "Today"], ["accounts", "Billing accounts"], ["invoices", "Invoices"], ["collections", "Collections"], ["reconciliation", "Reconciliation"]];
+  const tabs = [["today", "Today"], ["invoices", "Invoices"], ["payments", "Payments"], ["reconciliation", "Reconciliation"]];
   const defaultMonth = () => today().slice(0, 7);
   const monthName = (value) => new Intl.DateTimeFormat("en-GB", { month: "long", year: "numeric", timeZone: "UTC" }).format(new Date(value + "-15T00:00:00Z"));
   const scheduleLabel = (value) => value === "monthly" ? "Monthly" : "On dispatch";
@@ -11,10 +11,10 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   let active = "today", accountId = "", accountSearch = "", directory = null, searchTimer, accountSheetRequest = 0;
   let reviewMonth = "", reviewData = null;
   let picker = null;
-  let todayData, todayRequest = 0, recoveryReview;
+  let todayData, todayRequest = 0, recoveryReview, receipts, todayFilter = "all", todaySelection;
   const done = async () => { closeSheet(); await reload(); };
   const accountEndpoint = (id) => root + "/accounts/" + encodeURIComponent(id);
-  const crmBillingPath = (id) => "#crm/customers/" + encodeURIComponent("wholesale:" + id) + "?tab=billing&source=wholesale";
+  const crmBillingPath = (id) => "#payment-hub/invoices?" + new URLSearchParams({ tool: "account", customer: id, branch: "all" });
   const crmDirectory = "#crm/customers?source=wholesale";
   const workspaceAccountsPath = (search, after = "") => root + "/accounts?workspace=1&q=" + encodeURIComponent(search) +
     (after ? "&after=" + encodeURIComponent(after) : "");
@@ -25,7 +25,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   const action = (label, name, id = "", primary = false) => html`<button class="btn ${primary ? "" : "soft"} sm" type="button" data-act="wh-invoice-${name}" data-id="${id}">${label}</button>`;
   const inSheet = (label, name, id = "", primary = false) => html`<button class="btn ${primary ? "" : "soft"} sm" type="button" data-sheet="${name}" data-id="${id}">${label}</button>`;
   const tag = (label, tone = "") => html`<span class="pill ${tone}">${label}</span>`;
-  const stat = (label, value, note) => html`<div class="stat glass"><span class="k">${label}</span><span class="v num">${value}</span>${note ? html`<span class="s">${note}</span>` : ""}</div>`;
+  const stat = (label, value, note) => html`<div class="stat glass"><span class="k">${label}</span><span class="v num">${privateValue(value)}</span>${note ? html`<span class="s">${note}</span>` : ""}</div>`;
   const stats = (entries) => html`<div class="stats wi-stats iw-stats">${entries.map(entry => stat(...entry))}</div>`;
   const heading = (name, detail, controls = "") => html`<header class="iw-heading"><div><h2>${name}</h2>${detail ? html`<p class="hint">${detail}</p>` : ""}</div>${controls}</header>`;
   const panel = (name, body, extra = "") => html`<section class="glass group iw-panel"><header><h3>${name}</h3>${extra}</header>${body}</section>`;
@@ -34,12 +34,29 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   const keyValues = (entries) => html`<dl class="iw-pairs">${entries.map(([label, value]) => html`<div><dt>${label}</dt><dd>${value}</dd></div>`)}</dl>`;
   const item = (name, detail, icon, tone, control) => html`<div class="item has-action iw-item"><span class="ic ${tone}">${svg(icon)}</span><div class="tx"><b>${name}</b><span>${detail}</span></div><div class="iw-item-action">${control}</div></div>`;
 
-  function nav() {
-    const tool = (label, name, icon, short = label) => html`<button class="btn soft iw-tool" type="button" data-act="wh-invoice-${name}" aria-label="${label}" title="${label}">${svg(icon)}<span class="iw-tool-label">${label}</span><span class="iw-tool-compact">${short}</span></button>`;
+  const link = (view, values = {}) => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(values)) if (value) params.set(key, value);
+    return "#payment-hub" + (view === "today" ? "" : `/${view}`) + (params.size ? `?${params}` : "");
+  };
+  const filters = (choices, current, name, label) => html`<div class="ph-filters w-queue-controls" role="group" aria-label="${label}">${choices.map(([id, label]) => html`<button class="btn sm soft" type="button" data-act="wh-invoice-${name}" data-id="${id}" aria-pressed="${String(current === id)}">${label}</button>`)}</div>`;
+  const balances = entries => html`<dl class="ph-balances">${entries.map(([label, value]) => html`<div><dt>${label}</dt><dd>${privateValue(value)}</dd></div>`)}</dl>`;
+  const detail = ({ title, subtitle, status, back = "Back to work queue", body, actions }) => html`<section class="glass group iw-panel ph-record-detail" aria-labelledby="phDetailTitle">
+    <header><button type="button" class="btn soft sm ph-back" data-act="wh-invoice-detail-back">${svg("chev")}${back}</button>
+      <div><h3 id="phDetailTitle" tabindex="-1">${privateValue(title)}</h3>${subtitle ? html`<p class="hint ph-detail-subtitle">${privateValue(subtitle)}</p>` : ""}</div>${status || ""}</header>
+    <div class="iw-panel-body">${body}${actions ? html`<div class="ph-record-actions">${actions}</div>` : ""}</div>
+  </section>`;
+  const register = (queue, selection, open = false) => html`<div class="iw-register ph-register${open ? " ph-detail-open" : ""}"><div class="ph-register-queue">${queue}</div><div class="iw-stack iw-register-context ph-register-detail">${selection}</div></div>`;
+  const row = ({ name, detail, amount, status, tone = "acc", icon = "doc", action, id }) => html`<button class="item ph-row" type="button" data-act="wh-invoice-${action}" data-id="${id}" data-ph-row>
+    <span class="ic ${tone}">${svg(icon)}</span><span class="tx"><b>${privateValue(name)}</b>${detail ? html`<span>${privateValue(detail)}</span>` : ""}</span>
+    <span class="ph-row-end">${amount ? html`<strong class="num">${privateValue(amount)}</strong>` : ""}${status ? tag(status, tone) : ""}</span><span class="chev">${svg("chev")}</span></button>`;
+  const ui = { action, tag, stats, heading, panel, note, keyValues, privateValue: (value) => privateValue(value), register, filters, balances, detail, row, link, accountLink: crmBillingPath, countLabel };
+
+  function nav(search, view = active) {
     return html`<div class="iw-navigation">
-      <nav class="seg iw-tabs" aria-label="Invoicing workspace" data-sc-slider="admin-invoice-view">${tabs.map(([id, label]) => html`<button class="btn sm" type="button" aria-pressed="${String(active === id)}" data-act="wh-invoice-view" data-id="${id}">${label}</button>`)}</nav>
-      <label class="iw-view-picker field"><span class="sc-sr-only">Invoicing view</span><select id="iwView" class="wi-picker">${tabs.map(([id, label]) => html`<option value="${id}" ${active === id ? raw("selected") : ""}>${label}</option>`)}</select></label>
-      <div class="iw-global-actions" role="group" aria-label="Invoicing tools">${tool("QuickBooks", "quickbooks", "db")}${tool("Invoice settings", "settings", "tune", "Settings")}</div>
+      <nav class="seg iw-tabs" aria-label="Payment Hub views">${tabs.map(([id, label]) => html`<a class="btn sm" href="${link(id)}" aria-current="${view === id ? "page" : "false"}" aria-pressed="${String(view === id)}" data-act="wh-invoice-view" data-id="${id}">${label}</a>`)}</nav>
+      <label class="iw-view-picker field"><span class="sc-sr-only">Payment Hub view</span><select id="iwView" class="wi-picker">${tabs.map(([id, label]) => html`<option value="${id}" ${view === id ? raw("selected") : ""}>${label}</option>`)}</select></label>
+      ${search === undefined ? "" : html`<label class="search ph-search">${svg("search")}<input id="wiSearch" type="search" aria-label="Search Payment Hub" placeholder="Search business or reference" maxlength="120" value="${search}"></label>`}
     </div>`;
   }
 
@@ -69,7 +86,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   const recoveryRows = (data) => [...data.issues, ...(data.resolved || [])].filter(row => row.recovery);
   const recoveryRow = (data, id) => recoveryRows(data).find(row => String(row.recovery.exportId) === id);
   const invoiceNumber = (number) => number ? "#" + String(number).replace(/^#/, "") : "Unavailable";
-  const privateValue = (value) => html`<span class="iw-recovery-value"><span class="iw-recovery-private">${value}</span><span class="iw-recovery-hidden">Hidden</span></span>`;
+  const privateValue = (value) => html`<span class="iw-recovery-value ph-private"><span class="iw-recovery-private ph-private-value">${value}</span><span class="iw-recovery-hidden ph-private-mask">Hidden</span></span>`;
   const recoveryTime = (value) => html`<time datetime="${new Date(value).toISOString()}">${checked(value)}</time>`;
   const recoveryPath = (id, suffix = "") => "/api/admin/wholesale/quickbooks/exports/" + encodeURIComponent(id) + "/recovery" + suffix + "?environment=production";
   const recoveryButton = (label, name, id, primary = false) => html`<button type="button" class="btn ${primary ? "" : "soft"} sm"
@@ -129,37 +146,111 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     </section>`;
   }
 
-  function todayContent(model, review) {
-    const { summary, issues, resolved = [], overdue, dispatched, recoveryNext } = model.data;
-    const { reviewCount = 0, overdueCount = 0, overduePence = 0, outstandingPence = 0 } = summary || {};
-    return html`${stats([["Needs review", reviewCount], ["Outstanding", money(outstandingPence)], ["Overdue", money(overduePence), countLabel(overdueCount, "invoice")]])}
-      ${split(
-        html`${panel("Needs attention", issues.length ? html`<div class="iw-list">${issues.map(invoice => {
-          if (invoice.recovery) return recoveryItem(invoice, model, review);
-          const billing = /billing (?:address|postcode)/.test(invoice.reason);
-          return item(invoice.business, invoice.number + " · " + invoice.reason,
-            "warn", "warn", action(billing ? "Review billing" : "Review invoice", billing ? "review-billing" : "open", invoice.id));
-        })}</div>${recoveryNext ? html`<div class="w-more iw-recovery-pages">
-          ${model.pageFailed ? html`<p class="hint" role="status">Couldn’t load more QuickBooks reviews.</p>` : ""}
-          <button class="btn soft sm" type="button" data-act="wh-invoice-recovery-more" data-id="" aria-disabled="${String(!!model.loadingPage)}">
-            ${model.loadingPage ? "Loading QuickBooks reviews…" : "Load more QuickBooks reviews"}
-          </button></div>` : ""}`
-          : note("No billing or balance exceptions."), reviewCount > issues.length ? action("View all", "queue", "review") : "")}
-        ${resolved.some(invoice => invoice.recovery) ? panel("Resolved today", html`<div class="iw-list">${resolved.filter(invoice => invoice.recovery).map(invoice => recoveryItem(invoice, model, review))}</div>`) : ""}
-        ${panel("Overdue follow-up", overdue.length ? html`<div class="iw-list">${overdue.map(invoice => item(invoice.business, money(invoice.balancePence) + " · Due " + date(invoice.due),
-            "clock", "warn", invoice.linked ? action("Preview reminder", "reminder", invoice.id) : action("Open invoice", "open", invoice.id)))}</div>`
-            : note("No overdue invoices."), overdueCount > overdue.length ? action("Collections", "view", "collections") : "")}`,
-        html`<div class="iw-recovery-desktop"></div>${panel("Dispatches to invoice", item(countLabel(dispatched, "order"), dispatched ? "Ready this month" : "No eligible dispatches this month", "doc", dispatched ? "acc" : "mut", ""))}`
-      )}`;
+  const todayFilters = [["all", "All"], ["review", "Exceptions"], ["overdue", "Overdue"], ["ready", "Ready to invoice"]];
+  function todayPath(q, cursor = "", recovery = "") {
+    const params = new URLSearchParams({ ...(q ? { q } : {}), ...(cursor ? { recoveryAfter: cursor } : {}), ...(recovery ? { recovery } : {}) });
+    return root + "/today" + (params.size ? `?${params}` : "");
   }
 
-  async function todayView(read) {
+  function todayContent(model, review) {
+    const { summary, issues, resolved = [], overdue, dispatched, ready = [], recoveryNext } = model.data;
+    const { reviewCount = 0, overdueCount = 0, overduePence = 0, outstandingPence = 0 } = summary || {};
+    const receiptCount = model.receipts?.summary?.reviewCount ?? model.receipts?.receipts?.length ?? 0;
+    const environment = model.receipts?.company?.environment === "sandbox" ? "Sandbox" : "Live";
+    const company = model.receipts?.company?.name || "QuickBooks";
+    const receiptSource = model.receipts ? `${countLabel(receiptCount, "receipt")} · ${company} ${environment}` : "Receipt check unavailable";
+    const shown = key => todayFilter === "all" || todayFilter === key;
+    const exceptionRows = html`${(model.receipts?.receipts || []).slice(0, 5).map(receipt => receipts.row(receipt, model.receipts.company, true))}
+      ${issues.map(invoice => invoice.recovery ? recoveryItem(invoice, model, review) : row({ name: invoice.business,
+        detail: invoice.number + " · " + invoice.reason, status: "Review invoice", tone: "warn", icon: "warn", action: "today-invoice", id: invoice.id }))}`;
+    const queue = panel("Work queue", html`${filters(todayFilters, todayFilter, "today-filter", "Today’s queues")}
+      ${shown("review") ? html`<section class="ph-queue-group"><h4>Exceptions</h4>
+        <div class="iw-list">${issues.length || model.receipts?.receipts?.length ? exceptionRows : note(model.receipts ? "No billing or payment exceptions in this queue." : "No invoice exceptions in this queue.")}</div>
+        ${!model.receipts ? note("The QuickBooks receipt queue is unavailable.") : ""}
+        ${receiptCount > 5 ? html`<div class="ph-queue-link"><a class="btn soft sm" href="${link("payments", { queue: "review" })}">View receipt reviews</a></div>` : ""}
+        ${recoveryNext ? html`<div class="w-more iw-recovery-pages">
+          ${model.pageFailed ? html`<p class="hint" role="status">Couldn’t load more QuickBooks reviews.</p>` : ""}
+          <button class="btn soft sm" type="button" data-act="wh-invoice-recovery-more" data-id="" aria-disabled="${String(!!model.loadingPage)}">${model.loadingPage ? "Loading QuickBooks reviews…" : "Load more QuickBooks reviews"}</button>
+        </div>` : ""}
+        ${reviewCount > issues.length && !recoveryNext ? html`<div class="ph-queue-link"><a class="btn soft sm" href="${link("invoices", { queue: "review" })}">View all invoice exceptions</a></div>` : ""}
+      </section>` : ""}
+      ${shown("overdue") ? html`<section class="ph-queue-group"><h4>Overdue invoices</h4><div class="iw-list">${overdue.length ? overdue.map(invoice => row({
+        name: invoice.business, detail: invoice.number + " · Due " + date(invoice.due), amount: money(invoice.balancePence), status: "Overdue", tone: "bad", icon: "clock", action: "today-invoice", id: invoice.id })) : note("No overdue invoices in this queue.")}</div>
+        ${overdueCount > overdue.length ? html`<div class="ph-queue-link"><a class="btn soft sm" href="${link("invoices", { queue: "overdue" })}">View overdue invoices</a></div>` : ""}</section>` : ""}
+      ${shown("ready") ? html`<section class="ph-queue-group"><h4>Orders ready to invoice</h4><div class="iw-list">${ready.length ? ready.map(order => row({
+        name: order.business, detail: `${order.reference || order.id} · ${order.cadence === "monthly" ? "Monthly" : "Dispatched"}`, status: "Ready to invoice", icon: "doc", action: "today-order", id: order.id })) : note(dispatched ? countLabel(dispatched, "dispatched order") + " ready this month." : "No eligible dispatches this month.")}</div>
+        ${dispatched > ready.filter(order => order.cadence !== "monthly").length || ready.some(order => order.cadence === "monthly") ? html`<div class="ph-queue-link">${action("Review monthly batch", "batch")}</div>` : ""}</section>` : ""}
+      ${shown("review") && resolved.some(invoice => invoice.recovery) ? html`<section class="ph-queue-group"><h4>Resolved today</h4><div class="iw-list">${resolved.filter(invoice => invoice.recovery).map(invoice => recoveryItem(invoice, model, review))}</div></section>` : ""}
+      ${model.q && model.matches?.length && todayFilter === "all" ? html`<section class="ph-queue-group"><h4>Matching invoices</h4><div class="iw-list">${model.matches.map(invoice => row({ name: invoice.billTo.name,
+        detail: invoice.number, status: "Invoice", icon: "doc", action: "today-invoice", id: invoice.id }))}</div></section>` : ""}
+      ${model.q && model.matchingReceipts?.receipts?.length && todayFilter === "all" ? html`<section class="ph-queue-group"><h4>Matching receipts</h4><div class="iw-list">${model.matchingReceipts.receipts.slice(0, 8).map(receipt => receipts.row(receipt, model.matchingReceipts.company, true))}</div>
+        <div class="ph-queue-link"><a class="btn soft sm" href="${link("payments", { q: model.q })}">View matching receipts</a></div></section>` : ""}`);
+    return html`${stats([["Confirmed outstanding", money(outstandingPence), "QuickBooks and Strangers records"], ["Overdue", money(overduePence), countLabel(overdueCount, "invoice")],
+      ["Needs review", reviewCount + receiptCount, `${receiptSource} · ${countLabel(reviewCount, "invoice")}`]])}
+      ${register(queue, html`<div class="iw-recovery-desktop"></div><div class="ph-today-selection">${model.selection || panel("Selected record", note("Choose a receipt, invoice or order from the work queue."))}</div>`, !!model.detailOpen)}`;
+  }
+
+  async function todayView(read, q, routeSelection = {}) {
     resetToday();
     const request = todayRequest, route = location.hash;
-    const model = { data: await read(root + "/today"), route, request, revision: 0, pending: new Map(), failures: new Map() };
+    const [data, stock, matches, matchingReceipts] = await Promise.all([
+      read(todayPath(q, "", routeSelection.recovery)), receipts.review(read, q), q ? read("/api/admin/wholesale/invoices?" + new URLSearchParams({ q })).catch(() => null) : null,
+      q ? receipts.search(read, q) : null,
+    ]);
+    const model = { data, q, receipts: stock, matches: matches?.invoices?.slice(0, 8), matchingReceipts, route, request, revision: 0, pending: new Map(), failures: new Map() };
+    const firstIssue = data.issues.find(entry => !entry.recovery);
+    const firstReceipt = stock?.receipts?.[0];
+    const selection = todaySelection || (routeSelection.order ? { kind: "order", id: routeSelection.order, open: true }
+      : firstReceipt ? { kind: "payment", id: firstReceipt.paymentId }
+      : firstIssue ? { kind: "invoice", id: firstIssue.id }
+      : data.overdue[0] ? { kind: "invoice", id: data.overdue[0].id }
+      : data.ready?.[0] ? { kind: "order", id: data.ready[0].id } : null);
+    if (selection) {
+      model.selection = await todayRecord(model, selection.kind, String(selection.id));
+      model.detailOpen = !!selection.open;
+    }
     if (request === todayRequest && route === location.hash && active === "today") todayData = model;
-    return html`${heading("Today", "Billing and collections", action("Create batch", "batch", "", true))}
+    const checkedAt = data.lastConfirmedAt;
+    return html`${heading("Today", checkedAt ? "Last confirmed QuickBooks check " + checked(checkedAt) : "No confirmed QuickBooks balance check recorded", action("Create batch", "batch", "", true))}
       <div id="iwToday" data-today-request="${request}"><div class="iw-today-content">${todayContent(model)}</div><p class="sc-sr-only" data-iw-recovery-notice role="status"></p></div>`;
+  }
+
+  async function todayRecord(model, kind, id, current = () => true) {
+    try {
+      if (kind === "payment") {
+        const result = await receipts.get(path => api("GET", path), id, model.receipts?.company || model.matchingReceipts?.company);
+        if (current() && model.request === todayRequest && model.route === location.hash) receipts.present(result);
+        return receipts.receiptDetail(result, "Back to work queue");
+      }
+      if (kind === "order") return orderDetail(id, model.data.ready?.find(entry => entry.id === id));
+      return await renderInvoice(id, "Back to work queue");
+    } catch (error) {
+      return detail({ title: "Record unavailable", body: note(error.message) });
+    }
+  }
+
+  async function selectToday(kind, id, trigger, focusDetail) {
+    const model = todayData, host = document.getElementById("iwToday");
+    if (!visibleToday(model, host)) return;
+    const request = model.selectionRequest = (model.selectionRequest || 0) + 1;
+    stopRecovery();
+    host.querySelector(".ph-today-selection").setAttribute("aria-busy", "true");
+    const selected = await todayRecord(model, kind, id, () => model.selectionRequest === request);
+    if (!visibleToday(model, host) || model.selectionRequest !== request) return;
+    todaySelection = { kind, id, open: true };
+    model.selection = selected;
+    model.detailOpen = true;
+    const pane = host.querySelector(".ph-today-selection");
+    pane.hidden = false;
+    pane.removeAttribute("aria-busy");
+    put(pane, selected);
+    put(host.querySelector(".iw-recovery-desktop"), html``);
+    focusDetail(trigger);
+  }
+
+  function hideDetail() {
+    if (todayData) todayData.detailOpen = false;
+    if (todaySelection) todaySelection.open = false;
   }
 
   const visibleToday = (model, host) => todayData === model && host?.isConnected && host.dataset.todayRequest === String(model.request)
@@ -170,6 +261,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     const pane = review.host.querySelector("#iwRecovery");
     const wide = review.workspace.getBoundingClientRect().width > 740;
     const slot = wide ? review.host.querySelector(".iw-recovery-desktop") : pane && reviewButton(review.host, review.id)?.closest(".iw-recovery-row");
+    const normalDetail = review.host.querySelector(".ph-today-selection");
+    if (normalDetail) normalDetail.hidden = wide;
     if (!pane || !slot || pane.parentElement === slot) return;
     const focused = pane.contains(document.activeElement) ? document.activeElement : null;
     slot.append(pane);
@@ -252,7 +345,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     if (model.paged || model.loadingPage) return;
     const revision = model.revision;
     try {
-      const data = await api("GET", root + "/today");
+      const data = await api("GET", todayPath(model.q));
       if (!visibleToday(model, host) || model.revision !== revision || model.pending.size || model.loadingPage || !recoveryRow(data, id)) return;
       if (recoveryReview?.host === host && !recoveryRow(data, recoveryReview.id)) return;
       model.data = data;
@@ -270,7 +363,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     drawToday(model, host, focus);
     let added = [];
     try {
-      const next = await api("GET", root + "/today?recoveryAfter=" + query(cursor));
+      const next = await api("GET", todayPath(model.q, cursor));
       if (!visibleToday(model, host)) return;
       const known = new Set(recoveryRows(model.data).map(row => String(row.recovery.exportId)));
       added = next.issues.filter(row => row.recovery && !known.has(String(row.recovery.exportId)));
@@ -524,12 +617,17 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       overdue: money(review.balances.overduePence) + " across " + countLabel(review.balances.overdue, "invoice"),
     };
   }
-  async function reconciliationView() {
-    const data = await api("GET", root + "/reconciliation?period=" + query(reviewMonth || defaultMonth()));
+  async function reconciliationView(read, search = "") {
+    const period = reviewMonth || defaultMonth();
+    const [data, receiptReview] = await Promise.all([read(root + "/reconciliation?period=" + query(period)), receipts.review(read, search)]);
+    const exportPath = "/api/admin/wholesale/invoices/register.csv?" + new URLSearchParams({ period, ...(search ? { q: search } : {}) });
+    const monthEnd = new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 0)).toISOString().slice(0, 10);
+    const exportReceipts = receipts.exportUrl(receiptReview?.company, { from: `${period}-01`, to: monthEnd, q: search });
     reviewData = data;
     const last = data.snapshots[0], counts = monthCounts(data);
     const diff = last ? data.orders.unbilled - last.orders.unbilled : 0;
-    return html`${heading("Reconciliation", "", action("Save snapshot", "close-review", "", true))}
+    return html`${heading("Reconciliation", "Month-end balances and QuickBooks coverage", html`<div class="ph-heading-actions">
+      <a class="btn soft sm" href="${exportPath}" download>${svg("dl")}Export invoice register</a>${action("Save snapshot", "close-review", "", true)}</div>`)}
       <div class="iw-period glass">${field("Billing month", html`<input type="month" id="iwClosePeriod" value="${data.period}" max="${defaultMonth()}">`)}
         <div><p class="hint">Balances on ${date(data.asOf)} for invoices dated through month end.</p>
         ${last ? html`<p class="hint">Last saved ${checked(last.at)}${diff ? " · " + countLabel(Math.abs(diff), (diff < 0 ? "fewer" : "more") + " unbilled order") : ""}</p>` : ""}</div></div>
@@ -538,10 +636,14 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       ${split(html`${panel("Month-end checklist", html`<div class="iw-list">${closeChecks.map(([key, label]) => item(label, counts[key], key === "overdue" ? "clock" : "doc",
         "acc", key === "dispatches" ? action("Review batch", "batch", data.period) : key === "overdue" ? action("Collections", "view", "collections")
           : key === "verification" ? action("Review invoices", "queue", "review") : ""))}</div>`, tag(data.closed ? "Month closed" : "In progress"))}
+        ${panel("Unresolved differences", html`<div class="iw-list">${data.issues.length ? data.issues.map(invoice => item(privateValue(invoice.business), html`${privateValue(invoice.number)} · ${invoice.reason}`, "warn", "warn", html`<a href="${link("invoices", { invoice: invoice.id })}" class="btn sm soft">View invoice</a>`)) : note("No invoice differences in this review.")}</div>
+          ${receiptReview?.summary?.reviewCount ? html`<div class="ph-queue-link"><a class="btn soft sm" href="${link("payments", { queue: "review" })}">${countLabel(receiptReview.summary.reviewCount, "receipt")} in review across sync coverage</a></div>` : ""}`)}
         ${panel("Saved snapshots", last ? html`<div class="iw-list">${data.snapshots.map(entry => item(checked(entry.at), entry.by + " · " + entry.checked.length + " reviewed",
           "doc", "mut", action("View snapshot", "close-snapshot", entry.id)))}</div>` : note("Save a snapshot to compare later reviews."))}`,
         html`${panel("Ledger totals", html`<div class="iw-panel-body">${keyValues([["Applied in QuickBooks", money(data.totals.appliedPence)],
           ["Outstanding through month end", money(data.balances.outstandingPence)], ["Unconfirmed balances this month", data.totals.unconfirmed]])}</div>`)}
+        ${panel("Receipt sync coverage", receiptReview ? html`${receipts.coverage(receiptReview, false)}${exportReceipts ? html`<div class="ph-queue-link"><a class="btn soft sm" href="${exportReceipts}" download>${svg("dl")}Export receipts for month</a></div>` : ""}` : note("QuickBooks receipt coverage is unavailable."))}
+        ${panel("QuickBooks history", html`<div class="iw-panel-body">${note("Review imported invoices, credit notes and refunds from QuickBooks accounting history.")}${action("Review history", "quickbooks-activity")}</div>`)}
         ${panel("Overdue ageing", html`<div class="iw-panel-body">${keyValues([["1–30 days", money(data.balances.age30)], ["31–60 days", money(data.balances.age60)], ["61+ days", money(data.balances.ageOlder)]])}</div>`)}
         ${panel("Overdue by account", data.accounts.length ? html`<div class="iw-list">${data.accounts.map(account => item(account.business,
           money(account.amountPence) + " · " + countLabel(account.invoices, "invoice"), "clock", "warn", action("Billing account", "account-sheet", account.id)))}</div>` : note("No overdue balances for this review."))}`
@@ -825,8 +927,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   }
 
   function select(id) {
-    if (id === "accounts" && active !== id) directory = null;
-    if (active !== id && tabs.some(([key]) => key === id)) { resetToday(); active = id; }
+    if (id === "collections") id = "invoices";
+    if (active !== id && (id === "accounts" || tabs.some(([key]) => key === id))) { resetToday(); active = id; }
   }
   function searchAccounts(value) {
     accountSearch = value; directory = null;
@@ -834,7 +936,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     searchTimer = setTimeout(() => { if (document.getElementById("iwAccountSearch")) void reload(); }, 220);
   }
   async function change(target) {
-    if (target.id === "iwView") { select(target.value); await reload(); return; }
+    if (target.id === "iwView") { location.hash = link(target.value); return; }
     if (target.id === "iwClosePeriod" && target.value) { reviewMonth = target.value; await reload(); return; }
     if (target.id === "iwBatchPeriod" && picker && target.value) {
       const state = picker, old = state.period, previousSelection = state.selected;
@@ -848,7 +950,8 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   }
   async function act(name, id, trigger) {
     if (name.startsWith("recovery-")) { await recoveryAct(name.slice("recovery-".length), id, trigger); return true; }
-    if (name === "view") { select(id); await reload(); return true; }
+    if (name === "view") { location.hash = id === "collections" ? link("invoices", { queue: "overdue" }) : link(id); return true; }
+    if (name === "today-filter") { todayFilter = todayFilters.some(([key]) => key === id) ? id : "all"; await reload(); return true; }
     if (name === "account") {
       accountId = id;
       if (!document.querySelector(".iw-accounts > .iw-stack:last-child")?.getClientRects().length) await openAccount(id, done);
@@ -878,14 +981,16 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   }
 
   return {
-    nav, heading, todayView, accountsView, reconciliationView, openAccount, change, act, searchAccounts, select, resetToday,
+    nav, heading, ui, todayView, accountsView, reconciliationView, openAccount, openStatement, change, act, searchAccounts, select, resetToday, selectToday, hideDetail,
+    registerReceipts(value) { receipts = value; },
+    resetTodaySelection() { todaySelection = undefined; },
     current: () => active,
-    state: () => ({ active, accountId, accountSearch, reviewMonth }),
+    state: () => ({ active, accountId, accountSearch, reviewMonth, todayFilter, todaySelection }),
     restore(saved) {
       if (!saved) return;
       select(saved.active); accountId = saved.accountId || ""; accountSearch = saved.accountSearch || "";
-      reviewMonth = saved.reviewMonth || ""; directory = null;
+      reviewMonth = saved.reviewMonth || ""; todayFilter = saved.todayFilter || "all"; todaySelection = saved.todaySelection; directory = null;
     },
-    clear() { resetToday(); accountSheetRequest++; active = "today"; accountId = accountSearch = reviewMonth = ""; directory = reviewData = picker = null; clearTimeout(searchTimer); },
+    clear() { resetToday(); accountSheetRequest++; active = "today"; todayFilter = "all"; todaySelection = undefined; accountId = accountSearch = reviewMonth = ""; directory = reviewData = picker = null; clearTimeout(searchTimer); },
   };
 };

@@ -1,5 +1,5 @@
-// Invoices raised by hand in QuickBooks and paired with orders show on the business's Billing tab, with Check
-// QuickBooks to confirm the invoice's QuickBooks customer (the owner's request, 7 Dec 2026). QuickBooks itself is stood
+// Invoices raised by hand in QuickBooks and paired with orders show on the business's Billing tab, with a link to
+// confirm the invoice's QuickBooks customer in Payment Hub. QuickBooks itself is stood
 // in by the page's routes (the server side is covered by quickbooks-matches.test.mjs). Phone and iPad, light and dark.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -11,9 +11,9 @@ const order = "WS-" + "A".repeat(32);
 const cookieOf = (response) => (response.headers.getSetCookie().find((value) => /^sfbb_session=[\w-]/.test(value)) || "").split(";")[0];
 async function api(method, path, body, cookie = ADMIN) {
   const response = await fetch(srv.base + path, { method, headers: { "content-type": "application/json", origin: srv.base, ...(cookie ? { cookie } : {}) }, body: body === undefined ? undefined : JSON.stringify(body) });
-  const result = await response.json();
-  assert.ok(response.ok, `${method} ${path}: ${response.status} ${JSON.stringify(result)}`);
-  return { body: result, cookie: cookieOf(response) };
+  const result = await response.text();
+  assert.ok(response.ok, `${method} ${path}: ${response.status} ${result}`);
+  return { body: JSON.parse(result), cookie: cookieOf(response) };
 }
 before(async () => {
   srv = await startServer({ writeLimit: 5000 });
@@ -28,7 +28,7 @@ before(async () => {
 after(async () => { await browser?.close(); await srv?.stop(); });
 
 const runs = [["phone", { width: 390, height: 844 }, "dark"], ["phone", { width: 390, height: 844 }, "light"], ["iPad", { width: 820, height: 1180 }, "light"], ["iPad", { width: 1180, height: 820 }, "dark"]];
-for (const [label, viewport, scheme] of runs) test(`Check QuickBooks on the Billing tab confirms a paired invoice on a ${label} (${scheme})`, { timeout: 90000 }, async () => {
+for (const [label, viewport, scheme] of runs) test(`CRM sends a paired invoice to Payment Hub for QuickBooks confirmation on a ${label} (${scheme})`, { timeout: 90000 }, async () => {
   srv.sql("DELETE FROM wholesale_invoiced_elsewhere; DELETE FROM quickbooks_matched_observations");
   srv.sql(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,txn_date,total_pence,order_total_pence,actor,created_at)
     VALUES('${order}','${customer.id}','production','realm','58951','10234','2026-11-24',25200,25200,'Owner',${Date.now()})`);
@@ -50,27 +50,38 @@ for (const [label, viewport, scheme] of runs) test(`Check QuickBooks on the Bill
   });
   try {
     await page.goto(srv.base + "/admin#crm/customers/" + encodeURIComponent("wholesale:" + customer.id) + "?source=wholesale&tab=billing");
-    const panel = page.locator(".ac-panel", { hasText: "Invoiced in QuickBooks" });
-    await panel.waitFor({ timeout: 20000 });
-    await panel.getByText("Invoice 10234").waitFor();
-    await panel.getByText("Not yet confirmed as this business's invoice", { exact: false }).waitFor();
-    await panel.locator(".ac-chip", { hasText: "Unconfirmed" }).waitFor();
+    const review = page.getByRole("link", { name: "Open billing in Payment Hub" });
+    await review.waitFor({ timeout: 20000 });
+    assert.equal(await page.getByText("Invoice 10234").count(), 0);
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), "nothing spills sideways");
-    if (process.env.SHOT_DIR) await panel.screenshot({ path: `${process.env.SHOT_DIR}/qb-panel-${viewport.width}-${scheme}.png` });
-    await panel.getByRole("button", { name: "Check QuickBooks" }).click();
+    assert.ok(await review.evaluate(link => link.getBoundingClientRect().height < 60));
+    await review.click();
+    await page.waitForURL(url => {
+      const [path, query] = url.hash.split("?");
+      const scope = new URLSearchParams(query);
+      return path === "#payment-hub/invoices" && scope.get("tool") === "account" && scope.get("customer") === customer.id && scope.get("branch") === "all";
+    });
+    const hubPanel = page.locator("#paymentHubAccount .ac-panel", { hasText: "Invoiced in QuickBooks" });
+    try { await hubPanel.getByText("Invoice 10234").waitFor({ timeout: 10000 }); }
+    catch (error) { throw new Error(await page.locator("#main").innerText(), { cause: error }); }
+    await hubPanel.getByText("Not yet confirmed as this business's invoice", { exact: false }).waitFor();
+    await hubPanel.locator(".ac-chip", { hasText: "Unconfirmed" }).waitFor();
+    if (process.env.SHOT_DIR) await hubPanel.screenshot({ path: `${process.env.SHOT_DIR}/qb-panel-${viewport.width}-${scheme}.png` });
+    const check = hubPanel.getByRole("button", { name: "Check QuickBooks" });
+    await check.click();
     const dialog = page.locator("dialog.ac-dialog[open]");
     await dialog.getByText("The King's Centre (no. 276)").waitFor();
     await dialog.getByText("links The King's Centre to that QuickBooks customer", { exact: false }).waitFor();
     // The button keeps its words on one line and the row stays inside the panel.
-    assert.ok(await panel.getByRole("button", { name: "Check QuickBooks" }).evaluate(b => b.getBoundingClientRect().height < 60));
+    assert.ok(await check.evaluate(b => b.getBoundingClientRect().height < 60));
     await page.waitForTimeout(400);
     if (process.env.SHOT_DIR) await page.screenshot({ path: `${process.env.SHOT_DIR}/qb-check-${viewport.width}-${scheme}.png` });
     await dialog.getByRole("button", { name: "Yes, it's The King's Centre" }).click();
     await dialog.waitFor({ state: "detached" });
     assert.deepEqual(confirmed, { order, quickbooksCustomer: "276" });
     await page.getByText("Confirmed and linked to the QuickBooks customer.").waitFor();
-    await panel.locator(".ac-chip", { hasText: "Unpaid" }).waitFor();
-    await panel.getByText("£252.00 due", { exact: false }).waitFor();
+    await hubPanel.locator(".ac-chip", { hasText: "Unpaid" }).waitFor();
+    await hubPanel.getByText("£252.00 due", { exact: false }).waitFor();
     assert.deepEqual(errors, []);
   } finally { await context.close(); }
 });

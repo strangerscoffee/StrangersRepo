@@ -1,5 +1,5 @@
-import { selectInvoiceView, selectWholesaleSection } from "./admin-workspace-helpers.mjs";
-// Admin → Wholesale → Insights and Invoicing: "Hide figures" blurs sales, money, customer names and charts on screen
+import { openPaymentHub, selectInvoiceView, selectWholesaleSection } from "./admin-workspace-helpers.mjs";
+// Admin Insights and Payment Hub: "Hide figures" blurs sales, money, customer names and charts on screen
 // with one tap (or H), remembered on the device, for when someone's looking at the display (the owner's request,
 // 23 Nov 2026). Phone, iPad and desktop, light and dark. Needs Playwright with Chromium.
 import { test, before, after } from "node:test";
@@ -51,7 +51,7 @@ const readable = (p, text) => p.evaluate((text) => {
 }, text);
 
 for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 }, true], ["iPad", { width: 1180, height: 820 }, false], ["desktop", { width: 1440, height: 900 }, false]]) for (const scheme of ["light", "dark"]) {
-  test(`Hide figures on Insights and Invoicing on a ${screen} (${scheme})`, async () => {
+  test(`Hide figures on Insights and Payment Hub on a ${screen} (${scheme})`, async () => {
     const ctx = await b.newContext({ viewport, isMobile, hasTouch: isMobile, colorScheme: scheme });
     const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
     const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
@@ -59,7 +59,8 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await selectWholesaleSection(p, "insights");
     const toggle = p.locator('[data-act="wh-privacy"]');
     await toggle.waitFor();
-    await p.locator(".w-content").getByRole("button", { name: "Sales", exact: true }).click();
+    await p.getByRole("link", { name: "Sales reports", exact: true }).click();
+    await p.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=sales");
     await p.locator(".w-content #insCust").waitFor();
     assert.equal(await toggle.getAttribute("aria-pressed"), "false");
     assert.ok((await readable(p, "Secret Sales Café")).some(Boolean), "names readable before");
@@ -77,18 +78,21 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     assert.ok((await readable(p, "Customers")).some(Boolean), "section headings stay readable");
     if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/hide-insights-${screen}-${scheme}-on.png`, fullPage: true });
 
-    // Invoicing: still hidden (remembered), and after a reload.
-    await selectWholesaleSection(p, "invoices");
+    // The invoice register stays private across workspaces and after a reload.
+    await openPaymentHub(p);
     await selectInvoiceView(p, "invoices");
     await p.locator('[data-act="wh-privacy"][aria-pressed="true"]').waitFor();
-    // The retained Today view can already contain the invoice prefix while the register loads.
     const register = p.locator('.wi-records [data-act="wh-invoice-open"]').filter({ hasText: "Secret Sales Café" });
     await register.waitFor();
-    for (const text of ["Secret Sales Café", "£\\d"]) { const r = await readable(p, text); assert.ok(r.length && r.every((x) => !x), `${text} blurred on Invoicing ` + await where(p, text)); }
+    await register.locator('.ph-private-mask').first().waitFor();
+    for (const text of ["Secret Sales Café", "£\\d"]) {
+      assert.match(await register.textContent(), new RegExp(text));
+      assert.equal((await readable(p, text)).some(Boolean), false, `${text} masked in Payment Hub ` + await where(p, text));
+    }
     if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/hide-invoices-${screen}-${scheme}-on.png`, fullPage: true });
     await p.reload(); await p.locator('[data-act="wh-privacy"][aria-pressed="true"]').waitFor();
     // H also switches it back while the invoice register loads.
-    const invoiceUrl = srv.base + "/api/admin/wholesale/invoices";
+    const invoiceUrl = url => url.pathname === "/api/admin/wholesale/invoices" && url.searchParams.get("q") === "Secret Sales";
     let allowInvoices;
     const pending = new Promise(resolve => { allowInvoices = resolve; });
     await p.route(invoiceUrl, async route => {
@@ -96,7 +100,7 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
       await route.continue();
     }, { times: 1 });
     try {
-      await Promise.all([p.waitForRequest(invoiceUrl), selectInvoiceView(p, "invoices")]);
+      await Promise.all([p.waitForRequest(request => invoiceUrl(new URL(request.url()))), p.getByRole("searchbox", {name:"Search Payment Hub"}).fill("Secret Sales")]);
       await toggle.press("h");
       assert.equal(await toggle.getAttribute("aria-pressed"), "false");
     } finally { allowInvoices(); }
@@ -105,7 +109,7 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await p.waitForTimeout(400);
     assert.ok((await readable(p, "£\\d")).some(Boolean), "shown again");
     // Other pages never get the switch.
-    await selectWholesaleSection(p, "orders");
+    await p.locator('#sideNav [data-go="wholesale"]:visible, #tabBar [data-go="wholesale"]:visible').click();
     await p.locator('[data-act="wh-order"]').first().waitFor();
     assert.equal(await p.locator('[data-act="wh-privacy"]').count(), 0);
     assert.deepEqual(errors, []);

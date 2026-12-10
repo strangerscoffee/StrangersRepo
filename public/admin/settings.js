@@ -18,8 +18,8 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     ["Wholesale", [
       ["announcement", "Wholesale announcement", "doc", "orange", "The notice on the wholesale ordering page", "banner announcements message closure christmas dates"],
       ["order-alerts", "Wholesale notifications", "mail", "blue", "Order emails, customer confirmations and Slack", "notifications slack dispatch order emails recipients delivery health"],
-      ["roasting", "Roast planning", "coffee", "orange", "Batch size, roasted yield and sales history", "roastery roast plan insights green coffee weight QuickBooks product mapping history cutoff"],
-      ["invoices", "Invoicing", "doc", "indigo", "Invoice details, VAT, numbering and automation", "tax issuer invoice settings payment terms quickbooks numbering auto email dispatch"],
+      ["roasting", "Roast planning", "coffee", "orange", "Batch size, roasted yield and sales history cut-off", "roastery roast plan insights green coffee weight QuickBooks history cutoff"],
+      ["invoices", "Invoice settings", "doc", "indigo", "Invoice details, VAT, numbering and automation", "tax issuer invoicing payment terms quickbooks numbering auto email dispatch"],
       ["quickbooks", "QuickBooks", "db", "green", "Accounting connection, environment and mappings", "oauth app credentials sandbox live accounting credentials Intuit"],
     ]],
     ["Delivery", [
@@ -32,7 +32,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     ]],
     ["System", [
       ["security", "Security", "lock", "orange", "Sign-ins, account lockouts and sessions", "reset pins sign everyone out protections"],
-      ["data", "Backups & exports", "db", "blue", "Backups, payroll hours and data downloads", "csv shifts records archive export database"],
+      ["data", "Backups & exports", "db", "blue", "Backups and operating records", "csv shifts records archive export database"],
     ]],
   ];
   const topics = new Map(groups.flatMap(([, list]) => list.map(item => [item[0], item])));

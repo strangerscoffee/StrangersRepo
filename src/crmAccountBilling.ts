@@ -5,6 +5,7 @@ import { appLinks } from "./hosts";
 import { ApiError, invalid, json, type Env } from "./http";
 import { accountDetails, handleBillingAccounts, type AccountStatement } from "./invoicing/accounts";
 import { day, DISPATCHED, UNBILLED_ORDERS } from "./invoicing/billingData";
+import { branchCoverage, branchVisibility, orderLocation } from "./invoicing/branchScope";
 import { digest } from "./quickbooks/crypto";
 import { readCustomerQuickBooksHistory } from "./quickbooks/historyCustomer";
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, UNCONFIRMED_BALANCE_SQL } from "./quickbooks/observations";
@@ -32,8 +33,6 @@ const missing = () => new ApiError(404, "not_found", "This billing record is una
 const stale = () => new ApiError(409, "statement_changed", "Review the current statement before downloading its PDF.");
 const billingPolicy = (customer: CustomerRecord) => customer.noInvoice ? "never-invoice" : customer.hidePrices ? "prices-hidden" : "invoice";
 const branchId = (scope: BillingScope) => scope.location?.id || "all";
-const orderLocation = (alias: string) =>
-  `COALESCE(NULLIF(json_extract(${alias}.data,'$.locationSnapshot.id'),''),NULLIF(json_extract(${alias}.data,'$.locationId'),''),'primary')`;
 
 function requestScope(scope: AccountScope, params: URLSearchParams): BillingScope {
   const customer = scope.business;
@@ -68,20 +67,8 @@ function invoices(scope: BillingScope, invoiceId?: number) {
   }
   const locationId = scope.location.id;
   return {
-    query: `WITH coverage AS (
-      SELECT c.invoice_id,COUNT(*) AS covered,COUNT(booked.id) AS known,
-        COUNT(*) FILTER (WHERE booked.id IS NOT NULL AND ${orderLocation("booked")} = ?) AS matched
-      FROM wholesale_invoices owned JOIN wholesale_invoice_coverage c ON c.invoice_id=owned.seq
-      LEFT JOIN wholesale_preview booked ON booked.kind='order' AND booked.id=c.order_id
-        AND json_extract(booked.data,'$.customerId')=owned.customer_id AND json_extract(booked.data,'$.preview')=0
-      WHERE owned.customer_id=?${selected.length ? " AND owned.seq=?" : ""} GROUP BY c.invoice_id
-    ), scoped AS (
-      SELECT ${columns},
-        CASE WHEN c.matched>0 AND c.matched=c.covered THEN 'branch'
-          WHEN c.matched>0 THEN 'shared'
-          WHEN COALESCE(c.known,0)=0 AND COALESCE(c.covered,0)<=1 AND substr(i.order_id,1,3)='WS-'
-            AND COALESCE(json_array_length(i.data,'$.orderIds'),0)<=1
-            AND json_extract(i.data,'$.deliveryLocation.id')=? THEN 'branch' END AS visibility
+    query: `WITH coverage AS (${branchCoverage(selected.length > 0)}), scoped AS (
+      SELECT ${columns},${branchVisibility} AS visibility
       FROM wholesale_invoices i LEFT JOIN coverage c ON c.invoice_id=i.seq
       ${LIVE_ACCOUNTING_JOIN} WHERE i.customer_id=?${onlyInvoice}
     )`,
@@ -111,6 +98,7 @@ async function ledger(env: Env, scope: BillingScope, url: URL) {
   const { query, args } = invoices(scope);
   const due = day();
   const policy = billingPolicy(scope.customer);
+  const summaryOnly = params.get("summary") === "1";
   const unbilledScope = UNBILLED_ORDERS + " AND c.id=?" + (scope.location ? ` AND ${orderLocation("o")}=?` : "");
   const unbilledArgs = scope.location ? [scope.customer.id, scope.location.id] : [scope.customer.id];
   const [totals, page, unbilled, count, account] = await Promise.all([
@@ -119,13 +107,13 @@ async function ledger(env: Env, scope: BillingScope, url: URL) {
       COUNT(*) FILTER (WHERE visibility IN ('account','branch')) AS invoiceCount,
       COUNT(*) FILTER (WHERE visibility IN ('account','branch') AND balancePence IS NULL) AS unconfirmed,
       COUNT(*) FILTER (WHERE visibility='shared') AS sharedCount FROM scoped`).bind(...args, due).first<Balance>(),
-    env.DB.prepare(`${query} SELECT * FROM scoped WHERE ${cursor === null ? "" : "id<? AND "}${statusFilters[status as LedgerStatus]} ORDER BY id DESC LIMIT ?`)
+    summaryOnly ? {results:[]} : env.DB.prepare(`${query} SELECT * FROM scoped WHERE ${cursor === null ? "" : "id<? AND "}${statusFilters[status as LedgerStatus]} ORDER BY id DESC LIMIT ?`)
       .bind(...args, ...(cursor === null ? [] : [cursor]), ...(status === "overdue" ? [due] : []), PAGE + 1).all<Invoice>(),
-    env.DB.prepare(`SELECT o.id,json_extract(o.data,'$.reference') AS reference,${DISPATCHED} AS dispatchedAt,
+    summaryOnly ? {results:[]} : env.DB.prepare(`SELECT o.id,json_extract(o.data,'$.reference') AS reference,${DISPATCHED} AS dispatchedAt,
       ${orderLocation("o")} AS branch,
       CASE WHEN json_extract(o.data,'$.tab') IS NOT NULL OR json_extract(o.data,'$.tabClearedId') IS NOT NULL THEN 1 ELSE 0 END AS tab
       ${unbilledScope} ORDER BY dispatchedAt DESC,o.id LIMIT 15`).bind(...unbilledArgs).all<Unbilled>(),
-    env.DB.prepare("SELECT COUNT(*) AS n " + unbilledScope).bind(...unbilledArgs).first<{ n: number }>(),
+    summaryOnly ? null : env.DB.prepare("SELECT COUNT(*) AS n " + unbilledScope).bind(...unbilledArgs).first<{ n: number }>(),
     policy === "invoice" ? accountDetails(env, scope.customer.id) : null,
   ]);
   const rows = page.results.slice(0, PAGE);
@@ -214,7 +202,9 @@ export async function handleAccountBilling(req: Request, env: Env, account: Acco
     const task = invoice[2];
     const canonicalPath = "invoices/" + id + "/" + task;
     if (task === "pdf" && req.method === "GET") {
-      const pdf = await handleInvoiceAdmin(req, env, canonicalPath, actor.name);
+      const invoiceUrl = new URL(req.url);
+      invoiceUrl.searchParams.delete("branch");
+      const pdf = await handleInvoiceAdmin(new Request(invoiceUrl, req), env, canonicalPath, actor.name);
       if (pdf) return pdf;
     }
     if (task.startsWith("reminders") && billingPolicy(scope.customer) === "invoice") {

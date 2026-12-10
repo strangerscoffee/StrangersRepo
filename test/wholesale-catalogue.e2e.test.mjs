@@ -1,3 +1,4 @@
+import { openBillingPolicy, saveBillingPolicy } from "./wholesale-ui-helpers.mjs";
 import { selectWholesaleSection } from "./admin-workspace-helpers.mjs";
 import { openWholesaleBasket, openWholesaleOrders, openWholesaleAccount } from './wholesale-ui-helpers.mjs';
 import { test, before, after } from "node:test";
@@ -76,13 +77,12 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       async function editTerms(term, note) {
         await selectWholesaleSection(admin, "customers");
         await admin.locator('[data-act="wh-customer"]', { hasText: business }).click();
-        await admin.locator('[data-sheet="customer-choice"][data-choice="wPaymentTerms"]').click();
-        await admin.locator(`#wCustomerChoice [data-sheet="customer-choice-apply"][data-value="${term}"]`).click();
-        await admin.locator('#wCustomerForm').waitFor();
-        await admin.locator('#wPaymentNote').fill(note);
+        const policy = await openBillingPolicy(admin);
+        await policy.locator('[name="paymentTerms"]').selectOption(term);
+        await policy.locator('[name="paymentNote"]').fill(note);
         await screenshot(admin, `payment-settings-${device}-${color}`);
-        await admin.locator('#sheet button[type="submit"]').click();
-        await admin.locator('#scrim').waitFor({ state: 'hidden' });
+        await saveBillingPolicy(admin, policy);
+        await admin.goBack();
       }
       async function stock(inStock) {
         await selectWholesaleSection(admin, "catalogue");

@@ -2,7 +2,7 @@
 import {createServer} from 'node:http';
 
 export function historyQuery(query, rowsByType, pageLimit) {
-  const entity = /\bFROM (Invoice|SalesReceipt|CreditMemo|RefundReceipt)\b/i.exec(query)?.[1];
+  const entity = /\bFROM (Invoice|SalesReceipt|CreditMemo|RefundReceipt|Payment)\b/i.exec(query)?.[1];
   if (!entity) return null;
   const name = Object.keys(rowsByType).find(type => type.toLowerCase() === entity.toLowerCase()) || entity;
   let rows = [...(rowsByType[name] || [])];
@@ -97,6 +97,11 @@ export async function startQuickBooksProvider(){
       }
       reply(200,{CDCResponse:[{QueryResponse:query.length?query:[{}]}],time:new Date().toISOString()});return;
     }
+    if(url.pathname.endsWith('/cdc') && url.searchParams.get('entities')==='Payment'){
+      const since=Date.parse(url.searchParams.get('changedSince'));
+      const rows=[...state.payments[environment].values()].filter(payment=>Date.parse(payment.MetaData?.LastUpdatedTime)>=since);
+      reply(200,{CDCResponse:[{QueryResponse:[rows.length ? {Payment:rows} : {}]}],time:new Date().toISOString()});return;
+    }
     if(url.pathname.endsWith('/cdc')){reply(200,{CDCResponse:[{QueryResponse:[{Invoice:[...state.invoices[environment].values()]}]}],time:new Date().toISOString()});return;}
     const reportName=/\/reports\/(CustomerSales|CustomerBalance|CustomerBalanceDetail|AgedReceivables)$/.exec(url.pathname)?.[1];
     if(req.method==='GET'&&reportName&&state.historyReports?.[environment]){
@@ -114,9 +119,17 @@ export async function startQuickBooksProvider(){
       else reply(400,{Fault:{type:'ValidationFault',Error:[{code:'610',Message:'Object Not Found'}]}});
       return;
     }
+    if(req.method==='POST'&&url.pathname.endsWith('/payment')&&state.paymentUpdate){
+      const update=await state.paymentUpdate(environment,JSON.parse(body),url.searchParams.get('requestid'));
+      if(update.drop){req.socket.destroy();return;}
+      reply(update.status??200,update.data??{});return;
+    }
     const payment=/\/payment\/(\d+)$/.exec(url.pathname);if(payment){const row=state.payments[environment].get(payment[1]);reply(row?200:404,row?{Payment:row}:{});return;}
     if(url.pathname.endsWith('/query')){
       const query=url.searchParams.get('query')||'';
+      if (/\bFROM Payment\b/i.test(query)) {
+        reply(200,{QueryResponse:historyQuery(query,{Payment:[...state.payments[environment].values()]})});return;
+      }
       const imported=state.historyTransactions?.[environment]&&historyQuery(query,state.historyTransactions[environment],state.historyPageLimit);
       if(imported){reply(200,{QueryResponse:imported});return;}
       const name=/FROM (Customer|Item|TaxCode|Term|Invoice|SalesReceipt|CreditMemo)\b/.exec(query)?.[1],position=Number(/STARTPOSITION (\d+)/.exec(query)?.[1]||1);

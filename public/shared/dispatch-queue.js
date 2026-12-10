@@ -13,11 +13,12 @@
   };
   const dates = new Intl.DateTimeFormat('en-GB', {weekday:'short',day:'numeric',month:'short',timeZone:'UTC'});
 
-  function mount(host, { load, onAction, onManualDispatch, initialStage = 'all' }) {
+  function mount(host, { load, onAction, onManualDispatch, initialStage = 'all', restore }) {
     const { el } = window.SC;
     let stage = initialStage === 'handover' ? 'tracking' : stages.has(initialStage) ? initialStage : 'all';
     let generation = 0, active = true, loading = false, opening = false;
     let cursor = null, recoveryTimer, counts = null, rows = [];
+    let restoreFocus = restore;
 
     const region = el('section', {class:'dq', 'aria-label':'Dispatch queue'});
     const heading = el('h2', {}, 'Dispatch queue');
@@ -155,7 +156,7 @@
       loading = true;
       clearTimeout(recoveryTimer);
       // Returning from a parcel should keep an expanded queue open at the same depth.
-      const target = append ? 40 : Math.max(previousRows, 40);
+      const target = append ? 40 : Math.max(previousRows, restoreFocus?.count || 0, 40);
       const params = new URLSearchParams({stage,limit:String(Math.min(target, 100))});
       if (append) params.set('cursor',cursor);
       region.setAttribute('aria-busy','true');
@@ -201,6 +202,15 @@
         showMessage(error?.message || 'Could not load the dispatch queue. Refresh to try again.', true);
       } finally {
         if (active && ticket === generation) {
+          if (restoreFocus && [document.body, host.closest('main')].includes(document.activeElement)) {
+            const row = [...list.children].find(item => item.dataset.queueOrder === restoreFocus.orderId);
+            const action = row?.querySelector('.dq-action');
+            if (action) {
+              action.focus({preventScroll:true});
+              if (Number.isFinite(restoreFocus.scroll)) window.scrollTo(0, restoreFocus.scroll);
+            } else reload.focus();
+          }
+          restoreFocus = undefined;
           loading = false;
           region.removeAttribute('aria-busy');
           reload.removeAttribute('aria-disabled');
@@ -215,6 +225,7 @@
     request();
     return {
       get stage() { return stage; },
+      get shownCount() { return rows.length; },
       selectStage: key => selectStage(key, true),
       refresh: () => request(),
       destroy() {

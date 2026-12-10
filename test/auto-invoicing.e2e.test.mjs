@@ -1,5 +1,5 @@
-import { selectWholesaleSection } from "./admin-workspace-helpers.mjs";
-// Admin → Wholesale → Invoicing → Automatic invoicing: three switches (each needing the one before), what's waiting with
+import { openPaymentHub, selectInvoiceView } from "./admin-workspace-helpers.mjs";
+// Admin Invoice settings and Payment Hub: three switches (each needing the one before), what's waiting with
 // its reason, Try again / Do by hand. Phone, iPad and desktop, light and dark. Needs Playwright with Chromium.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -35,12 +35,12 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
     const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
     await p.goto(srv.base + "/admin#wholesale");
-    await selectWholesaleSection(p, "invoices");
+    await openPaymentHub(p);
     // The held one shows why, with its buttons.
     const held = p.locator('.wi-auto-item[data-state="held"]');
     assert.match(await held.textContent(), /Held Up Café/); assert.match(await held.textContent(), /due dates/);
     for (const name of ["Try again", "Do by hand"]) { const box = await held.getByRole("button", { name }).boundingBox(); assert.ok(box && box.x + box.width <= viewport.width + 1 && box.height >= 30, name + " fits"); }
-    await p.getByRole("link", {name:"Invoicing settings",exact:true}).click();
+    await p.goto(srv.base + "/admin#settings/invoices");
     const panel = p.locator(".wi-auto");
     await panel.waitFor();
     const sw = (id) => p.locator(`[data-act="wh-invoice-auto"][data-id="${id}"]`);
@@ -79,9 +79,10 @@ test("Automatic invoicing is full width while the invoice settings are unfinishe
       const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
       const p = await ctx.newPage();
       await p.goto(srv.base + "/admin#wholesale");
-      await selectWholesaleSection(p, "invoices");
+      await openPaymentHub(p);
+      await selectInvoiceView(p, "invoices");
       await p.locator(".wi-setup").waitFor();
-      await p.getByRole("link", {name:"Invoicing settings",exact:true}).click();
+      await p.goto(srv.base + "/admin#settings/invoices");
       const panel = p.locator(".wi-auto"); await panel.waitFor();
       const [box, page] = [await panel.boundingBox(), await p.locator(".wi-workspace").boundingBox()];
       assert.ok(box.width > page.width * 0.9, `full width (${box.width} of ${page.width})`);
