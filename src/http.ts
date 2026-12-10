@@ -8,6 +8,7 @@ export interface Env {
   CRM_MESSAGING?: Fetcher; // Optional private messaging provider bridge.
   DB: D1Database;
   LIVE?: DurableObjectNamespace; // live updates (src/live.ts)
+  QUICKBOOKS_RECEIPTS?: DurableObjectNamespace;
   CONSUMER_EDITOR?: DurableObjectNamespace; // Storefront content, revision history and photos only.
   FILES: KVNamespace;
   ASSETS: Fetcher;

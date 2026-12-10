@@ -60,7 +60,7 @@ test('QuickBooks app settings retain blank secrets, reject stale or unreviewed e
  assert.equal((await save({clientId:'test-client',clientSecret:'',webhookToken:''})).status,200);
  assert.equal((await get()).clientSecretConfigured,true);
 });
-test('Admin-stored credentials drive OAuth, refresh and webhook verification; connected app replacement is refused',async()=>{
+test('Admin-stored credentials drive OAuth, refresh, webhook verification and scheduled receipt alarms',async()=>{
  provider.state.expires=1;
  const started=await call('POST',root+'/connect',{});assert.equal(started.status,200,started.text);assert.equal(new URL(started.body.authorizeUrl).searchParams.get('client_id'),'test-client');
  const state=new URL(started.body.authorizeUrl).searchParams.get('state'),callback=await call('GET',root+'/callback?state='+state+'&code=test-code&realmId=1234567890');assert.equal(callback.status,303,callback.text);
@@ -73,9 +73,31 @@ test('Admin-stored credentials drive OAuth, refresh and webhook verification; co
  const body=JSON.stringify({eventNotifications:[]}),signature=secret=>createHmac('sha256',secret).update(body).digest('base64');
  async function webhook(secret){return fetch(srv.base+'/api/quickbooks/webhook/sandbox',{method:'POST',headers:{'content-type':'application/json','intuit-signature':signature(secret)},body});}
  assert.equal((await webhook('saved-sandbox-verifier-secret')).status,401);assert.equal((await webhook('rotated-sandbox-verifier-secret')).status,200);
+ const settledDate=new Date(Date.now()-86_400_000).toISOString();
+ for(const Id of ['811','812','813'])provider.state.payments.sandbox.set(Id,{
+   Id,SyncToken:'0',TxnDate:settledDate.slice(0,10),TotalAmt:10,UnappliedAmt:0,CustomerRef:{value:'23',name:'App test café'},
+   MetaData:{CreateTime:settledDate,LastUpdatedTime:settledDate},
+   Line:[{Amount:10,LinkedTxn:[{TxnType:'Invoice',TxnId:'42'}]}],
+ });
  const beforeCron=provider.state.calls.length;const scheduled=await fetch(srv.base+'/__scheduled?cron='+encodeURIComponent('*/5 * * * *'));assert.equal(scheduled.status,200);
  for(let i=0;i<100&&!provider.state.calls.slice(beforeCron).some(c=>c.path.endsWith('/cdc'));i++)await new Promise(r=>setTimeout(r,20));
  assert.ok(provider.state.calls.slice(beforeCron).some(c=>c.path.endsWith('/cdc')),'scheduled reconciliation uses Admin credentials without Worker client ID vars');
+ // One scheduled dispatch must be enough. Only read the register while its alarms continue.
+ const deadline=Date.now()+30_000;
+ let receipts;
+ do {
+  const register=await call('GET',root+'/receipts?environment=sandbox');
+  assert.equal(register.status,200,register.text);
+  receipts=register.body;
+  if(receipts.sync.historyComplete)break;
+  await new Promise(resolve=>setTimeout(resolve,250));
+ }while(Date.now()<deadline);
+ assert.equal(receipts.sync.recentComplete,true,JSON.stringify(receipts.sync));
+ assert.equal(receipts.sync.historyComplete,true,JSON.stringify(receipts.sync));
+ assert.equal(receipts.count,3);
+ const receiptCalls=provider.state.calls.slice(beforeCron);
+ assert.ok(receiptCalls.some(c=>c.path.endsWith('/query')&&new URLSearchParams(c.query).get('query').includes('TxnDate')));
+ assert.equal(receiptCalls.filter(c=>/\/payment\/81[123]$/.test(c.path)).length,0);
  assert.equal((await save({clearWebhook:true})).status,200);assert.equal((await get()).webhookConfigured,false);assert.equal((await get()).sources.webhookToken,'admin');assert.equal((await webhook('rotated-sandbox-verifier-secret')).status,404);
  assert.equal((await get('production')).webhookConfigured,true);assert.equal((await disconnect()).status,200);
 });

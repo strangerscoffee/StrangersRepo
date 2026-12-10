@@ -55,6 +55,7 @@ import { BRANDED_RETAIL_ORIGIN, handleBrandedRetail } from "./brandedRetail";
 import { noStore, pageRequest, staticFile, withFingerprints } from "./siteAssets";
 export { LiveHub } from "./live";
 export { ConsumerEditorStore } from "./consumerEditorStore";
+export { QuickBooksReceiptAlarm } from "./quickbooks/paymentReceiptAlarm";
 
 // The native Preview build sets this constant after verifying its account bindings and hosts.
 declare const STRANGERS_BRANCH_PREVIEW_VERIFIED: boolean;
@@ -166,6 +167,10 @@ export default {
       return;
     }
     if(event.cron === "*/5 * * * *"){
+      ctx.waitUntil(afterSchema(async () => {
+        const { scheduleQuickBooksReceipts } = await import("./quickbooks/paymentReceiptBackground");
+        await scheduleQuickBooksReceipts(env);
+      }).catch(error => console.error("Scheduled QuickBooks receipt sync did not start", redactErrorText(String(error)))));
       ctx.waitUntil(afterSchema(async () => {
         const {crmFeaturesEnabled}=await import("./crmFeatures");
         if (!await crmFeaturesEnabled(env,"delivery")) return;
