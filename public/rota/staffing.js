@@ -1,7 +1,31 @@
-// The planner and the Worker's weekly checks use the same paid hours and cover intervals.
+// The planner and the Worker use the same rules for paid hours, cover and daily rest.
+const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
+export const REST_MINS = 11 * 60; // UK Working Time Regulations: 11 hours' daily rest
+
 export function paidHours({ start, end, breakMins }) {
-  const minutes = time => Number(time.slice(0, 2)) * 60 + Number(time.slice(3, 5));
   return Math.round(Math.max(0, minutes(end) - minutes(start) - breakMins) / 60 * 100) / 100;
+}
+
+function londonOffset(day, time, beginning) {
+  const month = day.slice(5, 7);
+  if (month !== "03" && month !== "10") return month > "03" && month < "10" ? 60 : 0;
+  const last = new Date(day.slice(0, 8) + "31T00:00:00Z");
+  last.setUTCDate(last.getUTCDate() - last.getUTCDay());
+  const sunday = last.toISOString().slice(0, 10);
+  const before = month === "03" ? 0 : 60;
+  if (day < sunday || (day === sunday && time < "01:00")) return before;
+  if (day > sunday || (day === sunday && time >= "02:00")) return 60 - before;
+  // Use the shortest interval when a clock change makes a local shift time ambiguous.
+  return beginning ? 60 : 0;
+}
+
+/** Minutes of rest from the previous date's finish to the given date's start, in London. */
+export function dailyRest(end, day, start) {
+  const previous = new Date(day + "T00:00:00Z");
+  previous.setUTCDate(previous.getUTCDate() - 1);
+  const endOffset = londonOffset(previous.toISOString().slice(0, 10), end, false);
+  const startOffset = londonOffset(day, start, true);
+  return 24 * 60 - minutes(end) + minutes(start) + endOffset - startOffset;
 }
 
 export function coverBands(shifts, from, until, employee = null) {

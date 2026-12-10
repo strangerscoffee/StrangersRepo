@@ -1,7 +1,7 @@
 // The rota's checks ("problems"): what's wrong with a week, and what giving someone a shift would cause.
 import { effEnd, effStart } from "./shift";
-import { coverBands } from "../../public/rota/staffing.js";
-import { BREAK_AFTER_MINS, BREAK_MINS, Ctx, DAY_KEYS, Hours, Person, Problem, REST_MINS, Shift, SiteInfo, TimeOff } from "./types";
+import { coverBands, dailyRest, REST_MINS } from "../../public/rota/staffing.js";
+import { BREAK_AFTER_MINS, BREAK_MINS, Ctx, DAY_KEYS, Hours, Person, Problem, Shift, SiteInfo, TimeOff } from "./types";
 import { addDays, contractText, dateOf, dayName, dow, fmtH, hhmm, mins, round2, shortDay, siteName } from "./util";
 
 /** A site's opening hours on a day: that weekday's own hours if it has them, otherwise the usual ones. */
@@ -34,7 +34,8 @@ export function namer(people: Map<string, Person>) {
   };
 }
 export const overlaps = (a: Shift, b: Shift) => a.day === b.day && mins(a.start) < mins(b.end) && mins(b.start) < mins(a.end);
-export const onTimeOff = (t: TimeOff[], uid: string, day: string, start?:string, end?:string) => t.find((x) => x.userId === uid && x.from <= day && x.to >= day && (!x.fromTime || !x.toTime || !start || !end || (x.fromTime < end && x.toTime > start)));
+export const onTimeOff = <T extends Pick<TimeOff, "userId" | "from" | "to" | "fromTime" | "toTime">>(t: T[], uid: string, day: string, start?: string, end?: string) =>
+  t.find((x) => x.userId === uid && x.from <= day && x.to >= day && (!x.fromTime || !x.toTime || !start || !end || (x.fromTime < end && x.toTime > start)));
 
 export function availabilityIssue(p: Person, s: Shift): string | null {
   const pat = p.pattern?.[DAY_KEYS[dow(s.day)]];
@@ -117,9 +118,7 @@ export function computeProblems(ctx: Ctx): Problem[] {
       if (a.day === b.day || addDays(a.day, 1) !== b.day) continue;
       if (b.day < ctx.days[0] || b.day > ctx.days[6]) continue; // counted in the week the second shift is in
       const lastToday = sorted.filter((x) => x.day === a.day).reduce((m, x) => Math.max(m, mins(effEnd(x))), 0);
-      // The clocks go forward (an hour less) on the last Sunday of March and back on the last Sunday of October.
-      const clockChange = dow(b.day) === 6 && addDays(b.day, 7).slice(5, 7) !== b.day.slice(5, 7) ? (b.day.slice(5, 7) === "03" ? -60 : b.day.slice(5, 7) === "10" ? 60 : 0) : 0;
-      const gap = 24 * 60 - lastToday + mins(effStart(b)) + clockChange;
+      const gap = dailyRest(hhmm(lastToday), b.day, effStart(b));
       if (gap < REST_MINS) {
         const ends = sorted.find((x) => x.day === a.day && mins(effEnd(x)) === lastToday)!;
         out.push({ kind: "rest", severity: "warn", day: b.day, site: b.site, userId: uid, shiftIds: [ends.id, b.id],
