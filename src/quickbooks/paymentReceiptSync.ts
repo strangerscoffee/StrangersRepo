@@ -15,7 +15,7 @@ export interface PaymentSync {
   environment: Environment; realm_id: string; connection_generation: string; connection_version: number;
   phase: 'snapshot' | 'sweep' | 'cdc'; scan_started_at: number; snapshot_count: number; page_size: number; position: number;
   sweep_cursor: string; batch_prefix: string; pending_through: number; covered_from: string; covered_through: number;
-  last_success_at: number; last_error: string; next_at: number; retry_at: number;
+  last_success_at: number; last_error: string; next_at: number; retry_at: number; lease_until: number;
 }
 type Work = { id: string; key: string; at: number; operation: string };
 const invalidPage = () => new ApiError(503, 'quickbooks_payment_page_incomplete', 'QuickBooks did not confirm the receipt page. The sync will retry from the saved position.');

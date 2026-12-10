@@ -484,6 +484,7 @@ html[data-hide-figures] #iwQbMatches .wi-check .tx{filter:blur(7px);user-select:
 .ph-record-detail>header{align-items:start;padding:var(--wi-inset)}
 .ph-record-detail>header h3{font-size:clamp(18px,2.2vw,24px);line-height:1.22;overflow-wrap:anywhere}
 .ph-record-detail>header>div{display:grid;gap:5px;min-width:0}
+.ph-receipt-statuses{display:grid;justify-items:end;gap:4px}
 .ph-record-detail .ph-back{display:none}
 .ph-record-detail .iw-panel-body{padding:var(--wi-inset);gap:14px}
 .ph-balances{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,95px),1fr));gap:6px;margin:0}
@@ -502,7 +503,21 @@ html[data-hide-figures] #iwQbMatches .wi-check .tx{filter:blur(7px);user-select:
 .ph-reservation-amount{display:grid;justify-items:end;gap:3px;text-align:end}
 .ph-reservation-actions{grid-column:1/-1}
 .ph-coverage{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px 12px;padding:12px var(--wi-inset)}
-.ph-coverage>div{display:grid;gap:4px;min-width:0}
+.ph-coverage-copy{display:grid;gap:4px;min-width:0}
+.ph-coverage-controls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.ph-coverage .hint{padding:0}
+.ph-coverage [hidden]{display:none}
+.ph-coverage .btn[aria-disabled=true]{opacity:.55;cursor:default}
+.ph-sync-status{display:flex;align-items:baseline;gap:6px;color:var(--fg)}
+.ph-sync-status svg.i{width:16px;height:16px;align-self:start}
+.ph-sync-status:is([data-sync-activity=running],[data-sync-activity=requesting],[data-sync-activity=queued]) svg.i{color:var(--accent)}
+.ph-sync-status[data-sync-activity=idle] svg.i{color:var(--ok)}
+.ph-sync-status:is([data-sync-activity=attention],[data-sync-activity=stale],[data-sync-activity=unavailable],[data-sync-activity=changed],[data-sync-activity=failed]) svg.i{color:var(--warn)}
+@media(prefers-reduced-motion:no-preference){
+  .ph-sync-status:is([data-sync-activity=running],[data-sync-activity=requesting]) svg.i{animation:qb-spin 1.2s linear infinite}
+  .ph-sync-status[data-sync-activity=queued] svg.i{animation:ph-sync-wait 2s ease-in-out infinite}
+}
+@keyframes ph-sync-wait{50%{opacity:.45}}
 .ph-warning{color:var(--warn)}
 .ph-private-mask{display:none}
 html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-value{display:none!important}

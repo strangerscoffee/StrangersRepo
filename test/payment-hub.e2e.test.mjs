@@ -141,6 +141,82 @@ test('desktop Payment Hub shows persisted receipt evidence, releases the selecte
   assert.deepEqual(failures, []);
 });
 
+test('Payment Hub keeps own-shop receipts searchable with their QuickBooks evidence', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedLedger(fixture), now = Date.now();
+  const shopOrder = 'WS-' + '3'.repeat(32);
+  const incident = 'The applied amount does not agree with the linked transactions.';
+  const receipt = (id, customerId, customerName, reference, total, unapplied, effect, status, reason = '') =>
+    db.prepare(`INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,connection_generation,connection_version,
+      customer_id,customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
+      provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
+      SELECT environment,realm_id,?,connection_generation,connection_version,?,?,?,txn_date,currency,?,?,?,?,?,sync_token,
+      provider_updated_at,read_started_at,observed_at,?,write_key FROM qb_payment_receipts WHERE payment_id='72'`)
+      .bind(id, customerId, customerName, reference, total, unapplied, effect, status, reason, `evidence-${id}`);
+  await db.batch([
+    db.prepare(`INSERT INTO qb_internal_shop_customers(environment,realm_id,customer_id,source_payment_id,confirmed_at)
+      VALUES('production',?,'91','20',?)`).bind(realm, now),
+    receipt('74', '91', 'Strangers Roastery', 'SHOP-74', 12345, 2345, 'cash', 'available'),
+    receipt('75', '91', 'Strangers Roastery', 'SHOP-75', 250, 50, 'unknown', 'review', incident),
+    receipt('76', '91', 'Strangers Roastery', 'SHOP-76', 0, 0, 'reversal', 'void'),
+    receipt('77', '92', 'Strangers Roastery Supplies', 'BANK-77', 100, 100, 'cash', 'available'),
+    db.prepare(`INSERT INTO qb_payment_allocations(environment,realm_id,payment_id,line_number,link_number,txn_type,txn_id,amount_pence)
+      VALUES('production',?,'74',0,0,'Invoice','6400',10000)`).bind(realm),
+    db.prepare(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,remote_customer_id,
+      doc_number,txn_date,total_pence,order_total_pence,actor,created_at) VALUES(?,'shop','production',?,'6400','91',
+      'SHOP-6400',?,10000,10000,'Fixture',?)`).bind(shopOrder, realm, today, now),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
+  const page = await context.newPage();
+  const detail = page.locator('.ph-record-detail');
+  const search = page.getByRole('searchbox', { name:'Search Payment Hub' });
+  const shop = page.getByRole('button', { name:/SHOP-74/ });
+  const needsCheck = page.getByRole('button', { name:/SHOP-75/ });
+  const voided = page.getByRole('button', { name:/SHOP-76/ });
+  const external = page.getByRole('button', { name:/BANK-77/ });
+
+  await page.goto(hub + '/payments');
+  await waitForView(page, 'Payments');
+  await search.fill('Strangers Roastery');
+  await page.getByRole('button', { name:/BANK-72/ }).waitFor({ state:'detached' });
+  await shop.getByText('Internal shop', { exact:true }).waitFor();
+  await external.click();
+  await detail.getByRole('button', { name:'Review match' }).waitFor();
+  assert.equal(await detail.getByText('Internal shop', { exact:true }).count(), 0);
+
+  await page.getByRole('button', { name:'Internal shop', exact:true }).click();
+  await external.waitFor({ state:'detached' });
+  await needsCheck.getByText('In review', { exact:true }).waitFor();
+  await voided.getByText('Voided', { exact:true }).waitFor();
+  await search.fill('SHOP-74');
+  await needsCheck.waitFor({ state:'detached' });
+  await shop.click();
+  await detail.getByRole('heading', { name:'SHOP-74', exact:true }).waitFor();
+  await detail.getByText('Internal shop', { exact:true }).waitFor();
+  await detail.getByText('£123.45', { exact:true }).waitFor();
+  const unapplied = detail.locator('.ph-balances > div').filter({ hasText:'Unapplied in QuickBooks' });
+  assert.equal(await unapplied.locator('dd').innerText(), '£23.45');
+  assert.equal(await page.getByText('Available credit', { exact:true }).count(), 0);
+  assert.equal(await detail.getByRole('button', { name:/Reserve for order|Review match|Apply payment/ }).count(), 0);
+  await detail.getByText(/Invoice SHOP-6400/).click();
+  await detail.getByText('£100.00', { exact:true }).waitFor();
+  assert.match(await detail.getByRole('link', { name:shopOrder, exact:true }).getAttribute('href'), new RegExp(`order=${shopOrder}`));
+
+  await search.fill('');
+  await page.getByRole('button', { name:'In review', exact:true }).click();
+  await external.waitFor();
+  await needsCheck.click();
+  await detail.getByText(incident, { exact:true }).waitFor();
+  await detail.getByText('Internal shop', { exact:true }).waitFor();
+  await detail.getByRole('button', { name:'Check QuickBooks', exact:true }).waitFor();
+  assert.equal(await shop.count(), 0);
+  assert.equal(await detail.getByRole('button', { name:'Review match', exact:true }).count(), 0);
+  await confirmNoOverflow(page);
+});
+
 test('phone returns from a selected receipt to the same filter and scroll position', { timeout:60_000 }, async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());
@@ -304,4 +380,78 @@ test('whole account keeps earlier invoices due and reserved receipts separate fr
   await page.goto(account + '&branch=primary');
   await page.getByRole('link',{name:'Whole account',exact:true}).waitFor();
   assert.equal(await page.getByRole('region',{name:'Account payments'}).count(),0);
+});
+
+test('receipt sync shows live activity, respects reduced motion and settles without taking focus', {timeout:60_000}, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedLedger(fixture);
+  await db.prepare("DELETE FROM qb_payment_sync WHERE environment='production'").run();
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? {executablePath:process.env.CHROMIUM_PATH} : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, {width:390,height:844}, true, {hasTouch:true});
+  const page = await context.newPage();
+  const {promise: postStarted, resolve: started} = Promise.withResolvers();
+  const {promise: releasePost, resolve: release} = Promise.withResolvers();
+  t.after(() => release());
+  let posts = 0;
+  await page.route(`**${receiptPath}/sync?*`, async route => {
+    if (route.request().method() !== 'POST') return route.fallback();
+    posts++;
+    started();
+    await releasePost;
+    await route.fulfill({status:202,json:{queued:true}});
+  });
+  await page.goto(hub + '/payments?queue=reserved');
+  await waitForView(page, 'Payments');
+  const card = page.locator('.ph-coverage');
+  const status = card.getByRole('status');
+  const check = card.getByRole('button', {name:'Check for receipts'});
+  const animation = () => status.locator('svg').evaluate(icon => getComputedStyle(icon).animationName);
+  await status.getByText('Waiting for the first receipt check.').waitFor();
+  assert.equal(await animation(), 'none');
+  await check.click();
+  await postStarted;
+  await status.getByText('Requesting receipt sync…').waitFor();
+  assert.equal(await check.getAttribute('aria-disabled'), 'true');
+  await check.press('Enter');
+  assert.equal(posts, 1);
+  const now = Date.now();
+  await db.batch([
+    db.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,phase,scan_started_at,lease_owner,lease_until)
+      VALUES('production',?,'live-fixture',1,'snapshot',?,'fixture',?)`).bind(realm,now,now+60_000),
+    db.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at,state)
+      VALUES('unrelated','production',?,'Payment','39','check',?,?,'paused')`).bind(realm,now,now),
+  ]);
+  release();
+  await status.getByText('Receipt sync is in progress.').waitFor();
+  assert.notEqual(await animation(), 'none');
+  await capture(page, 'phone-receipt-sync-running');
+  await page.emulateMedia({reducedMotion:'reduce'});
+  assert.equal(await animation(), 'none');
+  await status.getByText('Receipt sync is in progress.').waitFor();
+  await page.emulateMedia({reducedMotion:'no-preference'});
+  await db.prepare("UPDATE qb_payment_sync SET lease_owner=NULL,lease_until=0,next_at=? WHERE environment='production'")
+    .bind(now+60_000).run();
+  await status.getByText('Receipt sync is waiting for the next batch.').waitFor();
+  assert.notEqual(await animation(), 'none');
+  const menu = page.locator('#iwView');
+  await menu.focus();
+  const finished = Date.now();
+  await db.batch([
+    db.prepare(`UPDATE qb_payment_sync SET phase='cdc',covered_from=?,covered_through=?,last_success_at=? WHERE environment='production'`)
+      .bind(today,finished,finished),
+    db.prepare("UPDATE qb_payment_receipts SET reference='BANK-72-UPDATED' WHERE payment_id='72'"),
+  ]);
+  await status.getByText('Receipt sync is up to date.').waitFor();
+  assert.equal(await animation(), 'none');
+  assert.equal(await check.getAttribute('aria-disabled'), 'false');
+  assert.equal(await menu.evaluate(element => element === document.activeElement), true);
+  await card.getByText(/Last successful sync/).waitFor();
+  assert.equal(await page.getByRole('button', {name:'Reserved',exact:true}).getAttribute('aria-pressed'), 'true');
+  assert.equal(await page.getByRole('button', {name:/BANK-72-UPDATED/}).count(), 0);
+  await card.getByRole('button', {name:'Show updated receipts'}).click();
+  await page.getByRole('button', {name:/BANK-72-UPDATED/}).waitFor();
+  assert.equal(await card.getByRole('button', {name:'Show updated receipts'}).count(), 0);
+  await confirmNoOverflow(page);
 });

@@ -4,6 +4,7 @@ import type {InvoiceDocument} from '../wholesaleInvoices';
 import type {Environment,QuickBooksMappings,InvoiceCandidate} from './preview';
 import {connection,current,id,ProviderError,qbError,readResource,resourceReader,type Connection} from './connection';
 import { HISTORY_FROZEN_CUSTOMER_REF } from './historyRouting';
+import { internalShopReceipt } from './internalShopPayments';
 export interface MappingData {customerLinks:Record<string,string>;coffeeItemId:string;deliveryItemId:string;taxMappings:{rateId:string;basisPoints:number;taxCodeId:string}[];termLinks:Record<string,string>}
 export const changed=()=>new ApiError(409,'quickbooks_changed','The QuickBooks settings changed. Reopen them before saving.');
 const empty=():MappingData=>({customerLinks:{},coffeeItemId:'',deliveryItemId:'',taxMappings:[],termLinks:{}});
@@ -144,7 +145,8 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
     AND NOT EXISTS(${conflictingLink})
     AND NOT EXISTS(${frozenConflict})
     ${receipt ? `AND EXISTS(SELECT 1 FROM qb_payment_receipts p WHERE p.environment='production' AND p.realm_id=? AND p.payment_id=?
-      AND p.customer_id=? AND p.version=? AND p.connection_generation=? AND p.connection_version=? AND p.status NOT IN ('void','deleted'))` : ""}`;
+      AND p.customer_id=? AND p.version=? AND p.connection_generation=? AND p.connection_version=? AND p.status NOT IN ('void','deleted')
+      AND NOT ${internalShopReceipt('p')})` : ""}`;
   const scope = [row.realm_id, row.generation, row.version, localId, customer.version,
     row.realm_id, expected, adminId, ...identity, ...identity, ...reviewedRef,
     ...(receipt ? [receipt.realm, receipt.id, remoteId, receipt.version, row.generation, row.version] : [])] as const;

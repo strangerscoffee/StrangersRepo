@@ -63,7 +63,7 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
     ${SMART_HISTORY_SCHEMA[1]};
     INSERT INTO qb_history_links VALUES('123','original','c-82','500',1234);
     UPDATE qb_history_settings SET customers=1 WHERE id=1;
-    CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER,country TEXT,currency TEXT);
+    CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER,country TEXT,currency TEXT,company_name TEXT);
     ${eventsTable};
     ${exportsTable};
     INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,retry_at,created_at)

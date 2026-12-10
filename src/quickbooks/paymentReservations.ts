@@ -3,6 +3,7 @@ import { staffWritePermission, type StaffWritePermission } from '../access';
 import { ApiError, type Env, invalid, json, readJson } from '../http';
 import { object, text, version } from '../wholesaleStore';
 import { activeCompany, companyScope, connection, environment, resourceReader, type Connection } from './connection';
+import { internalShopCustomer, internalShopReceipt } from './internalShopPayments';
 import { newerPaymentEvidence } from './paymentReceipts';
 import { refreshObservation } from './observations';
 import type { ExportOperation } from './operationTypes';
@@ -14,7 +15,7 @@ import { automaticReservationGate, automaticReservationScope, handlePaymentCapab
 export interface ReservationReceipt {
   environment: string; realm_id: string; payment_id: string; connection_generation: string; connection_version: number;
   customer_id: string; reference: string; currency: string; status: string; effect: string; version: number;
-  unapplied_pence: number | null; observed_at: number; read_started_at: number;
+  unapplied_pence: number | null; observed_at: number; read_started_at: number; internal_shop: number;
 }
 export interface Reservation {
   id: string; order_id: string; environment: string; realm_id: string; payment_id: string; customer_id: string;
@@ -39,7 +40,7 @@ export const verifiedOwners = `scope AS (SELECT ? AS mode,? AS realm,? AS genera
   ), trusted AS MATERIALIZED (SELECT * FROM mapped UNION SELECT * FROM confirmed),
   unique_remote AS (SELECT remote_id FROM trusted GROUP BY remote_id HAVING COUNT(*)=1),
   unique_local AS (SELECT local_id FROM trusted GROUP BY local_id HAVING COUNT(*)=1),
-  owners AS MATERIALIZED (
+  accounting_owners AS MATERIALIZED (
     SELECT t.local_id,t.remote_id,json_extract(c.data,'$.business') AS business FROM trusted t
     JOIN unique_remote r ON r.remote_id=t.remote_id JOIN unique_local l ON l.local_id=t.local_id CROSS JOIN scope s
     JOIN wholesale_preview c ON c.kind='customer' AND c.id=t.local_id
@@ -52,12 +53,15 @@ export const verifiedOwners = `scope AS (SELECT ? AS mode,? AS realm,? AS genera
       AND NOT EXISTS(SELECT 1 FROM quickbooks_exports e JOIN wholesale_invoices i ON i.seq=e.invoice_id
         WHERE e.environment=s.mode AND e.realm_id=s.realm AND e.state='linked' AND e.remote_id<>''
           AND ${HISTORY_FROZEN_CUSTOMER_REF}=t.remote_id AND i.customer_id<>t.local_id)
+  ), owners AS MATERIALIZED (
+    SELECT v.* FROM accounting_owners v CROSS JOIN scope s
+    WHERE NOT ${internalShopCustomer('s.mode', 's.realm', 'v.remote_id')}
   )`;
 export const ownerBindings = (company: Connection, ids: string[]) => [company.environment, company.realm_id, company.generation, JSON.stringify(ids)] as const;
 
-export async function verifiedPaymentCustomers(env: Env, company: Connection, ids: string[]) {
+export async function verifiedPaymentCustomers(env: Env, company: Connection, ids: string[], recordedApplication = false) {
   if (!ids.length) return new Map<string, { id: string; business: string }>();
-  const result = await env.DB.prepare(`WITH ${verifiedOwners} SELECT * FROM owners`)
+  const result = await env.DB.prepare(`WITH ${verifiedOwners} SELECT * FROM ${recordedApplication ? 'accounting_owners' : 'owners'}`)
     .bind(...ownerBindings(company, ids)).all<{ local_id: string; remote_id: string; business: string }>();
   return new Map(result.results.map(row => [row.remote_id, { id: row.local_id, business: row.business }]));
 }
@@ -68,7 +72,8 @@ const receiptScope = (company: Connection, payment: string) => [company.environm
 const receiptCurrent = (company: Connection, receipt: ReservationReceipt) => receipt.connection_generation === company.generation &&
   receipt.connection_version === company.version;
 export async function savedPaymentReceipt(env: Env, company: Connection, payment: string) {
-  return env.DB.prepare('SELECT * FROM qb_payment_receipts WHERE environment=? AND realm_id=? AND payment_id=?')
+  return env.DB.prepare(`SELECT p.*,${internalShopReceipt('p')} AS internal_shop FROM qb_payment_receipts p
+    WHERE p.environment=? AND p.realm_id=? AND p.payment_id=?`)
     .bind(...receiptScope(company, payment)).first<ReservationReceipt>();
 }
 export async function savedReservation(env: Env, company: Connection, payment: string, id: string) {
@@ -89,9 +94,9 @@ export async function receiptReservations(env: Env, company: Connection, receipt
     WHERE r.environment=? AND r.realm_id=? AND r.payment_id=? ORDER BY (r.status='released'),r.updated_at DESC,r.id LIMIT 50`)
     .bind(...receiptScope(company, receipt.payment_id)).all<Reservation & { covered_invoice_id: number | null;
       invoice_number: string | null; linked_invoice_id: string | null; order_reference: string | null; pending: number }>()]);
-  const applyEnabled = await applicationEnabled(env, company);
+  const applyEnabled = !receipt.internal_shop && await applicationEnabled(env, company);
   return rows.results.map(row => {
-    const canReconcile = row.status !== 'released' && !!row.linked_invoice_id;
+    const canReconcile = row.status !== 'released' && !!row.linked_invoice_id && (!receipt.internal_shop || !!row.pending);
     return { ...reservationDto(row), status: row.pending ? 'uncertain' : row.status,
       invoiceId: row.invoice_id ?? row.covered_invoice_id, invoiceNumber: row.invoice_number, orderReference: row.order_reference,
       canReconcile, canApply: canReconcile && row.status === 'reserved' && !row.pending &&
@@ -159,7 +164,7 @@ async function insertReservation(env: Env, company: Connection, receipt: Reserva
 }
 
 export async function maybeAutoReservePayment(env: Env, company: Connection, receipt: ReservationReceipt) {
-  if (!receipt.reference || receipt.status !== 'available' || receipt.currency !== 'GBP' || !receipt.unapplied_pence ||
+  if (receipt.internal_shop || !receipt.reference || receipt.status !== 'available' || receipt.currency !== 'GBP' || !receipt.unapplied_pence ||
       !receiptCurrent(company, receipt) || !(await paymentCapabilities(env, company)).autoReserve) return;
   const owner = (await verifiedPaymentCustomers(env, company, [receipt.customer_id])).get(receipt.customer_id);
   const order = owner && await findOrder(env, owner.id, receipt.reference);
@@ -184,6 +189,7 @@ async function verifyRemoteCustomer(req: Request, env: Env, company: Connection,
 
 async function reserve(req: Request, env: Env, company: Connection, receipt: ReservationReceipt, actor: User, orderReference: string, permission: StaffWritePermission) {
   const fresh = await paymentReceiptNow(req, env, company, receipt.payment_id);
+  if (fresh.receipt.internal_shop) throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
   if (!fresh.payment || fresh.receipt.status !== 'available' || fresh.receipt.currency !== 'GBP' ||
       !fresh.receipt.unapplied_pence || fresh.receipt.customer_id !== receipt.customer_id) {
     throw paymentBlocked('QuickBooks could not confirm unapplied GBP funds for this accounting customer.');
@@ -237,6 +243,7 @@ export async function handlePaymentReservation(req: Request, env: Env, action: s
   const receipt = await savedPaymentReceipt(env, company, paymentId);
   if (!receipt) throw new ApiError(404, 'not_found', 'This receipt was not found in the connected QuickBooks company.');
   if (receipt.version !== version(body.version)) throw receiptChanged();
+  if (receipt.internal_shop && (verb === 'reserve' || verb === 'apply')) throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
   if (verb === 'reserve') return json(await reserve(req, env, company, receipt, user, text(body.orderId, 'the exact order reference', 80, true), permission));
   const row = await savedReservation(env, company, paymentId, text(body.reservationId, 'the reservation', 36, true));
   if (!row) throw new ApiError(404, 'not_found', 'This receipt has no such reservation.');
@@ -284,17 +291,20 @@ export async function revalidatePaymentReservations(env: Env, company: Connectio
       status = row.applied_pence ? 'review' : 'released';
       amount = 0;
       reason = !order ? 'The reserved order is no longer eligible.' : 'QuickBooks changed or removed this receipt. Review any previous application.';
-    } else if (!owner || owner.id !== row.local_customer_id || receipt.status === 'review') {
+    } else if (receipt.internal_shop && status === 'reserved') {
+      status = 'review';
+      reason = 'This order has a reservation against an internal shop receipt.';
+    } else if ((!receipt.internal_shop && (!owner || owner.id !== row.local_customer_id)) || receipt.status === 'review') {
       status = 'review';
       reason = 'QuickBooks has not confirmed the funds and accounting customer.';
     } else if (row.applied_pence > 0 && (!possible || possible.invoice_id !== row.provider_invoice_id || possible.applied < row.applied_pence)) {
       status = 'review';
       amount = 0;
       reason = 'The QuickBooks allocation changed. Recheck the original receipt and invoice.';
-    } else if (possible && possible.applied > row.applied_pence) {
+    } else if (!receipt.internal_shop && possible && possible.applied > row.applied_pence) {
       status = 'review';
       reason = 'QuickBooks shows an allocation to this order’s invoice. Recheck the invoice balance to confirm it.';
-    } else if (!awaitingInvoice) {
+    } else if (!receipt.internal_shop && !awaitingInvoice) {
       amount = Math.min(row.amount_pence, remaining, Math.max(0, order.ceiling - row.applied_pence));
       status = amount ? 'reserved' : row.applied_pence ? 'applied' : 'released';
       if (amount < row.amount_pence) reason = 'The confirmed unapplied funds or saved order amount fell.';

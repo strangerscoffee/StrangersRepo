@@ -24,7 +24,9 @@ interface Link { TxnType: 'Invoice'; TxnId: string }
 interface Line { Amount: number | string; LinkedTxn: [Link] }
 const reviewApplication = 'QuickBooks has not confirmed the application. Check the original receipt and invoice before taking any further action.';
 const admin = `EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND active=1 AND must_change=0)`;
-const ownerStillVerified = `EXISTS(SELECT 1 FROM owners owner WHERE owner.local_id=r.local_customer_id AND owner.remote_id=r.customer_id)`;
+const verifiedApplicationOwner = (recorded = false) => `EXISTS(SELECT 1 FROM ${recorded ? 'accounting_owners' : 'owners'} owner
+  WHERE owner.local_id=r.local_customer_id AND owner.remote_id=r.customer_id)`;
+const ownerStillVerified = verifiedApplicationOwner();
 const outboundOwner = `EXISTS(SELECT 1 FROM quickbooks_environment_mappings m, json_each(m.data,'$.customerLinks') k
   WHERE m.environment=r.environment AND m.realm_id=r.realm_id AND k.key=r.local_customer_id AND k.value=r.customer_id)`;
 const sending = "status IN ('sending','uncertain')";
@@ -177,7 +179,8 @@ async function confirm(env: Env, company: Connection, receipt: ReservationReceip
   const at = Date.now();
   const statements = [env.DB.prepare(`WITH ${verifiedOwners} UPDATE qb_payment_reservations AS r SET status=?,reason='',amount_pence=?,applied_pence=?,
       invoice_id=?,provider_invoice_id=?,version=version+1,updated_at=?,updated_by=?
-    WHERE r.id=? AND r.version=? AND r.status IN ('reserved','review','applied') AND ${activeCompany} AND ${admin} AND ${targetFence} AND ${ownerStillVerified}
+    WHERE r.id=? AND r.version=? AND r.status IN ('reserved','review','applied') AND ${activeCompany} AND ${admin} AND ${targetFence}
+      AND ${verifiedApplicationOwner(!!application)}
       AND EXISTS(SELECT 1 FROM qb_payment_receipts p WHERE p.environment=r.environment AND p.realm_id=r.realm_id AND p.payment_id=r.payment_id
         AND p.version=? AND p.observed_at>=? AND p.customer_id=r.customer_id AND p.currency=r.currency AND NOT ${newerPaymentEvidence})
       AND ${providerApplied}=? AND ${relatedClaimed}=?
@@ -204,7 +207,8 @@ async function readApplication(req: Request, env: Env, company: Connection, row:
   try {
     const [checked, current] = await Promise.all([targetInvoice(req, env, company, row), paymentReceiptNow(req, env, company, row.payment_id)]);
     const { receipt, payment } = current;
-    const owners = await verifiedPaymentCustomers(env, company, [row.customer_id]);
+    // A recorded application can be checked against QuickBooks after the receipt is reclassified.
+    const owners = await verifiedPaymentCustomers(env, company, [row.customer_id], true);
     const actual = invoiceLinks(payment?.Line);
     const expected = new Map<string, number>(JSON.parse(app.baseline_links));
     expected.set(app.provider_invoice_id, (expected.get(app.provider_invoice_id) ?? 0) + app.amount_pence);
@@ -299,6 +303,7 @@ export async function reviewPaymentApplication(req: Request, env: Env, company: 
     }
     return readApplication(req, env, company, reviewedRow, actor, existing);
   }
+  if (reviewedReceipt.internal_shop) throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
   if (reviewedRow.status === 'released' || !paymentIds.test(reviewedRow.customer_id)) throw paymentBlocked('Reserve verified funds for this order before reviewing the application.');
   const [check, fresh] = await Promise.all([
     targetInvoice(req, env, company, reviewedRow), paymentReceiptNow(req, env, company, reviewedRow.payment_id),
