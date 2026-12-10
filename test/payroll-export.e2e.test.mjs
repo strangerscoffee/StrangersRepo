@@ -1,4 +1,4 @@
-// Admin → Backups & exports → Hours for payroll: Month (the default) or Week (the owner's request, 18 Nov 2026),
+// Admin → Backups & exports → review, sign off and download payroll for a month or week,
 // on a phone and an iPad in light and dark. Run with `npm run test:e2e`; SHOT_DIR saves screenshots.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
@@ -12,12 +12,30 @@ const cookieOf = (res) => (res.headers.getSetCookie().find((c) => /^sfbb_session
 const londonToday = () => new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London", year: "numeric", month: "2-digit", day: "2-digit" }).format(new Date());
 
 before(async () => {
-  srv = await startServer({ writeLimit: 2000 });
+  srv = await startServer({ writeLimit: 2000, vars: { ROTA_HOST: "", COOKIE_DOMAIN: "" } });
   browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   const r = await fetch(srv.base + "/api/auth/setup", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ name: "Will Owner", username: "will", password: "admin-pass-1", code: SETUP_CODE }) });
   ADMIN = cookieOf(r);
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
+
+async function signAndDownload(page) {
+  const sign = page.getByRole("button", { name: "Sign off payroll" });
+  const download = page.getByRole("link", { name: "Download payroll CSV" });
+  await sign.or(download).waitFor();
+  if (await sign.isVisible()) {
+    assert.equal(await download.count(), 0);
+    const acknowledgement = page.getByRole("checkbox", { name: /I reviewed the warnings/ });
+    if (await acknowledgement.count()) {
+      assert.equal(await sign.isEnabled(), false);
+      await acknowledgement.check();
+    }
+    await sign.click();
+  }
+  await download.waitFor();
+  const [file] = await Promise.all([page.waitForEvent("download"), download.click()]);
+  return file;
+}
 
 for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, "light"], ["iPad", { width: 1180, height: 820 }, "dark"]]) test(`payroll export by month or week on a ${label} (${scheme})`, { timeout: 60000 }, async () => {
   const ctx = await browser.newContext({ viewport, colorScheme: scheme, hasTouch: true, isMobile: viewport.width < 1024, acceptDownloads: true });
@@ -37,20 +55,25 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
     await page.locator("#hoursMonth").scrollIntoViewIfNeeded();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `payroll-${label}-${scheme}.png`) });
-    let download = page.waitForEvent("download");
     await page.locator('[data-act="hours"]').click();
-    let d = await download;
+    await page.waitForURL(`**/#hours/month/${last}`);
+    let d = await signAndDownload(page);
     assert.equal(d.suggestedFilename(), `payroll-hours-${last}.csv`);
     // Week.
+    await page.goto(srv.base + "/admin#data");
     await page.locator('[data-act="hours-mode"][data-id="week"]').click();
     assert.equal(await page.locator("#hoursMonthPick").isHidden(), true);
     await page.locator("#hoursWeek").waitFor();
     assert.match(await page.locator("#hoursHint").innerText(), /for a week/);
-    download = page.waitForEvent("download");
+    const week = await page.locator("#hoursWeek").inputValue();
     await page.locator('[data-act="hours"]').click();
-    d = await download;
-    assert.doesNotMatch(d.suggestedFilename(), /payroll-hours-\d{4}-\d{2}\.csv/);
-    assert.match(d.url(), /start=\d{4}-\d{2}-\d{2}&format=csv/);
+    await page.waitForURL(`**/#hours/pay-week/${week}`);
+    d = await signAndDownload(page);
+    assert.equal(d.suggestedFilename(), `payroll-hours-week-of-${week}.csv`);
+    await page.getByRole("link", { name: "Weekly rota hours" }).click();
+    const roster = page.getByRole("link", { name: "Download rota hours CSV" });
+    await roster.waitFor();
+    assert.match(await roster.getAttribute("href"), /start=\d{4}-\d{2}-\d{2}&format=csv/);
     assert.deepEqual(errors, []);
   } finally { await ctx.close(); }
 });
@@ -77,9 +100,10 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["deskt
       });
       const review = page.getByText("Basic and overtime hours to check");
       await review.waitFor();
+      await page.getByText("1 shift without recorded hours", { exact: true }).first().waitFor();
       const row = page.getByRole("row", { name: /Will Owner/ });
       assert.match(await row.innerText(), /Provisional overtime · week of 6 May \(no dated maximum\)/);
-      assert.equal(await row.getByRole("cell", { name: "10", exact: true }).count(), 1);
+      assert.equal(await row.locator(".payroll-work strong").first().innerText(), "10");
       for (const name of ["Hours", "Overtime"]) {
         assert.equal(await page.getByRole("columnheader", { name, exact: true }).evaluate((heading) => {
           const range = document.createRange();

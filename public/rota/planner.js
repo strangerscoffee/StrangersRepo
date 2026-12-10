@@ -2,6 +2,7 @@
 import { moveImpact } from "./move-impact.js";
 import { createWeekPreparation } from "./prepare-week.js";
 import { coverBands, shiftPresence } from "./staffing.js";
+import { coverRange, createFortnight, linkedCover } from "./fortnight.js";
 
 export default function createPlanner({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
@@ -14,7 +15,8 @@ export default function createPlanner({
   const { $, el, svgi, initials, addDays, dow, londonToday, monday } = SC;
   const AMEND_REASONS = ["Late", "Left early", "Went home sick", "Off sick", "Stayed late", "Break corrected"];
   const preparation = createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, render, btn, ghost,
-    openSheet, refreshAfterSheet, rememberFocus, longD, shortM, hrs, r2, plural, jobWord });
+    openSheet, closeSheets, refreshAfterSheet, rememberFocus, longD, shortM, hrs, r2, plural, jobWord, editOccurrence: openShift });
+  const fortnight = createFortnight({ ICON, api, go, render, setHead, btn, shortM, longD, weekNav, plural });
 
   const personOf = (d, id) => d.people.find((p) => p.id === id);
   const nameOf = (d, id) => (id ? personOf(d, id)?.name || "Someone" : null);
@@ -360,6 +362,7 @@ export default function createPlanner({
           if (onWeek()) return moveOnBoard(d, saved, shift.site, shift.day, true);
         }]);
     } catch (err) {
+      if (routine) throw err;
       if (onWeek()) toast(err.message);
     } finally {
       R.savingShiftMove = false;
@@ -386,9 +389,15 @@ export default function createPlanner({
     showMoveImpact(preview, impact);
     const location = (site, day) => d.sites.find(s => s.id === site).name + " · " + longD(day);
     const row = (name, value) => el("div", { class: "kv" }, el("span", { text: name }), el("b", { text: value }));
-    openSheet("Review shift move", el("div", { class: "stack" },
-      el("div", { class: "kvs" }, row("Shift", (nameOf(d, shift.userId) || "Open shift") + " · " + span(shift)),
-        row("From", location(shift.site, shift.day)), row("To", location(to.site, to.day))),
+    const summary = el("div", { class: "kvs" }, row("Shift", (nameOf(d, shift.userId) || "Open shift") + " · " + span(shift)),
+      row("From", location(shift.site, shift.day)), row("To", location(to.site, to.day)));
+    if (d.shiftRoutines?.[shift.id]) {
+      reviewRecurringChange(d, shift, "edit", { site: to.site, day: to.day }, "Move shift",
+        async routine => { await moveOnBoard(d, shift, to.site, to.day, false, routine); closeSheets(); },
+        { trigger, summary: el("div", { class: "stack" }, summary, preview) });
+      return;
+    }
+    openSheet("Review shift move", el("div", { class: "stack" }, summary,
       preview, btn("Move shift", () => { closeSheets(); return moveOnBoard(d, shift, to.site, to.day); })),
       { left: cancelLink(), trigger });
   }
@@ -446,7 +455,7 @@ export default function createPlanner({
       if (!to || e.dataTransfer.getData("application/x-strangers-rota-shift") !== "move") return;
       e.preventDefault();
       if (review?.blocked) { toast(review.blocked); return; }
-      if (review?.warnings?.length) reviewBoardMove(d, original, to, review, trigger);
+      if (d.shiftRoutines?.[original.id] || review?.warnings?.length) reviewBoardMove(d, original, to, review, trigger);
       else moveOnBoard(d, original, to.site, to.day);
     });
   }
@@ -466,7 +475,11 @@ export default function createPlanner({
     return [el("div", { class: "split" }, el("div", { class: "stack" }, siteGrid(d, false), legend), peoplePanel(d))];
   }
 
-  async function renderWeek([day], isCurrent, loaded) {
+  async function renderWeek([day, mode], isCurrent, loaded) {
+    if (mode === "fortnight" && /^\d{4}-\d{2}-\d{2}$/.test(day || "")) {
+      R.week = monday(day);
+      return fortnight.view(R.week, isCurrent);
+    }
     // #week/<date> (from the admin section) opens that week; the address then goes back to #week.
     if (/^\d{4}-\d{2}-\d{2}$/.test(day || "")) { R.week = monday(day); try { history.replaceState(null, "", "#week"); } catch (e) { /* ignore */ } }
     const d = await loadWeek(R.week, true, isCurrent, loaded);
@@ -489,11 +502,8 @@ export default function createPlanner({
     const pub = settled ? btn("Up to date", null, "btn ghost pubbtn", { disabled: true, title: "Nothing to send: everyone has the latest" })
       : el("button", { type: "button", class: "btn pubbtn", "data-w": "", onclick: (e) => publishSheet(d, e.currentTarget) }, svgi(ICON.send), d.published ? `Publish ${plural(d.changesSincePublish, "change")}` : "Publish week");
     const today = londonToday();
-    const copy = btn("Copy last week", (e) => copyOrClearSheet(d.week, addDays(d.week, -7), e.currentTarget), "btn soft", {
-      disabled: addDays(d.week, 6) <= today, title: "Only days after today can be copied",
-    });
     const clear = !d.published && d.shifts.some(s => s.day > today && !s.adjusted)
-      ? btn("Clear rota", (e) => copyOrClearSheet(d.week, null, e.currentTarget), "btn ghost danger")
+      ? btn("Clear rota", (e) => clearWeekSheet(d.week, e.currentTarget), "btn ghost danger")
       : null;
     // Both views use the same authorised week. Switch the board in the click
     // event, so the next pointer-down always belongs to the newly selected grid.
@@ -507,8 +517,8 @@ export default function createPlanner({
       SC.reveal(weekBody, { offset: 0 });
     }, "View");
     const prep = preparation.mount(d, isCurrent);
-    const toolbar = el("div", { class: "rtool", role: "group", "aria-label": "Week planning" }, viewControl,
-      el("span", { class: "grow" }), prep?.trigger, copy, clear, pub);
+    const toolbar = el("div", { class: "rtool", role: "group", "aria-label": "Week planning" }, viewControl, fortnight.trigger(d.week),
+      el("span", { class: "grow" }), prep?.trigger, clear, pub);
     weekBody = el("div", { class: "stack" }, ...weekBodyKids(d));
     enableShiftMoves(weekBody, d);
     if (!prep) return [toolbar, problemPanel(d), weekBody];
@@ -641,32 +651,100 @@ export default function createPlanner({
     }, trigger);
   }
 
-  function copyOrClearSheet(week, from, trigger) {
-    const title = from ? "Copy last week" : "Clear rota";
-    const params = from ? { from, to: week } : { week };
-    return weekReviewSheet(title, from ? "/api/rota/week/copy" : "/api/rota/week/clear", params, (review, controls) => {
-      const removing = review.removing.length, adding = review.incoming.length;
-      const removed = plural(removing, "future shift");
-      const confirm = from ? removing ? `Replace ${removed}` : `Copy ${plural(adding, "shift")}` : `Clear ${removed}`;
-      const note = from ? `${weekLabel(from)} to ${weekLabel(week).replace(/^W/, "w")}. Only future shifts can be replaced.`
-        : "Today’s shifts, earlier shifts and recorded work will stay on the rota.";
-      return { title: removing ? `${confirm}?` : title, body: [
-        el("p", { class: "note", text: note }),
-        review.published ? el("p", { class: "note", text: "This week is published. Changes will be visible to affected staff." }) : null,
+  function clearWeekSheet(week, trigger) {
+    return weekReviewSheet("Clear rota", "/api/rota/week/clear", { week }, (review, controls) => {
+      const removed = plural(review.removing.length, "future shift");
+      const confirm = `Clear ${removed}`;
+      return { title: `${confirm}?`, body: [
+        el("p", { class: "note", text: "Today’s shifts, earlier shifts and recorded work will stay on the rota." }),
         review.pendingRequests ? el("p", { class: "note", text: `${plural(review.pendingRequests, "pending request")} on these shifts will be cancelled.` }) : null,
         reviewShifts(`${removed} to remove`, review.removing, { open: true }),
-        reviewShifts(`${plural(adding, "shift")} to add`, review.incoming, { open: true }),
-        review.skipped.length ? el("div", { class: "chglist" }, el("div", { class: "label", text: `${plural(review.skipped.length, "shift")} skipped` }),
-          el("div", { class: "list glass" }, ...review.skipped.map(s => el("div", { class: "lrow", text: `${shortM(s.day)} · ${s.start}–${s.end} · ${s.reason}` })))) : null,
-        !removing && !adding ? el("p", { class: "note", text: "There are no shifts to copy." }) : null,
-        ...(removing || adding ? controls(confirm, () => from ? { replace: removing > 0 } : {}, r => from
-          ? `Copied ${plural(r.copied, "shift")}.` : `Cleared ${plural(r.cleared, "future shift")}.`, removing ? "btn danger" : "btn")
-          : [el("div", { class: "sfoot" }, ghost("Close", closeSheets))]),
+        ...controls(confirm, () => ({}), r => `Cleared ${plural(r.cleared, "future shift")}.`, "btn danger"),
       ] };
     }, trigger);
   }
 
   /* ---------- the shift sheet ---------- */
+
+  function reviewRecurringChange(d, shift, action, fields, confirmText, save, { back, trigger, summary } = {}) {
+    const occurrence = d.shiftRoutines[shift.id];
+    const account = R.auth?.user.id;
+    const message = el("p", { class: "smsg", role: "alert" });
+    const effect = el("div", { class: "stack", role: "status", "aria-live": "polite" });
+    const one = el("input", { type: "radio", name: "routine-scope", value: "one", checked: true });
+    const future = el("input", { type: "radio", name: "routine-scope", value: "future" });
+    const controls = el("fieldset", { class: "routine-scope" },
+      el("legend", { class: "label", text: "Which shifts?" }),
+      el("label", { class: "routine-choice" }, one, "This shift only"),
+      occurrence.future ? el("label", { class: "routine-choice" }, future, "This and future shifts") : null);
+    let review, request = 0;
+    const confirm = el("button", { type: "button", class: action === "skip" ? "btn ghost danger" : "btn", "data-w": "", disabled: true, text: confirmText, onclick: async () => {
+      if (!review || !current() || controls.disabled) return;
+      message.textContent = "";
+      try {
+        confirm.disabled = true;
+        controls.disabled = true;
+        await save({ routineScope: review.scope, routineToken: review.token });
+      } catch (error) {
+        if (!current()) return;
+        message.textContent = error.message;
+        if (error.status === 409 || error.status === 404) {
+          review = undefined;
+          effect.replaceChildren(ghost("Refresh review", load, { "data-w": null }), ghost("Reload rota", () => {
+            closeSheets();
+            if (R.weekData) R.weekData._at = 0;
+            render();
+          }, { "data-w": null }));
+        }
+      } finally {
+        controls.disabled = false;
+        confirm.disabled = !review;
+      }
+    } });
+    const body = el("div", { class: "sbody stack" }, summary, el("p", { class: "note", text: occurrence.originalDay !== shift.day
+      ? `This shift is linked to the routine occurrence from ${longD(occurrence.originalDay)}.`
+      : `Recurring shift for ${longD(occurrence.originalDay)}.` }), controls, effect, message, el("div", { class: "sfoot" }, confirm));
+    const current = () => account === R.auth?.user.id && body.isConnected && !body.closest("[hidden]");
+    async function load() {
+      const sequence = ++request;
+      const scope = future.checked ? "future" : "one";
+      review = undefined;
+      confirm.disabled = true;
+      message.textContent = "";
+      effect.replaceChildren(el("p", { class: "note", text: "Checking which shifts will change…" }));
+      try {
+        const result = await api("POST", "/api/rota/shifts/" + shift.id + "/routine-review",
+          { ...fields, action, ifUpdatedAt: shift.updatedAt, routineScope: scope });
+        if (!current() || request !== sequence) return;
+        review = result;
+        const next = result.template;
+        const person = next && (nameOf(d, next.userId) || "Open shift");
+        effect.replaceChildren(...SC.kids(
+          el("p", { class: "note", text: scope === "one"
+            ? action === "skip" ? "Prepare week will keep this occurrence off the rota." : "Prepare week will keep these saved details for this occurrence."
+            : action === "skip" ? "This ends the routine from this occurrence onward."
+              : `Repeats ${next.repeatEvery === 2 ? "every two weeks" : "every week"} from ${longD(next.day)} at ${next.siteName}, ${next.start}–${next.end}, ${person}.` }),
+          result.additionalDrafts ? el("p", { class: "note", text: `${plural(result.additionalDrafts, "other saved draft shift")} will be ${action === "skip" ? "removed" : "updated"}.` }) : null,
+          result.preserved ? el("p", { class: "note", text: `${plural(result.preserved, "other saved shift")} will stay as scheduled. This includes exceptions, recorded hours and published weeks.` }) : null,
+          result.published ? el("p", { class: "note", text: "The selected shift affects a published week. Review the week’s changes before publishing again." }) : null));
+        confirm.disabled = false;
+      } catch (error) {
+        if (current() && request === sequence) {
+          message.textContent = error.message;
+          effect.replaceChildren(...SC.kids(error.status === 409 || error.status === 404 ? ghost("Reload rota", () => {
+            closeSheets();
+            if (R.weekData) R.weekData._at = 0;
+            render();
+          }, { "data-w": null }) : null));
+        }
+      }
+    }
+    controls.addEventListener("change", load);
+    openSheet(action === "skip" ? "Skip recurring shift" : "Change recurring shift", body, {
+      left: back ? el("button", { type: "button", class: "linkbtn", "aria-label": "Back to shift", onclick: back }, "Back") : cancelLink(), trigger,
+    });
+    load();
+  }
 
   function newShift(d, site, day, userId) {
     const s = d.sites.find((x) => x.id === site) || {};
@@ -700,6 +778,7 @@ export default function createPlanner({
 
   async function openShift(s, d) {
     const isNew = !s.id;
+    const occurrence = !isNew && d.shiftRoutines?.[s.id];
     const f = shiftFields(d, s);
     const msg = el("p", { class: "smsg", role: "alert" });
     const who = el("div", { class: "who" });
@@ -835,17 +914,26 @@ export default function createPlanner({
       const body = { ...f.values(), ...extra };
       const impact = checkMove(Object.hasOwn(extra, "userId") ? extra.userId : s.userId);
       if (impact?.pending || impact?.error || impact?.blocked) { drawFoot(); return; }
-      try {
+      const write = async routine => {
         const before = { site: s.site, day: s.day, start: s.start, end: s.end, breakMins: s.breakMins, job: s.job, note: s.note, userId: s.userId };
         // Sent with the version this sheet opened, so a change someone else made meanwhile isn't overwritten.
-        const r = await api("PATCH", "/api/rota/shifts/" + s.id, { ...body, ifUpdatedAt: s.updatedAt });
+        const r = await api("PATCH", "/api/rota/shifts/" + s.id, { ...body, ifUpdatedAt: s.updatedAt, ...routine });
         closeSheets();
         if (R.weekData) R.weekData._at = 0;
         if (moving && R.tab === "week") { R.week = monday(r.shift.day); R.pday = dow(r.shift.day); }
-        const undo = ["Undo", async () => { await act(() => api("PATCH", "/api/rota/shifts/" + s.id, { ...before, ifUpdatedAt: r.shift.updatedAt })); render(); }];
+        const undo = routine?.routineScope === "future" ? null : ["Undo", async () => { await act(() => api("PATCH", "/api/rota/shifts/" + s.id, { ...before, ifUpdatedAt: r.shift.updatedAt })); render(); }];
         toast(okText || "Shift saved", undo);
         render();
         return r;
+      };
+      if (occurrence) {
+        const summary = impact && el("div", { class: "move-impact" });
+        if (summary) showMoveImpact(summary, impact);
+        reviewRecurringChange(d, s, "edit", body, moving ? "Move shift" : "Save changes", write, { back: openEditor, summary });
+        return;
+      }
+      try {
+        return await write();
       } catch (e) {
         msg.textContent = e.message;
         // Someone else changed it: show the shift as it is now (the sheet reopens with it).
@@ -972,7 +1060,14 @@ export default function createPlanner({
         if (r) { closeSheets(); if (R.weekData) R.weekData._at = 0; const nd = await loadWeek(mondayOfDay(r.shift.day), true); openShift(r.shift, nd); rerenderSoon(); }
       }, { class: "btn ghost sm" }),
       ghost("Day view", () => { closeSheets(); go(`day/${s.site}/${s.day}`); }, { class: "btn ghost sm" }),
-      twoTap("Delete", "Delete this shift?", async () => {
+      occurrence ? ghost("Skip shift…", () => reviewRecurringChange(d, s, "skip", {}, "Skip shift", async routine => {
+        const query = new URLSearchParams({ ifUpdatedAt: s.updatedAt, ...routine });
+        await api("DELETE", "/api/rota/shifts/" + s.id + "?" + query);
+        closeSheets();
+        if (R.weekData) R.weekData._at = 0;
+        toast(routine.routineScope === "future" ? "Routine ended" : "Shift skipped");
+        render();
+      }, { back: openEditor }), { class: "btn ghost sm danger" }) : twoTap("Delete", "Delete this shift?", async () => {
         const r = await act(() => api("DELETE", "/api/rota/shifts/" + s.id + "?ifUpdatedAt=" + s.updatedAt));
         if (!r) return;
         closeSheets(); if (R.weekData) R.weekData._at = 0;
@@ -988,7 +1083,8 @@ export default function createPlanner({
     const editor = el("div", { class: "shift-editor" },
       el("div", { class: "sbody shift-fields" }, onDay, origin, f.box, who, tools),
       el("div", { class: "shift-actions" }, preview, msg, foot));
-    openSheet(title, editor, { left: cancelLink() });
+    function openEditor() { openSheet(title, editor, { left: cancelLink() }); }
+    openEditor();
     drawFoot();
     drawWho();
   }
@@ -997,7 +1093,7 @@ export default function createPlanner({
 
   /* ---------- day view (admins) ---------- */
 
-  async function renderDay([site, day], isCurrent) {
+  async function renderDay([site, day, range, planWeek], isCurrent) {
     if (!site || !/^\d{4}-\d{2}-\d{2}$/.test(day || "")) { go("week"); return []; }
     const d = await loadWeek(monday(day), true, isCurrent);
     if (!isCurrent()) return [];
@@ -1009,14 +1105,15 @@ export default function createPlanner({
     const people = peoplePresent(list, d.timeOff);
     const oh = hoursOn(s, i);
     const opening = !s.inUse ? "not set up in Diary" : !s.open[i] ? "closed" : oh.opensAt && oh.closesAt ? `open ${oh.opensAt}–${oh.closesAt}` : "open";
-    setHead("day", longD(day), `${s.name} · ${opening} · ${plural(people, "person", "people")}`, { back: ["Week", "week"] });
+    const gap = linkedCover(range, planWeek, isCurrent);
+    setHead("day", longD(day), `${s.name} · ${opening} · ${plural(people, "person", "people")}`, { back: gap?.back || ["Week", "week"] });
     const strip = dayStrip(d.days, i, (k) => go(`day/${site}/${d.days[k]}`));
     const sites = d.sites.filter((x) => x.inUse || x.id === site);
     const sitePick = sites.length > 1 ? seg(sites.map((x) => [x.id, x.name]), site, (v) => { if (v !== site) go(`day/${v}/${day}`); }, "Site") : null;
-    if (!s.inUse) return [sitePick, strip, el("section", { class: "panel day-closed" },
+    if (!s.inUse) return [sitePick, strip, gap?.show(), el("section", { class: "panel day-closed" },
       el("h2", { text: `${s.name} needs setting up` }), el("p", { class: "note", text: "Set up this site in the Kitchen Diary before planning shifts here." }),
       el("a", { class: "btn soft", href: R.links.diary }, "Open Kitchen Diary"))];
-    if (!s.open[i]) return [sitePick, strip, el("section", { class: "panel day-closed" }, el("h2", { text: `${s.name} is closed` }),
+    if (!s.open[i]) return [sitePick, strip, gap?.show(), el("section", { class: "panel day-closed" }, el("h2", { text: `${s.name} is closed` }),
       el("p", { class: "note", text: s.closedWhy[i] || `Closed on ${DAY_NAMES[dow(day)]}s.` }))];
 
     // The timeline: from opening (or the earliest shift) to closing (or the latest).
@@ -1079,11 +1176,12 @@ export default function createPlanner({
     // Problems for this day, with a one-tap fix where there's an obvious one.
     const probs = d.problems.filter((p) => p.day === day && (!p.site || p.site === site || p.shiftIds.some((id) => list.some((x) => x.id === id))));
     const alerts = [];
+    let selectedAlert;
     for (const p of probs) {
       const fixes = [];
       const sh = list.find((x) => p.shiftIds.includes(x.id));
       if (p.kind === "open_shift" && sh) fixes.push(btn("Fill", () => openShift(sh, d)));
-      if (p.kind === "clash" && sh && (sh.adjusted || !Number.isSafeInteger(sh.updatedAt))) {
+      if (p.kind === "clash" && sh && (d.shiftRoutines?.[sh.id] || sh.adjusted || !Number.isSafeInteger(sh.updatedAt))) {
         // The shortcut needs a reviewed version and cannot restore actual hours lost by reassignment.
         fixes.push(btn("Review shift", () => openShift(sh, d)));
       } else if (p.kind === "clash" && sh) {
@@ -1108,13 +1206,16 @@ export default function createPlanner({
         }).catch(() => { fixBtn.textContent = "Change person"; fixBtn.disabled = false; fixBtn.onclick = () => openShift(sh, d); });
       }
       if (p.kind === "short_cover") {
-        const m = p.message.match(/(\d\d:\d\d)–(\d\d:\d\d)$/);
-        if (m) fixes.push(btn("Add a shift then", () => openShift({ id: null, site, day, start: m[1], end: m[2], breakMins: 0, job: "", userId: null, note: "" }, d)));
+        const times = coverRange(p);
+        if (times) fixes.push(btn("Add a shift then", () => openShift({ id: null, site, day, start: times[0], end: times[1], breakMins: 0, job: "", userId: null, note: "" }, d)));
       }
-      alerts.push(el("div", { class: "alert rp " + p.severity, role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)),
-        el("span", { class: "t" }, el("b", { text: p.severity === "error" ? "Problem" : p.severity === "warn" ? "Check" : "Note" }), el("span", { text: p.message })), ...fixes));
+      const selected = gap?.matches(p);
+      const alert = el("div", { class: "alert rp " + p.severity, role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)),
+        el("span", { class: "t" }, el("b", { text: selected ? "Cover gap" : p.severity === "error" ? "Problem" : p.severity === "warn" ? "Check" : "Note" }), el("span", { text: p.message })), ...fixes);
+      if (selected) selectedAlert = alert;
+      else alerts.push(alert);
     }
-    return [sitePick, strip, tl, amend, ...alerts];
+    return [sitePick, strip, gap?.show(selectedAlert), tl, amend, ...alerts];
   }
 
   // One person's shift with start and finish sliders, in 5-minute steps: the start can move later (came in

@@ -102,9 +102,9 @@ test("clear removes reviewed future drafts, releases ordinary routine links and 
   assert.ok(regenerated);
 
   // Moving or adjusting an occurrence in its own week is a deliberate exception too.
-  await call("PATCH", "rota/shifts/" + regenerated.id, { start: "09:15", ifUpdatedAt: regenerated.updatedAt });
   await server.sqlAsync(`UPDATE rota_routine_occurrences SET shift_id='${regenerated.id}'
     WHERE week='2030-02-25' AND routine_id='${routine.id}'`);
+  await call("PATCH", "rota/shifts/" + regenerated.id, { start: "09:15", ifUpdatedAt: regenerated.updatedAt });
   const secondClear = await getReview("clear", { week });
   assert.equal((await apply("clear", { week }, secondClear.token)).body.cleared, 1);
   assert.deepEqual((await weekView(week)).shifts.map(s => s.id), [recorded.id]);

@@ -1212,10 +1212,27 @@
   // Hours: a week (against contracts) or a calendar month for payroll (src/rota/payroll.ts), with CSVs.
   const monthAdd = (m, n) => { const d = new Date(Date.UTC(Number(m.slice(0, 4)), Number(m.slice(5, 7)) - 1 + n, 1)); return d.toISOString().slice(0, 7); };
   const monthLabel = (m) => fmt(m + "-01", { month: "long", year: "numeric" });
-  const hoursSwitch = () => el("div", { class: "row hmode" }, seg([["week", "Week"], ["month", "Month"]], R.hoursMode || "week", (v) => { R.hoursMode = v; render(); }, "Show hours for"));
+  const hoursMonthLink = (month) => "hours/month/" + month;
+  const payrollWeekLink = (week) => "hours/pay-week/" + week;
+  const hoursSwitch = () => el("div", { class: "row hmode" }, seg([["week", "Week"], ["month", "Month"]], R.hoursMode || "week", (v) => {
+    R.hoursMode = v;
+    go(v === "month" ? hoursMonthLink(R.hoursMonth || londonToday().slice(0, 7)) : "hours");
+  }, "Show hours for"));
 
-  async function renderHours(_args, isCurrent) {
-    if (R.hoursMode === "month") return renderMonthHours(isCurrent);
+  async function renderHours([mode, month], isCurrent) {
+    if (mode === "pay-week" && /^\d{4}-\d{2}-\d{2}$/.test(month)) {
+      R.hoursMode = "week";
+      R.hoursWeek = month;
+      return renderPayrollHours(month, false, isCurrent);
+    }
+    if (mode === "month" && /^\d{4}-(0[1-9]|1[0-2])$/.test(month)) {
+      R.hoursMode = mode;
+      R.hoursMonth = month;
+    }
+    if (R.hoursMode === "month") {
+      const month = R.hoursMonth || (R.hoursMonth = londonToday().slice(0, 7));
+      return renderPayrollHours(month, true, isCurrent);
+    }
     const w = R.hoursWeek || (R.hoursWeek = R.week);
     const r = await get("/api/rota/hours?start=" + w);
     if (!isCurrent()) return [];
@@ -1234,58 +1251,161 @@
       el("tfoot", {}, el("tr", {}, el("th", { scope: "row", text: "Total" }), el("td", { class: "n", text: hrs(r.total) }), el("td"), el("td", { class: "n" + (r.overtime ? " over" : ""), text: r.overtime ? `+${hrs(r.overtime)}` : "–" }))));
     return [hoursSwitch(), stats, el("section", { class: "panel tablepanel", tabindex: 0, "aria-label": "Weekly hours by person" }, table),
       el("p", { class: "note", text: `Paid hours on the rota (unpaid breaks taken off), including changes not yet published. Overtime (+) is anything over someone's maximum contracted hours; − is hours short of their minimum.${r.people.some((p) => p.amended) ? " * Includes shifts amended on the day." : ""}${r.openHours ? ` ${hrs(r.openHours)} hours of open shifts aren't counted.` : ""}` }),
-      el("div", { class: "row" }, el("a", { class: "btn ghost", href: `/api/rota/hours?start=${r.week}&format=csv`, download: `rota-hours-${r.week}.csv` }, "Download CSV"))];
+      el("div", { class: "row hdl" },
+        el("a", { class: "btn", href: "#" + payrollWeekLink(r.week) }, "Review this week for payroll"),
+        el("a", { class: "btn ghost", href: `/api/rota/hours?start=${r.week}&format=csv`, download: `rota-hours-${r.week}.csv` }, "Download rota hours CSV"))];
   }
 
-  async function renderMonthHours(isCurrent) {
-    const m = R.hoursMonth || (R.hoursMonth = londonToday().slice(0, 7));
-    const r = await get("/api/rota/hours?month=" + m);
+  async function renderPayrollHours(period, monthly, isCurrent) {
+    const query = `/api/rota/hours?${monthly ? "month" : "payWeek"}=${period}`;
+    const r = await get(query);
     if (!isCurrent()) return [];
     const month = londonToday().slice(0, 7);
-    const setMonth = (value) => { R.hoursMonth = value; render(); };
-    setHead("hours", "Hours", `${monthLabel(r.month)} · all sites · for payroll`, {
-      back: ["More", "more"],
-      actions: [periodNav("month", {
+    const setMonth = (value) => go(hoursMonthLink(value));
+    const dateRange = `${shortM(r.from)}–${shortM(r.to)} ${r.to.slice(0, 4)}`;
+    setHead("hours", monthly ? "Hours" : "Payroll", `${monthly ? monthLabel(r.month) + " · all sites · for payroll" : dateRange + " · all sites"}`, {
+      back: monthly ? ["More", "more"] : ["Weekly rota hours", "hours"],
+      actions: monthly ? [periodNav("month", {
         label: monthLabel(r.month), value: r.month + "-01", select: day => setMonth(day.slice(0, 7)),
         previous: () => setMonth(monthAdd(r.month, -1)), next: () => setMonth(monthAdd(r.month, 1)),
         reset: r.month === month ? null : () => setMonth(month), resetLabel: "This month",
-      })],
+      })] : weekNav(r.from, week => go(payrollWeekLink(week))),
     });
     const names = { roastery: "Roastery", cafe: "Cafe", asg: "ASG", factory: "Factory", office: "Office" };
-    const stats = el("div", { class: "stat3 hstats" }, ...Object.entries(r.siteTotals).filter(([id, h]) => h || !["factory", "office"].includes(id)).map(([id, h]) => el("div", { class: "stat glass" }, el("b", { text: hrs(h) }), el("span", { text: names[id] }))));
+    const stats = el("div", { class: "stat3 hstats" }, ...[
+      [r.planned, "Planned work"], [r.recorded, "Recorded work"], [r.total, "Work for payroll"],
+    ].map(([value, label]) => el("div", { class: "stat glass" }, el("b", { text: hrs(value) + "h" }), el("span", { text: label }))));
     const days = (n) => `${hrs(n)} ${n === 1 ? "day" : "days"}`;
-    const away = (p) => [p.holidayDays || p.holidayHours ? `${p.holidayHours && !p.holidayDays ? hrs(p.holidayHours) + "h" : days(p.holidayDays)} holiday` : "",
+    const away = (p) => [p.holidayDays ? `${days(p.holidayDays)} paid holiday` : "", p.holidayHours ? `${hrs(p.holidayHours)}h paid holiday` : "",
       p.sickDays ? { sick: `${days(p.sickDays)} sick`, list: p.sickDayList || [] } : "", p.unpaidDays ? `${days(p.unpaidDays)} unpaid` : "", p.unauthorisedDays ? `${days(p.unauthorisedDays)} unauthorised` : "", p.otherDays ? `${days(p.otherDays)} other (to check)` : ""].filter(Boolean);
+    const { signoff } = r;
+    const changed = new Set(signoff.changed);
+    const previous = new Map(signoff.previousFigures.map(p => [p.userId, p]));
+    const previousText = (p) => {
+      const old = previous.get(p.userId);
+      if (!old) return "";
+      return [
+        p.plannedHours !== old.plannedHours ? `${hrs(old.plannedHours)}h planned` : "",
+        p.recordedHours !== old.recordedHours ? `${hrs(old.recordedHours)}h recorded` : "",
+        p.holidayDays !== old.holidayDays ? `${days(old.holidayDays)} paid holiday` : "",
+        p.holidayHours !== old.holidayHours ? `${hrs(old.holidayHours)}h paid holiday` : "",
+      ].filter(Boolean).join(" · ");
+    };
     const table = el("table", { class: "htable mtable" },
       el("thead", {}, el("tr", {}, el("th", { scope: "col", text: "Person" }), el("th", { scope: "col", class: "n", text: "Hours" }), el("th", { scope: "col", class: "n", text: "Overtime" }), el("th", { scope: "col", text: "Time off" }))),
       el("tbody", {}, ...r.people.map((p) => el("tr", {},
         el("th", { scope: "row" }, el("span", { text: p.name }), p.active ? null : el("span", { class: "s", text: "No longer here" }),
+          changed.has(p.userId) ? el("span", { class: "s payroll-warning", text: "Changed since sign-off" }) : null,
+          previousText(p) ? el("span", { class: "s", text: "Previously " + previousText(p) }) : null,
+          p.missingRecords ? el("span", { class: "s payroll-warning", text: `${plural(p.missingRecords, "shift")} without recorded hours` }) : null,
           p.overtimeReview?.length ? el("span", { class: "s", text: `Provisional overtime · ${p.overtimeReview.map(({ week, reason }) =>
             `week of ${fmt(week, { day: "numeric", month: "short" })} (${reason === "changed_midweek" ? "maximum changed midweek" : "no dated maximum"})`).join("; ")}` }) : null),
-        el("td", { class: "n", text: hrs(p.hours) + (p.amended ? "*" : ""), title: p.amended ? `Planned ${hrs(p.plannedHours)}h; ${plural(p.amended, "shift")} amended on the day` : "" }),
-        el("td", { class: "n" + (p.overtime ? " over" : ""), text: p.overtime ? `+${hrs(p.overtime)}` : "–" }),
-        el("td", { class: "away" }, ...(away(p).length ? away(p).map((t) => typeof t === "string" ? el("span", { text: t }) : el("span", { class: "sickdays" },
+        el("td", { class: "n payroll-work" }, el("strong", { text: hrs(p.hours) }),
+          el("span", { class: "s", text: `${hrs(p.plannedHours)}h planned` }),
+          el("span", { class: "s", text: p.amended ? `${hrs(p.recordedHours)}h recorded` : "— recorded" })),
+        el("td", { class: "n payroll-work" + (p.overtime ? " over" : "") }, el("strong", { text: p.overtime ? `+${hrs(p.overtime)}` : "–" }),
+          el("span", { class: "s", text: `${hrs(p.basicHours)}h basic` })),
+        el("td", { class: "away" }, p.estimatedHolidayDays ? el("span", { class: "payroll-warning", text: `${days(p.estimatedHolidayDays)} holiday estimated` }) : null,
+          ...(away(p).length ? away(p).map((t) => typeof t === "string" ? el("span", { text: t }) : el("span", { class: "sickdays" },
           el("span", { text: t.sick }),
           // Each day off sick, for typing into the payroll software.
           el("ul", { class: "sickdates", "aria-label": `Days ${p.name} was off sick` }, ...t.list.map((d) => el("li", { text: fmt(d.date, { weekday: "short", day: "numeric", month: "short" }) + (d.half ? " (half day)" : "") })))))
           : [el("span", { class: "s", text: "–" })]))))),
-      el("tfoot", {}, el("tr", {}, el("th", { scope: "row", text: "Total" }), el("td", { class: "n", text: hrs(r.total) }), el("td", { class: "n" + (r.overtime ? " over" : ""), text: r.overtime ? `+${hrs(r.overtime)}` : "–" }), el("td"))));
+      el("tfoot", {}, el("tr", {}, el("th", { scope: "row", text: "Total" }), el("td", { class: "n", text: hrs(r.total) }), el("td", { class: "n" + (r.overtime ? " over" : ""), text: r.overtime ? `+${hrs(r.overtime)}` : "–" }),
+        el("td", { class: "away" }, ...away({ holidayDays: r.holidayDays, holidayHours: r.holidayHours }).map(text => el("span", { text }))))));
     const notes = [];
     if (r.people.some((p) => p.overtimeReview?.length)) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" },
       el("b", { text: "Basic and overtime hours to check" }),
       el("span", { text: "Some completed weeks have no dated maximum or one that changed midweek. Check the marked rows before running payroll. Total hours are unchanged." }))));
     if (r.draftWeeks.length) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" }, el("b", { text: `${plural(r.draftWeeks.length, "week")} not published` }),
       el("span", { text: `${r.draftWeeks.length === 1 ? "Week" : "Weeks"} of ${r.draftWeeks.map((w) => fmt(w, { day: "numeric", month: "short" })).join(", ")}: hours as they stand on the rota now.` }))));
-    if (r.toCome) notes.push(el("div", { class: "alert rp info", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" }, el("b", { text: "The month isn't over" }),
-      el("span", { text: `Shifts from ${fmt(r.toCome, { weekday: "short", day: "numeric", month: "short" })} are planned, not worked yet. Amend hours on the day if anyone goes home early or stays late.` }))));
+    if (r.toCome) notes.push(el("div", { class: "alert rp info", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" }, el("b", { text: "This period is still open" }),
+      el("span", { text: r.upcoming ? `${plural(r.upcoming, "shift")} still scheduled without recorded hours.` : "Any later additions or updates will reopen a signed review." }))));
     if (r.otherDays) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" }, el("b", { text: "Time off to check" }),
       el("span", { text: "Some older time off hasn't been marked as holiday, sickness or unpaid yet. It shows as \u201cother\u201d: classify it in Holiday management before running payroll." }))));
-    return [hoursSwitch(), ...notes, stats, el("section", { class: "panel tablepanel", tabindex: r.people.length ? 0 : null, "aria-label": "Monthly hours by person" }, r.people.length ? table : el("p", { class: "empty", text: "No shifts or time off this month." })),
-      el("p", { class: "note", text: `Hours from ${fmt(r.from, { day: "numeric", month: "short" })} to ${fmt(r.to, { day: "numeric", month: "short" })} (after unpaid breaks). Totals use actual hours where recorded and scheduled hours otherwise. Scheduled hours are not confirmed. Overtime uses the dated maximum contracted hours for each completed week where known, and is allocated to the shift dates. The contract hours listed in the CSV are the current setting. Basic and overtime hours add up to the month's hours shown here.${r.people.some((p) => p.amended) ? " * Includes shifts amended on the day." : ""}${r.openHours ? ` ${hrs(r.openHours)} hours of open shifts aren't counted.` : ""}` }),
-      el("div", { class: "row hdl" },
-        el("a", { class: "btn", href: `/api/rota/hours?month=${r.month}&format=csv`, download: `payroll-hours-${r.month}.csv` }, "Download payroll CSV"),
-        el("a", { class: "btn ghost", href: `/api/rota/hours?month=${r.month}&format=shifts`, download: `shifts-${r.month}.csv` }, "Every shift (CSV)")),
-      el("p", { class: "note", text: "The payroll CSV has one row per person: hours and their source, basic and overtime hours, holiday, sick, unpaid, unauthorised and other time off with their dates, and hours by site. Every shift lists scheduled times and actual times if recorded, for checking." })];
+    if (r.estimatedHolidayDays) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" },
+      el("b", { text: "Paid holiday to check" }),
+      el("span", { text: "Older approved holidays without saved charges use the calendar days in the booking. Check the estimated days before signing off." }))));
+    if (r.openShifts) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" },
+      el("b", { text: `${plural(r.openShifts, "unassigned shift")} excluded` }),
+      el("span", { text: `${hrs(r.openHours)}h of planned work without an assigned person.` }))));
+    if (signoff.status === "changed") notes.unshift(el("div", { class: "alert rp warn", role: "status" }, el("span", { class: "ic" }, svgi(ICON.warn)), el("span", { class: "t" },
+      el("b", { text: "Payroll changed after sign-off" }),
+      el("span", { text: "Review the current figures and sign off again before exporting." }),
+      signoff.removed.length ? el("span", { text: `Removed from this period: ${signoff.removed.join(", ")}.` }) : null,
+      signoff.unassignedChanged ? el("span", { text: "Unassigned shifts changed." }) : null)));
+    const missing = r.missing.length ? el("details", { class: "panel payroll-details" },
+      el("summary", { text: `${plural(r.missing.length, "shift")} without recorded hours` }),
+      el("ul", { class: "payroll-list" }, ...r.missing.map(s => el("li", {},
+        el("b", { text: s.name }), el("span", { text: `${shortM(s.day)} · ${names[s.site] || s.site} · ${s.start}–${s.end}` }))))) : null;
+    const siteHours = Object.entries(r.siteTotals).filter(([, h]) => h > 0).map(([id, h]) => `${names[id]} ${hrs(h)}h`).join(" · ");
+    return [monthly ? hoursSwitch() : el("div", { class: "row hmode" }, el("a", { class: "btn ghost", href: "#hours" }, "Weekly rota hours")),
+      stats, ...notes, missing, el("section", { class: "panel tablepanel", tabindex: r.people.length ? 0 : null, "aria-label": monthly ? "Monthly hours by person" : "Weekly payroll by person" }, r.people.length ? table : el("p", { class: "empty", text: "No shifts or time off in this period." })),
+      el("p", { class: "note", text: `Work for payroll uses recorded hours and ${hrs(r.estimated)}h of planned hours where no record exists. Work hours exclude unpaid breaks. Paid holiday is separate. Overtime uses each completed week's dated contract where available.${siteHours ? " · " + siteHours : ""}` }),
+      renderPayrollSignoff(r, query, isCurrent)];
+  }
+
+  function renderPayrollSignoff(r, query, isCurrent) {
+    const { signoff, month, period } = r;
+    const suffix = month || "week-of-" + period;
+    const latest = signoff.history[0];
+    const summary = signoff.status === "signed" ? "Payroll signed off" : "Payroll sign-off";
+    const signedAt = (at) => new Intl.DateTimeFormat("en-GB", { dateStyle: "medium", timeStyle: "short", timeZone: "Europe/London" }).format(at);
+    const signature = (item) => `${item.by} · ${signedAt(item.at)}${item.acknowledgedWarnings ? " · warnings reviewed" : ""}`;
+    const history = signoff.history.length ? el("details", { class: "payroll-details" },
+      el("summary", { text: "Sign-off history" }),
+      el("ol", { class: "payroll-list" }, ...signoff.history.map(item => el("li", { text: signature(item) })))) : null;
+    const evidence = el("a", { class: "btn ghost", href: query + "&format=shifts", download: `shifts-${suffix}.csv` }, "Every shift (CSV)");
+    const actionFocus = "payroll:signoff";
+    let submit, warning;
+
+    if (signoff.status === "signed") {
+      const filename = `payroll-hours-${suffix}.csv`;
+      const url = `${query}&format=csv&signoff=${latest.id}`;
+      submit = el("a", { class: "btn", href: url, download: filename, "data-rota-focus": actionFocus, onclick: async event => {
+        event.preventDefault();
+        try {
+          const response = await fetch(url);
+          if (response.status === 401) return goSignIn();
+          if (!response.ok) {
+            const problem = await response.json().catch(() => ({}));
+            throw new Error(problem.message || "Couldn't download payroll. Try again.");
+          }
+          const objectUrl = URL.createObjectURL(await response.blob());
+          const link = el("a", { href: objectUrl, download: filename });
+          document.body.append(link);
+          link.click();
+          link.remove();
+          setTimeout(() => URL.revokeObjectURL(objectUrl), 1000);
+        } catch (error) {
+          if (isCurrent()) { toast(error.message); render(); }
+        }
+      } }, "Download payroll CSV");
+    } else {
+      const check = signoff.warnings ? el("input", { type: "checkbox", onchange: () => { submit.disabled = !check.checked; } }) : null;
+      if (check) warning = el("label", { class: "payroll-ack" }, check, el("span", { text: r.unconfirmed
+        ? "I reviewed the warnings and approve using planned hours where records are missing."
+        : "I reviewed the warnings and approve these figures." }));
+      submit = btn("Sign off payroll", async () => {
+        if (!isCurrent()) return;
+        submit.disabled = true;
+        if (check) check.disabled = true;
+        try {
+          const updated = await api("POST", "/api/rota/hours/sign-off", { period, version: signoff.version, acknowledgeWarnings: check?.checked === true });
+          if (isCurrent()) { toast(updated.signoff.status === "signed" ? "Payroll signed off." : "Payroll changed after sign-off."); render(); }
+        } catch (error) {
+          if (!isCurrent()) return;
+          toast(error.message);
+          if (error.status === 409) { render(); return; }
+          submit.disabled = false;
+          if (check) check.disabled = false;
+        }
+      }, "btn", { disabled: !!check, "data-rota-focus": actionFocus });
+    }
+    return el("section", { class: "panel payroll-signoff", "aria-label": "Payroll sign-off" },
+      el("h2", { text: summary }),
+      el("p", { class: "note", text: signoff.status === "signed" ? signature(latest) : "Sign off these figures to unlock the payroll CSV." }),
+      warning, el("div", { class: "row hdl" }, submit, evidence), history);
   }
 
   async function renderSettings([siteId], isCurrent) {
@@ -1449,7 +1569,8 @@
 
   const PAGE_RENDER = {
     sick: featurePage(Sick, 'page'), leave: featurePage(Leave, 'dashboard', readHolidays), "leave-admin": featurePage(Leave, 'admin'),
-    week: featurePage(Planner, 'week', async ([day]) => readWeek(planningWeek(day))), day: featurePage(Planner, 'day'),
+    week: featurePage(Planner, 'week', ([day, mode]) => mode === 'fortnight' ? undefined : readWeek(planningWeek(day))),
+    day: featurePage(Planner, 'day'),
     mine: renderMine, swaps: renderSwaps, avail: renderAvail, profile: renderProfile,
     requests: renderRequests, more: renderMore, hours: renderHours, settings: renderSettings,
   };

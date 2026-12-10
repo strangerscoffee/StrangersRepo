@@ -310,6 +310,9 @@ test('monthly payroll combines two approved half-day absences on the same date',
     assert.equal(whole.sickDays, 1);
     assert.deepEqual(whole.sickDayList, [{ date, half: false }]);
     assert.doesNotMatch(whole.sickDates, /half/);
+    const review = (await call('GET', 'rota/hours?month=2030-12')).data;
+    const signed = await call('POST', 'rota/hours/sign-off', { period: '2030-12', version: review.signoff.version, acknowledgeWarnings: true });
+    assert.equal(signed.status, 200);
     const csv = await fetch(srv.base + '/api/rota/hours?month=2030-12&format=csv', { headers: { cookie: ADMIN } });
     assert.equal(csv.status, 200);
     const alice = (await csv.text()).split('\r\n').find(line => line.startsWith('Alice,'));

@@ -172,6 +172,8 @@ Signed out gets 401 `unauthenticated`; writes count towards rate limits. Private
 | `PUT shifts/:id/actual` | admin | Amend actual times/break/reason or `{clear:true}`, retaining the plan. |
 | `GET week/copy?from=&to=`, `GET week/clear?week=`, `GET week/publish?week=` | admin | Review proposed changes and obtain the signed approval token for the exact plan. |
 | `POST week/copy`, `POST week/clear`, `POST week/publish` | admin | Copy `{from,to,replace?,token}`, clear `{week,token}` or publish `{week,email?,token}`. Clear is available for unpublished weeks with eligible future draft shifts. Today, earlier days and recorded work are preserved. Missing or stale approvals return 409 `review_required` or `review_changed`. |
+| `GET week/prepare?start=&source=&replace=` | admin | Preview additions and kept shifts from `routines` (default) or the last earlier `published` snapshot. Optional `replace` lists selected preview slot keys, comma-separated, for a new preview with cover choices checked against the selected replacements. |
+| `POST week/prepare` | admin | Save the exact unpublished draft review `{week,source?,replacements?,token,assignments?}`. Existing shifts are kept by default. Only replacements selected in the same review may change them. |
 | `GET week/emails?week=` | admin | Preview recipient counts/missing addresses for publication. |
 | `GET mine?from=&to=` | signed in | Own published assignments, contract and weekly hours/overtime. `others` is empty for nonadmins. |
 | `GET today?site=` | signed in | Admins receive the full published site day; staff/managers receive own shifts plus scrubbed unassigned opportunities. |

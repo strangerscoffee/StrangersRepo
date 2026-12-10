@@ -20,7 +20,7 @@ const draftOnly = () => invalid("Only an unpublished rota can be cleared.");
 const nothingToClear = () => invalid("There are no future draft shifts to clear.");
 const londonOffset = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", timeZoneName: "longOffset" });
 
-function endOfLondonDay(today: string) {
+export function endOfLondonDay(today: string) {
   const tomorrow = addDays(today, 1);
   const offset = londonOffset.formatToParts(dateOf(tomorrow)).find(part => part.type === "timeZoneName")!.value.slice(3);
   return Date.parse(tomorrow + "T00:00:00" + (offset || "Z"));
@@ -76,15 +76,9 @@ async function copyOrClearPlan(env: Env, week: string, from: string | null) {
       env.DB.prepare(`SELECT r.* FROM rota_requests r WHERE r.status IN ('open', 'accepted')
         AND r.shift_id IN (SELECT id FROM rota_shifts WHERE ${eligible}) ORDER BY r.id`).bind(week, last, today).all<ReqRow>(),
       loadPeople(env), sources,
-      // Release untouched generated shifts so Prepare can make them again. A changed template or
-      // a moved occurrence keeps its link after Clear so the original slot stays skipped.
-      from ? null : env.DB.prepare(`SELECT o.routine_id, o.shift_id FROM rota_routine_occurrences o
-        JOIN rota_routines r ON r.id = o.routine_id JOIN rota_shifts s ON s.id = o.shift_id
-        WHERE o.week = ? AND s.id IN (SELECT id FROM rota_shifts WHERE ${eligible})
-          AND s.day = date(o.week, '+' || r.weekday || ' days') AND s.site = r.site
-          AND s.start = r.start AND s.end = r.end AND s.break_mins = r.break_mins AND s.job = r.job
-          AND COALESCE(s.note, '') = ''
-        ORDER BY o.routine_id`).bind(week, week, last, today).all<{ routine_id: string; shift_id: string }>(),
+      from ? null : env.DB.prepare(`SELECT week, routine_id, shift_id, override_kind FROM rota_routine_occurrences
+        WHERE shift_id IN (SELECT id FROM rota_shifts WHERE ${eligible}) ORDER BY week, routine_id`)
+        .bind(week, last, today).all(),
     ]);
     const existing = targets.results.map(toShift);
     const reviewedShift = (s: Pick<Shift, "day" | "site" | "start" | "end" | "breakMins" | "job" | "userId" | "note">) => ({
@@ -114,7 +108,7 @@ async function copyOrClearPlan(env: Env, week: string, from: string | null) {
       pendingRequests: requests.results.length,
     };
     const digest = await fingerprint([from ? "copy" : "clear", today, row?.published_at, row?.draft_generation, review, sourceInputs, requests.results, occurrences?.results]);
-    return { review, digest, ids: existing.map(s => s.id), released: occurrences?.results.map(row => row.routine_id) ?? [] };
+    return { review, digest, ids: existing.map(s => s.id) };
   });
 }
 
@@ -143,8 +137,9 @@ export async function applyCopyOrClear(env: Env, user: User, week: string, from:
       stmts.push(env.DB.prepare(`UPDATE rota_requests SET status = 'cancelled', decided_by = ?, decided_at = ?
         WHERE status IN ('open', 'accepted') AND shift_id IN (SELECT value FROM json_each(?)) AND ${gate}`).bind(user.id, at, ids, key));
       if (!from) stmts.push(
+        // Ordinary shifts can be prepared again. Deleting an edited shift leaves its original occurrence skipped.
         env.DB.prepare(`DELETE FROM rota_routine_occurrences
-          WHERE week = ? AND routine_id IN (SELECT value FROM json_each(?)) AND ${gate}`).bind(week, JSON.stringify(plan.released), key),
+          WHERE override_kind IS NULL AND shift_id IN (SELECT value FROM json_each(?)) AND ${gate}`).bind(ids, key),
         env.DB.prepare(`DELETE FROM rota_prepare_receipts WHERE week = ? AND ${gate}`).bind(week, key),
       );
       stmts.push(env.DB.prepare(`DELETE FROM rota_shifts WHERE id IN (SELECT value FROM json_each(?)) AND ${gate}`).bind(ids, key));

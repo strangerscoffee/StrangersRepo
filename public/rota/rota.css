@@ -585,12 +585,22 @@ body[data-page="mine"] .pagehead{max-width:1120px}
 /* Hours: Week / Month switch and the month's payroll table. */
 .hmode{margin-bottom:4px}
 .mtable thead .n{white-space:nowrap}
-.mtable tbody th .s{display:block;font-size:12px;font-weight:500;color:var(--muted)}
+.mtable tbody :is(th,.payroll-work) .s{display:block;font-size:12px;font-weight:500;color:var(--muted)}
+.mtable tbody th .payroll-warning{color:var(--warn)}
+.payroll-work{white-space:nowrap}
 .mtable td.away{font-size:13px;color:var(--muted);line-height:1.35}
 .mtable td.away span{display:block}
 .mtable td.away .sickdates{list-style:none;margin:3px 0 4px;padding:0;display:flex;flex-wrap:wrap;gap:4px}
 .mtable td.away .sickdates li{font-size:12px;font-weight:600;color:var(--fg);background:var(--sunk);border-radius:6px;padding:1px 6px;max-width:100%}
 .hdl{flex-wrap:wrap;gap:10px}
+.payroll-signoff{display:grid;gap:10px}
+.payroll-signoff h2,.payroll-signoff p{margin:0}
+.payroll-signoff h2{font-size:18px}
+.payroll-details summary{font-weight:650;cursor:pointer}
+.payroll-list{display:grid;gap:6px;margin:10px 0 0;padding-inline-start:22px}
+.payroll-list li span{display:block;color:var(--muted);font-size:13px}
+.payroll-ack{display:flex;align-items:flex-start;gap:8px;font-size:14px}
+.payroll-ack input{margin-top:3px}
 @media (max-width:600px){.mtable td.away{font-size:12px}.hdl .btn{flex:1 1 100%}}
 
 /* Shifts amended on the day, with why: off sick / went home sick (sickness, not a clash) and late. */

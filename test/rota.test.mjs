@@ -621,11 +621,14 @@ test("a month's hours for payroll: weekly overtime allocated to the dates worked
   assert.ok(r.body.draftWeeks.length > 0);
   assert.equal((await rota("GET", "hours?month=2030-13", undefined, ADMIN)).status, 400);
 
+  assert.equal((await rota("GET", "hours?month=2030-10&format=csv")).status, 409);
+  const signed = await rota("POST", "hours/sign-off", { period: "2030-10", version: r.body.signoff.version, acknowledgeWarnings: true });
+  assert.equal(signed.status, 200, signed.text);
   const csv = await rota("GET", "hours?month=2030-10&format=csv", undefined, ADMIN);
   assert.match(csv.headers.get("content-disposition"), /payroll-hours-2030-10\.csv/);
   const lines = csv.text.trim().split(/\r\n/);
-  assert.equal(lines[0], "Name,\"Hours (actual if amended, otherwise scheduled)\",Basic hours,Overtime hours,Holiday days,Holiday hours,Holiday dates,Sick days,Sick dates,Unpaid days,Unpaid dates,Unauthorised days,Unauthorised dates,Other time off days,Other time off dates,Shifts,Shifts amended,Roastery hours,Cafe hours,ASG hours,Factory hours,Office hours,Contract hours a week,Still employed,Hours source");
-  assert.ok(lines.includes("Priya Shah,15,10,5,1.5,0,14–15 Oct,3,\"Mon 7 Oct, Tue 8 Oct, Wed 9 Oct\",0,,0,,0,,2,0,0,15,0,0,0,8,Yes,\"Scheduled, not confirmed\""), csv.text);
+  assert.equal(lines[0], "Name,\"Hours (actual if amended, otherwise scheduled)\",Basic hours,Overtime hours,Holiday days,Holiday hours,Holiday dates,Sick days,Sick dates,Unpaid days,Unpaid dates,Unauthorised days,Unauthorised dates,Other time off days,Other time off dates,Shifts,Shifts amended,Roastery hours,Cafe hours,ASG hours,Factory hours,Office hours,Contract hours a week,Still employed,Hours source,Planned work hours,Recorded work hours,Unconfirmed shifts,Estimated holiday days");
+  assert.ok(lines.includes("Priya Shah,15,10,5,1.5,0,14–15 Oct,3,\"Mon 7 Oct, Tue 8 Oct, Wed 9 Oct\",0,,0,,0,,2,0,0,15,0,0,0,8,Yes,\"Scheduled, not confirmed\",15,0,2,0"), csv.text);
   const shifts = await rota("GET", "hours?month=2030-10&format=shifts", undefined, ADMIN);
   const rows = shifts.text.trim().split(/\r\n/);
   assert.equal(rows[0], "Date,Name,Site,Planned start,Planned finish,Planned break (min),Actual start,Actual finish,Actual break (min),Paid hours (actual or scheduled),Amended because,Hours source");
@@ -1174,13 +1177,24 @@ test("concurrent rota decisions assign only one overlapping shift and settle a r
   assert.match(adjacentDecisions.find(answer => answer.status === 409).text, /less than 11 hours/);
 });
 
-test("monthly payroll doesn't turn uncharged dates across a month boundary into holiday", async () => {
+test("payroll keeps saved holiday charges and names both months in a weekly date range", async () => {
   await srv.sqlAsync(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind) VALUES
-    ('cross-month-audit','${ids.Sam}','2031-01-31','2031-02-02','','approved',${Date.now()},'annual')`);
-  await srv.sqlAsync("INSERT INTO rota_leave_days(time_off_id,day,units,unit,year_start) VALUES ('cross-month-audit','2031-01-31',100,'days','2031-01-01')");
+    ('cross-month-audit','${ids.Sam}','2031-01-31','2031-02-02','','approved',${Date.now()},'annual');
+    INSERT INTO rota_leave_days(time_off_id,day,units,unit,year_start)
+      VALUES ('cross-month-audit','2031-01-31',100,'days','2031-01-01');`);
   const january = await rota("GET","hours?month=2031-01"), february = await rota("GET","hours?month=2031-02");
   assert.equal(january.body.people.find(p => p.userId === ids.Sam).holidayDays, 1);
   assert.equal(february.body.people.find(p => p.userId === ids.Sam)?.holidayDays ?? 0, 0);
+  await srv.sqlAsync("INSERT INTO rota_leave_days(time_off_id,day,units,unit,year_start) VALUES ('cross-month-audit','2031-02-01',100,'days','2031-01-01')");
+  const weekly = await rota("GET", "hours?payWeek=2031-01-27");
+  const sam = weekly.body.people.find(p => p.userId === ids.Sam);
+  assert.equal(sam.holidayDays, 2);
+  assert.equal(sam.holidayDates, "31 Jan–1 Feb");
+  const approved = await rota("POST", "hours/sign-off", { period: "2031-01-27", version: weekly.body.signoff.version, acknowledgeWarnings: true });
+  assert.equal(approved.status, 200, approved.text);
+  const csv = await rota("GET", "hours?payWeek=2031-01-27&format=csv");
+  assert.equal(csv.status, 200, csv.text);
+  assert.match(csv.text, /31 Jan–1 Feb/);
 });
 
 test("copy last week keeps the current day's amended shift", async () => {
@@ -1252,10 +1266,113 @@ test("monthly payroll uses dated weekly maxima and flags unproved splits without
   assert.equal(final.total, 35);
   assert.equal(final.total, final.basic + final.overtime);
 
+  const signed = await rota("POST", "hours/sign-off", { period: "2024-05", version: final.signoff.version, acknowledgeWarnings: true });
+  assert.equal(signed.status, 200, signed.text);
   const csv = await rota("GET", "hours?month=2024-05&format=csv");
   const rows = csv.text.trim().split(/\r\n/);
   assert.match(rows.find((line) => line.startsWith("History Stable,")), /^History Stable,5,2,3,/);
   assert.match(rows.find((line) => line.startsWith("History Uncertain,")), /Basic and overtime provisional: maximum changed midweek \(week of 2024-05-27\)/);
   assert.match(rows.find((line) => line.startsWith("History Snapshot,")), /Basic and overtime provisional: no dated maximum \(week of 2024-05-06\)/);
   assert.doesNotMatch(rows.find((line) => line.startsWith("History No Limit,")), /provisional/);
+});
+
+test("payroll closes its reviewed weekly and monthly figures, preserves old signatures, and reopens after amendments", async () => {
+  await signUp("Payroll Worker", "payroll-worker", "staff");
+  const [{ id }] = await srv.sqlAsync("SELECT id FROM users WHERE username='payroll-worker'");
+  const day = "2024-07-01", month = "2024-07", monthQuery = `hours?month=${month}`, weekQuery = `hours?payWeek=${day}`;
+  const fixedAt = Date.UTC(2024, 6, 1);
+  await srv.sqlAsync(`INSERT INTO rota_weeks(week,published_at) VALUES('${day}',${fixedAt});
+    INSERT INTO rota_contract_history(user_id,from_day,contract_max,at) VALUES('${id}','2024-06-01',12,${fixedAt});
+    INSERT INTO rota_shifts(id,site,day,start,end,break_mins,user_id,updated_at,updated_by) VALUES
+      ('pay-confirmed','office','2024-07-01','09:00','17:00',30,'${id}',${fixedAt},'${id}'),
+      ('pay-estimate','office','2024-07-02','09:00','15:00',0,'${id}',${fixedAt},'${id}'),
+      ('pay-open','office','2024-07-03','09:00','13:00',0,NULL,${fixedAt},'${id}');
+    INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind) VALUES
+      ('pay-days','${id}','2024-07-04','2024-07-04','PRIVATE LEAVE REASON','approved',${fixedAt},'annual'),
+      ('pay-hours','${id}','2024-07-05','2024-07-05','','approved',${fixedAt},'annual'),
+      ('pay-sick','${id}','2024-07-06','2024-07-06','','approved',${fixedAt},'sick'),
+      ('pay-unpaid','${id}','2024-07-07','2024-07-07','','approved',${fixedAt},'unpaid');
+    INSERT INTO rota_leave_days(time_off_id,day,units,unit,year_start) VALUES
+      ('pay-days','2024-07-04',100,'days','2024-04-01'),('pay-hours','2024-07-05',350,'hours','2024-04-01');`);
+  const confirm = await rota("PUT", "shifts/pay-confirmed/actual", {
+    ifUpdatedAt: fixedAt, start: "09:00", end: "17:00", breakMins: 30, note: "PRIVATE RECORDING REASON",
+  });
+  assert.equal(confirm.status, 200, confirm.text);
+  const get = async (query, session) => (await rota("GET", query, undefined, session));
+  const review = (await get(monthQuery)).body;
+  assert.doesNotMatch(JSON.stringify(review), /PRIVATE/);
+  assert.equal(review.signoff.status, "review");
+  const line = review.people.find(p => p.userId === id);
+  assert.equal(line.plannedHours, 13.5);
+  assert.equal(line.recordedHours, 7.5, "confirmed planned times count as recorded");
+  assert.equal(line.estimatedHours, 6);
+  assert.equal(line.basicHours, 12);
+  assert.equal(line.overtime, 1.5);
+  assert.deepEqual([line.holidayDays, line.holidayHours, line.sickDays, line.unpaidDays], [1, 3.5, 1, 1]);
+  assert.deepEqual(review.missing.map(s => s.id), ["pay-estimate"]);
+  assert.equal(review.openShifts, 1);
+  assert.equal((await get(monthQuery + "&format=csv")).status, 409);
+  assert.equal((await get(weekQuery + "&format=csv")).status, 409);
+  assert.equal((await get(`hours?start=${day}&format=csv`)).status, 200, "weekly planning reports stay available");
+  const input = { period: month, version: review.signoff.version };
+  const sign = (body, session) => rota("POST", "hours/sign-off", body, session);
+  for (const [session, status] of [[MGR, 403], [ALEX, 403], [null, 401]]) {
+    for (const query of [monthQuery, weekQuery, monthQuery + "&format=csv", weekQuery + "&format=shifts"]) {
+      assert.equal((await get(query, session)).status, status);
+    }
+    assert.equal((await sign({ ...input, acknowledgeWarnings: true }, session)).status, status);
+  }
+  assert.equal((await sign(input)).status, 400, "warnings require acknowledgement");
+  const weekly = (await get(weekQuery)).body;
+  assert.equal(weekly.recorded, 7.5);
+  assert.equal(weekly.holidayHours, 3.5);
+  assert.equal((await sign({ ...input, period: day, acknowledgeWarnings: true })).status, 409, "the review is tied to its own period");
+  const approved = { ...input, acknowledgeWarnings: true };
+  const [first, retry] = await Promise.all([sign(approved), sign(approved)]);
+  assert.equal(first.status, 200, first.text);
+  assert.equal(retry.status, 200, retry.text);
+  const [receipt] = first.body.signoff.history;
+  assert.deepEqual(retry.body.signoff.history, [receipt]);
+  assert.equal(receipt.acknowledgedWarnings, true);
+  const lockedQuery = monthQuery + "&format=csv&signoff=" + receipt.id;
+  const before = (await get(lockedQuery)).text;
+  assert.match(before, /Payroll Worker,13.5,12,1.5,1,3.5/);
+  assert.doesNotMatch(before, /PRIVATE/);
+  const weeklySigned = await sign({ period: day, version: weekly.signoff.version, acknowledgeWarnings: true });
+  assert.equal(weeklySigned.status, 200, weeklySigned.text);
+  assert.match((await get(weekQuery + "&format=csv")).headers.get("content-disposition"), /payroll-hours-week-of-2024-07-01\.csv/);
+
+  const laterShift = await rota("PUT", "shifts/pay-estimate/actual", { ifUpdatedAt: fixedAt, start: "09:00", end: "14:00", breakMins: 0 });
+  assert.equal(laterShift.status, 200, laterShift.text);
+  for (const query of [monthQuery, weekQuery]) {
+    const changed = (await get(query)).body;
+    assert.equal(changed.signoff.status, "changed");
+    assert.deepEqual(changed.signoff.changed, [id]);
+    assert.equal(changed.people.find(p => p.userId === id).recordedHours, 12.5);
+    assert.equal((await get(query + "&format=csv")).status, 409);
+  }
+  assert.equal((await get(lockedQuery)).status, 409);
+  assert.equal((await sign(approved)).status, 409, "an old retry cannot approve the amendment");
+  const revised = (await get(monthQuery)).body;
+  await srv.sqlAsync("UPDATE rota_leave_days SET units=400 WHERE time_off_id='pay-hours'");
+  assert.equal((await sign({ ...approved, version: revised.signoff.version })).status, 409, "an intervening leave edit invalidates the review");
+  const refreshed = (await get(monthQuery)).body;
+  const result = await sign({ ...approved, version: refreshed.signoff.version });
+  assert.equal(result.status, 200, result.text);
+  const [newReceipt, oldReceipt] = result.body.signoff.history;
+  assert.ok(newReceipt.id > oldReceipt.id);
+  assert.deepEqual(oldReceipt, receipt);
+  assert.equal((await get(lockedQuery)).status, 409, "a pinned link can't export the newly signed version");
+  assert.match((await get(monthQuery + "&format=csv")).text, /Payroll Worker,12.5,12,0.5,1,4/);
+  const [stored] = await srv.sqlAsync(`SELECT signed_by, csv, snapshot FROM rota_payroll_signoffs WHERE id=${receipt.id}`);
+  assert.equal(stored.csv, before);
+  assert.equal(JSON.parse(stored.snapshot).report.people.find(p => p.userId === id).holidayHours, 3.5);
+  const [admin] = await srv.sqlAsync("SELECT id FROM users WHERE role='admin'");
+  assert.equal(stored.signed_by, admin.id);
+
+  await srv.sqlAsync(`UPDATE rota_shifts SET start='09:15' WHERE id='pay-open';
+    INSERT INTO rota_shifts(id,site,day,start,end,updated_at,updated_by) VALUES('pay-other-period','office','2024-12-01','08:00','09:00',${fixedAt},'${id}');`);
+  const openChanged = (await get(monthQuery)).body;
+  assert.equal(openChanged.signoff.status, "changed");
+  assert.equal(openChanged.signoff.unassignedChanged, true);
 });

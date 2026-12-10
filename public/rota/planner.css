@@ -1,3 +1,34 @@
+.linked-cover{scroll-margin-block:1rem}
+.linked-cover.alert{border-color:var(--warn)}
+
+/* Two-week planning */
+.fortnight-view{min-width:0}
+.fortnight-status,.fortnight-columns{display:grid;grid-template-columns:minmax(0,1fr);gap:12px}
+.fortnight-status{grid-template-columns:repeat(2,minmax(0,1fr))}
+.fortnight-week{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:6px;padding:12px 14px;min-width:0;
+  min-height:62px;box-sizing:border-box;border:1px solid var(--line);border-radius:var(--workspace-radius-control,12px);
+  background:var(--surface);color:var(--fg);text-decoration:none}
+.fortnight-week .fortnight-chevron{grid-column:2;grid-row:1/span 2}
+.fortnight-week-status.wstatus{margin:0;justify-self:start;font-size:.75rem}
+.fortnight-week strong{font-size:.94rem;line-height:1.3}
+.fortnight-panel{padding:14px 16px;gap:8px;align-content:start;min-width:0}
+.fortnight-panel h2{margin:0;font-size:1.1rem;line-height:1.25}
+.fortnight-list{list-style:none;margin:0;padding:0}
+.fortnight-list li+li,.fortnight-more{border-top:1px solid var(--line)}
+.fortnight-row{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:8px;min-height:48px;
+  box-sizing:border-box;padding-block:7px;color:var(--fg);text-decoration:none;font-size:.92rem;line-height:1.25}
+.fortnight-gap{grid-template-columns:minmax(0,1fr) auto auto;border-radius:6px}
+.fortnight-row-main{display:grid;min-width:0;gap:3px;overflow-wrap:anywhere}
+.fortnight-row-note{font-size:.82rem;color:var(--muted)}
+.fortnight-time{white-space:nowrap;font-variant-numeric:tabular-nums;font-weight:650}
+.fortnight-chevron{display:inline-flex;color:var(--muted)}
+.fortnight-chevron .i{width:16px;height:16px}
+.fortnight-gap:hover,.fortnight-week:hover{background:var(--sunk);color:var(--fg)}
+.fortnight-gap:focus-visible,.fortnight-week:focus-visible{outline-offset:-2px}
+.fortnight-more summary{min-height:44px;box-sizing:border-box;padding-block:11px;color:var(--accent);font-size:.9rem;font-weight:650;cursor:pointer}
+.rwrap:has(.fortnight-view,.linked-cover) .back:not([hidden]){display:inline-flex!important}
+@media(min-width:760px){.fortnight-columns{grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);align-items:start}}
+
 /* Day view timeline */
 .timeline{--timeline-label:clamp(84px,15vw,148px);gap:8px!important;overflow:hidden}
 .tl-axis{position:relative;height:18px;margin-left:calc(var(--timeline-label) + 8px);font-size:12px;color:var(--muted)}
@@ -127,6 +158,13 @@
 .prep-head h2,.prep-review p,.prep-routines :is(h3,p){margin:0}
 .prep-head h2{font-size:1.15rem;font-weight:750;letter-spacing:-.02em}
 .prep-content,.prep-notice{display:grid;gap:8px}
+.prep-sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:4px;border-radius:14px;background:var(--sunk)}
+.prep-sources .btn{min-height:44px;padding:4px 7px;white-space:normal;text-align:center;font-size:13px;line-height:1.2;background:transparent;color:var(--muted)}
+.prep-sources .btn[aria-pressed=true]{background:var(--surface);box-shadow:0 1px 4px #0002;color:var(--fg);opacity:1}
+.prep-source-info,.prep-replacement-body{display:grid;gap:6px;font-size:13px}
+.prep-replacement-body{padding:4px 7px 8px}
+.prep-replacement-body .prep-meta{display:grid;gap:2px;overflow-wrap:anywhere}
+.prep-replacement-body .btn{justify-self:start;min-height:44px}
 .prep-notice .btn{justify-self:start}
 .prep-group{border:1px solid var(--line);border-radius:var(--workspace-radius-control,12px);min-width:0}
 .prep-group summary,.prep-cover summary{list-style:none;display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;box-sizing:border-box}
@@ -169,4 +207,18 @@
 }
 @container rota-week (66rem <= width < 93rem){
   .prep-layout:has(.prep-review:not([hidden])) .prep-board .split{grid-template-columns:minmax(0,1fr)}
+}
+.routine-scope {
+  display: grid;
+  gap: .35rem;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.routine-choice {
+  display: flex;
+  align-items: center;
+  gap: .6rem;
+  min-height: 44px;
+  cursor: pointer;
 }

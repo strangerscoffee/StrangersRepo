@@ -2,6 +2,7 @@
 import { newId } from "../../auth";
 import { ApiError, invalid, json } from "../../http";
 import { getShift, loadCtx, touchWeek } from "../load";
+import { applyOccurrenceChange, planOccurrenceChange, shiftInput } from "../occurrenceEdits";
 import { effectsFor } from "../problems";
 import { visibleShift } from "../privacy";
 import { toShift } from "../shift";
@@ -30,7 +31,7 @@ async function replayShift(r: RotaRequest, key: string, input: ShiftInput) {
 }
 
 export async function shiftRoutes(r: RotaRequest): Promise<Response | null> {
-  const { env, user, route, seg, m, q, needMgr, body, withProblems } = r;
+  const { env, user, route, seg, m, q, needMgr, adminWrite, body, withProblems } = r;
 
   if (route === "shifts" && m === "POST") {
     needMgr();
@@ -99,6 +100,14 @@ export async function shiftRoutes(r: RotaRequest): Promise<Response | null> {
     return json({ shift: visibleShift(await getShift(env, cur.id), user), ...(await afterWrite(env, cur.day, withProblems, user)) });
   }
 
+  if (seg[0] === "shifts" && seg[2] === "routine-review" && seg.length === 3 && m === "POST") {
+    needMgr();
+    const input = await body();
+    if (input.action !== "edit" && input.action !== "skip") throw invalid("Choose whether to edit or skip the recurring shift.");
+    const cur = await getShift(env, seg[1]);
+    return json((await planOccurrenceChange(env, user.id, cur, input.action, input)).review);
+  }
+
   if (seg[0] === "shifts" && seg.length === 2 && (m === "PATCH" || m === "DELETE")) {
     needMgr();
     const cur = await getShift(env, seg[1]);
@@ -108,6 +117,12 @@ export async function shiftRoutes(r: RotaRequest): Promise<Response | null> {
       .bind(user.id, nowMs(), cur.id, cur.id, version.updatedAt);
     if (m === "DELETE") {
       const reviewed = q("ifUpdatedAt");
+      if (q("routineScope") !== null) {
+        await applyOccurrenceChange(env, user.id, cur, "skip", {
+          ifUpdatedAt: reviewed === null ? null : Number(reviewed), routineScope: q("routineScope"), routineToken: q("routineToken"),
+        }, await adminWrite());
+        return json({ ok: true, ...(await afterWrite(env, cur.day, withProblems, user)) });
+      }
       const message = "This shift changed. Reopen it before deleting it.";
       if (reviewed !== null && reviewed !== String(version.updatedAt)) {
         throw new ApiError(409, "conflict", message, { shift: visibleShift(cur, user) });
@@ -121,17 +136,18 @@ export async function shiftRoutes(r: RotaRequest): Promise<Response | null> {
       return json({ ok: true, ...(await afterWrite(env, cur.day, withProblems, user)) });
     }
     const b = await body();
+    if (b.routineScope !== undefined) {
+      const saved = await applyOccurrenceChange(env, user.id, cur, "edit", b, await adminWrite());
+      if (!saved) throw new Error("The routine update did not return the saved shift.");
+      const out = await afterWrite(env, saved.day, withProblems, user);
+      if (withProblems && out.week !== mondayOf(cur.day)) (out as any).fromWeek = await weekProblems(env, cur.day, user);
+      return json({ shift: visibleShift(saved, user), ...out });
+    }
     // Several managers can plan at once: a change made from an older copy of the shift is refused, not applied.
     if (b.ifUpdatedAt != null && b.ifUpdatedAt !== cur.updatedAt) {
       throw new ApiError(409, "conflict", "Someone else changed this shift just now. Check how it is now and try again.", { shift: visibleShift(cur, user) });
     }
-    const has = (k: string) => Object.prototype.hasOwnProperty.call(b, k);
-    const v = await checkShift(env, {
-      site: has("site") ? b.site : cur.site, day: has("day") ? b.day : cur.day, start: has("start") ? b.start : cur.start,
-      end: has("end") ? b.end : cur.end, breakMins: has("breakMins") ? b.breakMins : cur.breakMins, job: has("job") ? b.job : cur.job,
-      userId: has("userId") ? b.userId : cur.userId,
-      note: has("note") ? b.note : has("userId") && b.userId !== cur.userId ? "" : cur.note,
-    });
+    const v = await checkShift(env, shiftInput(cur, b));
     // Guard every statement in the transaction against the version that passed validation.
     // A racing edit must not cancel cover requests or increment a published week's change count.
     const stmts = [touchWeek(env, mondayOf(cur.day), version)];

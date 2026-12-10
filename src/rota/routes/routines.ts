@@ -1,5 +1,5 @@
 import { invalid, json } from "../../http";
-import { applyPreparedWeek, prepareWeek } from "../prepareWeek";
+import { applyPreparedWeek, prepareChoices, prepareWeek } from "../prepareWeek";
 import { createRoutine, listRoutines, setRoutineEnabled } from "../routines";
 import { RotaRequest } from "../types";
 import { addDays, isDay, mondayOf } from "../util";
@@ -15,12 +15,14 @@ export async function routineRoutes(r: RotaRequest): Promise<Response | null> {
   const { env, route, seg, m, q, needMgr, adminWrite, body, user } = r;
   if (route === "week/prepare" && m === "GET") {
     needMgr();
-    return json(await prepareWeek(env, readWeek(q("start"))));
+    const replacements = q("replace");
+    return json(await prepareWeek(env, user.id, readWeek(q("start")), prepareChoices(q("source"), replacements?.split(","))));
   }
   if (route === "week/prepare" && m === "POST") {
     needMgr();
     const input = await body();
-    return json(await applyPreparedWeek(env, user.id, readWeek(input.week), input.token, input.assignments, await adminWrite()));
+    return json(await applyPreparedWeek(env, user.id, readWeek(input.week), input.token, input.assignments,
+      prepareChoices(input.source, input.replacements), await adminWrite()));
   }
   if (route === "routines" && m === "GET") {
     needMgr();

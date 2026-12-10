@@ -2,7 +2,7 @@ import { dailyRest, paidHours, REST_MINS } from "./staffing.js";
 
 // The Week view owns the rota. This panel reviews additions and only writes on Add to draft.
 export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, render, btn, ghost,
-  openSheet, refreshAfterSheet, rememberFocus, longD, shortM, hrs, r2, plural, jobWord }) {
+  openSheet, closeSheets, refreshAfterSheet, rememberFocus, longD, shortM, hrs, r2, plural, jobWord, editOccurrence }) {
   const { el, svgi, kids, londonToday, addDays, dow, reveal } = SC;
   const prepareUrl = "/api/rota/week/prepare";
   const routinesUrl = "/api/rota/routines";
@@ -15,11 +15,11 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
     if (account()?.role !== "admin") { review = undefined; return null; }
     const owner = account().id;
     const id = `${owner}:${d.week}`;
-    if (review?.id !== id) review = { id, week: d.week, phase: "idle", expanded: false, groups: new Map() };
+    if (review?.id !== id) review = { id, week: d.week, phase: "idle", expanded: false, source: "routines", replacements: new Set(), groups: new Map() };
     const state = review;
     if (state.phase === "ready" && state.boardVersion !== boardVersion(d)) {
       state.phase = "refresh";
-      state.message = "The rota changed. Refresh the review before adding shifts.";
+      state.message = "The rota changed. Refresh the review before saving this draft.";
     }
     const panel = el("section", { id: "prepare-week", class: "glass prep-review", "aria-labelledby": "prepare-week-title" });
     const trigger = btn("Prepare week", () => toggle(state), "btn soft prep-trigger", {
@@ -43,7 +43,9 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
 
   async function load(state, syncBoard = false) {
     if (!state.view.alive() || state.phase === "loading" || adding.has(state.id)) return;
-    const { week } = state;
+    const { week, source, replacements } = state;
+    const params = new URLSearchParams({ start: week, source });
+    if (replacements.size) params.set("replace", [...replacements].join(","));
     const needsReview = state.phase === "refresh";
     const version = boardVersion(state.view.d);
     const focusInside = state.view.panel.contains(document.activeElement);
@@ -55,10 +57,10 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
     if (focusInside) state.view.panel.querySelector("h2")?.focus({ preventScroll: true });
     try {
       const [preview, loadedWeek] = await Promise.all([
-        get(`${prepareUrl}?start=${encodeURIComponent(week)}`),
+        get(`${prepareUrl}?${params}`),
         syncBoard ? readWeek(week) : null,
       ]);
-      if (preview.week !== week || !Array.isArray(preview.slots)) throw new Error("Couldn’t load the review for this week.");
+      if (preview.week !== week || preview.source !== source || !Array.isArray(preview.slots)) throw new Error("Couldn’t load the review for this week.");
       state.boardVersion = loadedWeek ? boardVersion(loadedWeek) : version;
       if (state.refreshRequested || (!loadedWeek && state.boardVersion !== boardVersion(state.view.d))) {
         state.phase = "refresh";
@@ -73,7 +75,7 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
       if (state.view.alive() && loadedWeek) await render({ loadedWeek, preserveOverlay: true });
       loadSignals(state);
     } catch (error) {
-      state.phase = syncBoard ? "refresh" : "failed";
+      state.phase = error.status === 409 || syncBoard ? "refresh" : "failed";
       state.message = error.message || "Couldn’t load the review.";
     } finally {
       if (state.view.alive()) {
@@ -82,6 +84,25 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
         if (focusError) focusNotice(state);
       }
     }
+  }
+
+  function changeReview(state, { source = state.source, replacements = state.replacements } = {}, trigger) {
+    if (!state.view.alive() || state.phase === "loading" || adding.has(state.id)) return;
+    const switching = source !== state.source;
+    const start = () => {
+      state.source = source;
+      state.replacements = replacements;
+      state.picks = new Map();
+      load(state);
+    };
+    if (!state.picks?.size && (!switching || !state.replacements.size)) { start(); return; }
+    const body = el("div", { class: "sbody" },
+      el("p", { class: "note", text: switching ? "Switching source clears the cover and replacement choices in this review."
+        : "Changing replacements clears the current cover choices so you can pick from the updated candidates." }),
+      el("div", { class: "sfoot" },
+        ghost("Keep reviewing", closeSheets),
+        btn(switching ? "Switch source" : "Review replacements", () => { closeSheets(); start(); })));
+    openSheet(switching ? "Switch preparation source?" : "Update replacement review?", body, { trigger });
   }
 
   async function apply(state) {
@@ -96,9 +117,14 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
     draw(state);
     let saved = false;
     try {
-      const result = await api("POST", prepareUrl, { week, token, assignments: Object.fromEntries(state.picks) });
+      const result = await api("POST", prepareUrl, { week, token, source: state.source, replacements: [...state.replacements],
+        assignments: Object.fromEntries(state.picks) });
       state.phase = "saved";
-      state.message = `${plural(result.added, "shift")} added to the draft${result.open ? ` · ${result.open} left open` : ""}.`;
+      const changes = [result.added || !result.replaced ? `${plural(result.added, "shift")} added to the draft` : "",
+        result.replaced ? `${plural(result.replaced, "shift")} replaced` : "", result.open ? `${result.open} left open` : ""].filter(Boolean);
+      state.message = changes.join(" · ") + ".";
+      state.replacements = new Set();
+      state.picks = new Map();
       saved = true;
     } catch (error) {
       state.phase = "refresh";
@@ -173,20 +199,30 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
       el("h2", { id: "prepare-week-title", tabindex: "-1", "data-rota-focus": "prepare-title", text: "Prepare week" }),
       ghost("Routines", () => openRoutines(state, d), { class: "btn ghost sm", "aria-haspopup": "dialog",
         "data-rota-focus": "prepare-routines", disabled: saving, "data-w": null }));
+    const sourceControl = el("div", { class: "prep-sources", role: "group", "aria-label": "Preparation source" },
+      ...[["routines", "Saved routines"], ["published", "Last published week"]].map(([source, label]) =>
+        btn(label, e => changeReview(state, { source, replacements: new Set() }, e.currentTarget), "btn soft", {
+          "aria-pressed": String(state.source === source), "data-rota-focus": `prep-source:${source}`, "data-w": null,
+          disabled: saving || state.phase === "loading" || source === state.source,
+        })));
     let body;
     if (saving || state.phase === "loading") {
       body = el("p", { class: "note", role: "status", text: saving ? "Adding shifts to the draft…" : "Checking the week…" });
     } else if (state.phase === "failed" || state.phase === "refresh") {
       const refresh = state.phase === "refresh";
       body = el("div", { class: "prep-notice" }, notice(state.message, true),
-        btn(refresh ? "Refresh review" : "Try again", () => load(state, refresh), "btn soft", { "data-w": null }));
+        state.picks?.size || state.replacements.size ? el("p", { class: "note", text: "A fresh review clears your pending choices." }) : null,
+        btn(refresh ? "Refresh review" : "Try again", () => {
+          if (refresh) state.replacements = new Set();
+          return load(state, refresh);
+        }, "btn soft", { "data-w": null }));
     } else if (state.phase === "saved") {
       body = el("div", { class: "prep-notice" }, notice(state.message),
         btn("Review again", () => load(state), "btn soft", { "data-w": null }));
     } else if (state.phase === "ready") {
       body = previewBody(state);
     }
-    panel.replaceChildren(head, body || "");
+    panel.replaceChildren(head, sourceControl, body || "");
     restore();
   }
 
@@ -215,11 +251,13 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
     const { preview, picks } = state;
     const openSlots = preview.slots.filter(s => s.kind === "open");
     const ready = preview.slots.filter(s => s.kind === "ready");
-    const kept = preview.slots.filter(s => s.kind === "kept");
-    const skipped = preview.slots.filter(s => s.kind === "skipped");
+    const kept = preview.slots.filter(s => s.kind === "kept" && !s.skippedOccurrence);
+    const skipped = preview.slots.filter(s => s.kind === "skipped" || s.skippedOccurrence);
     const coverage = preview.coverage || [];
     const coverageCount = preview.coverageCount ?? coverage.length;
     const total = openSlots.length + ready.length;
+    const replacements = preview.slots.filter(s => s.replacement?.selected);
+    const adding = total - replacements.length;
     const openCount = document.createTextNode("");
     const addSummary = el("p", { class: "note", role: "status" });
     const candidateRows = [];
@@ -228,7 +266,9 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
     function updateChoices() {
       const remaining = openSlots.length - picks.size;
       openCount.data = remaining === openSlots.length ? String(remaining) : `${remaining} of ${openSlots.length}`;
-      addSummary.textContent = `${plural(total, "shift")} to add${remaining ? ` · ${plural(remaining, "open shift")}` : ""}`;
+      addSummary.textContent = [adding ? `${plural(adding, "shift")} to add` : "",
+        replacements.length ? `${plural(replacements.length, "shift")} to replace` : "",
+        remaining ? plural(remaining, "open shift") : ""].filter(Boolean).join(" · ");
       for (const { slot, input, detail, candidate } of candidateRows) {
         const others = openSlots.filter(other => other !== slot && picks.get(other.key) === candidate.userId);
         const conflict = others.map(other => coverConflict(slot, other)).find(Boolean);
@@ -271,27 +311,59 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
           ...slot.candidates.map(radio), radio())));
     }
 
+    function replacementControl(slot) {
+      const change = slot.replacement;
+      if (!change) return null;
+      const line = shift => [`${shortM(shift.day)} · ${shift.siteName}`, `${shift.start}–${shift.end}`,
+        shift.name || "Open shift", jobWord(shift.job), shift.breakMins ? `${shift.breakMins} min break` : "",
+        shift.note].filter(Boolean).join(" · ");
+      const key = `replace:${slot.key}`;
+      const body = el("div", { class: "prep-replacement-body" },
+        el("p", { class: "prep-meta" }, el("b", { text: "Current shift" }), el("span", { text: line(change.before) })),
+        el("p", { class: "prep-meta" }, el("b", { text: "Source shift" }), el("span", { text: line(change.after) })),
+        change.pendingRequests ? el("p", { class: "note", text: `Replacing this shift will cancel ${plural(change.pendingRequests, "pending request")}.` }) : null,
+        btn(change.selected ? "Keep existing shift" : "Review this replacement", e => {
+          const selected = new Set(state.replacements);
+          if (change.selected) selected.delete(slot.key); else selected.add(slot.key);
+          changeReview(state, { replacements: selected }, e.currentTarget);
+        }, "btn soft sm", { "data-w": null, "data-rota-focus": `${key}:choose` }));
+      return keepDisclosure(state, key, el("details", { class: "prep-cover", open: state.groups.get(key) ?? change.selected },
+        el("summary", { "data-rota-focus": key }, change.selected ? "Replacement selected" : "Compare replacement",
+          el("span", { class: "prep-arrow", "aria-hidden": "true" }, svgi(ICON.chevR))), body));
+    }
+
     const row = (slot, extra) => el("li", {},
       el("b", { text: `${slot.siteName} · ${shortM(slot.day)}` }),
-      el("span", { class: "prep-meta", text: [slot.start + "–" + slot.end, jobWord(slot.job), slot.kind === "open" ? null : slot.name].filter(Boolean).join(" · ") }),
-      slot.reason ? el("span", { class: "prep-meta", text: slot.reason }) : null, extra);
+      el("span", { class: "prep-meta", text: [slot.start + "–" + slot.end, jobWord(slot.job),
+        slot.breakMins == null ? null : slot.breakMins ? `${slot.breakMins} min break` : "No unpaid break",
+        slot.kind === "open" ? null : slot.name].filter(Boolean).join(" · ") }),
+      slot.note ? el("span", { class: "prep-meta", text: slot.note }) : null,
+      slot.reason ? el("span", { class: "prep-meta", text: slot.reason }) : null, replacementControl(slot), extra);
     const rows = (items, tail) => el("ul", { class: "prep-rows" }, ...items.map(item => row(item, tail?.(item))));
+    const publication = preview.publishedSource;
+    const publicationDay = publication && new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/London" }).format(new Date(publication.publishedAt));
+    const publishedSource = preview.source === "published" ? el("div", { class: "prep-source-info" },
+      publication ? el("b", { text: `Week of ${shortM(publication.week)} · published ${shortM(publicationDay)}` })
+        : el("p", { class: "note", text: "There’s no earlier published week to use." }),
+      publication && !publication.available ? el("p", { class: "note", text: "This publication is older and has no saved plan. Choose Saved routines to prepare this week." }) : null) : null;
     const body = el("div", { class: "prep-content" },
       state.message ? notice(state.message) : null,
-      el("p", { class: "note", text: `${plural(preview.existingCount, "existing shift")} on the rota${total ? ` · ${plural(total, "proposed addition")}` : ""}` }),
+      publishedSource,
+      el("p", { class: "note", text: `${preview.published ? "Published" : "Draft"} ${shortM(preview.week)}–${shortM(addDays(preview.week, 6))} · ${plural(preview.existingCount, "existing shift")}` }),
       openSlots.length ? disclosure(state, "needs-cover", "Needs cover", openCount, rows(openSlots, coverPicker), { open: true, tone: "attention" }) : null,
       coverage.length ? disclosure(state, "coverage", "Cover gaps before choosing cover", coverageCount,
         el("div", { class: "prep-signal-content" }, el("p", { class: "note", text: "Includes staff on the rota and in shifts ready to add." }),
           coverageCount > coverage.length ? el("p", { class: "note", text: `Showing ${coverage.length} of ${coverageCount} gaps.` }) : null,
           el("ul", { class: "prep-rows" }, ...coverage.map(gap => el("li", {}, el("b", { text: `${gap.siteName} · ${shortM(gap.day)}` }),
             el("span", { class: "prep-meta", text: gap.message }))))), { tone: "attention" }) : null,
-      ready.length ? disclosure(state, "ready", "Ready to add", ready.length, rows(ready), { open: !openSlots.length }) : null,
+      ready.length ? disclosure(state, "ready", replacements.length ? "Ready for the draft" : "Ready to add", ready.length, rows(ready),
+        { open: !openSlots.length || ready.some(s => s.replacement?.selected) }) : null,
       kept.length ? disclosure(state, "kept", "Already on the rota", kept.length, rows(kept)) : null,
       skipped.length ? disclosure(state, "skipped", "Closed or skipped", skipped.length, rows(skipped)) : null,
       el("div", { class: "prep-signals" }, signalContent(state)),
-      preview.published ? el("p", { class: "note", text: "This week is published. Prepare a draft week to add routines." })
-        : total ? el("footer", { class: "prep-add" }, addSummary, btn("Add to draft", () => apply(state), "btn", { disabled: !preview.token }))
-          : el("p", { class: "note", text: preview.slots.length ? "There are no new shifts to add." : "No routines are due this week. Open Routines to review recurring shifts." }));
+      preview.published ? el("p", { class: "note", text: "This week is published. Choose a draft week to prepare shifts." })
+        : total ? el("footer", { class: "prep-add" }, addSummary, btn(replacements.length ? "Apply to draft" : "Add to draft", () => apply(state), "btn", { disabled: !preview.token }))
+          : el("p", { class: "note", text: preview.slots.length || preview.source === "published" ? "There are no new shifts to add." : "No routines are due this week. Open Routines to review recurring shifts." }));
     updateChoices();
     return body;
   }
@@ -302,7 +374,7 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
     const current = () => state.view.onWeek() && body.isConnected && !body.closest("[hidden]");
     const url = `${routinesUrl}?week=${encodeURIComponent(d.week)}`;
     const nextDay = (from, weekday) => addDays(from, (weekday - dow(from) + 7) % 7);
-    const name = routine => [routine.name, routine.siteName].filter(Boolean).join(" · ");
+    const name = routine => [routine.name || "Open shift", routine.siteName].filter(Boolean).join(" · ");
     const shiftDetails = routine => [DAY_NAMES[routine.day], `${routine.start}–${routine.end}`, jobWord(routine.job),
       routine.breakMins ? `${routine.breakMins} min unpaid break` : "No unpaid break"].filter(Boolean).join(" · ");
     const cadence = value => value === 2 ? "Fortnightly" : "Weekly";
@@ -344,7 +416,9 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
       const saved = data.routines.map(routine => {
         const key = `routine:${routine.id}`;
         const msg = el("p", { class: "smsg", role: "alert" });
-        const action = btn(routine.enabled ? "Pause" : "Enable", async () => {
+        const ended = routine.endsOn && routine.endsOn < londonToday();
+        const shift = d.shifts.find(shift => d.shiftRoutines?.[shift.id]?.routineId === routine.id);
+        const action = ended ? null : btn(routine.enabled ? "Pause" : "Enable", async () => {
           if (busy || !current()) return;
           busy = true;
           msg.textContent = "";
@@ -361,8 +435,10 @@ export function createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, 
             } else msg.textContent = error.message;
           } finally { busy = false; }
         }, "btn soft sm", { "data-rota-focus": key });
-        return card(routine, el("p", { class: "prep-meta", text: [routine.enabled ? "Enabled" : "Paused",
-          cadence(routine.repeatEvery), `Starts ${shortM(routine.startsOn)}`, routine.endsOn && `Ends ${shortM(routine.endsOn)}`].filter(Boolean).join(" · ") }), action, msg);
+        return card(routine, el("div", { class: "stack" },
+          el("p", { class: "prep-meta", text: [ended ? "Ended" : routine.enabled ? "Enabled" : "Paused",
+            cadence(routine.repeatEvery), `Starts ${shortM(routine.startsOn)}`, routine.endsOn && `Ends ${shortM(routine.endsOn)}`].filter(Boolean).join(" · ") }),
+          shift ? ghost("Open shift this week", () => editOccurrence(shift, d), { class: "linkbtn", "data-w": null }) : null), action, msg);
       });
       const suggested = data.suggestions.map(suggestion => card(suggestion,
         el("p", { class: "prep-meta", text: `${history(suggestion)} · ${suggestion.evidenceDates.map(shortM).join(", ")}` }),

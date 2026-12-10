@@ -9,7 +9,8 @@ import { ensureTrackingCheckHistory, ensureTrackingCheckHistorySources } from ".
 import { ensureTrackingReconciliationSchema } from "./wholesale/trackingReconciliationSchema";
 import { ensureTrackingReferenceHistory } from "./wholesale/trackingReferenceHistory";
 import { migrateHolidayReminders, migrateLeave } from "./rota/leave/schema";
-import { migrateRoutines, migrateRoutineTemplateIndex, migrateWeekReviews } from "./rota/routineSchema";
+import { migrateRoutineOccurrences, migrateRoutines, migrateRoutineTemplateIndex, migrateWeekReviews } from "./rota/routineSchema";
+import { migratePayroll } from "./rota/payrollSchema";
 import { migrateSickness } from "./rota/sickness";
 import { migrateInvites } from "./wholesaleImport";
 import { migrateAnnouncement } from "./wholesaleAnnouncement";
@@ -1082,6 +1083,8 @@ const MIGRATIONS: Migration[] = [
     }
   } },
   { id: 98, name: "Guard reviewed staff rota week changes", run: migrateWeekReviews },
+  { id: 99, name: "Staff rota occurrence overrides and routine history", run: migrateRoutineOccurrences },
+  { id: 100, name: "Staff rota payroll sign-offs", run: migratePayroll },
 ];
 
 async function migrate(env: Env): Promise<void> {

@@ -2,19 +2,27 @@
 import { User } from "../auth";
 import { Env } from "../http";
 import { loadCtx, weekRow } from "./load";
+import { describeOccurrence, type RoutineOccurrence, routineOccurrencesInWeek } from "./occurrenceEdits";
 import { computeProblems, hoursOn, openState } from "./problems";
 import { visibleProblems, visibleShift } from "./privacy";
 import { markOvertime } from "./shift";
 import { Ctx, Problem, WeekRow } from "./types";
-import { mondayOf } from "./util";
+import { londonToday, mondayOf } from "./util";
 import { diffWeek, readSnapshot } from "./changes";
 
 export async function weekView(env: Env, week: string, user: User) {
-  const [ctx, row] = await Promise.all([loadCtx(env, week), weekRow(env, week)]);
-  return weekViewOf(ctx, row, user);
+  const [ctx, row, routineLinks] = await Promise.all([
+    loadCtx(env, week), weekRow(env, week), user.role === "admin" ? routineOccurrencesInWeek(env, week) : null,
+  ]);
+  const today = londonToday();
+  const shiftRoutines = routineLinks ? Object.fromEntries(ctx.shifts.flatMap(shift => {
+    const occurrence = describeOccurrence(routineLinks, shift, today);
+    return occurrence ? [[shift.id, occurrence]] : [];
+  })) : undefined;
+  return weekViewOf(ctx, row, user, shiftRoutines);
 }
 
-export function weekViewOf(ctx: Ctx, row: WeekRow | null, user: User) {
+export function weekViewOf(ctx: Ctx, row: WeekRow | null, user: User, shiftRoutines?: Record<string, RoutineOccurrence>) {
   const admin = user.role === "admin";
   const published = !!row?.published_at;
   const visible = admin || published;
@@ -29,6 +37,7 @@ export function weekViewOf(ctx: Ctx, row: WeekRow | null, user: User) {
     publishedAt: row?.published_at ?? null,
     changesSincePublish: !published ? 0 : changes ? changes.length : row?.changes ?? 0,
     ...(admin && published ? { changes, changesBasis: snap?.basis ?? null, edits: row?.changes ?? 0 } : {}),
+    ...(shiftRoutines ? { shiftRoutines } : {}),
     sites: [...ctx.sites.values()].map((s) => ({
       id: s.id, name: s.name, inUse: s.inUse, adHoc: s.adHoc, opensAt: s.opensAt, closesAt: s.closesAt, minPeople: s.minPeople, dayHours: s.dayHours,
       hours: ctx.days.map((d) => hoursOn(s, d)),

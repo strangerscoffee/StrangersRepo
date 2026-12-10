@@ -7,7 +7,7 @@ import { addDays, isDay, londonToday, mondayOf, round2 } from "../util";
 import { applyCopyOrClear, applyPublish, reviewCopyOrClear, reviewPublish } from "../weekReview";
 import { planWeek } from "../../email/rota";
 import { emailReady } from "../../email/send";
-import { monthHours } from "../payroll";
+import { isMonth, payrollHours, signPayroll } from "../payroll";
 import { csvCell } from "../../../public/shared/csv.js";
 
 export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
@@ -52,7 +52,12 @@ export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
 
   if (route === "hours" && m === "GET") {
     needMgr();
-    if (q("month") != null) return monthHours(env, q("month") || "", q("format"));
+    const month = q("month"), payWeek = q("payWeek");
+    if (month !== null || payWeek !== null) {
+      if (month !== null && (!isMonth(month) || payWeek !== null)) throw invalid("Choose a real month.");
+      if (payWeek !== null && (!isDay(payWeek) || mondayOf(payWeek) !== payWeek)) throw invalid("Choose the Monday of a week.");
+      return payrollHours(env, (month ?? payWeek)!, q("format"), q("signoff"));
+    }
     const start = q("start") || londonToday();
     if (!isDay(start)) throw invalid("Choose a real date.");
     const week = mondayOf(start);
@@ -83,6 +88,12 @@ export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
     }
     return json({ week, published: !!row?.published_at, people: rows, siteTotals, openHours, total: round2(rows.reduce((h, r) => h + r.rotaHours, 0)),
       overtime: round2(rows.reduce((h, r) => h + r.overtime, 0)) });
+  }
+
+  if (route === "hours/sign-off" && m === "POST") {
+    r.needAdmin();
+    const b = await body();
+    return json(await signPayroll(env, user, b.period, b.version, b.acknowledgeWarnings, await adminWrite()));
   }
 
   return null;

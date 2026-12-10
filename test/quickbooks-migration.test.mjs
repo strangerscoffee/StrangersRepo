@@ -51,6 +51,13 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
     INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
     -- Migration 77 already created the CRM tables in v82. Migration 89 adds a trigger to crm_segments.
     ${CRM_SCHEMA.join(';')};
+    -- Migrations 24 and 32 already created these tables in v82. Migration 100 adds payroll revision triggers to them.
+    CREATE TABLE rota_leave_days(time_off_id TEXT NOT NULL REFERENCES rota_time_off(id), day TEXT NOT NULL,
+      units INTEGER NOT NULL CHECK(units>0), unit TEXT NOT NULL CHECK(unit IN ('days','hours')), year_start TEXT NOT NULL,
+      PRIMARY KEY(time_off_id,day));
+    CREATE INDEX rota_leave_days_day ON rota_leave_days(day,time_off_id);
+    CREATE TABLE rota_contract_history(user_id TEXT NOT NULL, from_day TEXT NOT NULL, contract_min REAL, contract_max REAL,
+      at INTEGER NOT NULL, PRIMARY KEY(user_id,from_day));
     ${HISTORY_SCHEMA.join(';')};
     ${SMART_HISTORY_SCHEMA[0]};
     ${SMART_HISTORY_SCHEMA[1]};
@@ -90,6 +97,7 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   assert.equal(session.status, 200, await session.text() + old.log());
   assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 93 ORDER BY id'),
     Array.from({length:11}, (_, index) => ({id:83 + index})));
+  assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id IN (99,100) ORDER BY id'), [{id:99},{id:100}]);
   assert.deepEqual(old.sql("SELECT state,remote_id,number_conflict,write_attempted_at FROM quickbooks_exports WHERE request_id='legacy-request'"),
     [{state:'review',remote_id:'789',number_conflict:'',write_attempted_at:0}]);
   assert.deepEqual(old.sql("SELECT order_id,order_version FROM wholesale_collection_handovers WHERE order_id='order-82'"),[{order_id:'order-82',order_version:1}]);

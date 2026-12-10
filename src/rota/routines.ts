@@ -7,17 +7,21 @@ import { onTimeOff } from "./problems";
 import { JOBS, SITE_IDS, ShiftRow } from "./types";
 import { addDays, conflict, dateOf, dow, isDay, isTime, londonToday, mins, mondayOf, notFound, siteName } from "./util";
 
-interface RoutineRow {
+export interface RoutineRow {
   id: string; site: string; weekday: number; start: string; end: string; break_mins: number; job: string;
   user_id: string; name: string | null; source_shift_id: string;
   starts_on: string; repeat_every: 1 | 2; ends_on: string | null; enabled: number; version: number;
+  series_id: string | null; day_offset: number; superseded: number; note: string; open_shift: number;
 }
 
 function toRoutine(r: RoutineRow) {
   return {
-    id: r.id, site: r.site, siteName: siteName(r.site), day: r.weekday, start: r.start, end: r.end,
-    breakMins: r.break_mins, job: r.job, userId: r.user_id, name: r.name, sourceShiftId: r.source_shift_id,
-    startsOn: r.starts_on, repeatEvery: r.repeat_every, endsOn: r.ends_on, enabled: !!r.enabled, version: r.version,
+    id: r.id, seriesId: r.series_id ?? r.id, dayOffset: r.day_offset,
+    site: r.site, siteName: siteName(r.site), day: (r.weekday + r.day_offset % 7 + 7) % 7, start: r.start, end: r.end,
+    breakMins: r.break_mins, job: r.job, userId: r.open_shift ? null : r.user_id, name: r.open_shift ? null : r.name,
+    sourceShiftId: r.source_shift_id, note: r.note,
+    startsOn: addDays(r.starts_on, r.day_offset), repeatEvery: r.repeat_every,
+    endsOn: r.ends_on && addDays(r.ends_on, r.day_offset), enabled: !!r.enabled, version: r.version,
   };
 }
 
@@ -34,9 +38,13 @@ export function isRoutineDay(routine: Routine, day: string) {
   return daysSince >= 0 && daysSince % (routine.repeatEvery * 7) === 0;
 }
 
+export const occurrenceWeek = (routine: Routine, week: string) => mondayOf(addDays(dayForRoutine(routine, week), -routine.dayOffset));
+const mappedDay = (row: string, column: string) => `date(${row}.${column}, printf('%+d days', ${row}.day_offset))`;
+
 export async function routineGroupsForWeek(env: Env, week: string) {
   const rows = await env.DB.prepare(`${selectRoutines}
-    WHERE r.enabled = 1 AND r.starts_on <= ? AND (r.ends_on IS NULL OR r.ends_on >= ?)
+    WHERE r.superseded = 0 AND r.enabled = 1 AND ${mappedDay("r", "starts_on")} <= ?
+      AND (r.ends_on IS NULL OR ${mappedDay("r", "ends_on")} >= ?)
     ORDER BY r.weekday, r.start, r.site, r.id`).bind(addDays(week, 6), week).all<RoutineRow>();
   const groups = new Map<string, Routine[]>();
   for (const row of rows.results) {
@@ -132,25 +140,28 @@ async function routineSuggestions(env: Env, week: string, stored: Set<string>) {
 
 export async function listRoutines(env: Env, week: string) {
   const rows = await env.DB.prepare(`${selectRoutines}
-    ORDER BY r.ends_on IS NOT NULL AND r.ends_on < ?, r.enabled DESC, r.weekday, r.start, r.site, r.id LIMIT 201`)
+    WHERE r.superseded = 0
+    ORDER BY r.ends_on IS NOT NULL AND ${mappedDay("r", "ends_on")} < ?, r.enabled DESC, r.weekday, r.start, r.site, r.id LIMIT 201`)
     .bind(week).all<RoutineRow>();
   const routines = rows.results.slice(0, 200).map(toRoutine);
   const suggestions = await routineSuggestions(env, week, new Set(routines.map(routineShape)));
   return { routines, suggestions, routinesTruncated: rows.results.length > routines.length };
 }
 
-const sameShift = `r.site = candidate.site AND r.weekday = candidate.weekday AND r.start = candidate.start
-  AND r.end = candidate.end AND r.user_id = candidate.user_id`;
-const firstOccurrence = (row: string) => `date(${row}.starts_on, 'weekday ' || ((${row}.weekday + 1) % 7))`;
-const lastOccurrence = (row: string) => `date(${row}.ends_on, printf('-%d days',
-  (julianday(${row}.ends_on) - julianday(${firstOccurrence(row)})) % (${row}.repeat_every * 7)))`;
-const equivalent = `${sameShift} AND r.break_mins = candidate.break_mins AND r.job = candidate.job
+const sameShift = `r.site = candidate.site AND (r.weekday + r.day_offset % 7 + 7) % 7 = (candidate.weekday + candidate.day_offset % 7 + 7) % 7
+  AND r.start = candidate.start AND r.end = candidate.end AND r.open_shift = candidate.open_shift
+  AND (r.open_shift = 1 OR r.user_id = candidate.user_id) AND r.superseded = 0`;
+const firstOccurrence = (row: string) => `date(${row}.starts_on, 'weekday ' || ((${row}.weekday + 1) % 7), printf('%+d days', ${row}.day_offset))`;
+const lastOccurrence = (row: string) => `date(${mappedDay(row, "ends_on")}, printf('-%d days',
+  (julianday(${mappedDay(row, "ends_on")}) - julianday(${firstOccurrence(row)})) % (${row}.repeat_every * 7)))`;
+const equivalent = `${sameShift} AND r.break_mins = candidate.break_mins AND r.job = candidate.job AND r.note = candidate.note
   AND ${firstOccurrence("r")} = ${firstOccurrence("candidate")}
   AND ${lastOccurrence("r")} IS ${lastOccurrence("candidate")}
   AND (r.repeat_every = candidate.repeat_every OR ${lastOccurrence("r")} = ${firstOccurrence("r")})`;
 
 // With only weekly and fortnightly rules, a shared date must occur within the first two eligible weeks.
-const overlapping = `SELECT 1 FROM rota_routines r WHERE ${sameShift} AND r.id <> candidate.id AND r.enabled = 1
+export const overlapping = `SELECT 1 FROM rota_routines r WHERE ${sameShift} AND r.id <> candidate.id AND r.enabled = 1
+  AND coalesce(r.series_id, r.id) <> coalesce(candidate.series_id, candidate.id)
   AND EXISTS (
     WITH starts AS (
       SELECT ${firstOccurrence("r")} AS saved_first, ${firstOccurrence("candidate")} AS proposed_first
@@ -160,11 +171,12 @@ const overlapping = `SELECT 1 FROM rota_routines r WHERE ${sameShift} AND r.id <
       SELECT day FROM later UNION ALL SELECT date(day, '+7 days') FROM later
     )
     SELECT 1 FROM possible CROSS JOIN starts
-    WHERE (r.ends_on IS NULL OR day <= r.ends_on) AND (candidate.ends_on IS NULL OR day <= candidate.ends_on)
+    WHERE (r.ends_on IS NULL OR day <= ${mappedDay("r", "ends_on")})
+      AND (candidate.ends_on IS NULL OR day <= ${mappedDay("candidate", "ends_on")})
       AND (julianday(day) - julianday(saved_first)) % (r.repeat_every * 7) = 0
       AND (julianday(day) - julianday(proposed_first)) % (candidate.repeat_every * 7) = 0
   )`;
-const routineConflict = () => conflict("An active routine already covers this shift on one or more of those dates. Review the existing routine.");
+export const routineConflict = () => conflict("An active routine already covers this shift on one or more of those dates. Review the existing routine.");
 
 export async function createRoutine(env: Env, input: {
   sourceShiftId?: unknown; ifSourceUpdatedAt?: unknown; startsOn?: unknown; repeatEvery?: unknown; endsOn?: unknown;
@@ -188,7 +200,7 @@ export async function createRoutine(env: Env, input: {
   if (!isDay(first) || (endsOn && endsOn < first)) throw invalid("Choose a date range that includes at least one occurrence.");
   const candidate = `WITH candidate AS (
     SELECT ? AS id, s.id AS source_shift_id, s.site, ? AS weekday, s.start, s.end, s.break_mins, s.job, s.user_id,
-      ? AS starts_on, ? AS repeat_every, ? AS ends_on
+      ? AS starts_on, ? AS repeat_every, ? AS ends_on, NULL AS series_id, 0 AS day_offset, 0 AS open_shift, '' AS note
     FROM rota_shifts s JOIN users u ON u.id = s.user_id AND u.active = 1
     WHERE s.id = ? AND s.updated_at = ?
   )`;
@@ -219,7 +231,7 @@ export async function setRoutineEnabled(env: Env, id: string, input: { enabled?:
   }
   const enabled = Number(input.enabled);
   const changed = await env.DB.prepare(`UPDATE rota_routines AS candidate SET enabled = ?, version = version + 1
-    WHERE id = ? AND version = ? AND (? = 0 OR enabled = 1 OR NOT EXISTS (${overlapping})) ${write.sql}
+    WHERE id = ? AND version = ? AND superseded = 0 AND (? = 0 OR enabled = 1 OR NOT EXISTS (${overlapping})) ${write.sql}
     RETURNING *, (SELECT name FROM users WHERE id = rota_routines.user_id) AS name`)
     .bind(enabled, id, input.ifVersion, enabled, ...write.args).first<RoutineRow>();
   if (changed) return toRoutine(changed);
