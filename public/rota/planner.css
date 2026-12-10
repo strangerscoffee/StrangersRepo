@@ -116,3 +116,57 @@
 .drag-impact{position:fixed;inset-inline:0;bottom:1.25rem;margin-inline:auto;width:max-content;max-width:min(30rem,calc(100% - 2rem));z-index:45;pointer-events:none;background:var(--surface);box-shadow:var(--lift)}
 .drag-impact.attention{background:var(--surface);box-shadow:inset 3px 0 var(--warn),var(--lift)}
 @media(max-width:1023px){.drag-impact{bottom:calc(5rem + env(safe-area-inset-bottom))}}
+
+/* Week preparation uses the existing roster, alongside it when the workspace is wide enough. */
+.prep-stage{container-type:inline-size;container-name:rota-week;min-width:0}
+.prep-layout{display:grid;gap:14px;align-items:start;min-width:0}
+.prep-board,.prep-review{min-width:0}
+.prep-review{display:grid;gap:10px;align-content:start;padding:12px;border-radius:var(--workspace-radius-panel,20px);background:var(--surface)}
+.prep-review[hidden]{display:none}
+.prep-head{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.prep-head h2,.prep-review p,.prep-routines :is(h3,p){margin:0}
+.prep-head h2{font-size:1.15rem;font-weight:750;letter-spacing:-.02em}
+.prep-content,.prep-notice{display:grid;gap:8px}
+.prep-notice .btn{justify-self:start}
+.prep-group{border:1px solid var(--line);border-radius:var(--workspace-radius-control,12px);min-width:0}
+.prep-group summary,.prep-cover summary{list-style:none;display:flex;align-items:center;gap:8px;min-height:44px;cursor:pointer;box-sizing:border-box}
+:is(.prep-group,.prep-cover) summary::-webkit-details-marker{display:none}
+.prep-group>summary{padding:4px 10px;font-weight:650;line-height:1.25}
+.prep-group h3{font-size:inherit;font-weight:inherit;margin:0}
+.prep-arrow{display:inline-flex;color:var(--muted);flex:none}
+.prep-arrow svg{width:15px;height:15px}
+:is(.prep-group,.prep-cover)[open]>summary .prep-arrow{transform:rotate(90deg)}
+.prep-count{flex:none;margin-inline-start:auto;padding:2px 8px;border-radius:999px;background:var(--sunk);color:var(--muted);font-size:.8rem;font-variant-numeric:tabular-nums}
+.prep-group.attention .prep-count{background:var(--warn-bg);color:var(--warn)}
+.prep-rows,.prep-routine-list{list-style:none;display:grid;margin:0;padding:0 10px;gap:0}
+.prep-rows li,.prep-routine-list li{min-width:0;display:grid;gap:2px;padding-block:8px;border-top:1px solid var(--line);font-size:.9rem;line-height:1.35}
+.prep-meta{display:block;color:var(--muted);font-size:.82rem;line-height:1.35}
+.prep-cover{margin-top:2px}
+.prep-cover summary{color:var(--accent);font-size:.86rem;font-weight:650;padding-inline:4px;border-radius:8px}
+.prep-pick-status{margin-inline-start:auto;color:var(--muted);font-weight:500;text-align:end}
+.prep-cover fieldset{display:grid;gap:4px;min-inline-size:0;margin:0 0 4px;padding:0;border:0}
+.prep-choice{display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:8px;min-height:44px;box-sizing:border-box;padding:6px 8px;border:1px solid var(--line);border-radius:9px;cursor:pointer}
+.prep-choice:has(input:checked){border-color:var(--accent);background:var(--accent-soft,var(--sunk))}
+.prep-choice:has(input:disabled){cursor:default}
+.prep-choice input{width:17px;height:17px;margin:0;accent-color:var(--accent)}
+.prep-add{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;padding-top:6px}
+.prep-add .btn,.prep-routines .btn{min-height:44px}
+.prep-signals:empty{display:none}
+.prep-signal-content>p,.prep-signal-empty{padding:0 10px 8px}
+.prep-signals-footer{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px}
+.prep-routine-group,.prep-routine-form{display:grid;gap:8px;min-width:0}
+.prep-routine-group h3,.prep-routine-form h3{font-size:1rem;font-weight:700}
+.prep-routine-list{padding:0}
+.prep-routine-list li{gap:5px}
+.prep-routine-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 8px}
+.prep-routine-head>div{flex:1 1 13rem;min-width:0}
+.prep-routine-source{display:grid;gap:2px;margin-bottom:6px}
+.prep-routine-form .sfoot{flex-wrap:wrap}
+@container rota-week (min-width:66rem){
+  .prep-layout:has(.prep-review:not([hidden])){grid-template-columns:minmax(0,1fr) clamp(17rem,26%,20rem);grid-template-areas:"board review"}
+  .prep-layout:has(.prep-review:not([hidden])) .prep-board{grid-area:board}
+  .prep-review{grid-area:review}
+}
+@container rota-week (66rem <= width < 93rem){
+  .prep-layout:has(.prep-review:not([hidden])) .prep-board .split{grid-template-columns:minmax(0,1fr)}
+}

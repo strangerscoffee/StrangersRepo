@@ -1,9 +1,10 @@
 // Week planning, shift editing and the day view. Loaded on demand by the rota shell.
 import { moveImpact } from "./move-impact.js";
+import { createWeekPreparation } from "./prepare-week.js";
 
 export default function createPlanner({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
-    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus,
+    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet,
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
     amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs, r2,
@@ -11,6 +12,8 @@ export default function createPlanner({
 }) {
   const { $, el, svgi, initials, addDays, dow, londonToday, monday } = SC;
   const AMEND_REASONS = ["Late", "Left early", "Went home sick", "Off sick", "Stayed late", "Break corrected"];
+  const preparation = createWeekPreparation({ R, ICON, DAY_NAMES, api, get, readWeek, render, btn, ghost,
+    openSheet, refreshAfterSheet, rememberFocus, longD, shortM, hrs, r2, plural, jobWord });
 
   const personOf = (d, id) => d.people.find((p) => p.id === id);
   const nameOf = (d, id) => (id ? personOf(d, id)?.name || "Someone" : null);
@@ -491,11 +494,14 @@ export default function createPlanner({
       rerenderWeekBody();
       SC.reveal(weekBody, { offset: 0 });
     }, "View");
+    const prep = preparation.mount(d, isCurrent);
     const toolbar = el("div", { class: "rtool", role: "group", "aria-label": "Week planning" }, viewControl,
-      el("span", { class: "grow" }), copy, pub);
+      el("span", { class: "grow" }), prep?.trigger, copy, pub);
     weekBody = el("div", { class: "stack" }, ...weekBodyKids(d));
     enableShiftMoves(weekBody, d);
-    return [toolbar, problemPanel(d), weekBody];
+    if (!prep) return [toolbar, problemPanel(d), weekBody];
+    return [toolbar, el("div", { class: "prep-stage" }, el("div", { class: "prep-layout" },
+      prep.panel, el("div", { class: "prep-board stack" }, problemPanel(d), weekBody)))];
   }
 
   // What's changed since the week was published (d.changes from src/rota/changes.ts, admins only).
@@ -875,6 +881,8 @@ export default function createPlanner({
       } }));
     const tools = isNew ? null : el("div", { class: "row stools" },
       ghost("Move shift…", () => { moving = true; editor.classList.add("moving-shift"); drawFoot(); f.site.focus(); }, { class: "btn ghost sm" }),
+      R.tab === "week" && personOf(d, s.userId) && s.updatedAt
+        ? ghost("Make a routine", () => preparation.makeRoutine(s, d), { class: "btn ghost sm", "aria-haspopup": "dialog", "data-w": null }) : null,
       ghost("Duplicate", async () => {
         const r = await act(() => api("POST", "/api/rota/shifts", { ...f.values(), userId: null }), "Duplicated as an open shift. Change its day or person.");
         if (r) { closeSheets(); if (R.weekData) R.weekData._at = 0; const nd = await loadWeek(mondayOfDay(r.shift.day), true); openShift(r.shift, nd); rerenderSoon(); }
@@ -1103,5 +1111,5 @@ export default function createPlanner({
       el("div", { class: "amfoot" }, el("label", { class: "chours" }, el("span", { text: "Break" }), brkIn, el("span", { text: "min" })), quick, why, el("span", { class: "row" }, reset, save)));
   }
 
-  return { week: renderWeek, day: renderDay, siteGrid, phoneDay, clear() { weekBody = null; } };
+  return { week: renderWeek, day: renderDay, siteGrid, phoneDay, clear() { weekBody = null; preparation.clear(); } };
 }

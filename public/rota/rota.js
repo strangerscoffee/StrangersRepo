@@ -1386,7 +1386,7 @@
   }));
   const Planner = rotaFeature('planner', create => create({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
-    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus,
+    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet,
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
     amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs, r2,

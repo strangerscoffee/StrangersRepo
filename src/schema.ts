@@ -9,6 +9,7 @@ import { ensureTrackingCheckHistory, ensureTrackingCheckHistorySources } from ".
 import { ensureTrackingReconciliationSchema } from "./wholesale/trackingReconciliationSchema";
 import { ensureTrackingReferenceHistory } from "./wholesale/trackingReferenceHistory";
 import { migrateHolidayReminders, migrateLeave } from "./rota/leave/schema";
+import { migrateRoutines, migrateRoutineTemplateIndex } from "./rota/routineSchema";
 import { migrateSickness } from "./rota/sickness";
 import { migrateInvites } from "./wholesaleImport";
 import { migrateAnnouncement } from "./wholesaleAnnouncement";
@@ -1069,6 +1070,8 @@ const MIGRATIONS: Migration[] = [
       catch (error) { if (!(await columns(env, "bike_courier_connection")).has("hours")) throw error; }
     }
   } },
+  { id: 95, name: "Staff rota routines and prepared week approvals", run: migrateRoutines },
+  { id: 96, name: "Index staff rota routines by shift template", run: migrateRoutineTemplateIndex },
 ];
 
 async function migrate(env: Env): Promise<void> {

@@ -568,7 +568,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
   if (caller.changes) return json(caller.changes);
 
   if (p.startsWith("/api/rota/")) {
-    const res = await handleRota(req, env, ctx, p.slice("/api/rota/".length), user, links);
+    const res = await handleRota(req, env, ctx, p.slice("/api/rota/".length), caller, links);
     if (!isGet && res.ok) await bumpChanges(env, ctx, p, "rota");
     return res;
   }

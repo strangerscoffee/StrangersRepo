@@ -4,6 +4,7 @@ import { invalid, json } from "../../http";
 import { loadClosures, loadCtx, loadPeople, loadShifts, loadSites, touchWeek, weekRow } from "../load";
 import { snapshotOf } from "../changes";
 import { openState } from "../problems";
+import { planningRevision, revisionRead } from "../routineSchema";
 import { ROTA_SITES, RotaRequest } from "../types";
 import { weekView } from "../views";
 import { addDays, conflict, dow, isDay, londonToday, mondayOf, nowMs, round2 } from "../util";
@@ -13,7 +14,7 @@ import { monthHours } from "../payroll";
 import { csvCell } from "../../../public/shared/csv.js";
 
 export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
-  const { env, exec, user, route, m, q, needMgr, body, mailLinks } = r;
+  const { env, exec, user, route, m, q, needMgr, adminWrite, body, mailLinks } = r;
 
   if (route === "week" && m === "GET") {
     const start = q("start") || londonToday();
@@ -64,17 +65,27 @@ export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
     const b = await body();
     if (!isDay(b.week)) throw invalid("Choose a real week.");
     const week = mondayOf(b.week);
-    // What it looks like now, to show what's changed before it's next published (src/rota/changes.ts).
-    const ctx = await loadCtx(env, week), at = nowMs();
-    const snapshot = JSON.stringify(snapshotOf(ctx.shifts.filter((x) => x.day >= ctx.days[0] && x.day <= ctx.days[6]), ctx.timeOff, at));
-    await env.DB.prepare(
-      `INSERT INTO rota_weeks (week, published_at, published_by, changed_at, changes, published_shifts) VALUES (?, ?, ?, ?, 0, ?)
-       ON CONFLICT (week) DO UPDATE SET published_at = excluded.published_at, published_by = excluded.published_by, changes = 0, published_shifts = excluded.published_shifts`,
-    ).bind(week, at, user.id, at, snapshot).run();
-    // {email: true}: email the people on it (only those whose shifts changed, once it has been emailed before).
-    let emailed = 0;
-    if (b.email === true && emailReady(env)) emailed = await sendWeek(env, exec, await planWeek(env, week, ctx), week, mailLinks, await actor(env, user), { at, snapshot });
-    return json({ ...(await weekView(env, week, user)), emailed });
+    const write = await adminWrite();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const revision = await planningRevision(env);
+      // Capture the exact shifts and leave at publication, including a concurrent preparation that commits first.
+      const ctx = await loadCtx(env, week), at = nowMs();
+      const snapshot = JSON.stringify(snapshotOf(ctx.shifts.filter((x) => x.day >= ctx.days[0] && x.day <= ctx.days[6]), ctx.timeOff, at));
+      const saved = await env.DB.prepare(
+        `INSERT INTO rota_weeks (week, published_at, published_by, changed_at, changes, published_shifts)
+         SELECT ?, ?, ?, ?, 0, ? WHERE (${revisionRead}) = ?${write.sql}
+         ON CONFLICT (week) DO UPDATE SET published_at = excluded.published_at, published_by = excluded.published_by, changes = 0, published_shifts = excluded.published_shifts`,
+      ).bind(week, at, user.id, at, snapshot, revision, ...write.args).run();
+      if (!saved.meta.changes) {
+        await write.check(env);
+        continue;
+      }
+      // {email: true}: email the people on it (only those whose shifts changed, once it has been emailed before).
+      let emailed = 0;
+      if (b.email === true && emailReady(env)) emailed = await sendWeek(env, exec, await planWeek(env, week, ctx), week, mailLinks, await actor(env, user), { at, snapshot });
+      return json({ ...(await weekView(env, week, user)), emailed });
+    }
+    throw conflict("The rota changed while this week was being published. Check the week and try again.");
   }
 
   // What publishing would email: for the publish sheet's "Email …" line.

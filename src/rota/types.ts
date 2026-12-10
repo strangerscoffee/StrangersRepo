@@ -1,4 +1,5 @@
 // The rota's types and constants (see src/rota/index.ts).
+import type { StaffWritePermission } from "../access";
 import { User } from "../auth";
 import { Env } from "../http";
 
@@ -19,7 +20,6 @@ export type SiteId = string;
 export const SITE_IDS = new Set<string>(ROTA_SITES.map((s) => s.id));
 export const JOBS = new Set(["", "opens", "closes"]);
 export const DAY_KEYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
-export const REST_MINS = 11 * 60; // UK Working Time Regulations: 11 hours' daily rest
 export const BREAK_AFTER_MINS = 6 * 60; // a 20-minute rest break for shifts over 6 hours
 export const BREAK_MINS = 20;
 export const MAX_TEXT = 500;
@@ -86,6 +86,7 @@ export interface ShiftInput { site: string; day: string; start: string; end: str
 export interface RotaRequest {
   env: Env; exec: ExecutionContext; user: User; route: string; seg: string[]; m: string; q: (k: string) => string | null;
   mgr: boolean; admin: boolean; needMgr: () => void; needAdmin: () => void; needSiteManager: () => void; body: () => Promise<any>;
+  adminWrite: () => Promise<StaffWritePermission>;
   withProblems: boolean; links: { rota: string; diary: string; admin?: string };
   mailLinks: { rota: string; diary: string }; // the same as full addresses, for emails
 }
