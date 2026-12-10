@@ -1001,11 +1001,11 @@
         <p class="team-panel-note">Backups contain the diary, rota, wholesale and account records. Passwords and allergen PDFs are excluded.</p>
       </section>
       <section class="group glass team-panel backup-exports">${workspacePanelHead("Exports")}
-        <div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>Hours for payroll</b><span id="hoursHint">${hoursMode === "month" ? "Rota · CSV for a calendar month: hours by site, basic and overtime, holiday and sick days" : "Rota · CSV per person and site for a week, with overtime"}</span>
+        <div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>Hours for payroll</b><span id="hoursHint">${hoursMode === "month" ? "Review and sign off hours and paid leave for a calendar month" : "Review and sign off hours and paid leave for a week"}</span>
           <span class="inline"><span class="seg" role="group" aria-label="Payroll period">${[["month", "Month"], ["week", "Week"]].map(([v, t]) => html`<button type="button" data-act="hours-mode" data-id="${v}" aria-pressed="${String(v === hoursMode)}">${t}</button>`)}</span>
             <span class="inline" id="hoursMonthPick" ${hoursMode === "month" ? "" : raw("hidden")}><label class="fl" for="hoursMonth">Month</label><select id="hoursMonth">${months.map(m => html`<option value="${m}" ${m === pickMonth ? raw("selected") : ""}>${monthName(m)}</option>`)}</select></span>
             <span class="inline" id="hoursWeekPick" ${hoursMode === "week" ? "" : raw("hidden")}><label class="fl" for="hoursWeek">Week of</label><select id="hoursWeek">${weeks.map(w => html`<option value="${w}">${isoShort(w)}</option>`)}</select></span></span></span>
-          <span class="end"><button class="btn sm soft" type="button" data-act="hours" aria-label="Download payroll hours CSV">${svg("dl")}Download CSV</button></span></div>
+          <span class="end"><button class="btn sm soft" type="button" data-act="hours">Review payroll</button></span></div>
         <div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>All shifts</b><span>Rota · CSV, planned and as worked</span>
           <span class="export-dates"><label><span>From</span><input type="date" id="shFrom" value="${monthAgo}" aria-label="From"></label><label><span>To</span><input type="date" id="shTo" value="${today}" aria-label="To"></label></span></span>
           <span class="end"><button class="btn sm soft" type="button" data-act="shifts" aria-label="Download all shifts CSV">${svg("dl")}Download CSV</button></span></div>
@@ -1499,12 +1499,18 @@
         el.disabled = true;
         try { await api("POST", "/api/admin/backups"); toast("Backup made"); reload(); } catch (e) { toast(e.message); el.disabled = false; }
         return;
-      case "hours": location.href = S.hoursMode === "week" ? `/api/rota/hours?start=${encodeURIComponent($("#hoursWeek").value)}&format=csv` : `/api/rota/hours?month=${encodeURIComponent($("#hoursMonth").value)}&format=csv`; return;
+      case "hours": {
+        const selection = S.hoursMode === "week" ? `pay-week/${$("#hoursWeek").value}` : `month/${$("#hoursMonth").value}`;
+        const rota = new URL(S.links.rota, location.origin);
+        rota.hash = "hours/" + selection;
+        location.href = rota.href;
+        return;
+      }
       case "hours-mode": {
         S.hoursMode = id === "week" ? "week" : "month";
         document.querySelectorAll('[data-act="hours-mode"]').forEach((b) => b.setAttribute("aria-pressed", String(b.dataset.id === S.hoursMode)));
         $("#hoursMonthPick").hidden = S.hoursMode !== "month"; $("#hoursWeekPick").hidden = S.hoursMode !== "week";
-        $("#hoursHint").textContent = S.hoursMode === "month" ? "Rota · CSV for a calendar month: hours by site, basic and overtime, holiday and sick days" : "Rota · CSV per person and site for a week, with overtime";
+        $("#hoursHint").textContent = S.hoursMode === "month" ? "Review and sign off hours and paid leave for a calendar month" : "Review and sign off hours and paid leave for a week";
         return;
       }
       case "shifts": {

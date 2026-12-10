@@ -24,10 +24,10 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await server?.stop(); });
 
-for (const [name, viewport, from, week] of [
-  ["desktop", { width: 1440, height: 900 }, "2030-10-07", "2030-10-14"],
-  ["phone", { width: 393, height: 852 }, "2030-10-21", "2030-10-28"],
-]) test(`copy, clear and publication show the latest exact confirmation on ${name}`, { timeout: 65000 }, async t => {
+for (const [name, viewport, week] of [
+  ["desktop", { width: 1440, height: 900 }, "2030-10-14"],
+  ["phone", { width: 393, height: 852 }, "2030-10-28"],
+]) test(`clear and publication show the latest exact confirmation on ${name}`, { timeout: 65000 }, async t => {
   const context = await browser.newContext({ viewport, hasTouch: name === "phone" });
   t.after(() => context.close());
   const [cookieName, value] = admin.split("=");
@@ -43,21 +43,9 @@ for (const [name, viewport, from, week] of [
     const intercept = async route => { await add(week, start); await route.continue(); };
     await page.route(url, intercept, { times: 1 });
   }
-  await add(from, "09:00");
   await add(week, "10:00");
   await page.goto(server.base + "/rota/#week/" + week);
-
-  await button("Copy last week").click();
-  await sheet.getByRole("heading", { name: "Replace 1 future shift?" }).waitFor();
-  await addDuringApproval("copy", "11:00");
-  await button("Replace 1 future shift", sheet).click();
-  await sheet.getByRole("alert").filter({ hasText: "The rota changed" }).waitFor();
-  assert.deepEqual((await view(week)).shifts.map(s => s.start), ["10:00", "11:00"]);
-  await button("Review latest", sheet).click();
-  await sheet.getByRole("heading", { name: "Replace 2 future shifts?" }).waitFor();
-  await button("Replace 2 future shifts", sheet).click();
-  await toast.filter({ hasText: "Copied 1 shift" }).waitFor();
-  assert.deepEqual((await view(week)).shifts.map(s => s.start), ["09:00"]);
+  assert.equal(await button("Copy last week").count(), 0);
 
   await button("Clear rota").click();
   await sheet.getByRole("heading", { name: "Clear 1 future shift?" }).waitFor();
@@ -71,9 +59,7 @@ for (const [name, viewport, from, week] of [
   await toast.filter({ hasText: "Cleared 2 future shifts" }).waitFor();
   await button("Clear rota").waitFor({ state: "hidden" });
 
-  await button("Copy last week").click();
-  await button("Copy 1 shift", sheet).click();
-  await toast.filter({ hasText: "Copied 1 shift" }).waitFor();
+  await add(week, "09:00");
   await button("Publish week").click();
   await sheet.getByText(/1 · 6.5 hours/).waitFor();
   await addDuringApproval("publish", "13:00");

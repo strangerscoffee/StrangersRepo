@@ -939,8 +939,15 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     const title = new Date(month + "-01T12:00:00Z").toLocaleDateString("en-GB", { month: "long", year: "numeric", timeZone: "UTC" });
     assert.match(await m.page.locator("body").innerText(), new RegExp(title + " · all sites · for payroll"));
     const row = m.page.locator(".mtable tbody tr", { hasText: "Alex Brown" });
-    assert.match(await row.innerText(), /Alex Brown\s+\d+(\.\d+)?\*?/, "Alex has hours this month");
-    assert.equal(await m.page.locator(`a[href="/api/rota/hours?month=${month}&format=csv"]`).count(), 1);
+    assert.match(await row.innerText(), /\d+(\.\d+)?h planned/, "Alex has hours this month");
+    const payroll = m.page.getByRole("link", { name: "Download payroll CSV" });
+    if (!(await payroll.count())) {
+      const warnings = m.page.getByRole("checkbox", { name: /I reviewed the warnings/ });
+      if (await warnings.count()) await warnings.check();
+      await m.page.getByRole("button", { name: "Sign off payroll" }).click();
+    }
+    await payroll.waitFor();
+    assert.match(await payroll.getAttribute("href"), new RegExp(`month=${month}&format=csv&signoff=\\d+`));
     assert.equal(await m.page.locator(`a[href="/api/rota/hours?month=${month}&format=shifts"]`).count(), 1);
     assert.equal(await m.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "no sideways scrolling");
     const csv = await m.page.evaluate(async (u) => (await fetch(u)).text(), `/api/rota/hours?month=${month}&format=csv`);
@@ -1089,7 +1096,12 @@ test("dragging a rota shift moves the original card, updates cover, and supports
     const card = page.locator(`[data-shift-id="${shift.id}"]`);
     const writes = [];
     page.on("request", r => { if (r.method() === "PATCH" && r.url().includes("/api/rota/shifts/")) writes.push(r.postDataJSON()); });
-    await card.dragTo(source);
+    // Separate the pointer positions so dropping a card in its own cell crosses the native drag threshold.
+    const bottom = await source.evaluate(cell => cell.clientHeight - 4);
+    await card.evaluate(node => node.addEventListener("dragend", () => { node.dataset.dragEnded = "yes"; }, { once: true }));
+    await card.dragTo(source, { sourcePosition: { x: 10, y: 8 }, targetPosition: { x: 10, y: bottom } });
+    assert.equal(await card.getAttribute("data-drag-ended"), "yes");
+    assert.equal(await page.locator("#sheet").isVisible(), false);
     assert.equal(writes.length, 0);
     await card.dragTo(target);
     await target.locator("[data-shift-id]").waitFor();

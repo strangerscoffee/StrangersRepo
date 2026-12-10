@@ -1,5 +1,5 @@
-// Hours for a calendar month, for payroll (Rota → Hours → Month; admins only, like the week's hours). Everyone who
-// worked or was off in the month: paid hours on the rota (amended on-the-day hours where there are any) by site,
+// Payroll review for a calendar month or a Monday–Sunday week (admins only). Everyone who
+// worked or was off in the period: paid hours on the rota (recorded hours where there are any) by site,
 // basic and overtime hours, holiday, sickness, unpaid and unauthorised absence, and two CSVs: one row a person for
 // payroll, and every shift for checking it.
 //
@@ -7,11 +7,13 @@
 // dated coverage, use the maximum in effect for that week. Whole-week context crosses month boundaries,
 // but each shift's basic and overtime hours belong to its own calendar month.
 import type { Env } from "../http";
-import { invalid, json } from "../http";
-import { loadPeople, loadShifts } from "./load";
-import { ROTA_SITES, Shift } from "./types";
-import { addDays, dateOf, isoOf, londonToday, mondayOf, round2 } from "./util";
-import { markOvertime } from "./shift";
+import { invalid, json, SQL_NOW_MS } from "../http";
+import type { StaffWritePermission } from "../access";
+import type { User } from "../auth";
+import { ROTA_SITES, Shift, ShiftRow } from "./types";
+import { addDays, conflict, dateOf, isDay, isoOf, londonToday, mondayOf, round2 } from "./util";
+import { markOvertime, toShift } from "./shift";
+import { payrollRevisionRead } from "./payrollSchema";
 import { csvCell } from "../../public/shared/csv.js";
 
 export const isMonth = (s: unknown): s is string => typeof s === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(s);
@@ -26,16 +28,16 @@ export function monthRange(month: string): { from: string; to: string } {
 
 /** All working weeks intersecting the month; preceding days establish the overtime threshold. */
 export function payWeeks(from: string, to: string): string[] {
-  const out: string[] = [];
-  for (let w = mondayOf(from); w <= to; w = addDays(w, 7)) out.push(w);
-  return out;
+  const monday = mondayOf(from);
+  const weeks = Math.floor((dateOf(to).getTime() - dateOf(monday).getTime()) / (7 * 864e5));
+  return Array.from({ length: weeks + 1 }, (_, i) => addDays(monday, 7 * i));
 }
 
 // "other": older time off not yet classified in Holiday management (kind legacy), shown for payroll to check.
 const DAY_KINDS = ["annual", "sick", "unpaid", "unauthorised", "other"] as const;
 type Kind = (typeof DAY_KINDS)[number];
 
-/** "3 Nov", "3–5 Nov", "28 Nov (half)": a run of days for the CSV. */
+/** "3 Nov", "3–5 Nov", "30 Nov–2 Dec", "28 Nov (half)": a run of days for the CSV. */
 function runsText(days: Map<string, number>): string {
   const sorted = [...days.keys()].sort();
   const out: string[] = [];
@@ -44,7 +46,9 @@ function runsText(days: Map<string, number>): string {
     let j = i;
     while (j + 1 < sorted.length && addDays(sorted[j], 1) === sorted[j + 1] && days.get(sorted[j + 1]) === 1 && days.get(sorted[i]) === 1) j++;
     const half = days.get(sorted[i])! < 1 ? " (half)" : "";
-    out.push(i === j ? label(sorted[i]) + half : `${Number(sorted[i].slice(8, 10))}–${label(sorted[j])}`);
+    const sameMonth = sorted[i].slice(0, 7) === sorted[j].slice(0, 7);
+    const start = sameMonth ? Number(sorted[i].slice(8, 10)) : label(sorted[i]);
+    out.push(i === j ? label(sorted[i]) + half : `${start}–${label(sorted[j])}`);
     i = j + 1;
   }
   return out.join(", ");
@@ -80,28 +84,60 @@ function historicalMaximum(revisions: ContractRevision[] | undefined, week: stri
 const reviewText = (item: OvertimeReview) => item.reason === "changed_midweek"
   ? `maximum changed midweek (week of ${item.week})` : `no dated maximum (week of ${item.week})`;
 
-export async function monthHours(env: Env, month: string, format: string | null): Promise<Response> {
-  if (!isMonth(month)) throw invalid("Choose a real month.");
-  const { from, to } = monthRange(month);
-  const weeks = payWeeks(from, to);
+type PayrollPerson = { id: string; name: string; role: string; active: number; contractMin: number | null; contractMax: number | null };
+type PayrollLeave = {
+  id: string; user_id: string; from_day: string; to_day: string; kind: string; from_time: string | null;
+  to_time: string | null; covered_opening: number; has_saved_charges: number; version: number;
+};
+type LeaveCharge = { time_off_id: string; day: string; units: number; unit: string };
+type Receipt = { id: number; version: string; dataVersion: string; at: number; by: string; acknowledgedWarnings: number };
+type PayrollEvidence = { people: { userId: string; name: string; version: string }[]; unassigned: string };
+type SavedPayroll = { snapshot: string; csv: string };
+type SignedFigures = { userId: string; plannedHours: number; recordedHours: number; holidayDays: number; holidayHours: number };
+
+async function fingerprint(value: unknown): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(value)));
+  return [...new Uint8Array(bytes)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+function workEvidence(s: Shift) {
+  return [s.id, s.site, s.day, s.start, s.end, s.breakMins, s.actualStart, s.actualEnd, s.actualBreakMins, s.updatedAt];
+}
+
+async function readPayroll(env: Env, period: string) {
+  const monthly = isMonth(period);
+  if (!monthly && (!isDay(period) || mondayOf(period) !== period)) throw invalid("Choose a calendar month or the Monday of a week.");
+  const { from, to } = monthly ? monthRange(period) : { from: period, to: addDays(period, 6) };
   const loadFrom = mondayOf(from);
+  if (!isDay(loadFrom) || !isDay(to)) throw invalid("Choose a period with a valid start and end date.");
+  const weeks = payWeeks(from, to);
   const today = londonToday(), currentWeek = mondayOf(today);
   const lastPastWeek = weeks.filter((week) => week < currentWeek).at(-1);
-  const [people, shifts, users, offs, charges, published, revisions] = await Promise.all([
-    loadPeople(env),
-    loadShifts(env, loadFrom, to),
-    env.DB.prepare("SELECT id, name, role FROM users").all<{ id: string; name: string; role: string }>(),
-    env.DB.prepare("SELECT id, user_id, from_day, to_day, kind, from_time, covered_opening, EXISTS(SELECT 1 FROM rota_leave_days d WHERE d.time_off_id=t.id) AS has_saved_charges FROM rota_time_off t WHERE status = 'approved' AND from_day <= ? AND to_day >= ?")
-      .bind(to, from).all<{ id: string; user_id: string; from_day: string; to_day: string; kind: string; from_time: string | null; covered_opening: number; has_saved_charges: number }>(),
-    env.DB.prepare("SELECT time_off_id, day, units, unit FROM rota_leave_days WHERE day BETWEEN ? AND ?")
-      .bind(from, to).all<{ time_off_id: string; day: string; units: number; unit: string }>(),
-    env.DB.prepare("SELECT week FROM rota_weeks WHERE published_at IS NOT NULL AND week BETWEEN ? AND ?").bind(mondayOf(from), to).all<{ week: string }>(),
-    lastPastWeek ? env.DB.prepare(`SELECT user_id, from_day, contract_max FROM rota_contract_history
-      WHERE from_day <> '2000-01-01' AND from_day <= ? ORDER BY user_id, from_day`)
-      .bind(addDays(lastPastWeek, 6)).all<ContractRevision>().then((r) => r.results) : [],
+  // A D1 batch gives the review, receipt and revision the same database snapshot.
+  const reads = await env.DB.batch([
+    env.DB.prepare(payrollRevisionRead),
+    env.DB.prepare(`SELECT u.id, u.name, u.role, u.active, p.contract_min AS contractMin, p.contract_max AS contractMax
+      FROM users u LEFT JOIN rota_people p ON p.user_id = u.id AND u.active = 1`),
+    env.DB.prepare("SELECT * FROM rota_shifts WHERE day BETWEEN ? AND ? ORDER BY day, start, site, id").bind(loadFrom, to),
+    env.DB.prepare(`SELECT id, user_id, from_day, to_day, kind, from_time, to_time, covered_opening, version,
+      EXISTS(SELECT 1 FROM rota_leave_days d WHERE d.time_off_id=t.id) AS has_saved_charges
+      FROM rota_time_off t WHERE status = 'approved' AND from_day <= ? AND to_day >= ? ORDER BY id`).bind(to, from),
+    env.DB.prepare("SELECT time_off_id, day, units, unit FROM rota_leave_days WHERE day BETWEEN ? AND ? ORDER BY day").bind(from, to),
+    env.DB.prepare("SELECT week FROM rota_weeks WHERE published_at IS NOT NULL AND week BETWEEN ? AND ?").bind(loadFrom, to),
+    env.DB.prepare(`SELECT user_id, from_day, contract_max FROM rota_contract_history
+      WHERE from_day <> '2000-01-01' AND from_day <= ? ORDER BY user_id, from_day`).bind(lastPastWeek ? addDays(lastPastWeek, 6) : ""),
+    env.DB.prepare(`SELECT id, review_version AS version, data_version AS dataVersion, signed_at AS at, signed_name AS by,
+      acknowledged_warnings AS acknowledgedWarnings FROM rota_payroll_signoffs WHERE period = ? ORDER BY id DESC`).bind(period),
+    env.DB.prepare("SELECT snapshot, csv FROM rota_payroll_signoffs WHERE period = ? ORDER BY id DESC LIMIT 1").bind(period),
   ]);
-  const inMonth = (s: Shift) => s.day >= from && s.day <= to;
-  const worked = shifts.filter((s) => s.userId && inMonth(s));
+  const [revision, accounts, shiftRows, offs, charges, published, revisions, receipts, saved] = reads.map(r => r.results) as [
+    { v: number }[], PayrollPerson[], ShiftRow[], PayrollLeave[], LeaveCharge[], { week: string }[], ContractRevision[], Receipt[], SavedPayroll[],
+  ];
+  if (!revision.length) throw new Error("The payroll revision is missing.");
+  const people = new Map(accounts.map(p => [p.id, p]));
+  const shifts = shiftRows.map(toShift);
+  const inPeriod = (s: Shift) => s.day >= from && s.day <= to;
+  const worked = shifts.filter((s) => s.userId && inPeriod(s));
   const histories = weeklyContracts(revisions);
   const decisions = new Map<string, number | null>();
   const review = new Map<string, OvertimeReview[]>();
@@ -123,16 +159,18 @@ export async function monthHours(env: Env, month: string, format: string | null)
   });
 
   // Absence by person and kind: the days (1, or ½ for part of a day) and, for holiday, the charge taken.
-  type Absence = { days: Map<string, number>; charge: { days: number; hours: number } };
+  type Absence = { days: Map<string, number>; charge: { days: number; hours: number }; estimatedDays: number };
   const absence = new Map<string, Record<Kind, Absence>>();
-  const chargesOf = new Map<string, typeof charges.results>();
-  for (const c of charges.results) (chargesOf.get(c.time_off_id) || chargesOf.set(c.time_off_id, []).get(c.time_off_id)!).push(c);
-  for (const t of offs.results) {
+  const chargesOf = new Map<string, LeaveCharge[]>();
+  for (const c of charges) (chargesOf.get(c.time_off_id) || chargesOf.set(c.time_off_id, []).get(c.time_off_id)!).push(c);
+  const leaveEvidence = new Map<string, unknown[]>();
+  for (const t of offs) {
     const kind: Kind | null = t.kind === "legacy" ? "other" : (DAY_KINDS as readonly string[]).includes(t.kind) ? (t.kind as Kind) : null;
     if (!kind) continue;
     const saved = chargesOf.get(t.id);
     if (!saved?.length && (t.has_saved_charges || t.covered_opening)) continue;
-    const mine = absence.get(t.user_id) || absence.set(t.user_id, Object.fromEntries(DAY_KINDS.map((k) => [k, { days: new Map(), charge: { days: 0, hours: 0 } }])) as Record<Kind, Absence>).get(t.user_id)!;
+    (leaveEvidence.get(t.user_id) || leaveEvidence.set(t.user_id, []).get(t.user_id)!).push([t, saved || []]);
+    const mine = absence.get(t.user_id) || absence.set(t.user_id, Object.fromEntries(DAY_KINDS.map((k) => [k, { days: new Map(), charge: { days: 0, hours: 0 }, estimatedDays: 0 }])) as Record<Kind, Absence>).get(t.user_id)!;
     const a = mine[kind];
     const portion = t.from_time ? 0.5 : 1;
     // Two non-overlapping approved half-days count as one date, never more than a full day.
@@ -150,15 +188,17 @@ export async function monthHours(env: Env, month: string, format: string | null)
       }
     } else {
       for (let d = t.from_day < from ? from : t.from_day; d <= (t.to_day > to ? to : t.to_day); d = addDays(d, 1)) {
-        a.charge.days += addPortion(d); // no saved charge (older records): a calendar day each, half for part of a day
+        const units = addPortion(d); // older records use calendar days when there is no saved charge
+        a.charge.days += units;
+        a.estimatedDays += units;
       }
     }
   }
 
   const ids = new Set<string>([...worked.map((s) => s.userId!), ...absence.keys()]);
+  const pub = new Set(published.map((r) => r.week));
   const rows = [...ids].map((id) => {
     const p = people.get(id);
-    const u = users.results.find((x) => x.id === id);
     const contractMax = p?.contractMax ?? null;
     const mine = worked.filter((s) => s.userId === id);
     const hours = round2(mine.reduce((h, s) => h + s.hours, 0));
@@ -167,14 +207,19 @@ export async function monthHours(env: Env, month: string, format: string | null)
     const days = (k: Kind) => round2(a ? [...a[k].days.values()].reduce((t, n) => t + n, 0) : 0);
     const dates = (k: Kind) => (a ? runsText(a[k].days) : "");
     return {
-      userId: id, name: p?.name || u?.name || "Someone", role: p?.role || u?.role || "", active: !!p,
+      userId: id, name: p?.name || "Someone", role: p?.role || "", active: p?.active === 1,
       contractMin: p?.contractMin ?? null, contractMax,
       overtimeReview: review.get(id) || [],
       hours, basicHours: round2(Math.max(0, hours - overtime)), overtime,
-      plannedHours: round2(mine.reduce((h, s) => h + s.plannedHours, 0)), shifts: mine.length, amended: mine.filter((s) => s.adjusted).length,
+      plannedHours: round2(mine.reduce((h, s) => h + s.plannedHours, 0)),
+      recordedHours: round2(mine.filter((s) => s.adjusted).reduce((h, s) => h + s.hours, 0)),
+      estimatedHours: round2(mine.filter((s) => !s.adjusted).reduce((h, s) => h + s.plannedHours, 0)),
+      shifts: mine.length, amended: mine.filter((s) => s.adjusted).length,
+      missingRecords: mine.filter(s => !s.adjusted && s.day < today).length,
       sites: Object.fromEntries(ROTA_SITES.map((s) => [s.id, round2(mine.filter((x) => x.site === s.id).reduce((h, x) => h + x.hours, 0))])),
       holidayDays: round2(a?.annual.charge.days || 0),
       holidayHours: round2(a?.annual.charge.hours || 0), holidayDates: dates("annual"),
+      estimatedHolidayDays: round2(a?.annual.estimatedDays || 0),
       // Sick days one by one (payroll software takes each date): the page lists them, the CSV has them too.
       sickDays: days("sick"), sickDates: a ? eachDayText(a.sick.days) : "",
       sickDayList: a ? [...a.sick.days.entries()].sort(([x], [y]) => x.localeCompare(y)).map(([date, n]) => ({ date, half: n < 1 })) : [],
@@ -182,21 +227,76 @@ export async function monthHours(env: Env, month: string, format: string | null)
       unauthorisedDays: days("unauthorised"), unauthorisedDates: dates("unauthorised"),
       otherDays: days("other"), otherDates: dates("other"),
     };
-  }).sort((a, b) => a.name.localeCompare(b.name));
+  }).sort((a, b) => a.name.localeCompare(b.name) || a.userId.localeCompare(b.userId));
 
-  const weeksInMonth: string[] = [];
-  for (let w = mondayOf(from); w <= to; w = addDays(w, 7)) weeksInMonth.push(w);
-  const pub = new Set(published.results.map((r) => r.week));
   const shiftStatus = (s: Shift) => s.adjusted ? "Actual hours recorded" : s.day >= today ? "Scheduled, not confirmed" : !pub.has(mondayOf(s.day)) ? "Unpublished schedule, not confirmed" : "Published schedule, not independently confirmed";
-  const draftWeeks = weeksInMonth.filter((w) => !pub.has(w) && shifts.some((s) => s.day >= w && s.day <= addDays(w, 6) && inMonth(s)));
+  const draftWeeks = weeks.filter((w) => !pub.has(w) && shifts.some((s) => s.day >= w && s.day <= addDays(w, 6) && inPeriod(s)));
+  const open = shifts.filter(s => !s.userId && inPeriod(s));
+  const names = new Map(rows.map(r => [r.userId, r.name]));
+  const missing = worked.filter(s => !s.adjusted && s.day < today).map(s => ({
+    id: s.id, day: s.day, name: names.get(s.userId!)!, site: s.site, start: s.start, end: s.end,
+  }));
+  const siteTotals = Object.fromEntries(ROTA_SITES.map((s) => [s.id, round2(worked.filter((x) => x.site === s.id).reduce((h, x) => h + x.hours, 0))]));
+  const sum = (k: "hours" | "plannedHours" | "recordedHours" | "estimatedHours" | "overtime" | "basicHours" | "holidayDays" | "holidayHours" | "estimatedHolidayDays" | "sickDays" | "unpaidDays" | "unauthorisedDays" | "otherDays") =>
+    round2(rows.reduce((t, r) => t + r[k], 0));
+  const report = {
+    period, month: monthly ? period : null, from, to, people: rows, siteTotals,
+    total: sum("hours"), planned: sum("plannedHours"), recorded: sum("recordedHours"), estimated: sum("estimatedHours"),
+    basic: sum("basicHours"), overtime: sum("overtime"),
+    holidayDays: sum("holidayDays"), holidayHours: sum("holidayHours"), estimatedHolidayDays: sum("estimatedHolidayDays"),
+    sickDays: sum("sickDays"), unpaidDays: sum("unpaidDays"), unauthorisedDays: sum("unauthorisedDays"), otherDays: sum("otherDays"),
+    openHours: round2(open.reduce((h, s) => h + s.hours, 0)), openShifts: open.length,
+    draftWeeks, toCome: to >= today ? (from > today ? from : today) : null, overtimeWeeks: weeks, missing,
+    upcoming: worked.filter(s => !s.adjusted && s.day >= today).length,
+    unconfirmed: worked.filter(s => !s.adjusted).length,
+  };
 
-  if (format === "csv" || format === "shifts") {
+  const peopleEvidence = await Promise.all(rows.map(async (row) => {
+    const mine = worked.filter(s => s.userId === row.userId);
+    const firstWeekMatters = mine.some(s => mondayOf(s.day) === loadFrom);
+    const context = firstWeekMatters ? shifts.filter(s => s.day < from && s.userId === row.userId) : [];
+    const work = mine.map(s => {
+      const week = mondayOf(s.day);
+      const key = row.userId + "|" + week;
+      return [workEvidence(s), pub.has(week), decisions.has(key) ? decisions.get(key) : people.get(row.userId)?.contractMax ?? null];
+    });
+    // An unconfirmed shift aging from scheduled to missing doesn't change what was approved.
+    const { missingRecords: _, ...values } = row;
+    return { userId: row.userId, name: row.name, version: await fingerprint([values, work, context.map(workEvidence), leaveEvidence.get(row.userId)]) };
+  }));
+  const evidence: PayrollEvidence = { people: peopleEvidence, unassigned: await fingerprint(open.map(workEvidence)) };
+  const dataVersion = await fingerprint([period, evidence, draftWeeks]);
+  const latest = receipts[0];
+  const version = `${dataVersion}.${latest?.id ?? 0}`;
+  const previous = saved[0] ? JSON.parse(saved[0].snapshot) as { report: { people: SignedFigures[] }; evidence: PayrollEvidence } : null;
+  const personVersions = new Map(evidence.people.map(p => [p.userId, p.version]));
+  const previousVersions = new Map(previous?.evidence.people.map(p => [p.userId, p.version]));
+  const signed = latest?.dataVersion === dataVersion;
+  const changed = new Set(previous ? evidence.people.filter(p => previousVersions.get(p.userId) !== p.version).map(p => p.userId) : []);
+  const signoff = {
+    version, status: signed ? "signed" : latest ? "changed" : "review",
+    warnings: report.unconfirmed > 0 || open.length > 0 || draftWeeks.length > 0 || report.otherDays > 0
+      || report.estimatedHolidayDays > 0 || rows.some(r => r.overtimeReview.length),
+    history: receipts.map(({ id, at, by, acknowledgedWarnings }) => ({ id, at, by, acknowledgedWarnings: !!acknowledgedWarnings })),
+    changed: [...changed],
+    previousFigures: previous?.report.people.filter(p => changed.has(p.userId))
+      .map(({ userId, plannedHours, recordedHours, holidayDays, holidayHours }) => ({ userId, plannedHours, recordedHours, holidayDays, holidayHours })) || [],
+    removed: previous?.evidence.people.filter(p => !personVersions.has(p.userId)).map(p => p.name) || [],
+    unassignedChanged: !!previous && previous.evidence.unassigned !== evidence.unassigned,
+  };
+  return { revision: revision[0].v, report, evidence, dataVersion, signoff, latest, saved: saved[0], worked, shiftStatus };
+}
+
+type Payroll = Awaited<ReturnType<typeof readPayroll>>;
+
+function payrollCsv(data: Payroll, format: "csv" | "shifts"): string {
+    const { report: { people: rows }, worked, shiftStatus } = data;
     const cell = (value: unknown) => csvCell(value);
     const lines: string[] = [];
     if (format === "csv") {
       lines.push(["Name", "Hours (actual if amended, otherwise scheduled)", "Basic hours", "Overtime hours", "Holiday days", "Holiday hours", "Holiday dates", "Sick days", "Sick dates",
         "Unpaid days", "Unpaid dates", "Unauthorised days", "Unauthorised dates", "Other time off days", "Other time off dates", "Shifts", "Shifts amended", ...ROTA_SITES.map((s) => s.name + " hours"),
-        "Contract hours a week", "Still employed", "Hours source"].map(cell).join(","));
+        "Contract hours a week", "Still employed", "Hours source", "Planned work hours", "Recorded work hours", "Unconfirmed shifts", "Estimated holiday days"].map(cell).join(","));
       for (const r of rows) {
         lines.push([r.name, r.hours, r.basicHours, r.overtime, r.holidayDays, r.holidayHours, r.holidayDates, r.sickDays, r.sickDates,
           r.unpaidDays, r.unpaidDates, r.unauthorisedDays, r.unauthorisedDates, r.otherDays, r.otherDates, r.shifts, r.amended, ...ROTA_SITES.map((s) => r.sites[s.id]),
@@ -204,7 +304,7 @@ export async function monthHours(env: Env, month: string, format: string | null)
           r.active ? "Yes" : "No", [
             ...new Set(worked.filter(s => s.userId === r.userId).map(shiftStatus)),
             ...(r.overtimeReview.length ? ["Basic and overtime provisional: " + r.overtimeReview.map(reviewText).join("; ")] : []),
-          ].join("; ")].map(cell).join(","));
+          ].join("; "), r.plannedHours, r.recordedHours, r.shifts - r.amended, r.estimatedHolidayDays].map(cell).join(","));
       }
     } else {
       const names = new Map(rows.map((r) => [r.userId, r.name]));
@@ -215,20 +315,51 @@ export async function monthHours(env: Env, month: string, format: string | null)
           s.adjusted ? s.adjustNote : "", shiftStatus(s)].map(cell).join(","));
       }
     }
-    const name = format === "csv" ? `payroll-hours-${month}.csv` : `shifts-${month}.csv`;
-    return new Response(lines.join("\r\n") + "\r\n", {
-      headers: { "content-type": "text/csv; charset=utf-8", "cache-control": "no-store", "content-disposition": `attachment; filename="${name}"` },
-    });
-  }
+    return lines.join("\r\n") + "\r\n";
+}
 
-  const siteTotals = Object.fromEntries(ROTA_SITES.map((s) => [s.id, round2(worked.filter((x) => x.site === s.id).reduce((h, x) => h + x.hours, 0))]));
-  const sum = (k: "hours" | "overtime" | "basicHours" | "holidayDays" | "sickDays" | "unpaidDays" | "unauthorisedDays" | "otherDays") => round2(rows.reduce((t, r) => t + r[k], 0));
-  return json({
-    month, from, to, people: rows, siteTotals,
-    total: sum("hours"), basic: sum("basicHours"), overtime: sum("overtime"),
-    holidayDays: sum("holidayDays"), sickDays: sum("sickDays"), unpaidDays: sum("unpaidDays"), unauthorisedDays: sum("unauthorisedDays"), otherDays: sum("otherDays"),
-    openHours: round2(shifts.filter((s) => !s.userId && inMonth(s)).reduce((h, s) => h + s.hours, 0)),
-    draftWeeks, toCome: to >= today ? (from > today ? from : today) : null,
-    overtimeWeeks: weeks,
+function download(csv: string, name: string): Response {
+  return new Response(csv, {
+    headers: { "content-type": "text/csv; charset=utf-8", "cache-control": "no-store", "content-disposition": `attachment; filename="${name}"` },
   });
+}
+
+export async function payrollHours(env: Env, period: string, format: string | null, signoffId: string | null): Promise<Response> {
+  const data = await readPayroll(env, period);
+  const suffix = data.report.month ? period : `week-of-${period}`;
+  if (format === "shifts") return download(payrollCsv(data, format), `shifts-${suffix}.csv`);
+  if (format === "csv") {
+    if (data.signoff.status !== "signed" || (signoffId !== null && signoffId !== String(data.latest?.id))) {
+      throw conflict("Review and sign off the latest payroll figures before downloading the CSV.");
+    }
+    return download(data.saved.csv, `payroll-hours-${suffix}.csv`);
+  }
+  return json({ ...data.report, signoff: data.signoff });
+}
+
+export async function signPayroll(env: Env, user: User, period: string, version: unknown, acknowledgeWarnings: unknown, write: StaffWritePermission) {
+  if (typeof version !== "string" || !/^[a-f0-9]{64}\.\d+$/.test(version)) throw invalid("Open the payroll review before signing off.");
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const data = await readPayroll(env, period);
+    const { latest, signoff } = data;
+    if (signoff.status === "signed" && (version === signoff.version || version === latest.version)) {
+      await write.check(env);
+      return { ...data.report, signoff };
+    }
+    if (version !== signoff.version) throw conflict("Payroll changed after you opened it. Review the latest figures and sign off again.");
+    if (signoff.warnings && acknowledgeWarnings !== true) throw invalid("Confirm you reviewed the payroll warnings before signing off.");
+    const saved = await env.DB.prepare(`INSERT INTO rota_payroll_signoffs
+      (period, review_version, data_version, signed_at, signed_by, signed_name, acknowledged_warnings, snapshot, csv)
+      SELECT ?, ?, ?, ${SQL_NOW_MS}, ?, (SELECT name FROM users WHERE id = ?), ?, ?, ?
+      WHERE (${payrollRevisionRead}) = ? AND COALESCE((SELECT MAX(id) FROM rota_payroll_signoffs WHERE period = ?), 0) = ?${write.sql}`)
+      .bind(period, version, data.dataVersion, user.id, user.id, signoff.warnings ? 1 : 0,
+        JSON.stringify({ report: data.report, evidence: data.evidence }), payrollCsv(data, "csv"),
+        data.revision, period, latest?.id ?? 0, ...write.args).run();
+    if (saved.meta.changes) {
+      const signed = await readPayroll(env, period);
+      return { ...signed.report, signoff: signed.signoff };
+    }
+    await write.check(env);
+  }
+  throw conflict("Payroll changed while you were signing off. Review the latest figures and try again.");
 }

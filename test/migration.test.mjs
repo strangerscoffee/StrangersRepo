@@ -97,16 +97,20 @@ test("rota tables from before day-by-day hours, amended shifts and contract rang
 test("migrations run once each, in order, and are recorded; the list indexes are used", async () => {
   await post("/api/auth/login", { username: "nobody", password: "x" }); // any API call sets the schema up
   const done = srv.sql("SELECT id, name FROM schema_migrations ORDER BY id");
-  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 98 }, (_, index) => index + 1));
-  assert.deepEqual(done.slice(-5), [
+  assert.deepEqual(done.map((r) => r.id), Array.from({ length: 100 }, (_, index) => index + 1));
+  assert.deepEqual(done.slice(-7), [
     { id: 94, name: "Bike courier collection hours" },
     { id: 95, name: "Staff rota routines and prepared week approvals" },
     { id: 96, name: "Index staff rota routines by shift template" },
     { id: 97, name: "Bike courier cancellations" },
     { id: 98, name: "Guard reviewed staff rota week changes" },
+    { id: 99, name: "Staff rota occurrence overrides and routine history" },
+    { id: 100, name: "Staff rota payroll sign-offs" },
   ]);
   assert.deepEqual(srv.sql("SELECT id FROM rota_routines"), [], "upgrades do not infer any recurring assignments");
   assert.deepEqual(srv.sql("SELECT v FROM meta WHERE k='rotaPlanning'"), [{ v: 0 }]);
+  assert.deepEqual(srv.sql("SELECT v FROM meta WHERE k='rotaPayroll'"), [{ v: 0 }]);
+  assert.deepEqual(srv.sql("SELECT id FROM rota_payroll_signoffs"), [], "historical work remains unsigned after upgrade");
   assert.equal(srv.sql("SELECT COUNT(*) AS n FROM crm_features")[0].n, 0, "upgraded databases start with every CRM switch off");
   assert.equal(srv.sql("SELECT COUNT(*) AS n FROM crm_delivery_outbox")[0].n, 0);
   assert.deepEqual(srv.sql("SELECT id, lease, lease_until, pause_until, unreadable_count FROM wholesale_royal_mail_public_monitor"),
@@ -212,7 +216,7 @@ test("migration 89 remembers deleted segment IDs on an existing CRM database", a
   assert.deepEqual((await DB.prepare("SELECT * FROM crm_deleted_segment_ids").all()).results, [{ id: "legacy-segment" }]);
 });
 
-test("migration 96 switches routine indexes on a database with saved routines and occurrences", async t => {
+test("routine migrations keep saved definitions, recognize moved occurrences, and retain skipped occurrences", async t => {
   const runtime = new Miniflare({ host: "127.0.0.1", port: 0, cf: false, telemetry: { enabled: false }, workers: [{ config: {
     name: "routine-upgrade", compatibilityDate: "2026-10-01",
     manifest: { mainModule: "index.js", modules: { "index.js": { type: "esm", contents: "export default { fetch() { return new Response(); } };" } } },
@@ -225,20 +229,25 @@ test("migration 96 switches routine indexes on a database with saved routines an
   await DB.batch([
     DB.prepare("CREATE TABLE schema_migrations (id INTEGER PRIMARY KEY, name TEXT NOT NULL, applied_at INTEGER NOT NULL)"),
     DB.prepare("INSERT INTO schema_migrations VALUES (96,'reserved for upgrade test',1)"),
+    DB.prepare("INSERT INTO schema_migrations VALUES (99,'reserved for upgrade test',1)"),
   ]);
   await schema.applySchema({ DB });
   await DB.batch([
-    DB.prepare("DELETE FROM schema_migrations WHERE id=96"),
+    DB.prepare("DELETE FROM schema_migrations WHERE id IN (96,99)"),
     DB.prepare(`INSERT INTO rota_routines
       (id, source_shift_id, site, weekday, start, end, break_mins, job, user_id, starts_on, repeat_every, ends_on, enabled, version)
       VALUES ('routine', 'source', 'cafe', 0, '08:00', '16:00', 30, 'opens', 'staff', '2026-12-14', 2, NULL, 0, 2)`),
-    DB.prepare("INSERT INTO rota_routine_occurrences VALUES ('2026-12-14','routine','prepared-shift')"),
+    DB.prepare(`INSERT INTO rota_shifts (id,site,day,start,end,break_mins,job,user_id,updated_at,updated_by)
+      VALUES ('moved-shift','office','2026-12-21','08:00','16:00',30,'opens','staff',1,'staff'),
+      ('ordinary-shift','cafe','2027-01-11','08:00','16:00',30,'opens','staff',2,'staff')`),
+    DB.prepare(`INSERT INTO rota_routine_occurrences VALUES ('2026-12-14','routine','moved-shift'),
+      ('2026-12-28','routine','removed-shift'), ('2027-01-11','routine','ordinary-shift')`),
   ]);
   const indexes = DB.prepare(`SELECT name, "unique" AS is_unique FROM pragma_index_list('rota_routines')
     WHERE name IN ('rota_routines_source_cadence', 'rota_routines_shift_template')`);
   assert.deepEqual((await indexes.all()).results, [{ name: "rota_routines_source_cadence", is_unique: 1 }]);
   const routines = DB.prepare("SELECT * FROM rota_routines");
-  const occurrences = DB.prepare("SELECT * FROM rota_routine_occurrences");
+  const occurrences = DB.prepare("SELECT week, routine_id, shift_id FROM rota_routine_occurrences ORDER BY week");
   const savedRoutines = (await routines.all()).results;
   const savedOccurrences = (await occurrences.all()).results;
 
@@ -246,6 +255,10 @@ test("migration 96 switches routine indexes on a database with saved routines an
   await schema.ensureSchema({ DB });
   assert.equal(await schema.schemaCurrent({ DB }), true);
   assert.deepEqual((await indexes.all()).results, [{ name: "rota_routines_shift_template", is_unique: 0 }]);
-  assert.deepEqual((await routines.all()).results, savedRoutines);
+  assert.deepEqual((await routines.all()).results, savedRoutines.map(row => ({
+    ...row, series_id: null, day_offset: 0, note: "", open_shift: 0, superseded: 0,
+  })));
   assert.deepEqual((await occurrences.all()).results, savedOccurrences);
+  assert.deepEqual((await DB.prepare("SELECT override_kind FROM rota_routine_occurrences ORDER BY week").all()).results,
+    [{ override_kind: "edited" }, { override_kind: "skipped" }, { override_kind: null }]);
 });

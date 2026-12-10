@@ -77,6 +77,8 @@ test('payroll conserves basic plus overtime across a month boundary and actual-h
 test('CSV exports neutralise formula-like text values',async()=>{
  const user=(await ok('POST','/api/admin/users',{name:'=1+1',username:'audit.csv',role:'staff',password:'audit-temp-password-2468'})).data.user;
  await ok('POST','/api/rota/shifts',{site:'office',day:'2026-11-04',start:'09:00',end:'10:00',breakMins:0,job:'',userId:user.id});
+ const review=(await ok('GET','/api/rota/hours?month=2026-11')).data;
+ await ok('POST','/api/rota/hours/sign-off',{period:'2026-11',version:review.signoff.version,acknowledgeWarnings:true});
  const csv=(await ok('GET','/api/rota/hours?month=2026-11&format=csv')).text;assert.match(csv,/(?:\r\n)'=1\+1,/);assert.ok(!csv.includes('"=1+1",'));
 });
 

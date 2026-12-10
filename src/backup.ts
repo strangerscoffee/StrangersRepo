@@ -26,6 +26,7 @@ export async function makeBackup(env: Env, by: string): Promise<BackupInfo> {
   const rotaTables = [
     "rota_shifts", "rota_shift_creations", "rota_weeks", "rota_sites", "rota_people", "rota_time_off", "rota_requests",
     "rota_routines", "rota_routine_occurrences", "rota_prepare_receipts",
+    "rota_payroll_signoffs",
     "rota_leave_state", "rota_leave_settings", "rota_leave_allowances", "rota_leave_days", "rota_leave_blocks",
     "rota_leave_events", "rota_sickness", "rota_leave_notices", "rota_contract_history", "rota_bradford_review",
   ];
