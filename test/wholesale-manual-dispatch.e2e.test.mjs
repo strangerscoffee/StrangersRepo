@@ -226,7 +226,7 @@ test("Admin can correct a consignment address, relink it, and verify all its tra
     await desk.getByRole("button", { name: "Edit delivery address for postage" }).click();
     await desk.getByLabel("UK postcode").fill("NR1 5AB");
     await desk.getByRole("button", { name: "Done editing address" }).click();
-    await desk.getByRole("button", { name: "Review all 2 boxes" }).click();
+    await desk.locator("[data-box-check-end]").click();
     await desk.getByRole("heading", { name: "Review all 2 boxes" }).waitFor();
     assert.equal(postcodeForBooking, "NR1 5AB");
 

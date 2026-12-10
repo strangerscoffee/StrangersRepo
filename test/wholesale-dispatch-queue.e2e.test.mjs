@@ -394,7 +394,7 @@ test("a two-box order can be weighed in Admin and booked from the staff packing 
   await firstBox.or(manage).first().waitFor();
   if (!(await firstBox.isVisible())) await manage.click();
   for (const number of [1, 2]) {
-    await staff.getByRole("button", { name: "Review box " + number, exact: true }).click();
+    await staff.getByRole("button", { name: "Confirm box " + number, exact: true }).click();
     const buy = staff.getByRole("button", { name: "Request label for box " + number, exact: true });
     await buy.waitFor();
     assert.equal(purchased.size, number - 1, "reviewing a box does not buy postage");
