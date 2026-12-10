@@ -1,5 +1,5 @@
 // Native Admin → Wholesale view. Uses the admin shell, escaped templates and shared D1 wholesale APIs.
-window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureForRoute, wideOrders, orderListPath, navigationPath, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange = () => {}, onSectionChange = () => {}, onShippingViewChange = () => {}, onPaymentHub }) {
+window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureForRoute, wideOrders, orderListPath, navigationPath, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange = () => {}, onSectionChange = () => {}, onShippingViewChange = () => {}, onPaymentHub, closePaymentHubReceipt }) {
   const $ = (selector) => document.querySelector(selector);
   function orderStatusControl() {
     const select = $("#wOrderStatus");
@@ -30,7 +30,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const session = packingSession, route = location.hash;
     await window.SCAdminAssets.load(group);
     if (session !== packingSession || !isActive() || route !== location.hash) return false;
-    if (group === "wh-invoices") invoiceUI ??= install(window.WholesaleInvoices, featureOptions);
+    if (group === "wh-invoices") invoiceUI ??= install(window.WholesaleInvoices, { ...featureOptions, closePaymentHubReceipt });
     if (group === "wh-insights") insightsUI ??= install(window.WholesaleInsights, featureOptions);
     if (group === "wh-tabs") tabsUI ??= install(window.WholesaleTabs, featureOptions);
     if (group === "wh-bike") bikeCourierUI ??= install(window.WholesaleBikeCourier, featureOptions);
@@ -495,9 +495,9 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
           <a class="btn soft" href="${hubHref("invoices", {tool:"policy",customer:id})}">Edit billing policy</a></div>`
         : html`<p class="hint">Choose a customer account.</p>`;
     } else if (route.view === "invoices" && tool === "account-emails") {
-      title = "Accounts emails";
+      title = "Account emails";
       if (!await loadFeature("wh-customers")) return html``;
-      content = window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-accounts-emails">Import accounts emails from QuickBooks</button>`
+      content = window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-accounts-emails">Import account emails from QuickBooks</button>`
         : unavailable(title);
     } else if (route.view === "reconciliation" && tool === "quickbooks") {
       title = "QuickBooks activity";
@@ -518,12 +518,12 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       }
       if (route.view === "invoices") {
         const customer = params.get("customer");
-        content = html`${content}${paymentSummary}<div class="row">
+        content = html`${content}${paymentSummary}<nav class="ph-ledger-links" aria-label="Invoice account tools">
           <a class="btn soft" href="${hubHref("invoices", {tool:"tabs", ...(customer ? {customer} : {})})}">Customer tabs</a>
           ${customer ? html`<a class="btn soft" href="${hubHref("invoices", {tool:"account",customer,branch:params.get("branch") || "all"})}">Billing account</a>`
             : html`<a class="btn soft" href="#payment-hub/invoices?tool=accounts">Billing accounts</a>
-              <a class="btn soft" href="#payment-hub/invoices?tool=account-emails">Accounts emails import</a>`}
-        </div>`;
+              <a class="btn soft" href="#payment-hub/invoices?tool=account-emails">Import account emails</a>`}
+        </nav>`;
       }
       if (route.view === "reconciliation") content = html`${content}
         <section class="group glass iw-panel"><h2>Reporting and payroll</h2><div class="row">
@@ -1936,7 +1936,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   function customers() {
     const rows = [...data.customers].sort((a,b) => Number(accountFor(b.id)?.approvalStatus === "pending") - Number(accountFor(a.id)?.approvalStatus === "pending"));
     const filtered = !!query.trim() || approval !== "all";
-    const tools = html`${customerTools && customerDirectory ? html`<a class="link" href="#crm/customers?source=wholesale">Back to customer directory</a>` : ""}<div class="toolbar">${search("Search wholesale customers by business, contact or email", "Business, contact, email")}<button class="btn" type="button" data-act="wh-customer">${svg("plus")}Add customer</button>${window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-import-customers">Import from QuickBooks</button><a class="btn soft" href="#payment-hub/invoices?tool=account-emails">${svg("mail")}Accounts emails import</a>` : ""}<button class="btn soft" type="button" data-act="wh-invite-customers">${svg("mail")}Invite to order online</button></div>
+    const tools = html`${customerTools && customerDirectory ? html`<a class="link" href="#crm/customers?source=wholesale">Back to customer directory</a>` : ""}<div class="toolbar">${search("Search wholesale customers by business, contact or email", "Business, contact, email")}<button class="btn" type="button" data-act="wh-customer">${svg("plus")}Add customer</button>${window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-import-customers">Import from QuickBooks</button><a class="btn soft" href="#payment-hub/invoices?tool=account-emails">${svg("mail")}Import account emails</a>` : ""}<button class="btn soft" type="button" data-act="wh-invite-customers">${svg("mail")}Invite to order online</button></div>
       <div class="segwrap w-filters"><div class="seg" role="group" aria-label="Customer access">${[["all", "All customers"], ["pending", "Awaiting review"]].map(([id, label]) => html`<button type="button" data-act="wh-approval" data-id="${id}" aria-pressed="${approval === id}">${label}</button>`)}</div></div>`;
     return listing("wCustomersTitle", customerTools && customerDirectory ? "Wholesale customer tools" : "Customers", resultCount(rows.length, data.matchingCount, "customer"), tools,
       rows.length ? rows.map((row) => html`<button class="item w-customer" type="button" data-act="wh-customer" data-id="${row.id}"><span class="ic ${accountFor(row.id)?.approvalStatus === "pending" ? "warn" : "ok"}">${svg("people")}</span><span class="tx"><b>${row.business}</b><span>${[row.contact, row.email].filter(Boolean).join(" · ") || "No contact details"}</span><span>${accountFor(row.id)?.approvalStatus === "pending" ? "Awaiting account approval" : accountFor(row.id) ? accountFor(row.id).active ? "Sign-in enabled" : "Sign-in disabled" : inviteText(row.id)} · ${termsFor(row)}${row.noMinimumOrder ? " · No minimum order" : ""}${row.hidePrices ? " · Prices hidden" : ""}${row.autoTab ? " · On a tab" : ""}${row.noInvoice ? " · Never invoiced" : ""}${row.freeDelivery ? " · Free delivery" : ""}${row.localBikeDelivery ? " · Local bike delivery" : ""}${!row.localBikeDelivery && row.royalMailService ? ` · Royal Mail ${row.royalMailService}` : ""}</span></span><span class="end">${pill(row.status)}<span class="chev">${svg("chev")}</span></span></button>`) : emptyState(filtered ? "search" : "people", filtered ? "No matching customers" : "No customers yet", filtered ? "Try another search or clear your filters to see all customers." : "Add a business, or review new registrations as they arrive.", filtered),

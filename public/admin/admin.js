@@ -762,6 +762,7 @@
         onSectionChange: id => act("wh-tab", id),
         onShippingViewChange: id => act("wh-royal-mail-view", id),
         onPaymentHub: (target, dispatchFocus) => goPaymentHub(parseRoute(target).paymentHubRoute, dispatchFocus),
+        closePaymentHubReceipt,
       });
       renderNav();
     } else if (page === "sickness") {
@@ -803,6 +804,17 @@
     }
     closeSheet();
     return show("payment-hub", {paymentHubRoute: route, focusContent:true});
+  }
+  function closePaymentHubReceipt() {
+    if (S.page !== "payment-hub" || paymentHubRoute?.view !== "payments" || hubHash(paymentHubRoute) !== location.hash) return;
+    const params = new URLSearchParams(paymentHubRoute.query), id = params.get("payment");
+    if (!id) return;
+    for (const key of ["payment", "exportId", "remoteId"]) params.delete(key);
+    paymentHubRoute = hubRoute("payments", params);
+    const hash = hubHash(paymentHubRoute);
+    history.replaceState({ ...history.state, adminRoute: hash }, "", hash);
+    saveRoute();
+    return id;
   }
   const goSettings = (topic, edit, settingsSearch) => {
     const hubReturn = topic === "quickbooks" && S.page === "payment-hub" ? location.hash : undefined;

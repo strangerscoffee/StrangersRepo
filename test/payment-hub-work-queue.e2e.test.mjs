@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import { admin, openLocalBrowser, startEditorFixture } from './editor-integration-fixture.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const hub = admin + '/#payment-hub';
+const realm = '1234567890';
+const customer = '9e743597-a14b-4999-825a-f24fbc4e5601';
+const paidNumber = 'DEMO-10234';
+const receiptPath = '/api/admin/wholesale/quickbooks/receipts';
+const day = new Intl.DateTimeFormat('en-CA', { dateStyle:'short', timeZone:'Europe/London' }).format(new Date());
+
+function invoice(db, number, orderId, dueDate, paid, now) {
+  const address = { name:'Maple & Rye', address:'10 Fixture Lane', postcode:'NR1 1AA', vatNumber:'' };
+  const data = { orderId, customerId:customer, orderReference:number, invoiceDate:day, supplyDate:day, dueDate,
+    billTo:address, seller:{ ...address, legalName:'Strangers Coffee' }, paymentTerms:{ id:'net-30', label:'30 days', note:'' },
+    paymentInstructions:'', totals:{ grossPence:2544, netPence:2544, vatPence:0 }, lines:[], vatBreakdown:[], priceBasis:'inclusive' };
+  return db.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by,paid)
+    VALUES(?,?,?,?,?,?,'Fixture Admin',?)`).bind(number,orderId,customer,number,JSON.stringify(data),now,paid);
+}
+
+async function seedQueue(fixture) {
+  const db = await fixture.runtime.getD1Database('DB'), now = Date.now();
+  await db.batch([
+    db.prepare(`UPDATE quickbooks_connections SET realm_id=?,generation='fixture-live',company_name='Example UK Company',status='connected',
+      country='GB',currency='GBP',version=1 WHERE environment='production'`).bind(realm),
+    db.prepare("UPDATE quickbooks_settings SET active_environment='production'"),
+    db.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,phase,scan_started_at,
+      covered_from,covered_through,last_success_at,next_at) VALUES('production',?,'fixture-live',1,'cdc',?,?,?,?,?)`)
+      .bind(realm,now,day,now,now,now+600_000),
+    db.prepare(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('customer',?,?,1,?)`)
+      .bind(customer,JSON.stringify({ business:'Maple & Rye', status:'Active' }),now),
+    invoice(db,paidNumber,'WS-' + '1'.repeat(32),day,1,now),
+  ]);
+  return db;
+}
+
+test('Today shows a padded empty queue, prioritises matches and retains work and coverage states', { timeout:90_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedQueue(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+
+  for (const [width, scheme] of [[320,'dark'],[390,'light'],[1440,'dark']]) {
+    const context = await openLocalBrowser(fixture,browser,{ width, height:844 },true,{ hasTouch:width < 500 });
+    try {
+      const page = await context.newPage();
+      await page.emulateMedia({ colorScheme:scheme });
+      const queue = page.getByRole('region', { name:'Work queue' });
+      const statuses = queue.getByRole('status');
+      await page.goto(hub);
+      await statuses.getByText('Nothing needs attention today.', { exact:true }).waitFor();
+      assert.equal(await statuses.count(), 1);
+      assert.equal(await queue.getByRole('heading', { level:4 }).count(), 0);
+      assert.equal(await page.getByRole('heading', { name:'Selected record' }).count(), 0);
+      assert.equal(await page.locator('#iwToday .stat').filter({ hasText:'Needs review' }).locator('.v .ph-private-value').innerText(), '0');
+      const dimensions = await queue.evaluate(panel => {
+        const message = panel.querySelector('[role="status"]');
+        const filters = [...panel.querySelectorAll('.ph-filters button')];
+        return {
+          inset:parseFloat(getComputedStyle(message).paddingInlineStart),
+          rowCount:new Set(filters.map(button => button.offsetTop)).size,
+          minHeight:Math.min(...filters.map(button => button.offsetHeight)),
+          fits:document.documentElement.scrollWidth <= window.innerWidth,
+        };
+      });
+      assert.ok(dimensions.inset >= 12);
+      assert.equal(dimensions.rowCount, width < 500 ? 2 : 1);
+      assert.ok(dimensions.minHeight >= (width < 500 ? 44 : 40));
+      assert.equal(dimensions.fits, true);
+
+      if (width === 320) {
+        for (const [label, message] of [['Exceptions','No billing or payment exceptions in this queue.'],
+          ['Overdue','No overdue invoices in this queue.'],['Ready to invoice','No eligible dispatches this month.']]) {
+          const filter = queue.getByRole('button', { name:label, exact:true });
+          await filter.press('Enter');
+          await statuses.getByText(message, { exact:true }).waitFor();
+          assert.equal(await filter.getAttribute('aria-pressed'), 'true');
+          assert.equal(await filter.evaluate(button => button === document.activeElement), true);
+        }
+        await queue.getByRole('button', { name:'All', exact:true }).press('Enter');
+        await statuses.getByText('Nothing needs attention today.', { exact:true }).waitFor();
+      }
+
+      await page.goto(hub + `?q=${paidNumber}`);
+      await queue.getByRole('button', { name:new RegExp(paidNumber) }).waitFor();
+      assert.deepEqual(await queue.getByRole('heading', { level:4 }).allTextContents(), ['Matching invoices']);
+      if (width === 1440) await page.getByRole('heading', { name:'Selected record' }).waitFor();
+      await page.goto(hub + '?q=none-found');
+      await statuses.getByText('No matches in this work queue.', { exact:true }).waitFor();
+      assert.equal(await queue.getByRole('heading', { level:4 }).count(), 0);
+      assert.equal(await page.getByRole('heading', { name:'Selected record' }).count(), 0);
+    } finally { await context.close(); }
+  }
+
+  const now = Date.now(), overdueNumber = 'DEMO-OVERDUE', readyReference = 'DEMO-DISPATCH';
+  const readyOrder = { customerId:customer, business:'Maple & Rye', status:'Dispatched', preview:false, reference:readyReference,
+    createdAt:now-90_000, dispatchedAt:now, totalPence:2544 };
+  await db.batch([
+    invoice(db,overdueNumber,'WS-' + '2'.repeat(32),'2000-01-01',0,now),
+    db.prepare(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,?)`)
+      .bind('WS-'+'3'.repeat(32),JSON.stringify(readyOrder),now),
+  ]);
+  const context = await openLocalBrowser(fixture,browser,{ width:390,height:844 },true,{ hasTouch:true });
+  const page = await context.newPage();
+  const queue = page.getByRole('region', { name:'Work queue' });
+  await page.goto(hub);
+  await queue.getByRole('button', { name:new RegExp(readyReference) }).waitFor();
+  await queue.getByRole('button', { name:new RegExp(overdueNumber) }).waitFor();
+  assert.deepEqual(await queue.getByRole('heading', { level:4 }).allTextContents(), ['Overdue invoices','Orders ready to invoice']);
+
+  await db.prepare("UPDATE qb_payment_sync SET phase='snapshot' WHERE environment='production'").run();
+  await page.reload();
+  await queue.getByText('QuickBooks receipt coverage needs another check.', { exact:true }).waitFor();
+  await queue.getByRole('button', { name:new RegExp(readyReference) }).waitFor();
+  const reviewStat = page.locator('#iwToday .stat').filter({ hasText:'Needs review' });
+  assert.equal(await reviewStat.locator('.v [aria-hidden="true"]').innerText(), '—');
+  assert.equal(await reviewStat.locator('.v .sc-sr-only').textContent(), 'Unconfirmed');
+  await db.prepare("UPDATE qb_payment_sync SET phase='cdc' WHERE environment='production'").run();
+
+  await page.route(`**${receiptPath}?**`, route => route.fulfill({ status:503, json:{ message:'Fixture receipt read unavailable' } }));
+  await page.goto(hub + `?q=${paidNumber}`);
+  await queue.getByRole('button', { name:new RegExp(paidNumber) }).waitFor();
+  await queue.getByText('The QuickBooks receipt queue is unavailable.', { exact:true }).waitFor();
+  assert.deepEqual(await queue.getByRole('heading', { level:4 }).allTextContents(), ['Matching invoices']);
+  await page.goto(hub + '?q=none-found');
+  await queue.getByText('No matches in the available records.', { exact:true }).waitFor();
+  await queue.getByText('The QuickBooks receipt queue is unavailable.', { exact:true }).waitFor();
+  assert.equal(await reviewStat.locator('.v [aria-hidden="true"]').innerText(), '—');
+});
