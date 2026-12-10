@@ -69,8 +69,13 @@ async function paymentEventInvoices(req: Request, env: Env, company: Connection,
   if (row.operation==='check') return [];
   return row.operation==='create'&&Array.isArray(payment.Line)?ids:undefined;
 }
-export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:string[]){
-  for(let count=0;count<limit;count++){
+// Each five-minute run reads up to this many invoices whose payments changed (the owner's request,
+// 10 Dec 2026: one payment edited in QuickBooks can touch a hundred invoices, and staff labels for
+// those customers wait until each is read), within a time budget, well inside QuickBooks' rate limit.
+export const REREADS_PER_RUN=25;
+const REREAD_BUDGET_MS=90_000;
+export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:string[],until=Infinity){
+  for(let count=0;count<limit&&Date.now()<until;count++){
     const owner=crypto.randomUUID(),now=Date.now();
     const row=await env.DB.prepare(`UPDATE quickbooks_events SET state='processing',attempts=attempts+1,lease_owner=?2,lease_until=?3
       WHERE event_key=(SELECT e.event_key FROM quickbooks_events e JOIN quickbooks_connections c
@@ -118,6 +123,8 @@ export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:s
       const retryable=!(error instanceof ApiError)||error instanceof ProviderError&&(error.providerStatus===429||error.providerStatus>=500)||['quickbooks_busy','quickbooks_changed'].includes(error.code);
       const message=error instanceof ApiError?error.message:'The payment check could not be saved. It will retry automatically.';
       await completeEvent(env,row,owner,retryable?'queued':'paused',message,retryable?Math.max(Date.now()+Math.min(21600000,60000*2**Math.min(row.attempts-1,8)),error instanceof ProviderError?error.retryAt:0):0);
+      // QuickBooks asked us to slow down: leave the rest for a later run.
+      if(error instanceof ProviderError&&error.providerStatus===429)return;
     }
   }
 }
@@ -228,7 +235,7 @@ export async function runQuickBooksJobs(env:Env){
   if(queued)await processExport(req,env,queued.id);
   const event=await env.DB.prepare(`SELECT e.event_key FROM quickbooks_events e JOIN quickbooks_connections c
     ON c.environment=e.environment AND c.realm_id=e.realm_id AND c.status='connected' WHERE ${readyEvent} LIMIT 1`).bind(Date.now()).first();
-  if(event){await processEvents(req,env,queued?1:3);return;}
+  if(event){await processEvents(req,env,REREADS_PER_RUN,undefined,Date.now()+REREAD_BUDGET_MS);return;}
   if(queued)return;
   await pollChanges(req,env);
 }
