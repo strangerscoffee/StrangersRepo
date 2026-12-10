@@ -109,6 +109,24 @@ async function replies(env: Env) {
   return json({replies:results});
 }
 
+/** A test of the Ready message (the owner's request, 10 Dec 2026): the real template, filled with words that say it's a
+ *  test, sent to the opted-in courier now, whatever his hours. At most one a minute. Nothing is queued or retried. */
+export const TEST_PARAMETERS = ["TEST", "Test message from Strangers Coffee", "Nothing to collect: this is only a test", "Nothing", "0 kg", "0"];
+async function sendTest(env: Env, row: Row, c: Config, user: User, read: MetaFetch) {
+  if (!ready(row,c)) throw invalid("Connect WhatsApp, set an opted-in courier number and verify the template first.");
+  const recent = await env.DB.prepare("SELECT 1 FROM audit_log WHERE kind='bike_courier_test' AND at>? LIMIT 1").bind(Date.now() - 60_000).first();
+  if (recent) throw new ApiError(429,"bike_courier_test_wait","A test message was sent less than a minute ago. Try again in a minute.");
+  const token = await unseal<string>(row.token_data!,c.key,c.context,row.generation!,"bike-courier");
+  const url = new URL(GRAPH + "/" + c.phone + "/messages");
+  url.searchParams.set("appsecret_proof",await proof(c.secret,token));
+  const result = await graph(read,url,{method:"POST",headers:{authorization:"Bearer " + token,"content-type":"application/json"},
+    body:JSON.stringify({messaging_product:"whatsapp",to:row.courier_number.replace(/^\+/,""),type:"template",
+      template:{name:row.ready_template,language:{code:row.language},components:[{type:"body",parameters:TEST_PARAMETERS.map(text=>({type:"text",text}))}]}})},
+    "Sending the test message");
+  if (typeof result?.messages?.[0]?.id !== "string") throw unavailable("Sending the test message: WhatsApp didn't confirm it");
+  await audit(env,"bike_courier_test",user.name,`Sent a test WhatsApp to the bike courier (number ending ${row.courier_number.slice(-3)}).`);
+}
+
 /** Asks Meta to send this WhatsApp account's incoming messages to the app's webhook. */
 async function subscribe(env: Env, row: Row, c: Config, user: User, read: MetaFetch) {
   if (!connected(row,c)) throw invalid("Connect WhatsApp Business before turning on replies.");
@@ -324,6 +342,13 @@ export async function handleBikeConnection(req: Request, env: Env, route: string
         await env.DB.prepare("UPDATE bike_courier_connection SET token_data=NULL,templates_verified=0,version=version+1 WHERE id=1 AND version=?")
           .bind(row.version).run();
       }
+      throw error;
+    }
+  } else if (route==="test" && req.method==="POST") {
+    if (!c) throw invalid("Configure the WhatsApp app and sender first.");
+    try { await sendTest(env,row,c,user,read); }
+    catch (error) {
+      if ((error as {reason?:string})?.reason) await audit(env,"bike_courier_test_failed",user.name,`The test WhatsApp wasn't sent. ${(error as {reason:string}).reason}.`);
       throw error;
     }
   } else if (route==="subscribe" && req.method==="POST") {
