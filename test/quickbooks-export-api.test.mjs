@@ -879,6 +879,9 @@ test('Zeroed invoice totals require review until QuickBooks confirms a void',asy
  assert.ok(!strings.includes('Test bank instructions'));
 });
 test('Missed-event reconciliation receives a scheduled turn even with an older notification backlog',async()=>{
+ // An earlier scheduled run keeps reading in the background after its request returns: let it finish first.
+ for(let i=0;i<100&&srv.sql("SELECT COUNT(*) AS n FROM quickbooks_events WHERE state='processing' OR (state='queued' AND retry_at<="+Date.now()+")")[0].n;i++)await new Promise(r=>setTimeout(r,100));
+ await new Promise(r=>setTimeout(r,300));
  srv.sql("UPDATE quickbooks_reconciliation SET updated_at=0,retry_at=0,lease_owner=NULL,lease_until=0;WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<10) INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at) SELECT 'fairness-fixture:'||x,'production','1234567890','Invoice','999999','refresh',1,1 FROM n");
  const before=provider.state.calls.filter(call=>call.path.endsWith('/cdc')).length;await cron();
  assert.ok(provider.state.calls.filter(call=>call.path.endsWith('/cdc')).length>before);assert.equal(srv.sql("SELECT COUNT(*) AS n FROM quickbooks_events WHERE event_key LIKE 'fairness-fixture:%' AND state='queued'")[0].n,10,'catch-up was not starved by the old queue');

@@ -220,3 +220,23 @@ test('a verified part-paid balance is independently overdue only after its Quick
   assert.equal(future.payment.status,'part-paid');
   assert.equal(future.payment.overdue,false);
 });
+
+test('each scheduled run reads a batch of changed invoices and stops early when QuickBooks says slow down',async t=>{
+  const {db,env,enqueue}=fixture(t);
+  // Missed-event recovery is up to date, so the run goes straight to the queued reads.
+  db.prepare(`INSERT INTO quickbooks_reconciliation(environment,realm_id,checkpoint,last_full_at,updated_at) VALUES('production','1',?,?,?)`)
+    .run(new Date().toISOString(),Date.now(),Date.now());
+  env.rateLimit='';
+  for(let n=0;n<30;n++){
+    db.prepare("INSERT INTO quickbooks_exports(environment,realm_id,remote_id,state) VALUES('production','1',?,'linked')").run(String(100+n));
+    enqueue('payment:'+n,String(100+n),n+1);
+  }
+  await runQuickBooksJobs(env);
+  assert.equal(env.reads.length,25,'one run reads 25 invoices, not three');
+  assert.deepEqual(env.reads.slice(0,3),['100','101','102'],'oldest first');
+  env.rateLimit='126';
+  await runQuickBooksJobs(env);
+  assert.deepEqual(env.reads.slice(25),['125','126'],'a 429 ends the run');
+  const left=db.prepare("SELECT entity_id FROM quickbooks_events WHERE state='queued' ORDER BY created_at").all().map(r=>r.entity_id);
+  assert.deepEqual(left,['126','127','128','129']);
+});
