@@ -1,11 +1,55 @@
 // Shift requests (pickups and covers): names and details for the lists.
 import { Env } from "../http";
 import { User } from "../auth";
-import { publishedWeeks } from "./load";
+import { shiftEndTimestamp } from "../../public/rota/staffing.js";
+import { loadClosures, loadCtx, loadPeople, loadShifts, loadSites, loadTimeOff, publishedWeeks } from "./load";
+import { assignmentIssue, blocking, effectsFor } from "./problems";
+import { planningRevision, revisionRead } from "./routineSchema";
 import { visibleShift } from "./privacy";
 import { toShift } from "./shift";
-import { ReqRow, ShiftRow } from "./types";
-import { mondayOf, siteName } from "./util";
+import { ReqRow, Shift, ShiftRow } from "./types";
+import { addDays, conflict, mondayOf, siteName } from "./util";
+
+export const publishedShifts = `FROM rota_shifts s JOIN rota_weeks w
+  ON w.week = date(s.day, '-6 days', 'weekday 1') AND w.published_at IS NOT NULL`;
+export const changedRequest = () => conflict("The shift or request changed. Refresh the rota before trying again.");
+
+export async function pickupContext(env: Env, userId: string, from: string, to: string) {
+  const [sites, closures, people, shifts, timeOff] = await Promise.all([
+    loadSites(env), loadClosures(env, from, to), loadPeople(env, userId),
+    loadShifts(env, addDays(from, -1), addDays(to, 1), userId), loadTimeOff(env, from, to, "approved", userId),
+  ]);
+  return { sites, closures, person: people.get(userId), shifts, timeOff };
+}
+
+// The same database revision that protects Prepare covers the pickup inputs. The SQL
+// guard checks the revision and the London finish time inside the write transaction.
+export const requestEligibilityGuard = (revision: string, deadline: string) =>
+  `(${revisionRead}) = ${revision} AND unixepoch('now') < ${deadline}`;
+
+export async function writeEligibleRequest(env: Env, shift: Shift, userId: string, kind: string,
+  write: (revision: number, deadline: number) => Promise<D1Result>) {
+  const deadline = shiftEndTimestamp(shift);
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const revision = await planningRevision(env);
+    let issue: string | null;
+    if (kind === "claim") {
+      const ctx = await pickupContext(env, userId, shift.day, shift.day);
+      issue = ctx.person ? assignmentIssue(ctx, ctx.person, shift, Date.now()) : "That person's account is switched off.";
+    } else {
+      // An admin can still settle existing cover requests using the legacy rules.
+      const ctx = await loadCtx(env, mondayOf(shift.day));
+      issue = !ctx.people.has(userId) ? "That person's account is switched off."
+        : blocking(effectsFor(ctx, { ...shift, adjusted: false, actualStart: null, actualEnd: null }, userId).problems)?.message ?? null;
+    }
+    if (revision !== await planningRevision(env)) continue;
+    if (issue) throw conflict(issue);
+    if (deadline * 1000 <= Date.now()) throw conflict("That shift has already happened.");
+    if ((await write(revision, deadline)).meta.changes) return;
+    if (revision === await planningRevision(env)) break;
+  }
+  throw changedRequest();
+}
 
 /* ---------- requests: names and details for the lists ---------- */
 

@@ -5,7 +5,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite } from "./harness.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 let srv, browser, ADMIN, STAFF, staffId, Q;
 const cookieOf = (r) => (r.headers.getSetCookie().find((c) => /^sfbb_session=[\w-]/.test(c)) || "").split(";")[0];
@@ -31,7 +31,7 @@ before(async () => {
   Q = fig.quarter;
   const W = day(mondayOf(Q.to), -7);
   for (let i = 0; i < 5; i++) await api("POST", "rota/shifts", { site: "roastery", day: day(W, i), start: "07:00", end: "15:30", breakMins: 30, job: "", userId: staffId });
-  await api("POST", "rota/week/publish", { week: W });
+  await reviewedWeekWrite(api, "rota/week/publish", { week: W });
   const from = (fig.creditDay.slice(5) < "04-01" ? Number(fig.creditDay.slice(0, 4)) - 1 : Number(fig.creditDay.slice(0, 4))) + "-04-01";
   await api("PUT", "rota/leave/allowances", { userId: staffId, from, to: day(`${Number(from.slice(0, 4)) + 1}-04-01`, -1), unit: "days", entitlement: 16, carry: 0, openingUsed: 0, weekly: [1, 1, 1, 1, 1, 0, 0], excludedDates: [], bankHolidays: [], changeReason: "Agreed entitlement", ifVersion: 0 });
   await mkdir("test-results/holiday-accrual", { recursive: true });

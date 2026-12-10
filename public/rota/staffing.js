@@ -28,20 +28,59 @@ export function dailyRest(end, day, start) {
   return 24 * 60 - minutes(end) + minutes(start) + endOffset - startOffset;
 }
 
-export function coverBands(shifts, from, until, employee = null) {
+/** The latest Unix second at which a shift could end at this London wall time. */
+export function shiftEndTimestamp({ day, end }) {
+  return Date.parse(day + "T" + end + ":00Z") / 1000 - londonOffset(day, end, false) * 60;
+}
+
+/** Approved absence dates are inclusive. Part-day times are half-open. */
+export function absenceOverlaps(off, userId, day, from, until) {
+  return off.userId === userId && off.from <= day && off.to >= day &&
+    (!off.fromTime || !off.toTime || !from || !until || (off.fromTime < until && off.toTime > from));
+}
+
+/** The intervals someone was, or is expected to be, present for this shift. */
+export function shiftPresence(shift, timeOff = []) {
+  if (!shift.userId) return [];
+  const amended = shift.actualStart != null && shift.actualEnd != null;
+  const from = amended ? shift.actualStart : shift.start;
+  const until = amended ? shift.actualEnd : shift.end;
+  if (from >= until) return [];
+
+  // A break duration changes paid hours. Without its start time it gives no boundary for cover.
+  let present = [{ from, until }];
+  for (const off of timeOff) {
+    // Worked times on an amended shift are authoritative when someone goes home sick.
+    if (off.status !== "approved" || (amended && off.kind === "sick") ||
+        !absenceOverlaps(off, shift.userId, shift.day, from, until)) continue;
+    if (!off.fromTime || !off.toTime) return [];
+    const { fromTime, toTime } = off;
+    present = present.flatMap(span => {
+      if (fromTime >= span.until || toTime <= span.from) return [span];
+      const remaining = [];
+      if (span.from < fromTime) remaining.push({ from: span.from, until: fromTime });
+      if (toTime < span.until) remaining.push({ from: toTime, until: span.until });
+      return remaining;
+    });
+  }
+  return present;
+}
+
+/** Simultaneous cover for shifts at a single site and date, including empty intervals. */
+export function coverBands(shifts, from, until, { timeOff = [], employee = null, boundaries = [] } = {}) {
   if (!from || !until || from >= until) return [];
-  const times = new Set([from, until]);
+  const cuts = new Set(boundaries.filter(time => from < time && time < until));
+  const times = new Set([from, until, ...cuts]);
   const present = [];
   for (const shift of shifts) {
-    if (!shift.userId) continue;
-    const start = shift.actualStart ?? shift.start;
-    const end = shift.actualEnd ?? shift.end;
-    const first = start < from ? from : start;
-    const last = end > until ? until : end;
-    if (last <= first) continue;
-    times.add(first);
-    times.add(last);
-    present.push({ first, last, id: shift.userId });
+    for (const span of shiftPresence(shift, timeOff)) {
+      const first = span.from < from ? from : span.from;
+      const last = span.until > until ? until : span.until;
+      if (last <= first) continue;
+      times.add(first);
+      times.add(last);
+      present.push({ first, last, id: shift.userId });
+    }
   }
   const bands = [];
   const sorted = [...times].sort();
@@ -50,8 +89,24 @@ export function coverBands(shifts, from, until, employee = null) {
     const people = new Set(present.filter(s => s.first <= start && s.last >= end).map(s => s.id));
     const alreadyHere = people.has(employee);
     const previous = bands.at(-1);
-    if (previous && previous.people === people.size && previous.alreadyHere === alreadyHere) previous.until = end;
+    if (previous && !cuts.has(start) && previous.people === people.size && previous.alreadyHere === alreadyHere) previous.until = end;
     else bands.push({ from: start, until: end, people: people.size, alreadyHere });
   }
   return bands;
+}
+
+/** Contiguous spans below the minimum, with their lowest simultaneous headcount. */
+export function shortCoverBands(bands, minimum) {
+  const gaps = [];
+  for (const band of bands) {
+    if (band.people >= minimum) continue;
+    const last = gaps.at(-1);
+    if (last?.until === band.from) {
+      last.until = band.until;
+      last.people = Math.min(last.people, band.people);
+    } else {
+      gaps.push({ from: band.from, until: band.until, people: band.people });
+    }
+  }
+  return gaps;
 }

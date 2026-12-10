@@ -1,8 +1,20 @@
 export const REST_MINS: number;
 export function paidHours(shift: { start: string; end: string; breakMins: number }): number;
 export function dailyRest(end: string, day: string, start: string): number;
-export function coverBands(shifts: ReadonlyArray<{
-  userId: string | null; start: string; end: string; actualStart?: string | null; actualEnd?: string | null;
-}>, from: string | null, until: string | null, employee?: string | null): Array<{
-  from: string; until: string; people: number; alreadyHere: boolean;
-}>;
+export function shiftEndTimestamp(shift: { day: string; end: string }): number;
+
+type Span = { from: string; until: string };
+type PresenceShift = {
+  day: string; userId: string | null; start: string; end: string; actualStart?: string | null; actualEnd?: string | null;
+};
+type Absence = {
+  userId: string; from: string; to: string; fromTime?: string | null; toTime?: string | null;
+};
+type TimeOff = Absence & { status: string; kind?: string };
+type CoverBand = Span & { people: number };
+export function absenceOverlaps(off: Absence, userId: string, day: string, from?: string, until?: string): boolean;
+export function shiftPresence(shift: PresenceShift, timeOff?: readonly TimeOff[]): Span[];
+export function coverBands(shifts: readonly PresenceShift[], from: string | null, until: string | null, options?: {
+  timeOff?: readonly TimeOff[]; employee?: string | null; boundaries?: readonly (string | null)[];
+}): Array<CoverBand & { alreadyHere: boolean }>;
+export function shortCoverBands(bands: readonly CoverBand[], minimum: number): CoverBand[];

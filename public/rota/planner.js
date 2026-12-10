@@ -1,10 +1,11 @@
 // Week planning, shift editing and the day view. Loaded on demand by the rota shell.
 import { moveImpact } from "./move-impact.js";
 import { createWeekPreparation } from "./prepare-week.js";
+import { coverBands, shiftPresence } from "./staffing.js";
 
 export default function createPlanner({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
-    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet,
+    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet, refreshPage,
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
     amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs, r2,
@@ -150,18 +151,19 @@ export default function createPlanner({
     return card(kids);
   }
 
-  function peopleOnDay(d, day) { return new Set(d.shifts.filter((s) => s.day === day && s.userId).map((s) => s.userId)).size; }
+  const peoplePresent = (shifts, timeOff) => new Set(shifts.filter(s => shiftPresence(s, timeOff).length).map(s => s.userId)).size;
 
-  // People on a site that day (each counted once) against the site's minimum.
-  function coverOf(d, site, day) {
-    const n = new Set(d.shifts.filter((s) => s.site === site.id && s.day === day && s.userId).map((s) => s.userId)).size;
-    return { n, min: site.minPeople || 0, short: site.minPeople > 0 && n < site.minPeople };
-  }
   function coverBar(d, site, day, add) {
-    const c = coverOf(d, site, day);
-    return el("div", { class: "cover" + (c.short ? " short" : "") },
-      el("span", { class: "num", title: c.min ? `${c.n} on, minimum ${c.min}` : `${c.n} on`, "aria-label": c.min ? `${plural(c.n, "person", "people")} on, minimum ${c.min}` : plural(c.n, "person", "people") + " on", text: c.min ? `${c.n}/${c.min}` : `${c.n} on` }),
-      c.min ? el("span", { class: "cb", "aria-hidden": "true" }, el("i", { style: `width:${Math.min(100, (c.n / c.min) * 100)}%` })) : null,
+    const shifts = d.shifts.filter(s => s.site === site.id && s.day === day);
+    const { opensAt, closesAt } = hoursOn(site, d.days.indexOf(day));
+    const bands = site.minPeople ? coverBands(shifts, opensAt, closesAt, { timeOff: d.timeOff }) : [];
+    const min = bands.length ? site.minPeople : 0;
+    const count = min ? Math.min(...bands.map(band => band.people)) : peoplePresent(shifts, d.timeOff);
+    const label = min ? `Lowest cover ${opensAt}–${closesAt} is ${plural(count, "person", "people")}, minimum ${min}`
+      : `${plural(count, "person", "people")} on`;
+    return el("div", { class: "cover" + (min && count < min ? " short" : "") },
+      el("span", { class: "num", title: label, "aria-label": label, text: min ? `${count}/${min} cover` : `${count} on` }),
+      min ? el("span", { class: "cb", "aria-hidden": "true" }, el("i", { style: `width:${Math.min(100, (count / min) * 100)}%` })) : null,
       add || null);
   }
   const siteHours = (site) => (site.opensAt && site.closesAt ? `${site.opensAt}–${site.closesAt}` : "");
@@ -195,7 +197,7 @@ export default function createPlanner({
       });
     }
     g.append(el("div", { class: "gsite gtot", role: "rowheader" }, el("span", { text: "People on" })),
-      ...d.days.map((day) => el("div", { class: "gtot" + td(day), text: plural(peopleOnDay(d, day), "person", "people") })));
+      ...d.days.map((day) => el("div", { class: "gtot" + td(day), text: plural(peoplePresent(d.shifts.filter(s => s.day === day), d.timeOff), "person", "people") })));
     if (unused.length && !ro) {
       g.append(el("div", { class: "gfoot" }, el("span", { text: `${joinAnd(unused.map((s) => s.name))} ${unused.length === 1 ? "isn't" : "aren't"} set up in the diary yet, so ${unused.length === 1 ? "it can't" : "they can't"} have shifts.` }),
         el("a", { class: "btn sm soft", href: R.links.diary }, "Set up in the diary")));
@@ -332,29 +334,37 @@ export default function createPlanner({
     return box;
   }
 
-  async function moveOnBoard(d, shift, site, day, undo = false) {
+  async function moveOnBoard(d, shift, site, day, undo = false, routine) {
     if (R.savingShiftMove || !Number.isSafeInteger(shift.updatedAt)) return;
     R.savingShiftMove = true;
-    const account = R.auth?.user.id;
-    const onWeek = () => account === R.auth?.user.id && R.tab === "week" && R.week === d.week;
+    const account = R.auth, hash = location.hash;
+    const onWeek = () => account === R.auth && R.tab === "week" && R.week === d.week && location.hash === hash;
+    toast(undo ? "Moving shift back…" : "Moving shift…");
     try {
-      const result = await api("PATCH", "/api/rota/shifts/" + shift.id, { site, day, ifUpdatedAt: shift.updatedAt });
-      if (account !== R.auth?.user.id) return;
-      if (R.weekData) R.weekData._at = 0;
+      const { shift: saved } = await api("PATCH", "/api/rota/shifts/" + shift.id, { site, day, ifUpdatedAt: shift.updatedAt, ...routine });
+      if (!saved || !Number.isSafeInteger(saved.updatedAt)) throw new Error("Couldn’t confirm the shift move. Check the rota before trying again.");
+      const visible = R.weekData;
+      if (account === R.auth && visible?.week === d.week) visible._at = 0;
       if (!onWeek()) return;
-      R.pday = d.days.indexOf(day);
-      await render({ preserveOverlay: true });
-      if (!onWeek()) return;
-      const siteName = d.sites.find(s => s.id === site).name;
-      toast(undo ? "Shift moved back" : `Moved to ${siteName} · ${short(day)}`,
-        undo ? null : ["Undo", () => { if (onWeek()) moveOnBoard(d, result.shift, shift.site, shift.day, true); }]);
-    } catch (err) {
-      if (onWeek()) {
-        toast(err.message);
-        if (R.weekData) R.weekData._at = 0;
-        await render({ preserveOverlay: true });
+      const current = visible?.shifts.find(s => s.id === saved.id);
+      if (visible?.week === d.week && current && current.updatedAt <= saved.updatedAt) {
+        R.pday = visible.days.indexOf(saved.day);
+        await render({ preserveOverlay: true, loadedWeek: {
+          ...visible, shifts: visible.shifts.map(s => s.id === saved.id ? saved : s),
+        } });
       }
-    } finally { R.savingShiftMove = false; }
+      if (!onWeek()) return;
+      const siteName = d.sites.find(s => s.id === saved.site).name;
+      toast(undo ? "Shift moved back" : `Moved to ${siteName} · ${short(saved.day)}`,
+        undo || routine?.routineScope === "future" ? null : ["Undo", () => {
+          if (onWeek()) return moveOnBoard(d, saved, shift.site, shift.day, true);
+        }]);
+    } catch (err) {
+      if (onWeek()) toast(err.message);
+    } finally {
+      R.savingShiftMove = false;
+      if (onWeek()) void refreshPage({ quiet: true });
+    }
   }
 
   function showMoveImpact(node, impact, compact = false) {
@@ -473,16 +483,18 @@ export default function createPlanner({
     });
     // "n changes not sent" opens the list of what changed (in the publish sheet).
     $("#pageTitle").append(" ", status[0] === "chg" && d.changes
-      ? el("button", { type: "button", class: "wstatus chg", "data-w": "", title: "See what's changed", onclick: () => publishSheet(d) }, status[1])
+      ? el("button", { type: "button", class: "wstatus chg", "data-w": "", title: "See what's changed", onclick: (e) => publishSheet(d, e.currentTarget) }, status[1])
       : el("span", { class: "wstatus " + status[0], text: status[1] }));
     if (R.pday > 6) R.pday = 0;
     const pub = settled ? btn("Up to date", null, "btn ghost pubbtn", { disabled: true, title: "Nothing to send: everyone has the latest" })
-      : el("button", { type: "button", class: "btn pubbtn", "data-w": "", onclick: () => publishSheet(d) }, svgi(ICON.send), d.published ? `Publish ${plural(d.changesSincePublish, "change")}` : "Publish week");
-    const prevWeek = addDays(d.week, -7);
-    const currentDay = londonToday(), futureCount = d.shifts.filter(s => s.day > currentDay).length;
-    const copy = futureCount
-      ? twoTap("Copy last week", "Replace "+plural(futureCount, "future shift")+"?", () => copyWeek(prevWeek, d.week, true), "btn soft")
-      : btn("Copy last week", () => copyWeek(prevWeek, d.week, false), "btn soft", { disabled: addDays(d.week, 6) <= currentDay, title: "Only days after today can be copied" });
+      : el("button", { type: "button", class: "btn pubbtn", "data-w": "", onclick: (e) => publishSheet(d, e.currentTarget) }, svgi(ICON.send), d.published ? `Publish ${plural(d.changesSincePublish, "change")}` : "Publish week");
+    const today = londonToday();
+    const copy = btn("Copy last week", (e) => copyOrClearSheet(d.week, addDays(d.week, -7), e.currentTarget), "btn soft", {
+      disabled: addDays(d.week, 6) <= today, title: "Only days after today can be copied",
+    });
+    const clear = !d.published && d.shifts.some(s => s.day > today && !s.adjusted)
+      ? btn("Clear rota", (e) => copyOrClearSheet(d.week, null, e.currentTarget), "btn ghost danger")
+      : null;
     // Both views use the same authorised week. Switch the board in the click
     // event, so the next pointer-down always belongs to the newly selected grid.
     const viewOptions = [["site", "By site"], ["person", "By person"]];
@@ -496,7 +508,7 @@ export default function createPlanner({
     }, "View");
     const prep = preparation.mount(d, isCurrent);
     const toolbar = el("div", { class: "rtool", role: "group", "aria-label": "Week planning" }, viewControl,
-      el("span", { class: "grow" }), prep?.trigger, copy, pub);
+      el("span", { class: "grow" }), prep?.trigger, copy, clear, pub);
     weekBody = el("div", { class: "stack" }, ...weekBodyKids(d));
     enableShiftMoves(weekBody, d);
     if (!prep) return [toolbar, problemPanel(d), weekBody];
@@ -535,51 +547,123 @@ export default function createPlanner({
       d.changesBasis === "emailed" ? el("p", { class: "note", text: "Compared with the shifts last queued for email (people, days, sites and times). From the next time you publish, breaks, notes, open shifts and time off are compared too." }) : null);
   }
 
-  // What goes out before it goes: the shifts and hours, who'll see it, and anything still to check.
-  function publishSheet(d) {
-    const groups = problemGroups(d);
-    const errs = groups.filter((g) => g.sev === "error").length, warns = groups.filter((g) => g.sev === "warn").length;
-    const total = r2(d.shifts.reduce((a, s) => a + s.hours, 0));
-    const people = new Set(d.shifts.filter((s) => s.userId).map((s) => s.userId)).size;
-    const kv = (k, v, cls) => el("div", { class: "kv" }, el("span", { text: k }), el("span", { class: cls || "", text: v }));
-    const still = [errs ? plural(errs, "problem") : "", warns ? plural(warns, "warning") : ""].filter(Boolean).join(" · ");
-    const changes = d.published ? plural(d.changesSincePublish, "change") : "";
-    const msg = el("p", { class: "smsg", role: "alert" });
-    // Email the people on it (src/email/): who'd get one, filled in once the server has worked it out.
-    const emailBox = el("input", { type: "checkbox", id: "pubEmail", "data-w": "" });
-    emailBox.checked = true;
-    const emailNote = el("span", { class: "s", text: "Checking who to email…" });
-    const emailRow = el("label", { class: "lrow pubemail", for: "pubEmail", hidden: true }, emailBox, el("span", { class: "t" }, el("b", { text: d.published ? "Email the people whose shifts changed" : "Email everyone on this week's rota" }), emailNote));
-    get("/api/rota/week/emails?week=" + d.week).then((e) => {
-      if (!e.ready) return;
-      emailRow.hidden = false;
-      const parts = [e.people ? `${plural(e.people, "person", "people")} to email` : "No shift emails to send"];
-      if (e.open) parts.push(`${plural(e.open, "person", "people")} to be told about open shifts`);
-      if (e.noAddress.length) parts.push(`no email address: ${e.noAddress.join(", ")}`);
-      emailNote.textContent = parts.join(" · ");
-      if (!e.people && !e.open) { emailBox.checked = false; emailBox.disabled = true; }
-    }).catch(() => {});
-    openSheet(d.published ? `Publish ${changes}?` : `Publish the ${weekLabel(d.week).replace(/^W/, "w")}?`, el("div", { class: "sbody" },
-      d.published ? el("p", { class: "note", text: "Everyone on the rota sees the updated week straight away." }) : null,
-      changeList(d),
-      el("div", { class: "kvs" }, kv("Shifts", `${d.shifts.length} · ${hrs(total)} hours`), kv("People who'll see it", String(people)),
-        kv("Still to check", still || "Nothing", errs ? "bad" : warns ? "warn" : "ok")),
-      errs ? el("p", { class: "note", text: "You can publish with problems; open shifts go to Open shifts for staff to pick up." }) : null, emailRow, msg,
-      el("div", { class: "sfoot" }, ghost("Not yet", closeSheets), btn(d.published ? "Publish changes" : "Publish", async (e) => {
-        const b = e.currentTarget; b.disabled = true;
-        try {
-          const r = await api("POST", "/api/rota/week/publish", { week: d.week, email: !emailRow.hidden && emailBox.checked });
-          closeSheets(); toast(r.emailed ? `Published. ${plural(r.emailed, "email")} queued.` : "Published. Staff can see this week now."); render();
+  function weekReviewSheet(title, route, params, draw, trigger) {
+    const panel = el("div", { class: "sbody week-review" });
+    const sheet = openSheet(title, panel, { left: cancelLink(), trigger });
+    const user = R.auth?.user;
+    const stillOpen = () => panel.isConnected && !sheet.hidden && R.auth?.user === user;
+    const message = (text, role = "status") => el("p", { class: "note", role, text });
+    async function review(notice) {
+      panel.replaceChildren(message("Loading the review…"));
+      sheet.querySelector("#sheetTitle").textContent = title;
+      try {
+        const fresh = await get(route + "?" + new URLSearchParams(params));
+        if (!stillOpen()) return;
+        const controls = (label, extra, success, cls = "btn") => {
+          const error = el("p", { class: "smsg", role: "alert" });
+          return [error, el("div", { class: "sfoot" }, ghost("Not yet", closeSheets), btn(label, async () => {
+            try {
+              const saved = await api("POST", route, { ...params, ...extra(), token: fresh.token });
+              if (!stillOpen()) { refreshAfterSheet(); return; }
+              closeSheets(); toast(success(saved)); render();
+            } catch (err) {
+              if (!stillOpen()) return;
+              if (err.code === "review_changed" || err.code === "review_required") showRetry(err.message);
+              else error.textContent = err.message;
+            }
+          }, cls))];
+        };
+        const shown = draw(fresh, controls);
+        sheet.querySelector("#sheetTitle").textContent = shown.title;
+        panel.replaceChildren(...(notice ? [message(notice)] : []), ...shown.body.filter(Boolean));
+        if (notice) {
+          const announcement = panel.firstElementChild;
+          announcement.tabIndex = -1;
+          announcement.focus({ preventScroll: true });
         }
-        catch (err) { msg.textContent = err.message; b.disabled = false; }
-      }))), { left: cancelLink() });
+      } catch (err) {
+        if (stillOpen()) showRetry(err.message);
+      }
+    }
+    function showRetry(text) {
+      const retry = btn("Review latest", () => review("Review updated. Check these details before confirming."));
+      panel.replaceChildren(message(text, "alert"), el("div", { class: "sfoot" }, ghost("Close", closeSheets), retry));
+      retry.focus({ preventScroll: true });
+    }
+    return review();
   }
 
-  async function copyWeek(from, to, replace) {
-    const r = await act(() => api("POST", "/api/rota/week/copy", { from, to, replace }));
-    if (!r) return;
-    toast(`Copied ${plural(r.copied, "shift")}${r.skipped.length ? `. ${r.skipped.length} skipped: ${r.skipped[0].reason}` : ""}.`);
-    render();
+  function reviewShifts(title, shifts, { open = false } = {}) {
+    if (!shifts.length) return null;
+    return el("details", { class: "chglist", open },
+      el("summary", { class: "label", text: title }),
+      el("div", { class: "list glass" }, ...shifts.map(s => el("div", { class: "lrow" }, el("span", { class: "t" },
+        el("b", { text: s.name || "Open shift" }),
+        el("span", { class: "s", text: [shortM(s.day), s.siteName, `${s.start}–${s.end}`,
+          s.breakMins ? `${s.breakMins} min break` : "", s.job ? jobWord(s.job) : ""].filter(Boolean).join(" · ") }),
+        s.note ? el("span", { class: "s", text: s.note }) : null)))));
+  }
+
+  function publishSheet(d, trigger) {
+    const titleOf = d => d.published ? `Publish ${plural(d.changesSincePublish, "change")}?`
+      : `Publish the ${weekLabel(d.week).replace(/^W/, "w")}?`;
+    return weekReviewSheet(titleOf(d), "/api/rota/week/publish", { week: d.week }, ({ data, email }, controls) => {
+      const groups = problemGroups(data);
+      const errs = groups.filter(g => g.sev === "error").length, warns = groups.filter(g => g.sev === "warn").length;
+      const total = r2(data.shifts.reduce((a, s) => a + s.hours, 0));
+      const people = new Set(data.shifts.filter(s => s.userId).map(s => s.userId)).size;
+      const kv = (k, v, cls) => el("div", { class: "kv" }, el("span", { text: k }), el("span", { class: cls || "", text: v }));
+      const still = [errs ? plural(errs, "problem") : "", warns ? plural(warns, "warning") : ""].filter(Boolean).join(" · ");
+      const emailBox = el("input", { type: "checkbox", id: "pubEmail", "data-w": "", disabled: !email.people && !email.open });
+      emailBox.checked = !!(email.people || email.open);
+      const parts = [email.people ? `${plural(email.people, "person", "people")} to email` : "No shift emails to send"];
+      if (email.open) parts.push(`${plural(email.open, "person", "people")} to be told about open shifts`);
+      if (email.noAddress.length) parts.push(`no email address: ${email.noAddress.join(", ")}`);
+      const emailRow = email.ready ? el("label", { class: "lrow pubemail", for: "pubEmail" },
+        emailBox, el("span", { class: "t" }, el("b", { text: data.published ? "Email the people whose shifts changed" : "Email everyone on this week's rota" }),
+          el("span", { class: "s", text: parts.join(" · ") }))) : null;
+      const shifts = data.shifts.map(s => ({ ...s, name: nameOf(data, s.userId), siteName: data.sites.find(site => site.id === s.site)?.name || s.site }));
+      return { title: titleOf(data), body: [
+        data.published ? el("p", { class: "note", text: "Everyone on the rota sees the updated week straight away." }) : null,
+        changeList(data),
+        el("div", { class: "kvs" }, kv("Shifts", `${shifts.length} · ${hrs(total)} hours`), kv("People who'll see it", String(people)),
+          kv("Still to check", still || "Nothing", errs ? "bad" : warns ? "warn" : "ok")),
+        reviewShifts(plural(shifts.length, "shift"), shifts, { open: !data.published && shifts.length <= 5 }),
+        data.timeOff.length ? el("details", { class: "chglist" }, el("summary", { class: "label", text: "Approved time off" }),
+          el("div", { class: "list glass" }, ...data.timeOff.map(t => el("div", { class: "lrow", text:
+            [nameOf(data, t.userId), shortM(t.from), t.to !== t.from ? shortM(t.to) : "", t.fromTime && t.toTime ? `${t.fromTime}–${t.toTime}` : ""].filter(Boolean).join(" · "),
+          })))) : null,
+        errs ? el("p", { class: "note", text: "You can publish with problems. Open shifts go to Open shifts for eligible staff to pick up." }) : null,
+        emailRow,
+        ...controls(data.published ? "Publish changes" : "Publish", () => ({ email: email.ready && emailBox.checked }),
+          r => r.emailed ? `Published. ${plural(r.emailed, "email")} queued.` : "Published. Staff can see this week now."),
+      ] };
+    }, trigger);
+  }
+
+  function copyOrClearSheet(week, from, trigger) {
+    const title = from ? "Copy last week" : "Clear rota";
+    const params = from ? { from, to: week } : { week };
+    return weekReviewSheet(title, from ? "/api/rota/week/copy" : "/api/rota/week/clear", params, (review, controls) => {
+      const removing = review.removing.length, adding = review.incoming.length;
+      const removed = plural(removing, "future shift");
+      const confirm = from ? removing ? `Replace ${removed}` : `Copy ${plural(adding, "shift")}` : `Clear ${removed}`;
+      const note = from ? `${weekLabel(from)} to ${weekLabel(week).replace(/^W/, "w")}. Only future shifts can be replaced.`
+        : "Today’s shifts, earlier shifts and recorded work will stay on the rota.";
+      return { title: removing ? `${confirm}?` : title, body: [
+        el("p", { class: "note", text: note }),
+        review.published ? el("p", { class: "note", text: "This week is published. Changes will be visible to affected staff." }) : null,
+        review.pendingRequests ? el("p", { class: "note", text: `${plural(review.pendingRequests, "pending request")} on these shifts will be cancelled.` }) : null,
+        reviewShifts(`${removed} to remove`, review.removing, { open: true }),
+        reviewShifts(`${plural(adding, "shift")} to add`, review.incoming, { open: true }),
+        review.skipped.length ? el("div", { class: "chglist" }, el("div", { class: "label", text: `${plural(review.skipped.length, "shift")} skipped` }),
+          el("div", { class: "list glass" }, ...review.skipped.map(s => el("div", { class: "lrow", text: `${shortM(s.day)} · ${s.start}–${s.end} · ${s.reason}` })))) : null,
+        !removing && !adding ? el("p", { class: "note", text: "There are no shifts to copy." }) : null,
+        ...(removing || adding ? controls(confirm, () => from ? { replace: removing > 0 } : {}, r => from
+          ? `Copied ${plural(r.copied, "shift")}.` : `Cleared ${plural(r.cleared, "future shift")}.`, removing ? "btn danger" : "btn")
+          : [el("div", { class: "sfoot" }, ghost("Close", closeSheets))]),
+      ] };
+    }, trigger);
   }
 
   /* ---------- the shift sheet ---------- */
@@ -922,7 +1006,7 @@ export default function createPlanner({
     if (!s) { go("week"); return []; }
     const i = d.days.indexOf(day);
     const list = d.shifts.filter((x) => x.site === site && x.day === day).sort((a, b) => a.start.localeCompare(b.start));
-    const people = new Set(list.filter((x) => x.userId).map((x) => x.userId)).size;
+    const people = peoplePresent(list, d.timeOff);
     const oh = hoursOn(s, i);
     const opening = !s.inUse ? "not set up in Diary" : !s.open[i] ? "closed" : oh.opensAt && oh.closesAt ? `open ${oh.opensAt}–${oh.closesAt}` : "open";
     setHead("day", longD(day), `${s.name} · ${opening} · ${plural(people, "person", "people")}`, { back: ["Week", "week"] });
@@ -963,23 +1047,26 @@ export default function createPlanner({
               "aria-hidden": "true", style: `left:${pos(xs)}%;width:${pos(xe) - pos(xs)}%` }, el("span", { class: "tl-bar-label", text })))));
     });
     rows.push(el("button", { type: "button", class: "btn soft tl-add", "data-w": "", "aria-label": `Add a shift at ${s.name} on ${longD(day)}`, onclick: () => newShift(d, site, day) }, svgi(ICON.plus), "Add shift"));
-    // People on shift each hour, against the minimum.
+    // Opening and closing bound the minimum, and actual presence sets the other boundaries.
     const bars = el("div", { class: "tl-bars" });
-    const onAt = (t) => list.filter((x) => x.userId && mins(effS(x)) <= t && mins(effE(x)) >= t + 60).length;
-    const max = Math.max(1, s.minPeople, ...Array.from({ length: (b - a) / 60 }, (_, k) => onAt(a + k * 60)));
-    for (let t = a; t < b; t += 60) {
-      const n = onAt(t);
-      const inHours = oh.opensAt && oh.closesAt && t >= mins(oh.opensAt) && t < mins(oh.closesAt);
-      const low = inHours && n < s.minPeople;
-      const height = Math.max(8, (n / max) * 100);
-      bars.append(el("span", { class: "tl-h" + (low ? " low" : "") + (height < 25 ? " short-bar" : ""), style: `left:${pos(t)}%;width:${pos(t + 60) - pos(t)}%;height:${height}%`, title: `${hhmm(t)}: ${plural(n, "person", "people")}${low ? " (below " + s.minPeople + ")" : ""}` }, el("i", { text: String(n) })));
+    const bands = coverBands(list, hhmm(a), hhmm(b), { timeOff: d.timeOff, boundaries: [oh.opensAt, oh.closesAt] });
+    const max = Math.max(1, s.minPeople, ...bands.map(band => band.people));
+    for (const { from, until, people } of bands) {
+      const low = oh.opensAt && oh.closesAt && from >= oh.opensAt && until <= oh.closesAt && people < s.minPeople;
+      const height = Math.max(8, (people / max) * 100);
+      const width = pos(mins(until)) - pos(mins(from));
+      const label = `${from}–${until}, ${plural(people, "person", "people")}${low ? `, below minimum of ${s.minPeople}` : ""}`;
+      bars.append(el("span", {
+        class: "tl-h" + (low ? " low" : "") + (height < 25 ? " short-bar" : ""),
+        style: `left:${pos(mins(from))}%;width:${width}%;height:${height}%`, title: label, role: "img", "aria-label": label,
+      }, width >= 5 ? el("i", { "aria-hidden": "true", text: String(people) }) : null));
     }
     const coverNote = s.adHoc ? `${s.name} is used as needed and has no minimum cover.`
       : !oh.opensAt || !oh.closesAt ? "Set opening hours and minimum cover in Rota settings to check cover."
-      : s.minPeople ? `Red bars mark hours below the minimum of ${plural(s.minPeople, "person", "people")} from ${oh.opensAt} to ${oh.closesAt}.`
+      : s.minPeople ? `Red bars mark times below the minimum of ${plural(s.minPeople, "person", "people")} from ${oh.opensAt} to ${oh.closesAt}.`
       : "No minimum cover is set for this site.";
     const tl = el("section", { class: "panel timeline", style: `--timeline-hour:${pos(a + 60)}%`, "aria-label": "Shift timeline" }, axis, ...rows,
-      el("div", { class: "tl-row" }, el("span", { class: "tl-name", text: "People per hour" }), bars),
+      el("div", { class: "tl-row" }, el("span", { class: "tl-name", text: "People on shift" }), bars),
       el("p", { class: "note", text: coverNote }));
 
     // On the day: a slider per person to amend when they started and finished (sent home sick, stayed late).

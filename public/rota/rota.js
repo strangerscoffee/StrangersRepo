@@ -266,6 +266,31 @@
         el("p", { text: e.message || "Couldn't load this page." }), btn("Try again", () => render(), "btn ghost sm", { "data-w": null })));
     } finally { if (seq === renderSeq) box.setAttribute("aria-busy", "false"); }
   }
+  let shiftPointer = null;
+  const busy = () => shiftPointer !== null || R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
+    (document.activeElement && document.activeElement.closest?.("#page") && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) || !!$("#page [data-dirty]");
+  // An admin can pick up a card while a live read is in flight. Keep this board
+  // until the gesture and its review finish, then reread the latest week.
+  let refreshRequest = 0;
+  async function refreshPage({ quiet = false } = {}) {
+    const request = ++refreshRequest, seq = renderSeq, week = R.week, owner = R.auth;
+    if (R.tab !== "week" || R.weekData?.week !== week) return render();
+    const current = () => request === refreshRequest && seq === renderSeq && R.tab === "week" && R.week === week && R.auth === owner;
+    let data;
+    try { data = await readWeek(week); }
+    catch {
+      if (!quiet && current() && !busy() && !R.offline) toast("Couldn't refresh the rota. Showing the last loaded week.");
+      return;
+    }
+    if (!current()) return;
+    if (!busy()) return render({ preserveOverlay: true, loadedWeek: data });
+    const retry = () => {
+      if (!current()) return;
+      if (busy()) setTimeout(retry, 1000);
+      else refreshPage({ quiet });
+    };
+    setTimeout(retry, 1000);
+  }
   const rerender = () => render();
 
   /* ---------- shared pieces ---------- */
@@ -1386,7 +1411,7 @@
   }));
   const Planner = rotaFeature('planner', create => create({
     R, ICON, DAYS, DAY_NAMES, HUE, ROLE, SITE_TONE, wide,
-    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet,
+    api, get, act, go, render, setHead, toast, openSheet, closeSheets, cancelLink, rememberFocus, refreshAfterSheet, refreshPage,
     avatar, btn, ghost, label, empty, seg, dayStrip, twoTap, openDays, hueStyle,
     fmt, short, shortM, longD, weekLabel, weekNav, first, plural, joinAnd,
     amendWhy, effE, effS, shownSpan, span, notWorked, jobWord, hhmm, mins, hrs, r2,
@@ -1469,9 +1494,6 @@
     wide.addEventListener("change", () => {
       if (R.tab === "week" || R.tab === "mine") render({ preserveOverlay: true });
     });
-    // Coming back to the tab (after a while) or back online refreshes the page, but never over something
-    // half typed or an open sheet or menu.
-    let shiftPointer = null;
     $("#page").addEventListener("pointerdown", event => {
       if (event.isPrimary && event.button === 0 && event.target.closest?.("button[draggable=true][data-shift-id]")) shiftPointer = event.pointerId;
     }, true);
@@ -1480,30 +1502,7 @@
     window.addEventListener("pointercancel", releasePointer, true);
     window.addEventListener("dragend", () => { shiftPointer = null; }, true);
     window.addEventListener("blur", () => { shiftPointer = null; });
-    const busy = () => shiftPointer !== null || R.savingShiftMove || !!$("#page .shift-dragging") || !$("#sheet").hidden || ($("#peopleSheet") && !$("#peopleSheet").hidden) || ($("#acctMenu") && !$("#acctMenu").hidden) ||
-      (document.activeElement && document.activeElement.closest?.("#page") && /^(INPUT|SELECT|TEXTAREA)$/.test(document.activeElement.tagName)) || !!$("#page [data-dirty]");
-    // An admin can pick up a card while a live read is in flight. Keep this board
-    // until the gesture and its review finish, then reread the latest week.
-    let refreshRequest = 0;
-    async function refreshPage() {
-      const request = ++refreshRequest, seq = renderSeq, week = R.week, owner = R.auth;
-      if (R.tab !== "week" || R.weekData?.week !== week) return render();
-      const current = () => request === refreshRequest && seq === renderSeq && R.tab === "week" && R.week === week && R.auth === owner;
-      let data;
-      try { data = await readWeek(week); }
-      catch {
-        if (current() && !busy() && !R.offline) toast("Couldn't refresh the rota. Showing the last loaded week.");
-        return;
-      }
-      if (!current()) return;
-      if (!busy()) return render({ preserveOverlay: true, loadedWeek: data });
-      const retry = () => {
-        if (!current()) return;
-        if (busy()) setTimeout(retry, 1000);
-        else refreshPage();
-      };
-      setTimeout(retry, 1000);
-    }
+    // Coming back to the tab or back online refreshes the page when the planner is idle.
     let hiddenAt = 0;
     document.addEventListener("visibilitychange", () => {
       if (document.hidden) { hiddenAt = Date.now(); return; }

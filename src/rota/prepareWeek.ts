@@ -1,14 +1,13 @@
 import type { StaffWritePermission } from "../access";
 import { newId } from "../auth";
 import { Env, invalid } from "../http";
-import { dailyRest, REST_MINS } from "../../public/rota/staffing.js";
 import { loadCtx, weekRow } from "./load";
-import { availabilityIssue, computeProblems, onTimeOff, openState, overlaps, siteIssue } from "./problems";
+import { assignmentIssue, computeProblems, openState, overlaps } from "./problems";
 import { planningRevision, revisionRead } from "./routineSchema";
 import { dayForRoutine, Routine, routineGroupsForWeek } from "./routines";
-import { effEnd, effStart, paidHours, toShift } from "./shift";
+import { paidHours, toShift } from "./shift";
 import { Ctx, Person, Shift, ShiftRow } from "./types";
-import { addDays, conflict, londonToday, nowMs, round2, siteName } from "./util";
+import { conflict, londonToday, nowMs, round2, siteName } from "./util";
 
 interface Candidate {
   userId: string; name: string; hoursBefore: number; hoursIfGiven: number; contractMax: number | null;
@@ -33,23 +32,9 @@ function asShift(routine: Routine, day: string): Shift {
   };
 }
 
-function assignmentIssue(ctx: Ctx, person: Person, shift: Shift): string | null {
-  const regular = availabilityIssue(person, shift) || siteIssue(person, shift);
-  if (regular) return `${person.name} ${regular}`;
-  if (onTimeOff(ctx.timeOff, person.id, shift.day, shift.start, shift.end)) return `${person.name} has approved time off`;
-  const previous = addDays(shift.day, -1), next = addDays(shift.day, 1);
-  const mine = ctx.shifts.filter(s => s.userId === person.id);
-  if (mine.some(s => overlaps(s, shift))) return `${person.name} has another shift at that time`;
-  if (mine.some(s => (s.day === previous && dailyRest(effEnd(s), shift.day, shift.start) < REST_MINS) ||
-    (s.day === next && dailyRest(shift.end, next, effStart(s)) < REST_MINS))) {
-    return `${person.name} would have less than 11 hours between shifts`;
-  }
-  return null;
-}
-
-function candidatesFor(ctx: Ctx, shift: Shift, hours: Map<string, number>): Candidate[] {
+function candidatesFor(ctx: Ctx, shift: Shift, hours: Map<string, number>, now: number): Candidate[] {
   return [...ctx.people.values()].flatMap(person => {
-    if (assignmentIssue(ctx, person, shift)) return [];
+    if (assignmentIssue(ctx, person, shift, now)) return [];
     const hoursBefore = round2(hours.get(person.id) || 0);
     const hoursIfGiven = round2(hoursBefore + shift.hours);
     const overtimeIfGiven = person.contractMax === null ? 0 : round2(Math.max(0, hoursIfGiven - person.contractMax));
@@ -106,7 +91,8 @@ async function readWeek(env: Env, week: string) {
 
 async function makePlan(env: Env, week: string) {
   const { revision, ctx, row, routineGroups, occurrences } = await readWeek(env, week);
-  const today = londonToday();
+  const now = new Date();
+  const today = londonToday(now);
   const published = row?.published_at != null;
   const existing = ctx.shifts.filter(s => s.day >= ctx.days[0] && s.day <= ctx.days[6])
     .sort((a, b) => a.id.localeCompare(b.id));
@@ -152,7 +138,7 @@ async function makePlan(env: Env, week: string) {
     const site = openState(ctx, planned.site, planned.day);
     if (!site.open) return { ...slot, reason: site.reason ?? "The site is closed" };
     const person = ctx.people.get(routine.userId);
-    const issue = person ? assignmentIssue(working, person, planned) : "The usual person is no longer active";
+    const issue = person ? assignmentIssue(working, person, planned, now.getTime()) : "The usual person is no longer active";
     if (issue) return { ...slot, kind: "open", reason: issue };
     ready.push(planned);
     working.shifts.push(planned);
@@ -166,13 +152,13 @@ async function makePlan(env: Env, week: string) {
     }
   }
   for (const [i, slot] of slots.entries()) {
-    if (slot.kind === "open") slot.candidates = candidatesFor(working, templates[i], hours);
+    if (slot.kind === "open") slot.candidates = candidatesFor(working, templates[i], hours, now.getTime());
   }
   const gaps = computeProblems(working).filter(problem => problem.kind === "short_cover" && problem.day! > today);
   const coverage = gaps.slice(0, 28)
     .map(({ day, site, message }) => ({ day, site, siteName: siteName(site!), message }));
   const preview = { week, published, existingCount: existing.length, slots, coverage, coverageCount: gaps.length };
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([today, preview])));
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify([today, row?.draft_generation ?? 0, preview])));
   const token = Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
   return { revision, today, preview: { ...preview, token }, ready, working, templates, bindings };
 }
@@ -241,7 +227,7 @@ async function commitPlan(env: Env, actor: string, week: string, token: string, 
     if (chosen) {
       chosenCount++;
       const person = plan.working.people.get(chosen)!;
-      const issue = assignmentIssue(plan.working, person, plan.templates[i]);
+      const issue = assignmentIssue(plan.working, person, plan.templates[i], Date.now());
       if (issue) throw invalid(`${issue}. Review your choices before adding these shifts.`);
     }
     const shift = { ...plan.templates[i], userId: chosen ?? null };

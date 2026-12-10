@@ -65,9 +65,11 @@ export interface SiteInfo {
 export interface TimeOff { id: string; userId: string; from: string; to: string; reason: string; status: string; kind?:string; fromTime?:string|null; toTime?:string|null }
 export interface Problem {
   kind: string; severity: "error" | "warn" | "info"; day?: string; site?: string; userId?: string; shiftIds: string[]; message: string;
+  /** Times and lowest simultaneous headcount for a cover gap. */
+  from?: string; until?: string; people?: number; minPeople?: number;
 }
 
-export interface WeekRow { week: string; published_at: number | null; published_by: string | null; changed_at: number | null; changes: number; emailed?: string | null; published_shifts?: string | null }
+export interface WeekRow { week: string; published_at: number | null; published_by: string | null; changed_at: number | null; changes: number; emailed?: string | null; published_shifts?: string | null; draft_generation?: number }
 
 /** Everything the checks need for one week (plus the days either side, for rest between shifts). */
 export interface Ctx {

@@ -5,7 +5,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite } from "./harness.mjs";
 
 let srv, mock, ADMIN, MGR, ALEX, SAM;
 const ids = {};
@@ -181,7 +181,7 @@ test("a primary site plus other sites they can work at", async () => {
 
 test("staff and managers can't ask for cover any more; admins still can for their own shifts", async () => {
   const shift = (await req("POST", "/api/rota/shifts", { site: "cafe", day: "2030-01-08", start: "09:00", end: "13:00", breakMins: 0, job: "", userId: ids.alex })).body.shift;
-  const pub = await req("POST", "/api/rota/week/publish", { week: WEEK });
+  const pub = await reviewedWeekWrite(req, "/api/rota/week/publish", { week: WEEK });
   assert.equal(pub.status, 200, pub.text);
   for (const cookie of [ALEX, MGR]) {
     const r = await req("POST", "/api/rota/requests", { kind: "cover", shiftId: shift.id, message: "Can someone swap?" }, cookie);

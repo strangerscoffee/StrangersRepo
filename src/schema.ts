@@ -9,7 +9,7 @@ import { ensureTrackingCheckHistory, ensureTrackingCheckHistorySources } from ".
 import { ensureTrackingReconciliationSchema } from "./wholesale/trackingReconciliationSchema";
 import { ensureTrackingReferenceHistory } from "./wholesale/trackingReferenceHistory";
 import { migrateHolidayReminders, migrateLeave } from "./rota/leave/schema";
-import { migrateRoutines, migrateRoutineTemplateIndex } from "./rota/routineSchema";
+import { migrateRoutines, migrateRoutineTemplateIndex, migrateWeekReviews } from "./rota/routineSchema";
 import { migrateSickness } from "./rota/sickness";
 import { migrateInvites } from "./wholesaleImport";
 import { migrateAnnouncement } from "./wholesaleAnnouncement";
@@ -1081,6 +1081,7 @@ const MIGRATIONS: Migration[] = [
       catch (error) { if (!(await columns(env, "bike_courier_connection")).has(column)) throw error; }
     }
   } },
+  { id: 98, name: "Guard reviewed staff rota week changes", run: migrateWeekReviews },
 ];
 
 async function migrate(env: Env): Promise<void> {

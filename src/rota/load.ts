@@ -58,12 +58,13 @@ export const personHue = (seq: number) => Math.round(210 + seq * 137.508) % 360;
 /** The sites someone can be rota'd at: their primary site first, then the others ticked. */
 export const withPrimary = (primary: string | null | undefined, others: string[]) => (primary ? [primary, ...others.filter((s) => s !== primary)] : others);
 
-export async function loadPeople(env: Env): Promise<Map<string, Person>> {
-  const r = await env.DB.prepare(
+export async function loadPeople(env: Env, userId?: string): Promise<Map<string, Person>> {
+  const query = env.DB.prepare(
     `SELECT u.id, u.name, u.role, p.contract_min, p.contract_max, p.sites, p.pattern, p.primary_site,
        (SELECT COUNT(*) FROM users o WHERE o.created_at < u.created_at OR (o.created_at = u.created_at AND o.id < u.id)) AS seq
-     FROM users u LEFT JOIN rota_people p ON p.user_id = u.id WHERE u.active = 1 ORDER BY u.name_key`,
-  ).all<{ id: string; name: string; role: string; contract_min: number | null; contract_max: number | null; sites: string | null; pattern: string | null; primary_site: string | null; seq: number }>();
+     FROM users u LEFT JOIN rota_people p ON p.user_id = u.id WHERE u.active = 1${userId ? " AND u.id = ?" : ""} ORDER BY u.name_key`,
+  );
+  const r = await (userId ? query.bind(userId) : query).all<{ id: string; name: string; role: string; contract_min: number | null; contract_max: number | null; sites: string | null; pattern: string | null; primary_site: string | null; seq: number }>();
   const out = new Map<string, Person>();
   for (const u of r.results) {
     out.set(u.id, {
@@ -74,15 +75,17 @@ export async function loadPeople(env: Env): Promise<Map<string, Person>> {
   return out;
 }
 
-export async function loadShifts(env: Env, from: string, to: string): Promise<Shift[]> {
-  const r = await env.DB.prepare("SELECT * FROM rota_shifts WHERE day BETWEEN ? AND ? ORDER BY day, start, site").bind(from, to).all<ShiftRow>();
+export async function loadShifts(env: Env, from: string, to: string, userId?: string): Promise<Shift[]> {
+  const r = await env.DB.prepare(`SELECT * FROM rota_shifts WHERE day BETWEEN ? AND ?${userId ? " AND user_id = ?" : ""}
+    ORDER BY day, start, site, id`).bind(from, to, ...(userId ? [userId] : [])).all<ShiftRow>();
   return r.results.map(toShift);
 }
 
-export async function loadTimeOff(env: Env, from: string, to: string, status = "approved"): Promise<TimeOff[]> {
+export async function loadTimeOff(env: Env, from: string, to: string, status = "approved", userId?: string): Promise<TimeOff[]> {
   const r = await env.DB.prepare(
-    "SELECT id, user_id, from_day, to_day, reason, status, kind, from_time, to_time FROM rota_time_off WHERE status = ? AND from_day <= ? AND to_day >= ? ORDER BY from_day",
-  ).bind(status, to, from).all<{ id: string; user_id: string; from_day: string; to_day: string; reason: string; status: string; kind: string; from_time:string|null;to_time:string|null }>();
+    `SELECT id, user_id, from_day, to_day, reason, status, kind, from_time, to_time FROM rota_time_off
+     WHERE status = ? AND from_day <= ? AND to_day >= ?${userId ? " AND user_id = ?" : ""} ORDER BY from_day, id`,
+  ).bind(status, to, from, ...(userId ? [userId] : [])).all<{ id: string; user_id: string; from_day: string; to_day: string; reason: string; status: string; kind: string; from_time:string|null;to_time:string|null }>();
   return r.results.map((t) => ({ id: t.id, userId: t.user_id, from: t.from_day, to: t.to_day, reason: t.reason, status: t.status, kind:t.kind,fromTime:t.from_time,toTime:t.to_time }));
 }
 

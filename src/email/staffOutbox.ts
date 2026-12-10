@@ -3,7 +3,6 @@ import type { Env } from "../http";
 import { policy } from "../rota/leave/model";
 import { loadCtx } from "../rota/load";
 import { canOfferOpenShift } from "../rota/problems";
-import { londonToday } from "../rota/util";
 import { cleanEmail, emailReady, recipients, sendOutcome, wants, weeklySitesOf, type Outgoing } from "./send";
 import { rotaSender } from "./sender";
 
@@ -89,8 +88,8 @@ export async function deliverStaffEmails(env: Env, batchKey?: string): Promise<n
     } else if ((job.notice || (kind === "holiday" && job.role)) && (await policy(env)).settings.reminders === false) {
       reason = "Holiday reminders were switched off.";
     } else if (job.open) {
-      const ctx = await loadCtx(env, job.open.week), person = ctx.people.get(row.user_id), today = londonToday();
-      const available = new Set(person ? ctx.shifts.filter(shift => shift.day >= today && canOfferOpenShift(ctx, person, shift)).map(shift => shift.id) : []);
+      const ctx = await loadCtx(env, job.open.week), person = ctx.people.get(row.user_id);
+      const available = new Set(person ? ctx.shifts.filter(shift => ctx.days.includes(shift.day) && canOfferOpenShift(ctx, person, shift, at)).map(shift => shift.id) : []);
       if (!job.open.shiftIds.every(id => available.has(id))) reason = "The open shifts or the recipient's availability changed.";
     }
     if (reason) {

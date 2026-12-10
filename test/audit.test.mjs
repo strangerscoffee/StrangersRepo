@@ -2,7 +2,7 @@
 // Runs against `wrangler dev` with a fresh local database, like the other API tests. Run with `npm test`.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite } from "./harness.mjs";
 
 // Asking for cover is switched off for staff and managers (src/rota/routes/requests.ts, 18 Nov 2026); cover requests
 // made before then can still be settled, so tests seed one directly.
@@ -55,7 +55,7 @@ before(async () => {
   await db("set", { path: "sites/cafe/settings/main", data: { closedDays: [], units: [], opening: [], closing: [], weekly: [], hide: {}, info: {} } }, ADMIN);
   const w = await rota("GET", "week?start=" + WEEK);
   for (const p of w.body.people) ids[p.name.split(" ")[0]] = p.id;
-  await rota("POST", "week/publish", { week: WEEK });
+  await reviewedWeekWrite(rota, "week/publish", { week: WEEK });
 });
 after(() => srv?.stop());
 

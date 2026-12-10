@@ -2,7 +2,7 @@
 // decision (src/hosts.ts) directly, and the rota's own hostname end to end. Run with `npm test`.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite } from "./harness.mjs";
 import { moveImpact } from "../public/rota/move-impact.js";
 
 // Asking for cover is switched off for staff and managers (src/rota/routes/requests.ts, 18 Nov 2026); cover requests
@@ -191,7 +191,7 @@ test("shift create retries reserve one write per admin and draft, even when requ
   const otherAdmin = await signUp("Rota Admin", "rota-admin", "admin");
   const input = { site: "cafe", day: week, start: "09:00", end: "12:00", userId: ids.Alex, requestKey: "shift-create-fixture" };
   const read = async () => (await rota("GET", "week?start=" + week)).body;
-  assert.equal((await rota("POST", "week/publish", { week })).status, 200);
+  assert.equal((await reviewedWeekWrite(rota, "week/publish", { week })).status, 200);
   const [first, retry] = await Promise.all([
     addShift(input),
     addShift(input),
@@ -327,7 +327,7 @@ test("publishing: staff see a week only once it's published; later changes are c
   assert.deepEqual(staff.body.people.map((p) => p.id), [ids.Alex], "the people list contains only the signed-in employee");
   assert.deepEqual((await rota("GET", `mine?from=${W}&to=${W}`, undefined, ALEX)).body.shifts, []);
   assert.equal((await rota("GET", `today?site=cafe&day=${W}`, undefined, ALEX)).body.published, false);
-  await rota("POST", "week/publish", { week: W }, ADMIN);
+  await reviewedWeekWrite(rota, "week/publish", { week: W }, ADMIN);
   staff = await rota("GET", "week?start=" + W, undefined, ALEX);
   assert.equal(staff.body.published, true);
   assert.equal(staff.body.shifts.length, 1);
@@ -339,7 +339,7 @@ test("publishing: staff see a week only once it's published; later changes are c
   const mgr = await rota("GET", "week?start=" + W, undefined, ADMIN);
   assert.equal(mgr.body.changesSincePublish, 2);
   assert.equal((await rota("GET", "week?start=" + W, undefined, ALEX)).body.shifts.length, 2, "staff see live shifts of a published week");
-  await rota("POST", "week/publish", { week: W }, ADMIN);
+  await reviewedWeekWrite(rota, "week/publish", { week: W }, ADMIN);
   assert.equal((await rota("GET", "week?start=" + W, undefined, ADMIN)).body.changesSincePublish, 0);
 });
 
@@ -349,15 +349,15 @@ test("copy last week: closed days skipped, and it won't overwrite without replac
   await addShift({ site: "asg", day: "2030-04-07", start: "08:00", end: "12:00", userId: ids.Sam }); // a Sunday
   // The Cafe's Monday the next week is a planned closure.
   await req("POST", "/api/db/set", { path: "sites/cafe/days/2030-04-08", data: { date: "2030-04-08", closed: { reason: "Easter Monday", by: "x", at: 1 } } });
-  const r = await rota("POST", "week/copy", { from: A, to: B }, ADMIN);
+  const r = await reviewedWeekWrite(rota, "week/copy", { from: A, to: B }, ADMIN);
   assert.equal(r.status, 200, r.text);
   assert.equal(r.body.copied, 1);
   assert.equal(r.body.skipped.length, 1);
   assert.match(r.body.skipped[0].reason, /Easter Monday/);
-  const again = await rota("POST", "week/copy", { from: A, to: B }, ADMIN);
+  const again = await reviewedWeekWrite(rota, "week/copy", { from: A, to: B }, ADMIN);
   assert.equal(again.status, 409);
   assert.equal(again.body.code, "conflict");
-  assert.equal((await rota("POST", "week/copy", { from: A, to: B, replace: true }, ADMIN)).body.replaced, 1);
+  assert.equal((await reviewedWeekWrite(rota, "week/copy", { from: A, to: B, replace: true }, ADMIN)).body.replaced, 1);
 });
 
 test("claims and covers: employees request for themselves; admins handle cross-person decisions", async () => {
@@ -367,7 +367,7 @@ test("claims and covers: employees request for themselves; admins handle cross-p
   const open = (await addShift({ site: "cafe", day: W, start: "11:00", end: "18:00", job: "closes" })).shift;
   const unpublished = await rota("POST", "requests", { kind: "claim", shiftId: open.id }, ALEX);
   assert.equal(unpublished.status, 400, "cannot claim from an unpublished week");
-  await rota("POST", "week/publish", { week: W }, ADMIN);
+  await reviewedWeekWrite(rota, "week/publish", { week: W }, ADMIN);
   const offered = (await rota("GET", "open", undefined, ALEX)).body.shifts.map((s) => s.id);
   assert.ok(offered.includes(open.id), "Alex sees the unassigned opportunity");
   const claim = await rota("POST", "requests", { kind: "claim", shiftId: open.id }, ALEX);
@@ -426,11 +426,91 @@ test("open shifts respect a person's existing shift, partial leave and legacy fu
   srv.sql(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,from_time,to_time) VALUES
     ('open-partial','${ids.Alex}','${day}','${day}','','approved',1,'13:00','14:00'),
     ('open-legacy','${ids.Alex}','${next}','${next}','','approved',1,'13:00',NULL)`);
-  for (const week of [day, next]) await rota("POST", "week/publish", { week });
+  for (const week of [day, next]) await reviewedWeekWrite(rota, "week/publish", { week });
   const opportunities = [clash, between, duringLeave, afterLeave, nextDay];
   const visible = async cookie => (await rota("GET", "open", undefined, cookie)).body.shifts.map(s => s.id).filter(id => opportunities.includes(id));
   assert.deepEqual(await visible(ALEX), [between, afterLeave]);
   assert.deepEqual(await visible(SAM), opportunities);
+  const claim = shiftId => rota("POST", "requests", { kind: "claim", shiftId }, ALEX);
+  assert.match((await claim(duringLeave)).text, /approved time off/);
+  const eligible = await claim(afterLeave);
+  assert.equal(eligible.status, 200, eligible.text);
+  const approved = await rota("PATCH", "requests/" + eligible.body.request.id, { action: "approve" });
+  assert.equal(approved.status, 200, approved.text);
+});
+
+test("pickup checks London finish, adjacent-day rest, site, pattern and new conflicts at approval", async () => {
+  const staff = await signUp("Casey Pickup", "pickup-casey", "staff");
+  const uid = (await rota("GET", "me", undefined, staff)).body.user.id;
+  const now = new Date();
+  const today = (await rota("GET", "me", undefined, staff)).body.today;
+  const londonTime = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now);
+  const date = n => new Date(Date.parse(today + "T12:00:00Z") + n * 864e5).toISOString().slice(0, 10);
+  const slot = async (day, start, end, userId, site = "office") =>
+    (await addShift({ site, day, start, end, userId, breakMins: 0 })).shift.id;
+  const claim = id => rota("POST", "requests", { kind: "claim", shiftId: id }, staff);
+  const open = async () => new Set((await rota("GET", "open", undefined, staff)).body.shifts.map(s => s.id));
+  const ended = await slot(londonTime >= "00:01" ? today : date(-1), "00:00", "00:01");
+  const first = date(15), second = date(16), third = date(17), fourth = date(18);
+  const previous = await slot(first, "21:00", "23:00", uid);
+  const tooEarly = await slot(second, "08:00", "09:00");
+  const exactRest = await slot(second, "10:00", "11:00");
+  const nextDayConflict = await slot(third, "21:00", "22:00");
+  const wrongSite = await slot(third, "08:00", "10:00", null, "asg");
+  const offPattern = await slot(fourth, "08:00", "10:00");
+  const key = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"][new Date(fourth + "T12:00:00Z").getUTCDay()];
+  assert.equal((await rota("PUT", "people/" + uid, { sites: ["office"], pattern: { [key]: "off" } })).status, 200);
+  for (const week of new Set([today, date(-1), first, second, third, fourth])) {
+    assert.equal((await reviewedWeekWrite(rota, "week/publish", { week })).status, 200);
+  }
+  await slot(fourth, "07:00", "08:00", uid);
+  const initially = await open();
+  for (const id of [ended, tooEarly, nextDayConflict, wrongSite, offPattern]) assert.equal(initially.has(id), false, id);
+  assert.equal(initially.has(exactRest), true);
+  assert.equal((await claim(ended)).status, 400);
+  srv.sql(`INSERT INTO rota_requests(id,kind,shift_id,from_user,taker,message,status,created_at)
+    VALUES ('pickup-ended-before-approval','claim','${ended}','${uid}','${uid}','','open',1)`);
+  const tooLate = await rota("PATCH", "requests/pickup-ended-before-approval", { action: "approve" });
+  assert.equal(tooLate.status, 409, tooLate.text);
+  assert.match(tooLate.text, /already happened/);
+  for (const id of [tooEarly, nextDayConflict]) assert.match((await claim(id)).text, /less than 11 hours/);
+  assert.match((await claim(wrongSite)).text, /usually work at ASG/);
+  assert.match((await claim(offPattern)).text, /usually work on/);
+
+  const asked = await claim(exactRest);
+  assert.equal(asked.status, 200, asked.text);
+  const path = "requests/" + asked.body.request.id;
+  const edited = await rota("PATCH", "shifts/" + previous, { end: "23:30" });
+  assert.equal(edited.status, 200, edited.text);
+  const refused = await rota("PATCH", path, { action: "approve" });
+  assert.equal(refused.status, 409, refused.text);
+  assert.match(refused.text, /less than 11 hours/);
+  assert.equal((await rota("PATCH", "shifts/" + previous, { end: "23:00" })).status, 200);
+  const approved = await rota("PATCH", path, { action: "approve" });
+  assert.equal(approved.status, 200, approved.text);
+  assert.equal(approved.body.request.status, "approved");
+});
+
+test("week checks and Prepare expose the same leave-adjusted opening gaps", async () => {
+  const today = (await rota("GET", "me")).body.today;
+  const monday = new Date(today + "T12:00:00Z");
+  monday.setUTCDate(monday.getUTCDate() + 56 - ((monday.getUTCDay() + 6) % 7));
+  const next = new Date(monday.getTime() + 864e5).toISOString().slice(0, 10);
+  const week = monday.toISOString().slice(0, 10);
+  const site = await rota("PUT", "sites/cafe", { opensAt: "08:00", closesAt: "16:00", minPeople: 1 });
+  assert.equal(site.status, 200, site.text);
+  for (const day of [week, next]) await addShift({ site: "cafe", day, userId: ids.Alex, start: "08:00", end: "16:00" });
+  srv.sql(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind,from_time,to_time) VALUES
+    ('staffing-holiday','${ids.Alex}','${week}','${week}','','approved',1,'annual',NULL,NULL),
+    ('staffing-partial','${ids.Alex}','${next}','${next}','','approved',1,'annual','10:15','12:45')`);
+  const isTarget = p => p.site === "cafe" && [week, next].includes(p.day);
+  const { body: view } = await rota("GET", "week?start=" + week);
+  const gaps = view.problems.filter(p => p.kind === "short_cover" && isTarget(p));
+  assert.deepEqual(gaps.map(({ from, until, people, minPeople }) => [from, until, people, minPeople]),
+    [["08:00", "16:00", 0, 1], ["10:15", "12:45", 0, 1]]);
+  const preview = await rota("GET", "week/prepare?start=" + week);
+  assert.equal(preview.status, 200, preview.text);
+  assert.deepEqual(preview.body.coverage.filter(isTarget).map(p => p.message), gaps.map(p => p.message));
 });
 
 async function signInAgain(username) {
@@ -515,12 +595,12 @@ test("a month's hours for payroll: weekly overtime allocated to the dates worked
   await addShift({ site: "cafe", day: "2030-10-01", start: "09:00", end: "14:00", userId: ids.Priya, breakMins: 0 }); // 5h: week 11h → 3h overtime
   await addShift({ site: "cafe", day: "2030-10-29", start: "08:00", end: "18:30", userId: ids.Priya, breakMins: 30 }); // 10h, including 2h overtime worked in October
   const now = Date.now();
-  srv.sql(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind,from_time,to_time) VALUES
+  await srv.sqlAsync(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind,from_time,to_time) VALUES
     ('mo-sick','${ids.Priya}','2030-10-07','2030-10-09','','approved',${now},'sick',NULL,NULL),
     ('mo-hol','${ids.Priya}','2030-10-14','2030-10-15','','approved',${now},'annual',NULL,NULL),
     ('mo-old','${ids.Sam}','2030-10-30','2030-11-02','','approved',${now},'legacy',NULL,NULL),
     ('mo-no','${ids.Priya}','2030-10-20','2030-10-20','','declined',${now},'unpaid',NULL,NULL)`);
-  srv.sql(`INSERT INTO rota_leave_days(time_off_id,day,units,unit,year_start) VALUES ('mo-hol','2030-10-14',100,'days','2030-04-01'),('mo-hol','2030-10-15',50,'days','2030-04-01')`);
+  await srv.sqlAsync(`INSERT INTO rota_leave_days(time_off_id,day,units,unit,year_start) VALUES ('mo-hol','2030-10-14',100,'days','2030-04-01'),('mo-hol','2030-10-15',50,'days','2030-04-01')`);
   const r = await rota("GET", "hours?month=2030-10", undefined, ADMIN);
   assert.equal(r.status, 200, r.text);
   assert.equal(r.body.from, "2030-10-01"); assert.equal(r.body.to, "2030-10-31");
@@ -588,7 +668,7 @@ test("My shifts keeps published empty weeks and shows the admin's shift companio
   await order(null, "asg", monday, "09:00");
   await order(ids.Alex, "cafe", monday, "10:00");
   await order(ids.George, "asg", "2033-01-04", "11:00");
-  for (const week of [monday, next]) assert.equal((await rota("POST", "week/publish", { week })).status, 200);
+  for (const week of [monday, next]) assert.equal((await reviewedWeekWrite(rota, "week/publish", { week })).status, 200);
 
   const route = `mine?from=${monday}&to=${next}`;
   const admin = (await rota("GET", route)).body;
@@ -625,7 +705,7 @@ test("contracted hours as a range: overtime over the maximum, marked shift by sh
   const h = (await rota("GET", "hours?start=" + W, undefined, ADMIN)).body.people.find((x) => x.userId === ids.Priya);
   assert.deepEqual([h.rotaHours, h.overtime, h.shortOfMin], [19, 7, 0]);
   // Priya sees her own overtime once the week is published, in the week and in My shifts.
-  await rota("POST", "week/publish", { week: W }, ADMIN);
+  await reviewedWeekWrite(rota, "week/publish", { week: W }, ADMIN);
   const priya = await signInAgain("priya");
   const m = (await rota("GET", `mine?from=${d(1)}&to=${d(6)}`, undefined, priya)).body;
   assert.deepEqual(m.shifts.map((s) => s.overtime), [3, 4], "counted from the Monday, though the list starts Tuesday");
@@ -670,7 +750,7 @@ test("amending a shift on the day: start and finish as worked, with a reason; th
   assert.equal(r2 && h.rotaHours - h.plannedHours, 1.5);
   // Other employees cannot see either the shift or its actual hours/reason.
   s.updatedAt = (await rota("PUT", `shifts/${s.id}/actual`, { ifUpdatedAt: s.updatedAt, start: "08:00", end: "11:00", breakMins: 0, note: "Went home sick" }, ADMIN)).body.shift.updatedAt;
-  await rota("POST", "week/publish", { week: today }, ADMIN);
+  await reviewedWeekWrite(rota, "week/publish", { week: today }, ADMIN);
   const sam = await signInAgain("sam");
   const seen = (await rota("GET", "week?start=" + today, undefined, sam)).body.shifts.find((x) => x.id === s.id);
   assert.equal(seen, undefined);
@@ -699,7 +779,7 @@ test("rest after amended hours uses the actual finishing shift and keeps the emp
   assert.ok(warning, "actual 18:00 finish to 03:00 start produces a rest warning");
   assert.deepEqual(warning.shiftIds, [late.id, early.id]);
   assert.match(warning.message, /9h between shifts .*18:00/);
-  assert.equal((await rota("POST", "week/publish", { week: today }, ADMIN)).status, 200);
+  assert.equal((await reviewedWeekWrite(rota, "week/publish", { week: today }, ADMIN)).status, 200);
   const ownWeek = await rota("GET", "week?start=" + today, undefined, employee);
   assert.equal(ownWeek.status, 200, ownWeek.text);
   assert.ok(ownWeek.body.problems.some((p) => p.kind === "rest" && p.userId === uid));
@@ -756,7 +836,7 @@ test("privacy: staff and managers receive only their own personal rota data acro
     own.set(p.id, s.id);
   }
   const open = (await addShift({ site: "asg", day: today, start: "20:00", end: "21:00", breakMins: 0, note: "FORMER_PRIVATE_OPEN_NOTE" })).shift;
-  await rota("POST", "week/publish", { week: today }, ADMIN);
+  await reviewedWeekWrite(rota, "week/publish", { week: today }, ADMIN);
   const adminWeek = await rota("GET", "week?start=" + today, undefined, ADMIN);
   for (const p of cases) assert.match(adminWeek.text, new RegExp(p.label + "_PRIVATE_ACTUAL"), "admin retains all private records");
 
@@ -796,7 +876,7 @@ test("privacy: requests retain own state without colleague identities, messages 
   const W = "2031-02-03";
   const adminShift = (await addShift({ site: "asg", day: W, start: "08:00", end: "10:00", userId: ids.Will, note: "ADMIN_PRIVATE_SHIFT_SNAPSHOT" })).shift;
   const alexShift = (await addShift({ site: "asg", day: W, start: "11:00", end: "13:00", userId: ids.Alex, note: "ALEX_PRIVATE_COVER_SHIFT" })).shift;
-  await rota("POST", "week/publish", { week: W }, ADMIN);
+  await reviewedWeekWrite(rota, "week/publish", { week: W }, ADMIN);
   const targeted = await rota("POST", "requests", { kind: "cover", shiftId: adminShift.id, toUserId: ids.Alex, message: "ADMIN_PRIVATE_REQUEST_MESSAGE" }, ADMIN);
   assert.equal(targeted.status, 200, targeted.text);
   assert.equal(targeted.body.request.shift.note, "ADMIN_PRIVATE_SHIFT_SNAPSHOT");
@@ -863,7 +943,7 @@ test("privacy: direct IDs and stale writes cannot reveal private records; reassi
   const reassigned = await rota("PATCH", "shifts/" + s.id + "?with=problems", { userId: ids.George }, ADMIN);
   assert.equal(reassigned.status, 200, reassigned.text);
   assert.deepEqual([reassigned.body.shift.note, reassigned.body.shift.actualStart, reassigned.body.shift.actualEnd, reassigned.body.shift.actualBreakMins, reassigned.body.shift.adjustNote, reassigned.body.shift.adjustedBy, reassigned.body.shift.adjustedAt], ["", null, null, null, "", null, null]);
-  await rota("POST", "week/publish", { week: today }, ADMIN);
+  await reviewedWeekWrite(rota, "week/publish", { week: today }, ADMIN);
   const newOwner = await rota("GET", "week?start=" + today, undefined, MGR);
   assert.ok(newOwner.body.shifts.some((x) => x.id === s.id));
   assert.ok(!newOwner.text.includes("SAM_TRANSFER_PRIVATE"));
@@ -988,16 +1068,19 @@ test("shared sign-in: login sets COOKIE_DOMAIN, identity reads are side-effect-f
 test("contract history rolls back with the saved rota person and concurrent patches merge", async () => {
   const uid = ids.Will;
   const path = "people/" + uid;
-  const history = () => srv.sql(`SELECT contract_min, contract_max FROM rota_contract_history WHERE user_id='${uid}' ORDER BY from_day DESC LIMIT 1`)[0];
+  const history = async () => {
+    const [latest] = await srv.sqlAsync(`SELECT contract_min, contract_max FROM rota_contract_history WHERE user_id='${uid}' ORDER BY from_day DESC LIMIT 1`);
+    return latest;
+  };
   assert.equal((await rota("PUT", path, { contractMin: 10, contractMax: 30 })).status, 200);
-  srv.sql(`CREATE TRIGGER rota_reject_history BEFORE INSERT ON rota_contract_history WHEN NEW.user_id='${uid}' BEGIN SELECT RAISE(ABORT,'history rejected'); END`);
+  await srv.sqlAsync(`CREATE TRIGGER rota_reject_history BEFORE INSERT ON rota_contract_history WHEN NEW.user_id='${uid}' BEGIN SELECT RAISE(ABORT,'history rejected'); END`);
   try {
     const failed = await rota("PUT", path, { contractMin: 12 });
     assert.equal(failed.status, 500, failed.text);
     assert.equal((await rota("GET", "me")).body.contractMin, 10);
-    assert.deepEqual(history(), { contract_min: 10, contract_max: 30 });
+    assert.deepEqual(await history(), { contract_min: 10, contract_max: 30 });
   } finally {
-    srv.sql("DROP TRIGGER rota_reject_history");
+    await srv.sqlAsync("DROP TRIGGER rota_reject_history");
   }
   const results = await Promise.all([
     rota("PUT", path, { contractMin: 12 }),
@@ -1008,13 +1091,13 @@ test("contract history rolls back with the saved rota person and concurrent patc
   const current = (await rota("GET", "me")).body;
   assert.deepEqual([current.contractMin, current.contractMax, current.contractHours, current.primarySite, current.sites, current.pattern],
     [12, 32, 32, "asg", ["cafe"], { mon: "off" }]);
-  assert.deepEqual(history(), { contract_min: 12, contract_max: 32 });
+  assert.deepEqual(await history(), { contract_min: 12, contract_max: 32 });
 });
 
 test("two rota moves from the same shift version commit once and touch just the winning published week", async () => {
   const date = "2034-04-03";
   const { shift } = await addShift({ site: "roastery", day: date, start: "08:00", end: "14:00", userId: ids.Alex, note: "Opening" });
-  assert.equal((await rota("POST", "week/publish", { week: date })).status, 200);
+  assert.equal((await reviewedWeekWrite(rota, "week/publish", { week: date })).status, 200);
   const move = (day, cookie) => rota("PATCH", "shifts/" + shift.id, { site: "cafe", day, ifUpdatedAt: shift.updatedAt }, cookie);
   assert.equal((await move("2034-04-04", MGR)).status, 403);
   assert.equal((await move("2034-04-04", ALEX)).status, 403);
@@ -1035,7 +1118,7 @@ test("two rota moves from the same shift version commit once and touch just the 
 test("removing a shift uses the version the planner reviewed and preserves active cover on conflict", async () => {
   const day = "2034-04-17";
   const { shift } = await addShift({ site: "office", day, start: "08:00", end: "14:00", userId: ids.Alex });
-  assert.equal((await rota("POST", "week/publish", { week: day })).status, 200);
+  assert.equal((await reviewedWeekWrite(rota, "week/publish", { week: day })).status, 200);
   const path = "shifts/" + shift.id;
   const edit = await rota("PATCH", path, { ifUpdatedAt: shift.updatedAt, end: "15:00" });
   assert.equal(edit.status, 200, edit.text);
@@ -1054,13 +1137,15 @@ test("removing a shift uses the version the planner reviewed and preserves activ
 });
 
 test("concurrent rota decisions assign only one overlapping shift and settle a request once", async () => {
+  const staff = await signUp("Racing Pickup", "racing-pickup", "staff");
+  const taker = (await rota("GET", "me", undefined, staff)).body.user.id;
   const day = "2034-05-08";
   const shifts = [];
   for (const [start, end] of [["09:00", "12:00"], ["11:00", "14:00"]]) {
     shifts.push((await addShift({ site: "office", day, start, end })).shift);
   }
-  assert.equal((await rota("POST", "week/publish", { week: day })).status, 200);
-  const claims = await Promise.all(shifts.map(shift => rota("POST", "requests", { kind: "claim", shiftId: shift.id }, ALEX)));
+  assert.equal((await reviewedWeekWrite(rota, "week/publish", { week: day })).status, 200);
+  const claims = await Promise.all(shifts.map(shift => rota("POST", "requests", { kind: "claim", shiftId: shift.id }, staff)));
   const requests = claims.map(claim => {
     assert.equal(claim.status, 200, claim.text);
     return "requests/" + claim.body.request.id;
@@ -1068,20 +1153,31 @@ test("concurrent rota decisions assign only one overlapping shift and settle a r
   const decisions = await Promise.all(requests.map(path => rota("PATCH", path, { action: "approve" })));
   assert.deepEqual(decisions.map(answer => answer.status).sort(), [200, 409]);
   const week = (await rota("GET", "week?start=" + day)).body;
-  assert.equal(week.shifts.filter(shift => shift.userId === ids.Alex).length, 1);
+  assert.equal(week.shifts.filter(shift => shift.userId === taker).length, 1);
   assert.equal(week.changesSincePublish, 1);
   const pending = requests[decisions.findIndex(answer => answer.status === 409)];
   const settled = await Promise.all([
-    rota("PATCH", pending, { action: "cancel" }, ALEX),
+    rota("PATCH", pending, { action: "cancel" }, staff),
     rota("PATCH", pending, { action: "decline" }, ADMIN),
   ]);
   assert.deepEqual(settled.map(answer => answer.status).sort(), [200, 409]);
+
+  const late = (await addShift({ site: "office", day: "2034-05-15", start: "21:00", end: "23:00" })).shift;
+  const early = (await addShift({ site: "office", day: "2034-05-16", start: "08:00", end: "12:00" })).shift;
+  assert.equal((await reviewedWeekWrite(rota, "week/publish", { week: late.day })).status, 200);
+  const adjacentClaims = await Promise.all([late, early].map(shift => rota("POST", "requests", { kind: "claim", shiftId: shift.id }, staff)));
+  const adjacentDecisions = await Promise.all(adjacentClaims.map(result => {
+    assert.equal(result.status, 200, result.text);
+    return rota("PATCH", "requests/" + result.body.request.id, { action: "approve" });
+  }));
+  assert.deepEqual(adjacentDecisions.map(answer => answer.status).sort(), [200, 409]);
+  assert.match(adjacentDecisions.find(answer => answer.status === 409).text, /less than 11 hours/);
 });
 
 test("monthly payroll doesn't turn uncharged dates across a month boundary into holiday", async () => {
-  srv.sql(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind) VALUES
+  await srv.sqlAsync(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind) VALUES
     ('cross-month-audit','${ids.Sam}','2031-01-31','2031-02-02','','approved',${Date.now()},'annual')`);
-  srv.sql("INSERT INTO rota_leave_days(time_off_id,day,units,unit,year_start) VALUES ('cross-month-audit','2031-01-31',100,'days','2031-01-01')");
+  await srv.sqlAsync("INSERT INTO rota_leave_days(time_off_id,day,units,unit,year_start) VALUES ('cross-month-audit','2031-01-31',100,'days','2031-01-01')");
   const january = await rota("GET","hours?month=2031-01"), february = await rota("GET","hours?month=2031-02");
   assert.equal(january.body.people.find(p => p.userId === ids.Sam).holidayDays, 1);
   assert.equal(february.body.people.find(p => p.userId === ids.Sam)?.holidayDays ?? 0, 0);
@@ -1095,7 +1191,10 @@ test("copy last week keeps the current day's amended shift", async () => {
   srv.sql(`INSERT INTO rota_shifts(id,site,day,start,end,break_mins,job,user_id,note,updated_at,updated_by,actual_start,actual_end,actual_break,adjust_note) VALUES
     ('copy-template','roastery','${day(-7)}','08:00','15:00',0,'','${ids.Sam}','',${at},'${ids.Sam}',NULL,NULL,NULL,''),
     ('copy-protected','roastery','${day(0)}','08:00','15:00',0,'','${ids.Sam}','',${at},'${ids.Sam}','08:00','10:30',0,'Test correction')`);
-  const result=await rota("POST","week/copy",{from:day(-7),to:d,replace:true});
+  const params = { from: day(-7), to: d, replace: true };
+  const result = new Date(d + "T12:00:00Z").getUTCDay() === 0
+    ? await rota("POST", "week/copy", params)
+    : await reviewedWeekWrite(rota, "week/copy", params);
   const visible=await rota("GET","week?start="+d);
   const kept=visible.body.shifts.find(s=>s.id==="copy-protected");
   assert.equal(kept.actualEnd,"10:30");
@@ -1106,18 +1205,19 @@ test("copy last week keeps the current day's amended shift", async () => {
 test("monthly payroll uses dated weekly maxima and flags unproved splits without changing total hours", async () => {
   for (const [name, username] of [["History Stable", "paystable"], ["History Uncertain", "paymidweek"],
     ["History Snapshot", "paysnapshot"], ["History No Limit", "paynolimit"]]) await signUp(name, username, "staff");
-  const accounts = Object.fromEntries(srv.sql("SELECT id, username FROM users WHERE username LIKE 'pay%'").map((user) => [user.username, user.id]));
+  const users = await srv.sqlAsync("SELECT id, username FROM users WHERE username LIKE 'pay%'");
+  const accounts = Object.fromEntries(users.map((user) => [user.username, user.id]));
   const { paystable: stable, paymidweek: midweek, paysnapshot: snapshot, paynolimit: noLimit } = accounts;
   const at = Date.now();
-  srv.sql(`INSERT INTO rota_people(user_id,contract_hours,contract_min,contract_max,sites,pattern,updated_at) VALUES
+  await srv.sqlAsync(`INSERT INTO rota_people(user_id,contract_hours,contract_min,contract_max,sites,pattern,updated_at) VALUES
     ('${stable}',8,NULL,8,'[]','{}',${at}),('${midweek}',12,NULL,12,'[]','{}',${at}),
     ('${snapshot}',8,NULL,8,'[]','{}',${at}),('${noLimit}',4,NULL,4,'[]','{}',${at})`);
-  srv.sql(`INSERT INTO rota_contract_history(user_id,from_day,contract_min,contract_max,at) VALUES
+  await srv.sqlAsync(`INSERT INTO rota_contract_history(user_id,from_day,contract_min,contract_max,at) VALUES
     ('${stable}','2024-04-01',NULL,8,${at}),('${stable}','2024-05-01',2,8,${at}),
     ('${midweek}','2024-05-06',NULL,8,${at}),('${midweek}','2024-06-01',NULL,12,${at}),
     ('${snapshot}','2000-01-01',NULL,2,${at}),
     ('${noLimit}','2024-04-01',NULL,NULL,${at}),('${noLimit}','2024-06-03',NULL,4,${at})`);
-  srv.sql(`INSERT INTO rota_shifts(id,site,day,start,end,break_mins,job,user_id,note,updated_at,updated_by) VALUES
+  await srv.sqlAsync(`INSERT INTO rota_shifts(id,site,day,start,end,break_mins,job,user_id,note,updated_at,updated_by) VALUES
     ('pay-stable-old','cafe','2024-04-30','08:00','14:00',0,'','${stable}','',${at},'${stable}'),
     ('pay-stable-new','cafe','2024-05-01','08:00','13:00',0,'','${stable}','',${at},'${stable}'),
     ('pay-midweek','cafe','2024-05-28','08:00','18:00',0,'','${midweek}','',${at},'${midweek}'),
@@ -1145,7 +1245,7 @@ test("monthly payroll uses dated weekly maxima and flags unproved splits without
   const updated = await rota("PUT", "people/" + stable, { contractHours: 20 });
   assert.equal(updated.status, 200, updated.text);
   assert.deepEqual(show(find(await month(), stable)), show(find(initial, stable)));
-  srv.sql(`UPDATE users SET active=0 WHERE id='${stable}'`);
+  await srv.sqlAsync(`UPDATE users SET active=0 WHERE id='${stable}'`);
   const final = await month();
   assert.equal(find(final, stable).active, false);
   assert.deepEqual(show(find(final, stable)), show(find(initial, stable)));

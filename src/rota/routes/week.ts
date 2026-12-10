@@ -1,14 +1,11 @@
 // Rota routes for whole weeks: the week view, copying, publishing, and hours (with the CSV).
-import { newId } from "../../auth";
 import { invalid, json } from "../../http";
-import { loadClosures, loadCtx, loadPeople, loadShifts, loadSites, touchWeek, weekRow } from "../load";
-import { snapshotOf } from "../changes";
-import { openState } from "../problems";
-import { planningRevision, revisionRead } from "../routineSchema";
+import { loadPeople, loadShifts, weekRow } from "../load";
 import { ROTA_SITES, RotaRequest } from "../types";
 import { weekView } from "../views";
-import { addDays, conflict, dow, isDay, londonToday, mondayOf, nowMs, round2 } from "../util";
-import { actor, planWeek, sendWeek } from "../../email/rota";
+import { addDays, isDay, londonToday, mondayOf, round2 } from "../util";
+import { applyCopyOrClear, applyPublish, reviewCopyOrClear, reviewPublish } from "../weekReview";
+import { planWeek } from "../../email/rota";
 import { emailReady } from "../../email/send";
 import { monthHours } from "../payroll";
 import { csvCell } from "../../../public/shared/csv.js";
@@ -22,73 +19,29 @@ export async function weekRoutes(r: RotaRequest): Promise<Response | null> {
     return json(await weekView(env, mondayOf(start), user));
   }
 
-  if (route === "week/copy" && m === "POST") {
+  if ((route === "week/copy" || route === "week/clear") && (m === "GET" || m === "POST")) {
     needMgr();
-    const b = await body();
-    if (!isDay(b.from) || !isDay(b.to)) throw invalid("Choose real weeks.");
-    const from = mondayOf(b.from), to = mondayOf(b.to);
-    if (from === to) throw invalid("Choose a different week to copy into.");
-    const today = londonToday();
-    if (addDays(to, 6) <= today) throw invalid("Choose a week with at least one day after today.");
-    // Keep today as well as past days: today can already contain worked and amended hours.
-    const existing = (await loadShifts(env, to, addDays(to, 6))).filter((s) => s.day > today);
-    if (existing.length && b.replace !== true) throw conflict(`That week already has ${existing.length} shift${existing.length === 1 ? "" : "s"}. Replace them?`);
-    const source = await loadShifts(env, from, addDays(from, 6));
-    const [sites, closures, people] = await Promise.all([loadSites(env), loadClosures(env, to, addDays(to, 6)), loadPeople(env)]);
-    const shift = (dowOf: string) => addDays(to, dow(dowOf));
-    const skipped: { site: string; day: string; start: string; end: string; reason: string }[] = [];
-    const stmts: D1PreparedStatement[] = [];
-    if (existing.length) {
-      const tomorrow = addDays(today, 1), lo = tomorrow > to ? tomorrow : to;
-      stmts.push(env.DB.prepare("UPDATE rota_requests SET status = 'cancelled', decided_by = ?, decided_at = ? WHERE status IN ('open', 'accepted') AND shift_id IN (SELECT id FROM rota_shifts WHERE day BETWEEN ? AND ?)").bind(user.id, nowMs(), lo, addDays(to, 6)));
-      stmts.push(env.DB.prepare("DELETE FROM rota_shifts WHERE day BETWEEN ? AND ?").bind(lo, addDays(to, 6)));
-    }
-    let copied = 0;
-    for (const s of source) {
-      const day = shift(s.day);
-      if (day <= today) continue; // may already have been worked
-      const st = openState({ sites, closures }, s.site, day);
-      if (!st.open) { skipped.push({ site: s.site, day, start: s.start, end: s.end, reason: st.reason! }); continue; }
-      const uid = s.userId && people.has(s.userId) ? s.userId : null; // someone switched off since: copied as open
-      stmts.push(env.DB.prepare(
-        "INSERT INTO rota_shifts (id, site, day, start, end, break_mins, job, user_id, note, updated_at, updated_by) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-      ).bind(newId(10), s.site, day, s.start, s.end, s.breakMins, s.job, uid, s.note, nowMs(), user.id));
-      copied++;
-    }
-    stmts.push(touchWeek(env, to));
-    await env.DB.batch(stmts);
-    return json({ copied, skipped, replaced: existing.length, ...(await weekView(env, to, user)) });
+    const copy = route === "week/copy";
+    const b = m === "POST" ? await body() : { from: q("from"), to: q("to"), week: q("week") };
+    const start = copy ? b.to : b.week;
+    if (!isDay(start) || (copy && !isDay(b.from))) throw invalid("Choose real weeks.");
+    const week = mondayOf(start), from = copy ? mondayOf(b.from) : null;
+    if (from === week) throw invalid("Choose a different week to copy into.");
+    if (addDays(week, 6) <= londonToday()) throw invalid("Choose a week with at least one day after today.");
+    return json(m === "GET" ? await reviewCopyOrClear(env, user, week, from)
+      : await applyCopyOrClear(env, user, week, from, b.token, b.replace === true, await adminWrite()));
   }
 
-  if (route === "week/publish" && m === "POST") {
+  if (route === "week/publish" && (m === "GET" || m === "POST")) {
     needMgr();
-    const b = await body();
+    const b = m === "POST" ? await body() : { week: q("week") };
     if (!isDay(b.week)) throw invalid("Choose a real week.");
     const week = mondayOf(b.week);
-    const write = await adminWrite();
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const revision = await planningRevision(env);
-      // Capture the exact shifts and leave at publication, including a concurrent preparation that commits first.
-      const ctx = await loadCtx(env, week), at = nowMs();
-      const snapshot = JSON.stringify(snapshotOf(ctx.shifts.filter((x) => x.day >= ctx.days[0] && x.day <= ctx.days[6]), ctx.timeOff, at));
-      const saved = await env.DB.prepare(
-        `INSERT INTO rota_weeks (week, published_at, published_by, changed_at, changes, published_shifts)
-         SELECT ?, ?, ?, ?, 0, ? WHERE (${revisionRead}) = ?${write.sql}
-         ON CONFLICT (week) DO UPDATE SET published_at = excluded.published_at, published_by = excluded.published_by, changes = 0, published_shifts = excluded.published_shifts`,
-      ).bind(week, at, user.id, at, snapshot, revision, ...write.args).run();
-      if (!saved.meta.changes) {
-        await write.check(env);
-        continue;
-      }
-      // {email: true}: email the people on it (only those whose shifts changed, once it has been emailed before).
-      let emailed = 0;
-      if (b.email === true && emailReady(env)) emailed = await sendWeek(env, exec, await planWeek(env, week, ctx), week, mailLinks, await actor(env, user), { at, snapshot });
-      return json({ ...(await weekView(env, week, user)), emailed });
-    }
-    throw conflict("The rota changed while this week was being published. Check the week and try again.");
+    return json(m === "GET" ? await reviewPublish(env, user, week)
+      : await applyPublish(env, exec, user, week, b.token, b.email === true, mailLinks, await adminWrite()));
   }
 
-  // What publishing would email: for the publish sheet's "Email …" line.
+  // Email plan for callers inspecting notification readiness.
   if (route === "week/emails" && m === "GET") {
     needMgr();
     const start = q("week") || "";

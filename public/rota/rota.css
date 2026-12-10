@@ -368,6 +368,9 @@ a.btn{text-decoration:none;display:inline-flex;align-items:center}
 button.wstatus{border:0;cursor:pointer;min-height:32px;text-decoration:underline;text-decoration-thickness:1px;text-underline-offset:3px}
 .chglist{margin:12px 0}
 .chglist .list{max-height:min(46vh,420px);overflow:auto}
+.week-review .chglist{margin:0}
+.week-review .chglist summary{min-height:44px;padding-block:12px;cursor:pointer}
+.week-review .chglist .t{min-width:0;overflow-wrap:anywhere}
 .chgrow{align-items:flex-start;gap:10px}
 .chgrow .t{min-width:0;overflow-wrap:anywhere}
 .chgtag{flex:none;font-size:12px;font-weight:700;border-radius:99px;padding:3px 9px;margin-top:2px;background:var(--sunk);color:var(--muted)}

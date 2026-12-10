@@ -1,7 +1,7 @@
 // What's changed on a published week (src/rota/changes.ts): the publish sheet's list and the week's count. Run with `npm test`.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite } from "./harness.mjs";
 
 // A week well in the future, so requests (which must be for shifts from today on) are allowed.
 const WEEK = "2030-01-07"; // Monday
@@ -67,7 +67,7 @@ test("what's changed since publishing: shifts and time off, not requests that ch
   const keep = await addShift({ site: "cafe", day: MON, start: "09:00", end: "17:00", userId: ids.Alex });
   const move = await addShift({ site: "cafe", day: TUE, start: "09:00", end: "17:00", userId: ids.Sam });
   const drop = await addShift({ site: "asg", day: WED, start: "08:00", end: "12:00", userId: ids.Priya });
-  assert.equal((await rota("POST", "week/publish", { week: WEEK }, ADMIN)).status, 200);
+  assert.equal((await reviewedWeekWrite(rota, "week/publish", { week: WEEK }, ADMIN)).status, 200);
   let w = await changesOf();
   assert.equal(w.changesSincePublish, 0);
   assert.deepEqual(w.changes, []);
@@ -106,7 +106,7 @@ test("what's changed since publishing: shifts and time off, not requests that ch
   // Putting a shift back as it was takes it off the list; publishing clears it.
   assert.equal((await rota("PATCH", "shifts/" + move.shift.id, { start: "09:00", end: "17:00", site: "cafe" }, ADMIN)).status, 200);
   assert.equal((await changesOf()).changes.filter((c) => c.kind === "changed").length, 0);
-  assert.equal((await rota("POST", "week/publish", { week: WEEK }, ADMIN)).status, 200);
+  assert.equal((await reviewedWeekWrite(rota, "week/publish", { week: WEEK }, ADMIN)).status, 200);
   assert.deepEqual((await changesOf()).changes, []);
   assert.ok(keep);
 });
@@ -115,7 +115,7 @@ test("weeks published before the snapshot compare with the last email", async ()
   const W2 = "2030-02-04";
   const a = await addShift({ site: "cafe", day: W2, start: "09:00", end: "17:00", userId: ids.Alex });
   await addShift({ site: "cafe", day: W2, start: "12:00", end: "16:00", userId: null });
-  assert.equal((await rota("POST", "week/publish", { week: W2 }, ADMIN)).status, 200);
+  assert.equal((await reviewedWeekWrite(rota, "week/publish", { week: W2 }, ADMIN)).status, 200);
   // As an older week: no snapshot, but what Alex was last emailed.
   srv.sql(`UPDATE rota_weeks SET published_shifts = NULL, emailed = '${JSON.stringify({ people: { [ids.Alex]: [{ id: a.shift.id, day: W2, start: "08:00", end: "17:00", site: "cafe", job: "", hours: 8.5 }] }, open: [] })}' WHERE week = '${W2}'`);
   const w = (await rota("GET", "week?start=" + W2, undefined, ADMIN)).body;

@@ -88,3 +88,28 @@ export async function migrateRoutineTemplateIndex(env: Env) {
       ON rota_routines(site, weekday, start, end, user_id)`),
   ]);
 }
+
+export async function migrateWeekReviews(env: Env) {
+  const columns = await env.DB.prepare("PRAGMA table_info(rota_weeks)").all<{ name: string }>();
+  if (!columns.results.some(column => column.name === "draft_generation")) {
+    try {
+      await env.DB.prepare("ALTER TABLE rota_weeks ADD COLUMN draft_generation INTEGER NOT NULL DEFAULT 0").run();
+    } catch (error) {
+      const current = await env.DB.prepare("PRAGMA table_info(rota_weeks)").all<{ name: string }>();
+      if (!current.results.some(column => column.name === "draft_generation")) throw error;
+    }
+  }
+  const changes = `BEGIN UPDATE meta SET v = v + 1 WHERE k = '${revisionKey}'; END`;
+  const pending = (row: string) => `${row}.status IN ('open', 'accepted')`;
+  await env.DB.batch([
+    ...["INSERT", "UPDATE", "DELETE"].map(operation => {
+      const rows = operation === "UPDATE" ? ["OLD", "NEW"] : [operation === "INSERT" ? "NEW" : "OLD"];
+      return env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS rota_planning_requests_${operation.toLowerCase()}
+        AFTER ${operation} ON rota_requests WHEN ${rows.map(pending).join(" OR ")} ${changes}`);
+    }),
+    env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS rota_planning_email_prefs AFTER UPDATE OF email, email_prefs ON users
+      WHEN NEW.active = 1 AND (NEW.email IS NOT OLD.email OR NEW.email_prefs IS NOT OLD.email_prefs) ${changes}`),
+    env.DB.prepare(`CREATE TRIGGER IF NOT EXISTS rota_planning_week_review AFTER UPDATE OF emailed, draft_generation ON rota_weeks
+      WHEN NEW.emailed IS NOT OLD.emailed OR NEW.draft_generation IS NOT OLD.draft_generation ${changes}`),
+  ]);
+}

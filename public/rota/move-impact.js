@@ -4,29 +4,43 @@ const dateLabel = new Intl.DateTimeFormat("en-GB", { weekday: "short", day: "num
 const label = day => dateLabel.format(new Date(day + "T12:00:00Z"));
 const round = hours => Math.round(hours * 100) / 100;
 
-// The shift is leaving one site/day and arriving on another. Only intervals where it
-// changes cover below the site's minimum are relevant, including an existing gap getting worse.
-function coverChanges(week, shift, leaving) {
-  const site = week.sites.find(s => s.id === shift.site);
-  const index = week.days.indexOf(shift.day);
-  if (!shift.userId || !site?.open[index] || !site.minPeople) return [];
+// Compare only changes to cover below the minimum, including an existing gap getting worse.
+function coverChanges(week, removed, added, warnings, gains) {
+  const { site: siteId, day } = removed || added;
+  const site = week.sites.find(s => s.id === siteId);
+  const index = week.days.indexOf(day);
+  if (!site?.open[index] || !site.minPeople) return;
   const { opensAt, closesAt } = site.hours?.[index] || site;
-  if (!opensAt || !closesAt) return [];
-  const start = shift.actualStart ?? shift.start;
-  const end = shift.actualEnd ?? shift.end;
-  const others = week.shifts.filter(s => s.id !== shift.id && s.site === site.id && s.day === shift.day);
-  const bands = coverBands(others, start > opensAt ? start : opensAt, end < closesAt ? end : closesAt, shift.userId);
-  return bands.filter(band => !band.alreadyHere && band.people < site.minPeople).map(({ from, until, people }) => {
-    const when = `${label(shift.day)}, ${from}–${until}`;
+  if (!opensAt || !closesAt) return;
+  const here = week.shifts.filter(s => s.site === siteId && s.day === day);
+  const next = removed ? here.filter(s => s.id !== removed.id) : [...here];
+  if (added) next.push(added);
+  const options = { timeOff: week.timeOff };
+  const before = coverBands(here, opensAt, closesAt, options);
+  const after = coverBands(next, opensAt, closesAt, options);
+  const times = [...new Set([...before.map(b => b.from), ...after.map(b => b.from), closesAt])].sort();
+  const changes = [];
+  for (let i = 1; i < times.length; i++) {
+    const from = times[i - 1], until = times[i];
+    const was = before.find(b => b.from <= from && b.until >= until).people;
+    const people = after.find(b => b.from <= from && b.until >= until).people;
+    if (was === people || Math.min(was, people) >= site.minPeople) continue;
+    const leaving = people < was;
+    const last = changes.at(-1);
+    if (last?.until === from && last.people === people && last.leaving === leaving) last.until = until;
+    else changes.push({ from, until, people, leaving });
+  }
+  for (const { from, until, people, leaving } of changes) {
+    const when = `${label(day)}, ${from}–${until}`;
     if (leaving && !people) {
-      if (from === opensAt) return `${site.name} would have no one to open (${when}).`;
-      if (until === closesAt) return `${site.name} would have no one to close (${when}).`;
-      return `${site.name} would be unstaffed (${when}).`;
+      const what = from === opensAt ? "have no one to open" : until === closesAt ? "have no one to close" : "be unstaffed";
+      warnings.push(`${site.name} would ${what} (${when}).`);
+    } else if (!leaving && people === site.minPeople) {
+      gains.push(`${site.name} would meet its minimum cover (${when}).`);
+    } else {
+      (leaving ? warnings : gains).push(`${site.name} cover would ${leaving ? "fall" : "rise"} to ${people} of ${site.minPeople} needed (${when}).`);
     }
-    if (!leaving && people + 1 === site.minPeople) return `${site.name} would meet its minimum cover (${when}).`;
-    const after = leaving ? people : people + 1;
-    return `${site.name} cover would ${leaving ? "fall" : "rise"} to ${after} of ${site.minPeople} needed (${when}).`;
-  });
+  }
 }
 
 export function moveImpact(source, destination, shift, edits) {
@@ -41,8 +55,13 @@ export function moveImpact(source, destination, shift, edits) {
   if (next.userId !== shift.userId) {
     next.actualStart = next.actualEnd = next.actualBreakMins = null;
   }
-  const warnings = coverChanges(source, shift, true);
-  const gains = coverChanges(destination, next, false);
+  const warnings = [], gains = [];
+  if (source.week === destination.week && shift.site === next.site && shift.day === next.day) {
+    coverChanges(source, shift, next, warnings, gains);
+  } else {
+    coverChanges(source, shift, null, warnings, gains);
+    coverChanges(destination, null, next, warnings, gains);
+  }
   const paid = next.actualStart != null && next.actualEnd != null
     ? paidHours({ start: next.actualStart, end: next.actualEnd, breakMins: next.actualBreakMins ?? next.breakMins })
     : paidHours(next);

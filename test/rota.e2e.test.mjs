@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { resolve } from "node:path";
 import { createRequire } from "node:module";
 import { mkdir } from "node:fs/promises";
-import { startServer, SETUP_CODE, serverTimeIs } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite, serverTimeIs } from "./harness.mjs";
 
 const require = createRequire(import.meta.url);
 let chromium;
@@ -50,6 +50,82 @@ async function pageFor(viewport, cookies) {
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
   return { ctx, page, errors };
 }
+
+test("Week and Day show simultaneous cover and staff can pick up only eligible shifts on desktop and phone", async () => {
+  const today = londonToday();
+  const weekday = (new Date(today + "T12:00:00Z").getUTCDay() + 6) % 7;
+  const week = addDays(today, 14 - weekday);
+  const tuesday = addDays(week, 1), wednesday = addDays(week, 2), thursday = addDays(week, 3);
+  const will = (await call("GET", "/api/rota/week?start=" + week)).people.find(p => p.name === "Will Owner").id;
+  const settings = (await call("GET", "/api/rota/sites")).sites.find(site => site.id === "cafe");
+  const latest = new Intl.DateTimeFormat("en-GB", { timeZone: "Europe/London", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(new Date());
+  const endedDay = latest >= "00:01" ? today : addDays(today, -1);
+  const ids = [];
+  const add = async (site, day, start, end, userId = null) => {
+    const { shift } = await call("POST", "/api/rota/shifts", { site, day, start, end, userId, breakMins: 0 });
+    ids.push(shift.id);
+    return shift;
+  };
+  try {
+    await call("PUT", "/api/rota/sites/cafe", { opensAt: "08:00", closesAt: "16:00", minPeople: 2 });
+    await add("cafe", week, "08:00", "12:00", ALEX_ID);
+    await add("cafe", week, "12:00", "16:00", will);
+    await add("cafe", tuesday, "08:00", "16:00", ALEX_ID);
+    srv.sql(`INSERT INTO rota_time_off(id,user_id,from_day,to_day,reason,status,created_at,kind,from_time,to_time)
+      VALUES ('browser-cover-partial','${ALEX_ID}','${tuesday}','${tuesday}','','approved',1,'annual','10:15','12:45')`);
+
+    const ended = await add("office", endedDay, "00:00", "00:01");
+    await add("office", wednesday, "21:00", "23:00", ALEX_ID);
+    const shortRest = await add("office", thursday, "08:00", "09:00");
+    const eligible = await add("office", thursday, "10:00", "11:00");
+    await reviewedWeekWrite(call, "/api/rota/week/publish", { week: endedDay });
+    // Inspect the draft while its checks are visible, then publish these opportunities for staff.
+    for (const width of [1440, 390]) {
+      const m = await pageFor({ width, height: 900 });
+      try {
+        await m.page.goto(srv.base + "/rota/#week/" + week);
+        const cell = day => m.page.locator(`[data-move-site="cafe"][data-move-day="${day}"] .cover.short`);
+        const selectDay = async day => {
+          if (width < 1024) await m.page.locator(`button[data-move-day="${day}"]`).click();
+        };
+        await selectDay(week);
+        assert.equal(await cell(week).locator(".num").innerText(), "1/2 cover");
+        await selectDay(tuesday);
+        assert.equal(await cell(tuesday).locator(".num").innerText(), "0/2 cover");
+        await m.page.goto(srv.base + "/rota/#day/cafe/" + tuesday);
+        const gap = m.page.getByRole("img", { name: "10:15–12:45, 0 people, below minimum of 2" });
+        await gap.waitFor();
+        assert.ok(await gap.evaluate(el => el.getBoundingClientRect().width > 0));
+        await m.page.getByRole("img", { name: "08:00–10:15, 1 person, below minimum of 2" }).waitFor();
+        await m.page.getByRole("img", { name: "12:45–16:00, 1 person, below minimum of 2" }).waitFor();
+        assert.deepEqual(m.errors, []);
+      } finally { await m.ctx.close(); }
+    }
+    await reviewedWeekWrite(call, "/api/rota/week/publish", { week });
+    for (const width of [1440, 390]) {
+      const a = await pageFor({ width, height: 900 }, ALEX_COOKIES);
+      try {
+        await a.page.goto(srv.base + "/rota/#swaps");
+        const pickup = a.page.locator(".ocard", { hasText: "10:00–11:00" });
+        await pickup.waitFor();
+        for (const shift of [ended, shortRest]) {
+          assert.equal(await a.page.locator(".ocard", { hasText: shift.start + "–" + shift.end }).count(), 0);
+        }
+        if (width === 390) {
+          await pickup.getByRole("button", { name: "I'll take it" }).click();
+          await a.page.locator("#toast", { hasText: "approves it before it's yours" }).waitFor();
+        }
+        assert.deepEqual(a.errors, []);
+      } finally { await a.ctx.close(); }
+    }
+    const pending = (await call("GET", "/api/rota/requests")).requests.find(r => r.shift?.id === eligible.id);
+    assert.equal((await call("PATCH", "/api/rota/requests/" + pending.id, { action: "approve" })).request.status, "approved");
+  } finally {
+    srv.sql("DELETE FROM rota_time_off WHERE id='browser-cover-partial'");
+    for (const id of ids) await call("DELETE", "/api/rota/shifts/" + id);
+    await call("PUT", "/api/rota/sites/cafe", settings);
+  }
+});
 
 test("the Rota account menu stays inside the viewport when switching from desktop to phone", async () => {
   const { ctx, page } = await pageFor({ width: 1440, height: 900 });
@@ -662,7 +738,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
 
     // A pickup: an open shift at the Cafe tomorrow, claimed by Alex, approved by the manager.
     const open = (await call("POST", "/api/rota/shifts", { site: "cafe", day: addDays(today, 1), start: "08:00", end: "12:00", breakMins: 0 })).shift;
-    await call("POST", "/api/rota/week/publish", { week: addDays(today, 1) });
+    await reviewedWeekWrite(call, "/api/rota/week/publish", { week: addDays(today, 1) });
     await a.page.goto(srv.base + "/rota/#swaps");
     await a.page.locator(".ocard", { hasText: "08:00–12:00" }).locator(".btn", { hasText: "I'll take it" }).click();
     await a.page.locator("#toast", { hasText: "approves it before it's yours" }).waitFor();
@@ -721,7 +797,7 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     await call("PUT", `/api/rota/shifts/${ownShift.id}/actual`, { ifUpdatedAt: ownShift.updatedAt, start: "08:15", end: "12:45", breakMins: 0, note: "Your private actual-hours note" });
     const otherShift = (await call("POST", "/api/rota/shifts", { userId: ALEX_ID, site: "roastery", day: today, start: "17:05", end: "19:55", breakMins: 0, note: "COLLEAGUE_PRIVATE_SHIFT" })).shift;
     await call("PUT", `/api/rota/shifts/${otherShift.id}/actual`, { ifUpdatedAt: otherShift.updatedAt, start: "17:05", end: "18:35", breakMins: 0, note: "COLLEAGUE_PRIVATE_ACTUAL" });
-    await call("POST", "/api/rota/week/publish", { week });
+    await reviewedWeekWrite(call, "/api/rota/week/publish", { week });
     await call("POST", "/api/db/set", { path: `staff/legacy-${suffix}`, data: { name, start: "2024-01-03", topics: { hygiene: { date: "2026-10-01", by: "web:Will Owner" } }, notes: "Your legacy training note", at: Date.now() } });
     await call("POST", "/api/db/set", { path: `staff/other-${suffix}`, data: { name: "Alex Brown", ownerUserId: ALEX_ID, topics: {}, notes: "COLLEAGUE_PRIVATE_TRAINING", at: Date.now() } });
     await call("POST", "/api/db/set", { path: `contacts/other-${suffix}`, data: { name: "COLLEAGUE_PRIVATE_CONTACT", phone: "01603 999999", visibility: "employee", ownerUserId: ALEX_ID } });
@@ -1040,6 +1116,87 @@ test("dragging a rota shift moves the original card, updates cover, and supports
     await page.goto(srv.base + "/rota/#week/" + mon);
     await row.locator("[data-shift-id]").waitFor();
     assert.deepEqual(errors, []);
+  } finally { await ctx.close(); }
+});
+
+test("a committed drag and versioned Undo are visible before the held week refresh", async () => {
+  const mon = "2034-04-10", tue = addDays(mon, 1);
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "office", day: mon, start: "08:15", end: "14:45", breakMins: 20, userId: ALEX_ID });
+  const { ctx, page, errors } = await pageFor({ width: 1440, height: 900 });
+  const writing = Promise.withResolvers(), save = Promise.withResolvers();
+  const refreshing = Promise.withResolvers(), refresh = Promise.withResolvers();
+  const writes = [];
+  try {
+    const path = "/api/rota/shifts/" + shift.id;
+    await page.route("**" + path, async route => {
+      if (route.request().method() === "PATCH") {
+        writes.push(route.request().postDataJSON());
+        if (writes.length === 1) { writing.resolve(); await save.promise; }
+      }
+      await route.continue();
+    });
+    await page.goto(srv.base + "/rota/#week/" + mon);
+    const card = page.locator(`[data-shift-id="${shift.id}"]`);
+    const cell = day => page.locator(`[data-move-site="office"][data-move-day="${day}"]`);
+    await card.waitFor();
+    await page.route("**/api/rota/week?start=" + mon, async route => {
+      const response = await route.fetch();
+      refreshing.resolve();
+      await refresh.promise;
+      await route.fulfill({ response });
+    }, { times: 1 });
+    await cell(tue).scrollIntoViewIfNeeded();
+    await card.dragTo(cell(tue));
+    await writing.promise;
+    await page.getByText("Moving shift…", { exact: true }).waitFor();
+    assert.equal(await cell(mon).locator(card).count(), 1);
+    assert.equal(await cell(tue).locator(card).count(), 0);
+
+    save.resolve();
+    await cell(tue).locator(card).waitFor();
+    const undo = page.getByRole("button", { name: "Undo", exact: true });
+    await undo.waitFor();
+    await refreshing.promise;
+    const saved = (await call("GET", "/api/rota/week?start=" + mon)).shifts.find(s => s.id === shift.id);
+    await undo.click();
+    await cell(mon).locator(card).waitFor();
+    assert.equal(writes[1].ifUpdatedAt, saved.updatedAt);
+
+    const response = page.waitForResponse("**/api/rota/week?start=" + mon);
+    refresh.resolve();
+    await (await response).finished();
+    await page.getByText("Shift moved back", { exact: true }).waitFor();
+    assert.equal(await cell(tue).locator(card).count(), 0);
+    assert.equal((await call("GET", "/api/rota/week?start=" + mon)).shifts.find(s => s.id === shift.id).day, mon);
+    assert.deepEqual(errors, []);
+  } finally {
+    save.resolve();
+    refresh.resolve();
+    await ctx.close();
+  }
+});
+
+test("a refused drag keeps the card on its source day and reloads the latest edit", async () => {
+  const mon = "2034-04-17", tue = addDays(mon, 1);
+  const { shift } = await call("POST", "/api/rota/shifts", { site: "office", day: mon, start: "08:00", end: "11:00", userId: ALEX_ID });
+  const { ctx, page } = await pageFor({ width: 1440, height: 900 });
+  try {
+    await page.goto(srv.base + "/rota/#week/" + mon);
+    const card = page.locator(`[data-shift-id="${shift.id}"]`);
+    const source = page.locator(`[data-move-site="office"][data-move-day="${mon}"]`);
+    const target = page.locator(`[data-move-site="office"][data-move-day="${tue}"]`);
+    await source.locator(card).waitFor();
+    const path = "/api/rota/shifts/" + shift.id;
+    await page.route("**" + path, async route => {
+      await call("PATCH", path, { ifUpdatedAt: shift.updatedAt, end: "12:00" });
+      await route.continue();
+    }, { times: 1 });
+    await target.scrollIntoViewIfNeeded();
+    await card.dragTo(target);
+    await page.locator("#toast").getByText(/Someone else changed this shift/).waitFor();
+    await source.getByRole("button", { name: /08:00 to 12:00/ }).waitFor();
+    assert.equal(await target.locator(card).count(), 0);
+    assert.equal(await page.getByRole("button", { name: "Undo", exact: true }).count(), 0);
   } finally { await ctx.close(); }
 });
 

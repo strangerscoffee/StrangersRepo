@@ -4,7 +4,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite } from "./harness.mjs";
 
 let srv, mock, ADMIN, MGR, ALEX, SAM, PAT, ids = {};
 const sent = [];
@@ -103,7 +103,7 @@ test("publishing a week emails everyone on it: their own shifts, a calendar file
   assert.equal((await req("GET", `/api/rota/week/emails?week=${WEEK}`, undefined, ALEX)).status, 403, "admins only");
   assert.equal((await req("GET", `/api/rota/week/emails?week=${WEEK}`, undefined, MGR)).status, 403, "manager accounts cannot inspect other employees' mail plan");
 
-  const pub = await req("POST", "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN);
+  const pub = await reviewedWeekWrite(req, "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN);
   assert.equal(pub.status, 200, pub.text);
   assert.equal(pub.body.emailed, 2);
   await waitFor(2);
@@ -138,7 +138,7 @@ test("publishing changes emails only the people whose shifts changed, with what 
   assert.equal((await req("PATCH", `/api/rota/shifts/${ids.a1}`, { start: "08:00" }, ADMIN)).status, 200);
   const preview = (await req("GET", `/api/rota/week/emails?week=${WEEK}`, undefined, ADMIN)).body;
   assert.deepEqual([preview.first, preview.people], [false, 1]);
-  const pub = await req("POST", "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN);
+  const pub = await reviewedWeekWrite(req, "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN);
   assert.equal(pub.body.emailed, 1);
   await waitFor(1);
   const [m] = take();
@@ -148,17 +148,17 @@ test("publishing changes emails only the people whose shifts changed, with what 
   privateRecipient(m, "alex@example.com", /publisher-private@example\.test|giles@example\.com|Sam Okafor|Pat Lee/);
   assert.match(m.html, /was 07:30–15:30/);
   // Nothing changed since: nobody to email.
-  assert.equal((await req("POST", "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN)).body.emailed, 0);
+  assert.equal((await reviewedWeekWrite(req, "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN)).body.emailed, 0);
   // Publishing without emailing sends nothing.
   await req("PATCH", `/api/rota/shifts/${ids.a1}`, { start: "08:15" }, ADMIN);
-  assert.equal((await req("POST", "/api/rota/week/publish", { week: WEEK }, ADMIN)).body.emailed, 0);
+  assert.equal((await reviewedWeekWrite(req, "/api/rota/week/publish", { week: WEEK }, ADMIN)).body.emailed, 0);
   await new Promise((r) => setTimeout(r, 500));
   assert.equal(sent.length, 0);
 });
 
 test("the unsubscribe link asks first, then turns that email off; without signing in", async () => {
   await req("PATCH", `/api/rota/shifts/${ids.a1}`, { start: "08:30" }, ADMIN);
-  await req("POST", "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN);
+  await reviewedWeekWrite(req, "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN);
   await waitFor(1);
   const [m] = take();
   const link = m.headers["List-Unsubscribe"].slice(1, -1).replace("https://staffstrangerscoffee.com", srv.base);
@@ -173,7 +173,7 @@ test("the unsubscribe link asks first, then turns that email off; without signin
   assert.deepEqual((await req("GET", "/api/rota/me", undefined, ALEX)).body.email.prefs, { published: true, changed: false, requests: true, open: false, weekly: true, holiday: true });
   // No more change emails for Alex.
   await req("PATCH", `/api/rota/shifts/${ids.a1}`, { start: "08:45" }, ADMIN);
-  assert.equal((await req("POST", "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN)).body.emailed, 0);
+  assert.equal((await reviewedWeekWrite(req, "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN)).body.emailed, 0);
   // A made-up or altered link does nothing.
   assert.equal((await fetch(srv.base + "/email/unsubscribe?t=" + t.slice(0, -2) + "xx")).status, 400);
   // Turning it back on in the rota.
@@ -201,7 +201,7 @@ test("time off and cover decisions are emailed to the people they're about", asy
   // Open shifts: only for those who turned them on, and are free.
   assert.equal((await req("PUT", "/api/rota/me/emails", { prefs: { open: true } }, SAM)).status, 200);
   await req("POST", "/api/rota/shifts", { site: "roastery", day: addDays(WEEK, 5), start: "10:00", end: "14:00", breakMins: 0, job: "", userId: null }, ADMIN);
-  await req("POST", "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN);
+  await reviewedWeekWrite(req, "/api/rota/week/publish", { week: WEEK, email: true }, ADMIN);
   await waitFor(1);
   const open = take().find((x) => /open shift/i.test(x.subject));
   assert.ok(open && open.to[0] === "sam@example.com", "Sam hears about the open shifts");
@@ -213,7 +213,7 @@ test("time off and cover decisions are emailed to the people they're about", asy
 async function acceptedCover(day, message) {
   const shift = await req("POST", "/api/rota/shifts", { site: "roastery", day, start: "05:20", end: "06:25", breakMins: 0, userId: ids.sam, note: "PRIVATE_PREDECESSOR_SHIFT_NOTE" });
   assert.equal(shift.status, 200, shift.text);
-  assert.equal((await req("POST", "/api/rota/week/publish", { week: monday(day) })).status, 200);
+  assert.equal((await reviewedWeekWrite(req, "/api/rota/week/publish", { week: monday(day) })).status, 200);
   // Asking for cover is switched off for staff (18 Nov 2026): seed one made before then.
   assert.equal((await req("POST", "/api/rota/requests", { kind: "cover", shiftId: shift.body.shift.id, message }, SAM)).status, 403);
   const id = "cv" + Math.random().toString(36).slice(2, 12);
@@ -361,7 +361,7 @@ test("a failed rota publication email retries once without repeating the publica
   const shift = await req("POST", "/api/rota/shifts", { site: "roastery", day: week, start: "08:00", end: "13:00", breakMins: 0, userId: ids.will });
   assert.equal(shift.status, 200, shift.text);
   refuseRecipient = "will@example.com";
-  assert.equal((await req("POST", "/api/rota/week/publish", { week, email: true })).body.emailed, 1);
+  assert.equal((await reviewedWeekWrite(req, "/api/rota/week/publish", { week, email: true })).body.emailed, 1);
   await waitFor(1);
   const [first] = take();
   assert.equal(first.refused, true);
@@ -370,7 +370,7 @@ test("a failed rota publication email retries once without repeating the publica
     await new Promise(resolve => setTimeout(resolve, 100));
   }
   assert.equal(srv.sql(`SELECT 1 FROM staff_email_outbox WHERE ${due}`).length, 1);
-  assert.equal((await req("POST", "/api/rota/week/publish", { week, email: true })).body.emailed, 0);
+  assert.equal((await reviewedWeekWrite(req, "/api/rota/week/publish", { week, email: true })).body.emailed, 0);
   refuseRecipient = "";
   srv.sql(`UPDATE staff_email_outbox SET next_attempt_at=0 WHERE ${due}`);
   await retryMail();
@@ -393,7 +393,7 @@ test("open shift mail uses working hours and actual half-day absence times", asy
   assert.equal(shift.status, 200, shift.text);
   const plan = await req("GET", `/api/rota/week/emails?week=${week}`);
   assert.equal(plan.body.open, 1);
-  assert.equal((await req("POST", "/api/rota/week/publish", { week, email: true })).body.emailed, 1);
+  assert.equal((await reviewedWeekWrite(req, "/api/rota/week/publish", { week, email: true })).body.emailed, 1);
   assert.ok((await req("GET", "/api/rota/open", undefined, SAM)).body.shifts.some(s => s.id === shift.body.shift.id));
   assert.equal(await waitFor(1), 1);
   const [open] = take();

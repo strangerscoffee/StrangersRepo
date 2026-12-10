@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
-import { startServer, SETUP_CODE } from './harness.mjs';
+import { startServer, SETUP_CODE, reviewedWeekWrite } from './harness.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -17,14 +17,16 @@ test('My shifts defers rota features, retries failed assets and ignores late nav
   assert.ok(response.ok);
   const cookie = response.headers.getSetCookie().find(line => /^sfbb_session=[\w-]/.test(line)).split(';')[0];
   const day = new Date(Date.now() + 2 * 86400000).toISOString().slice(0, 10);
-  async function seed(path, body) {
+  async function seed(method, path, body) {
     const result = await fetch(server.base + path, {
-      method: 'POST', headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(body),
+      method, headers: { cookie, 'content-type': 'application/json' }, body: JSON.stringify(body),
     });
-    assert.ok(result.ok, await result.text());
+    const data = await result.json();
+    assert.ok(result.ok, JSON.stringify(data));
+    return data;
   }
-  await seed('/api/rota/shifts', { day, site: 'office', start: '08:00', end: '12:00', breakMins: 0 });
-  await seed('/api/rota/week/publish', { week: day });
+  await seed('POST', '/api/rota/shifts', { day, site: 'office', start: '08:00', end: '12:00', breakMins: 0 });
+  await reviewedWeekWrite(seed, '/api/rota/week/publish', { week: day });
   const context = await browser.newContext({ viewport: { width: 393, height: 852 } });
   const [name, value] = cookie.split('=');
   await context.addCookies([{ name, value, url: server.base }]);
