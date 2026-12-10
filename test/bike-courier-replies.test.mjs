@@ -130,6 +130,9 @@ test("messages from anyone but the courier, or to another number, are not stored
   await send(delivery([message()], { phone: "999" }));
   assert.equal((await env.DB.prepare("SELECT count(*) AS n FROM bike_courier_replies").first()).n, 0);
   assert.equal(announced.length, 0);
+  const why = (await env.DB.prepare("SELECT text FROM audit_log WHERE kind='bike_courier_reply_ignored' ORDER BY id").all()).results.map(r => r.text);
+  assert.match(why[0], /a number ending 999, not the courier's number \(ending 200\)/);
+  assert.match(why[1], /sent to another WhatsApp number/);
   // Without an opted-in courier nothing is accepted either.
   await env.DB.prepare("UPDATE bike_courier_connection SET opted_in=0 WHERE id=1").run();
   await send(delivery([message()]));
