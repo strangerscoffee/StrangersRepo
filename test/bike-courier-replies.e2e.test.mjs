@@ -108,3 +108,35 @@ for (const [screen, width, height, dark] of [["phone", 390, 844, true], ["iPad",
     } finally { await context.close(); }
   });
 }
+
+// Collection hours edited in Admin (the owner's request, 10 Dec 2026).
+for (const [screen, width, height, dark, start] of [["phone", 390, 844, true, "09:00"], ["iPad", 820, 1180, false, "10:30"]]) {
+  test("collection hours can be changed in Admin on " + screen, async () => {
+    const context = await browser.newContext({ viewport: { width, height }, isMobile: width < 700, hasTouch: true, reducedMotion: "reduce", colorScheme: dark ? "dark" : "light" });
+    const [name, value] = admin.split("=");
+    await context.addCookies([{ name, value, url: server.base }]);
+    const page = await context.newPage(), errors = [];
+    page.on("pageerror", e => errors.push(e.message));
+    page.setDefaultTimeout(9000);
+    try {
+      await page.goto(server.base + "/admin#wholesale");
+      await selectWholesaleSection(page, "bike-courier");
+      await page.getByRole("button", { name: "Edit hours" }).click();
+      const sheet = page.locator("#sheet .w-bike-hours");
+      await sheet.getByRole("heading", { name: "Collection hours" }).waitFor();
+      const monday = sheet.locator('[data-day="1"]'), friday = sheet.locator('[data-day="5"]');
+      await monday.getByLabel("From").fill(start);
+      await monday.getByLabel("Until").fill("08:00");
+      await sheet.getByRole("button", { name: "Save hours" }).click();
+      await sheet.getByText("Monday: the finish must be after the start.").waitFor();
+      await monday.getByLabel("Until").fill("15:00");
+      if (await friday.getByRole("checkbox").isChecked()) await friday.getByRole("checkbox").uncheck();
+      assert.ok(await friday.getByLabel("From").isDisabled());
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await sheet.getByRole("button", { name: "Save hours" }).click();
+      const label = start === "09:00" ? "Mon 9am–3pm, Tue–Thu 8am–4pm" : "Mon 10:30am–3pm, Tue–Thu 8am–4pm";
+      await page.getByText(label + ". Orders marked Ready").waitFor();
+      assert.deepEqual(errors, []);
+    } finally { await context.close(); }
+  });
+}

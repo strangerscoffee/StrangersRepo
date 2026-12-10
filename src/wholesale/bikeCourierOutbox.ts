@@ -1,5 +1,5 @@
 import { LOCAL_BIKE_DELIVERY } from "../../public/wholesale/shipping.js";
-import { bikeOptedRecipient, bikeSender } from "../bikeCourier/connection";
+import { bikeOptedRecipient, bikeSender, courierHours } from "../bikeCourier/connection";
 import { json, type Env } from "../http";
 import { bikeSendLabel, bikeSendTime } from "./bikeCourierHours";
 
@@ -54,8 +54,8 @@ export async function bikeCourierEvent(env: Env, id: string, version: number, pr
   const params = [id, parameter(order.business, 100), address, parameter(contents, 260),
     `${parcel.weightGrams / 1000} kg`, String(parcel.boxes)];
   const now = Date.now();
-  // Outside the courier's hours the message waits until they next start (bikeCourierHours.ts).
-  const sendAt = bikeSendTime(now);
+  // Outside the courier's hours (as set in Admin) the message waits until they next start (bikeCourierHours.ts).
+  const sendAt = bikeSendTime(now, await courierHours(env));
   const detail = sendAt > now ? heldUntil(sendAt) : "";
   return env.DB.prepare(`WITH chosen(number) AS (
     SELECT coalesce((SELECT courier_number FROM bike_courier_connection WHERE id=1 AND opted_in=1 AND courier_number=?),'')
@@ -130,7 +130,7 @@ async function send(job: Job, sender: NonNullable<Awaited<ReturnType<typeof bike
 
 /** A terminated worker may already have sent its claimed message. Such claims need review, never an automatic replay. */
 export async function drainBikeCourier(env: Env, orderId?: string, fetcher: typeof fetch = fetch) {
-  const now = Date.now();
+  const now = Date.now(), week = await courierHours(env);
   await env.DB.prepare(`UPDATE bike_courier_notifications SET state='unknown',claim=NULL,detail=CASE WHEN detail IN (?,?) THEN detail ELSE ? END,updated_at=?
     WHERE state='sending' AND updated_at<?`).bind(changedParcel, pausedPickup, uncertain.detail, now, now - 300_000).run();
   // Dispatched messages are no longer sent; any still waiting from before are cancelled, never sent.
@@ -153,7 +153,7 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
     if (!sender) {
       if (recipient) await env.DB.prepare(`UPDATE bike_courier_notifications SET detail=?,updated_at=?,next_at=?
         WHERE ${matches} AND recipient=?`)
-        .bind("Waiting for the WhatsApp connection and approved templates.",at,bikeSendTime(at + 300_000),order_id,kind,at,recipient).run();
+        .bind("Waiting for the WhatsApp connection and approved templates.",at,bikeSendTime(at + 300_000, week),order_id,kind,at,recipient).run();
       continue;
     }
     const job = await env.DB.prepare(`UPDATE bike_courier_notifications SET state='sending',claim=?,attempts=attempts+1,updated_at=?
@@ -176,7 +176,7 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
       continue;
     }
     // An overdue pickup or a slow batch can cross closing time after it was queued.
-    const beforeSend = Date.now(), sendAt = bikeSendTime(beforeSend);
+    const beforeSend = Date.now(), sendAt = bikeSendTime(beforeSend, week);
     if (sendAt > beforeSend) {
       await env.DB.prepare(`UPDATE bike_courier_notifications SET state=CASE WHEN detail IN (?,?) THEN 'failed' ELSE 'pending' END,
         claim=NULL,attempts=attempts-1,detail=CASE WHEN detail IN (?,?) THEN detail ELSE ? END,updated_at=?,next_at=?
@@ -188,7 +188,7 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
     const finished = Date.now();
     await env.DB.prepare(`UPDATE bike_courier_notifications SET state=CASE WHEN detail IN (?,?) AND ?='pending' THEN 'failed' ELSE ? END,claim=NULL,detail=CASE WHEN detail IN (?,?) THEN detail ELSE ? END,updated_at=?,next_at=?,provider_id=?
       WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
-      .bind(changedParcel,pausedPickup,result.state,result.state,changedParcel,pausedPickup,result.detail,finished,result.delay ? bikeSendTime(finished + result.delay) : finished,result.id || null,order_id,kind,claim).run();
+      .bind(changedParcel,pausedPickup,result.state,result.state,changedParcel,pausedPickup,result.detail,finished,result.delay ? bikeSendTime(finished + result.delay, week) : finished,result.id || null,order_id,kind,claim).run();
   }
 }
 

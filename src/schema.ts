@@ -1062,6 +1062,13 @@ const MIGRATIONS: Migration[] = [
     await env.DB.prepare(`CREATE INDEX IF NOT EXISTS quickbooks_recovered_today ON quickbooks_exports(recovery_resolved_at DESC,id DESC)
       WHERE environment='production' AND state='linked' AND recovery_resolved_at>0`).run();
   } },
+  { id: 94, name: "Bike courier collection hours", run: async env => {
+    // NULL = the usual hours (BIKE_COURIER_HOURS); Admin → Bike courier saves its own.
+    if (!(await columns(env, "bike_courier_connection")).has("hours")) {
+      try { await env.DB.prepare("ALTER TABLE bike_courier_connection ADD COLUMN hours TEXT").run(); }
+      catch (error) { if (!(await columns(env, "bike_courier_connection")).has("hours")) throw error; }
+    }
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {
