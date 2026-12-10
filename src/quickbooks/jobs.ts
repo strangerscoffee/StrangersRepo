@@ -1,6 +1,6 @@
 // A bounded D1 inbox and scheduled reconciliation recover missed/out-of-order notifications.
 import {ApiError,type Env} from '../http';
-import {decimalPence,isVoided,type Environment,type TransactionStatus} from './preview';
+import {decimalPence,type Environment} from './preview';
 import {activeCompany,companyScope,connection,configuration,current,ProviderError,resourceReader,type Connection} from './connection';
 import {processExport} from './ledger';
 import {refreshObservation} from './observations';
@@ -8,6 +8,7 @@ import {observeMatched} from './matchedObservations';
 import {settings} from './settings';
 import type {ExportOperation} from './operationTypes';
 import {confirmPaymentVoid,paymentInvoiceIds,rememberPaymentInvoices} from './paymentLinks';
+import {confirmedPaymentVoid,projectPayment,readPayment} from './paymentReceipts';
 interface Event {event_key:string;environment:Environment;realm_id:string;entity:string;entity_id:string;operation:string;event_at:number;state:string;attempts:number;retry_at:number;lease_owner:string|null;lease_until:number;created_at:number}
 interface ClaimedEvent extends Event {connection_generation:string;connection_version:number}
 interface ReconcileState {environment:Environment;realm_id:string;checkpoint:string;cursor:number;updated_at:number;last_full_at:number;last_error:string;retry_at:number;lease_owner:string|null;lease_until:number}
@@ -49,25 +50,30 @@ export async function requestReconciliation(env:Env,mode:Environment){
 async function completeEvent(env:Env,row:Event,owner:string,state='done',error='',retryAt=0){
   await env.DB.prepare('UPDATE quickbooks_events SET state=?,last_error=?,retry_at=?,lease_owner=NULL,lease_until=0 WHERE event_key=? AND lease_owner=? AND lease_until>?').bind(state,error,retryAt,row.event_key,owner,Date.now()).run();
 }
-async function paymentEventInvoices(req: Request, env: Env, company: Connection, row: Event): Promise<string[] | undefined> {
-  if (!['create','update','void','check'].includes(row.operation)) return undefined;
-  const resources = await resourceReader(req,env,company);
-  let payment: (TransactionStatus & { Id?: unknown; Line?: unknown }) | undefined;
-  try { payment=(await resources.read('/payment/'+row.entity_id+'?minorversion=75')).Payment; }
-  catch(error) { if (!(error instanceof ProviderError&&error.providerStatus===404)) throw error; }
-  await resources.check();
-  if (!payment || String(payment.Id)!==row.entity_id) return row.operation==='check'?[]:undefined;
+async function paymentEventInvoices(req: Request, env: Env, company: Connection, row: Event, owner: string): Promise<string[] | undefined> {
+  if (!['create','update','void','delete','check','snapshot','sweep'].includes(row.operation)) return undefined;
+  const { payment, startedAt } = await readPayment(req, env, company, row.entity_id);
+  const { saved, previousInvoiceIds } = await projectPayment(env, company, row.entity_id, payment, startedAt,
+    { operation: row.operation, at: row.event_at, lease: { key: row.event_key, owner } });
+  if (saved) {
+    const { maybeAutoReservePayment, revalidatePaymentReservations, savedPaymentReceipt } = await import('./paymentReservations');
+    await revalidatePaymentReservations(env, company, row.entity_id);
+    const receipt = await savedPaymentReceipt(env, company, row.entity_id);
+    if (receipt) await maybeAutoReservePayment(env, company, receipt);
+  }
+  if (!payment) return row.operation==='check' ? [] : previousInvoiceIds.length ? previousInvoiceIds : undefined;
 
-  const ids = paymentInvoiceIds(payment);
+  const ids = [...new Set([...paymentInvoiceIds(payment), ...previousInvoiceIds])];
   await rememberPaymentInvoices(env,company,row.entity_id,ids);
-  if (isVoided(payment)&&decimalPence(payment.TotalAmt)===0) {
-    const affected = await confirmPaymentVoid(env,company,row.entity_id);
+  if (confirmedPaymentVoid(payment)) {
+    const affected = [...new Set([...ids, ...await confirmPaymentVoid(env,company,row.entity_id)])];
     return affected.length || row.operation==='check' ? affected : undefined;
   }
-  // A void notice can reach us before QuickBooks serves the revised Payment record.
-  if (row.operation==='void') throw new ProviderError(503);
   if (row.operation==='check') return [];
-  return row.operation==='create'&&Array.isArray(payment.Line)?ids:undefined;
+  if (ids.length || ['create','snapshot','sweep'].includes(row.operation) && Array.isArray(payment.Line)) return ids;
+  // A period scan of an unapplied receipt need not re-read every linked invoice.
+  if (['snapshot','sweep'].includes(row.operation) && decimalPence(payment.TotalAmt)===decimalPence(payment.UnappliedAmt)) return [];
+  return undefined;
 }
 // Each five-minute run reads up to this many invoices whose payments changed (the owner's request,
 // 10 Dec 2026: one payment edited in QuickBooks can touch a hundred invoices, and staff labels for
@@ -103,7 +109,7 @@ export async function processEvents(req:Request,env:Env,limit=2,preferredKeys?:s
           await resources.check();await observeMatched(env,company,row.entity_id,remote,startedAt);
         }
       }else if(row.entity==='Payment'){
-        const ids=await paymentEventInvoices(req,env,company,row);
+        const ids=await paymentEventInvoices(req,env,company,row,owner);
         // Unknown allocations still need the existing company-wide balance recheck.
         const prefix='payment:'+row.event_key;
         if(ids?.length!==0)await enqueueInvoices(env,row.environment,row.realm_id,prefix,ids,{company});
@@ -228,6 +234,8 @@ function invoiceChanges(value:unknown,startedAt:number,checkpoint:number){
 }
 export async function runQuickBooksJobs(env:Env){
   const req=machineRequest(env),state=await settings(env);
+  const { runPaymentReceiptSync } = await import('./paymentReceiptSync');
+  await runPaymentReceiptSync(req, env);
   // Incoming notifications must not starve missed-event recovery indefinitely.
   const overdue=await env.DB.prepare("SELECT c.environment FROM quickbooks_connections c LEFT JOIN quickbooks_reconciliation r ON r.environment=c.environment AND r.realm_id=c.realm_id WHERE c.status='connected' AND COALESCE(r.updated_at,0)<? AND COALESCE(r.retry_at,0)<=? AND COALESCE(r.lease_until,0)<=? LIMIT 1").bind(Date.now()-900000,Date.now(),Date.now()).first();
   if(overdue&&await pollChanges(req,env))return;

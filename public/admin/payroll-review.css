@@ -1,0 +1,24 @@
+.ph-payroll-review { display: grid; gap: 12px; min-width: 0 }
+.ph-payroll-review .hstats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px }
+.ph-payroll-review .hstats .stat { display: grid; gap: 4px }
+.ph-payroll-review .hstats .stat b { font-size: clamp(1rem, 4vw, 1.5rem) }
+.ph-payroll-review .hstats .stat span { color: var(--muted); font-size: .85rem }
+.ph-payroll-review :is(.panel, .alert) { padding: 14px; background: var(--surface); border: 1px solid var(--line); border-radius: 14px }
+.ph-payroll-review .alert { display: flex; gap: 10px; align-items: flex-start }
+.ph-payroll-review .alert .t { display: grid; gap: 3px }
+.ph-payroll-review .tablepanel { overflow: auto }
+.ph-payroll-review .htable { width: 100%; border-collapse: collapse; font-size: .9rem }
+.ph-payroll-review .htable :is(th, td) { padding: 8px; text-align: left; border-bottom: 1px solid var(--line); vertical-align: top }
+.ph-payroll-review .htable th { white-space: nowrap }
+.ph-payroll-review .htable .n { text-align: right; font-variant-numeric: tabular-nums }
+.ph-payroll-review .htable .s, .ph-payroll-review td.away span { display: block; color: var(--muted); font-size: .8rem }
+.ph-payroll-review .htable .over, .ph-payroll-review .payroll-warning { color: var(--bad) }
+.ph-payroll-review .sickdates, .ph-payroll-review .payroll-list { padding-inline-start: 1.2rem }
+.ph-payroll-review .payroll-list span { display: block }
+.ph-payroll-review .payroll-ack { display: flex; gap: 8px; align-items: flex-start }
+.ph-payroll-review .payroll-signoff { display: grid; gap: 8px }
+.ph-payroll-review .payroll-signoff :is(h2, p) { margin: 0 }
+@media (max-width: 600px) {
+  .ph-payroll-review .htable :is(th, td) { padding: 6px }
+  .ph-payroll-review .htable tbody th { white-space: normal }
+}

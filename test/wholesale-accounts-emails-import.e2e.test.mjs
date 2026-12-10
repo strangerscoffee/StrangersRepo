@@ -35,7 +35,9 @@ async function open(viewport, colorScheme) {
   const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(srv.base + "/admin#wholesale");
   await selectWholesaleSection(p, "customers");
-  await p.locator('[data-act="wh-accounts-emails"]').click();
+  await p.getByRole("link", {name:"Accounts emails import", exact:true}).click();
+  await p.waitForURL(url => url.hash === "#payment-hub/invoices?tool=account-emails");
+  await p.getByRole("button", {name:"Import accounts emails from QuickBooks", exact:true}).click();
   await p.locator("#wAeFile").setInputFiles(file);
   await p.locator(".w-ae-group").first().waitFor();
   return { ctx, p, errors };

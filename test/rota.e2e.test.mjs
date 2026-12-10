@@ -940,11 +940,20 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     assert.match(await m.page.locator("body").innerText(), new RegExp(title + " · all sites · for payroll"));
     const row = m.page.locator(".mtable tbody tr", { hasText: "Alex Brown" });
     assert.match(await row.innerText(), /\d+(\.\d+)?h planned/, "Alex has hours this month");
+    assert.equal(await m.page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true, "Rota fits without sideways scrolling");
+    assert.equal(await m.page.getByRole("button", { name: "Sign off payroll" }).count(), 0);
+    await m.page.getByRole("link", { name: "Review payroll in Payment Hub" }).click();
+    await m.page.waitForURL(url => url.hash === `#payment-hub/reconciliation?tool=payroll&mode=month&period=${month}`);
+    const hub = m.page.locator("#paymentHubPayroll");
+    await hub.locator(".mtable").waitFor();
+    assert.deepEqual(await hub.locator(".mtable tbody tr", { hasText: "Alex Brown" }).locator("ul.sickdates li").allInnerTexts(), [dayLabel(sickA), dayLabel(sickB) + " (half day)"]);
     const payroll = m.page.getByRole("link", { name: "Download payroll CSV" });
-    if (!(await payroll.count())) {
+    const sign = m.page.getByRole("button", { name: "Sign off payroll" });
+    await payroll.or(sign).waitFor();
+    if (await sign.isVisible()) {
       const warnings = m.page.getByRole("checkbox", { name: /I reviewed the warnings/ });
       if (await warnings.count()) await warnings.check();
-      await m.page.getByRole("button", { name: "Sign off payroll" }).click();
+      await sign.click();
     }
     await payroll.waitFor();
     assert.match(await payroll.getAttribute("href"), new RegExp(`month=${month}&format=csv&signoff=\\d+`));
@@ -954,6 +963,8 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     assert.match(csv, /^Name,"Hours \(actual if amended, otherwise scheduled\)",Basic hours,Overtime hours/);
     if (process.env.SHOT_DIR) await m.page.screenshot({ path: `${process.env.SHOT_DIR}/month-${label}-${scheme}.png`, fullPage: true });
     // Back to the week, and the previous month.
+    await m.page.goBack();
+    await m.page.locator(".mtable").waitFor();
     await m.page.getByRole("button", { name: "Previous month" }).click();
     await m.page.waitForFunction((t) => !document.body.innerText.includes(t + " · all sites"), title);
     await m.page.locator(".hmode").getByRole("button", { name: "Week", exact: true }).click();

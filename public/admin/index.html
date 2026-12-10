@@ -40,6 +40,7 @@
 <template data-sc-group="consumer"><link rel="stylesheet" href="/admin/consumer-editor-seo.css"></template>
 <template data-sc-group="consumer"><link rel="stylesheet" href="/admin/consumer-products.css"></template>
 <template data-sc-group="wh-invoices"><link rel="stylesheet" href="/admin/wholesale-invoices.css"></template>
+<template data-sc-group="hub-payroll"><link rel="stylesheet" href="/admin/payroll-review.css"></template>
 <template data-sc-group="qb-customer-history"><link rel="stylesheet" href="/admin/quickbooks-history.css"></template>
 <template data-sc-group="team sickness"><link rel="stylesheet" href="/admin/workspace-team.css"></template>
 <link rel="stylesheet" href="/shared/workspace-theme.css">
@@ -78,6 +79,7 @@
 <div class="toast" id="toast" role="status" hidden></div>
 <script type="application/x-sc-script" data-sc-module="" data-sc-required src="/shared/focus.js"></script>
 <script type="application/x-sc-script" data-sc-module="SC" data-sc-required src="/shared/core.js"></script>
+<script type="application/x-sc-script" data-sc-module="SCPayroll" data-sc-needs="SC" data-sc-group="hub-payroll" src="/shared/payroll-review.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCWholesalePreparation" data-sc-group="wholesale" src="/shared/wholesale-preparation.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleBikeCourier" data-sc-group="wh-bike" src="/admin/bike-courier.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleQuickBooks" data-sc-group="wh-invoices" src="/admin/quickbooks.js"></script>
@@ -85,8 +87,9 @@
 <script type="application/x-sc-script" data-sc-module="WholesaleQuickBooksWithheld" data-sc-group="qb-history-withheld" src="/admin/quickbooks-history-withheld.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleQuickBooksHistoryChecks" data-sc-group="qb-history-checks" src="/admin/quickbooks-history-checks.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleInvoiceWorkflows" data-sc-group="wh-invoices" src="/admin/wholesale-invoice-workflows.js"></script>
+<script type="application/x-sc-script" data-sc-module="PaymentHubReceipts" data-sc-group="wh-invoices" src="/admin/payment-hub-receipts.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesaleInvoiceWorkspace" data-sc-group="wh-invoices" src="/admin/wholesale-invoice-workspace.js"></script>
-<script type="application/x-sc-script" data-sc-module="WholesaleInvoices" data-sc-needs="WholesaleQuickBooks WholesaleInvoiceWorkflows WholesaleInvoiceWorkspace" data-sc-group="wh-invoices" src="/admin/wholesale-invoices.js"></script>
+<script type="application/x-sc-script" data-sc-module="WholesaleInvoices" data-sc-needs="WholesaleQuickBooks WholesaleInvoiceWorkflows WholesaleInvoiceWorkspace PaymentHubReceipts" data-sc-group="wh-invoices" src="/admin/wholesale-invoices.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCWholesalePacking" data-sc-needs="SCWholesalePreparation" data-sc-group="wholesale" src="/shared/wholesale-packing.js"></script>
 <script type="application/x-sc-script" data-sc-module="WholesalePrint" data-sc-needs="SCWholesalePacking" data-sc-group="wholesale" src="/admin/wholesale-print.js"></script>
 <script type="application/x-sc-script" data-sc-module="SCSalesImport" data-sc-group="wh-customers wh-insights" src="/admin/wholesale-insights-import.js"></script>

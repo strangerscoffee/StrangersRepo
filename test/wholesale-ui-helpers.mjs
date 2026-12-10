@@ -42,3 +42,21 @@ export async function fillWholesaleSearch(page, value) {
   if (!await page.locator('#coffee-search').isVisible()) await page.locator('#search-toggle').click();
   await page.locator('#coffee-search').fill(value);
 }
+
+export async function openBillingPolicy(page) {
+  await page.locator('#wCustomerForm [data-sheet="billing-policy"]').click();
+  await page.waitForURL(url => url.hash.startsWith("#payment-hub/invoices?tool=policy&customer="));
+  const form = page.locator("#wBillingPolicy");
+  await form.waitFor();
+  return form;
+}
+
+export async function saveBillingPolicy(page, form = page.locator("#wBillingPolicy")) {
+  const [response] = await Promise.all([
+    page.waitForResponse(response => response.url().endsWith("/billing") && response.request().method() === "PUT"),
+    form.getByRole("button", {name:"Save billing policy"}).click(),
+  ]);
+  if (!response.ok()) throw new Error("Could not save billing policy: " + await response.text());
+  await page.getByText("Billing policy saved.").waitFor();
+  return response.request().postDataJSON();
+}

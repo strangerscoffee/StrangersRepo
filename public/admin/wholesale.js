@@ -1,5 +1,5 @@
 // Native Admin → Wholesale view. Uses the admin shell, escaped templates and shared D1 wholesale APIs.
-window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureForRoute, wideOrders, orderListPath, navigationPath, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange = () => {}, onSectionChange = () => {}, onShippingViewChange = () => {} }) {
+window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureForRoute, wideOrders, orderListPath, navigationPath, api, html, raw, svg, put, head, openSheet, closeSheet, reload, toast, onNavigationChange = () => {}, onSectionChange = () => {}, onShippingViewChange = () => {}, onPaymentHub }) {
   const $ = (selector) => document.querySelector(selector);
   function orderStatusControl() {
     const select = $("#wOrderStatus");
@@ -9,7 +9,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   const featureOptions = { api, html, raw, svg, put, openSheet, closeSheet, reload, toast, confirmAction };
   const printUI = install(window.WholesalePrint, featureOptions);
   let invoiceUI, insightsUI, tabsUI, setupChecks, bikeCourierUI;
-  let pendingInvoiceQueue = "", pendingRoastPlan = false;
+  let pendingRoastPlan = false;
   let customerTools = false, customerDirectory = false;
 
   async function confirmAction({ opener, ...options }) {
@@ -39,7 +39,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   }
   async function useInvoices() {
     if (!await loadFeature("wh-invoices")) return false;
-    if (!invoiceUI) toast("Invoicing couldn’t start. Reload Admin to try again.");
+    if (!invoiceUI) toast("Payment Hub couldn’t start. Reload Admin to try again.");
     return Boolean(invoiceUI);
   }
   const unavailable = (feature, inSheet = false) => html`<div class="group glass" role="alert"><div class="item has-action"><span class="tx">${feature} couldn’t start.</span><button class="btn soft" type="button" ${raw(inSheet ? 'data-sheet="reload-admin"' : 'data-act="reload-admin"')}>Reload Admin</button></div></div>`;
@@ -99,8 +99,8 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   const shippingViews = { queue: "Dispatch queue", attention: "Delivery issues", labels: "Labels", settings: "Shipping settings", checks: "Setup checks" };
   const validShippingView = view => view === "tracking" || view === "collection" || Object.hasOwn(shippingViews, view);
   const sectionGroups = [
-    ["Order management", [["orders", "Orders & dispatch", "doc"], ["customers", "Customers", "people"], ["tabs", "Tabs", "db"], ["royal-mail", "Royal Mail", "tune"], ["bike-courier", "Bike courier", "bag"]]],
-    ["Catalogue and reporting", [["catalogue", "Coffee catalogue", "coffee"], ["custom", "Custom coffees", "pen"], ["invoices", "Invoicing", "doc"], ["insights", "Insights", "pulse"]]],
+    ["Order management", [["orders", "Orders & dispatch", "doc"], ["customers", "Customers", "people"], ["royal-mail", "Royal Mail", "tune"], ["bike-courier", "Bike courier", "bag"]]],
+    ["Catalogue and reporting", [["catalogue", "Coffee catalogue", "coffee"], ["custom", "Custom coffees", "pen"], ["insights", "Insights", "pulse"]]],
   ];
   const sections = sectionGroups.flatMap(([, group]) => group);
   const sectionMenu = sectionGroups.map(([title,group]) => [title,group.filter(([id]) => id !== "royal-mail")]);
@@ -129,7 +129,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const host = $("#wRoyalMailChecks");
     if (host) setupChecks?.mount(host);
   }
-  function syncNavigation(desktop, active = true, settingsChecks = false) {
+  function syncNavigation(desktop, active = true, settingsChecks = false, dispatchFocus) {
     if (!active) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); if (settingsChecks) mountSettingsChecks(); else setupChecks?.unmount(); return; }
     const checksHost = tab === "royal-mail" && shippingView === "checks" ? $("#wRoyalMailChecks") : null;
     if (checksHost) setupChecks?.mount(checksHost);
@@ -141,6 +141,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         dispatchHost = queueHost;
         dispatchQueue = window.SCDispatchQueue.mount(queueHost, {
           initialStage: dispatchStage,
+          restore: dispatchFocus,
           load: params => api("GET", "/api/admin/wholesale/dispatch-queue?" + params),
           onAction: entry => openDispatchTask(entry),
           onManualDispatch: (entry, opener) => openDispatchTask(entry, opener),
@@ -219,7 +220,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       </div>`);
   }
   function workspaceState() {
-    return { tab, status, approval, query, customerTools, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, deliveryMethod, orderSort, sortChosen, shippingView, collectionRequestedOnly, labels: labelsLibrary?.state ?? labelsState, dispatchStage: dispatchQueue?.stage ?? dispatchStage, invoices: invoiceUI?.state(), insights: insightsUI?.state() };
+    return { tab, status, approval, query, customerTools, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, deliveryMethod, orderSort, sortChosen, shippingView, collectionRequestedOnly, labels: labelsLibrary?.state ?? labelsState, dispatchStage: dispatchQueue?.stage ?? dispatchStage, insights: insightsUI?.state() };
   }
   function restoreWorkspace(saved) {
     if (!saved || !sections.some(([id]) => id === saved.tab)) return;
@@ -228,14 +229,14 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     ({ tab, status, approval, query, orderQueue, orderPages, customerPages, previewOrder, packingOrder, hideOrderPreview, dispatchScope, deliveryMethod = "all", orderSort, sortChosen = false } = saved);
     releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = saved.labels || null; shippingView = validShippingView(saved.shippingView) ? saved.shippingView : saved.shippingSettingsOpen ? "settings" : "queue"; dispatchStage = saved.dispatchStage || "all";
     collectionRequestedOnly = shippingView === "collection" && saved.collectionRequestedOnly === true;
-    invoiceUI?.restore(saved.invoices); insightsUI?.restore(saved.insights);
+    insightsUI?.restore(saved.insights);
   }
 
   function selectSection(id, { pending = false, queue = "", resetStatus = false, tools = false } = {}) {
     if (!sections.some(([value]) => value === id)) return false;
     customerTools = id === "customers" && tools;
     if (tab !== id) { releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; shippingView = "queue"; dispatchStage = "all"; collectionRequestedOnly = false; }
-    clearTimeout(timer); pendingInvoiceQueue = ""; pendingRoastPlan = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = deliveryMethod = "all"; invoiceUI?.resetList(); approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
+    clearTimeout(timer); pendingRoastPlan = false; tab = id; query = ""; previewOrder = packingOrder = ""; dispatchScope = deliveryMethod = "all"; approval = pending && id === "customers" ? "pending" : "all"; orderPages = customerPages = 1;
     orderQueue = id === "orders" && ["prepare", "ready", "due-prepare", "due-ready"].includes(queue) ? queue : "";
     if (orderQueue || resetStatus) status = "all";
     onNavigationChange(); return true;
@@ -390,16 +391,15 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         return html``;
       }
     }
-    const dedicated = ["invoices", "insights", "tabs", "bike-courier"].includes(section);
+    const dedicated = ["insights", "bike-courier"].includes(section);
     const feature = featureForRoute(section, shippingView);
     if (feature && (!await loadFeature(feature) || current !== sequence)) return html``;
-    if (section === "invoices" && pendingInvoiceQueue) { invoiceUI?.setFilter(pendingInvoiceQueue); pendingInvoiceQueue = ""; }
     if (section === "insights" && pendingRoastPlan) { insightsUI?.openRoastPlan(); pendingRoastPlan = false; }
     if ((!preparation && ["orders", "customers", "custom", "catalogue"].includes(section)) || (!packing && section === "orders")) {
       return workspace(section, unavailable(sections.find(([id]) => id === section)[1]));
     }
     if (dedicated) {
-      const sectionUI = section === "invoices" ? invoiceUI : section === "insights" ? insightsUI : section === "bike-courier" ? bikeCourierUI : tabsUI;
+      const sectionUI = section === "insights" ? insightsUI : bikeCourierUI;
       const navigation = read(navigationPath).catch(() => null);
       const [meta, content] = await Promise.all([navigation, sectionUI ? sectionUI.view(read) : unavailable(sections.find(([id]) => id === section)[1])]);
       if (current !== sequence || !isActive()) return html``;
@@ -434,9 +434,141 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     if (current !== sequence) return html``;
     return workspace(section, content);
   }
+  const hubHref = (view, params) => "#payment-hub/" + view + (params ? "?" + new URLSearchParams(params) : "");
+  async function accountPaymentSummary(read, id, branch = "all") {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id || "")) return html``;
+    if (branch !== "all") return html`<p class="hint">Review account credit in
+      <a class="btn sm soft" href="${hubHref("invoices", {tool:"account",customer:id,branch:"all"})}">Whole account</a></p>`;
+    const params = new URLSearchParams({env:"production",accountId:id});
+    const result = await read("/api/admin/wholesale/quickbooks/receipts?" + params).catch(() => null);
+    const {accountEvidence, company, sync, summary} = result || {};
+    const verified = company?.status === "connected" && accountEvidence?.verified;
+    const covered = verified && sync?.coveredThrough && !sync.stale && !sync.pending && !sync.lastError && !summary.reviewCount;
+    const credit = pence => verified && Number.isSafeInteger(pence) && (pence > 0 || covered)
+      ? new Intl.NumberFormat("en-GB",{style:"currency",currency:company.currency}).format(pence / 100) : "Unconfirmed";
+    const scope = company?.realmId ? {env:company.environment,realmId:company.realmId,accountId:id} : {env:"production",accountId:id};
+    const checked = accountEvidence?.lastCheckedAt || (covered ? sync.lastSuccessAt : null);
+    const note = !result || company?.status !== "connected" ? "QuickBooks Live receipt evidence is unavailable."
+      : !verified ? "QuickBooks Live customer ownership is unconfirmed."
+      : checked ? "QuickBooks Live · Last receipt checked " + date(checked) : "QuickBooks Live · Receipt coverage pending.";
+    return html`<section class="group glass iw-panel" aria-labelledby="phAccountPaymentsTitle"><header>
+      <div><h3 id="phAccountPaymentsTitle">Account payments</h3><p class="hint">${note}</p></div>
+      <a class="btn sm soft" href="${hubHref("payments", scope)}">View account payments</a></header>
+      <dl class="iw-pairs"><div><dt>Reserved for orders</dt><dd class="num">${credit(summary?.reservedPence)}</dd></div>
+      <div><dt>Available credit</dt><dd class="num">${credit(summary?.availablePence)}</dd></div>
+      ${verified && summary.heldPence > 0 ? html`<div><dt>Held for payment review</dt><dd class="num">${money(summary.heldPence)}</dd></div>` : ""}</dl></section>`;
+  }
+  async function paymentHub(read, route, {refresh, saved, payroll}) {
+    if (!await useInvoices()) return unavailable("Payment Hub");
+    document.documentElement.toggleAttribute("data-w-sensitive", true);
+    const params = new URLSearchParams(route.query);
+    const tool = params.get("tool");
+    let content, title;
+    if (route.view === "invoices" && tool === "tabs") {
+      if (!await loadFeature("wh-tabs")) return html``;
+      title = "Customer tabs";
+      content = tabsUI ? await tabsUI.view(read, {customer: params.get("customer"), order: params.get("order")}) : unavailable(title);
+    } else if (route.view === "reconciliation" && tool === "payroll") {
+      title = "Payroll";
+      content = payroll(params);
+    } else if (route.view === "reconciliation" && ["sales", "accounting"].includes(tool)) {
+      if (!await loadFeature("wh-insights")) return html``;
+      title = tool === "sales" ? "Sales reports" : "QuickBooks accounting";
+      if (!refresh && saved?.insights) insightsUI?.restore(saved.insights);
+      content = insightsUI ? await insightsUI.view(read, {finance: tool}) : unavailable(title);
+    } else if (route.view === "invoices" && tool === "account") {
+      title = "Billing account";
+      content = html`${await accountPaymentSummary(read, params.get("customer"), params.get("branch") || "all")}
+        <div id="paymentHubAccount" class="admin-crm crm-account-page"></div>`;
+    } else if (route.view === "invoices" && tool === "accounts") {
+      title = "Billing accounts";
+      if (!refresh && saved?.invoice) invoiceUI.restore(saved.invoice);
+      content = await invoiceUI.billingAccounts();
+    } else if (route.view === "invoices" && tool === "policy") {
+      title = "Billing policy";
+      content = await billingPolicyView(read, params.get("customer"));
+    } else if (route.view === "invoices" && tool === "legacy-account") {
+      title = "Billing account";
+      const id = params.get("customer") || "";
+      content = /^[A-Za-z0-9_-]{1,100}$/.test(id)
+        ? html`${await accountPaymentSummary(read, id)}<div class="row"><button class="btn soft" type="button" data-act="wh-billing-account" data-id="${id}">Open account statement and schedule</button>
+          <a class="btn soft" href="${hubHref("invoices", {tool:"policy",customer:id})}">Edit billing policy</a></div>`
+        : html`<p class="hint">Choose a customer account.</p>`;
+    } else if (route.view === "invoices" && tool === "account-emails") {
+      title = "Accounts emails";
+      if (!await loadFeature("wh-customers")) return html``;
+      content = window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-accounts-emails">Import accounts emails from QuickBooks</button>`
+        : unavailable(title);
+    } else if (route.view === "reconciliation" && tool === "quickbooks") {
+      title = "QuickBooks activity";
+      content = html`<button class="btn soft" type="button" data-act="wh-invoice-quickbooks-activity">Open QuickBooks activity</button>`;
+    } else {
+      if (!refresh) {
+        if (saved?.invoice) invoiceUI.restore(saved.invoice);
+        else invoiceUI.selectRoute(route);
+      }
+      const nav = route.view === "today" ? read(navigationPath).catch(() => null) : null;
+      const accounting = route.view === "reconciliation" ? read("/api/admin/wholesale/insights/accounting/status").catch(() => null) : null;
+      const payments = route.view === "invoices" && params.get("customer") ? accountPaymentSummary(read, params.get("customer"), params.get("branch") || "all") : null;
+      const [markup, meta, reviewed, paymentSummary] = await Promise.all([invoiceUI.view(read), nav, accounting, payments]);
+      content = markup;
+      if (meta && Number.isSafeInteger(meta.pendingAccounts) && meta.pendingAccounts >= 0) {
+        data = {...data, stats: {...data?.stats, pendingAccounts:meta.pendingAccounts}};
+        onNavigationChange();
+      }
+      if (route.view === "invoices") {
+        const customer = params.get("customer");
+        content = html`${content}${paymentSummary}<div class="row">
+          <a class="btn soft" href="${hubHref("invoices", {tool:"tabs", ...(customer ? {customer} : {})})}">Customer tabs</a>
+          ${customer ? html`<a class="btn soft" href="${hubHref("invoices", {tool:"account",customer,branch:params.get("branch") || "all"})}">Billing account</a>`
+            : html`<a class="btn soft" href="#payment-hub/invoices?tool=accounts">Billing accounts</a>
+              <a class="btn soft" href="#payment-hub/invoices?tool=account-emails">Accounts emails import</a>`}
+        </div>`;
+      }
+      if (route.view === "reconciliation") content = html`${content}
+        <section class="group glass iw-panel"><h2>Reporting and payroll</h2><div class="row">
+          <a class="btn soft" href="#payment-hub/reconciliation?tool=quickbooks">QuickBooks activity</a>
+          ${reviewed?.available ? html`<a class="btn soft" href="#payment-hub/reconciliation?tool=accounting">QuickBooks accounting</a>` : ""}
+          <a class="btn soft" href="#payment-hub/reconciliation?tool=sales">Sales reports</a>
+          <a class="btn soft" href="#payment-hub/reconciliation?tool=payroll">Payroll review and CSV</a>
+        </div></section>`;
+    }
+    const customer = params.get("customer");
+    const back = hubHref(route.view, route.view === "invoices" && customer ? {customer, branch:params.get("branch") || "all"} : null);
+    return html`<div class="w-workspace w-operations w-invoicing">${head("Payment Hub", "", privacyToggle())}
+      <div class="w-content w-sensitive">${title ? html`${invoiceUI.navigation?.(route.view) || ""}<p><a class="btn sm soft" href="${back}">Back to ${route.view === "invoices" ? "Invoices" : "Reconciliation"}</a></p>
+        ${["tabs","accounts"].includes(tool) ? "" : html`<h2>${title}</h2>`}` : ""}${content}</div></div>`;
+  }
+  const policyPath = id => "/api/admin/wholesale/customers/" + encodeURIComponent(id) + "/billing";
+  async function billingPolicyView(read, id) {
+    if (!/^[A-Za-z0-9_-]{1,100}$/.test(id || "")) return html`<p class="hint">Choose a customer account.</p>`;
+    const policy = await read(policyPath(id));
+    return html`<section class="group glass iw-panel"><header><h3><span class="num">${policy.business}</span></h3></header>
+      <form id="wBillingPolicy" class="wi-body wi-section" data-customer="${id}" data-version="${policy.version}">
+        <p class="hint">Changes apply to this business. Existing orders keep their saved payment terms.</p>
+        ${field("Payment terms", html`<select name="paymentTerms">${policy.choices.map(({id,label}) => html`<option value="${id}" ${id === policy.terms.id ? raw("selected") : ""}>${label}</option>`)}</select>`)}
+        ${field("Accounts email", html`<input name="accountsEmail" type="email" maxlength="150" value="${policy.accountsEmail}" placeholder="${policy.email || "Order email"}">`)}
+        ${field("Payment instructions (shown to the customer)", html`<textarea name="paymentNote" maxlength="500">${policy.terms.note}</textarea>`)}
+        <div class="checks"><label><input name="noInvoice" type="checkbox" ${policy.noInvoice ? raw("checked") : ""}>Never invoice</label></div>
+        <div class="checks"><label><input name="hidePrices" type="checkbox" ${policy.hidePrices ? raw("checked") : ""}>Hide prices (our own shops)</label></div>
+        <p class="err" id="wErr" role="alert"></p>
+        <button class="btn" type="submit">Save billing policy</button>
+      </form></section>`;
+  }
+  async function saveBillingPolicy(form) {
+    if (!form.reportValidity()) return;
+    await saveForm(form, async () => {
+      const fields = form.elements;
+      await api("PUT", policyPath(form.dataset.customer), {ifVersion:Number(form.dataset.version),
+        paymentTerms:fields.paymentTerms.value, accountsEmail:fields.accountsEmail.value,
+        paymentNote:fields.paymentNote.value, noInvoice:fields.noInvoice.checked, hidePrices:fields.hidePrices.checked});
+      if (form.isConnected) await reload();
+      toast("Billing policy saved.");
+    });
+  }
   async function settingsView(topic, read, ui) {
     const endpoint = "/api/admin/wholesale/";
-    if (topic === "display") return ui.card("Financial privacy", ui.row("Hide wholesale figures", "Blur financial figures in Invoicing and Insights on this device.", privacyToggle()));
+    if (topic === "display") return ui.card("Financial privacy", ui.row("Hide wholesale figures", "Blur financial figures in Payment Hub and Insights on this device.", privacyToggle()));
     if (topic === "announcement") {
       const notice = await read(endpoint + "announcement");
       return ui.card("Ordering page", ui.row(notice.title || "Announcement", notice.enabled ? notice.showing ? "Showing to customers" : "Enabled outside its display dates" : "Off", ui.action("Edit announcement", "wh-announcement")));
@@ -502,7 +634,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   }
   function workspace(section, content) {
     // The privacy preference can change while the section's data loads.
-    const sensitive = section === "insights" || section === "invoices";
+    const sensitive = section === "insights";
     document.documentElement.toggleAttribute("data-w-sensitive", sensitive);
     if (section === "royal-mail" && shippingView === "tracking") {
       return html`<div class="w-workspace w-operations"><button id="wTrackingBack" class="btn sm soft" type="button" data-act="wh-royal-mail-view" data-id="settings">${svg("chev")} Shipping settings</button>
@@ -511,7 +643,6 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const captions = {
       orders: "Review packing, postage and dispatch.",
       customers: "Manage ordering access, terms and saved delivery locations.",
-      tabs: "Review accumulated bags and clear customer tabs.",
       "royal-mail": shippingView === "attention" ? "Review postage, delayed scans and carrier-reported issues." : shippingView === "labels" ? "Find, preview and reprint wholesale shipping labels." : shippingView === "checks" ? "Verify the carrier connection and record dispatch checks." : shippingView === "settings" ? "Manage postage bookings and tracking." : "Pack orders, print postage labels and follow Royal Mail scans.",
       "bike-courier": "Manage WhatsApp updates for local bike deliveries.",
       catalogue: "Manage coffees, bag sizes and availability.",
@@ -522,7 +653,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const heading = operational ? "Orders & dispatch" : sections.find(([id]) => id === section)[1];
     const action = sensitive ? privacyToggle() : undefined;
     const shippingNav = section === "royal-mail" ? html`<nav class="w-rm-nav" aria-label="Royal Mail workspace" data-sc-slider="admin-royal-mail-view">${Object.entries(shippingViews).map(([id, label]) => html`<button type="button" data-act="wh-royal-mail-view" data-id="${id}" aria-current="${shippingView === id ? "page" : "false"}">${label}</button>`)}</nav>` : "";
-    return html`<div class="w-workspace w-operations${section === "invoices" ? " w-invoicing" : ""}">${head(heading, operational ? "Pack orders, prepare deliveries and confirm handovers." : captions[section], action)}
+    return html`<div class="w-workspace w-operations">${head(heading, operational ? "Pack orders, prepare deliveries and confirm handovers." : captions[section], action)}
       <div id="wSectionsHost" class="w-sections-host" hidden></div>
       ${operational && preparation ? workNavigation(section) : ""}${shippingNav}<div class="w-content${sensitive ? " w-sensitive" : ""}">${content}</div></div>`;
   }
@@ -649,9 +780,11 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const host = dispatchHost, session = packingSession;
     const back = () => returnToDispatchQueue(entry.id);
     if (entry.action === "account") {
-      if (!await loadFeature("wh-invoices") || !host?.isConnected || dispatchHost !== host) return;
-      if (!entry.customerId || !invoiceUI?.openBillingAccount) throw new Error("The billing account is unavailable. Reload Admin to try again.");
-      return invoiceUI.openBillingAccount(entry.customerId, back, () => packingSession === session && host?.isConnected && dispatchHost === host);
+      if (!entry.customerId) throw new Error("The billing account is unavailable.");
+      return onPaymentHub(hubHref("invoices", {tool:"legacy-account", customer:entry.customerId, from:"dispatch"}), {
+        orderId: entry.id,
+        count: dispatchQueue?.shownCount,
+      });
     }
     const result = await api("GET", "/api/admin/wholesale/orders?q=" + encodeURIComponent(entry.id));
     if (packingSession !== session || !host?.isConnected || host !== dispatchHost) return;
@@ -949,7 +1082,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
           </section>
           <div class="w-preview-actions">${!guided && nextStatus(row) ? html`<button class="btn sm" type="button" data-act="wh-pack" data-id="${row.id}">${row.status === "Ready" ? (bikeOrder(row) ? "Review dispatch" : "Review collection") : "Pack order"}</button>` : ""}
             <button class="btn sm soft" type="button" data-act="wh-edit-preview" data-id="${row.id}">Open order</button>
-            ${row.preview === false ? html`<button class="btn sm soft" type="button" data-act="wh-preview-invoice" data-id="${row.id}">Review invoice</button>` : ""}
+            ${row.preview === false ? html`<a class="btn sm soft" href="${orderInvoiceLink(row)}">${row.invoice ? "Open invoice" : "Review invoice"}</a>` : ""}
           </div>`}</div>` : html`<p class="hint w-preview-body">Select an order to see its packing list and dispatch details.</p>`}
       </section>`;
   }
@@ -1338,10 +1471,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     if (step?.action === "settings") return onShippingViewChange("settings");
     if (step?.action === "handover") return onShippingViewChange("collection");
     if (step?.action === "account" && row.customerId) {
-      const session = packingSession, route = location.hash;
-      const current = () => isActive() && session === packingSession && location.hash === route && packingRow(id)?.version === row.version;
-      if (await useInvoices() && current()) await invoiceUI.openBillingAccount(row.customerId, async () => {closeSheet();await reload();focusOrderList(id);}, current);
-      return;
+      return onPaymentHub(hubHref("invoices", {tool:"legacy-account", customer:row.customerId, from:"dispatch"}));
     }
     if (bikeOrder(row) && next === "Ready" && (!backTo || !row.bikeParcel)) {
       editOrder(id, {status: "Ready", requirePacked: fromChecklist && !backTo}, row);
@@ -1806,7 +1936,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   function customers() {
     const rows = [...data.customers].sort((a,b) => Number(accountFor(b.id)?.approvalStatus === "pending") - Number(accountFor(a.id)?.approvalStatus === "pending"));
     const filtered = !!query.trim() || approval !== "all";
-    const tools = html`${customerTools && customerDirectory ? html`<a class="link" href="#crm/customers?source=wholesale">Back to customer directory</a>` : ""}<div class="toolbar">${search("Search wholesale customers by business, contact or email", "Business, contact, email")}<button class="btn" type="button" data-act="wh-customer">${svg("plus")}Add customer</button>${window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-import-customers">Import from QuickBooks</button><button class="btn soft" type="button" data-act="wh-accounts-emails">${svg("mail")}Accounts emails</button>` : ""}<button class="btn soft" type="button" data-act="wh-invite-customers">${svg("mail")}Invite to order online</button></div>
+    const tools = html`${customerTools && customerDirectory ? html`<a class="link" href="#crm/customers?source=wholesale">Back to customer directory</a>` : ""}<div class="toolbar">${search("Search wholesale customers by business, contact or email", "Business, contact, email")}<button class="btn" type="button" data-act="wh-customer">${svg("plus")}Add customer</button>${window.SCCustomerImport ? html`<button class="btn soft" type="button" data-act="wh-import-customers">Import from QuickBooks</button><a class="btn soft" href="#payment-hub/invoices?tool=account-emails">${svg("mail")}Accounts emails import</a>` : ""}<button class="btn soft" type="button" data-act="wh-invite-customers">${svg("mail")}Invite to order online</button></div>
       <div class="segwrap w-filters"><div class="seg" role="group" aria-label="Customer access">${[["all", "All customers"], ["pending", "Awaiting review"]].map(([id, label]) => html`<button type="button" data-act="wh-approval" data-id="${id}" aria-pressed="${approval === id}">${label}</button>`)}</div></div>`;
     return listing("wCustomersTitle", customerTools && customerDirectory ? "Wholesale customer tools" : "Customers", resultCount(rows.length, data.matchingCount, "customer"), tools,
       rows.length ? rows.map((row) => html`<button class="item w-customer" type="button" data-act="wh-customer" data-id="${row.id}"><span class="ic ${accountFor(row.id)?.approvalStatus === "pending" ? "warn" : "ok"}">${svg("people")}</span><span class="tx"><b>${row.business}</b><span>${[row.contact, row.email].filter(Boolean).join(" · ") || "No contact details"}</span><span>${accountFor(row.id)?.approvalStatus === "pending" ? "Awaiting account approval" : accountFor(row.id) ? accountFor(row.id).active ? "Sign-in enabled" : "Sign-in disabled" : inviteText(row.id)} · ${termsFor(row)}${row.noMinimumOrder ? " · No minimum order" : ""}${row.hidePrices ? " · Prices hidden" : ""}${row.autoTab ? " · On a tab" : ""}${row.noInvoice ? " · Never invoiced" : ""}${row.freeDelivery ? " · Free delivery" : ""}${row.localBikeDelivery ? " · Local bike delivery" : ""}${!row.localBikeDelivery && row.royalMailService ? ` · Royal Mail ${row.royalMailService}` : ""}</span></span><span class="end">${pill(row.status)}<span class="chev">${svg("chev")}</span></span></button>`) : emptyState(filtered ? "search" : "people", filtered ? "No matching customers" : "No customers yet", filtered ? "Try another search or clear your filters to see all customers." : "Add a business, or review new registrations as they arrive.", filtered),
@@ -1888,11 +2018,15 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     });
     $("#sheetTitle").focus({ preventScroll: true });
   }
+  const orderInvoiceLink = row => hubHref("invoices", row.invoice?.paired
+    ? {tool:"account", customer:row.customerId, branch:row.locationSnapshot?.id || row.locationId || "primary", paired:row.id}
+    : row.invoice ? {invoice: row.invoice.id} : {order: row.id});
   function orderPanel(row) {
     if (row.preview !== false) return html``;
-    return html`<section class="w-order-section" aria-labelledby="wiOrderTitle"><h3 id="wiOrderTitle">Invoice</h3><p class="hint">Review VAT, billing details and agreed payment terms.</p>
-      <div class="row"><button class="btn soft" type="button" data-sheet="invoice-open">Open invoice</button>
-      ${row.customerId ? html`<button class="btn soft" type="button" data-sheet="invoice-account">Billing account</button>` : ""}</div></section>`;
+    const status = row.invoice?.number ? (row.invoice.paired ? "Recorded in QuickBooks · " : "Issued · ") + row.invoice.number
+      : row.status === "Cancelled" ? "Cancelled order" : row.tab ? "On a customer tab" : "No Strangers invoice recorded";
+    return html`<section class="w-order-section" aria-labelledby="wiOrderTitle"><h3 id="wiOrderTitle">Invoice</h3><p class="hint">${status}</p>
+      <div class="row"><button class="btn soft" type="button" data-sheet="invoice-open">Open invoice</button></div></section>`;
   }
   async function loadOrderCustomerChoices(select) {
     const session = packingSession;
@@ -2026,8 +2160,8 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       <section class="w-order-section" aria-labelledby="wDeliveryTitle"><h3 id="wDeliveryTitle">${row.delivery}</h3>${snapshot ? html`<p class="w-address">${[snapshot.contact, snapshot.email, snapshot.phone].filter(Boolean).join(" · ") || "No contact details recorded"}</p>${deliveredOrder(row) ? html`<div class="kvs"><div class="kv"><span>Delivery address at checkout</span><span class="w-address">${[snapshot.address, snapshot.postcode].filter(Boolean).join("\n") || "Not recorded"}</span></div><div class="kv"><span>Delivery instructions</span><span class="w-address">${row.deliveryNotes || "None supplied"}</span></div></div>` : ""}` : html`<p class="hint">Staff preview order.</p>`}${bikeParcelSummary(row)}${dispatchReferences(row)}${courierSwitch(row)}</section>
       ${row.preview === false ? html`<section class="w-order-section" aria-labelledby="wTermsTitle"><h3 id="wTermsTitle">Payment terms at order</h3><p>${row.paymentTerms?.label || "Not recorded on this order"}</p>${row.paymentTerms?.note ? html`<p class="w-address">${row.paymentTerms.note}</p>` : ""}</section>` : ""}
       ${orderPanel(row)}
-      ${row.preview === false && row.customerId ? html`<section class="w-order-section" aria-labelledby="wTabTitle"><div class="w-section-head"><h3 id="wTabTitle">Customer tab</h3>${row.tabClearedId ? "" : html`<button class="btn sm soft" type="button" data-sheet="tab-toggle">${row.tab ? "Take off tab" : "Put on tab"}</button>`}</div>
-        <p class="hint">${row.tabClearedId ? "On a tab that has been cleared." : row.tab ? `On this customer’s tab${row.tab.auto ? " (added automatically)" : row.tab.by ? ` (added by ${row.tab.by})` : ""}.` : "Not on a tab."} Tabs are cleared in Wholesale → Tabs here, or on the staff <a href="${(data.links?.diary || "").replace(/\/$/, "")}/orders#tabs">Wholesale orders page</a>.</p></section>` : ""}
+      ${row.preview === false && row.customerId ? html`<section class="w-order-section" aria-labelledby="wTabTitle"><div class="w-section-head"><h3 id="wTabTitle">Customer tab</h3><button class="btn sm soft" type="button" data-sheet="tab-open">Open customer tab</button></div>
+        <p class="hint">${row.tabClearedId ? "On a tab that has been cleared." : row.tab ? `On this customer’s tab${row.tab.auto ? " (added automatically)" : row.tab.by ? ` (added by ${row.tab.by})` : ""}.` : "Not on a tab."}</p></section>` : ""}
       ${row.preview === false ? scheduleSection(row, draft?.schedule, draft?.standingConflict) : ""}
       <section class="w-order-section w-order-management" aria-labelledby="wManageTitle"><h3 id="wManageTitle">Manage order</h3>${field("Order status", html`<select id="wStatus">${data.statuses.filter(value => value !== "Dispatched" || row.status === value || !guided && (!bikeOrder(row) || row.status === "Ready" && row.bikeParcel)).map((value) => html`<option ${value === (draft?.status ?? row.status) ? raw("selected") : ""}>${value}</option>`)}</select>`)}
       ${row.bikeCourierPausedUntil && row.status === "Preparing" ? html`<p class="hint">Bike pickup paused for a closure. Mark Ready again on or after ${day(row.bikeCourierPausedUntil)}.</p>` : ""}
@@ -2100,21 +2234,13 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         form.querySelector("#wGrindCount").textContent = `${shown} of ${row.lines.length} packing lines · Order totals include all lines.`;
         return;
       }
-      if (action === "invoice-open" || action === "invoice-account") {
-        if (!await useInvoices() || !form.isConnected) return;
+      if (action === "invoice-open" || action === "tab-open") {
         const draft = draftOf(form, row);
-        const back = () => editOrder(row.id, draft, row);
-        if (action === "invoice-account") await invoiceUI?.openBillingAccount(row.customerId, back);
-        else await invoiceUI?.openOrder(row, back);
-        return;
-      }
-      if (action === "tab-toggle") {
-        const draft = draftOf(form, row);
-        await saveForm(form, async () => {
-          await api("PUT", `/api/admin/wholesale/orders/${row.id}/tab`, { ifVersion: row.version, onTab: !row.tab });
-          await reload(); toast(row.tab ? "Taken off the tab." : "Put on the tab.");
-          const fresh = data.orders.find((r) => r.id === row.id); if (fresh) editOrder(row.id, draft, fresh);
-        });
+        if (hasOrderEdits(row, draft) && !await confirmAction({
+          title: "Leave unsaved order changes?", text: "Save the order first to use the updated details on its invoice.",
+          confirm: "Leave order", danger: true, opener: element,
+        })) return;
+        await onPaymentHub(action === "invoice-open" ? orderInvoiceLink(row) : hubHref("invoices", {tool:"tabs", customer:row.customerId, order:row.id}));
         return;
       }
       if (action === "delete-order") {
@@ -2318,15 +2444,16 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const defaultId = locations.some((location) => location.id === state.defaultLocationId) ? state.defaultLocationId : "primary";
     let form;
     const capture = () => {
-      const fields = { business: "wBusiness", contact: "wContact", email: "wEmail", accountsEmail: "wAccountsEmail", phone: "wPhone", address: "wAddress", postcode: "wPostcode", deliveryNotes: "wDeliveryNotes", paymentTerms: "wPaymentTerms", paymentNote: "wPaymentNote", status: "wStatus", note: "wNote", royalMailService: "wRoyalMailService" };
+      const fields = { business: "wBusiness", contact: "wContact", email: "wEmail", phone: "wPhone", address: "wAddress", postcode: "wPostcode", deliveryNotes: "wDeliveryNotes", status: "wStatus", note: "wNote", royalMailService: "wRoyalMailService" };
+      if (!id) Object.assign(fields,{accountsEmail:"wAccountsEmail",paymentTerms:"wPaymentTerms",paymentNote:"wPaymentNote"});
       const draft = Object.fromEntries(Object.entries(fields).map(([key, input]) => [key, form.querySelector("#" + input).value]));
       draft.locations = locations.map((location) => ({ ...location }));
       draft.locations[0] = { ...draft.locations[0], ...Object.fromEntries(locationKeys.map((key) => [key, draft[key]])) };
       draft.defaultLocationId = form.querySelector("#wDefaultLocation").value;
       draft.noMinimumOrder = form.querySelector("#wNoMinimum").checked;
-      draft.hidePrices = form.querySelector("#wHidePrices").checked;
+      if (!id) draft.hidePrices = form.querySelector("#wHidePrices").checked;
       draft.autoTab = form.querySelector("#wAutoTab").checked;
-      draft.noInvoice = form.querySelector("#wNoInvoice").checked;
+      if (!id) draft.noInvoice = form.querySelector("#wNoInvoice").checked;
       draft.freeDelivery = form.querySelector("#wFreeDelivery").checked;
       draft.localBikeDelivery = form.querySelector("#wLocalBike").checked;
       draft.scrollTop = $("#sheet").scrollTop;
@@ -2337,7 +2464,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       ${field("Business name", html`<input id="wBusiness" value="${state.business}" maxlength="120" required>`)}
       ${field("Contact name (optional)", html`<input id="wContact" value="${state.contact || ""}" maxlength="120">`)}
       ${field("Order email (optional)", html`<input id="wEmail" type="email" value="${state.email || ""}" maxlength="150">`)}
-      ${field("Accounts email (optional, if different)", html`<input id="wAccountsEmail" type="email" value="${state.accountsEmail || ""}" maxlength="150" placeholder="For invoices and statements">`)}
+      ${!id ? field("Accounts email (optional, if different)", html`<input id="wAccountsEmail" type="email" value="${state.accountsEmail || ""}" maxlength="150" placeholder="For invoices and statements">`) : ""}
       ${field("Phone (optional)", html`<input id="wPhone" type="tel" value="${state.phone || ""}" maxlength="40">`)}
       </section><section class="w-customer-card" aria-labelledby="wMainLocationTitle"><h3 id="wMainLocationTitle">Main location</h3>
       ${field("Main location address", html`<textarea id="wAddress" maxlength="500">${state.address || ""}</textarea>`)}
@@ -2345,14 +2472,15 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       ${field("Delivery notes", html`<textarea id="wDeliveryNotes" maxlength="1000">${state.deliveryNotes || ""}</textarea>`)}
       </section><section class="w-location-section w-customer-card" aria-labelledby="wLocationsTitle"><div class="w-location-heading"><h3 id="wLocationsTitle">Saved locations</h3><button class="btn sm soft" type="button" data-sheet="location-add" ${locations.length >= 20 ? raw("disabled") : ""}>${svg("plus")}Add location</button></div><p class="hint">Keep an address and contact for each shop. Location changes save when you save the customer.</p><div class="group w-location-list" id="wLocations">${locations.map((location, index) => html`<button class="item" type="button" data-sheet="location-edit" data-index="${index}"><span class="ic mut">${svg("house")}</span><span class="tx"><b>${location.name}</b><span>${[location.address, location.postcode].filter(Boolean).join(", ") || "No address yet"}</span>${!location.id ? html`<span>Not saved yet</span>` : ""}</span><span class="end">${location.id === defaultId ? html`<span class="pill acc">Default</span>` : index === 0 ? html`<span class="pill">Main</span>` : ""}<span class="chev">${svg("chev")}</span></span></button>`)}</div>
       ${customerChoiceField("Default location", "wDefaultLocation", defaultId, locations.filter((location) => location.id).map((location) => ({ value: location.id, label: location.name })))}<p class="hint">${locations.some((location) => !location.id) ? "Save new locations before choosing one as default." : "The default is preselected for new orders."} ${locations.length} of 20 locations.</p></section></div>
-      <div class="w-customer-column"><section class="w-customer-card" aria-labelledby="wOrderingTitle"><h3 id="wOrderingTitle">Ordering and payment</h3>
-      ${customerChoiceField("Payment terms", "wPaymentTerms", state.paymentTerms || "to-agree", data.paymentTermChoices.map((term) => ({ value: term.id, label: term.label })))}
-      ${field("Payment instructions (shown to the customer)", html`<textarea id="wPaymentNote" maxlength="500">${state.paymentNote || ""}</textarea>`)}
+      <div class="w-customer-column"><section class="w-customer-card" aria-labelledby="wOrderingTitle"><h3 id="wOrderingTitle">Ordering${!id ? " and payment" : ""}</h3>
+      ${id ? html`<div class="kv"><span>Payment terms</span><span>${termsFor(row)}</span></div><button class="btn soft" type="button" data-sheet="billing-policy">Open billing policy</button>`
+        : html`${customerChoiceField("Payment terms", "wPaymentTerms", state.paymentTerms || "to-agree", data.paymentTermChoices.map((term) => ({ value: term.id, label: term.label })))}
+          ${field("Payment instructions (shown to the customer)", html`<textarea id="wPaymentNote" maxlength="500">${state.paymentNote || ""}</textarea>`)}`}
       ${customerChoiceField("Status", "wStatus", state.status, [{ value: "Active", label: "Active" }, { value: "On hold", label: "On hold" }])}
       <div class="checks w-minimum-check"><label><input id="wNoMinimum" type="checkbox" ${state.noMinimumOrder ? raw("checked") : ""}>No minimum order (invoice as they go)</label></div><p class="hint">Only Strangers sees this setting. Without it, orders must be at least ${minimumKg()} of coffee. The customer just won’t see a minimum.</p>
-      <div class="checks w-minimum-check"><label><input id="wHidePrices" type="checkbox" ${state.hidePrices ? raw("checked") : ""}>Hide prices (our own shops)</label></div><p class="hint">Ordering shows no prices or totals to this business: bags and weights only. Orders still record their prices for Admin and invoices.</p>
-      <div class="checks w-minimum-check"><label><input id="wAutoTab" type="checkbox" ${state.autoTab ? raw("checked") : ""}>Put orders on a tab</label></div><p class="hint">Each new order goes on this business’s tab automatically. Tabs are cleared in Wholesale → Tabs, or on the staff Wholesale orders page, when they reach 6 kg, or sooner.</p>
-      <div class="checks w-minimum-check"><label><input id="wNoInvoice" type="checkbox" ${state.noInvoice ? raw("checked") : ""}>Never invoice</label></div><p class="hint">No invoice is made for this business’s orders, here or in QuickBooks, and they don’t show as unbilled. Prices still show when they order.</p>
+      ${!id ? html`<div class="checks w-minimum-check"><label><input id="wHidePrices" type="checkbox" ${state.hidePrices ? raw("checked") : ""}>Hide prices (our own shops)</label></div><p class="hint">Ordering shows bags and weights to this business. Admin retains recorded prices.</p>
+        <div class="checks w-minimum-check"><label><input id="wNoInvoice" type="checkbox" ${state.noInvoice ? raw("checked") : ""}>Never invoice</label></div><p class="hint">Orders do not count towards unbilled dispatches.</p>` : ""}
+      <div class="checks w-minimum-check"><label><input id="wAutoTab" type="checkbox" ${state.autoTab ? raw("checked") : ""}>Put orders on a tab</label></div><p class="hint">New orders go on this business’s tab automatically.</p>
       <div class="checks w-minimum-check"><label><input id="wFreeDelivery" type="checkbox" ${state.freeDelivery ? raw("checked") : ""}>Free delivery</label></div><p class="hint">No delivery charge on this business’s delivered orders, including standing order deliveries.</p>
       <div class="checks w-minimum-check"><label><input id="wLocalBike" type="checkbox" ${state.localBikeDelivery ? raw("checked") : ""}>Local bike delivery</label></div><p class="hint">Route new delivery orders to the bike courier. Customers can still collect from the Roastery.</p>
       ${customerChoiceField("Royal Mail service", "wRoyalMailService", state.royalMailService || "", royalMailServiceOptions())}<p class="hint">Every Royal Mail label for this business’s orders uses this service, whoever requests it. Leave it on the usual service unless the business ships differently.</p></section>
@@ -2360,6 +2488,16 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       ${id ? html`<section class="w-customer-card" aria-labelledby="wSigninTitle"><h3 id="wSigninTitle">Wholesale sign-in</h3><div class="kv"><span>Username</span><span>${accountFor(id)?.username || "Not created"}</span></div><button class="btn soft" type="button" data-sheet="account">${accountFor(id)?.approvalStatus === "pending" ? "Save and review sign-in" : accountFor(id) ? "Save and manage sign-in" : "Save and create sign-in"}</button>${accountFor(id) ? "" : html`<button class="btn soft" type="button" data-sheet="invite">${svg("mail")}${data.invites?.[id] && !data.invites[id].used ? "Save and send a new invite" : "Save and invite to order online"}</button><p class="hint">${inviteText(id)}. The invite emails a link to choose their own username and password.</p>`}</section>` : ""}
       <section class="w-customer-card" aria-labelledby="wInternalNoteTitle"><h3 id="wInternalNoteTitle">Internal notes</h3>${field("Internal account note", html`<textarea id="wNote" maxlength="1000">${state.note || ""}</textarea>`)}${note}</section></div></div>
       <footer id="wCustomerFooter" class="w-customer-footer"><p class="err" id="wErr" role="alert"></p><div class="row w-actions"><button class="btn soft" type="button" data-sheet="close">Cancel</button><button class="btn" type="submit">Save customer</button></div></footer></form>`, async (action, element) => {
+      if (action === "billing-policy") {
+        const draft = capture();
+        const changed = Object.entries(draft).some(([key,value]) => key !== "scrollTop" && JSON.stringify(value) !== JSON.stringify(
+          key === "locations" ? customerLocations(row) : key === "defaultLocationId" ? row.defaultLocationId || "primary"
+            : typeof value === "boolean" ? !!row[key] : row[key] ?? ""));
+        if (!changed || await confirmAction({ title:"Leave unsaved customer changes?", text:"Save customer details before opening the billing policy.", confirm:"Leave customer", danger:true, opener:element })) {
+          await onPaymentHub(hubHref("invoices", {tool:"policy",customer:id}));
+        }
+        return;
+      }
       if (action === "location-add" || action === "location-edit") {
         const draft = capture(), index = action === "location-add" ? -1 : Number(element.dataset.index);
         draft.focusLocationIndex = index;
@@ -2658,29 +2796,44 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     drawPhotos();
   }
   return {
-    clear() { customerTools = customerDirectory = false; pendingInvoiceQueue = ""; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; invoiceUI?.clear(); insightsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
+    clear() { customerTools = customerDirectory = false; pendingRoastPlan = false; packingSheetRow = packingSheetBack = null; setupChecks?.unmount(); releaseTracking(); releaseAttention(); releaseDispatchQueue(); releaseCollection(); releaseLabels(); labelsState = null; dispatchStage = "all"; shippingView = "queue"; collectionRequestedOnly = false; invoiceUI?.clear(); insightsUI?.clear(); tabsUI?.clear(); sequence++; emailHealthToken++; packingSession++; royalMailGeneration++; royalMailConfig = null; royalMailBusy = royalMailNeedsReload = false; royalMailIssue = royalMailFeedback = ""; data = null; previewOrder = packingOrder = ""; hideOrderPreview = false; quickBusy.clear(); orderErrors.clear(); emailDraft = null; batch = null; picked.clear(); picking = false; clearTimeout(timer); },
     view,
     navigation,
     settingsView, mountSettingsChecks, syncNavigation,
     refreshCollection,
     openNavigation,
     selectSection,
+    selectOrder(id) { query = previewOrder = id; status = "all"; orderQueue = ""; orderPages = 1; },
+    openSelectedOrder(id) { if (packingRow(id)) editOrder(id); },
     currentSection: () => tab, customerToolsActive: () => tab === "customers" && customerTools, currentWorkStage, selectWorkStage,
     selectShippingView,
     currentShippingView: () => shippingView,
     workspaceState, restoreWorkspace,
-    openInvoiceQueue: queue => { pendingInvoiceQueue = queue; },
+    paymentHub,
+    saveBillingPolicy,
+    paymentHubState: () => ({invoice: invoiceUI?.state(), insights: insightsUI?.state()}),
+    afterPaymentHubRoute(route) {
+      const params = new URLSearchParams(route.query);
+      const tool = params.get("tool");
+      if (route.view === "reconciliation" && tool === "quickbooks") return invoiceUI?.act("wh-invoice-quickbooks-activity");
+      if (route.view === "invoices" && tool === "legacy-account" && params.get("from") === "dispatch") {
+        const id = params.get("customer") || "";
+        if (/^[A-Za-z0-9_-]{1,100}$/.test(id)) return invoiceUI?.openBillingAccount(id, () => { closeSheet(); history.back(); });
+      }
+      if (!tool) return invoiceUI?.afterRoute?.();
+    },
     openRoastPlan: () => { pendingRoastPlan = true; },
     searchInvoices: query => invoiceUI?.search(query),
     searchBillingAccounts: query => invoiceUI?.accountsSearch(query),
     invoicingChange: (...args) => invoiceUI?.workspaceChange(...args),
     async act(name, id, el) {
+      if (name === "wh-billing-account") { await invoiceUI?.openBillingAccount(id, () => closeSheet()); return; }
       if (name === "wh-royal-mail-credentials") { await openRoyalMailCredentials(id); return; }
       if (name === "wh-royal-mail-toggle" || name === "wh-royal-mail-reload") { await changeRoyalMailSettings(name === "wh-royal-mail-reload"); return; }
       if (name.startsWith("wh-bike-")) { await bikeCourierUI?.act(name, el); return; }
       if (name.startsWith("wh-invoice-")) { await invoiceUI?.act(name, id, el); return; }
       if (name.startsWith("wh-ins-")) { await insightsUI?.act(name, id); return; }
-      if (name.startsWith("wh-tabs-")) { await tabsUI?.act(name, id); return; }
+      if (name.startsWith("wh-tabs-")) { await tabsUI?.act(name, id, el); return; }
       if (name === "wh-standing-review") { if (!preparation || !packing) return; selectSection("orders"); query = id; status = "all"; orderQueue = ""; await reload(); editOrder(id); return; }
       if (name === "wh-method" && preparation.deliveryMethods.some(([key])=>key===id)) { deliveryMethod=id; orderPages=1; await reload(); $("#wDeliveryMethod")?.focus({preventScroll:true}); return; }
       if (name === "wh-review-queue") { $("#wStandingIssues")?.scrollIntoView({ block: "center" }); $("#wStandingIssues button")?.focus({ preventScroll: true }); return; }
@@ -2699,11 +2852,6 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         const changed = packingOrder !== next;
         packingOrder = next; drawOrderPreview(changed);
         ($("#wPackChecklist [data-pack-line]:enabled:not(:checked)") || $("#wPackChecklist [data-pack-next]:enabled") || $('[data-act="wh-pack"]'))?.focus({ preventScroll:true });
-        return;
-      }
-      if (name === "wh-preview-invoice") {
-        const row = data.orders.find(order => order.id === id);
-        if (row && await useInvoices() && previewOrder === id) await invoiceUI.openOrder(row, () => { closeSheet(); document.querySelector('[data-act="wh-preview-invoice"]')?.focus({ preventScroll: true }); });
         return;
       }
       if (name === "wh-parcel-done") { await finishParcelPreparation(); return; }
@@ -2734,7 +2882,15 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       if (name === "wh-accounts-emails") { if (window.SCCustomerImport) openAccountsEmails(); return; }
       if (name === "wh-invite-customers") { await openInvites(); return; }
       if (name === "wh-tab" && selectSection(id)) await reload();
-      if ((name === "wh-status" || name === "wh-status-select") && ["all", "open", ...data.statuses].includes(id)) { clearTimeout(timer); orderQueue = ""; packingOrder = ""; status = id; orderPages = 1; await reload(); if (name === "wh-status-select") $("#wOrderStatus")?.focus({ preventScroll:true }); }
+      if ((name === "wh-status" || name === "wh-status-select") && ["all", "open", ...data.statuses].includes(id)) {
+        clearTimeout(timer);
+        orderQueue = "";
+        packingOrder = "";
+        status = id;
+        orderPages = 1;
+        await reload();
+        if (name === "wh-status-select" && document.activeElement === document.body) $("#wOrderStatus")?.focus({ preventScroll:true });
+      }
       if (name === "wh-approval" && ["all", "pending"].includes(id)) { clearTimeout(timer); approval = id; customerPages = 1; await reload(); }
       if (name === "wh-pending") { selectSection("customers", { pending: true }); await reload(); }
       if (name === "wh-clear") { clearTimeout(timer); query = ""; orderQueue = ""; status = approval = dispatchScope = deliveryMethod = "all"; orderPages = customerPages = 1; await reload(); $("#wq")?.focus({ preventScroll: true }); }

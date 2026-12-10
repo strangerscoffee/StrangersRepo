@@ -1,4 +1,4 @@
-import { selectInvoiceView, selectWholesaleSection } from "./admin-workspace-helpers.mjs";
+import { selectInvoiceView, openPaymentHub } from "./admin-workspace-helpers.mjs";
 import { openWholesaleOrders } from './wholesale-ui-helpers.mjs';
 // VAT invoicing in the native Admin and customer interfaces. Payment records never move money.
 import { test, before, after } from "node:test";
@@ -62,6 +62,8 @@ test("the invoice form explains the fixed due date for payment before dispatch",
     await page.goto(srv.base + "/admin#wholesale");
     await page.locator(`[data-act="wh-order"][data-id="${order.id}"]`).click();
     await page.locator('[data-sheet="invoice-open"]').click();
+    await page.waitForURL(url => url.hash.startsWith("#payment-hub/invoices?") && new URLSearchParams(url.hash.split("?")[1]).get("order") === order.id);
+    await page.locator('[data-act="wh-invoice-issue-order"]').click();
     const form = page.locator("#wiInvoiceForm");
     await form.getByText("Payment is due on the invoice date, before dispatch.").waitFor();
     assert.equal(await form.locator("#wiDueDate").count(), 0);
@@ -96,6 +98,8 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
       await admin.locator(`[data-act="wh-order"][data-id="${order.id}"]`).click();
       if (device === "desktop") await admin.getByRole("region", { name: "Order preview" }).getByRole("button", { name: "Open order" }).click();
       await admin.locator('[data-sheet="invoice-open"]').click();
+      await admin.waitForURL(url => url.hash.startsWith("#payment-hub/invoices?") && new URLSearchParams(url.hash.split("?")[1]).get("order") === order.id);
+      await admin.locator('[data-act="wh-invoice-issue-order"]').click();
       await admin.locator("#wiSetupRequired").waitFor();
       await admin.locator('[data-sheet="wi-setup"]').click();
       await admin.locator("#wiSettingsForm").waitFor();
@@ -192,6 +196,8 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
       releaseIssue();
       await admin.locator("#wiIssuedInvoice").waitFor();
       const issued = (await api("GET", `/api/admin/wholesale/orders/${order.id}/invoice`)).body.invoice;
+      const issuedDetail = (await api("GET", `/api/admin/wholesale/invoices/${issued.id}`)).body.invoice;
+      assert.deepEqual(issuedDetail, issued, "both Admin invoice endpoints return the same issued record");
       assert.ok(issued.id); assert.ok(issued.number.startsWith(prefix));
       assert.deepEqual(issued.totals, { netPence: 4100, vatPence: 100, grossPence: 4200 });
       assert.equal(issued.invoiceDate, invoiceDate); assert.equal(issued.dueDate, dueDate); assert.equal(issued.paymentTerms.id, "net-14");
@@ -247,7 +253,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
       const changedSettings = { ...config.settings, seller: { ...config.settings.seller, legalName: "Changed supplier for future invoices", address: "20 New Office Road\nNorwich" }, priceBasis: "inclusive", vatRates: config.settings.vatRates.map((rate) => rate.id === config.settings.defaultCoffeeRateId ? { ...rate, basisPoints: 2000 } : rate), paymentInstructions: "Changed instructions for future invoices only." };
       await api("PUT", "/api/admin/wholesale/invoice-settings", { ...changedSettings, ifVersion: config.version });
       const unchanged = (await api("GET", `/api/admin/wholesale/invoices/${issued.id}`)).body.invoice;
-      assert.deepEqual(unchanged, issued, "issued dates, VAT, supplier and agreed terms are immutable after settings edits");
+      assert.deepEqual(unchanged, issuedDetail, "issued dates, VAT, supplier and agreed terms are immutable after settings edits");
       const afterSettingsPdf = await pdfFrom(customer, customerPdfHref); pdfCheck(afterSettingsPdf);
       assert.deepEqual(afterSettingsPdf.bytes, customerPdf.bytes, "changing invoice settings cannot rewrite an issued PDF");
 
@@ -280,7 +286,7 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["desk
       // Return from the old order editor, then open the independent invoicing work queue.
       const closeOrder = admin.getByRole("button", { name: "Close order details", exact: true });
       if (await closeOrder.isVisible()) await closeOrder.click();
-      await selectWholesaleSection(admin, "invoices");
+      await openPaymentHub(admin);
       await selectInvoiceView(admin, "invoices");
       await admin.locator(`[data-act="wh-invoice-open"][data-id="${issued.id}"]`).waitFor();
       assert.equal(await noOverflow(admin), true); assert.equal(await noOverflow(customer), true);

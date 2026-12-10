@@ -1,3 +1,4 @@
+import { openBillingPolicy, saveBillingPolicy } from "./wholesale-ui-helpers.mjs";
 import { showAllOrderStatuses } from "./wholesale-order-filters.fixture.mjs";
 import { selectWholesaleSection } from "./admin-workspace-helpers.mjs";
 import { chooseWholesalePack, openWholesaleBasket, openWholesaleOrders, openWholesaleAccount, openWholesaleAccountMenu } from './wholesale-ui-helpers.mjs';
@@ -259,9 +260,11 @@ for (const [device, viewport] of [["phone", { width: 393, height: 852 }], ["iPad
       await admin.goto(srv.base + '/admin#wholesale');
       await selectWholesaleSection(admin, "customers");
       await admin.locator('[data-act="wh-customer"]', { hasText: business }).click();
-      await admin.locator('[data-sheet="customer-choice"][data-choice="wPaymentTerms"]').click();
-      await admin.locator('#wCustomerChoice [data-sheet="customer-choice-apply"][data-value="net-30"]').click();
-      await admin.locator('#wCustomerForm').waitFor();
+      const policy = await openBillingPolicy(admin);
+      await policy.locator('[name="paymentTerms"]').selectOption("net-30");
+      await saveBillingPolicy(admin, policy);
+      await admin.goBack();
+      await admin.locator('[data-act="wh-customer"]', { hasText: business }).click();
       await admin.locator('[data-sheet="account"]').click();
       await admin.locator('#wApproval').selectOption('approved');
       await admin.locator('#sheet button[type="submit"]').click();

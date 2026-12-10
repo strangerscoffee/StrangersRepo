@@ -8,7 +8,7 @@ import {build} from 'esbuild';
 const source=(path)=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const bundle=await build({entryPoints:['src/quickbooks/jobs.ts'],bundle:true,format:'esm',platform:'node',write:false,plugins:[{
   name:'stub-invoice-provider',setup(b){
-    b.onResolve({filter:/^\.\/(connection|observations|ledger|matchedObservations|settings)$/},args=>args.importer.endsWith('/jobs.ts')?
+    b.onResolve({filter:/^\.\/(connection|observations|ledger|matchedObservations|settings|paymentReceiptSync)$/},args=>args.importer.endsWith('/jobs.ts')?
       {path:args.path,namespace:'provider-stubs'}:undefined);
     const modules={
       './connection':`export {activeCompany,companyScope,connection,current} from './src/quickbooks/connection';
@@ -24,6 +24,7 @@ const bundle=await build({entryPoints:['src/quickbooks/jobs.ts'],bundle:true,for
       './ledger':'export const processExport=()=>{};',
       './matchedObservations':'export const observeMatched=()=>{};',
       './settings':'export const settings=()=>({active_environment:"production"});',
+      './paymentReceiptSync':'export const runPaymentReceiptSync=async()=>[];',
     };
     b.onLoad({filter:/.*/,namespace:'provider-stubs'},args=>({contents:modules[args.path],resolveDir:process.cwd()}));
     b.onResolve({filter:/^\.\/connection$/,namespace:'provider-stubs'},args=>({path:args.path,namespace:'provider-stubs'}));

@@ -1,5 +1,5 @@
-import { selectWholesaleSection, revealAdminOptions } from "./admin-workspace-helpers.mjs";
-// Admin → Wholesale → Insights in a browser: import a QuickBooks "Sales by Product/Service Detail" Excel export and a
+import { selectWholesaleSection } from "./admin-workspace-helpers.mjs";
+// Payment Hub Sales reports and Wholesale Insights: import a QuickBooks "Sales by Product/Service Detail" Excel export and a
 // "Sales by Customer Detail" CSV, confirm the product matches, then the tiles, charts, forecast, roast plan (with
 // stock taken off), CSV download and printing; on a desktop, and on a phone and an iPad in light and dark.
 import { test, before, after } from "node:test";
@@ -30,6 +30,16 @@ async function adminPage(viewport, extra = {}) {
   assert.equal(await p.getByRole("heading", { name: "Insights", exact: true }).count(), 1);
   return { ctx, p, errors };
 }
+async function openSalesReports(page) {
+  await page.getByRole("link", { name: "Sales reports", exact: true }).click();
+  await page.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=sales");
+  await page.getByRole("heading", { name: "Sales reports", exact: true }).waitFor();
+}
+async function openInsights(page) {
+  await page.locator('#sideNav [data-go="wholesale"]:visible, #tabBar [data-go="wholesale"]:visible').click();
+  if (new URL(page.url()).hash !== "#wholesale/insights") await selectWholesaleSection(page, "insights");
+  await page.getByRole("heading", { name: "Insights", exact: true }).waitFor();
+}
 const CUSTOMER_CSV = [
   "Strangers Coffee Company", "Sales by Customer Detail", "January - October 2026", "",
   "Date,Transaction Type,Num,Product/Service,Memo/Description,Qty,Sales Price,Amount,Balance",
@@ -58,14 +68,14 @@ after(async () => { await b?.close(); await srv?.stop(); });
 
 test("import QuickBooks history, confirm products, then read the insights and plan the roast", async () => {
   const { ctx, p, errors } = await adminPage({ width: 1280, height: 900 });
+  await openSalesReports(p);
   assert.match(await p.locator(".ins-workspace").innerText(), /1 site order since/);
   assert.ok(await p.locator(".ins-workspace > .toolbar").evaluate(toolbar => {
     const coverage = toolbar.querySelector(".hint").getBoundingClientRect();
-    const exportMenu = toolbar.querySelector("summary").getBoundingClientRect();
-    return coverage.right <= exportMenu.left && Math.abs(coverage.top + coverage.height / 2 - exportMenu.top - exportMenu.height / 2) <= 1;
-  }), "the data coverage and export trigger share a row");
+    const actions = toolbar.querySelector(".ins-actions").getBoundingClientRect();
+    return coverage.right <= actions.left && Math.abs(coverage.top + coverage.height / 2 - actions.top - actions.height / 2) <= 1;
+  }), "the data coverage and report actions share a row");
   // Excel export: preview, import, then the product matches open.
-  await revealAdminOptions(p, ".ins-tools");
   await p.locator('[data-act="wh-ins-import"]').first().click();
   await p.locator("#insFile").setInputFiles(XLSX);
   await p.locator(".ins-preview").waitFor();
@@ -86,6 +96,7 @@ test("import QuickBooks history, confirm products, then read the insights and pl
 
   // The page: tiles, roast plan, charts, forecast with last year's pattern, coffees and customers.
   await p.locator(".ins-note").waitFor({ state: "detached" }); // no products left to check
+  await openInsights(p);
   await p.evaluate(() => {
     window.__insightReveals = 0;
     const animate = Element.prototype.animate;
@@ -126,7 +137,7 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   assert.match(await p.evaluate(() => window.__printed), /Roast plan[\s\S]*Colombia Campo Santo Washed[\s\S]*Total/);
   // Coffee colours: the mix chart stacks each coffee in its packaging colour with a named legend, the movers name
   // coffees, and each coffee has a 12-week line in the by-coffee table.
-  await p.locator('[data-act="wh-ins-view"][data-id="sales"]').click();
+  await openSalesReports(p);
   await p.locator(".ins-tiles").waitFor();
   assert.match(await p.locator(".ins-workspace").innerText(), /Bakehouse Norwich/);
   const legend = await p.locator(".ins-section", { hasText: "by coffee" }).first().locator(".ins-legend").innerText();
@@ -143,13 +154,11 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await p.locator("#insTime", { hasText: "Coffee sold by week" }).waitFor();
   await p.locator('[data-act="wh-ins-period"][data-id="all"]').click();
   await p.locator("#insTime", { hasText: "by month" }).waitFor();
-  await revealAdminOptions(p, ".ins-tools");
   const [download] = await Promise.all([p.waitForEvent("download"), p.locator('[data-act="wh-ins-csv"]').click()]);
   const csv = await (await download.createReadStream()).toArray().then((c) => Buffer.concat(c).toString());
   assert.match(csv, /^Week starting,Coffee,Coffee \(kg\)/); assert.match(csv, /Colombia Campo Santo Washed/); assert.match(csv, /Forecast week starting/);
 
   // A Sales by Customer Detail CSV: customer from the group rows, product from its column; credit notes count against.
-  await revealAdminOptions(p, ".ins-tools");
   await p.locator('[data-act="wh-ins-import"]').first().click();
   await p.locator("#insFile").setInputFiles({ name: "customers.csv", mimeType: "text/csv", buffer: Buffer.from(CUSTOMER_CSV) });
   await p.locator(".ins-preview").waitFor();
@@ -165,9 +174,10 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await p.locator(".ins-pick-row").click();
   await p.locator("#insCustTitle", { hasText: "Bakehouse Norwich" }).waitFor();
   assert.match(await p.locator(".ins-pick").innerText(), /Bakehouse Norwich/);
+  await openInsights(p);
   await p.locator('[data-act="wh-ins-view"][data-id="forecast"]').click();
   await p.locator("#insFc", { hasText: "Bakehouse Norwich's coffee" }).waitFor();
-  await p.locator('[data-act="wh-ins-view"][data-id="sales"]').click();
+  await openSalesReports(p);
   await p.locator("#insCustTitle").waitFor();
   assert.equal(await p.locator("#insCust").count(), 0, "no customer table for one customer");
   if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-customer-desktop.png`, fullPage: true });
@@ -209,7 +219,7 @@ test("on a phone and an iPad, light and dark", async () => {
     assert.ok(overflow <= 1, `${name} ${colorScheme}: the page doesn't scroll sideways (${overflow}px)`);
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-${name}-${colorScheme}.png`, fullPage: true });
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.locator('section[aria-labelledby="insFc"]').screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/forecast-${name}-${colorScheme}.png` });
-    await p.locator('[data-act="wh-ins-view"][data-id="sales"]').click();
+    await openSalesReports(p);
     await p.locator(".ins-tiles").waitFor();
     await p.locator('[data-act="wh-ins-pick"]').click(); await p.locator(".ins-pick-row").first().waitFor();
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-picker-${name}-${colorScheme}.png` });
@@ -219,9 +229,8 @@ test("on a phone and an iPad, light and dark", async () => {
     await p.locator('[aria-label="Show all customers"]').click(); await p.locator("#insCust").waitFor();
     const toolbar = p.locator('.ins-workspace > .toolbar');
     const closedHeight = (await toolbar.boundingBox()).height;
-    await revealAdminOptions(p, ".ins-tools");
-    assert.equal((await toolbar.boundingBox()).height, closedHeight, "opening Data & export keeps the toolbar height");
-    await p.locator('[data-act="wh-ins-products"]').first().click(); await p.locator(".ins-products").waitFor();
+    await toolbar.locator('[data-act="wh-ins-products"]').click(); await p.locator(".ins-products").waitFor();
+    assert.equal((await toolbar.boundingBox()).height, closedHeight, "opening QuickBooks products keeps the report toolbar height");
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-products-${name}-${colorScheme}.png` });
     assert.deepEqual(errors, []);
     await ctx.close();
@@ -235,7 +244,7 @@ test("only the current QuickBooks file selection can be previewed and imported",
   ]) await t.test(device, async () => {
     const { ctx, p, errors } = await adminPage(viewport, extra);
     try {
-      await revealAdminOptions(p, ".ins-tools");
+      await openSalesReports(p);
       await p.locator('[data-act="wh-ins-import"]').first().click();
       await p.evaluate(() => {
         const parser = window.SCSalesImport;
@@ -291,7 +300,6 @@ test("only the current QuickBooks file selection can be previewed and imported",
         assert.equal(await file.isDisabled(), true, "the file chooser is locked during the upload");
         if (device === "phone") {
           await p.locator(".ins-import").getByRole("button", { name: "Close", exact: true }).click();
-          await revealAdminOptions(p, ".ins-tools");
           await p.locator('[data-act="wh-ins-import"]').first().click();
           await selectCsv(nextFile, CUSTOMER_CSV);
           await preview.locator(".ins-preview").waitFor();

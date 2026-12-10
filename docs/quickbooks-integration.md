@@ -1,8 +1,8 @@
 # QuickBooks Online integration
 
-Updated 4 December 2026. **Admin → Settings → QuickBooks → Manage QuickBooks** supports separate UK/GBP Sandbox and Live connections, reviewed invoice exports, durable retry/recovery, payment observations and an explicit environment switch. It exports **issued wholesale invoices**, preserving their numbers, dates, terms and financial snapshots. Orders and baskets are not accounting records.
+Updated 10 December 2026. **Admin → Settings → QuickBooks → Manage QuickBooks** supports separate UK/GBP Sandbox and Live connections, reviewed invoice exports, durable retry/recovery, payment observations and an explicit environment switch. It exports **issued wholesale invoices**, preserving their numbers, dates, terms and financial snapshots. Orders and baskets are not accounting records.
 
-The default is **Sandbox**. Live requires configured Production credentials, confirmed company/mappings, actual Sandbox export and payment evidence, and an admin’s final review. This release has been exercised against a loopback provider with synthetic data; it does **not** establish acceptance by a real UK Intuit sandbox. Complete the real tests below before approving Live. No Production company, paid subscription, app credential or DNS configuration is created by deployment.
+The default is **Sandbox**. Live invoice exports require Production credentials, a confirmed company and mappings, real Sandbox export and payment evidence, and Admin approval. Applying an existing receipt from Payment Hub has a separate approval. Complete the real UK Intuit Sandbox checks below for each approval.
 
 ## Configure the app
 
@@ -56,9 +56,31 @@ The switch controls **new exports**. Existing exports retain their environment/c
 - Address verification compares the billing and delivery details on the issued invoice with the linked QuickBooks invoice. It recognises structured fields and free-form lines, including a UK postcode moved into an address line. Review identifies the billing or delivery address or postcode that differs. Existing address warnings are queued for a fresh read after the upgrade. Customer imports and new invoices remove doubled commas before saving. Customer links select the QuickBooks customer for exports. Customer profiles are maintained separately in each system. [Intuit invoice address fields](https://developer.intuit.com/docs/api/accounting/invoice).
 - **Export history** pages all saved operations in the selected environment, including previous companies. Paused/review operations can be reviewed and retried only against their original company. Automatic retries are bounded and honour provider throttling; repeated failures require admin review.
 - Live-linked invoices display the verified QuickBooks balance and due date. A positive invoice total with zero remaining balance shows **Paid**, and an invoice originally issued at zero shows **No payment due**. An unverifiable balance shows **Balance unconfirmed** and is excluded from outstanding totals. Admin checks unconfirmed balances when the invoice opens and can refresh the balance from the invoice. Customer APIs expose only that business’s invoices, with the verified balance and checked time. Export IDs, provider diagnostics, internal payment references and Sandbox observations remain private.
-- A Live export holds for review if a new or updated website payment has not been confirmed. Local payment edits are locked while a Live create is in flight or its outcome is uncertain. After linking, record or correct payments in QuickBooks. Admin can review differences in the issued details or a conflicting local paid flag alongside the verified balance. The issued PDF keeps its original invoice details. A confirmed invoice void shows as **Voided** in Admin and customer invoices, with a voided PDF and zero due. A confirmed payment void shows **Payment voided** alongside the latest invoice balance. QuickBooks can remove the payment links on void, so older reversals can be attributed only when a payment link is available.
+- A Live export holds for review if a new or updated website payment has not been confirmed. Local payment edits are locked while a Live create is in flight or its outcome is uncertain. After linking, record or correct payments in QuickBooks. Use the reviewed Hub flow below to apply an existing receipt when enabled. Admin can review differences in the issued details or a conflicting local paid flag alongside the verified balance. The issued PDF keeps its original invoice details. A confirmed invoice void shows as **Voided** in Admin and customer invoices, with a voided PDF and zero due. A confirmed payment void shows **Payment voided** alongside the latest invoice balance. QuickBooks can remove the payment links on void, so older reversals can be attributed only when a payment link is available.
 - Signed notifications are deduplicated and durably queued before acknowledgement. Workers read authoritative Invoice/Payment records; notifications themselves do not prove payment. A five-minute scheduled job processes bounded export/event work, polls Invoice CDC with overlap, and sweeps owned links after gaps and daily. Overdue CDC recovery receives priority at least every 15 minutes of scheduled opportunities so an event backlog cannot starve it. Refresh controls can request catch-up without changing environment. Out-of-order reads cannot overwrite newer revisions.
-- Exports are explicit admin actions unless **Automatic invoicing** is switched on (below). No automatic export on order placement, Payment creation, bank/card collection, refunds, credit notes or remote deletion is implemented. Deleting a source order leaves issued invoices and accounting links intact. Payment synchronisation preserves the issued financial snapshot. PDFs of confirmed voided invoices retain the original amounts and show the current void status and zero due.
+- Exports are explicit admin actions unless **Automatic invoicing** is switched on (below). Creating payments, collecting bank or card payments, issuing refunds or credit notes and deleting accounting records are handled outside the export workflow. Deleting a source order leaves issued invoices and accounting links intact. Payment synchronisation preserves the issued financial snapshot. PDFs of confirmed voided invoices retain the original amounts and show the current void status and zero due.
+
+## Payment Hub
+
+Open **Payment Hub** in the Admin sidebar or under **More** on a phone. **Today** shows posting and payment reviews, overdue balances and orders ready to invoice. **Invoices** keeps the issued register, batches, PDFs and reminder preview. Check QuickBooks posting and email delivery separately. **Payments** shows accounting receipts for the selected company. **Reconciliation** brings together ageing, sync coverage and scoped exports. Saved invoice links still open the same invoice. Use **Settings → QuickBooks** for connections and mappings.
+
+### Check receipts and reserve early payments
+
+- In **Payments → Receipt sync**, verify the company and environment, coverage dates and last successful sync. **Check for receipts** requests another bounded check. The initial scan includes older receipts and resumes across scheduled runs. After that, signed notices and overlapping scheduled checks find new or corrected receipts. Coverage advances after QuickBooks records have been read back. During a gap or outage, the last saved evidence remains visible and stale or unclear amounts enter **In review**. Use **Export receipts** to download the current company and filter selection.
+- Open a receipt and check its customer, payment reference, currency and amount. **Reserve for order** uses the verified accounting customer and exact order reference or ID. The hold is capped by the confirmed unapplied amount and eligible order value. Verified excess stays available to the business. If customer ownership is unclear, use **Review match**. Choose **Confirm customer match** for Live or **Review Sandbox mappings** for Sandbox. Use **Check QuickBooks** to reread a receipt whose payment evidence needs review. Cash receipts, credit applications and reversals retain separate labels.
+- A reserve is a local hold for one order. The invoice remains unsettled until QuickBooks confirms the allocation and remaining balance. A partial application leaves the rest due. **Paid** appears when QuickBooks confirms a previously positive invoice has zero remaining balance. A confirmed void or correction can release or reduce a reservation. If the original payment was applied by the bookkeeper in QuickBooks, open the reservation and choose **Check QuickBooks** to confirm the result in the Hub.
+- The Hub holds collection reminders when the invoice covers a reserved order or a linked payment change or application still needs confirmation. Review the receipt and invoice, use **Check QuickBooks** where offered, and prepare a fresh reminder once the hold clears and an overdue balance is confirmed.
+
+Exact-reference automatic reservation starts off. After agreeing the approval process and VAT treatment, open **Payments → Receipt controls → Review receipt controls**. Select **Automatically reserve receipts with a verified customer and exact order reference**, confirm the company and choose **Save receipt controls**. Clear the same setting and save to pause new automatic reservations. Manual reservations remain available to Admin for verified receipts.
+
+### Pilot application in the UK Sandbox, then approve Live
+
+1. Sandbox application starts off. With the reviewed UK/GBP Intuit Sandbox selected, open **Payments → Receipt controls → Review receipt controls**. Select **Allow reviewed applications in the UK Sandbox pilot**, confirm the company and choose **Save receipt controls**. Use an existing Sandbox receipt with unapplied funds, a verified customer and a reserved order covered by a linked Sandbox invoice.
+2. In **Payment Hub → Payments**, open the reservation and choose **Apply payment**. Review the original receipt, invoice and proposed amount. Confirm in Intuit and the Hub that the original payment identity and prior links were preserved, the unapplied amount fell by the intended amount, and the invoice balance changed correctly. Exercise partial and excess payments, a reversal and recovery after an interrupted response. The approval gate uses a confirmed application against the real Intuit Sandbox endpoint.
+3. Complete the existing Live invoice readiness review and select Live. In **Payment Hub → Payments → Receipt controls**, choose **Review Live approval**, verify the company and recorded Sandbox evidence, then confirm. Start with one reviewed receipt and inspect the result in QuickBooks. Approval is specific to the reviewed connection and current Live setup.
+4. If an application stays unconfirmed, use **Check QuickBooks** on that reservation. It reads the original Payment and linked invoice to establish the outcome. Wait for the check before making another accounting change. **Pause Live application** stops new applications for the company and leaves receipt sync and recovery available. Use **Review Live approval** to resume once the company and evidence have been reviewed again.
+
+Hosting can still provide optional company defaults through `QUICKBOOKS_AUTO_RESERVE_COMPANY` (the selected `environment:realmId`) and `QUICKBOOKS_PAYMENT_APPLICATION_SANDBOX_REALM` (the Sandbox company ID). A company setting saved in Payment Hub takes precedence, including a saved pause. Review the receipt controls again after reconnecting a company.
 
 ## Automatic wholesale customer history
 
@@ -92,7 +114,7 @@ A backdated correction reopens the affected closed month for comparison. A move 
 
 ## Privacy and connection safeguards
 
-All management/export routes require a current admin under existing session, identity, Origin and write-limit guards. No accounting action reads employee hours, payroll, private contacts or onboarding information. The Accounting OAuth scope is broader than this adapter’s actions; server code exposes only fixed allowlisted reads and invoice creates, never a generic API proxy.
+All management/export routes require a current admin under existing session, identity, Origin and write-limit guards. No accounting action reads employee hours, payroll, private contacts or onboarding information. The Accounting OAuth scope is used through fixed provider paths for accounting reads, invoice operations and reviewed applications of existing Payments.
 
 OAuth state is hashed, single-use, ten-minute, and tied to the initiating admin/session/connection version/**environment**. Environment comes from that saved state on callback. Tokens remain server-side, encrypted with AES-GCM binding environment, realm and connection generation. Migration preserves legacy Sandbox ciphertext with its original authenticated context; legacy format is never accepted for Live. Refresh leases/token versions protect rotation and disconnect races. Disconnect clears local credentials first and attempts Intuit revocation; failure is shown safely.
 
@@ -112,7 +134,9 @@ JSON backups preserve historical customer links and withdrawals with their origi
 
 JSON backups preserve company metadata, original request bodies/hashes/IDs, links, observations, verification evidence and checkpoints, while excluding credentials, OAuth nonces, leases and Live approval. Settings default to Sandbox; unlinked operations are restored in review. There is no automatic restore endpoint. A manual JSON restore must reconnect companies and reapprove Live before any export processing.
 
-A **raw D1 export or point-in-time restore may contain credentials and active work**. Before serving a restored database, disconnect both modes and pause pending operations:
+Migrations **101** and **102** add the receipt projection, sync checkpoints, reservations, application records and approval audit. JSON backups retain the reservation and application evidence, including provider and original request. An in-flight application is saved as uncertain. After restoring and reconnecting the original company, let **Receipt sync** rebuild coverage and use **Check QuickBooks** to review uncertain applications before approving new ones.
+
+A **raw D1 export or point-in-time restore may contain credentials and active work**. Bring the restored database up to the current schema, then disconnect both modes and pause pending operations before serving it.
 
 ```sql
 UPDATE quickbooks_connection
@@ -133,13 +157,17 @@ SET state='review', lease_owner=NULL, lease_until=0, retry_at=0, version=version
 WHERE state<>'linked';
 UPDATE quickbooks_events SET state='queued', lease_owner=NULL, lease_until=0;
 UPDATE quickbooks_reconciliation SET lease_owner=NULL, lease_until=0;
+UPDATE qb_payment_sync SET lease_owner=NULL, lease_until=0, next_at=0, retry_at=0;
+UPDATE qb_payment_applications
+SET status='uncertain', reason='Restored database: check the original Payment and invoice.'
+WHERE status='sending';
 ```
 
 Preserve the installation namespace, original ledger payloads/request IDs/company IDs, remote links, invoice snapshots and both invoice/export sequences. Do not copy a Sandbox link into Live. Reconcile each uncertain operation against its original company; recreating the ledger loses duplicate protection. Keep encryption keys outside database backups; revoke old Intuit grants after an incident and reconnect normally. Intentionally rotating the key requires disconnect/reconsent. Removing app credentials disables provider access without dropping invoice history.
 
 ## Implementation and verification
 
-`preview.ts` validates the issued snapshot and returns a non-transmitting review candidate (`canTransmit:false`). `payload.ts` builds the international VAT payload and compares complete remote identity. `connection.ts`/`crypto.ts` handle scoped OAuth and bounded transport. `ledger.ts` handles durable create/recovery, `settings.ts` Live gates, `observations.ts` balances, and `webhooks.ts`/`jobs.ts` notification and CDC recovery. `runtimeSchema.ts` defines migration 16. `appSettings.ts` owns write-only encrypted app configuration and migration 17. Native Admin sheets and customer invoice UI use existing site themes/accessibility patterns.
+`preview.ts` validates the issued snapshot and returns a non-transmitting review candidate (`canTransmit:false`). `payload.ts` builds the international VAT payload and compares complete remote identity. `connection.ts`/`crypto.ts` handle scoped OAuth and bounded transport. `ledger.ts` handles durable create/recovery, `settings.ts` Live gates, `observations.ts` balances, and `webhooks.ts`/`jobs.ts` notification and CDC recovery. `runtimeSchema.ts` defines migration 16. `appSettings.ts` owns write-only encrypted app configuration and migration 17. `paymentReceipts.ts` and `paymentReceiptSync.ts` project verified Payments and track coverage. `paymentReservations.ts` and `paymentApplications.ts` guard reservations and reviewed application to linked invoices. Native Admin sheets and customer invoice UI use existing site themes/accessibility patterns.
 
 ```sh
 npm run quickbooks:preview       # deterministic offline example, no network
@@ -148,7 +176,7 @@ npm test                        # complete typecheck and API/PDF suite
 npm run test:e2e                # complete browser suite, phone/iPad/desktop light/dark
 ```
 
-The loopback fixture deliberately collides Sandbox/Live IDs and exercises lost responses, throttling, mismatches, partial/full balances, stale reads, signed/replayed notifications and missed-event recovery. These tests verify our implementation; they are not proof of actual Intuit VAT acceptance, configured credentials or a successful real company connection.
+The loopback fixture deliberately collides Sandbox/Live IDs and exercises lost responses, throttling, mismatches, partial/full balances, stale reads, signed/replayed notifications and missed-event recovery. Use the real UK Intuit Sandbox to verify VAT acceptance, the connected company and confirmed payment applications.
 
 ## Primary references
 

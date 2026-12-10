@@ -1,4 +1,4 @@
-// Billing actions stay on the selected CRM business and branch.
+// Billing views use the same account and branch scope in Customers and Payment Hub.
 (() => {
   'use strict';
   const filters = [['all', 'All invoices'], ['outstanding', 'Outstanding'], ['overdue', 'Overdue'], ['review', 'Balance unconfirmed']];
@@ -7,7 +7,7 @@
   const historyKinds = { Invoice: 'Invoice', SalesReceipt: 'Sales receipt', CreditMemo: 'Credit note', RefundReceipt: 'Refund receipt' };
 
   function render(ui) {
-    const { branch, customer, signal, accountRequest, editor, el, action, field, select, block, rows, row, note, badge, money, dayLabel, locationName } = ui;
+    const { branch, customer, signal, accountRequest, editor, el, action, field, select, block, rows, row, note, badge, money, dayLabel, locationName, financeOnly, statement, billingHref } = ui;
     const stage = el('div', { class: 'ac-grid' });
     const status = el('p', { class: 'ac-status', role: 'status' }, 'Loading billing…');
     const host = el('div', { class: 'ac-ledger ac-form-stack' }, status, stage);
@@ -23,6 +23,8 @@
     const labelledDate = (prefix, date) => date ? prefix + ' ' + dayLabel(date) : '';
     const countLabel = (count, one, many = one + 's') => count + ' ' + (count === 1 ? one : many);
     const pdfLink = (label, path, query) => el('a', { class: 'ac-button', href: apiURL(path, query), target: '_blank', rel: 'noopener noreferrer' }, label);
+    const hubLink = (label, href) => el('a', {class:'ac-button', href}, label);
+    const invoiceHref = id => '#payment-hub/invoices?' + new URLSearchParams({ customer:customer.id.replace(/^wholesale:/, ''), branch, invoice:id });
     const group = (...items) => el('div', { class: 'ac-row-actions ac-ledger-actions' }, ...items);
 
     async function load(add = false, filterControl = null) {
@@ -37,7 +39,7 @@
       };
       status.textContent = cursor ? 'Loading earlier invoices…' : 'Updating billing…';
       try {
-        const next = await request('', undefined, { status: selection, ...(cursor ? { before: cursor } : {}) });
+        const next = await request('', undefined, financeOnly ? {status:selection, ...(cursor ? {before:cursor} : {})} : {summary:'1'});
         if (!active() || ticket !== sequence) return;
         data = { ...next, invoices: cursor ? [...data.invoices, ...next.invoices] : next.invoices };
         loadedFilter = selection;
@@ -69,9 +71,15 @@
         note(data.scope.label), totals, scopeNote, policy ? note(policy) : null,
         balance.unconfirmed ? note('Outstanding and overdue totals use confirmed balances. Review invoices with an unconfirmed balance separately.') : null,
         data.billing ? rows(row('Billing schedule', scheduleName(data.billing.schedule.cadence),
-          branch === 'all' ? action('Change schedule', editSchedule) : null),
+          financeOnly && branch === 'all' ? action('Change schedule', editSchedule) : null),
         row(data.billing.recipientKind || 'Billing email', data.billing.recipient || 'No billing email saved')) : null,
-        el('a', { href: '#wholesale/invoices' }, 'Open invoicing tools')), data.billing ? action('Preview statement', openStatement, true) : null);
+        !financeOnly ? group(hubLink('Open billing in Payment Hub', billingHref()),
+          hubLink('View invoice register', '#payment-hub/invoices?' + new URLSearchParams({customer:customer.id.replace(/^wholesale:/,''), branch}))) : null), data.billing ? financeOnly
+        ? action('Preview statement', openStatement, true) : hubLink('Preview statement', billingHref({statement:'1'})) : null);
+      if (!financeOnly) {
+        stage.replaceChildren(summary);
+        return;
+      }
       const switcher = select(filters, filter);
       switcher.setAttribute('data-ledger-filter', '');
       switcher.onchange = () => { filter = switcher.value; load(false, switcher); };
@@ -90,7 +98,8 @@
         unbilled.orders.length ? rows(...unbilled.orders.map(item => row(item.reference || item.id,
           [labelledDate('Dispatched', item.dispatchedAt), branch === 'all' ? locationName(item.branch) : ''].filter(Boolean).join(' · '),
           group(item.tab ? badge('On a tab') : null,
-            item.href ? el('a', { class: 'ac-button', href: item.href, target: '_blank', rel: 'noopener noreferrer' }, 'View order') : null)))) : null,
+            item.href ? el('a', { class: 'ac-button', href: item.href, target: '_blank', rel: 'noopener noreferrer' }, 'View order') : null,
+            financeOnly ? hubLink('Review invoice', '#payment-hub/invoices?' + new URLSearchParams({customer:customer.id.replace(/^wholesale:/, ''), branch, order:item.id})) : null)))) : null,
         unbilled.count > unbilled.orders.length ? note('Showing the latest ' + unbilled.orders.length + ' dispatches.') : null));
       stage.replaceChildren(summary, orders, invoices);
     }
@@ -102,8 +111,8 @@
       const details = [labelledDate('Issued', item.invoiceDate), labelledDate('Due', item.dueDate), item.source,
         item.balancePence === null ? 'Balance unconfirmed' : currency(item.balancePence) + ' due'].filter(Boolean).join(' · ');
       return row(item.number, details,
-        group(payment, pdfLink('Invoice PDF', '/invoices/' + item.id + '/pdf'),
-          item.canReviewReminder ? action('Payment reminders', () => openReminders(item)) : null),
+        group(payment, pdfLink('Invoice PDF', '/invoices/' + item.id + '/pdf'), hubLink('View invoice', invoiceHref(item.id)),
+          financeOnly && item.canReviewReminder ? action('Payment reminders', () => openReminders(item)) : null),
         item.checkedAt ? 'QuickBooks checked ' + dayLabel(item.checkedAt) : '');
     }
 
@@ -322,8 +331,8 @@
 
     queueMicrotask(() => {
       if (!active()) return;
-      void load();
-      if (branch === 'all') void loadHistory();
+      void load().then(() => { if (financeOnly && statement && data?.billing && active()) openStatement(); });
+      if (financeOnly && branch === 'all') void loadHistory();
     });
     return host;
   }

@@ -1,3 +1,4 @@
+import { openBillingPolicy, saveBillingPolicy } from "./wholesale-ui-helpers.mjs";
 import { selectWholesaleSection } from "./admin-workspace-helpers.mjs";
 import { openWholesaleBasket, openWholesaleAccount } from './wholesale-ui-helpers.mjs';
 // Wide customer/admin editors and short desktop windows remain usable with real account/basket data.
@@ -68,7 +69,6 @@ for (const [screen, viewport] of [["compact", { width: 1280, height: 720 }], ["l
       await admin.locator("#wContact").fill("Desktop edited contact");
       await admin.locator("#wEmail").fill("desktop.edited@example.test");
       await admin.locator("#wAddress").fill("25 Edited Main Street");
-      await admin.locator("#wPaymentNote").fill("Keep these customer-facing payment instructions.");
       await admin.locator("#wNote").fill("Keep this entire internal draft through all choice sheets.");
       await admin.locator('[data-sheet="location-add"]').click();
       await admin.locator("#wLocationName").fill("Unsaved desktop branch");
@@ -77,7 +77,7 @@ for (const [screen, viewport] of [["compact", { width: 1280, height: 720 }], ["l
       await admin.locator('#wLocationForm button[type="submit"]').click();
       await admin.locator("#wCustomerForm").waitFor();
 
-      const draft = () => admin.locator("#wCustomerForm").evaluate((form) => Object.fromEntries(["wBusiness", "wContact", "wEmail", "wPhone", "wAddress", "wPostcode", "wDeliveryNotes", "wPaymentTerms", "wPaymentNote", "wStatus", "wNote", "wDefaultLocation"].map((id) => [id, form.querySelector("#" + id).value])));
+      const draft = () => admin.locator("#wCustomerForm").evaluate((form) => Object.fromEntries(["wBusiness", "wContact", "wEmail", "wPhone", "wAddress", "wPostcode", "wDeliveryNotes", "wRoyalMailService", "wStatus", "wNote", "wDefaultLocation"].map((id) => [id, form.querySelector("#" + id).value])));
       const beforeChoices = await draft();
       async function openChoice(id) {
         const opener = admin.locator(`[data-sheet="customer-choice"][data-choice="${id}"]`);
@@ -94,10 +94,10 @@ for (const [screen, viewport] of [["compact", { width: 1280, height: 720 }], ["l
         assert.deepEqual(await draft(), beforeChoices, "the whole customer draft survives cancellation");
         assert.match(await admin.locator("#wLocations").textContent(), /Unsaved desktop branch/);
       }
-      let scrollTop = await openChoice("wPaymentTerms");
-      assert.equal(await admin.locator('#wCustomerChoice [data-value="net-30"]').getAttribute("aria-pressed"), "true");
+      let scrollTop = await openChoice("wRoyalMailService");
+      assert.equal(await admin.locator('#wCustomerChoice [data-value=""]').getAttribute("aria-pressed"), "true");
       await admin.locator('[data-sheet="customer-choice-cancel"]').click();
-      await assertChoiceReturn("wPaymentTerms", scrollTop);
+      await assertChoiceReturn("wRoyalMailService", scrollTop);
       scrollTop = await openChoice("wDefaultLocation"); await admin.keyboard.press("Escape");
       await assertChoiceReturn("wDefaultLocation", scrollTop);
       scrollTop = await openChoice("wStatus"); await admin.mouse.click(4, 4);
@@ -110,7 +110,7 @@ for (const [screen, viewport] of [["compact", { width: 1280, height: 720 }], ["l
         await admin.locator(`#wCustomerChoice [data-sheet="customer-choice-apply"][data-value="${selected}"]`).click();
         await admin.locator("#wCustomerForm").waitFor();
       }
-      await choose("wPaymentTerms", "net-14"); await choose("wDefaultLocation", riverside.id);
+      await choose("wDefaultLocation", riverside.id);
       await choose("wStatus", "On hold"); assert.equal(await admin.locator("#wStatus").inputValue(), "On hold");
       await choose("wStatus", "Active");
       for (const position of [0, Number.MAX_SAFE_INTEGER]) {
@@ -123,11 +123,21 @@ for (const [screen, viewport] of [["compact", { width: 1280, height: 720 }], ["l
       await screenshot(admin, `desktop-admin-editor-${screen}-${color}`);
       await admin.locator('#wCustomerFooter button[type="submit"]').click(); await admin.locator("#scrim").waitFor({ state: "hidden" });
       assert.equal(saves, 1, "the final customer save sends one versioned write");
-      assert.equal(submitted.ifVersion, original.version); assert.equal(submitted.note, beforeChoices.wNote); assert.equal(submitted.paymentNote, beforeChoices.wPaymentNote);
+      assert.equal(submitted.ifVersion, original.version); assert.equal(submitted.note, beforeChoices.wNote); assert.equal(submitted.paymentNote, undefined);
       const updated = (await api("GET", "/api/admin/wholesale")).body.customers.find((row) => row.id === original.id);
-      assert.equal(updated.version, original.version + 1); assert.equal(updated.defaultLocationId, riverside.id); assert.equal(updated.paymentTerms, "net-14"); assert.equal(updated.status, "Active");
+      assert.equal(updated.version, original.version + 1); assert.equal(updated.defaultLocationId, riverside.id); assert.equal(updated.paymentTerms, "net-30"); assert.equal(updated.status, "Active");
       assert.equal(updated.locations.length, 11); assert.ok(updated.locations.some((location) => location.name === "Unsaved desktop branch" && location.id));
       assert.equal(updated.contact, "Desktop edited contact"); assert.equal(updated.address, "25 Edited Main Street");
+
+      await admin.locator(`[data-act="wh-customer"][data-id="${original.id}"]`).click();
+      const policy = await openBillingPolicy(admin);
+      assert.equal(await policy.locator('[name="paymentTerms"]').inputValue(), "net-30");
+      await policy.locator('[name="paymentTerms"]').selectOption("net-14");
+      await policy.locator('[name="paymentNote"]').fill("Keep these customer-facing payment instructions.");
+      const billingSave = await saveBillingPolicy(admin, policy);
+      assert.equal(billingSave.ifVersion, updated.version);
+      assert.equal(billingSave.paymentTerms, "net-14");
+      assert.equal(billingSave.paymentNote, "Keep these customer-facing payment instructions.");
 
       await page.goto(srv.base + "/wholesale/signin");
       await page.locator("#username").fill(username); await page.locator("#password").fill(password); await page.locator("#login-submit").click();

@@ -118,6 +118,8 @@ test('QuickBooks account history stays scoped and separate from the current ledg
   const page = await context.newPage();
   page.setDefaultTimeout(10000);
   await page.goto(admin+'/#crm/customers/'+encodeURIComponent('wholesale:'+business)+'?tab=billing');
+  await page.getByRole('link',{name:'Open billing in Payment Hub'}).click();
+  await page.waitForURL(url=>url.hash.startsWith('#payment-hub/invoices?tool=account&'));
   const panel = page.locator('.ac-quickbooks-history');
   await panel.getByRole('heading',{name:'QuickBooks history'}).waitFor();
   assert.match(await panel.innerText(),/1 of 2 invoices have a recorded balance/);
@@ -142,7 +144,7 @@ test('QuickBooks account history stays scoped and separate from the current ledg
   assert.deepEqual(await read(await call(history+'?before='+encodeURIComponent(first.next))),{history:null});
 });
 
-test('CRM invoice filtering preserves the focus the operator owns when a response arrives', async t => {
+test('Payment Hub account invoice filtering preserves the focus the operator owns when a response arrives', async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());
   const db = await fixture.runtime.getD1Database('DB');
@@ -177,7 +179,7 @@ test('CRM invoice filtering preserves the focus the operator owns when a respons
           else await route.fallback();
         });
       }
-      await page.goto(admin+'/#crm/customers/'+encodeURIComponent('wholesale:'+business)+'?tab=billing');
+      await page.goto(admin+'/#payment-hub/invoices?'+new URLSearchParams({tool:'account',customer:business,branch:'all'}));
       const filter = page.getByLabel('Invoice status',{exact:true});
       const location = page.getByLabel('Location',{exact:true});
       await filter.waitFor();

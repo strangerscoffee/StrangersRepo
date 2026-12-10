@@ -175,11 +175,12 @@ test("CRM billing uses owned invoices, exact Live balances and branch allocation
   assert.equal((await legacy("?workspace=1")).accounts.length, 3);
 });
 
-test("the Invoicing workspace links to Customers and keeps the full billing sheet for accounts outside it", async () => {
+test("Payment Hub links to Customers and opens account billing in the correct workspace", async () => {
   const source = await readFile(new URL("../public/admin/wholesale-invoice-workspace.js", import.meta.url), "utf8");
-  const location = { hash: "#wholesale/invoices" };
+  const hub = "#payment-hub/invoices";
+  const location = { hash: hub };
   const window = {};
-  runInNewContext(source, { window, location, encodeURIComponent, clearTimeout });
+  runInNewContext(source, { window, location, URLSearchParams, encodeURIComponent, clearTimeout });
   const html = (strings, ...values) => strings.reduce((result, chunk, index) => result + chunk + String(values[index] ?? ""), "");
   const legacy = {
     id: unindexed, business: "Legacy Business", terms: { label: "30 days" }, address: "Norwich", postcode: "NR1 1AA",
@@ -204,12 +205,12 @@ test("the Invoicing workspace links to Customers and keeps the full billing shee
   assert.match(directory, /href="#crm\/customers\?source=wholesale"/);
   assert.doesNotMatch(directory, /Search billing accounts/);
   await workspace.act("account-sheet", customer);
-  assert.equal(location.hash, "#crm/customers/" + encodeURIComponent("wholesale:" + customer) + "?tab=billing&source=wholesale");
+  assert.equal(location.hash, "#payment-hub/invoices?tool=account&customer=" + customer + "&branch=all");
   assert.equal(closes, 1);
   assert.equal(liveSheets.length, 0);
-  location.hash = "#wholesale/invoices";
+  location.hash = hub;
   await workspace.act("account-sheet", unindexed);
-  assert.equal(location.hash, "#wholesale/invoices");
+  assert.equal(location.hash, hub);
   for (const action of ["Open invoice", "Review billing", "Billing schedule", "Preview statement"]) {
     assert.ok(liveSheets[0].sheet.includes(action));
   }
@@ -217,7 +218,7 @@ test("the Invoicing workspace links to Customers and keeps the full billing shee
   let returns = 0;
   await workspace.openAccount(customer, () => { returns++; });
   assert.equal(calls.at(-1)[1], "/api/admin/wholesale/invoicing/accounts/" + customer);
-  assert.equal(location.hash, "#wholesale/invoices");
+  assert.equal(location.hash, hub);
   assert.equal(closes, 1);
   liveSheets.at(-1).back();
   assert.equal(returns, 1, "contextual billing keeps the originating order or invoice as Back");

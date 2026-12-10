@@ -1,13 +1,17 @@
 // VAT invoices are issued once from saved real orders. Payment recording never moves money.
 import { MAX_QUANTITY } from "../public/wholesale/limits.js";
+import { csvCell } from "../public/shared/csv.js";
 import { audit } from "./audit";
 import { ApiError, type Env, invalid, json, readJson } from "./http";
 import { decode, get, object, text, version, type Row, type Versioned } from "./wholesaleStore";
 import type { Customer, OrderingUser } from "./wholesaleAccounts";
-import { tidyPostalAddress } from "./wholesaleCustomers";
+import { customerLocations, tidyPostalAddress } from "./wholesaleCustomers";
+import { scopedBranchInvoices } from "./invoicing/branchScope";
+import { periodOf } from "./invoicing/billingData";
+import { recoveryPending } from "./quickbooks/recoveryState";
 import { invoicePdf } from "./wholesaleInvoicePdf";
 import { billingAddressFor, billingException, billingHistory } from "./quickbooks/billingReviews";
-import {withAccounting,accountingSummary,LIVE_ACCOUNTING_JOIN,INVOICE_WORK_REVIEW_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL} from "./quickbooks/observations";
+import {withAccounting,accountingSummary,LIVE_ACCOUNTING_JOIN,INVOICE_WORK_REVIEW_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL,UNCONFIRMED_BALANCE_SQL} from "./quickbooks/observations";
 import { nextSharedNumber, NumberUnavailable, type NumberingCompany } from "./quickbooks/sharedNumber";
 
 export interface VatRate { id: string; label: string; basisPoints: number }
@@ -597,55 +601,141 @@ export async function handleInvoiceAdmin(req: Request, env: Env, route: string, 
     return json({ invoice: await presented(env,row) });
   }
   if (route === "invoices" && req.method === "GET") return invoiceList(req, env);
+  if (route === "invoices/register.csv" && req.method === "GET") return invoiceRegisterCsv(req, env);
   const match = /^invoices\/(\d+)(\/pdf)?$/.exec(route);
   if (match && req.method === "GET") {
     const row = await env.DB.prepare("SELECT * FROM wholesale_invoices WHERE seq=?").bind(integer(Number(match[1]), "invoice ID", 1, Number.MAX_SAFE_INTEGER)).first<InvoiceRow>();
-    if (!row) throw missing(); return match[2] ? issuedPdf(env,row) : json({ invoice: await presented(env,row) });
+    const scope = await adminInvoiceScope(env, new URL(req.url).searchParams);
+    if (!row || scope && row.customer_id !== scope.customer.id) throw missing();
+    if (scope?.branch) {
+      const boundary = scopedBranchInvoices(scope.customer.id, scope.branch.id);
+      const permitted = await env.DB.prepare(`SELECT seq FROM (${boundary.sql}) WHERE seq=? AND visibility='branch'`).bind(...boundary.args, row.seq).first();
+      if (!permitted) throw missing();
+    }
+    if (match[2]) return issuedPdf(env,row);
+    const [invoice, evidence] = await Promise.all([presented(env, row), invoiceEvidence(env, row.seq)]);
+    return json({ invoice, evidence });
   }
   return null;
 }
 
+async function adminInvoiceScope(env: Env, query: URLSearchParams) {
+  const id = query.get("customer"), branchId = query.get("branch") ?? "all";
+  if (id === null && !query.has("branch")) return null;
+  if (!id || !/^[A-Za-z0-9_-]{1,100}$/.test(id) || query.getAll("branch").length > 1 || query.getAll("customer").length > 1) throw invalid("Choose a wholesale account and location.");
+  const customer = await get<Customer>(env, "customer", id);
+  if (!customer) throw missing();
+  const branch = branchId === "all" ? null : customerLocations(customer).find(location => location.id === branchId);
+  if (branch === undefined) throw invalid("Choose a location belonging to this account.");
+  return { customer, branch };
+}
+
+const KNOWN_INVOICE_SEARCH = `(instr(lower(i.invoice_number),?1)>0
+  OR instr(lower(json_extract(i.data,'$.billTo.name')),?1)>0
+  OR instr(lower(json_extract(i.data,'$.orderReference')),?1)>0
+  OR instr(lower(i.order_id),?1)>0
+  OR instr(lower(i.payment_reference),?1)>0
+  OR EXISTS (SELECT 1 FROM wholesale_invoice_coverage coverage
+    LEFT JOIN wholesale_preview booked ON booked.kind='order' AND booked.id=coverage.order_id
+    WHERE coverage.invoice_id=i.seq AND (instr(lower(coverage.order_id),?1)>0 OR instr(lower(json_extract(booked.data,'$.reference')),?1)>0)))`;
+
+async function adminInvoiceFilter(env: Env, query: URLSearchParams) {
+  const scope = await adminInvoiceScope(env, query);
+  const search = text(query.get("q") || "", "search", 120).toLowerCase();
+  const queue = query.get("queue") || "all";
+  if (!["all", "overdue", "soon", "review", "open", "settled"].includes(queue)) throw invalid("Choose a listed invoice queue.");
+  const terms: string[] = [], bindings: (string | number)[] = [];
+  if (search) { terms.push(KNOWN_INVOICE_SEARCH); bindings.push(search); }
+  const scopeTerms: string[] = [], scopeBindings: (string | number)[] = [];
+  const boundary = scope?.branch && scopedBranchInvoices(scope.customer.id, scope.branch.id);
+  if (scope) { scopeTerms.push("i.customer_id=?"); scopeBindings.push(scope.customer.id); }
+  if (boundary) {
+    scopeTerms.push(`i.seq IN (SELECT seq FROM (${boundary.sql}) WHERE visibility='branch')`);
+    scopeBindings.push(...boundary.args);
+  }
+  terms.push(...scopeTerms); bindings.push(...scopeBindings);
+  if (queue === "review") terms.push(INVOICE_WORK_REVIEW_SQL);
+  if (queue === "settled") terms.push(OUTSTANDING_BALANCE_SQL + "=0", `NOT ${UNCONFIRMED_BALANCE_SQL}`, `NOT ${INVOICE_WORK_REVIEW_SQL}`);
+  if (["open", "overdue", "soon"].includes(queue)) terms.push(OUTSTANDING_BALANCE_SQL + ">0");
+  if (queue === "overdue") { terms.push(PAYMENT_DUE_SQL + "<?"); bindings.push(today()); }
+  if (queue === "soon") {
+    const start = today(), end = new Date(Date.parse(start + "T00:00:00Z") + 7 * 86400000).toISOString().slice(0, 10);
+    terms.push(PAYMENT_DUE_SQL + " BETWEEN ? AND ?"); bindings.push(start, end);
+  }
+  return { terms, bindings, scopeTerms, scopeBindings, scope, boundary, joins: queue === "all" ? "" : " " + LIVE_ACCOUNTING_JOIN };
+}
+
+async function invoiceEvidence(env: Env, id: number) {
+  const [posting, providerReceipts, receiptReservations] = await Promise.all([
+    env.DB.prepare(`SELECT e.state AS status,e.email_state AS emailState,
+      CASE WHEN ${recoveryPending('e')} THEN e.id END AS recoveryExportId
+      FROM quickbooks_exports e WHERE e.invoice_id=? AND e.environment='production'
+      ORDER BY (e.state='linked') DESC,e.id DESC LIMIT 1`).bind(id).first<{ status: string; emailState: string; recoveryExportId: number | null }>(),
+    env.DB.prepare(`SELECT r.payment_id AS paymentId,r.realm_id AS realmId,r.reference,SUM(a.amount_pence) AS amountPence,
+      MAX(a.reversed) AS reversed FROM quickbooks_exports e JOIN qb_payment_allocations a
+      ON a.environment=e.environment AND a.realm_id=e.realm_id AND a.txn_type='Invoice' AND a.txn_id=e.remote_id
+      JOIN qb_payment_receipts r ON r.environment=a.environment AND r.realm_id=a.realm_id AND r.payment_id=a.payment_id
+      JOIN quickbooks_connections company ON company.environment=r.environment AND company.realm_id=r.realm_id
+      WHERE e.invoice_id=? AND e.environment='production' AND e.state='linked'
+      GROUP BY r.realm_id,r.payment_id ORDER BY r.txn_date DESC,r.payment_id LIMIT 35`).bind(id).all(),
+    env.DB.prepare(`SELECT r.payment_id AS paymentId,r.realm_id AS realmId,p.reference,SUM(r.amount_pence) AS amountPence
+      FROM wholesale_invoice_coverage coverage JOIN qb_payment_reservations r ON r.order_id=coverage.order_id
+      JOIN qb_payment_receipts p ON p.environment=r.environment AND p.realm_id=r.realm_id AND p.payment_id=r.payment_id
+      JOIN quickbooks_connections c ON c.environment=r.environment AND c.realm_id=r.realm_id
+        AND p.connection_generation=c.generation AND p.connection_version=c.version
+      WHERE coverage.invoice_id=? AND r.environment='production' AND r.status IN ('reserved','review') AND r.amount_pence>0
+      GROUP BY r.realm_id,r.payment_id ORDER BY r.payment_id DESC LIMIT 35`).bind(id).all(),
+  ]);
+  return { posting, providerReceipts: providerReceipts.results, receiptReservations: receiptReservations.results };
+}
+
 async function invoiceList(req: Request, env: Env, customerId?: string): Promise<Response> {
   const query = new URL(req.url).searchParams, cursor = query.get("cursor");
-  const conditions: string[] = [], bindings: (string | number)[] = [];
-  let joins = "";
-  if (customerId) {
-    conditions.push("i.customer_id=?");
-    bindings.push(customerId);
-  } else {
-    const search = text(query.get("q") || "", "search", 120).toLowerCase();
-    const queue = query.get("queue") || "all";
-    if (!["all", "overdue", "soon", "review"].includes(queue)) throw invalid("Choose a listed invoice queue.");
-    if (search) {
-      conditions.push("(instr(lower(i.invoice_number),?)>0 OR instr(lower(json_extract(i.data,'$.billTo.name')),?)>0)");
-      bindings.push(search, search);
-    }
-    if (queue !== "all") {
-      joins = " " + LIVE_ACCOUNTING_JOIN;
-      if (queue === "review") conditions.push(INVOICE_WORK_REVIEW_SQL);
-      else {
-        conditions.push(OUTSTANDING_BALANCE_SQL + ">0");
-        if (queue === "overdue") { conditions.push(PAYMENT_DUE_SQL + "<?"); bindings.push(today()); }
-        else {
-          const start = today(), end = new Date(Date.parse(start + "T00:00:00Z") + 7 * 86400000).toISOString().slice(0, 10);
-          conditions.push(PAYMENT_DUE_SQL + " BETWEEN ? AND ?");
-          bindings.push(start, end);
-        }
-      }
-    }
-  }
-  const where = conditions.length ? conditions.join(" AND ") : "1=1";
+  const filter = customerId ? null : await adminInvoiceFilter(env, query);
+  const { terms, bindings, joins } = filter || { terms: ["i.customer_id=?"], bindings: [customerId!], joins: "" };
+  const where = terms.length ? terms.join(" AND ") : "1=1";
   const after = cursor ? " AND i.seq < ?" : "";
   const values = [...bindings];
   if (cursor) values.push(integer(Number(cursor), "invoice page", 1, Number.MAX_SAFE_INTEGER));
-  const [rows, summary, matching] = await Promise.all([
+  const [rows, summary, matching, shared] = await Promise.all([
     env.DB.prepare(`SELECT i.* FROM wholesale_invoices i${joins} WHERE ${where}${after} ORDER BY i.seq DESC LIMIT 201`).bind(...values).all<InvoiceRow>(),
-    accountingSummary(env, customerId, !customerId),
-    !customerId && conditions.length ? env.DB.prepare(`SELECT COUNT(*) AS n FROM wholesale_invoices i${joins} WHERE ${where}`).bind(...bindings).first<{n:number}>() : null,
+    filter?.boundary ? env.DB.prepare(`SELECT COUNT(*) AS count,COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}),0) AS outstandingPence,
+      COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}) FILTER(WHERE ${PAYMENT_DUE_SQL}<?),0) AS overduePence,
+      COUNT(*) FILTER(WHERE ${OUTSTANDING_BALANCE_SQL}>0 AND ${PAYMENT_DUE_SQL}<?) AS overdueCount,
+      COUNT(*) FILTER(WHERE ${INVOICE_WORK_REVIEW_SQL}) AS reviewCount FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
+      WHERE ${filter.scopeTerms.join(" AND ")}`).bind(today(), today(), ...filter.scopeBindings).first<{count:number;outstandingPence:number;overduePence:number;overdueCount:number;reviewCount:number}>()
+      : accountingSummary(env, customerId || filter?.scope?.customer.id, !customerId),
+    filter?.terms.length ? env.DB.prepare(`SELECT COUNT(*) AS n FROM wholesale_invoices i${joins} WHERE ${where}`).bind(...bindings).first<{n:number}>() : null,
+    filter?.boundary ? env.DB.prepare(`SELECT COUNT(*) AS n FROM (${filter.boundary.sql}) WHERE visibility='shared'`).bind(...filter.boundary.args).first<{n:number}>() : null,
   ]);
   const records = rows.results.slice(0, 200);
-  return json({ invoices: await withAccounting(env, records.map(document), !customerId), count: matching?.n ?? summary?.count ?? 0, nextCursor: rows.results.length > 200 ? String(records.at(-1)!.seq) : null, summary: summary || { count: 0, outstandingPence: 0, overduePence: 0, overdueCount: 0 } });
+  const scope = filter?.scope;
+  return json({ invoices: await withAccounting(env, records.map(document), !customerId), count: matching?.n ?? summary?.count ?? 0,
+    nextCursor: rows.results.length > 200 ? String(records.at(-1)!.seq) : null,
+    summary: summary || { count: 0, outstandingPence: 0, overduePence: 0, overdueCount: 0 },
+    ...(scope ? { scope: { business: scope.customer.business, branchLabel: scope.branch?.name || "Whole account", sharedCount: shared?.n || 0 } } : {}),
+  });
 }
+
+async function invoiceRegisterCsv(req: Request, env: Env) {
+  const query = new URL(req.url).searchParams, period = periodOf(query.get("period"));
+  const { terms, bindings } = await adminInvoiceFilter(env, query);
+  terms.push("json_extract(i.data,'$.invoiceDate')>=?", "json_extract(i.data,'$.invoiceDate')<?");
+  const { results } = await env.DB.prepare(`SELECT i.invoice_number AS number,json_extract(i.data,'$.billTo.name') AS business,
+      json_extract(i.data,'$.orderReference') AS reference,json_extract(i.data,'$.invoiceDate') AS issued,
+      ${PAYMENT_DUE_SQL} AS due,CASE WHEN e.id IS NULL THEN 'Strangers' ELSE 'QuickBooks' END AS source,
+      CASE WHEN ${UNCONFIRMED_BALANCE_SQL} THEN NULL ELSE ${OUTSTANDING_BALANCE_SQL} END AS balancePence,
+      o.observed_at AS checkedAt, CASE WHEN o.status='voided' THEN 'Voided' WHEN ${UNCONFIRMED_BALANCE_SQL} THEN 'Unconfirmed' ELSE 'Confirmed' END AS status
+    FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN} WHERE ${terms.join(" AND ")} ORDER BY i.seq DESC LIMIT 5001`)
+    .bind(...bindings, period.start, period.next).all<{number:string;business:string;reference:string;issued:string;due:string|null;source:string;balancePence:number|null;checkedAt:number|null;status:string}>();
+  if (results.length > 5000) throw invalid("Narrow the search to export up to 5,000 invoices.");
+  const heading = ["Invoice", "Business", "Order reference", "Issued", "Due", "Balance source", "Balance pence", "Last QuickBooks check", "Balance status"];
+  const rows = results.map(row => [row.number, row.business, row.reference, row.issued, row.due, row.source, row.balancePence, row.checkedAt ? new Date(row.checkedAt).toISOString() : null, row.status]);
+  return new Response([heading, ...rows].map(row => row.map(value => csvCell(value, true)).join(",")).join("\r\n"), { headers: {
+    "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="invoice-register-${period.key}.csv"`, "cache-control": "no-store",
+  } });
+}
+
 export async function handleInvoiceCustomer(req: Request, env: Env, route: string, user: OrderingUser): Promise<Response | null> {
   if (!(route === "invoices" || /^invoices\/\d+(?:\/pdf)?$/.test(route) || /^orders\/WS-[A-F0-9]{32}\/invoice(?:\/pdf)?$/.test(route))) return null;
   if (user.role !== "wholesale") throw new ApiError(403, "permission_denied", "Customer invoices are available only to their wholesale business account.");

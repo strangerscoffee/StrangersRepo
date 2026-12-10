@@ -26,7 +26,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   const PERIODS = [["4", "4 weeks"], ["13", "3 months"], ["52", "12 months"], ["all", "All"]];
   let period = "13", measure = "pence", data = null, stock = {}, loadedAt = 0, loadedFor = null;
   // One customer at a time (their key from the customer list), or everyone.
-  let customer = null, workspace = "roast", generation = 0, selection = 0;
+  let customer = null, workspace = "roast", operationsView = "roast", generation = 0, selection = 0;
   let accountingYear = "", accountingAccount = "", viewRevision = 0, sessionRevision = 0;
   const roastExpanded = new Set();
   // Switching period or £/kg redraws from what's loaded; anything older than a minute, or changed here, loads afresh.
@@ -381,7 +381,8 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
   }
 
   /* ---------- the page ---------- */
-  async function view(read = path => api("GET", path)) {
+  async function view(read = path => api("GET", path), {finance} = {}) {
+    workspace = finance || operationsView;
     const reading = ++viewRevision;
     const [loaded, options] = await Promise.all([
       load(false, read),
@@ -389,7 +390,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     ]);
     if (!loaded || reading !== viewRevision) return html``;
     const accountingAvailable = options?.available === true;
-    if (!accountingAvailable && workspace === "accounting") workspace = "roast";
+    if (finance === "accounting" && !accountingAvailable) return html`<p class="hint">Reviewed QuickBooks accounting is unavailable.</p>`;
     const s = data.sources, cut = slice();
     const sourceText = [s.siteOrders ? `${n(s.siteOrders)} site ${s.siteOrders === 1 ? "order" : "orders"} since ${longDay(s.firstSiteOrder)}` : "no site orders yet", s.historyRows ? `QuickBooks history ${longDay(s.historyFirst)} to ${longDay(s.historyUntil && s.historyUntil <= s.historyLast ? s.historyUntil : s.historyLast)}` : "no QuickBooks history imported"].join(" · ");
     const empty = !data.weekly.length && !data.roast.rows.length;
@@ -400,14 +401,14 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       catch (error) { issue = error.message || "Could not load reviewed QuickBooks history."; }
       if (reading !== viewRevision || workspace !== "accounting" || path !== accountingPath()) return html``;
     }
-    const views = empty && workspace !== "accounting" ? [] : [["roast","Roast plan"],["forecast","Forecast"],["sales","Sales"]];
-    if (accountingAvailable) views.push(["accounting","QuickBooks accounting"]);
+    const views = finance || empty ? [] : [["roast","Roast plan"],["forecast","Forecast"]];
     return html`<div class="ins-workspace">${workspace === "accounting" ? "" : html`<div class="toolbar"><p class="hint">${sourceText}</p>
-      <details class="ins-tools"><summary class="btn soft">Data &amp; export ${svg("chev")}</summary><div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge">${s.unreviewedProducts}</span>` : ""}</button>` : ""}${empty ? "" : html`<button class="btn soft" type="button" data-act="wh-ins-csv">${svg("dl")}Download CSV</button>`}</div></details></div>
-      ${s.unreviewedProducts ? html`<div class="ins-note group"><p><b>${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</b> The site guessed which coffee and bag size each one is; check them so the history counts the right coffee.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}`}
+      ${finance ? html`<div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge">${s.unreviewedProducts}</span>` : ""}</button>` : ""}${empty ? "" : html`<button class="btn soft" type="button" data-act="wh-ins-csv">${svg("dl")}Download CSV</button>`}</div>`
+        : html`<div class="row"><a class="btn soft" href="#payment-hub/reconciliation?tool=sales">Sales reports</a>${accountingAvailable ? html`<a class="btn soft" href="#payment-hub/reconciliation?tool=accounting">QuickBooks accounting</a>` : ""}</div>`}</div>
+      ${finance && s.unreviewedProducts ? html`<div class="ins-note group"><p><b>${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</b> Check the coffee and bag size mappings for the imported history.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}`}
       ${views.length ? html`<div class="w-queue-controls" role="group" aria-label="Insights views">${views.map(([id,label]) => html`<button class="btn sm soft" type="button" data-act="wh-ins-view" data-id="${id}" aria-pressed="${workspace === id}">${label}</button>`)}</div>` : ""}
       ${workspace === "accounting" ? html`<div class="ins-results">${accountingReport(accounting, issue)}</div>` :
-      empty ? html`<div class="w-empty"><span class="ic mut">${svg("pulse")}</span><h3>No sales to show yet</h3><p>Insights fill in as customer orders arrive. Import your QuickBooks sales history to see past years and a seasonal forecast straight away.</p><button class="btn" type="button" data-act="wh-ins-import">Import QuickBooks history</button></div>` : html`
+      empty ? html`<div class="w-empty"><span class="ic mut">${svg("pulse")}</span><h3>No sales to show yet</h3><p>Sales history appears as customer orders arrive or reports are imported.</p></div>` : html`
       <div class="ins-filters"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? data.customer.name : "All customers"}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}</div>
       ${workspace === "sales" ? html`<div class="segwrap ins-periods"><div class="seg" data-sc-slider="admin-insights-period" role="group" aria-label="Period">${PERIODS.map(([v, l]) => html`<button type="button" data-act="wh-ins-period" data-id="${v}" aria-pressed="${period === v}">${l}</button>`)}</div></div>` : ""}
       <div class="ins-results">${workspace === "sales" ? html`${data.customer ? customerCard(data.customer) : ""}${tiles(cut)}${movers(cut)}${overTime(cut)}${byCoffee(cut)}${data.customer ? "" : customers()}` : workspace === "forecast" ? forecast() : roast()}</div>`}</div>`;
@@ -437,7 +438,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     return html`${ui.card("Roaster", html`${ui.row("Green coffee per batch", batchSettings.batchKg + " kg", ui.action("Edit batch settings", "wh-ins-batch"))}
       ${ui.row("Roasted yield per batch", batchSettings.yieldKg + " kg")}`)}
       ${ui.card("QuickBooks sales history", html`${ui.row("History cut-off", batchSettings.historyUntil ? longDay(batchSettings.historyUntil) : "Date of the first site order")}
-      ${ui.row("Historical product mappings", "Match imported products to coffees and bag sizes.", ui.action("Manage mappings", "wh-ins-products"))}`)}`;
+      ${ui.row("Historical product mappings", "Match imported products to coffees and bag sizes.", html`<a class="btn sm soft" href="#payment-hub/reconciliation?tool=sales">Open Sales reports</a>`)}`)}`;
   }
   function openBatch(s) {
     openSheet(html`<div class="w-sheet"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Roasting and history</h2><p class="hint">Used for the roast plan and to stop QuickBooks history overlapping site orders.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
@@ -581,13 +582,13 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
 
   return {
     view, settingsView,
-    state: () => ({ workspace, period, measure, customer, accountingYear, accountingAccount }),
-    restore(saved) { if (saved) ({ workspace, period, measure, customer, accountingYear = "", accountingAccount = "" } = saved); },
-    openRoastPlan() { workspace = "roast"; customer = null; },
-    clear() { generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = "roast"; period = "13"; measure = "pence"; accountingYear = accountingAccount = ""; roastExpanded.clear(); },
+    state: () => ({ operationsView, period, measure, customer, accountingYear, accountingAccount }),
+    restore(saved) { if (saved) ({ operationsView = "roast", period, measure, customer, accountingYear = "", accountingAccount = "" } = saved); },
+    openRoastPlan() { operationsView = "roast"; customer = null; },
+    clear() { generation++; selection++; viewRevision++; sessionRevision++; batchSettings = null; data = null; stock = {}; loadedAt = 0; loadedFor = customer = null; workspace = operationsView = "roast"; period = "13"; measure = "pence"; accountingYear = accountingAccount = ""; roastExpanded.clear(); },
     async act(name, id) {
-      if (name === "wh-ins-view" && ["roast","forecast","sales","accounting"].includes(id) && workspace !== id) {
-        workspace = id;
+      if (name === "wh-ins-view" && ["roast","forecast"].includes(id) && operationsView !== id) {
+        operationsView = id;
         await showSelection({ focus: `[data-act="wh-ins-view"][data-id="${id}"]` });
       }
       if (name === "wh-ins-accounting-year" && /^\d{4}$/.test(id)) { accountingYear = id; await showSelection(); }

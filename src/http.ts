@@ -42,6 +42,8 @@ export interface Env {
   QUICKBOOKS_PRODUCTION_CLIENT_SECRET?: string;
   QUICKBOOKS_SANDBOX_WEBHOOK_TOKEN?: string;
   QUICKBOOKS_PRODUCTION_WEBHOOK_TOKEN?: string;
+  QUICKBOOKS_AUTO_RESERVE_COMPANY?: string; // Explicitly approved environment:realm for exact-reference automatic reservations.
+  QUICKBOOKS_PAYMENT_APPLICATION_SANDBOX_REALM?: string; // Explicit company for the reviewed UK Sandbox payment pilot.
   QUICKBOOKS_TEST_ORIGIN?: string; // local harness only; ignored on deployed hosts
   RESEND_API_KEY?: string; // rota emails (src/email/): a secret the host adds in Cloudflare; without it nothing is sent
   WHOLESALE_ROYAL_MAIL_CLICK_DROP_KEY?: string;

@@ -111,7 +111,7 @@ export async function readCompany(config:Config,realm:string,access:string){
   return{name,country:['GB','GBR','UK','UNITED KINGDOM'].includes(country)?'GB':country,currency:typeof currency==='string'?currency:'',customNumbers:prefs.Preferences?.SalesFormsPrefs?.CustomTxnNumbers===true};
 }
 // All reads in one logical request share a fixed company and finite provider budget.
-// Call check() before returning results or saving. Writes are used only by the durable export worker.
+// Call check() before returning results or saving. Persist and guard the intended operation before a provider write.
 export async function resourceReader(req:Request,env:Env,expected?:Connection,mode:Environment='sandbox'){
   const row=expected||await connection(env,mode),config=await configured(req,env,row.environment);if(row.status!=='connected')throw new ApiError(409,'quickbooks_reconnect','Connect and confirm this QuickBooks company first.');
   let used=await token(env,config,row);

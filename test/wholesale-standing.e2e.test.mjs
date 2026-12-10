@@ -1,3 +1,4 @@
+import { openBillingPolicy, saveBillingPolicy } from "./wholesale-ui-helpers.mjs";
 import { openWholesaleOrders } from './wholesale-ui-helpers.mjs';
 // Standing orders in a browser: Admin sets a dispatch day and a repeat on a customer order, edits its bags, marks it
 // dispatched and finds the next run; the customer sees the day, the schedule and the change on My orders. On a desktop,
@@ -191,15 +192,20 @@ test("Admin: Every month, Never invoice and Free delivery (the owner's request, 
   const customerId = saved.customerId;
   await p.goto(srv.base + "/admin#wholesale/customers");
   await p.locator(`[data-act="wh-customer"][data-id="${customerId}"]`).click();
-  await p.locator("#wNoInvoice").check(); await p.locator("#wFreeDelivery").check();
+  await p.locator("#wFreeDelivery").check();
   // Their own Royal Mail service, from the choice sheet like payment terms.
   await p.locator('[data-sheet="customer-choice"][data-choice="wRoyalMailService"]').click();
   await p.locator('[data-sheet="customer-choice-apply"][data-value="TPS48"]').click();
   await p.locator("#wRoyalMailServiceValue", { hasText: "TPS48" }).waitFor();
-  assert.equal(await p.locator("#wNoInvoice").isChecked(), true, "choosing a service keeps the other changes");
+  assert.equal(await p.locator("#wFreeDelivery").isChecked(), true, "choosing a service keeps the other changes");
   await p.screenshot({ path: `${process.env.SHOT_DIR || "/tmp"}/customer-royal-mail-service.png`, fullPage: false });
   await p.locator('#wCustomerForm button[type="submit"]').first().click();
   await p.locator("#wCustomerForm").waitFor({ state: "detached" });
+  await p.locator(`[data-act="wh-customer"][data-id="${customerId}"]`).click();
+  const policy = await openBillingPolicy(p);
+  await policy.locator('[name="noInvoice"]').check();
+  await saveBillingPolicy(p, policy);
+  await p.goBack();
   const customer = (await call("GET", "/api/admin/wholesale")).body.customers.find((c) => c.id === customerId);
   assert.equal(customer.noInvoice, true); assert.equal(customer.freeDelivery, true); assert.equal(customer.royalMailService, "TPS48");
   await p.locator(`[data-act="wh-customer"][data-id="${customerId}"]`, { hasText: "Never invoiced · Free delivery · Royal Mail TPS48" }).waitFor(); // after the list reloads

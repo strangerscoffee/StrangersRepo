@@ -915,6 +915,26 @@ test('Runtime backups preserve original operations and links while excluding cre
  const serialized=JSON.stringify(qb);for(const secret of ['fake-access','fake-refresh','token_data','state_hash','client_secret'])assert.ok(!serialized.includes(secret),secret+' must be absent');
  const linked=qb.exports.find(row=>row.environment==='production'&&row.invoice_id===first.id);assert.ok(linked.remote_id);assert.ok(linked.company_name);assert.ok(qb.observations.some(row=>row.export_id===linked.id));
 });
+test('Payment backup retains the provider and turns in-flight applications into uncertain evidence',async()=>{
+ srv.sql(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
+   amount_pence,requested_pence,status,created_at,updated_at,updated_by)
+   VALUES('backup-hold','sandbox','1234567890','919','WS-BACKUP','fixture-business','3','GBP',1200,1200,'reserved',1,1,'fixture')`);
+ srv.sql(`INSERT INTO qb_payment_applications(id,reservation_id,environment,realm_id,payment_id,invoice_id,provider_invoice_id,
+   connection_generation,connection_version,receipt_version,reservation_version,export_id,export_version,order_version,
+   payment_token,amount_pence,payment_before_pence,invoice_before_pence,baseline_links,payload,provider,status,submitted_at,actor,created_at)
+   VALUES('backup-application','backup-hold','sandbox','1234567890','919',12,'123','backup-generation',1,1,1,13,1,1,
+   '2',1200,1200,1200,'{}','{}','fixture','sending',1,'fixture',1)`);
+ const created=(await ok('POST','/api/admin/backups',{})).body;
+ const qb=(await ok('GET','/api/admin/backups/'+created.backup.id)).body.quickbooks;
+ const application=qb.paymentApplications.find(row=>row.id==='backup-application');
+ assert.equal(application.provider,'fixture');
+ assert.equal(application.status,'uncertain');
+ assert.equal(application.payment_id,'919');
+ assert.equal(application.payload,'{}');
+ assert.equal(qb.paymentReservations.find(row=>row.id==='backup-hold').amount_pence,1200);
+ assert.equal(qb.paymentReservationAudit.find(row=>row.reservation_id==='backup-hold').status,'reserved');
+ assert.equal(qb.settings.live_approval,null);
+});
 test('Export history pages original companies without mixing Sandbox and Live or losing invoice lookup after reconnect',async()=>{
  const initial=(await ok('GET',root+'/exports')).body.exports.length;
  srv.sql(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<55) INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,state,created_at,updated_at) SELECT 'sandbox','previous-test-company','Previous sandbox',e.company_vat,10000+n.x,'history-test-'||n.x,e.fingerprint,e.payload,e.payload_hash,e.source_hash,e.created_by,e.preview,e.profiles,e.connection_generation,e.mapping_version,'review',e.created_at,e.updated_at FROM n CROSS JOIN quickbooks_exports e WHERE e.id=(SELECT MIN(id) FROM quickbooks_exports)`);

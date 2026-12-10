@@ -193,7 +193,7 @@ export async function overview(env: Env, links: { rota: string; diary: string })
   // Automatic invoices that stopped (src/autoInvoice.ts), e.g. a number already taken by an invoice typed into QuickBooks: say which and why.
   if (heldInvoices && heldInvoices.n) {
     attention.push({ tone: "warn", icon: "warn", title: heldInvoices.n === 1 ? `${heldInvoices.business}'s invoice needs attention` : `${heldInvoices.n} automatic invoices need attention`,
-      detail: numberConflictMessage(heldInvoices.reason || "").replace(/^QuickBooks: /, "").slice(0, 220), action: { label: "Open Invoicing", href: "#wholesale/invoices" } });
+      detail: numberConflictMessage(heldInvoices.reason || "").replace(/^QuickBooks: /, "").slice(0, 220), action: { label: "Open Payment Hub", href: "#payment-hub" } });
   }
   if (slackFails && slackFails.n) {
     attention.push({ tone: "warn", icon: "warn", title: `${slackFails.n} Slack ${slackFails.n === 1 ? "notification needs" : "notifications need"} attention`,

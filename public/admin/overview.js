@@ -55,7 +55,7 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
     const operationalNotices = [
       ...x.alerts,
       ...closures,
-      ...d.attention.filter(notice => notice.action.href === "#wholesale/invoices" || notice.action.href?.startsWith("#crm/customers/")),
+      ...d.attention.filter(notice => notice.action.href === "#payment-hub" || notice.action.href === "#wholesale/invoices" || notice.action.href?.startsWith("#crm/customers/")),
     ];
     // Leave deadlines and accrual reviews belong with the routine requests. Scheduled rota publication is in Next up.
     const peopleNotices = d.attention.filter(notice => notice.action.href === l.rota + "#leave-admin");

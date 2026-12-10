@@ -978,7 +978,7 @@ test("the rota host: / is the rota, diary pages go there, diary APIs are refused
     assert.equal((await get("/")).headers.get("location"), "/signin", "signed out: sign in on the rota host");
     assert.equal((await get("/rota/rota.js")).status, 200, "the rota's code loads signed out (no data in it)");
     assert.equal((await get("/shared/core.js")).status, 200, "and the helpers it shares with the diary");
-    for (const asset of ["/shared/staff-navigation.js", "/shared/staff-navigation.css"]) {
+    for (const asset of ["/shared/payroll-review.js", "/shared/staff-navigation.js", "/shared/staff-navigation.css"]) {
       assert.equal((await get(asset)).status, 200, asset + " loads before sign-in");
     }
     assert.equal((await get("/diary/core.js")).status, 302, "but not the diary's, on the rota's address");
@@ -990,11 +990,20 @@ test("the rota host: / is the rota, diary pages go there, diary APIs are refused
     assert.match(await home.text(), /rota\.js/, "/ serves the rota app");
     assert.equal((await get("/rota/", c)).headers.get("location"), "/");
     for (const p of ["/admin", "/index.html", "/diary/core.js", "/diary/start.js", "/claude-shim.js"]) assert.equal((await get(p, c)).headers.get("location"), "/", p + " goes to the rota");
-    for (const p of ["/theme.css", "/ui.css", "/rota/rota.js", "/rota/sickness.js", "/rota/rota.css", "/pinpad.js", "/shared/core.js"]) assert.equal((await get(p, c)).status, 200, p);
+    for (const p of ["/theme.css", "/ui.css", "/rota/rota.js", "/rota/sickness.js", "/rota/rota.css", "/pinpad.js", "/shared/core.js", "/shared/payroll-review.js"]) assert.equal((await get(p, c)).status, 200, p);
     const html = await (await get("/", c)).text();
-    const assetPath = value => new URL(value, "http://localhost").pathname.replace(/^\/_releases\/[a-f0-9]{20}\//, "/");
-    const startup = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(match => assetPath(match[1]));
-    assert.deepEqual(startup.slice(-4), ["/shared/core.js", "/shared/staff-navigation.js", "/pinpad.js", "/rota/rota.js"]);
+    const assetPath = src => {
+      const pinned = /^\/_releases\/[a-f0-9]{20}(\/[^?#]+\.js)$/.exec(src) || /^(\/[^?#]+\.js)\?v=[a-f0-9]+$/.exec(src);
+      assert.ok(pinned, `expected an immutable script URL, got ${src}`);
+      return pinned[1];
+    };
+    const startupURLs = [...html.matchAll(/<script src="([^"]+)"><\/script>/g)].map(match => match[1]);
+    const startup = startupURLs.map(assetPath);
+    assert.deepEqual(startup, ["/errors.js", "/shared/core.js", "/shared/payroll-review.js", "/shared/staff-navigation.js", "/pinpad.js", "/rota/rota.js"]);
+    const payroll = await get(startupURLs[startup.indexOf("/shared/payroll-review.js")], c);
+    assert.equal(payroll.status, 200);
+    assert.match(payroll.headers.get("content-type"), /javascript/);
+    assert.equal(payroll.headers.get("cache-control"), "private, max-age=31536000, immutable");
     const deferred = [...html.matchAll(/<template id="rota-[^"]+-assets"><script type="module" src="([^"]+)"/g)].map(match => assetPath(match[1]));
     assert.deepEqual(deferred, ["/rota/leave.js", "/rota/sickness.js", "/rota/planner.js"]);
     assert.ok(deferred.every(path => !startup.includes(path)), "optional features load on their own route");

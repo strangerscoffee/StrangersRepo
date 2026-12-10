@@ -4,7 +4,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { startServer, SETUP_CODE } from "./harness.mjs";
-import { selectInvoiceView, selectWholesaleSection } from "./admin-workspace-helpers.mjs";
+import { selectInvoiceView, openPaymentHub } from "./admin-workspace-helpers.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 let srv, browser, ADMIN;
 const cookieOf = (response) => (response.headers.getSetCookie().find((value) => /^sf(?:bb|_wholesale)_session=[\w-]/.test(value)) || "").split(";")[0];
@@ -72,7 +72,7 @@ test("orders invoiced by hand in QuickBooks are matched and marked, without issu
     });
     try {
       await page.goto(srv.base + "/admin#wholesale");
-      await selectWholesaleSection(page, "invoices");
+      await openPaymentHub(page);
       await selectInvoiceView(page, "today");
       await page.getByRole("button", { name: "Hide figures", exact: true }).click();
       await page.locator('[data-act="wh-invoice-batch"]').first().click();

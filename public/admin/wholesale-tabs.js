@@ -1,9 +1,9 @@
-// Admin → Wholesale → Tabs: every customer's open tab (a running tally of their orders until 6 kg), with £ for admins,
+// Payment Hub → Invoices → Customer tabs: each customer's open tab and recently cleared tabs.
 // and recently cleared tabs. Clearing works as on the staff Wholesale orders page: tick the orders to clear (all of
 // them, or some, leaving the rest on the tab); if the tab changed meanwhile nothing is cleared
 // (src/wholesaleTabs.ts, /api/admin/wholesale/tabs).
 window.WholesaleTabs = function ({ api, html, raw, svg, put, openSheet, closeSheet, reload, toast }) {
-  let data = null, pick = new Set(), pickFor = null;
+  let data = null, pick = new Set(), pickFor = null, orderRecord = null, request = 0, changingOrder = false;
   const ordered = (ms) => "Ordered " + new Date(ms).toLocaleDateString("en-GB", { timeZone: "Europe/London", weekday: "short", day: "numeric", month: "short", year: "numeric" });
   const sumOf = (list) => { const c = list.filter((o) => o.counts); return { orders: list.length, grams: c.reduce((t, o) => t + (o.grams || 0), 0), pence: c.reduce((t, o) => t + (o.pence || 0), 0) }; };
   const NOW = { "on-tab": "Still on the tab", cleared: "Cleared since", "off-tab": "Taken off the tab" };
@@ -18,20 +18,35 @@ window.WholesaleTabs = function ({ api, html, raw, svg, put, openSheet, closeShe
   const lineText = (o) => (o.lines || []).map((l) => `${l.bags} × ${l.title} ${l.size} ${l.grind}${l.decaf ? " decaf" : ""}`).join(", ");
   const bar = (t) => { const pct = Math.min(100, Math.round(t.grams / data.threshold * 100)); return html`<span class="w-tab-bar ${t.ready ? "ready" : ""}" role="progressbar" aria-valuemin="0" aria-valuemax="${data.threshold / 1000}" aria-valuenow="${t.grams / 1000}" aria-label="${weight(t.grams)} of ${weight(data.threshold)}"><span style="width:${pct}%"></span></span>`; };
 
-  async function view(read) {
-    try { data = await read("/api/admin/wholesale/tabs"); }
+  async function view(read, {customer, order} = {}) {
+    const leaving = ++request;
+    const orderPath = /^WS-[A-F0-9]{32}$/.test(order || "") && customer
+      ? "/api/admin/wholesale/orders?" + new URLSearchParams({q:order}) : null;
+    let snapshot, matchingOrder;
+    try {
+      [snapshot, matchingOrder] = await Promise.all([read("/api/admin/wholesale/tabs"), orderPath && read(orderPath)]);
+    }
     catch (error) { return html`<section class="w-tabs-workspace w-list-panel glass" aria-label="Customer tabs"><p class="err" role="alert">Tabs could not be loaded: ${error.message}</p></section>`; }
-    const open = [...data.open].sort((a, b) => Number(b.ready) - Number(a.ready)), ready = open.filter((t) => t.ready).length;
+    if (leaving !== request) return html``;
+    data = snapshot;
+    orderRecord = matchingOrder?.orders.find(item => item.id === order && item.customerId === customer && item.preview === false) || null;
+    const open = data.open.filter(row => !customer || row.customerId === customer).sort((a, b) => Number(b.ready) - Number(a.ready));
+    const ready = open.filter(t => t.ready).length;
+    const cleared = data.cleared.filter(row => !customer || row.customerId === customer);
     return html`<section class="w-tabs-workspace w-list-panel glass" aria-label="Customer tabs">
-      <div class="w-tabs-head"><div><h2>Customer tabs</h2><p class="hint">A running tally of a customer's orders. Clear the tab once it reaches ${weight(data.threshold)}, or sooner. Orders on a tab are packed and dispatched as usual. Put an order on a tab from the order, or tick "Put orders on a tab" on the customer.</p></div>${open.length ? html`<p class="w-tabs-count">${open.length} ${open.length === 1 ? "tab" : "tabs"}${ready ? html` · <b>${ready} ready to clear</b>` : ""}</p>` : ""}</div>
+      <div class="w-tabs-head"><div><h2>Customer tabs</h2><p class="hint">Review the orders on each tab and clear all or selected orders.</p></div>${open.length ? html`<p class="w-tabs-count">${open.length} ${open.length === 1 ? "tab" : "tabs"}${ready ? html` · <b>${ready} ready to clear</b>` : ""}</p>` : ""}</div>
+      ${customer ? html`<p><a class="btn sm soft" href="#payment-hub/invoices?tool=tabs">All customer tabs</a></p>` : ""}
+      ${orderRecord ? html`<div class="item has-action"><div class="tx"><b>${orderRecord.reference || orderRecord.id}</b><span>${orderRecord.business} · ${orderRecord.tabClearedId ? "Tab cleared" : orderRecord.tab ? "On tab" : "Not on tab"}</span></div>
+        ${orderRecord.tabClearedId ? "" : html`<button class="btn soft sm" type="button" data-act="wh-tabs-order" data-id="${orderRecord.id}">${orderRecord.tab ? "Take off tab" : "Put on tab"}</button>`}</div>`
+        : order ? html`<p class="hint">This order is unavailable for the selected business.</p>` : ""}
       ${open.length ? html`<div class="w-tab-cards">${open.map((t) => html`<button class="w-tab-card ${t.ready ? "ready" : ""}" type="button" data-act="wh-tabs-open" data-id="${t.customerId}">
           <span class="w-tab-top"><b>${t.business}</b>${t.ready ? html`<span class="pill ok">${svg("ok")}Ready to clear</span>` : t.autoTab ? html`<span class="pill">Automatic</span>` : ""}</span>
           <span class="w-tab-kg"><strong>${weight(t.grams)}</strong> of ${weight(data.threshold)}</span>${bar(t)}
           ${t.items?.length ? itemPeek(t.items) : ""}
           <span class="w-tab-meta">${t.orders.length ? `${counted(t)} ${counted(t) === 1 ? "order" : "orders"} · ${t.packs} ${t.packs === 1 ? "bag" : "bags"} · ${money(t.pence)}${t.ready ? "" : ` · ${weight(t.toGo)} to go`}` : "Nothing on the tab yet"}</span>
-        </button>`)}</div>` : html`<div class="w-empty"><span class="ic mut">${svg("coffee")}</span><h3>No open tabs</h3><p>Open an order and choose Put on tab, or enable automatic tabs in a customer’s settings.</p></div>`}
+        </button>`)}</div>` : html`<div class="w-empty"><span class="ic mut">${svg("coffee")}</span><h3>No open tabs</h3><p>Open a customer tab from an order or enable automatic tabs for the business in Customers.</p></div>`}
       <h3 class="w-tabs-sub">Recently cleared</h3>
-      ${data.cleared.length ? html`<div class="group">${data.cleared.map((c) => html`<button class="item w-tab-cleared" type="button" data-act="wh-tabs-cleared" data-id="${c.id}"><span class="tx"><b>${c.business}</b><span>${c.kept?.length ? "Part cleared" : "Cleared"} ${date(c.clearedAt)} by ${c.clearedBy}${c.kept?.length ? ` · ${c.kept.length} kept on the tab` : ""}</span></span><span class="end"><strong class="num">${weight(c.grams)}</strong>${Number.isFinite(c.pence) ? html`<span class="w-tab-money">${money(c.pence)}</span>` : ""}${c.kept?.length ? html`<span class="pill">Part</span>` : ""}${c.early ? html`<span class="pill">Early</span>` : ""}</span></button>`)}</div>` : html`<p class="hint">No tabs cleared yet.</p>`}
+      ${cleared.length ? html`<div class="group">${cleared.map((c) => html`<button class="item w-tab-cleared" type="button" data-act="wh-tabs-cleared" data-id="${c.id}"><span class="tx"><b>${c.business}</b><span>${c.kept?.length ? "Part cleared" : "Cleared"} ${date(c.clearedAt)} by ${c.clearedBy}${c.kept?.length ? ` · ${c.kept.length} kept on the tab` : ""}</span></span><span class="end"><strong class="num">${weight(c.grams)}</strong>${Number.isFinite(c.pence) ? html`<span class="w-tab-money">${money(c.pence)}</span>` : ""}${c.kept?.length ? html`<span class="pill">Part</span>` : ""}${c.early ? html`<span class="pill">Early</span>` : ""}</span></button>`)}</div>` : html`<p class="hint">No tabs cleared yet.</p>`}
     </section>`;
   }
 
@@ -102,5 +117,29 @@ window.WholesaleTabs = function ({ api, html, raw, svg, put, openSheet, closeShe
     document.querySelector("#sheetTitle")?.focus({ preventScroll: true });
   }
 
-  return { view, async act(name, id) { if (name === "wh-tabs-open") { pickFor = null; openTab(id); } if (name === "wh-tabs-cleared") openCleared(id); } };
+  async function changeOrder(id, button) {
+    const order = orderRecord;
+    if (changingOrder || order?.id !== id || !button?.isConnected) return;
+    changingOrder = button.disabled = true;
+    try {
+      await api("PUT", "/api/admin/wholesale/orders/" + encodeURIComponent(id) + "/tab", {ifVersion:order.version,onTab:!order.tab});
+      toast(order.tab ? "Taken off the tab." : "Put on the tab.");
+      if (button.isConnected) await reload();
+    } catch (error) {
+      toast(error.message);
+      if (error.code === "conflict" && button.isConnected) await reload();
+    } finally {
+      changingOrder = false;
+      button.disabled = false;
+    }
+  }
+  return {
+    view,
+    clear() { request++; data = orderRecord = pickFor = null; pick.clear(); },
+    async act(name, id, button) {
+      if (name === "wh-tabs-open") { pickFor = null; openTab(id); }
+      if (name === "wh-tabs-cleared") openCleared(id);
+      if (name === "wh-tabs-order") await changeOrder(id, button);
+    },
+  };
 };

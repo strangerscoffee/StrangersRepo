@@ -83,7 +83,7 @@ test("Admin Settings opens from More, searches, edits and returns to the directo
   await directory.waitFor();
   assert.equal(await search.inputValue(), "VAT");
   await page.waitForFunction(() => document.activeElement.dataset.setting === "invoices");
-  const invoiceLink = directory.getByRole("link", {name:"Invoicing", exact:true});
+  const invoiceLink = directory.getByRole("link", {name:"Invoice settings", exact:true});
   assert.equal(await invoiceLink.evaluate(link => link.tabIndex), 0, "returning to the directory keeps the link in tab order");
   await page.keyboard.press("Shift+Tab");
   assert.equal(await search.evaluate(input => input === document.activeElement), true);
@@ -125,7 +125,7 @@ test("Desktop deep links open the same editors and only the selected function is
   await page.getByRole("heading",{name:"My account",exact:true}).waitFor();
   assert.ok(!reads.some(path => /^\/api\/admin\/(consumer|wholesale|crm|people|backups)$/u.test(path)));
   const directory = page.getByRole("navigation",{name:"Settings categories"});
-  await directory.getByRole("link",{name:"Invoicing",exact:true}).click();
+  await directory.getByRole("link",{name:"Invoice settings",exact:true}).click();
   await page.getByRole("switch",{name:"Invoices for customers"}).waitFor();
   assert.ok(await directory.isVisible());
   await directory.evaluate(nav => { nav.scrollTop = nav.scrollHeight; });
@@ -225,27 +225,66 @@ test("every settings function opens on a phone, and draft edits preserve concurr
   assert.deepEqual(errors,[]);
 });
 
-test("payroll and shift exports use the available panel width inside Settings", async t => {
+test("shift exports fit Settings and both payroll period controls fit Payment Hub", async t => {
   const context = await openLocalBrowser(fixture,browser,{width:1440,height:900},true);
   t.after(() => context.close());
   const page = await context.newPage();
   await page.goto(admin + "/#settings/data");
   const exports = page.locator(".backup-exports");
-  await exports.waitFor();
-  for (const width of [320,390,768,1024,1440]) {
+  const download = exports.getByRole("button", {name:"Download all shifts CSV", exact:true});
+  const payrollLink = exports.getByRole("link", {name:"Payroll review and CSV"});
+  const widths = [320,390,768,1024,1440];
+  await payrollLink.waitFor();
+  for (const width of widths) {
     await page.setViewportSize({width,height:900});
+    await download.waitFor();
     const check = await exports.evaluate(panel => {
       const bounds = node => node.getBoundingClientRect();
-      const period = panel.querySelector('[aria-label="Payroll period"]'), payroll = period.closest(".item");
       const dates = [...panel.querySelectorAll(".export-dates input")];
+      const button = bounds(panel.querySelector('[data-act="shifts"]'));
       return {
-        periodFits: bounds(period).right <= bounds(payroll.querySelector(".tx")).right + 1,
-        datesFit: dates.every(input => bounds(input).width >= 128 && bounds(input).right <= bounds(panel).right),
+        datesFit: dates.length === 2 && dates.every(input => bounds(input).width >= 128 && bounds(input).right <= bounds(panel).right),
+        exportFits: button.width > 0 && button.right <= bounds(panel).right,
         fits: document.documentElement.scrollWidth <= innerWidth + 1
       };
     });
-    assert.deepEqual(check,{periodFits:true,datesFit:true,fits:true},`exports at ${width}px`);
+    assert.deepEqual(check,{datesFit:true,exportFits:true,fits:true},`shift exports at ${width}px`);
   }
+  assert.equal(await payrollLink.getAttribute("href"), "#payment-hub/reconciliation?tool=payroll");
+  await payrollLink.click();
+  await page.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=payroll");
+  const period = page.getByRole("group", {name:"Payroll period", exact:true});
+  const review = page.getByRole("button", {name:"Review payroll", exact:true});
+  await period.waitFor();
+  assert.equal(await period.getByRole("button", {name:"Month", exact:true}).getAttribute("aria-pressed"), "true");
+  for (const width of widths) {
+    await page.setViewportSize({width,height:900});
+    for (const [mode, name] of [["Month","Month"],["Week","Week of"]]) {
+      const toggle = period.getByRole("button", {name:mode, exact:true});
+      await toggle.click();
+      assert.equal(await toggle.getAttribute("aria-pressed"), "true");
+      await page.getByRole("combobox", {name, exact:true}).waitFor();
+      const check = await period.evaluate(control => {
+        const payroll = control.closest(".item");
+        const bounds = node => node.getBoundingClientRect();
+        const text = bounds(payroll.querySelector(".tx"));
+        const selector = [...payroll.querySelectorAll("select")].find(select => bounds(select).width > 0);
+        const selected = bounds(selector);
+        const button = bounds(payroll.querySelector('[data-act="hours"]'));
+        return {
+          periodFits: bounds(control).right <= text.right + 1,
+          selectorFits: selected.width > 0 && selected.right <= text.right + 1,
+          reviewFits: button.width > 0 && button.right <= bounds(payroll).right + 1,
+          fits: document.documentElement.scrollWidth <= innerWidth + 1
+        };
+      });
+      assert.deepEqual(check,{periodFits:true,selectorFits:true,reviewFits:true,fits:true},`payroll ${mode.toLowerCase()} at ${width}px`);
+    }
+  }
+  const week = await page.getByRole("combobox", {name:"Week of", exact:true}).inputValue();
+  await review.click();
+  await page.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=payroll&mode=week&period=" + week);
+  await page.getByRole("region", {name:"Payroll sign-off"}).waitFor();
 });
 
 test("loading another settings page preserves later directory input and keyboard focus", async t => {

@@ -94,7 +94,7 @@ export async function saveMapping(req:Request,env:Env,mode:Environment,body:Reco
 
 /** Confirm read-only history ownership without modifying outbound customer references. */
 export async function confirmHistoryCustomerLink(req: Request, env: Env, body: Record<string, any>, adminId: string, followUp: D1PreparedStatement[] = []) {
-  if (body.confirmed !== true || Object.keys(body).some(key => !["localId", "quickbooksId", "ifVersion", "linkVersion", "connectionVersion", "confirmed"].includes(key))) {
+  if (body.confirmed !== true || Object.keys(body).some(key => !["localId", "quickbooksId", "ifVersion", "linkVersion", "connectionVersion", "confirmed", "realmId", "receiptId", "receiptVersion"].includes(key))) {
     throw invalid("Confirm the exact wholesale business and QuickBooks customer for this history link.");
   }
   const localId = text(body.localId, "wholesale business", 120, true);
@@ -102,7 +102,10 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
   const remoteId = id(body.quickbooksId), expected = version(body.ifVersion);
   const expectedLink = version(body.linkVersion), connectionVersion = version(body.connectionVersion);
   const row = await connection(env, "production");
-  if (row.status !== "connected" || row.country !== "GB" || row.currency !== "GBP" || row.version !== connectionVersion || !row.realm_id) throw changed();
+  const receipt = body.receiptId === undefined && body.receiptVersion === undefined && body.realmId === undefined ? null
+    : { id: id(body.receiptId), realm: id(body.realmId), version: version(body.receiptVersion) };
+  if (row.status !== "connected" || row.country !== "GB" || row.currency !== "GBP" || row.version !== connectionVersion || !row.realm_id ||
+      receipt && receipt.realm !== row.realm_id) throw changed();
   const [old, customer, linksVersion] = await Promise.all([
     mapping(env, "production", row.realm_id), get(env, "customer", localId),
     env.DB.prepare("SELECT version FROM qb_history_link_versions WHERE realm=? AND generation=?")
@@ -139,9 +142,12 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
     AND COALESCE((SELECT version FROM quickbooks_environment_mappings WHERE environment='production' AND realm_id=?),0)=?
     AND EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND active=1 AND must_change=0)
     AND NOT EXISTS(${conflictingLink})
-    AND NOT EXISTS(${frozenConflict})`;
+    AND NOT EXISTS(${frozenConflict})
+    ${receipt ? `AND EXISTS(SELECT 1 FROM qb_payment_receipts p WHERE p.environment='production' AND p.realm_id=? AND p.payment_id=?
+      AND p.customer_id=? AND p.version=? AND p.connection_generation=? AND p.connection_version=? AND p.status NOT IN ('void','deleted'))` : ""}`;
   const scope = [row.realm_id, row.generation, row.version, localId, customer.version,
-    row.realm_id, expected, adminId, ...identity, ...identity, ...reviewedRef] as const;
+    row.realm_id, expected, adminId, ...identity, ...identity, ...reviewedRef,
+    ...(receipt ? [receipt.realm, receipt.id, remoteId, receipt.version, row.generation, row.version] : [])] as const;
   const [updated, linked] = await env.DB.batch([
     env.DB.prepare(`INSERT INTO qb_history_link_versions(realm,generation,version)
       SELECT ?,?,? WHERE COALESCE((SELECT version FROM qb_history_link_versions WHERE realm=? AND generation=?),0)=?

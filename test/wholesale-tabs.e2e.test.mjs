@@ -109,10 +109,18 @@ test("Admin: automatic tabs on the customer and Put on tab in the order", async 
   const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
   await p.goto(srv.base + "/admin#wholesale");
   await p.locator(`[data-act="wh-order"][data-id="${lo.id}"]`).click();
-  await p.locator('#sheet [data-sheet="tab-toggle"]', { hasText: "Put on tab" }).click();
-  await p.locator('#sheet [data-sheet="tab-toggle"]', { hasText: "Take off tab" }).waitFor();
-  assert.match(await p.locator("#wTabTitle").locator("xpath=../..").innerText(), /added by Admin/);
-  await p.locator('#sheet [data-sheet="close"]').first().click();
+  await p.getByRole("button", { name: "Open customer tab", exact: true }).click();
+  await p.waitForURL(url => {
+    const [path, query] = url.hash.split("?");
+    const scope = new URLSearchParams(query);
+    return path === "#payment-hub/invoices" && scope.get("tool") === "tabs" && scope.get("customer") === lune.c.id && scope.get("order") === lo.id;
+  });
+  await p.getByRole("button", { name: "Put on tab", exact: true }).click();
+  await p.getByRole("button", { name: "Take off tab", exact: true }).waitFor();
+  await p.locator('.w-tab-card', { hasText: "Lune Café" }).click();
+  await p.locator('.w-tab-sheet').getByText('Added by Admin', { exact: true }).waitFor();
+  await p.locator('.w-tab-sheet [data-sheet="close"]').first().click();
+  await p.locator('#sideNav [data-go="wholesale"]').click();
   await selectWholesaleSection(p, "customers");
   await p.locator('[data-act="wh-customer"]', { hasText: "Lune Café" }).click();
   await p.locator("#wAutoTab").check();
@@ -143,8 +151,9 @@ test("Admin → Wholesale → Tabs: see every tab with £, and clear one", async
     const ctx = await b.newContext({ viewport, ...extra });
     const [n, v] = ADMIN.split("="); await ctx.addCookies([{ name: n, value: v, url: srv.base }]);
     const p = await ctx.newPage(), errors = []; p.on("pageerror", (e) => errors.push(String(e)));
-    await p.goto(srv.base + "/admin#wholesale");
-    await selectWholesaleSection(p, "tabs");
+    await p.goto(srv.base + "/admin#wholesale/tabs");
+    await p.waitForURL(url => url.hash === "#payment-hub/invoices?tool=tabs");
+    await p.getByRole("heading", { name: "Payment Hub", exact: true }).waitFor();
     await p.locator(".w-tab-card").first().waitFor();
     return { ctx, p, errors };
   };
@@ -231,7 +240,7 @@ test("clear part of a tab: untick orders to keep them on it, and see what was cl
   const [n, v] = ADMIN.split("="); await actx.addCookies([{ name: n, value: v, url: srv.base }]);
   const a = await actx.newPage(), aerr = []; a.on("pageerror", (e) => aerr.push(String(e)));
   await order(part, 2);
-  await a.goto(srv.base + "/admin#wholesale"); await selectWholesaleSection(a, "tabs");
+  await a.goto(srv.base + "/admin#payment-hub/invoices?tool=tabs");
   await a.locator(".w-tab-card", { hasText: "Part Tab Bakery" }).click(); await a.locator(".w-tab-sheet").waitFor();
   assert.equal(await a.locator(".w-tab-pick").count(), 2);
   assert.match(await a.locator(".w-tab-sheet").innerText(), /Last cleared .* by Sam Packer: 3 kg \(part of the tab/);
