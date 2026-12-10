@@ -37,7 +37,8 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
         <div><dt>Template</dt><dd>${s.templatesVerified ? "Verified" : "Verification needed"}</dd></div>
         <div><dt>Sent</dt><dd>Mon–Thu 8am–4pm, Fri 8am–11am. Orders marked Ready at other times wait until 8am on the next collection day.</dd></div></dl>
         <div class="w-bike-actions"><button type="button" class="btn soft" data-act="wh-bike-edit">${svg("tune")} Edit settings</button>
-        <button type="button" class="btn soft" data-act="wh-bike-verify" ${disabled(!s.connected)}>Verify template</button></div>
+        <button type="button" class="btn soft" data-act="wh-bike-verify" ${disabled(!s.connected)}>Verify template</button>
+        <button type="button" class="btn soft" data-act="wh-bike-test" ${disabled(!s.ready)}>Send a test message</button></div>
       </section>
       <section class="glass w-bike-panel w-bike-replies" aria-labelledby="wBikeReplies">
         <header><h2 id="wBikeReplies">Courier replies</h2>${pill(receiving ? "Receiving replies" : "Setup needed", receiving ? "ok" : "warn")}</header>
@@ -214,8 +215,9 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
       } else {
         if (name === "wh-bike-verify") await api("POST", base + "/verify", {});
         if (name === "wh-bike-subscribe") await api("POST", base + "/subscribe", {});
+        if (name === "wh-bike-test") await api("POST", base + "/test", {});
         if (name === "wh-bike-disconnect") await api("POST", base + "/disconnect", {});
-        if (button.isConnected) { await reload(); if (name === "wh-bike-verify") toast("Templates verified."); if (name === "wh-bike-subscribe") toast("Replies turned on."); }
+        if (button.isConnected) { await reload(); if (name === "wh-bike-verify") toast("Templates verified."); if (name === "wh-bike-subscribe") toast("Replies turned on."); if (name === "wh-bike-test") toast("Test message sent to the courier."); }
       }
     } finally { button.disabled = false; }
   }

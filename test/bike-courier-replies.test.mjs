@@ -170,6 +170,13 @@ test("turning on replies subscribes the app to the WhatsApp account", async () =
     const url = new URL(input), path = url.pathname.replace("/v27.0/", "");
     if (path === "debug_token") return Response.json({ data: { is_valid: true, app_id: "101", scopes: ["whatsapp_business_management", "whatsapp_business_messaging"] } });
     if (path === "103/phone_numbers") return Response.json({ data: [{ id: "104", display_phone_number: "+44 7864 336866" }] });
+    if (path === "104/messages") {
+      const body = JSON.parse(init.body);
+      assert.equal(body.to, "447700900200");
+      assert.equal(body.template.name, "strangers_bike_ready");
+      assert.deepEqual(body.template.components[0].parameters.map(p => p.text)[0], "TEST");
+      return Response.json({ messages: [{ id: "wamid.test" }] });
+    }
     if (path === "103/subscribed_apps") {
       assert.equal(init.method, "POST");
       assert.equal(init.headers.authorization, "Bearer " + token);
@@ -184,6 +191,12 @@ test("turning on replies subscribes the app to the WhatsApp account", async () =
   await call("token", { token, ifVersion: version });
   const saved = await (await call("subscribe", {})).json();
   assert.ok(saved.replies.subscribedAt > 0);
+  // Send a test message: only once the template is verified, at most once a minute, logged.
+  await assert.rejects(call("test", {}), { status: 400 });
+  await env.DB.prepare("UPDATE bike_courier_connection SET templates_verified=1,ready_template='strangers_bike_ready' WHERE id=1").run();
+  assert.equal((await call("test", {})).status, 200);
+  await assert.rejects(call("test", {}), { status: 429 });
+  assert.match((await env.DB.prepare("SELECT text FROM audit_log WHERE kind='bike_courier_test'").first()).text, /ending 200/);
   await assert.rejects(handleBikeConnection(new Request("https://admin.example.test/api/admin/wholesale/bike-courier/subscribe", { method: "POST" }),
     env, "subscribe", { id: "s", name: "Staff", role: "manager" }, graph), { status: 403 });
 });
