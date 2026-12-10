@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { pathToFileURL } from "node:url";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite } from "./harness.mjs";
 
 export function addDays(day, count) {
   const date = new Date(day + "T12:00:00Z");
@@ -86,7 +86,7 @@ export async function startPrepareFixture() {
         source.friday = await shift({ site: "factory", day: addDays(latest, 4), start: "08:30", end: "14:30", userId: people.taylor.id });
         source.sunday = await shift({ site: "roastery", day: addDays(latest, 6), start: "09:00", end: "12:00", userId: people.sam.id });
       }
-      await call("POST", "rota/week/publish", { week: historicalWeek });
+      await reviewedWeekWrite(call, "rota/week/publish", { week: historicalWeek });
     }
     for (const [index, planned] of recorded.entries()) {
       await call("PUT", `rota/shifts/${planned.id}/actual`, {

@@ -5,7 +5,7 @@
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite } from "./harness.mjs";
 
 let srv, mock, ADMIN, ALICE, BETH;
 const ids = {}, sent = [];
@@ -75,7 +75,7 @@ test("a quarter's extra hours: 12.07% above the minimum, full time and no contra
     const r = await req("POST", "/api/rota/shifts", { site: "roastery", day: d, start: "07:00", end: "15:30", breakMins: 30, job: "", userId: ids[who] });
     assert.equal(r.status, 200, r.text);
   }
-  assert.equal((await req("POST", "/api/rota/week/publish", { week: W })).status, 200);
+  assert.equal((await reviewedWeekWrite(req, "/api/rota/week/publish", { week: W })).status, 200);
   for (const s of [ALICE, BETH]) assert.equal((await leave("GET", "accrual", undefined, s)).status, 403, "staff can't see anyone's hours");
   assert.equal((await leave("POST", "accrual", { quarter: Q.from, people: [], ifVersion: 1 }, ALICE)).status, 403);
 

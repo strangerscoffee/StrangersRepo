@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { startServer, SETUP_CODE } from './harness.mjs';
+import { startServer, SETUP_CODE, reviewedWeekWrite } from './harness.mjs';
 
 const { chromium } = createRequire(import.meta.url)('playwright');
 
@@ -10,11 +10,12 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
   t.after(() => server.stop());
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath: process.env.CHROMIUM_PATH } : {});
   t.after(() => browser.close());
-  const post = async (path, body, cookie = '') => {
-    const response = await fetch(server.base + path, { method: 'POST', headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
+  const request = async (method, path, body, cookie = '') => {
+    const response = await fetch(server.base + path, { method, headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });
     if (!response.ok) assert.fail(path + ' status ' + response.status + ': ' + await response.text());
     return response;
   };
+  const post = (path, body, cookie) => request('POST', path, body, cookie);
   const cookieOf = response => response.headers.getSetCookie().find(value => /^sfbb_session=[\w-]/.test(value)).split(';')[0];
   const admin = cookieOf(await post('/api/auth/setup', { code: SETUP_CODE, name: 'Rota Owner', username: 'rota.owner', password: 'owner-test-password' }));
   async function employee(name, username) {
@@ -34,7 +35,7 @@ test('an in-flight My Shifts reply cannot render after another employee signs in
   for (const [employee, note] of [[first, firstNote], [second, secondNote]]) {
     await post('/api/rota/shifts', { day, site: 'office', start: '08:00', end: '16:00', breakMins: 30, job: '', userId: employee.id, note }, admin);
   }
-  await post('/api/rota/week/publish', { week: day }, admin);
+  await reviewedWeekWrite(request, '/api/rota/week/publish', { week: day }, admin);
 
   const context = await browser.newContext();
   await context.addCookies([{ name: 'sfbb_session', value: first.cookie.split('=')[1], url: server.base }]);
@@ -148,6 +149,7 @@ test('cold Week discards prefetched team data when the admin role changes during
   const server = await startServer();
   let browser;
   t.after(async () => { await browser?.close(); await server.stop(); });
+  const post = (path, body, cookie) => request('POST', path, body, cookie);
   const cookieOf = response => response.headers.getSetCookie().find(value => /^sfbb_session=[\w-]/.test(value)).split(';')[0];
   async function write(method, path, body, cookie = '') {
     const response = await fetch(server.base + path, { method, headers: { 'content-type': 'application/json', cookie }, body: JSON.stringify(body) });

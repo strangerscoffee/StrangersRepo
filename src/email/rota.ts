@@ -8,7 +8,7 @@ import { Env } from "../http";
 import { loadCtx } from "../rota/load";
 import { canOfferOpenShift } from "../rota/problems";
 import { Ctx, ROTA_SITES, ReqRow, Shift } from "../rota/types";
-import { londonToday } from "../rota/util";
+import { shiftEndTimestamp } from "../../public/rota/staffing.js";
 import { EmailKind, Outgoing, Recipient, emailReady, linksFor, prefsOf, recipients, sendAll, wants } from "./send";
 import { deliverStaffEmails, enqueueStaffEmails, type StaffEmail } from "./staffOutbox";
 import { Change, MailShift, changedEmail, openShiftsEmail, publishedEmail, requestEmail, shiftsCalendar, shortDay, timeOffEmail, leaveDatesEmail } from "./templates";
@@ -61,11 +61,11 @@ export async function planWeek(env: Env, week: string, context?: Ctx): Promise<W
     if (changes.length) people.push({ userId: uid, kind: "changed", shifts: cur, changes: changes.sort((a, b) => (a.shift.day + a.shift.start).localeCompare(b.shift.day + b.shift.start)) });
   }
   // Open shifts still ahead that nobody has been told about, for each person free to take them.
-  const today = londonToday(), told = new Set(before?.open || []);
-  const openNew = inWeek.filter((s) => !s.userId && s.day >= today && !told.has(s.id));
+  const at = Date.now(), told = new Set(before?.open || []);
+  const openNew = inWeek.filter((s) => !s.userId && shiftEndTimestamp(s) * 1000 > at && !told.has(s.id));
   const open: WeekPlan["open"] = [];
   if (openNew.length) for (const p of ctx.people.values()) {
-    const fits = openNew.filter(s => canOfferOpenShift(ctx, p, s));
+    const fits = openNew.filter(s => canOfferOpenShift(ctx, p, s, at));
     if (fits.length) open.push({ userId: p.id, shifts: fits });
   }
   const snapshot: Emailed = { people: Object.fromEntries(Object.entries(now).map(([u, xs]) => [u, xs.map(snap)])), open: [...told, ...openNew.map((s) => s.id)] };

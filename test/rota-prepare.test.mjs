@@ -1,5 +1,6 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
+import { reviewedWeekWrite } from "./harness.mjs";
 import { addDays, startPrepareFixture } from "./rota-prepare-fixture.mjs";
 
 let fixture;
@@ -207,7 +208,7 @@ test("week preparation preserves manual edits and closures, checks cover and wri
   assert.deepEqual([bethCover.start, bethCover.end, bethCover.breakMins, bethCover.overtime], [cover.start, cover.end, cover.breakMins, 6]);
   assert.ok(!(await prepare()).slots.some(row => row.kind === "ready" || row.kind === "open"));
   assert.deepEqual((await view(people.beth.session)).shifts, []);
-  await call("POST", "rota/week/publish", { week });
+  await reviewedWeekWrite(call, "rota/week/publish", { week });
   const published = await prepare();
   assert.equal(published.published, true);
   assert.equal((await request("POST", "rota/week/prepare", { week, token: published.token })).status, 409);

@@ -109,3 +109,12 @@ export async function serverTimeIs(target, ms) {
     } catch { /* the page closed while this was on its way */ }
   });
 }
+
+// Seed a week through the same review contract as the planner.
+export async function reviewedWeekWrite(request, path, input, ...auth) {
+  const params = path.endsWith("/copy") ? { from: input.from, to: input.to } : { week: input.week };
+  const review = await request("GET", path + "?" + new URLSearchParams(params), undefined, ...auth);
+  const detail = review instanceof Response ? await review.json() : review.token ? review : review.body ?? review.data;
+  if (!detail?.token) throw new Error(`Could not review ${path}: ${JSON.stringify(detail)}`);
+  return request("POST", path, { ...input, token: detail.token }, ...auth);
+}

@@ -1,6 +1,6 @@
 // The rota's checks ("problems"): what's wrong with a week, and what giving someone a shift would cause.
 import { effEnd, effStart } from "./shift";
-import { coverBands, dailyRest, REST_MINS } from "../../public/rota/staffing.js";
+import { absenceOverlaps, coverBands, dailyRest, REST_MINS, shiftEndTimestamp, shortCoverBands } from "../../public/rota/staffing.js";
 import { BREAK_AFTER_MINS, BREAK_MINS, Ctx, DAY_KEYS, Hours, Person, Problem, Shift, SiteInfo, TimeOff } from "./types";
 import { addDays, contractText, dateOf, dayName, dow, fmtH, hhmm, mins, round2, shortDay, siteName } from "./util";
 
@@ -35,7 +35,7 @@ export function namer(people: Map<string, Person>) {
 }
 export const overlaps = (a: Shift, b: Shift) => a.day === b.day && mins(a.start) < mins(b.end) && mins(b.start) < mins(a.end);
 export const onTimeOff = <T extends Pick<TimeOff, "userId" | "from" | "to" | "fromTime" | "toTime">>(t: T[], uid: string, day: string, start?: string, end?: string) =>
-  t.find((x) => x.userId === uid && x.from <= day && x.to >= day && (!x.fromTime || !x.toTime || !start || !end || (x.fromTime < end && x.toTime > start)));
+  t.find((x) => absenceOverlaps(x, uid, day, start, end));
 
 export function availabilityIssue(p: Person, s: Shift): string | null {
   const pat = p.pattern?.[DAY_KEYS[dow(s.day)]];
@@ -49,10 +49,27 @@ export function availabilityIssue(p: Person, s: Shift): string | null {
 }
 export const siteIssue = (p: Person, s: Shift) => (p.sites?.length && !p.sites.includes(s.site) ? `doesn't usually work at ${siteName(s.site)}` : null);
 
-export function canOfferOpenShift(ctx: Ctx, person: Person, shift: Shift): boolean {
-  return !shift.userId && !availabilityIssue(person, shift) && !siteIssue(person, shift)
-    && !ctx.shifts.some(other => other.userId === person.id && overlaps(other, shift))
-    && !onTimeOff(ctx.timeOff, person.id, shift.day, shift.start, shift.end);
+/** Shared rules for offering or giving someone a shift through Prepare and pickup. */
+export function assignmentIssue(ctx: Pick<Ctx, "shifts" | "timeOff" | "sites" | "closures">, person: Person, shift: Shift, now: number): string | null {
+  if (shiftEndTimestamp(shift) * 1000 <= now) return "That shift has already happened.";
+  const site = openState(ctx, shift.site, shift.day);
+  if (!site.open) return site.reason ?? "The site is closed";
+  const regular = availabilityIssue(person, shift) || siteIssue(person, shift);
+  if (regular) return `${person.name} ${regular}`;
+  if (onTimeOff(ctx.timeOff, person.id, shift.day, shift.start, shift.end)) return `${person.name} has approved time off`;
+  const previous = addDays(shift.day, -1), next = addDays(shift.day, 1);
+  const mine = ctx.shifts.filter(s => s.userId === person.id && s.id !== shift.id);
+  if (mine.some(s => overlaps(s, shift))) return `${person.name} has another shift at that time`;
+  if (mine.some(s => effStart(s) < effEnd(s) &&
+    ((s.day === previous && dailyRest(effEnd(s), shift.day, shift.start) < REST_MINS) ||
+     (s.day === next && dailyRest(shift.end, next, effStart(s)) < REST_MINS)))) {
+    return `${person.name} would have less than 11 hours between shifts`;
+  }
+  return null;
+}
+
+export function canOfferOpenShift(ctx: Ctx, person: Person, shift: Shift, now = Date.now()): boolean {
+  return !shift.userId && !assignmentIssue(ctx, person, shift, now);
 }
 
 /** The week's problems, in order of severity. `shifts` may include the days either side of the week. */
@@ -77,10 +94,10 @@ export function computeProblems(ctx: Ctx): Problem[] {
         message: `A shift at ${siteName(s.site)} on ${day(s.day)}, ${s.start}–${s.end}, is with an account that's switched off` });
       continue;
     }
-    const off = onTimeOff(ctx.timeOff, s.userId, s.day, s.start, s.end);
+    const off = onTimeOff(s.adjusted ? ctx.timeOff.filter(t => t.kind !== "sick") : ctx.timeOff, s.userId, s.day, s.start, s.end);
     // Sickness whose hours are already on the shift (the self-certified form amends them, or an admin did) isn't a
     // clash: the shift shows they were off sick or went home sick. Sickness with the shift still as planned is.
-    if (off && !(off.kind === "sick" && s.adjusted)) {
+    if (off) {
       out.push({ kind: "time_off", severity: "error", day: s.day, site: s.site, userId: s.userId, shiftIds: [s.id],
         message: off.kind === "sick"
           ? `${nm(s.userId)} is off sick on ${day(s.day)} but still has the planned shift at ${siteName(s.site)}: amend their hours`
@@ -156,18 +173,11 @@ export function computeProblems(ctx: Ctx): Problem[] {
       if (!openState(ctx, site.id, d).open) continue;
       const here = inWeek.filter((s) => s.site === site.id && s.day === d);
       const { opensAt, closesAt } = hoursOn(site, d);
-      if (opensAt && closesAt && mins(closesAt) > mins(opensAt) && site.minPeople > 0) {
-        const short: [string, string][] = [];
-        for (const band of coverBands(here, opensAt, closesAt)) {
-          if (band.people >= site.minPeople) continue;
-          const last = short[short.length - 1];
-          if (last && last[1] === band.from) last[1] = band.until;
-          else short.push([band.from, band.until]);
-        }
-        for (const [a, b] of short) {
-          out.push({ kind: "short_cover", severity: "warn", day: d, site: site.id, shiftIds: [],
-            message: `${site.name} has fewer than ${site.minPeople} ${site.minPeople === 1 ? "person" : "people"} on ${day(d)} ${a}–${b}` });
-        }
+      const bands = coverBands(here, opensAt, closesAt, { timeOff: ctx.timeOff });
+      for (const gap of shortCoverBands(bands, site.minPeople)) {
+        out.push({ kind: "short_cover", severity: "warn", day: d, site: site.id, shiftIds: [],
+          ...gap, minPeople: site.minPeople,
+          message: `${site.name} has fewer than ${site.minPeople} ${site.minPeople === 1 ? "person" : "people"} on ${day(d)} ${gap.from}–${gap.until}` });
       }
     }
   }

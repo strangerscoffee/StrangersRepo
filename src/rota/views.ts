@@ -5,13 +5,17 @@ import { loadCtx, weekRow } from "./load";
 import { computeProblems, hoursOn, openState } from "./problems";
 import { visibleProblems, visibleShift } from "./privacy";
 import { markOvertime } from "./shift";
-import { Problem } from "./types";
+import { Ctx, Problem, WeekRow } from "./types";
 import { mondayOf } from "./util";
 import { diffWeek, readSnapshot } from "./changes";
 
 export async function weekView(env: Env, week: string, user: User) {
-  const admin = user.role === "admin";
   const [ctx, row] = await Promise.all([loadCtx(env, week), weekRow(env, week)]);
+  return weekViewOf(ctx, row, user);
+}
+
+export function weekViewOf(ctx: Ctx, row: WeekRow | null, user: User) {
+  const admin = user.role === "admin";
   const published = !!row?.published_at;
   const visible = admin || published;
   const inWeek = markOvertime(ctx.shifts.filter((s) => s.day >= ctx.days[0] && s.day <= ctx.days[6]), ctx.people);
@@ -19,7 +23,7 @@ export async function weekView(env: Env, week: string, user: User) {
   const snap = admin && published ? readSnapshot(row?.published_shifts, row?.emailed) : null;
   const changes = snap ? diffWeek(snap, inWeek, ctx.timeOff, (id) => (id ? ctx.people.get(id)?.name ?? "Someone" : null)) : null;
   return {
-    week,
+    week: ctx.week,
     days: ctx.days,
     published,
     publishedAt: row?.published_at ?? null,

@@ -4,7 +4,7 @@ import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { startServer, SETUP_CODE } from "./harness.mjs";
+import { startServer, SETUP_CODE, reviewedWeekWrite } from "./harness.mjs";
 const { chromium } = createRequire(import.meta.url)("playwright");
 
 let srv, browser, ADMIN;
@@ -34,7 +34,7 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
   // A fresh published week, then two changes.
   for (const s of (await call("GET", "/api/rota/week?start=" + WEEK)).shifts) await call("DELETE", "/api/rota/shifts/" + s.id);
   const a = (await call("POST", "/api/rota/shifts", { site: "cafe", day: WEEK, start: "09:00", end: "17:00", breakMins: 30, job: "", userId: ids.alex })).shift;
-  await call("POST", "/api/rota/week/publish", { week: WEEK });
+  await reviewedWeekWrite(call, "/api/rota/week/publish", { week: WEEK });
   await call("PATCH", "/api/rota/shifts/" + a.id, { start: "10:00", end: "18:00" });
   await call("POST", "/api/rota/shifts", { site: "cafe", day: "2030-03-06", start: "08:00", end: "12:00", breakMins: 0, job: "", userId: ids.sam });
 
