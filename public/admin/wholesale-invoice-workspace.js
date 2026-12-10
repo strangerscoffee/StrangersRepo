@@ -593,7 +593,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
         ${accountContent(account)}` : "", "iw-accounts")}`;
   }
 
-  async function openAccount(id, back, stillOpen = () => true, { handoff = false } = {}) {
+  async function openAccount(id, back, stillOpen = () => true, { handoff = false, opener } = {}) {
     const opened = ++accountSheetRequest, route = location.hash, view = active;
     const account = await api("GET", accountEndpoint(id) + (handoff ? "?workspace=1" : ""));
     if (opened !== accountSheetRequest || route !== location.hash || view !== active || !stillOpen()) return;
@@ -602,15 +602,15 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       location.hash = crmBillingPath(account.id);
       return;
     }
-    const reopen = () => openAccount(id, back);
-    show(html`<div class="wi-sheet wi-workflow w-sensitive">${title("Billing account", account.business)}<div class="wi-body">${accountContent(account, true)}</div>${footer(null, "Back")}</div>`,
+    const reopen = () => openAccount(id, back, undefined, { opener });
+    show(html`<div class="wi-sheet wi-workflow iw-account-sheet w-sensitive">${title("Billing account", account.business)}<div class="wi-body">${accountContent(account, true)}</div>${footer(null, "Back")}</div>`,
       async (name, element, form) => {
         await busy(form, async () => {
           if (name === "account-invoice") await openInvoice(element.dataset.id, reopen);
           if (name === "account-statement") await openStatement(id, reopen);
           if (name === "account-schedule") await editSchedule(id, reopen);
         });
-      }, back);
+      }, back, opener);
   }
 
   async function openStatement(id, back = done) {
@@ -1011,7 +1011,9 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     if (name === "today-filter") { todayFilter = todayFilters.some(([key]) => key === id) ? id : "all"; await reload(); return true; }
     if (name === "account") {
       accountId = id;
-      if (!document.querySelector(".iw-accounts > .iw-stack:last-child")?.getClientRects().length) await openAccount(id, done);
+      if (!document.querySelector(".iw-accounts > .iw-stack:last-child")?.getClientRects().length) {
+        await openAccount(id, done, () => trigger.isConnected, { opener: trigger });
+      }
       else await reload();
       return true;
     }
