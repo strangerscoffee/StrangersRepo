@@ -993,7 +993,7 @@ for (const [device, options] of [["phone", { ...phone, colorScheme: "light" }], 
     await all.getByText("18,800 g + 19,800 g = 38,600 g").waitFor();
     assert.equal(await dialog.getByRole("button", { name: "Confirm all 2 boxes" }).count(), 0);
     await all.getByText(/one Parcelforce consignment for all 2 boxes/).waitFor();
-    const request = all.getByRole("button", { name: "Request labels for all 2 boxes" });
+    const request = all.getByRole("button", { name: "Buy labels for all 2 boxes" });
     await page.waitForFunction(el => !el.disabled, await request.elementHandle());
     await request.click();
     const download = all.getByRole("button", { name: "Download labels for all 2 boxes" });

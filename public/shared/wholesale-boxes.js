@@ -324,7 +324,7 @@
       const what=box.all?'all '+box.count+' boxes':'box '+box.number;
       const reviewing=selected===box.number&&!!review;
       const recovering=recovery?.number===box.number;
-      const buyButton=reviewing&&posted ? button(box.all?'Request labels for all '+box.count+' boxes':'Request label for box '+box.number,()=>buy(box),true,busy||performance.now()<confirmAt) : null;
+      const buyButton=reviewing&&posted ? button(box.all?'Buy labels for all '+box.count+' boxes':'Buy label for box '+box.number,()=>buy(box),true,busy||performance.now()<confirmAt) : null;
       buyButton?.setAttribute('data-buy-box','');
       const tracking=!box.all && (!s?.reviewRequired&&!s?.orderChanged) && SCWholesalePreparation.royalMailTrackingUrl(s?.trackingNumber);
       const attention = !!scan?.issue || ['review','overdue','unavailable'].includes(scan?.state) || s?.orderChanged || s?.reviewRequired || ['review','failed'].includes(s?.state);
