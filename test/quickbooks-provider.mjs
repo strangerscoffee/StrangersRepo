@@ -128,7 +128,8 @@ export async function startQuickBooksProvider(){
     if(url.pathname.endsWith('/query')){
       const query=url.searchParams.get('query')||'';
       if (/\bFROM Payment\b/i.test(query)) {
-        reply(200,{QueryResponse:historyQuery(query,{Payment:[...state.payments[environment].values()]})});return;
+        const page=historyQuery(query,{Payment:[...state.payments[environment].values()]});
+        reply(200,{QueryResponse:state.paymentQuery ? state.paymentQuery(query,page) : page});return;
       }
       const imported=state.historyTransactions?.[environment]&&historyQuery(query,state.historyTransactions[environment],state.historyPageLimit);
       if(imported){reply(200,{QueryResponse:imported});return;}

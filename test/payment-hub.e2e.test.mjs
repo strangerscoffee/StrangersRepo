@@ -490,11 +490,11 @@ test('closing a bookmarked receipt keeps the register scope and restores keyboar
   }
 });
 
-test('keyboard focus moves to the first appended receipt when the final page loads', { timeout:60_000 }, async t => {
+test('receipt pages append one cursor at a time and preserve the desktop and phone register', { timeout:60_000 }, async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());
   const db = await seedLedger(fixture);
-  await db.prepare(`WITH RECURSIVE sequence(n) AS (VALUES(100) UNION ALL SELECT n+1 FROM sequence WHERE n<153)
+  await db.prepare(`WITH RECURSIVE sequence(n) AS (VALUES(100) UNION ALL SELECT n+1 FROM sequence WHERE n<209)
     INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,connection_generation,connection_version,customer_id,
       customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
       provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
@@ -504,20 +504,101 @@ test('keyboard focus moves to the first appended receipt when the final page loa
     FROM qb_payment_receipts CROSS JOIN sequence WHERE payment_id='72'`).run();
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
   t.after(() => browser.close());
-  const context = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
-  const page = await context.newPage();
-  await page.goto(`${hub}/payments?env=production&realmId=${realm}`);
-  const more = page.getByRole('button', { name:'Load more receipts', exact:true });
-  await more.waitFor();
-  const rows = page.locator('[data-act="wh-invoice-payment-select"]');
-  const before = new Set(await rows.evaluateAll(nodes => nodes.map(node => node.dataset.id)));
-  await more.press('Enter');
-  await more.waitFor({ state:'detached' });
-  const after = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.id));
-  assert.equal(before.size,50);
-  assert.equal(after.length,56);
-  const first = after.find(id => !before.has(id));
-  await page.waitForFunction(id => document.activeElement.dataset.id === id, first, { timeout:5000 });
+  for (const hasTouch of [false, true]) {
+    const context = await openLocalBrowser(fixture, browser, hasTouch ? { width:390, height:844 } : { width:1440, height:920 }, true, { hasTouch });
+    const page = await context.newPage();
+    const cursors = [];
+    const calls = [];
+    let failOnce = !hasTouch;
+    let heldPage;
+    await page.route(url => url.pathname.startsWith(receiptPath), async route => {
+      const url = new URL(route.request().url());
+      calls.push(url.pathname);
+      if (url.pathname === receiptPath) {
+        const cursor = url.searchParams.get('cursor');
+        cursors.push(cursor);
+        if (cursor) for (const [key,value] of params) assert.equal(url.searchParams.get(key),value);
+      }
+      if (heldPage && url.searchParams.get('cursor')) {
+        const result = await fixture.request(admin, url.pathname + url.search, 'GET', undefined, fixture.cookie);
+        const json = await result.json();
+        heldPage.started.resolve();
+        await heldPage.release.promise;
+        return route.fulfill({status:result.status,json});
+      }
+      if (failOnce && url.searchParams.get('cursor')) {
+        failOnce = false;
+        return route.fulfill({status:503,json:{message:'Could not load receipts. Try again.'}});
+      }
+      return route.fallback();
+    });
+    const params = new URLSearchParams({env:'production',realmId:realm,accountId:customer,from:today,to:today});
+    await page.goto(`${hub}/payments?${params}`);
+    const more = page.getByRole('button', { name:'Load more receipts', exact:true });
+    await more.waitFor();
+    const rows = page.locator('[data-receipt-list] [data-ph-row]');
+    const before = await rows.evaluateAll(nodes => nodes.map(node => node.dataset.id));
+    const firstRow = await rows.first().elementHandle();
+    assert.equal(before.length,50);
+    assert.deepEqual(cursors,[null]);
+    calls.length = 0;
+    const activate = () => hasTouch ? more.tap() : more.press('Enter');
+
+    if (!hasTouch) {
+      await activate();
+      await page.getByText('Could not load receipts. Try again.', {exact:true}).waitFor();
+      assert.equal(await rows.count(),50);
+      assert.equal(await more.evaluate(node => document.activeElement === node),true);
+      assert.equal(calls.length,1);
+      calls.length = 0;
+    }
+
+    await more.scrollIntoViewIfNeeded();
+    const scroll = await page.evaluate(() => window.scrollY);
+    await activate();
+    await rows.nth(99).waitFor();
+    const secondPage = cursors.at(-1);
+    assert.ok(secondPage);
+    if (!hasTouch) assert.equal(cursors[1],secondPage);
+    assert.deepEqual(calls,[receiptPath]);
+    assert.equal(await rows.first().evaluate((node, first) => node === first, firstRow),true);
+    assert.deepEqual((await rows.evaluateAll(nodes => nodes.map(node => node.dataset.id))).slice(0,50),before);
+    assert.equal(await page.evaluate(() => window.scrollY),scroll);
+    assert.equal(await page.locator('[data-receipt-count]').innerText(),'111 receipts');
+    if (!hasTouch) assert.equal(await rows.nth(50).evaluate(node => document.activeElement === node),true);
+    await capture(page, hasTouch ? 'phone-receipts-more' : 'desktop-receipts-more');
+    await db.prepare("UPDATE qb_payment_receipts SET customer_id='23' WHERE payment_id='73'").run();
+    calls.length = 0;
+    await activate();
+    await more.waitFor({state:'detached'});
+    assert.equal(await rows.count(),111);
+    assert.equal(await page.locator('[data-receipt-count]').innerText(),'112 receipts');
+    await db.prepare("UPDATE qb_payment_receipts SET customer_id='90' WHERE payment_id='73'").run();
+    assert.notEqual(cursors.at(-1),secondPage);
+    assert.deepEqual(calls,[receiptPath]);
+    if (!hasTouch) assert.equal(await rows.nth(100).evaluate(node => document.activeElement === node),true);
+    await confirmNoOverflow(page);
+    if (hasTouch) {
+      await page.reload();
+      await more.waitFor();
+      heldPage = { started:Promise.withResolvers(), release:Promise.withResolvers() };
+      try {
+        await activate();
+        await heldPage.started.promise;
+        assert.equal(await more.getAttribute('aria-disabled'),'true');
+        const beforeSecondTap = cursors.length;
+        await more.evaluate(button => button.click());
+        assert.equal(cursors.length,beforeSecondTap);
+        await page.getByRole('searchbox', {name:'Search Payment Hub'}).fill('BANK-72');
+        await rows.nth(1).waitFor({state:'detached'});
+        await rows.first().getByText('BANK-72', {exact:true}).waitFor();
+        assert.equal(await rows.count(),1);
+        assert.equal(await more.count(),0);
+      } finally { heldPage.release.resolve(); }
+      assert.equal(await rows.count(),1);
+    }
+    await context.close();
+  }
 });
 
 test('a branch order shows only its own Live reservation when Sandbox is selected', { timeout:60_000 }, async t => {
@@ -783,9 +864,12 @@ test('receipt sync shows live activity, respects reduced motion and settles with
       VALUES('production',?,'live-fixture',1,'snapshot',?,'fixture',?)`).bind(realm,now,now+60_000),
     db.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at,state)
       VALUES('unrelated','production',?,'Payment','39','check',?,?,'paused')`).bind(realm,now,now),
+    db.prepare(`INSERT INTO qb_payment_sync_recent(environment,realm_id,connection_generation,connection_version,from_day,
+      scan_started_at,snapshot_count,position,complete) VALUES('production',?,'live-fixture',1,?,?,2,3,1)`).bind(realm,today,now),
   ]);
   release();
   await status.getByText('Receipt sync is in progress.').waitFor();
+  await card.locator('[data-sync-progress]').getByText(/Checked 2 receipts returned by the recent scan for dates from .* onward. Full receipt history is still unconfirmed./).waitFor();
   assert.notEqual(await animation(), 'none');
   await capture(page, 'phone-receipt-sync-running');
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -794,6 +878,7 @@ test('receipt sync shows live activity, respects reduced motion and settles with
   await page.emulateMedia({reducedMotion:'no-preference'});
   await db.prepare("UPDATE qb_payment_sync SET lease_owner=NULL,lease_until=0,next_at=? WHERE environment='production'")
     .bind(now+60_000).run();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await status.getByText('Receipt sync is waiting for the next batch.').waitFor();
   assert.notEqual(await animation(), 'none');
   const menu = page.locator('#iwView');
@@ -804,6 +889,11 @@ test('receipt sync shows live activity, respects reduced motion and settles with
       .bind(today,finished,finished),
     db.prepare("UPDATE qb_payment_receipts SET reference='BANK-72-UPDATED' WHERE payment_id='72'"),
   ]);
+  const syncResponse = page.waitForResponse(response => new URL(response.url()).pathname === receiptPath + '/sync' && response.request().method() === 'GET');
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  const finalStatus = await (await syncResponse).json();
+  assert.equal(finalStatus.sync.historyComplete, true);
+  assert.equal(finalStatus.sync.activity, 'idle');
   await status.getByText('Receipt sync is up to date.').waitFor();
   assert.equal(await animation(), 'none');
   assert.equal(await check.getAttribute('aria-disabled'), 'false');

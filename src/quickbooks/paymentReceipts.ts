@@ -36,8 +36,11 @@ const reference = (value: unknown) => typeof value === 'string' && /^\d{1,32}$/.
 const label = (value: unknown, max: number) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
 const timestamp = (value: unknown) => typeof value === 'string' ? Date.parse(value) : NaN;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
+const completePaymentObject = (value: unknown): value is Record<string, unknown> => record(value) &&
+  (value.sparse === undefined || value.sparse === false || value.sparse === 'false') && (value.domain === undefined || value.domain === 'QBO');
 const canReadRevision = (updatedAt: number, startedAt: number) => Number.isFinite(updatedAt) && updatedAt > 0 && updatedAt <= startedAt + 120_000;
 const retry = () => new ProviderError(503);
+export const SNAPSHOT_READ_AGE = 5 * 60_000;
 // Mutation guards alias the receipt as p. An event that points to a revision the
 // fresh read did not cover must finish before the reservation or application.
 const eventNeedsRead = (event: string) => `((${event}.operation IN ('create','update') AND ${event}.event_at>p.provider_updated_at+2000)
@@ -132,12 +135,65 @@ export function paymentEvidence(company: Pick<Connection, 'currency'>, payment: 
   return { ...base, effect: 'cash' as PaymentEffect, status: (unappliedPence ? 'available' : 'applied') as ReceiptStatus, reason: '' };
 }
 
+// Only stage complete, fully allocated records. Unapplied money and exceptional
+// records still go through the point read. Store just what the projection uses.
+export function snapshotPaymentEvidence(company: Connection, input: unknown, startedAt: number, cutoff: number) {
+  if (!completePaymentObject(input) || !reference(input.Id) || !Array.isArray(input.Line) || !input.Line.length ||
+      !record(input.MetaData)) return;
+  const payment = input as RemotePayment;
+  const created = timestamp(input.MetaData.CreateTime);
+  if (!canReadRevision(created, startedAt) || created > cutoff) return;
+  const evidence = paymentEvidence(company, payment, startedAt);
+  if (evidence.status !== 'applied' || evidence.unappliedPence !== 0 || evidence.providerUpdatedAt < created) return;
+  const minimal = {
+    Id: payment.Id, SyncToken: payment.SyncToken, TxnDate: evidence.transactionDate,
+    CustomerRef: { value: evidence.customerId, name: evidence.customerName }, CurrencyRef: { value: evidence.currency },
+    PaymentRefNum: evidence.reference, TotalAmt: evidence.totalPence === null ? null : evidence.totalPence / 100,
+    UnappliedAmt: 0, MetaData: { LastUpdatedTime: new Date(evidence.providerUpdatedAt).toISOString() },
+    Line: evidence.allocations.map(link => ({ Amount: link.amountPence === null ? null : link.amountPence / 100,
+      LinkedTxn: [{ TxnType: link.type, TxnId: link.id }] })),
+  };
+  const json = JSON.stringify(minimal);
+  if (json.length <= 8_000) return { payment: json, startedAt, updatedAt: evidence.providerUpdatedAt, syncToken: evidence.syncToken };
+}
+
+export async function readSnapshotPayment(env: Env, company: Connection, event: {
+  event_key: string; entity_id: string; operation: string;
+}) {
+  if (event.operation !== 'snapshot' || !event.event_key.startsWith('receipt-sync:')) return null;
+  const staged = await env.DB.prepare(`SELECT s.payment,s.read_started_at,
+    CASE WHEN p.provider_updated_at=s.provider_updated_at AND p.sync_token=s.sync_token THEN p.evidence_key END AS same_revision_key
+    FROM qb_payment_snapshot_reads s
+    LEFT JOIN qb_payment_receipts p ON p.environment=?1 AND p.realm_id=?2 AND p.payment_id=?3
+    WHERE s.event_key=?4 AND s.connection_generation=?5 AND s.connection_version=?6 AND s.read_started_at>=?7
+      AND (p.payment_id IS NULL OR (p.read_started_at<s.read_started_at AND p.provider_updated_at<=s.provider_updated_at
+        AND p.sync_token<=s.sync_token AND (p.status NOT IN ('void','deleted') OR p.provider_updated_at<s.provider_updated_at)))
+      AND NOT EXISTS(SELECT 1 FROM quickbooks_events e WHERE e.environment=?1 AND e.realm_id=?2 AND e.entity='Payment'
+        AND e.entity_id=?3 AND e.event_key<>?4 AND e.state<>'done' AND (e.created_at>=s.read_started_at
+          OR (e.operation IN ('create','update') AND e.event_at>s.provider_updated_at+2000)
+          OR (e.operation IN ('void','delete') AND e.event_at>=s.provider_updated_at-2000)))
+      AND NOT EXISTS(SELECT 1 FROM qb_payment_reservations r WHERE r.environment=?1 AND r.realm_id=?2 AND r.payment_id=?3
+        AND r.status IN ('reserved','review','applied'))
+      AND NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.environment=?1 AND a.realm_id=?2 AND a.payment_id=?3
+        AND a.status IN ('sending','uncertain'))`)
+    .bind(company.environment, company.realm_id, event.entity_id, event.event_key, company.generation, company.version, Date.now() - SNAPSHOT_READ_AGE)
+    .first<{ payment: string; read_started_at: number; same_revision_key: string | null }>();
+  if (!staged) return null;
+  const payment = JSON.parse(staged.payment) as RemotePayment;
+  if (payment.Id !== event.entity_id) return null;
+  if (staged.same_revision_key !== null) {
+    const evidence = paymentEvidence(company, payment, staged.read_started_at);
+    if (staged.same_revision_key !== await digest(JSON.stringify(evidence))) return null;
+  }
+  return { payment, startedAt: staged.read_started_at };
+}
+
 export async function readPayment(req: Request, env: Env, company: Connection, paymentId: string) {
   const resources = await resourceReader(req, env, company), startedAt = Date.now();
   let payment: RemotePayment | null = null;
   try {
     const result = await resources.read('/payment/' + id(paymentId) + '?minorversion=75');
-    if (!record(result?.Payment) || result.Payment.Id !== paymentId || Object.hasOwn(result, 'Fault')) throw retry();
+    if (!completePaymentObject(result?.Payment) || result.Payment.Id !== paymentId || Object.hasOwn(result, 'Fault')) throw retry();
     payment = result.Payment;
   } catch (error) {
     if (!(error instanceof ProviderError && (error.providerStatus === 404 ||

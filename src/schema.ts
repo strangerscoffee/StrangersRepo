@@ -1094,6 +1094,10 @@ const MIGRATIONS: Migration[] = [
   { id: 102, name: "QuickBooks payment reservations and reviewed applications", run: migratePaymentReservations },
   { id: 103, name: "QuickBooks internal shop payment identity", run: migrateInternalShopPayments },
   { id: 104, name: "QuickBooks reservation allocation evidence", run: migratePaymentAllocationEvidence },
+  { id: 105, name: "Prioritize recent QuickBooks receipts and reuse verified snapshot reads", run: async env => {
+    const { migratePaymentReceiptSpeed } = await import("./quickbooks/paymentReceiptSchema");
+    await migratePaymentReceiptSpeed(env);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

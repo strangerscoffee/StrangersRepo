@@ -1,13 +1,13 @@
 import { ApiError, type Env, invalid, json, readJson } from '../http';
 import { csvCell } from '../../public/shared/csv.js';
 import { connection, environment, id, type Connection } from './connection';
-import { processEvents } from './jobs';
+import { wakeQuickBooksReceipts } from './paymentReceiptBackground';
 import { heldReservationAmount } from './paymentAllocationEvidence';
 import { applicationEnabled } from './paymentApplications';
 import { settings } from './settings';
 import { object, version } from '../wholesaleStore';
 import { receiptChanged, receiptReservations, revalidatePaymentReservations, savedPaymentReceipt, verifiedOwners } from './paymentReservations';
-import { paymentSyncRow, RECEIPT_STALE_AFTER, requestPaymentReceiptSync, runPaymentReceiptSync } from './paymentReceiptSync';
+import { paymentSyncRow, RECEIPT_STALE_AFTER, requestPaymentReceiptSync } from './paymentReceiptSync';
 import { pendingPaymentEvidence, projectPayment, readPayment, type PaymentReceipt } from './paymentReceipts';
 
 const PAGE = 50;
@@ -50,23 +50,34 @@ async function syncStatus(env: Env, company: Connection) {
   ]);
   const connected = company.status === 'connected';
   const current = row?.connection_generation === company.generation && row.connection_version === company.version ? row : null;
-  const stale = !connected || Boolean(row?.covered_through && (
-    row.covered_through < now - RECEIPT_STALE_AFTER || row.phase !== 'cdc' || !current));
-  const pending = connected && Boolean(!row?.covered_through || row.phase !== 'cdc' || events?.pending);
+  const historyComplete = Boolean(current?.phase === 'cdc' && current.covered_through > 0 && current.covered_through >= current.scan_started_at);
+  const stale = !connected || !historyComplete || (current?.covered_through ?? 0) < now - RECEIPT_STALE_AFTER;
+  const pending = connected && Boolean(!historyComplete || events?.pending);
   const running = (current?.lease_until ?? 0) > now || events?.running;
-  const blocked = connected && !running && current?.batch_prefix && await env.DB.prepare(
-    `SELECT 1 FROM quickbooks_events WHERE event_key>=? AND event_key<? AND state IN ('review','paused') LIMIT 1`)
-    .bind(current.batch_prefix, current.batch_prefix + '\uffff').first();
+  const progress = (prefix: string | undefined) => prefix ? env.DB.prepare(
+    `SELECT COUNT(*) FILTER (WHERE state<>'done') AS pending,
+      COUNT(*) FILTER (WHERE state IN ('review','paused')) AS blocked
+      FROM quickbooks_events WHERE event_key>=? AND event_key<?`)
+    .bind(prefix, prefix + '\uffff').first<{pending: number; blocked: number}>() : null;
+  const [historyBatch, recentBatch] = await Promise.all([progress(current?.batch_prefix), progress(current?.recent_batch_prefix)]);
+  const blocked = historyBatch?.blocked || recentBatch?.blocked;
+  const recentTotal = current?.recent_count != null && current.recent_count >= 0 ? current.recent_count : null;
+  const historyTotal = current && current.snapshot_count >= 0 ? current.snapshot_count : null;
+  const recentVerified = Math.max(0, (current?.recent_position || 1) - 1 - (recentBatch?.pending || 0));
+  const historyVerified = Math.max(0, (current?.position || 1) - 1 - (current?.phase === 'snapshot' ? historyBatch?.pending || 0 : 0));
   const activity = !connected ? 'offline'
     : running ? 'running'
     : current?.last_error || blocked ? 'attention'
     : (current?.retry_at ?? 0) > now || events?.pending && !events.queued ? 'retry'
-    : events?.queued || current && (!current.covered_through || current.phase !== 'cdc' || current.batch_prefix ||
+    : events?.queued || current && (!historyComplete || current.batch_prefix ||
       current.pending_through || current.next_at === 0) ? 'queued'
     : current ? 'idle' : 'waiting';
   return { stale, sync: {
-    coveredFrom: row?.covered_from || null, coveredThrough: row?.covered_through ? new Date(row.covered_through).toISOString() : null,
-    lastSuccessAt: row?.last_success_at || null, lastError: row?.last_error || '', pending, stale, activity,
+    coveredFrom: historyComplete ? current?.covered_from || null : null,
+    coveredThrough: historyComplete && current ? new Date(current.covered_through).toISOString() : null,
+    lastSuccessAt: current?.last_success_at || null, lastError: current?.last_error || '', pending, stale, activity,
+    historyComplete, historyVerified, historyTotal, recentFrom: current?.recent_from || null,
+    recentComplete: current?.recent_complete === 1, recentVerified, recentTotal,
   } };
 }
 const companyDto = (company: Connection) => ({
@@ -298,12 +309,9 @@ export async function handlePaymentReceiptRoutes(req: Request, env: Env, action:
     await readJson(req, 4096);
     const company = await scopedCompany(req, env);
     await requestPaymentReceiptSync(env, company);
-    const sync = async () => {
-      const keys = await runPaymentReceiptSync(req, env, company);
-      if (keys.length) await processEvents(req, env, 5, keys, Date.now() + 30_000);
-    };
-    if (ctx) ctx.waitUntil(sync());
-    else await sync();
+    const sync = wakeQuickBooksReceipts(env, company.environment, req);
+    if (ctx) ctx.waitUntil(sync);
+    else await sync;
     return json({ queued: true }, 202);
   }
   return null;

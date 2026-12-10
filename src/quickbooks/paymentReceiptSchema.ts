@@ -43,3 +43,19 @@ export const PAYMENT_RECEIPT_SCHEMA = [
 export async function migratePaymentReceipts(env: Env) {
   await env.DB.batch(PAYMENT_RECEIPT_SCHEMA.map(statement => env.DB.prepare(statement)));
 }
+
+export const PAYMENT_RECEIPT_SPEED_SCHEMA = [
+  `CREATE TABLE IF NOT EXISTS qb_payment_sync_recent (
+    environment TEXT NOT NULL, realm_id TEXT NOT NULL, connection_generation TEXT NOT NULL, connection_version INTEGER NOT NULL,
+    from_day TEXT NOT NULL, scan_started_at INTEGER NOT NULL, snapshot_count INTEGER NOT NULL DEFAULT -1,
+    page_size INTEGER NOT NULL DEFAULT 20, position INTEGER NOT NULL DEFAULT 1, complete INTEGER NOT NULL DEFAULT 0,
+    batch_prefix TEXT NOT NULL DEFAULT '', PRIMARY KEY(environment,realm_id))`,
+  `CREATE TABLE IF NOT EXISTS qb_payment_snapshot_reads (
+    event_key TEXT PRIMARY KEY, connection_generation TEXT NOT NULL, connection_version INTEGER NOT NULL,
+    read_started_at INTEGER NOT NULL, provider_updated_at INTEGER NOT NULL, sync_token INTEGER NOT NULL, payment TEXT NOT NULL)`,
+  `CREATE INDEX IF NOT EXISTS qb_payment_snapshot_reads_age ON qb_payment_snapshot_reads(read_started_at)`,
+];
+
+export async function migratePaymentReceiptSpeed(env: Env) {
+  await env.DB.batch(PAYMENT_RECEIPT_SPEED_SCHEMA.map(statement => env.DB.prepare(statement)));
+}

@@ -14,7 +14,8 @@
     "tail_consumers": [],
     "durable_objects": { "bindings": [
       { "name": "LIVE", "class_name": "LiveHub" },
-      { "name": "CONSUMER_EDITOR", "class_name": "ConsumerEditorStore" }
+      { "name": "CONSUMER_EDITOR", "class_name": "ConsumerEditorStore" },
+      { "name": "QUICKBOOKS_RECEIPTS", "class_name": "QuickBooksReceiptAlarm" }
     ] }
   },
   "build": { "command": "node scripts/build-assets.mjs --workers-ci" },
@@ -38,11 +39,13 @@
   // Free plan requires; it stores nothing.
   "durable_objects": { "bindings": [
     { "name": "LIVE", "class_name": "LiveHub" },
-    { "name": "CONSUMER_EDITOR", "class_name": "ConsumerEditorStore" }
+    { "name": "CONSUMER_EDITOR", "class_name": "ConsumerEditorStore" },
+    { "name": "QUICKBOOKS_RECEIPTS", "class_name": "QuickBooksReceiptAlarm" }
   ] },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["LiveHub"] },
-    { "tag": "consumer-editor-v1", "new_sqlite_classes": ["ConsumerEditorStore"] }
+    { "tag": "consumer-editor-v1", "new_sqlite_classes": ["ConsumerEditorStore"] },
+    { "tag": "quickbooks-receipts-v1", "new_sqlite_classes": ["QuickBooksReceiptAlarm"] }
   ],
 
   "vars": {

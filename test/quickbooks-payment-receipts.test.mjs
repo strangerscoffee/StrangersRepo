@@ -17,11 +17,14 @@ const bundle = await build({stdin:{resolveDir:process.cwd(),contents:`
   export {migrateInternalShopPayments} from './src/quickbooks/internalShopPayments';
   export {maybeAutoReservePayment,savedPaymentReceipt} from './src/quickbooks/paymentReservations';
   export {runPaymentReceiptSync} from './src/quickbooks/paymentReceiptSync';
+  export {runQuickBooksReceiptSlice} from './src/quickbooks/paymentReceiptBackground';
 `}, bundle:true, platform:'node', format:'esm', write:false});
 const app = await import('data:text/javascript;base64,'+Buffer.from(bundle.outputFiles[0].text).toString('base64'));
 const origin = 'http://127.0.0.1', root = '/api/admin/wholesale/quickbooks', realm = '1234567890', secret = 'fixture-receipt-webhook-secret';
 const admin = { role:'admin', id:'admin-fixture' };
 const clock = () => new Date().toISOString();
+const day = 86_400_000;
+const snapshotAt = daysAgo => new Date(Date.now() - day * daysAgo).toISOString();
 const cash = (id='88', extra={}) => ({
   Id:id, SyncToken:'0', TotalAmt:132, UnappliedAmt:132, TxnDate:'2024-01-10', PaymentRefNum:'WS-1042',
   CustomerRef:{value:'23',name:'Maple & Rye'}, MetaData:{CreateTime:'2024-01-10T08:00:00Z',LastUpdatedTime:clock()}, ...extra,
@@ -265,16 +268,247 @@ test('signed replay records one receipt and scopes available credit to verified 
   assert.equal(provider.state.calls.filter(call=>call.method==='POST'&&call.path.includes('/v3/company/')).length,0);
 });
 
-test('older unapplied receipts backfill; CDC advances only after point reads and voids retain their allocation history', async t => {
-  const { env, sqlite, provider, req, read, deliver } = await fixture(t);
-  const company = await app.connection(env,'production'), receipts = provider.state.payments.production;
-  receipts.set('88',cash('88',{ MetaData:{CreateTime:'2024-01-10T08:00:00Z',LastUpdatedTime:'2024-01-10T08:00:00Z'} }));
+async function syncDriver(env, sqlite, req) {
+  const company = await app.connection(env,'production');
+  const status = () => sqlite.prepare('SELECT * FROM qb_payment_sync').get();
   const poll = async () => {
     sqlite.exec('UPDATE qb_payment_sync SET next_at=0');
     return app.runPaymentReceiptSync(req,env,company);
   };
-  await poll(); // count the company inventory
-  const snapshot = await poll();
+  const process = keys => keys.length ? app.processEvents(req,env,keys.length,keys) : undefined;
+  const until = async (predicate, { processKeys = true, max = 60 } = {}) => {
+    for (let i = 0; i < max; i++) {
+      const keys = await poll();
+      if (predicate(keys)) return keys;
+      if (processKeys) await process(keys);
+    }
+    assert.fail('Receipt sync did not reach the expected state. Stored state: ' + JSON.stringify(status()));
+  };
+  return {company,poll,process,status,until};
+}
+
+function settledReceipt(id, at, extra = {}) {
+  return cash(id,{
+    TxnDate:at.slice(0,10),UnappliedAmt:0,Line:[line(132,'Invoice','51')],
+    MetaData:{CreateTime:at,LastUpdatedTime:at},...extra,
+  });
+}
+
+function paymentPointReads(provider) {
+  return provider.state.calls.flatMap(call => {
+    const match = /\/payment\/(\d+)$/.exec(call.path);
+    return match ? [match[1]] : [];
+  });
+}
+
+test('a recent receipt pass exposes settled receipts ahead of legacy history with safe row-level fallback', async t => {
+  const {env,sqlite,provider,req,read} = await fixture(t);
+  const {process,until} = await syncDriver(env,sqlite,req);
+  const recentAt = snapshotAt(15), historicAt = snapshotAt(200);
+  const receipts = provider.state.payments.production;
+  receipts.set('10',settledReceipt('10',historicAt));
+  receipts.set('11',settledReceipt('11',recentAt));
+  receipts.set('12',settledReceipt('12',recentAt,{UnappliedAmt:32,Line:[line(100,'Invoice','51')]}));
+  receipts.set('13',settledReceipt('13',recentAt));
+  receipts.set('14',settledReceipt('14',recentAt));
+  provider.state.paymentQuery = (_, page) => page.Payment ? {
+    ...page, Payment:page.Payment.map(receipt => receipt.Id === '13' ? {...receipt,sparse:true,Line:undefined}
+      : receipt.Id === '14' ? {...receipt,Line:[line(132,'FutureTxnType','51')]} : receipt),
+  } : page;
+  const fallback = await until(keys => keys.length > 0);
+  const pending = (await (await read('')).json()).sync;
+  assert.equal(pending.lastSuccessAt,null);
+  await process(fallback);
+  await until(() => sqlite.prepare("SELECT COUNT(*) AS n FROM qb_payment_receipts WHERE payment_id IN ('11','12','13','14')").get().n === 4);
+  const first = await (await read('')).json();
+  assert.deepEqual(first.receipts.map(row => row.paymentId).sort(),['11','12','13','14']);
+  assert.equal(first.sync.lastSuccessAt,null);
+  assert.equal(first.summary.availablePence,3200);
+  assert.deepEqual(paymentPointReads(provider).sort(),['12','13','14']);
+  await until(() => Boolean(sqlite.prepare('SELECT last_success_at FROM qb_payment_sync').get()?.last_success_at));
+  const full = await (await read('')).json();
+  assert.equal(full.count,5);
+  assert.equal(full.summary.receivedPence,5*13200);
+  assert.equal(full.summary.availablePence,3200);
+  assert.ok(full.sync.lastSuccessAt);
+  assert.equal(full.sync.coveredFrom,historicAt.slice(0,10));
+  assert.equal(paymentPointReads(provider).includes('11'),false);
+  assert.equal(provider.state.calls.filter(call => call.method==='POST'&&call.path.includes('/v3/company/')).length,0);
+});
+
+test('a partial historical import retains its saved position while the inclusive recent pass runs', async t => {
+  const {env,sqlite,provider,req,read} = await fixture(t);
+  const {company,status,until} = await syncDriver(env,sqlite,req);
+  const at = snapshotAt(200), first = settledReceipt('10',at);
+  const recent = settledReceipt('12',snapshotAt(89));
+  const outside = settledReceipt('11',snapshotAt(90));
+  for (const payment of [first,outside,recent]) provider.state.payments.production.set(payment.Id,payment);
+  const started = Date.now()-300_000;
+  sqlite.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,scan_started_at,snapshot_count,position)
+    VALUES('production',?,?,?,?,3,2)`).run(realm,company.generation,company.version,started);
+  await app.projectPayment(env,company,first.Id,first,started);
+  await until(() => Boolean(sqlite.prepare('SELECT complete FROM qb_payment_sync_recent').get()?.complete));
+  const during = await (await read('')).json();
+  assert.equal(during.sync.recentFrom,recent.TxnDate);
+  assert.equal(during.sync.recentComplete,true);
+  assert.equal(during.sync.recentVerified,1);
+  assert.equal(during.sync.recentTotal,1);
+  assert.equal(during.sync.historyVerified,1);
+  assert.equal(during.sync.historyTotal,3);
+  assert.equal(during.sync.historyComplete,false);
+  assert.equal(during.sync.lastSuccessAt,null);
+  assert.equal(status().position,2);
+  assert.deepEqual(during.receipts.map(row => row.paymentId).sort(),['10','12']);
+  await until(() => Boolean(status()?.last_success_at));
+  const complete = await (await read('')).json();
+  assert.equal(complete.sync.historyComplete,true);
+  assert.equal(complete.sync.historyVerified,3);
+  assert.equal(complete.summary.receivedPence,39600);
+  assert.equal(sqlite.prepare("SELECT COUNT(*) AS n FROM qb_payment_allocations").get().n,3);
+});
+
+test('a late correction exactly on the inclusive CDC overlap boundary is projected once', async t => {
+  const {env,sqlite,provider,req,read} = await fixture(t);
+  const {process,status,until} = await syncDriver(env,sqlite,req);
+  const at = snapshotAt(30), initial = settledReceipt('88',at);
+  provider.state.payments.production.set('88',initial);
+  await until(() => Boolean(status()?.last_success_at));
+  const checkpoint = status().covered_through;
+  const boundary = new Date(checkpoint - 120_000).toISOString();
+  const corrected = settledReceipt('88',at,{SyncToken:'1',TotalAmt:120,Line:[line(120,'Invoice','56')],
+    MetaData:{CreateTime:at,LastUpdatedTime:boundary}});
+  provider.state.payments.production.set('88',corrected);
+  const work = await until(keys => keys.length > 0);
+  assert.equal(status().covered_through,checkpoint);
+  await process(work);
+  await until(() => status().covered_through > checkpoint);
+  const first = await (await read('/88')).json();
+  assert.equal(first.receipt.totalPence,12000);
+  assert.deepEqual(first.receipt.allocations.map(allocation => allocation.id),['56']);
+  const overlapRead = provider.state.calls.filter(call => call.path.endsWith('/cdc')).at(-1);
+  assert.equal(new URLSearchParams(overlapRead.query).get('changedSince'),boundary);
+  sqlite.prepare('UPDATE qb_payment_sync SET covered_through=?').run(checkpoint);
+  const replay = await until(keys => keys.length > 0);
+  await process(replay);
+  await until(() => status().covered_through > checkpoint);
+  const second = await (await read('/88')).json();
+  assert.equal(second.receipt.version,first.receipt.version);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_payment_allocations').get().n,1);
+});
+
+test('rate limiting and an incomplete provider page cannot falsely complete receipt sync', async t => {
+  const {env,sqlite,provider,req,read} = await fixture(t);
+  const {poll,status,until} = await syncDriver(env,sqlite,req);
+  const at = snapshotAt(10);
+  const receipts = provider.state.payments.production;
+  receipts.set('87',settledReceipt('87',at));
+  receipts.set('88',settledReceipt('88',at));
+  const callCount = () => provider.state.calls.filter(call => call.path.endsWith('/query')).length;
+  await until(() => callCount() > 0);
+  provider.state.fail = {path:'/query',status:429,retryAfter:'60'};
+  await until(() => Boolean(status()?.retry_at));
+  const delayed = callCount();
+  await poll();
+  assert.equal(callCount(),delayed);
+  assert.equal((await (await read('')).json()).sync.lastSuccessAt,null);
+  provider.state.fail = null;
+  provider.state.paymentQuery = (_, page) => page.Payment?.length > 1 ?
+    {...page, Payment:page.Payment.slice(0,1), maxResults:1} : page;
+  sqlite.exec('UPDATE qb_payment_sync SET retry_at=0');
+  await until(() => Boolean(status()?.last_error) && callCount() > delayed);
+  const incomplete = await (await read('')).json();
+  assert.equal(incomplete.count,0);
+  assert.equal(incomplete.sync.lastSuccessAt,null);
+  provider.state.paymentQuery = null;
+  sqlite.exec('UPDATE qb_payment_sync SET retry_at=0');
+  await until(() => Boolean(status()?.last_success_at));
+  const complete = await (await read('')).json();
+  assert.equal(complete.count,2);
+  assert.equal(complete.summary.receivedPence,26400);
+});
+
+test('a sparse snapshot whose point read cannot find the receipt remains incomplete until a retry verifies it', async t => {
+  const {env,sqlite,provider,req,read} = await fixture(t);
+  const {poll,process,status,until} = await syncDriver(env,sqlite,req);
+  const at = snapshotAt(10), payment = settledReceipt('88',at);
+  const receipts = provider.state.payments.production;
+  receipts.set('88',payment);
+  provider.state.paymentQuery = (_, page) => page.Payment ? {
+    ...page, Payment:[{Id:payment.Id,TxnDate:payment.TxnDate,sparse:true}],
+  } : page;
+  const keys = await until(work => work.length > 0);
+  receipts.delete('88');
+  await process(keys);
+  await poll();
+  const unconfirmed = await (await read('')).json();
+  assert.equal(unconfirmed.count,0);
+  assert.equal(unconfirmed.sync.recentVerified,0);
+  assert.equal(unconfirmed.sync.recentComplete,false);
+  assert.equal(unconfirmed.sync.lastSuccessAt,null);
+  assert.deepEqual(paymentPointReads(provider),['88']);
+  const eventState = sqlite.prepare('SELECT state,retry_at FROM quickbooks_events WHERE event_key=?').get(keys[0]);
+  assert.equal(eventState.state,'queued');
+  assert.ok(eventState.retry_at > Date.now());
+  receipts.set('88',payment);
+  provider.state.paymentQuery = null;
+  sqlite.prepare('UPDATE quickbooks_events SET retry_at=0 WHERE event_key=?').run(keys[0]);
+  await process(keys);
+  await until(() => Boolean(status()?.last_success_at));
+  const verified = await (await read('/88')).json();
+  assert.equal(verified.receipt.status,'applied');
+  assert.equal(verified.receipt.allocations[0].amountPence,13200);
+  assert.deepEqual(paymentPointReads(provider),['88','88']);
+});
+
+test('a rate-limited point check defers the next receipt slice until the saved retry time', async t => {
+  const {env,sqlite,provider,req,read} = await fixture(t);
+  const {status,until} = await syncDriver(env,sqlite,req);
+  const at = snapshotAt(10);
+  for (const id of ['88','89']) provider.state.payments.production.set(id,
+    settledReceipt(id,at,{UnappliedAmt:32,Line:[line(100,'Invoice','51')]}));
+  const keys = await until(work => work.length > 0);
+  assert.equal(keys.length,2);
+  provider.state.fail = {path:'/payment/88',status:429,retryAfter:'120'};
+  await app.runQuickBooksReceiptSlice(env,'production',req);
+  const retryAt = status().retry_at;
+  assert.ok(retryAt > Date.now()+110_000);
+  assert.equal(await app.runQuickBooksReceiptSlice(env,'production',req),retryAt);
+  assert.deepEqual(paymentPointReads(provider),['88']);
+  assert.equal((await (await read('')).json()).sync.lastSuccessAt,null);
+  provider.state.fail = null;
+  sqlite.exec("UPDATE qb_payment_sync SET retry_at=0; UPDATE quickbooks_events SET retry_at=0 WHERE entity='Payment'");
+  await app.runQuickBooksReceiptSlice(env,'production',req);
+  await app.runQuickBooksReceiptSlice(env,'production',req);
+  assert.deepEqual(paymentPointReads(provider),['88','88','89']);
+  assert.equal((await (await read('')).json()).summary.availablePence,6400);
+});
+
+test('staged query evidence from a previous connection generation uses a fresh point read', async t => {
+  const {env,sqlite,provider,req,read,connect} = await fixture(t);
+  const {process,until} = await syncDriver(env,sqlite,req);
+  const at = snapshotAt(10), initial = settledReceipt('88',at);
+  provider.state.payments.production.set(initial.Id,initial);
+  const keys = await until(work => work.length > 0);
+  assert.ok(sqlite.prepare('SELECT 1 FROM qb_payment_snapshot_reads WHERE event_key=?').get(keys[0]));
+  await connect('production',realm,'new-generation');
+  provider.state.payments.production.set(initial.Id,settledReceipt(initial.Id,at,{
+    SyncToken:'1',TotalAmt:120,Line:[line(120,'Invoice','56')],
+    MetaData:{CreateTime:at,LastUpdatedTime:clock()},
+  }));
+  await process(keys);
+  assert.deepEqual(paymentPointReads(provider),['88']);
+  const {receipt,sync} = await (await read('/88')).json();
+  assert.equal(receipt.totalPence,12000);
+  assert.equal(receipt.allocations[0].id,'56');
+  assert.equal(sync.lastSuccessAt,null);
+});
+
+test('older unapplied receipts backfill; CDC advances only after point reads and voids retain their allocation history', async t => {
+  const { env, sqlite, provider, req, read, deliver } = await fixture(t);
+  const company = await app.connection(env,'production'), receipts = provider.state.payments.production;
+  receipts.set('88',cash('88',{ MetaData:{CreateTime:'2024-01-10T08:00:00Z',LastUpdatedTime:'2024-01-10T08:00:00Z'} }));
+  const {poll,until} = await syncDriver(env,sqlite,req);
+  const snapshot = await until(keys => keys.length > 0);
   assert.equal(snapshot.length,1);
   assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_payment_receipts').get().n,0);
   await app.processEvents(req,env,2,snapshot);
@@ -285,11 +519,9 @@ test('older unapplied receipts backfill; CDC advances only after point reads and
   sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,
     currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline) VALUES('hold-88','production',?,'88',?,'maple',
     '23','GBP',1000,1000,'reserved',1,1,'admin','[]')`).run(realm,order);
-  await poll(); // verify inventory count
-  await poll(); // sweep absent records
   const correction = cash('88',{SyncToken:'1',UnappliedAmt:32,Line:[line(100,'Invoice','51')]});
   receipts.set('88',correction);
-  const cdc = await poll();
+  const cdc = await until(keys => keys.length > 0);
   assert.equal(cdc.length,1);
   assert.equal((await (await read('')).json()).sync.lastSuccessAt,null);
   await app.processEvents(req,env,2,cdc);
@@ -318,15 +550,13 @@ test('older unapplied receipts backfill; CDC advances only after point reads and
 
 test('a pending receipt backfill holds reminders only for its linked company invoice', async t => {
   const { env, sqlite, provider, req, deliver } = await fixture(t);
-  const company = await app.connection(env,'production');
   provider.state.payments.production.set('88',cash('88',{UnappliedAmt:32,Line:[line(100,'Invoice','51')]}));
   await deliver(event('known-allocation','88','created'));
   const hold = sqlite.prepare(`SELECT (${app.paymentEvidenceHold('e')}) AS held
     FROM (SELECT ? AS environment, ? AS realm_id, ? AS remote_id, 1 AS id) e`);
   assert.equal(hold.get('production',realm,'51').held,0);
-  await app.runPaymentReceiptSync(req,env,company);
-  sqlite.exec('UPDATE qb_payment_sync SET next_at=0');
-  const page = await app.runPaymentReceiptSync(req,env,company);
+  const {until} = await syncDriver(env,sqlite,req);
+  const page = await until(keys => keys.length > 0);
   assert.equal(page.length,1);
   assert.equal(hold.get('production',realm,'51').held,1);
   assert.equal(hold.get('sandbox',realm,'51').held,0);
