@@ -508,9 +508,8 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         else invoiceUI.selectRoute(route);
       }
       const nav = route.view === "today" ? read(navigationPath).catch(() => null) : null;
-      const accounting = route.view === "reconciliation" ? read("/api/admin/wholesale/insights/accounting/status").catch(() => null) : null;
       const payments = route.view === "invoices" && params.get("customer") ? accountPaymentSummary(read, params.get("customer"), params.get("branch") || "all") : null;
-      const [markup, meta, reviewed, paymentSummary] = await Promise.all([invoiceUI.view(read), nav, accounting, payments]);
+      const [markup, meta, paymentSummary] = await Promise.all([invoiceUI.view(read), nav, payments]);
       content = markup;
       if (meta && Number.isSafeInteger(meta.pendingAccounts) && meta.pendingAccounts >= 0) {
         data = {...data, stats: {...data?.stats, pendingAccounts:meta.pendingAccounts}};
@@ -525,13 +524,6 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
               <a class="btn soft" href="#payment-hub/invoices?tool=account-emails">Import account emails</a>`}
         </nav>`;
       }
-      if (route.view === "reconciliation") content = html`${content}
-        <section class="group glass iw-panel"><h2>Reporting and payroll</h2><div class="row">
-          <a class="btn soft" href="#payment-hub/reconciliation?tool=quickbooks">QuickBooks activity</a>
-          ${reviewed?.available ? html`<a class="btn soft" href="#payment-hub/reconciliation?tool=accounting">QuickBooks accounting</a>` : ""}
-          <a class="btn soft" href="#payment-hub/reconciliation?tool=sales">Sales reports</a>
-          <a class="btn soft" href="#payment-hub/reconciliation?tool=payroll">Payroll review and CSV</a>
-        </div></section>`;
     }
     const customer = params.get("customer");
     const back = hubHref(route.view, route.view === "invoices" && customer ? {customer, branch:params.get("branch") || "all"} : null);

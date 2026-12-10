@@ -56,8 +56,7 @@ test('Payments distinguishes stale zero totals from checked money and review hol
   assert.deepEqual(await amounts(page).allTextContents(), ['Unconfirmed', 'Unconfirmed', 'Unconfirmed']);
 });
 
-test('Reconciliation masks the panels and snapshot labels while naming the CSV filter scope', { timeout:60_000 }, async t => {
-  const context = await browserFixture(t, { width:390, height:860 });
+async function routeReconciliation(context, reviewCount) {
   const monthReview = '/api/admin/wholesale/invoicing/reconciliation';
   await context.route(url => url.pathname === monthReview, route => {
     const period = new URL(route.request().url()).searchParams.get('period');
@@ -70,8 +69,13 @@ test('Reconciliation masks the panels and snapshot labels while naming the CSV f
   });
   await context.route(url => url.pathname === receiptPath, route => {
     const search = new URL(route.request().url()).searchParams.get('q');
-    return route.fulfill({ json:{ company, sync:confirmedSync, summary:{ ...zero, reviewCount:search === 'no-match' ? 0 : 1 } } });
+    return route.fulfill({ json:{ company, sync:confirmedSync, summary:{ ...zero, reviewCount:search === 'no-match' ? 0 : reviewCount } } });
   });
+}
+
+test('Reconciliation masks the panels and snapshot labels while naming the CSV filter scope', { timeout:60_000 }, async t => {
+  const context = await browserFixture(t, { width:390, height:860 });
+  await routeReconciliation(context, 1);
   const page = await context.newPage();
   await page.goto(hub + '/reconciliation');
   const main = page.locator('#main');
@@ -108,6 +112,98 @@ test('Reconciliation masks the panels and snapshot labels while naming the CSV f
   await sheet.getByRole('button', { name:'Back', exact:true }).click();
   await privacy.click();
   assert.match(await main.ariaSnapshot(), sensitive);
+});
+
+test('Reconciliation keeps actions and reporting links in bounds and links to a filtered CSV', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+
+  for (const width of [390, 320, 1440]) {
+    const context = await openLocalBrowser(fixture, browser, { width, height:900 }, true, { hasTouch:width < 600 });
+    try {
+      await routeReconciliation(context, 1585);
+      await context.route(url => url.pathname === '/api/admin/wholesale/insights/accounting/status', route =>
+        route.fulfill({ json:{ available:true } }));
+      const page = await context.newPage();
+      await page.goto(hub);
+      await page.getByRole('heading', { name:'Today', exact:true }).waitFor();
+      if (width < 600) {
+        await page.getByRole('combobox', { name:'Payment Hub view' }).selectOption('reconciliation');
+      } else {
+        await page.getByRole('navigation', { name:'Payment Hub views' }).getByRole('link', { name:'Reconciliation' }).click();
+      }
+      const heading = page.getByRole('heading', { name:'Reconciliation', exact:true });
+      await heading.waitFor();
+      const register = page.getByRole('link', { name:'Export invoice register' });
+      const save = page.getByRole('button', { name:'Save snapshot' });
+      const differences = page.locator('section').filter({ has:page.getByRole('heading', { name:'Unresolved differences' }) }).last();
+      const note = differences.getByText('No invoice differences in this review.');
+      const review = differences.getByRole('link', { name:'1585 receipts in review across sync coverage' });
+      const overdue = page.locator('section').filter({ has:page.getByRole('heading', { name:'Overdue by account' }) }).last();
+      const reporting = page.locator('section').filter({ has:page.getByRole('heading', { name:'Reporting and payroll' }) }).last();
+      const reportingLinks = reporting.getByRole('link');
+
+      assert.deepEqual(await reportingLinks.allTextContents(),
+        ['QuickBooks activity', 'QuickBooks accounting', 'Sales reports', 'Payroll review and CSV']);
+      assert.match(await review.getAttribute('href'), /#payment-hub\/payments\?queue=review&env=production&realmId=1234567890$/);
+
+      const [title, csv, snapshot, panel, empty, reviewAction, prior, report] = await Promise.all(
+        [heading.locator('..').locator('..'), register, save, differences, note, review, overdue, reporting].map(item => item.boundingBox()));
+      assert.ok(csv.height >= 36 && snapshot.height >= 36, 'Both heading actions have usable hit areas');
+      if (width < 600) {
+        assert.ok(Math.abs(csv.x - title.x) <= 2, 'Heading actions start at the left edge on phone');
+        assert.ok(Math.max(csv.x + csv.width, snapshot.x + snapshot.width) >= title.x + title.width - 2,
+          'Heading actions use the available phone width');
+        assert.ok(snapshot.y - csv.y >= csv.height + 6 || snapshot.x - csv.x >= csv.width + 6,
+          'Heading actions have a visible gap');
+      } else {
+        assert.ok(Math.abs(csv.y - snapshot.y) <= 2, 'Desktop heading actions share a row');
+        assert.ok(snapshot.x - csv.x >= csv.width + 6, 'Desktop heading actions have a visible gap');
+      }
+      assert.ok(empty.x - panel.x >= 10, 'The empty message is inset from the card edge');
+      assert.ok(reviewAction.x - panel.x >= 10 && panel.x + panel.width - reviewAction.x - reviewAction.width >= 10,
+        'The long receipt review action fits inside the card');
+      assert.ok(reviewAction.y - empty.y >= empty.height + 6, 'The receipt action is spaced from the empty message');
+      assert.ok(report.y - prior.y >= prior.height + 10, 'Reporting is separated from the preceding cards');
+      for (const link of await reportingLinks.all()) {
+        const box = await link.boundingBox();
+        assert.ok(box.x - report.x >= 10 && report.x + report.width - box.x - box.width >= 10,
+          'Reporting links are inset horizontally');
+        assert.ok(report.y + report.height - box.y - box.height >= 10, 'Reporting links are inset at the bottom');
+      }
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+
+      if (width === 390) {
+        const period = await page.locator('#iwClosePeriod').inputValue();
+        const db = await fixture.runtime.getD1Database('DB');
+        for (const [number, invoiceDate] of [['INV-FILTER-MATCH', period + '-03'], ['INV-OTHER', period + '-04'], ['INV-FILTER-OLDER', '2020-01-04']]) {
+          const data = { billTo:{ name:'Fixture Buyer' }, invoiceDate, dueDate:invoiceDate, totals:{ grossPence:3000 } };
+          await db.prepare(`INSERT INTO wholesale_invoices(invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+            VALUES(?,?,?,?,?,?,'Fixture Admin')`).bind(number, number, 'fixture-account', number, JSON.stringify(data), now).run();
+        }
+        await page.getByRole('searchbox', { name:'Filter CSV exports and receipts in review' }).fill('INV-FILTER');
+        await differences.getByRole('link', { name:/1585 matching receipts/ }).waitFor();
+        const csvUrl = new URL(await register.getAttribute('href'), admin);
+        assert.equal(csvUrl.searchParams.get('q'), 'INV-FILTER');
+        assert.equal(csvUrl.searchParams.get('period'), period);
+        assert.equal(await register.getAttribute('download'), '');
+        const csv = await register.evaluate(async link => {
+          const response = await fetch(link.href);
+          return { status:response.status, type:response.headers.get('content-type'),
+            disposition:response.headers.get('content-disposition'), body:await response.text() };
+        });
+        assert.equal(csv.status, 200, csv.body);
+        assert.equal(csv.type, 'text/csv; charset=utf-8');
+        assert.equal(csv.disposition, `attachment; filename="invoice-register-${period}.csv"`);
+        assert.match(csv.body, /INV-FILTER-MATCH/);
+        assert.doesNotMatch(csv.body, /INV-OTHER|INV-FILTER-OLDER/);
+      }
+    } finally {
+      await context.close();
+    }
+  }
 });
 
 test('Reserve for order shields the autofill and Check QuickBooks gives the review reason', { timeout:60_000 }, async t => {
