@@ -309,6 +309,10 @@
             recovery=null;draw();focus('[data-box-number="'+box.number+'"] [data-box-recover]');
           },false,busy)));
     }
+    // The first step towards labels (the owner's wording, 10 Dec 2026: staff look for "Confirm").
+    const confirmLabel = box => box.all ? 'Confirm all '+box.count+' boxes' : 'Confirm box '+box.number;
+    const consignmentBox = () => plan.consignment ? {...plan.consignment, all:true, number:'all', count:plan.consignment.boxCount,
+      weights:plan.boxes.map(b=>b.weightGrams)} : null;
     function inspect(box) {
       const s=box.shipment;
       const states={booking:'Request sent',review:'Booking unconfirmed',failed:'Booking needs attention',created:'Booked · label pending',labelled:'Label ready',dispatched:'Dispatched'};
@@ -349,7 +353,7 @@
             admin && billing ? button('Use saved billing details',()=>{billing=null;checkBox(box);},false,busy) : null,
             button('Cancel review',()=>{selected=null;clearReview();draw();focus('[data-box-number="'+box.number+'"] [data-box-check]');},false,busy))) : null,
         recovering ? recoveryForm(box) : null,
-        !reviewing && !recovering ? el('div',{class:'box-actions'},box.canCreate ? button(box.all?'Review all '+box.count+' boxes':'Review box '+box.number,()=>checkBox(box),true,busy,{'data-box-check':''}) : null,
+        !reviewing && !recovering ? el('div',{class:'box-actions'},box.canCreate ? button(confirmLabel(box),()=>checkBox(box),true,busy,{'data-box-check':''}) : null,
           box.canDownloadLabel ? button(box.all?'Download labels for all '+box.count+' boxes':'Download label for box '+box.number,()=>run(()=>download(box),'[data-box-number="'+box.number+'"]'),!s?.labelDownloadedAt,busy) : null,
           s && !box.inConsignment ? button(box.all?'Check the consignment':'Check box '+box.number,()=>run(async()=>{
             await request('POST',boxPath(box)+'/refresh',{});await load();
@@ -393,9 +397,11 @@
             admin && plan.canDispatchWithOtherCourier && dispatchOther ? el('section',{class:'box-group'},
               el('h4',{},'Dispatch with a different courier'),el('p',{class:'hint'},'If these amended boxes went with another courier, review any existing Royal Mail postage and record the actual handover using that courier’s tracking link.'),
               button('Record another courier’s handover',dispatchOther,false,busy)) : null,
-            plan.consignment ? inspect({...plan.consignment, all:true, number:'all', count:plan.consignment.boxCount,
-              weights:plan.boxes.map(b=>b.weightGrams)}) : null,
+            plan.consignment ? inspect(consignmentBox()) : null,
             plan.boxes.map(inspect),
+            // The same button again below the boxes, where staff often look for it (the owner's request, 10 Dec 2026).
+            plan.consignment?.canCreate && selected !== 'all' && recovery?.number !== 'all' ? el('div',{class:'box-actions box-confirm-end'},
+              button(confirmLabel(consignmentBox()),()=>checkBox(consignmentBox()),true,busy,{'data-box-check-end':''})) : null,
             plan.canChangePlan && plan.boxes.length ? el('div',{class:'box-actions'},
               button('Edit box weights',()=>{
                 clearReview();editing=true;draw();focus('[data-box-weight="1"]');

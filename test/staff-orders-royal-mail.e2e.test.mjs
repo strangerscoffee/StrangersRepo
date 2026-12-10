@@ -986,9 +986,12 @@ for (const [device, options] of [["phone", { ...phone, colorScheme: "light" }], 
     await dialog.getByRole("button", { name: "Manage boxes" }).click();
     const all = dialog.getByRole("region", { name: "All 2 boxes · one Parcelforce consignment" });
     await all.waitFor();
-    assert.equal(await dialog.getByRole("button", { name: /^Review box/ }).count(), 0);
-    await all.getByRole("button", { name: "Review all 2 boxes" }).click();
+    assert.equal(await dialog.getByRole("button", { name: /^Confirm box/ }).count(), 0);
+    // The same Confirm button sits under the boxes too; it goes once the review opens.
+    assert.equal(await dialog.getByRole("button", { name: "Confirm all 2 boxes" }).count(), 2);
+    await all.getByRole("button", { name: "Confirm all 2 boxes" }).click();
     await all.getByText("18,800 g + 19,800 g = 38,600 g").waitFor();
+    assert.equal(await dialog.getByRole("button", { name: "Confirm all 2 boxes" }).count(), 0);
     await all.getByText(/one Parcelforce consignment for all 2 boxes/).waitFor();
     const request = all.getByRole("button", { name: "Request labels for all 2 boxes" });
     await page.waitForFunction(el => !el.disabled, await request.elementHandle());
