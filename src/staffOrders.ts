@@ -6,7 +6,7 @@ import { startAutoInvoice } from "./autoInvoice";
 // exemption or login details).
 import type {StaffSession,User} from "./auth";
 import {ApiError,type Env,invalid,json,readJson} from "./http";
-import {customerOrdersUrl,handleOrderCollection,ordersToPrint,takeOrderFor,TAKEN_SOURCES,tellCustomerStandingChange,updateOrderStatus,updatePackingLine} from "./wholesale";
+import {customerOrdersUrl,handleOrderCollection,ordersToPrint,takeOrderFor,TAKEN_SOURCES,tellCustomerStandingChange,updateOrderStatus,updatePackingLine,switchOrderCourier} from "./wholesale";
 import {deliveryMethodFilter,dispatchFilter,orderSort,packingTotals} from "./wholesalePacking";
 import {wholesaleCustomer} from "./wholesaleAccounts";
 import {catalogue,packsOf} from "./wholesaleCatalogue";
@@ -206,6 +206,15 @@ export async function handleStaffOrders(req:Request,env:Env,route:string,user:Us
     await requireStaffOrders(env,user);
     await tellCustomerStandingChange(env,ctx,saved,change[2] as "lines"|"skip",body,customerOrdersUrl(env,links,req),new URL(links.diary||"/",req.url).href,user.name);
     return json({order:staffView(saved,undefined,undefined,await bikeCourierOrderNotice(env,{id:saved.id,delivery:saved.delivery,status:saved.status}))});
+  }
+  // Royal Mail or the bike courier for one order (the owner's request, 10 Dec 2026): switchOrderCourier.
+  const courierOrder=/^orders\/(WS-[A-F0-9]{32})\/courier$/.exec(route);
+  if(courierOrder&&req.method==="PUT"){
+    const permission=await staffWritePermission(req,env,user,"staff-orders",session);
+    const {order,cancellation}=await switchOrderCourier(env,courierOrder[1],await readJson(req,4096),user.name,{permission,ctx});
+    await permission.check(env);
+    const [courierNotice,courierReplies]=await Promise.all([bikeCourierOrderNotice(env,order),order.delivery===LOCAL_BIKE_DELIVERY?bikeCourierReplies(env,order.id):[]]);
+    return json({order:staffView(order,undefined,undefined,courierNotice,courierReplies),cancellation});
   }
   // Customer tabs: kg and bags only here (no money); the same checks as Admin.
   const tabOrder=/^orders\/(WS-[A-F0-9]{32})\/tab$/.exec(route),tabClear=/^tabs\/([a-f0-9-]{36})\/clear$/.exec(route);

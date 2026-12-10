@@ -395,6 +395,7 @@
     el('summary',{},'Delivery address',dispatchText(row)?el('small',{},dispatchText(row)):null),
     el('p',{},[row.address,row.postcode].filter(Boolean).join('\n'))):
     el('div',{class:'desk-destination'},el('b',{},row.delivery),dispatchText(row)?el('span',{},dispatchText(row)):null),
+   courierSwitch(row),
    ...[['Customer comments',row.customerNote],['Delivery notes',row.deliveryNotes],['Internal note',row.note]].filter(([,note])=>note).map(([label,note])=>el('p',{class:'wp-work-note'},el('b',{},label),note)),
    packedDetails?el('details',{class:'delivery-packed'},el('summary',{},'Packed coffees'),controls):controls,
    packedDetails?orderActions:null);
@@ -962,6 +963,7 @@
   if(row.trackingUrl){try{const url=new URL(row.trackingUrl);if(['http:','https:'].includes(url.protocol)&&!url.username&&!url.password)$('orderDetail').append(el('a',{href:url.href,target:'_blank',rel:'noopener noreferrer',class:'tracking'},'Track delivery ↗'))}catch{}}
   if(canViewShipping(row))$('orderDetail').querySelector('.detail-id').after(deliveryJourney(row));
   if(row.delivery===BIKE_DELIVERY)$('orderDetail').querySelector('.detail-id').after(bikeJourney(row));
+  const switcher=courierSwitch(row);if(switcher)$('orderDetail').querySelector('.detail-id').after(switcher);
   setOrderBackLabel();
   $('orderDialogAction').replaceChildren();
   if(NEXT[row.status]&&!canViewShipping(row))$('orderDialogAction').append(el('button',{type:'button',class:'btn',onclick:()=>row.status==='Ready'&&row.delivery===BIKE_DELIVERY?reviewDispatch(row):showMobilePacking()},row.status==='Ready'&&row.delivery===BIKE_DELIVERY?'Hand to courier':row.status==='Ready'?'Process dispatch':'Pack order'));
@@ -1231,6 +1233,57 @@
    draw();renderDetail(updated);toast(order.onTab?`${order.business}: on the tab`:`${order.business}: off the tab`);if(view==='tabs')loadTabs();}
   catch(e){if(e.quiet||!currentOrderEditor(id,button))return;toast(e.code==='conflict'?'That order changed elsewhere. Reloaded: try again.':e.message);if(e.code==='conflict')await load();}
   finally{if(currentOrderEditor(id,button))button.disabled=false;}
+ }
+ // Royal Mail or the bike courier for this order (the owner's request, 10 Dec 2026), until it goes out. The server
+ // refuses bike while a Royal Mail label stands, and cancels the courier's collection when switching away after he was told.
+ const SWITCHABLE=['New','Preparing','Ready'];
+ function courierSwitch(row){
+  if(!row.customerId||!SWITCHABLE.includes(row.status)||(row.delivery!=='Delivery'&&row.delivery!==BIKE_DELIVERY))return null;
+  const bike=row.delivery===BIKE_DELIVERY;
+  return el('div',{class:'courier-switch'},el('span',{},'Sending by'),el('strong',{},bike?'Bike courier':'Royal Mail'),
+   el('button',{type:'button',class:'btn sm soft','data-courier-switch':'',disabled:busy.has(row.id),onclick:e=>switchCourier(row.id,e.currentTarget)},
+    bike?'Send by Royal Mail instead':'Send by bike courier instead'));
+ }
+ function askBikeParcel(row){
+  return new Promise(resolve=>{
+   const boxes=el('input',{type:'number',min:1,max:100,step:1,inputmode:'numeric',required:true,value:String(row.bikeParcel?.boxes||1)});
+   const gross=el('input',{type:'number',min:Math.max(1,row.grams)/1000,max:1000,step:0.001,inputmode:'decimal',required:true,
+    value:row.bikeParcel?String(row.bikeParcel.weightGrams/1000):''});
+   const error=el('p',{class:'edit-error',role:'alert',hidden:true});
+   const dialog=el('dialog',{class:'courier-parcel-dialog','aria-labelledby':'courierParcelTitle'},
+    el('form',{method:'dialog',novalidate:true},el('h2',{id:'courierParcelTitle'},'Send by bike courier'),
+     el('p',{class:'hint'},`${row.business} is already Ready, so the courier will be told straight away (within his hours). Enter the total weight including boxes and packing.`),
+     el('div',{class:'bike-parcel-fields'},el('label',{class:'field'},el('span',{},'Number of boxes'),boxes),el('label',{class:'field'},el('span',{},'Packed weight (kg)'),gross)),
+     el('p',{class:'hint'},`Coffee weight: ${weight(row.grams)}`),error,
+     el('div',{class:'edit-actions'},el('button',{type:'button',class:'btn soft',onclick:()=>{dialog.close();}},'Cancel'),el('button',{type:'submit',class:'btn',value:'ok'},'Tell the courier'))));
+   let answer=null;
+   dialog.querySelector('form').addEventListener('submit',event=>{
+    const count=Number(boxes.value),grams=Math.round(Number(gross.value)*1000);
+    if(!Number.isInteger(count)||count<1||count>100||!Number.isFinite(grams)||grams<Math.max(1,row.grams)){
+     event.preventDefault();error.hidden=false;error.textContent='Enter 1–100 boxes and a packed weight of at least '+weight(row.grams)+'.';return;}
+    answer={boxes:count,weightGrams:grams};
+   });
+   dialog.addEventListener('close',()=>{dialog.remove();resolve(answer);});
+   document.body.append(dialog);dialog.showModal();boxes.focus();
+  });
+ }
+ async function switchCourier(id,button){
+  const row=findOrder(id),owner=orderingIdentity;if(!row||busy.has(id))return;
+  const toBike=row.delivery!==BIKE_DELIVERY,told=['accepted','review'].includes(row.bikeCourierNotice);
+  let bikeParcel=null;
+  if(toBike&&row.status==='Ready'){bikeParcel=await askBikeParcel(row);if(!bikeParcel)return;}
+  else if(!(await packing.confirmAction(toBike?{title:`Send ${row.business} by bike courier?`,
+    detail:'The courier will be messaged when the order is marked Ready. Its delivery charge stays the same.',accept:'Send by bike courier'}
+   :{title:`Send ${row.business} by Royal Mail?`,detail:told?'The courier was already told this order is ready to collect, so he\'ll be sent a message cancelling the collection.':'The bike courier won\'t be told about this order.',accept:'Send by Royal Mail'})))return;
+  const latest=findOrder(id);if(!latest||latest.version!==row.version)return toast('That order changed elsewhere. Check it and try again.');
+  busy.add(id);if(button?.isConnected)button.disabled=true;
+  try{const {order,cancellation}=await tabRequest('PUT','orders/'+encodeURIComponent(id)+'/courier',{ifVersion:row.version,courier:toBike?'bike':'royal-mail',...(bikeParcel?{bikeParcel}:{})});
+   const updated=rememberOrderResult(row,order,owner);if(!updated)return;
+   busy.delete(id);draw();if($('orderDialog')?.open&&$('orderDetail').querySelector('.detail-id')?.textContent===id)renderDetail(updated);
+   toast(toBike?(bikeParcel?`${order.business}: going by bike courier. The courier is being told it's ready.`:`${order.business}: going by bike courier`)
+    :(cancellation?`${order.business}: going by Royal Mail. The courier is being sent a cancellation.`:`${order.business}: going by Royal Mail`));}
+  catch(e){if(e.quiet)return;toast(e.code==='conflict'?'That order changed elsewhere. Reloaded: try again.':e.message);if(e.code==='conflict')await load();}
+  finally{busy.delete(id);if(button?.isConnected)button.disabled=false;}
  }
  // What's on a tab, itemised by coffee, bag size and grind (no prices), and a shorter version for the cards.
  const itemText=i=>`${i.size} · ${i.grind}${i.decaf?' · Decaf':''}`;

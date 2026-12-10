@@ -25,7 +25,10 @@ before(async()=>{
   const DB = await runtime.getD1Database("DB","bike-connect");
   await DB.batch(BIKE_CONNECTION_SCHEMA.map(s=>DB.prepare(s)));
   await DB.batch([...BIKE_REPLY_SCHEMA,"ALTER TABLE bike_courier_connection ADD COLUMN webhook_verified_at INTEGER NOT NULL DEFAULT 0",
-    "ALTER TABLE bike_courier_connection ADD COLUMN subscribed_at INTEGER NOT NULL DEFAULT 0"].map(s=>DB.prepare(s)));
+    "ALTER TABLE bike_courier_connection ADD COLUMN subscribed_at INTEGER NOT NULL DEFAULT 0",
+    "ALTER TABLE bike_courier_connection ADD COLUMN hours TEXT",
+    "ALTER TABLE bike_courier_connection ADD COLUMN cancel_template TEXT NOT NULL DEFAULT 'strangers_bike_cancelled'",
+    "ALTER TABLE bike_courier_connection ADD COLUMN cancel_verified INTEGER NOT NULL DEFAULT 0"].map(s=>DB.prepare(s)));
   await DB.prepare("CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at INTEGER, kind TEXT, actor TEXT, text TEXT)").run();
   env = {DB, ADMIN_HOST:"admin.example.test",WHATSAPP_APP_ID:"101",WHATSAPP_LOGIN_CONFIG_ID:"102",WHATSAPP_BUSINESS_ACCOUNT_ID:"103",
     WHATSAPP_PHONE_NUMBER_ID:"104",WHATSAPP_APP_SECRET:"fixture-app-secret",WHATSAPP_TOKEN_KEY:Buffer.alloc(32,17).toString("base64")};
@@ -58,7 +61,7 @@ function fakeGraph(options={}) {
     if(path==="103/message_templates"){
       const name=url.searchParams.get("name");
       return Response.json({data:[{name,language:"en_GB",category:options.marketing?"MARKETING":"UTILITY",status:"APPROVED",
-        components:[{type:"BODY",text:"{{1}} {{2}} {{3}} {{4}} {{5}} {{6}}"}]}]});
+        components:[{type:"BODY",text:name.includes("cancel")?"{{1}} {{2}}":"{{1}} {{2}} {{3}} {{4}} {{5}} {{6}}"}]}]});
     }
     assert.fail("Unexpected provider route "+path);
   };
@@ -145,7 +148,9 @@ test("consent, the approved Ready template, and the verified sender gate notific
   assert.equal((await (await call("disconnect",{method:"POST"})).json()).connected,false);
   assert.equal(await env.DB.prepare("SELECT token_data FROM bike_courier_connection").first("token_data"),null);
   assert.ok(!provider.calls.some(path=>path.endsWith("/messages")));
-  assert.equal(provider.calls.filter(path=>path.endsWith("/message_templates")).length,1,"only the Ready template is checked");
+  // The Ready template and the cancellation template (the owner's request, 10 Dec 2026) are both looked up.
+  assert.equal(provider.calls.filter(path=>path.endsWith("/message_templates")).length,2,"the Ready and cancellation templates are checked");
+  assert.equal(verified.cancelVerified,true);
 });
 
 test("an expired connect link or a replaced connection attempt can never replace credentials",async()=>{

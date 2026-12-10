@@ -7,12 +7,12 @@ import { loadSchemaModule } from "../scripts/migrate-d1.mjs";
 
 const root = fileURLToPath(new URL("../", import.meta.url));
 const bundle = await build({stdin:{resolveDir:root,contents:`
-  export { updateOrderStatus } from "./src/wholesale";
+  export { updateOrderStatus, switchOrderCourier } from "./src/wholesale";
   export { postponeStanding } from "./src/wholesaleStanding";
   export { bikeCourierEvent, bikeCourierOrderNotice, drainBikeCourier, listBikeCourierNotifications } from "./src/wholesale/bikeCourierOutbox";
   export { seal } from "./src/quickbooks/crypto";
 `}, bundle:true,platform:"node",format:"esm",write:false});
-const {updateOrderStatus,postponeStanding,bikeCourierEvent,bikeCourierOrderNotice,drainBikeCourier,listBikeCourierNotifications,seal} =
+const {updateOrderStatus,switchOrderCourier,postponeStanding,bikeCourierEvent,bikeCourierOrderNotice,drainBikeCourier,listBikeCourierNotifications,seal} =
   await import("data:text/javascript;base64," + Buffer.from(bundle.outputFiles[0].contents).toString("base64"));
 const {applySchema} = await loadSchemaModule();
 // The courier's hours decide when messages go (bikeCourierHours.ts): run these on a Tuesday at 10:00 UK time.
@@ -113,10 +113,11 @@ test("the Worker verifies and posts to Meta, keeping redirected or unconfirmed s
   assert.equal(await sql("SELECT token_data IS NOT NULL AS connected FROM bike_courier_connection").first("connected"),1);
   assert.deepEqual({verified,redirected,unavailable,states},{verified:200,redirected:503,unavailable:503,
     states:["accepted","unknown","failed","unknown","unknown"]});
+  // Each verify looks up the Ready template and the cancellation template (the owner's request, 10 Dec 2026).
   assert.deepEqual(destinations,[
-    ...Array(2).fill("https://graph.facebook.com/v27.0/2/message_templates"),
+    ...Array(4).fill("https://graph.facebook.com/v27.0/2/message_templates"),
     ...Array(5).fill("https://graph.facebook.com/v27.0/3/messages"),
-    "https://graph.facebook.com/v27.0/2/message_templates",
+    ...Array(2).fill("https://graph.facebook.com/v27.0/2/message_templates"),
   ]);
 });
 
@@ -413,4 +414,73 @@ test("a previously accepted pickup remains visible for review but is never sent 
   assert.equal(saved.state,"accepted");
   assert.equal(saved.provider_id,accepted.provider_id);
   assert.equal(saved.parameters,accepted.parameters);
+});
+
+// Switching an order between Royal Mail and the bike courier (the owner's request, 10 Dec 2026).
+test("switching to Royal Mail cancels the courier's collection, and back to bike tells him again", async t => {
+  const {env,sql,change,job,events,receive} = await setup(t);
+  const sw = (ifVersion, courier, extra = {}) => switchOrderCourier(env, id, {ifVersion, courier, ...extra}, "Fixture staff", {fetcher: receive});
+  const cancellations = async () => (await sql("SELECT * FROM bike_courier_cancellations WHERE order_id=? ORDER BY id", id).all()).results;
+  await change(1, "Ready", {bikeParcel:parcel});
+  await drainBikeCourier(env, id, receive);
+  assert.equal((await job("ready")).state, "accepted");
+  assert.equal(events.length, 1);
+
+  // To Royal Mail after he was told: a cancellation is queued; nothing goes until its template is verified.
+  const moved = await sw(2, "royal-mail");
+  assert.equal(moved.cancellation, true);
+  assert.equal(moved.order.delivery, "Delivery");
+  assert.equal(moved.order.bikeParcel, undefined);
+  assert.deepEqual({to: moved.order.courierChanged.to, by: moved.order.courierChanged.by}, {to: "Delivery", by: "Fixture staff"});
+  assert.equal((await job("ready")).state, "cancelled");
+  assert.equal((await cancellations()).length, 1);
+  await drainBikeCourier(env, id, receive);
+  assert.equal(events.length, 1);
+  assert.match((await cancellations())[0].detail, /cancellation template to be approved/);
+
+  await sql("UPDATE bike_courier_connection SET cancel_verified=1 WHERE id=1").run();
+  await sql("UPDATE bike_courier_cancellations SET next_at=0").run();
+  await drainBikeCourier(env, id, receive);
+  assert.equal(events.length, 2);
+  assert.equal(events[1].template.name, "strangers_bike_cancelled");
+  assert.deepEqual(events[1].template.components[0].parameters.map(p => p.text), [id, "Test Café"]);
+  assert.equal(events[1].to, number.slice(1));
+  assert.equal((await cancellations())[0].state, "accepted");
+
+  // Back to bike while Ready needs the parcel; then the courier is told again straight away.
+  await assert.rejects(sw(3, "bike"), {status: 400});
+  const back = await sw(3, "bike", {bikeParcel: parcel});
+  assert.equal(back.order.delivery, "Local bike delivery");
+  assert.equal(events.length, 3);
+  assert.equal(events[2].template.name, (await sql("SELECT ready_template FROM bike_courier_connection").first()).ready_template);
+  // And away again: told, so cancelled again.
+  assert.equal((await sw(4, "royal-mail")).cancellation, true);
+  assert.equal(events.length, 4);
+  assert.equal(events[3].template.name, "strangers_bike_cancelled");
+  // Outside his hours the message waits; switching away before it goes sends nothing.
+  setClock("2026-12-01T20:00:00Z");
+  await sw(5, "bike", {bikeParcel: parcel});
+  assert.equal((await job("ready")).state, "pending");
+  const quiet = await sw(6, "royal-mail");
+  assert.equal(quiet.cancellation, false);
+  assert.equal((await job("ready")).detail, "Switched to Royal Mail before sending.");
+  setClock("2026-12-01T10:00:00Z");
+  await drainBikeCourier(env, id, receive);
+  assert.equal(events.length, 4);
+
+  // A Royal Mail label stops a switch to bike until it's replaced.
+  await sql("INSERT INTO wholesale_royal_mail_shipments(order_id,state,operation,order_version,weight_grams,updated_at) VALUES(?,'labelled','op',7,3250,?)", id, Date.now()).run();
+  await assert.rejects(sw(7, "bike", {bikeParcel: parcel}), {status: 409, code: "royal_mail_booked"});
+  await sql("DELETE FROM wholesale_royal_mail_shipments WHERE order_id=?", id).run();
+  await sw(7, "bike", {bikeParcel: parcel});
+  assert.equal(events.length, 5);
+
+  // Stale versions, collections, closed orders and unknown couriers are refused.
+  await assert.rejects(sw(7, "royal-mail"), {status: 409, code: "conflict"});
+  await assert.rejects(sw(8, "van"), {status: 400});
+  await change(8, "Dispatched");
+  await assert.rejects(sw(9, "royal-mail"), {status: 409, code: "order_closed"});
+  const audit = (await sql("SELECT text FROM audit_log WHERE kind='wholesale_courier_changed' ORDER BY id").all()).results.map(r => r.text);
+  assert.equal(audit.length, 6);
+  assert.match(audit[0], /from the bike courier to Royal Mail\. A cancellation message was queued/);
 });

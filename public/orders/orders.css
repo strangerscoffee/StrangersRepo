@@ -660,3 +660,10 @@ button.cleared-row:hover{background:var(--sunk)}
 .courier-replies .hint { font-size: .8rem; }
 .bike-parcel-fields { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 12px; }
 @media (max-width: 440px) { .bike-parcel-fields { grid-template-columns: minmax(0,1fr); } }
+/* Royal Mail or bike courier (the owner's request, 10 Dec 2026). */
+.courier-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 8px 0; padding: 8px 12px; border-radius: 12px; background: var(--sunk, var(--bg)); border: 1px solid var(--line); }
+.courier-switch > span { color: var(--muted); font-size: .9rem; }
+.courier-switch > strong { margin-right: auto; }
+.courier-parcel-dialog { max-width: min(440px, calc(100vw - 32px)); border: 1px solid var(--line); border-radius: 16px; padding: 20px; background: var(--bg); color: var(--fg); }
+.courier-parcel-dialog::backdrop { background: rgba(0,0,0,.45); }
+.courier-parcel-dialog h2 { margin: 0 0 8px; font-size: 1.15rem; }

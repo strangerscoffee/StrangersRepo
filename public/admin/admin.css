@@ -1058,3 +1058,8 @@ html[data-hide-figures] .w-sensitive :is(tbody th,tfoot td,.link,.ins-customer h
 html[data-hide-figures] .w-sensitive :is(h2,h3) :is(.num,small){filter:blur(7px)}
 @media (prefers-reduced-motion:no-preference){.w-sensitive :is(td,dd,p,li,strong,b,small,span,div,svg,canvas,.num,.pill){transition:filter .18s ease}}
 @media print{html[data-hide-figures] .w-sensitive *{filter:none!important}}
+/* Royal Mail or bike courier for one order (the owner's request, 10 Dec 2026). */
+.w-courier-switch{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;padding:10px 12px;border-radius:12px;border:1px solid var(--line)}
+.w-courier-switch>p{margin:0;margin-right:auto;font-size:14.5px}.w-courier-switch>p>span{color:var(--muted)}
+.w-courier-parcel{flex-basis:100%;display:grid;gap:8px;border:0;padding:0;margin:0}.w-courier-parcel legend{font-weight:600;font-size:14px;padding:0}
+.w-courier-parcel .row{display:grid;grid-template-columns:1fr 1fr;gap:10px}

@@ -35,10 +35,11 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
         <dl class="w-bike-details"><div><dt>Courier number</dt><dd>${s.courierNumber || "Not set"}</dd></div>
         <div><dt>Message consent</dt><dd>${s.optedIn ? "Confirmed" : "Not confirmed"}</dd></div>
         <div><dt>Template</dt><dd>${s.templatesVerified ? "Verified" : "Verification needed"}</dd></div>
+        <div><dt>Cancellation template</dt><dd>${s.cancelVerified ? "Verified" : "Not verified yet: switching an order to Royal Mail after the courier was told waits until it is"}</dd></div>
         <div><dt>Collection hours</dt><dd>${s.hoursSummary || "Not set"}. Orders marked Ready at other times wait until the next collection day starts.</dd></div></dl>
         <div class="w-bike-actions"><button type="button" class="btn soft" data-act="wh-bike-edit">${svg("tune")} Edit settings</button>
         <button type="button" class="btn soft" data-act="wh-bike-hours">Edit hours</button>
-        <button type="button" class="btn soft" data-act="wh-bike-verify" ${disabled(!s.connected)}>Verify template</button>
+        <button type="button" class="btn soft" data-act="wh-bike-verify" ${disabled(!s.connected)}>Verify templates</button>
         <button type="button" class="btn soft" data-act="wh-bike-test" ${disabled(!s.ready)}>Send a test message</button></div>
       </section>
       <section class="glass w-bike-panel w-bike-replies" aria-labelledby="wBikeReplies">
@@ -77,6 +78,10 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
       matches:(a, b) => a.readyTemplate === b.readyTemplate, describe:s => s.readyTemplate,
     },
     {
+      label:"Cancellation template", keys:["cancelTemplate"],
+      matches:(a, b) => a.cancelTemplate === b.cancelTemplate, describe:s => s.cancelTemplate,
+    },
+    {
       label:"Template language code", keys:["language"],
       matches:(a, b) => a.language === b.language, describe:s => s.language,
     },
@@ -93,6 +98,8 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
         <div class="checks"><label><input type="checkbox" name="optedIn" ${draft.optedIn ? raw("checked") : ""}>The courier has agreed to receive collection messages at this number.</label></div>
         <h3>WhatsApp template</h3><p class="hint">One approved utility template, sent when a bike order is marked Ready. It needs six fields in order: order reference, business, delivery address, parcel summary, packed weight and box count. Nothing is sent when the order is dispatched.</p>
         <label class="field"><span class="fl">Ready for collection template</span><input required name="readyTemplate" autocapitalize="none" spellcheck="false" value="${draft.readyTemplate}"></label>
+        <label class="field"><span class="fl">Cancellation template</span><input required name="cancelTemplate" autocapitalize="none" spellcheck="false" value="${draft.cancelTemplate || "strangers_bike_cancelled"}" aria-describedby="wBikeCancelHint"></label>
+        <p id="wBikeCancelHint" class="hint">Sent when an order he was told about is switched to Royal Mail. It needs two fields in order: order reference and business.</p>
         <label class="field"><span class="fl">Template language code</span><input required name="language" autocapitalize="none" spellcheck="false" value="${draft.language}"></label>
       </fieldset>
       <p class="err" role="alert"></p><div class="row w-actions">${cancel()}<button class="btn" type="submit">Save settings</button></div>
@@ -101,7 +108,7 @@ window.WholesaleBikeCourier = function ({ api, html, raw, svg, openSheet, closeS
       const error = form.querySelector(".err"), fields = form.elements, group = form.querySelector("fieldset");
       const active = document.activeElement;
       const next = {courierNumber:fields.courierNumber.value.trim(), optedIn:fields.optedIn.checked,
-        readyTemplate:fields.readyTemplate.value.trim(), language:fields.language.value.trim()};
+        readyTemplate:fields.readyTemplate.value.trim(), cancelTemplate:fields.cancelTemplate.value.trim(), language:fields.language.value.trim()};
       error.textContent = "";
       group.disabled = true;
       try {
