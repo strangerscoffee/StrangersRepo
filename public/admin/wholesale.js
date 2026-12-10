@@ -1978,6 +1978,38 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     if (selection && target?.id === field.id) target.setSelectionRange(...selection);
     target?.scrollIntoView({ block: "nearest" });
   }
+  // Royal Mail or the bike courier for one order (the owner's request, 10 Dec 2026), until it goes out.
+  const courierSwitchable = row => row.preview === false && row.customerId && ["New", "Preparing", "Ready"].includes(row.status) && (row.delivery === "Delivery" || bikeOrder(row));
+  function courierSwitch(row) {
+    if (!courierSwitchable(row)) return "";
+    const bike = bikeOrder(row), askParcel = !bike && row.status === "Ready";
+    return html`<div class="w-courier-switch"><p><span>Sending by</span> <strong>${bike ? "Bike courier" : "Royal Mail"}</strong></p>
+      <button class="btn sm soft" type="button" data-sheet="switch-courier">${bike ? "Send by Royal Mail instead" : "Send by bike courier instead"}</button>
+      ${askParcel ? html`<fieldset id="wCourierParcel" class="w-courier-parcel" hidden><legend>Ready already: tell the courier straight away</legend>
+        <div class="row"><label class="field"><span class="fl">Number of boxes</span><input id="wCourierBoxes" type="number" min="1" max="100" step="1" inputmode="numeric" value="1"></label>
+        <label class="field"><span class="fl">Packed weight (kg)</span><input id="wCourierWeight" type="number" min="${Math.max(1, row.grams) / 1000}" max="1000" step="0.001" inputmode="decimal"></label></div>
+        <p class="hint">Total weight including boxes and packing. Coffee: ${(row.grams / 1000).toLocaleString("en-GB")} kg.</p>
+        <p class="err" id="wCourierError" role="alert"></p>
+        <button class="btn sm" type="button" data-sheet="switch-courier-confirm">Send by bike courier</button></fieldset>` : ""}</div>`;
+  }
+  async function switchCourierFromSheet(row, form, opener, bikeParcel = null) {
+    const toBike = !bikeOrder(row);
+    if (!bikeParcel && !await confirmAction(toBike ? { title: `Send ${row.business} by bike courier?`, detail: "The courier will be messaged when the order is marked Ready. Its delivery charge stays the same.", accept: "Send by bike courier", opener }
+      : { title: `Send ${row.business} by Royal Mail?`, detail: "If the courier was already told it's ready to collect, he'll be sent a message cancelling the collection.", accept: "Send by Royal Mail", opener })) return;
+    if (!form.isConnected || form.dataset.whBusy) return;
+    form.dataset.whBusy = "1";
+    try {
+      const result = await api("PUT", `/api/admin/wholesale/orders/${row.id}/courier`, { ifVersion: row.version, courier: toBike ? "bike" : "royal-mail", ...(bikeParcel ? { bikeParcel } : {}) });
+      toast(toBike ? (bikeParcel ? `${row.business}: going by bike courier. The courier is being told it's ready.` : `${row.business}: going by bike courier`)
+        : (result.cancellation ? `${row.business}: going by Royal Mail. The courier is being sent a cancellation.` : `${row.business}: going by Royal Mail`));
+      await reload();
+      if (form.isConnected) editOrder(row.id);
+    } catch (e) {
+      delete form.dataset.whBusy;
+      const error = form.querySelector("#wCourierError");
+      if (error && bikeParcel) error.textContent = e.message; else toast(e.message);
+    }
+  }
   function editOrder(id, draft = null, displayed = null) {
     const row = displayed || data.orders.find((row) => row.id === id);
     if (!row || quickBusy.has(id)) return;
@@ -1991,7 +2023,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
       ${row.customerNote ? html`<section class="w-order-section w-customer-note" aria-labelledby="wCustomerNoteTitle"><h3 id="wCustomerNoteTitle">Customer comments</h3><p class="w-address">${row.customerNote}</p></section>` : ""}
       <div class="kvs">${row.locationSnapshot?.name ? html`<div class="kv"><span>Location</span><span>${row.locationSnapshot.name}</span></div>` : ""}<div class="kv"><span>Received</span><span>${date(row.createdAt)}</span></div><div class="kv"><span>Reference</span><span>${row.reference || "None supplied"}</span></div><div class="kv"><span>${row.takenFor ? "Taken by" : "Ordered by"}</span><span>${row.takenFor ? `${row.createdName} (${row.takenFor.source.toLowerCase()})` : row.createdName}</span></div></div>
       <section class="w-order-section" aria-labelledby="wPackingTitle"><div class="w-section-head"><h3 id="wPackingTitle">Packing list</h3>${row.preview === false && ["New", "Preparing"].includes(row.status) ? html`<span class="row">${row.standing ? html`<button class="btn sm soft" type="button" data-sheet="skip-run">Skip this delivery</button>` : ""}<button class="btn sm soft" type="button" data-sheet="edit-lines">Edit bags</button></span>` : ""}</div>${row.amendedAt ? html`<p class="hint w-amended">Bags changed${row.amendedBy ? ` by ${row.amendedBy}${row.amendedByCustomer ? " (the customer)" : ""}` : ""} on ${date(row.amendedAt)}${row.repeatLines ? ", for this delivery only: the next delivery goes back to the usual bags" : ""}. The customer sees the updated order.</p>` : ""}${row.skipped ? html`<p class="hint w-amended">Delivery skipped by ${row.skipped.by}${row.skipped.customer ? " (the customer)" : ""} on ${date(row.skipped.at)}.</p>` : ""}${choices.length > 1 ? html`<div class="w-grind-filters" role="group" aria-label="Filter packing list by grind"><button type="button" data-sheet="grind-filter" data-grind-key="" aria-pressed="true">All grinds</button>${choices.map(grind => html`<button type="button" class="w-grind-tone" style="--w-grind-h:${grind.hue}" data-sheet="grind-filter" data-grind-key="${grind.key}" aria-pressed="false">${svg(grind.icon)}${grind.label}</button>`)}</div><p id="wGrindCount" class="hint" role="status">${row.lines.length} packing lines · Order totals include all lines.</p>` : ""}<div class="group w-packing-list">${row.lines.map((line, index) => { const grind = grinds[index]; return html`<div class="item w-packing-line w-grind-tone w-coffee-tone" style="--w-grind-h:${grind.hue};${coffeeStyle(line, data.productColours || data.products)}" data-grind-line="${grind.key}"><span class="w-pack-quantity"><b>${line.quantity}</b><span>${line.quantity === 1 ? "bag" : "bags"}</span></span><span class="tx"><b class="w-pack-coffee"><span class="w-coffee-swatch" aria-hidden="true"></span>${line.title}${decafLine(line) ? html`<span class="w-decaf-label">Decaf</span>` : ""}</b>${line.recipe ? html`<span class="w-recipe">Made from ${line.recipe}</span>` : ""}<span class="w-pack-size">${line.packLabel}</span><span class="w-grind-details"><span class="w-grind-badge">${svg(grind.icon)}${grind.label}</span>${grind.hint ? html`<span class="w-grind-hint">${grind.hint}</span>` : ""}</span></span><span class="end num">${money(line.price * line.quantity)}</span></div>`; })}</div><div class="kv"><span>${row.packs} ${row.packs === 1 ? "bag" : "bags"} · ${weight(row.grams)} total</span><strong>${money(row.pence)}</strong></div>${Number.isSafeInteger(row.deliveryPence) ? html`<div class="kv"><span>${deliveredOrder(row) ? "Delivery (including VAT)" : "Roastery collection"}</span><strong>${row.deliveryPence ? money(row.deliveryPence) : "Free"}</strong></div><div class="kv"><span>Order total</span><strong>${money(row.totalPence ?? row.pence + row.deliveryPence)}</strong></div>` : ""}</section>
-      <section class="w-order-section" aria-labelledby="wDeliveryTitle"><h3 id="wDeliveryTitle">${row.delivery}</h3>${snapshot ? html`<p class="w-address">${[snapshot.contact, snapshot.email, snapshot.phone].filter(Boolean).join(" · ") || "No contact details recorded"}</p>${deliveredOrder(row) ? html`<div class="kvs"><div class="kv"><span>Delivery address at checkout</span><span class="w-address">${[snapshot.address, snapshot.postcode].filter(Boolean).join("\n") || "Not recorded"}</span></div><div class="kv"><span>Delivery instructions</span><span class="w-address">${row.deliveryNotes || "None supplied"}</span></div></div>` : ""}` : html`<p class="hint">Staff preview order.</p>`}${bikeParcelSummary(row)}${dispatchReferences(row)}</section>
+      <section class="w-order-section" aria-labelledby="wDeliveryTitle"><h3 id="wDeliveryTitle">${row.delivery}</h3>${snapshot ? html`<p class="w-address">${[snapshot.contact, snapshot.email, snapshot.phone].filter(Boolean).join(" · ") || "No contact details recorded"}</p>${deliveredOrder(row) ? html`<div class="kvs"><div class="kv"><span>Delivery address at checkout</span><span class="w-address">${[snapshot.address, snapshot.postcode].filter(Boolean).join("\n") || "Not recorded"}</span></div><div class="kv"><span>Delivery instructions</span><span class="w-address">${row.deliveryNotes || "None supplied"}</span></div></div>` : ""}` : html`<p class="hint">Staff preview order.</p>`}${bikeParcelSummary(row)}${dispatchReferences(row)}${courierSwitch(row)}</section>
       ${row.preview === false ? html`<section class="w-order-section" aria-labelledby="wTermsTitle"><h3 id="wTermsTitle">Payment terms at order</h3><p>${row.paymentTerms?.label || "Not recorded on this order"}</p>${row.paymentTerms?.note ? html`<p class="w-address">${row.paymentTerms.note}</p>` : ""}</section>` : ""}
       ${orderPanel(row)}
       ${row.preview === false && row.customerId ? html`<section class="w-order-section" aria-labelledby="wTabTitle"><div class="w-section-head"><h3 id="wTabTitle">Customer tab</h3>${row.tabClearedId ? "" : html`<button class="btn sm soft" type="button" data-sheet="tab-toggle">${row.tab ? "Take off tab" : "Put on tab"}</button>`}</div>
@@ -2036,6 +2068,22 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         if (draft.trackingUrl === (row.trackingUrl || "")) delete draft.trackingUrl;
         if (draft.schedule?.dispatchDate === (row.dispatchDate || null) && draft.schedule?.every === (row.standing?.every || 0)) delete draft.schedule;
         await royalMailShipping(row, (latest, tracking) => editOrder(row.id, { ...draft, ...(tracking === null || Object.hasOwn(draft, "trackingUrl") ? {} : { trackingUrl: tracking }) }, latest), "Back to order", null, hasDraft); return;
+      }
+      if (action === "switch-courier") {
+        const parcel = form.querySelector("#wCourierParcel");
+        if (parcel) { parcel.hidden = false; element.hidden = true; form.querySelector("#wCourierWeight")?.focus(); return; }
+        await switchCourierFromSheet(row, form, element);
+        return;
+      }
+      if (action === "switch-courier-confirm") {
+        const boxes = Number(form.querySelector("#wCourierBoxes").value), grams = Math.round(Number(form.querySelector("#wCourierWeight").value) * 1000);
+        const error = form.querySelector("#wCourierError");
+        if (!Number.isInteger(boxes) || boxes < 1 || boxes > 100 || !Number.isFinite(grams) || grams < Math.max(1, row.grams)) {
+          error.textContent = `Enter 1–100 boxes and a packed weight of at least ${(row.grams / 1000).toLocaleString("en-GB")} kg.`;
+          return;
+        }
+        await switchCourierFromSheet(row, form, element, { boxes, weightGrams: grams });
+        return;
       }
       if (action === "pack-order") {
         const draft = draftOf(form, row);

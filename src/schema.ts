@@ -1,7 +1,7 @@
 // The release applies the schema before activating a Worker. Local and legacy environments can initialise it on demand.
 import { CRM_SCHEMA, SEGMENT_RETRY_SCHEMA } from "./crmSchema";
 import { BIKE_CONNECTION_SCHEMA } from "./bikeCourier/connectionSchema";
-import { BIKE_OUTBOX_SCHEMA, BIKE_REPLY_SCHEMA } from "./wholesale/bikeCourierOutboxSchema";
+import { BIKE_CANCEL_SCHEMA, BIKE_OUTBOX_SCHEMA, BIKE_REPLY_SCHEMA } from "./wholesale/bikeCourierOutboxSchema";
 import { ApiError, type Env } from "./http";
 import { DISPATCH_QUEUE_KEY, DISPATCH_QUEUE_ORDERS, LEGACY_DISPATCH_QUEUE_ORDERS } from "./wholesale/dispatchQueueCandidates";
 import { ensureTrackingBrowserUsage } from "./wholesale/trackingBrowserUsage";
@@ -1072,6 +1072,15 @@ const MIGRATIONS: Migration[] = [
   } },
   { id: 95, name: "Staff rota routines and prepared week approvals", run: migrateRoutines },
   { id: 96, name: "Index staff rota routines by shift template", run: migrateRoutineTemplateIndex },
+  { id: 97, name: "Bike courier cancellations", run: async env => {
+    await env.DB.batch([...BIKE_CONNECTION_SCHEMA, ...BIKE_CANCEL_SCHEMA].map(statement => env.DB.prepare(statement)));
+    const existing = await columns(env, "bike_courier_connection");
+    for (const [column, definition] of [["cancel_template", "TEXT NOT NULL DEFAULT 'strangers_bike_cancelled'"], ["cancel_verified", "INTEGER NOT NULL DEFAULT 0"]]) {
+      if (existing.has(column)) continue;
+      try { await env.DB.prepare(`ALTER TABLE bike_courier_connection ADD COLUMN ${column} ${definition}`).run(); }
+      catch (error) { if (!(await columns(env, "bike_courier_connection")).has(column)) throw error; }
+    }
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

@@ -94,7 +94,7 @@ interface Outcome {
 }
 const uncertain: Outcome = {state:"unknown",detail:"WhatsApp acceptance could not be confirmed. Check the courier conversation."};
 
-async function send(job: Job, sender: NonNullable<Awaited<ReturnType<typeof bikeSender>>>, fetcher: typeof fetch): Promise<Outcome> {
+async function send(job: Job, sender: NonNullable<Awaited<ReturnType<typeof bikeSender>>>, fetcher: typeof fetch, template?: string): Promise<Outcome> {
   let response: Response;
   try {
     const url = new URL(`https://graph.facebook.com/${sender.graphVersion}/${sender.phoneId}/messages`);
@@ -103,7 +103,7 @@ async function send(job: Job, sender: NonNullable<Awaited<ReturnType<typeof bike
       method:"POST", redirect:"manual", signal:AbortSignal.timeout(10000),
       headers:{"content-type":"application/json", authorization:"Bearer " + sender.token},
       body:JSON.stringify({messaging_product:"whatsapp", to:sender.courierNumber.replace(/^\+/, ""), type:"template",
-        template:{name:job.kind === "ready" ? sender.readyTemplate : sender.dispatchTemplate,
+        template:{name:template ?? (job.kind === "ready" ? sender.readyTemplate : sender.dispatchTemplate),
           language:{code:sender.language}, components:[{type:"body",parameters:(JSON.parse(job.parameters) as string[])
             .map(text => ({type:"text",text}))}]}}),
     });
@@ -189,6 +189,65 @@ export async function drainBikeCourier(env: Env, orderId?: string, fetcher: type
     await env.DB.prepare(`UPDATE bike_courier_notifications SET state=CASE WHEN detail IN (?,?) AND ?='pending' THEN 'failed' ELSE ? END,claim=NULL,detail=CASE WHEN detail IN (?,?) THEN detail ELSE ? END,updated_at=?,next_at=?,provider_id=?
       WHERE order_id=? AND kind=? AND state='sending' AND claim=?`)
       .bind(changedParcel,pausedPickup,result.state,result.state,changedParcel,pausedPickup,result.detail,finished,result.delay ? bikeSendTime(finished + result.delay, week) : finished,result.id || null,order_id,kind,claim).run();
+  }
+  // Cancellations for orders switched to Royal Mail after the courier was told (withdrawBikePickup).
+  await drainCancellations(env, week, fetcher);
+}
+
+/** Switching a bike order to Royal Mail (the owner's request, 10 Dec 2026), in the same batch as the order write
+ *  (guarded by the saved version): a Ready message not yet sent is simply cancelled; one that was sent, or might have
+ *  been, gets a cancellation message queued for the same courier, sent within his hours by drainBikeCourier. */
+export function withdrawBikePickup(env: Env, id: string, version: number, at: number, business: string) {
+  const saved = `EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND updated_at=?)`;
+  return [
+    env.DB.prepare(`INSERT INTO bike_courier_cancellations(order_id,recipient,parameters,state,next_at,created_at,updated_at,detail)
+      SELECT order_id,recipient,?,'pending',?,?,?,'' FROM bike_courier_notifications
+      WHERE order_id=? AND kind='ready' AND recipient<>'' AND state IN ('sending','accepted','unknown') AND ${saved}`)
+      .bind(JSON.stringify([id, parameter(business, 100)]), at, at, at, id, id, version, at),
+    env.DB.prepare(`UPDATE bike_courier_notifications SET
+      detail=CASE WHEN state IN ('sending','accepted','unknown') THEN ? ELSE ? END,
+      state='cancelled',claim=NULL,updated_at=? WHERE order_id=? AND kind='ready' AND state<>'cancelled' AND ${saved}`)
+      .bind("Switched to Royal Mail after the courier was told; a cancellation message was queued.", "Switched to Royal Mail before sending.", at, id, id, version, at),
+  ];
+}
+/** Switching back to the bike courier before a cancellation went: don't send it. */
+export function keepBikePickup(env: Env, id: string, version: number, at: number) {
+  return env.DB.prepare(`UPDATE bike_courier_cancellations SET state='cancelled',detail=?,updated_at=? WHERE order_id=? AND state='pending'
+    AND EXISTS (SELECT 1 FROM wholesale_preview WHERE kind='order' AND id=? AND version=? AND updated_at=?)`)
+    .bind("Switched back to the bike courier before the cancellation was sent.", at, id, id, version, at);
+}
+
+const waitingForCancel = "Waiting for the cancellation template to be approved and verified in Admin → Bike courier.";
+async function drainCancellations(env: Env, week: Awaited<ReturnType<typeof courierHours>>, fetcher: typeof fetch) {
+  const now = Date.now();
+  const { results } = await env.DB.prepare("SELECT id FROM bike_courier_cancellations WHERE state='pending' AND next_at<=? ORDER BY next_at LIMIT 10")
+    .bind(now).all<{ id: number }>();
+  if (!results.length) return;
+  const sender = await bikeSender(env).catch(() => null);
+  for (const { id } of results) {
+    const at = Date.now(), sendAt = bikeSendTime(at, week);
+    if (sendAt > at) {
+      await env.DB.prepare("UPDATE bike_courier_cancellations SET next_at=?,detail=?,updated_at=? WHERE id=? AND state='pending'").bind(sendAt, heldUntil(sendAt), at, id).run();
+      continue;
+    }
+    if (!sender?.cancelReady) {
+      await env.DB.prepare("UPDATE bike_courier_cancellations SET next_at=?,detail=?,updated_at=? WHERE id=? AND state='pending'")
+        .bind(bikeSendTime(at + 30 * 60_000, week), waitingForCancel, at, id).run();
+      continue;
+    }
+    const claim = crypto.randomUUID();
+    const job = await env.DB.prepare(`UPDATE bike_courier_cancellations SET state='sending',claim=?,attempts=attempts+1,updated_at=?
+      WHERE id=? AND state='pending' RETURNING order_id,'ready' AS kind,recipient,parameters,attempts`).bind(claim, at, id).first<Job>();
+    if (!job) continue;
+    if (job.recipient !== sender.courierNumber) {
+      await env.DB.prepare("UPDATE bike_courier_cancellations SET state='failed',claim=NULL,detail=?,updated_at=? WHERE id=? AND claim=?")
+        .bind("The courier number changed after he was told about this order. Tell the previous courier yourself.", Date.now(), id, claim).run();
+      continue;
+    }
+    const result = await send(job, sender, fetcher, sender.cancelTemplate);
+    const finished = Date.now();
+    await env.DB.prepare(`UPDATE bike_courier_cancellations SET state=?,claim=NULL,detail=?,updated_at=?,next_at=?,provider_id=? WHERE id=? AND claim=?`)
+      .bind(result.state, result.detail, finished, result.delay ? bikeSendTime(finished + result.delay, week) : finished, result.id || null, id, claim).run();
   }
 }
 

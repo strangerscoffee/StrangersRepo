@@ -12,7 +12,7 @@ const ID = /^[1-9][0-9]{0,31}$/;
 interface Row {
   version:number; courier_number:string; opted_in:number; ready_template:string; dispatch_template:string; language:string;
   templates_verified:number; token_data:string|null; token_context:string|null; generation:string|null; sender:string; expires_at:number;
-  webhook_verified_at?:number; subscribed_at?:number; hours?:string|null;
+  webhook_verified_at?:number; subscribed_at?:number; hours?:string|null; cancel_template?:string; cancel_verified?:number;
 }
 type MetaFetch = (input: string, init?: RequestInit) => Promise<Response>;
 const conflict = () => new ApiError(409, "bike_courier_changed", "Courier settings changed. Reload and try again.");
@@ -90,7 +90,8 @@ export async function bikeSender(env: Env) {
   if (!c || !ready(row,c)) return null;
   const token = await unseal<string>(row.token_data!,c.key,c.context,row.generation!,"bike-courier");
   return { token, appSecretProof:await proof(c.secret,token), phoneId:c.phone, courierNumber:row.courier_number, readyTemplate:row.ready_template,
-    dispatchTemplate:row.dispatch_template, language:row.language, graphVersion:GRAPH_VERSION };
+    dispatchTemplate:row.dispatch_template, language:row.language, graphVersion:GRAPH_VERSION,
+    cancelTemplate:row.cancel_template || "strangers_bike_cancelled", cancelReady:!!row.cancel_verified };
 }
 
 function callbackUrl(req: Request, env: Env) {
@@ -103,6 +104,7 @@ async function present(row: Row, req: Request, env: Env) {
     courierNumber:row.courier_number, optedIn:!!row.opted_in, readyTemplate:row.ready_template, dispatchTemplate:row.dispatch_template,
     language:row.language, templatesVerified:active && !!row.templates_verified, version:row.version, redirectUri:callbackUrl(req,env),
     hours:readHours(row.hours), hoursSummary:hoursSummary(readHours(row.hours)),
+    cancelTemplate:row.cancel_template || "strangers_bike_cancelled", cancelVerified:active && !!row.cancel_verified,
     // Courier replies (the owner's request, 9 Dec 2026): what Meta's webhook setup needs, and how far it's got.
     replies:{ webhookUrl:new URL(WEBHOOK_PATH, env.ADMIN_HOST ? "https://" + env.ADMIN_HOST : req.url).href,
       verifyToken:await webhookVerifyToken(env), verifiedAt:row.webhook_verified_at || 0, subscribedAt:row.subscribed_at || 0,
@@ -248,7 +250,7 @@ async function callback(req: Request, env: Env, user: User, read: MetaFetch) {
   return finish(req,env);
 }
 
-function validTemplate(template: any, name: string, language: string) {
+function validTemplate(template: any, name: string, language: string, parameters = "1,2,3,4,5,6") {
   if (template?.name !== name || template.language !== language || template.category !== "UTILITY" ||
       template.status !== "APPROVED" || template.parameter_format === "NAMED" || !Array.isArray(template.components)) return false;
   for (const part of template.components) {
@@ -260,24 +262,26 @@ function validTemplate(template: any, name: string, language: string) {
   const text = template.components.find((part:{type:string})=>part.type==="BODY")?.text;
   if (typeof text !== "string") return false;
   const placeholders = [...text.matchAll(/\{\{([^{}]+)\}\}/g)].map(match=>match[1]);
-  return [...new Set(placeholders)].sort().join(",") === "1,2,3,4,5,6";
+  return [...new Set(placeholders)].sort().join(",") === parameters;
 }
 
 async function verify(env: Env, row: Row, c: Config, read: MetaFetch) {
   if (!connected(row,c)) throw invalid("Connect WhatsApp Business before verifying templates.");
   const token = await unseal<string>(row.token_data!,c.key,c.context,row.generation!,"bike-courier");
   const appProof = await proof(c.secret,token);
-  // Only the Ready for collection template is used (the owner's decision, 2 Dec 2026).
-  const results = await Promise.all([row.ready_template].map(async name=>{
+  // The Ready for collection template (six fields) must be approved; the cancellation template (order and business,
+  // the owner's request of 10 Dec 2026) is checked too, and cancellations wait until it is.
+  const cancelName = row.cancel_template || "strangers_bike_cancelled";
+  const results = await Promise.all([[row.ready_template,"1,2,3,4,5,6"],[cancelName,"1,2"]].map(async ([name,parameters])=>{
     const url = new URL(GRAPH + "/" + c.account + "/message_templates");
     url.search = new URLSearchParams({name,language:row.language,status:"APPROVED",category:"UTILITY",appsecret_proof:appProof,
       fields:"name,language,status,category,parameter_format,components",limit:"100"}).toString();
     const data = await graph(read,url,{headers:{authorization:"Bearer " + token}});
-    return Array.isArray(data.data) && data.data.some((t:unknown)=>validTemplate(t,name,row.language));
+    return Array.isArray(data.data) && data.data.some((t:unknown)=>validTemplate(t,name,row.language,parameters));
   }));
-  const approved = results.every(Boolean);
-  const saved = await env.DB.prepare("UPDATE bike_courier_connection SET templates_verified=?,version=version+1 WHERE id=1 AND version=?")
-    .bind(approved?1:0,row.version).run();
+  const [approved, cancelApproved] = results;
+  const saved = await env.DB.prepare("UPDATE bike_courier_connection SET templates_verified=?,cancel_verified=?,version=version+1 WHERE id=1 AND version=?")
+    .bind(approved?1:0,cancelApproved?1:0,row.version).run();
   if (!saved.meta.changes) throw conflict();
   if (!approved) throw invalid("The Ready for collection template must be an approved utility template in the selected language with six numbered body parameters.");
 }
@@ -314,13 +318,16 @@ async function settings(req: Request, env: Env, user: User, row: Row) {
   if (![readyTemplate,dispatchTemplate].every(name=>typeof name==="string" && /^[a-z0-9_]{1,128}$/.test(name)) ||
       typeof language!=="string" || !/^[a-z]{2,3}(?:_[A-Z]{2})?$/.test(language))
     throw invalid("Choose a template name and a Meta language code.");
+  const cancelTemplate = body.cancelTemplate === undefined ? row.cancel_template || "strangers_bike_cancelled" : body.cancelTemplate;
+  if (typeof cancelTemplate!=="string" || !/^[a-z0-9_]{1,128}$/.test(cancelTemplate)) throw invalid("Choose a cancellation template name.");
   const renewed = number !== row.courier_number || body.optedIn !== !!row.opted_in;
   const keepTemplates = row.ready_template===readyTemplate && row.language===language;
   const saved = await env.DB.prepare(`UPDATE bike_courier_connection SET version=version+1,courier_number=?,opted_in=?,
     consent_at=CASE WHEN ? THEN ? ELSE consent_at END, consent_by=CASE WHEN ? THEN ? ELSE consent_by END,
-    ready_template=?,dispatch_template=?,language=?,templates_verified=? WHERE id=1 AND version=?`)
+    ready_template=?,dispatch_template=?,language=?,templates_verified=?,cancel_template=?,cancel_verified=? WHERE id=1 AND version=?`)
     .bind(number,Number(body.optedIn),Number(renewed),body.optedIn?Date.now():null,Number(renewed),body.optedIn?user.id:null,
-      readyTemplate,dispatchTemplate,language,keepTemplates?row.templates_verified:0,row.version).run();
+      readyTemplate,dispatchTemplate,language,keepTemplates?row.templates_verified:0,cancelTemplate,
+      cancelTemplate===row.cancel_template && row.language===language ? row.cancel_verified ?? 0 : 0,row.version).run();
   if (!saved.meta.changes) throw conflict();
 }
 

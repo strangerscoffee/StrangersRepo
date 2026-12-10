@@ -33,6 +33,8 @@ before(async () => {
     "ALTER TABLE bike_courier_connection ADD COLUMN webhook_verified_at INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE bike_courier_connection ADD COLUMN subscribed_at INTEGER NOT NULL DEFAULT 0",
     "ALTER TABLE bike_courier_connection ADD COLUMN hours TEXT",
+    "ALTER TABLE bike_courier_connection ADD COLUMN cancel_template TEXT NOT NULL DEFAULT 'strangers_bike_cancelled'",
+    "ALTER TABLE bike_courier_connection ADD COLUMN cancel_verified INTEGER NOT NULL DEFAULT 0",
     "CREATE TABLE wholesale_preview (kind TEXT NOT NULL, id TEXT NOT NULL, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL, PRIMARY KEY(kind,id))",
     "CREATE TABLE audit_log (id INTEGER PRIMARY KEY, at INTEGER, kind TEXT, actor TEXT, text TEXT)",
   ].map(s => DB.prepare(s)));

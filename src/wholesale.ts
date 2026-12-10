@@ -41,7 +41,7 @@ import { handleRoyalMailSettings } from "./royalMailAppSettings";
 import { dispatchQueue, visibleWorkSteps, attentionWorkSteps } from "./wholesale/dispatchQueue";
 import { handleCollectionHandovers, type CollectionDispatch } from "./wholesale/collectionHandover";
 import { customerParcelDeliveries, customerDeliveryFields, wholesaleDeliveryProgress } from "./wholesale/customerParcels";
-import { bikeCourierEvent, drainBikeCourier, listBikeCourierNotifications } from "./wholesale/bikeCourierOutbox";
+import { bikeCourierEvent, drainBikeCourier, keepBikePickup, listBikeCourierNotifications, withdrawBikePickup } from "./wholesale/bikeCourierOutbox";
 import { orderTrackingNumbers } from "./wholesale/orderTracking";
 import { resolveScannedHandover } from "./wholesale/carrierDispatch";
 import { handleTrackingReconciliation } from "./wholesale/trackingReconciliation";
@@ -72,6 +72,8 @@ interface Order {
   bikeParcel?: { boxes: number; weightGrams: number };
   /** A closure withdrew Ready; require a fresh staff decision on/after the new day. */
   bikeCourierPausedUntil?: string;
+  /** The last switch between Royal Mail and the bike courier (switchOrderCourier). */
+  courierChanged?: { from: string; to: string; by: string; at: number };
   /** Standing order changed for one delivery only: the usual bags, which the next run goes back to. */
   repeatLines?: Line[];
   amendedByCustomer?: boolean;
@@ -137,14 +139,14 @@ export async function tellCustomerStandingChange(env: Env, ctx: ExecutionContext
 }
 const denied = () => new ApiError(403, "permission_denied", "Only admins can manage wholesale ordering.");
 export function visibleOrder(order: Order & Versioned, admin = false) {
-  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, manualDispatch, trackingNumbers, ...visible } = order;
+  const { requestKey, note, tab, tabClearedId, amendedBy, packedLines, lastCarrierDispatchAt, manualDispatch, trackingNumbers, courierChanged, ...visible } = order;
   // Customers receive only references from the links shared with them for this dispatch.
   // Stored references can include withdrawn or held boxes that remain visible to staff.
   const refs = admin ? orderTrackingNumbers({ trackingNumbers, trackingUrl: order.trackingUrl }) :
     order.preview === false && order.status === "Dispatched" && !order.skipped && isPostalDelivery(order.delivery)
       ? orderTrackingNumbers({ trackingUrl: order.trackingUrl }) : [];
   const tracking = refs.length ? { trackingNumbers: refs } : {};
-  if (admin) return { ...visible, ...tracking, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}) };
+  if (admin) return { ...visible, ...tracking, ...(packedLines ? { packedLines } : {}), trackingUrl: order.trackingUrl || "", note, ...(tab ? { tab } : {}), ...(tabClearedId ? { tabClearedId } : {}), ...(amendedBy ? { amendedBy } : {}), ...(manualDispatch ? { manualDispatch } : {}), ...(courierChanged ? { courierChanged } : {}) };
   // Customers never see which member of staff took, changed or skipped an order: only whether they did it themselves.
   const { createdBy, createdName, skipped, standingRequest, invoice: _storedInvoice, ...rest } = visible as typeof visible & {
     createdBy?: string; createdName?: string; skipped?: { customer?: boolean; at?: number }; invoice?: unknown;
@@ -513,6 +515,60 @@ export async function updatePackingLine(env: Env, id: string, body: Record<strin
   return { ...packed, id: savedId, version: expected + 1, updatedAt: at };
 }
 
+/** Send a delivery order by Royal Mail or the bike courier instead of its customer's usual way (the owner's request,
+ *  10 Dec 2026): staff with wholesale orders access and admins, until it goes out. Going by bike: refused while a Royal
+ *  Mail label stands (replace it first); an order already Ready needs its packed weight and boxes, and the courier is told
+ *  straight away (within his hours). Going by Royal Mail: an unsent courier message is dropped, and if he was already
+ *  told, a cancellation is queued to him. The delivery charge is the same either way, so it doesn't change. */
+export async function switchOrderCourier(env: Env, id: string, body: Record<string, any>, actor: string,
+  options: { permission?: StaffWritePermission; ctx?: ExecutionContext; fetcher?: typeof fetch } = {}) {
+  const courier = body?.courier;
+  if (courier !== "royal-mail" && courier !== "bike") throw invalid("Choose Royal Mail or the bike courier.");
+  const expected = version(body.ifVersion);
+  const order = await get<Order>(env, "order", id);
+  await options.permission?.check(env);
+  if (!order || order.deletedAt != null || order.preview !== false) throw new ApiError(404, "not_found", "Order not found.");
+  if (!isWholesaleDelivery(order.delivery)) throw invalid("This order is being collected from the Roastery, so it doesn't go by courier.");
+  if (order.version !== expected) throw new ApiError(409, "conflict", "This order changed on another device. Reload it before changing the courier.");
+  if (!["New", "Preparing", "Ready"].includes(order.status)) throw new ApiError(409, "order_closed", "This order has already gone out, so its courier can't change.");
+  const target = courier === "bike" ? LOCAL_BIKE_DELIVERY : "Delivery";
+  const now = isPostalDelivery(order.delivery) ? "Delivery" : order.delivery;
+  if (now === target) return { order, cancellation: false };
+  const { id: _id, version: _version, updatedAt: _updated, ...rest } = order;
+  const at = Date.now();
+  const data: Order = { ...rest, delivery: target, courierChanged: { from: now, to: target, by: actor, at } };
+  if (courier === "bike") {
+    const booked = await env.DB.prepare(`SELECT 1 FROM wholesale_royal_mail_shipments WHERE (order_id=? OR order_id LIKE ?) AND state<>'failed' LIMIT 1`)
+      .bind(id, id + "-%").first();
+    if (booked) throw new ApiError(409, "royal_mail_booked", "This order already has a Royal Mail label. Replace the label first (Royal Mail → Replace label), then switch it to the bike courier.");
+    if (order.status === "Ready") {
+      const parcel = body.bikeParcel;
+      if (!parcel || !Number.isSafeInteger(parcel.boxes) || parcel.boxes < 1 || parcel.boxes > 100 ||
+          !Number.isSafeInteger(parcel.weightGrams) || parcel.weightGrams < Math.max(1, order.grams) || parcel.weightGrams > 1000000) {
+        throw invalid("This order is already Ready: enter its box count (1–100) and packed weight in grams, including the coffee, so the courier can be told.");
+      }
+      data.bikeParcel = { boxes: parcel.boxes, weightGrams: parcel.weightGrams };
+    }
+  } else { delete data.bikeParcel; delete data.bikeCourierPausedUntil; }
+  const write = orderUpdate(env, id, JSON.stringify(data), expected, at, undefined, options.permission);
+  // A Ready pickup follows the order write directly (its changes() guard); the others check the saved version.
+  const tellCourier = courier === "bike" && order.status === "Ready" ? await bikeCourierEvent(env, id, expected + 1, "Preparing", data) : null;
+  const statements = [write, ...(tellCourier ? [tellCourier] : []),
+    ...(courier === "bike" ? [keepBikePickup(env, id, expected + 1, at)] : withdrawBikePickup(env, id, expected + 1, at, order.business))];
+  const results = await env.DB.batch(statements);
+  if (!results[0].meta.changes) {
+    await options.permission?.check(env);
+    throw new ApiError(409, "conflict", "This order changed on another device. Reload it before changing the courier.");
+  }
+  const cancellation = courier === "royal-mail" && !!results[1]?.meta.changes;
+  await audit(env, "wholesale_courier_changed", actor, `${actor} switched wholesale order ${id} (${order.business}) from ${now === "Delivery" ? "Royal Mail" : "the bike courier"} to ${courier === "bike" ? "the bike courier" : "Royal Mail"}.${tellCourier ? " The courier will be told it's ready." : ""}${cancellation ? " A cancellation message was queued to the courier." : ""}`);
+  if (tellCourier || cancellation) {
+    const drain = drainBikeCourier(env, id, options.fetcher).catch(() => {});
+    if (options.ctx) options.ctx.waitUntil(drain); else await drain;
+  }
+  return { order: { ...data, id, version: expected + 1, updatedAt: at } as Order & Versioned, cancellation };
+}
+
 function orderUpdate(env: Env, id: string, data: string, expected: number, at: number, shipping?: ShippingGuard, permission?: StaffWritePermission) {
   return env.DB.prepare(`UPDATE wholesale_preview SET data=?,version=version+1,updated_at=?
     WHERE kind='order' AND id=? AND version=? AND json_extract(data,'$.deletedAt') IS NULL${shipping?.sql ?? ""}${permission?.sql ?? ""}`)
@@ -799,6 +855,11 @@ export async function handleWholesaleAdmin(req: Request, env: Env, route: string
   if (route === "tabs" && req.method === "GET") return json(await listTabs(env, { admin: true }));
   const tabOrder = /^orders\/(WS-[A-F0-9]{32})\/tab$/.exec(route), tabClear = /^tabs\/([a-f0-9-]{36})\/clear$/.exec(route);
   if (tabOrder && req.method === "PUT") return json({ order: visibleOrder(await setOnTab(env, tabOrder[1], await readJson(req, 4096), user.name) as Order & Versioned, true) });
+  const courierOrder = /^orders\/(WS-[A-F0-9]{32})\/courier$/.exec(route);
+  if (courierOrder && req.method === "PUT") {
+    const { order, cancellation } = await switchOrderCourier(env, courierOrder[1], await readJson(req, 4096), user.name, { ctx });
+    return json({ order: visibleOrder(order, true), cancellation });
+  }
   if (tabClear && req.method === "POST") { const cleared = await clearTab(env, tabClear[1], await readJson(req, 64 * 1024), user.name, { admin: true }); await startAutoInvoice(env, "tab:" + cleared.id, ctx); return json({ cleared }); }
   // Every business's name, for choosing who a white-label coffee belongs to.
   if (route === "customers/names" && req.method === "GET") {
