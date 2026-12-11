@@ -130,3 +130,67 @@ test('Today shows a padded empty queue, prioritises matches and retains work and
   await queue.getByText('The QuickBooks receipt queue is unavailable.', { exact:true }).waitFor();
   assert.equal(await reviewStat.locator('.v [aria-hidden="true"]').innerText(), '—');
 });
+
+test('Order details show current billing cadence and resolve stale Today rows before offering issue', { timeout:90_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedQueue(fixture), now = Date.now();
+  const first = 'WS-' + '4'.repeat(32), second = 'WS-' + '5'.repeat(32), third = 'WS-' + '6'.repeat(32);
+  const order = (id, reference) => db.prepare(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,?)`)
+    .bind(id, JSON.stringify({ customerId:customer, business:'Maple & Rye', status:'Dispatched', preview:false,
+      reference, createdAt:now-90_000, dispatchedAt:now-60_000, totalPence:2544 }), now);
+  await db.batch([order(first, 'DEMO-CANCEL-RACE'), order(second, 'DEMO-ISSUE-RACE'), order(third, 'DEMO-REMAINING')]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture,browser,{ width:1280, height:900 },true);
+  t.after(() => context.close());
+  const page = await context.newPage();
+  await page.goto(hub);
+  const queue = page.getByRole('region', { name:'Work queue' });
+  const firstButton = queue.getByRole('button', { name:/DEMO-CANCEL-RACE/ });
+  await firstButton.waitFor();
+  await db.batch([
+    db.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.status','Cancelled'), version=version+1 WHERE id=?").bind(first),
+    invoice(db, 'DEMO-ISSUED-FIRST', second, day, 0, now),
+  ]);
+  const selection = page.locator('.ph-today-selection');
+  await firstButton.click();
+  await selection.getByText('This order was cancelled.', { exact:true }).waitFor();
+  assert.equal(await selection.getByRole('button', { name:/Issue .*invoice|Issue invoice/ }).count(), 0);
+  await queue.getByRole('button', { name:/DEMO-ISSUE-RACE/ }).click();
+  await selection.getByText('DEMO-ISSUED-FIRST', { exact:true }).first().waitFor();
+  assert.equal(await selection.getByRole('button', { name:'Issue invoice', exact:true }).count(), 0);
+
+  let release, started;
+  const waiting = new Promise(resolve => { release = resolve; });
+  const requested = new Promise(resolve => { started = resolve; });
+  const routePattern = '**/api/admin/wholesale/orders/' + first + '/invoice';
+  await page.route(routePattern, async route => {
+    const response = await fixture.request(admin, '/api/admin/wholesale/orders/' + first + '/invoice', 'GET', undefined, fixture.cookie);
+    const json = await response.json();
+    started();
+    await waiting;
+    await route.fulfill({ status: response.status, json });
+  }, { times:1 });
+  try {
+    await firstButton.click();
+    await requested;
+    await queue.getByRole('button', { name:/DEMO-REMAINING/ }).click();
+    await selection.getByRole('button', { name:'Issue invoice', exact:true }).waitFor();
+    const read = page.waitForResponse(response => new URL(response.url()).searchParams.get('q') === first);
+    release();
+    await read;
+    await selection.getByText('DEMO-REMAINING', { exact:true }).first().waitFor();
+    assert.equal(await selection.getByText('This order was cancelled.', { exact:true }).count(), 0);
+  } finally { release(); }
+
+  const schedule = await fixture.request(admin, '/api/admin/wholesale/invoicing/accounts/' + customer + '/schedule',
+    'PUT', { ifVersion:0, cadence:'monthly' }, fixture.cookie);
+  assert.equal(schedule.status, 200, await schedule.text());
+  await page.goto(hub + '/invoices?order=' + third);
+  const detail = page.locator('#iwRegisterPreview');
+  await detail.getByText('Monthly', { exact:true }).waitFor();
+  await detail.getByRole('button', { name:'Review monthly batch', exact:true }).waitFor();
+  await detail.getByRole('button', { name:'Issue individual invoice', exact:true }).waitFor();
+  assert.equal(await detail.getByText('On dispatch', { exact:true }).count(), 0);
+});

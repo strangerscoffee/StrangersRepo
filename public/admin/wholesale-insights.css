@@ -249,3 +249,11 @@
     min-width: 100px;
   }
 }
+
+.ins-private-mask,.ins-private-notice{display:none}
+html[data-hide-figures] .ins-private-mask{display:inline;filter:none!important}
+html[data-hide-figures] .ins-private-notice{display:block}
+html[data-hide-figures] .ins-private-value,
+html[data-hide-figures] .ins-finance :is(.ins-tiles .v,.ins-tiles .s,.ins-moves,.ins-chart,.ins-table-wrap,.ins-cust-kvs,.ins-customer>.hint){display:none}
+html[data-hide-figures] .ins-finance .ins-customer h3,
+html[data-hide-figures] .ins-picker.w-sensitive button.item .tx>*{filter:none}

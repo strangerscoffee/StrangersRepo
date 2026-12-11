@@ -54,13 +54,35 @@ for (const [label, viewport, scheme] of [["phone", { width: 393, height: 852 }, 
     const last = new Date(Date.UTC(Number(thisMonth.slice(0, 4)), Number(thisMonth.slice(5)) - 2, 1)).toISOString().slice(0, 7);
     assert.equal(await month.inputValue(), Number(today.slice(8)) <= 10 ? last : thisMonth);
     await month.selectOption(last);
+    const uid = srv.sql("SELECT id FROM users WHERE role='admin'")[0].id;
+    srv.sql(`INSERT OR IGNORE INTO rota_shifts(id,site,day,start,end,break_mins,job,user_id,note,updated_at,updated_by) VALUES
+      ('payroll-privacy-review','cafe','${last}-08','08:00','18:00',0,'','${uid}','',${Date.now()},'${uid}')`);
     await page.locator("#hoursMonth").scrollIntoViewIfNeeded();
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
     if (process.env.SHOT_DIR) await page.screenshot({ path: join(process.env.SHOT_DIR, `payroll-${label}-${scheme}.png`) });
     await page.locator('[data-act="hours"]').click();
     await page.waitForURL(url => url.hash === `#payment-hub/reconciliation?tool=payroll&mode=month&period=${last}`);
+    const review = page.locator("#paymentHubPayroll");
+    const privacy = page.locator('[data-act="wh-privacy"]');
+    const row = review.getByRole("row", { name: /Will Owner/ });
+    await row.waitFor();
+    assert.match(await review.ariaSnapshot(), /Will Owner|10h/);
+    await privacy.click();
+    await page.getByText("Employee names and hours are hidden on this screen.").waitFor();
+    assert.equal(await row.isVisible(), false);
+    assert.doesNotMatch(await review.ariaSnapshot(), /Will Owner|10h/);
+    await page.reload();
+    await review.getByRole("button", { name: "Sign off payroll" })
+      .or(review.getByRole("link", { name: "Download payroll CSV" })).waitFor();
+    assert.doesNotMatch(await review.ariaSnapshot(), /Will Owner|10h/);
+    await privacy.click();
+    await row.waitFor();
     let d = await signAndDownload(page);
     assert.equal(d.suggestedFilename(), `payroll-hours-${last}.csv`);
+    await privacy.click();
+    await review.getByRole("link", { name:"Download payroll CSV" }).waitFor();
+    assert.doesNotMatch(await review.ariaSnapshot(), /Will Owner|10h/);
+    await privacy.click();
     // Week.
     await page.goto(srv.base + "/admin#payment-hub/reconciliation?tool=payroll");
     await page.locator('[data-act="hours-mode"][data-id="week"]').click();

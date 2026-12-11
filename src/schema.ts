@@ -18,7 +18,7 @@ import { migrateResets } from "./wholesaleReset";
 import { migrateInsights } from "./insights";
 import { migrateReporting } from "./reporting";
 import { migrateQuickBooks } from "./quickbooks/schema";
-import { migratePaymentAllocationEvidence, migratePaymentReservations } from "./quickbooks/paymentReservationSchema";
+import { migratePaymentAllocationEvidence, migratePaymentCancellationHolds, migratePaymentReservations } from "./quickbooks/paymentReservationSchema";
 import { migrateInternalShopPayments } from "./quickbooks/internalShopPayments";
 import { migrateQuickBooksRuntime } from "./quickbooks/runtimeSchema";
 import { digest as sha256 } from "./quickbooks/crypto";
@@ -1098,6 +1098,7 @@ const MIGRATIONS: Migration[] = [
     const { migratePaymentReceiptSpeed } = await import("./quickbooks/paymentReceiptSchema");
     await migratePaymentReceiptSpeed(env);
   } },
+  { id: 106, name: "Release reviewed payment holds on ineligible orders", run: migratePaymentCancellationHolds },
 ];
 
 async function migrate(env: Env): Promise<void> {

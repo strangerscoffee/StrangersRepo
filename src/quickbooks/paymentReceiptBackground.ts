@@ -1,17 +1,19 @@
 import type { Env } from '../http';
 import { connection, type Connection } from './connection';
 import { machineRequest, processEvents } from './jobs';
-import { paymentSyncRow, runPaymentReceiptSync } from './paymentReceiptSync';
+import { paymentSyncRow, runPaymentReceiptSync, verifiedSnapshotDeletion } from './paymentReceiptSync';
 import type { Environment } from './preview';
 
 const FOLLOW_UP = 1_000;
 const RECHECK_PENDING = 60_000;
 
-async function pendingBatch(env: Env, prefix: string) {
+async function pendingBatch(env: Env, company: Connection, prefix: string) {
   return env.DB.prepare(`SELECT COUNT(*) AS pending,SUM(state IN ('paused','review')) AS blocked,
-      MIN(CASE WHEN state IN ('queued','processing') THEN MAX(lease_until,retry_at) END) AS ready_at
-    FROM quickbooks_events WHERE event_key>=? AND event_key<? AND state<>'done'`)
-    .bind(prefix, prefix + '\uffff').first<{ pending: number; blocked: number; ready_at: number | null }>();
+      MIN(CASE WHEN state IN ('queued','processing') THEN MAX(lease_until,retry_at) END) AS ready_at,
+      SUM(${verifiedSnapshotDeletion}) AS superseded
+    FROM quickbooks_events e WHERE event_key>=? AND event_key<? AND state<>'done'`)
+    .bind(company.generation, company.version, prefix, prefix + '\uffff')
+    .first<{ pending: number; blocked: number; ready_at: number | null; superseded: number }>();
 }
 
 /** Each invocation can project one receipt or advance the durable scan. */
@@ -37,10 +39,18 @@ export async function runQuickBooksReceiptSlice(env: Env, mode: Environment, req
   if (prefix) {
     if (await processEvents(req, env, 1, undefined, Infinity, { company, prefix })) return Date.now() + FOLLOW_UP;
 
-    const pending = await pendingBatch(env, prefix);
+    let pending = await pendingBatch(env, company, prefix);
     if (pending?.pending) {
-      if (pending.blocked && !row?.last_error && (row?.next_at || 0) <= now) {
-        await runPaymentReceiptSync(req, env, company);
+      const nextAt = row?.next_at || 0;
+      if (pending.superseded || (pending.blocked && !row?.last_error)) {
+        if (nextAt > now && pending.superseded) return nextAt;
+        if (nextAt <= now) {
+          await runPaymentReceiptSync(req, env, company);
+          if (pending.superseded) {
+            pending = await pendingBatch(env, company, prefix);
+            if (!pending?.pending) return Date.now() + FOLLOW_UP;
+          }
+        }
       }
       if (pending.ready_at === null) return null;
       // The local event can be due while an earlier notice for the same payment

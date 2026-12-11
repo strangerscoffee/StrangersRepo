@@ -43,8 +43,10 @@ const event = (id, paymentId, op='updated') => ({
 async function fixture(t) {
   const sqlite = new DatabaseSync(':memory:'), provider = await startQuickBooksProvider();
   t.after(async () => { sqlite.close(); await provider.stop(); });
+  let beforeBatch;
   const db = remoteDatabase('0'.repeat(32), '00000000-0000-0000-0000-000000000000', 'fixture-token', async (_url, request) => {
     const { batch } = JSON.parse(request.body);
+    await beforeBatch?.(batch);
     sqlite.exec('BEGIN');
     try {
       const result = batch.map(({sql,params}) => ({success:true,results:sqlite.prepare(sql).all(...params),
@@ -84,7 +86,7 @@ async function fixture(t) {
     await Promise.all(tasks);
     assert.equal(response.status,200);
   };
-  return {env,sqlite,provider,req,read,deliver,connect};
+  return {env,sqlite,provider,req,read,deliver,connect,beforeBatch(hook){beforeBatch=hook;}};
 }
 
 test('Payment evidence distinguishes cash, credit applications and reversals and rejects unclear currency or allocations', () => {
@@ -579,4 +581,341 @@ test('a delayed provider revision leaves previously available money under review
   const review = (await (await read('/88')).json()).receipt;
   assert.equal(review.status,'review');
   assert.equal(review.availablePence,0);
+});
+
+test('same-time CDC revisions must be confirmed before moving the receipt watermark', async t => {
+  const {env,sqlite,provider,req,read} = await fixture(t);
+  const {company,poll,process,status,until} = await syncDriver(env,sqlite,req);
+  const at = snapshotAt(30), changedAt = new Date(Date.now()-60_000).toISOString();
+  const payments = provider.state.payments.production;
+  const earlier = cash('88',{TxnDate:at.slice(0,10),SyncToken:'1',MetaData:{CreateTime:at,LastUpdatedTime:changedAt}});
+  const corrected = {...earlier,SyncToken:'2',UnappliedAmt:0,Line:[line(132,'Invoice','51')]};
+  payments.set('88',earlier);
+  await until(() => Boolean(status()?.last_success_at));
+  const checkpoint = status().covered_through;
+  payments.set('88',corrected);
+  const keys = await until(work => work.length > 0);
+  payments.set('88',earlier);
+  await process(keys);
+  await poll();
+  assert.equal(status().covered_through,checkpoint);
+  assert.equal(sqlite.prepare('SELECT state FROM quickbooks_events WHERE event_key=?').get(keys[0]).state,'queued');
+  assert.equal((await (await read('/88')).json()).receipt.availablePence,0);
+  // A later manual check can receive the same delayed provider revision.
+  const createdAt = sqlite.prepare('SELECT created_at FROM quickbooks_events WHERE event_key=?').get(keys[0]).created_at;
+  await app.projectPayment(env,company,'88',earlier,createdAt+1);
+  assert.equal((await (await read('/88')).json()).receipt.availablePence,0);
+  payments.set('88',corrected);
+  sqlite.prepare('UPDATE quickbooks_events SET retry_at=0 WHERE event_key=?').run(keys[0]);
+  await process(keys);
+  await until(() => status().covered_through > checkpoint);
+  assert.equal((await (await read('/88')).json()).receipt.status,'applied');
+});
+
+test('a verified deletion supersedes a blocked snapshot read and lets receipt coverage advance', async t => {
+  const {env,sqlite,provider,req,read,deliver,connect} = await fixture(t);
+  const {poll,process,status,until} = await syncDriver(env,sqlite,req);
+  const at = snapshotAt(10);
+  const payments = provider.state.payments.production;
+  payments.set('88',cash('88',{TxnDate:at.slice(0,10),MetaData:{CreateTime:at,LastUpdatedTime:at}}));
+  payments.set('90',settledReceipt('90',at));
+  const keys = await until(work => work.length > 0);
+  payments.delete('88');
+  await process(keys);
+  assert.equal(sqlite.prepare('SELECT state FROM quickbooks_events WHERE event_key=?').get(keys[0]).state,'queued');
+  await connect('sandbox',realm,'same-realm-sandbox');
+  const sandbox = await app.connection(env,'sandbox'), startedAt = Date.now();
+  await app.projectPayment(env,sandbox,'88',null,startedAt,{operation:'delete',at:startedAt});
+  await poll();
+  assert.equal(sqlite.prepare('SELECT state FROM quickbooks_events WHERE event_key=?').get(keys[0]).state,'queued');
+  await deliver({...event('stale-delete-88','88','deleted'),time:at});
+  await poll();
+  assert.equal(sqlite.prepare('SELECT state FROM quickbooks_events WHERE event_key=?').get(keys[0]).state,'queued');
+  await deliver(event('delete-scanned-88','88','deleted'));
+  assert.equal((await (await read('/88')).json()).receipt.status,'deleted');
+  sqlite.exec('UPDATE qb_payment_sync SET retry_at=0');
+  await until(() => Boolean(status()?.last_error));
+  assert.match(status().last_error,/inventory changed/);
+  sqlite.exec('UPDATE qb_payment_sync SET retry_at=0');
+  await until(() => Boolean(status()?.last_success_at));
+  assert.equal((await (await read('/90')).json()).receipt.status,'applied');
+  assert.equal(sqlite.prepare('SELECT state FROM quickbooks_events WHERE event_key=?').get(keys[0]).state,'done');
+});
+
+test('failed manual receipt checks suspend only that company receipt and a verified read restores it', async t => {
+  const {env,sqlite,provider,read,deliver,connect} = await fixture(t);
+  const payments = provider.state.payments.production;
+  const original = cash('88');
+  payments.set('88',original);
+  payments.set('90',cash('90',{PaymentRefNum:'Clean neighbor'}));
+  await deliver(event('initial-88','88'));
+  await deliver(event('initial-90','90'));
+  await connect('sandbox',realm,'same-realm-sandbox');
+  const sandbox = await app.connection(env,'sandbox');
+  sqlite.prepare("INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at) VALUES('sandbox',?,?,1,1)")
+    .run(realm,JSON.stringify({customerLinks:{maple:'23'}}));
+  await app.projectPayment(env,sandbox,'88',original,Date.now());
+
+  const detail = async suffix => (await (await read(suffix)).json()).receipt;
+  const refresh = version => app.handleQuickBooks(new Request(`${origin}${root}/receipts/88/refresh?environment=production&realmId=${realm}`,{
+    method:'POST',body:JSON.stringify({version}),
+  }),env,'quickbooks/receipts/88/refresh',admin);
+  const version = (await detail('/88')).version;
+  payments.delete('88');
+  await assert.rejects(() => refresh(version),{status:409,code:'payment_review_required'});
+  const missing = await detail('/88');
+  assert.equal(missing.status,'review');
+  assert.equal(missing.availablePence,0);
+  assert.equal(missing.unappliedPence,13200);
+  assert.match(missing.reason,/could not find/);
+  assert.equal((await detail('/90')).availablePence,13200);
+  assert.equal((await detail('/88?environment=sandbox')).availablePence,13200);
+  const csv = await (await read('/export.csv?status=review')).text();
+  assert.match(csv,/"88".*"review","13200","13200","0","0","0"/);
+
+  payments.set('88',original);
+  assert.equal((await (await refresh(missing.version)).json()).receipt.availablePence,13200);
+  provider.state.fail = {path:'/payment/88',status:503};
+  const restored = await detail('/88');
+  await assert.rejects(() => refresh(restored.version),{status:503});
+  const unavailable = await detail('/88');
+  assert.equal(unavailable.status,'review');
+  assert.equal(unavailable.availablePence,0);
+  assert.match(unavailable.reason,/check could not be completed/);
+  provider.state.fail = null;
+  const recovered = (await (await refresh(unavailable.version)).json()).receipt;
+  assert.equal(recovered.availablePence,13200);
+
+  provider.state.fail = {path:'/payment/88',status:400,faultCode:'610'};
+  const reserve = app.handleQuickBooks(new Request(`${origin}${root}/receipts/88/reserve?environment=production&realmId=${realm}`,{
+    method:'POST',body:JSON.stringify({version:recovered.version,orderId:'fixture-order'}),
+  }),env,'quickbooks/receipts/88/reserve',admin,undefined,{user:admin,sessionVersion:1,exp:Date.now()+60000,sid:'fixture'});
+  await assert.rejects(() => reserve,{status:409,code:'payment_review_required'});
+  assert.equal((await detail('/88')).availablePence,0);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM qb_payment_reservations').get().count,0);
+});
+
+test('the review queue and CSV retain open holds on a terminal external receipt', async t => {
+  const {env,sqlite,provider,read,deliver} = await fixture(t);
+  const payments = provider.state.payments.production;
+  payments.set('88',cash('88'));
+  await deliver(event('initial-88','88'));
+  payments.set('90',cash('90',{TotalAmt:0,UnappliedAmt:0,PrivateNote:'Voided'}));
+  await deliver(event('clean-90','90','voided'));
+  const company = await app.connection(env,'production');
+  sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,
+      currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline)
+    VALUES('hold','production',?,'88','fixture-order','maple','23','GBP',1200,1200,'reserved',1,1,'fixture','[]')`).run(realm);
+  sqlite.prepare(`INSERT INTO qb_payment_applications(id,reservation_id,environment,realm_id,payment_id,invoice_id,provider_invoice_id,
+      connection_generation,connection_version,receipt_version,reservation_version,export_id,export_version,order_version,payment_token,
+      amount_pence,payment_before_pence,invoice_before_pence,baseline_links,payload,provider,status,actor,created_at)
+    VALUES('uncertain','hold','production',?,'88',1,'51',?,?,1,1,1,1,1,'0',1200,13200,1200,'[]','{}','fixture','uncertain','fixture',1)`)
+    .run(realm,company.generation,company.version);
+  payments.set('88',cash('88',{SyncToken:'1',TotalAmt:0,UnappliedAmt:0,PrivateNote:'Voided'}));
+  await deliver(event('void-88','88','voided'));
+  const queue = await (await read('?status=review')).json();
+  assert.deepEqual(queue.receipts.map(row => [row.paymentId,row.status,row.needsReview]),[['88','void',true]]);
+  assert.equal(queue.summary.heldPence,1200);
+  assert.equal(queue.summary.reservedPence,0);
+  assert.equal(queue.summary.reviewCount,1);
+  const csv = await (await read('/export.csv?status=review')).text();
+  assert.match(csv,/"88".*"void","0","0","0","1200","0"/);
+  const detail = (await (await read('/88')).json()).receipt;
+  assert.equal(detail.reservations[0].status,'uncertain');
+  assert.equal(detail.reservations[0].canApply,false);
+  const clean = (await (await read('/90')).json()).receipt;
+  assert.equal(clean.status,'void');
+  assert.equal(clean.needsReview,false);
+
+  payments.delete('88');
+  await deliver(event('delete-88','88','deleted'));
+  const deleted = await (await read('?status=review')).json();
+  assert.equal(deleted.receipts[0].status,'deleted');
+  assert.equal(deleted.summary.heldPence,1200);
+});
+
+test('receipt detail reads its balance, invoice allocations and holds from the same snapshot', async t => {
+  const {env,sqlite,provider,read,deliver,connect,beforeBatch} = await fixture(t);
+  const original = cash('88');
+  provider.state.payments.production.set('88',original);
+  await deliver(event('receipt-before-detail','88'));
+  const company = await app.connection(env,'production');
+  await connect('sandbox',realm,'same-realm-sandbox');
+  const sandbox = await app.connection(env,'sandbox');
+  await app.projectPayment(env,sandbox,'88',cash('88',{UnappliedAmt:0,Line:[line(132,'Invoice','90')]}),Date.now());
+  const hold = `INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,
+    currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline)
+    VALUES(?,?,?,'88',?,'maple','23','GBP',1200,1200,'reserved',1,1,'fixture','[]')`;
+  sqlite.prepare(hold).run('sandbox-hold','sandbox',realm,'sandbox-order');
+  const originalDetail = (await (await read('/88')).json()).receipt;
+  assert.equal(originalDetail.availablePence,13200);
+  assert.deepEqual(originalDetail.allocations,[]);
+  assert.deepEqual(originalDetail.reservations,[]);
+
+  let switched = false;
+  beforeBatch(async queries => {
+    if (!queries.some(({sql}) => sql.includes('a.txn_type AS type,a.txn_id AS id'))) return;
+    beforeBatch(undefined);
+    await app.projectPayment(env,company,'88',cash('88',{SyncToken:'1',UnappliedAmt:0,Line:[line(132,'Invoice','51')]}),Date.now());
+    sqlite.prepare(hold).run('live-hold','production',realm,'live-order');
+    switched = true;
+  });
+  const detail = (await (await read('/88')).json()).receipt;
+  assert.equal(switched,true);
+  assert.equal(detail.status,'applied');
+  assert.equal(detail.availablePence,0);
+  assert.equal(detail.reservedPence,1200);
+  assert.equal(detail.version,originalDetail.version+1);
+  assert.deepEqual(detail.allocations.map(entry => [entry.id,entry.amountPence]),[['51',13200]]);
+  assert.deepEqual(detail.reservations.map(entry => entry.id),['live-hold']);
+  const sandboxDetail = (await (await read('/88?environment=sandbox')).json()).receipt;
+  assert.deepEqual(sandboxDetail.allocations.map(entry => entry.id),['90']);
+  assert.deepEqual(sandboxDetail.reservations.map(entry => entry.id),['sandbox-hold']);
+
+  beforeBatch(queries => {
+    if (!queries.some(({sql}) => sql.includes('a.txn_type AS type,a.txn_id AS id'))) return;
+    beforeBatch(undefined);
+    sqlite.prepare("UPDATE quickbooks_connections SET generation='reconnected',version=version+1 WHERE environment='production'").run();
+  });
+  await assert.rejects(() => read('/88'), {status:409,code:'quickbooks_changed'});
+});
+
+test('the account register preserves paging, totals and CSV only for the uniquely verified owner', async t => {
+  const {env,sqlite,read,connect} = await fixture(t);
+  const live = await app.connection(env,'production'), now = Date.now();
+  await app.projectPayment(env,live,'88',cash('88',{PaymentRefNum:'Test target seed'}),now);
+  sqlite.exec(`WITH RECURSIVE n(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM n WHERE id<52)
+    INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,connection_generation,connection_version,
+      customer_id,customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
+      provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
+    SELECT environment,realm_id,CAST(n.id+100 AS TEXT),connection_generation,connection_version,
+      customer_id,customer_name,'Test target '||n.id,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
+      provider_updated_at,read_started_at,observed_at,evidence_key,write_key
+    FROM qb_payment_receipts CROSS JOIN n WHERE payment_id='88'`);
+  sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,
+      currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline)
+    VALUES('indexed-held','production',?,'88','test-order','maple','23','GBP',1200,1200,'review',1,1,'fixture','[]')`).run(realm);
+  sqlite.prepare("INSERT INTO wholesale_preview(kind,id,data,updated_at,version) VALUES('customer','neighbor',?,1,1)")
+    .run(JSON.stringify({business:'Verified neighbor'}));
+  sqlite.prepare("UPDATE quickbooks_environment_mappings SET data=? WHERE environment='production'")
+    .run(JSON.stringify({customerLinks:{maple:'23',neighbor:'99'}}));
+  await app.projectPayment(env,live,'99',cash('99',{CustomerRef:{value:'99',name:'Neighbor'},PaymentRefNum:'Different receipt'}),now);
+  await connect('sandbox',realm,'same-realm-sandbox');
+  const sandbox = await app.connection(env,'sandbox');
+  sqlite.prepare("INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at) VALUES('sandbox',?,?,1,1)")
+    .run(realm,JSON.stringify({customerLinks:{maple:'23'}}));
+  await app.projectPayment(env,sandbox,'88',cash('88',{PaymentRefNum:'Sandbox receipt'}),now);
+
+  const register = async params => (await (await read('?' + params)).json());
+  for (const filter of ['', '&status=available', '&status=review', '&orderId=test-order', '&from=2024-01-01&to=2024-01-31']) {
+    const control = await register('q=Test+target' + filter);
+    const {accountEvidence, ...scoped} = await register('accountId=maple' + filter);
+    assert.deepEqual(scoped,control);
+    assert.equal(accountEvidence.verified,true);
+    const unfilteredCsv = await (await read('/export.csv?q=Test+target' + filter)).text();
+    assert.equal(await (await read('/export.csv?accountId=maple' + filter)).text(),unfilteredCsv);
+    if (control.nextCursor) {
+      const cursor = '&cursor=' + encodeURIComponent(control.nextCursor);
+      const {accountEvidence: laterEvidence, ...next} = await register('accountId=maple' + filter + cursor);
+      assert.deepEqual(next,await register('q=Test+target' + filter + cursor));
+      assert.deepEqual(laterEvidence,accountEvidence);
+    }
+  }
+  const loaded = await register('accountId=maple');
+  assert.equal(loaded.count,53);
+  assert.equal(loaded.summary.heldPence,1200);
+  assert.equal(loaded.summary.availablePence,52*13200);
+  assert.equal((await register('accountId=maple&environment=sandbox')).receipts[0].reference,'Sandbox receipt');
+
+  const emptyAccount = async id => {
+    const empty = await register('accountId=' + id);
+    assert.equal(empty.count,0);
+    assert.equal(empty.accountEvidence.verified,false);
+    assert.equal((await (await read('/export.csv?accountId=' + id)).text()).split('\r\n').length,1);
+  };
+  await emptyAccount('missing');
+  const link = sqlite.prepare('INSERT INTO qb_history_links(realm,generation,local_id,remote_id,confirmed_at) VALUES(?,?,?,?,?)');
+  // Duplicate ownership must be checked across all pairs even in an account-specific read.
+  link.run(realm,live.generation,'neighbor','23',now);
+  await emptyAccount('maple');
+  await emptyAccount('neighbor');
+  sqlite.exec('DELETE FROM qb_history_links');
+  link.run(realm,live.generation,'maple','24',now);
+  await emptyAccount('maple');
+  sqlite.exec('DELETE FROM qb_history_links');
+
+  sqlite.prepare(`INSERT INTO wholesale_accounts(id,customer_id,username,password_hash,password_salt,approval_status,created_at,updated_at)
+    VALUES('maple-account','maple','maple-fixture','hash','salt','pending',?,?)`).run(now,now);
+  await emptyAccount('maple');
+  sqlite.exec("UPDATE wholesale_accounts SET approval_status='approved' WHERE id='maple-account'");
+  sqlite.prepare(`INSERT INTO qb_internal_shop_customers(environment,realm_id,customer_id,source_payment_id,confirmed_at)
+    VALUES('production',?,'23','88',?)`).run(realm,now);
+  await emptyAccount('maple');
+  assert.equal((await register('accountId=maple&environment=sandbox')).count,1);
+});
+
+test('a scheduled receipt slice resumes a batch parked for review after a verified deletion', async t => {
+  const {env,sqlite,provider,req,deliver} = await fixture(t);
+  const slice = () => app.runQuickBooksReceiptSlice(env,'production',req);
+  const at = snapshotAt(10), payments = provider.state.payments.production;
+  payments.set('88',cash('88',{TxnDate:at.slice(0,10),MetaData:{CreateTime:at,LastUpdatedTime:at}}));
+  await slice();
+  await slice();
+  const snapshot = sqlite.prepare("SELECT event_key,state FROM quickbooks_events WHERE operation='snapshot'").get();
+  payments.delete('88');
+  await slice();
+  sqlite.prepare('UPDATE quickbooks_events SET attempts=8,retry_at=0 WHERE event_key=?').run(snapshot.event_key);
+  await slice();
+  assert.equal(await slice(),null);
+  const sync = sqlite.prepare('SELECT last_error,last_success_at FROM qb_payment_sync');
+  assert.match(sync.get().last_error,/need another check/);
+  assert.equal(sync.get().last_success_at,0);
+  const readsBefore = provider.state.calls.length;
+  sqlite.exec('UPDATE qb_payment_sync SET next_at=0');
+  assert.equal(await slice(),null);
+  assert.equal(provider.state.calls.length,readsBefore);
+  await deliver(event('delete-after-batch-parked','88','deleted'));
+  const retryAt = Date.now()+60_000;
+  sqlite.prepare('UPDATE qb_payment_sync SET retry_at=?').run(retryAt);
+  assert.equal(await slice(),retryAt);
+  assert.equal(sqlite.prepare('SELECT state FROM quickbooks_events WHERE event_key=?').get(snapshot.event_key).state,'review');
+  sqlite.exec('UPDATE qb_payment_sync SET next_at=0,retry_at=0');
+  assert.equal(typeof await slice(),'number');
+  assert.equal(sqlite.prepare('SELECT state FROM quickbooks_events WHERE event_key=?').get(snapshot.event_key).state,'done');
+  assert.equal(sync.get().last_success_at,0);
+
+  // Let the scheduler resume after the ordinary inventory-restart delay.
+  for (let attempt=0; attempt<12 && !sync.get().last_success_at; attempt++) {
+    sqlite.exec('UPDATE qb_payment_sync SET next_at=0,retry_at=0');
+    await slice();
+  }
+  assert.ok(sync.get().last_success_at);
+});
+
+test('tokenless CDC still needs a verified point-read timestamp before advancing coverage', async t => {
+  const {env,sqlite,provider,req,read} = await fixture(t);
+  const {poll,process,status,until} = await syncDriver(env,sqlite,req);
+  await until(() => Boolean(status()?.last_success_at));
+  const checkpoint = status().covered_through;
+  const at = snapshotAt(10), changedAt = new Date(checkpoint-30_000).toISOString();
+  const advertised = cash('88',{TxnDate:at.slice(0,10),MetaData:{CreateTime:at,LastUpdatedTime:changedAt}});
+  delete advertised.SyncToken;
+  const payments = provider.state.payments.production;
+  payments.set('88',advertised);
+  const keys = await until(work => work.length > 0);
+  assert.match(keys[0],/:update:$/);
+  const retry = () => sqlite.prepare('UPDATE quickbooks_events SET retry_at=0 WHERE event_key=?').run(keys[0]);
+  for (const time of [undefined, 'invalid-date']) {
+    payments.set('88',{...advertised,SyncToken:'0',MetaData:{CreateTime:at,LastUpdatedTime:time}});
+    retry();
+    await process(keys);
+    await poll();
+    assert.equal(status().covered_through,checkpoint);
+    assert.equal((await (await read('')).json()).count,0);
+  }
+  payments.set('88',{...advertised,SyncToken:'0'});
+  retry();
+  await process(keys);
+  await until(() => status().covered_through > checkpoint);
+  assert.equal((await (await read('/88')).json()).receipt.availablePence,13200);
 });

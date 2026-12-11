@@ -240,7 +240,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     return ui.row({ name: businessFirst ? name(receipt) : reference(receipt),
       detail: [businessFirst ? reference(receipt) : name(receipt), receipt.transactionDate && date(receipt.transactionDate)].filter(Boolean).join(" · "),
       amount: amount(receipt.totalPence, currency(receipt, company)), status: label, tone, icon: "db",
-      classification: internalException(receipt) ? internalLabel : "",
+      classification: [internalException(receipt) ? internalLabel : "", receipt.needsReview && receipt.status !== "review" ? "In review" : ""].filter(Boolean).join(" · "),
       action: businessFirst ? "today-payment" : "payment-select", id: receipt.paymentId });
   }
 
@@ -253,8 +253,9 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     const { receipt, company } = data, ccy = currency(receipt, company);
     const [label, tone] = status(receipt);
     const internalShop = receipt.internalShop;
-    const tags = internalException(receipt)
-      ? html`<span class="ph-receipt-statuses">${ui.tag(label, tone)}${ui.tag(internalLabel)}</span>` : ui.tag(label, tone);
+    const tags = html`<span class="ph-receipt-statuses">${ui.tag(label, tone)}
+      ${internalException(receipt) ? ui.tag(internalLabel) : ""}
+      ${receipt.needsReview && receipt.status !== "review" ? ui.tag("In review", "warn") : ""}</span>`;
     const reservations = receipt.reservations || [];
     const needsCheck = entry => entry.canReconcile && ["review", "uncertain", "reserved"].includes(entry.status);
     const invoiceHref = invoiceId => ui.link("invoices", { invoice: invoiceId });
@@ -287,7 +288,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     </details>`;
     const balances = [["Received", amount(receipt.totalPence, ccy)]];
     if (internalShop) balances.push(["Unapplied in QuickBooks", amount(receipt.unappliedPence, ccy)]);
-    else balances.push([receipt.status === "review" && receipt.reservedPence > 0 ? "Held for review" : "Reserved for orders", amount(receipt.reservedPence, ccy)],
+    else balances.push([(receipt.needsReview || receipt.status === "review") && receipt.reservedPence > 0 ? "Held for review" : "Reserved for orders", amount(receipt.reservedPence, ccy)],
       ["Available credit", receipt.status === "review" && !receipt.availablePence ? "Unconfirmed" : amount(receipt.availablePence, ccy)]);
     return ui.detail({ title: reference(receipt), subtitle: name(receipt), status: tags, back,
       body: html`${ui.balances(balances)}
@@ -449,7 +450,16 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
         const payload = { version: receipt.version };
         if (action === "reserve") payload.orderId = form.elements.orderId.value.trim();
         else if (reservation) Object.assign(payload, { reservationId: reservation.id, reservationVersion: reservation.version });
-        const result = await api("POST", url(resource(receipt.paymentId, action === "refresh-original" ? "/refresh" : `/${action}`), scoped(company)), payload);
+        let result;
+        try {
+          result = await api("POST", url(resource(receipt.paymentId, action === "refresh-original" ? "/refresh" : `/${action}`), scoped(company)), payload);
+        } catch (problem) {
+          if (action === "refresh-original" && form.isConnected) {
+            closeSheet();
+            await refresh();
+          }
+          throw problem;
+        }
         const outcome = result.status || result.reservation?.status;
         const message = action === "reserve" ? "Payment reserved." : action === "release" ? "Reservation released."
           : action === "reconcile" && result.reason ? result.reason
@@ -559,7 +569,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
       await busy(form, async () => {
         await api("POST", url(pause ? "/application-pause" : "/application-approve", scoped(company)), {
           confirmed: true, connectionVersion: readiness.connectionVersion, approvalVersion: readiness.approvalVersion,
-          ...(!pause ? { proofId: readiness.proofId } : {}),
+          ...(!pause ? { proofId: readiness.proofId, settingsVersion: readiness.settingsVersion, readinessFingerprint: readiness.readinessFingerprint } : {}),
         });
         toast(pause ? "Live payment application paused for this company." : "Live payment application approved for this company.");
         closeSheet();

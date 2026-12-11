@@ -52,10 +52,21 @@ test("reviewed accounting trends, exact coffee volumes and account selection wor
       await totals.getByText("£170.00",{exact:true}).waitFor();
       await products.getByText("1.75 kg",{exact:true}).waitFor();
       const filter = page.getByRole("button",{name:"Twin Cafés",exact:true});
-      await filter.locator(".num").waitFor();
+      await filter.waitFor();
       await page.getByRole("button",{name:"Hide figures",exact:true}).click();
-      await page.waitForFunction(()=>getComputedStyle(document.querySelector("#insAccountingAccount .num")).filter==="blur(7px)");
-      assert.match(await totals.getByText("£170.00",{exact:true}).evaluate(element=>getComputedStyle(element).filter),/blur/);
+      const report = page.locator(".ins-workspace");
+      await page.getByText("Report figures and account names are hidden on this screen.").waitFor();
+      await page.getByRole("button",{name:"Hidden account",exact:true}).waitFor();
+      assert.equal(await totals.getByText("£170.00",{exact:true}).isVisible(), false);
+      assert.doesNotMatch(await report.ariaSnapshot(), /Twin Cafés|£\d|1\.75 kg/);
+      await page.getByRole("button",{name:"Hidden account",exact:true}).click();
+      const pickerSheet = page.locator("#sheet");
+      await pickerSheet.getByRole("button",{name:"Hidden account",exact:true}).first().waitFor();
+      assert.doesNotMatch(await pickerSheet.ariaSnapshot(), /Twin Cafés|Account reference/);
+      await pickerSheet.getByRole("button",{name:"Close",exact:true}).click();
+      await page.getByRole("button",{name:"Figures hidden",exact:true}).click();
+      await filter.waitFor();
+      assert.match(await report.ariaSnapshot(), /Twin Cafés|£170\.00/);
       if (name==="phone") {
         await enable(false);
         await page.getByRole("link",{name:"Back to Reconciliation",exact:true}).click();

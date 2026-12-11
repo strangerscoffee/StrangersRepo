@@ -9,7 +9,7 @@ import type {Environment} from './preview';
 export interface Settings {active_environment:Environment;version:number;live_approval:string|null;updated_at:number}
 export async function settings(env:Env):Promise<Settings>{return (await env.DB.prepare('SELECT * FROM quickbooks_settings WHERE id=1').first<Settings>())!;}
 export async function readiness(req:Request,env:Env){
-  const state=await settings(env),company=await connection(env,'production'),saved=await mapping(env,'production',company.realm_id),row=await env.DB.prepare('SELECT data FROM wholesale_invoice_settings WHERE id=1').first<{data:string}>(),supplier=row?JSON.parse(row.data):null;
+  const state=await settings(env),company=await connection(env,'production'),saved=await mapping(env,'production',company.realm_id),row=await env.DB.prepare('SELECT data,version FROM wholesale_invoice_settings WHERE id=1').first<{data:string;version:number}>(),supplier=row?JSON.parse(row.data):null;
   const financial={coffeeItemId:saved.data.coffeeItemId,deliveryItemId:saved.data.deliveryItemId,taxMappings:[...saved.data.taxMappings].sort((a,b)=>(a.rateId+':'+a.basisPoints).localeCompare(b.rateId+':'+b.basisPoints)),termLinks:Object.fromEntries(Object.entries(saved.data.termLinks).sort())};
   const fingerprint=await digest(JSON.stringify([ADAPTER_VERSION,company.realm_id,company.generation,vatKey(company.vat_number),financial,supplier?.seller?.vatNumber||'',supplier?.priceBasis,supplier?.vatRates]));
   const evidence=(await env.DB.prepare('SELECT kind,profile FROM quickbooks_verifications WHERE vat_number=?').bind(vatKey(company.vat_number)).all<{kind:string;profile:string}>()).results;
@@ -26,7 +26,7 @@ export async function readiness(req:Request,env:Env){
   let approval:any=null;try{approval=state.live_approval?JSON.parse(state.live_approval):null;}catch{}
   const reviewer=typeof approval?.by==='string'?await env.DB.prepare("SELECT id FROM users WHERE id=? AND role='admin' AND active=1").bind(approval.by).first():null;
   const approved=!!reviewer&&approval?.fingerprint===fingerprint&&checks.every(c=>c.ok);
-  return{settings:state,connection:company,mappingVersion:saved.version,fingerprint,checks,approved,ready:approved,profiles,webhookConfigured:!!(await appCredentials(env,'production').catch(()=>null))?.webhookToken,approvedAt:approved?approval.at:null};
+  return{settings:state,connection:company,mappingVersion:saved.version,invoiceSettingsVersion:row?.version??0,fingerprint,checks,approved,ready:approved,profiles,webhookConfigured:!!(await appCredentials(env,'production').catch(()=>null))?.webhookToken,approvedAt:approved?approval.at:null};
 }
 export async function approveLive(req:Request,env:Env,body:Record<string,any>,actor:string){
   const ready=await readiness(req,env),attestations=object(body.attestations),keys=['company','vat','rounding','payments','fees'];

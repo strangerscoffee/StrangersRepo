@@ -1,5 +1,5 @@
 // Payment Hub shares Admin controls and the existing invoice workflow sheets.
-window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, footer, field, show, busy, reload, closeSheet, toast,
+window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, footer, field, show, busy, reload, closeSheet, toast, revealFigures,
   money, date, today, checked, openInvoice, openReminder, openBillingReview, orderDetail, renderInvoice }) {
   const root = "/api/admin/wholesale/invoicing";
   const tabs = [["today", "Today"], ["invoices", "Invoices"], ["payments", "Payments"], ["reconciliation", "Reconciliation"]];
@@ -9,7 +9,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   const stages = { issue: "Issue invoices", export: "Issue and post to QuickBooks", email: "Issue, post and email" };
   const statementPath = (id) => root + "/accounts/" + encodeURIComponent(id) + "/statement";
   let active = "today", accountId = "", accountSearch = "", directory = null, searchTimer, accountSheetRequest = 0;
-  let reviewMonth = "", reviewData = null;
+  let reviewMonth = "", reviewData = null, reviewRequest = 0;
   let picker = null;
   let todayData, todayRequest = 0, recoveryReview, receipts, todayFilter = "all", todaySelection;
   const done = async () => { closeSheet(); await reload(); };
@@ -618,25 +618,26 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     show(html`<div id="iwStatement" class="wi-sheet wi-wide w-sensitive">
       ${title("Account statement", data.business)}
       <div class="wi-body">
+        <button type="button" class="btn soft ph-reveal-figures" data-sheet="statement-reveal">Reveal figures</button>
         ${stats([["Balance recorded", money(data.balancePence)], ["Invoices", data.lines.length], ["Unconfirmed", data.unconfirmed]])}
         <section class="wi-section">
-          ${keyValues([["Recipient", data.recipient || "No accounts email saved"], ["Statement date", checked(data.asAt)], ["Billing address", [data.address, data.postcode].filter(Boolean).join(" · ") || "Address required"]])}
+          ${keyValues([["Recipient", data.recipient ? privateValue(data.recipient) : "No accounts email saved"], ["Statement date", checked(data.asAt)], ["Billing address", data.address || data.postcode ? privateValue([data.address, data.postcode].filter(Boolean).join(" · ")) : "Address required"]])}
           <p class="hint">Open invoices and invoices issued since ${date(data.periodStart)}. Balances reflect the checks shown below.</p>
           ${data.unconfirmed ? html`<p class="wi-reasons">${data.unconfirmed} unconfirmed balances are excluded from the total.</p>` : ""}
         </section>
         ${data.lines.length ? html`<div class="wi-table-wrap iw-table-wrap"><table class="iw-table"><caption class="sc-sr-only">Statement invoice balances</caption>
           <thead><tr><th>Invoice</th><th>Amount</th><th>Applied</th><th>Balance</th></tr></thead>
           <tbody>${data.lines.map(line => html`<tr>
-            <th scope="row"><b>${line.number}</b><span>${line.source}${line.checkedAt ? " · " + checked(line.checkedAt) : ""}</span>
+            <th scope="row"><b>${privateValue(line.number)}</b><span>${line.source}${line.checkedAt ? " · " + checked(line.checkedAt) : ""}</span>
               <span>${line.dueDate ? "Due " + date(line.dueDate) : ""}</span></th>
-            <td data-label="Amount" class="num">${money(line.totalPence)}</td>
-            <td data-label="Applied" class="num">${line.appliedPence === null ? "—" : money(line.appliedPence)}</td>
-            <td data-label="Balance" class="num">${line.voided ? "Voided" : line.balancePence === null ? "Unconfirmed" : money(line.balancePence)}</td>
+            <td data-label="Amount" class="num">${privateValue(money(line.totalPence))}</td>
+            <td data-label="Applied" class="num">${line.appliedPence === null ? "—" : privateValue(money(line.appliedPence))}</td>
+            <td data-label="Balance" class="num">${line.voided ? "Voided" : line.balancePence === null ? "Unconfirmed" : privateValue(money(line.balancePence))}</td>
           </tr>`)}</tbody></table></div>` : note("No activity for this statement.")}
         <p class="hint">Applied includes payments, credits and adjustments reflected in each balance.</p>
       </div><footer class="wi-foot"><div class="row"><button type="button" class="btn soft" data-sheet="wi-back">Back</button>
         <a class="btn" href="${statementPath(id)}/pdf${data.downloadToken ? '?review=' + query(data.downloadToken) : ''}" target="_blank" rel="noopener">Download PDF</a></div></footer>
-    </div>`, () => {}, back);
+    </div>`, name => { if (name === "statement-reveal") revealFigures(); }, back);
   }
 
   async function editSchedule(id, back = done) {
@@ -661,6 +662,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     ["dispatches", "Unbilled dispatches"], ["monthly", "Monthly billing"], ["posting", "QuickBooks posting"],
     ["verification", "Billing and balance exceptions"], ["overdue", "Overdue follow-up"],
   ];
+  const receiptSnapshotScope = "Receipt sync coverage and exceptions are reviewed separately.";
   function monthCounts(review) {
     return {
       dispatches: countLabel(review.orders.unbilled, "order") + (review.orders.tabs ? " · " + review.orders.tabs + " on tabs" : ""),
@@ -670,23 +672,57 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       overdue: html`${privateValue(money(review.balances.overduePence))} across ${countLabel(review.balances.overdue, "invoice")}`,
     };
   }
+  function reviewPeriod(period, details = "") {
+    return html`<div class="iw-period glass">
+      ${field("Billing month", html`<input type="month" id="iwClosePeriod" value="${period}" min="1900-01" max="${defaultMonth()}">`)}
+      <div>${details}
+        <p id="iwClosePending" class="hint" role="status" hidden>Loading the selected billing month…</p>
+        <p id="iwFilterPending" class="hint" role="status" hidden>Updating the export filter and receipt review…</p>
+      </div>
+    </div>`;
+  }
+  function reconciliationReports(accounting) {
+    return panel("Reporting and payroll", html`<div class="iw-panel-body ph-reconciliation-reports">
+      <a class="btn soft" href="${link("reconciliation", { tool: "quickbooks" })}">QuickBooks activity</a>
+      ${accounting?.available ? html`<a class="btn soft" href="${link("reconciliation", { tool: "accounting" })}">QuickBooks accounting</a>` : ""}
+      <a class="btn soft" href="${link("reconciliation", { tool: "sales" })}">Sales reports</a>
+      <a class="btn soft" href="${link("reconciliation", { tool: "payroll" })}">Payroll review and CSV</a>
+    </div>`);
+  }
+
   async function reconciliationView(read, search = "") {
+    const request = ++reviewRequest;
     const period = reviewMonth || defaultMonth();
     const [data, receiptReview, accounting] = await Promise.all([
-      read(root + "/reconciliation?period=" + query(period)),
+      read(root + "/reconciliation?period=" + query(period)).catch(() => null),
       receipts.review(read, search),
       read("/api/admin/wholesale/insights/accounting/status").catch(() => null),
     ]);
-    const exportPath = "/api/admin/wholesale/invoices/register.csv?" + new URLSearchParams({ period, ...(search ? { q: search } : {}) });
+    if (request !== reviewRequest) return html``;
+    const subtitle = "Invoice balances, receipt sync coverage and reporting";
     const monthEnd = new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 0)).toISOString().slice(0, 10);
     const exportReceipts = receipts.exportUrl(receiptReview?.company, { from: `${period}-01`, to: monthEnd, q: search });
-    reviewData = data;
+    const receiptCoverage = panel("Receipt sync coverage", receiptReview ? html`${receipts.coverage(receiptReview, false)}
+      ${exportReceipts ? html`<div class="ph-queue-link"><a class="btn soft sm" href="${exportReceipts}" data-iw-filter-action download>${svg("dl")}Export receipts for month</a></div>` : ""}`
+      : note("QuickBooks receipt coverage is unavailable."));
+    reviewData = data?.period === period ? data : null;
+    if (!reviewData) return html`<div class="ph-reconciliation">
+      ${heading("Reconciliation", subtitle)}
+      ${reviewPeriod(period)}
+      ${panel("Invoice review unavailable", html`<div class="iw-panel-body">
+        <p class="hint" role="alert">The invoice review for ${monthName(period)} could not be loaded.</p>
+        ${action("Retry invoice review", "close-refresh")}
+      </div>`)}
+      <div data-iw-receipt-cover>${receiptCoverage}</div>
+      ${reconciliationReports(accounting)}
+    </div>`;
+    const exportPath = "/api/admin/wholesale/invoices/register.csv?" + new URLSearchParams({ period, ...(search ? { q: search } : {}) });
     const last = data.snapshots[0], counts = monthCounts(data);
     const diff = last ? data.orders.unbilled - last.orders.unbilled : 0;
     const receiptCount = receiptReview?.summary?.reviewCount;
     const receiptQueue = link("payments", { queue: "review", q: search, env: receiptReview?.company?.environment, realmId: receiptReview?.company?.realmId });
     const receiptDifference = receiptCount
-      ? html`<a class="btn soft sm" href="${receiptQueue}">${countLabel(receiptCount, search ? "matching receipt" : "receipt")} in review across sync coverage</a>`
+      ? html`<a class="btn soft sm" href="${receiptQueue}" data-iw-filter-action>${countLabel(receiptCount, search ? "matching receipt" : "receipt")} in review across sync coverage</a>`
       : receiptReview && search ? note("No matching receipts in review.") : "";
     const differences = html`
       ${data.issues.length ? html`<div class="iw-list">${data.issues.map(invoice => item(privateValue(invoice.business),
@@ -695,51 +731,45 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       ${!data.issues.length || receiptDifference ? html`<div class="iw-panel-body ph-reconciliation-differences">
         ${!data.issues.length ? note("No invoice differences in this review.") : ""}${receiptDifference}
       </div>` : ""}`;
-    return html`<div class="ph-reconciliation">${heading("Reconciliation", "Month-end balances and QuickBooks coverage", html`<div class="ph-reconciliation-actions">
-      <a class="btn soft sm" href="${exportPath}" download>${svg("dl")}Export invoice register</a>${action("Save snapshot", "close-review", "", true)}</div>`)}
-      <div class="iw-period glass">${field("Billing month", html`<input type="month" id="iwClosePeriod" value="${data.period}" max="${defaultMonth()}">`)}
-        <div><p class="hint">Balances on ${date(data.asOf)} for all invoices dated through month end. The filter applies to CSV exports and receipts in review.</p>
-        ${last ? html`<p class="hint">Last saved ${checked(last.at)}${diff ? " · " + countLabel(Math.abs(diff), (diff < 0 ? "fewer" : "more") + " unbilled order") : ""}</p>` : ""}</div></div>
+    return html`<div class="ph-reconciliation">${heading("Reconciliation", subtitle, html`<div class="ph-reconciliation-actions">
+      <a class="btn soft sm" href="${exportPath}" data-iw-filter-action download>${svg("dl")}Export invoice register</a>${action("Save invoice snapshot", "close-review", "", true)}</div>`)}
+      ${reviewPeriod(data.period, html`<p class="hint">Balances on ${date(data.asOf)} for invoices dated through ${monthName(data.period)}. The filter applies to CSV exports and receipts in review.</p>
+        ${last ? html`<p class="hint">Last invoice snapshot ${checked(last.at)}${diff ? " · " + countLabel(Math.abs(diff), (diff < 0 ? "fewer" : "more") + " unbilled order") : ""}</p>` : ""}`)}
       ${stats([["Issued in period", money(data.totals.issuedPence), countLabel(data.totals.issued, "invoice")], ["Posted to QuickBooks", money(data.totals.postedPence),
         countLabel(data.totals.posted, "linked invoice")], ["Overdue", money(data.balances.overduePence), countLabel(data.balances.overdue, "invoice")]])}
-      ${split(html`${panel("Month-end checklist", html`<div class="iw-list">${closeChecks.map(([key, label]) => item(label, counts[key], key === "overdue" ? "clock" : "doc",
+      ${split(html`${panel("Invoice close checklist", html`<div class="iw-list">${closeChecks.map(([key, label]) => item(label, counts[key], key === "overdue" ? "clock" : "doc",
         "acc", key === "dispatches" ? action("Review batch", "batch", data.period) : key === "overdue" ? action("Collections", "view", "collections")
           : key === "verification" ? action("Review invoices", "queue", "review") : ""))}</div>`, tag(data.closed ? "Month closed" : "In progress"))}
         ${panel("Unresolved differences", differences)}
-        ${panel("Saved snapshots", last ? html`<div class="iw-list">${data.snapshots.map(entry => item(checked(entry.at), html`${privateValue(entry.by)} · ${entry.checked.length} reviewed`,
-          "doc", "mut", action("View snapshot", "close-snapshot", entry.id)))}</div>` : note("Save a snapshot to compare later reviews."))}`,
+        ${panel("Saved invoice snapshots", last ? html`<div class="iw-list">${data.snapshots.map(entry => item(checked(entry.at), html`${privateValue(entry.by)} · ${entry.checked.length} reviewed`,
+          "doc", "mut", action("View invoice snapshot", "close-snapshot", entry.id)))}</div>` : note("Save an invoice snapshot to compare later reviews."))}`,
         html`${panel("Ledger totals", html`<div class="iw-panel-body">${keyValues([["Applied in QuickBooks", privateValue(money(data.totals.appliedPence))],
           ["Outstanding through month end", privateValue(money(data.balances.outstandingPence))], ["Unconfirmed balances this month", data.totals.unconfirmed]])}</div>`)}
-        ${panel("Receipt sync coverage", receiptReview ? html`${receipts.coverage(receiptReview, false)}${exportReceipts ? html`<div class="ph-queue-link"><a class="btn soft sm" href="${exportReceipts}" download>${svg("dl")}Export receipts for month</a></div>` : ""}` : note("QuickBooks receipt coverage is unavailable."))}
+        ${receiptCoverage}
         ${panel("QuickBooks history", html`<div class="iw-panel-body">${note("Review imported invoices, credit notes and refunds from QuickBooks accounting history.")}${action("Review history", "quickbooks-activity")}</div>`)}
         ${panel("Overdue ageing", html`<div class="iw-panel-body">${keyValues([["1–30 days", privateValue(money(data.balances.age30))], ["31–60 days", privateValue(money(data.balances.age60))], ["61+ days", privateValue(money(data.balances.ageOlder))]])}</div>`)}
         ${panel("Overdue by account", data.accounts.length ? html`<div class="iw-list">${data.accounts.map(account => item(privateValue(account.business),
           html`${privateValue(money(account.amountPence))} · ${countLabel(account.invoices, "invoice")}`, "clock", "warn", action("Billing account", "account-sheet", account.id)))}</div>` : note("No overdue balances for this review."))}`
       )}
-      ${panel("Reporting and payroll", html`<div class="iw-panel-body ph-reconciliation-reports">
-        <a class="btn soft" href="${link("reconciliation", { tool: "quickbooks" })}">QuickBooks activity</a>
-        ${accounting?.available ? html`<a class="btn soft" href="${link("reconciliation", { tool: "accounting" })}">QuickBooks accounting</a>` : ""}
-        <a class="btn soft" href="${link("reconciliation", { tool: "sales" })}">Sales reports</a>
-        <a class="btn soft" href="${link("reconciliation", { tool: "payroll" })}">Payroll review and CSV</a>
-      </div>`)}
+      ${reconciliationReports(accounting)}
     </div>`;
   }
 
   function closeReview(data) {
     const counts = monthCounts(data);
-    const form = show(html`<form id="iwCloseReview" class="wi-sheet wi-workflow w-sensitive">${title("Save reconciliation snapshot", monthName(data.period))}
-      <div class="wi-body wi-section"><p class="hint">Mark the items you’ve checked. The snapshot records the figures and your notes.</p>
+    const form = show(html`<form id="iwCloseReview" class="wi-sheet wi-workflow w-sensitive">${title("Save invoice snapshot", monthName(data.period))}
+      <div class="wi-body wi-section"><p class="hint">Mark the items you’ve checked. The snapshot records invoice figures, unbilled dispatch counts and your notes. ${receiptSnapshotScope}</p>
         ${closeChecks.map(([key, label]) => html`<label class="wi-check"><input name="reviewed" type="checkbox" value="${key}"><span><strong>${label}</strong><span class="iw-check-note">${counts[key]}</span></span></label>`)}
         ${field("Notes (optional)", html`<textarea name="note" maxlength="500"></textarea>`)}
       </div><footer class="wi-foot"><p class="err" id="wiError" role="alert"></p><div class="row iw-review-footer">
         <span class="iw-batch-progress" data-review-count role="status">0 of ${closeChecks.length} checked</span>
-        ${inSheet("Back", "wi-back")}<button class="btn" type="submit">Save snapshot</button>
+        ${inSheet("Back", "wi-back")}<button class="btn" type="submit">Save invoice snapshot</button>
       </div></footer></form>`, async (name, _element, form) => {
       if (name !== "submit") return;
       await busy(form, async () => {
         const checked = [...form.querySelectorAll("[name=reviewed]:checked")].map(input => input.value);
         await api("POST", root + "/reconciliation?period=" + query(data.period), { revision: data.revision, checked, note: form.elements.note.value.trim() });
-        toast("Reconciliation snapshot saved.");
+        toast("Invoice snapshot saved.");
         await done();
       });
     }, done);
@@ -749,12 +779,13 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     });
   }
   function closeSnapshot(data, entry) {
-    show(html`<div class="wi-sheet wi-workflow w-sensitive">${title("Reconciliation snapshot", checked(entry.at))}
+    show(html`<div class="wi-sheet wi-workflow w-sensitive">${title("Invoice reconciliation snapshot", checked(entry.at))}
       <div class="wi-body">${panel(monthName(data.period), html`<div class="iw-panel-body">
         ${keyValues([["Issued", privateValue(money(entry.totals.issuedPence))], ["Unbilled dispatches", entry.orders.unbilled], ["Overdue", privateValue(money(entry.balances.overduePence))],
           ["Reviewed by", privateValue(entry.by)]])}
         ${entry.note ? html`<p class="wi-workflow-note wi-address">${privateValue(entry.note)}</p>` : ""}
       </div>`)}
+      ${note(receiptSnapshotScope)}
       ${panel("Checklist at time of review", html`<div class="iw-panel-body">${keyValues(closeChecks.map(([key, label]) => [label, entry.checked.includes(key) ? tag("Reviewed", "ok") : tag("Open")]))}</div>`)}
       </div>${footer(null, "Back")}</div>`, () => {}, done);
   }
@@ -1011,9 +1042,26 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     clearTimeout(searchTimer);
     searchTimer = setTimeout(() => { if (document.getElementById("iwAccountSearch")) void reload(); }, 220);
   }
+  function filterPending() {
+    const view = document.querySelector(".ph-reconciliation");
+    if (!view) return;
+    for (const control of view.querySelectorAll("[data-iw-filter-action]")) control.inert = true;
+    view.querySelector("#iwFilterPending").hidden = false;
+  }
   async function change(target) {
     if (target.id === "iwView") { location.hash = link(target.value); return; }
-    if (target.id === "iwClosePeriod" && target.value) { reviewMonth = target.value; await reload(); return; }
+    if (target.id === "iwClosePeriod") {
+      if (!target.value || !target.validity.valid) {
+        target.value = reviewMonth || defaultMonth();
+        return;
+      }
+      reviewMonth = target.value;
+      const panel = target.closest(".ph-reconciliation");
+      for (const region of panel.querySelectorAll(".ph-reconciliation-actions, .iw-split, [data-iw-receipt-cover], [data-act='wh-invoice-close-refresh']")) region.inert = true;
+      panel.querySelector("#iwClosePending").hidden = false;
+      await reload();
+      return;
+    }
     if (target.id === "iwBatchPeriod" && picker && target.value) {
       const state = picker, old = state.period, previousSelection = state.selected;
       await busy(target.form, async () => {
@@ -1049,6 +1097,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     if (name === "reminder") { await openReminder(id); return true; }
     if (name === "review-billing") { await openBillingReview(id); return true; }
     if (name === "batch") { await openBatch(id || undefined); return true; }
+    if (name === "close-refresh") { await reload(); return true; }
     if (name === "close-review" && reviewData) { closeReview(reviewData); return true; }
     if (name === "close-snapshot" && reviewData) {
       const entry = reviewData.snapshots.find(value => String(value.id) === id);
@@ -1059,7 +1108,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   }
 
   return {
-    nav, heading, ui, todayView, accountsView, reconciliationView, openAccount, openStatement, change, act, searchAccounts, select, resetToday, selectToday, hideDetail,
+    nav, heading, ui, todayView, accountsView, reconciliationView, openAccount, openStatement, filterPending, change, act, searchAccounts, select, resetToday, selectToday, hideDetail,
     registerReceipts(value) { receipts = value; },
     resetTodaySelection() { todaySelection = undefined; },
     current: () => active,
@@ -1069,6 +1118,6 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       select(saved.active); accountId = saved.accountId || ""; accountSearch = saved.accountSearch || "";
       reviewMonth = saved.reviewMonth || ""; todayFilter = saved.todayFilter || "all"; todaySelection = saved.todaySelection; directory = null;
     },
-    clear() { resetToday(); accountSheetRequest++; active = "today"; todayFilter = "all"; todaySelection = undefined; accountId = accountSearch = reviewMonth = ""; directory = reviewData = picker = null; clearTimeout(searchTimer); },
+    clear() { resetToday(); accountSheetRequest++; reviewRequest++; active = "today"; todayFilter = "all"; todaySelection = undefined; accountId = accountSearch = reviewMonth = ""; directory = reviewData = picker = null; clearTimeout(searchTimer); },
   };
 };

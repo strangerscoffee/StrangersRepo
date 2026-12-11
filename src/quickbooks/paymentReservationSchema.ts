@@ -11,6 +11,20 @@ export const ORDER_PAYMENT_CEILING = `COALESCE(json_extract(o.data,'$.totalPence
 export const PAYABLE_ORDER = `json_extract(o.data,'$.preview')=0 AND json_extract(o.data,'$.deletedAt') IS NULL
   AND json_extract(o.data,'$.status') IS NOT 'Cancelled' AND substr(o.id,1,3)='WS-'`;
 
+const releaseIneligibleHolds = (order: string, actor: string) => `UPDATE qb_payment_reservations SET
+  status=CASE WHEN applied_pence>0 THEN 'review' ELSE 'released' END,
+  amount_pence=0,reason='The reserved order was cancelled, deleted or moved to another business.',
+  version=version+1,updated_at=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),updated_by='${actor}'
+  WHERE ${order} AND (status IN ('reserved','applied') OR (status='review' AND amount_pence>0))
+    AND NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.reservation_id=qb_payment_reservations.id
+      AND a.status IN ('sending','uncertain'))`;
+
+// Order writes and reservation releases share the same transaction.
+const orderCancellationTrigger = `CREATE TRIGGER IF NOT EXISTS qb_payment_order_cancelled AFTER UPDATE OF data ON wholesale_preview
+  WHEN new.kind='order' AND (json_extract(new.data,'$.deletedAt') IS NOT NULL OR json_extract(new.data,'$.status')='Cancelled'
+    OR json_extract(new.data,'$.preview') IS NOT 0 OR json_extract(new.data,'$.customerId') IS NOT json_extract(old.data,'$.customerId'))
+  BEGIN ${releaseIneligibleHolds('order_id=new.id', 'Order update')}; END`;
+
 export const PAYMENT_RESERVATION_SCHEMA = [
   `CREATE TABLE IF NOT EXISTS qb_payment_reservations (
     id TEXT PRIMARY KEY, environment TEXT NOT NULL, realm_id TEXT NOT NULL, payment_id TEXT NOT NULL,
@@ -111,22 +125,24 @@ export const PAYMENT_RESERVATION_SCHEMA = [
       WHERE qb_payment_reservations.id=amounts.id AND qb_payment_reservations.amount_pence>amounts.cap
         AND NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.reservation_id=qb_payment_reservations.id AND a.status IN ('sending','uncertain'));
     END`,
-  // Order writes and reservation releases share the same transaction, including cancellations by another Admin.
-  `CREATE TRIGGER IF NOT EXISTS qb_payment_order_cancelled AFTER UPDATE OF data ON wholesale_preview
-    WHEN new.kind='order' AND (json_extract(new.data,'$.deletedAt') IS NOT NULL OR json_extract(new.data,'$.status')='Cancelled'
-      OR json_extract(new.data,'$.preview')<>0 OR json_extract(new.data,'$.customerId') IS NOT json_extract(old.data,'$.customerId'))
-    BEGIN
-      UPDATE qb_payment_reservations SET status=CASE WHEN applied_pence>0 THEN 'review' ELSE 'released' END,
-        amount_pence=0, reason='The reserved order was cancelled, deleted or moved to another business.',
-        version=version+1,updated_at=CAST((julianday('now')-2440587.5)*86400000 AS INTEGER),updated_by='Order update'
-      WHERE order_id=new.id AND status IN ('reserved','applied')
-        AND NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.reservation_id=qb_payment_reservations.id
-          AND a.status IN ('sending','uncertain'));
-    END`,
+  orderCancellationTrigger,
 ];
 
 export async function migratePaymentReservations(env: Env) {
   await env.DB.batch(PAYMENT_RESERVATION_SCHEMA.map(sql => env.DB.prepare(sql)));
+}
+
+export async function migratePaymentCancellationHolds(env: Env) {
+  await env.DB.batch([
+    env.DB.prepare('DROP TRIGGER IF EXISTS qb_payment_order_cancelled'),
+    env.DB.prepare(orderCancellationTrigger),
+    // Earlier rows without an allocation baseline still need provider evidence if the order record is missing.
+    env.DB.prepare(releaseIneligibleHolds(`(EXISTS(SELECT 1 FROM wholesale_preview o
+      WHERE o.kind='order' AND o.id=qb_payment_reservations.order_id
+        AND ((${PAYABLE_ORDER}) IS NOT TRUE OR json_extract(o.data,'$.customerId') IS NOT qb_payment_reservations.local_customer_id))
+      OR (allocation_baseline IS NOT NULL AND NOT EXISTS(SELECT 1 FROM wholesale_preview o
+        WHERE o.kind='order' AND o.id=qb_payment_reservations.order_id)))`, 'Order eligibility migration')),
+  ]);
 }
 
 

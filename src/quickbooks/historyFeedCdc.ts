@@ -40,6 +40,7 @@ export function readHistoryCdc(data:unknown, entity:HistoryFeedEntity, since:num
     // The same response (including the deliberate checkpoint overlap) arrives at most once
     // per entity revision. SyncToken distinguishes updates within the same timestamp.
     const token = typeof record.SyncToken === 'string' && /^\d{1,32}$/.test(record.SyncToken) ? record.SyncToken : '';
+    if (entity === 'Payment' && record.status !== 'Deleted' && record.SyncToken !== undefined && !token) throw broken();
     const initialRevision=token==='0' && milliseconds(record.MetaData.CreateTime)===at;
     const operation = record.status === 'Deleted' ? 'delete' : initialRevision ? 'create' : 'update';
     notices.push({ entity, entityId:record.Id, operation, at, key:`cdc:${entity}:${record.Id}:${at}:${operation}:${token}` });

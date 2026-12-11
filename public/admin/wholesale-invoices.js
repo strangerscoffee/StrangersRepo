@@ -1,5 +1,5 @@
 // Native wholesale invoice settings, previews and manual payment recording.
-window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, closeSheet, reload, toast, closePaymentHubReceipt }) {
+window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, closeSheet, reload, toast, closePaymentHubReceipt, revealFigures }) {
   const $ = (selector) => document.querySelector(selector);
   const root = "/api/admin/wholesale";
   const money = (pence) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP" }).format((pence || 0) / 100);
@@ -50,6 +50,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     finally { if (searchRequest === request) searchRequest = undefined; }
   }
   function search(value) {
+    if (workspace.current() === "reconciliation" && query.trim() !== value.trim()) workspace.filterPending();
     query = value; listPages = 1; selectedInvoiceId = ""; detailOpen = false; routeOrder = ""; receipts.resetSearch(); workspace.resetTodaySelection();
     cancelSearch();
     const request = searchRequest = {};
@@ -67,7 +68,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   }
   const workflows = window.WholesaleInvoiceWorkflows({ api, html, title, footer, field, show, busy, money, date, checked });
   const quickbooks = window.WholesaleQuickBooks({api,html,raw,svg,show,title,footer,field,busy,closeSheet,reload,toast,workflows});
-  const workspace = window.WholesaleInvoiceWorkspace({api,html,raw,svg,put,show,title,footer,field,busy,closeSheet,reload,toast,money,date,today,checked,openInvoice,openReminder,openBillingReview,orderDetail, renderInvoice: async (id, back) => registerPreview(await invoiceDetail(id), back)});
+  const workspace = window.WholesaleInvoiceWorkspace({api,html,raw,svg,put,show,title,footer,field,busy,closeSheet,reload,toast,revealFigures,money,date,today,checked,openInvoice,openReminder,openBillingReview,orderDetail, renderInvoice: async (id, back) => registerPreview(await invoiceDetail(id), back)});
   const ui = workspace.ui;
   const receipts = window.PaymentHubReceipts({ api, html, raw, svg, put, show, title, footer, field, busy, closeSheet, reload, toast, date, checked, ui, reviewReceiptMatch: quickbooks.reviewReceiptMatch, openSandboxMappings: quickbooks.openSandboxMappings });
   workspace.registerReceipts(receipts);
@@ -196,19 +197,33 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     if (!order) throw new Error("This wholesale order is unavailable.");
     return order;
   }
-  async function orderDetail(id, order, back = "Back to work queue") {
+  async function orderDetail(id, queuedOrder, back = "Back to work queue") {
     try {
-      const fromQueue = Boolean(order);
-      const branch = scope.customer && scope.branch !== "all";
-      if (scope.customer) {
+      let order;
+      const { customer, branch: selectedBranch } = scope;
+      const branch = customer && selectedBranch !== "all";
+      if (customer) {
         order = await orderRecord(id);
         const location = order.locationSnapshot?.id || order.locationId || "primary";
-        if (order.customerId !== scope.customer || branch && scope.branch !== location) throw new Error("This order is unavailable for the selected account and location.");
+        if (order.customerId !== customer || branch && selectedBranch !== location) throw new Error("This order is unavailable for the selected account and location.");
       }
-      const existing = fromQueue ? null : (await api("GET", `${root}/orders/${encodeURIComponent(id)}/invoice`)).invoice;
-      if (existing) return registerPreview(scope.customer ? await invoiceDetail(existing.id) : existing, back);
+      const { invoice: existing, billingPolicy } = await api("GET", `${root}/orders/${encodeURIComponent(id)}/invoice`);
+      if (existing) return registerPreview(customer ? await invoiceDetail(existing.id) : existing, back);
       order ||= await orderRecord(id);
+      if (order.invoice?.id && !order.invoice.paired) return registerPreview(await invoiceDetail(order.invoice.id), back);
       const reference = order.reference || order.id;
+      const location = order.locationSnapshot?.id || order.locationId || "primary";
+      const monthly = billingPolicy?.cadence === "monthly";
+      const onTab = order.tab || order.tabClearedId;
+      const paired = order.invoice?.paired;
+      const reason = order.status === "Cancelled" ? "This order was cancelled."
+        : paired ? "This order was already invoiced in QuickBooks."
+        : billingPolicy?.noInvoice ? "This business is set to Never invoice."
+        : billingPolicy?.hidePrices ? "This business has prices hidden."
+        : !billingPolicy ? "The billing account is unavailable."
+        : queuedOrder && onTab ? "This order is now on a customer tab."
+        : queuedOrder && order.status !== "Dispatched" ? "This order is no longer dispatched."
+        : "";
       const [account, credit, reservations] = order.customerId ? await Promise.all([
         branch ? null : api("GET", root + "/invoicing/accounts/" + encodeURIComponent(order.customerId)).catch(() => null),
         branch ? null : receipts.accountData(order.customerId), receipts.accountData(order.customerId, id),
@@ -230,12 +245,15 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
         ]) : ""}
           ${extra ? html`<p class="wi-workflow-note">${ui.privateValue(money(extra))} held for review.</p>` : ""}
           ${ui.keyValues([["Order", ui.privateValue(reference)], ...(order.dispatchedAt ? [["Dispatch", checked(order.dispatchedAt)]] : []),
-            ["Invoice schedule", order.cadence === "monthly" ? "Monthly" : "On dispatch"],
+            ["Invoice schedule", billingPolicy ? (monthly ? "Monthly" : "On dispatch") : "Unavailable"],
             ...(order.totalPence != null ? [["Order total", ui.privateValue(money(order.totalPence))]] : [])])}
+          ${reason ? html`<p class="wi-workflow-note">${reason}</p>` : ""}
           ${reservations?.receipts?.length ? html`<section class="ph-related"><h4>Related receipts</h4>${reservations.receipts.map(receipt => html`<div class="ph-related-line">
             <a href="${ui.link("payments", { payment: receipt.paymentId, env: reservations.company.environment, realmId: reservations.company.realmId })}">${ui.privateValue(receipt.reference || "Payment " + receipt.paymentId)}</a>
           </div>`)}</section>` : ""}`,
-        actions: html`${order.status === "Cancelled" ? "" : order.cadence === "monthly" ? ui.action("Review monthly batch", "batch", "", true) : ui.action("Issue invoice", "issue-order", order.id, true)}
+        actions: html`${paired ? html`<a class="btn sm soft" href="${ui.link("invoices", { tool: "account", customer: order.customerId, branch: location, paired: order.id })}">Open QuickBooks invoice record</a>`
+          : reason ? "" : monthly ? html`${ui.action("Review monthly batch", "batch", "", true)}${!queuedOrder ? ui.action("Issue individual invoice", "issue-order", order.id) : ""}`
+            : ui.action("Issue invoice", "issue-order", order.id, true)}
           <a href="#wholesale/orders?order=${encodeURIComponent(order.id)}" class="btn soft sm">Open order</a>` });
     } catch (error) { return ui.detail({ title: "Order unavailable", back, body: ui.note(error.message) }); }
   }

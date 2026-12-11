@@ -3,7 +3,7 @@ import { createHmac } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
 import { test } from 'node:test';
-import { migratePaymentAllocationEvidence, PAYMENT_RESERVATION_SCHEMA } from '../src/quickbooks/paymentReservationSchema.ts';
+import { migratePaymentAllocationEvidence, migratePaymentCancellationHolds, PAYMENT_RESERVATION_SCHEMA } from '../src/quickbooks/paymentReservationSchema.ts';
 import { SETUP_CODE, startServer } from './harness.mjs';
 import { quickBooksVars, startQuickBooksProvider } from './quickbooks-provider.mjs';
 
@@ -21,7 +21,7 @@ function orderData(n, pence) {
     lines: [{ title: 'Roast coffee', packLabel: '1 kg', grindLabel: 'Beans', productId: 'brazil', pack: 'kilo', quantity: 1, price: pence }] };
 }
 
-test('order amounts cap all receipt reservations, and cancellation records the resulting releases', t => {
+test('order amounts cap receipt holds, and cancellation releases reviewed holds while retaining an uncertain submission', async t => {
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec('CREATE TABLE wholesale_preview(kind TEXT,id TEXT,data TEXT,version INTEGER,PRIMARY KEY(kind,id))');
@@ -35,10 +35,42 @@ test('order amounts cap all receipt reservations, and cancellation records the r
   const update = db.prepare("UPDATE wholesale_preview SET data=?,version=version+1 WHERE kind='order' AND id=?");
   update.run(JSON.stringify({ ...order, totalPence: 14000 }), stableOrder(1));
   assert.deepEqual(db.prepare('SELECT amount_pence FROM qb_payment_reservations ORDER BY created_at').all().map(row => row.amount_pence), [13200, 800]);
+  db.exec("UPDATE qb_payment_reservations SET status='review',version=version+1 WHERE id='second'");
+  hold.run('pending', realm, '902', stableOrder(1), localId, 1200, 1200, 3);
+  const submit = db.prepare(`INSERT INTO qb_payment_applications(id,reservation_id,environment,realm_id,payment_id,invoice_id,
+    provider_invoice_id,connection_generation,connection_version,receipt_version,reservation_version,export_id,export_version,order_version,
+    payment_token,amount_pence,payment_before_pence,invoice_before_pence,baseline_links,payload,provider,status,submitted_at,actor,created_at)
+    VALUES(?,?,'production',?,?,1,?,'original',1,1,1,1,1,1,'1',1200,1200,1200,'[]','{}','fixture','uncertain',2,'admin',1)`);
+  submit.run('waiting', 'pending', realm, '902', '10');
   update.run(JSON.stringify({ ...order, totalPence: 14000, status: 'Cancelled' }), stableOrder(1));
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM qb_payment_reservations WHERE status='released' AND amount_pence=0").get().n, 2);
+  assert.equal(db.prepare("SELECT amount_pence FROM qb_payment_reservations WHERE id='pending'").get().amount_pence, 1200);
   assert.deepEqual(db.prepare('SELECT version,status,amount_pence FROM qb_payment_reservation_audit WHERE reservation_id=\'second\' ORDER BY version').all().map(row => ({ ...row })), [
-    { version: 1, status: 'reserved', amount_pence: 2400 }, { version: 2, status: 'reserved', amount_pence: 800 }, { version: 3, status: 'released', amount_pence: 0 },
+    { version: 1, status: 'reserved', amount_pence: 2400 }, { version: 2, status: 'reserved', amount_pence: 800 },
+    { version: 3, status: 'review', amount_pence: 800 }, { version: 4, status: 'released', amount_pence: 0 },
+  ]);
+  // Simulate the state left by the earlier cancellation trigger on an upgraded database.
+  db.exec('DROP TRIGGER qb_payment_order_cancelled');
+  hold.run('stranded', realm, '903', stableOrder(1), localId, 3000, 5000, 4);
+  hold.run('orphan', realm, '904', stableOrder(2), localId, 1700, 1700, 5);
+  hold.run('pending-orphan', realm, '905', stableOrder(2), localId, 1200, 1200, 6);
+  hold.run('legacy-orphan', realm, '906', stableOrder(2), localId, 1600, 1600, 7);
+  submit.run('waiting-orphan', 'pending-orphan', realm, '905', '11');
+  db.exec("UPDATE qb_payment_reservations SET status='review',applied_pence=2000,version=version+1 WHERE id='stranded'");
+  db.exec("UPDATE qb_payment_reservations SET status='review',allocation_baseline='[]',version=version+1 WHERE id IN ('orphan','pending-orphan')");
+  db.exec("UPDATE qb_payment_reservations SET status='review',version=version+1 WHERE id='legacy-orphan'");
+  const env = { DB: { prepare: sql => db.prepare(sql), batch: async statements => {
+    for (const statement of statements) statement.run();
+  } } };
+  await migratePaymentCancellationHolds(env);
+  await migratePaymentCancellationHolds(env);
+  const state = db.prepare("SELECT status,amount_pence,applied_pence,version FROM qb_payment_reservations WHERE id NOT IN ('first','second') ORDER BY id");
+  assert.deepEqual(state.all().map(row => ({ ...row })), [
+    { status: 'review', amount_pence: 1600, applied_pence: 0, version: 2 },
+    { status: 'released', amount_pence: 0, applied_pence: 0, version: 3 },
+    { status: 'reserved', amount_pence: 1200, applied_pence: 0, version: 1 },
+    { status: 'review', amount_pence: 1200, applied_pence: 0, version: 2 },
+    { status: 'review', amount_pence: 0, applied_pence: 2000, version: 3 },
   ]);
 });
 
@@ -92,20 +124,51 @@ test('allocation evidence migration preserves proved old applications and quaran
   assert.equal(db.prepare("SELECT COUNT(*) AS n FROM qb_payment_applications WHERE status='confirmed'").get().n, 2);
 });
 
-test('Live payment readiness requires real Sandbox proof, an active approval, and the same company revision', async t => {
-  const bundled = await build({ entryPoints: ['src/quickbooks/paymentApplications.ts'], bundle: true, write: false, platform: 'node', format: 'esm' });
-  const { applicationEnabled } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
+test('Live payment readiness requires Sandbox proof, active approvals and current financial settings', async t => {
+  const bundled = await build({ stdin: { resolveDir: process.cwd(), contents: `
+    export { applicationEnabled, handleApplicationReadiness } from './src/quickbooks/paymentApplications';
+    export { readiness } from './src/quickbooks/settings';
+    export { ADAPTER_VERSION } from './src/quickbooks/payload';` }, bundle: true, write: false, platform: 'node', format: 'esm' });
+  const { applicationEnabled, handleApplicationReadiness, readiness, ADAPTER_VERSION } = await import('data:text/javascript;base64,' + Buffer.from(bundled.outputFiles[0].text).toString('base64'));
   const db = new DatabaseSync(':memory:');
   t.after(() => db.close());
   db.exec(`CREATE TABLE wholesale_preview(kind TEXT,id TEXT,data TEXT,version INTEGER);
     CREATE TABLE quickbooks_settings(id INTEGER PRIMARY KEY,version INTEGER,active_environment TEXT,live_approval TEXT);
-    INSERT INTO quickbooks_settings VALUES(1,7,'production','approved invoice settings');
+    INSERT INTO quickbooks_settings VALUES(1,7,'production',NULL);
+    CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,realm_id TEXT,generation TEXT,version INTEGER,status TEXT,country TEXT,currency TEXT,vat_number TEXT);
+    INSERT INTO quickbooks_connections VALUES('production','${realm}','live',4,'connected','GB','GBP','GB123456789');
+    CREATE TABLE quickbooks_environment_mappings(environment TEXT,realm_id TEXT,data TEXT,version INTEGER);
+    INSERT INTO quickbooks_environment_mappings VALUES('production','${realm}','{"coffeeItemId":"50","taxMappings":[{"rateId":"zero","basisPoints":0,"taxCodeId":"4"}]}',1);
+    CREATE TABLE quickbooks_app_settings(environment TEXT PRIMARY KEY,data TEXT,version INTEGER);
+    INSERT INTO quickbooks_app_settings VALUES('production',NULL,0);
+    CREATE TABLE wholesale_invoice_settings(id INTEGER PRIMARY KEY,data TEXT,version INTEGER);
+    INSERT INTO wholesale_invoice_settings VALUES(1,'{"confirmed":true,"seller":{"vatNumber":"GB123456789"},"vatRates":[],"priceBasis":"inclusive"}',1);
+    CREATE TABLE quickbooks_verifications(vat_number TEXT,kind TEXT,profile TEXT);
+    INSERT INTO quickbooks_verifications VALUES('123456789','profile',${quotes(ADAPTER_VERSION)}),
+      ('123456789',${quotes(ADAPTER_VERSION + ':part-paid')},''),('123456789',${quotes(ADAPTER_VERSION + ':paid')},'');
     CREATE TABLE users(id TEXT PRIMARY KEY,role TEXT,active INTEGER,must_change INTEGER);
     INSERT INTO users VALUES('reviewer','admin',1,0);`);
   for (const statement of PAYMENT_RESERVATION_SCHEMA) db.exec(statement);
-  const env = { DB: { prepare: sql => ({ bind: (...args) => ({ first: async column => { const row = db.prepare(sql).get(...args); return (column ? row?.[column] : row) ?? null; } }) }) } };
+  let beforeApprovalRead;
+  const env = { ...quickBooksVars(undefined), DB: { prepare: sql => {
+    const bind = (...args) => ({
+      first: async column => {
+        if (sql.startsWith('SELECT l.version')) beforeApprovalRead?.();
+        const row = db.prepare(sql).get(...args);
+        return (column ? row?.[column] : row) ?? null;
+      },
+      all: async () => ({ results: db.prepare(sql).all(...args) }),
+    });
+    return { bind, ...bind() };
+  } } };
+  const req = new Request('http://127.0.0.1' + root + '/receipts/application-readiness');
   const company = { environment: 'production', country: 'GB', currency: 'GBP', status: 'connected', realm_id: realm, generation: 'live', version: 4 };
-  assert.equal(await applicationEnabled(env, company), false);
+  const original = await readiness(req, env);
+  assert.ok(original.checks.every(check => check.ok));
+  const invoiceApproval = fingerprint => JSON.stringify({ fingerprint, by: 'reviewer', at: 5 });
+  db.prepare('UPDATE quickbooks_settings SET live_approval=?').run(invoiceApproval(original.fingerprint));
+  const enabled = (activeCompany = company, vars = env) => applicationEnabled(req, vars, activeCompany);
+  assert.equal(await enabled(), false);
   db.exec(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
       amount_pence,requested_pence,status,created_at,updated_at,updated_by)
     VALUES('test','sandbox','100','900','WS-TEST','local','3','GBP',0,100,'applied',1,1,'reviewer');
@@ -115,20 +178,45 @@ test('Live payment readiness requires real Sandbox proof, an active approval, an
     VALUES('proof','test','sandbox','100','900',1,'10','sandbox',4,1,1,1,1,1,'0',100,100,100,'[]','{}','fixture','confirmed',2,3,'reviewer',1);
     INSERT INTO qb_payment_live_approval(realm_id,generation,connection_version,settings_version,sandbox_application_id,reviewer,approved_at)
     VALUES('${realm}','live',4,7,'proof','reviewer',4);`);
-  assert.equal(await applicationEnabled(env, company), false, 'local stub results cannot unlock Live');
+  assert.equal(await enabled(), false, 'local stub results cannot unlock Live');
   db.exec("UPDATE qb_payment_applications SET provider='intuit-sandbox' WHERE id='proof'");
-  assert.equal(await applicationEnabled(env, company), true);
-  assert.equal(await applicationEnabled(env, { ...company, generation: 'reconnected', version: 5 }), false);
-  assert.equal(await applicationEnabled(env, { ...company, realm_id: '999' }), false);
-  db.exec("UPDATE qb_payment_live_approval SET version=2,paused_at=5,paused_by='reviewer'");
-  assert.equal(await applicationEnabled(env, company), false);
-  assert.deepEqual(db.prepare('SELECT decision FROM qb_payment_live_approval_audit ORDER BY version').all().map(row => row.decision), ['approved','paused']);
+  assert.equal(await enabled(), true);
+  assert.equal(await enabled({ ...company, generation: 'reconnected', version: 5 }), false);
+  assert.equal(await enabled({ ...company, realm_id: '999' }), false);
+  assert.equal(await enabled(company, { ...env, QUICKBOOKS_TEST_ORIGIN: 'http://127.0.0.1:1234' }), false);
+  const currentDecision = await (await handleApplicationReadiness(req, env, company, { id: 'reviewer' }, 'read', { sql: '', args: [] })).json();
+  assert.equal(currentDecision.enabled, true);
+  const savedInvoiceSettings = db.prepare('SELECT data FROM wholesale_invoice_settings').get().data;
+  db.exec("UPDATE wholesale_invoice_settings SET data='damaged'");
+  assert.equal(await enabled(), false, 'unavailable readiness disables Apply without failing the receipt view');
+  db.prepare('UPDATE wholesale_invoice_settings SET data=?').run(savedInvoiceSettings);
+  beforeApprovalRead = () => {
+    db.exec(`UPDATE quickbooks_environment_mappings SET data=json_set(data,'$.coffeeItemId','52'),version=version+1`);
+    beforeApprovalRead = undefined;
+  };
+  assert.equal(await enabled(), false, 'a later mapping revision cannot use the earlier successful readiness check');
+  assert.equal((await readiness(req, env)).ready, false);
+  assert.equal(await enabled(), false, 'an open receipt must no longer offer Apply after the invoice mapping changes');
+  const updated = await readiness(req, env);
+  db.prepare('UPDATE quickbooks_settings SET live_approval=?,version=version+1').run(invoiceApproval(updated.fingerprint));
+  assert.equal((await readiness(req, env)).ready, true);
+  assert.equal(await enabled(), false, 'reviewing the new invoice settings does not also approve payment application');
+  const approve = decision => handleApplicationReadiness(new Request(req.url, { method: 'POST', body: JSON.stringify({
+    confirmed: true, connectionVersion: decision.connectionVersion, approvalVersion: decision.approvalVersion,
+    settingsVersion: decision.settingsVersion, readinessFingerprint: decision.readinessFingerprint, proofId: decision.proofId,
+  }) }), env, company, { id: 'reviewer' }, 'approve', { sql: '', args: [] });
+  await assert.rejects(approve(currentDecision), { code: 'payment_changed' });
+  const newDecision = await (await handleApplicationReadiness(req, env, company, { id: 'reviewer' }, 'read', { sql: '', args: [] })).json();
+  assert.equal((await (await approve(newDecision)).json()).enabled, true);
+  db.exec("UPDATE qb_payment_live_approval SET version=version+1,paused_at=5,paused_by='reviewer'");
+  assert.equal(await enabled(), false);
+  assert.deepEqual(db.prepare('SELECT decision FROM qb_payment_live_approval_audit ORDER BY version').all().map(row => row.decision), ['approved','approved','paused']);
   const sandbox = { ...company, environment: 'sandbox', generation: 'original-sandbox' };
   const legacy = { ...env, QUICKBOOKS_PAYMENT_APPLICATION_SANDBOX_REALM: realm };
-  assert.equal(await applicationEnabled(legacy, sandbox), true);
+  assert.equal(await enabled(sandbox, legacy), true);
   db.exec(`INSERT INTO qb_payment_capabilities VALUES('sandbox','${realm}','original-sandbox',1,0,0,'reviewer',6)`);
-  assert.equal(await applicationEnabled(legacy, sandbox), false, 'saved pause overrides the runtime fallback');
-  assert.equal(await applicationEnabled(legacy, { ...sandbox, generation: 'new-sandbox' }), false, 'reconnecting needs a new review');
+  assert.equal(await enabled(sandbox, legacy), false, 'saved pause overrides the runtime fallback');
+  assert.equal(await enabled({ ...sandbox, generation: 'new-sandbox' }, legacy), false, 'reconnecting needs a new review');
 
 });
 
@@ -217,7 +305,7 @@ test('reviewed Sandbox allocation moves the original receipt, keeps prior links 
   const target = await issue(2);
   const action = { version: receipt.version, reservationId: hold.reservation.id, reservationVersion: hold.reservation.version };
   await call('POST', path('apply').replace(realm, '999'), action, 409);
-  provider.state.paymentUpdate = (environment, update, requestId) => {
+  provider.state.paymentUpdate = async (environment, update, requestId) => {
     assert.equal(environment, 'sandbox');
     assert.match(requestId, /^[\da-f-]{36}$/);
     assert.equal(update.Id, paymentId);
@@ -227,12 +315,16 @@ test('reviewed Sandbox allocation moves the original receipt, keeps prior links 
     invoice.LinkedTxn = [{ TxnId: paymentId, TxnType: 'Payment' }];
     provider.state.payments[environment].set(paymentId, { ...payment, SyncToken: '2', Line: update.Line, UnappliedAmt: 0,
       MetaData: { LastUpdatedTime: new Date().toISOString() } });
+    await srv.sqlAsync("UPDATE users SET role='staff' WHERE username='owner'");
     return { drop: true };
   };
-  const outcome = await call('POST', path('apply'), action);
-  assert.equal(outcome.status, 'applied');
-  assert.equal(outcome.invoiceOutstandingPence, 2400);
-  assert.equal(outcome.reservation.appliedPence, 13200);
+  const forbidden = await call('POST', path('apply'), action, 403);
+  assert.equal(forbidden.code, 'permission_denied');
+  await srv.sqlAsync("UPDATE users SET role='admin' WHERE username='owner'");
+  const applied = await call('GET', path('').replace('/?', '?'));
+  assert.equal(applied.receipt.reservations[0].status, 'applied');
+  assert.equal(applied.receipt.reservations[0].appliedPence, 13200);
+  assert.equal(provider.state.invoices.sandbox.get(target.remoteId).Balance, 24);
   assert.equal(earlierInvoice.Balance, 100);
   await call('POST', path('apply'), action, 409);
   const writes = provider.state.calls.filter(row => row.method === 'POST' && row.path.endsWith('/payment'));
@@ -250,6 +342,13 @@ test('reviewed Sandbox allocation moves the original receipt, keeps prior links 
   assert.equal(projectedExcess.unapplied_pence - excessHold.amountPence, 2400);
   await call('POST', path('release').replace(paymentId, excess.Id), { version: projectedExcess.version,
     reservationId: excessHold.id, reservationVersion: excessHold.version });
+  provider.state.invoices.sandbox.set('700', { ...earlierInvoice, Id: '700', DocNumber: 'HIST-700', Balance: 0 });
+  await srv.sqlAsync(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,remote_customer_id,
+    doc_number,txn_date,total_pence,order_total_pence,actor,created_at) VALUES(${quotes(stableOrder(3))},${quotes(localId)},
+    'sandbox',${quotes(realm)},'700','3','HIST-700',${quotes(day)},15600,15600,'Fixture admin',1)`);
+  const blockedArchived = await call('POST', path('reserve').replace(paymentId, excess.Id), { version: projectedExcess.version, orderId: stableOrder(3) }, 409);
+  assert.match(blockedArchived.message, /HIST-700/);
+  assert.equal((await srv.sqlAsync("SELECT SUM(amount_pence) AS held FROM qb_payment_reservations WHERE payment_id='901'"))[0].held, 0);
 
   const monthlyRoot = '/api/admin/wholesale/invoicing';
   const when = new Date();
@@ -329,19 +428,55 @@ test('reviewed Sandbox allocation moves the original receipt, keeps prior links 
   assert.equal(externalCheck.reservation.appliedPence, 2000);
   assert.equal(externalCheck.reservation.amountPence, 8000);
   assert.equal(projectedGenuine.unapplied_pence - externalCheck.reservation.amountPence, 3200);
-  provider.state.paymentUpdate = (environment, update) => {
+  let postedHistoricalLines;
+  provider.state.paymentUpdate = async (environment, update) => {
     assert.equal(update.Id, historical.Id);
     assert.deepEqual(update.Line, [originalLink, genuineLine, { ...originalLink, Amount: 80 }]);
-    earlierInvoice.Balance = 0;
-    provider.state.payments[environment].set(historical.Id, { ...genuine, SyncToken: '3', Line: update.Line, UnappliedAmt: 32,
-      MetaData: { LastUpdatedTime: new Date().toISOString() } });
+    postedHistoricalLines = update.Line;
+    await srv.sqlAsync(`UPDATE wholesale_preview SET data=json_set(data,'$.status','Cancelled'),version=version+1
+      WHERE kind='order' AND id=${quotes(stableOrder(1))}`);
     return { drop: true };
   };
-  const settled = await call('POST', historicalPath('apply'), { version: projectedGenuine.version, reservationId: historicalHold.id,
-    reservationVersion: externalCheck.reservation.version });
+  const application = { version: projectedGenuine.version, reservationId: historicalHold.id, reservationVersion: externalCheck.reservation.version };
+  const cancelled = await call('POST', historicalPath('apply'), application, 202);
+  assert.equal(cancelled.status, 'uncertain');
+  assert.equal((await readHold(historicalHold.id)).amount_pence, 8000);
+  await call('POST', historicalPath('release'), application, 409);
+  await call('POST', historicalPath('reconcile').replace(realm, '999'), application, 409);
+  await call('POST', path('reserve').replace(paymentId, excess.Id), { version: projectedExcess.version, orderId: stableOrder(1) }, 409);
+  await srv.sqlAsync(`DELETE FROM wholesale_invoice_coverage WHERE order_id=${quotes(stableOrder(1))}`);
+  const pendingDetail = await call('GET', historicalPath('').replace('/?', '?'));
+  const pendingReservation = pendingDetail.receipt.reservations.find(row => row.id === historicalHold.id);
+  assert.equal(pendingReservation.status, 'uncertain');
+  assert.equal(pendingReservation.providerInvoiceId, earlier.remoteId);
+  assert.ok(pendingReservation.invoiceNumber);
+  assert.equal(pendingReservation.canReconcile, true);
+  assert.equal(pendingReservation.canApply, false);
+  const capabilityPath = root + `/receipts/capabilities?env=sandbox&realmId=${realm}`;
+  const capabilities = await call('GET', capabilityPath);
+  assert.equal(capabilities.sandboxApply, true);
+  const paused = await call('POST', capabilityPath, { confirmed: true, version: capabilities.version, connectionVersion: capabilities.connectionVersion,
+    autoReserve: false, sandboxApply: false });
+  assert.equal(paused.sandboxApply, false);
+  await call('PUT', root + '/mappings', { ifVersion: 1, connectionVersion: confirmed.version,
+    coffeeItemId: '51', deliveryItemId: '51', taxMappings: [{ rateId: 'zero', basisPoints: 0, taxCodeId: '4' }], reviewed: true });
+
+  earlierInvoice.Balance = 0;
+  earlierInvoice.LinkedTxn = [];
+  const committedAfterCancellation = { ...genuine, SyncToken: '3', Line: postedHistoricalLines, UnappliedAmt: 32,
+    MetaData: { LastUpdatedTime: new Date().toISOString() } };
+  provider.state.payments.sandbox.set(historical.Id, committedAfterCancellation);
+  const latestReceipt = await notify(committedAfterCancellation, 'updated');
+  application.version = latestReceipt.version;
+  await call('POST', historicalPath('reconcile'), application, 202);
+  assert.equal((await readHold(historicalHold.id)).amount_pence, 8000, 'matching receipt pence alone does not confirm application');
+  earlierInvoice.LinkedTxn = [{ TxnId: historical.Id, TxnType: 'Payment' }];
+  const settled = await call('POST', historicalPath('apply'), application);
   assert.equal(settled.reservation.appliedPence, 10000);
   assert.equal(settled.reservation.amountPence, 0);
   assert.equal(settled.invoiceOutstandingPence, 0);
+  assert.equal((await srv.sqlAsync(`SELECT status FROM qb_payment_applications WHERE reservation_id=${quotes(historicalHold.id)}`))[0].status, 'confirmed');
+  await call('POST', historicalPath('apply'), { ...application, reservationVersion: settled.reservation.version }, 409);
   assert.equal(provider.state.calls.filter(row => row.method === 'POST' && row.path.endsWith('/payment')).length, 2);
 
   // A provider reversal keeps the historical application but surfaces the affected order for review.
@@ -355,12 +490,6 @@ test('reviewed Sandbox allocation moves the original receipt, keeps prior links 
     if (latest?.status === 'review') {
       assert.equal(latest.applied_pence, 13200);
       assert.equal(latest.amount_pence, 0);
-      const capabilityPath = root + `/receipts/capabilities?env=sandbox&realmId=${realm}`;
-      const settings = await call('GET', capabilityPath);
-      assert.equal(settings.sandboxApply, true);
-      const paused = await call('POST', capabilityPath, { confirmed: true, version: settings.version, connectionVersion: settings.connectionVersion,
-        autoReserve: false, sandboxApply: false });
-      assert.equal(paused.sandboxApply, false);
       await call('POST', capabilityPath, { confirmed: true, version: paused.version, connectionVersion: paused.connectionVersion,
         autoReserve: false, sandboxApply: true }, 409);
       await srv.sqlAsync(`UPDATE qb_payment_capabilities SET version=version+1,auto_reserve=1 WHERE environment='sandbox' AND realm_id='${realm}';

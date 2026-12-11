@@ -36,7 +36,7 @@ const actorScope = `EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND a
 const openApplication = `NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.reservation_id=r.id AND a.status IN ('sending','uncertain'))`;
 // A receipt belongs to a reviewed accounting identity. Pairings and frozen exports may contradict
 // an identity, while names, email, old aliases and learned history can only suggest an owner.
-export const verifiedOwners = `scope AS (SELECT ? AS mode,? AS realm,? AS generation),
+export const verifiedOwnerQuery = (localFilter = '') => `scope AS (SELECT ? AS mode,? AS realm,? AS generation),
   mapped AS MATERIALIZED (
     SELECT j.key AS local_id,j.value AS remote_id FROM scope s JOIN quickbooks_environment_mappings m
       ON m.environment=s.mode AND m.realm_id=s.realm JOIN json_each(m.data,'$.customerLinks') j WHERE j.type='text'
@@ -49,7 +49,7 @@ export const verifiedOwners = `scope AS (SELECT ? AS mode,? AS realm,? AS genera
     SELECT t.local_id,t.remote_id,json_extract(c.data,'$.business') AS business FROM trusted t
     JOIN unique_remote r ON r.remote_id=t.remote_id JOIN unique_local l ON l.local_id=t.local_id CROSS JOIN scope s
     JOIN wholesale_preview c ON c.kind='customer' AND c.id=t.local_id
-    WHERE (?4 IS NULL OR t.remote_id IN (SELECT value FROM json_each(?4)))
+    WHERE ${localFilter ? `t.local_id=${localFilter} AND ` : ''}(?4 IS NULL OR t.remote_id IN (SELECT value FROM json_each(?4)))
       AND NOT EXISTS(SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=t.local_id AND a.approval_status<>'approved')
       AND NOT EXISTS(SELECT 1 FROM qb_history_aliases a WHERE s.mode='production' AND a.realm=s.realm AND a.generation=s.generation
         AND a.remote_id=t.remote_id AND (a.enabled=0 OR a.local_id<>t.local_id))
@@ -62,6 +62,7 @@ export const verifiedOwners = `scope AS (SELECT ? AS mode,? AS realm,? AS genera
     SELECT v.* FROM accounting_owners v CROSS JOIN scope s
     WHERE NOT ${internalShopCustomer('s.mode', 's.realm', 'v.remote_id')}
   )`;
+export const verifiedOwners = verifiedOwnerQuery();
 export const ownerBindings = (company: Connection, ids: string[]) => [company.environment, company.realm_id, company.generation, JSON.stringify(ids)] as const;
 
 export async function verifiedPaymentCustomers(env: Env, company: Connection, ids: string[], recordedApplication = false) {
@@ -88,31 +89,41 @@ export async function savedReservation(env: Env, company: Connection, payment: s
 const activeReservations = (env: Env, company: Connection, payment: string) => env.DB.prepare(`SELECT * FROM qb_payment_reservations
   WHERE environment=? AND realm_id=? AND payment_id=? AND status IN ('reserved','applied','review') ORDER BY created_at,id`)
   .bind(...receiptScope(company, payment)).all<Reservation>();
-export async function receiptReservations(env: Env, company: Connection, receipt: ReservationReceipt) {
-  const [{ applicationEnabled }, rows] = await Promise.all([import('./paymentApplications'), env.DB.prepare(`SELECT r.*,
+export type ReceiptReservationRow = Reservation & { covered_invoice_id: number | null;
+  invoice_number: string | null; linked_invoice_id: string | null; order_reference: string | null;
+  pending_invoice_id: number | null; pending_provider_invoice_id: string | null; pending_invoice_number: string | null };
+
+export function receiptReservationQuery(env: Env, company: Connection, paymentId: string) {
+  return env.DB.prepare(`SELECT r.*,
       i.seq AS covered_invoice_id,i.invoice_number,e.remote_id AS linked_invoice_id,json_extract(o.data,'$.reference') AS order_reference,
-      EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.reservation_id=r.id AND a.status IN ('sending','uncertain')) AS pending
+      a.invoice_id AS pending_invoice_id,a.provider_invoice_id AS pending_provider_invoice_id,recorded.invoice_number AS pending_invoice_number
     FROM qb_payment_reservations r LEFT JOIN wholesale_preview o ON o.kind='order' AND o.id=r.order_id
     LEFT JOIN wholesale_invoice_coverage c ON c.order_id=r.order_id
     LEFT JOIN wholesale_invoices i ON i.seq=c.invoice_id AND i.customer_id=r.local_customer_id
     LEFT JOIN quickbooks_exports e ON e.environment=r.environment AND e.realm_id=r.realm_id AND e.invoice_id=i.seq AND e.state='linked'
+    LEFT JOIN qb_payment_applications a ON a.reservation_id=r.id AND a.environment=r.environment AND a.realm_id=r.realm_id
+      AND a.payment_id=r.payment_id AND a.status IN ('sending','uncertain')
+    LEFT JOIN wholesale_invoices recorded ON recorded.seq=a.invoice_id AND recorded.customer_id=r.local_customer_id
     WHERE r.environment=? AND r.realm_id=? AND r.payment_id=? ORDER BY (r.status='released'),r.updated_at DESC,r.id LIMIT 50`)
-    .bind(...receiptScope(company, receipt.payment_id)).all<Reservation & { covered_invoice_id: number | null;
-      invoice_number: string | null; linked_invoice_id: string | null; order_reference: string | null; pending: number }>()]);
-  const applyEnabled = !receipt.internal_shop && await applicationEnabled(env, company);
-  return rows.results.map(row => {
-    const canReconcile = row.status !== 'released' && !!row.linked_invoice_id && (!receipt.internal_shop || !!row.pending);
-    return { ...reservationDto(row), status: row.pending ? 'uncertain' : row.status,
-      invoiceId: row.invoice_id ?? row.covered_invoice_id, invoiceNumber: row.invoice_number, orderReference: row.order_reference,
-      canReconcile, canApply: canReconcile && row.status === 'reserved' && row.allocation_baseline !== null && !row.pending &&
+    .bind(...receiptScope(company, paymentId));
+}
+
+export function receiptReservations(company: Connection, receipt: ReservationReceipt, rows: ReceiptReservationRow[], applyEnabled: boolean) {
+  return rows.map(row => {
+    const pending = row.pending_invoice_id !== null;
+    const canReconcile = pending || (row.status !== 'released' && !!row.linked_invoice_id && !receipt.internal_shop);
+    return { ...reservationDto(row), status: pending ? 'uncertain' : row.status,
+      invoiceId: row.pending_invoice_id ?? row.invoice_id ?? row.covered_invoice_id,
+      providerInvoiceId: row.pending_provider_invoice_id ?? row.provider_invoice_id,
+      invoiceNumber: pending ? row.pending_invoice_number : row.invoice_number, orderReference: row.order_reference,
+      canReconcile, canApply: canReconcile && row.status === 'reserved' && row.allocation_baseline !== null && !pending &&
         receiptCurrent(company, receipt) && receipt.status === 'available' && applyEnabled };
   });
 }
 export async function paymentReceiptNow(req: Request, env: Env, company: Connection, paymentId: string) {
-  const { readPayment, projectPayment } = await import('./paymentReceipts');
-  const read = await readPayment(req, env, company, paymentId);
+  const { recheckPayment } = await import('./paymentReceipts');
+  const read = await recheckPayment(req, env, company, paymentId);
   if (!read.payment) throw paymentBlocked('QuickBooks could not confirm the original receipt. Recheck it in QuickBooks.');
-  await projectPayment(env, company, paymentId, read.payment, read.startedAt);
   await revalidatePaymentReservations(env, company, paymentId);
   const receipt = await savedPaymentReceipt(env, company, paymentId);
   if (!receipt || !receiptCurrent(company, receipt) || receipt.read_started_at < read.startedAt) throw receiptChanged();
@@ -157,8 +168,9 @@ async function insertReservation(env: Env, company: Connection, receipt: Reserva
       WHERE p.environment=? AND p.realm_id=? AND p.payment_id=? AND p.version=?
         AND p.connection_generation=? AND p.connection_version=? AND p.status='available' AND p.effect='cash' AND p.currency='GBP'
         AND p.customer_id=? AND v.local_id=? AND o.id=? AND o.version=? AND o.kind='order' AND ${PAYABLE_ORDER}
-        AND ${activeCompany} AND NOT ${newerPaymentEvidence} AND ${auto ? `p.reference=? AND ${automaticReservationGate} AND NOT EXISTS(SELECT 1 FROM wholesale_invoice_coverage c WHERE c.order_id=o.id)
-          AND NOT EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.order_id=o.id AND x.environment=p.environment AND x.realm_id=p.realm_id)
+        AND ${activeCompany} AND NOT ${newerPaymentEvidence}
+        AND NOT EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.order_id=o.id AND x.environment=p.environment AND x.realm_id=p.realm_id)
+        AND ${auto ? `p.reference=? AND ${automaticReservationGate} AND NOT EXISTS(SELECT 1 FROM wholesale_invoice_coverage c WHERE c.order_id=o.id)
           AND (p.reference=o.id OR 1=(SELECT COUNT(*) FROM wholesale_preview q WHERE q.kind='order'
             AND json_extract(q.data,'$.customerId')=v.local_id AND json_extract(q.data,'$.reference')=p.reference
             AND json_extract(q.data,'$.preview')=0 AND json_extract(q.data,'$.deletedAt') IS NULL
@@ -211,6 +223,10 @@ async function reserve(req: Request, env: Env, company: Connection, receipt: Res
   const owner = (await verifiedPaymentCustomers(env, company, [fresh.receipt.customer_id])).get(fresh.receipt.customer_id);
   const order = owner && await findOrder(env, owner.id, orderReference);
   if (!owner || !order) throw paymentBlocked('Choose one saved order belonging to the confirmed accounting customer.');
+  const matched = await env.DB.prepare(`SELECT doc_number,remote_id FROM wholesale_invoiced_elsewhere
+    WHERE order_id=? AND environment=? AND realm_id=?`)
+    .bind(order.id, company.environment, company.realm_id).first<{ doc_number: string; remote_id: string }>();
+  if (matched) throw paymentBlocked(`Review or allocate this receipt in QuickBooks against historical invoice ${matched.doc_number || matched.remote_id}.`);
   const linked = await env.DB.prepare(`SELECT e.* FROM wholesale_invoice_coverage c JOIN quickbooks_exports e ON e.invoice_id=c.invoice_id
     WHERE c.order_id=? AND e.environment=? AND e.realm_id=? AND e.state='linked'`)
     .bind(order.id, company.environment, company.realm_id).first<ExportOperation>();
@@ -256,17 +272,17 @@ export async function handlePaymentReservation(req: Request, env: Env, action: s
   const receipt = await savedPaymentReceipt(env, company, paymentId);
   if (!receipt) throw new ApiError(404, 'not_found', 'This receipt was not found in the connected QuickBooks company.');
   if (receipt.version !== version(body.version)) throw receiptChanged();
-  if (receipt.internal_shop && (verb === 'reserve' || verb === 'apply')) throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
+  if (receipt.internal_shop && verb === 'reserve') throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
   if (verb === 'reserve') return json(await reserve(req, env, company, receipt, user, text(body.orderId, 'the exact order reference', 80, true), permission));
   const row = await savedReservation(env, company, paymentId, text(body.reservationId, 'the reservation', 36, true));
+  if (!row && receipt.internal_shop && verb === 'apply') throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
   if (!row) throw new ApiError(404, 'not_found', 'This receipt has no such reservation.');
   if (row.version !== version(body.reservationVersion)) throw receiptChanged();
   if (verb === 'release') return json(await release(env, company, receipt, row, user, permission));
-  const { applicationEnabled, reviewPaymentApplication } = await import('./paymentApplications');
-  if (verb === 'apply' && !await applicationEnabled(env, company)) {
-    throw paymentBlocked('Apply the original receipt in QuickBooks, then recheck the allocation here.');
-  }
+  const { reviewPaymentApplication } = await import('./paymentApplications');
+  await permission.check(env);
   const result = await reviewPaymentApplication(req, env, company, receipt, row, user, verb === 'apply', permission);
+  await permission.check(env);
   return json(result, result.status === 'uncertain' ? 202 : 200);
 }
 

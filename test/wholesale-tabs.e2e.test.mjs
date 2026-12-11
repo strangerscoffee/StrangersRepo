@@ -23,9 +23,9 @@ async function customer(business, username, extra = {}) {
   const cookie = (await call("POST", "/api/wholesale/auth/change-password", { username, password: account.temporaryPassword, newPassword: username + "-own-password" }, null)).cookie;
   return { c, cookie };
 }
-async function order(who, kilos) {
+async function order(who, kilos, { locationId, reference = "" } = {}) {
   const session = (await call("GET", "/api/wholesale/session", undefined, who.cookie)).body;
-  const r = await call("POST", "/api/wholesale/orders", { requestId: crypto.randomUUID(), lines: [{ productId: "brazil", pack: "kilo", grind: "beans", quantity: kilos, price: 1800 }], delivery: "Roastery collection", reference: "", customerVersion: session.customer.version }, who.cookie);
+  const r = await call("POST", "/api/wholesale/orders", { requestId: crypto.randomUUID(), lines: [{ productId: "brazil", pack: "kilo", grind: "beans", quantity: kilos, price: 1800 }], delivery: "Roastery collection", locationId, reference, customerVersion: session.customer.version }, who.cookie);
   assert.equal(r.status, 201, r.text); return r.body.order;
 }
 const shot = (p, name) => process.env.WHOLESALE_SCREENSHOT_DIR && p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/tabs-${name}.png` });
@@ -171,7 +171,7 @@ test("Admin → Wholesale → Tabs: see every tab with £, and clear one", async
   await p.locator(".w-tab-sheet").waitFor();
   assert.match(await p.locator(".w-tab-sheet").innerText(), /Orders on the tab[\s\S]*Added automatically/);
   await p.locator('[data-sheet="tab-clear"]').click();
-  await p.locator(".w-tab-confirm", { hasText: /^Clear [\d.]+ kg\?$/ }).waitFor();
+  assert.match(await p.locator(".w-tab-confirm").innerText(), /^Clear [\d.]+ kg\?$/);
   await shot(p, "admin-confirm");
   await p.locator('.w-tab-sheet button[type="submit"]').click();
   await p.locator(".w-tab-sheet").waitFor({ state: "detached" });
@@ -246,7 +246,7 @@ test("clear part of a tab: untick orders to keep them on it, and see what was cl
   assert.match(await a.locator(".w-tab-sheet").innerText(), /Last cleared .* by Sam Packer: 3 kg \(part of the tab/);
   await a.locator(".w-tab-pick").first().uncheck();
   await a.locator('[data-sheet="tab-clear"]', { hasText: "Clear 1 of 2" }).click();
-  await a.locator(".w-tab-confirm", { hasText: /Clear 2 kg \(£.*\)\? 1 order stays on the tab\./ }).waitFor();
+  assert.match(await a.locator(".w-tab-confirm").innerText(), /Clear 2 kg \(£.*\)\? 1 order stays on the tab\./);
   await shot(a, "part-admin-confirm");
   assert.ok(await a.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
   await a.locator('.w-tab-sheet button[type="submit"]').click();
@@ -257,4 +257,114 @@ test("clear part of a tab: untick orders to keep them on it, and see what was cl
   await shot(a, "part-admin-cleared");
   assert.deepEqual(aerr, []);
   await actx.close();
+});
+
+test("A branch invoice register requires opening the whole business tab before clearing", async () => {
+  const buyer = await customer("Fixture Two Branches", "tab.branches", { autoTab: true });
+  const session = (await call("GET", "/api/wholesale/session", undefined, buyer.cookie)).body;
+  const profile = await call("PUT", "/api/wholesale/account", {
+    ifVersion: session.customer.version,
+    locations: [session.customer.locations[0], { name: "Market", address: "3 Market Place", postcode: "NR1 1AA" }],
+  }, buyer.cookie);
+  assert.equal(profile.status, 200, profile.text);
+  const market = profile.body.customer.locations.find(location => location.name === "Market").id;
+  const local = await order(buyer, 3, { locationId: market, reference: "MARKET-FIXTURE" });
+  const other = await order(buyer, 3, { locationId: "primary", reference: "RIVERSIDE-FIXTURE" });
+  for (const width of [390, 1280]) {
+    const ctx = await b.newContext({ viewport: { width, height: 844 } });
+    try {
+      const [name, value] = ADMIN.split("=");
+      await ctx.addCookies([{ name, value, url: srv.base }]);
+      const p = await ctx.newPage();
+      await p.goto(srv.base + "/admin#payment-hub/invoices?" + new URLSearchParams({ customer: buyer.c.id, branch: market, order: local.id }));
+      await p.getByRole("link", { name: "Customer tabs", exact: true }).click();
+      const query = () => new URLSearchParams(new URL(p.url()).hash.split("?")[1]);
+      assert.equal(query().get("branch"), market);
+      assert.equal(query().get("order"), local.id);
+      await p.getByRole("link", { name: "Open whole business tab", exact: true }).waitFor();
+      assert.equal(await p.locator('.w-tab-card, .w-tab-sheet').count(), 0);
+      await p.getByRole("link", { name: "Open whole business tab", exact: true }).click();
+      assert.equal(query().get("branch"), "all");
+      assert.equal(query().get("order"), local.id);
+      await p.getByRole("button", { name: "Take off tab", exact: true }).waitFor();
+      await p.getByRole("button", { name: /Fixture Two Branches/ }).click();
+      const sheet = p.locator(".w-tab-sheet");
+      const check = id => sheet.locator(`[data-sheet="tab-pick"][data-id="${id}"]`);
+      assert.equal(await check(local.id).isChecked(), true);
+      assert.equal(await check(other.id).isChecked(), true);
+      if (width === 1280) {
+        await check(other.id).uncheck();
+        await sheet.getByRole("button", { name: "Clear 1 of 2" }).click();
+        const request = p.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/clear"));
+        await sheet.getByRole("button", { name: "Clear these" }).click();
+        assert.deepEqual((await request).postDataJSON().orderIds, [local.id]);
+        await sheet.waitFor({ state: "detached" });
+        const tab = (await call("GET", "/api/admin/wholesale/tabs")).body;
+        assert.deepEqual(tab.open.find(row => row.customerId === buyer.c.id).orders.map(row => row.id), [other.id]);
+        assert.deepEqual(tab.cleared.find(row => row.customerId === buyer.c.id).orderIds, [local.id]);
+        await p.goto(srv.base + "/admin#payment-hub/invoices?" + new URLSearchParams({
+          tool: "tabs", customer: buyer.c.id, branch: market, order: other.id,
+        }));
+        await p.getByRole("link", { name: "Open whole business tab", exact: true }).click();
+        assert.equal(query().get("branch"), "all");
+        assert.equal(query().get("order"), null);
+      }
+    } finally { await ctx.close(); }
+  }
+});
+
+test("Hide figures shields tab details and keeps the reviewed clearance selection", async () => {
+  const buyer = await customer("Private Fixture Bakery", "tab.private", { autoTab: true });
+  const selected = await order(buyer, 3, { reference: "CLEARANCE-PRIVATE-A" });
+  const kept = await order(buyer, 3, { reference: "CLEARANCE-PRIVATE-B" });
+  const privateText = /Private Fixture Bakery|CLEARANCE-PRIVATE-[AB]|£(?:54|108)\.00|\b[36] kg\b/;
+  for (const width of [390, 1280]) {
+    const ctx = await b.newContext({ viewport: { width, height: 844 } });
+    try {
+      const [name, value] = ADMIN.split("=");
+      await ctx.addCookies([{ name, value, url: srv.base }]);
+      const p = await ctx.newPage();
+      await p.goto(srv.base + "/admin#payment-hub/invoices?" + new URLSearchParams({ tool: "tabs", customer: buyer.c.id, order: selected.id }));
+      const workspace = p.getByRole("region", { name: "Customer tabs" });
+      const card = workspace.locator(".w-tab-card");
+      await card.waitFor();
+      assert.match(await card.ariaSnapshot(), privateText);
+      await p.getByRole("button", { name: "Hide figures", exact: true }).click();
+      assert.doesNotMatch(await workspace.ariaSnapshot(), privateText);
+      assert.doesNotMatch(await workspace.innerText(), privateText);
+
+      await card.click();
+      const drawer = p.locator(".w-tab-sheet");
+      await drawer.waitFor();
+      assert.doesNotMatch(await drawer.ariaSnapshot(), privateText);
+      assert.doesNotMatch(await drawer.innerText(), privateText);
+      assert.equal(await drawer.getByRole("progressbar").count(), 0);
+      const check = id => drawer.locator(`[data-sheet="tab-pick"][data-id="${id}"]`);
+      assert.equal(await check(selected.id).isChecked(), true);
+      assert.equal(await check(kept.id).isChecked(), true);
+      await drawer.getByRole("button", { name: "Reveal figures", exact: true }).click();
+      assert.match(await drawer.ariaSnapshot(), /CLEARANCE-PRIVATE-A/);
+      await check(kept.id).uncheck();
+      const clear = drawer.getByRole("button", { name: "Clear 1 of 2" });
+      await clear.focus();
+      await p.keyboard.press("h");
+      await clear.click();
+      const confirm = drawer.getByRole("button", { name: "Clear these" });
+      await confirm.waitFor();
+      assert.doesNotMatch(await drawer.ariaSnapshot(), privateText);
+      assert.doesNotMatch(await drawer.innerText(), privateText);
+      assert.equal(await check(selected.id).isChecked(), true);
+      assert.equal(await check(kept.id).isChecked(), false);
+      if (width === 1280) {
+        const request = p.waitForRequest(req => req.method() === "POST" && req.url().endsWith("/clear"));
+        await confirm.click();
+        assert.deepEqual((await request).postDataJSON().orderIds, [selected.id]);
+        await drawer.waitFor({ state: "detached" });
+        await workspace.locator(".w-tab-cleared").click();
+        await drawer.getByRole("heading", { name: "Orders cleared" }).waitFor();
+        assert.doesNotMatch(await drawer.ariaSnapshot(), privateText);
+        assert.doesNotMatch(await drawer.innerText(), privateText);
+      }
+    } finally { await ctx.close(); }
+  }
 });

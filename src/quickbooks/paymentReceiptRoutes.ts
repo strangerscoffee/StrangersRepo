@@ -6,13 +6,13 @@ import { heldReservationAmount } from './paymentAllocationEvidence';
 import { applicationEnabled } from './paymentApplications';
 import { settings } from './settings';
 import { object, version } from '../wholesaleStore';
-import { receiptChanged, receiptReservations, revalidatePaymentReservations, savedPaymentReceipt, verifiedOwners } from './paymentReservations';
+import { receiptChanged, receiptReservationQuery, receiptReservations, revalidatePaymentReservations, savedPaymentReceipt, verifiedOwnerQuery, type ReceiptReservationRow } from './paymentReservations';
 import { paymentSyncRow, RECEIPT_STALE_AFTER, requestPaymentReceiptSync } from './paymentReceiptSync';
-import { pendingPaymentEvidence, projectPayment, readPayment, type PaymentReceipt } from './paymentReceipts';
+import { pendingPaymentEvidence, recheckPayment, type PaymentReceipt } from './paymentReceipts';
 
 const PAGE = 50;
 const filters = ['all','available','applied','reserved','review','void','deleted'];
-const needsReview = `(display_status='review' OR (internal_shop AND review_reason<>''))`;
+const needsReview = `(display_status='review' OR review_reason<>'')`;
 const missing = () => new ApiError(404, 'payment_not_found', 'This receipt is unavailable for the selected QuickBooks company.');
 const changed = () => new ApiError(409, 'quickbooks_changed', 'The QuickBooks company changed. Reopen the receipt register.');
 type DisplayReceipt = PaymentReceipt & {
@@ -93,13 +93,13 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
       THEN 'The last QuickBooks evidence needs another check.'
     WHEN p.status='review' THEN p.reason
     WHEN p.status NOT IN ('void','deleted') AND ${pendingPaymentEvidence} THEN 'A QuickBooks payment change is still being checked.'
-    WHEN shop.customer_id IS NULL AND p.status IN ('void','deleted') THEN ''
-    WHEN shop.customer_id IS NULL AND v.local_id IS NULL THEN 'Verify which wholesale business owns this QuickBooks customer.'
     WHEN EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.environment=p.environment AND a.realm_id=p.realm_id
       AND a.payment_id=p.payment_id AND a.status IN ('sending','uncertain')) THEN 'The outcome of the payment application needs confirmation.'
     WHEN EXISTS(SELECT 1 FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
-      AND r.payment_id=p.payment_id AND (r.status='review' OR (r.status='reserved' AND (shop.customer_id IS NOT NULL OR r.allocation_baseline IS NULL))))
+      AND r.payment_id=p.payment_id AND (r.status='review' OR (r.status='reserved' AND (p.status IN ('void','deleted') OR shop.customer_id IS NOT NULL OR r.allocation_baseline IS NULL))))
       THEN 'The order reservation needs a QuickBooks check.'
+    WHEN p.status NOT IN ('void','deleted') AND shop.customer_id IS NULL AND v.local_id IS NULL
+      THEN 'Verify which wholesale business owns this QuickBooks customer.'
     ELSE '' END`;
   const search = `?8='' OR instr(lower(v.business),?8)>0 OR instr(lower(p.customer_name),?8)>0 OR instr(p.customer_id,?8)>0
     OR instr(p.payment_id,?8)>0 OR instr(lower(p.reference),?8)>0 OR EXISTS(
@@ -122,20 +122,25 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
               AND (instr(lower(x.doc_number),?8)>0 OR instr(lower(x.order_id),?8)>0 OR instr(lower(json_extract(xo.data,'$.reference')),?8)>0)
           ))
     )`;
-  const query = `WITH ${verifiedOwners}, receipts AS (
+  // Check ownership against all pairings first, then use the verified remote
+  // customer to seek this account's receipts through the company/customer index.
+  const owners = verifiedOwnerQuery(filters.accountId ? '?13' : '');
+  const account = filters.accountId ? 'p.customer_id IN (SELECT remote_id FROM owners WHERE local_id=?13) AND v.local_id=?13'
+    : '(?13 IS NULL OR v.local_id=?13)';
+  const query = `WITH ${owners}, receipts AS (
     SELECT p.*,v.local_id AS account_id,v.business AS account_name,(shop.customer_id IS NOT NULL) AS internal_shop,${status} AS review_reason,
       COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
         AND r.payment_id=p.payment_id AND r.status IN ('reserved','review')),0) AS reserved_pence,
       COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
         AND r.payment_id=p.payment_id AND r.status IN ('reserved','review') AND r.order_id=?14),0) AS order_reserved_pence,
-      (p.effect='cash' AND p.connection_generation=?3 AND p.connection_version=?5 AND (?6=0 OR p.observed_at>=?7)
+      (p.effect='cash' AND p.status IN ('available','applied') AND p.connection_generation=?3 AND p.connection_version=?5 AND (?6=0 OR p.observed_at>=?7)
         AND NOT ${pendingPaymentEvidence}) AS counted
     FROM qb_payment_receipts p LEFT JOIN owners v ON v.remote_id=p.customer_id
     LEFT JOIN qb_internal_shop_customers shop ON shop.environment=p.environment AND shop.realm_id=p.realm_id AND shop.customer_id=p.customer_id
     WHERE p.environment=?1 AND p.realm_id=?2 AND (?9 IS NULL OR p.payment_id=?9) AND (${search})
       AND (?15='all' OR (?15='internal')=(shop.customer_id IS NOT NULL))
       AND (?11 IS NULL OR p.txn_date>=?11) AND (?12 IS NULL OR (p.txn_date<>'' AND p.txn_date<=?12))
-      AND (?13 IS NULL OR v.local_id=?13)
+      AND ${account}
       AND (?14 IS NULL OR EXISTS(SELECT 1 FROM qb_payment_reservations r
         WHERE r.environment=p.environment AND r.realm_id=p.realm_id AND r.payment_id=p.payment_id AND r.order_id=?14
           AND r.status IN ('reserved','review','applied')))
@@ -161,7 +166,7 @@ function listDto(row: DisplayReceipt) {
     paymentId: row.payment_id, customerId: row.customer_id, customerName: row.customer_name, accountId: row.account_id,
     accountName: row.account_name, reference: row.reference, transactionDate: row.txn_date, currency: row.currency,
     totalPence: row.total_pence, unappliedPence: row.unapplied_pence, reservedPence: row.reserved_pence, availablePence: row.available_pence,
-    status: row.display_status, internalShop: !!row.internal_shop, effect: row.effect, reason: row.review_reason || row.reason,
+    status: row.display_status, needsReview: row.display_status === 'review' || !!row.review_reason, internalShop: !!row.internal_shop, effect: row.effect, reason: row.review_reason || row.reason,
     providerUpdatedAt: row.provider_updated_at || null,
     observedAt: row.observed_at, version: row.version,
   };
@@ -230,7 +235,7 @@ async function listReceipts(req: Request, env: Env, company: Connection) {
       .bind(...params, cursor?.[0] ?? null, cursor?.[1] ?? null, PAGE + 1),
     env.DB.prepare(`${query} SELECT COUNT(*) AS count,COALESCE(SUM(total_pence) FILTER(WHERE counted AND (NOT internal_shop OR ?15='internal')),0) AS receivedPence,
       COALESCE(SUM(scoped_reserved_pence) FILTER(WHERE NOT internal_shop AND display_status='reserved'),0) AS reservedPence,
-      COALESCE(SUM(scoped_reserved_pence) FILTER(WHERE NOT internal_shop AND display_status='review'),0) AS heldPence,
+      COALESCE(SUM(scoped_reserved_pence) FILTER(WHERE NOT internal_shop AND ${needsReview}),0) AS heldPence,
       COALESCE(SUM(available_pence),0) AS availablePence,
       COUNT(*) FILTER(WHERE ${needsReview}) AS reviewCount,
       CASE WHEN ?13 IS NOT NULL THEN EXISTS(SELECT 1 FROM owners WHERE local_id=?13) END AS accountVerified,
@@ -245,12 +250,15 @@ async function listReceipts(req: Request, env: Env, company: Connection) {
   return json({ company: companyDto(company), sync, count: summary.count, summary, accountEvidence, receipts: rows.slice(0, PAGE).map(listDto), nextCursor });
 }
 
-async function receiptDetail(env: Env, company: Connection, paymentId: string) {
+type ReceiptAllocationRow = { type: string; id: string; amountPence: number | null; reversed: number; lineNumber: number;
+  invoiceId: number | null; exportId: number | null; invoiceNumber: string | null; orderIds: string };
+
+async function receiptDetail(req: Request, env: Env, company: Connection, paymentId: string) {
   const { stale, sync } = await syncStatus(env, company);
   const { query, params } = receiptQueries(company, stale, paymentId, allReceipts);
-  const receipt = await env.DB.prepare(`${query} SELECT * FROM selected`).bind(...params).first<DisplayReceipt>();
-  if (!receipt) throw missing();
-  const [allocations, reservations] = await Promise.all([
+  // The header includes a total of the same holds shown underneath it.
+  const [receipts, allocations, holds] = await env.DB.batch<DisplayReceipt | ReceiptAllocationRow | ReceiptReservationRow>([
+    env.DB.prepare(`${query} SELECT * FROM selected`).bind(...params),
     env.DB.prepare(`SELECT a.txn_type AS type,a.txn_id AS id,a.amount_pence AS amountPence,a.reversed,a.line_number AS lineNumber,
       i.seq AS invoiceId,CASE WHEN i.seq IS NOT NULL THEN e.id END AS exportId,COALESCE(i.invoice_number,(
         SELECT MIN(x.doc_number) FROM wholesale_invoiced_elsewhere x WHERE a.txn_type='Invoice'
@@ -266,14 +274,17 @@ async function receiptDetail(env: Env, company: Connection, paymentId: string) {
         AND e.realm_id=a.realm_id AND e.remote_id=a.txn_id AND e.state='linked'
       LEFT JOIN wholesale_invoices i ON i.seq=e.invoice_id
       WHERE a.environment=? AND a.realm_id=? AND a.payment_id=? ORDER BY a.line_number,a.link_number`)
-      .bind(company.environment, company.realm_id, paymentId)
-      .all<{type: string; id: string; amountPence: number | null; reversed: number; lineNumber: number; invoiceId: number | null;
-        exportId: number | null; invoiceNumber: string | null; orderIds: string}>(),
-    receiptReservations(env, company, receipt),
+      .bind(company.environment, company.realm_id, paymentId),
+    receiptReservationQuery(env, company, paymentId),
   ]);
+  const receipt = receipts.results[0] as DisplayReceipt | undefined;
+  if (!receipt) throw missing();
+  const applyEnabled = !receipt.internal_shop && await applicationEnabled(req, env, company);
   await assertCompany(env, company);
-  return json({ company: companyDto(company), sync, applyEnabled: !receipt.internal_shop && await applicationEnabled(env, company), receipt: {
-    ...listDto(receipt), allocations: allocations.results.map(row => ({ ...row, orderIds: JSON.parse(row.orderIds),
+  const effectiveReceipt = receipt.review_reason ? { ...receipt, status: 'review' as const } : receipt;
+  const reservations = receiptReservations(company, effectiveReceipt, holds.results as ReceiptReservationRow[], applyEnabled);
+  return json({ company: companyDto(company), sync, applyEnabled, receipt: {
+    ...listDto(receipt), allocations: (allocations.results as ReceiptAllocationRow[]).map(row => ({ ...row, orderIds: JSON.parse(row.orderIds),
       status: row.reversed ? 'Reversed' : 'Recorded in QuickBooks' })), reservations,
   } });
 }
@@ -283,7 +294,7 @@ export async function handlePaymentReceiptRoutes(req: Request, env: Env, action:
   if (req.method === 'GET' && (action === '/receipts' || detail || action === '/receipts/export.csv')) {
     const company = await scopedCompany(req, env);
     if (action === '/receipts/export.csv') return exportReceipts(req, env, company);
-    return detail ? receiptDetail(env, company, detail[1]) : listReceipts(req, env, company);
+    return detail ? receiptDetail(req, env, company, detail[1]) : listReceipts(req, env, company);
   }
   if (req.method === 'GET' && action === '/receipts/sync') {
     const company = await scopedCompany(req, env);
@@ -299,11 +310,10 @@ export async function handlePaymentReceiptRoutes(req: Request, env: Env, action:
     const paymentId = refresh[1], existing = await savedPaymentReceipt(env, company, paymentId);
     if (!existing) throw missing();
     if (existing.version !== version(body.version)) throw receiptChanged();
-    const { payment, startedAt } = await readPayment(req, env, company, paymentId);
+    const { payment, saved } = await recheckPayment(req, env, company, paymentId);
     if (!payment) throw new ApiError(409, 'payment_review_required', 'QuickBooks could not confirm the original receipt. Check its status in QuickBooks.');
-    const { saved } = await projectPayment(env, company, paymentId, payment, startedAt);
     if (saved) await revalidatePaymentReservations(env, company, paymentId);
-    return receiptDetail(env, company, paymentId);
+    return receiptDetail(req, env, company, paymentId);
   }
   if (req.method === 'POST' && action === '/receipts/sync') {
     await readJson(req, 4096);
