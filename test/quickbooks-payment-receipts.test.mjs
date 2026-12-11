@@ -89,6 +89,451 @@ async function fixture(t) {
   return {env,sqlite,provider,req,read,deliver,connect,beforeBatch(hook){beforeBatch=hook;}};
 }
 
+const norfolkName = 'Norfolk Cycling Events';
+const norfolkId = 'norfolk-events';
+
+async function norfolkFixture(t) {
+  const base = await fixture(t);
+  const {env,sqlite} = base;
+  const live = await app.connection(env,'production'), now = Date.now();
+  const business = (id, name) => sqlite.prepare(
+    "INSERT INTO wholesale_preview(kind,id,data,updated_at,version) VALUES('customer',?,?,1,1)")
+    .run(id,JSON.stringify({business:name}));
+  const identity = (id, name, {eligible=1,child=0,company='',qualified=name}={}) => sqlite.prepare(
+    "INSERT INTO qb_history_identities VALUES('receipt-directory',?,?,?,?,?,?,?)")
+    .run(id,name,company,qualified,'',child,eligible);
+  business(norfolkId,norfolkName);
+  sqlite.prepare(`INSERT INTO qb_history_runs(id,realm,generation,connection_version,mapping_version,from_day,to_day,created_at,state,published_at)
+    VALUES('receipt-directory',?,?,?,1,'2023-01-01','2024-12-31',?,'published',?)`)
+    .run(realm,live.generation,live.version,now,now);
+  sqlite.prepare(`INSERT INTO qb_history_directory(run_id,cursor,expected,complete,captured_at)
+    VALUES('receipt-directory',3,2,1,?)`).run(now);
+  sqlite.exec("UPDATE qb_history_settings SET active_run='receipt-directory'");
+  identity('23','Maple & Rye');
+  identity('253',norfolkName);
+  const payment = cash('2530',{CustomerRef:{value:'253',name:norfolkName},TotalAmt:108,UnappliedAmt:0,Line:[line(108,'Invoice','2531')]});
+  await app.projectPayment(env,live,payment.Id,payment,now);
+  return {...base,live,business,payment};
+}
+
+test('the fully allocated Norfolk Cycling Events receipt matches automatically across the admin register', async t => {
+  const {read,sqlite,provider} = await norfolkFixture(t);
+  const scoped = await (await read('?status=applied&accountId='+norfolkId)).json();
+  assert.equal(scoped.receipts[0].status,'applied');
+  assert.equal(scoped.receipts[0].matchedAccountId,norfolkId);
+  assert.equal(scoped.receipts[0].matchedAccountName,norfolkName);
+  const {receipt} = await (await read('/2530')).json();
+  assert.equal(receipt.customerId,'253');
+  assert.equal(receipt.customerName,norfolkName);
+  assert.equal(receipt.totalPence,10800);
+  assert.equal(receipt.unappliedPence,0);
+  assert.equal(receipt.accountId,null);
+  assert.equal(receipt.matchedAccountId,norfolkId);
+  assert.equal(receipt.matchedAccountName,norfolkName);
+  assert.equal(receipt.status,'applied');
+  assert.equal(receipt.reviewKind,null);
+  assert.equal(receipt.reason,'');
+  assert.deepEqual(receipt.allocations.map(({id,amountPence})=>({id,amountPence})),[{id:'2531',amountPence:10800}]);
+  assert.equal(scoped.count,1);
+  assert.equal(scoped.accountEvidence.verified,false);
+  assert.equal(scoped.summary.receivedPence,0);
+  assert.equal(scoped.summary.availablePence,0);
+  assert.equal(scoped.accountEvidence.lastCheckedAt,null);
+  const applied = await (await read('?status=applied')).json();
+  assert.equal(applied.summary.receivedPence,10800);
+  assert.equal((await (await read('?accountId='+norfolkId+'&orderId=unrelated')).json()).count,0);
+  assert.equal(scoped.receipts[0].paymentId,receipt.paymentId);
+  assert.equal(scoped.receipts[0].matchedAccountId,norfolkId);
+  assert.equal((await (await read('?status=decision')).json()).count,0);
+  const csv = await (await read('/export.csv?accountId='+norfolkId)).text();
+  assert.equal(csv.split('\r\n').length,2);
+  const [headings,row] = csv.split('\r\n').map(line=>line.split(','));
+  assert.equal(row[headings.indexOf('"Business"')],'"Norfolk Cycling Events"');
+  assert.equal(row[headings.indexOf('"Receipt ownership"')],'"Matched by name"');
+  assert.doesNotMatch(csv,/Verify which wholesale business owns/);
+  for (const path of ['', '/2530', '/export.csv?accountId='+norfolkId]) {
+    await assert.rejects(()=>read(path,{role:'staff',id:'staff-fixture'}),{status:403});
+  }
+  assert.equal(sqlite.prepare("SELECT json_extract(data,'$.customerLinks.norfolk-events') AS id FROM quickbooks_environment_mappings").get().id,null);
+  for (const table of ['qb_history_links','qb_history_aliases','qb_history_auto_owners','qb_payment_reservations']) {
+    assert.equal(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n,0);
+  }
+  assert.equal(provider.state.calls.filter(call=>call.method==='POST'&&call.path.includes('/v3/company/')).length,0);
+});
+
+test('a matching name does not make unapplied cash available or authorize an order reservation', async t => {
+  const {env,live,read,sqlite,provider} = await norfolkFixture(t);
+  const orderId = 'WS-' + '1'.repeat(32);
+  sqlite.prepare("INSERT INTO wholesale_preview(kind,id,data,updated_at,version) VALUES('order',?,?,1,1)")
+    .run(orderId,JSON.stringify({customerId:norfolkId,reference:'NORFOLK-1',preview:false,totalPence:10800}));
+  env.QUICKBOOKS_AUTO_RESERVE_COMPANY = 'production:'+realm;
+  const payment = cash('2532',{CustomerRef:{value:'253',name:norfolkName},TotalAmt:108,UnappliedAmt:24,
+    PaymentRefNum:'NORFOLK-1',Line:[line(84,'Invoice','2531')]});
+  await app.projectPayment(env,live,payment.Id,payment,Date.now());
+  provider.state.payments.production.set(payment.Id,payment);
+  provider.state.customers.push({Id:'253',DisplayName:norfolkName,Active:true,CurrencyRef:{value:'GBP'}});
+  const unapplied = cash('2533',{CustomerRef:payment.CustomerRef,TotalAmt:108,UnappliedAmt:108});
+  await app.projectPayment(env,live,unapplied.Id,unapplied,Date.now());
+  const providerCalls = provider.state.calls.length;
+  const list = async (query='') => (await (await read('?'+query)).json());
+  const fields = ({paymentId,status,matchedAccountId,matchedAccountName,accountId,unappliedPence,availablePence,reviewKind}) =>
+    ({paymentId,status,matchedAccountId,matchedAccountName,accountId,unappliedPence,availablePence,reviewKind});
+  const expected = [['2533','unapplied',10800],['2532','unapplied',2400],['2530','applied',0]]
+    .map(([paymentId,status,unappliedPence])=>({paymentId,status,matchedAccountId:norfolkId,matchedAccountName:norfolkName,
+      accountId:null,unappliedPence,availablePence:0,reviewKind:null}));
+  const register = await list();
+  assert.deepEqual(register.receipts.map(fields),expected);
+  assert.equal(register.summary.receivedPence,32400);
+  assert.equal(register.summary.availablePence,0);
+  assert.equal(register.summary.needsDecisionCount,0);
+  assert.equal(register.summary.unverifiedCreditCount,2);
+  assert.equal((await list('status=decision')).count,0);
+  const account = 'accountId='+norfolkId;
+  const scoped = await list(account);
+  assert.deepEqual(scoped.receipts.map(fields),expected);
+  assert.deepEqual(scoped.accountEvidence,{verified:false,lastCheckedAt:null});
+  assert.equal(scoped.summary.receivedPence,0);
+  assert.equal(scoped.summary.availablePence,0);
+  assert.equal(scoped.summary.unverifiedCreditCount,2);
+  assert.equal((await list(account+'&status=available')).count,0);
+  assert.deepEqual((await list(account+'&status=unapplied')).receipts.map(fields),expected.slice(0,2));
+  assert.deepEqual((await list(account+'&status=applied')).receipts.map(fields),expected.slice(1));
+  assert.equal((await list('accountId=maple')).count,0);
+
+  const csv = await (await read('/export.csv?'+account)).text();
+  const [headers,...rows] = csv.split('\r\n').map(row=>row.split(','));
+  const column = name => rows.map(row=>row[headers.indexOf('"'+name+'"')]);
+  assert.deepEqual(column('Payment ID'),['"2533"','"2532"','"2530"']);
+  assert.deepEqual(column('Business'),Array(3).fill('"'+norfolkName+'"'));
+  assert.deepEqual(column('Receipt ownership'),Array(3).fill('"Matched by name"'));
+  assert.deepEqual(column('Available pence'),Array(3).fill('"0"'));
+  assert.equal(provider.state.calls.length,providerCalls);
+
+  for (const row of expected) {
+    const {receipt} = await (await read('/'+row.paymentId)).json();
+    assert.deepEqual(fields(receipt),row);
+    assert.equal(receipt.reason,'');
+  }
+  assert.equal(sqlite.prepare("SELECT json_extract(data,'$.customerLinks.norfolk-events') AS id FROM quickbooks_environment_mappings").get().id,null);
+  for (const table of ['qb_history_links','qb_history_aliases','qb_history_auto_owners','qb_payment_applications']) {
+    assert.equal(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n,0);
+  }
+  const saved = await app.savedPaymentReceipt(env,live,payment.Id);
+  await app.maybeAutoReservePayment(env,live,saved);
+  sqlite.prepare(`INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at)
+    VALUES(?,'Fixture Admin','fixture admin','admin','hash','salt',1,1)`).run(admin.id);
+  const reserve = () => app.handleQuickBooks(new Request(origin+root+'/receipts/2532/reserve?realmId='+realm,{
+    method:'POST',body:JSON.stringify({version:saved.version,orderId}),
+  }),env,'quickbooks/receipts/2532/reserve',admin,undefined,{user:admin,sessionVersion:1,exp:Date.now()+60000,sid:'fixture'});
+  await assert.rejects(reserve,{status:409,code:'payment_review_required',
+    message:'Choose one saved order belonging to the confirmed accounting customer.'});
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_payment_reservations').get().n,0);
+
+  sqlite.prepare("UPDATE quickbooks_environment_mappings SET data=json_set(data,'$.customerLinks.norfolk-events','253')").run();
+  await app.maybeAutoReservePayment(env,live,saved);
+  const hold = sqlite.prepare('SELECT order_id,local_customer_id,amount_pence FROM qb_payment_reservations').get();
+  assert.deepEqual({...hold},{order_id:orderId,local_customer_id:norfolkId,amount_pence:2400});
+});
+
+test('the Live register can match an exact receipt name before any historical directory is published', async t => {
+  const {env,sqlite,read,provider} = await fixture(t);
+  const live = await app.connection(env,'production');
+  sqlite.prepare("INSERT INTO wholesale_preview(kind,id,data,updated_at,version) VALUES('customer',?,?,1,1)")
+    .run(norfolkId,JSON.stringify({business:norfolkName}));
+  const receipt = (id, remoteId) => cash(id,{CustomerRef:{value:remoteId,name:norfolkName}});
+  const save = payment => app.projectPayment(env,live,payment.Id,payment,Date.now());
+  const list = async query => (await (await read('?'+query)).json());
+  const payment = receipt('2530','253');
+  await save(payment);
+  const providerCalls = provider.state.calls.length;
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_runs').get().n,0);
+  const {receipts,summary} = await list('accountId='+norfolkId);
+  assert.deepEqual(receipts.map(({paymentId,matchedAccountId,reviewKind,availablePence})=>
+    ({paymentId,matchedAccountId,reviewKind,availablePence})),[
+    {paymentId:'2530',matchedAccountId:norfolkId,reviewKind:null,availablePence:0},
+  ]);
+  assert.equal(summary.needsDecisionCount,0);
+  assert.equal(provider.state.calls.length,providerCalls);
+
+  const withdraw = sqlite.prepare(`INSERT INTO qb_history_aliases
+    VALUES(?,?, '253',?,0,'reviewed',?,'',1,'fixture-withdrawal')`);
+  withdraw.run(realm,live.generation,norfolkId,norfolkName);
+  assert.equal((await list('accountId='+norfolkId)).count,0);
+  assert.equal((await list('status=decision')).receipts[0].paymentId,payment.Id);
+  sqlite.exec("DELETE FROM qb_history_aliases WHERE remote_id='253'");
+
+  await save(receipt('2540','254'));
+  const ambiguous = await list('status=decision');
+  assert.deepEqual(ambiguous.receipts.map(row=>row.paymentId),['2540','2530']);
+  assert.ok(ambiguous.receipts.every(row=>row.matchedAccountId===null && row.availablePence===0));
+  assert.equal(ambiguous.summary.needsDecisionCount,2);
+  assert.equal((await list('accountId='+norfolkId)).count,0);
+
+  const remote = {Id:'253',DisplayName:'NORFOLK CYCLING EVENTS',Active:true,CurrencyRef:{value:'GBP'}};
+  provider.state.customers.push(remote);
+  sqlite.prepare(`INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at)
+    VALUES(?,'Fixture Admin','fixture admin','admin','hash','salt',1,1)`).run(admin.id);
+  const selected = await app.savedPaymentReceipt(env,live,payment.Id);
+  const confirm = () => app.handleQuickBooks(new Request(origin+root+'/history/customer-link?environment=production',{
+    method:'PUT',headers:{origin},body:JSON.stringify({localId:norfolkId,quickbooksId:'253',ifVersion:1,linkVersion:0,
+      connectionVersion:live.version,confirmed:true,realmId:realm,receiptId:payment.Id,receiptVersion:selected.version,suggestedByName:true}),
+  }),env,'quickbooks/history/customer-link',admin);
+  const rejected = {status:409,code:'quickbooks_receipt_suggestion_changed'};
+  const assertNoLink = () => assert.equal(sqlite.prepare('SELECT COUNT(*) AS n FROM qb_history_links').get().n,0);
+  await assert.rejects(confirm,rejected);
+  assertNoLink();
+  sqlite.exec("DELETE FROM qb_payment_receipts WHERE payment_id='2540'");
+
+  remote.DisplayName = 'Norfolk Cycling Group';
+  await assert.rejects(confirm,rejected);
+  assertNoLink();
+  remote.DisplayName = 'NORFOLK CYCLING EVENTS';
+  sqlite.exec(`UPDATE wholesale_preview SET data=json_set(data,'$.accountsEmail','accounts@maple.example.test')
+    WHERE kind='customer' AND id='maple'`);
+  remote.PrimaryEmailAddr = {Address:'accounts@maple.example.test'};
+  await assert.rejects(confirm,rejected);
+  assertNoLink();
+  delete remote.PrimaryEmailAddr;
+
+  assert.equal((await confirm()).status,200);
+  const verified = await list('accountId='+norfolkId);
+  assert.equal(verified.accountEvidence.verified,true);
+  assert.equal(verified.receipts[0].accountId,norfolkId);
+  assert.equal(verified.receipts[0].availablePence,13200);
+});
+
+test('a new QuickBooks customer can match from a receipt observed after the directory capture', async t => {
+  const {env,sqlite,live,business,read} = await norfolkFixture(t);
+  business('oak-cycles','Oak Cycles');
+  const {captured_at} = sqlite.prepare('SELECT captured_at FROM qb_history_directory').get();
+  const payment = cash('2540',{CustomerRef:{value:'254',name:'Oak Cycles'},
+    MetaData:{LastUpdatedTime:new Date(captured_at-1).toISOString()}});
+  const save = input => app.projectPayment(env,live,input.Id,input,Date.now());
+  const register = async query => (await (await read('?'+query)).json());
+  await save(payment);
+  assert.equal((await register('accountId=oak-cycles')).count,0);
+  assert.equal((await register('status=decision')).receipts[0].paymentId,payment.Id);
+
+  await save({...payment,SyncToken:'1',MetaData:{LastUpdatedTime:new Date(captured_at+1).toISOString()}});
+  const matched = await register('accountId=oak-cycles');
+  assert.equal(matched.count,1);
+  assert.equal(matched.receipts[0].matchedAccountId,'oak-cycles');
+  assert.equal(matched.receipts[0].reviewKind,null);
+  assert.equal(matched.receipts[0].availablePence,0);
+  assert.equal(matched.accountEvidence.verified,false);
+});
+
+test('a receipt with an independent accounting error still needs a decision', async t => {
+  const {env,live,payment,read} = await norfolkFixture(t);
+  const unclear = {...payment,Id:'2534',UnappliedAmt:24,Line:[line(83,'Invoice','2531')]};
+  await app.projectPayment(env,live,unclear.Id,unclear,Date.now());
+  const register = await (await read('?status=decision')).json();
+  assert.equal(register.summary.needsDecisionCount,1);
+  assert.equal(register.count,1);
+  assert.equal(register.receipts[0].paymentId,unclear.Id);
+  assert.equal(register.receipts[0].reviewKind,'decision');
+  assert.equal(register.receipts[0].availablePence,0);
+  assert.match(register.receipts[0].reason,/applied amount does not agree/);
+});
+
+test('confirming a name match for credit rechecks the evidence at the write', async t => {
+  const {env,live,read,sqlite,provider,payment,business,beforeBatch} = await norfolkFixture(t);
+  const openPayment = {...payment, Id:'2532',UnappliedAmt:24,Line:[line(84,'Invoice','2531')]};
+  await app.projectPayment(env,live,openPayment.Id,openPayment,Date.now());
+  const remote = {Id:'253',DisplayName:norfolkName,FullyQualifiedName:norfolkName,Active:true,CurrencyRef:{value:'GBP'}};
+  provider.state.customers.push(remote);
+  sqlite.prepare(`INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at)
+    VALUES(?,'Fixture Admin','fixture admin','admin','hash','salt',1,1)`).run(admin.id);
+  const detail = async id => (await (await read('/'+id)).json()).receipt;
+  const receipt = await detail(openPayment.Id);
+  assert.equal(receipt.matchedAccountId,norfolkId);
+  assert.equal(receipt.reviewKind,null);
+  assert.equal(receipt.reason,'');
+  const confirm = (fields, selected = receipt) => app.handleQuickBooks(new Request(origin+root+'/history/customer-link?environment=production',{
+    method:'PUT',headers:{origin},body:JSON.stringify({localId:norfolkId,quickbooksId:'253',ifVersion:1,linkVersion:0,
+      connectionVersion:live.version,confirmed:true,realmId:realm,receiptId:selected.paymentId,receiptVersion:selected.version,...fields}),
+  }),env,'quickbooks/history/customer-link',admin);
+  const stale = {status:409,code:'quickbooks_receipt_suggestion_changed'};
+  const assertNoWrites = () => {
+    for (const table of ['qb_history_links','qb_history_link_versions']) {
+      assert.equal(sqlite.prepare(`SELECT COUNT(*) AS count FROM ${table}`).get().count,0);
+    }
+  };
+  const changeBeforeWrite = change => beforeBatch(batch => {
+    if (batch.some(({sql}) => sql.includes('INSERT INTO qb_history_link_versions'))) {
+      beforeBatch(undefined);
+      change();
+    }
+  });
+
+  await t.test('a duplicate created between the receipt read and final write',async () => {
+    changeBeforeWrite(() => business('duplicate-norfolk',norfolkName));
+    await assert.rejects(() => confirm({suggestedByName:true}),stale);
+    assertNoWrites();
+    assert.equal((await detail(openPayment.Id)).matchedAccountId,null);
+    sqlite.exec("DELETE FROM wholesale_preview WHERE id='duplicate-norfolk'");
+  });
+
+  await t.test('a withdrawn accounting ID',async () => {
+    changeBeforeWrite(() => sqlite.prepare(`INSERT INTO qb_history_aliases VALUES(?,?,'253',?,0,'reviewed',?,'',1,'fixture-withdrawal')`)
+      .run(realm,live.generation,norfolkId,norfolkName));
+    await assert.rejects(() => confirm({suggestedByName:true}),stale);
+    assertNoWrites();
+    assert.equal((await detail(openPayment.Id)).matchedAccountId,null);
+    sqlite.exec("DELETE FROM qb_history_aliases WHERE remote_id='253'");
+  });
+
+  await t.test('a settled match that has no remaining ownership decision',async () => {
+    const settled = await detail(payment.Id);
+    assert.equal(settled.matchedAccountId,norfolkId);
+    assert.equal(settled.reviewKind,null);
+    await assert.rejects(() => confirm({suggestedByName:true},settled),stale);
+    assertNoWrites();
+  });
+
+  await t.test('the live customer changes before the saved directory or feed',async () => {
+    for (const [field, value] of Object.entries({DisplayName:'Norfolk Cycling Group', CompanyName:'New Norfolk Company',
+      FullyQualifiedName:'Parent:' + norfolkName, PrimaryEmailAddr:{Address:'new@example.test'}, ParentRef:{value:'8'},
+      CurrencyRef:{value:'EUR'}, Active:false})) {
+      const before = remote[field];
+      remote[field] = value;
+      assert.equal((await detail(openPayment.Id)).matchedAccountId,norfolkId);
+      await assert.rejects(() => confirm({suggestedByName:true}),stale,field);
+      assertNoWrites();
+      if (before === undefined) delete remote[field];
+      else remote[field] = before;
+    }
+  });
+
+  await t.test('an eligible suggestion can be confirmed',async () => {
+    assert.equal((await confirm({suggestedByName:true})).status,200);
+    assert.equal((await detail(openPayment.Id)).accountId,norfolkId);
+    sqlite.exec('DELETE FROM qb_history_links; DELETE FROM qb_history_link_versions');
+  });
+
+  await t.test('an explicit selection can still confirm an ambiguous name',async () => {
+    business('duplicate-norfolk',norfolkName);
+    remote.DisplayName = 'Norfolk Cycling Group';
+    assert.equal((await detail(openPayment.Id)).matchedAccountId,null);
+    assert.equal((await confirm({})).status,200);
+    assert.equal((await detail(openPayment.Id)).accountId,norfolkId);
+  });
+});
+
+test('the receipt name match is withheld when the directory, customer or recorded ownership conflicts', async t => {
+  const {sqlite,read,live,business} = await norfolkFixture(t);
+  const cases = [
+    ['directory read is incomplete',"UPDATE qb_history_directory SET complete=0","UPDATE qb_history_directory SET complete=1"],
+    ['directory belongs to a previous connection version',"UPDATE qb_history_runs SET connection_version=connection_version-1","UPDATE qb_history_runs SET connection_version=connection_version+1"],
+    ['customer is an ineligible directory row',"UPDATE qb_history_identities SET eligible=0 WHERE remote_id='253'","UPDATE qb_history_identities SET eligible=1 WHERE remote_id='253'"],
+    ['customer is a child billing record',"UPDATE qb_history_identities SET child=1 WHERE remote_id='253'","UPDATE qb_history_identities SET child=0 WHERE remote_id='253'"],
+    ['only the receipt label is an exact match',`UPDATE qb_history_identities
+      SET display_name='Norfolk Cycling',qualified_name='Norfolk Cycling' WHERE remote_id='253'`,
+      `UPDATE qb_history_identities SET display_name='${norfolkName}',qualified_name='${norfolkName}' WHERE remote_id='253'`],
+    ['the saved receipt names a different customer',`UPDATE qb_payment_receipts
+      SET customer_name='Maple & Rye' WHERE environment='production' AND payment_id='2530'`,
+      `UPDATE qb_payment_receipts SET customer_name='${norfolkName}' WHERE environment='production' AND payment_id='2530'`],
+    ['the directory email is independently verified for another business',() => {
+      sqlite.exec(`UPDATE wholesale_preview SET data=json_set(data,'$.accountsEmail','accounts@maple.example.test')
+        WHERE kind='customer' AND id='maple';
+        INSERT INTO wholesale_accounts(id,customer_id,username,password_hash,password_salt,approval_status,created_at,updated_at)
+          VALUES('maple-account','maple','maple-fixture','hash','salt','approved',1,1);
+        INSERT INTO qb_history_admin_emails(local_id,email) VALUES('maple','accounts@maple.example.test');
+        UPDATE qb_history_identities SET email='accounts@maple.example.test' WHERE remote_id='253';`);
+    },`DELETE FROM qb_history_admin_emails WHERE local_id='maple';
+      DELETE FROM wholesale_accounts WHERE customer_id='maple';
+      UPDATE wholesale_preview SET data=json_remove(data,'$.accountsEmail') WHERE kind='customer' AND id='maple';
+      UPDATE qb_history_identities SET email='' WHERE remote_id='253';`],
+    ['a different customer ID created after capture is still queued',()=>sqlite.prepare(`INSERT INTO qb_history_feed_events
+      (realm,generation,event_key,entity,entity_id,operation,event_at,source,created_at)
+      SELECT ?,?,'new-customer','Customer','254','create',captured_at+1,'webhook',captured_at+1
+      FROM qb_history_directory WHERE run_id='receipt-directory'`).run(realm,live.generation),
+      "DELETE FROM qb_history_feed_events WHERE event_key='new-customer'"],
+    ['a different post-capture customer point read is still pending',()=>sqlite.prepare(`INSERT INTO qb_history_delta_mirror
+      (realm,generation,entity,remote_id,facts,customer_ref,owner,present,source_at,seen_at,pending,provider_at,provider_present)
+      SELECT ?,?,'Customer','254','{}','254','',1,captured_at+1,captured_at+1,1,captured_at+1,1
+      FROM qb_history_directory WHERE run_id='receipt-directory'`).run(realm,live.generation),
+      "DELETE FROM qb_history_delta_mirror WHERE entity='Customer' AND remote_id='254'"],
+    ['the QuickBooks customer has an unresolved change',()=>sqlite.prepare(
+      "INSERT INTO qb_history_delta_holds VALUES(?,?,'Customer','253',1)").run(realm,live.generation),
+      "DELETE FROM qb_history_delta_holds WHERE remote_id='253'"],
+    ['another local business shares the name',()=>business('other-norfolk',norfolkName),"DELETE FROM wholesale_preview WHERE id='other-norfolk'"],
+    ['another QuickBooks ID shares the name, even when inactive',`INSERT INTO qb_history_identities
+      SELECT run_id,'254',display_name,company_name,qualified_name,email,child,0 FROM qb_history_identities WHERE remote_id='253'`,
+      "DELETE FROM qb_history_identities WHERE remote_id='254'"],
+    ['the accounting ID is explicitly withdrawn',()=>sqlite.prepare(`INSERT INTO qb_history_aliases
+      VALUES(?,?, '253',?,0,'reviewed',?,'',1,'fixture-withdrawal')`).run(realm,live.generation,norfolkId,norfolkName),
+      'DELETE FROM qb_history_aliases'],
+    ['another QuickBooks ID is already linked to the local business',()=>sqlite.prepare(
+      "INSERT INTO qb_history_links VALUES(?,?,?,'254',1)").run(realm,live.generation,norfolkId),'DELETE FROM qb_history_links'],
+    ['this accounting ID is contested across mappings and confirmed links',()=>sqlite.prepare(
+      "INSERT INTO qb_history_links VALUES(?,?,'maple','253',1)").run(realm,live.generation),'DELETE FROM qb_history_links'],
+    ['the allocated invoice belongs to another business even with no recorded accounting customer ID',()=>sqlite.prepare(
+      `INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,
+        txn_date,total_pence,order_total_pence,actor,created_at)
+        VALUES('invoice-owner-conflict','maple','production',?,'2531','NORFOLK-001','2024-01-10',10800,10800,'fixture',1)`)
+      .run(realm),"DELETE FROM wholesale_invoiced_elsewhere WHERE order_id='invoice-owner-conflict'"],
+    ['the wholesale account is pending',()=>sqlite.prepare(`INSERT INTO wholesale_accounts(id,customer_id,username,password_hash,password_salt,approval_status,created_at,updated_at)
+      VALUES('norfolk-account',?,'norfolk-fixture','hash','salt','pending',1,1)`).run(norfolkId),'DELETE FROM wholesale_accounts'],
+  ];
+  const detail = async () => (await (await read('/2530')).json()).receipt;
+  assert.equal((await detail()).matchedAccountId,norfolkId);
+  sqlite.exec("UPDATE qb_history_settings SET active_run=''");
+  assert.equal((await detail()).matchedAccountId,norfolkId);
+  sqlite.exec(`UPDATE qb_history_settings SET active_run='receipt-directory';
+    UPDATE qb_history_runs SET realm='98765';
+    UPDATE qb_history_identities SET eligible=0 WHERE remote_id='253';`);
+  assert.equal((await detail()).matchedAccountId,norfolkId);
+  sqlite.exec(`UPDATE qb_history_identities SET eligible=1 WHERE remote_id='253';
+    UPDATE qb_payment_receipts SET customer_name='' WHERE environment='production' AND payment_id='2530';`);
+  assert.equal((await detail()).matchedAccountId,null);
+  assert.equal((await detail()).reviewKind,'decision');
+  sqlite.prepare("UPDATE qb_payment_receipts SET customer_name=? WHERE environment='production' AND payment_id='2530'").run(norfolkName);
+  sqlite.prepare("UPDATE qb_history_runs SET realm=? WHERE id='receipt-directory'").run(realm);
+  for (const [reason,change,restore] of cases) {
+    await t.test(reason,async () => {
+      if (typeof change==='string') sqlite.exec(change);
+      else change();
+      try {
+        const receipt = await detail();
+        assert.equal(receipt.matchedAccountId,null);
+        assert.equal(receipt.accountId,null);
+        assert.equal(receipt.reviewKind,'decision');
+        assert.equal((await (await read('?accountId='+norfolkId)).json()).count,0);
+      } finally {
+        sqlite.exec(restore);
+      }
+    });
+  }
+  assert.equal((await detail()).matchedAccountId,norfolkId);
+  sqlite.prepare('INSERT INTO qb_history_links VALUES(?,?,?,?,1)').run(realm,live.generation,norfolkId,'253');
+  assert.equal((await detail()).accountId,norfolkId);
+  assert.equal((await detail()).matchedAccountId,null);
+  assert.equal((await (await read('?accountId='+norfolkId)).json()).accountEvidence.verified,true);
+  sqlite.exec('DELETE FROM qb_history_links');
+  assert.equal((await detail()).matchedAccountId,norfolkId);
+});
+
+test('a Live receipt name match stays out of Sandbox and yields to the internal shop ID', async t => {
+  const {env,sqlite,live,read,connect,payment} = await norfolkFixture(t);
+  await connect('sandbox',realm,'same-realm-sandbox');
+  const sandbox = await app.connection(env,'sandbox');
+  await app.projectPayment(env,sandbox,payment.Id,payment,Date.now());
+  const sandboxPage = await (await read('?environment=sandbox&status=decision')).json();
+  assert.equal(sandboxPage.count,1);
+  assert.equal(sandboxPage.receipts[0].matchedAccountId,null);
+  assert.equal((await (await read('?environment=sandbox&accountId='+norfolkId)).json()).count,0);
+
+  sqlite.prepare(`INSERT INTO qb_internal_shop_customers(environment,realm_id,customer_id,source_payment_id,confirmed_at)
+    VALUES('production',?,'253','2530',1)`).run(live.realm_id);
+  const internal = await (await read('?scope=internal')).json();
+  assert.equal(internal.count,1);
+  assert.equal(internal.receipts[0].internalShop,true);
+  assert.equal(internal.receipts[0].matchedAccountId,null);
+  assert.equal(internal.receipts[0].accountId,null);
+  assert.equal((await (await read('?accountId='+norfolkId)).json()).count,0);
+});
+
 test('Payment evidence distinguishes cash, credit applications and reversals and rejects unclear currency or allocations', () => {
   const company = { currency:'GBP' }, check = payment => app.paymentEvidence(company,payment,Date.now());
   assert.equal(check(cash()).status,'available');
@@ -242,7 +687,7 @@ test('signed replay records one receipt and scopes available credit to verified 
   assert.equal(page.company.environment,'production');
   assert.equal(page.count,1);
   assert.deepEqual(page.summary,{count:1,receivedPence:13200,reservedPence:0,heldPence:0,availablePence:13200,reviewCount:0,
-    awaitingRefreshCount:0,needsDecisionCount:0});
+    awaitingRefreshCount:0,needsDecisionCount:0,unverifiedCreditCount:0});
   assert.equal(page.receipts[0].accountId,'maple');
   assert.equal(page.receipts[0].version,1);
   assert.equal((await (await read('?accountId=maple')).json()).count,1);
@@ -342,7 +787,7 @@ test('receipt review separates background refreshes from decisions across regist
   assert.equal(register.sync.historyVerified,55);
   assert.equal(register.receipts.length,50);
   assert.deepEqual(register.summary,{count:54,receivedPence:0,reservedPence:0,heldPence:0,availablePence:0,reviewCount:54,
-    awaitingRefreshCount:51,needsDecisionCount:3});
+    awaitingRefreshCount:51,needsDecisionCount:3,unverifiedCreditCount:0});
   const decision = await page('?status=decision');
   assert.deepEqual(decision.receipts.map(row => [row.paymentId,row.reviewKind]),[['60003','decision'],['60002','decision'],['60001','decision']]);
   assert.deepEqual(decision.receipts.map(row => row.reason),[

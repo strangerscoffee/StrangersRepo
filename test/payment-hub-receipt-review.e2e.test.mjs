@@ -292,3 +292,160 @@ test('Older receipt responses stay in the aggregate review queue without invente
     } finally { await context.close(); }
   }
 });
+
+test('Payments shows settled and unapplied name matches in the register before any review', { timeout:60_000 }, async t => {
+  const open = await openFixture(t);
+  const completeSync = { pending:false, stale:false, activity:'idle', historyComplete:true,
+    coveredFrom:'2026-12-01', coveredThrough:'2026-12-10', lastSuccessAt:Date.parse('2026-12-10') };
+  const settled = { ...baseReceipt, paymentId:'151', reference:'FIXTURE-SETTLED', customerId:'253', customerName:'Meadow Cycling Events',
+    matchedAccountId:'meadow-cycling-fixture', matchedAccountName:'Meadow Cycling Events', totalPence:10800, unappliedPence:0,
+    status:'applied', needsReview:false, allocations:[{ id:'55192', invoiceId:42, invoiceNumber:'Invoice 55192', type:'Invoice', amountPence:10800 }] };
+  const credit = { ...baseReceipt, paymentId:'152', reference:'FIXTURE-CREDIT', customerId:'254', customerName:'Canal Cycle Club',
+    matchedAccountId:'canal-cycle-fixture', matchedAccountName:'Canal Cycle Club',
+    status:'unapplied', needsReview:false, reviewKind:null, unappliedPence:24600, availablePence:0 };
+  const ambiguous = { ...decisionReceipt, paymentId:'153', reference:'FIXTURE-AMBIGUOUS', customerName:'Common Trading' };
+  const blocked = { ...decisionReceipt, paymentId:'154', reference:'FIXTURE-BLOCKED', reason:'The QuickBooks payment change needs another check.' };
+  for (const [width, height, layout] of [[390, 844, 'mobile'], [1440, 960, 'desktop']]) {
+    const context = await open(width, height);
+    try {
+      const receipts = [settled, credit, ambiguous, blocked];
+      const writes = [];
+      await context.route(url => url.pathname === receiptPath, route => {
+        const status = new URL(route.request().url()).searchParams.get('status');
+        const rows = ['review', 'decision'].includes(status) ? [ambiguous, blocked] : status === 'unapplied' ? [credit] : receipts;
+        const reviewCount = status === 'unapplied' ? 0 : 2;
+        return route.fulfill({ json:{ company, sync:completeSync, summary:{ reviewCount, needsDecisionCount:reviewCount,
+          awaitingRefreshCount:0, unverifiedCreditCount:1, availablePence:0 }, count:rows.length, receipts:rows } });
+      });
+      await context.route(url => url.pathname === receiptPath + '/sync', route => route.fulfill({ json:{ company, sync:completeSync } }));
+      await context.route(url => receipts.some(receipt => url.pathname === receiptPath + '/' + receipt.paymentId), route => {
+        const receipt = receipts.find(receipt => route.request().url().includes('/receipts/' + receipt.paymentId));
+        return route.fulfill({ json:{ company, sync:completeSync, receipt } });
+      });
+      await context.route(url => url.pathname === '/api/admin/wholesale/quickbooks/history', route => route.fulfill({
+        json:{ connected:true, realmId:company.realmId, company:company.name, mappingVersion:1, connectionVersion:1, linkVersion:1 },
+      }));
+      const staleSuggestion = 'The name match changed. Choose the wholesale business again before saving.';
+      await context.route(url => url.pathname === '/api/admin/wholesale/quickbooks/history/customer-link', route => {
+        const payload = route.request().postDataJSON();
+        writes.push(payload);
+        if (payload.suggestedByName) return route.fulfill({
+          status:409, json:{ code:'quickbooks_receipt_suggestion_changed', message:staleSuggestion },
+        });
+        return route.fulfill({ json:{} });
+      });
+      await context.route(url => url.pathname === '/api/admin/wholesale/customers', route => route.fulfill({
+        json:{ customers:[{ id:credit.matchedAccountId, business:credit.matchedAccountName },
+          { id:'canal-cycle-duplicate', business:credit.matchedAccountName }] },
+      }));
+
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(hub + '/payments');
+      const row = receipt => page.getByRole('button', { name:new RegExp(receipt.reference) });
+      const detail = receipt => page.getByRole('region', { name:receipt.reference });
+      const returnToList = async receipt => {
+        if (width >= 500) return;
+        await detail(receipt).getByRole('button', { name:'Back to payments' }).click();
+        await row(receipt).and(page.locator(':focus')).waitFor({ state:'visible', timeout:2000 });
+      };
+
+      const register = page.locator('.ph-register-queue');
+      await row(settled).getByText('Name matched', { exact:true }).waitFor();
+      await row(credit).getByText('Name matched', { exact:true }).waitFor();
+      assert.match(await row(settled).innerText(), /Meadow Cycling Events[\s\S]*Applied/);
+      assert.match(await row(credit).innerText(), /Canal Cycle Club[\s\S]*Unapplied/);
+      assert.doesNotMatch(await row(credit).innerText(), /Available|Needs your decision/);
+      assert.equal(await register.getByRole('button', { name:/Confirm customer match|Verify for credit/ }).count(), 0);
+      assert.deepEqual(writes, []);
+      await capture(page, `receipt-name-matches-register-${layout}.png`, row(credit));
+      const queues = page.getByRole('group', { name:'Receipt queues' });
+      await queues.getByRole('button', { name:'Unapplied', exact:true }).click();
+      await row(credit).getByText('Name matched', { exact:true }).waitFor();
+      await row(settled).waitFor({ state:'detached' });
+      const available = page.locator('[data-receipt-summary] .stat').filter({ hasText:'Available credit' });
+      await available.getByText('Unconfirmed', { exact:true }).waitFor();
+      await available.getByText('Unapplied credit needs ownership verification', { exact:true }).waitFor({ state:'attached' });
+      await queues.getByRole('button', { name:'All', exact:true }).click();
+
+      await row(settled).click();
+      const settledDetail = detail(settled);
+      await settledDetail.getByText('Applied', { exact:true }).waitFor();
+      await settledDetail.getByRole('link', { name:'Invoice 55192' }).waitFor();
+      await settledDetail.getByText('Wholesale account (name match)').waitFor();
+      const account = settledDetail.getByRole('link', { name:settled.matchedAccountName });
+      assert.equal(await account.getAttribute('href'), '#payment-hub/invoices?tool=account&customer=meadow-cycling-fixture&branch=all');
+      assert.equal(await settledDetail.getByRole('button', { name:/Review match|Reserve for order|Apply payment/ }).count(), 0);
+      assert.match(await settledDetail.innerText(), /QuickBooks customer ID\s+253/);
+      await capture(page, `receipt-name-match-${layout}.png`, account);
+      const figures = page.getByRole('button', { name:'Hide figures', exact:true });
+      await figures.click();
+      assert.doesNotMatch(await page.locator('.ph-register').ariaSnapshot(), /FIXTURE-SETTLED|Meadow Cycling Events|108\.00|55192|\b253\b/);
+      await page.getByRole('button', { name:'Figures hidden', exact:true }).click();
+      await returnToList(settled);
+
+      const openMatch = async receipt => {
+        await row(receipt).click();
+        await detail(receipt).getByRole('button', { name:'Review match', exact:true }).click();
+        await page.getByRole('button', { name:'Confirm customer match' }).click();
+        const sheet = page.locator('#qbHistoryCustomerLink');
+        await sheet.waitFor();
+        return sheet;
+      };
+      await row(credit).click();
+      const creditDetail = detail(credit);
+      await creditDetail.getByText('Unapplied in QuickBooks', { exact:true }).waitFor();
+      await creditDetail.getByRole('link', { name:credit.matchedAccountName }).waitFor();
+      assert.equal(await creditDetail.getByText('Available credit', { exact:true }).count(), 0);
+      assert.equal(await creditDetail.getByRole('button', { name:/Review match|Reserve for order|Apply payment/ }).count(), 0);
+      await capture(page, `receipt-unapplied-match-${layout}.png`, creditDetail.getByRole('link', { name:credit.matchedAccountName }));
+      const verify = creditDetail.getByRole('button', { name:'Verify for credit', exact:true });
+      await verify.click();
+      const suggested = page.locator('#qbHistoryCustomerLink');
+      await suggested.getByRole('heading', { name:'Verify ownership for credit', exact:true }).waitFor();
+      const confirmation = suggested.getByRole('checkbox', { name:'I confirm these records belong to the same business.' });
+      await suggested.getByText('The wholesale business was suggested by name.', { exact:false }).waitFor();
+      const change = suggested.getByRole('button', { name:/Canal Cycle Club/ });
+      await change.waitFor();
+      assert.equal(await confirmation.isChecked(), false);
+      assert.deepEqual(writes, []);
+      await capture(page, `receipt-credit-verification-${layout}.png`);
+      await page.keyboard.press('h');
+      assert.doesNotMatch(await suggested.ariaSnapshot(), /Canal Cycle Club|canal-cycle-fixture|#254/);
+      await page.keyboard.press('h');
+      const save = suggested.getByRole('button', { name:'Verify ownership', exact:true });
+      await confirmation.check();
+      await save.click();
+      await suggested.getByText(staleSuggestion, { exact:true }).waitFor();
+      assert.equal(writes[0]?.suggestedByName, true);
+      assert.equal(writes[0]?.localId, credit.matchedAccountId);
+      assert.equal(await save.count(), 0);
+      await suggested.getByRole('button', { name:'Back to receipt' }).click();
+      await verify.click();
+      await suggested.getByRole('button', { name:'Choose a wholesale business' }).click();
+      await page.getByRole('button', { name:/Strangers ID canal-cycle-fixture/ }).click();
+      await change.waitFor();
+      assert.equal(await suggested.getByText('The wholesale business was suggested by name.', { exact:false }).count(), 0);
+      assert.equal(await confirmation.isChecked(), false);
+      await confirmation.check();
+      await save.click();
+      await suggested.waitFor({ state:'hidden' });
+      assert.equal(writes.length, 2);
+      assert.equal(writes[1]?.localId, credit.matchedAccountId);
+      assert.equal(Object.hasOwn(writes[1], 'suggestedByName'), false);
+      await returnToList(credit);
+
+      const manual = await openMatch(ambiguous);
+      await manual.getByRole('button', { name:'Choose a wholesale business' }).waitFor();
+      assert.equal(await manual.getByRole('button', { name:'Save confirmed link' }).count(), 0);
+      await manual.getByRole('button', { name:'Back to receipt' }).click();
+      await page.locator('#phReceiptReview').getByRole('button', { name:'Back', exact:true }).click();
+      await returnToList(ambiguous);
+
+      await row(blocked).click();
+      await detail(blocked).getByRole('button', { name:'Check QuickBooks' }).waitFor();
+      assert.equal(await detail(blocked).getByRole('button', { name:'Review match' }).count(), 0);
+      assert.equal(writes.length, 2);
+    } finally { await context.close(); }
+  }
+});

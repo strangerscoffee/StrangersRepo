@@ -333,6 +333,7 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       });
     },()=>openOperation(row.environment,row.id,back));
   }
+  const rejectedReceiptSuggestions = new WeakSet();
   async function customerHistory() {
     await window.SCAdminAssets.load("qb-customer-history");
     return window.WholesaleQuickBooksHistory({api,html,raw,svg,show,title,footer,field,busy,money,stamp,day,
@@ -340,7 +341,13 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
   }
   return{open,openActivity:()=>open(done,null,true),openInvoice,openNumberCorrection,
     openReceiptAllocation: (allocation,back,isCurrent) => openOperation("sandbox",allocation.exportId,back,{allocation,isCurrent}),
-    async reviewReceiptMatch(data, back, finish) { return (await customerHistory()).openReceiptLink(data, back, finish); },
+    async reviewReceiptMatch(data, back, finish, privateValue, forCredit = false) {
+      const { receipt } = data;
+      return (await customerHistory()).openReceiptLink(data, back, finish, {
+        privateValue, forCredit, ignoreSuggestion: rejectedReceiptSuggestions.has(receipt),
+        onSuggestionChanged: () => rejectedReceiptSuggestions.add(receipt),
+      });
+    },
     openSandboxMappings: back => open(back, "sandbox"),
   };
 };

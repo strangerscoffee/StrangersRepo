@@ -51,6 +51,10 @@ export const historySpecificName = (key: string) => `length(${key})>=3 AND ${key
 
 const specific = historySpecificName;
 
+export const historyUsableEmail = (localId: string, email: string, adminOnly: string) => `${adminOnly} OR EXISTS(
+    SELECT 1 FROM wholesale_invites i WHERE i.customer_id=${localId} AND i.used_at IS NOT NULL AND lower(trim(i.email))=${email}
+  ) OR EXISTS(SELECT 1 FROM qb_history_admin_emails a WHERE a.local_id=${localId} AND a.email=${email})`;
+
 export const historyUnverifiedMerge = (entity:string,id:string,customer:string,day:string) => `EXISTS(SELECT 1 FROM qb_history_delta_merge_docs md INDEXED BY qb_history_delta_merged_document
           JOIN qb_history_delta_merges m ON m.realm=md.realm AND m.generation=md.generation AND m.event_key=md.event_key
           WHERE md.realm=r.realm AND md.generation=r.generation AND md.entity=${entity} AND md.remote_id=${id} AND m.state<>'confirmed')
@@ -82,9 +86,7 @@ const smartIdentities = `smart_capture AS (
   SELECT id,email AS value,admin_only FROM locals UNION SELECT id,billing,admin_only FROM locals
 ), local_keys(id,kind,value,usable) AS MATERIALIZED (
   SELECT id,'name',value,1 FROM local_names WHERE ${specific('value')}
-  UNION ALL SELECT id,'email',value,admin_only OR EXISTS(
-    SELECT 1 FROM wholesale_invites i WHERE i.customer_id=l.id AND i.used_at IS NOT NULL AND lower(trim(i.email))=l.value
-  ) OR EXISTS (SELECT 1 FROM qb_history_admin_emails a WHERE a.local_id=l.id AND a.email=l.value)
+  UNION ALL SELECT id,'email',value,${historyUsableEmail('l.id', 'l.value', 'admin_only')}
   FROM local_emails l WHERE value<>''
   UNION ALL SELECT h.local_id,'pin',h.remote_id,1 FROM smart_capture r
     JOIN qb_history_auto_owners h ON h.realm=r.realm AND h.generation=r.generation JOIN locals l ON l.id=h.local_id
