@@ -210,7 +210,7 @@ test('Payment Hub keeps own-shop receipts searchable with their QuickBooks evide
 
   await page.getByRole('button', { name:'Internal shop', exact:true }).click();
   await external.waitFor({ state:'detached' });
-  await needsCheck.getByText('In review', { exact:true }).waitFor();
+  await needsCheck.getByText('Needs your decision', { exact:true }).waitFor();
   await voided.getByText('Voided', { exact:true }).waitFor();
   await search.fill('SHOP-74');
   await needsCheck.waitFor({ state:'detached' });
@@ -303,6 +303,113 @@ test('opening a receipt takes precedence over a pending search and keeps the res
       assert.equal(await page.getByRole('heading',{name:'Payment register',exact:true}).evaluate(node => node === document.activeElement),true);
     } finally {
       release();
+      await context.close();
+    }
+  }
+});
+
+test('Payments removes the previous receipt actions while the next selection loads', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await seedLedger(fixture);
+  const evidenceResponse = await fixture.request(admin, receiptPath + '/72?env=production&realmId=' + realm, 'GET', undefined, fixture.cookie);
+  assert.equal(evidenceResponse.status, 200);
+  const original = await evidenceResponse.json();
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+
+  for (const width of [1280, 1440, 1120]) {
+    const context = await openLocalBrowser(fixture, browser, { width, height:920 }, true);
+    const { promise:reading, resolve:started } = Promise.withResolvers();
+    const { promise:held, resolve:release } = Promise.withResolvers();
+    const { promise:retryReading, resolve:retryStarted } = Promise.withResolvers();
+    const { promise:retryHeld, resolve:releaseRetry } = Promise.withResolvers();
+    try {
+      const page = await context.newPage();
+      const queue = page.locator('.ph-register-queue');
+      const current = queue.getByRole('button', { name:/BANK-72/ });
+      const other = queue.getByRole('button', { name:/BANK-73/ });
+      const detail = page.locator('.ph-register-detail');
+      const title = detail.locator('#phDetailTitle');
+      const reserve = detail.getByRole('button', { name:'Reserve for order', exact:true });
+      const apply = detail.getByRole('button', { name:'Apply payment', exact:true });
+      let eligible = true, originalReads = 0;
+      await page.route(url => url.pathname === receiptPath + '/72', route => {
+        originalReads++;
+        const { receipt } = original;
+        const reservations = receipt.reservations.map((reservation, index) => ({ ...reservation, canApply:eligible && index === 0 }));
+        return route.fulfill({ json:{ ...original, sync:{ ...original.sync, stale:!eligible }, receipt:{ ...receipt, reservations } } });
+      });
+      await page.goto(hub + '/payments?payment=72&env=production&realmId=' + realm);
+      await reserve.waitFor();
+      await apply.waitFor();
+      assert.equal(await current.getAttribute('aria-current'), 'true');
+      let selectionReads = 0;
+      await page.route(url => url.pathname === receiptPath + '/73', async route => {
+        selectionReads++;
+        if (selectionReads === 1) {
+          started();
+          await held;
+        }
+        if (selectionReads === 2) return route.fulfill({ status:503, json:{ message:'Fixture receipt read failed' } });
+        if (selectionReads === 3) {
+          retryStarted();
+          await retryHeld;
+        }
+        return route.fallback();
+      });
+      await other.press('Enter');
+      await reading;
+      assert.equal(await reserve.count(), 0);
+      assert.equal(await apply.count(), 0);
+      assert.equal(await title.innerText(), 'Loading receipt…');
+      assert.equal(await detail.getAttribute('aria-busy'), 'true');
+      assert.equal(await other.getAttribute('aria-current'), 'true');
+      assert.equal(await current.getAttribute('aria-current'), null);
+      assert.equal(await title.evaluate(node => node === document.activeElement), true);
+      await capture(page, 'desktop-pending-receipt-' + width);
+
+      // Reopening the previous receipt reads its current permissions before exposing its actions.
+      eligible = false;
+      await current.press('Enter');
+      await reserve.waitFor();
+      assert.equal(originalReads, 2);
+      assert.equal(await apply.count(), 0);
+      assert.equal(await detail.getAttribute('aria-busy'), null);
+      assert.equal(await current.getAttribute('aria-current'), 'true');
+      const finished = page.waitForResponse(response => new URL(response.url()).pathname === receiptPath + '/73');
+      release();
+      await (await finished).finished();
+      assert.equal(await title.innerText(), 'BANK-72');
+      assert.equal(await other.getAttribute('aria-current'), null);
+
+      await other.press('Enter');
+      await detail.getByText('Fixture receipt read failed', { exact:true }).waitFor();
+      assert.equal(await detail.getAttribute('aria-busy'), null);
+      assert.equal(await reserve.count(), 0);
+      assert.equal(await other.getAttribute('aria-current'), 'true');
+      const privacy = page.getByRole('button', { name:'Hide figures', exact:true });
+      await privacy.click();
+      assert.doesNotMatch(await page.locator('#main').ariaSnapshot(), /BANK-72|BANK-73|£180\.00/);
+      assert.equal(await title.innerText(), 'Receipt unavailable');
+      await detail.getByRole('button', { name:'Try again', exact:true }).press('Enter');
+      await retryReading;
+      const search = page.getByRole('searchbox', { name:'Search Payment Hub' });
+      await search.focus();
+      releaseRetry();
+      await detail.getByRole('button', { name:'Review match', exact:true }).waitFor();
+      assert.equal(await detail.getAttribute('aria-busy'), null);
+      assert.equal(await title.innerText(), 'Hidden');
+      assert.equal(await search.evaluate(node => node === document.activeElement), true);
+      await page.getByRole('button', { name:'Figures hidden', exact:true }).click();
+      assert.equal(await title.innerText(), 'BANK-73');
+      assert.equal(await other.getAttribute('aria-current'), 'true');
+      assert.equal(await current.getAttribute('aria-current'), null);
+      await confirmNoOverflow(page);
+      await capture(page, 'desktop-selected-receipt-' + width);
+    } finally {
+      release();
+      releaseRetry();
       await context.close();
     }
   }
@@ -836,9 +943,11 @@ test('receipt sync shows live activity, respects reduced motion and settles with
   const {promise: postStarted, resolve: started} = Promise.withResolvers();
   const {promise: releasePost, resolve: release} = Promise.withResolvers();
   t.after(() => release());
-  let posts = 0;
+  let posts = 0, unavailable = false;
   await page.route(`**${receiptPath}/sync?*`, async route => {
-    if (route.request().method() !== 'POST') return route.fallback();
+    if (route.request().method() !== 'POST') {
+      return unavailable ? route.fulfill({status:503,json:{message:'Fixture status unavailable'}}) : route.fallback();
+    }
     posts++;
     started();
     await releasePost;
@@ -849,8 +958,11 @@ test('receipt sync shows live activity, respects reduced motion and settles with
   const card = page.locator('.ph-coverage');
   const status = card.getByRole('status');
   const check = card.getByRole('button', {name:'Check for receipts'});
+  const progress = card.getByRole('progressbar', {name:'Full receipt history check'});
   const animation = () => status.locator('svg').evaluate(icon => getComputedStyle(icon).animationName);
+  const poll = () => page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
   await status.getByText('Waiting for the first receipt check.').waitFor();
+  assert.equal(await progress.count(), 0);
   assert.equal(await animation(), 'none');
   await check.click();
   await postStarted;
@@ -860,26 +972,40 @@ test('receipt sync shows live activity, respects reduced motion and settles with
   assert.equal(posts, 1);
   const now = Date.now();
   await db.batch([
-    db.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,phase,scan_started_at,lease_owner,lease_until)
-      VALUES('production',?,'live-fixture',1,'snapshot',?,'fixture',?)`).bind(realm,now,now+60_000),
+    db.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,phase,scan_started_at,lease_owner,lease_until,snapshot_count,position)
+      VALUES('production',?,'live-fixture',1,'snapshot',?,'fixture',?,10998,8576)`).bind(realm,now,now+60_000),
     db.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at,state)
       VALUES('unrelated','production',?,'Payment','39','check',?,?,'paused')`).bind(realm,now,now),
     db.prepare(`INSERT INTO qb_payment_sync_recent(environment,realm_id,connection_generation,connection_version,from_day,
-      scan_started_at,snapshot_count,position,complete) VALUES('production',?,'live-fixture',1,?,?,2,3,1)`).bind(realm,today,now),
+      scan_started_at,snapshot_count,position,complete) VALUES('production',?,'live-fixture',1,?,?,454,455,1)`).bind(realm,today,now),
   ]);
   release();
   await status.getByText('Receipt sync is in progress.').waitFor();
-  await card.locator('[data-sync-progress]').getByText(/Checked 2 receipts returned by the recent scan for dates from .* onward. Full receipt history is still unconfirmed./).waitFor();
+  await card.getByText('8,575 of 10,998 receipts checked', {exact:true}).waitFor();
+  await card.getByText('454 receipts checked', {exact:true}).waitFor();
+  assert.equal(await progress.getAttribute('value'), '8575');
+  assert.equal(await progress.getAttribute('max'), '10998');
+  assert.equal(await progress.getAttribute('aria-valuetext'), '8,575 of 10,998 receipts checked');
+  assert.equal(await card.getByText(/No successful receipt sync/).count(), 0);
   assert.notEqual(await animation(), 'none');
   await capture(page, 'phone-receipt-sync-running');
   await page.emulateMedia({reducedMotion:'reduce'});
   assert.equal(await animation(), 'none');
   await status.getByText('Receipt sync is in progress.').waitFor();
   await page.emulateMedia({reducedMotion:'no-preference'});
-  await db.prepare("UPDATE qb_payment_sync SET lease_owner=NULL,lease_until=0,next_at=? WHERE environment='production'")
+  unavailable = true;
+  await poll();
+  await status.getByText('Receipt sync status is temporarily unavailable.').waitFor();
+  assert.equal(await progress.isVisible(), true);
+  assert.equal(await card.getByText(/Last successful sync/).count(), 0);
+  unavailable = false;
+  await db.prepare("UPDATE qb_payment_sync SET lease_owner=NULL,lease_until=0,next_at=?,position=10999 WHERE environment='production'")
     .bind(now+60_000).run();
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await poll();
   await status.getByText('Receipt sync is waiting for the next batch.').waitFor();
+  await card.getByText('All 10,998 receipts checked', {exact:true}).waitFor();
+  await card.getByText('Full coverage is still unconfirmed.', {exact:true}).waitFor();
+  assert.equal(await progress.count(), 0);
   assert.notEqual(await animation(), 'none');
   const menu = page.locator('#iwView');
   await menu.focus();
@@ -890,7 +1016,7 @@ test('receipt sync shows live activity, respects reduced motion and settles with
     db.prepare("UPDATE qb_payment_receipts SET reference='BANK-72-UPDATED' WHERE payment_id='72'"),
   ]);
   const syncResponse = page.waitForResponse(response => new URL(response.url()).pathname === receiptPath + '/sync' && response.request().method() === 'GET');
-  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await poll();
   const finalStatus = await (await syncResponse).json();
   assert.equal(finalStatus.sync.historyComplete, true);
   assert.equal(finalStatus.sync.activity, 'idle');
@@ -904,5 +1030,11 @@ test('receipt sync shows live activity, respects reduced motion and settles with
   await card.getByRole('button', {name:'Show updated receipts'}).click();
   await page.getByRole('button', {name:/BANK-72-UPDATED/}).waitFor();
   assert.equal(await card.getByRole('button', {name:'Show updated receipts'}).count(), 0);
+  const history = card.locator('[data-sync-history]');
+  const lastSuccessfulSync = await history.innerText();
+  unavailable = true;
+  await poll();
+  await status.getByText('Receipt sync status is temporarily unavailable.').waitFor();
+  assert.equal(await history.innerText(), lastSuccessfulSync);
   await confirmNoOverflow(page);
 });

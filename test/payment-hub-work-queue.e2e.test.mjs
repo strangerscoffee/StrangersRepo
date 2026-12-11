@@ -131,6 +131,65 @@ test('Today shows a padded empty queue, prioritises matches and retains work and
   assert.equal(await reviewStat.locator('.v [aria-hidden="true"]').innerText(), '—');
 });
 
+test('Today switches safely between a receipt and an invoice with the same record ID', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await seedQueue(fixture), now = Date.now();
+  await db.batch([
+    invoice(db, 'DEMO-OVERDUE', 'WS-' + '6'.repeat(32), '2000-01-01', 0, now),
+    db.prepare(`INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,connection_generation,connection_version,
+      customer_id,customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
+      provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
+      VALUES('production',?,'2','fixture-live',1,'90','Fixture Coffee','BANK-2',?,'GBP',9000,9000,'cash','available','',0,?,?,?,'today-selection','fixture')`)
+      .bind(realm, day, now, now, now),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const context = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
+  const page = await context.newPage();
+  const queue = page.getByRole('region', { name:'Work queue' });
+  const receipt = queue.getByRole('button', { name:/BANK-2/ });
+  const overdue = queue.getByRole('button', { name:/DEMO-OVERDUE/ });
+  const pane = page.locator('.ph-today-selection');
+  const title = pane.locator('#phDetailTitle');
+  const review = pane.getByRole('button', { name:'Review match', exact:true });
+  await page.goto(hub);
+  await review.waitFor();
+  assert.equal(await receipt.getAttribute('aria-current'), 'true');
+  const { promise:reading, resolve:started } = Promise.withResolvers();
+  const { promise:held, resolve:release } = Promise.withResolvers();
+  await page.route(url => url.pathname === '/api/admin/wholesale/invoices/2', async route => {
+    started();
+    await held;
+    return route.fulfill({ status:503, json:{ message:'Fixture invoice read failed' } });
+  });
+  try {
+    await overdue.press('Enter');
+    await reading;
+    assert.equal(await review.count(), 0);
+    assert.equal(await title.innerText(), 'Loading record…');
+    assert.equal(await pane.getAttribute('aria-busy'), 'true');
+    assert.equal(await receipt.getAttribute('aria-current'), null);
+    assert.equal(await overdue.getAttribute('aria-current'), 'true');
+    const search = page.getByRole('searchbox', { name:'Search Payment Hub' });
+    await search.focus();
+    release();
+    await pane.getByText('Fixture invoice read failed', { exact:true }).waitFor();
+    assert.equal(await title.innerText(), 'Record unavailable');
+    assert.equal(await pane.getAttribute('aria-busy'), null);
+    assert.equal(await search.evaluate(node => node === document.activeElement), true);
+    assert.equal(await review.count(), 0);
+
+    await receipt.press('Enter');
+    await review.waitFor();
+    assert.equal(await title.innerText(), 'BANK-2');
+    assert.equal(await receipt.getAttribute('aria-current'), 'true');
+    assert.equal(await overdue.getAttribute('aria-current'), null);
+  } finally {
+    release();
+  }
+});
+
 test('Order details show current billing cadence and resolve stale Today rows before offering issue', { timeout:90_000 }, async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());

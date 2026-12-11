@@ -556,7 +556,7 @@
         const recovery = params.get("recovery");
         const today = new URLSearchParams(q ? {q} : {});
         if (recovery) today.set("recovery", recovery);
-        const receipts = new URLSearchParams({status:"review"});
+        const receipts = new URLSearchParams({status:"decision"});
         if (q) receipts.set("q", q);
         for (const path of [wholesaleNavigation, wholesaleRoot + "/invoicing/today" + (today.size ? "?" + today : ""),
           wholesaleRoot + "/auto-invoicing", wholesaleRoot + "/quickbooks/receipts?" + receipts]) warm(path);
