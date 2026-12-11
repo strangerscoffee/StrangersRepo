@@ -672,7 +672,11 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
   }
   async function reconciliationView(read, search = "") {
     const period = reviewMonth || defaultMonth();
-    const [data, receiptReview] = await Promise.all([read(root + "/reconciliation?period=" + query(period)), receipts.review(read, search)]);
+    const [data, receiptReview, accounting] = await Promise.all([
+      read(root + "/reconciliation?period=" + query(period)),
+      receipts.review(read, search),
+      read("/api/admin/wholesale/insights/accounting/status").catch(() => null),
+    ]);
     const exportPath = "/api/admin/wholesale/invoices/register.csv?" + new URLSearchParams({ period, ...(search ? { q: search } : {}) });
     const monthEnd = new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5, 7)), 0)).toISOString().slice(0, 10);
     const exportReceipts = receipts.exportUrl(receiptReview?.company, { from: `${period}-01`, to: monthEnd, q: search });
@@ -681,7 +685,17 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
     const diff = last ? data.orders.unbilled - last.orders.unbilled : 0;
     const receiptCount = receiptReview?.summary?.reviewCount;
     const receiptQueue = link("payments", { queue: "review", q: search, env: receiptReview?.company?.environment, realmId: receiptReview?.company?.realmId });
-    return html`${heading("Reconciliation", "Month-end balances and QuickBooks coverage", html`<div class="ph-heading-actions">
+    const receiptDifference = receiptCount
+      ? html`<a class="btn soft sm" href="${receiptQueue}">${countLabel(receiptCount, search ? "matching receipt" : "receipt")} in review across sync coverage</a>`
+      : receiptReview && search ? note("No matching receipts in review.") : "";
+    const differences = html`
+      ${data.issues.length ? html`<div class="iw-list">${data.issues.map(invoice => item(privateValue(invoice.business),
+        html`${privateValue(invoice.number)} · ${invoice.reason}`, "warn", "warn",
+        html`<a href="${link("invoices", { invoice: invoice.id })}" class="btn sm soft">View invoice</a>`))}</div>` : ""}
+      ${!data.issues.length || receiptDifference ? html`<div class="iw-panel-body ph-reconciliation-differences">
+        ${!data.issues.length ? note("No invoice differences in this review.") : ""}${receiptDifference}
+      </div>` : ""}`;
+    return html`<div class="ph-reconciliation">${heading("Reconciliation", "Month-end balances and QuickBooks coverage", html`<div class="ph-reconciliation-actions">
       <a class="btn soft sm" href="${exportPath}" download>${svg("dl")}Export invoice register</a>${action("Save snapshot", "close-review", "", true)}</div>`)}
       <div class="iw-period glass">${field("Billing month", html`<input type="month" id="iwClosePeriod" value="${data.period}" max="${defaultMonth()}">`)}
         <div><p class="hint">Balances on ${date(data.asOf)} for all invoices dated through month end. The filter applies to CSV exports and receipts in review.</p>
@@ -691,9 +705,7 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
       ${split(html`${panel("Month-end checklist", html`<div class="iw-list">${closeChecks.map(([key, label]) => item(label, counts[key], key === "overdue" ? "clock" : "doc",
         "acc", key === "dispatches" ? action("Review batch", "batch", data.period) : key === "overdue" ? action("Collections", "view", "collections")
           : key === "verification" ? action("Review invoices", "queue", "review") : ""))}</div>`, tag(data.closed ? "Month closed" : "In progress"))}
-        ${panel("Unresolved differences", html`<div class="iw-list">${data.issues.length ? data.issues.map(invoice => item(privateValue(invoice.business), html`${privateValue(invoice.number)} · ${invoice.reason}`, "warn", "warn", html`<a href="${link("invoices", { invoice: invoice.id })}" class="btn sm soft">View invoice</a>`)) : note("No invoice differences in this review.")}</div>
-          ${receiptCount ? html`<div class="ph-queue-link"><a class="btn soft sm" href="${receiptQueue}">${countLabel(receiptCount, search ? "matching receipt" : "receipt")} in review across sync coverage</a></div>`
-            : receiptReview && search ? note("No matching receipts in review.") : ""}`)}
+        ${panel("Unresolved differences", differences)}
         ${panel("Saved snapshots", last ? html`<div class="iw-list">${data.snapshots.map(entry => item(checked(entry.at), html`${privateValue(entry.by)} · ${entry.checked.length} reviewed`,
           "doc", "mut", action("View snapshot", "close-snapshot", entry.id)))}</div>` : note("Save a snapshot to compare later reviews."))}`,
         html`${panel("Ledger totals", html`<div class="iw-panel-body">${keyValues([["Applied in QuickBooks", privateValue(money(data.totals.appliedPence))],
@@ -703,7 +715,14 @@ window.WholesaleInvoiceWorkspace = function ({ api, html, raw, svg, put, title, 
         ${panel("Overdue ageing", html`<div class="iw-panel-body">${keyValues([["1–30 days", privateValue(money(data.balances.age30))], ["31–60 days", privateValue(money(data.balances.age60))], ["61+ days", privateValue(money(data.balances.ageOlder))]])}</div>`)}
         ${panel("Overdue by account", data.accounts.length ? html`<div class="iw-list">${data.accounts.map(account => item(privateValue(account.business),
           html`${privateValue(money(account.amountPence))} · ${countLabel(account.invoices, "invoice")}`, "clock", "warn", action("Billing account", "account-sheet", account.id)))}</div>` : note("No overdue balances for this review."))}`
-      )}`;
+      )}
+      ${panel("Reporting and payroll", html`<div class="iw-panel-body ph-reconciliation-reports">
+        <a class="btn soft" href="${link("reconciliation", { tool: "quickbooks" })}">QuickBooks activity</a>
+        ${accounting?.available ? html`<a class="btn soft" href="${link("reconciliation", { tool: "accounting" })}">QuickBooks accounting</a>` : ""}
+        <a class="btn soft" href="${link("reconciliation", { tool: "sales" })}">Sales reports</a>
+        <a class="btn soft" href="${link("reconciliation", { tool: "payroll" })}">Payroll review and CSV</a>
+      </div>`)}
+    </div>`;
   }
 
   function closeReview(data) {

@@ -467,6 +467,24 @@ html[data-hide-figures] #iwQbMatches .wi-check .tx{filter:blur(7px);user-select:
 .iw-tabs .btn:focus-visible{outline-offset:-3px}
 .ph-heading-actions,.ph-record-actions,.ph-reservation-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .ph-heading-actions{justify-content:end}
+.ph-reconciliation{display:grid;gap:var(--wi-gap);min-width:0}
+.ph-reconciliation>.iw-heading{flex-wrap:wrap}
+.ph-reconciliation>.iw-heading>div:first-child{flex:1 1 225px}
+.ph-reconciliation>.iw-heading>.ph-reconciliation-actions,.ph-reconciliation-reports{
+  display:flex;flex-wrap:wrap;align-items:stretch;gap:8px;min-width:0;max-width:100%
+}
+.ph-reconciliation :is(.ph-reconciliation-actions,.ph-reconciliation-reports,.ph-reconciliation-differences)>.btn{
+  min-height:44px;min-width:0;padding-inline:10px;justify-content:center;text-align:center
+}
+.ph-reconciliation-actions>.btn>.i{flex:none}
+.ph-reconciliation-differences>.btn{justify-self:start}
+.iw-list+.ph-reconciliation-differences{border-top:1px solid var(--line)}
+@container invoice-workspace (max-width:620px){
+  .ph-reconciliation>.iw-heading>.ph-reconciliation-actions,.ph-reconciliation-reports{
+    display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,132px),1fr))
+  }
+  .ph-reconciliation>.iw-heading>.ph-reconciliation-actions{flex-basis:100%}
+}
 .ph-register{align-items:start}
 .ph-register-queue,.ph-register-detail,.ph-today-selection{min-width:0}
 .ph-register-detail{top:calc(76px + env(safe-area-inset-top,0px))}
