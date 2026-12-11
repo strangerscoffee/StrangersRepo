@@ -22,3 +22,8 @@
   .ph-payroll-review .htable :is(th, td) { padding: 6px }
   .ph-payroll-review .htable tbody th { white-space: normal }
 }
+
+.ph-payroll-private-notice { display: none }
+html[data-hide-figures] .ph-payroll-private-notice { display: block }
+html[data-hide-figures] .ph-payroll-review :is(.hstats,.tablepanel,.payroll-list,.payroll-private-value),
+html[data-hide-figures] .ph-payroll-review > .note { display: none }

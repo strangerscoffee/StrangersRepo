@@ -43,9 +43,19 @@ const retry = () => new ProviderError(503);
 export const SNAPSHOT_READ_AGE = 5 * 60_000;
 // Mutation guards alias the receipt as p. An event that points to a revision the
 // fresh read did not cover must finish before the reservation or application.
-const eventNeedsRead = (event: string) => `((${event}.operation IN ('create','update') AND ${event}.event_at>p.provider_updated_at+2000)
+// Receipt CDC keys already persist the provider revision, including on jobs
+// queued by an earlier deployment. Signed webhook keys use a different prefix.
+const cdcToken = (event: string) => `substr(${event}.event_key,instr(${event}.event_key,':cdc:Payment:')+
+  length(':cdc:Payment:'||${event}.entity_id||':'||${event}.event_at||':'||${event}.operation||':'))`;
+const newerRevision = (event: string, evidence: string) => {
+  const token = cdcToken(event);
+  return `(${event}.event_key GLOB 'receipt-sync:*:cdc:Payment:*' AND ${token}<>'' AND
+    (${token} GLOB '*[^0-9]*' OR CAST(${token} AS INTEGER)>${evidence}.sync_token))`;
+};
+const eventNeedsRead = (event: string, evidence = 'p') => `((${event}.operation IN ('create','update')
+    AND (${event}.event_at>${evidence}.provider_updated_at+2000 OR ${newerRevision(event, evidence)}))
   OR (${event}.operation IN ('void','delete') AND p.status NOT IN ('void','deleted')
-    AND ${event}.event_at>=p.provider_updated_at-2000))`;
+    AND ${event}.event_at>=${evidence}.provider_updated_at-2000))`;
 const pendingPayment = (evidence: string) => `EXISTS(SELECT 1 FROM quickbooks_events e
   WHERE e.environment=p.environment AND e.realm_id=p.realm_id AND e.entity='Payment' AND e.entity_id=p.payment_id
     AND e.state<>'done' AND (${evidence}))`;
@@ -170,7 +180,7 @@ export async function readSnapshotPayment(env: Env, company: Connection, event: 
         AND p.sync_token<=s.sync_token AND (p.status NOT IN ('void','deleted') OR p.provider_updated_at<s.provider_updated_at)))
       AND NOT EXISTS(SELECT 1 FROM quickbooks_events e WHERE e.environment=?1 AND e.realm_id=?2 AND e.entity='Payment'
         AND e.entity_id=?3 AND e.event_key<>?4 AND e.state<>'done' AND (e.created_at>=s.read_started_at
-          OR (e.operation IN ('create','update') AND e.event_at>s.provider_updated_at+2000)
+          OR (e.operation IN ('create','update') AND (e.event_at>s.provider_updated_at+2000 OR ${newerRevision('e', 's')}))
           OR (e.operation IN ('void','delete') AND e.event_at>=s.provider_updated_at-2000)))
       AND NOT EXISTS(SELECT 1 FROM qb_payment_reservations r WHERE r.environment=?1 AND r.realm_id=?2 AND r.payment_id=?3
         AND r.status IN ('reserved','review','applied'))
@@ -188,8 +198,8 @@ export async function readSnapshotPayment(env: Env, company: Connection, event: 
   return { payment, startedAt: staged.read_started_at };
 }
 
-export async function readPayment(req: Request, env: Env, company: Connection, paymentId: string) {
-  const resources = await resourceReader(req, env, company), startedAt = Date.now();
+export async function readPayment(req: Request, env: Env, company: Connection, paymentId: string, startedAt = Date.now()) {
+  const resources = await resourceReader(req, env, company);
   let payment: RemotePayment | null = null;
   try {
     const result = await resources.read('/payment/' + id(paymentId) + '?minorversion=75');
@@ -203,7 +213,34 @@ export async function readPayment(req: Request, env: Env, company: Connection, p
   return { payment, startedAt };
 }
 
-type ReadNotice = { operation: string; at: number; lease?: { key: string; owner: string } };
+// Retain the last verified amounts and links while a receipt check is unresolved.
+function markPaymentCheckFailed(env: Env, company: Connection, paymentId: string, startedAt: number, reason: string) {
+  return env.DB.prepare(`UPDATE qb_payment_receipts SET
+    version=version+(status<>'review' OR reason<>?),status='review',reason=?,evidence_key='',read_started_at=?
+    WHERE environment=? AND realm_id=? AND payment_id=? AND status NOT IN ('void','deleted')
+      AND read_started_at<=? AND ${activeCompany}`)
+    .bind(reason, reason, startedAt, company.environment, company.realm_id, paymentId, startedAt, ...companyScope(company)).run();
+}
+
+export async function recheckPayment(req: Request, env: Env, company: Connection, paymentId: string) {
+  const startedAt = Date.now();
+  try {
+    const { payment } = await readPayment(req, env, company, paymentId, startedAt);
+    if (payment) {
+      const result = await projectPayment(env, company, paymentId, payment, startedAt);
+      return { payment, startedAt, saved: result.saved };
+    }
+  } catch (error) {
+    if (error instanceof ProviderError || error instanceof ApiError && error.code === 'quickbooks_read_too_large') {
+      await markPaymentCheckFailed(env, company, paymentId, startedAt, 'The QuickBooks receipt check could not be completed. Recheck the receipt for current amounts.');
+    }
+    throw error;
+  }
+  await markPaymentCheckFailed(env, company, paymentId, startedAt, 'QuickBooks could not find the original receipt. Check its status in QuickBooks.');
+  return { payment: null, startedAt, saved: false };
+}
+
+type ReadNotice = { operation: string; at: number; cdcToken?: string; lease?: { key: string; owner: string } };
 
 export async function projectPayment(env: Env, company: Connection, paymentId: string, payment: RemotePayment | null, startedAt: number, notice?: ReadNotice) {
   const key = [company.environment, company.realm_id, paymentId] as const;
@@ -227,8 +264,15 @@ export async function projectPayment(env: Env, company: Connection, paymentId: s
   };
   if (payment && operation === 'delete' && evidence.providerUpdatedAt <= notice!.at + 2_000) throw retry();
   if (payment && operation === 'void' && evidence.status !== 'void' && evidence.providerUpdatedAt <= notice!.at + 2_000) throw retry();
-  if (payment && evidence.providerUpdatedAt && (operation === 'create' || operation === 'update') &&
-      evidence.providerUpdatedAt < notice!.at - 2_000) throw retry();
+  if (payment && (operation === 'create' || operation === 'update')) {
+    // CDC advances a coverage watermark and needs a verified timestamp. A
+    // signed notice can still trigger its linked invoice reads when the
+    // payment lacks metadata. That payment has no confirmed spendable credit.
+    if ((notice?.cdcToken !== undefined || evidence.providerUpdatedAt) &&
+        evidence.providerUpdatedAt < notice!.at - 2_000) throw retry();
+    if (notice?.cdcToken && (!/^\d{1,32}$/.test(notice.cdcToken) || evidence.syncToken < 0 ||
+        BigInt(evidence.syncToken) < BigInt(notice.cdcToken))) throw retry();
+  }
   if (existing && (existing.provider_updated_at > evidence.providerUpdatedAt ||
       (existing.sync_token > evidence.syncToken && evidence.syncToken >= 0 && existing.status !== 'deleted'))) {
     if (evidence.providerUpdatedAt || existing.status !== 'review') throw retry();

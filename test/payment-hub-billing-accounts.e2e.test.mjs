@@ -210,3 +210,32 @@ test('Billing accounts uses a single phone pane and preserves the desktop direct
   await back.tap();
   await invoiceHeading.waitFor();
 });
+
+test('Hide figures shields the account statement from view and the accessibility tree', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await seedAccounts(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const sensitive = /Beech Coffee Services|beech@accounts\.fixture\.invalid|10 Fixture Lane|INV-FIXTURE-BILLING|£17\.00/;
+  for (const width of [390, 1280]) {
+    const context = await openLocalBrowser(fixture, browser, { width, height:844 }, true, { hasTouch:width < 500 });
+    try {
+      const page = await context.newPage();
+      await page.goto(hub + '/invoices?tool=legacy-account&customer=beech');
+      await page.getByRole('button', { name:'Hide figures', exact:true }).click();
+      await page.getByRole('button', { name:'Open account statement and schedule', exact:true }).click();
+      const sheet = page.locator('#sheet');
+      await sheet.getByRole('button', { name:'Preview statement', exact:true }).click();
+      await heading(sheet, 'Account statement').waitFor();
+      assert.doesNotMatch(await sheet.ariaSnapshot(), sensitive);
+      assert.doesNotMatch(await sheet.innerText(), sensitive);
+      assert.match(await sheet.getByRole('link', { name:'Download PDF', exact:true }).getAttribute('href'), /\/statement\/pdf\?review=/);
+      await sheet.getByRole('button', { name:'Reveal figures', exact:true }).click();
+      assert.match(await sheet.ariaSnapshot(), /beech@accounts\.fixture\.invalid/);
+      assert.match(await sheet.ariaSnapshot(), /INV-FIXTURE-BILLING/);
+      await sheet.getByRole('button', { name:'Back', exact:true }).click();
+      await heading(sheet, 'Billing account').waitFor();
+    } finally { await context.close(); }
+  }
+});

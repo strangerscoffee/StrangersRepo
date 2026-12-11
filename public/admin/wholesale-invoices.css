@@ -589,7 +589,8 @@ html:not([data-hide-figures]) .iw-pairs>div:has(.ph-order-reference) .ph-invoice
 }
 @keyframes ph-sync-wait{50%{opacity:.45}}
 .ph-warning{color:var(--warn)}
-.ph-private-mask{display:none}
+.ph-private-mask,.ph-reveal-figures{display:none}
+html[data-hide-figures] .ph-reveal-figures{display:inline-flex}
 html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-value{display:none!important}
 html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:inline;filter:none;user-select:none}
 @container invoice-workspace (max-width:740px){

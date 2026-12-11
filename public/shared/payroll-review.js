@@ -66,11 +66,11 @@
       el("span", { text: "Older approved holidays without saved charges use the calendar days in the booking. Check the estimated days before signing off." }))));
     if (r.openShifts) notes.push(el("div", { class: "alert rp warn", role: "note" }, el("span", { class: "ic" }, warn()), el("span", { class: "t" },
       el("b", { text: `${plural(r.openShifts, "unassigned shift")} excluded` }),
-      el("span", { text: `${hrs(r.openHours)}h of planned work without an assigned person.` }))));
+      el("span", { class: "payroll-private-value", text: `${hrs(r.openHours)}h of planned work without an assigned person.` }))));
     if (signoff.status === "changed") notes.unshift(el("div", { class: "alert rp warn", role: "status" }, el("span", { class: "ic" }, warn()), el("span", { class: "t" },
       el("b", { text: "Payroll changed after sign-off" }),
       el("span", { text: "Review the current figures and sign off again before exporting." }),
-      signoff.removed.length ? el("span", { text: `Removed from this period: ${signoff.removed.join(", ")}.` }) : null,
+      signoff.removed.length ? el("span", { class: "payroll-private-value", text: `Removed from this period: ${signoff.removed.join(", ")}.` }) : null,
       signoff.unassignedChanged ? el("span", { text: "Unassigned shifts changed." }) : null)));
     const missing = r.missing.length ? el("details", { class: "panel payroll-details" },
       el("summary", { text: `${plural(r.missing.length, "shift")} without recorded hours` }),
@@ -146,7 +146,7 @@
     }
     return el("section", { class: "panel payroll-signoff", "aria-label": "Payroll sign-off" },
       el("h2", { text: summary }),
-      el("p", { class: "note", text: signoff.status === "signed" ? signature(latest) : "Sign off these figures to unlock the payroll CSV." }),
+      el("p", { class: signoff.status === "signed" ? "note payroll-private-value" : "note", text: signoff.status === "signed" ? signature(latest) : "Sign off these figures to unlock the payroll CSV." }),
       warning, el("div", { class: "row hdl" }, submit, evidence), history);
   }
 

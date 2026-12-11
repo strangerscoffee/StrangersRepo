@@ -41,3 +41,7 @@ button.w-tab-cleared:hover{background:var(--sunk)}
 .w-tab-card .pill{max-width:50%;white-space:normal;text-align:center}
 .w-tabs-sub{font-size:16px}
 @media(max-width:600px){.w-tabs-workspace{padding:14px}.w-tabs-workspace>.group{min-width:0}}
+
+html[data-hide-figures] :is(.w-tabs-workspace,.w-tab-sheet) :is(.w-tab-figures,.ph-private-value){display:none!important}
+html[data-hide-figures] :is(.w-tabs-workspace,.w-tab-sheet) .ph-private-mask{display:inline;filter:none}
+.w-tab-sheet .ph-reveal-figures{margin-bottom:12px}

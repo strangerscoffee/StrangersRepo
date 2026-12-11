@@ -6,7 +6,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     return select?.getClientRects().length ? select : $(`[data-act="wh-status"][data-id="${status}"]`);
   }
   const packing = window.SCWholesalePacking, preparation = window.SCWholesalePreparation;
-  const featureOptions = { api, html, raw, svg, put, openSheet, closeSheet, reload, toast, confirmAction };
+  const featureOptions = { api, html, raw, svg, put, openSheet, closeSheet, reload, toast, confirmAction, revealFigures };
   const printUI = install(window.WholesalePrint, featureOptions);
   let invoiceUI, insightsUI, tabsUI, setupChecks, bikeCourierUI;
   let pendingRoastPlan = false;
@@ -467,7 +467,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     if (route.view === "invoices" && tool === "tabs") {
       if (!await loadFeature("wh-tabs")) return html``;
       title = "Customer tabs";
-      content = tabsUI ? await tabsUI.view(read, {customer: params.get("customer"), order: params.get("order")}) : unavailable(title);
+      content = tabsUI ? await tabsUI.view(read, {customer: params.get("customer"), branch: params.get("branch"), order: params.get("order")}) : unavailable(title);
     } else if (route.view === "reconciliation" && tool === "payroll") {
       title = "Payroll";
       content = payroll(params);
@@ -516,9 +516,9 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
         onNavigationChange();
       }
       if (route.view === "invoices") {
-        const customer = params.get("customer");
+        const customer = params.get("customer"), order = params.get("order");
         content = html`${content}${paymentSummary}<nav class="ph-ledger-links" aria-label="Invoice account tools">
-          <a class="btn soft" href="${hubHref("invoices", {tool:"tabs", ...(customer ? {customer} : {})})}">Customer tabs</a>
+          <a class="btn soft" href="${hubHref("invoices", {tool:"tabs", ...(customer ? {customer, branch: params.get("branch") || "all", ...(order ? {order} : {})} : {})})}">Customer tabs</a>
           ${customer ? html`<a class="btn soft" href="${hubHref("invoices", {tool:"account",customer,branch:params.get("branch") || "all"})}">Billing account</a>`
             : html`<a class="btn soft" href="#payment-hub/invoices?tool=accounts">Billing accounts</a>
               <a class="btn soft" href="#payment-hub/invoices?tool=account-emails">Import account emails</a>`}
@@ -1022,20 +1022,24 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   // Hide figures (the owner's request, 23 Nov 2026): on Insights and Invoicing, one tap blurs sales, money, customer
   // names and charts on screen, for when someone's looking at the display. On this device only (localStorage
   // sc.admin.hideFigures), a screen shield rather than security: the data is still in the page.
-  const figuresHidden = () => { try { return localStorage.getItem("sc.admin.hideFigures") === "1"; } catch { return false; } };
-  document.documentElement.toggleAttribute("data-hide-figures", figuresHidden());
+  try { document.documentElement.toggleAttribute("data-hide-figures", localStorage.getItem("sc.admin.hideFigures") === "1"); } catch {}
+  const figuresHidden = () => document.documentElement.hasAttribute("data-hide-figures");
   function privacyToggle() {
     const on = figuresHidden();
     return html`<button class="btn soft w-privacy-toggle" type="button" data-act="wh-privacy" aria-pressed="${on ? "true" : "false"}" title="Blur figures on screen (H)">${raw(on
       ? '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 3l18 18M10.6 5.1A10 10 0 0 1 12 5c6 0 10 7 10 7a17 17 0 0 1-3.2 3.9M6.6 6.6C3.8 8.4 2 12 2 12s4 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2"/></svg>'
       : '<svg class="i" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></svg>')}<span>${on ? "Figures hidden" : "Hide figures"}</span></button>`;
   }
-  function setFiguresHidden(on) {
+  function setFiguresHidden(on, focusToggle = true) {
     try { if (on) localStorage.setItem("sc.admin.hideFigures", "1"); else localStorage.removeItem("sc.admin.hideFigures"); } catch {}
     document.documentElement.toggleAttribute("data-hide-figures", on);
     for (const button of document.querySelectorAll('[data-act="wh-privacy"]')) { const next = document.createElement("div"); put(next, privacyToggle()); button.replaceWith(next.firstElementChild); }
-    $('[data-act="wh-privacy"]')?.focus({ preventScroll: true });
+    if (focusToggle) $('[data-act="wh-privacy"]')?.focus({ preventScroll: true });
     toast(on ? "Figures hidden on this screen" : "Figures shown");
+  }
+  function revealFigures() {
+    setFiguresHidden(false, false);
+    $("#sheetTitle")?.focus({ preventScroll: true });
   }
   // "H" switches it too (not while typing).
   document.addEventListener("keydown", (event) => {

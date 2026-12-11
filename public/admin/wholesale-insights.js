@@ -7,6 +7,8 @@
 window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, closeSheet, reload, toast, confirmAction }) {
   const root = "/api/admin/wholesale/insights";
   const $ = (s) => document.querySelector(s);
+  const privateName = (name) => html`<span class="ins-private-value">${name}</span><span class="ins-private-mask">Hidden account</span>`;
+  const privateReportNote = () => html`<p class="hint ins-private-notice">Report figures and account names are hidden on this screen.</p>`;
   const money = (pence) => new Intl.NumberFormat("en-GB", { style: "currency", currency: "GBP", maximumFractionDigits: Math.abs(pence) >= 100000 ? 0 : 2 }).format(pence / 100);
   const kgNum = (grams, digits = 1) => new Intl.NumberFormat("en-GB", { maximumFractionDigits: digits }).format(grams / 1000);
   const kg = (grams, digits = 1) => `${kgNum(grams, digits)} kg`;
@@ -255,16 +257,18 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
 
   /* ---------- one customer ---------- */
   function customerCard(c) {
-    return html`<section class="ins-section glass ins-customer" aria-labelledby="insCustTitle"><header class="ins-head"><div><p class="ins-move-k">Customer</p><h3 id="insCustTitle">${c.name}</h3></div><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></header>
+    return html`<section class="ins-section glass ins-customer" aria-labelledby="insCustTitle"><header class="ins-head"><div><p class="ins-move-k">Customer</p><h3 id="insCustTitle">${privateName(c.name)}</h3></div><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></header>
       <div class="kvs ins-cust-kvs"><div class="kv"><span>Last order</span><span>${longDay(c.last)}</span></div><div class="kv"><span>Usually orders</span><span>${c.usualDays ? `every ${c.usualDays} days` : "Not enough orders yet"}</span></div>${c.nextDue ? html`<div class="kv"><span>Next order due</span><span>${longDay(c.nextDue)}</span></div>` : ""}<div class="kv"><span>Orders</span><span>${n(c.orders)} since ${longDay(c.first)}</span></div><div class="kv"><span>All time</span><span>${money(c.pence)} · ${kg(c.grams, 0)}</span></div></div>
       ${c.top.length ? html`<p class="hint">Usually orders ${c.top.join(", ")}.</p>` : ""}</section>`;
   }
   // Search the customer list (everyone who has bought, from site orders and QuickBooks history) and pick one.
   function openPicker() {
     const all = data.customers;
+    const maskedReport = workspace === "sales";
     const list = (q) => { const t = q.trim().toLowerCase(), rows = all.filter((c) => !t || c.name.toLowerCase().includes(t)).slice(0, 100);
-      return rows.length ? html`${rows.map((c) => html`<button class="item ins-pick-row" type="button" data-sheet="pick" data-id="${c.key}"><span class="tx"><b>${c.name}</b><span>${kg(c.recentGrams, 0)} in the last 3 months · last order ${longDay(c.last)}</span></span><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></button>`)}` : html`<p class="hint">No customer matches “${q}”.</p>`; };
+      return rows.length ? html`${rows.map((c) => html`<button class="item ins-pick-row" type="button" data-sheet="pick" data-id="${c.key}"><span class="tx"><b>${maskedReport ? privateName(c.name) : c.name}</b><span class="${maskedReport ? "ins-private-value" : ""}">${kg(c.recentGrams, 0)} in the last 3 months · last order ${longDay(c.last)}</span></span><span class="pill ${STATUS[c.status][1]}">${STATUS[c.status][0]}</span></button>`)}` : html`<p class="hint">No matching customers.</p>`; };
     openSheet(html`<div class="w-sheet ins-picker"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Choose a customer</h2><p class="hint">See one customer's sales, coffees and forecast.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
+      ${maskedReport ? privateReportNote() : ""}
       <label class="field"><span class="fl">Search customers</span><input id="insCustSearch" type="search" autocomplete="off" placeholder="Business name"></label>
       ${customer ? html`<button class="btn soft" type="button" data-sheet="pick" data-id="">Show all customers</button>` : ""}
       <div class="group ins-pick-list" id="insPickList">${list("")}</div></div>`, async (action, element) => {
@@ -295,6 +299,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     // The fixed action remains available and focused while only the matches refresh.
     const all = html`<button class="item ins-pick-row" type="button" data-sheet="accounting-account" data-id=""><span class="tx"><b>All matched accounts</b></span></button>`;
     openSheet(html`<div class="w-sheet ins-picker w-sensitive"><div class="wp-sheet-head"><div><h2 id="sheetTitle" tabindex="-1">Find a wholesale account</h2><p class="hint">Search accounts with reviewed QuickBooks transactions.</p></div><button class="btn soft" type="button" data-sheet="close" aria-label="Close">${svg("x")}</button></div>
+      ${privateReportNote()}
       <label class="search">${svg("search")}<input id="insAccountingSearch" type="search" aria-label="Search reviewed accounts" placeholder="Business name" maxlength="120"></label>
       <div class="ins-pick-list">${all}<div id="insAccountingAccounts" aria-live="polite"></div></div></div>`, async (action, element) => {
       if (action !== "accounting-account") return;
@@ -316,7 +321,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
         const counts = new Map();
         for (const account of accounts) counts.set(account.name, (counts.get(account.name) || 0) + 1);
         put(list, html`${accounts.map(account => html`<button class="item ins-pick-row" type="button" data-sheet="accounting-account" data-id="${account.id}">
-          <span class="tx"><b>${account.name}</b>${counts.get(account.name) > 1 ? html`<span>Account reference ${account.id}</span>` : ""}</span></button>`)}
+          <span class="tx"><b>${privateName(account.name)}</b>${counts.get(account.name) > 1 ? html`<span class="ins-private-value">Account reference ${account.id}</span>` : ""}</span></button>`)}
           ${result.more ? html`<p class="hint">Narrow the search to see more matching accounts.</p>` :
             !result.accounts?.length ? html`<p class="hint">No reviewed accounts match.</p>` : ""}`);
       } catch (error) {
@@ -334,12 +339,15 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     void find();
   }
 
+  const unavailableAccounting = () => html`<section class="ins-section glass">
+    <p class="hint" role="status">Reviewed QuickBooks accounting is unavailable.</p>
+    <div><a class="btn soft" href="#payment-hub/reconciliation?tool=quickbooks">Open QuickBooks activity</a></div>
+  </section>`;
+
   function accountingReport(report, issue) {
     if (issue) return html`<section class="ins-section glass"><h3>QuickBooks accounting</h3><p role="alert">${issue}</p>
       <div><button class="btn soft" type="button" data-act="wh-ins-accounting-reset">Reset report filters</button></div></section>`;
-    if (!report) return html`<section class="ins-section glass"><h3>QuickBooks accounting</h3>
-      <p class="hint">No reviewed QuickBooks history is available for Insights. Review and publish eligible Live data in QuickBooks settings.</p>
-      <div><a class="btn soft" href="#settings/quickbooks">Open QuickBooks settings</a></div></section>`;
+    if (!report) return unavailableAccounting();
     const { period: current, prior, changePence, products } = report;
     const monthTicks = current.months.map(value => day(value.from, { month: "short" }));
     const peak = Math.max(1, ...[...current.months, ...prior.months].map(value => Math.abs(value.netPence ?? 0)));
@@ -352,7 +360,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const volume = packs => packs.toLocaleString("en-GB", { maximumFractionDigits: 3 });
     const packName = { quarter: "250 g", half: "500 g", kilo: "1 kg" };
     return html`<section class="ins-section glass"><header class="ins-head"><h3>Reviewed QuickBooks accounting</h3>
-      <button class="btn soft ins-pick" id="insAccountingAccount" type="button" data-act="wh-ins-accounting-pick" aria-haspopup="dialog">${svg("search")}${report.account ? html`<span class="num">${report.account.name}</span>` : "All matched accounts"}</button></header>
+      <button class="btn soft ins-pick" id="insAccountingAccount" type="button" data-act="wh-ins-accounting-pick" aria-haspopup="dialog">${svg("search")}${report.account ? privateName(report.account.name) : "All matched accounts"}</button></header>
       <p class="hint">Reviewed dates ${longDay(report.reviewedFrom)} to ${longDay(report.reviewedTo)} · Captured ${reviewDate.format(report.capturedAt)} · Published ${reviewDate.format(report.publishedAt)} (UK time)</p>
       <p class="hint">Uses QuickBooks transaction dates and matched wholesale accounts. Net sales include credits and refunds and exclude VAT. Site exports are excluded. This report is separate from site orders and CSV imports.</p>
       <div class="ins-accounting-year"><button class="btn soft" type="button" data-act="wh-ins-accounting-year" data-id="${current.year - 1}" aria-label="Previous reviewed year" ${current.year <= report.firstYear ? raw("disabled") : ""}>‹</button>
@@ -390,7 +398,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     ]);
     if (!loaded || reading !== viewRevision) return html``;
     const accountingAvailable = options?.available === true;
-    if (finance === "accounting" && !accountingAvailable) return html`<p class="hint">Reviewed QuickBooks accounting is unavailable.</p>`;
+    if (finance === "accounting" && !accountingAvailable) return unavailableAccounting();
     const s = data.sources, cut = slice();
     const sourceText = [s.siteOrders ? `${n(s.siteOrders)} site ${s.siteOrders === 1 ? "order" : "orders"} since ${longDay(s.firstSiteOrder)}` : "no site orders yet", s.historyRows ? `QuickBooks history ${longDay(s.historyFirst)} to ${longDay(s.historyUntil && s.historyUntil <= s.historyLast ? s.historyUntil : s.historyLast)}` : "no QuickBooks history imported"].join(" · ");
     const empty = !data.weekly.length && !data.roast.rows.length;
@@ -402,14 +410,15 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
       if (reading !== viewRevision || workspace !== "accounting" || path !== accountingPath()) return html``;
     }
     const views = finance || empty ? [] : [["roast","Roast plan"],["forecast","Forecast"]];
-    return html`<div class="ins-workspace">${workspace === "accounting" ? "" : html`<div class="toolbar"><p class="hint">${sourceText}</p>
-      ${finance ? html`<div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge">${s.unreviewedProducts}</span>` : ""}</button>` : ""}${empty ? "" : html`<button class="btn soft" type="button" data-act="wh-ins-csv">${svg("dl")}Download CSV</button>`}</div>`
+    const customerLabel = finance && data.customer ? privateName(data.customer.name) : data.customer?.name || "All customers";
+    return html`<div class="ins-workspace${finance ? " ins-finance" : ""}">${finance ? privateReportNote() : ""}${workspace === "accounting" ? "" : html`<div class="toolbar"><p class="hint${finance ? " ins-private-value" : ""}">${sourceText}</p>
+      ${finance ? html`<div class="row ins-actions"><button class="btn soft" type="button" data-act="wh-ins-import">${svg("plus")}Import QuickBooks history</button>${s.historyRows ? html`<button class="btn soft" type="button" data-act="wh-ins-products">QuickBooks products${s.unreviewedProducts ? html` <span class="badge ins-private-value">${s.unreviewedProducts}</span>` : ""}</button>` : ""}${empty ? "" : html`<button class="btn soft" type="button" data-act="wh-ins-csv">${svg("dl")}Download CSV</button>`}</div>`
         : html`<div class="row"><a class="btn soft" href="#payment-hub/reconciliation?tool=sales">Sales reports</a>${accountingAvailable ? html`<a class="btn soft" href="#payment-hub/reconciliation?tool=accounting">QuickBooks accounting</a>` : ""}</div>`}</div>
-      ${finance && s.unreviewedProducts ? html`<div class="ins-note group"><p><b>${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</b> Check the coffee and bag size mappings for the imported history.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}`}
+      ${finance && s.unreviewedProducts ? html`<div class="ins-note group"><p><b><span class="ins-private-value">${s.unreviewedProducts} QuickBooks ${s.unreviewedProducts === 1 ? "product needs" : "products need"} checking.</span><span class="ins-private-mask">QuickBooks products need checking.</span></b> Check the coffee and bag size mappings for the imported history.</p><button class="btn sm soft" type="button" data-act="wh-ins-products">Check products</button></div>` : ""}`}
       ${views.length ? html`<div class="w-queue-controls" role="group" aria-label="Insights views">${views.map(([id,label]) => html`<button class="btn sm soft" type="button" data-act="wh-ins-view" data-id="${id}" aria-pressed="${workspace === id}">${label}</button>`)}</div>` : ""}
       ${workspace === "accounting" ? html`<div class="ins-results">${accountingReport(accounting, issue)}</div>` :
       empty ? html`<div class="w-empty"><span class="ic mut">${svg("pulse")}</span><h3>No sales to show yet</h3><p>Sales history appears as customer orders arrive or reports are imported.</p></div>` : html`
-      <div class="ins-filters"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${data.customer ? data.customer.name : "All customers"}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}</div>
+      <div class="ins-filters"><button class="btn soft ins-pick ${data.customer ? "on" : ""}" type="button" data-act="wh-ins-pick" aria-haspopup="dialog">${svg("search")}${customerLabel}</button>${data.customer ? html`<button class="btn soft sm" type="button" data-act="wh-ins-customer" data-id="" aria-label="Show all customers">${svg("x")}All customers</button>` : ""}</div>
       ${workspace === "sales" ? html`<div class="segwrap ins-periods"><div class="seg" data-sc-slider="admin-insights-period" role="group" aria-label="Period">${PERIODS.map(([v, l]) => html`<button type="button" data-act="wh-ins-period" data-id="${v}" aria-pressed="${period === v}">${l}</button>`)}</div></div>` : ""}
       <div class="ins-results">${workspace === "sales" ? html`${data.customer ? customerCard(data.customer) : ""}${tiles(cut)}${movers(cut)}${overTime(cut)}${byCoffee(cut)}${data.customer ? "" : customers()}` : workspace === "forecast" ? forecast() : roast()}</div>`}</div>`;
   }
@@ -526,7 +535,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
         const total = parsed.rows.reduce((t, r) => t + r.pence, 0);
         draw(html`<div class="ins-preview group"><p class="ins-file-name"><b>${parsed.fileName}</b></p>
           <p><b>${n(parsed.rows.length)} sales lines</b> from ${longDay(dates[0])} to ${longDay(dates[dates.length - 1])}</p>
-          <p>${n(products.size)} products · ${n(customers.size)} customers · ${money(total)} in total</p>
+          <p class="ins-private-value">${n(products.size)} products · ${n(customers.size)} customers · ${money(total)} in total</p>
           ${parsed.skipped ? html`<p class="hint">${n(parsed.skipped)} other rows left out (payments, totals and the like).</p>` : ""}
           ${parsed.columns.customer || parsed.columns.product ? "" : html`<p class="hint">No customer column: customers will show as Unknown.</p>`}</div>`);
         go.disabled = false;
@@ -540,7 +549,7 @@ window.WholesaleInsights = function ({ api, html, raw, svg, put, openSheet, clos
     const h = await api("GET", root + "/history"), coffees = h.coffees;
     if (!stillOpen() || visit !== generation || route !== location.hash) return;
     const choice = (p, i) => { const m = p.mapping || { pack: "ignore" }, other = m.pack !== "ignore" && !m.coffee;
-      return html`<tr data-product-row="${i}"><th scope="row">${p.product}<small>${n(p.qty)} sold · ${money(p.pence)} · ${month(p.first)}–${month(p.last)}</small>${p.mapping && !p.mapping.reviewed ? html`<span class="pill warn">Check</span>` : ""}</th>
+      return html`<tr data-product-row="${i}"><th scope="row">${p.product}<small class="ins-private-value">${n(p.qty)} sold · ${money(p.pence)} · ${month(p.first)}–${month(p.last)}</small>${p.mapping && !p.mapping.reviewed ? html`<span class="pill warn">Check</span>` : ""}</th>
         <td><select data-map-coffee aria-label="Coffee for ${p.product}"><option value="">Not coffee</option>${coffees.map((c) => html`<option value="${c.id}" ${m.coffee === c.id ? raw("selected") : ""}>${c.title}</option>`)}<option value="other" ${other ? raw("selected") : ""}>Another coffee…</option></select>
           <input data-map-title type="text" maxlength="120" placeholder="Coffee name" value="${other ? m.title : ""}" aria-label="Coffee name for ${p.product}" ${other ? "" : raw("hidden")}></td>
         <td><select data-map-pack aria-label="Bag size for ${p.product}">${[["quarter", "250 g bag"], ["kilo", "1 kg bag"], ["half", "500 g bag"], ["other", "Other weight"]].map(([v, l]) => html`<option value="${v}" ${m.pack === v ? raw("selected") : ""}>${l}</option>`)}</select>

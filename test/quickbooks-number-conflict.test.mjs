@@ -40,15 +40,21 @@ async function numbering(shared) {
   return (await ok('PUT', wholesale + '/invoice-settings/numbering', { ifVersion: (await settings()).version, shared })).data;
 }
 
-async function issue() {
+async function draftOrder() {
   const profile = (await ok('GET', '/api/wholesale/session', undefined, buyer)).data.customer;
   const { order } = (await ok('POST', '/api/wholesale/orders', {
     requestId: crypto.randomUUID(), customerVersion: profile.version, delivery: 'Roastery collection',
     lines: [{ productId: 'brazil', pack: 'kilo', grind: 'beans', quantity: 2, price: 1800 }],
   }, buyer)).data;
-  return (await ok('POST', `${wholesale}/orders/${order.id}/invoice`, {
-    orderVersion: order.version, settingsVersion: (await settings()).version, invoiceDate: '2026-12-07', supplyDate: '2026-12-07',
-  })).data.invoice;
+  return {
+    path: `${wholesale}/orders/${order.id}/invoice`, customerId: profile.id,
+    body: { orderVersion: order.version, settingsVersion: (await settings()).version, invoiceDate: '2026-12-07', supplyDate: '2026-12-07' },
+  };
+}
+
+async function issue() {
+  const { path, body } = await draftOrder();
+  return (await ok('POST', path, body)).data.invoice;
 }
 
 async function exportState(id) {
@@ -313,6 +319,38 @@ test('The shared sequence follows an older numeric suffix even when the prefix c
   } finally {
     provider.state.otherForms = undefined;
     server.sql(`UPDATE wholesale_invoices SET invoice_number='${row.invoice_number}' WHERE seq=${row.seq}`);
+    if ((await settings()).settings.sharedNumbering) await numbering(false);
+  }
+});
+
+test('Manual shared-number issuance stops when billing policy changes during lookup', async () => {
+  const before = invoiceCount();
+  const posts = writes().length;
+  provider.state.otherForms = { sandbox: { SalesReceipt: [{ Id: '9100', DocNumber: '22000' }] } };
+  let release;
+  const wait = new Promise(resolve => { release = resolve; });
+  let result;
+  try {
+    const { nextNumber } = await numbering(true);
+    const { path, body, customerId } = await draftOrder();
+    const billingPath = wholesale + '/customers/' + customerId + '/billing';
+    const { version } = (await ok('GET', billingPath)).data;
+    assert.equal((await ok('POST', path + '/preview', body)).data.invoice.id, null);
+    provider.state.readGate = { path: '/query', query: "FROM Invoice WHERE DocNumber = '" + nextNumber + "'", once: true, wait };
+    result = call('POST', path, body);
+    for (let tries = 0; provider.state.readGate && tries < 200; tries++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(provider.state.readGate, null, 'invoice draft validated before the provider lookup paused');
+    await ok('PUT', billingPath, { ifVersion: version, noInvoice: true, hidePrices: false, paymentTerms: 'net-30' });
+    release();
+    assert.equal((await result).status, 409);
+    assert.equal(invoiceCount(), before);
+    assert.equal(writes().length, posts);
+    assert.equal((await call('POST', path, body)).data.code, 'no_invoice');
+  } finally {
+    release();
+    await result;
+    provider.state.readGate = null;
+    provider.state.otherForms = undefined;
     if ((await settings()).settings.sharedNumbering) await numbering(false);
   }
 });

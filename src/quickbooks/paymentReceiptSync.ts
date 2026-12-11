@@ -28,6 +28,14 @@ const inventoryChanged = () => new ApiError(503, 'quickbooks_payment_inventory_c
 
 const prefixRange = (prefix: string) => [prefix, prefix + '\uffff'] as const;
 
+// The caller supplies the snapshot event alias e and binds the active connection revision.
+export const verifiedSnapshotDeletion = `e.operation='snapshot' AND e.lease_until<=${timeCurrent}
+  AND EXISTS(SELECT 1 FROM qb_payment_receipts p WHERE p.environment=e.environment AND p.realm_id=e.realm_id
+    AND p.payment_id=e.entity_id AND p.connection_generation=? AND p.connection_version=? AND p.status='deleted'
+    AND p.provider_updated_at>=e.event_at-2000 AND p.provider_updated_at<=p.read_started_at+2000
+    AND p.read_started_at>=e.created_at)`;
+
+
 async function seed(env: Env, company: Connection, now: number) {
   const scope = companyScope(company);
   const target = [company.environment, company.realm_id] as const;
@@ -225,6 +233,14 @@ export async function runPaymentReceiptSync(req: Request, env: Env, preferred?: 
     let work: Work[] = [];
     const verified = recent || job;
     const previousPrefix = verified.batch_prefix;
+    if (previousPrefix && (recent || job.phase === 'snapshot')) {
+      // A later, verified deletion can finish an older inventory item. Its page
+      // still has to pass the normal inventory count check before scan coverage.
+      await env.DB.prepare(`UPDATE quickbooks_events AS e SET state='done',retry_at=0,last_error='',lease_owner=NULL,lease_until=0
+        WHERE e.event_key>=? AND e.event_key<? AND e.state<>'done' AND ${verifiedSnapshotDeletion}
+        AND EXISTS(SELECT 1 FROM qb_payment_sync WHERE ${finishFence})`)
+        .bind(...prefixRange(previousPrefix), company.generation, company.version, ...finishArgs).run();
+    }
     const pending = previousPrefix ? await workState(env, previousPrefix) : null;
     if (pending?.pending) {
       const error = pending.blocked ? 'Some QuickBooks receipts need another check. Use Sync receipts to retry.' : job.last_error;

@@ -919,7 +919,9 @@
         if (!active() || !await reload()) return;
         $("#paymentHubPayroll [data-payroll-focus]")?.focus({preventScroll:true});
       };
-      host.replaceChildren(...SCPayroll.review(result, monthly),
+      host.replaceChildren(
+        SC.el("p", { class:"hint ph-payroll-private-notice", text:"Employee names and hours are hidden on this screen." }),
+        ...SCPayroll.review(result, monthly),
         SCPayroll.signoffActions(result, {query, isCurrent:active, api, toast, refresh}));
     } catch (error) {
       if (active()) put(host, html`<p role="alert">${error.message}</p><button class="btn soft" type="button" data-act="reload-payroll">Try again</button>`);

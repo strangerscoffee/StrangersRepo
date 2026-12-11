@@ -19,7 +19,8 @@ const readyEvent = `e.state IN ('queued','processing') AND e.lease_until<=?1
     SELECT 1 FROM quickbooks_events other WHERE other.environment=e.environment AND other.realm_id=e.realm_id
       AND other.entity=e.entity AND other.entity_id=e.entity_id AND other.event_key<>e.event_key
       AND other.state IN ('queued','processing')
-      AND ((other.state='queued' AND other.retry_at>?1) OR (other.state='processing' AND other.lease_until>?1))
+      AND ((other.state='queued' AND other.retry_at>?1
+        AND NOT (e.entity='Payment' AND e.operation='delete' AND other.operation='snapshot' AND other.event_at<=e.event_at+2000)) OR (other.state='processing' AND other.lease_until>?1))
   )`;
 const pollLeaseCurrent = `lease_until>CAST((julianday('now')-2440587.5)*86400000 AS INTEGER)`;
 export const machineRequest=(env:Env)=>new Request(env.QUICKBOOKS_REDIRECT_URI||'https://'+(env.ADMIN_HOST||env.COOKIE_DOMAIN||'staffstrangerscoffee.com')+'/api/admin/wholesale/quickbooks/status');
@@ -56,7 +57,8 @@ async function completeEvent(env:Env,row:Event,owner:string,state='done',error='
 async function paymentEventInvoices(req: Request, env: Env, company: Connection, row: Event, owner: string): Promise<string[] | undefined> {
   if (!['create','update','void','delete','check','snapshot','sweep'].includes(row.operation)) return undefined;
   const staged = await readSnapshotPayment(env, company, row);
-  const notice = { operation: row.operation, at: row.event_at, lease: { key: row.event_key, owner } };
+  const cdcToken = /^receipt-sync:[^:]+:cdc:Payment:\d+:\d+:(?:create|update):([^:]*)$/.exec(row.event_key)?.[1];
+  const notice = { operation: row.operation, at: row.event_at, cdcToken, lease: { key: row.event_key, owner } };
   let observation = staged || await readPayment(req, env, company, row.entity_id);
   let result = await projectPayment(env, company, row.entity_id, observation.payment, observation.startedAt, notice).catch(error => {
     if (staged && error instanceof ProviderError && error.providerStatus === 503) return undefined;

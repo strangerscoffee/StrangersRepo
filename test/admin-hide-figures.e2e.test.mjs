@@ -71,11 +71,27 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await p.waitForFunction(() => document.documentElement.hasAttribute("data-hide-figures"));
     assert.equal(await p.locator('[data-act="wh-privacy"]').getAttribute("aria-pressed"), "true");
     assert.match(await p.locator('[data-act="wh-privacy"]').textContent(), /Figures hidden/);
-    await p.waitForTimeout(300);
-    const names = await readable(p, "Secret Sales Café"), money = await readable(p, "£\\d");
-    assert.ok(names.length && names.every((r) => !r), "customer names blurred " + await p.evaluate((t) => { const w = document.createTreeWalker(document.querySelector(".w-content"), NodeFilter.SHOW_TEXT), out = []; for (let n = w.nextNode(); n; n = w.nextNode()) if (new RegExp(t).test(n.textContent)) { let e = n.parentElement, path = []; while (e && !e.classList.contains("w-content")) { path.push(e.tagName + "." + [...e.classList].join(".")); e = e.parentElement; } out.push(path.join(" < ")); } return out.join(" | "); }, "Secret Sales Café"));
-    assert.ok(money.length && money.every((r) => !r), "money blurred " + await where(p, "£\\d"));
-    assert.ok((await readable(p, "Customers")).some(Boolean), "section headings stay readable");
+    await p.getByText("Report figures and account names are hidden on this screen.").waitFor();
+    const report = p.locator(".ins-workspace");
+    assert.doesNotMatch(await report.ariaSnapshot(), /Secret Sales Café|£\d/);
+    assert.deepEqual(await readable(p, "Secret Sales Café"), []);
+    assert.deepEqual(await readable(p, "£\\d"), []);
+    await p.getByRole("heading", {name:"Customers", exact:true}).waitFor();
+    if (screen === "phone" && scheme === "light") {
+      await p.getByRole("button", {name:"All customers", exact:true}).click();
+      const picker = p.locator("#sheet");
+      await picker.getByRole("button", {name:/Hidden account/}).first().waitFor();
+      assert.doesNotMatch(await picker.ariaSnapshot(), /Secret Sales Café|13 kg/);
+      await picker.getByRole("button", {name:"Close", exact:true}).click();
+      const [csv] = await Promise.all([p.waitForEvent("download"), p.getByRole("button", {name:"Download CSV"}).click()]);
+      assert.match(csv.suggestedFilename(), /^strangers-wholesale-insights-.*\.csv$/);
+      await p.reload();
+      await p.getByText("Report figures and account names are hidden on this screen.").waitFor();
+      assert.doesNotMatch(await report.ariaSnapshot(), /Secret Sales Café|£\d/);
+      await toggle.click();
+      assert.match(await report.ariaSnapshot(), /Secret Sales Café/);
+      await toggle.click();
+    }
     if (process.env.SHOT_DIR) await p.screenshot({ path: `${process.env.SHOT_DIR}/hide-insights-${screen}-${scheme}-on.png`, fullPage: true });
 
     // The invoice register stays private across workspaces and after a reload.
