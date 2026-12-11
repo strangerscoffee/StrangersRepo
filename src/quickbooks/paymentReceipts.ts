@@ -34,6 +34,7 @@ export interface PaymentReceipt {
 
 const reference = (value: unknown) => typeof value === 'string' && /^\d{1,32}$/.test(value) ? value : '';
 const label = (value: unknown, max: number) => typeof value === 'string' ? value.replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, max) : '';
+export const PAYMENT_CUSTOMER_NAME_LIMIT = 180;
 const timestamp = (value: unknown) => typeof value === 'string' ? Date.parse(value) : NaN;
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value);
 const completePaymentObject = (value: unknown): value is Record<string, unknown> => record(value) &&
@@ -120,7 +121,7 @@ export function paymentEvidence(company: Pick<Connection, 'currency'>, payment: 
   const paymentReference = payment.PaymentRefNum;
   const exactReference = typeof paymentReference === 'string' && paymentReference.length <= 120 &&
     !/[\u0000-\u001f\u007f]/.test(paymentReference) ? paymentReference : '';
-  const base = { customerId, customerName: label(payment.CustomerRef?.name, 180), reference: exactReference,
+  const base = { customerId, customerName: label(payment.CustomerRef?.name, PAYMENT_CUSTOMER_NAME_LIMIT), reference: exactReference,
     transactionDate: validDay ? candidateDay : '', currency, totalPence, unappliedPence,
     providerUpdatedAt, syncToken, allocations };
   const review = (reason: string, effect: PaymentEffect = 'unknown') => ({ ...base, effect, status: 'review' as ReceiptStatus, reason });
