@@ -105,6 +105,49 @@ test('Payment before dispatch has a fixed due date in the invoice preview',async
  }finally{db.close();}
 });
 
+test('legacy manual invoice billing needs saved evidence and compares the reviewed profile state at insert',async()=>{
+ const {handleInvoiceAdmin}=await invoiceModule();
+ const {db,env,order,addOrder,request,review,race}=invoiceFixture();
+ try{
+  const id='WS-'+'6'.repeat(32), unknownId='WS-'+'7'.repeat(32), route='orders/'+id+'/invoice';
+  addOrder(id);
+  addOrder(unknownId,{...order,customerSnapshot:undefined});
+  const get=path=>handleInvoiceAdmin(new Request('http://localhost/invoice'),env,path,'Audit');
+  const issue=()=>handleInvoiceAdmin(request(review),env,route,'Audit');
+  const read=async()=> (await (await get(route)).json()).billingPolicy;
+  assert.deepEqual(await read(),{cadence:'dispatch',noInvoice:0,hidePrices:0});
+  db.exec("INSERT INTO wholesale_invoice_accounts VALUES('synthetic','monthly',1)");
+  assert.deepEqual(await read(),{cadence:'monthly',noInvoice:0,hidePrices:0});
+  const unknown='orders/'+unknownId+'/invoice';
+  assert.deepEqual((await (await get(unknown)).json()).billingPolicy,
+   {cadence:'monthly',noInvoice:0,hidePrices:0,requiresBillingAddress:true});
+  await assert.rejects(handleInvoiceAdmin(request(review),env,unknown,'Audit'),
+   error=>error.status===409&&/billing account is unavailable/.test(error.message));
+
+  const addCustomer=data=>db.prepare("INSERT INTO wholesale_preview VALUES('customer','synthetic',?,1,1)").run(JSON.stringify(data));
+  const removeCustomer=()=>db.exec("DELETE FROM wholesale_preview WHERE kind='customer'");
+  race(()=>addCustomer({noInvoice:true}));
+  await assert.rejects(issue(),error=>error.code==='conflict');
+  assert.equal((await read()).noInvoice,1);
+  await assert.rejects(issue(),error=>error.code==='no_invoice');
+  removeCustomer();
+
+  addCustomer({});
+  race(removeCustomer);
+  await assert.rejects(issue(),error=>error.code==='conflict');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wholesale_invoices').get().n,0);
+  assert.equal((await issue()).status,201);
+  const repeated=await issue();
+  assert.equal(repeated.status,200);
+  assert.equal((await repeated.json()).invoice.billTo.address,'Test Street');
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM wholesale_invoices').get().n,1);
+  const override={...review,billTo:{name:'Reviewed buyer',address:'Reviewed address'}};
+  const explicit=await handleInvoiceAdmin(request(override),env,unknown,'Audit');
+  assert.equal(explicit.status,201);
+  assert.equal((await explicit.json()).invoice.billTo.address,'Reviewed address');
+ }finally{db.close();}
+});
+
 test('tab and individual invoices cannot both bill a member even if both reviews completed',async()=>{
  const {handleInvoiceAdmin,issueForTab}=await invoiceModule();
  for(const tabFirst of [true,false]){

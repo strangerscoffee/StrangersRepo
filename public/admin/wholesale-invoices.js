@@ -214,6 +214,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       const reference = order.reference || order.id;
       const location = order.locationSnapshot?.id || order.locationId || "primary";
       const monthly = billingPolicy?.cadence === "monthly";
+      const needsAddress = billingPolicy?.requiresBillingAddress;
       const onTab = order.tab || order.tabClearedId;
       const paired = order.invoice?.paired;
       const reason = order.status === "Cancelled" ? "This order was cancelled."
@@ -247,13 +248,13 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
           ${ui.keyValues([["Order", ui.privateValue(reference)], ...(order.dispatchedAt ? [["Dispatch", checked(order.dispatchedAt)]] : []),
             ["Invoice schedule", billingPolicy ? (monthly ? "Monthly" : "On dispatch") : "Unavailable"],
             ...(order.totalPence != null ? [["Order total", ui.privateValue(money(order.totalPence))]] : [])])}
-          ${reason ? html`<p class="wi-workflow-note">${reason}</p>` : ""}
+          ${reason || needsAddress ? html`<p class="wi-workflow-note">${reason || "Add a billing address to review an invoice for this order."}</p>` : ""}
           ${reservations?.receipts?.length ? html`<section class="ph-related"><h4>Related receipts</h4>${reservations.receipts.map(receipt => html`<div class="ph-related-line">
             <a href="${ui.link("payments", { payment: receipt.paymentId, env: reservations.company.environment, realmId: reservations.company.realmId })}">${ui.privateValue(receipt.reference || "Payment " + receipt.paymentId)}</a>
           </div>`)}</section>` : ""}`,
         actions: html`${paired ? html`<a class="btn sm soft" href="${ui.link("invoices", { tool: "account", customer: order.customerId, branch: location, paired: order.id })}">Open QuickBooks invoice record</a>`
           : reason ? "" : monthly ? html`${ui.action("Review monthly batch", "batch", "", true)}${!queuedOrder ? ui.action("Issue individual invoice", "issue-order", order.id) : ""}`
-            : ui.action("Issue invoice", "issue-order", order.id, true)}
+            : ui.action(needsAddress ? "Review billing details" : "Issue invoice", "issue-order", order.id, true)}
           <a href="#wholesale/orders?order=${encodeURIComponent(order.id)}" class="btn soft sm">Open order</a>` });
     } catch (error) { return ui.detail({ title: "Order unavailable", back, body: ui.note(error.message) }); }
   }

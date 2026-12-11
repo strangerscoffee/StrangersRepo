@@ -204,10 +204,13 @@ async function billingFor(env: Env, order: Pick<SourceOrder, "business" | "custo
   const location = customer?.locations?.find((item) => item.id === order.locationId && tidyPostalAddress(item.address || "")) || customer;
   return billing(tidyPostalAddress(location?.address || ""), location?.postcode || "");
 }
+// Older orders can retain a reviewed address even when their live customer profile is absent.
+const hasSavedBilling = (order: SourceOrder, billing: Awaited<ReturnType<typeof billingFor>>) =>
+  Boolean(billing.billTo.name && billing.billTo.address && (billing.revision || tidyPostalAddress(order.customerSnapshot?.address || "")));
 const invoiceLocation = (location: SourceOrder["locationSnapshot"]) => location ? {
   ...location, ...(typeof location.address === "string" ? { address: tidyPostalAddress(location.address) } : {}),
 } : null;
-async function build(env: Env, orderId: string, request: InvoiceRequest): Promise<{ data: InvoiceData; config: InvoiceSettings; billingRevision: number; customerVersion: number }> {
+async function build(env: Env, orderId: string, request: InvoiceRequest): Promise<{ data: InvoiceData; config: InvoiceSettings; billingRevision: number; customerVersion: number | null }> {
   const config = await settings(env);
   if (!config.ready) throw new ApiError(409, "invoice_settings_incomplete", config.reasons.join(" "));
   if (config.version !== request.settingsVersion) throw conflict("Invoice settings changed. Review the invoice again.");
@@ -218,12 +221,12 @@ async function build(env: Env, orderId: string, request: InvoiceRequest): Promis
   if (order.version !== request.orderVersion) throw conflict("The order changed. Review its details before issuing an invoice.");
   if (await coveredInvoice(env, orderId)) throw invalid("This order is covered by an issued invoice. Open that invoice.");
   const customer = await get<Customer>(env, "customer", order.customerId);
-  if (!customer) throw conflict("The billing account is unavailable. Review the order before issuing.");
-  if (customer.noInvoice || customer.hidePrices) throw new ApiError(409, "no_invoice", customer.noInvoice
+  if (customer?.noInvoice || customer?.hidePrices) throw new ApiError(409, "no_invoice", customer.noInvoice
     ? "This business is set to Never invoice (Customers → the business)."
     : "This business has prices hidden (Customers → the business).");
   const value = config.settings;
   const billing = await billingFor(env, order);
+  if (!customer && !request.billTo && !hasSavedBilling(order, billing)) throw conflict("The billing account is unavailable. Review the order before issuing.");
   if (request.billingRevision !== undefined && request.billingRevision !== billing.revision) throw conflict("The billing address changed. Reopen the invoice draft to review it.");
   const billTo = request.billTo ? { ...request.billTo, address: tidyPostalAddress(request.billTo.address) } : billing.billTo;
   if (!billTo.name || !billTo.address) throw invalid(request.billTo ? "Add the customer's billing name and full address before issuing an invoice." : "Add an address for this business (Customers → the business → Main location), then press Try again.");
@@ -236,7 +239,7 @@ async function build(env: Env, orderId: string, request: InvoiceRequest): Promis
   if (agreedDueDate && request.dueDate && request.dueDate !== agreedDueDate) throw invalid("The due date must follow this order's agreed invoice payment terms.");
   const dueDate = agreedDueDate ?? request.dueDate;
   if (dueDate && dueDate < request.invoiceDate) throw invalid("The payment due date cannot be before the invoice date.");
-  return { config: value, billingRevision: billing.revision, customerVersion: customer.version, data: { orderId, orderReference: order.reference || "", customerId: order.customerId, invoiceDate: request.invoiceDate, supplyDate: request.supplyDate, seller: { ...value.seller }, billTo: { ...billTo }, deliveryLocation: invoiceLocation(order.locationSnapshot), priceBasis: value.priceBasis!, lines, totals, vatBreakdown, paymentTerms: { ...paymentTerms }, paymentInstructions: request.paymentInstructions ?? value.paymentInstructions, dueDate, orderVersion: order.version, settingsVersion: config.version } };
+  return { config: value, billingRevision: billing.revision, customerVersion: customer?.version ?? null, data: { orderId, orderReference: order.reference || "", customerId: order.customerId, invoiceDate: request.invoiceDate, supplyDate: request.supplyDate, seller: { ...value.seller }, billTo: { ...billTo }, deliveryLocation: invoiceLocation(order.locationSnapshot), priceBasis: value.priceBasis!, lines, totals, vatBreakdown, paymentTerms: { ...paymentTerms }, paymentInstructions: request.paymentInstructions ?? value.paymentInstructions, dueDate, orderVersion: order.version, settingsVersion: config.version } };
 }
 
 interface AutoIssuance { since: number; leaseOwner: string }
@@ -252,7 +255,7 @@ interface BatchIssuance extends Pick<ReviewedBatchInvoice, "accountVersion" | "c
 }
 interface InvoiceIssuance {
   billingRevision: number;
-  customerVersion?: number;
+  customerVersion?: number | null;
   automatic?: AutoIssuance;
   tabVersions?: Record<string, number>;
   batch?: BatchIssuance;
@@ -300,8 +303,9 @@ async function insertInvoice(env: Env, data: InvoiceData, config: InvoiceSetting
       ${automatic ? `AND json_extract(o.data,'$.status')='Dispatched' AND json_extract(o.data,'$.dispatchedAt')>=?
         AND json_extract(o.data,'$.tab') IS NULL AND json_extract(o.data,'$.tabClearedId') IS NULL` : ""}
     )`;
-  const manualPolicyGuard = customerVersion === undefined ? "" : `
-    AND EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=?
+  const manualPolicyGuard = customerVersion === undefined ? "" : customerVersion === null
+    ? "AND NOT EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=?)"
+    : `AND EXISTS(SELECT 1 FROM wholesale_preview WHERE kind='customer' AND id=? AND version=?
       AND COALESCE(json_extract(data,'$.hidePrices'),0)=0 AND COALESCE(json_extract(data,'$.noInvoice'),0)=0)`;
   const automationGuard = automatic ? `
     AND EXISTS(SELECT 1 FROM wholesale_auto_invoicing WHERE id=1
@@ -320,7 +324,7 @@ async function insertInvoice(env: Env, data: InvoiceData, config: InvoiceSetting
     .bind(...(number ? [number] : [config.invoicePrefix, config.firstInvoiceNumber]), orderId, customerId, requestKey, JSON.stringify(data), at, actor, orderId, settingsVersion, customerId, billingRevision,
       ...(batch ? [batch.itemId, batch.owner, at, batch.actorId, customerId, batch.customerVersion, customerId, batch.accountVersion, JSON.stringify(batch.orders), customerId]
         : tab ? [tabId, customerId, automatic?.since ?? 0, JSON.stringify(tabVersions), tabId, customerId] : [orderId, orderVersion, ...(automatic ? [automatic.since] : [])]),
-      ...(customerVersion === undefined ? [] : [customerId, customerVersion]),
+      ...(customerVersion === undefined ? [] : customerVersion === null ? [customerId] : [customerId, customerVersion]),
       ...(automatic ? [automatic.since, tab ? "tab:" + tabId : "order:" + orderId, automatic.leaseOwner, at, customerId, ...(tab ? [] : [customerId])] : []))
     .first<InvoiceRow>();
   if (inserted) await audit(env, "wholesale_invoice_issued", actor, `${actor} issued invoice ${inserted.invoice_number} for ${data.orderIds?.length ? `${data.orderIds.length} orders` : orderId}.`);
@@ -554,15 +558,22 @@ export async function handleInvoiceAdmin(req: Request, env: Env, route: string, 
       if (!saved || saved.deletedAt != null) throw new ApiError(404, "not_found", "Order not found.");
       if (!order[1].startsWith("WS-") || saved?.preview !== false) throw invalid("Invoices can only be issued for real customer orders.");
       if (!order[3]) {
-        [billing, billingPolicy] = await Promise.all([
+        const [address, policy] = await Promise.all([
           billingFor(env, saved),
-          saved.customerId && env.DB.prepare(`SELECT COALESCE(a.cadence,'dispatch') AS cadence,
+          saved.customerId ? env.DB.prepare(`SELECT COALESCE(a.cadence,'dispatch') AS cadence, c.id IS NOT NULL AS hasProfile,
             COALESCE(json_extract(c.data,'$.noInvoice'),0) AS noInvoice,
             COALESCE(json_extract(c.data,'$.hidePrices'),0) AS hidePrices
-            FROM wholesale_preview c LEFT JOIN wholesale_invoice_accounts a ON a.customer_id=c.id
-            WHERE c.kind='customer' AND c.id=?`).bind(saved.customerId)
-            .first<{ cadence: "dispatch" | "monthly"; noInvoice: 0 | 1; hidePrices: 0 | 1 }>(),
+            FROM (SELECT ? AS id) account
+            LEFT JOIN wholesale_preview c ON c.kind='customer' AND c.id=account.id
+            LEFT JOIN wholesale_invoice_accounts a ON a.customer_id=account.id`).bind(saved.customerId)
+            .first<{ cadence: "dispatch" | "monthly"; hasProfile: 0 | 1; noInvoice: 0 | 1; hidePrices: 0 | 1 }>() : null,
         ]);
+        billing = address;
+        if (policy) {
+          const { cadence, noInvoice, hidePrices, hasProfile } = policy;
+          billingPolicy = { cadence, noInvoice, hidePrices,
+            ...(!hasProfile && !hasSavedBilling(saved, address) ? { requiresBillingAddress: true } : {}) };
+        }
       }
     }
     if (order[3]) { if (!row) throw missing(); return issuedPdf(env,row); }

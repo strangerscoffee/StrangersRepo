@@ -138,7 +138,8 @@ test('Order details show current billing cadence and resolve stale Today rows be
   const first = 'WS-' + '4'.repeat(32), second = 'WS-' + '5'.repeat(32), third = 'WS-' + '6'.repeat(32);
   const order = (id, reference) => db.prepare(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES('order',?,?,1,?)`)
     .bind(id, JSON.stringify({ customerId:customer, business:'Maple & Rye', status:'Dispatched', preview:false,
-      reference, createdAt:now-90_000, dispatchedAt:now-60_000, totalPence:2544 }), now);
+      reference, createdAt:now-90_000, dispatchedAt:now-60_000, totalPence:2544,
+      lines:[{ title:'Fixture coffee', packLabel:'1 kg', grindLabel:'Beans', quantity:1, price:2544 }] }), now);
   await db.batch([order(first, 'DEMO-CANCEL-RACE'), order(second, 'DEMO-ISSUE-RACE'), order(third, 'DEMO-REMAINING')]);
   const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
   t.after(() => browser.close());
@@ -193,4 +194,33 @@ test('Order details show current billing cadence and resolve stale Today rows be
   await detail.getByRole('button', { name:'Review monthly batch', exact:true }).waitFor();
   await detail.getByRole('button', { name:'Issue individual invoice', exact:true }).waitFor();
   assert.equal(await detail.getByText('On dispatch', { exact:true }).count(), 0);
+
+  await db.batch([
+    db.prepare("DELETE FROM wholesale_preview WHERE kind='customer' AND id=?").bind(customer),
+    db.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.customerSnapshot.address','Saved Fixture Lane') WHERE id=?").bind(third),
+  ]);
+  await page.reload();
+  await detail.getByRole('button', { name:'Review monthly batch', exact:true }).waitFor();
+  await detail.getByRole('button', { name:'Issue individual invoice', exact:true }).waitFor();
+  assert.equal(await detail.getByText('Add a billing address to review an invoice for this order.', { exact:true }).count(), 0);
+
+  await db.batch([
+    db.prepare("DELETE FROM wholesale_invoice_accounts WHERE customer_id=?").bind(customer),
+    db.prepare("UPDATE wholesale_preview SET data=json_remove(data,'$.customerSnapshot') WHERE id=?").bind(third),
+  ]);
+  const setup = await fixture.request(admin, '/api/admin/wholesale/invoice-settings', 'PUT', {
+    ifVersion:0, confirmed:true, seller:{ legalName:'Demo Supplier', address:'1 Fixture Lane', vatNumber:'GB123456789' },
+    priceBasis:'inclusive', vatRates:[{ id:'zero', label:'Zero', basisPoints:0 }],
+    defaultCoffeeRateId:'zero', deliveryRateId:'zero', invoicePrefix:'FIX-', firstInvoiceNumber:1,
+  }, fixture.cookie);
+  assert.equal(setup.status, 200, await setup.text());
+  await page.reload();
+  await detail.getByRole('button', { name:'Review billing details', exact:true }).click();
+  const form = page.locator('#wiInvoiceForm');
+  await form.getByRole('heading', { name:'Prepare VAT invoice' }).waitFor();
+  const address = form.getByRole('textbox', { name:'Billing address', exact:true });
+  assert.equal(await address.inputValue(), '');
+  await address.fill('Manually reviewed billing address');
+  await form.getByRole('button', { name:'Preview invoice', exact:true }).click();
+  await page.locator('#wiPreviewForm').getByText('Manually reviewed billing address', { exact:true }).waitFor();
 });
