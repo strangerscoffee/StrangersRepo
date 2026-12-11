@@ -8,10 +8,14 @@ import type { Customer, OrderingUser } from "./wholesaleAccounts";
 import { customerLocations, tidyPostalAddress } from "./wholesaleCustomers";
 import { scopedBranchInvoices } from "./invoicing/branchScope";
 import { periodOf } from "./invoicing/billingData";
+import { incomingInvoiceReceipt } from "./quickbooks/incomingInvoiceReceipt";
 import { recoveryPending } from "./quickbooks/recoveryState";
 import { invoicePdf } from "./wholesaleInvoicePdf";
 import { billingAddressFor, billingException, billingHistory } from "./quickbooks/billingReviews";
-import {withAccounting,accountingSummary,LIVE_ACCOUNTING_JOIN,INVOICE_WORK_REVIEW_SQL,PAYMENT_DUE_SQL,OUTSTANDING_BALANCE_SQL,UNCONFIRMED_BALANCE_SQL} from "./quickbooks/observations";
+import {
+  withAccounting, accountingSummary, LIVE_ACCOUNTING_JOIN, INVOICE_WORK_REVIEW_SQL, PAYMENT_DUE_SQL,
+  OUTSTANDING_BALANCE_SQL, UNCONFIRMED_BALANCE_SQL, ISSUED_GROSS_SQL, APPLIED_INVOICE_SQL,
+} from "./quickbooks/observations";
 import { nextSharedNumber, NumberUnavailable, type NumberingCompany } from "./quickbooks/sharedNumber";
 
 export interface VatRate { id: string; label: string; basisPoints: number }
@@ -643,7 +647,7 @@ export async function handleInvoiceAdmin(req: Request, env: Env, route: string, 
       if (!permitted) throw missing();
     }
     if (match[2]) return issuedPdf(env,row);
-    const [invoice, evidence] = await Promise.all([presented(env, row), invoiceEvidence(env, row.seq)]);
+    const [invoice, evidence] = await Promise.all([presented(env, row), invoiceEvidence(env, row)]);
     return json({ invoice, evidence });
   }
   return null;
@@ -675,7 +679,15 @@ async function adminInvoiceFilter(env: Env, query: URLSearchParams) {
   const queue = query.get("queue") || "all";
   if (!["all", "overdue", "soon", "review", "open", "settled"].includes(queue)) throw invalid("Choose a listed invoice queue.");
   const terms: string[] = [], bindings: (string | number)[] = [];
-  if (search) { terms.push(KNOWN_INVOICE_SEARCH); bindings.push(search); }
+  const amount = /^(?:£\s*|gbp\s+)?((?:[0-9]{1,3}(?:,[0-9]{3})+|[0-9]+)(?:\.[0-9]{1,2})?)$/i.exec(search);
+  const amountPence = amount ? Math.round(Number(amount[1].replaceAll(",", "")) * 100) : NaN;
+  const amountSearch = Number.isSafeInteger(amountPence);
+  if (search) {
+    terms.push(amountSearch ? `(${KNOWN_INVOICE_SEARCH} OR
+      (NOT ${UNCONFIRMED_BALANCE_SQL} AND ${OUTSTANDING_BALANCE_SQL}=?2) OR json_extract(i.data,'$.totals.grossPence')=?2)` : KNOWN_INVOICE_SEARCH);
+    bindings.push(search);
+    if (amountSearch) bindings.push(amountPence);
+  }
   const scopeTerms: string[] = [], scopeBindings: (string | number)[] = [];
   const boundary = scope?.branch && scopedBranchInvoices(scope.customer.id, scope.branch.id);
   if (scope) { scopeTerms.push("i.customer_id=?"); scopeBindings.push(scope.customer.id); }
@@ -692,11 +704,12 @@ async function adminInvoiceFilter(env: Env, query: URLSearchParams) {
     const start = today(), end = new Date(Date.parse(start + "T00:00:00Z") + 7 * 86400000).toISOString().slice(0, 10);
     terms.push(PAYMENT_DUE_SQL + " BETWEEN ? AND ?"); bindings.push(start, end);
   }
-  return { terms, bindings, scopeTerms, scopeBindings, scope, boundary, joins: queue === "all" ? "" : " " + LIVE_ACCOUNTING_JOIN };
+  return { terms, bindings, scopeTerms, scopeBindings, scope, boundary, joins: queue === "all" && !amountSearch ? "" : " " + LIVE_ACCOUNTING_JOIN };
 }
 
-async function invoiceEvidence(env: Env, id: number) {
-  const [posting, providerReceipts, receiptReservations] = await Promise.all([
+async function invoiceEvidence(env: Env, row: InvoiceRow) {
+  const id = row.seq;
+  const [posting, providerReceipts, receiptReservations, incomingReceipt] = await Promise.all([
     env.DB.prepare(`SELECT e.state AS status,e.email_state AS emailState,
       CASE WHEN ${recoveryPending('e')} THEN e.id END AS recoveryExportId
       FROM quickbooks_exports e WHERE e.invoice_id=? AND e.environment='production'
@@ -715,8 +728,10 @@ async function invoiceEvidence(env: Env, id: number) {
         AND p.connection_generation=c.generation AND p.connection_version=c.version
       WHERE coverage.invoice_id=? AND r.environment='production' AND r.status IN ('reserved','review') AND r.amount_pence>0
       GROUP BY r.realm_id,r.payment_id ORDER BY r.payment_id DESC LIMIT 35`).bind(id).all(),
+    incomingInvoiceReceipt(env, { id, number: row.invoice_number, customerId: row.customer_id }),
   ]);
-  return { posting, providerReceipts: providerReceipts.results, receiptReservations: receiptReservations.results };
+  return { posting, providerReceipts: providerReceipts.results, receiptReservations: receiptReservations.results,
+    ...(incomingReceipt ? { incomingReceipt } : {}) };
 }
 
 async function invoiceList(req: Request, env: Env, customerId?: string): Promise<Response> {
@@ -730,11 +745,16 @@ async function invoiceList(req: Request, env: Env, customerId?: string): Promise
   const [rows, summary, matching, shared] = await Promise.all([
     env.DB.prepare(`SELECT i.* FROM wholesale_invoices i${joins} WHERE ${where}${after} ORDER BY i.seq DESC LIMIT 201`).bind(...values).all<InvoiceRow>(),
     filter?.boundary ? env.DB.prepare(`SELECT COUNT(*) AS count,COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}),0) AS outstandingPence,
-      COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}) FILTER(WHERE ${PAYMENT_DUE_SQL}<?),0) AS overduePence,
-      COUNT(*) FILTER(WHERE ${OUTSTANDING_BALANCE_SQL}>0 AND ${PAYMENT_DUE_SQL}<?) AS overdueCount,
+      COALESCE(SUM(${ISSUED_GROSS_SQL}),0) AS issuedPence,COALESCE(SUM(${APPLIED_INVOICE_SQL}),0) AS appliedPence,
+      COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}) FILTER(WHERE ${PAYMENT_DUE_SQL}<?1),0) AS overduePence,
+      COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}) FILTER(WHERE ${PAYMENT_DUE_SQL} BETWEEN ?1 AND date(?1,'+7 days')),0) AS soonPence,
+      COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}) FILTER(WHERE ${PAYMENT_DUE_SQL}>date(?1,'+7 days')),0) AS laterPence,
+      COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}) FILTER(WHERE ${PAYMENT_DUE_SQL} IS NULL),0) AS withoutDuePence,
+      COUNT(*) FILTER(WHERE ${OUTSTANDING_BALANCE_SQL}>0 AND ${PAYMENT_DUE_SQL}<?1) AS overdueCount,
       COUNT(*) FILTER(WHERE ${INVOICE_WORK_REVIEW_SQL}) AS reviewCount FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
-      WHERE ${filter.scopeTerms.join(" AND ")}`).bind(today(), today(), ...filter.scopeBindings).first<{count:number;outstandingPence:number;overduePence:number;overdueCount:number;reviewCount:number}>()
-      : accountingSummary(env, customerId || filter?.scope?.customer.id, !customerId),
+      WHERE ${filter.scopeTerms.join(" AND ")}`).bind(today(), ...filter.scopeBindings).first<{count:number;outstandingPence:number;overduePence:number;
+        overdueCount:number;reviewCount:number;issuedPence:number;appliedPence:number;soonPence:number;laterPence:number;withoutDuePence:number}>()
+      : accountingSummary(env, customerId || filter?.scope?.customer.id, !customerId, !customerId),
     filter?.terms.length ? env.DB.prepare(`SELECT COUNT(*) AS n FROM wholesale_invoices i${joins} WHERE ${where}`).bind(...bindings).first<{n:number}>() : null,
     filter?.boundary ? env.DB.prepare(`SELECT COUNT(*) AS n FROM (${filter.boundary.sql}) WHERE visibility='shared'`).bind(...filter.boundary.args).first<{n:number}>() : null,
   ]);
@@ -751,6 +771,13 @@ async function invoiceRegisterCsv(req: Request, env: Env) {
   const query = new URL(req.url).searchParams, period = periodOf(query.get("period"));
   const { terms, bindings } = await adminInvoiceFilter(env, query);
   terms.push("json_extract(i.data,'$.invoiceDate')>=?", "json_extract(i.data,'$.invoiceDate')<?");
+  if (query.get("format") === "preview") {
+    const summary = await env.DB.prepare(`SELECT COUNT(*) AS count,
+      COALESCE(SUM(json_extract(i.data,'$.totals.grossPence')),0) AS totalPence
+      FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN} WHERE ${terms.join(" AND ")}`)
+      .bind(...bindings, period.start, period.next).first<{ count: number; totalPence: number }>();
+    return json(summary);
+  }
   const { results } = await env.DB.prepare(`SELECT i.invoice_number AS number,json_extract(i.data,'$.billTo.name') AS business,
       json_extract(i.data,'$.orderReference') AS reference,json_extract(i.data,'$.invoiceDate') AS issued,
       ${PAYMENT_DUE_SQL} AS due,CASE WHEN e.id IS NULL THEN 'Strangers' ELSE 'QuickBooks' END AS source,

@@ -21,6 +21,9 @@ const revisions = (counts: object, due: object, unbilled: object, exceptions: un
 
 async function reviewQueue(env: Env, before?: string, separatePostingRecovery = false, q = "") {
   const { results } = await env.DB.prepare(`SELECT i.seq AS id,i.invoice_number AS number,json_extract(i.data,'$.billTo.name') AS business,
+      ${issuedOn} AS invoiceDate,e.id AS exportId,o.observed_at AS checkedAt,
+      CASE WHEN i.paid=1 THEN 0 WHEN i.payment_version>0 THEN json_extract(i.data,'$.totals.grossPence') END AS savedBalancePence,
+      CASE WHEN o.status<>'review' THEN o.outstanding_pence END AS latestBalancePence,
       COALESCE(NULLIF(o.invoice_issue,''),NULLIF(o.reason,''),
         (SELECT NULLIF(p.last_error,'') FROM quickbooks_exports p WHERE p.invoice_id=i.seq AND p.state='review' ORDER BY p.id DESC LIMIT 1),
         'QuickBooks balance needs a check') AS reason
@@ -67,7 +70,8 @@ export async function todayWorkspace(env: Env, recoveryAfter: number | null = nu
       .bind(period.from, period.until).first<{ count: number }>(),
     postingRecovery(env, recoveryAfter, midnight(day()), q, focusRecovery),
     env.DB.prepare(`SELECT o.id,c.id AS customerId,COALESCE(json_extract(c.data,'$.business'),json_extract(o.data,'$.business')) AS business,
-      json_extract(o.data,'$.reference') AS reference,${DISPATCHED} AS dispatchedAt,COALESCE(a.cadence,'dispatch') AS cadence
+      json_extract(o.data,'$.reference') AS reference,json_extract(o.data,'$.totalPence') AS totalPence,
+      ${DISPATCHED} AS dispatchedAt,COALESCE(a.cadence,'dispatch') AS cadence
       ${UNBILLED_ORDERS} AND ${OUTSIDE_TAB} AND ${DISPATCHED}>0 AND ${DISPATCHED}<?
       AND (COALESCE(a.cadence,'dispatch')='dispatch' OR ${DISPATCHED}<?)
       ${q ? `AND (instr(lower(o.id),?)>0 OR instr(lower(json_extract(o.data,'$.reference')),?)>0 OR instr(lower(json_extract(c.data,'$.business')),?)>0)` : ""}
@@ -139,6 +143,16 @@ export async function handleReconciliation(req: Request, env: Env, route: string
   if (route !== "reconciliation") return null;
   const period = periodOf(new URL(req.url).searchParams.get("period") || month());
   if (req.method === "GET") {
+    const account = new URL(req.url).searchParams.get("overdueAccount");
+    if (account !== null) {
+      if (!/^[A-Za-z0-9_-]{1,100}$/.test(account)) throw invalid("Choose an overdue billing account.");
+      const { results } = await env.DB.prepare(`SELECT i.seq AS id, i.invoice_number AS number,
+        ${PAYMENT_DUE_SQL} AS due, ${OUTSTANDING_BALANCE_SQL} AS balancePence
+        FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
+        WHERE i.customer_id=? AND ${issuedOn}<? AND ${PAYMENT_DUE_SQL}<? AND ${OUTSTANDING_BALANCE_SQL}>0
+        ORDER BY due,i.seq LIMIT 25`).bind(account, period.next, day()).all();
+      return json({ invoices: results });
+    }
     const [review, previous] = await Promise.all([reviewMonth(env, period), snapshots(env, period.key)]);
     return json({ ...review, snapshots: previous });
   }

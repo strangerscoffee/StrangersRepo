@@ -3,6 +3,7 @@ import { activeCompany, companyScope, id, ProviderError, resourceReader, type Co
 import { digest } from './crypto';
 import { bindInternalShopFromReceipt } from './internalShopPayments';
 import { decimalPence, isVoided, type Environment, type TransactionStatus } from './preview';
+import { splitReceiptBusy } from './paymentSplitSchema';
 
 interface RemotePayment extends TransactionStatus {
   Id?: string;
@@ -188,7 +189,8 @@ export async function readSnapshotPayment(env: Env, company: Connection, event: 
       AND NOT EXISTS(SELECT 1 FROM qb_payment_reservations r WHERE r.environment=?1 AND r.realm_id=?2 AND r.payment_id=?3
         AND r.status IN ('reserved','review','applied'))
       AND NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.environment=?1 AND a.realm_id=?2 AND a.payment_id=?3
-        AND a.status IN ('sending','uncertain'))`)
+        AND a.status IN ('sending','uncertain'))
+      AND NOT ${splitReceiptBusy('p', '?1', '?2', '?3')}`)
     .bind(company.environment, company.realm_id, event.entity_id, event.event_key, company.generation, company.version, Date.now() - SNAPSHOT_READ_AGE)
     .first<{ payment: string; read_started_at: number; same_revision_key: string | null }>();
   if (!staged) return null;

@@ -77,7 +77,7 @@ test('Overview loads its own assets and switching sections loads the requested w
   await page.mouse.up();
   await page.getByRole('heading',{name:'Orders & dispatch',exact:true}).waitFor();
   assert.ok(paths.some(path=>path.endsWith('/admin/wholesale.js')));
-  for(const feature of ['consumer','royal-mail-labels','wholesale-invoices','payment-hub-receipts','wholesale-boxes','dispatch-queue','wholesale-shipping']){
+  for(const feature of ['consumer','royal-mail-labels','wholesale-invoices','payment-hub-allocation','payment-hub-receipts','wholesale-boxes','dispatch-queue','wholesale-shipping']){
    assert.equal(paths.some(path => path.endsWith('/'+feature+'.js') || path.endsWith('/'+feature+'.css')), false, feature+' is deferred on the Orders route');
   }
 
@@ -195,29 +195,15 @@ for (const [device, viewport] of [
   release.resolve();
   await selectInvoiceView(page, 'invoices');
   await page.locator('#main[aria-busy="false"] .wi-records').waitFor();
-  const payments = page.locator('nav.iw-tabs [data-id="payments"]');
-  const picker = page.locator('#iwView');
-  assert.equal(await picker.isVisible(), device === 'phone');
-  assert.equal(await payments.isVisible(), device === 'desktop');
+  const tabs = page.getByRole('navigation', { name:'Payment Hub views' });
+  const payments = tabs.getByRole('link', { name:'Payments', exact:true });
+  assert.deepEqual(await tabs.getByRole('link').allTextContents(), ['Today', 'Payments', 'Invoices', 'Reconcile']);
+  assert.equal(await payments.isVisible(), true);
   if (device === 'desktop') {
-   // Reflow the real browser after the helper chooses the desktop link, before Playwright clicks it.
-   const resizeBeforeClick = target => new Proxy(target, {
-    get(object, key) {
-     if (key === 'locator') return (...args) => resizeBeforeClick(object.locator(...args));
-     if (key === 'click') return async (...args) => {
-      await page.setViewportSize({ width: 390, height: 844 });
-      await picker.waitFor();
-      return object.click(...args);
-     };
-     const value = Reflect.get(object, key);
-     return typeof value === 'function' ? value.bind(object) : value;
-    },
-   });
-   await selectInvoiceView(resizeBeforeClick(page), 'payments');
-   await page.locator('#main[aria-busy="false"]').getByRole('heading', { name: 'Payments', exact: true }).waitFor();
-   assert.equal(await picker.inputValue(), 'payments');
-   assert.equal(await payments.isVisible(), false);
+   await page.setViewportSize({ width: 390, height: 844 });
   }
+  await selectInvoiceView(page, 'payments');
+  assert.equal(await payments.getAttribute('aria-current'), 'page');
  } finally {
   release.resolve();
   await ctx.close();

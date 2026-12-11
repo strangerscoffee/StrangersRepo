@@ -55,7 +55,9 @@ test('Today shows a padded empty queue, prioritises matches and retains work and
       assert.equal(await statuses.count(), 1);
       assert.equal(await queue.getByRole('heading', { level:4 }).count(), 0);
       assert.equal(await page.getByRole('heading', { name:'Selected record' }).count(), 0);
+      await page.getByText('Queue totals', { exact:true }).click();
       assert.equal(await page.locator('#iwToday .stat').filter({ hasText:'Needs review' }).locator('.v .ph-private-value').innerText(), '0');
+      await queue.getByText('Find work', { exact:true }).click();
       const dimensions = await queue.evaluate(panel => {
         const message = panel.querySelector('[role="status"]');
         const filters = [...panel.querySelectorAll('.ph-filters button')];
@@ -109,13 +111,14 @@ test('Today shows a padded empty queue, prioritises matches and retains work and
   await page.goto(hub);
   await queue.getByRole('button', { name:new RegExp(readyReference) }).waitFor();
   await queue.getByRole('button', { name:new RegExp(overdueNumber) }).waitFor();
-  assert.deepEqual(await queue.getByRole('heading', { level:4 }).allTextContents(), ['Overdue invoices','Orders ready to invoice']);
+  assert.deepEqual(await queue.getByRole('heading', { level:4 }).allTextContents(), ['Overdue','Ready to invoice']);
 
   await db.prepare("UPDATE qb_payment_sync SET phase='snapshot' WHERE environment='production'").run();
   await page.reload();
   await queue.getByText('QuickBooks receipt coverage needs another check.', { exact:true }).waitFor();
   await queue.getByRole('button', { name:new RegExp(readyReference) }).waitFor();
   const reviewStat = page.locator('#iwToday .stat').filter({ hasText:'Needs review' });
+  await page.getByText('Queue totals', { exact:true }).click();
   assert.equal(await reviewStat.locator('.v [aria-hidden="true"]').innerText(), '—');
   assert.equal(await reviewStat.locator('.v .sc-sr-only').textContent(), 'Unconfirmed');
   await db.prepare("UPDATE qb_payment_sync SET phase='cdc' WHERE environment='production'").run();
@@ -124,10 +127,12 @@ test('Today shows a padded empty queue, prioritises matches and retains work and
   await page.goto(hub + `?q=${paidNumber}`);
   await queue.getByRole('button', { name:new RegExp(paidNumber) }).waitFor();
   await queue.getByText('The QuickBooks receipt queue is unavailable.', { exact:true }).waitFor();
+  await page.getByText('Queue totals', { exact:true }).click();
   assert.deepEqual(await queue.getByRole('heading', { level:4 }).allTextContents(), ['Matching invoices']);
   await page.goto(hub + '?q=none-found');
   await queue.getByText('No matches in the available records.', { exact:true }).waitFor();
   await queue.getByText('The QuickBooks receipt queue is unavailable.', { exact:true }).waitFor();
+  await page.getByText('Queue totals', { exact:true }).click();
   assert.equal(await reviewStat.locator('.v [aria-hidden="true"]').innerText(), '—');
 });
 
@@ -171,6 +176,7 @@ test('Today switches safely between a receipt and an invoice with the same recor
     assert.equal(await pane.getAttribute('aria-busy'), 'true');
     assert.equal(await receipt.getAttribute('aria-current'), null);
     assert.equal(await overdue.getAttribute('aria-current'), 'true');
+    await queue.getByText('Find work', { exact:true }).click();
     const search = page.getByRole('searchbox', { name:'Search Payment Hub' });
     await search.focus();
     release();
@@ -182,7 +188,7 @@ test('Today switches safely between a receipt and an invoice with the same recor
 
     await receipt.press('Enter');
     await review.waitFor();
-    assert.equal(await title.innerText(), 'BANK-2');
+    await pane.getByRole('region', { name:'BANK-2', exact:true }).getByRole('heading', { name:'Fixture Coffee', exact:true }).waitFor();
     assert.equal(await receipt.getAttribute('aria-current'), 'true');
     assert.equal(await overdue.getAttribute('aria-current'), null);
   } finally {
@@ -236,11 +242,11 @@ test('Order details show current billing cadence and resolve stale Today rows be
     await firstButton.click();
     await requested;
     await queue.getByRole('button', { name:/DEMO-REMAINING/ }).click();
-    await selection.getByRole('button', { name:'Issue invoice', exact:true }).waitFor();
+    await selection.getByRole('button', { name:'Create invoice', exact:true }).waitFor();
     const read = page.waitForResponse(response => new URL(response.url()).searchParams.get('q') === first);
     release();
     await read;
-    await selection.getByText('DEMO-REMAINING', { exact:true }).first().waitFor();
+    await selection.getByText(/Order DEMO-REMAINING/).first().waitFor();
     assert.equal(await selection.getByText('This order was cancelled.', { exact:true }).count(), 0);
   } finally { release(); }
 

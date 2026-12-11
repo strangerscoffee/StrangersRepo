@@ -7,6 +7,7 @@ import { publishedHistory, publishedHistoryPredicate } from "./historyState";
 type Published = NonNullable<Awaited<ReturnType<typeof publishedHistory>>>;
 type Totals = { documents: number; netPence: number; grossPence: number };
 type MonthRow = Totals & { month: string };
+type DocumentRow = Totals & { month: string; kind: string };
 type ProductRow = { productId: string; pack: string; bags: number; grams: number; netPence: number };
 type Account = { id: string; name: string };
 type Coverage = "full" | "partial" | "missing";
@@ -98,6 +99,10 @@ async function accountingReport(env: Env, run: Published, params: URLSearchParam
       SELECT substr(day,1,7) AS month,COUNT(*) AS documents,SUM(net) AS netPence,SUM(gross) AS grossPence
       FROM scoped GROUP BY month
     ),
+    document_totals AS (
+      SELECT substr(day,1,7) AS month,kind,COUNT(*) AS documents,SUM(net) AS netPence,SUM(gross) AS grossPence
+      FROM scoped WHERE day>=?8 GROUP BY month,kind
+    ),
     accounts AS (
       SELECT c.id,${businessName} AS name FROM wholesale_preview c WHERE c.kind='customer' AND c.id=?4
         AND EXISTS (SELECT 1 FROM matched WHERE local_id=c.id)
@@ -125,9 +130,10 @@ async function accountingReport(env: Env, run: Published, params: URLSearchParam
     SELECT
       (SELECT json_object('id',id,'name',name) FROM accounts) AS account,
       (SELECT json_group_array(json_object('month',month,'documents',documents,'netPence',netPence,'grossPence',grossPence)) FROM months) AS months,
+      (SELECT json_group_array(json_object('month',month,'kind',kind,'documents',documents,'netPence',netPence,'grossPence',grossPence)) FROM document_totals) AS documentTotals,
       (SELECT json_group_array(json_object('productId',productId,'pack',pack,'bags',bags,'grams',grams,'netPence',netPence)) FROM products) AS products
     FROM eligible`).bind(run.id, run.from_day, run.to_day, account, yearStart(year - 1), yearEnd(year), run.realm, yearStart(year))
-    .first<{ account: string | null; months: string; products: string }>();
+    .first<{ account: string | null; months: string; products: string; documentTotals: string }>();
   if (!result) return unavailable();
   if (account !== null && !result.account) throw missing();
   const grouped = new Map((JSON.parse(result.months) as MonthRow[]).map(row => [row.month, row]));
@@ -143,7 +149,7 @@ async function accountingReport(env: Env, run: Published, params: URLSearchParam
     reviewedFrom: run.from_day, reviewedTo: run.to_day, capturedAt: run.created_at, publishedAt: run.published_at,
     firstYear: yearOf(run.from_day), lastYear: yearOf(run.to_day),
     account: result.account ? JSON.parse(result.account) as Account : null,
-    period, prior, changePence, products,
+    period, prior, changePence, products, documentTotals: JSON.parse(result.documentTotals) as DocumentRow[],
   } });
 }
 

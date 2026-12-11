@@ -53,25 +53,11 @@ export async function openPaymentHub(page) {
 
 export async function selectInvoiceView(page, id) {
   const main = page.locator('#main[aria-busy="false"]');
-  const picker = main.locator('.iw-view-picker:visible #iwView:visible');
-  const tab = main.locator(`nav.iw-tabs [data-id="${id}"]:visible`);
-  for (let attempt = 0; attempt < 2; attempt++) {
-    await picker.or(tab).first().waitFor();
-    const usePicker = await picker.isVisible();
-    const control = usePicker ? picker : tab;
-    try {
-      if (usePicker) await control.selectOption(id, { timeout: 2500 });
-      else await control.click({ timeout: 2500 });
-      break;
-    } catch (error) {
-      // A responsive reflow can replace the control between detection and action.
-      // Retry only if it disappeared. Other actionability failures still fail the test.
-      if (attempt || error.name !== 'TimeoutError' || await control.isVisible()) throw error;
-    }
-  }
+  const tab = main.locator(`nav.iw-tabs a[data-id="${id}"]`);
+  await tab.click();
   const hash = id === 'today' ? '#payment-hub' : '#payment-hub/' + id;
   await page.waitForURL(url => url.hash.split('?')[0] === hash);
-  await main.locator(`nav.iw-tabs [data-id="${id}"][aria-current="page"]`).waitFor({ state: 'attached' });
+  await main.locator(`nav.iw-tabs a[data-id="${id}"][aria-current="page"]`).waitFor();
 }
 
 export async function openInvoiceDocument(page, row) {

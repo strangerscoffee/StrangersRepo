@@ -56,9 +56,7 @@ const accountRow = (page, name) => page.getByRole('button', { name:new RegExp('^
 
 async function enterDirectory(page) {
   await page.goto(hub);
-  const view = page.getByRole('combobox', { name:'Payment Hub view' });
-  if ((await page.viewportSize()).width < 700) await view.selectOption('invoices');
-  else await page.getByRole('navigation', { name:'Payment Hub views' }).getByRole('link', { name:'Invoices', exact:true }).click();
+  await page.getByRole('navigation', { name:'Payment Hub views' }).getByRole('link', { name:'Invoices', exact:true }).click();
   await page.getByRole('navigation', { name:'Invoice account tools' })
     .getByRole('link', { name:'Billing accounts', exact:true }).click();
   await heading(page, 'Billing accounts').waitFor();
@@ -91,6 +89,38 @@ async function checkNoOverflow(page) {
   assert.ok(dimensions.documentWidth <= dimensions.viewportWidth, JSON.stringify(dimensions));
 }
 
+async function checkDirectoryControls(page) {
+  const layout = await page.locator('.w-invoicing').evaluate(hub => {
+    const style = getComputedStyle(hub);
+    const shell = hub.getBoundingClientRect();
+    const footer = hub.querySelector('[aria-label="Billing account tools"]');
+    const actions = [hub.querySelector('.ph-tool-back'), hub.querySelector('.ph-mast-privacy'), ...footer.querySelectorAll(':scope > .btn')];
+    return {
+      inset: parseFloat(style.getPropertyValue(innerWidth <= 775 ? '--ph-pad' : '--ph-edge')),
+      backLeft: actions[0].getBoundingClientRect().left - shell.left,
+      gap: parseFloat(getComputedStyle(footer).columnGap),
+      actions: actions.map(control => {
+        const { width, height, left, right } = control.getBoundingClientRect();
+        return { width, height, left, right, radius: getComputedStyle(control).borderTopLeftRadius, clipped: control.scrollWidth > control.clientWidth + 1 };
+      }),
+      viewport: innerWidth,
+    };
+  });
+  assert.equal(layout.backLeft, layout.inset);
+  assert.equal(layout.gap, 8);
+  for (const action of layout.actions) {
+    assert.equal(action.radius, '10px');
+    assert.ok(Math.round(action.width) >= 44 && Math.round(action.height) >= 44, JSON.stringify(action));
+    assert.ok(action.left >= 0 && action.right <= layout.viewport && !action.clipped, JSON.stringify(action));
+  }
+}
+
+async function checkSheetHeader(page) {
+  const mast = await page.locator('.ph-shell-head').boundingBox();
+  const header = await page.locator('#sheet .wi-head').boundingBox();
+  assert.ok(header.y >= mast.y + mast.height - 1, JSON.stringify({ mast, header }));
+}
+
 test('Billing accounts uses a single phone pane and preserves the desktop directory', { timeout:60_000 }, async t => {
   const fixture = await startEditorFixture();
   t.after(() => fixture.stop());
@@ -102,6 +132,7 @@ test('Billing accounts uses a single phone pane and preserves the desktop direct
   const mobile = await phone.newPage();
   await mobile.emulateMedia({ colorScheme:'dark' });
   await openDirectory(mobile);
+  await checkDirectoryControls(mobile);
   await capture(mobile, 'billing-accounts-phone-list');
   assert.equal(await heading(mobile, 'Billing details').isVisible(), false);
   const search = searchBox(mobile);
@@ -116,6 +147,7 @@ test('Billing accounts uses a single phone pane and preserves the desktop direct
   const details = heading(sheet, 'Billing account');
   await details.waitFor();
   await sheet.getByText(longBusiness, { exact:true }).waitFor();
+  await checkSheetHeader(mobile);
   await capture(mobile, 'billing-accounts-phone-detail');
   assert.equal(await heading(mobile.locator('#main'), 'Billing details').isVisible(), false);
   await checkNoOverflow(mobile);
@@ -149,10 +181,13 @@ test('Billing accounts uses a single phone pane and preserves the desktop direct
   const narrow = await openLocalBrowser(fixture, browser, { width:320, height:700 }, true, { hasTouch:true });
   const narrowPage = await narrow.newPage();
   await narrowPage.goto(hub + '/invoices?tool=accounts');
+  await accountRow(narrowPage, shortBusiness).waitFor();
+  await checkDirectoryControls(narrowPage);
   await accountRow(narrowPage, shortBusiness).tap();
   const narrowSheet = narrowPage.locator('#sheet');
   const shortTitle = narrowSheet.getByText(shortBusiness, { exact:true });
   await shortTitle.waitFor();
+  await checkSheetHeader(narrowPage);
   assert.equal(await shortTitle.evaluate(node => {
     const range = document.createRange();
     range.selectNodeContents(node);
@@ -177,9 +212,10 @@ test('Billing accounts uses a single phone pane and preserves the desktop direct
   assert.equal(await heading(narrowPage, 'Billing details').isVisible(), false);
   await checkNoOverflow(narrowPage);
 
-  const desktop = await openLocalBrowser(fixture, browser, { width:1440, height:920 }, true);
+  const desktop = await openLocalBrowser(fixture, browser, { width:1120, height:920 }, true);
   const page = await desktop.newPage();
   await openDirectory(page);
+  await checkDirectoryControls(page);
   await heading(page, shortBusiness).waitFor();
   const desktopSearch = searchBox(page);
   const desktopDetail = heading(page, 'Billing details');

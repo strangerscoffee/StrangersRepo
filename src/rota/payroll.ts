@@ -234,7 +234,7 @@ async function readPayroll(env: Env, period: string) {
   const open = shifts.filter(s => !s.userId && inPeriod(s));
   const names = new Map(rows.map(r => [r.userId, r.name]));
   const missing = worked.filter(s => !s.adjusted && s.day < today).map(s => ({
-    id: s.id, day: s.day, name: names.get(s.userId!)!, site: s.site, start: s.start, end: s.end,
+    id: s.id, userId: s.userId, day: s.day, name: names.get(s.userId!)!, site: s.site, start: s.start, end: s.end,
   }));
   const siteTotals = Object.fromEntries(ROTA_SITES.map((s) => [s.id, round2(worked.filter((x) => x.site === s.id).reduce((h, x) => h + x.hours, 0))]));
   const sum = (k: "hours" | "plannedHours" | "recordedHours" | "estimatedHours" | "overtime" | "basicHours" | "holidayDays" | "holidayHours" | "estimatedHolidayDays" | "sickDays" | "unpaidDays" | "unauthorisedDays" | "otherDays") =>

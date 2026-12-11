@@ -78,16 +78,20 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
     const path = reminderPath(invoice.id);
     const state = await api("GET", path);
     let preview;
-    if (check && !state.hold.reason && !state.history.some(entry => ["sending", "unknown"].includes(entry.status))) {
+    const incoming = state.incomingReceipt;
+    const receiptHref = incoming ? "#payment-hub/payments?" + new URLSearchParams({ payment: incoming.paymentId, realmId: incoming.realmId, env: "production" }) : "";
+    if (check && !incoming && !state.hold.reason && !state.history.some(entry => ["sending", "unknown"].includes(entry.status))) {
       try { preview = await api("POST", path + "/preview", {}); }
       catch (error) { notice = error.message; }
     }
     const subtitle = invoice.number + " · " + invoice.billTo.name;
     const blocked = state.history.some(entry => ["sending", "unknown"].includes(entry.status));
-    show(html`<form id="wiReminder" class="wi-sheet wi-workflow w-sensitive">
+    show(html`<form id="wiReminder" class="wi-sheet wi-workflow w-sensitive ph-billing-sheet">
       ${title(preview ? "Preview payment reminder" : "Payment reminders", subtitle)}
       <div class="wi-body">
         ${notice ? html`<p class="wi-workflow-note" role="status">${notice}</p>` : ""}
+        ${incoming ? html`<div class="ph-billing-proof warn"><div><strong>Review the incoming payment</strong><span>Receipt #${incoming.paymentId} includes this invoice reference. Confirm its allocation before sending a reminder.</span>
+          <a class="btn" href="${receiptHref}">Review receipt</a></div></div>` : ""}
         ${state.hold.reason ? html`<section class="wi-linked-balance wi-section">
           <div class="wi-section-heading"><h3>Reminders on hold</h3><span class="pill warn">On hold</span></div>
           <p>${state.hold.reason}</p><p class="hint">${stamp(state.hold.by, state.hold.at)}</p>
@@ -106,7 +110,7 @@ window.WholesaleInvoiceWorkflows = function ({ api, html, title, footer, field, 
             <div><dt>Subject</dt><dd>${preview.subject}</dd></div>
           </dl>
           <p class="wi-reminder-message wi-address">${preview.text}</p>
-        </section>` : !state.hold.reason ? html`<section class="wi-section"><h3>QuickBooks balance</h3>
+        </section>` : !state.hold.reason && !incoming ? html`<section class="wi-section"><h3>QuickBooks balance</h3>
           <p>${blocked ? "Check the outcome of the previous attempt before preparing another reminder." : "Check the current overdue balance and billing email to prepare a reminder."}</p>
           <button class="btn soft" type="button" data-sheet="check-reminder">${blocked ? "Refresh reminder status" : "Check QuickBooks"}</button>
         </section>` : ""}

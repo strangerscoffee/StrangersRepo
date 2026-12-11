@@ -166,6 +166,7 @@ test("import QuickBooks history, confirm products, then read the insights and pl
   await p.locator("#insImportGo").click();
   await p.locator(".ins-products").waitFor({ timeout: 20000 });
   await p.locator('#sheet [data-sheet="close"]').first().click();
+  await p.getByRole("button", { name:"By customer", exact:true }).click();
   await p.locator(".ins-workspace", { hasText: "Market Stall Co" }).waitFor();
   // One customer: search, pick, and see just their sales and forecast; then back to everyone.
   await p.locator('[data-act="wh-ins-pick"]').click();
@@ -220,6 +221,7 @@ test("on a phone and an iPad, light and dark", async () => {
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-${name}-${colorScheme}.png`, fullPage: true });
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.locator('section[aria-labelledby="insFc"]').screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/forecast-${name}-${colorScheme}.png` });
     await openSalesReports(p);
+    await p.getByRole("button", { name:"By coffee", exact:true }).click();
     await p.locator(".ins-tiles").waitFor();
     await p.locator('[data-act="wh-ins-pick"]').click(); await p.locator(".ins-pick-row").first().waitFor();
     if (process.env.WHOLESALE_SCREENSHOT_DIR) await p.screenshot({ path: `${process.env.WHOLESALE_SCREENSHOT_DIR}/insights-picker-${name}-${colorScheme}.png` });

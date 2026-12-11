@@ -2,7 +2,7 @@ import { HISTORY_FROZEN_CUSTOMER_REF, historyNameKey, historySpecificName, histo
 import { PAYMENT_CUSTOMER_NAME_LIMIT } from './paymentReceipts';
 
 // The Admin register can recognize a business by name. Financial ownership uses verifiedOwnerQuery.
-export const receiptNameMatches = (localFilter: string) => `receipt_scoped_directories AS MATERIALIZED (
+export const receiptNameMatches = (localFilter: string, ambiguousCustomer = '') => `receipt_scoped_directories AS MATERIALIZED (
   SELECT r.id,r.connection_version,d.complete,d.captured_at FROM scope s
   JOIN qb_history_runs r ON s.mode='production' AND r.realm=s.realm AND r.generation=s.generation
   JOIN qb_history_directory d ON d.run_id=r.id
@@ -98,11 +98,13 @@ export const receiptNameMatches = (localFilter: string) => `receipt_scoped_direc
   SELECT r.remote_id,l.id AS local_id,c.data->>'$.business' AS business,i.directory_id,
     ${historyNameKey("c.data->>'$.business'")} AS business_key,${historyNameKey("c.data->>'$.quickbooksName'")} AS alias_key,
     i.display_key,i.company_key,i.qualified_key
-  FROM receipt_remote_matches r JOIN receipt_local_matches l ON l.id=r.first_id AND l.first_id=r.remote_id
+  FROM receipt_remote_matches r JOIN receipt_local_matches l ON
+    ${ambiguousCustomer ? 'l.first_id=r.remote_id' : 'l.id=r.first_id AND l.first_id=r.remote_id'}
   CROSS JOIN receipt_directory d
   JOIN wholesale_preview c ON c.kind='customer' AND c.id=l.id
   JOIN receipt_identities i ON i.remote_id=r.remote_id
-  WHERE r.first_id=r.last_id AND l.first_id=l.last_id AND i.eligible=1 AND i.child=0
+  WHERE ${ambiguousCustomer ? `r.remote_id=${ambiguousCustomer} AND r.first_id<>r.last_id` : 'r.first_id=r.last_id'}
+    AND l.first_id=l.last_id AND i.eligible=1 AND i.child=0
     ${localFilter ? `AND l.id=${localFilter}` : ''}
     AND NOT EXISTS(SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=l.id AND a.approval_status<>'approved')
     AND NOT EXISTS(SELECT 1 FROM receipt_observed_names n WHERE n.remote_id=r.remote_id

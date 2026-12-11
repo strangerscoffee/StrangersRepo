@@ -61,6 +61,7 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await toggle.waitFor();
     await p.getByRole("link", { name: "Sales reports", exact: true }).click();
     await p.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=sales");
+    await p.getByRole("button", { name:"By customer", exact:true }).click();
     await p.locator(".w-content #insCust").waitFor();
     assert.equal(await toggle.getAttribute("aria-pressed"), "false");
     assert.ok((await readable(p, "Secret Sales Café")).some(Boolean), "names readable before");
@@ -78,7 +79,7 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     assert.deepEqual(await readable(p, "£\\d"), []);
     await p.getByRole("heading", {name:"Customers", exact:true}).waitFor();
     if (screen === "phone" && scheme === "light") {
-      await p.getByRole("button", {name:"All customers", exact:true}).click();
+      await p.getByRole("button", {name:"Choose customer", exact:true}).click();
       const picker = p.locator("#sheet");
       await picker.getByRole("button", {name:/Hidden account/}).first().waitFor();
       assert.doesNotMatch(await picker.ariaSnapshot(), /Secret Sales Café|13 kg/);
@@ -89,6 +90,9 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
       await p.getByText("Report figures and account names are hidden on this screen.").waitFor();
       assert.doesNotMatch(await report.ariaSnapshot(), /Secret Sales Café|£\d/);
       await toggle.click();
+      const customers = p.getByRole("button", { name:"By customer", exact:true });
+      if (await customers.getAttribute("aria-pressed") !== "true") await customers.click();
+      await p.locator("#insCust").waitFor();
       assert.match(await report.ariaSnapshot(), /Secret Sales Café/);
       await toggle.click();
     }
@@ -100,7 +104,7 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await p.locator('[data-act="wh-privacy"][aria-pressed="true"]').waitFor();
     const register = p.locator('.wi-records [data-act="wh-invoice-open"]').filter({ hasText: "Secret Sales Café" });
     await register.waitFor();
-    await register.locator('.ph-private-mask').first().waitFor();
+    await register.locator('.ph-private-mask:visible').first().waitFor();
     for (const text of ["Secret Sales Café", "£\\d"]) {
       assert.match(await register.textContent(), new RegExp(text));
       assert.equal((await readable(p, text)).some(Boolean), false, `${text} masked in Payment Hub ` + await where(p, text));
@@ -125,7 +129,9 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await p.waitForTimeout(400);
     assert.ok((await readable(p, "£\\d")).some(Boolean), "shown again");
     // Other pages never get the switch.
-    await p.locator('#sideNav [data-go="wholesale"]:visible, #tabBar [data-go="wholesale"]:visible').click();
+    const wholesale = p.locator('#sideNav [data-go="wholesale"]:visible, #tabBar [data-go="wholesale"]:visible');
+    if (!await wholesale.isVisible()) await p.getByRole("button", {name:"Admin navigation", exact:true}).click();
+    await wholesale.click();
     await p.locator('[data-act="wh-order"]').first().waitFor();
     assert.equal(await p.locator('[data-act="wh-privacy"]').count(), 0);
     assert.deepEqual(errors, []);

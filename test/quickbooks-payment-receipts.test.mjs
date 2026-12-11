@@ -96,9 +96,9 @@ async function norfolkFixture(t) {
   const base = await fixture(t);
   const {env,sqlite} = base;
   const live = await app.connection(env,'production'), now = Date.now();
-  const business = (id, name) => sqlite.prepare(
+  const business = (id, name, postcode) => sqlite.prepare(
     "INSERT INTO wholesale_preview(kind,id,data,updated_at,version) VALUES('customer',?,?,1,1)")
-    .run(id,JSON.stringify({business:name}));
+    .run(id,JSON.stringify({business:name,postcode}));
   const identity = (id, name, {eligible=1,child=0,company='',qualified=name}={}) => sqlite.prepare(
     "INSERT INTO qb_history_identities VALUES('receipt-directory',?,?,?,?,?,?,?)")
     .run(id,name,company,qualified,'',child,eligible);
@@ -159,6 +159,34 @@ test('the fully allocated Norfolk Cycling Events receipt matches automatically a
     assert.equal(sqlite.prepare(`SELECT COUNT(*) AS n FROM ${table}`).get().n,0);
   }
   assert.equal(provider.state.calls.filter(call=>call.method==='POST'&&call.path.includes('/v3/company/')).length,0);
+});
+
+test('same-name ownership review exposes scoped candidate postcodes without assigning credit', async t => {
+  const {env,live,read,sqlite,business,provider} = await norfolkFixture(t);
+  business('other-norfolk',norfolkName,'cb7 4xx');
+  sqlite.prepare(`UPDATE wholesale_preview SET data=json_set(data,'$.postcode','NR1 2XX') WHERE id=?`).run(norfolkId);
+  const payment = cash('2532',{CustomerRef:{value:'253',name:norfolkName},TotalAmt:72,UnappliedAmt:72});
+  await app.projectPayment(env,live,payment.Id,payment,Date.now());
+  const providerCalls = provider.state.calls.length;
+  const detail = async () => (await (await read('/2532')).json()).receipt;
+  const { ownerCandidates, accountId, matchedAccountId, availablePence, reviewKind } = await detail();
+  assert.deepEqual(ownerCandidates, [
+    { id:norfolkId, business:norfolkName, postcode:'NR1 2XX' },
+    { id:'other-norfolk', business:norfolkName, postcode:'CB7 4XX' },
+  ]);
+  assert.deepEqual([accountId,matchedAccountId,availablePence,reviewKind],[null,null,0,'decision']);
+  const register = await (await read('')).json();
+  assert.equal(Object.hasOwn(register.receipts.find(receipt => receipt.paymentId==='2532'),'ownerCandidates'),false);
+  sqlite.exec(`INSERT INTO qb_history_identities
+    SELECT run_id,'254',display_name,company_name,qualified_name,email,child,0 FROM qb_history_identities WHERE remote_id='253'`);
+  assert.deepEqual((await detail()).ownerCandidates,[]);
+  sqlite.exec("DELETE FROM qb_history_identities WHERE remote_id='254'; UPDATE qb_history_directory SET complete=0");
+  assert.deepEqual((await detail()).ownerCandidates,[]);
+  sqlite.exec("UPDATE qb_history_directory SET complete=1");
+  sqlite.prepare('INSERT INTO qb_history_links VALUES(?,?,?,?,1)').run(realm,live.generation,'other-norfolk','254');
+  assert.deepEqual((await detail()).ownerCandidates,[]);
+  assert.equal((await detail()).availablePence,0);
+  assert.equal(provider.state.calls.length,providerCalls);
 });
 
 test('a matching name does not make unapplied cash available or authorize an order reservation', async t => {
@@ -233,6 +261,39 @@ test('a matching name does not make unapplied cash available or authorize an ord
   await app.maybeAutoReservePayment(env,live,saved);
   const hold = sqlite.prepare('SELECT order_id,local_customer_id,amount_pence FROM qb_payment_reservations').get();
   assert.deepEqual({...hold},{order_id:orderId,local_customer_id:norfolkId,amount_pence:2400});
+});
+
+test('reservation preview verifies the order and fences changed amounts before writing a hold', async t => {
+  const {env,sqlite,provider,read,deliver} = await fixture(t);
+  const orderId = 'WS-' + 'a'.repeat(32);
+  sqlite.prepare("INSERT INTO wholesale_preview(kind,id,data,updated_at,version) VALUES('order',?,?,1,1)")
+    .run(orderId,JSON.stringify({customerId:'maple',reference:'WS-1042',preview:false,totalPence:9000}));
+  sqlite.prepare(`INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at)
+    VALUES(?,'Fixture Admin','fixture admin','admin','hash','salt',1,1)`).run(admin.id);
+  provider.state.payments.production.set('88',cash());
+  await deliver(event('preview-88','88'));
+  const {receipt} = await (await read('/88')).json();
+  const post = (verb, body) => {
+    const route = `/receipts/88/${verb}`;
+    return app.handleQuickBooks(new Request(`${origin}${root}${route}?env=production&realmId=${realm}`,{
+      method:'POST',body:JSON.stringify({version:receipt.version,...body}),
+    }),env,'quickbooks'+route,admin,undefined,{user:admin,sessionVersion:1,exp:Date.now()+60000,sid:'fixture'});
+  };
+  const before = await (await post('reserve-preview',{orderId:'WS-1042'})).json();
+  assert.deepEqual(before,{orderId,orderReference:'WS-1042',orderVersion:1,orderTotalPence:9000,
+    amountPence:9000,availablePence:13200,remainingPence:4200});
+  const holds = () => sqlite.prepare('SELECT COUNT(*) AS n FROM qb_payment_reservations').get().n;
+  assert.equal(holds(),0);
+  const confirm = {orderId,orderVersion:before.orderVersion,expectedPence:before.amountPence,expectedAvailablePence:before.availablePence};
+  await assert.rejects(() => post('reserve',{...confirm,expectedPence:8000}),{status:409,code:'payment_changed'});
+  assert.equal(holds(),0);
+  sqlite.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.totalPence',8500),version=version+1 WHERE id=?").run(orderId);
+  await assert.rejects(() => post('reserve',confirm),{status:409,code:'payment_changed'});
+  assert.equal(holds(),0);
+  const updated = await (await post('reserve-preview',{orderId:'WS-1042'})).json();
+  const applied = await (await post('reserve',{...confirm,orderVersion:updated.orderVersion,expectedPence:updated.amountPence})).json();
+  assert.equal(applied.reservation.amountPence,8500);
+  assert.equal(holds(),1);
 });
 
 test('the Live register can match an exact receipt name before any historical directory is published', async t => {
@@ -805,6 +866,18 @@ test('receipt review separates background refreshes from decisions across regist
   const followup = await page('?status=refresh&cursor='+encodeURIComponent(refresh.nextCursor));
   assert.deepEqual(followup.receipts.map(row => row.paymentId),[linked.Id]);
   assert.deepEqual(followup.summary,refresh.summary);
+
+  sqlite.exec("UPDATE qb_payment_receipts SET total_pence=134250 WHERE payment_id='61050'");
+  const moneyMatch = await page('?status=refresh&q=' + encodeURIComponent('£1,342.50'));
+  assert.deepEqual(moneyMatch.receipts.map(row => row.paymentId),['61050']);
+  const largest = await page('?status=refresh&sort=largest');
+  assert.equal(largest.receipts[0].paymentId,'61050');
+  const sortedRest = await page('?status=refresh&sort=largest&cursor='+encodeURIComponent(largest.nextCursor));
+  assert.equal(new Set([...largest.receipts,...sortedRest.receipts].map(row => row.paymentId)).size,51);
+  await assert.rejects(() => read('?status=refresh&cursor='+encodeURIComponent(largest.nextCursor)),{status:400});
+  const byBusiness = await page('?sort=business');
+  const businessRest = await page('?sort=business&cursor='+encodeURIComponent(byBusiness.nextCursor));
+  assert.equal(new Set([...byBusiness.receipts,...businessRest.receipts].map(row => row.paymentId)).size,54);
 
   const detail = (await page('/'+linked.Id)).receipt;
   assert.equal(detail.reviewKind,'refresh');

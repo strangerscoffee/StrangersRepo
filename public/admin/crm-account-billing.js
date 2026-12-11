@@ -243,7 +243,11 @@
           : note('No invoice activity for this statement.');
         const document = el('div', { class: 'ac-statement-document ac-form-stack' }, summary,
           branch !== 'all' ? note('This statement includes invoices allocated to this location. Use Whole account for shared invoices.') : null, lines);
-        paint([document], statement.downloadToken ? [pdfLink('Download statement PDF', '/statement/pdf', { review: statement.downloadToken })] : []);
+        const incoming = statement.incomingReceipt;
+        const receiptHref = incoming ? '#payment-hub/payments?' + new URLSearchParams({ payment: incoming.paymentId, realmId: incoming.realmId, env: 'production' }) : '';
+        paint([document, ...(incoming ? [row('Payment awaiting allocation', 'Review the incoming payment before sharing this statement.')] : [])],
+          [...(incoming ? [hubLink('Review payment', receiptHref)] : []),
+            ...(statement.downloadToken ? [pdfLink('Download statement PDF', '/statement/pdf', { review: statement.downloadToken })] : [])]);
       });
     }
 
@@ -258,11 +262,14 @@
           : note('No payment reminders recorded.');
         function show() {
           const held = state.hold.reason;
+          const incoming = state.incomingReceipt;
+          const receiptHref = incoming ? '#payment-hub/payments?' + new URLSearchParams({ payment: incoming.paymentId, realmId: incoming.realmId, env: 'production' }) : '';
           paint([row(invoice.number, customer.name),
             held ? row('Reminders on hold', held, action('Resume reminders', () => editHold(false))) : null,
+            incoming ? row('Review the incoming payment', 'Confirm the receipt allocation before sending a reminder.', hubLink('Review receipt', receiptHref)) : null,
             !held && relevant() ? note('Check the previous attempt before preparing another reminder.') : null,
             history()].filter(Boolean), [
-            !held && !relevant() ? action('Check QuickBooks', review, true) : null,
+            !held && !relevant() && !incoming ? action('Check QuickBooks', review, true) : null,
             !held && !state.history.some(item => item.status === 'sending') ? action('Hold reminders', () => editHold(true)) : null,
             action('Refresh status', () => refresh()),
           ].filter(Boolean));

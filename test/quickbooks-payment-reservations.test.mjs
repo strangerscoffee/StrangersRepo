@@ -4,6 +4,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { build } from 'esbuild';
 import { test } from 'node:test';
 import { migratePaymentAllocationEvidence, migratePaymentCancellationHolds, PAYMENT_RESERVATION_SCHEMA } from '../src/quickbooks/paymentReservationSchema.ts';
+import { migratePaymentSplit } from '../src/quickbooks/paymentSplitSchema.ts';
 import { SETUP_CODE, startServer } from './harness.mjs';
 import { quickBooksVars, startQuickBooksProvider } from './quickbooks-provider.mjs';
 
@@ -150,6 +151,10 @@ test('Live payment readiness requires Sandbox proof, active approvals and curren
     INSERT INTO users VALUES('reviewer','admin',1,0);`);
   for (const statement of PAYMENT_RESERVATION_SCHEMA) db.exec(statement);
   let beforeApprovalRead;
+  await migratePaymentSplit({ DB: {
+    prepare: sql => ({ first: async () => db.prepare(sql).get(), run: async () => db.exec(sql) }),
+    batch: async statements => statements.forEach(statement => statement.run()),
+  } });
   const env = { ...quickBooksVars(undefined), DB: { prepare: sql => {
     const bind = (...args) => ({
       first: async column => {
@@ -184,8 +189,15 @@ test('Live payment readiness requires Sandbox proof, active approvals and curren
   assert.equal(await enabled({ ...company, generation: 'reconnected', version: 5 }), false);
   assert.equal(await enabled({ ...company, realm_id: '999' }), false);
   assert.equal(await enabled(company, { ...env, QUICKBOOKS_TEST_ORIGIN: 'http://127.0.0.1:1234' }), false);
+  const splitEnabled = () => applicationEnabled(req, env, company, true);
+  assert.equal(await splitEnabled(), false, 'existing approvals only cover reviewed reservations');
+  db.exec(`INSERT INTO qb_payment_splits(id,environment,realm_id,payment_id,customer_id,local_customer_id,total_pence,receipt_version,
+    payment_token,before_pence,after_pence,baseline,targets,provider,generation,connection_version,actor,created_at,status,submitted_at,checked_at)
+    VALUES('split-proof','sandbox','100','900','3','local',125,1,'1',125,0,'[]',
+      '[{"invoiceId":1},{"invoiceId":2}]','fixture','sandbox',4,'reviewer',1,'confirmed',2,3)`);
   const currentDecision = await (await handleApplicationReadiness(req, env, company, { id: 'reviewer' }, 'read', { sql: '', args: [] })).json();
   assert.equal(currentDecision.enabled, true);
+  assert.equal(currentDecision.canApproveSplit, false, 'fixture split evidence cannot unlock any Live split');
   const savedInvoiceSettings = db.prepare('SELECT data FROM wholesale_invoice_settings').get().data;
   db.exec("UPDATE wholesale_invoice_settings SET data='damaged'");
   assert.equal(await enabled(), false, 'unavailable readiness disables Apply without failing the receipt view');
@@ -204,13 +216,24 @@ test('Live payment readiness requires Sandbox proof, active approvals and curren
   const approve = decision => handleApplicationReadiness(new Request(req.url, { method: 'POST', body: JSON.stringify({
     confirmed: true, connectionVersion: decision.connectionVersion, approvalVersion: decision.approvalVersion,
     settingsVersion: decision.settingsVersion, readinessFingerprint: decision.readinessFingerprint, proofId: decision.proofId,
+    ...(decision.allowSplit ? { allowSplit: true, splitProofId: decision.splitProofId } : {}),
   }) }), env, company, { id: 'reviewer' }, 'approve', { sql: '', args: [] });
   await assert.rejects(approve(currentDecision), { code: 'payment_changed' });
   const newDecision = await (await handleApplicationReadiness(req, env, company, { id: 'reviewer' }, 'read', { sql: '', args: [] })).json();
   assert.equal((await (await approve(newDecision)).json()).enabled, true);
+  assert.equal(await splitEnabled(), false, 'renewing reservation approval alone does not enable a split');
+  await assert.rejects(approve({ ...newDecision, approvalVersion: newDecision.approvalVersion + 1, allowSplit: true, splitProofId: 'split-proof' }),
+    { code: 'payment_changed' });
+  db.exec("UPDATE qb_payment_splits SET provider='intuit-sandbox' WHERE id='split-proof'");
+  const splitDecision = await (await handleApplicationReadiness(req, env, company, { id: 'reviewer' }, 'read', { sql: '', args: [] })).json();
+  assert.equal(splitDecision.canApproveSplit, true);
+  assert.equal(await splitEnabled(), false, 'Sandbox proof alone does not enable splits');
+  assert.equal((await (await approve({ ...splitDecision, allowSplit: true })).json()).splitEnabled, true);
+  assert.equal(await splitEnabled(), true);
   db.exec("UPDATE qb_payment_live_approval SET version=version+1,paused_at=5,paused_by='reviewer'");
   assert.equal(await enabled(), false);
-  assert.deepEqual(db.prepare('SELECT decision FROM qb_payment_live_approval_audit ORDER BY version').all().map(row => row.decision), ['approved','approved','paused']);
+  assert.equal(await splitEnabled(), false);
+  assert.deepEqual(db.prepare('SELECT decision FROM qb_payment_live_approval_audit ORDER BY version').all().map(row => row.decision), ['approved','approved','approved','paused']);
   const sandbox = { ...company, environment: 'sandbox', generation: 'original-sandbox' };
   const legacy = { ...env, QUICKBOOKS_PAYMENT_APPLICATION_SANDBOX_REALM: realm };
   assert.equal(await enabled(sandbox, legacy), true);
@@ -506,6 +529,11 @@ test('reviewed Sandbox allocation moves the original receipt, keeps prior links 
         const matches = await srv.sqlAsync("SELECT payment_id,order_id,amount_pence FROM qb_payment_reservations WHERE payment_id IN ('903','904')");
         if (matches.length) {
           assert.deepEqual(matches, [{ payment_id: exact.Id, order_id: stableOrder(6), amount_pence: 15600 }]);
+          await srv.sqlAsync(`UPDATE qb_payment_capabilities SET version=version+1,auto_reserve=0,sandbox_apply=1 WHERE environment='sandbox' AND realm_id='${realm}';
+            INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES
+              ('order',${quotes(stableOrder(8))},${quotes(JSON.stringify(orderData(8,14800)))},1,1),
+              ('order',${quotes(stableOrder(9))},${quotes(JSON.stringify(orderData(9,15600)))},1,1)`);
+          await exerciseSplit({ provider, srv, call, notify, left: await issue(8), right: await issue(9) });
           return;
         }
         await new Promise(resolve => setTimeout(resolve, 50));
@@ -517,3 +545,92 @@ test('reviewed Sandbox allocation moves the original receipt, keeps prior links 
   }
   assert.fail('the changed provider allocation stayed confirmed');
 });
+
+async function exerciseSplit({ provider, srv, call, notify, left, right }) {
+  const paymentId = '980';
+  const invoices = [left, right].map(row => provider.state.invoices.sandbox.get(row.remoteId));
+  const docNumbers = invoices.map(invoice => invoice.DocNumber);
+  const payment = {
+    Id: paymentId, CustomerRef: { value: '3', name: 'Maple & Rye' }, CurrencyRef: { value: 'GBP' },
+    TotalAmt: 350, UnappliedAmt: 350, SyncToken: '1', PaymentRefNum: docNumbers.join(' / '),
+    TxnDate: day, MetaData: { LastUpdatedTime: new Date().toISOString() }, Line: [],
+  };
+  provider.state.payments.sandbox.set(paymentId, payment);
+  const { version } = await notify(payment, 'created');
+  const now = Date.now();
+  await srv.sqlAsync(`INSERT OR REPLACE INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,
+    phase,scan_started_at,covered_from,covered_through,last_success_at)
+    SELECT environment,realm_id,generation,version,'cdc',${now},'${day}',${now},${now} FROM quickbooks_connections WHERE environment='sandbox'`);
+  const path = verb => root + '/receipts/' + paymentId + (verb ? '/' + verb : '') + '?env=sandbox&realmId=' + realm;
+  const detail = async () => (await call('GET', path(''))).receipt;
+  const post = (verb, body, status = 200) => call('POST', path(verb), body, status);
+  const writes = () => provider.state.calls.filter(row => row.method === 'POST' && row.path.endsWith('/payment')).length;
+  const initialWrites = writes();
+  const unidentified = { ...payment, Id: '981', CustomerRef: { value: '871', name: 'The Yard' }, PaymentRefNum: 'YARD DEC' };
+  provider.state.payments.sandbox.set(unidentified.Id, unidentified);
+  const heldVersion = (await notify(unidentified, 'created')).version;
+  const heldPath = (verb = '') => path(verb).replace('/980', '/981');
+  const getHeld = async () => (await call('GET', heldPath())).receipt;
+  assert.equal((await getHeld()).canHoldEvidence, true);
+  const hold = { version: heldVersion, evidenceHoldVersion: 0 };
+  const held = await call('POST', heldPath('hold-evidence'), hold);
+  assert.equal(held.status, 'held');
+  const heldDetail = await getHeld();
+  assert.equal(heldDetail.status, 'held');
+  assert.equal(heldDetail.needsReview, false);
+  assert.equal(heldDetail.unappliedPence, 35000);
+  assert.ok(heldDetail.evidenceHold);
+  const queuedHolds = await call('GET', root + `/receipts?env=sandbox&realmId=${realm}&status=held`);
+  assert.deepEqual(queuedHolds.receipts.map(receipt => receipt.paymentId), [unidentified.Id]);
+  await call('POST', heldPath('restore-review'), hold, 409);
+  await call('POST', heldPath('restore-review'), { ...hold, evidenceHoldVersion: heldDetail.evidenceHoldVersion });
+  assert.equal((await getHeld()).needsReview, true);
+  assert.equal((await getHeld()).evidenceHold, null);
+  const candidates = (await detail()).splitCandidates;
+  assert.deepEqual(candidates.map(row => row.number), docNumbers);
+  const ids = candidates.map(row => row.invoiceId);
+  const partial = await post('split-preview', { version, invoiceIds: [ids[0]] });
+  assert.equal(partial.selectedPence, candidates[0].outstandingPence);
+  assert.equal(partial.unappliedPence, 35000 - partial.selectedPence);
+  await post('split-confirm', { version, invoiceIds: ids, fingerprint: partial.fingerprint, confirmed: true }, 409);
+  assert.equal(writes(), initialWrites);
+  const full = await post('split-preview', { version, invoiceIds: ids });
+  const expected = candidates.reduce((pence, row) => pence + row.outstandingPence, 0);
+  assert.equal(full.selectedPence, expected);
+  assert.equal(full.unappliedPence, 35000 - expected);
+  const settle = index => {
+    const invoice = provider.state.pay('sandbox', invoices[index].Id, 0);
+    invoice.LinkedTxn = [{ TxnId: paymentId, TxnType: 'Payment' }];
+  };
+  const previousWriter = provider.state.paymentUpdate;
+  try {
+    provider.state.paymentUpdate = async (environment, update) => {
+      assert.equal(environment, 'sandbox');
+      assert.equal(update.Id, paymentId);
+      assert.equal(update.SyncToken, '1');
+      assert.deepEqual(update.Line, candidates.map((candidate, index) => ({
+        Amount: candidate.outstandingPence / 100, LinkedTxn: [{ TxnId: invoices[index].Id, TxnType: 'Invoice' }],
+      })));
+      settle(0);
+      provider.state.payments.sandbox.set(paymentId, { ...payment, Line: update.Line, SyncToken: '2',
+        UnappliedAmt: (35000 - expected) / 100, MetaData: { LastUpdatedTime: new Date().toISOString() } });
+      return { drop: true };
+    };
+    const request = { version, invoiceIds: ids, fingerprint: full.fingerprint, confirmed: true };
+    assert.equal((await post('split-confirm', request, 202)).status, 'uncertain');
+    assert.equal((await detail()).reviewKind, 'refresh');
+    await post('split-confirm', request, [202, 409]);
+    const recheck = async expectedStatus => post('split-recheck', { version: (await detail()).version }, expectedStatus);
+    assert.equal((await recheck(202)).status, 'uncertain');
+    assert.equal((await detail()).availablePence, 0);
+    assert.equal(writes(), initialWrites + 1);
+    settle(1);
+    assert.equal((await recheck(200)).status, 'confirmed');
+    const checked = await detail();
+    assert.equal(checked.unappliedPence, full.unappliedPence);
+    assert.deepEqual(checked.allocations.map(line => line.id).sort(), invoices.map(invoice => invoice.Id).sort());
+    assert.equal(writes(), initialWrites + 1);
+  } finally {
+    provider.state.paymentUpdate = previousWriter;
+  }
+}

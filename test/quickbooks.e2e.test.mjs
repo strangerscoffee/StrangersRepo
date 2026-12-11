@@ -106,7 +106,7 @@ for(const [device,viewport]of [['phone',{width:393,height:852}],['ipad',{width:8
    const live=(await api('GET',root+'/exports?environment=production&invoiceId='+invoice.id)).data.exports[0];provider.state.pay('production',live.remoteId,20);
    await page.locator('[data-sheet="qb-balance"]').click();await page.locator('#qbExportDetail strong',{hasText:'Part paid'}).waitFor();await page.locator('#qbExportDetail [data-sheet="wi-back"]').first().click();await page.locator('#wiIssuedInvoice').waitFor();assert.equal(await page.locator('[data-sheet="wi-payment"]').count(),0,'QuickBooks owns payment recording after a Live link');assert.match(await page.locator('#wiIssuedInvoice').textContent(),/£20.00/);
    await openMain();await page.locator('[data-sheet="qb-mode"][data-mode="sandbox"]').click();await page.locator('#qbSwitchReview').check();await page.locator('#qbModeForm button[type="submit"]').click();await page.locator('[data-sheet="qb-mode"][data-mode="sandbox"][aria-pressed="true"]').waitFor();
-   await page.getByRole('link',{name:'Open accounting activity in Payment Hub'}).click();await page.locator('[data-sheet="qb-history"]').click();await page.locator('#qbExportHistory').waitFor();await shot('history');
+   await page.getByRole('link',{name:'Open accounting activity in Payment Hub'}).click();await page.getByRole('button',{name:'Open QuickBooks activity',exact:true}).click();await page.locator('[data-sheet="qb-history"]').click();await page.locator('#qbExportHistory').waitFor();await shot('history');
    await buyer.goto(srv.base+'/wholesale/');await buyer.locator('#products article').first().waitFor();await openWholesaleOrders(buyer);await buyer.locator('#history-invoices').click();const card=buyer.locator(`[data-customer-invoice="${invoice.id}"]`);await card.waitFor();assert.match(await card.textContent(),/Part paid/);assert.match(await card.textContent(),/Remaining balance\s+£20.00/);assert.match(await card.textContent(),/Payment status checked/);await shot('customer-partial',buyer);
    // Live refresh stays available while Sandbox is active and targets the existing Live link.
    await page.goto(srv.base+'/admin?test='+crypto.randomUUID()+'#wholesale');await openPaymentHub(page);await openIssued();await page.locator('[data-sheet="wi-quickbooks"]').click();await page.locator('#sheetTitle',{hasText:'QuickBooks Live'}).waitFor();provider.state.pay('production',live.remoteId,0);await page.locator('[data-sheet="qb-balance"]').click();await page.locator('#qbExportDetail strong',{hasText:/^Paid$/}).waitFor();await buyer.locator('#refresh-invoices').click();await card.locator('.invoice-state.paid').waitFor();assert.equal(await card.locator('.invoice-balance').count(),0);assert.ok(!(await card.textContent()).includes('Not set'));
@@ -338,7 +338,11 @@ test("Today posting recovery checks a real provider on phone and desktop and con
       const original = await viewResult.elementHandle();
       const search = page.getByRole("searchbox", { name: "Search Payment Hub" });
       const moveFocus = device === "desktop" && recoverBy === "check";
-      if (moveFocus) await search.focus();
+      if (moveFocus) {
+        await page.getByText("Find work", { exact: true }).click();
+        await search.focus();
+        await search.and(page.locator(":focus")).waitFor();
+      }
       allowRefresh.resolve();
       await page.waitForFunction(button => !button.isConnected, original);
       await original.dispose();

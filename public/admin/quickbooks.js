@@ -292,10 +292,20 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
   }
   async function openNumberCorrection(scope,id,back){
     const endpoint=path("/exports/"+id+"/correct-number",scope),review=await api("GET",endpoint);
-    const requestKey=crypto.randomUUID();
-    show(html`<form id="qbNumberCorrection" class="wi-sheet wi-choice">${title("Use next available number",review.business)}
+    const requestKey=crypto.randomUUID(),blocking=review.blockingInvoice;
+    const privateValue=value=>html`<span class="ph-private"><span class="ph-private-value">${value}</span><span class="ph-private-mask">Hidden</span></span>`;
+    const blockingTotal=Number.isSafeInteger(blocking?.totalPence)
+      ? new Intl.NumberFormat("en-GB",{style:"currency",currency:blocking.currency||"GBP"}).format(blocking.totalPence/100):"";
+    show(html`<form id="qbNumberCorrection" class="wi-sheet wi-choice ph-billing-sheet">${title("Use next available number",review.business)}
       <div class="wi-body wi-section"><dl class="qb-meta"><div class="kv"><dt>Issued invoice number</dt><dd>${review.number}</dd></div><div class="kv"><dt>Next available number</dt><dd>${review.nextNumber}</dd></div><div class="kv"><dt>QuickBooks company</dt><dd>${review.company}</dd></div></dl>
       ${review.blockingRecord?html`<p class="hint">${review.blockingRecord}</p>`:""}
+      ${blocking?html`<section class="wi-section ph-invoice-paper"><h3>Existing QuickBooks invoice</h3><dl class="iw-pairs">
+        <div><dt>Invoice number</dt><dd>${privateValue(blocking.number)}</dd></div>
+        <div><dt>QuickBooks record</dt><dd>${privateValue(blocking.remoteId)}</dd></div>
+        <div><dt>Customer</dt><dd>${privateValue(blocking.customerName || "Customer #" + blocking.customerRef)}</dd></div>
+        ${blocking.invoiceDate?html`<div><dt>Invoice date</dt><dd>${day(blocking.invoiceDate)}</dd></div>`:""}
+        ${blockingTotal?html`<div><dt>Invoice total</dt><dd>${privateValue(blockingTotal)}</dd></div>`:""}
+      </dl></section>`:""}
       <p>The website invoice, PDF and QuickBooks export for ${review.business} will use ${review.nextNumber}. Dates and amounts stay the same. The corrected copy shows the former number.</p>
       ${review.automatic?html`<p class="hint">QuickBooks email follows your automatic invoicing settings after export.</p>`:""}
       <button class="btn soft" type="button" data-sheet="qb-number-refresh" hidden>Check next number again</button>
@@ -340,6 +350,11 @@ window.WholesaleQuickBooks = function ({api,html,raw,svg,show,title,footer,field
       connect:returnToHistory=>open(returnToHistory,"production")});
   }
   return{open,openActivity:()=>open(done,null,true),openInvoice,openNumberCorrection,
+    async openCustomerHistory(links = false) {
+      const route = location.href;
+      const history = await customerHistory();
+      if (route === location.href) return links ? history.openLinks(done) : history.open(done);
+    },
     openReceiptAllocation: (allocation,back,isCurrent) => openOperation("sandbox",allocation.exportId,back,{allocation,isCurrent}),
     async reviewReceiptMatch(data, back, finish, privateValue, forCredit = false) {
       const { receipt } = data;

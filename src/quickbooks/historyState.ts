@@ -109,15 +109,18 @@ async function describe(env:Env, run:HistoryDraft, progressOnly:boolean) {
         COALESCE(SUM(net) FILTER (WHERE disposition='matched'),0) AS netPence,
         COALESCE(SUM(net) FILTER (WHERE issue=''),0) AS headerPence,COALESCE(SUM(lineNet),0) AS linePence FROM reviewed
     )
-    SELECT totals.*,(SELECT json_group_array(json_object('kind',kind,'number',number,'day',day,
+    SELECT totals.*,(SELECT json_group_array(json_object('kind',kind,'documents',documents,'matched',matched,'netPence',netPence)) FROM (
+      SELECT kind,COUNT(*) AS documents,COUNT(*) FILTER (WHERE disposition='matched') AS matched,
+        COALESCE(SUM(net) FILTER (WHERE disposition='matched'),0) AS netPence FROM reviewed GROUP BY kind
+      )) AS documentTotals,(SELECT json_group_array(json_object('kind',kind,'number',number,'day',day,
       'remoteCustomer',remoteCustomer,'reason',reason,'disposition',disposition)) FROM page) AS review
     FROM run_scope r CROSS JOIN totals WHERE r.current_scope AND r.state='ready'`).bind(run.id,reviewPageSize)
     .first<Record<string,unknown>>();
   if(!result)throw changedHistory();
-  const {matched,unmatched,conflict,duplicate,unsupported,review,...totals}=result;
+  const {matched,unmatched,conflict,duplicate,unsupported,review,documentTotals,...totals}=result;
   const counts={matched:Number(matched),unmatched:Number(unmatched),conflict:Number(conflict),
     duplicate:Number(duplicate),unsupported:Number(unsupported)};
-  return {...base,counts,...totals,unreconciled:counts.unsupported,review:JSON.parse(String(review)),
+  return {...base,counts,...totals,unreconciled:counts.unsupported,review:JSON.parse(String(review)),documentTotals:JSON.parse(String(documentTotals)),
     reviewTotal:counts.unmatched+counts.conflict+counts.duplicate+counts.unsupported};
 }
 

@@ -146,7 +146,9 @@ export async function runAutoInvoicing(env: Env) {
 async function overview(env: Env) {
   const [{ settings, version: v }, rows, waiting] = await Promise.all([
     autoSettings(env),
-    env.DB.prepare(`SELECT a.*, i.invoice_number, e.id AS export_id, e.state AS export_state, e.last_error AS export_error, e.environment, e.email_state,
+    env.DB.prepare(`SELECT a.*, i.invoice_number, i.issued_at, json_extract(i.data,'$.totals.grossPence') AS total_pence,
+      json_extract(i.data,'$.orderReference') AS order_reference,
+      e.id AS export_id, e.state AS export_state, e.last_error AS export_error, e.environment, e.email_state,
       ${recoveryPending('e')} AS recovery_required,
       CASE WHEN a.state='held' AND i.paid=0 AND e.environment='production' AND e.state='review' AND e.auto=1 AND e.manual_retry=0
         AND e.write_started_at=0 AND e.write_attempted_at=0 AND e.created_remote=0 AND e.last_error LIKE 'Number taken: %'
@@ -156,7 +158,7 @@ async function overview(env: Env) {
       FROM wholesale_auto_invoices a
       LEFT JOIN wholesale_invoices i ON i.seq=a.invoice_id
       LEFT JOIN quickbooks_exports e ON e.id=(SELECT id FROM quickbooks_exports WHERE invoice_id=a.invoice_id ORDER BY auto DESC,id DESC LIMIT 1)
-      ORDER BY CASE WHEN a.state='held' THEN 0 ELSE 1 END, a.updated_at DESC LIMIT 60`).all<AutoRow & { invoice_number: string | null; export_id: number | null; export_state: string | null; export_error: string | null; environment: string | null; email_state: string | null; number_conflict: number; recovery_required: number }>(),
+      ORDER BY CASE WHEN a.state='held' THEN 0 ELSE 1 END, a.updated_at DESC LIMIT 60`).all<AutoRow & { invoice_number: string | null; issued_at: number | null; total_pence: number | null; order_reference: string | null; export_id: number | null; export_state: string | null; export_error: string | null; environment: string | null; email_state: string | null; number_conflict: number; recovery_required: number }>(),
     env.DB.prepare("SELECT state, COUNT(*) AS n FROM wholesale_auto_invoices WHERE state IN ('pending','issued','exporting','held') GROUP BY state").all<{ state: string; n: number }>(),
   ]);
   return {
@@ -166,6 +168,7 @@ async function overview(env: Env) {
       source: r.source, kind: r.source.startsWith("tab:") ? "tab" : r.source.startsWith("batch:") ? "batch" : "order",
       orderId: r.source.startsWith("order:") ? r.source.slice(6) : null, business: r.business, invoiceId: r.invoice_id, invoiceNumber: r.invoice_number,
       state: r.state, reason: numberConflictMessage(r.reason), retryAt: r.retry_at || null, updatedAt: r.updated_at,
+      totalPence: r.total_pence, issuedAt: r.issued_at, orderReference: r.order_reference,
       quickbooks: r.export_state ? {
         id: r.export_id, state: r.export_state, environment: r.environment, email: r.email_state || "",
         billingReview: r.export_state === "review" && isBillingIssue(r.export_error || ""), numberConflict: !!r.number_conflict,

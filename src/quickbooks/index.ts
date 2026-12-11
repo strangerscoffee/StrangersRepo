@@ -22,7 +22,7 @@ export async function handleQuickBooks(req:Request,env:Env,route:string,user:Use
   if(user.role!=='admin')throw new ApiError(403,'permission_denied','Only admins can manage QuickBooks.');
   const action=route.slice('quickbooks'.length),url=new URL(req.url),mode=environment(url.searchParams.get('environment')||'sandbox');
   if(action==='/receipts'||action.startsWith('/receipts/')){
-    const receipt=await (await import('./paymentReceiptRoutes')).handlePaymentReceiptRoutes(req,env,action,ctx);
+    const receipt=await (await import('./paymentReceiptRoutes')).handlePaymentReceiptRoutes(req,env,action,ctx,user,session);
     if(receipt)return receipt;
   }
   if(action.startsWith('/receipts/')){

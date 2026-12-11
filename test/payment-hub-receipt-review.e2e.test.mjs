@@ -37,7 +37,7 @@ async function routeReceipts(context, { legacy, request = () => {}, decisionRows
   await context.route(url => url.pathname === receiptPath, async route => {
     const { searchParams:params } = new URL(route.request().url());
     const status = params.get('status') || 'all';
-    request(params);
+    await request(params);
     if (typeof legacy === 'number' && ['decision', 'refresh'].includes(status)) {
       return route.fulfill({ status:legacy, json:{ message:'Choose a receipt status.' } });
     }
@@ -96,13 +96,16 @@ test('Payments keeps the full receipt review count and opens decisions beyond th
       assert.equal(await all.getAttribute('aria-pressed'), 'true');
       assert.equal(await match.count(), 0);
       assert.equal(await rosebery.count(), 1);
-      assert.match(await rosebery.innerText(), /Awaiting QuickBooks refresh/);
+      assert.match(await rosebery.innerText(), /Awaiting sync/);
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      await page.getByRole('button', { name:'Totals', exact:true }).click();
+      await page.locator('#phReceiptTotals').waitFor();
       assert.equal(await page.locator('[data-receipt-summary] .ph-amount-status').evaluateAll(values => values.every(value => {
         const range = document.createRange();
         range.selectNodeContents(value);
         return range.getClientRects().length === 1;
       })), true);
+      if (width < 741) await page.locator('#phReceiptTotals').getByRole('button', { name:'Back to payments' }).click();
       await page.getByText('Counts reflect receipts loaded so far.').waitFor();
       if (layout !== 'small') await capture(page, `${layout}-review-queues.png`, layout === 'mobile' ? group : undefined);
 
@@ -116,9 +119,9 @@ test('Payments keeps the full receipt review count and opens decisions beyond th
       await allocationSection.getByText('£113.50', { exact:true }).waitFor();
       const evidence = await detail.innerText();
       assert.ok(evidence.indexOf('INV-DEMO-4401') < evidence.indexOf('Company'));
-      assert.match(await detail.getByRole('button', { name:'Check QuickBooks' }).getAttribute('class'), /\bsoft\b/);
+      assert.doesNotMatch(await detail.getByRole('button', { name:'Check QuickBooks' }).getAttribute('class'), /\bsoft\b/);
       if (layout === 'mobile') {
-        await capture(page, 'mobile-awaiting-refresh-detail.png', detail.getByRole('heading', { name:'Payment 59378' }));
+        await capture(page, 'mobile-awaiting-refresh-detail.png', detail.getByRole('heading', { name:'Rosebery', exact:true }));
         await capture(page, 'mobile-awaiting-refresh-allocation.png', allocation);
       }
       if (width < 500) {
@@ -187,18 +190,27 @@ test('Today prioritises the decision queue and Reconciliation puts refresh cases
   const refreshLabel = '8,596 receipts awaiting QuickBooks refresh';
   await work.getByRole('link', { name:refreshLabel }).waitFor();
   assert.equal(await work.getByRole('button', { name:/Payment 59378/ }).count(), 0);
-  assert.equal(await page.locator('#iwToday .stat').filter({ hasText:'Needs review' }).locator('.v [aria-hidden=true]').innerText(), '1+');
+  await work.getByText(/1 task in available queues/).waitFor();
   assert.deepEqual(calls, ['decision']);
 
   await page.goto(hub + '/reconciliation');
-  const differences = page.getByRole('heading', { name:'Unresolved differences' }).locator('..').locator('..');
-  const coverage = page.getByRole('heading', { name:'Receipt sync coverage' }).locator('..').locator('..');
-  const decisionQueue = differences.getByRole('link', { name:'1 receipt needs your decision' });
-  await decisionQueue.waitFor();
+  const pane = page.locator('.ph-close-pane');
+  const back = pane.getByRole('button', { name:'Back', exact:true });
+  await page.getByRole('button', { name:'Ledger totals', exact:true }).click();
+  const coverage = page.getByRole('region', { name:'Receipt coverage' });
   const refreshQueue = coverage.getByRole('link', { name:refreshLabel });
   assert.equal(new URL(await refreshQueue.getAttribute('href'), hub).hash, '#payment-hub/payments?queue=refresh&env=production&realmId=1234567890');
+  await back.click();
+  await page.getByRole('button', { name:/Billing and balances/ }).click();
+  const differences = page.getByRole('region', { name:'Unresolved differences' });
+  const decisionQueue = differences.getByRole('link', { name:'1 receipt needs your decision' });
+  await decisionQueue.waitFor();
   assert.equal(await differences.getByRole('link', { name:refreshLabel }).count(), 0);
+  await back.click();
+  await page.getByText('Filter exports', { exact:true }).click();
   await reviewFilter(page).fill('Riverside');
+  await page.getByText('Updating the export filter and receipt review…').waitFor({ state:'hidden' });
+  await page.getByRole('button', { name:/Billing and balances/ }).click();
   const filtered = differences.getByRole('link', { name:'1 matching receipt needs your decision' });
   await filtered.click();
   await page.getByRole('group', { name:'Receipt review queues' }).getByRole('button', { name:'Needs your decision 1' }).waitFor();
@@ -208,19 +220,63 @@ test('Today prioritises the decision queue and Reconciliation puts refresh cases
 
 const reviewFilter = page => page.getByRole('searchbox', { name:'Filter CSV exports and receipts in review' });
 
+test('Next opens the next searched review receipt and Back restores its phone row', { timeout:60_000 }, async t => {
+  const open = await openFixture(t);
+  const context = await open(390, 844);
+  const second = { ...decisionReceipt, paymentId:'58902', reference:'BANK-MATCH-58902' };
+  const omitted = { ...decisionReceipt, paymentId:'58903', reference:'BANK-MATCH-58903', customerName:'Another business' };
+  await routeReceipts(context, { decisionRows:[decisionReceipt, second, omitted] });
+  const page = await context.newPage();
+  await page.goto(hub + '/payments?queue=decision&q=Riverside');
+  const register = page.getByRole('region', { name:'Payment register' });
+  await register.getByRole('button', { name:/BANK-MATCH-58901/ }).tap();
+  const first = page.getByRole('region', { name:decisionReceipt.reference });
+  await first.getByText('Review 1 of 2').waitFor();
+  await first.getByRole('button', { name:'Next' }).tap();
+  const next = page.getByRole('region', { name:second.reference });
+  await next.getByText('Review 2 of 2').waitFor();
+  await next.getByRole('button', { name:'Back to payments' }).tap();
+  const row = register.getByRole('button', { name:/BANK-MATCH-58902/ });
+  assert.equal(await row.evaluate(node => node === document.activeElement), true);
+  assert.equal(await row.getAttribute('aria-current'), 'true');
+  assert.equal(await register.getByRole('button', { name:/BANK-MATCH-58903/ }).count(), 0);
+  const search = register.getByRole('searchbox');
+  assert.equal(await search.inputValue(), 'Riverside');
+  await page.getByRole('button', { name:'Hide figures', exact:true }).click();
+  assert.equal(await search.isDisabled(), true);
+  assert.equal(await search.inputValue(), '');
+  assert.doesNotMatch(await register.ariaSnapshot(), /Riverside|BANK-MATCH|246.00/);
+  await page.getByRole('button', { name:'Figures hidden', exact:true }).click();
+  assert.equal(await search.inputValue(), 'Riverside');
+  await context.close();
+});
+
 test('a long phone receipt keeps Back in reach and restores its second-page row', { timeout:60_000 }, async t => {
   const open = await openFixture(t);
   const context = await open(320, 760);
   t.after(() => context.close());
   const decisionRows = Array.from({ length:95 }, (_, index) => ({ ...decisionReceipt, paymentId:String(70000 + index), reference:`Payment ${70000 + index}` }));
   decisionRows.splice(76, 0, decisionReceipt);
-  await routeReceipts(context, { decisionRows });
+  const { promise:filterRead, resolve:startFilterRead } = Promise.withResolvers();
+  const { promise:heldFilter, resolve:releaseFilter } = Promise.withResolvers();
+  await routeReceipts(context, { decisionRows, async request(params) {
+    if (params.get('status') === 'decision' && !params.has('cursor')) {
+      startFilterRead();
+      await heldFilter;
+    }
+  } });
   const page = await context.newPage();
   page.setDefaultTimeout(10_000);
   await page.emulateMedia({ colorScheme:'dark' });
   await page.goto(hub + '/payments?queue=review');
-  await page.getByRole('button', { name:'Needs your decision 96' }).tap();
-  await page.getByRole('button', { name:'Load more receipts' }).tap();
+  const decisions = page.getByRole('button', { name:'Needs your decision 96' });
+  const more = page.getByRole('button', { name:'Load more receipts' });
+  try {
+    await decisions.tap();
+    await filterRead;
+    assert.equal(await more.isDisabled(), true, 'the previous cursor is unavailable while the filter changes');
+  } finally { releaseFilter(); }
+  await more.tap();
   const row = page.getByRole('button', { name:/BANK-MATCH-58901/ });
   const detail = page.getByRole('region', { name:'BANK-MATCH-58901' });
   const back = detail.getByRole('button', { name:'Back to payments' });
@@ -255,9 +311,7 @@ test('a long phone receipt keeps Back in reach and restores its second-page row'
 
   await row.tap();
   const search = page.getByRole('searchbox', { name:'Search Payment Hub' });
-  await search.focus();
-  await search.press('Escape');
-  assert.equal(await detail.isVisible(), true, 'Escape in the search field keeps the receipt open');
+  assert.equal(await search.isVisible(), false, 'the phone receipt occupies the register pane');
 
   await page.setViewportSize({ width:700, height:360 });
   await back.tap();
@@ -363,9 +417,11 @@ test('Payments shows settled and unapplied name matches in the register before a
       await queues.getByRole('button', { name:'Unapplied', exact:true }).click();
       await row(credit).getByText('Name matched', { exact:true }).waitFor();
       await row(settled).waitFor({ state:'detached' });
+      await page.getByRole('button', { name:'Totals', exact:true }).click();
       const available = page.locator('[data-receipt-summary] .stat').filter({ hasText:'Available credit' });
       await available.getByText('Unconfirmed', { exact:true }).waitFor();
       await available.getByText('Unapplied credit needs ownership verification', { exact:true }).waitFor({ state:'attached' });
+      if (layout === 'mobile') await page.locator('#phReceiptTotals').getByRole('button', { name:'Back to payments' }).click();
       await queues.getByRole('button', { name:'All', exact:true }).click();
 
       await row(settled).click();

@@ -70,13 +70,15 @@ async function inspectCorrection(req: Request, env: Env, row: ExportOperation) {
   if (!currentConflict || currentConflict.customerRef !== conflict.customerRef) throw correctionChanged();
   await verifyFrozenCustomer(fresh.read, preview.candidate);
   await fresh.check();
-  return { invoice, preview, company, mode, conflict, nextNumber, mappingVersion: currentMapping.version };
+  const { record, ...proof } = currentConflict;
+  return { invoice, preview, company, mode, conflict: proof, blockingInvoice: record, nextNumber, mappingVersion: currentMapping.version };
 }
 
 export async function reviewInvoiceNumberCorrection(req: Request, env: Env, row: ExportOperation) {
-  const { invoice, company, nextNumber } = await inspectCorrection(req, env, row);
+  const { invoice, company, nextNumber, blockingInvoice } = await inspectCorrection(req, env, row);
   return { invoiceId: invoice.id, number: invoice.number, nextNumber, business: invoice.billTo.name, company: company.company_name,
-    blockingRecord: numberConflictMessage(row.last_error), automatic: !!row.auto && !row.manual_retry, version: row.version };
+    blockingRecord: numberConflictMessage(row.last_error), blockingInvoice: { ...blockingInvoice, currency: blockingInvoice.currency || company.currency },
+    automatic: !!row.auto && !row.manual_retry, version: row.version };
 }
 
 export async function correctInvoiceNumber(req: Request, env: Env, row: ExportOperation, body: Record<string, any>, user: User) {

@@ -70,6 +70,7 @@ test("reviewed accounting trends, exact coffee volumes and account selection wor
       if (name==="phone") {
         await enable(false);
         await page.getByRole("link",{name:"Back to Reconciliation",exact:true}).click();
+        await page.getByRole("link",{name:"Reports",exact:true}).click();
         await page.getByRole("heading",{name:"Reporting and payroll",exact:true}).waitFor();
         assert.equal(await page.getByRole("link",{name:"QuickBooks accounting",exact:true}).count(),0);
         await page.getByRole("heading",{name:"Reviewed QuickBooks accounting"}).waitFor({state:"hidden"});
@@ -100,6 +101,7 @@ test("the accounting account picker keeps keyboard focus on its All accounts act
         await route.fallback();
       });
       await page.goto(admin+"/#payment-hub/reconciliation");
+      await page.getByRole("link",{name:"Reports",exact:true}).click();
       await page.getByRole("link",{name:"QuickBooks accounting",exact:true}).click();
       await page.getByRole("button",{name:"All matched accounts",exact:true}).click();
       const search = page.getByRole("searchbox",{name:"Search reviewed accounts"});

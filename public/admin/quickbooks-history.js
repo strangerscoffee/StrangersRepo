@@ -157,8 +157,11 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
     if (draft?.state !== "ready") return "";
     const total = draft.reviewTotal ?? draft.review?.length ?? 0;
     const review = draft.review || [];
+    const docGroups = Object.keys(kinds).flatMap(kind => (draft.documentTotals || []).filter(entry => entry.kind === kind));
     return html`<section class="wi-section wi-form-section qb-history-panel" aria-labelledby="qbHistoryReconciliation">
       <div class="wi-section-heading"><h3 id="qbHistoryReconciliation">Preview reconciliation</h3><span class="pill">${countLabel(draft.checked, "document checked", "documents checked")}</span></div>
+      ${docGroups.length ? html`<dl class="iw-pairs qb-history-documents">${docGroups.map(entry => html`<div><dt><strong>${kinds[entry.kind]}s</strong>
+        <small>${countLabel(entry.documents, "document", "documents")} · ${formatCount(entry.matched)} eligible</small></dt><dd>${money(entry.netPence)}</dd></div>`)}</dl>` : ""}
       <dl class="qb-history-counts">${Object.entries(counts).map(([key, label]) => html`<div><dt>${label}</dt><dd>${formatCount(draft.counts[key])}</dd></div>`)}</dl>
       <div class="wi-settings-grid qb-history-review-grid">
         <section class="wi-section"><h3>Eligible to publish</h3><dl class="iw-pairs">
@@ -183,9 +186,13 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
   function confirm(state, back, publish) {
     const draft = state.draft;
     if (!draft || (publish && (!state.connected || draft.state !== "ready" || !draft.counts.matched))) return;
-    return show(html`<form class="wi-sheet wi-choice">${title(publish ? "Publish reviewed history" : "Discard history preview", context(state))}
+    return show(html`<form class="wi-sheet wi-choice qb-history-sheet qb-history-publication">${title(publish ? "Publish reviewed history" : "Discard history preview", context(state))}
       <div class="wi-body wi-section"><p class="qb-history-period">${period(draft)}</p>
         ${publish ? html`<p>Publish ${countLabel(draft.counts.matched, "eligible record", "eligible records")} for ${countLabel(draft.matchedAccounts, "confirmed wholesale business", "confirmed wholesale businesses")}.</p>
+        <dl class="qb-history-counts"><div><dt>Eligible documents</dt><dd>${formatCount(draft.counts.matched)}</dd></div>
+          <div><dt>Withheld documents</dt><dd>${formatCount(draft.counts.unmatched + draft.counts.conflict + draft.counts.unsupported)}</dd></div>
+          <div><dt>Reviewed sales (net)</dt><dd>${money(draft.netPence)}</dd></div></dl>
+        ${draft.unmatchedAccounts ? html`<div class="wi-draft-banner"><strong>Customer links need review</strong><span>Documents without verified links stay out of publication.</span></div>` : ""}
         <p class="hint">${state.active ? "This replaces the current snapshot and switches both visibility settings off. " : "Both visibility settings start off. "}Turn them on separately when you’re ready.</p>
         <label class="wi-check"><input id="qbHistoryPublishReview" type="checkbox" required><span>I’ve reviewed the dates, customer links and records withheld.</span></label>` : html`<p>Remove this saved preview and its review results? Any published snapshot stays available.</p>`}
       </div>${footer(publish ? "Publish snapshot" : "Discard preview", "Back to preview")}</form>`, async (pressed, element, form) => {
@@ -579,16 +586,25 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
   }
 
   async function open(back, restore) {
-    const origin = document.querySelector("#sheet .wi-sheet");
+    const origin = document.querySelector("#sheet .wi-sheet"), route = location.href;
     try {
       const state = await history("GET");
-      if (!origin || origin.isConnected) return render(state, back, restore);
+      if ((!origin || origin.isConnected) && route === location.href) return render(state, back, restore);
     } catch (error) {
-      if (origin && !origin.isConnected) return;
+      if (route !== location.href || origin && !origin.isConnected) return;
       if (error.status === 403) return historyNotice(back, true);
       if (error.status === 503) throw new Error("Customer history is temporarily unavailable. Try opening it again shortly.");
       throw error;
     }
+  }
+  async function openLinks(back) {
+    const route = location.href;
+    const [state] = await Promise.all([history("GET"), window.SCAdminAssets.load("qb-history-checks")]);
+    if (route !== location.href) return;
+    if (!state.connected) return render(state, back);
+    const chooseBusiness = (selection, choose, cancel) => pickCustomer(state, "local", selection, choose, cancel);
+    return window.WholesaleQuickBooksHistoryChecks({ api, html, raw, svg, show, title, footer, field, busy, money, stamp, day,
+      company: context(state), state, returnToHistory: back, chooseBusiness, notice: denied => historyNotice(back, denied) }).openLinks();
   }
   async function openReceiptLink({ receipt, company }, back, finish, { privateValue, forCredit, ignoreSuggestion, onSuggestionChanged }) {
     const origin = document.querySelector("#sheet .wi-sheet");
@@ -606,5 +622,5 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
       finish, privateValue, forCredit, onSuggestionChanged,
     });
   }
-  return { open, openReceiptLink };
+  return { open, openLinks, openReceiptLink };
 };

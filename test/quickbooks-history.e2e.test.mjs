@@ -145,6 +145,7 @@ test("Live history preview stays recoverable and publishing never enables either
         assert.equal(await page.evaluate(() => typeof window.WholesaleQuickBooksHistory), "undefined");
         await page.getByRole("link", { name: "Open accounting activity in Payment Hub" }).click();
         await page.waitForURL(url => url.hash === "#payment-hub/reconciliation?tool=quickbooks");
+        await page.getByRole("button", { name: "Open QuickBooks activity", exact: true }).click();
         await page.getByRole("button", { name: "Live customer history" }).click();
         const dialog = page.getByRole("dialog", { name: "QuickBooks customer history", exact: true });
         await dialog.waitFor();
