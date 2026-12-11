@@ -1,0 +1,294 @@
+import assert from 'node:assert/strict';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
+import { createRequire } from 'node:module';
+import { test } from 'node:test';
+import { admin, openLocalBrowser, startEditorFixture } from './editor-integration-fixture.mjs';
+
+const { chromium } = createRequire(import.meta.url)('playwright');
+const hub = admin + '/#payment-hub';
+const receiptPath = '/api/admin/wholesale/quickbooks/receipts';
+const company = { name:'Example QuickBooks company', realmId:'1234567890', environment:'production', status:'connected', currency:'GBP' };
+const sync = { pending:true, stale:true, activity:'queued', historyComplete:false, historyTotal:10998, historyVerified:8575 };
+const baseReceipt = { effect:'cash', status:'review', needsReview:true, currency:'GBP', transactionDate:'2026-12-09',
+  totalPence:24600, reservedPence:0, availablePence:0, observedAt:Date.parse('2026-12-08'), version:1, reservations:[] };
+const refreshReceipt = { ...baseReceipt, paymentId:'59378', reference:'Payment 59378', reviewKind:'refresh', accountId:'rosebery-fixture',
+  accountName:'Rosebery', customerName:'Rosebery', customerId:'1234', totalPence:11350, unappliedPence:0,
+  reason:'The last QuickBooks evidence needs another check.',
+  allocations:[{ id:'4401', invoiceId:42, invoiceNumber:'INV-DEMO-4401', type:'Invoice', amountPence:11350 }] };
+const decisionReceipt = { ...baseReceipt, paymentId:'58901', reference:'BANK-MATCH-58901', reviewKind:'decision', customerId:'4321',
+  customerName:'Riverside Wholesale', unappliedPence:24600, reason:'Verify which wholesale business owns this QuickBooks customer.' };
+const firstPage = [refreshReceipt, ...Array.from({ length:49 }, (_, index) => ({ ...refreshReceipt, paymentId:String(59200 - index),
+  reference:`Payment ${59200 - index}`, totalPence:9500 + index * 150, accountName:`Example Wholesale ${index + 1}`, customerName:`Example Wholesale ${index + 1}`, allocations:[] }))];
+const evidence = new Map([...firstPage, decisionReceipt].map(receipt => [receipt.paymentId, receipt]));
+const captureDirectory = process.env.PAYMENT_REVIEW_SCREENSHOTS;
+
+async function openFixture(t) {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  if (captureDirectory) await mkdir(captureDirectory, { recursive:true });
+  return (width, height) => openLocalBrowser(fixture, browser, { width, height }, true, { hasTouch:width < 500 });
+}
+
+async function routeReceipts(context, { legacy, request = () => {}, decisionRows = [decisionReceipt] } = {}) {
+  const decisionsById = new Map(decisionRows.map(receipt => [receipt.paymentId, receipt]));
+  await context.route(url => url.pathname === receiptPath, async route => {
+    const { searchParams:params } = new URL(route.request().url());
+    const status = params.get('status') || 'all';
+    request(params);
+    if (typeof legacy === 'number' && ['decision', 'refresh'].includes(status)) {
+      return route.fulfill({ status:legacy, json:{ message:'Choose a receipt status.' } });
+    }
+    const query = params.get('q')?.toLowerCase();
+    const matches = receipt => !query || [receipt.accountName, receipt.reference, receipt.customerName].some(value => value?.toLowerCase().includes(query));
+    const decisions = decisionRows.filter(matches), awaiting = firstPage.filter(matches);
+    const awaitingRefreshCount = query ? awaiting.length : 8597 - decisionRows.length;
+    const needsDecisionCount = decisions.length;
+    const filter = legacy ? 'review' : status;
+    const rows = filter === 'decision' ? decisions : filter === 'refresh' ? awaiting : [...awaiting, ...decisions];
+    const offset = Number(params.get('cursor')) || 0;
+    const receipts = rows.slice(offset, offset + 50);
+    const count = filter === 'decision' ? needsDecisionCount : filter === 'refresh' ? awaitingRefreshCount : awaitingRefreshCount + needsDecisionCount;
+    const summary = { reviewCount:count, receivedPence:0, reservedPence:0, availablePence:0,
+      ...(legacy ? {} : { awaitingRefreshCount, needsDecisionCount }) };
+    await route.fulfill({ json:{ company, sync, summary, count, receipts:legacy ? receipts.map(({ reviewKind, ...receipt }) => receipt) : receipts,
+      nextCursor:count > offset + 50 ? String(offset + 50) : null } });
+  });
+  await context.route(url => url.pathname === receiptPath + '/sync', route => route.fulfill({ json:{ company, sync } }));
+  await context.route(url => url.pathname.startsWith(receiptPath + '/') &&
+    (evidence.has(url.pathname.split('/').at(-1)) || decisionsById.has(url.pathname.split('/').at(-1))), route => {
+    const id = new URL(route.request().url()).pathname.split('/').at(-1);
+    const receipt = decisionsById.get(id) || evidence.get(id);
+    return route.fulfill({ json:{ company, sync, receipt:legacy ? { ...receipt, reviewKind:undefined } : receipt } });
+  });
+}
+
+async function capture(page, name, control) {
+  if (!captureDirectory) return;
+  if (control) await control.evaluate(node => node.scrollIntoView({ block:'center' }));
+  await page.screenshot({ path:join(captureDirectory, name), animations:'disabled' });
+}
+
+test('Payments keeps the full receipt review count and opens decisions beyond the first page', { timeout:90_000 }, async t => {
+  const open = await openFixture(t);
+  for (const [width, height, layout] of [[390, 844, 'mobile'], [1440, 960, 'desktop'], [320, 800, 'small']]) {
+    const context = await open(width, height);
+    try {
+      const calls = [];
+      await routeReceipts(context, { request:params => calls.push(params) });
+      await context.route(url => url.pathname === receiptPath + '/export.csv', route => route.fulfill({
+        body:'Payment ID\r\n58901\r\n', headers:{ 'Content-Type':'text/csv', 'Content-Disposition':'attachment; filename="payment-receipts.csv"' },
+      }));
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.emulateMedia({ colorScheme:'light' });
+      await page.goto(hub + '/payments?queue=review&from=2026-12-01&to=2026-12-31');
+      const group = page.getByRole('group', { name:'Receipt review queues' });
+      const all = group.getByRole('button', { name:'All in review 8,597' });
+      const decisions = group.getByRole('button', { name:'Needs your decision 1' });
+      const awaiting = group.getByRole('button', { name:'Awaiting QuickBooks refresh 8,596' });
+      const match = page.getByRole('button', { name:/BANK-MATCH-58901/ });
+      const rosebery = page.getByRole('button', { name:/Payment 59378/ });
+      const detail = page.getByRole('region', { name:'Payment 59378' });
+      await all.waitFor();
+      assert.equal(await all.getAttribute('aria-pressed'), 'true');
+      assert.equal(await match.count(), 0);
+      assert.equal(await rosebery.count(), 1);
+      assert.match(await rosebery.innerText(), /Awaiting QuickBooks refresh/);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+      assert.equal(await page.locator('[data-receipt-summary] .ph-amount-status').evaluateAll(values => values.every(value => {
+        const range = document.createRange();
+        range.selectNodeContents(value);
+        return range.getClientRects().length === 1;
+      })), true);
+      await page.getByText('Counts reflect receipts loaded so far.').waitFor();
+      if (layout !== 'small') await capture(page, `${layout}-review-queues.png`, layout === 'mobile' ? group : undefined);
+
+      await rosebery.click();
+      await detail.getByText(refreshReceipt.reason).waitFor();
+      await detail.getByText('The Hub is waiting for updated QuickBooks information.', { exact:false }).waitFor();
+      await detail.getByRole('link', { name:'Rosebery' }).waitFor();
+      const allocationSection = detail.getByRole('heading', { name:'Last recorded QuickBooks allocations', exact:true }).locator('..');
+      const allocation = allocationSection.getByRole('link', { name:'INV-DEMO-4401' });
+      await allocation.waitFor();
+      await allocationSection.getByText('£113.50', { exact:true }).waitFor();
+      const evidence = await detail.innerText();
+      assert.ok(evidence.indexOf('INV-DEMO-4401') < evidence.indexOf('Company'));
+      assert.match(await detail.getByRole('button', { name:'Check QuickBooks' }).getAttribute('class'), /\bsoft\b/);
+      if (layout === 'mobile') {
+        await capture(page, 'mobile-awaiting-refresh-detail.png', detail.getByRole('heading', { name:'Payment 59378' }));
+        await capture(page, 'mobile-awaiting-refresh-allocation.png', allocation);
+      }
+      if (width < 500) {
+        await detail.getByRole('button', { name:'Back to payments' }).click();
+        assert.equal(await rosebery.evaluate(node => node === document.activeElement), true);
+      }
+
+      await decisions.press('Enter');
+      await match.waitFor();
+      assert.equal(await decisions.getAttribute('aria-pressed'), 'true');
+      assert.equal(await decisions.evaluate(node => node === document.activeElement), true);
+      assert.equal(await awaiting.count(), 1);
+      assert.equal(await rosebery.count(), 0);
+      assert.deepEqual(calls.map(params => params.get('status')), ['review', 'decision']);
+      assert.equal(calls[1].get('from'), '2026-12-01');
+      assert.equal(calls[1].get('to'), '2026-12-31');
+      await match.click();
+      const decisionDetail = page.getByRole('region', { name:'BANK-MATCH-58901' });
+      const review = decisionDetail.getByRole('button', { name:'Review match', exact:true });
+      await review.waitFor();
+      await review.click();
+      await page.getByRole('button', { name:'Confirm customer match' }).waitFor();
+      await page.locator('#phReceiptReview').getByRole('button', { name:'Back', exact:true }).click();
+      if (width < 500) await decisionDetail.getByRole('button', { name:'Back to payments' }).click();
+
+      if (layout === 'small') continue;
+      const search = page.getByRole('searchbox', { name:'Search Payment Hub' });
+      await search.fill('Rosebery');
+      await group.getByRole('button', { name:'Needs your decision 0' }).waitFor();
+      await page.getByText('No matching receipts loaded yet.').waitFor();
+      await group.getByRole('button', { name:'Awaiting QuickBooks refresh 1' }).click();
+      await rosebery.waitFor();
+      assert.equal(calls.at(-1).get('q'), 'Rosebery');
+      await search.fill('');
+      await awaiting.waitFor();
+      await decisions.click();
+      await match.waitFor();
+
+      const csv = page.waitForRequest(url => new URL(url.url()).pathname === receiptPath + '/export.csv');
+      await page.getByRole('button', { name:'Export receipts' }).click();
+      await page.getByRole('button', { name:'Download CSV' }).click();
+      const exportParams = new URL((await csv).url()).searchParams;
+      assert.equal(exportParams.get('status'), 'decision');
+      assert.equal(exportParams.get('from'), '2026-12-01');
+      assert.equal(exportParams.get('to'), '2026-12-31');
+      assert.equal(exportParams.get('realmId'), company.realmId);
+
+      await page.getByRole('button', { name:'Hide figures' }).first().click();
+      assert.doesNotMatch(await page.locator('.ph-register').ariaSnapshot(), /BANK-MATCH-58901|£246\.00|Riverside Wholesale/);
+      await decisions.waitFor();
+    } finally { await context.close(); }
+  }
+});
+
+test('Today prioritises the decision queue and Reconciliation puts refresh cases by sync coverage', { timeout:60_000 }, async t => {
+  const open = await openFixture(t);
+  const context = await open(390, 844);
+  t.after(() => context.close());
+  const calls = [];
+  await routeReceipts(context, { request:params => calls.push(params.get('status')) });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.goto(hub);
+  const work = page.getByRole('region', { name:'Work queue' });
+  await work.getByRole('button', { name:/BANK-MATCH-58901/ }).waitFor();
+  const refreshLabel = '8,596 receipts awaiting QuickBooks refresh';
+  await work.getByRole('link', { name:refreshLabel }).waitFor();
+  assert.equal(await work.getByRole('button', { name:/Payment 59378/ }).count(), 0);
+  assert.equal(await page.locator('#iwToday .stat').filter({ hasText:'Needs review' }).locator('.v [aria-hidden=true]').innerText(), '1+');
+  assert.deepEqual(calls, ['decision']);
+
+  await page.goto(hub + '/reconciliation');
+  const differences = page.getByRole('heading', { name:'Unresolved differences' }).locator('..').locator('..');
+  const coverage = page.getByRole('heading', { name:'Receipt sync coverage' }).locator('..').locator('..');
+  const decisionQueue = differences.getByRole('link', { name:'1 receipt needs your decision' });
+  await decisionQueue.waitFor();
+  const refreshQueue = coverage.getByRole('link', { name:refreshLabel });
+  assert.equal(new URL(await refreshQueue.getAttribute('href'), hub).hash, '#payment-hub/payments?queue=refresh&env=production&realmId=1234567890');
+  assert.equal(await differences.getByRole('link', { name:refreshLabel }).count(), 0);
+  await reviewFilter(page).fill('Riverside');
+  const filtered = differences.getByRole('link', { name:'1 matching receipt needs your decision' });
+  await filtered.click();
+  await page.getByRole('group', { name:'Receipt review queues' }).getByRole('button', { name:'Needs your decision 1' }).waitFor();
+  await page.getByRole('button', { name:/BANK-MATCH-58901/ }).waitFor();
+  assert.equal(await page.getByRole('searchbox', { name:'Search Payment Hub' }).inputValue(), 'Riverside');
+});
+
+const reviewFilter = page => page.getByRole('searchbox', { name:'Filter CSV exports and receipts in review' });
+
+test('a long phone receipt keeps Back in reach and restores its second-page row', { timeout:60_000 }, async t => {
+  const open = await openFixture(t);
+  const context = await open(320, 760);
+  t.after(() => context.close());
+  const decisionRows = Array.from({ length:95 }, (_, index) => ({ ...decisionReceipt, paymentId:String(70000 + index), reference:`Payment ${70000 + index}` }));
+  decisionRows.splice(76, 0, decisionReceipt);
+  await routeReceipts(context, { decisionRows });
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.emulateMedia({ colorScheme:'dark' });
+  await page.goto(hub + '/payments?queue=review');
+  await page.getByRole('button', { name:'Needs your decision 96' }).tap();
+  await page.getByRole('button', { name:'Load more receipts' }).tap();
+  const row = page.getByRole('button', { name:/BANK-MATCH-58901/ });
+  const detail = page.getByRole('region', { name:'BANK-MATCH-58901' });
+  const back = detail.getByRole('button', { name:'Back to payments' });
+  const action = detail.getByRole('button', { name:'Review match' });
+  await row.evaluate(node => node.scrollIntoView({ block:'center', behavior:'instant' }));
+  const registerScroll = await page.evaluate(() => scrollY);
+  assert.ok(registerScroll > 5000);
+  const verifyReturn = async () => {
+    await row.waitFor();
+    assert.equal(await row.evaluate(node => node === document.activeElement), true);
+    assert.equal(await page.evaluate(() => scrollY), registerScroll);
+  };
+
+  await row.tap();
+  await action.evaluate(node => node.scrollIntoView({ block:'center', behavior:'instant' }));
+  await capture(page, 'phone-review-sticky-back-320.png');
+  assert.equal(await back.evaluate(node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return height >= 44 && node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  }), true, 'Back is a full touch target while reading the receipt actions');
+  await back.tap();
+  await verifyReturn();
+
+  await row.tap();
+  await action.tap();
+  await page.getByRole('dialog', { name:'Review payment match' }).waitFor();
+  await page.keyboard.press('Escape');
+  await action.waitFor();
+  assert.equal(await action.evaluate(node => node === document.activeElement), true);
+  await page.keyboard.press('Escape');
+  await verifyReturn();
+
+  await row.tap();
+  const search = page.getByRole('searchbox', { name:'Search Payment Hub' });
+  await search.focus();
+  await search.press('Escape');
+  assert.equal(await detail.isVisible(), true, 'Escape in the search field keeps the receipt open');
+
+  await page.setViewportSize({ width:700, height:360 });
+  await back.tap();
+  assert.equal(await row.evaluate(node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    return node === document.activeElement && node.contains(document.elementFromPoint(x + width / 2, y + height / 2));
+  }), true, 'Back brings the originating row into view after rotating to landscape');
+});
+
+test('Older receipt responses stay in the aggregate review queue without invented split counts', { timeout:60_000 }, async t => {
+  const open = await openFixture(t);
+  for (const legacy of [400, 422, 'ignore']) {
+    const context = await open(390, 844);
+    try {
+      const calls = [];
+      await routeReceipts(context, { legacy, request:params => calls.push(params.get('status')) });
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(hub + '/payments?queue=decision');
+      await page.getByText('Showing all receipts in review. This review queue is unavailable.').waitFor();
+      const rosebery = page.getByRole('button', { name:/Payment 59378/ });
+      await rosebery.waitFor();
+      assert.equal(await page.getByRole('group', { name:'Receipt review queues' }).count(), 0);
+      assert.match(await rosebery.innerText(), /In review/);
+      assert.deepEqual(calls, ['decision', 'review']);
+
+      await page.goto(hub);
+      const queue = page.getByRole('region', { name:'Work queue' });
+      await queue.getByRole('link', { name:'View receipt reviews' }).waitFor();
+      assert.equal(await queue.getByRole('link', { name:/awaiting QuickBooks refresh/ }).count(), 0);
+      assert.deepEqual(calls.slice(-2), ['decision', 'review']);
+    } finally { await context.close(); }
+  }
+});

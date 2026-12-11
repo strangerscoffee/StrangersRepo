@@ -60,7 +60,9 @@ const pendingPayment = (evidence: string) => `EXISTS(SELECT 1 FROM quickbooks_ev
   WHERE e.environment=p.environment AND e.realm_id=p.realm_id AND e.entity='Payment' AND e.entity_id=p.payment_id
     AND e.state<>'done' AND (${evidence}))`;
 export const newerPaymentEvidence = pendingPayment(eventNeedsRead('e'));
-export const pendingPaymentEvidence = pendingPayment(`e.created_at>=p.read_started_at OR ${eventNeedsRead('e')}`);
+const pendingPaymentRead = `(e.created_at>=p.read_started_at OR ${eventNeedsRead('e')})`;
+export const pendingPaymentEvidence = pendingPayment(pendingPaymentRead);
+export const blockedPaymentEvidence = pendingPayment(`e.state IN ('review','paused') AND ${pendingPaymentRead}`);
 
 
 // Some QuickBooks Payment lines link multiple transactions but give only one amount

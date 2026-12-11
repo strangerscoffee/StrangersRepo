@@ -127,14 +127,16 @@ test('the old Invoicing URL opens Payment Hub with verified, coalesced reads whi
  const proof = Promise.withResolvers(), allowProof = Promise.withResolvers();
  const code = Promise.withResolvers(), allowCode = Promise.withResolvers();
  const root = '/api/admin/wholesale';
- const dedicated = ['/navigation', '/quickbooks/receipts?status=review', '/invoicing/today', '/auto-invoicing'].map(path => root + path);
+ const warmed = ['/navigation', '/quickbooks/receipts?status=decision', '/invoicing/today', '/auto-invoicing'].map(path => root + path);
+ // The empty fixture has no QuickBooks company, so the Today reader falls back to all reviews.
+ const fallback = root + '/quickbooks/receipts?status=review';
  const requests = [], privateReads = Promise.withResolvers();
  let proofs = 0;
  page.on('request', request => {
   const url = new URL(request.url()), path = url.pathname + url.search;
   if (!path.startsWith(root)) return;
   requests.push({ path, role: request.headers()['x-expected-user-role'] });
-  if (dedicated.every(path => requests.some(request => request.path === path))) privateReads.resolve();
+  if (warmed.every(path => requests.some(request => request.path === path))) privateReads.resolve();
  });
  await page.route('**/api/auth/me', async route => {
   if (route.request().headers()['x-sc-session-check'] === '1') {
@@ -156,15 +158,17 @@ test('the old Invoicing URL opens Payment Hub with verified, coalesced reads whi
   assert.deepEqual(requests, [], 'private reads wait for fresh identity verification');
   allowProof.resolve();
   await privateReads.promise;
+  assert.deepEqual(requests.map(request => request.path).sort(), [...warmed].sort(), 'only the four warmup reads start while the code is held');
   assert.equal(await page.evaluate(() => typeof WholesaleInvoices), 'undefined');
   allowCode.resolve();
   await page.waitForURL(url => url.hash === '#payment-hub');
   await page.getByRole('heading', { name: 'Payment Hub', exact: true }).waitFor();
   await page.getByRole('heading', { name: 'Work queue', exact: true }).waitFor();
+  await page.getByText('Connect QuickBooks to check for payment exceptions.', { exact: true }).waitFor();
   await page.getByRole('button', { name: 'Expand Wholesale sections', exact: true }).click();
   await page.getByRole('button', { name: '2 accounts await review', exact: true }).waitFor();
-  assert.deepEqual(requests.map(request => request.path).sort(), [...dedicated].sort());
-  assert.equal(proofs, 2, 'one fresh check protects all four reads after the public assets load');
+  assert.deepEqual(requests.map(request => request.path).sort(), [...warmed, fallback].sort(), 'Today reuses the four warmup reads and makes one aggregate fallback');
+  assert.equal(proofs, 2, 'one fresh check protects consuming the prepared reads after the public assets load');
   assert.ok(requests.every(request => request.role === 'admin'), 'read requests are bound to the verified Admin role');
  } finally {
   allowProof.resolve();

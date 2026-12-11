@@ -23,23 +23,26 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     <button class="btn soft wi-close" type="button" data-sheet="wi-back" aria-label="Close invoice window">${svg("x")}</button>
   </header>`;
   const footer = (submit, back = "Cancel") => html`<footer class="wi-foot"><p class="err" id="wiError" role="alert"></p><div class="row"><button class="btn soft" type="button" data-sheet="wi-back">${back}</button>${submit ? html`<button class="btn" type="submit">${submit}</button>` : ""}</div></footer>`;
-  let invoices = [], count = 0, cursor = null, listPages = 1, loadingMore = false, configCache = null, autoCache = null;
+  let invoiceRegister, listPages = 1, loadingMore, configCache = null, autoCache = null;
   let queue = "all", query = "", selectedInvoiceId = "", searchTimer, searchRequest, generation = 0, invoiceOpenRequest = 0, savingPreference = false;
   let scope = {}, routeOrder = "", routeStatement = false, detailOpen = false, detailFocus, detailScroll, detailRequest = 0;
   const invoiceFilters = [["all", "All"], ["review", "Needs review"], ["open", "Open"], ["overdue", "Overdue"], ["soon", "Due in 7 days"], ["settled", "Settled"]];
   const pendingReviews = new Map();
   function setFilter(value) {
+    loadingMore?.abort();
     queue = invoiceFilters.some(([id]) => id === value) ? value : "all";
     listPages = 1; selectedInvoiceId = ""; detailOpen = false;
     workspace.select("invoices");
   }
-  function listUrl(filter, after) {
+  function listUrl(filter) {
     const params = new URLSearchParams();
     if (filter !== "all") params.set("queue", filter);
     if (query.trim()) params.set("q", query.trim());
-    if (after) params.set("cursor", after);
     for (const [key, value] of Object.entries(scope)) if (value) params.set(key, value);
     return root + "/invoices" + (params.size ? "?" + params : "");
+  }
+  function invoicePageUrl(path, after) {
+    return path + (path.includes("?") ? "&" : "?") + new URLSearchParams({ cursor: after });
   }
   function cancelSearch() {
     clearTimeout(searchTimer);
@@ -50,6 +53,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     finally { if (searchRequest === request) searchRequest = undefined; }
   }
   function search(value) {
+    loadingMore?.abort();
     if (workspace.current() === "reconciliation" && query.trim() !== value.trim()) workspace.filterPending();
     query = value; listPages = 1; selectedInvoiceId = ""; detailOpen = false; routeOrder = ""; receipts.resetSearch(); workspace.resetTodaySelection();
     cancelSearch();
@@ -59,12 +63,10 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       if (await reloadSearch(request)) $("#wiSearch")?.focus({ preventScroll: true });
     }, 220);
   }
-  async function openReceiptWithSearch(trigger) {
+  async function openReceiptWithSearch() {
     cancelSearch();
     const request = searchRequest = {};
-    if (!detailOpen) detailScroll = window.scrollY;
-    detailOpen = true;
-    if (await reloadSearch(request)) showDetail(trigger);
+    await reloadSearch(request);
   }
   const workflows = window.WholesaleInvoiceWorkflows({ api, html, title, footer, field, show, busy, money, date, checked });
   const quickbooks = window.WholesaleQuickBooks({api,html,raw,svg,show,title,footer,field,busy,closeSheet,reload,toast,workflows});
@@ -186,6 +188,8 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     </button>`;
   }
 
+  const invoiceListRow = (invoice, filter) => html`<div class="iw-register-row">${invoiceRow(invoice, filter)}</div>`;
+
   async function invoiceDetail(id, read = path => api("GET", path)) {
     const { invoice, evidence } = await read(invoicePath(id) + scopedParams());
     return { ...invoice, ...evidence };
@@ -259,13 +263,14 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     } catch (error) { return ui.detail({ title: "Order unavailable", back, body: ui.note(error.message) }); }
   }
   async function view(read) {
+    loadingMore?.abort();
     const started = ++generation;
     const active = workspace.current();
     const wrapper = (content, config) => html`<section class="wi-workspace iw-workspace" aria-label="Payment Hub">
       ${workspace.nav(query)}${config && !config.ready && active === "invoices" ? setupPanel() : ""}${content}</section>`;
     if (active !== "invoices") {
       const [content, automatic] = await Promise.all([
-        active === "payments" ? receipts.view(read, query.trim(), detailOpen) : active === "accounts" ? workspace.accountsView()
+        active === "payments" ? receipts.view(read, query.trim(), () => detailOpen) : active === "accounts" ? workspace.accountsView(read)
           : active === "reconciliation" ? workspace.reconciliationView(read, query.trim()) : workspace.todayView(read, query.trim(), { order: routeOrder, recovery: pendingRecovery }),
         active === "today" ? read(root + "/auto-invoicing").catch(() => null) : null,
       ]);
@@ -273,14 +278,16 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       autoCache = automatic;
       return wrapper(html`${content}${automatic ? autoQueue(automatic) : ""}`);
     }
-    const filter = queue;
-    const [config, first] = await Promise.all([read(root + "/invoice-settings"), read(listUrl(filter))]);
+    const filter = queue, path = listUrl(filter), route = location.hash, requestedPages = listPages;
+    const [config, first] = await Promise.all([read(root + "/invoice-settings"), read(path)]);
     if (started !== generation) return html``;
-    configCache = config; invoices = first.invoices; cursor = first.nextCursor; count = first.count;
-    for (let page = 1; page < listPages && cursor; page++) {
-      const next = await read(listUrl(filter, cursor));
+    configCache = config;
+    let { invoices, nextCursor, count } = first, pages = 1;
+    for (; pages < requestedPages && nextCursor; pages++) {
+      const next = await read(invoicePageUrl(path, nextCursor));
       if (started !== generation) return html``;
-      invoices = [...new Map([...invoices, ...next.invoices].map(invoice => [invoice.id, invoice])).values()]; cursor = next.nextCursor; count = next.count;
+      invoices = [...new Map([...invoices, ...next.invoices].map(invoice => [invoice.id, invoice])).values()];
+      ({ nextCursor, count } = next);
     }
     let selected = invoices.find(invoice => String(invoice.id) === selectedInvoiceId) || invoices[0];
     let issue = "";
@@ -293,18 +300,75 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     const scoped = first.scope;
     const caption = scoped ? html`${ui.privateValue(scoped.business)} · ${ui.privateValue(scoped.branchLabel)}` : "Wholesale invoice register";
     const queueContent = html`<section class="wi-records group glass iw-panel" aria-labelledby="wiListTitle"><header>
-      <div class="iw-records-heading"><h3 id="wiListTitle">Invoice register</h3><span class="hint" aria-live="polite">${invoices.length} of ${count}</span></div>
+      <div class="iw-records-heading"><h3 id="wiListTitle" tabindex="-1">Invoice register</h3><span class="hint" data-invoice-count aria-live="polite">${invoices.length} of ${count}</span></div>
       ${scope.customer ? html`<a class="btn sm soft" href="${ui.link("invoices", { ...scope, tool: "account", statement: "1" })}">Account statement</a>` : ""}
     </header>${ui.filters(invoiceFilters, filter, "queue", "Invoice queues")}
     ${scoped?.sharedCount ? ui.note(ui.countLabel(scoped.sharedCount, "shared invoice") + " listed in Whole account.") : ""}
-    <div class="iw-list">${invoices.length ? invoices.map(invoice => html`<div class="iw-register-row">${invoiceRow(invoice, filter)}</div>`)
+    <div class="iw-list" data-invoice-list>${invoices.length ? invoices.map(invoice => invoiceListRow(invoice, filter))
       : html`<div class="w-empty"><span class="ic mut">${svg("doc")}</span><h3>${filter !== "all" || query.trim() ? "No matching invoices" : "No invoices yet"}</h3></div>`}</div>
-    ${cursor ? html`<div class="w-more">${ui.action("Load earlier invoices", "more")}</div>` : ""}</section>`;
+    ${nextCursor ? html`<p class="hint iw-note" data-invoice-page-status role="status" hidden></p><div class="w-more">${ui.action("Load earlier invoices", "more")}</div>` : ""}</section>`;
     const preview = routeOrder ? await orderDetail(routeOrder, undefined, "Back to invoices")
       : selected ? registerPreview(selected) : issue ? ui.detail({ title: "Invoice unavailable", body: ui.note(issue), back: "Back to invoices" }) : "";
     if (started !== generation) return html``;
+    invoiceRegister = { path, filter, route, invoices, nextCursor, generation: started };
+    if (path === listUrl(queue)) listPages = pages;
     return wrapper(html`${ui.heading("Invoices", caption, scope.customer ? html`<a class="btn soft sm" href="${ui.link("invoices")}">All accounts</a>` : ui.action("Monthly batch", "batch", "", true))}
       ${ui.register(queueContent, html`<div id="iwRegisterPreview">${preview}</div>${summary(first.summary)}`, detailOpen && !!preview)}`, config);
+  }
+
+  async function appendInvoicePage(trigger) {
+    const current = invoiceRegister, cursor = current?.nextCursor;
+    const panel = trigger?.closest(".wi-records");
+    if (!cursor || searchRequest || loadingMore && !loadingMore.signal.aborted || !panel?.isConnected ||
+      current.generation !== generation || current.route !== location.hash || current.path !== listUrl(queue) || workspace.current() !== "invoices") return;
+    const list = panel.querySelector("[data-invoice-list]"), count = panel.querySelector("[data-invoice-count]");
+    const notice = panel.querySelector("[data-invoice-page-status]");
+    const keyboard = trigger.matches(":focus-visible");
+    const controller = loadingMore = new AbortController();
+    const active = () => !controller.signal.aborted && invoiceRegister === current && current.generation === generation &&
+      current.route === location.hash && current.path === listUrl(queue) && trigger.isConnected;
+    notice.hidden = true;
+    notice.textContent = "";
+    trigger.setAttribute("aria-disabled", "true");
+    list.setAttribute("aria-busy", "true");
+    try {
+      const next = await api("GET", invoicePageUrl(current.path, cursor), undefined, controller.signal);
+      if (!active()) return;
+      if (next.nextCursor === cursor) throw new Error("The invoice register could not advance.");
+      const seen = new Set(current.invoices.map(invoice => String(invoice.id)));
+      const added = next.invoices.filter(invoice => {
+        const id = String(invoice.id);
+        if (seen.has(id)) return false;
+        seen.add(id);
+        return true;
+      });
+      const template = document.createElement("template");
+      put(template, html`${added.map(invoice => invoiceListRow(invoice, current.filter))}`);
+      const first = template.content.querySelector(".wi-invoice-row");
+      if (first) list.querySelector(".w-empty")?.remove();
+      list.append(template.content);
+      current.invoices.push(...added);
+      current.nextCursor = next.nextCursor;
+      listPages++;
+      count.textContent = `${current.invoices.length} of ${next.count}`;
+      if (document.activeElement === trigger && (keyboard || !next.nextCursor)) {
+        const target = first || (next.nextCursor ? null : list.lastElementChild?.querySelector(".wi-invoice-row") || panel.querySelector("#wiListTitle"));
+        target?.focus({ preventScroll: true });
+        target?.scrollIntoView({ block: "nearest" });
+      }
+      if (!next.nextCursor) trigger.parentElement.remove();
+    } catch {
+      if (active()) {
+        notice.hidden = false;
+        notice.textContent = "Couldn’t load earlier invoices. Try again.";
+      }
+    } finally {
+      if (loadingMore === controller) {
+        loadingMore = undefined;
+        trigger.removeAttribute("aria-disabled");
+        list.removeAttribute("aria-busy");
+      }
+    }
   }
 
   function showDetail(trigger) {
@@ -315,7 +379,12 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     detailOpen = true;
     register.classList.add("ph-detail-open");
     for (const row of register.querySelectorAll("[data-ph-row]")) {
-      row.dataset.selected = String(row.dataset.act === detailFocus?.action && row.dataset.id === detailFocus?.id);
+      const selected = row.dataset.act === detailFocus?.action && row.dataset.id === detailFocus?.id;
+      row.dataset.selected = String(selected);
+      if (row.dataset.act === "wh-invoice-payment-select" || row.dataset.act.startsWith("wh-invoice-today-")) {
+        if (selected) row.setAttribute("aria-current", "true");
+        else row.removeAttribute("aria-current");
+      }
     }
     const pane = register.querySelector(".ph-register-detail");
     if (pane) pane.scrollTop = 0;
@@ -334,7 +403,11 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     if (!register || !returnTo) return;
     const row = Array.from(register.querySelectorAll("[data-ph-row]")).find(row => row.dataset.act === returnTo.action && row.dataset.id === returnTo.id);
     if (row?.getClientRects().length) {
-      if (bookmarked) row.scrollIntoView({ block: "nearest", behavior: "instant" });
+      if (bookmarked || returnTo.action === "wh-invoice-payment-select") {
+        const { left, top, width, height } = row.getBoundingClientRect();
+        const hit = document.elementFromPoint(left + width / 2, top + height / 2);
+        if (bookmarked || !row.contains(hit)) row.scrollIntoView({ block: "nearest", behavior: "instant" });
+      }
       row.focus({ preventScroll: true });
     } else if (returnTo.action === "wh-invoice-payment-select") {
       const heading = register.querySelector(".ph-register-queue .iw-panel > header h3");
@@ -343,7 +416,16 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       heading?.focus({ preventScroll: true });
     }
   }
+  document.addEventListener("keydown", event => {
+    if (event.key !== "Escape" || event.defaultPrevented || event.isComposing || event.repeat || !detailOpen || workspace.current() !== "payments") return;
+    if (!$("#scrim").hidden || $("dialog[open]") || event.target.closest?.("input, textarea, select, [contenteditable]")) return;
+    const pane = $(".ph-register.ph-detail-open .ph-register-detail");
+    if (!pane?.querySelector(".ph-backbar .ph-back")?.getClientRects().length || (event.target !== document.body && !pane.contains(event.target))) return;
+    event.preventDefault();
+    hideDetail();
+  });
   function selectRoute({ view = "today", query: params = "" } = {}) {
+    loadingMore?.abort();
     const q = params instanceof URLSearchParams ? params : new URLSearchParams(params);
     detailRequest++; invoiceOpenRequest++; cancelSearch();
     workspace.select(view);
@@ -845,19 +927,21 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
   return {
     view, settingsView, openOrder, openSettings, search, setFilter, selectRoute, afterRoute, openBillingAccount: workspace.openAccount,
     mountReceiptCoverage: receipts.mountCoverage,
+    mountBillingAccountDetails: workspace.mountAccountDetails,
     navigation: view => html`<div class="wi-workspace iw-workspace">${workspace.nav(undefined, view)}</div>`,
     billingAccounts: workspace.accountsView,
     workspaceChange: workspace.change, accountsSearch: workspace.searchAccounts,
     state: () => ({ queue, query, listPages, selectedInvoiceId, scope, routeOrder, detailOpen, detailScroll, receipts: receipts.state(), workspace: workspace.state() }),
     restore(saved) {
       if (!saved) return;
+      loadingMore?.abort();
       cancelSearch();
       ({ queue, query, listPages, selectedInvoiceId = "", scope = {}, routeOrder = "", detailOpen = false, detailScroll = 0 } = saved);
       workspace.restore(saved.workspace);
       receipts.restore(saved.receipts);
     },
-    resetList() { workspace.resetToday(); cancelSearch(); queue = "all"; query = selectedInvoiceId = routeOrder = ""; listPages = 1; scope = {}; detailOpen = false; receipts.restore(); },
-    clear() { generation++; detailRequest++; invoiceOpenRequest++; cancelSearch(); queue = "all"; query = selectedInvoiceId = routeOrder = ""; listPages = 1; scope = {}; detailOpen = false; configCache = null; invoices = []; pendingReviews.clear(); workspace.clear(); receipts.restore(); },
+    resetList() { loadingMore?.abort(); workspace.resetToday(); cancelSearch(); queue = "all"; query = selectedInvoiceId = routeOrder = ""; listPages = 1; scope = {}; detailOpen = false; receipts.restore(); },
+    clear() { loadingMore?.abort(); generation++; detailRequest++; invoiceOpenRequest++; cancelSearch(); queue = "all"; query = selectedInvoiceId = routeOrder = ""; listPages = 1; scope = {}; detailOpen = false; configCache = null; invoiceRegister = undefined; pendingReviews.clear(); workspace.clear(); receipts.restore(); },
     async act(name, id, trigger) {
       if (name === "wh-invoice-queue") { setFilter(id); await reload(); return true; }
       if (name === "wh-invoice-detail-back") { hideDetail(); return true; }
@@ -869,7 +953,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
         await openOrder(await orderRecord(id), async () => { closeSheet(); await reload(); });
         return true;
       }
-      if (name === "wh-invoice-payment-filter") {
+      if (name === "wh-invoice-payment-filter" || name === "wh-invoice-payment-review-filter") {
         cancelSearch();
         detailOpen = false;
       }
@@ -930,25 +1014,37 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
       if (name === "wh-invoice-open") {
         const request = ++detailRequest, preview = $("#iwRegisterPreview");
         if (!preview) return true;
-        const row = invoices.find(invoice => String(invoice.id) === id);
+        const started = generation, route = location.hash, path = listUrl(queue);
+        const active = () => request === detailRequest && started === generation && preview.isConnected &&
+          location.hash === route && listUrl(queue) === path;
+        const replaceDetail = content => {
+          const focused = preview.contains(document.activeElement);
+          const backFocused = focused && document.activeElement.matches(".ph-back");
+          put(preview, content);
+          if (detailOpen && focused) {
+            if (backFocused) preview.querySelector(".ph-back")?.focus({ preventScroll: true });
+            else showDetail(trigger);
+          }
+        };
+        const row = invoiceRegister?.invoices.find(invoice => String(invoice.id) === id);
         selectedInvoiceId = id; routeOrder = "";
-        if (row) { put(preview, registerPreview(row)); showDetail(trigger); }
+        put(preview, ui.detail({
+          title: row?.billTo.name || "Invoice",
+          subtitle: row ? `${row.number} · ${date(row.invoiceDate)}` : "",
+          back: "Back to invoices",
+          body: ui.note("Loading invoice details…"),
+        }));
+        showDetail(trigger);
         preview.setAttribute("aria-busy", "true");
         try {
           const invoice = await invoiceDetail(id);
-          if (request !== detailRequest || !preview.isConnected) return true;
-          const focused = preview.contains(document.activeElement);
-          put(preview, registerPreview(invoice));
-          if (focused || !row) showDetail(trigger);
+          if (active()) replaceDetail(registerPreview(invoice));
         } catch (error) {
-          if (request === detailRequest && preview.isConnected) {
-            put(preview, ui.detail({ title: "Invoice unavailable", back: "Back to invoices", body: ui.note(error.message) }));
-            showDetail(trigger);
-          }
+          if (active()) replaceDetail(ui.detail({ title: "Invoice unavailable", back: "Back to invoices", body: ui.note(error.message) }));
         } finally { if (request === detailRequest) preview.removeAttribute("aria-busy"); }
         return true;
       }
-      if (name === "wh-invoice-more" && cursor && !loadingMore) { loadingMore = true; try { listPages++; await reload(); } finally { loadingMore = false; } return true; }
+      if (name === "wh-invoice-more") { await appendInvoicePage(trigger); return true; }
       return workspace.act(name.slice("wh-invoice-".length), id, trigger);
     },
   };

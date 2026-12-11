@@ -56,6 +56,36 @@ test('Payments distinguishes stale zero totals from checked money and review hol
   assert.deepEqual(await amounts(page).allTextContents(), ['Unconfirmed', 'Unconfirmed', 'Unconfirmed']);
 });
 
+test('Receipt controls distinguish unavailable settings from disabled controls', { timeout:60_000 }, async t => {
+  const context = await browserFixture(t, {width:390,height:844});
+  let enabled = true, unavailable = false;
+  await context.route(url => url.pathname === receiptPath, route => {
+    const environment = new URL(route.request().url()).searchParams.get('env') || 'production';
+    return route.fulfill({json:{company:{...company,environment},sync:confirmedSync,summary:zero,count:0,receipts:[]}});
+  });
+  await context.route(url => ['/application-readiness','/capabilities'].some(path => url.pathname === receiptPath + path), route => {
+    assert.equal(route.request().method(), 'GET');
+    return unavailable ? route.fulfill({status:503,json:{message:'Fixture settings unavailable'}})
+      : route.fulfill({json:{enabled,sandboxApply:enabled,autoReserve:false}});
+  });
+  const page = await context.newPage(), summary = page.locator('.ph-receipt-settings summary');
+  for (const [environment, setting] of [['production','Live application'],['sandbox','Sandbox pilot']]) {
+    enabled = true;
+    await page.goto(hub + '/payments?env=' + environment);
+    await summary.getByText(new RegExp(`${setting} on`)).waitFor();
+    unavailable = true;
+    await page.reload();
+    await summary.getByText(new RegExp(`${setting} status unavailable`)).waitFor();
+    assert.equal(await summary.getByText(new RegExp(`${setting} off`)).count(), 0);
+    unavailable = false;
+    await page.reload();
+    await summary.getByText(new RegExp(`${setting} on`)).waitFor();
+    enabled = false;
+    await page.reload();
+    await summary.getByText(new RegExp(`${setting} off`)).waitFor();
+  }
+});
+
 async function routeReconciliation(context, reviewCount, { beforeRead = async () => {}, beforeReceiptReview = async () => {} } = {}) {
   const monthReview = '/api/admin/wholesale/invoicing/reconciliation';
   await context.route(url => url.pathname === monthReview, async route => {

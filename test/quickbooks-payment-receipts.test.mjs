@@ -169,6 +169,7 @@ test('a late internal shop proof classifies existing and future customer receipt
     VALUES('old-hold','production',?,'31',?,'maple','63','GBP',500,500,'reserved',1,1,'fixture')`).run(realm,matchingOrder);
   const held = (await records('/31')).receipt;
   assert.equal(held.status,'review');
+  assert.equal(held.reviewKind,'decision');
   assert.equal(held.reservedPence,500);
   assert.equal(held.reservations[0].canApply,false);
   assert.match(held.reason,/order reservation needs a QuickBooks check/);
@@ -180,6 +181,7 @@ test('a late internal shop proof classifies existing and future customer receipt
   await project(cash('31',{CustomerRef:shopRef,SyncToken:'1',TotalAmt:0,UnappliedAmt:0,PrivateNote:'Voided'}));
   const outstandingCheck = (await records('?status=review')).receipts.find(row => row.paymentId==='31');
   assert.equal(outstandingCheck.status,'void');
+  assert.equal(outstandingCheck.reviewKind,'decision');
   assert.match(outstandingCheck.reason,/outcome of the payment application needs confirmation/);
   assert.equal((await records('/31')).receipt.reservations[0].status,'uncertain');
 
@@ -189,6 +191,7 @@ test('a late internal shop proof classifies existing and future customer receipt
     VALUES('pending-shop','production',?,'Payment','33','update',?,?)`).run(realm,now+10000,now+10000);
   const pending = (await records('?status=review')).receipts.find(row => row.paymentId==='33');
   assert.equal(pending.internalShop,true);
+  assert.equal(pending.reviewKind,'refresh');
   assert.match(pending.reason,/change is still being checked/);
   sqlite.prepare(`UPDATE quickbooks_events SET state='done' WHERE event_key='pending-shop'`).run();
 
@@ -238,7 +241,8 @@ test('signed replay records one receipt and scopes available credit to verified 
   assert.equal(response.headers.get('cache-control'),'no-store');
   assert.equal(page.company.environment,'production');
   assert.equal(page.count,1);
-  assert.deepEqual(page.summary,{count:1,receivedPence:13200,reservedPence:0,heldPence:0,availablePence:13200,reviewCount:0});
+  assert.deepEqual(page.summary,{count:1,receivedPence:13200,reservedPence:0,heldPence:0,availablePence:13200,reviewCount:0,
+    awaitingRefreshCount:0,needsDecisionCount:0});
   assert.equal(page.receipts[0].accountId,'maple');
   assert.equal(page.receipts[0].version,1);
   assert.equal((await (await read('?accountId=maple')).json()).count,1);
@@ -295,6 +299,93 @@ function settledReceipt(id, at, extra = {}) {
     MetaData:{CreateTime:at,LastUpdatedTime:at},...extra,
   });
 }
+
+test('receipt review separates background refreshes from decisions across register pages, detail and CSV', async t => {
+  const {env,sqlite,read,connect} = await fixture(t);
+  const live = await app.connection(env,'production'), now = Date.now(), historicalAt = snapshotAt(200);
+  const linked = settledReceipt('59378',historicalAt,{PaymentRefNum:'Linked historical receipt'});
+  const ownerUnknown = cash('60001',{CustomerRef:{value:'76',name:'Unverified business'}});
+  const discrepancy = cash('60002',{UnappliedAmt:120,Line:[line(50,'Invoice','52')]});
+  const parked = cash('60003');
+  for (const payment of [linked,ownerUnknown,discrepancy,parked]) await app.projectPayment(env,live,payment.Id,payment,now);
+  sqlite.prepare(`INSERT INTO wholesale_invoiced_elsewhere(order_id,customer_id,environment,realm_id,remote_id,doc_number,
+    txn_date,total_pence,order_total_pence,actor,created_at,remote_customer_id)
+    VALUES('linked-order','maple','production',?,'51','INV-LINKED',?,13200,13200,'fixture',?,'23')`)
+    .run(realm,linked.TxnDate,now);
+  sqlite.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,scan_started_at,snapshot_count,position)
+    VALUES('production',?,?,?,?,100,56)`).run(realm,live.generation,live.version,now);
+  sqlite.prepare("UPDATE qb_payment_receipts SET observed_at=? WHERE environment='production'").run(now-day);
+  sqlite.exec(`WITH RECURSIVE n(id) AS (VALUES(1) UNION ALL SELECT id+1 FROM n WHERE id<50)
+    INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,connection_generation,connection_version,
+      customer_id,customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
+      provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
+    SELECT environment,realm_id,CAST(n.id+61000 AS TEXT),connection_generation,connection_version,
+      customer_id,customer_name,'Imported receipt '||n.id,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,sync_token,
+      provider_updated_at,read_started_at,observed_at,evidence_key,write_key
+    FROM qb_payment_receipts CROSS JOIN n WHERE payment_id='59378'`);
+  const queuePayment = sqlite.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at,state)
+    VALUES(?,?,?,'Payment',?,'update',?,?,?)`);
+  queuePayment.run('parked-live','production',realm,'60003',now+1,now+1,'paused');
+  const obsoleteAt = Date.parse(linked.MetaData.LastUpdatedTime)-10_000;
+  queuePayment.run('parked-obsolete','production',realm,linked.Id,obsoleteAt,obsoleteAt,'paused');
+  await connect('sandbox',realm,'same-realm-sandbox');
+  const sandbox = await app.connection(env,'sandbox');
+  sqlite.prepare("INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at) VALUES('sandbox',?,?,1,1)")
+    .run(realm,JSON.stringify({customerLinks:{maple:'23'}}));
+  await app.projectPayment(env,sandbox,linked.Id,linked,now);
+  queuePayment.run('parked-sandbox','sandbox',realm,linked.Id,now+1,now+1,'review');
+  queuePayment.run('parked-other-company','production','98765',linked.Id,now+1,now+1,'review');
+
+  const page = async suffix => (await (await read(suffix)).json());
+  const register = await page('?status=review');
+  assert.equal(register.sync.historyComplete,false);
+  assert.equal(register.sync.historyVerified,55);
+  assert.equal(register.receipts.length,50);
+  assert.deepEqual(register.summary,{count:54,receivedPence:0,reservedPence:0,heldPence:0,availablePence:0,reviewCount:54,
+    awaitingRefreshCount:51,needsDecisionCount:3});
+  const decision = await page('?status=decision');
+  assert.deepEqual(decision.receipts.map(row => [row.paymentId,row.reviewKind]),[['60003','decision'],['60002','decision'],['60001','decision']]);
+  assert.deepEqual(decision.receipts.map(row => row.reason),[
+    'The QuickBooks payment change needs another check. Select “Check for receipts” to retry.',
+    'The applied amount does not agree with the linked transactions.',
+    'Verify which wholesale business owns this QuickBooks customer.',
+  ]);
+  assert.equal(decision.summary.reviewCount,3);
+  assert.equal(decision.summary.awaitingRefreshCount,51);
+  const refresh = await page('?status=refresh');
+  assert.equal(refresh.summary.reviewCount,51);
+  assert.equal(refresh.summary.needsDecisionCount,3);
+  assert.ok(refresh.receipts.every(row => row.reviewKind==='refresh' && row.status==='review' && row.availablePence===0));
+  assert.ok(refresh.nextCursor);
+  const followup = await page('?status=refresh&cursor='+encodeURIComponent(refresh.nextCursor));
+  assert.deepEqual(followup.receipts.map(row => row.paymentId),[linked.Id]);
+  assert.deepEqual(followup.summary,refresh.summary);
+
+  const detail = (await page('/'+linked.Id)).receipt;
+  assert.equal(detail.reviewKind,'refresh');
+  assert.equal(detail.needsReview,true);
+  assert.equal(detail.unappliedPence,0);
+  assert.equal(detail.allocations[0].invoiceNumber,'INV-LINKED');
+  assert.deepEqual(detail.allocations[0].orderIds,['linked-order']);
+  const focused = await page('?status=refresh&q=inv-linked&accountId=maple');
+  assert.deepEqual(focused.receipts.map(row => row.paymentId),[linked.Id]);
+  assert.equal(focused.summary.awaitingRefreshCount,1);
+  assert.equal(focused.summary.needsDecisionCount,0);
+  const refreshCsv = await (await read('/export.csv?status=refresh&q=inv-linked&accountId=maple')).text();
+  assert.match(refreshCsv,/"Review category"\r\n[^\r\n]+"59378"[^\r\n]+"Awaiting QuickBooks refresh"$/);
+  const decisionCsv = await (await read('/export.csv?status=decision')).text();
+  assert.equal(decisionCsv.split('\r\n').length,4);
+  assert.ok(decisionCsv.split('\r\n').slice(1).every(row => row.endsWith('"Needs your decision"')));
+  const sandboxRegister = await page('?status=review&environment=sandbox');
+  assert.equal(sandboxRegister.summary.awaitingRefreshCount,0);
+  assert.equal(sandboxRegister.summary.needsDecisionCount,1);
+
+  await app.projectPayment(env,live,linked.Id,linked,Date.now());
+  const checked = (await page('/'+linked.Id)).receipt;
+  assert.equal(checked.status,'applied');
+  assert.equal(checked.reviewKind,null);
+  assert.equal((await page('?status=review')).summary.awaitingRefreshCount,50);
+});
 
 function paymentPointReads(provider) {
   return provider.state.calls.flatMap(call => {
@@ -580,7 +671,13 @@ test('a delayed provider revision leaves previously available money under review
   assert.equal(sqlite.prepare("SELECT state FROM quickbooks_events WHERE event_key LIKE '%:correction-88'").get().state,'queued');
   const review = (await (await read('/88')).json()).receipt;
   assert.equal(review.status,'review');
+  assert.equal(review.reviewKind,'refresh');
   assert.equal(review.availablePence,0);
+  sqlite.prepare("UPDATE quickbooks_events SET state='review' WHERE event_key LIKE '%:correction-88'").run();
+  const blocked = (await (await read('/88')).json()).receipt;
+  assert.equal(blocked.reviewKind,'decision');
+  assert.match(blocked.reason,/Check for receipts/);
+  assert.equal(blocked.availablePence,0);
 });
 
 test('same-time CDC revisions must be confirmed before moving the receipt watermark', async t => {
@@ -665,6 +762,7 @@ test('failed manual receipt checks suspend only that company receipt and a verif
   await assert.rejects(() => refresh(version),{status:409,code:'payment_review_required'});
   const missing = await detail('/88');
   assert.equal(missing.status,'review');
+  assert.equal(missing.reviewKind,'decision');
   assert.equal(missing.availablePence,0);
   assert.equal(missing.unappliedPence,13200);
   assert.match(missing.reason,/could not find/);
@@ -680,8 +778,28 @@ test('failed manual receipt checks suspend only that company receipt and a verif
   await assert.rejects(() => refresh(restored.version),{status:503});
   const unavailable = await detail('/88');
   assert.equal(unavailable.status,'review');
+  assert.equal(unavailable.reviewKind,'decision');
   assert.equal(unavailable.availablePence,0);
   assert.match(unavailable.reason,/check could not be completed/);
+  const company = await app.connection(env,'production');
+  sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,
+    currency,amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline)
+    VALUES('manual-hold','production',?,'88','fixture-order','maple','23','GBP',1200,1200,'reserved',1,1,'fixture','[]')`).run(realm);
+  sqlite.prepare(`INSERT INTO qb_payment_applications(id,reservation_id,environment,realm_id,payment_id,invoice_id,provider_invoice_id,
+    connection_generation,connection_version,receipt_version,reservation_version,export_id,export_version,order_version,payment_token,
+    amount_pence,payment_before_pence,invoice_before_pence,baseline_links,payload,provider,status,actor,created_at)
+    VALUES('manual-uncertain','manual-hold','production',?,'88',1,'51',?,?,?,1,1,1,1,'0',1200,13200,1200,'[]','{}','fixture','uncertain','fixture',1)`)
+    .run(realm,company.generation,company.version,unavailable.version);
+  sqlite.prepare("UPDATE qb_payment_receipts SET observed_at=? WHERE environment='production' AND payment_id='88'").run(Date.now()-day);
+  const unsettled = await detail('/88');
+  assert.equal(unsettled.reviewKind,'decision');
+  assert.match(unsettled.reason,/outcome of the payment application needs confirmation/);
+  assert.equal(unsettled.reservations[0].canApply,false);
+  const decisions = await (await read('?status=decision')).json();
+  assert.equal(decisions.summary.heldPence,1200);
+  assert.equal(decisions.summary.awaitingRefreshCount,0);
+  sqlite.exec("DELETE FROM qb_payment_applications WHERE id='manual-uncertain'");
+  sqlite.exec("DELETE FROM qb_payment_reservations WHERE id='manual-hold'");
   provider.state.fail = null;
   const recovered = (await (await refresh(unavailable.version)).json()).receipt;
   assert.equal(recovered.availablePence,13200);
@@ -718,6 +836,7 @@ test('the review queue and CSV retain open holds on a terminal external receipt'
   assert.equal(queue.summary.heldPence,1200);
   assert.equal(queue.summary.reservedPence,0);
   assert.equal(queue.summary.reviewCount,1);
+  assert.equal(queue.summary.needsDecisionCount,1);
   const csv = await (await read('/export.csv?status=review')).text();
   assert.match(csv,/"88".*"void","0","0","0","1200","0"/);
   const detail = (await (await read('/88')).json()).receipt;
@@ -726,11 +845,13 @@ test('the review queue and CSV retain open holds on a terminal external receipt'
   const clean = (await (await read('/90')).json()).receipt;
   assert.equal(clean.status,'void');
   assert.equal(clean.needsReview,false);
+  assert.equal(clean.reviewKind,null);
 
   payments.delete('88');
   await deliver(event('delete-88','88','deleted'));
   const deleted = await (await read('?status=review')).json();
   assert.equal(deleted.receipts[0].status,'deleted');
+  assert.equal(deleted.receipts[0].reviewKind,'decision');
   assert.equal(deleted.summary.heldPence,1200);
 });
 

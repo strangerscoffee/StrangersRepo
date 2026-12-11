@@ -9,7 +9,7 @@ const hub = admin + '/#payment-hub';
 const shortBusiness = 'Acacia';
 const longBusiness = 'Starlight International Coffee and Hospitality Partnership';
 const longBusinessId = 'starlight';
-const invoiceBusiness = 'Beech Coffee Services';
+const invoiceBusiness = 'Beech Coffee Services <Wholesale> & Sons';
 const invoiceNumber = 'INV-FIXTURE-BILLING';
 
 async function seedAccounts(fixture) {
@@ -54,7 +54,7 @@ const heading = (page, name) => page.getByRole('heading', { name, exact:true });
 const searchBox = page => page.getByRole('searchbox', { name:'Search billing accounts' });
 const accountRow = (page, name) => page.getByRole('button', { name:new RegExp('^' + name) });
 
-async function openDirectory(page) {
+async function enterDirectory(page) {
   await page.goto(hub);
   const view = page.getByRole('combobox', { name:'Payment Hub view' });
   if ((await page.viewportSize()).width < 700) await view.selectOption('invoices');
@@ -62,6 +62,10 @@ async function openDirectory(page) {
   await page.getByRole('navigation', { name:'Invoice account tools' })
     .getByRole('link', { name:'Billing accounts', exact:true }).click();
   await heading(page, 'Billing accounts').waitFor();
+}
+
+async function openDirectory(page) {
+  await enterDirectory(page);
   await accountRow(page, shortBusiness).waitFor();
 }
 
@@ -236,6 +240,149 @@ test('Hide figures shields the account statement from view and the accessibility
       assert.match(await sheet.ariaSnapshot(), /INV-FIXTURE-BILLING/);
       await sheet.getByRole('button', { name:'Back', exact:true }).click();
       await heading(sheet, 'Billing account').waitFor();
+    } finally { await context.close(); }
+  }
+});
+
+test('Billing account details can fail, retry or switch without losing the directory', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await seedAccounts(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const path = '/api/admin/wholesale/invoicing/accounts/';
+  for (const width of [390, 1280]) {
+    const phone = width === 390;
+    const context = await openLocalBrowser(fixture, browser, { width, height:844 }, true, { hasTouch:phone });
+    const failing = Promise.withResolvers(), fail = Promise.withResolvers();
+    const stale = Promise.withResolvers(), releaseStale = Promise.withResolvers(), staleDelivered = Promise.withResolvers();
+    const expected = Promise.withResolvers();
+    let acaciaReads = 0, beechReads = 0;
+    try {
+      await context.route(url => url.pathname === path + 'acacia', async route => {
+        if (++acaciaReads > 1) return route.fallback();
+        failing.resolve();
+        await fail.promise;
+        await route.fulfill({ status:503, json:{ message:'Fixture account read failed' } });
+      });
+      await context.route(url => url.pathname === path + longBusinessId, async route => {
+        stale.resolve();
+        await releaseStale.promise;
+        await route.fulfill({ status:503, json:{ message:'Fixture stale account failure' } });
+        staleDelivered.resolve();
+      });
+      await context.route(url => url.pathname === path + 'beech', route => {
+        if (++beechReads === 2) expected.resolve();
+        return route.fallback();
+      });
+      const page = await context.newPage();
+      await openDirectory(page);
+      const first = accountRow(page, shortBusiness);
+      const backToInvoices = page.getByRole('link', { name:'Back to Invoices' });
+      const pendingDetails = page.locator(phone ? '[data-iw-account-feedback]' : '[data-iw-account-detail] [role="status"]')
+        .filter({ hasText:'Loading billing details…' });
+      if (phone) {
+        assert.equal(acaciaReads, 0, 'a phone loads details only when an account is opened');
+        await first.tap();
+      }
+      await failing.promise;
+      await pendingDetails.waitFor();
+      assert.equal(await searchBox(page).isVisible(), true);
+      assert.equal(await backToInvoices.isVisible(), true);
+      fail.resolve();
+      const retry = phone ? first : page.getByRole('button', { name:'Retry billing details', exact:true });
+      await page.getByText(phone ? 'Could not load details. Select to try again.' : 'The selected billing account could not be loaded.', { exact:true }).waitFor();
+      assert.equal(await searchBox(page).isVisible(), true);
+      assert.equal(await backToInvoices.isVisible(), true);
+      await capture(page, `billing-after-detail-failure-${width}`);
+      await retry.focus();
+      await page.keyboard.press('Enter');
+
+      const sheet = page.locator('#sheet');
+      const detail = phone ? sheet : page.locator('[data-iw-account-detail]');
+      await heading(detail, 'Billing details').waitFor();
+      const statement = detail.getByRole('button', { name:'Preview statement' });
+      if (phone) {
+        await sheet.getByRole('button', { name:'Back', exact:true }).tap();
+        await first.and(page.locator(':focus')).waitFor();
+      } else await statement.and(page.locator(':focus')).waitFor();
+
+      await accountRow(page, longBusiness).click();
+      await stale.promise;
+      await pendingDetails.waitFor();
+      await accountRow(page, invoiceBusiness).click();
+      await detail.getByText(invoiceBusiness, { exact:true }).waitFor();
+      releaseStale.resolve();
+      await staleDelivered.promise;
+      assert.equal(await detail.getByText(invoiceBusiness, { exact:true }).isVisible(), true);
+      assert.equal(await page.getByText('Fixture stale account failure', { exact:true }).isVisible(), false);
+      assert.equal(await page.getByRole('button', { name:'Retry billing details' }).count(), 0);
+
+      if (phone) {
+        await sheet.getByRole('button', { name:'Back', exact:true }).tap();
+        await sheet.waitFor({ state:'hidden' });
+        await page.setViewportSize({ width:1280, height:844 });
+        await expected.promise;
+        await heading(page, invoiceBusiness).waitFor();
+      }
+    } finally {
+      fail.resolve();
+      releaseStale.resolve();
+      await context.close();
+    }
+  }
+});
+
+test('Hide figures also masks the billing directory and details as accounts load', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await seedAccounts(fixture);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const sensitive = /Acacia|Beech Coffee Services|Starlight International|beech@accounts\.fixture\.invalid|10 Fixture Lane|INV-FIXTURE-BILLING|£17\.00/;
+  for (const width of [390, 1280]) {
+    const phone = width === 390;
+    const context = await openLocalBrowser(fixture, browser, { width, height:844 }, true, { hasTouch:phone });
+    try {
+      const page = await context.newPage();
+      await openDirectory(page);
+      const main = page.locator('#main');
+      const chosen = main.locator('[data-act="wh-invoice-account"][data-id="beech"]');
+      await chosen.focus();
+      await chosen.press('h');
+      await main.getByRole('button', { name:'Figures hidden' }).waitFor();
+      assert.doesNotMatch(await main.ariaSnapshot(), sensitive);
+      assert.doesNotMatch(await main.innerText(), sensitive);
+      await chosen.click();
+
+      const sheet = page.locator('#sheet');
+      const detail = phone ? sheet : page.locator('[data-iw-account-detail]');
+      await heading(detail, 'Billing details').waitFor();
+      assert.doesNotMatch(await detail.ariaSnapshot(), sensitive);
+      assert.doesNotMatch(await detail.innerText(), sensitive);
+      await capture(page, `billing-after-privacy-${width}`);
+
+      const statement = detail.getByRole('button', { name:'Preview statement', exact:true });
+      await statement.click();
+      await heading(sheet, 'Account statement').waitFor();
+      assert.doesNotMatch(await sheet.ariaSnapshot(), sensitive);
+      const back = sheet.getByRole('button', { name:'Back', exact:true });
+      await back.click();
+      await heading(detail, 'Billing details').waitFor();
+      if (phone) await sheet.getByRole('button', { name:'Reveal figures', exact:true }).click();
+      else {
+        await statement.and(page.locator(':focus')).waitFor();
+        await main.getByRole('button', { name:'Figures hidden' }).click();
+      }
+      await detail.getByText(invoiceBusiness, { exact:true }).waitFor();
+      assert.match(await detail.ariaSnapshot(), /beech@accounts\.fixture\.invalid/);
+      assert.match(await detail.ariaSnapshot(), /INV-FIXTURE-BILLING/);
+      if (phone) {
+        await back.click();
+        await chosen.and(page.locator(':focus')).waitFor();
+      }
+      await main.getByRole('link', { name:'Back to Invoices' }).click();
+      await heading(main, 'Invoice register').waitFor();
     } finally { await context.close(); }
   }
 });

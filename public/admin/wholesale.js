@@ -483,7 +483,7 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     } else if (route.view === "invoices" && tool === "accounts") {
       title = "Billing accounts";
       if (!refresh && saved?.invoice) invoiceUI.restore(saved.invoice);
-      content = await invoiceUI.billingAccounts();
+      content = await invoiceUI.billingAccounts(read);
     } else if (route.view === "invoices" && tool === "policy") {
       title = "Billing policy";
       content = await billingPolicyView(read, params.get("customer"));
@@ -528,8 +528,9 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const customer = params.get("customer");
     const back = hubHref(route.view, route.view === "invoices" && customer ? {customer, branch:params.get("branch") || "all"} : null);
     const accountWorkspace = route.view === "invoices" && ["accounts", "legacy-account"].includes(tool);
+    const blurFigures = !(route.view === "invoices" && tool === "accounts");
     return html`<div class="w-workspace w-operations w-invoicing">${head("Payment Hub", "", privacyToggle())}
-      <div class="w-content w-sensitive${accountWorkspace ? " wi-workspace iw-workspace" : ""}">${title ? html`${invoiceUI.navigation?.(route.view) || ""}<p><a class="btn sm soft" href="${back}">Back to ${route.view === "invoices" ? "Invoices" : "Reconciliation"}</a></p>
+      <div class="w-content${blurFigures ? " w-sensitive" : ""}${accountWorkspace ? " wi-workspace iw-workspace" : ""}">${title ? html`${invoiceUI.navigation?.(route.view) || ""}<p><a class="btn sm soft" href="${back}">Back to ${route.view === "invoices" ? "Invoices" : "Reconciliation"}</a></p>
         ${["tabs","accounts"].includes(tool) ? "" : html`<h2>${title}</h2>`}` : ""}${content}</div></div>`;
   }
   const policyPath = id => "/api/admin/wholesale/customers/" + encodeURIComponent(id) + "/billing";
@@ -2807,7 +2808,11 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     currentShippingView: () => shippingView,
     workspaceState, restoreWorkspace,
     paymentHub,
-    mountPaymentHubReceiptSync: host => invoiceUI?.mountReceiptCoverage(host),
+    mountPaymentHubReceiptSync(host) {
+      const disposeReceipts = invoiceUI?.mountReceiptCoverage(host);
+      const disposeBilling = invoiceUI?.mountBillingAccountDetails?.(host);
+      return () => { disposeReceipts?.(); disposeBilling?.(); };
+    },
     saveBillingPolicy,
     paymentHubState: () => ({invoice: invoiceUI?.state(), insights: insightsUI?.state()}),
     afterPaymentHubRoute(route) {

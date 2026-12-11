@@ -270,58 +270,85 @@ test("Today posting recovery checks a real provider on phone and desktop and con
     await fits(check, "Check QuickBooks");
     await screenshot(recoverBy === "retry" ? "retry-initial" : "unconfirmed");
 
-    if (recoverBy === "retry") {
-      await checkViaPage(check, "retryable");
-      const retry = panel.getByRole("button", { name: "Retry same invoice", exact: true });
-      await retry.waitFor();
-      assert.equal(writes().length, baseline, "a verified check didn't send an invoice");
-      await fits(retry, "Retry same invoice");
-      await retry.click();
-      await panel.getByRole("heading", { name: "Retry QuickBooks posting?", exact: true }).waitFor();
-      const confirm = panel.getByRole("button", { name: "Confirm retry", exact: true });
-      await fits(confirm, "Confirm retry");
-      await screenshot("retry-confirmation");
-      assert.equal(writes().length, baseline, "opening the confirmation didn't send an invoice");
-      await panel.getByRole("button", { name: "Back", exact: true }).click();
-      await confirm.waitFor({ state: "hidden" });
-      assert.equal(writes().length, baseline);
-      await retry.click();
-      await confirm.click();
-      await panel.getByRole("heading", { name: "Posted to QuickBooks", exact: true }).waitFor();
-      assert.equal(writes().length, baseline + 1);
-      assert.equal(writes().at(-1).query, writes().at(-2).query);
-      assert.equal(writes().at(-1).body, writes().at(-2).body);
-    } else {
-      if (device === "phone") {
-        provider.state.fail = { path: "/production/v3/company/1234567890/query", status: 503 };
-        try {
-          await checkViaPage(check, "unavailable");
-          await panel.getByRole("heading", { name: "QuickBooks unavailable", exact: true }).waitFor();
-          const again = panel.getByRole("button", { name: "Check again", exact: true });
-          await fits(again, "Check again");
-          await screenshot("unavailable");
-          assert.equal(await panel.getByRole("button", { name: "Retry same invoice" }).count(), 0);
-          assert.equal(writes().length, baseline);
-        } finally {
-          provider.state.fail = null;
-        }
-        await checkViaPage(panel.getByRole("button", { name: "Check again", exact: true }), "linked");
+    const todayPath = /\/api\/admin\/wholesale\/invoicing\/today(?:\?.*)?$/;
+    const allowRefresh = Promise.withResolvers();
+    let finishRefresh, viewResult;
+    const holdTodayRefresh = route => {
+      finishRefresh = allowRefresh.promise.then(() => route.continue());
+      return finishRefresh;
+    };
+    await page.route(todayPath, holdTodayRefresh, { times: 1 });
+    const refreshStarted = page.waitForRequest(todayPath, { timeout: 30000 });
+    // Report a missing Today refresh below, after the posting result has been checked.
+    void refreshStarted.catch(() => {});
+    try {
+      if (recoverBy === "retry") {
+        await checkViaPage(check, "retryable");
+        const retry = panel.getByRole("button", { name: "Retry same invoice", exact: true });
+        await retry.waitFor();
+        assert.equal(writes().length, baseline, "a verified check didn't send an invoice");
+        await fits(retry, "Retry same invoice");
+        await retry.click();
+        await panel.getByRole("heading", { name: "Retry QuickBooks posting?", exact: true }).waitFor();
+        const confirm = panel.getByRole("button", { name: "Confirm retry", exact: true });
+        await fits(confirm, "Confirm retry");
+        await screenshot("retry-confirmation");
+        assert.equal(writes().length, baseline, "opening the confirmation didn't send an invoice");
+        await panel.getByRole("button", { name: "Back", exact: true }).click();
+        await confirm.waitFor({ state: "hidden" });
+        assert.equal(writes().length, baseline);
+        await retry.click();
+        await confirm.click();
+        await panel.getByRole("heading", { name: "Posted to QuickBooks", exact: true }).waitFor();
+        assert.equal(writes().length, baseline + 1);
+        assert.equal(writes().at(-1).query, writes().at(-2).query);
+        assert.equal(writes().at(-1).body, writes().at(-2).body);
       } else {
-        await checkViaPage(check, "linked");
+        if (device === "phone") {
+          provider.state.fail = { path: "/production/v3/company/1234567890/query", status: 503 };
+          try {
+            await checkViaPage(check, "unavailable");
+            await panel.getByRole("heading", { name: "QuickBooks unavailable", exact: true }).waitFor();
+            const again = panel.getByRole("button", { name: "Check again", exact: true });
+            await fits(again, "Check again");
+            await screenshot("unavailable");
+            assert.equal(await panel.getByRole("button", { name: "Retry same invoice" }).count(), 0);
+            assert.equal(writes().length, baseline);
+          } finally {
+            provider.state.fail = null;
+          }
+          await checkViaPage(panel.getByRole("button", { name: "Check again", exact: true }), "linked");
+        } else {
+          await checkViaPage(check, "linked");
+        }
+        await panel.getByRole("heading", { name: "Linked to existing invoice", exact: true }).waitFor();
+        assert.equal(writes().length, baseline);
       }
-      await panel.getByRole("heading", { name: "Linked to existing invoice", exact: true }).waitFor();
-      assert.equal(writes().length, baseline);
+      const email = panel.locator(".iw-recovery-delivery > div").filter({ hasText: "Customer email" });
+      await email.getByText("Pending", { exact: true }).waitFor();
+      await screenshot(recoverBy === "retry" ? "posted" : "linked");
+      const resolvedHeading = page.getByRole("heading", { name: "Resolved today", exact: true });
+      await resolvedHeading.waitFor();
+      assert.equal(await row.count(), 0);
+      viewResult = page.locator(".iw-item").filter({ hasText: invoice.number }).getByRole("button", { name: "View result", exact: true });
+      await refreshStarted;
+      await panel.getByRole("button", { name: "Close invoice review" }).click();
+      await panel.waitFor({ state: "hidden" });
+      await viewResult.and(page.locator(":focus")).waitFor();
+      const original = await viewResult.elementHandle();
+      const search = page.getByRole("searchbox", { name: "Search Payment Hub" });
+      const moveFocus = device === "desktop" && recoverBy === "check";
+      if (moveFocus) await search.focus();
+      allowRefresh.resolve();
+      await page.waitForFunction(button => !button.isConnected, original);
+      await original.dispose();
+      // The refresh replaces the button, so check its identity and focus in a single lookup.
+      await (moveFocus ? search : viewResult).and(page.locator(":focus")).waitFor();
+    } finally {
+      allowRefresh.resolve();
+      try { await finishRefresh; }
+      finally { await page.unroute(todayPath, holdTodayRefresh); }
     }
-    const email = panel.locator(".iw-recovery-delivery > div").filter({ hasText: "Customer email" });
-    await email.getByText("Pending", { exact: true }).waitFor();
-    await screenshot(recoverBy === "retry" ? "posted" : "linked");
-    const resolvedHeading = page.getByRole("heading", { name: "Resolved today", exact: true });
-    await resolvedHeading.waitFor();
-    assert.equal(await row.count(), 0);
-    const viewResult = page.locator(".iw-item").filter({ hasText: invoice.number }).getByRole("button", { name: "View result", exact: true });
-    await panel.getByRole("button", { name: "Close invoice review" }).click();
-    await panel.waitFor({ state: "hidden" });
-    assert.equal(await viewResult.evaluate(button => button === document.activeElement), true);
     await page.reload();
     await openPaymentHub(page);
     await selectInvoiceView(page, "today");

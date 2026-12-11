@@ -247,16 +247,24 @@ test("cover choices agree with London rest and use the preview's contract when c
         .every(slot => slot.candidates.some(candidate => candidate.userId === nora.id && candidate.overtimeIfGiven === 0)), true);
       preview = refreshed;
     }
+    const weekBoard = url => url.pathname === "/api/rota/week" && url.searchParams.get("start") === week;
+    let initialBoard;
     const { page, context, errors } = await openWeek(1440, fixture.admin, {
       week,
-      configure: page => page.route(url => url.pathname === "/api/rota/week", async route => {
-        const response = await route.fetch();
-        const board = await response.json();
-        board.people.find(person => person.id === nora.id).contractMax = 100;
-        await route.fulfill({ response, json: board });
-      }),
+      configure: async page => {
+        // Only the initial board needs an altered contract. Later refreshes use the live fixture.
+        await page.route(weekBoard, async route => {
+          const response = await route.fetch();
+          const board = await response.json();
+          board.people.find(person => person.id === nora.id).contractMax = 100;
+          await route.fulfill({ response, json: board });
+        }, { times: 1 });
+        initialBoard = page.waitForResponse(response => weekBoard(new URL(response.url())));
+      },
     });
     try {
+      const board = await (await initialBoard).json();
+      assert.equal(board.people.find(person => person.id === nora.id).contractMax, 100);
       const review = await openReview(page);
       const picker = time => review.locator(".prep-rows > li")
         .filter({ hasText: time }).locator(".prep-cover");
