@@ -126,6 +126,129 @@ test('the projected register shares totals across page cursors and invalidates a
   assert.equal(split.receipts[0].ownershipReceiptCount,53);
 });
 
+test('broad receipt summaries keep held, reserved and pending amounts scoped to their evidence', async t => {
+  const {sqlite, DB, payment} = await fixture(t);
+  for (const [id, customer, amount] of [[1,'23',1000],[2,'23',1500],[3,'23',1800],[4,'23',2000],[5,'23',2200],
+    [6,'23',0],[7,'44',3000],[8,'23',900]]) {
+    payment(id,customer,'2026-11-20',amount,amount,id===6?'void':'available');
+  }
+  const reserve = sqlite.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,
+    customer_id,currency,amount_pence,requested_pence,applied_pence,status,reason,allocation_baseline,created_at,updated_at,updated_by)
+    VALUES(?,?,'123',?,?,'local','23','GBP',?,1000,?,?,?,?,1,1,'fixture')`);
+  reserve.run('active-a','production','1','WS-1',250,0,'reserved','','[]');
+  reserve.run('active-b','production','1','WS-2',100,0,'reserved','','[]');
+  reserve.run('changed','production','2','WS-3',100,200,'review',
+    'The QuickBooks allocation changed. Recheck the original receipt and invoice.','[]');
+  reserve.run('legacy','production','3','WS-4',200,100,'reserved','',null);
+  reserve.run('other-environment','sandbox','4','WS-5',900,0,'review','','[]');
+  reserve.run('void','production','6','WS-6',200,0,'reserved','','[]');
+  sqlite.exec(`
+    INSERT INTO qb_internal_shop_customers(environment,realm_id,customer_id,source_payment_id,confirmed_at)
+      VALUES ('production','123','44','7',${now});
+    INSERT INTO qb_payment_evidence_holds VALUES ('production','123','4','99',1,1,${now},'fixture');
+    INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,state,created_at) VALUES
+      ('done','production','123','Payment','4','update',${now+5000},'done',${now+5000}),
+      ('older','production','123','Payment','4','update',${now-5000},'queued',${now-5000}),
+      ('newer','production','123','Payment','5','update',${now+5000},'queued',${now+5000}),
+      ('blocked','production','123','Payment','5','update',${now+5000},'review',${now+5000}),
+      ('pending','production','123','Payment','8','update',${now+5000},'queued',${now+5000});
+  `);
+  const broad = await body(DB);
+  assert.deepEqual(broad.summary,{count:8,receivedPence:6300,reservedPence:350,heldPence:800,availablePence:2650,
+    reviewCount:5,awaitingRefreshCount:1,needsDecisionCount:4,unverifiedCreditCount:0});
+  assert.deepEqual(broad.totals,{internalPence:3000,externalPence:6300,awaitingAllocationPence:900,
+    from:'2026-11-20',to:'2026-11-20'});
+  for (const filters of ['', 'scope=external&from=2026-11-01', 'scope=internal', 'status=decision', 'status=refresh', 'status=reserved']) {
+    const [register, byReference] = [await body(DB,filters),await body(DB,'q=AB-123&'+filters)];
+    assert.deepEqual(register,byReference,filters);
+  }
+});
+
+test('Needs customer link shows only ownership work and keeps individual receipt totals and exports', async t => {
+  const {sqlite, DB, payment} = await fixture(t);
+  payment(11,'44','2026-10-20',1000);
+  payment(12,'44','2026-10-21',1100);
+  payment(13,'44','2026-10-25',777);
+  payment(14,'','2026-10-20',2500);
+  payment(15,'','2026-10-19',1500);
+  payment(16,'23','2026-10-21',1600);
+  payment(17,'444','2026-10-21',1700,1700,'review');
+  payment(18,'45','2026-10-21',1800);
+  payment(19,'44','2026-10-21',0,0,'void');
+  payment(20,'77','2026-10-21',2000);
+  sqlite.exec(`UPDATE qb_payment_receipts SET connection_generation='old' WHERE payment_id='13';
+    UPDATE qb_payment_receipts SET reference='Specific receipt' WHERE payment_id='11';
+    INSERT INTO qb_payment_evidence_holds VALUES ('production','123','18','45',1,1,${now},'fixture');
+    INSERT INTO qb_internal_shop_customers VALUES ('production','123','77','20',${now});
+    INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+      VALUES ('pending-verified','production','123','Payment','16','update',${now+3000},${now+3000});`);
+
+  const filter = 'status=ownership';
+  const page = await body(DB,filter);
+  assert.deepEqual(page.receipts.map(row=>[row.paymentId,row.ownershipReceiptCount,row.ownershipReceiptPence]),
+    [['13',undefined,undefined],['12',2,2100],['14',undefined,undefined],['15',undefined,undefined]]);
+  assert.equal(page.count,5);
+  assert.equal(page.displayCount,4);
+  assert.equal(page.summary.reviewCount,5);
+  assert.equal(page.summary.needsDecisionCount,5);
+  assert.equal(page.summary.awaitingRefreshCount,0);
+  assert.equal(page.summary.receivedPence,6100);
+  assert.equal(page.summary.availablePence,0);
+  assert.deepEqual(await body(DB,filter),page);
+  assert.equal((await body(DB,filter+'&scope=internal')).count,0);
+  const dated = await body(DB,filter+'&from=2026-10-21&to=2026-10-21');
+  assert.deepEqual(dated.receipts.map(row=>[row.paymentId,row.ownershipReceiptCount]),[['12',1]]);
+  const searched = await body(DB,filter+'&q=Specific%20receipt&sort=business');
+  assert.equal(searched.count,1);
+  assert.equal(searched.displayCount,1);
+  assert.deepEqual(searched.receipts.map(row=>[row.paymentId,row.ownershipReceiptCount]),[['11',1]]);
+
+  const csvUrl = new URL(query(filter));
+  csvUrl.pathname += '/export.csv';
+  const csv = await app.handlePaymentReceiptRoutes(new Request(csvUrl),{DB},'/receipts/export.csv');
+  assert.equal(csv.status,200);
+  assert.deepEqual((await csv.text()).trimEnd().split('\r\n').slice(1).map(row=>JSON.parse(row.split(',')[3])), ['13','12','14','11','15']);
+
+  sqlite.exec(`INSERT INTO wholesale_preview(kind,id,data,updated_at,version)
+    VALUES ('customer','confirmed','{"business":"Confirmed business"}',1,1);
+    UPDATE quickbooks_environment_mappings SET data='{"customerLinks":{"local":"23","confirmed":"44"}}';`);
+  const linked = await body(DB,filter);
+  assert.deepEqual(linked.receipts.map(row=>row.paymentId),['14','15']);
+  assert.equal(linked.count,2);
+  assert.equal(linked.displayCount,2);
+});
+
+test('largest-first pagination includes every unknown-amount receipt after known amounts', async t => {
+  const {DB, payment} = await fixture(t);
+  for (let i=100; i<230; i++) {
+    const amount = i<155 ? 1000 : null;
+    payment(i,String(i+1000),i%2===0 ? '2026-10-20' : '',amount);
+  }
+  payment(230,'1100','2026-10-21',null);
+
+  for (const filters of ['sort=largest', 'sort=largest&q=AB-123', 'sort=largest&status=decision', 'sort=largest&status=review', 'sort=largest&status=ownership']) {
+    const grouped = filters.includes('status=');
+    const first = await body(DB,filters);
+    assert.equal(first.count,131);
+    assert.equal(first.receipts.length,50);
+    if (grouped) {
+      const group = first.receipts.find(row=>row.paymentId==='100');
+      assert.equal(first.displayCount,130);
+      assert.equal(group.ownershipReceiptCount,2);
+      assert.equal(group.ownershipReceiptPence,1000);
+    }
+    const second = await body(DB,filters+'&cursor='+encodeURIComponent(first.nextCursor));
+    assert.equal(second.receipts.length,50);
+    assert.deepEqual(second.receipts.map(row=>row.totalPence),[...Array(5).fill(1000),...Array(45).fill(null)]);
+    assert.deepEqual(JSON.parse(atob(second.nextCursor)).slice(4),['largest',null]);
+    const third = await body(DB,filters+'&cursor='+encodeURIComponent(second.nextCursor));
+    assert.equal(third.receipts.length,grouped ? 30 : 31);
+    assert.equal(third.nextCursor,null);
+    assert.ok(third.receipts.every(row=>row.totalPence===null));
+    assert.equal(new Set([...first.receipts,...second.receipts,...third.receipts].map(row=>row.paymentId)).size,grouped ? 130 : 131);
+  }
+});
+
 test('a time-expired or broken projection falls back to current evidence and an intervening write fences publication', async t => {
   const {sqlite, DB, payment, beforeBatch, summaryReads} = await fixture(t);
   payment(1,'23','2026-10-20',1000,1000,'available',now-app.RECEIPT_STALE_AFTER-1);

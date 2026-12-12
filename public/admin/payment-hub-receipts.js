@@ -3,7 +3,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
   const root = "/api/admin/wholesale/quickbooks/receipts";
   const internalLabel = "Internal shop";
   const filters = [["all", "All"], ["review", "Review"], ["unapplied", "Unapplied"], ["applied", "Applied"]];
-  const types = [["all", "All types"], ["available", "Available credit"], ["reserved", "Reserved"], ["refresh", "Awaiting sync"], ["internal", internalLabel], ["held", "On hold"]];
+  const types = [["all", "All types"], ["available", "Available credit"], ["reserved", "Reserved"], ["refresh", "Awaiting sync"], ["ownership", "Needs customer link"], ["internal", internalLabel], ["held", "On hold"]];
   const sorts = [["newest", "Newest first"], ["largest", "Largest first"], ["business", "Business A–Z"]];
   const reviewLabels = { review: "All in review", decision: "Needs your decision", refresh: "Awaiting QuickBooks refresh" };
   const reviewTones = { decision: "warn", refresh: "mut" };
@@ -439,7 +439,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
 
   function ownerCandidatesList(candidates, privateText) {
     if (!candidates.length) return "";
-    const evidence = { trading: "Trading or company name", alias: "Verified historical customer ID" };
+    const evidence = { trading: "Trading or company name", alias: "Verified historical customer ID", email: "Verified email match" };
     return html`<section class="ph-owner-candidates"><h4>Possible accounts</h4>${ui.keyValues(candidates.map(candidate => [
       privateText(candidate.business), html`${privateText(candidate.postcode || "Postcode unavailable")}${evidence[candidate.evidence] ? html`<br><span class="hint">${evidence[candidate.evidence]}</span>` : ""}`,
     ]))}</section>`;
@@ -721,6 +721,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
         ${registerHeader(page, q, reviewQueue)}
         ${reviewQueue ? html`<div data-receipt-review-controls>${reviewControls(page, pageFilter)}</div>` : ""}
         ${usedAggregate ? ui.note("Showing all receipts in review. This review queue is unavailable.") : ""}
+        ${pageFilter === "ownership" && company?.realmId ? ui.note("These QuickBooks customers may trade under a different name or have no wholesale account.") : ""}
         <div class="iw-list" data-receipt-list>${page.receipts?.length ? page.receipts.map(receipt => row(receipt, page.company, false, String(receipt.paymentId) === selectedId)) : ui.note(empty)}</div>
         <p class="hint iw-note" data-receipt-page-status role="status" hidden></p>
         ${page.nextCursor ? html`<div class="w-more">${ui.action("Load more receipts", "payment-more")}</div>` : ""}
