@@ -668,11 +668,23 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
       company: context(state), state, returnToHistory: back, chooseBusiness, notice: denied => historyNotice(back, denied) }).openLinks();
   }
   async function openReceiptLink({ receipt, company, ownershipGroup }, back, finish, { privateValue, forCredit, ignoreSuggestion, onSuggestionChanged }) {
-    const origin = document.querySelector("#sheet .wi-sheet");
-    const state = await history("GET");
-    if (origin && !origin.isConnected) return;
+    // Open the panel straight away: reading the Live company can take a few seconds (the owner's report, 12 Dec 2026).
+    const backLabel = ownershipGroup ? "Back to affected receipts" : receipt ? "Back to receipt" : "Back to preview";
+    const loading = show(html`<form id="qbHistoryLinkLoading" class="wi-sheet wi-choice" aria-busy="true">${title(forCredit ? "Verify ownership for credit" : "Confirm customer ownership", "Live QuickBooks company")}
+      <div class="wi-body wi-section"><p class="hint" role="status" data-qh-link-loading>Loading wholesale businesses…</p></div>${footer(null, backLabel)}</form>`, async () => {}, back);
+    let state;
+    try { state = await history("GET"); }
+    catch (problem) {
+      if (!loading?.isConnected) return;
+      loading.removeAttribute("aria-busy");
+      loading.querySelector("[data-qh-link-loading]").textContent = problem.message || "Couldn't load the wholesale businesses. Go back and try again.";
+      return;
+    }
+    if (!loading?.isConnected) return;
     if (!state.connected || state.realmId !== company.realmId || company.environment !== "production" || !remoteId(receipt.customerId)) {
-      throw new Error("Reopen this receipt in the confirmed Live QuickBooks company.");
+      loading.removeAttribute("aria-busy");
+      loading.querySelector("[data-qh-link-loading]").textContent = "Reopen this receipt in the confirmed Live QuickBooks company.";
+      return;
     }
     return editLink(state, back, {
       ...(!ownershipGroup && !ignoreSuggestion && receipt.matchedAccountId && receipt.matchedAccountName ? {

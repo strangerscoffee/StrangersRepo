@@ -580,9 +580,15 @@ test('a customer ownership group opens affected receipts and returns to the same
         return route.fulfill({ json:{ customerId:grouped.customerId,count:100,confirmationId:decisionReceipt.paymentId,
           receipts:affected.slice(offset,offset+30),nextOffset:offset+30 < 100 ? offset+30 : null } });
       });
-      await context.route(url => url.pathname === '/api/admin/wholesale/quickbooks/history', route => route.fulfill({
-        json:{ connected:true, realmId:company.realmId, company:company.name, mappingVersion:1, connectionVersion:1, linkVersion:0 },
-      }));
+      // The Live company can take seconds to read: the first read is held so the panel must show while it loads.
+      let releaseHistory = null;
+      const historyHeld = new Promise(resolve => { releaseHistory = resolve; });
+      await context.route(url => url.pathname === '/api/admin/wholesale/quickbooks/history', async route => {
+        if (releaseHistory) await historyHeld;
+        return route.fulfill({
+          json:{ connected:true, realmId:company.realmId, company:company.name, mappingVersion:1, connectionVersion:1, linkVersion:0 },
+        });
+      });
       await context.route(url => url.pathname === '/api/admin/wholesale/customers', route => route.fulfill({
         json:{ customers:[{ id:'riverside', business:'Riverside Wholesale Limited' }] },
       }));
@@ -616,6 +622,10 @@ test('a customer ownership group opens affected receipts and returns to the same
       await detail.getByRole('button',{ name:'Back to affected receipts' }).click();
       assert.equal(await receiptRow.evaluate(node => node === document.activeElement),true);
       await group.getByRole('button',{ name:'Confirm customer ownership' }).click();
+      if (releaseHistory) {
+        await page.locator('#qbHistoryLinkLoading').getByText('Loading wholesale businesses…').waitFor();
+        const release = releaseHistory; releaseHistory = null; release();
+      }
       let sheet = page.locator('#qbHistoryCustomerLink');
       await sheet.getByText(/all 100 affected receipts/).waitFor();
       if (width < 500) await capture(page,'mobile-ownership-confirm.png');
