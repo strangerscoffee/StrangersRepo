@@ -61,6 +61,16 @@ For a signed-in smoke test, create a fictional Admin in the review database and 
 
 Data lives in a D1 database (`kitchen-diary`); allergen PDFs and uploaded catalogue photos use the existing `FILES` KV namespace. Cloudflare creates both on the first deploy and the Worker creates its own tables, so there are no ids to copy and no migrations to run. The only required secret is the **setup code**.
 
+## Report the deployed version
+
+After deploying Strangers to production, every deployer, including every AI assistant, must include the verified release in their final update. Use `Version YYYY.MM.DD.HHMM · Build abcdef12`, exactly as shown in **Admin → Settings → About Strangers**.
+
+For the exact merged revision, copy the release line from the successful **Strangers deployment publisher** check or the **Verified live production release** section of its GitHub Actions job summary. Report the new version as live only after Cloudflare Workers Builds succeeds for that revision and the required production checks, including the live release marker, pass.
+
+If the successful verification output lacks the release line, use the Git committer timestamp of the exact SHA confirmed by both Workers Builds and the live release marker. Convert that timestamp to UTC and format it to the minute as `YYYY.MM.DD.HHMM`. Use the first eight lowercase hexadecimal characters of the same SHA for the build. Never guess the value from the deploy time, a local or publisher commit, a PR number, or a browser asset ID.
+
+If deployment or verification is pending or fails, report its status, the blocker if known, and the relevant PR or run. Include the last confirmed live version if known and label it as such.
+
 ## First deployment (in the Cloudflare dashboard, no terminal)
 
 `staffstrangerscoffee.com` must be a domain (zone) in the Cloudflare account you use, with its nameservers pointing at Cloudflare. The site is served at `staffstrangerscoffee.com`; `www.staffstrangerscoffee.com` redirects there.

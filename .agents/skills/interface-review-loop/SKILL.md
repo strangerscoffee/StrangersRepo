@@ -13,6 +13,8 @@ Use GPT-6.2 Astra to coordinate and review ongoing interface work, and GPT-6.2 S
 4. **Look again.** Give another reviewer the workflow and expected behavior. Have them vary one condition that could invalidate the first fix, such as switching records before a save returns, reopening a page after the catalogue changes, or retrying after a failed read. Reproduce and repair any new finding, then repeat this step.
 5. **Verify and continue.** Run the affected suites, typecheck and build the affected sites. Exercise the packaged UI. Record the verified fixes, coverage and remaining gaps in the review so the next pass can start with a different workflow. A clean probe is a valid result. Keep review changes on the working branch until deployment is requested.
 
+When deploying a reviewed change, follow the [deployment version reporting requirements](../../../README-deploy.md#report-the-deployed-version) and include the verified live version and build in the final update.
+
 ## Where to start
 
 | Workflow | Existing browser coverage |
