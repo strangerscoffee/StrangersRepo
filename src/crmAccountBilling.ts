@@ -8,6 +8,7 @@ import { day, DISPATCHED, UNBILLED_ORDERS } from "./invoicing/billingData";
 import { branchCoverage, branchVisibility, orderLocation } from "./invoicing/branchScope";
 import { digest } from "./quickbooks/crypto";
 import { readCustomerQuickBooksHistory } from "./quickbooks/historyCustomer";
+import { incomingAccountReceipt } from "./quickbooks/incomingInvoiceReceipt";
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, UNCONFIRMED_BALANCE_SQL } from "./quickbooks/observations";
 import { accountStatementPdf } from "./wholesaleInvoicePdf";
 import { handleInvoiceReminders } from "./wholesaleInvoiceReminders";
@@ -167,10 +168,11 @@ async function branchStatement(req: Request, env: Env, scope: BillingScope, pdf:
     if (!proof || proof.by !== user.id || proof.account !== scope.customer.id || proof.branch !== branch.id || proof.fingerprint !== fingerprint) throw stale();
     return accountStatementPdf({ ...value, asAt: proof.at });
   }
-  const downloadToken = await signToken(env, STATEMENT_SCOPE, {
-    account: scope.customer.id, branch: branch.id, by: user.id, at: value.asAt, fingerprint,
-  });
-  return json({ ...value, downloadToken });
+  const [downloadToken, incomingReceipt] = await Promise.all([
+    signToken(env, STATEMENT_SCOPE, { account: scope.customer.id, branch: branch.id, by: user.id, at: value.asAt, fingerprint }),
+    incomingAccountReceipt(env, scope.customer.id, lines.filter(line => (line.balancePence || 0) > 0)),
+  ]);
+  return json({ ...value, downloadToken, ...(incomingReceipt ? { incomingReceipt } : {}) });
 }
 
 export async function handleAccountBilling(req: Request, env: Env, account: AccountScope, path: string, actor: Actor, _ctx?: ExecutionContext): Promise<Response> {

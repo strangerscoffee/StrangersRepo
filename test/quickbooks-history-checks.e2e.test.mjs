@@ -95,6 +95,7 @@ test("Admin verifies monthly controls and read-only billing aliases at phone and
       page.on("pageerror",e=>errors.push(e.message));
       await page.emulateMedia({colorScheme:width === 390 ? "dark" : "light",reducedMotion:"reduce"});
       await page.goto(admin + "/#payment-hub/reconciliation?tool=quickbooks");
+      await page.getByRole("button",{name:"Open QuickBooks activity",exact:true}).click();
       await page.getByRole("button",{name:"Live customer history"}).click();
       const main = page.getByRole("dialog",{name:"QuickBooks customer history",exact:true});
       const open = main.getByRole("button",{name:/Review history checks/});

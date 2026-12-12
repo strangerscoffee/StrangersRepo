@@ -8,6 +8,7 @@ import { ApiError, type Env, invalid } from "./http";
 import { object, version, get, save, decode, type Row, type Versioned } from "./wholesaleStore";
 import { MINIMUM_ORDER_GRAMS } from "../public/wholesale/limits.js";
 import { audit } from "./audit";
+import { paymentTermsFor, type Customer } from "./wholesaleAccounts";
 
 /** The usual point to clear a tab: the wholesale minimum, 6 kg. */
 export const TAB_GRAMS = MINIMUM_ORDER_GRAMS;
@@ -35,13 +36,16 @@ export function tabItems(orders: AnyOrder[]) {
   }
   return [...by.values()].sort((a, b) => a.title.localeCompare(b.title) || b.grams / Math.max(1, b.bags) - a.grams / Math.max(1, a.bags) || a.grind.localeCompare(b.grind));
 }
+const orderLocation = (order: AnyOrder) => typeof order.locationSnapshot?.name === "string" ? order.locationSnapshot.name : "";
+const tabLocations = (orders: AnyOrder[]) => [...new Set(orders.map(orderLocation).filter(Boolean))];
+
 function tabOrder(o: AnyOrder, admin: boolean) {
-  return { id: o.id, version: o.version, date: o.date, createdAt: o.createdAt, status: o.status, reference: o.reference || "", packs: o.packs, grams: o.grams, ...(admin ? { pence: o.pence } : {}), addedAt: o.tab?.at, addedBy: o.tab?.auto ? "Automatically" : o.tab?.by || "", counts: counts(o), lines: orderLines(o) };
+  return { id: o.id, version: o.version, date: o.date, createdAt: o.createdAt, status: o.status, reference: o.reference || "", packs: o.packs, grams: o.grams, ...(admin ? { pence: o.pence, location: orderLocation(o), dispatchedAt: o.dispatchedAt || null } : {}), addedAt: o.tab?.at, addedBy: o.tab?.auto ? "Automatically" : o.tab?.by || "", counts: counts(o), lines: orderLines(o) };
 }
 function summarise(orders: AnyOrder[], admin: boolean) {
   const counted = orders.filter(counts);
   const grams = counted.reduce((t, o) => t + (o.grams || 0), 0), packs = counted.reduce((t, o) => t + (o.packs || 0), 0), pence = counted.reduce((t, o) => t + (o.pence || 0), 0);
-  return { grams, packs, ...(admin ? { pence } : {}), ready: grams >= TAB_GRAMS, toGo: Math.max(0, TAB_GRAMS - grams), items: tabItems(orders), orders: orders.sort((a, b) => a.createdAt - b.createdAt).map((o) => tabOrder(o, admin)) };
+  return { grams, packs, ...(admin ? { pence, locations: tabLocations(orders) } : {}), ready: grams >= TAB_GRAMS, toGo: Math.max(0, TAB_GRAMS - grams), items: tabItems(orders), orders: orders.sort((a, b) => a.createdAt - b.createdAt).map((o) => tabOrder(o, admin)) };
 }
 
 /** Every customer's open tab (oldest order first), biggest first, plus recently cleared tabs. */
@@ -50,12 +54,22 @@ export async function listTabs(env: Env, { admin = false } = {}) {
   const by = new Map<string, AnyOrder[]>();
   for (const row of rows.results) { const o = decode<Record<string, any>>(row) as AnyOrder; if (!o.customerId) continue; (by.get(o.customerId) || by.set(o.customerId, []).get(o.customerId)!).push(o); }
   const customers = await env.DB.prepare("SELECT id,data FROM wholesale_preview WHERE kind='customer'").all<{ id: string; data: string }>();
-  const names = new Map<string, { business: string; autoTab: boolean }>();
-  for (const c of customers.results) { try { const d = JSON.parse(c.data); names.set(c.id, { business: d.business, autoTab: !!d.autoTab }); } catch {} }
-  const open = [...by.entries()].map(([customerId, orders]) => ({ customerId, business: names.get(customerId)?.business || orders[0].business, autoTab: !!names.get(customerId)?.autoTab, ...summarise(orders, admin) }))
+  const names = new Map<string, { business: string; autoTab: boolean; terms?: string; recipient?: string }>();
+  for (const c of customers.results) {
+    try {
+      const d = JSON.parse(c.data) as Customer;
+      names.set(c.id, { business: d.business, autoTab: !!d.autoTab,
+        ...(admin ? { terms: paymentTermsFor(d).label, recipient: d.accountsEmail || d.email || "" } : {}) });
+    } catch {}
+  }
+  const billing = (id: string) => admin ? { terms: names.get(id)?.terms, recipient: names.get(id)?.recipient } : {};
+  const open = [...by.entries()].map(([customerId, orders]) => ({ customerId, business: names.get(customerId)?.business || orders[0].business, autoTab: !!names.get(customerId)?.autoTab, ...billing(customerId), ...summarise(orders, admin) }))
     .sort((a, b) => Number(b.ready) - Number(a.ready) || b.grams - a.grams || a.business.localeCompare(b.business));
-  const autoOnly = [...names.entries()].filter(([id, c]) => c.autoTab && !by.has(id)).map(([customerId, c]) => ({ customerId, business: c.business, autoTab: true, ...summarise([], admin) }));
-  const cleared = await env.DB.prepare("SELECT id,data FROM wholesale_tabs ORDER BY cleared_at DESC LIMIT 50").all<{ id: string; data: string }>();
+  const autoOnly = [...names.entries()].filter(([id, c]) => c.autoTab && !by.has(id)).map(([customerId, c]) => ({ customerId, business: c.business, autoTab: true, ...billing(customerId), ...summarise([], admin) }));
+  const cleared = await env.DB.prepare(admin ? `SELECT t.id,t.data,i.seq AS invoiceId,i.invoice_number AS invoiceNumber
+    FROM wholesale_tabs t LEFT JOIN wholesale_invoices i ON i.order_id='TAB-'||t.id AND i.customer_id=t.customer_id
+    ORDER BY t.cleared_at DESC LIMIT 50` : "SELECT id,data FROM wholesale_tabs ORDER BY cleared_at DESC LIMIT 50")
+    .all<{ id: string; data: string; invoiceId?: number | null; invoiceNumber?: string | null }>();
   // A cleared tab keeps its orders (each marked with the clear's id), so what was on it can still be itemised.
   const clearedOrders = new Map<string, AnyOrder[]>();
   if (cleared.results.length) {
@@ -82,7 +96,7 @@ export async function listTabs(env: Env, { admin = false } = {}) {
       const { pence, ...rest } = JSON.parse(row.data) as TabClear;
       const orders = (clearedOrders.get(row.id) || []).filter((o) => rest.orderIds.includes(o.id) && !o.deletedAt).sort((a, b) => a.createdAt - b.createdAt);
       const kept = (rest.keptIds || []).map((id) => keptOrders.get(id)).filter((o): o is AnyOrder => !!o && !o.deletedAt).sort((a, b) => a.createdAt - b.createdAt);
-      return { id: row.id, ...rest, ...(admin ? { pence } : {}), items: tabItems(orders), orders: orders.map(clearedLine),
+      return { id: row.id, ...rest, ...(admin ? { pence, locations: tabLocations(orders), invoiceId:row.invoiceId, invoiceNumber:row.invoiceNumber } : {}), items: tabItems(orders), orders: orders.map(clearedLine),
         // What a part clear left active, and where each of those orders is now.
         kept: kept.map((o) => ({ ...clearedLine(o), now: o.tabClearedId ? "cleared" : o.tab ? "on-tab" : "off-tab", clearedId: o.tabClearedId || null })) };
     }),

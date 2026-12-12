@@ -2,7 +2,7 @@ import type {StaffSession,User} from '../auth';
 import {audit} from '../audit';
 import {ApiError,type Env,invalid,json,readJson} from '../http';
 import {object} from '../wholesaleStore';
-import {id as providerId} from './connection';
+import {connection, id as providerId} from './connection';
 import type {Environment} from './preview';
 import {adoptExisting,checkRecovery,exportList,operation,operationResult,processExport,queueInvoice,recoveryResult,retryExport,retryRecovery} from './ledger';
 import {refreshObservation} from './observations';
@@ -17,7 +17,15 @@ export async function handleExportRoutes(req:Request,env:Env,action:string,mode:
     const invoice=url.searchParams.get('invoiceId'),invoiceId=invoice?Number(invoice):undefined;if(invoiceId!==undefined&&(!Number.isSafeInteger(invoiceId)||invoiceId<1))throw invalid('Choose a valid invoice.');
     const rawCursor=url.searchParams.get('cursor'),cursor=rawCursor?Number(rawCursor):undefined;
     if(cursor!==undefined&&(!/^\d+$/.test(rawCursor!)||!Number.isSafeInteger(cursor)||cursor<1))throw invalid('Choose a valid export page.');
-    return json(await exportList(env,mode,invoiceId,cursor));
+    if (!url.searchParams.has('realmId')) return json(await exportList(env,mode,invoiceId,cursor));
+    const realm = providerId(url.searchParams.get('realmId'));
+    const company = await connection(env, mode);
+    const changed = () => new ApiError(409, 'quickbooks_company_changed', 'The QuickBooks company changed. Reopen the activity log.');
+    if (company.status !== 'connected' || company.realm_id !== realm) throw changed();
+    const page = await exportList(env, mode, invoiceId, cursor, realm);
+    const latest = await connection(env, mode);
+    if (latest.status !== 'connected' || latest.realm_id !== realm || latest.version !== company.version || latest.generation !== company.generation) throw changed();
+    return json(page);
   }
   const send=/^\/invoices\/(\d+)\/export$/.exec(action);
   if(send&&req.method==='POST'){

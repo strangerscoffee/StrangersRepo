@@ -23,6 +23,10 @@ export const PAYMENT_DUE_SQL = "COALESCE(o.due_date,json_extract(i.data,'$.dueDa
 export const OUTSTANDING_BALANCE_SQL = `CASE WHEN ${UNCONFIRMED_BALANCE_SQL} OR o.status='voided' THEN 0
   WHEN e.id IS NOT NULL THEN COALESCE(o.outstanding_pence,0)
   WHEN i.paid=0 THEN json_extract(i.data,'$.totals.grossPence') ELSE 0 END`;
+export const ISSUED_GROSS_SQL = "COALESCE(json_extract(i.data,'$.totals.grossPence'),0)";
+export const APPLIED_INVOICE_SQL = `CASE WHEN ${UNCONFIRMED_BALANCE_SQL} OR o.status='voided' THEN 0
+  WHEN e.id IS NOT NULL THEN COALESCE(o.paid_pence,0)
+  WHEN i.paid=1 THEN ${ISSUED_GROSS_SQL} ELSE 0 END`;
 export async function observation(env:Env,id:number){return env.DB.prepare('SELECT * FROM quickbooks_observations WHERE export_id=?').bind(id).first<Observation>();}
 async function recordEvidence(env:Env,operation:ExportOperation,preview:ExportPreview,status:string,company?:Connection){
   if(operation.environment!=='sandbox'||!operation.created_remote||!operation.sandbox_eligible||operation.state!=='linked'||!preview.candidate)return;
@@ -119,17 +123,23 @@ export async function withAccounting(env:Env,invoices:InvoiceDocument[],admin=fa
         ...(admin?{exportId:row.export_id,reason:row.reason||'',invoiceIssue:row.invoice_issue||''}:{})}} as InvoiceDocument;
   });
 }
-export async function accountingSummary(env:Env,customerId?:string,includePostingRecovery=false){
+export async function accountingSummary(env:Env,customerId?:string,includePostingRecovery=false,details=false){
   const result=await env.DB.prepare(`WITH balances AS (
     SELECT ${PAYMENT_DUE_SQL} AS due_date, ${OUTSTANDING_BALANCE_SQL} AS outstanding,
+      ${details ? `${ISSUED_GROSS_SQL} AS issued, ${APPLIED_INVOICE_SQL} AS applied,` : ""}
       ${customerId?UNCONFIRMED_BALANCE_SQL:includePostingRecovery?INVOICE_WORK_REVIEW_SQL:INVOICE_REVIEW_SQL} AS review
     FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
     WHERE ${customerId?'i.customer_id=?2':'1=1'}
   )
   SELECT COUNT(*) AS count,COALESCE(SUM(outstanding),0) AS outstandingPence,
     COALESCE(SUM(outstanding) FILTER (WHERE due_date<?1),0) AS overduePence,
+    ${details ? `COALESCE(SUM(issued),0) AS issuedPence,COALESCE(SUM(applied),0) AS appliedPence,
+    COALESCE(SUM(outstanding) FILTER (WHERE due_date BETWEEN ?1 AND date(?1,'+7 days')),0) AS soonPence,
+    COALESCE(SUM(outstanding) FILTER (WHERE due_date>date(?1,'+7 days')),0) AS laterPence,
+    COALESCE(SUM(outstanding) FILTER (WHERE due_date IS NULL),0) AS withoutDuePence,` : ""}
     COUNT(*) FILTER (WHERE due_date<?1 AND outstanding>0) AS overdueCount,
     COUNT(*) FILTER (WHERE review) AS reviewCount FROM balances`)
-    .bind(today(),...(customerId?[customerId]:[])).first<{count:number;outstandingPence:number;overduePence:number;overdueCount:number;reviewCount?:number}>();
+    .bind(today(),...(customerId?[customerId]:[])).first<{count:number;outstandingPence:number;overduePence:number;overdueCount:number;reviewCount?:number;
+      issuedPence?:number;appliedPence?:number;soonPence?:number;laterPence?:number;withoutDuePence?:number}>();
   if(result&&!result.reviewCount)delete result.reviewCount;return result;
 }

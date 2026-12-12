@@ -4,6 +4,7 @@ import { crmFeatureSQL } from "../crmFeatures";
 import { ApiError, type Env, invalid, json, readJson } from "../http";
 import { billingAddressFor } from "../quickbooks/billingReviews";
 import { digest } from "../quickbooks/crypto";
+import { incomingAccountReceipt } from "../quickbooks/incomingInvoiceReceipt";
 import { LIVE_ACCOUNTING_JOIN, OUTSTANDING_BALANCE_SQL, PAYMENT_DUE_SQL, UNCONFIRMED_BALANCE_SQL } from "../quickbooks/observations";
 import { paymentTermsFor, type Customer } from "../wholesaleAccounts";
 import { settings } from "../wholesaleInvoices";
@@ -66,10 +67,11 @@ async function accounts(req: Request, env: Env) {
   const params = new URL(req.url).searchParams, q = text(params.get("q") || "", "search", 120).toLowerCase();
   const after = text(params.get("after") || "", "next page", 400);
   const workspace = params.get("workspace") === "1";
+  const includeDirectory = workspace && params.get("includeDirectory") === "1";
   const page = env.DB.prepare(`SELECT c.id,json_extract(c.data,'$.business') AS business,
     COALESCE(a.cadence,'dispatch') AS cadence,lower(COALESCE(json_extract(c.data,'$.business'),''))||'|'||c.id AS cursor
     FROM wholesale_preview c LEFT JOIN wholesale_invoice_accounts a ON a.customer_id=c.id
-    WHERE ${billable} ${workspace ? `AND NOT ${canOpenCrm()}` : ""}
+    WHERE ${billable} ${workspace && !includeDirectory ? `AND NOT ${canOpenCrm()}` : ""}
       AND (instr(lower(COALESCE(json_extract(c.data,'$.business'),'')||' '||COALESCE(json_extract(c.data,'$.accountsEmail'),'')||' '||
         COALESCE(json_extract(c.data,'$.email'),'')||' '||COALESCE(json_extract(c.data,'$.postcode'),'')),?)>0 OR ?='')
       AND (lower(COALESCE(json_extract(c.data,'$.business'),''))||'|'||c.id)>?
@@ -82,8 +84,31 @@ async function accounts(req: Request, env: Env) {
   const results = list.results as Entry[];
   const rows = results.slice(0, 40);
   const options = metadata?.results[0] as { customerDirectory: number; legacyAccounts: number } | undefined;
-  return { accounts: rows.map(({ cursor, ...item }) => item), next: results.length > 40 ? rows.at(-1)!.cursor : null,
+  interface Balance { id: string; balancePence: number; overduePence: number; openCount: number; paidCount: number; unconfirmed: number }
+  const balances = new Map<string, Balance>();
+  const unbilled = new Map<string, number>();
+  if (includeDirectory && rows.length) {
+    const ids = JSON.stringify(rows.map(entry => entry.id));
+    const [balanceRows, unbilledRows] = await env.DB.batch([
+      env.DB.prepare(`SELECT i.customer_id AS id,COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}),0) AS balancePence,
+        COALESCE(SUM(${OUTSTANDING_BALANCE_SQL}) FILTER(WHERE ${PAYMENT_DUE_SQL}<?),0) AS overduePence,
+        COUNT(*) FILTER(WHERE ${OUTSTANDING_BALANCE_SQL}>0) AS openCount,
+        COUNT(*) FILTER(WHERE (e.id IS NULL AND i.paid=1) OR o.status='paid') AS paidCount,
+        COUNT(*) FILTER(WHERE ${UNCONFIRMED_BALANCE_SQL}) AS unconfirmed
+        FROM wholesale_invoices i ${LIVE_ACCOUNTING_JOIN}
+        WHERE i.customer_id IN (SELECT value FROM json_each(?)) GROUP BY i.customer_id`).bind(day(), ids),
+      env.DB.prepare(`SELECT c.id, COUNT(*) AS count ${UNBILLED_ORDERS}
+        AND c.id IN (SELECT value FROM json_each(?)) GROUP BY c.id`).bind(ids),
+    ]);
+    for (const row of balanceRows.results as unknown as Balance[]) balances.set(row.id, row);
+    for (const row of unbilledRows.results as { id: string; count: number }[]) unbilled.set(row.id, row.count);
+  }
+  return { accounts: rows.map(({ cursor, ...item }) => includeDirectory ? {
+    ...item, balancePence: 0, overduePence: 0, openCount: 0, paidCount: 0, unconfirmed: 0,
+    ...balances.get(item.id), unbilled: unbilled.get(item.id) || 0,
+  } : item), next: results.length > 40 ? rows.at(-1)!.cursor : null,
     ...(options ? { customerDirectory: !!options.customerDirectory, legacyAccounts: !!options.legacyAccounts } : {}),
+    ...(includeDirectory ? { includeDirectory: true } : {}),
   };
 }
 
@@ -141,7 +166,11 @@ export async function handleBillingAccounts(req: Request, env: Env, route: strin
       }
       return accountStatementPdf({ ...saved, asAt: review.at });
     }
-    return json({ ...saved, downloadToken: await signToken(env, purpose, { account: id, by: user.id, at: saved.asAt, fingerprint }) });
+    const [downloadToken, incomingReceipt] = await Promise.all([
+      signToken(env, purpose, { account: id, by: user.id, at: saved.asAt, fingerprint }),
+      incomingAccountReceipt(env, id, saved.lines.filter(line => (line.balancePence || 0) > 0)),
+    ]);
+    return json({ ...saved, downloadToken, ...(incomingReceipt ? { incomingReceipt } : {}) });
   }
   if (screen === "schedule" && !pdf && req.method === "PUT") {
     await customerAccount(env, id);

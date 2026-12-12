@@ -1099,6 +1099,10 @@ const MIGRATIONS: Migration[] = [
     await migratePaymentReceiptSpeed(env);
   } },
   { id: 106, name: "Release reviewed payment holds on ineligible orders", run: migratePaymentCancellationHolds },
+  { id: 107, name: "Receipt evidence holds and reviewed invoice splits", run: async env => {
+    const { migratePaymentSplit } = await import("./quickbooks/paymentSplitSchema");
+    await migratePaymentSplit(env);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

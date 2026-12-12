@@ -17,6 +17,7 @@ import { legacyAllocationReview, ORDER_PAYMENT_CEILING, PAYABLE_ORDER } from './
 import { decimalPence } from './preview';
 import { readiness } from './settings';
 import { paymentCapabilities, realPaymentProvider, sandboxApplicationGate, sandboxApplicationScope } from './paymentCapabilities';
+import { splitInvoiceBusy, splitReceiptBusy } from './paymentSplitSchema';
 
 interface Target extends ExportOperation { order_version: number | null; order_ceiling: number; order_eligible: number }
 interface Application {
@@ -26,9 +27,9 @@ interface Application {
   export_id: number;
 }
 interface Link { TxnType: 'Invoice'; TxnId: string }
-interface Line { Amount: number | string; LinkedTxn: [Link] }
+export interface Line { Amount: number | string; LinkedTxn: [Link] }
 const reviewApplication = 'QuickBooks has not confirmed the application. Check the original receipt and invoice before taking any further action.';
-const admin = `EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND active=1 AND must_change=0)`;
+export const admin = `EXISTS(SELECT 1 FROM users WHERE id=? AND role='admin' AND active=1 AND must_change=0)`;
 const verifiedApplicationOwner = (recorded = false) => `EXISTS(SELECT 1 FROM ${recorded ? 'accounting_owners' : 'owners'} owner
   WHERE owner.local_id=r.local_customer_id AND owner.remote_id=r.customer_id)`;
 const ownerStillVerified = verifiedApplicationOwner();
@@ -39,6 +40,8 @@ const paymentIds = /^\d{1,32}$/;
 
 const realSandboxProof = `proof.environment='sandbox' AND proof.provider='intuit-sandbox' AND proof.status='confirmed'
   AND proof.submitted_at>0 AND proof.checked_at>=proof.submitted_at`;
+const realSandboxSplitProof = `${realSandboxProof} AND json_array_length(proof.targets)>=2 AND proof.before_pence>proof.after_pence`;
+const matchingSplitProof = `EXISTS(SELECT 1 FROM qb_payment_splits proof WHERE proof.id=l.split_proof_id AND ${realSandboxSplitProof})`;
 const liveApprovalMatch = `FROM qb_payment_live_approval l
   JOIN qb_payment_applications proof ON proof.id=l.sandbox_application_id
   JOIN quickbooks_settings s ON s.id=1 AND s.version=l.settings_version AND s.active_environment='production' AND s.live_approval IS NOT NULL
@@ -53,16 +56,18 @@ const financialScope = (live: LiveReadiness) => [live.connection.realm_id, live.
 const reviewedSettings = `AND s.version=? AND EXISTS(SELECT 1 FROM users reviewer
   WHERE reviewer.id=json_extract(CASE WHEN json_valid(s.live_approval) THEN s.live_approval END,'$.by')
     AND reviewer.role='admin' AND reviewer.active=1) AND ${financialRevisions}`;
-const liveApproval = `EXISTS(SELECT 1 ${liveApprovalMatch} ${reviewedSettings} AND l.version=?)`;
+const liveApproval = (split = false) => `EXISTS(SELECT 1 ${liveApprovalMatch} ${reviewedSettings} AND l.version=?
+  ${split ? `AND ${matchingSplitProof}` : ''})`;
 
 const matchingReadiness = (company: Connection, live: LiveReadiness) => live.ready && live.settings.active_environment === 'production' &&
   live.connection.realm_id === company.realm_id && live.connection.version === company.version && live.connection.generation === company.generation;
 
 const liveDecisionScope = (company: Connection, live: LiveReadiness) => [...approvalScope(company), live.settings.version, ...financialScope(live)] as const;
-const liveApprovalVersion = (env: Env, company: Connection, live: LiveReadiness) => env.DB.prepare(`SELECT l.version ${liveApprovalMatch} ${reviewedSettings}`)
+const liveApprovalVersion = (env: Env, company: Connection, live: LiveReadiness, split = false) => env.DB.prepare(`SELECT l.version
+  ${liveApprovalMatch} ${reviewedSettings} ${split ? `AND ${matchingSplitProof}` : ''}`)
   .bind(...liveDecisionScope(company, live)).first<number>('version');
 
-async function applicationAuthorization(req: Request, env: Env, company: Connection): Promise<ApplicationAuthorization | null> {
+export async function applicationAuthorization(req: Request, env: Env, company: Connection, split = false): Promise<ApplicationAuthorization | null> {
   if (company.status !== 'connected' || company.country !== 'GB' || company.currency !== 'GBP' || !company.realm_id) return null;
   try {
     if (company.environment === 'sandbox') {
@@ -71,16 +76,17 @@ async function applicationAuthorization(req: Request, env: Env, company: Connect
     }
     const live = await readiness(req, env);
     if (!matchingReadiness(company, live) || await realPaymentProvider(req, env, company) !== 'intuit-live') return null;
-    const approvalVersion = await liveApprovalVersion(env, company, live);
-    return approvalVersion ? { gate: liveApproval, scope: [...liveDecisionScope(company, live), approvalVersion] } : null;
+    const approvalVersion = await liveApprovalVersion(env, company, live, split);
+    if (!approvalVersion) return null;
+    return { gate: liveApproval(split), scope: [...liveDecisionScope(company, live), approvalVersion] };
   } catch (error) {
     console.warn('QuickBooks payment application readiness unavailable', company.environment, error instanceof Error ? error.name : 'Unknown error');
     return null;
   }
 }
 
-export async function applicationEnabled(req: Request, env: Env, company: Connection) {
-  return !!await applicationAuthorization(req, env, company);
+export async function applicationEnabled(req: Request, env: Env, company: Connection, split = false) {
+  return !!await applicationAuthorization(req, env, company, split);
 }
 
 export async function handleApplicationReadiness(req: Request, env: Env, company: Connection, actor: User,
@@ -88,8 +94,9 @@ export async function handleApplicationReadiness(req: Request, env: Env, company
   if (company.environment !== 'production') throw paymentBlocked('Select the Live QuickBooks company to review payment application readiness.');
   const approval = () => env.DB.prepare(`SELECT version,paused_at FROM qb_payment_live_approval WHERE realm_id=? AND generation=? AND connection_version=?`)
     .bind(...approvalScope(company)).first<{ version: number; paused_at: number }>();
-  const [proof, live, savedApproval] = await Promise.all([
+  const [proof, splitProof, live, savedApproval] = await Promise.all([
     env.DB.prepare(`SELECT id FROM qb_payment_applications proof WHERE ${realSandboxProof} ORDER BY checked_at DESC LIMIT 1`).first<{ id: string }>(),
+    env.DB.prepare(`SELECT id FROM qb_payment_splits proof WHERE ${realSandboxSplitProof} ORDER BY checked_at DESC LIMIT 1`).first<{ id: string }>(),
     readiness(req, env), approval(),
   ]);
   const liveReady = matchingReadiness(company, live) && await realPaymentProvider(req, env, company) === 'intuit-live';
@@ -106,24 +113,30 @@ export async function handleApplicationReadiness(req: Request, env: Env, company
         .bind(Date.now(), actor.id, ...approvalScope(company), previousVersion, ...companyScope(company), actor.id, ...permission.args).first();
     } else {
       if (!canApprove || !proof) throw paymentBlocked('Complete a confirmed payment application against the real UK Sandbox and the existing QuickBooks Live readiness review first.');
-      if (body.proofId !== proof.id || body.readinessFingerprint !== live.fingerprint || version(body.settingsVersion) !== live.settings.version) throw receiptChanged();
-      saved = await env.DB.prepare(`INSERT INTO qb_payment_live_approval(realm_id,generation,connection_version,settings_version,sandbox_application_id,reviewer,approved_at)
-        SELECT ?,?,?,?,?,?,? WHERE ${activeCompany} AND ${admin}
+      if (body.proofId !== proof.id || body.readinessFingerprint !== live.fingerprint || version(body.settingsVersion) !== live.settings.version ||
+        body.allowSplit === true && (!splitProof || body.splitProofId !== splitProof.id)) throw receiptChanged();
+      const splitProofId = body.allowSplit === true ? splitProof!.id : null;
+      saved = await env.DB.prepare(`INSERT INTO qb_payment_live_approval(realm_id,generation,connection_version,settings_version,sandbox_application_id,reviewer,approved_at,split_proof_id)
+        SELECT ?,?,?,?,?,?,?,? WHERE ${activeCompany} AND ${admin}
           AND COALESCE((SELECT version FROM qb_payment_live_approval WHERE realm_id=? AND generation=? AND connection_version=?),0)=?
           AND EXISTS(SELECT 1 FROM quickbooks_settings s WHERE s.id=1 AND s.active_environment='production' ${reviewedSettings})
+          AND (? IS NULL OR EXISTS(SELECT 1 FROM qb_payment_splits proof WHERE proof.id=? AND ${realSandboxSplitProof}))
           AND EXISTS(SELECT 1 FROM qb_payment_applications proof WHERE proof.id=? AND ${realSandboxProof})${permission.sql}
         ON CONFLICT(realm_id,generation,connection_version) DO UPDATE SET settings_version=excluded.settings_version,
           sandbox_application_id=excluded.sandbox_application_id,reviewer=excluded.reviewer,approved_at=excluded.approved_at,
+          split_proof_id=excluded.split_proof_id,
           paused_at=0,paused_by='',version=qb_payment_live_approval.version+1 RETURNING version`)
-        .bind(...approvalScope(company), live.settings.version, proof.id, actor.id, Date.now(), ...companyScope(company), actor.id,
-          ...approvalScope(company), previousVersion, live.settings.version, ...financialScope(live), proof.id, ...permission.args).first();
+        .bind(...approvalScope(company), live.settings.version, proof.id, actor.id, Date.now(), splitProofId, ...companyScope(company), actor.id,
+          ...approvalScope(company), previousVersion, live.settings.version, ...financialScope(live), splitProofId, splitProofId, proof.id, ...permission.args).first();
     }
     if (!saved) await permission.check(env);
     if (!saved) throw receiptChanged();
   }
   const [enabled, current] = await Promise.all([liveReady && liveApprovalVersion(env, company, live).then(Boolean), action === 'read' ? savedApproval : approval()]);
+  const splitEnabled = enabled && !!await liveApprovalVersion(env, company, live, true);
   return json({ enabled, canApprove, canPause: current?.paused_at === 0, connectionVersion: company.version, approvalVersion: current?.version ?? 0,
     settingsVersion: live.settings.version, readinessFingerprint: live.fingerprint,
+    splitEnabled, canApproveSplit: canApprove && !!splitProof, splitProofId: splitProof?.id ?? null,
     proofId: proof?.id ?? null, reason: enabled ? '' : !proof ? 'Confirm a payment application in the real UK QuickBooks Sandbox first.'
       : !liveReady ? 'Complete the QuickBooks Live readiness review and select Live.' : current?.paused_at ? 'Live payment application is paused.'
       : 'Review and approve payment application for this Live company.' });
@@ -133,9 +146,10 @@ export const paymentApplicationHold = (invoice: string, realm: string) => `(
   EXISTS(SELECT 1 FROM wholesale_invoice_coverage c JOIN qb_payment_reservations r ON r.order_id=c.order_id
     WHERE c.invoice_id=${invoice} AND r.environment='production' AND r.realm_id=${realm} AND r.status IN ('reserved','review'))
   OR EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.invoice_id=${invoice} AND a.environment='production'
-    AND a.realm_id=${realm} AND a.${sending}))`;
+    AND a.realm_id=${realm} AND a.${sending})
+  OR ${splitInvoiceBusy("'production'", realm, invoice)})`;
 
-function invoiceLinks(lines: unknown) {
+export function invoiceLinks(lines: unknown) {
   const totals = new Map<string, number>();
   if (lines === undefined) return totals;
   if (!Array.isArray(lines) || lines.length > 250) return null;
@@ -339,11 +353,14 @@ async function submit(req: Request, env: Env, company: Connection, receipt: Rese
     SELECT ?,r.id,r.environment,r.realm_id,r.payment_id,?,?,?,?,p.version,r.version,?,?,?,?,?,?,?,?,?,?,'sending',?,?
     FROM qb_payment_reservations r JOIN qb_payment_receipts p ON p.environment=r.environment AND p.realm_id=r.realm_id AND p.payment_id=r.payment_id
     WHERE r.id=? AND r.version=? AND r.status='reserved' AND p.version=? AND p.status='available' AND p.unapplied_pence>=?
-      AND p.connection_generation=? AND p.connection_version=? AND NOT ${newerPaymentEvidence} AND ${outboundOwner} AND ${ownerStillVerified} AND ${activeCompany} AND ${admin} AND ${targetFence} AND ${gate}${permission.sql}
+      AND p.connection_generation=? AND p.connection_version=? AND NOT ${newerPaymentEvidence}
+      AND NOT ${splitReceiptBusy('p')} AND NOT ${splitInvoiceBusy('p.environment','p.realm_id','?')}
+      AND ${outboundOwner} AND ${ownerStillVerified} AND ${activeCompany} AND ${admin} AND ${targetFence} AND ${gate}${permission.sql}
     ON CONFLICT DO NOTHING RETURNING *`)
     .bind(...ownerBindings(company, [row.customer_id]), id, check.target.invoice_id, check.target.remote_id, company.generation, company.version, check.target.id, check.target.version,
       check.target.order_version, payment.SyncToken, amount, before, outstanding, baseline, JSON.stringify(payload), provider, actor.id, at,
-      row.id, row.version, receipt.version, amount, company.generation, company.version, ...companyScope(company), actor.id, ...targetScope(check, row), ...gateScope, ...permission.args)
+      row.id, row.version, receipt.version, amount, company.generation, company.version, check.target.invoice_id,
+      ...companyScope(company), actor.id, ...targetScope(check, row), ...gateScope, ...permission.args)
     .first<Application>();
   if (!app) await permission.check(env);
   if (!app) throw receiptChanged();

@@ -292,12 +292,16 @@ window.WholesaleQuickBooksHistoryChecks = function ({api, html, raw, svg, show, 
   }
 
   function reviewAlias(page,row,offset) {
+    const account = /^[A-Za-z0-9_-]{1,100}$/.test(row.localId || "")
+      ? "#payment-hub/invoices?" + new URLSearchParams({ tool:"account", customer:row.localId, branch:"all" }) : "";
     const form = screen("Review historical link", html`<section class="wi-section">
-      <h3>${row.business}</h3><dl class="qb-history-outcomes">
+      <h3>${row.business}</h3><p class="qb-history-live" data-qh-tone="complete"><strong>QuickBooks customer ID verified</strong><span>This link applies to historical accounting documents.</span></p><dl class="qb-history-outcomes">
+        ${line("QuickBooks company",company)}
         ${line("Strangers ID",row.localId)}${line("QuickBooks customer",row.displayName || "Name unavailable")}
         ${line("QuickBooks ID",row.quickbooksId)}${line("Evidence",methods[row.source] || "Verified history link")}
         ${row.verifiedAt ? line("Verified",dateText(row.verifiedAt)) : ""}
-      </dl><p class="hint">Removing this link withholds history associated with this QuickBooks customer ID.</p>
+      </dl>${account ? html`<a class="btn soft sm" href="${account}">Open billing account ${svg("external")}</a>` : ""}
+      <p class="hint">Removing this link withholds history associated with this QuickBooks customer ID.</p>
       <label class="wi-check"><input type="checkbox" required><span>Remove this historical customer link.</span></label></section>`,
       async action => { if (action === "submit" && form.querySelector('input[type="checkbox"]').checked)
         await changeLink(form,"DELETE",changePayload(page,row.localId,row.quickbooksId)); },
@@ -343,5 +347,5 @@ window.WholesaleQuickBooksHistoryChecks = function ({api, html, raw, svg, show, 
       }, () => openAliases(), {submit:ready ? "Save historical link" : remote ? null : "Look up customer",backLabel:"Back to links",compact:true});
   }
 
-  return {open};
+  return {open, openLinks: () => openAliases()};
 };

@@ -26,4 +26,21 @@
 .ph-payroll-private-notice { display: none }
 html[data-hide-figures] .ph-payroll-private-notice { display: block }
 html[data-hide-figures] .ph-payroll-review :is(.hstats,.tablepanel,.payroll-list,.payroll-private-value),
-html[data-hide-figures] .ph-payroll-review > .note { display: none }
+html[data-hide-figures] .ph-payroll-review > .note,
+html[data-hide-figures] .ph-payroll-review [data-ph-payroll-review] > .note { display: none }
+
+.ph-payroll-review { grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); align-items: start; }
+.ph-payroll-queue, .ph-payroll-detail { min-width: 0; }
+.ph-payroll-queue .ph-payroll-private-notice, .ph-payroll-empty { padding: 0 var(--ph-pad, 18px); }
+.ph-payroll-detail > header { display: flex; justify-content: flex-start; gap: 10px; }
+.ph-payroll-detail .ph-payroll-back { display: none; }
+.ph-payroll-detail .ph-payroll-back .i { transform: rotate(180deg); }
+.ph-payroll-detail > .iw-panel-body, .ph-payroll-detail [data-ph-payroll-review] { display: grid; gap: 12px; min-width: 0; }
+.ph-payroll-detail .hstats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+html[data-hide-figures] .ph-payroll-review :is(.ph-payroll-people-list,.ph-payroll-private-value) { display: none; }
+@media (max-width: 820px) {
+  .ph-payroll-review { grid-template-columns: minmax(0, 1fr); }
+  .ph-payroll-review.ph-payroll-open .ph-payroll-queue { display: none; }
+  .ph-payroll-review.ph-payroll-open .ph-payroll-back { display: inline-flex; }
+  .ph-payroll-review[data-payroll-loaded=false] .ph-payroll-detail { display: none; }
+}

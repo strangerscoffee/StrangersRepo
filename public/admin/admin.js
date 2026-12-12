@@ -808,8 +808,10 @@
   function closePaymentHubReceipt() {
     if (S.page !== "payment-hub" || paymentHubRoute?.view !== "payments" || hubHash(paymentHubRoute) !== location.hash) return;
     const params = new URLSearchParams(paymentHubRoute.query), id = params.get("payment");
-    if (!id) return;
+    const receiptTool = ["receipt-sync", "receipt-totals", "receipt-controls", "receipt-approval"].includes(params.get("tool"));
+    if (!id && !receiptTool) return;
     for (const key of ["payment", "exportId", "remoteId"]) params.delete(key);
+    if (receiptTool) params.delete("tool");
     paymentHubRoute = hubRoute("payments", params);
     const hash = hubHash(paymentHubRoute);
     history.replaceState({ ...history.state, adminRoute: hash }, "", hash);
@@ -903,28 +905,87 @@
     const params = new URLSearchParams(route.query);
     const period = params.get("period") || "";
     const monthly = params.get("mode") !== "week";
+    const left = host.querySelector("[data-ph-payroll-people]"), right = host.querySelector("[data-ph-payroll-detail]");
     const valid = monthly ? /^\d{4}-(0[1-9]|1[0-2])$/.test(period)
       : /^\d{4}-\d{2}-\d{2}$/.test(period) && Number.isFinite(Date.parse(period)) && monday(period) === period;
     if (!period || !valid) {
-      if (period) put(host, html`<p role="status">Choose a valid payroll period.</p>`);
+      put(right, html`<div class="iw-panel-body"><p role="status">${period ? "Choose a valid payroll period." : "Choose a week or month to review payroll."}</p></div>`);
       return;
     }
-    put(host, html`<p role="status">Loading payroll review…</p>`);
+    put(right, html`<div class="iw-panel-body"><p role="status">Loading payroll review…</p></div>`);
     const query = "/api/rota/hours?" + new URLSearchParams({[monthly ? "month" : "payWeek"]:period});
     const active = () => current() && host.isConnected;
     try {
       const [result] = await Promise.all([read(query), window.SCAdminAssets.load("hub-payroll")]);
       if (!active()) return;
+      const periodLabel = new Intl.DateTimeFormat("en-GB", monthly ? { month: "long", year: "numeric", timeZone: "UTC" }
+        : { day: "numeric", month: "long", year: "numeric", timeZone: "UTC" }).format(new Date((monthly ? period + "-01" : period) + "T12:00:00Z"));
       const refresh = async () => {
         if (!active() || !await reload()) return;
-        $("#paymentHubPayroll [data-payroll-focus]")?.focus({preventScroll:true});
+        const updated = $("#paymentHubPayroll");
+        if (host.classList.contains("ph-payroll-open")) updated?.classList.add("ph-payroll-open");
+        updated?.querySelector("[data-payroll-focus]")?.focus({preventScroll:true});
       };
-      host.replaceChildren(
-        SC.el("p", { class:"hint ph-payroll-private-notice", text:"Employee names and hours are hidden on this screen." }),
-        ...SCPayroll.review(result, monthly),
-        SCPayroll.signoffActions(result, {query, isCurrent:active, api, toast, refresh}));
+      let selected = "", opener;
+      const hours = value => `${new Intl.NumberFormat("en-GB", { maximumFractionDigits: 2 }).format(value)} h`;
+      const figures = person => [person.missingRecords ? `${person.missingRecords} without recorded hours` : "", person.holidayHours ? `${hours(person.holidayHours)} paid leave` : "",
+        person.holidayDays ? `${person.holidayDays} days paid leave` : ""].filter(Boolean).join(" · ");
+      const payrollRows = () => put(left, html`${result.people.length ? html`<div class="iw-list ph-payroll-people-list">${result.people.map(person => html`
+        <button type="button" class="item ph-row" data-ph-payroll-person="${person.userId}" ${selected === person.userId ? raw('aria-current="true" data-selected="true"') : ""}>
+          <span class="ic acc" aria-hidden="true">${svg("user")}</span><span class="tx"><b>${person.name}</b>${figures(person) ? html`<span>${figures(person)}</span>` : ""}</span>
+          <span class="ph-row-end"><strong>${hours(person.hours)}</strong><span class="pill ${person.missingRecords ? "warn" : "ok"}">${person.missingRecords ? "Check shift" : "Recorded"}</span></span>
+        </button>`)}</div>` : html`<p class="hint ph-payroll-empty">No shifts or time off in this period.</p>`}`);
+      const evidence = SCPayroll.review(result, monthly);
+      const signoff = SCPayroll.signoffActions(result, {query, isCurrent:active, api, toast, refresh});
+      const leave = [result.holidayHours && hours(result.holidayHours), result.holidayDays && `${result.holidayDays} ${result.holidayDays === 1 ? "day" : "days"}`].filter(Boolean).join(" · ") || "0 h";
+      const totalHours = result.holidayDays ? "Includes day-based leave" : hours(result.total + result.holidayHours);
+      function showPayroll(person, focus = false) {
+        selected = person?.userId || "";
+        payrollRows();
+        const missing = result.missing.filter(shift => person && shift.userId === person.userId);
+        const rota = new URL(host.dataset.rotaHours);
+        if (missing[0]) rota.hash = "week/" + monday(missing[0].day);
+        const body = person ? html`<div class="ph-work-identity ph-payroll-private-value"><h4>${person.name}</h4><p class="hint">${periodLabel}</p><strong class="ph-work-amount">${hours(person.hours)}</strong></div>
+          ${person.missingRecords ? html`<div class="iw-recovery-status"><span class="ic warn" aria-hidden="true">${svg("warn")}</span><div><h4>Shift hours need a check</h4><p class="hint">${person.missingRecords === 1 ? "One shift has" : `${person.missingRecords} shifts have`} no recorded hours.</p></div></div>` : ""}
+          <dl class="iw-pairs ph-payroll-private-value">${[["Planned work", hours(person.plannedHours)], ["Recorded work", hours(person.recordedHours)], ["Paid leave", hours(person.holidayHours)], ["Overtime", hours(person.overtime)]].map(([name, value]) => html`<div><dt>${name}</dt><dd>${value}</dd></div>`)}</dl>
+          ${missing.length ? html`<ul class="payroll-list">${missing.map(shift => html`<li>${shift.day} · ${shift.start}–${shift.end}</li>`)}</ul>` : ""}
+          ${person.missingRecords ? html`<a class="btn sm" href="${rota.href}">Review shift in Rota</a>` : ""}`
+          : html`<div class="ph-work-identity"><h4>${periodLabel}</h4><p class="hint ph-payroll-private-value">${result.people.length} ${result.people.length === 1 ? "team member" : "team members"} · All locations</p>
+            <strong class="ph-work-amount ph-payroll-private-value">${hours(result.total)} for payroll</strong></div>
+            <dl class="ph-balances ph-payroll-private-value">${[["Work for payroll", hours(result.total)], ["Paid leave", leave], ["Total payable", totalHours]].map(([name, value]) => html`<div><dt>${name}</dt><dd>${value}</dd></div>`)}</dl>`;
+        put(right, html`<header><button class="btn soft sm ph-payroll-back" type="button" data-ph-payroll-back>${svg("chev")} Back</button>
+          <h3 id="phPayrollTitle" tabindex="-1">${person ? "Shift review" : "Payroll totals"}</h3></header>
+          <div class="iw-panel-body">${body}<div data-ph-payroll-review></div></div>`);
+        const review = right.querySelector("[data-ph-payroll-review]");
+        if (person) {
+          const other = [...evidence].find(node => node.classList.contains("tablepanel"));
+          const row = [...(other?.querySelectorAll("tbody tr") || [])][result.people.findIndex(value => value.userId === selected)];
+          const away = row?.querySelector(".away");
+          if (away && away.textContent !== "–") review.append(SC.el("div", { class: "ph-payroll-private-value" },
+            ...Array.from(away.childNodes, child => child.cloneNode(true))));
+        } else review.append(signoff, ...evidence);
+        if (focus) {
+          host.classList.add("ph-payroll-open");
+          right.querySelector("#phPayrollTitle")?.focus({ preventScroll: true });
+          right.scrollIntoView({ block: "nearest", behavior: "instant" });
+        }
+      }
+      host.addEventListener("click", event => {
+        const control = event.target.closest("[data-ph-payroll-person], [data-ph-payroll-show], [data-ph-payroll-back]");
+        if (!control || !active()) return;
+        if (control.hasAttribute("data-ph-payroll-back")) {
+          host.classList.remove("ph-payroll-open");
+          const person = opener?.dataset.phPayrollPerson;
+          showPayroll();
+          (person ? Array.from(left.querySelectorAll("[data-ph-payroll-person]")).find(button => button.dataset.phPayrollPerson === person) : opener)?.focus({ preventScroll: true });
+          return;
+        }
+        opener = control;
+        showPayroll(result.people.find(person => person.userId === control.dataset.phPayrollPerson), true);
+      });
+      showPayroll();
     } catch (error) {
-      if (active()) put(host, html`<p role="alert">${error.message}</p><button class="btn soft" type="button" data-act="reload-payroll">Try again</button>`);
+      if (active()) put(right, html`<div class="iw-panel-body"><p role="alert">${error.message}</p><button class="btn soft" type="button" data-act="reload-payroll">Try again</button></div>`);
     }
   }
   VIEWS.sickness = () => sickness ? sickness.view() : unavailable("sickness");
@@ -1192,13 +1253,16 @@
     S.hoursMode = hoursMode;
     const rota = new URL(S.links.rota, location.origin);
     rota.hash = "hours";
-    return html`<section class="group glass"><div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>Hours for payroll</b><span id="hoursHint">${hoursMode === "month" ? "Review and sign off hours and paid leave for a calendar month" : "Review and sign off hours and paid leave for a week"}</span>
+    return html`<div id="paymentHubPayroll" class="ph-payroll-review" data-rota-hours="${rota.href}" data-payroll-loaded="${String(!!chosen)}">
+      <section class="group glass iw-panel ph-payroll-queue" aria-label="Payroll review"><div class="item has-action"><span class="ic acc">${svg("clock")}</span><span class="tx"><b>Hours for payroll</b><span id="hoursHint">${hoursMode === "month" ? "Review and sign off hours and paid leave for a calendar month" : "Review and sign off hours and paid leave for a week"}</span>
           <span class="inline"><span class="seg" role="group" aria-label="Payroll period">${[["month", "Month"], ["week", "Week"]].map(([v, t]) => html`<button type="button" data-act="hours-mode" data-id="${v}" aria-pressed="${String(v === hoursMode)}">${t}</button>`)}</span>
             <span class="inline" id="hoursMonthPick" ${hoursMode === "month" ? "" : raw("hidden")}><label class="fl" for="hoursMonth">Month</label><select id="hoursMonth">${months.map(m => html`<option value="${m}" ${m === pickMonth ? raw("selected") : ""}>${monthName(m)}</option>`)}</select></span>
             <span class="inline" id="hoursWeekPick" ${hoursMode === "week" ? "" : raw("hidden")}><label class="fl" for="hoursWeek">Week of</label><select id="hoursWeek">${weeks.map(w => html`<option value="${w}" ${w === pickWeek ? raw("selected") : ""}>${isoShort(w)}</option>`)}</select></span></span></span>
-          <span class="end"><button class="btn sm soft" type="button" data-act="hours">Review payroll</button></span></div></section>
-      <p><a class="btn sm soft" href="${rota.href}">Weekly rota hours</a></p>
-      <div id="paymentHubPayroll" class="ph-payroll-review"></div>`;
+          <span class="end"><button class="btn sm soft" type="button" data-act="hours">Review payroll</button></span></div>
+        <div data-ph-payroll-people></div>
+        ${chosen ? html`<footer class="ph-work-footer"><button class="btn sm soft" type="button" data-ph-payroll-show>Payroll CSV</button><a class="btn sm soft" href="${rota.href}">Weekly rota hours</a></footer>` : ""}
+        <p class="hint ph-payroll-private-notice">Employee names and hours are hidden on this screen.</p>
+      </section><section class="group glass iw-panel ph-payroll-detail" aria-labelledby="phPayrollTitle" data-ph-payroll-detail></section></div>`;
   }
 
   VIEWS.data = async read => {
@@ -1770,7 +1834,13 @@
     if (!event.repeat && (event.key === "Enter" || event.key === " ")) preloadControl(event);
   });
   document.addEventListener("submit", event => {
-    if (S.page !== "payment-hub" || event.target.id !== "wBillingPolicy") return;
+    if (S.page !== "payment-hub") return;
+    if (event.target.matches("#iwCloseReview, [data-ph-close-export-filter]")) {
+      event.preventDefault();
+      void wholesale?.submitInvoiceClose(event.target);
+      return;
+    }
+    if (event.target.id !== "wBillingPolicy") return;
     event.preventDefault();
     void wholesale.saveBillingPolicy(event.target);
   });
@@ -1867,7 +1937,7 @@
   window.addEventListener("hashchange", routeChanged);
   document.addEventListener("change", event => {
     if (event.target.id === "consumerOrderFilter") { consumer?.filterOrders(event.target.value); return; }
-    if (["iwView", "iwAccount", "iwClosePeriod", "iwBatchPeriod"].includes(event.target.id)) {
+    if (["iwAccount", "iwClosePeriod", "iwBatchPeriod"].includes(event.target.id)) {
       wholesale?.invoicingChange?.(event.target).catch(error => toast(error.message));
       return;
     }

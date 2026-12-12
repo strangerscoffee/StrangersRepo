@@ -37,6 +37,8 @@ for (const [screen, viewport, isMobile] of [["phone", { width: 390, height: 844 
     await p.goto(srv.base + "/admin#wholesale");
     await openPaymentHub(p);
     // The held one shows why, with its buttons.
+    await p.getByRole("link", { name:"Automatic invoices", exact:true }).click();
+    await p.getByRole("button", { name:/Held Up Café/ }).click();
     const held = p.locator('.wi-auto-item[data-state="held"]');
     assert.match(await held.textContent(), /Held Up Café/); assert.match(await held.textContent(), /due dates/);
     for (const name of ["Try again", "Do by hand"]) { const box = await held.getByRole("button", { name }).boundingBox(); assert.ok(box && box.x + box.width <= viewport.width + 1 && box.height >= 30, name + " fits"); }
@@ -125,6 +127,8 @@ test("Admin Overview opens the held invoice number correction on a phone and des
       });
       await page.goto(srv.base + '/admin');
       await page.getByRole('link', { name: /The Old Dairy.*invoice needs attention/i }).click();
+      await page.getByRole('link', { name:'Automatic invoices', exact:true }).click();
+      await page.getByRole('button', { name:/The Old Dairy/ }).click();
       const held = page.locator('.wi-auto-item[data-state="held"]').filter({ hasText: 'The Old Dairy' });
       const open = held.getByRole('button', { name: 'Use next available number' });
       await open.focus(); await open.press('Enter'); await checking.promise;

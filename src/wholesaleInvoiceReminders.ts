@@ -8,6 +8,7 @@ import { ApiError, type Env, invalid, json, readJson } from './http';
 import { ukDay } from './insightsMath';
 import { connection } from './quickbooks/connection';
 import { digest } from './quickbooks/crypto';
+import { incomingInvoiceReceipt } from './quickbooks/incomingInvoiceReceipt';
 import { paymentApplicationHold } from './quickbooks/paymentApplications';
 import { paymentEvidenceHold } from './quickbooks/paymentReceipts';
 import { refreshObservation } from './quickbooks/observations';
@@ -64,6 +65,9 @@ async function verifiedDraft(req: Request, env: Env, invoice: InvoiceDocument) {
     throw block('reminder_unconfirmed', 'Confirm the previous reminder’s outcome before preparing another.');
   }
   if (!exported) throw block('reminder_unlinked', 'Link this invoice to QuickBooks Live before preparing a payment reminder.');
+  if (await incomingInvoiceReceipt(env, { id: invoiceId, number: invoice.number!, customerId: invoice.customerId }, company)) {
+    throw block('reminder_incoming_payment', 'Review the incoming receipt and confirm the allocation before sending a reminder.');
+  }
   const hold = await env.DB.prepare(`SELECT (${paymentApplicationHold('i.seq', 'e.realm_id')} OR ${paymentEvidenceHold('e')}) AS held
     FROM wholesale_invoices i JOIN quickbooks_exports e ON e.invoice_id=i.seq WHERE e.id=?`).bind(exported.id).first<number>('held');
   if (hold) throw block('reminder_payment_review', 'Review the reserved receipt or unconfirmed payment application before sending a reminder.');
@@ -90,6 +94,9 @@ async function verifiedDraft(req: Request, env: Env, invoice: InvoiceDocument) {
   if (checked.outstanding_pence <= 0) throw block('reminder_settled', 'QuickBooks shows £0.00 outstanding. This invoice does not need a reminder.');
   if (!checked.due_date || checked.due_date >= ukDay(Date.now())) {
     throw block('reminder_not_due', 'QuickBooks has not confirmed an overdue balance. Check the invoice due date.');
+  }
+  if (await incomingInvoiceReceipt(env, { id: invoiceId, number: invoice.number!, customerId: invoice.customerId }, company)) {
+    throw block('reminder_incoming_payment', 'Review the incoming receipt and confirm the allocation before sending a reminder.');
   }
 
   const balance = money.format(checked.outstanding_pence / 100);
@@ -137,7 +144,9 @@ async function sendReminder(req: Request, env: Env, invoice: InvoiceDocument, us
   let claimed: Reminder | null = null, claimFailed = false;
   const outcome = await sendOutcome(env, draft.outgoing, approved.key, async () => {
     const at = Date.now();
-    if (approved.until < at) { claimFailed = true; throw changed(); }
+    if (approved.until < at || await incomingInvoiceReceipt(env, { id: invoice.id!, number: invoice.number!, customerId: invoice.customerId }, company)) {
+      claimFailed = true; throw changed();
+    }
     claimed = await env.DB.prepare(`INSERT INTO wholesale_invoice_reminders
       (review_key,invoice_id,recipient,amount_pence,due_date,actor,status,created_at,updated_at)
       SELECT ?,?,?,?,?,?,'sending',?,?
@@ -178,7 +187,11 @@ export async function handleInvoiceReminders(req: Request, env: Env, route: stri
   const id = Number(match[1]);
   if (!Number.isSafeInteger(id) || id < 1) throw invalid('Choose a valid invoice.');
   const invoice = await issuedInvoice(env, id), action = match[2];
-  if (!action && req.method === 'GET') return json(await collection(env, id));
+  if (!action && req.method === 'GET') {
+    const [state, incomingReceipt] = await Promise.all([collection(env, id),
+      incomingInvoiceReceipt(env, { id, number: invoice.number!, customerId: invoice.customerId })]);
+    return json({ ...state, ...(incomingReceipt ? { incomingReceipt } : {}) });
+  }
   if (action === 'preview' && req.method === 'POST') {
     await readJson(req, 1024);
     const draft = await verifiedDraft(req, env, invoice);

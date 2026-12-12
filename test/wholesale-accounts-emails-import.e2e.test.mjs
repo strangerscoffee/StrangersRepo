@@ -37,7 +37,6 @@ async function open(viewport, colorScheme) {
   await selectWholesaleSection(p, "customers");
   await p.getByRole("link", {name:"Import account emails", exact:true}).click();
   await p.waitForURL(url => url.hash === "#payment-hub/invoices?tool=account-emails");
-  await p.getByRole("button", {name:"Import account emails from QuickBooks", exact:true}).click();
   await p.locator("#wAeFile").setInputFiles(file);
   await p.locator(".w-ae-group").first().waitFor();
   return { ctx, p, errors };
@@ -46,9 +45,10 @@ async function open(viewport, colorScheme) {
 test("previews on phone and iPad, light and dark, without saving", async () => {
   for (const [name, viewport] of [["phone", { width: 390, height: 844 }], ["ipad", { width: 820, height: 1180 }]]) for (const colorScheme of ["light", "dark"]) {
     const { ctx, p, errors } = await open(viewport, colorScheme);
-    const text = await p.locator("#sheet").innerText();
-    assert.match(text, /2 businesses to update/);
-    assert.match(text, /Add accounts email\s*· 2/);
+    const preview = p.locator("#phAccountsEmailImport");
+    const text = await preview.innerText();
+    assert.match(text, /Ready to update\s+2/);
+    assert.equal(await preview.locator('input[type="checkbox"]:checked').count(), 2);
     assert.match(text, /Same as the order email: nothing to do\s*· 1/);
     assert.match(text, /Not on the website: not added\s*· 1/);
     assert.equal(await p.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1), true, `${name} ${colorScheme}: no sideways scroll`);
@@ -63,9 +63,10 @@ test("previews on phone and iPad, light and dark, without saving", async () => {
 
 test("Save writes the accounts emails and shows what was saved", async () => {
   const { ctx, p, errors } = await open({ width: 1180, height: 820 }, "light");
-  await p.locator('#sheet button[type="submit"]').click();
-  await p.locator("#sheet", { hasText: "2 accounts emails saved" }).waitFor();
-  assert.match(await p.locator("#sheet").innerText(), /Accounts email saved\s*· 2/);
+  const preview = p.locator("#phAccountsEmailImport");
+  await preview.getByRole("button", {name:"Import 2 email addresses"}).click();
+  await preview.getByText("2 accounts emails saved", {exact:true}).waitFor();
+  assert.match(await preview.innerText(), /Accounts email saved\s*· 2/);
   await shot(p, "saved");
   const rows = Object.fromEntries((await call("GET", "/api/admin/wholesale")).body.customers.map((c) => [c.business, c]));
   assert.equal(rows.Akcela.accountsEmail, "accounts@akcela.co.uk");

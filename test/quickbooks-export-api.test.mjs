@@ -424,6 +424,8 @@ test('A verified unsent Live conflict can take the next number once, on the same
   assert.equal(review.number,'10293');
   assert.equal(review.nextNumber,'10294');
   assert.equal(review.invoiceId,invoice.id);
+  assert.deepEqual(review.blockingInvoice,{number:'10293',remoteId:'76101',customerRef:'99',
+    customerName:'Roastery Account',invoiceDate:'2026-11-09',totalPence:417443,currency:'GBP'});
   const confirm={ifVersion:review.version,nextNumber:review.nextNumber,requestKey:crypto.randomUUID(),reviewed:true};
   assert.equal((await call('POST',route,confirm,STAFF,production)).status,403);
   assert.ok([401,403].includes((await call('POST',route,confirm,BUYER,production)).status));
@@ -925,7 +927,7 @@ test('Runtime backups preserve original operations and links while excluding cre
  const serialized=JSON.stringify(qb);for(const secret of ['fake-access','fake-refresh','token_data','state_hash','client_secret'])assert.ok(!serialized.includes(secret),secret+' must be absent');
  const linked=qb.exports.find(row=>row.environment==='production'&&row.invoice_id===first.id);assert.ok(linked.remote_id);assert.ok(linked.company_name);assert.ok(qb.observations.some(row=>row.export_id===linked.id));
 });
-test('Payment backup retains the provider and turns in-flight applications into uncertain evidence',async()=>{
+test('Payment backup retains providers and holds and restores in-flight applications and splits as uncertain',async()=>{
  srv.sql(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
    amount_pence,requested_pence,status,created_at,updated_at,updated_by)
    VALUES('backup-hold','sandbox','1234567890','919','WS-BACKUP','fixture-business','3','GBP',1200,1200,'reserved',1,1,'fixture')`);
@@ -934,6 +936,12 @@ test('Payment backup retains the provider and turns in-flight applications into 
    payment_token,amount_pence,payment_before_pence,invoice_before_pence,baseline_links,payload,provider,status,submitted_at,actor,created_at)
    VALUES('backup-application','backup-hold','sandbox','1234567890','919',12,'123','backup-generation',1,1,1,13,1,1,
    '2',1200,1200,1200,'{}','{}','fixture','sending',1,'fixture',1)`);
+ srv.sql(`INSERT INTO qb_payment_splits(id,environment,realm_id,payment_id,customer_id,local_customer_id,total_pence,
+   receipt_version,payment_token,before_pence,after_pence,baseline,targets,provider,generation,connection_version,actor,created_at,status)
+   VALUES('backup-split','sandbox','1234567890','920','3','fixture-business',600,1,'2',1000,400,'[]',
+   '[{"invoiceId":12,"amountPence":600}]','fixture','backup-generation',1,'fixture',1,'sending')`);
+ srv.sql(`INSERT INTO qb_payment_evidence_holds(environment,realm_id,payment_id,customer_id,active,version,changed_at,changed_by)
+   VALUES('sandbox','1234567890','921','3',1,2,3,'fixture')`);
  const created=(await ok('POST','/api/admin/backups',{})).body;
  const qb=(await ok('GET','/api/admin/backups/'+created.backup.id)).body.quickbooks;
  const application=qb.paymentApplications.find(row=>row.id==='backup-application');
@@ -943,6 +951,12 @@ test('Payment backup retains the provider and turns in-flight applications into 
  assert.equal(application.payload,'{}');
  assert.equal(qb.paymentReservations.find(row=>row.id==='backup-hold').amount_pence,1200);
  assert.equal(qb.paymentReservationAudit.find(row=>row.reservation_id==='backup-hold').status,'reserved');
+ const split=qb.paymentSplits.find(row=>row.id==='backup-split');
+ assert.deepEqual([split.status,split.provider,split.payment_id,split.total_pence],['uncertain','fixture','920',600]);
+ assert.deepEqual(JSON.parse(split.targets),[{invoiceId:12,amountPence:600}]);
+ assert.deepEqual(qb.paymentEvidenceHolds.find(row=>row.payment_id==='921'),{
+  environment:'sandbox',realm_id:'1234567890',payment_id:'921',customer_id:'3',active:1,version:2,changed_at:3,changed_by:'fixture',
+ });
  assert.equal(qb.settings.live_approval,null);
 });
 test('Export history pages original companies without mixing Sandbox and Live or losing invoice lookup after reconnect',async()=>{

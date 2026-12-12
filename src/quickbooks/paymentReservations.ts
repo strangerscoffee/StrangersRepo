@@ -15,6 +15,7 @@ import { HISTORY_FROZEN_CUSTOMER_REF } from './historyRouting';
 import { legacyAllocationReview, ORDER_PAYMENT_CEILING, PAYABLE_ORDER } from './paymentReservationSchema';
 import { settings } from './settings';
 import { automaticReservationGate, automaticReservationScope, handlePaymentCapabilities, paymentCapabilities } from './paymentCapabilities';
+import { receiptEvidenceHeld, splitInvoiceBusy, splitReceiptBusy } from './paymentSplitSchema';
 
 export interface ReservationReceipt {
   environment: string; realm_id: string; payment_id: string; connection_generation: string; connection_version: number;
@@ -29,6 +30,7 @@ export interface Reservation {
   allocation_baseline: string | null; allocation_claims: string;
 }
 interface Order { id: string; ceiling: number; version: number; reference: string }
+interface ReserveExpectation { expectedPence: number; expectedAvailablePence: number; orderVersion: number }
 export const receiptChanged = () => new ApiError(409, 'payment_changed', 'The receipt, order or reservation changed. Open the latest record to review it again.');
 export const paymentBlocked = (message: string) => new ApiError(409, 'payment_review_required', message);
 const orderIdentifier = /^(?:WS-)[A-F0-9]{32}$/;
@@ -129,8 +131,8 @@ export async function paymentReceiptNow(req: Request, env: Env, company: Connect
   if (!receipt || !receiptCurrent(company, receipt) || receipt.read_started_at < read.startedAt) throw receiptChanged();
   return { receipt, payment: read.payment, startedAt: read.startedAt };
 }
-async function findOrder(env: Env, localId: string, reference: string) {
-  const match = orderIdentifier.test(reference) ? 'o.id=?' : "json_extract(o.data,'$.reference')=?";
+async function findOrder(env: Env, localId: string, reference: string, exactId = false) {
+  const match = exactId || orderIdentifier.test(reference) ? 'o.id=?' : "json_extract(o.data,'$.reference')=?";
   const rows = await env.DB.prepare(`SELECT o.id,o.version,${ORDER_PAYMENT_CEILING} AS ceiling,
       json_extract(o.data,'$.reference') AS reference FROM wholesale_preview o
     WHERE o.kind='order' AND json_extract(o.data,'$.customerId')=? AND ${match} AND ${PAYABLE_ORDER} LIMIT 2`)
@@ -157,12 +159,10 @@ const linkedInvoiceFunds = `COALESCE((SELECT CASE WHEN k.status IN ('unpaid','pa
 const assignedFromReceipt = `COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r
   WHERE r.environment=p.environment AND r.realm_id=p.realm_id AND r.payment_id=p.payment_id AND r.status IN ('reserved','review')),0)`;
 
-async function insertReservation(env: Env, company: Connection, receipt: ReservationReceipt, owner: string, order: Order, actor: string, permission?: StaffWritePermission) {
-  const auto = !permission;
-  const now = Date.now();
-  // The available pence, order ceiling, identity, user and both revisions are evaluated inside the insert.
-  return env.DB.prepare(`WITH ${verifiedOwners}, eligible AS (
-      SELECT p.*,o.id AS order_id,${invoiceBaseline} AS baseline,MIN(p.unapplied_pence-${assignedFromReceipt},${ORDER_PAYMENT_CEILING}-${reservedAgainstOrder},${linkedInvoiceFunds}) AS cap
+function reservationEligibility(env: Env, company: Connection, receipt: ReservationReceipt, owner: string, order: Order, actor: string, auto: boolean) {
+  const sql = `WITH ${verifiedOwners}, eligible AS (
+      SELECT p.*,o.id AS order_id,${invoiceBaseline} AS baseline,p.unapplied_pence-${assignedFromReceipt} AS available,
+        MIN(p.unapplied_pence-${assignedFromReceipt},${ORDER_PAYMENT_CEILING}-${reservedAgainstOrder},${linkedInvoiceFunds}) AS cap
       FROM qb_payment_receipts p CROSS JOIN wholesale_preview o
       JOIN owners v ON v.remote_id=p.customer_id AND v.local_id=json_extract(o.data,'$.customerId')
       WHERE p.environment=? AND p.realm_id=? AND p.payment_id=? AND p.version=?
@@ -177,15 +177,28 @@ async function insertReservation(env: Env, company: Connection, receipt: Reserva
             AND json_extract(q.data,'$.status') IS NOT 'Cancelled' AND substr(q.id,1,3)='WS-'))` : actorScope}
         AND NOT EXISTS(SELECT 1 FROM qb_payment_applications a WHERE a.environment=p.environment AND a.realm_id=p.realm_id
           AND a.payment_id=p.payment_id AND a.status IN ('sending','uncertain'))
+        AND NOT ${receiptEvidenceHeld('p')} AND NOT ${splitReceiptBusy('p')} AND NOT EXISTS(SELECT 1 FROM wholesale_invoice_coverage sc
+          WHERE sc.order_id=o.id AND ${splitInvoiceBusy('p.environment', 'p.realm_id', 'sc.invoice_id')})
         AND NOT EXISTS(SELECT 1 FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
           AND r.payment_id=p.payment_id AND ${auto ? '1=1' : "r.order_id=o.id AND r.status IN ('reserved','review')"})
-    ) INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
+    )`;
+  const args = [...ownerBindings(company, [receipt.customer_id]), ...receiptScope(company, receipt.payment_id), receipt.version,
+    company.generation, company.version, receipt.customer_id, owner, order.id, order.version, ...companyScope(company),
+    ...(auto ? [receipt.reference, ...automaticReservationScope(env, company)] : [actor])];
+  return { sql, args };
+}
+
+async function insertReservation(env: Env, company: Connection, receipt: ReservationReceipt, owner: string, order: Order, actor: string, permission?: StaffWritePermission, expected?: ReserveExpectation) {
+  const { sql, args } = reservationEligibility(env, company, receipt, owner, order, actor, !permission);
+  const now = Date.now();
+  // Recheck eligibility and the confirmed amounts inside the insert in case another hold arrives.
+  return env.DB.prepare(`${sql} INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
       amount_pence,requested_pence,status,created_at,updated_at,updated_by,allocation_baseline)
-    SELECT ?,environment,realm_id,payment_id,order_id,?,customer_id,currency,cap,cap,'reserved',?,?,?,baseline FROM eligible WHERE cap>0${permission?.sql ?? ''}
+    SELECT ?,environment,realm_id,payment_id,order_id,?,customer_id,currency,cap,cap,'reserved',?,?,?,baseline FROM eligible WHERE cap>0
+      ${expected ? 'AND cap=? AND available=?' : ''}${permission?.sql ?? ''}
     ON CONFLICT DO NOTHING RETURNING *`)
-    .bind(...ownerBindings(company, [receipt.customer_id]), ...receiptScope(company, receipt.payment_id), receipt.version,
-      company.generation, company.version, receipt.customer_id, owner, order.id, order.version, ...companyScope(company),
-      ...(auto ? [receipt.reference, ...automaticReservationScope(env, company)] : [actor]), crypto.randomUUID(), owner, now, now, actor, ...(permission?.args ?? [])).first<Reservation>();
+    .bind(...args, crypto.randomUUID(), owner, now, now, actor, ...(expected ? [expected.expectedPence, expected.expectedAvailablePence] : []),
+      ...(permission?.args ?? [])).first<Reservation>();
 }
 
 export async function maybeAutoReservePayment(env: Env, company: Connection, receipt: ReservationReceipt) {
@@ -212,7 +225,8 @@ async function verifyRemoteCustomer(req: Request, env: Env, company: Connection,
   }
 }
 
-async function reserve(req: Request, env: Env, company: Connection, receipt: ReservationReceipt, actor: User, orderReference: string, permission: StaffWritePermission) {
+async function reserve(req: Request, env: Env, company: Connection, receipt: ReservationReceipt, actor: User, orderReference: string,
+  permission: StaffWritePermission, preview: boolean, expected?: ReserveExpectation) {
   const fresh = await paymentReceiptNow(req, env, company, receipt.payment_id);
   if (fresh.receipt.internal_shop) throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
   if (!fresh.payment || fresh.receipt.status !== 'available' || fresh.receipt.currency !== 'GBP' ||
@@ -221,8 +235,9 @@ async function reserve(req: Request, env: Env, company: Connection, receipt: Res
   }
   if (fresh.receipt.version !== receipt.version) throw receiptChanged();
   const owner = (await verifiedPaymentCustomers(env, company, [fresh.receipt.customer_id])).get(fresh.receipt.customer_id);
-  const order = owner && await findOrder(env, owner.id, orderReference);
+  const order = owner && await findOrder(env, owner.id, orderReference, Boolean(expected));
   if (!owner || !order) throw paymentBlocked('Choose one saved order belonging to the confirmed accounting customer.');
+  if (expected && expected.orderVersion !== order.version) throw receiptChanged();
   const matched = await env.DB.prepare(`SELECT doc_number,remote_id FROM wholesale_invoiced_elsewhere
     WHERE order_id=? AND environment=? AND realm_id=?`)
     .bind(order.id, company.environment, company.realm_id).first<{ doc_number: string; remote_id: string }>();
@@ -231,8 +246,17 @@ async function reserve(req: Request, env: Env, company: Connection, receipt: Res
     WHERE c.order_id=? AND e.environment=? AND e.realm_id=? AND e.state='linked'`)
     .bind(order.id, company.environment, company.realm_id).first<ExportOperation>();
   await Promise.all([verifyRemoteCustomer(req, env, company, receipt.customer_id), linked ? refreshObservation(req, env, linked, company) : null]);
-  const saved = await insertReservation(env, company, fresh.receipt, owner.id, order, actor.id, permission);
+  if (preview) {
+    const { sql, args } = reservationEligibility(env, company, fresh.receipt, owner.id, order, actor.id, false);
+    const quote = await env.DB.prepare(`${sql} SELECT cap,available FROM eligible WHERE cap>0`).bind(...args).first<{cap: number; available: number}>();
+    await permission.check(env);
+    if (!quote) throw paymentBlocked('No funds remain available for this order, or the receipt or order changed.');
+    return { orderId: order.id, orderReference: order.reference || order.id, orderVersion: order.version,
+      orderTotalPence: order.ceiling, amountPence: quote.cap, availablePence: quote.available, remainingPence: quote.available - quote.cap };
+  }
+  const saved = await insertReservation(env, company, fresh.receipt, owner.id, order, actor.id, permission, expected);
   if (!saved) await permission.check(env);
+  if (!saved && expected) throw receiptChanged();
   if (!saved) throw paymentBlocked('No funds remain available for this order, or the receipt or order changed.');
   return { reservation: reservationDto(saved), status: saved.status };
 }
@@ -250,7 +274,7 @@ async function release(env: Env, company: Connection, receipt: ReservationReceip
 }
 
 export async function handlePaymentReservation(req: Request, env: Env, action: string, user: User, session?: StaffSession) {
-  const operation = /^\/receipts\/(\d{1,32})\/(reserve|release|reconcile|apply)$/.exec(action);
+  const operation = /^\/receipts\/(\d{1,32})\/(reserve-preview|reserve|release|reconcile|apply)$/.exec(action);
   const ready = action === '/receipts/application-readiness' && req.method === 'GET';
   const approve = action === '/receipts/application-approve' && req.method === 'POST';
   const pause = action === '/receipts/application-pause' && req.method === 'POST';
@@ -272,8 +296,13 @@ export async function handlePaymentReservation(req: Request, env: Env, action: s
   const receipt = await savedPaymentReceipt(env, company, paymentId);
   if (!receipt) throw new ApiError(404, 'not_found', 'This receipt was not found in the connected QuickBooks company.');
   if (receipt.version !== version(body.version)) throw receiptChanged();
-  if (receipt.internal_shop && verb === 'reserve') throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
-  if (verb === 'reserve') return json(await reserve(req, env, company, receipt, user, text(body.orderId, 'the exact order reference', 80, true), permission));
+  if (verb === 'reserve' || verb === 'reserve-preview') {
+    if (receipt.internal_shop) throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
+    const expected = verb === 'reserve' && body.expectedPence !== undefined ? {
+      expectedPence: version(body.expectedPence), expectedAvailablePence: version(body.expectedAvailablePence), orderVersion: version(body.orderVersion),
+    } : undefined;
+    return json(await reserve(req, env, company, receipt, user, text(body.orderId, 'the exact order reference', 80, true), permission, verb === 'reserve-preview', expected));
+  }
   const row = await savedReservation(env, company, paymentId, text(body.reservationId, 'the reservation', 36, true));
   if (!row && receipt.internal_shop && verb === 'apply') throw paymentBlocked('Internal shop receipts cannot be used as wholesale credit.');
   if (!row) throw new ApiError(404, 'not_found', 'This receipt has no such reservation.');

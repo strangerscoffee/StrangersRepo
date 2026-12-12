@@ -181,7 +181,13 @@ export async function verifyForeignNumberConflict(read:Read,preview:ExportPrevie
   const forms=await numberedForms(read,candidate.number,true);
   if(forms.length!==1||(observedRemoteId&&
     (forms[0].kind!=='Invoice'||forms[0].remote.Id!==observedRemoteId)))return null;
-  return foreignNumberProof(forms[0],candidate.customerRef,preview.requestId);
+  const proof=foreignNumberProof(forms[0],candidate.customerRef,preview.requestId);
+  if(!proof)return null;
+  const remote=forms[0].remote;
+  return{...proof,record:{number:candidate.number,remoteId:proof.remoteId,customerRef:proof.customerRef,
+    customerName:typeof remote.CustomerRef?.name==='string'?remote.CustomerRef.name.slice(0,180):'',
+    invoiceDate:typeof remote.TxnDate==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(remote.TxnDate)&&Number.isFinite(Date.parse(remote.TxnDate))?remote.TxnDate:null,
+    totalPence:decimalPence(remote.TotalAmt),currency:/^[A-Z]{3}$/.test(remote.CurrencyRef?.value||'')?remote.CurrencyRef.value:null}};
 }
 
 /** A different QuickBooks ID can still represent the same wholesale business after an alias or merge.
@@ -617,9 +623,9 @@ export async function adoptExisting(req:Request,env:Env,id:number,body:Record<st
     .first<ExportOperation>();if(!saved)throw changed();
   await observe(env,saved,remote,startedAt);await audit(env,'quickbooks_invoice_adopted',user.name,`${user.name} linked an existing QuickBooks invoice to ${preview.candidate!.number}.`);return saved;
 }
-export async function exportList(env:Env,mode:Environment,invoiceId?:number,cursor?:number){
+export async function exportList(env:Env,mode:Environment,invoiceId?:number,cursor?:number,realm?:string){
   // History survives reconnecting a different company; every row retains its original scope.
-  const rows=(await env.DB.prepare(`SELECT * FROM quickbooks_exports WHERE environment=?${invoiceId?' AND invoice_id=?':''}${cursor?' AND id<?':''} ORDER BY id DESC LIMIT 51`).bind(mode,...(invoiceId?[invoiceId]:[]),...(cursor?[cursor]:[])).all<ExportOperation>()).results;
+  const rows=(await env.DB.prepare(`SELECT * FROM quickbooks_exports WHERE environment=?${realm?' AND realm_id=?':''}${invoiceId?' AND invoice_id=?':''}${cursor?' AND id<?':''} ORDER BY id DESC LIMIT 51`).bind(mode,...(realm?[realm]:[]),...(invoiceId?[invoiceId]:[]),...(cursor?[cursor]:[])).all<ExportOperation>()).results;
   const page=rows.slice(0,50);
   const balances=page.length?(await env.DB.prepare('SELECT * FROM quickbooks_observations WHERE export_id IN (SELECT value FROM json_each(?))').bind(JSON.stringify(page.map(row=>row.id))).all<Observation>()).results:[];
   const lookup=new Map(balances.map(row=>[row.export_id,row]));

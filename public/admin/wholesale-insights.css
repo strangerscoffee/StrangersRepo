@@ -257,3 +257,29 @@ html[data-hide-figures] .ins-private-value,
 html[data-hide-figures] .ins-finance :is(.ins-tiles .v,.ins-tiles .s,.ins-moves,.ins-chart,.ins-table-wrap,.ins-cust-kvs,.ins-customer>.hint){display:none}
 html[data-hide-figures] .ins-finance .ins-customer h3,
 html[data-hide-figures] .ins-picker.w-sensitive button.item .tx>*{filter:none}
+
+.ins-sales-register { display: grid; grid-template-columns: minmax(0, 1.18fr) minmax(0, 1fr); gap: 18px; align-items: start; }
+.ins-sales-register :is(.ins-sales-queue,.ins-sales-detail,.iw-panel-body) { min-width: 0; }
+.ins-sales-register .ins-sales-detail { display: block; }
+.ins-sales-register .ins-sales-detail > header { display: flex; justify-content: flex-start; gap: 10px; }
+.ins-sales-detail .ins-sales-back { display: none; }
+.ins-sales-back .i { transform: rotate(180deg); }
+.ins-sales-register .ins-section { box-shadow: none; }
+.ins-sales-register .ins-sales-empty { padding: 0 var(--ph-pad, 18px); }
+.ins-sales-register .ins-filters .btn { width: auto; }
+.ph-accounting-months { display: flex; gap: 6px; flex-wrap: wrap; }
+.ph-accounting-months > [aria-pressed=true] { background: var(--ph-lav, var(--tint)); color: var(--ph-mark, var(--fg)); }
+html[data-hide-figures] .ins-sales-detail :is(.ins-section[aria-labelledby=insFc],.ins-week-summary) { display:none; }
+@media (max-width: 775px) {
+  .w-invoicing .ins-workspace:has(> .ins-sales-register) > :is(.toolbar,.ins-note,.ins-private-notice) {
+    margin-inline: var(--ph-pad);
+  }
+  .w-invoicing .ins-workspace:has(> .ins-sales-register) > .ins-private-notice { padding-inline: 0; }
+}
+@media (max-width: 820px) {
+  .ins-sales-register { grid-template-columns: minmax(0, 1fr); }
+  .ins-sales-register .ins-sales-detail { display: none; }
+  .ins-sales-register.ins-sales-open .ins-sales-queue { display: none; }
+  .ins-sales-register.ins-sales-open .ins-sales-detail { display: block; }
+  .ins-sales-register.ins-sales-open .ins-sales-back { display: inline-flex; }
+}

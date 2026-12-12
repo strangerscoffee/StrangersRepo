@@ -175,10 +175,12 @@ test("Admin → Wholesale → Tabs: see every tab with £, and clear one", async
   await shot(p, "admin-confirm");
   await p.locator('.w-tab-sheet button[type="submit"]').click();
   await p.locator(".w-tab-sheet").waitFor({ state: "detached" });
-  await p.locator(".w-tab-card.ready", { hasText: "Strangers ASG" }).waitFor({ state: "detached" });
-  assert.match(await p.locator(".w-tabs-workspace .group").last().innerText(), /Strangers ASG[\s\S]*Cleared .* by Admin[\s\S]*kg[\s\S]*£/);
+  const cleared = p.locator(".w-tab-cleared", { hasText: "Strangers ASG" }).filter({ hasText: /Cleared .* by Admin/ });
+  await cleared.waitFor();
+  assert.equal(await p.locator(".w-tab-card.ready", { hasText: "Strangers ASG" }).count(), 0);
+  assert.match(await cleared.innerText(), /Strangers ASG[\s\S]*Cleared .* by Admin[\s\S]*kg[\s\S]*£/);
   // The cleared tab opens to show what was on it, with £.
-  await p.locator(".w-tab-cleared", { hasText: "Strangers ASG" }).first().click();
+  await cleared.click();
   await p.locator(".w-tab-sheet").waitFor();
   assert.match(await p.locator(".w-tab-sheet").innerText(), /Cleared .* by Admin[\s\S]*£[\s\S]*What was cleared[\s\S]*\d+ ×[\s\S]*1 kg · Beans/);
   await shot(p, "admin-cleared");
@@ -277,6 +279,8 @@ test("A branch invoice register requires opening the whole business tab before c
       await ctx.addCookies([{ name, value, url: srv.base }]);
       const p = await ctx.newPage();
       await p.goto(srv.base + "/admin#payment-hub/invoices?" + new URLSearchParams({ customer: buyer.c.id, branch: market, order: local.id }));
+      if (width < 700) await p.getByRole("button", { name: "Back to invoices", exact: true }).click();
+      await p.getByRole("navigation", { name: "Invoice account tools" }).getByText("More", { exact: true }).click();
       await p.getByRole("link", { name: "Customer tabs", exact: true }).click();
       const query = () => new URLSearchParams(new URL(p.url()).hash.split("?")[1]);
       assert.equal(query().get("branch"), market);
