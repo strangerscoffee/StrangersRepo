@@ -4,6 +4,8 @@ The staff food safety diary (Safer Food, Better Business) for Strangers Coffee's
 
 Read `README.md`, `README-deploy.md`, `docs/data-model.md`, `docs/runtime-api.md` and `docs/design.md` before changing anything. The person running you is the host. Ask them before anything that costs money, changes DNS, or needs a secret.
 
+When deploying Strangers, follow the [deployment version reporting requirements](README-deploy.md#report-the-deployed-version). Include the verified live `Version YYYY.MM.DD.HHMM · Build abcdef12` in your final deployment update.
+
 ## Sites
 
 | id | Name | Address |
