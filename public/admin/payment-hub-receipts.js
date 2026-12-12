@@ -1144,6 +1144,10 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
           [...pane.querySelectorAll("[data-act='wh-invoice-payment-ownership-receipt']")]
             .find(button => button.dataset.id === String(next.receipts[0]?.paymentId))?.focus({ preventScroll: true });
         } else if (action === "payment-ownership-confirm" && id === String(group.confirmationId)) {
+          // Say at once that the tap registered (the owner's report, 12 Dec 2026).
+          if (!trigger.dataset.label) trigger.dataset.label = trigger.textContent;
+          trigger.textContent = "Opening…";
+          trigger.setAttribute("aria-busy", "true");
           if (data.company.environment === "sandbox") await openSandboxMappings(closeSheet);
           else {
             const evidence = id === String(data.receipt.paymentId) ? data : await api("GET", url(resource(id), scoped(data.company)));
@@ -1160,7 +1164,10 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
           }
         }
       } catch (problem) { if (active()) toast(problem.message); }
-      finally { if (trigger.isConnected) trigger.disabled = false; }
+      finally {
+        if (trigger.isConnected) trigger.disabled = false;
+        if (trigger.dataset.label) { trigger.textContent = trigger.dataset.label; delete trigger.dataset.label; trigger.removeAttribute("aria-busy"); }
+      }
       return true;
     }
     if (action === "payment-select") {
