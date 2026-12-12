@@ -14,7 +14,9 @@ const { chromium } = createRequire(import.meta.url)('playwright');
 test('asset builds reuse independent files and retain earlier release graphs', async () => {
   const dir = await mkdtemp(join(tmpdir(), 'strangers-asset-history-'));
   const assets = join(dir, 'public'), file = join(assets, 'theme.css');
-  const git = (...args) => execFileSync('git', args, { cwd: dir, stdio: 'pipe' });
+  const git = (...args) => execFileSync('git', args, {
+    cwd: dir, stdio: 'pipe', env: { ...process.env, GIT_COMMITTER_DATE: '2026-12-11T19:04:38-05:00' },
+  });
   try {
     git('init', '-q');
     await mkdir(assets);
@@ -33,13 +35,14 @@ test('asset builds reuse independent files and retain earlier release graphs', a
       git('-c', 'user.name=Test', '-c', 'user.email=assets@example.test', 'commit', '--allow-empty', '-qm', version);
     }
     const env = { ...process.env, STRANGERS_ASSETS_DIRECTORY: assets };
-    const build = async prior => {
+    const build = async (prior, source = git('rev-parse', 'HEAD').toString().trim()) => {
       execFileSync(process.execPath, [join(ROOT, 'scripts/build-assets.mjs')], {
-        cwd: dir, env: { ...env, STRANGERS_PRIOR_ASSETS_REF: prior },
+        cwd: dir, env: { ...env, STRANGERS_PRIOR_ASSETS_REF: prior, WORKERS_CI_COMMIT_SHA: source },
       });
       return JSON.parse(await readFile(join(assets, '_releases', 'manifest.json'), 'utf8'));
     };
-    const { retained, current, previous, byContent } = await build('HEAD^');
+    const { retained, current, previous, byContent, version } = await build('HEAD^');
+    assert.equal(version, '2026.12.12.0004');
     assert.deepEqual(retained.slice(0, 2), [current, previous]);
     assert.equal(retained.length, 3);
     assert.deepEqual(await Promise.all(retained.map(id => readFile(join(assets, '_releases', id, 'theme.css'), 'utf8'))),
@@ -49,6 +52,7 @@ test('asset builds reuse independent files and retain earlier release graphs', a
     await writeFile(entry, 'import "/shared/core.js";\nconsole.debug("updated");');
     const unrelated = await build('HEAD');
     assert.notEqual(unrelated.current, current);
+    assert.equal(unrelated.version, version);
     assert.equal(unrelated.previous, current);
     assert.deepEqual(unrelated.byContent, byContent);
     assert.equal(await readFile(join(assets, '_releases', byContent['/theme.css'], 'theme.css'), 'utf8'), '/* new */');
@@ -64,6 +68,11 @@ test('asset builds reuse independent files and retain earlier release graphs', a
     assert.equal(changed.byContent['/shared/core.js'], byContent['/shared/core.js']);
     assert.equal(await readFile(join(assets, '_releases', changed.byContent['/theme.css'], 'theme.css'), 'utf8'), '/* new style */');
     assert.equal(await readFile(join(assets, '_releases', byContent['/theme.css'], 'theme.css'), 'utf8'), '/* new */');
+    for (const source of ['f'.repeat(40), git('rev-parse', 'HEAD^').toString().trim()]) {
+      const mismatched = await build('HEAD', source);
+      assert.equal(mismatched.source, source);
+      assert.equal(Object.hasOwn(mismatched, 'version'), false);
+    }
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
@@ -86,7 +95,7 @@ test('versioned assets keep the previous release and keep the retail host bounda
     execFileSync(process.execPath, ['scripts/build-assets.mjs'], {
       cwd: ROOT, env: { ...process.env, STRANGERS_ASSETS_DIRECTORY: assets, STRANGERS_PRIOR_ASSETS_REF: 'HEAD' },
     });
-    const { current, previous, source, byContent } = JSON.parse(await readFile(join(assets, '_releases', 'manifest.json'), 'utf8'));
+    const { current, previous, source, byContent, version } = JSON.parse(await readFile(join(assets, '_releases', 'manifest.json'), 'utf8'));
     assert.notEqual(current, previous);
     const oldCss = `/_releases/${previous}/${retailCss}`;
     const newCss = `/_releases/${current}/${retailCss}`;
@@ -97,6 +106,7 @@ test('versioned assets keep the previous release and keep the retail host bounda
     const html = await home.text();
     assert.ok(html.includes(`name="sc-release" content="${source}"`));
     assert.ok(html.includes(newCss));
+    assert.doesNotMatch(html, /name="sc-version"/);
     const old = await fetch(server.base + oldCss);
     assert.equal(old.status, 200);
     assert.match(old.headers.get('cache-control'), /immutable/);
@@ -155,6 +165,9 @@ test('versioned assets keep the previous release and keep the retail host bounda
     });
     await admin.context().addCookies([{ name: 'sfbb_session', value: cookie.slice('sfbb_session='.length), url: staff.base }]);
     await admin.goto(staff.base + '/admin#overview');
+    assert.match(version, /^\d{4}\.\d{2}\.\d{2}\.\d{4}$/);
+    assert.equal(await admin.locator('meta[name="sc-version"]').getAttribute('content'), version);
+    assert.equal(await admin.locator('meta[name="sc-release"]').getAttribute('content'), source);
     try {
       await admin.locator('#main[aria-busy="false"] .admin-overview').waitFor({ timeout: 10000 });
     } catch (error) {

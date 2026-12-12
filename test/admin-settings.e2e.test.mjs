@@ -61,6 +61,93 @@ async function waitForReveal(target) {
   });
 }
 
+const releaseVersion = "2026.12.12.0735";
+const releaseHash = "1c1c3f6a" + "0".repeat(32);
+async function releaseMarkers(page, version, release) {
+  await page.route(admin + "/", async route => {
+    const response = await fixture.request(admin, "/", "GET", undefined, fixture.cookie);
+    const headers = Object.fromEntries(response.headers);
+    delete headers["content-length"];
+    delete headers["content-encoding"];
+    const document = (await response.text()).replace(/<meta name="sc-(?:version|release)"[^>]*>/gi, "");
+    await route.fulfill({status:response.status, headers, body:document.replace("</head>",
+      `<meta name="sc-version" content="${version}"><meta name="sc-release" content="${release}"></head>`)});
+  });
+}
+
+for (const [device, width, height] of [["phone",390,844], ["desktop",1440,960]]) {
+  test(`About Strangers displays the loaded release and is searchable on ${device}`, async t => {
+    const phone = device === "phone";
+    const context = await openLocalBrowser(fixture,browser,{width,height},true,{hasTouch:phone});
+    t.after(() => context.close());
+    const page = await context.newPage(), requests = [];
+    page.setDefaultTimeout(8000);
+    await releaseMarkers(page, releaseVersion, releaseHash);
+    await page.goto(admin + "/#settings");
+    const settingsSearch = page.getByRole("searchbox", {name:"Search settings"});
+    const directory = page.getByRole("navigation", {name:"Settings categories"});
+    const aboutLink = directory.getByRole("link", {name:"About Strangers Version " + releaseVersion,exact:true});
+    await aboutLink.waitFor();
+    assert.equal(await directory.getByRole("link").last().getAttribute("href"), "#settings/about");
+    assert.equal(await aboutLink.locator("xpath=ancestor::section[1]").getByRole("heading").textContent(), "System");
+    await settingsSearch.fill("version");
+    await aboutLink.waitFor();
+    await capture(page, "settings-about-search-" + device);
+    page.on("request", request => {
+      if (new URL(request.url()).pathname.startsWith("/api/admin/")) requests.push(request.url());
+    });
+    await aboutLink.click();
+    const heading = page.getByRole("heading", {name:"About Strangers",exact:true});
+    await heading.waitFor();
+    await page.waitForFunction(() => document.activeElement.matches(".as-detail-head h2"));
+    const footer = page.locator(".as-about footer");
+    assert.deepEqual(await footer.locator("dt").allTextContents(), ["Version", "Build"]);
+    assert.deepEqual(await footer.locator("dd").allTextContents(), [releaseVersion, releaseHash.slice(0,8)]);
+    assert.equal(await footer.locator("dd").first().evaluate(node => getComputedStyle(node).userSelect), "text");
+    assert.deepEqual(requests, []);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await capture(page, "settings-about-" + device);
+    if (phone) {
+      await page.getByRole("link", {name:"Settings",exact:true}).click();
+      await aboutLink.waitFor();
+      await page.waitForFunction(() => document.activeElement.dataset.setting === "about");
+    } else {
+      await page.goBack();
+      await page.waitForURL(url => url.hash === "#settings");
+    }
+    assert.equal(await settingsSearch.inputValue(), "version");
+
+    await page.getByRole("button",{name:"Search Admin",exact:true}).click();
+    const global = page.getByRole("dialog",{name:"Search Admin"});
+    await global.getByRole("button",{name:"Pages",exact:true}).click();
+    await global.getByRole("searchbox",{name:"Search Admin"}).fill("version build");
+    await global.getByRole("button",{name:/^About Strangers/}).click();
+    await page.waitForURL(url => url.hash === "#settings/about");
+    await footer.getByText(releaseVersion,{exact:true}).waitFor();
+  });
+}
+
+test("About Strangers falls back to a valid build or reports an unavailable version", async t => {
+  const context = await openLocalBrowser(fixture,browser,{width:320,height:700},true,{hasTouch:true});
+  t.after(() => context.close());
+  for (const [marker, build, expected] of [
+    ["2026.02.30.0735",releaseHash,["Build",releaseHash.slice(0,8)]],
+    ["2026.12.12.2460","unbuilt",["Version unavailable"]],
+  ]) {
+    const page = await context.newPage();
+    try {
+      await releaseMarkers(page,marker,build);
+      await page.goto(admin + "/#settings/about");
+      await page.getByRole("heading",{name:"About Strangers",exact:true}).waitFor();
+      const fields = page.locator(".as-about footer").locator("dt, dd, p");
+      assert.deepEqual(await fields.allTextContents(), expected);
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    } finally {
+      await page.close();
+    }
+  }
+});
+
 test("Admin Settings opens from More, searches, edits and returns to the directory on a phone", async t => {
   const context = await openLocalBrowser(fixture, browser, {width:390,height:844}, true, {hasTouch:true});
   t.after(() => context.close());
@@ -72,7 +159,7 @@ test("Admin Settings opens from More, searches, edits and returns to the directo
   await page.locator('#main [data-go="settings"]').click();
   const directory = page.getByRole("navigation", {name:"Settings categories"});
   await directory.waitFor();
-  assert.equal(await directory.getByRole("link").count(), 19);
+  assert.equal(await directory.getByRole("link").count(), 20);
   await capture(page,"settings-iphone");
   const search = page.getByRole("searchbox", {name:"Search settings"});
   await search.fill("VAT");
@@ -110,7 +197,7 @@ test("Admin Settings opens from More, searches, edits and returns to the directo
   await search.fill("no such setting");
   await page.getByText("No matching settings.").waitFor();
   await page.getByRole("button", {name:"Clear search",exact:true}).click();
-  assert.equal(await directory.getByRole("link").count(), 19);
+  assert.equal(await directory.getByRole("link").count(), 20);
   assert.equal(await search.evaluate(input => document.activeElement === input), true);
   await search.fill("banner");
   await directory.getByRole("link", {name:"Wholesale announcement"}).click();
@@ -209,7 +296,7 @@ test("every settings function opens on a phone, and draft edits preserve concurr
   await page.goto(admin + "/#settings");
   await page.getByRole("searchbox",{name:"Search settings"}).waitFor();
   const links = await page.locator(".as-setting").evaluateAll(anchors => anchors.map(a => a.hash));
-  assert.equal(links.length,19);
+  assert.equal(links.length,20);
   for (const hash of links) {
     await page.goto(admin + "/" + hash);
     await page.locator(`#main[aria-busy="false"] .admin-settings[data-setting-page="${hash.split("/")[1]}"]`).waitFor();

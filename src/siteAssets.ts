@@ -3,8 +3,8 @@ interface AssetEnv { ASSETS: Fetcher }
 // Existing pages retain their release's module graph. Independent files keep their URL across unrelated deploys.
 // Local builds without a release manifest use the asset binding's ETag as a fingerprint.
 const fingerprints = new WeakMap<Fetcher, Map<string, string>>();
-type ReleaseAssets = { source: string; current: string; files: string[]; byContent?: Record<string, string> };
-type PublishedAssets = { id: string; source: string; files: Set<string>; byContent: Map<string, string> };
+type ReleaseAssets = { source: string; version?: string; current: string; files: string[]; byContent?: Record<string, string> };
+type PublishedAssets = { id: string; source: string; version?: string; files: Set<string>; byContent: Map<string, string> };
 const releases = new WeakMap<Fetcher, PublishedAssets | null>();
 async function currentRelease(env: AssetEnv, url: URL) {
   const cached = releases.get(env.ASSETS);
@@ -13,7 +13,7 @@ async function currentRelease(env: AssetEnv, url: URL) {
   const release = manifest.ok ? await manifest.json<ReleaseAssets>() : null;
   if (!release) await manifest.body?.cancel();
   const result = release ? {
-    id: release.current, source: release.source, files: new Set(release.files),
+    id: release.current, source: release.source, version: release.version, files: new Set(release.files),
     byContent: new Map(Object.entries(release.byContent ?? {})),
   } : null;
   // Local development has no manifest. A temporary binding failure should be retried on the next page.
@@ -32,7 +32,9 @@ async function fingerprint(env: AssetEnv, url: URL, path: string): Promise<strin
   return tag;
 }
 /** A page (HTML) with its own scripts and stylesheets linked by fingerprint. */
-export function withFingerprints(res: Response, env: AssetEnv, url: URL, aliases?: ReadonlyMap<string, string>): Response {
+export function withFingerprints(
+  res: Response, env: AssetEnv, url: URL, aliases?: ReadonlyMap<string, string>, options?: { includeVersion?: boolean },
+): Response {
   if (!res.ok || !res.body || !(res.headers.get("content-type") || "").includes("text/html")) return res;
   const release = currentRelease(env, url).catch(() => null);
   const pin = (attr: string) => ({
@@ -57,6 +59,9 @@ export function withFingerprints(res: Response, env: AssetEnv, url: URL, aliases
     const published = await release;
     if (published && /^[a-f0-9]{40}$/.test(published.source)) {
       element.prepend(`<meta name="sc-release" content="${published.source}">`, { html: true });
+      if (options?.includeVersion && typeof published.version === "string" && /^\d{4}\.\d{2}\.\d{2}\.\d{4}$/.test(published.version)) {
+        element.prepend(`<meta name="sc-version" content="${published.version}">`, { html: true });
+      }
     }
   } }).on("script[src]", pin("src")).on('link[rel="stylesheet"][href]', pin("href")).transform(res);
 }
