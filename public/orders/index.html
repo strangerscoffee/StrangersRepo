@@ -30,7 +30,7 @@
       <button type="button" class="btn" id="sectionNewOrder" data-new-order hidden><svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"/></svg>New order</button>
     </div>
     <nav id="viewTabs" class="filters view-tabs" aria-label="Wholesale sections" data-sc-slider>
-      <button type="button" data-view="orders" aria-controls="ordersView" aria-pressed="true">Orders &amp; dispatch</button>
+      <button type="button" data-view="orders" aria-controls="ordersView dispatchView" aria-pressed="true">Orders &amp; dispatch</button>
       <button type="button" data-view="tabs" aria-controls="tabsView" aria-pressed="false">Tabs</button>
       <button type="button" data-view="customers" aria-controls="customersView" aria-pressed="false">Customers</button>
     </nav>
@@ -49,7 +49,7 @@
       <div class="toolbar-query">
         <label class="search">
           <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/></svg>
-          <input id="search" type="search" maxlength="120" placeholder="Search customer, order or location" aria-label="Search wholesale orders by business, reference or location">
+          <input id="search" type="search" maxlength="120" placeholder="Search" aria-label="Search wholesale orders by business, reference or location">
         </label>
         <button type="button" id="orderToolsToggle" class="btn soft" aria-expanded="false" aria-controls="orderTools">
           <svg class="i" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h4m6 0h8M3 17h10m6 0h2"/><circle cx="10" cy="7" r="3"/><circle cx="16" cy="17" r="3"/></svg>Order tools<span id="appliedOrderTools" hidden></span>

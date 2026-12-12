@@ -151,7 +151,10 @@
       <div class="secbody" id="probBody">
         <p class="note">Record food safety problems and what you did: a fridge reading out of range, a rejected delivery or a new supplier. Leave out employees' personal or medical details.</p>
         <textarea id="problems" aria-label="Problems and changes" placeholder="e.g. Fridge 2 read 9°C at 10:00. Moved stock to Fridge 1, rechecked at 10:30: 4°C. Door seal reported."></textarea>
-        <div class="row spread"><span class="by" id="probBy"></span><button class="btn ghost" id="saveProb">Save note</button></div>
+        <div class="row spread"><span class="by" id="probBy"></span><div class="row">
+          <button class="btn ghost" type="button" id="discardProb" hidden>Discard draft</button>
+          <button class="btn ghost" type="button" id="saveProb">Save note</button>
+        </div></div>
       </div>
     </section>
     <section class="scard glass" id="handCard" data-sec="handover">
@@ -186,7 +189,10 @@
       <button class="sec" type="button" aria-expanded="false" aria-controls="wkNoteBody"></button>
       <div class="secbody" id="wkNoteBody">
         <textarea id="wkNotes" aria-label="Notes for the week" placeholder="e.g. Found mouse droppings behind the dry store shelving. Called pest control, visit booked for Tuesday."></textarea>
-        <div class="row spread"><span class="by" id="wkNoteBy"></span><button class="btn ghost" id="wkSaveNote">Save note</button></div>
+        <div class="row spread"><span class="by" id="wkNoteBy"></span><div class="row">
+          <button class="btn ghost" type="button" id="wkDiscardNote" hidden>Discard draft</button>
+          <button class="btn ghost" type="button" id="wkSaveNote">Save note</button>
+        </div></div>
       </div>
     </section>
     <section class="scard glass signcard" id="wkSignCard"></section>

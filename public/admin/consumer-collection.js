@@ -121,7 +121,7 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
     </div>`;
   }
 
-  function render(focus) {
+  function render(focus, preventScroll = true) {
     const element = root();
     if (!element) return;
     const focused = document.activeElement;
@@ -140,7 +140,7 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
       if (target?.matches('.consumer-collection-exceptions summary')) target.parentElement.open = true;
       const available = target && !target.matches(':disabled, [hidden]') ? target : null;
       (available ?? element.querySelector('#consumerCollectionSave:enabled') ??
-        element.querySelector('#consumerCollectionCafe:enabled'))?.focus({ preventScroll: true });
+        element.querySelector('#consumerCollectionCafe:enabled'))?.focus({ preventScroll });
     }
   }
 
@@ -236,10 +236,32 @@ window.AdminConsumerCollection = ({ api, html, raw, put, endpoint }) => {
     return draft;
   }
 
+  function validateSchedule(cafe, draft) {
+    const schedules = [
+      ...Object.entries(draft.regular).map(([key, hours]) => ({ tab: 'regular', key, hours, label: DAYS[key] })),
+      ...Object.entries(draft.exceptions).map(([key, hours]) => ({ tab: 'holiday', key, hours, label: dateLabel(key) })),
+    ];
+    for (const schedule of schedules) {
+      const hours = schedule.hours;
+      if (!hours || (hours.opens && hours.closes && hours.opens < hours.closes)) continue;
+      tab = schedule.tab;
+      if (tab === 'regular') period = schedule.key;
+      else holiday = schedule.key;
+      const failure = !hours.opens || !hours.closes
+        ? `Enter opening and closing times for ${schedule.label}.`
+        : `Enter a closing time after the opening time for ${schedule.label}.`;
+      feedback.set(cafe.id, { failure });
+      render(hours.opens ? '[name="closes"]' : '[name="opens"]', false);
+      return false;
+    }
+    return true;
+  }
+
   async function save(form) {
     const cafe = active();
     if (!cafe || writing || reloads.has(cafe.id) || !form.reportValidity()) return;
     const draft = readDraft(form);
+    if (!validateSchedule(cafe, draft)) return;
     const started = generation;
     const collection = root();
     const restoreFocus = form.contains(document.activeElement);

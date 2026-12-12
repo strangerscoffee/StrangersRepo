@@ -12,7 +12,7 @@
   :root[data-sc-staff] {
     --display: "DM Sans", system-ui, sans-serif;
     --body: var(--display);
-    --workspace-radius-control: 12px;
+    --workspace-radius-control: 10px;
     --workspace-radius-menu: 16px;
     --workspace-radius-panel: 20px;
     --workspace-radius-dialog: 24px;
@@ -286,7 +286,7 @@
   }
 
   :root[data-sc-staff] body:has(> .app #sideNav) :is(
-    .me, .av, .icononly, .btn.dismiss, .account-sheet-header button,
+    .me, .av, .icononly, .btn.dismiss, .account-sheet-header button, .sk-sheet-head > .btn,
     .w-section-close, .w-customer-header .w-customer-close, .wi-close, .qb-icon, .lp-x,
     .pill, .badge, .toast, .sk-band, .sk-chip, .w-wl-tag
   ) {
@@ -295,7 +295,7 @@
 
   /* Menus fit a panel radius outside and a smaller control radius inside. */
   :root[data-sc-staff] body:has(> .app #sideNav) :is(
-    .menu, .admin-filters, .w-print-options,
+    .menu, .w-print-options,
     .w-section-group > .group, .w-customer-choice-body .group,
     .person-account-actions > .row, .ins-tools > .ins-actions, .consumer-queue-filters
   ) {
@@ -312,7 +312,7 @@
   :root[data-sc-staff] body:has(> .app #sideNav) :is(
     .seg, .qb-modes
   ) {
-    border-radius: var(--workspace-radius-menu);
+    border-radius: var(--workspace-segmented-radius, var(--workspace-radius-menu));
   }
 
   :root[data-sc-staff] body:has(> .app #sideNav) :is(.seg > button, .qb-modes .btn) {

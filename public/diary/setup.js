@@ -46,7 +46,11 @@ function buildSetup(){
       tx.addEventListener("input",()=>{c.t=tx.value;sDirty()});
       const tag=el("span",{class:"tag",text:!S.shared?"":sharedHas(k,c.t)?"Shared":"This site only"});
       const del=el("button",{class:"btn ghost sm danger",disabled:R,"aria-label":"Delete check"},"✕");
-      armDelete(del,"✕",()=>{s[k].splice(i,1);sDirty();buildSetup()});
+      armDelete(del,"✕",()=>{
+        s[k].splice(i,1);sDirty();buildSetup();
+        const next=box.querySelectorAll("button.danger")[Math.min(i,s[k].length-1)]||$(`[data-addchk="${k}"]`);
+        next.focus({preventScroll:true});
+      },"Remove?");
       row.append(grip,cb,tx,tag,del);box.append(row);
     });
     if(!s[k].length)box.append(el("div",{class:"by",text:"No checks."}));
@@ -195,7 +199,7 @@ function renderPublish(){
       p.removed?el("span",{class:"pill bad",text:`${p.removed} removed`}):null,
       p.kept?el("span",{class:"pill",text:`${p.kept} kept (this site only)`}):null,
       p.off?el("span",{class:"pill",text:`${p.off} stay turned off`}):null);
-    const det=p.detail.length?el("details",{},el("summary",{class:"by",style:"cursor:pointer",text:"Show changes"}),el("ul",{},...p.detail.map(([a,l,t])=>el("li",{text:`${a} · ${l}: ${t}`})))):null;
+    const det=p.detail.length?el("details",{},el("summary",{class:"by",text:"Show changes"}),el("ul",{},...p.detail.map(([a,l,t])=>el("li",{text:`${a} · ${l}: ${t}`})))):null;
     pv.append(el("div",{style:"display:grid;gap:4px"},head,det));
   }
   pv.append(el("p",{class:"note",text:S.shared?"Checks a site added for itself (marked “This site only” in its setup) are kept. Other checks that aren't in the published list are removed.":"This is the first publish, so each chosen site's opening, closing and end-of-week checks will be replaced by this list. Checks a site has turned off stay off."}));

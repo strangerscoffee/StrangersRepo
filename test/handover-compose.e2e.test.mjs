@@ -49,7 +49,9 @@ for (const [label, viewport] of [["phone", { width: 390, height: 844 }], ["deskt
       await card.locator(".sec").waitFor();
       if (await form.isHidden()) await card.locator(".sec").click();
       const title = form.locator("#handText"), items = form.locator("#handItems"), add = form.locator("#handAdd");
-      await form.getByRole("button", { name: "Checklist", exact: true }).click();
+      const checklistButton = form.getByRole("button", { name: "Checklist", exact: true });
+      await checklistButton.press("Enter");
+      assert.ok(await checklistButton.evaluate(button => button === document.activeElement), "Selecting a checklist keeps focus on its selector");
       await title.fill(titleText);
       await items.fill(checklist);
       failNext = true;

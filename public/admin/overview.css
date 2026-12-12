@@ -55,6 +55,7 @@
 .ov-system-content p{color:var(--muted);font-size:13px}
 .ov-system-content p+p{margin-top:5px}
 .ov-background-actions{display:flex;align-items:center;flex-wrap:wrap;gap:5px 12px;margin-top:7px}
+.ov-background-notices .btn.sm{min-height:44px}
 .ov-background-actions .btn{min-height:44px;white-space:normal;padding-block:7px;text-align:center}
 .ov-background-actions .link{min-height:44px;font-size:14px}
 .ov-background-notices{grid-column:1 / -1;border-top:1px solid var(--line);padding-top:12px}

@@ -388,11 +388,9 @@ $("#todayBtn").addEventListener("click",()=>chooseDiaryDate("day",today()));
 $("#dayPrev").addEventListener("click",()=>chooseDiaryDate("day",addDays(S.date,-1)));
 $("#dayNext").addEventListener("click",()=>{if(S.date<today())chooseDiaryDate("day",addDays(S.date,1))});
 $("#handForm").addEventListener("submit",e=>{e.preventDefault();addHandover()});
-for(const b of document.querySelectorAll("[data-hand-kind]"))b.addEventListener("click",()=>{setHandKind(b.dataset.handKind);$("#handText").focus()});
-$("#saveProb").addEventListener("click",async()=>{if(await patchDay(S.date,{problems:{text:$("#problems").value.trim(),...stamp()}}))toast("Note saved")});
+for(const b of document.querySelectorAll("[data-hand-kind]"))b.addEventListener("click",()=>setHandKind(b.dataset.handKind));
 $("#wkPrev").addEventListener("click",()=>chooseDiaryDate("week",addDays(S.week,-7)));
 $("#wkNext").addEventListener("click",()=>{if(S.week<monday(today()))chooseDiaryDate("week",addDays(S.week,7))});
-$("#wkSaveNote").addEventListener("click",async()=>{if(await patchWeek(S.week,{notes:{text:$("#wkNotes").value.trim(),...stamp()}}))toast("Note saved")});
 $("#revSave").addEventListener("click",async()=>{
   if(ro())return;
   if(REVIEW_QS.some(([k])=>!(S.rev[k]&&S.rev[k].a))){$("#revMsg").textContent="Answer every question before signing.";return}
@@ -424,6 +422,7 @@ window.addEventListener("sc:session-invalid",()=>{
   Object.assign(S,{staff:[],contacts:[],onboarding:[],accidents:[],deliveries:[],prove:[],team:[],days:{},weeks:{},reviews:[],plans:[],inspections:[],sum:{},names:{},plan:null,onb:null,insp:null,rota:null,editStaff:null,myUserId:"",myName:"",role:"",me:null,db:null,canWrite:false});
   diaryFeatures.contacts?.discard();diaryFeatures.inspect?.clear();diaryFeatures.setup?.clear();
   pendingMaintJob=null;
+  problemsNote.clear();weeklyNote.clear();
   for(const key of Object.keys(BASE))delete BASE[key];
   closeSheets();
   for(const field of document.querySelectorAll("[data-panel] input,[data-panel] textarea,[data-panel] select")){field.value="";if("checked"in field)field.checked=false;field.disabled=true}

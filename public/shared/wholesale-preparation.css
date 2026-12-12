@@ -77,18 +77,19 @@
   font-size: .875rem;
   font-weight: 620;
 }
-.fulfil-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin: 10px 0 14px; }
-.fulfil-stages,.fulfil-tools { display: flex; align-items: center; gap: 3px; max-width: 100%; }
+.fulfil-controls { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 10px 0 14px; }
+.fulfil-stages,.fulfil-tools { display: flex; align-items: center; gap: 8px; max-width: 100%; }
 .fulfil-stages { overflow-x: auto; background: var(--glass, var(--surface)); border: 1px solid var(--line); border-radius: 13px; padding: 3px; }
 .fulfil-controls button {
   border: 0;
+  min-width: 44px;
   min-height: 44px;
   padding: 6px 12px;
   font: inherit;
   font-weight: 620;
   font-size: .9rem;
   color: var(--muted);
-  border-radius: 9px;
+  border-radius: var(--workspace-radius-control, 10px);
   white-space: nowrap;
   background: transparent;
   cursor: pointer;
@@ -102,8 +103,13 @@
   .fulfil-stages { flex: 1 1 100%; }
   .fulfil-stages button { flex: 1; padding-inline: 7px; font-size: .875rem; }
   .fulfil-tools { margin-inline-start: auto; }
-  .fulfil-controls { gap: 0; margin-bottom: 7px; }
+  .fulfil-controls { margin-bottom: 7px; }
   .fulfil-strip-link { display: none; }
   .fulfil-handover { border-radius: 15px; padding: 11px 13px; }
+}
+@media (max-width: 460px) {
+  .fulfil-stages { display: grid; grid-template-columns: repeat(6,minmax(0,1fr)); overflow: visible; }
+  .fulfil-stages > button { grid-column: span 2; min-width: 0; overflow-wrap: anywhere; white-space: normal; }
+  .fulfil-stages > button:nth-child(n+4) { grid-column: span 3; }
 }
 @media print { #fulfilmentBar,.fulfil-workspace { display: none !important; } }

@@ -35,6 +35,10 @@ test("late sickness save and removal responses never replace or close an unrelat
     response = gate();
     await sickness.act(action, id);
     const original = { isConnected: true };
+    if (submit === "submit") {
+      original.closest = selector => selector === "form" ? original : null;
+      original.querySelector = selector => fields[selector.slice(1)];
+    }
     const pending = sheet.act(submit, original);
     original.isConnected = false;
     const unrelated = { markup: "Unrelated dialog" };

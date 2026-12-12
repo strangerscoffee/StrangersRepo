@@ -341,6 +341,15 @@ test("a wholesale order passes local review and books with a carrier that requir
   const page = await open("/admin#wholesale/royal-mail", adminCookie, { viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
   await page.locator('[data-queue-order="' + placed.id + '"] button').click();
   const panel = page.locator("#wRoyalMailForm");
+  const reviewButton = panel.locator('button[type="submit"]');
+  await page.route("**/shipping/preflight", route => route.fulfill({
+    status: 503, json: { message: "The booking check is temporarily unavailable." },
+  }), { times: 1 });
+  await reviewButton.click();
+  await panel.getByRole("alert").filter({ hasText: "The booking check is temporarily unavailable." }).waitFor();
+  assert.equal(await reviewButton.innerText(), "Review label request");
+  assert.ok(await reviewButton.isEnabled());
+  await page.waitForFunction(() => document.activeElement?.matches('#wRoyalMailForm button[type="submit"]'));
   const reviewed = page.waitForResponse(response => response.request().method() === "POST" && response.url().endsWith("/shipping/preflight"));
   await panel.getByRole("button", { name: "Review label request", exact: true }).click();
   const preflight = await (await reviewed).json();
@@ -480,6 +489,20 @@ test("Orders & dispatch keeps all methods, history and handover in one role-awar
     const row = key => page.locator(role==="staff" ? `[data-order-id="${key}"]` : `[data-act="wh-order"][data-id="${key}"]`);
     await row(sampleId("2")).waitFor();
     assert.equal(await stages.getByRole("button",{name:"All work",exact:true}).getAttribute("aria-pressed"),"true");
+    const stageLayout = await stages.evaluate(async group => {
+      await Promise.allSettled(
+        group.getAnimations({ subtree: true }).filter(animation => animation.id === "sc-reveal").map(animation => animation.finished),
+      );
+      const bounds = group.getBoundingClientRect();
+      return [...group.querySelectorAll("button")].map(button => {
+        const rect = button.getBoundingClientRect();
+        return { label: button.textContent, width: button.offsetWidth, height: button.offsetHeight,
+          inside: rect.left >= bounds.left - 1 && rect.right <= bounds.right + 1 };
+      });
+    });
+    assert.equal(stageLayout.length, 5);
+    assert.ok(stageLayout.every(({width,height,inside}) => width >= 44 && height >= 44 && inside),
+      `${role} ${width}px: every work stage fits without scrolling: ${JSON.stringify(stageLayout)}`);
     await row(id).waitFor();
     assert.equal(await row(sampleId("3")).count(),0);
     const change = async (name,suffix) => {
@@ -521,13 +544,21 @@ test("Orders & dispatch keeps all methods, history and handover in one role-awar
       assert.ok(Math.abs(d.y-m.y)<=1 && Math.abs(d.width-m.width)<=1 && d.x+d.width<m.x,`date and method are balanced side by side: ${detail}`);
       assert.ok([d,m,s].every(rect=>rect.height>=44),`filters have at least 44px targets: ${detail}`);
       assert.ok(Math.abs(s.width-q.width)<=1 && Math.abs(s.x-q.x)<=1,`status spans the full search width: ${detail}`);
+      const placeholderFits = await page.getByRole("searchbox", {name:"Search wholesale orders"}).evaluate(input => {
+        const text = document.createElement("canvas").getContext("2d");
+        const style = getComputedStyle(input);
+        text.font = style.font;
+        const space = input.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight);
+        return text.measureText(input.placeholder).width <= space;
+      });
+      assert.ok(placeholderFits, `${width}px: search hint fits without clipping`);
     } else if (role==="admin") {
       assert.equal(await page.getByRole("group",{name:"Order status",exact:true}).isVisible(),true);
     }
     await method.selectOption("bike");
     await row(id).waitFor({state:"detached"});
     assert.match(await row(sampleId("1")).innerText(),/Market Lane/);
-    if (role==="admin" && process.env.SHOT_DIR && width!==320) {
+    if (role==="admin" && process.env.SHOT_DIR) {
       await mkdir(process.env.SHOT_DIR,{recursive:true});
       await page.evaluate(()=>window.scrollTo(0,0));
       await page.screenshot({path:`${process.env.SHOT_DIR}/admin-dispatch-filters-${width}.png`,animations:"disabled"});

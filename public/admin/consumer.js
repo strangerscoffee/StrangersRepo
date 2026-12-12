@@ -639,9 +639,13 @@ window.AdminConsumer = ({ api, html, raw, svg, put, head, toast, confirmSheet, o
   function renderDetail() {
     const target = find("consumerOrderDetail"), order = orderCache.get(selectedReference);
     if (!target) return;
-    const focused = target.contains(document.activeElement) ? document.activeElement.id : "";
+    const focused = target.contains(document.activeElement) ? document.activeElement : null;
     put(target, order ? fulfilmentDetail(order) : empty("bag", "Select an order to see its details and packing checklist."));
-    if (focused) find(focused)?.focus({ preventScroll: true });
+    if (focused) {
+      const replacement = focused.id && find(focused.id);
+      const control = replacement && !replacement.matches(":disabled") ? replacement : find("consumerDetailTitle");
+      control?.focus({ preventScroll: true });
+    }
   }
   const isOrderDrilldown = () => matchMedia("(max-width: 880px)").matches;
   function chooseOrder(reference) {

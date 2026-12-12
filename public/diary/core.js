@@ -215,6 +215,56 @@ function patchDoc(col,id,patch,exists,base,site=S.site,options){
 const patchDay=(date,p,options)=>patchDoc("days",date,p.temps||p.opening||p.closing?{...p,checksAt:Math.max(Date.now(),(S.days[date]?.signed?.at||0)+1)}:p,!!S.days[date],{date},S.site,options);
 const weekNeedsReview=w=>!!w?.signed&&Math.max(w.checksAt||0,w.at||0)>(w.signed.at||0);
 const patchWeek=(wk,p,options)=>patchDoc("weeks",wk,p.items?{...p,checksAt:Math.max(Date.now(),(S.weeks[wk]?.signed?.at||0)+1)}:p,!!S.weeks[wk],{week:wk},S.site,options);
+// A snapshot or card redraw can arrive after the note has lost focus. Keep unfinished
+// text with its record, and leave newer edits alone when an older save completes.
+function bindDiaryNote(inputSelector,buttonSelector,discardSelector,period,currentDate,write){
+  const input=$(inputSelector),button=$(buttonSelector),discard=$(discardSelector);
+  const drafts=new Map(),saving=new Set();
+  let savedText="";
+  const key=()=>`${S.site}/${currentDate()}`;
+  function update(){
+    const record=key(),busy=saving.has(record);
+    button.disabled=ro()||busy;
+    discard.hidden=!drafts.has(record);
+    discard.disabled=ro()||busy;
+  }
+  function edit(text){
+    drafts.set(key(),{text});
+    if(input.value!==text)input.value=text;
+    update();
+  }
+  input.addEventListener("input",()=>edit(input.value));
+  discard.addEventListener("click",()=>{
+    drafts.delete(key());
+    input.value=savedText;
+    input.focus({preventScroll:true});
+    update();
+  });
+  button.addEventListener("click",async()=>{
+    const record=key(),draft=drafts.get(record),date=currentDate();
+    if(saving.has(record))return;
+    const restoreFocus=document.activeElement===button;
+    saving.add(record);update();
+    const ok=await write(date,(draft?.text??input.value).trim());
+    saving.delete(record);
+    if(ok&&drafts.get(record)===draft)drafts.delete(record);
+    if(!diarySessionEnded){
+      update();
+      if(record===key()&&S.tab===period){
+        if(restoreFocus&&document.activeElement===document.body)button.focus({preventScroll:true});
+        if(ok)toast("Note saved");
+      }
+    }
+  });
+  return {edit,render:saved=>{
+    savedText=saved;
+    const value=drafts.get(key())?.text??saved;
+    if(input.value!==value)input.value=value;
+    update();
+  },clear:()=>{drafts.clear();savedText=""}};
+}
+const problemsNote=bindDiaryNote("#problems","#saveProb","#discardProb","day",()=>S.date,(date,text)=>patchDay(date,{problems:{text,...stamp()}}));
+const weeklyNote=bindDiaryNote("#wkNotes","#wkSaveNote","#wkDiscardNote","week",()=>S.week,(date,text)=>patchWeek(date,{notes:{text,...stamp()}}));
 async function saveAllChecks(period,id,label,viewed,apply,undo){
   const site=S.site,me=S.me,route=diaryRouteGeneration;
   const current=()=>!diarySessionEnded&&S.site===site&&S.me===me&&diaryRouteGeneration===route&&S.tab===period&&(period==="day"?S.date:S.week)===id;
@@ -321,10 +371,28 @@ function fail(e){
   toast(e&&e.message&&e.code&&e.code!=="unavailable"?e.message:"Couldn't save. Check your connection and try again.");
 }
 const stamp=()=>({by:S.me,at:Date.now()});
-function armDelete(btn,label,fn){
+function armDelete(btn,label,fn,confirmLabel="Tap again to remove"){
+  const ariaLabel=btn.getAttribute("aria-label");
+  let timer;
+  function reset(){
+    clearTimeout(timer);
+    btn.dataset.armed="";
+    btn.textContent=label;
+    if(ariaLabel)btn.setAttribute("aria-label",ariaLabel);
+  }
   btn.addEventListener("click",()=>{
-    if(btn.dataset.armed!=="1"){btn.dataset.armed="1";btn.textContent="Tap again to remove";setTimeout(()=>{btn.dataset.armed="";btn.textContent=label},3000);return}
-    btn.dataset.armed="";btn.textContent=label;fn();
+    if(btn.dataset.armed!=="1"){
+      btn.dataset.armed="1";
+      btn.textContent=confirmLabel;
+      if(ariaLabel)btn.setAttribute("aria-label","Confirm: "+ariaLabel);
+      timer=setTimeout(reset,3000);
+      return;
+    }
+    reset();fn();
+  });
+  btn.addEventListener("keydown",event=>{
+    if(event.key!=="Escape"||btn.dataset.armed!=="1")return;
+    event.preventDefault();reset();
   });
 }
 

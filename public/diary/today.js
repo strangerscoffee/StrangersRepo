@@ -231,7 +231,7 @@ function renderDayInner(focus){
     const[u,v]=bad[0];
     adv.append(el("div",{class:"advice"},el("b",{text:bad.length>1?`${bad.length} readings out of range`:`${u.name} is out of range (${v}°C)`}),
       el("span",{text:`Move high-risk food to a unit that's in range, check the door seal and setting, then take the reading again in 30 minutes. If it's still ${u.kind==="freezer"?"above −15°C":"above 8°C"}, call the engineer and decide what to throw away.`}),
-      R?null:el("button",{class:"btn ghost sm",type:"button",onclick:()=>{openSec($("#probCard"),"problems");renderDay();const pb=$("#problems");if(!pb.value)pb.value=`${u.name} read ${v}°C at ${time(Date.now())}. `;pb.focus();pb.scrollIntoView({block:"center",behavior:diaryScroll()})}},"Write down what you did")));
+      R?null:el("button",{class:"btn ghost sm",type:"button",onclick:()=>{openSec($("#probCard"),"problems");renderDay();const pb=$("#problems");if(!pb.value)problemsNote.edit(`${u.name} read ${v}°C at ${time(Date.now())}. `);pb.focus();pb.scrollIntoView({block:"center",behavior:diaryScroll()})}},"Write down what you did")));
   }
   const tDone=st.tN>=st.tTot&&st.tTot>0;
   secCard(tc,"temps",tDone&&!bad.length,bad.length?badgeEl("bad"):tDone?badgeEl("done"):ringEl(st.tN,st.tTot),"Temperatures",
@@ -257,8 +257,8 @@ function renderDayInner(focus){
       (who?who+" · ":"")+(all?`${n} of ${n}${part.allDone||part.at?` · ${nameOf((part.allDone||part).by)}, ${time((part.allDone||part).at)}`:""}`:n?`${n} of ${list.length} ticked`:key==="closing"?`After close · ${list.length} checks`:`${list.length} checks`),later);
   }
   // problems
-  const pb=$("#problems"),pt=(d.problems&&d.problems.text)||"";if(document.activeElement!==pb)pb.value=pt;
-  pb.disabled=R;$("#saveProb").disabled=R;
+  const pb=$("#problems"),pt=(d.problems&&d.problems.text)||"";problemsNote.render(pt);
+  pb.disabled=R;
   if(d.problems&&d.problems.by)ids.push(d.problems.by);
   $("#probBy").textContent=d.problems&&d.problems.at?`Saved ${time(d.problems.at)} by ${nameOf(d.problems.by)}`:"";
   secCard($("#probCard"),"problems",true,badgeEl("acc","pen"),"Problems & changes (Corrective actions)",pt?pt.split("\n")[0]:bad.length?"Note what you did about the reading":"Optional · nothing noted");

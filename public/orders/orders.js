@@ -89,13 +89,15 @@
   heading.focus({preventScroll:true});
  }
  // Polling can replace the saved opener while a detail window is open.
- function openListDialog(dialog,section,selector,fallback){
+ function openListDialog(dialog,section,selector,fallback,secondarySelector){
   openDialog(dialog);
   dialog.addEventListener('close',()=>{
    const focused=document.activeElement;
    if(view!==section || (focused!==document.body&&!dialog.contains(focused)) || !started || !workspaceAccess ||
       document.documentElement.matches('[data-orders-locked],[data-sc-session-locked]') || dialogs.some(d=>d.open))return;
-   (document.querySelector(selector)||$(fallback)).focus({preventScroll:true});
+   const opener=[selector,secondarySelector].filter(Boolean).map(selector=>document.querySelector(selector))
+    .find(button=>button?.getClientRects().length);
+   (opener||$(fallback)).focus({preventScroll:true});
   },{once:true});
  }
  function closeDialogs(){packing?.dismissConfirmation();for(const dialog of dialogs)if(dialog.open)dialog.close();}
@@ -383,7 +385,7 @@
  function packingOrderBody(row,mobile=false){
   const packedDetails=canViewShipping(row)&&['Ready','Dispatched'].includes(row.status);
   const orderActions=mobile?null:el('div',{class:'desk-order-actions'},
-   el('button',{type:'button',class:'btn sm soft',onclick:()=>openOrder(row.id)},'Open order'),
+   el('button',{type:'button',class:'btn sm soft','data-desk-order-detail':row.id,onclick:()=>openOrder(row.id,{fromDesk:true})},'Open order'),
    el('button',{type:'button',class:'btn sm soft',onclick:()=>printOne(row.id)},svg('doc'),'Print order'));
   const controls=packingControls(row,packedDetails?null:orderActions);
   return el('div',{class:mobile?'mobile-pack-body':'desk-panel-body','data-packing-order':row.id},
@@ -436,6 +438,7 @@
   const next=advance.find(item=>rows.indexOf(item)>rows.indexOf(row))||advance[0];
   const focused=document.activeElement;
   const headingFocused=host.contains(focused)&&focused.id==='deskBusiness';
+  const detailFocused=host.contains(focused)&&focused.dataset.deskOrderDetail===row?.id;
   const shippingFocused=host.contains(focused)&&focused.hasAttribute('data-royal-mail');
   const manualFocused=host.contains(focused)&&focused.hasAttribute('data-manual-handover');
   const doneFocused=host.contains(focused)&&focused.hasAttribute('data-done-delivery');
@@ -446,6 +449,7 @@
    el('p',{class:'empty'},'Choose an order to start packing.');
   replacePackingPanel(host,row,header,body);
   if(headingFocused)$('deskBusiness')?.focus({preventScroll:true});
+  if(detailFocused)host.querySelector('[data-desk-order-detail]')?.focus({preventScroll:true});
   if(shippingFocused||doneFocused)host.querySelector('[data-royal-mail]')?.focus({preventScroll:true});
   if(manualFocused)queueMicrotask(()=>host.querySelector('[data-manual-handover]:not([hidden])')?.focus({preventScroll:true}));
   if(doneFocused)queueMicrotask(()=>host.querySelector('[data-done-delivery]:not([hidden])')?.focus({preventScroll:true}));
@@ -1067,10 +1071,16 @@
  function showMobilePacking(){
   setMobilePacking(true);$('mobilePacking').parentElement.scrollTop=0;$('orderTitle').focus({preventScroll:true});
  }
- function openOrder(id,{prepare=false,fromQueuePacking=false}={}){
+ function openOrder(id,{prepare=false,fromQueuePacking=false,fromDesk=false}={}){
   warmPacking();
   return withOrder(id,row=>{
-   selected=id;packingTrigger=fromQueuePacking?id:null;editing=false;setMobilePacking(false);renderDetail(row);openDialog($('orderDialog'));
+   selected=id;packingTrigger=fromQueuePacking?id:null;editing=false;setMobilePacking(false);renderDetail(row);
+   const dialog=$('orderDialog');
+   if(view==='orders'&&!fromQueuePacking){
+    const key=CSS.escape(id),queueRow=`#orderList [data-order-id="${key}"]`;
+    const opener=fromDesk?`#packingDesk [data-desk-order-detail="${key}"]`:queueRow;
+    openListDialog(dialog,'orders',opener,'search',fromDesk?queueRow:undefined);
+   }else openDialog(dialog);
    if(prepare&&['New','Preparing'].includes(row.status))showMobilePacking();
   });
  }
