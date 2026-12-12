@@ -45,7 +45,9 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   await migrateQuickBooksRuntime({DB:{prepare:sql=>{runtime.push(sql);return{};},batch:async()=>[]}});
   const eventsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_events('));
   const exportsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_exports('));
-  assert.ok(eventsTable && exportsTable);
+  const mappingsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_environment_mappings('));
+  const observationsTable=runtime.find(sql=>sql.startsWith('CREATE TABLE IF NOT EXISTS quickbooks_observations('));
+  assert.ok(eventsTable && exportsTable && mappingsTable && observationsTable);
   const preSql = `CREATE TABLE schema_migrations(id INTEGER PRIMARY KEY,name TEXT NOT NULL,applied_at INTEGER NOT NULL);
     WITH RECURSIVE versions(id) AS (SELECT 1 UNION ALL SELECT id+1 FROM versions WHERE id<82)
     INSERT INTO schema_migrations SELECT id,'previous',1 FROM versions;
@@ -59,18 +61,31 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
     CREATE TABLE rota_contract_history(user_id TEXT NOT NULL, from_day TEXT NOT NULL, contract_min REAL, contract_max REAL,
       at INTEGER NOT NULL, PRIMARY KEY(user_id,from_day));
     ${HISTORY_SCHEMA.join(';')};
-    ${SMART_HISTORY_SCHEMA[0]};
-    ${SMART_HISTORY_SCHEMA[1]};
+    ${SMART_HISTORY_SCHEMA.slice(0,6).join(';')};
     INSERT INTO qb_history_links VALUES('123','original','c-82','500',1234);
     UPDATE qb_history_settings SET customers=1 WHERE id=1;
     CREATE TABLE quickbooks_connections(environment TEXT PRIMARY KEY,status TEXT,realm_id TEXT,generation TEXT,version INTEGER,country TEXT,currency TEXT,company_name TEXT);
     ${eventsTable};
     ${exportsTable};
+    ${mappingsTable};
+    ${observationsTable};
+    -- Migration 12 already created customer accounts in v82.
+    CREATE TABLE wholesale_accounts (id TEXT PRIMARY KEY, customer_id TEXT NOT NULL UNIQUE, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      password_hash TEXT NOT NULL, password_salt TEXT NOT NULL, must_change INTEGER NOT NULL DEFAULT 1, active INTEGER NOT NULL DEFAULT 1,
+      approval_status TEXT NOT NULL DEFAULT 'approved' CHECK(approval_status IN ('pending', 'approved', 'rejected')),
+      session_ver INTEGER NOT NULL DEFAULT 1, failed INTEGER NOT NULL DEFAULT 0, locked_until INTEGER NOT NULL DEFAULT 0,
+      version INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, last_login_at INTEGER);
     INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,retry_at,created_at)
       VALUES('pending-82','production','123','Invoice','456','update',1,1000,1);
     INSERT INTO quickbooks_exports(environment,realm_id,company_name,company_vat,invoice_id,request_id,fingerprint,payload,
       payload_hash,source_hash,created_by,preview,profiles,connection_generation,mapping_version,created_at,updated_at,state,remote_id,last_error)
       VALUES('production','123','Original company','',1,'legacy-request','','{}','','','fixture','{}','{}','original',1,1,1,'review','789','Number taken: previous review');
+    -- The register migration adds triggers to the existing invoice and coverage tables.
+    CREATE TABLE wholesale_invoices (seq INTEGER PRIMARY KEY AUTOINCREMENT, invoice_number TEXT NOT NULL UNIQUE, order_id TEXT NOT NULL UNIQUE,
+      customer_id TEXT NOT NULL, request_key TEXT NOT NULL, data TEXT NOT NULL, issued_at INTEGER NOT NULL, issued_by TEXT NOT NULL,
+      paid INTEGER NOT NULL DEFAULT 0 CHECK(paid IN (0,1)), paid_date TEXT, paid_at INTEGER,
+      payment_reference TEXT NOT NULL DEFAULT '', payment_version INTEGER NOT NULL DEFAULT 1);
+    CREATE TABLE wholesale_invoice_coverage (order_id TEXT PRIMARY KEY, invoice_id INTEGER NOT NULL REFERENCES wholesale_invoices(seq));
     -- Migrations 11 and 74 already ran in v82. Newer releases replace the original handover trigger.
     CREATE TABLE wholesale_preview (kind TEXT NOT NULL CHECK(kind IN ('order','customer','catalogue')),
       id TEXT NOT NULL, data TEXT NOT NULL, version INTEGER NOT NULL DEFAULT 1, updated_at INTEGER NOT NULL, PRIMARY KEY(kind,id));
@@ -94,7 +109,7 @@ test('migration 83 withholds unverified balance caches from a v82 database and p
   const old = await startServer({preSql});
   t.after(()=>old.stop());
   const session = await fetch(old.base+'/api/auth/me');
-  assert.equal(session.status, 200, await session.text() + old.log());
+  assert.equal(session.status, 200, await session.text() + JSON.stringify(old.sql('SELECT message,detail FROM errors')) + old.log());
   assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id BETWEEN 83 AND 93 ORDER BY id'),
     Array.from({length:11}, (_, index) => ({id:83 + index})));
   assert.deepEqual(old.sql('SELECT id FROM schema_migrations WHERE id IN (99,100) ORDER BY id'), [{id:99},{id:100}]);

@@ -1019,16 +1019,19 @@ test('whole account keeps earlier invoices due and reserved receipts separate fr
   await page.goto(account + '&branch=all');
   await page.locator('section').filter({has:page.getByRole('heading',{name:'Ledger totals',exact:true})})
     .getByText('£100.00',{exact:true}).first().waitFor();
-  const receipts = page.getByRole('region',{name:'Account payments'});
-  await receipts.getByText('£132.00',{exact:true}).waitFor();
-  await receipts.getByText('£0.00',{exact:true}).waitFor();
-  await receipts.getByRole('link',{name:'View account payments'}).click();
+  const position = page.getByRole('region',{name:'Financial position'});
+  const amount = label => position.locator('dt').filter({hasText:new RegExp('^' + label + '$')}).locator('xpath=following-sibling::dd');
+  await amount('Tracked outstanding').getByText('£100.00',{exact:true}).waitFor();
+  await amount('Confirmed unapplied receipts').getByText('£132.00',{exact:true}).waitFor();
+  await amount('Reserved for orders').getByText('£132.00',{exact:true}).waitFor();
+  await amount('Available credit').getByText('£0.00',{exact:true}).waitFor();
+  await position.getByRole('link',{name:'View account payments'}).click();
   await page.waitForURL(url => url.hash === '#payment-hub/payments?env=production&realmId=' + realm + '&accountId=' + customer);
   await page.getByRole('button',{name:/BANK-72/}).waitFor();
   assert.equal(await page.getByText('BANK-73',{exact:true}).count(),0);
   await page.goto(account + '&branch=primary');
   await page.getByRole('link',{name:'Whole account',exact:true}).waitFor();
-  assert.equal(await page.getByRole('region',{name:'Account payments'}).count(),0);
+  assert.equal(await page.getByRole('region',{name:'Financial position'}).count(),0);
 });
 
 test('receipt sync shows live activity, respects reduced motion and settles without taking focus', {timeout:60_000}, async t => {

@@ -1,3 +1,4 @@
+import { reservationIntegrityIssue } from './paymentIntegrity';
 import type { StaffSession, User } from '../auth';
 import { staffWritePermission, type StaffWritePermission } from '../access';
 import { ApiError, type Env, invalid, json, readJson } from '../http';
@@ -168,7 +169,7 @@ function reservationEligibility(env: Env, company: Connection, receipt: Reservat
       WHERE p.environment=? AND p.realm_id=? AND p.payment_id=? AND p.version=?
         AND p.connection_generation=? AND p.connection_version=? AND p.status='available' AND p.effect='cash' AND p.currency='GBP'
         AND p.customer_id=? AND v.local_id=? AND o.id=? AND o.version=? AND o.kind='order' AND ${PAYABLE_ORDER}
-        AND ${activeCompany} AND NOT ${newerPaymentEvidence}
+        AND ${activeCompany} AND NOT ${newerPaymentEvidence} AND NOT ${reservationIntegrityIssue}
         AND NOT EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.order_id=o.id AND x.environment=p.environment AND x.realm_id=p.realm_id)
         AND ${auto ? `p.reference=? AND ${automaticReservationGate} AND NOT EXISTS(SELECT 1 FROM wholesale_invoice_coverage c WHERE c.order_id=o.id)
           AND (p.reference=o.id OR 1=(SELECT COUNT(*) FROM wholesale_preview q WHERE q.kind='order'

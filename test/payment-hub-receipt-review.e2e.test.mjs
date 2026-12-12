@@ -505,3 +505,134 @@ test('Payments shows settled and unapplied name matches in the register before a
     } finally { await context.close(); }
   }
 });
+
+test('the receipt register shares a hovered cursor with click and discards it when the filter changes', { timeout:60_000 }, async t => {
+  const open = await openFixture(t);
+  const context = await open(1440, 900);
+  t.after(() => context.close());
+  const decisions = Array.from({length:52}, (_, index) => ({...decisionReceipt, paymentId:String(81100+index),
+    reference:`Fixture decision ${index+1}`}));
+  const {promise:reviewStarted,resolve:reviewStart} = Promise.withResolvers();
+  const {promise:reviewHeld,resolve:releaseReview} = Promise.withResolvers();
+  const {promise:decisionStarted,resolve:decisionStart} = Promise.withResolvers();
+  const {promise:decisionHeld,resolve:releaseDecision} = Promise.withResolvers();
+  const cursorReads = [];
+  await routeReceipts(context,{decisionRows:decisions, async request(params) {
+    if (!params.has('cursor')) return;
+    const status = params.get('status');
+    cursorReads.push([status,params.get('env'),params.get('realmId'),params.get('cursor')]);
+    if (status === 'review') { reviewStart(); await reviewHeld; }
+    if (status === 'decision') { decisionStart(); await decisionHeld; }
+  }});
+  const page = await context.newPage();
+  page.setDefaultTimeout(10_000);
+  await page.goto(hub + '/payments?queue=review');
+  const more = page.getByRole('button',{name:'Load more receipts'});
+  const showDecisions = page.getByRole('button',{name:'Needs your decision 52'});
+  try {
+    await showDecisions.waitFor();
+    assert.deepEqual(cursorReads,[]);
+    await more.hover();
+    await reviewStarted;
+    await showDecisions.click();
+    await page.getByRole('button',{name:/Fixture decision 50/}).waitFor();
+    releaseReview();
+    assert.equal(await page.getByRole('button',{name:/Fixture decision 51/}).count(),0);
+    await more.hover();
+    await decisionStarted;
+    await more.click();
+    releaseDecision();
+    await page.getByRole('button',{name:/Fixture decision 51/}).waitFor();
+    assert.deepEqual(cursorReads,[
+      ['review','production',company.realmId,'50'],['decision','production',company.realmId,'50'],
+    ]);
+  } finally {
+    releaseReview();
+    releaseDecision();
+  }
+});
+
+test('a customer ownership group opens affected receipts and returns to the same decision', { timeout:90_000 }, async t => {
+  const open = await openFixture(t);
+  for (const [width,height,layout] of [[390,844,'mobile'],[1440,960,'desktop']]) {
+    const context = await open(width,height);
+    try {
+      const affected = [decisionReceipt, ...Array.from({ length:99 }, (_,index) => ({
+        ...decisionReceipt, paymentId:String(58899-index), reference:'RIDES-'+(index+1), totalPence:7200+index,
+      }))];
+      const grouped = { ...decisionReceipt, ownershipReceiptCount:100 };
+      const other = { ...decisionReceipt, paymentId:'58001', customerId:'2100', customerName:'Riverside Wholesale Limited', reference:'OTHER-58001' };
+      const detailReceipts = [...affected,other];
+      let confirmed = false;
+      const writes = [];
+      await context.route(url => url.pathname === receiptPath, route => route.fulfill({ json:{
+        company,sync,count:confirmed ? 1 : 101,displayCount:confirmed ? 1 : 2,
+        receipts:confirmed ? [other] : [grouped,other],nextCursor:null,
+        summary:{ reviewCount:confirmed ? 1 : 101, needsDecisionCount:confirmed ? 1 : 101, awaitingRefreshCount:0 },
+      }}));
+      await context.route(url => url.pathname === receiptPath+'/sync', route => route.fulfill({ json:{ company,sync } }));
+      await context.route(url => detailReceipts.some(receipt => url.pathname === receiptPath+'/'+receipt.paymentId), route => {
+        const receipt = detailReceipts.find(entry => route.request().url().includes('/receipts/'+entry.paymentId));
+        return route.fulfill({ json:{ company,sync,receipt } });
+      });
+      await context.route(url => url.pathname === receiptPath+'/'+grouped.paymentId+'/ownership', route => {
+        const offset = Number(new URL(route.request().url()).searchParams.get('offset')) || 0;
+        return route.fulfill({ json:{ customerId:grouped.customerId,count:100,confirmationId:decisionReceipt.paymentId,
+          receipts:affected.slice(offset,offset+30),nextOffset:offset+30 < 100 ? offset+30 : null } });
+      });
+      await context.route(url => url.pathname === '/api/admin/wholesale/quickbooks/history', route => route.fulfill({
+        json:{ connected:true, realmId:company.realmId, company:company.name, mappingVersion:1, connectionVersion:1, linkVersion:0 },
+      }));
+      await context.route(url => url.pathname === '/api/admin/wholesale/customers', route => route.fulfill({
+        json:{ customers:[{ id:'riverside', business:'Riverside Wholesale Limited' }] },
+      }));
+      await context.route(url => url.pathname === '/api/admin/wholesale/quickbooks/history/customer-link', route => {
+        writes.push(route.request().postDataJSON());
+        confirmed = true;
+        return route.fulfill({ json:{} });
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(10_000);
+      await page.goto(hub+'/payments?queue=decision');
+      const groupRow = page.locator('[data-act="wh-invoice-payment-select"][data-id="58901"]');
+      await groupRow.getByText('100 receipts').waitFor();
+      await groupRow.click();
+      const group = page.getByRole('region',{ name:'Riverside Wholesale',exact:true });
+      await group.getByRole('heading',{ name:'100 affected receipts' }).waitFor();
+      await group.getByRole('button',{ name:'Confirm customer ownership' }).waitFor();
+      await capture(page,`${layout}-ownership-group.png`);
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth),true);
+      await page.getByRole('button',{ name:'Hide figures',exact:true }).first().click();
+      const subtitle = page.locator('[data-receipt-current] .ph-detail-subtitle');
+      assert.equal(await subtitle.getByText('QuickBooks customer #4321 · Example QuickBooks company',{ exact:true }).isVisible(),false);
+      await page.getByRole('button',{ name:'Figures hidden',exact:true }).first().click();
+      const more = group.getByRole('button',{ name:'Load more affected receipts' });
+      const receiptRow = group.getByRole('button',{ name:/RIDES-31\b/ });
+      await more.click();
+      await receiptRow.click();
+      const detail = page.getByRole('region',{ name:'RIDES-31' });
+      await detail.getByText('£72.30',{ exact:true }).waitFor();
+      await capture(page,`${layout}-ownership-receipt.png`,detail.getByRole('button',{ name:'Back to affected receipts' }));
+      await detail.getByRole('button',{ name:'Back to affected receipts' }).click();
+      assert.equal(await receiptRow.evaluate(node => node === document.activeElement),true);
+      await group.getByRole('button',{ name:'Confirm customer ownership' }).click();
+      let sheet = page.locator('#qbHistoryCustomerLink');
+      await sheet.getByText(/all 100 affected receipts/).waitFor();
+      if (width < 500) await capture(page,'mobile-ownership-confirm.png');
+      await sheet.getByRole('button',{ name:'Back to affected receipts' }).click();
+      await receiptRow.waitFor();
+      assert.equal(writes.length,0);
+      await group.getByRole('button',{ name:'Confirm customer ownership' }).click();
+      await sheet.getByRole('button',{ name:'Choose a wholesale business' }).click();
+      await page.getByRole('button',{ name:/Riverside Wholesale Limited Strangers ID/ }).click();
+      await sheet.getByRole('checkbox',{ name:/I confirm/ }).check();
+      await sheet.getByRole('button',{ name:'Save confirmed link' }).click();
+      await groupRow.waitFor({ state:'detached' });
+      assert.equal(writes.length,1);
+      assert.equal(writes[0].receiptOwnershipGroup,true);
+      assert.equal(writes[0].quickbooksId,grouped.customerId);
+      assert.equal(writes[0].receiptId,decisionReceipt.paymentId);
+      await page.locator('[data-act="wh-invoice-payment-select"][data-id="58001"]').waitFor();
+    } finally { await context.close(); }
+  }
+});

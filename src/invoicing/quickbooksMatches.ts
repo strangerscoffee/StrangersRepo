@@ -240,11 +240,11 @@ async function apply(req: Request, env: Env, user: User) {
       AND EXISTS(SELECT 1 FROM quickbooks_settings WHERE id=1 AND active_environment='production' AND version=?6)
       AND EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production' AND status='connected' AND realm_id=?2 AND generation=?7 AND version=?8)
       AND COALESCE((SELECT version FROM quickbooks_environment_mappings WHERE environment='production' AND realm_id=?2),0)=?9
-      AND EXISTS(SELECT 1 FROM users WHERE id=?10 AND role='admin' AND active=1)`)
+      AND EXISTS(SELECT 1 FROM users WHERE id=?10 AND role='admin' AND active=1) RETURNING order_id`)
     .bind(JSON.stringify(rows), company.realm_id, user.name, Date.now(), rows.length, settingsVersion,
       company.generation, company.version, mappingVersion, user.id, scope, related.length,
-      JSON.stringify(related.map(order => [order.id, order.version, order.customerId, order.customerVersion])), customerNames).run();
-  if (result.meta.changes !== rows.length) throw changed();
+      JSON.stringify(related.map(order => [order.id, order.version, order.customerId, order.customerVersion])), customerNames).all<{order_id: string}>();
+  if (result.results.length !== rows.length) throw changed();
   await audit(env, "wholesale_invoiced_elsewhere", user.name, "Marked " + recorded.length + " order" + (recorded.length === 1 ? "" : "s")
     + " as already invoiced in QuickBooks: " + recorded.map(entry => entry.business + " " + entry.orderId + " = QuickBooks " + (entry.invoice.number || "#" + entry.invoice.id)
       + (entry.match === "amount" ? " (different total)" : "")).join("; ") + ". Nothing was emailed or posted.");

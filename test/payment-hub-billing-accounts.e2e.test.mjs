@@ -116,6 +116,9 @@ async function checkDirectoryControls(page) {
 }
 
 async function checkSheetHeader(page) {
+  await page.locator('#sheet').evaluate(async node => {
+    await Promise.allSettled(node.getAnimations().map(animation => animation.finished));
+  });
   const mast = await page.locator('.ph-shell-head').boundingBox();
   const header = await page.locator('#sheet .wi-head').boundingBox();
   assert.ok(header.y >= mast.y + mast.height - 1, JSON.stringify({ mast, header }));
@@ -158,10 +161,12 @@ test('Billing accounts uses a single phone pane and preserves the desktop direct
 
   await statement.tap();
   await heading(sheet, 'Account statement').waitFor();
+  await checkSheetHeader(mobile);
   await back.tap();
   await details.waitFor();
   await schedule.tap();
   await heading(sheet, 'Billing schedule').waitFor();
+  await checkSheetHeader(mobile);
   await back.tap();
   await details.waitFor();
 
@@ -421,4 +426,90 @@ test('Hide figures also masks the billing directory and details as accounts load
       await heading(main, 'Invoice register').waitFor();
     } finally { await context.close(); }
   }
+});
+
+test('Billing account shows the verified financial position and paginates masked activity', { timeout:60_000 }, async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  await seedAccounts(fixture);
+  const db = await fixture.runtime.getD1Database('DB'), now = Date.now(), realm = '1234567890';
+  await db.batch([
+    db.prepare("UPDATE quickbooks_connections SET realm_id=?,generation='ledger-fixture',version=1,status='connected',country='GB',currency='GBP',updated_at=? WHERE environment='production'").bind(realm,now - 1000),
+    db.prepare("INSERT INTO quickbooks_environment_mappings(environment,realm_id,data,version,updated_at) VALUES('production',?,?,1,?)").bind(realm, JSON.stringify({customerLinks:{beech:'23'}}), now),
+    db.prepare(`INSERT INTO qb_payment_sync(environment,realm_id,connection_generation,connection_version,phase,scan_started_at,covered_through,covered_from)
+      VALUES('production',?,'ledger-fixture',1,'cdc',?,?,'2024-01-01')`).bind(realm,now - 1000,now),
+    db.prepare("UPDATE wholesale_invoices SET data=json_set(data,'$.totals.grossPence',32650) WHERE customer_id='beech'"),
+    ...Array.from({length:31}, (_, i) => db.prepare(`INSERT INTO qb_payment_receipts(environment,realm_id,payment_id,connection_generation,connection_version,
+      customer_id,customer_name,reference,txn_date,currency,total_pence,unapplied_pence,effect,status,reason,provider_updated_at,read_started_at,observed_at,evidence_key,write_key)
+      VALUES('production',?,?,'ledger-fixture',1,'23',?,?,'2024-02-10','GBP',?,?,?,?, '',?,?,?,'fixture','fixture')`)
+        .bind(realm,String(900+i),invoiceBusiness,i ? `Earlier reference ${i}` : 'Fixture deposit',i ? 0 : 15000,i ? 0 : 15000,
+          i ? 'credit' : 'cash',i ? 'applied' : 'available',now,now,now)),
+    db.prepare(`INSERT INTO qb_payment_reservations(id,environment,realm_id,payment_id,order_id,local_customer_id,customer_id,currency,
+      amount_pence,requested_pence,status,allocation_baseline,created_at,updated_at,updated_by)
+      VALUES('ledger-hold','production',?,'900','fixture-order','beech','23','GBP',5000,5000,'reserved','[]',?,?,'Fixture Admin')`).bind(realm,now,now),
+  ]);
+  const browser = await chromium.launch(process.env.CHROMIUM_PATH ? { executablePath:process.env.CHROMIUM_PATH } : {});
+  t.after(() => browser.close());
+  const desktop = await openLocalBrowser(fixture, browser, {width:1440,height:1080}, true);
+  const page = await desktop.newPage();
+  await openDirectory(page);
+  const accounts = page.locator('.iw-account-list');
+  await accountRow(accounts, 'Beech').click();
+  const position = page.locator('section').filter({has:heading(page,'Financial position')}).last();
+  const metrics = position.locator('.ph-balances');
+  await metrics.getByText('£226.50', {exact:true}).waitFor();
+  for (const amount of ['£326.50','£150.00','£50.00','£100.00']) await metrics.getByText(amount, {exact:true}).waitFor();
+  await capture(page,'ledger-desktop-position');
+  await page.locator('.ph-position-activity summary').click();
+  const timeline = page.locator('.ph-position-timeline');
+  assert.equal(await timeline.locator('li').count(),30);
+  await page.getByRole('button',{name:'Load earlier activity'}).click();
+  await page.getByText('All recorded activity is shown.').waitFor();
+  await timeline.getByText('Fixture deposit',{exact:true}).waitFor();
+  assert.equal(await timeline.locator('li').count(),33);
+  const privacy = page.locator('.ph-mast-privacy');
+  await privacy.click();
+  assert.equal(await metrics.getByText('£226.50',{exact:true}).isVisible(),false);
+  assert.equal(await timeline.getByText('Fixture deposit',{exact:true}).isVisible(),false);
+  await capture(page,'ledger-desktop-hidden');
+  await privacy.click();
+
+  let release;
+  const deferred = new Promise(resolve => { release = resolve; });
+  await page.route('**/receipts/account-position/acacia', async route => { await deferred; await route.continue().catch(() => {}); });
+  await accountRow(accounts, shortBusiness).click();
+  await accountRow(accounts, 'Beech').click();
+  await metrics.getByText('£226.50',{exact:true}).waitFor();
+  release();
+  await checkNoOverflow(page);
+
+  const phone = await openLocalBrowser(fixture, browser, {width:360,height:844}, true, {hasTouch:true});
+  const mobile = await phone.newPage();
+  await mobile.emulateMedia({colorScheme:'dark'});
+  await openDirectory(mobile);
+  await accountRow(mobile,'Beech').tap();
+  const sheet = mobile.locator('#sheet');
+  await sheet.getByText('£226.50',{exact:true}).waitFor();
+  const singleLine = async amount => {
+    const text = sheet.locator('.ph-balances').getByText(amount,{exact:true});
+    await text.waitFor();
+    assert.equal(await text.evaluate(node => {
+      const range = document.createRange();
+      range.selectNodeContents(node);
+      return range.getClientRects().length;
+    }),1);
+  };
+  await singleLine('£226.50');
+  await capture(mobile,'ledger-phone-position');
+  await sheet.getByRole('button',{name:'Activity',exact:true}).tap();
+  await heading(sheet,'Financial activity').waitFor();
+  await sheet.getByText('Payment reserved',{exact:true}).scrollIntoViewIfNeeded();
+  await capture(mobile,'ledger-phone-activity');
+  await checkNoOverflow(mobile);
+
+  await db.prepare("UPDATE qb_payment_receipts SET total_pence=1234567890,unapplied_pence=1234567890 WHERE payment_id='900'").run();
+  await mobile.reload();
+  await accountRow(mobile,'Beech').tap();
+  await singleLine('£12,345,678.90');
+  await checkNoOverflow(mobile);
 });

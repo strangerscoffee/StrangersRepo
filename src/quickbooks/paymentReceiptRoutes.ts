@@ -5,16 +5,21 @@ import { csvCell } from '../../public/shared/csv.js';
 import { connection, environment, id, type Connection } from './connection';
 import { wakeQuickBooksReceipts } from './paymentReceiptBackground';
 import { heldReservationAmount } from './paymentAllocationEvidence';
+import { receiptAllocationSuggestion } from './paymentAllocationSuggestions';
 import { applicationEnabled } from './paymentApplications';
 import { settings } from './settings';
 import { object, version } from '../wholesaleStore';
 import { receiptChanged, receiptReservationQuery, receiptReservations, revalidatePaymentReservations, savedPaymentReceipt, verifiedOwnerQuery, type ReceiptReservationRow } from './paymentReservations';
-import { receiptApplicationIssue, receiptInvoices, receiptNameCandidate, receiptNameMatches, receiptReservationIssue } from './paymentReceiptMatches';
+import { receiptApplicationIssue, receiptInvoices, receiptNameCandidate, receiptNameMatches, receiptReservationIssue,
+  receiptReviewedAliasCandidate, receiptTradingCandidate } from './paymentReceiptMatches';
 import { paymentSyncRow, RECEIPT_STALE_AFTER, requestPaymentReceiptSync } from './paymentReceiptSync';
 import { blockedPaymentEvidence, pendingPaymentEvidence, recheckPayment, type PaymentReceipt } from './paymentReceipts';
 import { allocationDetails, receiptSplitSuggestion, reviewSplit, setEvidenceHold } from './paymentSplit';
 import { receiptEvidenceHeld, splitReceiptBusy } from './paymentSplitSchema';
 import { internalShopReceipt } from './internalShopPayments';
+import { paymentHealth } from './paymentHealth';
+import { allocationIntegrityReview, reservationIntegrityIssue } from './paymentIntegrity';
+import { paymentRegisterProjection } from './paymentRegisterProjection';
 
 const PAGE = 50;
 const needsReview = 'review_kind IS NOT NULL';
@@ -39,6 +44,7 @@ type DisplayReceipt = PaymentReceipt & {
   account_id: string | null; account_name: string | null; review_reason: string; display_status: string; reserved_pence: number;
   matched_account_id: string | null; matched_account_name: string | null;
   review_issue: string | null;
+  ownershipReceiptCount?: number; ownershipReceiptPence?: number;
   available_pence: number; scoped_reserved_pence: number; counted: number; internal_shop: number; review_kind: 'refresh' | 'decision' | null;
 };
 interface ReceiptSummary {
@@ -46,7 +52,7 @@ interface ReceiptSummary {
   awaitingRefreshCount: number; needsDecisionCount: number; unverifiedCreditCount: number;
 }
 type ReceiptTotals = {internalPence: number; externalPence: number; awaitingAllocationPence: number; from: string | null; to: string | null};
-type ReceiptSummaryRow = ReceiptSummary & ReceiptTotals & {accountVerified: number | null; lastCheckedAt: number | null};
+type ReceiptSummaryRow = ReceiptSummary & ReceiptTotals & {displayCount: number | null; accountVerified: number | null; lastCheckedAt: number | null};
 
 async function scopedCompany(req: Request, env: Env) {
   const params = new URL(req.url).searchParams;
@@ -108,7 +114,7 @@ const companyDto = (company: Connection) => ({
   environment: company.environment, realmId: company.realm_id || null, name: company.company_name, status: company.status, currency: company.currency || 'GBP',
 });
 
-function receiptQueries(company: Connection, stale: boolean, paymentId: string | null, filters: RegisterFilter) {
+function receiptQueries(company: Connection, stale: boolean, paymentId: string | null, filters: RegisterFilter, forCustomer = false) {
   const params = [company.environment, company.realm_id, company.generation, null, company.version, stale ? 1 : 0,
     Date.now() - RECEIPT_STALE_AFTER, filters.q, paymentId, filters.status, filters.from, filters.to, filters.accountId, filters.orderId,
     filters.scope, filters.amountPence] as const;
@@ -121,6 +127,7 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
     WHEN ${receiptApplicationIssue} THEN 'application'
     WHEN p.status='review' THEN 'receipt'
     WHEN ${receiptReservationIssue('v.local_id IS NULL')} THEN 'reservation'
+    WHEN ${reservationIntegrityIssue} THEN 'integrity'
     WHEN p.status IN ('void','deleted') THEN NULL
     WHEN shop.customer_id IS NULL AND p.status='available' AND ${receiptEvidenceHeld('p')} THEN 'held'
     WHEN shop.customer_id IS NULL AND v.local_id IS NULL AND m.local_id IS NULL THEN 'ownership'
@@ -152,14 +159,14 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
     )`;
   const owners = verifiedOwnerQuery(filters.accountId ? '?13' : '');
   const matchFilter = !!filters.accountId && !filters.orderId;
-  const matches = company.environment === 'production' && company.status === 'connected' && !filters.orderId;
+  const matches = company.environment === 'production' && company.status === 'connected' && !filters.orderId && !filters.verifiedOnly;
   const candidates = matches ? receiptNameMatches(matchFilter ? '?13' : '') :
     'receipt_name_matches(remote_id,local_id,business) AS (SELECT NULL,NULL,NULL WHERE 0)';
   const account = filters.accountId ? matchFilter && matches ? '(v.local_id=?13 OR m.local_id=?13)' :
     'p.customer_id IN (SELECT remote_id FROM owners WHERE local_id=?13) AND v.local_id=?13' : '?13 IS NULL';
   // Stream aggregate rows through a co-routine so SQLite reuses the review classification across summary columns.
-  const query = (aggregate = false) => `WITH ${owners}, ${candidates}, receipts AS (
-    SELECT ${aggregate ? 'p.environment,p.realm_id,p.payment_id,p.status,p.reason,p.total_pence,p.unapplied_pence,p.observed_at,p.effect,p.txn_date' :
+  const query = (aggregate = false, registerPage = '') => `WITH ${owners}, ${candidates}, ${registerPage} receipts AS ${filters.verifiedOnly ? 'MATERIALIZED ' : ''}(
+    SELECT ${aggregate ? 'p.environment,p.realm_id,p.payment_id,p.customer_id,p.connection_generation,p.status,p.reason,p.total_pence,p.unapplied_pence,p.observed_at,p.effect,p.txn_date' :
       `p.*,v.local_id AS account_id,v.business AS account_name,m.local_id AS matched_account_id,m.business AS matched_account_name`},
       (m.local_id IS NOT NULL) AS matched_owner,(v.local_id IS NOT NULL) AS verified_owner,
       (shop.customer_id IS NOT NULL) AS internal_shop,${reviewIssue} AS review_issue,
@@ -170,22 +177,24 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
       (p.effect='cash' AND p.status IN ('available','applied') AND p.connection_generation=?3 AND p.connection_version=?5 AND (?6=0 OR p.observed_at>=?7)
         AND (?13 IS NULL OR v.local_id IS NOT NULL)
         AND NOT ${pendingPaymentEvidence}) AS counted
-    FROM qb_payment_receipts p LEFT JOIN owners v ON v.remote_id=p.customer_id
+    FROM ${registerPage ? 'register_page' : 'qb_payment_receipts'} p LEFT JOIN owners v ON v.remote_id=p.customer_id
     LEFT JOIN qb_internal_shop_customers shop ON shop.environment=p.environment AND shop.realm_id=p.realm_id AND shop.customer_id=p.customer_id
     LEFT JOIN receipt_name_matches m ON ${matches ? receiptNameCandidate : '0'} AND v.local_id IS NULL AND shop.customer_id IS NULL
-    WHERE p.environment=?1 AND p.realm_id=?2 AND (?9 IS NULL OR p.payment_id=?9) AND (${search})
+    WHERE p.environment=?1 AND p.realm_id=?2 ${paymentId ? 'AND p.payment_id=?9' : ''} AND (${search})
+      ${forCustomer ? 'AND p.customer_id=?17 AND p.connection_generation=?3' : ''}
       AND (?15='all' OR (?15='internal')=(shop.customer_id IS NOT NULL))
-      AND (?11 IS NULL OR p.txn_date>=?11) AND (?12 IS NULL OR (p.txn_date<>'' AND p.txn_date<=?12))
+      ${filters.from ? 'AND p.txn_date>=?11' : ''} ${filters.to ? "AND p.txn_date<>'' AND p.txn_date<=?12" : ''}
       AND ${account}
       AND (?14 IS NULL OR EXISTS(SELECT 1 FROM qb_payment_reservations r
         WHERE r.environment=p.environment AND r.realm_id=p.realm_id AND r.payment_id=p.payment_id AND r.order_id=?14
           AND r.status IN ('reserved','review','applied')))
     ${aggregate ? 'LIMIT -1 OFFSET 0' : ''}
-  ), classified AS (
+  ), classified AS ${filters.verifiedOnly ? 'MATERIALIZED ' : ''}(
     SELECT receipts.*,
       CASE review_issue WHEN 'application' THEN 'The outcome of the payment application needs confirmation.'
         WHEN 'split' THEN 'The outcome of the payment split needs a QuickBooks check.'
         WHEN 'receipt' THEN reason
+        WHEN 'integrity' THEN '${allocationIntegrityReview}'
         WHEN 'reservation' THEN 'The order reservation needs a QuickBooks check.'
         WHEN 'ownership' THEN 'Verify which wholesale business owns this QuickBooks customer.'
         WHEN 'blocked' THEN 'The QuickBooks payment change needs another check. Select “Check for receipts” to retry.'
@@ -194,7 +203,7 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
       CASE COALESCE(review_issue,'') WHEN 'stale' THEN 'refresh' WHEN 'pending' THEN 'refresh' WHEN 'split' THEN 'refresh'
         WHEN 'held' THEN NULL WHEN '' THEN NULL ELSE 'decision' END AS review_kind
     FROM receipts
-  ), reviewed AS (
+  ), reviewed AS ${filters.verifiedOnly ? 'MATERIALIZED ' : ''}(
     SELECT classified.*,CASE WHEN ?14 IS NULL THEN reserved_pence ELSE order_reserved_pence END AS scoped_reserved_pence,
       CASE WHEN status IN ('void','deleted') THEN status WHEN review_issue='held' THEN 'held' WHEN review_reason<>'' THEN 'review'
       WHEN matched_owner AND status='available' THEN 'unapplied' WHEN status='available' AND reserved_pence>0 THEN 'reserved'
@@ -216,6 +225,7 @@ function listDto(row: DisplayReceipt) {
     totalPence: row.total_pence, unappliedPence: row.unapplied_pence, reservedPence: row.reserved_pence, availablePence: row.available_pence,
     status: row.display_status, needsReview: row.review_kind !== null, reviewKind: row.review_kind,
     suggestedSplit: row.review_issue === 'suggested',
+    ...(row.ownershipReceiptCount ? { ownershipReceiptCount: row.ownershipReceiptCount, ownershipReceiptPence: row.ownershipReceiptPence } : {}),
     internalShop: !!row.internal_shop, effect: row.effect, reason: row.review_reason || row.reason,
     providerUpdatedAt: row.provider_updated_at || null,
     observedAt: row.observed_at, version: row.version,
@@ -248,7 +258,7 @@ function readCursor(raw: string | null, company: Connection, sort: ReceiptSort):
   }
 }
 
-interface RegisterFilter { q: string; amountPence: number | null; status: string; scope: string; from: string | null; to: string | null; accountId: string | null; orderId: string | null; sort: ReceiptSort }
+interface RegisterFilter { q: string; amountPence: number | null; status: string; scope: string; from: string | null; to: string | null; accountId: string | null; orderId: string | null; sort: ReceiptSort; verifiedOnly?: boolean }
 const allReceipts: RegisterFilter = { q: '', amountPence: null, status: 'all', scope: 'all', from: null, to: null, accountId: null, orderId: null, sort: 'newest' };
 function searchAmount(q: string) {
   const match = /^(?:£\s*)?(-?(?:\d+|\d{1,3}(?:,\d{3})+))(?:\.(\d{1,2}))?$/.exec(q);
@@ -310,11 +320,44 @@ async function listReceipts(req: Request, env: Env, company: Connection) {
   const dateAndId = '(txn_date,payment_id)<(?17,?18)';
   const afterCursor = filter.sort === 'largest' ? `(total_pence<?20 OR (total_pence=?20 AND ${dateAndId}))`
     : filter.sort === 'business' ? `(${businessSortKey}>?20 OR (${businessSortKey}=?20 AND ${dateAndId}))` : dateAndId;
-  const [result, totals] = await env.DB.batch<DisplayReceipt | ReceiptSummaryRow>([
-    env.DB.prepare(`${query()} SELECT *${filter.sort === 'business' ? `,${businessSortKey} AS sortBusiness` : ''} FROM selected
-      WHERE (?17 IS NULL OR ${afterCursor}) ORDER BY ${receiptOrder(filter.sort)} LIMIT ?19`)
-      .bind(...params, cursor?.[0] ?? null, cursor?.[1] ?? null, PAGE + 1, ...(filter.sort === 'newest' ? [] : [cursor?.[2] ?? null])),
-    env.DB.prepare(`${query(true)} SELECT COUNT(*) ${reviewCategory ? 'FILTER(WHERE review_kind=?10)' : ''} AS count,
+  const ownershipGroups = filter.status === 'decision' || filter.status === 'review';
+  const groupedOwnership = `review_issue='ownership' AND connection_generation=?3 AND NOT internal_shop
+    AND length(customer_id) BETWEEN 1 AND 32 AND customer_id NOT GLOB '*[^0-9]*'`;
+  const groupCustomer = `CASE WHEN ${groupedOwnership} THEN customer_id END`;
+  const groupPartition = `PARTITION BY ${groupCustomer}, CASE WHEN (${groupedOwnership}) IS NOT TRUE THEN payment_id END`;
+  const summaryGroupCount = ownershipGroups
+    ? `COUNT(*) FILTER(WHERE ${matchesStatus}(${groupedOwnership}) IS NOT TRUE) + COUNT(DISTINCT ${groupCustomer})` : 'NULL';
+  let projection = !stale && !filter.q && !filter.accountId && !filter.orderId && company.realm_id
+    ? paymentRegisterProjection(env, company, [filter.status, filter.scope, filter.from, filter.to], [filter.sort, cursor]) : null;
+  const pageArgs = [...params, cursor?.[0] ?? null, cursor?.[1] ?? null, PAGE + 1, ...(filter.sort === 'newest' ? [] : [cursor?.[2] ?? null])];
+  const registerPage = filter.status === 'all' && !filter.q && !filter.accountId && !filter.orderId && filter.sort !== 'business'
+    ? `register_page AS MATERIALIZED (
+      SELECT p.* FROM qb_payment_receipts p INDEXED BY ${filter.sort === 'largest' ? 'qb_payment_receipts_amount' : 'qb_payment_receipts_date'}
+      WHERE environment=?1 AND realm_id=?2 AND (?15='all' OR (?15='internal')=EXISTS(
+        SELECT 1 FROM qb_internal_shop_customers shop
+        WHERE shop.environment=p.environment AND shop.realm_id=p.realm_id AND shop.customer_id=p.customer_id))
+        ${filter.from ? 'AND txn_date>=?11' : ''} ${filter.to ? "AND txn_date<>'' AND txn_date<=?12" : ''}
+        ${cursor ? `AND ${filter.sort === 'largest' ? '(total_pence,txn_date,payment_id)<(?20,?17,?18)' : dateAndId}` : ''}
+      ORDER BY ${receiptOrder(filter.sort)} LIMIT ?19
+    ),` : '';
+  const grouped = ownershipGroups ? `, grouped AS (
+    SELECT selected.*,
+      CASE WHEN ${groupedOwnership} THEN COUNT(*) OVER ownership END AS ownershipReceiptCount,
+      CASE WHEN ${groupedOwnership} THEN COALESCE(SUM(total_pence) FILTER (WHERE effect='cash') OVER ownership,0) END AS ownershipReceiptPence,
+      ROW_NUMBER() OVER (${groupPartition} ORDER BY ${receiptOrder(filter.sort)}) AS group_position
+    FROM selected
+    WINDOW ownership AS (${groupPartition})
+  )` : '';
+  const page = env.DB.prepare(`${query(false, registerPage)}${grouped}
+    SELECT payment_id, customer_id, customer_name, account_id, account_name, matched_account_id, matched_account_name,
+      reference, txn_date, currency, total_pence, unapplied_pence, reserved_pence, available_pence, display_status, review_kind,
+      review_issue, internal_shop, effect, review_reason, reason, provider_updated_at, observed_at, version
+      ${ownershipGroups ? ',ownershipReceiptCount,ownershipReceiptPence' : ''}
+      ${filter.sort === 'business' ? `,${businessSortKey} AS sortBusiness` : ''} FROM ${ownershipGroups ? 'grouped' : 'selected'}
+    WHERE ${ownershipGroups ? 'group_position=1 AND ' : ''}(?17 IS NULL OR ${afterCursor})
+    ORDER BY ${receiptOrder(filter.sort)} LIMIT ?19`).bind(...pageArgs);
+  const summaryQuery = env.DB.prepare(`${query(true)} SELECT COUNT(*) ${reviewCategory ? 'FILTER(WHERE review_kind=?10)' : ''} AS count,
+      ${summaryGroupCount} AS displayCount,
       COALESCE(SUM(total_pence) FILTER(WHERE ${matchesStatus}counted AND (NOT internal_shop OR ?15='internal')),0) AS receivedPence,
       COALESCE(SUM(scoped_reserved_pence) FILTER(WHERE ${matchesStatus}NOT internal_shop AND display_status='reserved'),0) AS reservedPence,
       COALESCE(SUM(scoped_reserved_pence) FILTER(WHERE ${matchesStatus}NOT internal_shop AND ${needsReview}),0) AS heldPence,
@@ -330,10 +373,64 @@ async function listReceipts(req: Request, env: Env, company: Connection) {
       MAX(NULLIF(txn_date,'')) FILTER(WHERE ${reviewCategory ? 'review_kind=?10' : '1'}) AS "to",
       CASE WHEN ?13 IS NOT NULL THEN EXISTS(SELECT 1 FROM owners WHERE local_id=?13) END AS accountVerified,
       MAX(observed_at) FILTER(WHERE ${matchesStatus}counted AND display_status<>'review') AS lastCheckedAt FROM ${summaryRows}`)
-      .bind(...params),
-  ]);
-  const rows = result.results as (DisplayReceipt & {sortBusiness: string})[];
-  const {accountVerified, lastCheckedAt, internalPence, externalPence, awaitingAllocationPence, from, to, ...summary} = totals.results[0] as ReceiptSummaryRow;
+      .bind(...params);
+  type PageRow = DisplayReceipt & {sortBusiness: string};
+  type Revision = {revision: string | null};
+  let rows: PageRow[] | undefined, totals: ReceiptSummaryRow | undefined;
+  let revision: string | undefined, persistSummary = false;
+  if (projection) {
+    try {
+      const cached = await projection.load();
+      if (cached?.activation === 1) await projection.activate();
+      if (cached?.activation === 0) projection = null;
+      if (projection && cached?.revision && cached.summary) {
+        const summary = JSON.parse(cached.summary) as ReceiptSummaryRow;
+        const savedPage = cached.page ? JSON.parse(cached.page) as PageRow[] : undefined;
+        const validSummary = summary && [summary.count, summary.receivedPence, summary.availablePence, summary.reviewCount,
+          summary.reservedPence, summary.heldPence, summary.awaitingRefreshCount, summary.needsDecisionCount, summary.unverifiedCreditCount,
+          summary.internalPence, summary.externalPence, summary.awaitingAllocationPence].every(Number.isSafeInteger);
+        const validPage = savedPage === undefined || Array.isArray(savedPage) && savedPage.length <= PAGE + 1 &&
+          savedPage.every(row => row && typeof row.payment_id === 'string' && typeof row.txn_date === 'string' &&
+            typeof row.display_status === 'string' && Number.isSafeInteger(row.version));
+        if (validSummary && validPage) {
+          if (savedPage) {
+            rows = savedPage;
+            totals = summary;
+          } else {
+            const [result, observed] = await env.DB.batch<PageRow | Revision>([page, projection.readRevision()]);
+            if ((observed.results[0] as Revision).revision === cached.revision) {
+              rows = result.results as PageRow[];
+              totals = summary;
+              revision = cached.revision;
+            }
+          }
+        }
+      }
+    } catch (error) {
+      if (error instanceof SyntaxError) {
+        console.warn('Unable to parse QuickBooks register projection');
+      } else {
+        console.warn('Unable to read QuickBooks register projection');
+        projection = null;
+      }
+    }
+  }
+  if (!rows || !totals) {
+    const [result, summaryResult, observed] = await env.DB.batch<PageRow | ReceiptSummaryRow | Revision>(
+      [page, summaryQuery, ...(projection ? [projection.readRevision()] : [])]);
+    rows = result.results as PageRow[];
+    totals = summaryResult.results[0] as ReceiptSummaryRow;
+    revision = (observed?.results[0] as Revision | undefined)?.revision ?? undefined;
+    persistSummary = true;
+  }
+  if (projection && revision !== undefined) {
+    try {
+      await projection.save(revision, rows, persistSummary ? totals : undefined);
+    } catch {
+      console.warn('Unable to save QuickBooks register projection');
+    }
+  }
+  const {displayCount, accountVerified, lastCheckedAt, internalPence, externalPence, awaitingAllocationPence, from, to, ...summary} = totals;
   const last = rows[PAGE - 1];
   let nextCursor = null;
   if (rows.length > PAGE) {
@@ -343,31 +440,63 @@ async function listReceipts(req: Request, env: Env, company: Connection) {
   }
   await assertCompany(env, company);
   const accountEvidence = filter.accountId ? {verified:!!accountVerified, lastCheckedAt} : undefined;
-  return json({ company: companyDto(company), sync, count: summary.count, summary, totals: {internalPence, externalPence, awaitingAllocationPence, from, to},
+  return json({ company: companyDto(company), sync, count: summary.count, ...(displayCount === null ? {} : {displayCount}), summary, totals: {internalPence, externalPence, awaitingAllocationPence, from, to},
     accountEvidence, receipts: rows.slice(0, PAGE).map(listDto), nextCursor });
 }
 
 type ReceiptAllocationRow = { type: string; id: string; amountPence: number | null; reversed: number; lineNumber: number;
   invoiceId: number | null; exportId: number | null; invoiceNumber: string | null; orderIds: string };
 
+async function receiptOwnershipGroup(req: Request, env: Env, company: Connection, paymentId: string) {
+  const rawOffset = new URL(req.url).searchParams.get('offset') ?? '0';
+  if (!/^\d{1,8}$/.test(rawOffset)) throw invalid('Choose a valid receipt page.');
+  const offset = Number(rawOffset), pageSize = 30;
+  const receipt = await savedPaymentReceipt(env, company, paymentId);
+  if (!receipt || receipt.connection_generation !== company.generation || !/^\d{1,32}$/.test(receipt.customer_id)) throw missing();
+  const { stale } = await syncStatus(env, company);
+  const group = receiptQueries(company, stale, null, allReceipts, true);
+  const { results } = await env.DB.prepare(`${group.query()}
+    SELECT *,COUNT(*) OVER () AS group_count,
+      MAX(payment_id) FILTER(WHERE connection_version=?5 AND status IN ('available','applied')
+        AND NOT ${pendingPaymentEvidence}) OVER () AS confirmation_id
+    FROM selected p WHERE review_issue='ownership' AND NOT internal_shop
+    ORDER BY txn_date DESC,payment_id DESC LIMIT ?18 OFFSET ?19`)
+    .bind(...group.params, receipt.customer_id, pageSize, offset)
+    .all<DisplayReceipt & { group_count: number; confirmation_id: string | null }>();
+  await assertCompany(env, company);
+  const count = results[0]?.group_count ?? 0;
+  return json({ customerId: receipt.customer_id, count, confirmationId: results[0]?.confirmation_id ?? null,
+    receipts: results.map(listDto), nextOffset: offset + results.length < count ? offset + results.length : null });
+}
+
 async function receiptOwnerCandidates(env: Env, company: Connection, receipt: DisplayReceipt) {
   if (company.environment !== 'production' || receipt.account_id || receipt.internal_shop ||
     !['ownership','held'].includes(receipt.review_issue ?? '')) return [];
-  // Reuse the usual identity checks and keep both same-name businesses only for comparison.
-  const { results } = await env.DB.prepare(`WITH ${verifiedOwnerQuery()}, ${receiptNameMatches('', '?8')}
-    SELECT DISTINCT m.local_id AS id,m.business,c.data->>'$.postcode' AS postcode
-    FROM qb_payment_receipts p JOIN receipt_name_matches m ON ${receiptNameCandidate}
+  type Candidate = { id: string; business: string; postcode: string | null; evidence: 'name' | 'trading' | 'alias' };
+  const bindings = [company.environment, company.realm_id, company.generation, JSON.stringify([receipt.customer_id]),
+    company.version, receipt.payment_id, receipt.version, receipt.customer_id] as const;
+  const paymentScope = `p.environment=?1 AND p.realm_id=?2 AND p.payment_id=?6 AND p.version=?7 AND p.customer_id=?8
+    AND NOT ${internalShopReceipt('p')} AND NOT ${pendingPaymentEvidence}`;
+  const readMatches = (trading: boolean) => env.DB.prepare(`WITH ${verifiedOwnerQuery()}, ${receiptNameMatches('', '?8', trading)}
+    SELECT DISTINCT m.local_id AS id,m.business,c.data->>'$.postcode' AS postcode,'${trading ? 'trading' : 'name'}' AS evidence
+    FROM qb_payment_receipts p JOIN receipt_name_matches m ON ${trading ? receiptTradingCandidate : receiptNameCandidate}
     JOIN wholesale_preview c ON c.kind='customer' AND c.id=m.local_id
-    WHERE p.environment=?1 AND p.realm_id=?2 AND p.payment_id=?6 AND p.version=?7 AND p.customer_id=?8
-      AND NOT ${internalShopReceipt('p')} AND NOT ${pendingPaymentEvidence}
-    ORDER BY m.business,m.local_id LIMIT 9`)
-    .bind(company.environment, company.realm_id, company.generation, JSON.stringify([receipt.customer_id]),
-      company.version, receipt.payment_id, receipt.version, receipt.customer_id)
-    .all<{ id: string; business: string; postcode: string | null }>();
-  if (results.length < 2 || results.length > 8) return [];
-  return results.map(candidate => {
+    WHERE ${paymentScope} ${trading ? `AND NOT (${receiptNameCandidate})` : ''}
+    ORDER BY m.business,m.local_id LIMIT 9`).bind(...bindings);
+  const alias = env.DB.prepare(`WITH ${verifiedOwnerQuery()}, ${receiptNameMatches('', '?8')}
+    SELECT m.local_id AS id,c.data->>'$.business' AS business,c.data->>'$.postcode' AS postcode,'alias' AS evidence
+    FROM receipt_directory d JOIN qb_history_aliases m
+      ON m.realm=d.realm AND m.generation=d.generation AND m.remote_id=?8 AND m.enabled=1 AND m.source='reviewed'
+    JOIN qb_payment_receipts p ON ${paymentScope} AND ${receiptReviewedAliasCandidate}
+    JOIN wholesale_preview c ON c.kind='customer' AND c.id=m.local_id`).bind(...bindings);
+  const [nameMatches, tradingMatches, aliases] = await env.DB.batch<Candidate>([readMatches(false), readMatches(true), alias]);
+  const names = nameMatches.results.length > 1 ? nameMatches.results : [];
+  const results = [...new Map([...tradingMatches.results, ...names, ...aliases.results]
+    .map(candidate => [candidate.id, candidate])).values()];
+  if (results.length > 8) return [];
+  return results.map(({ evidence, ...candidate }) => {
     const postcode = String(candidate.postcode ?? '').replace(/\s+/g, '').toUpperCase();
-    return { ...candidate, postcode: /^[A-Z][A-Z0-9]{1,3}[0-9][A-Z]{2}$/.test(postcode)
+    return { ...candidate, ...(evidence === 'name' ? {} : { evidence }), postcode: /^[A-Z][A-Z0-9]{1,3}[0-9][A-Z]{2}$/.test(postcode)
       ? postcode.slice(0,-3) + ' ' + postcode.slice(-3) : null };
   });
 }
@@ -429,27 +558,56 @@ async function receiptDetail(req: Request, env: Env, company: Connection, paymen
   const receipt = receipts.results[0] as DisplayReceipt | undefined;
   if (!receipt) throw missing();
   const allocationRows = allocations.results as ReceiptAllocationRow[];
-  const [applyEnabled, splitEnabled, splitDetail, sandboxEvidence, ownerCandidates] = await Promise.all([
+  const [applyEnabled, splitEnabled, splitDetail, sandboxEvidence, ownerCandidates, allocationSuggestion] = await Promise.all([
     !!receipt.account_id && applicationEnabled(req, env, company),
     !!receipt.account_id && !stale && applicationEnabled(req, env, company, true),
     allocationDetails(env, company, receipt, receipt.account_id, receipt.review_issue === 'suggested'),
     sandboxReceiptEvidence(env, company, receipt, allocationRows),
     receiptOwnerCandidates(env, company, receipt),
+    receiptAllocationSuggestion(env, company, receipt, stale || Boolean(sync.lastError)),
   ]);
   await assertCompany(env, company);
   const effectiveReceipt = receipt.review_reason ? { ...receipt, status: 'review' as const } : receipt;
   const reservations = receiptReservations(company, effectiveReceipt, holds.results as ReceiptReservationRow[], applyEnabled);
   return json({ company: companyDto(company), sync, applyEnabled, splitEnabled, ...(sandboxEvidence.length ? { sandboxEvidence } : {}), receipt: {
-    ...listDto(receipt), ...splitDetail, ownerCandidates, allocations: allocationRows.map(row => ({ ...row, orderIds: JSON.parse(row.orderIds),
+    ...listDto(receipt), ...splitDetail, ownerCandidates, ...(allocationSuggestion ? { allocationSuggestion } : {}),
+    allocations: allocationRows.map(row => ({ ...row, orderIds: JSON.parse(row.orderIds),
       status: row.reversed ? 'Reversed' : 'Recorded in QuickBooks' })), reservations,
   } });
 }
 
 export async function handlePaymentReceiptRoutes(req: Request, env: Env, action: string, ctx?: ExecutionContext, actor?: User, session?: StaffSession) {
+  const accountPosition = /^\/receipts\/account-position\/([A-Za-z0-9_-]{1,100})$/.exec(action);
+  if (req.method === 'GET' && accountPosition) {
+    const accountId = accountPosition[1], company = await connection(env, 'production');
+    const positionParams = new URL(req.url).searchParams, realm = positionParams.get('realmId');
+    if (realm !== null && id(realm) !== company.realm_id) throw changed();
+    if ([positionParams.get('env'), positionParams.get('environment')].some(mode => mode !== null && mode !== 'production'))
+      throw invalid('The billing account position uses QuickBooks Live.');
+    const companySummary = companyDto(company);
+    if (company.status !== 'connected' || company.country !== 'GB' || company.currency !== 'GBP' || !company.realm_id) {
+      return json({accountId, company: companySummary, status:'unavailable'});
+    }
+    const { stale, sync } = await syncStatus(env, company);
+    const { query, params } = receiptQueries(company, stale, null, { ...allReceipts, accountId, scope:'external', verifiedOnly:true });
+    const { paymentAccountPosition } = await import('./paymentAccountPosition');
+    const { credit, invoices, events, next } = await paymentAccountPosition(env, company, accountId, query(), params,
+      positionParams.get('before'), positionParams.get('summary') === '1');
+    await assertCompany(env, company);
+    if (!credit.remoteId) return json({accountId, company: companySummary, status:'ownership-unconfirmed'});
+    const creditComplete = Boolean(sync.coveredThrough && !stale && !sync.pending && !sync.lastError && !credit.reviewCount);
+    const { remoteId, historyRunId, ...figures } = credit;
+    const illustrativeNetPence = creditComplete && !invoices.unconfirmed
+      ? Math.max(0, invoices.outstandingPence - credit.availablePence) : null;
+    return json({accountId, company: companySummary, status:'verified', credit:figures, invoices,
+      creditComplete, coverageThrough:sync.coveredThrough, illustrativeNetPence, events, next});
+  }
   const detail = /^\/receipts\/(\d{1,32})$/.exec(action);
-  if (req.method === 'GET' && (action === '/receipts' || detail || action === '/receipts/export.csv')) {
+  const ownership = /^\/receipts\/(\d{1,32})\/ownership$/.exec(action);
+  if (req.method === 'GET' && (action === '/receipts' || detail || ownership || action === '/receipts/export.csv')) {
     const company = await scopedCompany(req, env);
     if (action === '/receipts/export.csv') return exportReceipts(req, env, company);
+    if (ownership) return receiptOwnershipGroup(req, env, company, ownership[1]);
     return detail ? receiptDetail(req, env, company, detail[1]) : listReceipts(req, env, company);
   }
   const review = /^\/receipts\/(\d{1,32})\/(hold-evidence|restore-review|split-preview|split-confirm|split-recheck)$/.exec(action);
@@ -468,6 +626,12 @@ export async function handlePaymentReceiptRoutes(req: Request, env: Env, action:
     }
     const result = await reviewSplit(req, env, company, receipt, actor, permission, operation, body);
     return json(result, 'status' in result && result.status === 'uncertain' ? 202 : 200);
+  }
+  if (req.method === 'GET' && action === '/receipts/health') {
+    const company = await scopedCompany(req, env);
+    const [{ sync }, health] = await Promise.all([syncStatus(env, company), paymentHealth(env, company)]);
+    await assertCompany(env, company);
+    return json({ company: companyDto(company), sync, health });
   }
   if (req.method === 'GET' && action === '/receipts/sync') {
     const company = await scopedCompany(req, env);

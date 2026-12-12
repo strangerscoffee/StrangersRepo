@@ -8,7 +8,7 @@ import {build} from 'esbuild';
 const source=(path)=>readFileSync(new URL('../'+path,import.meta.url),'utf8');
 const bundle=await build({entryPoints:['src/quickbooks/jobs.ts'],bundle:true,format:'esm',platform:'node',write:false,plugins:[{
   name:'stub-invoice-provider',setup(b){
-    b.onResolve({filter:/^\.\/(connection|observations|ledger|matchedObservations|settings|paymentReceiptSync)$/},args=>args.importer.endsWith('/jobs.ts')?
+    b.onResolve({filter:/^\.\/(connection|observations|ledger|matchedObservations|settings|paymentReceiptSync|paymentHealth)$/},args=>args.importer.endsWith('/jobs.ts')?
       {path:args.path,namespace:'provider-stubs'}:undefined);
     const modules={
       './connection':`export {activeCompany,companyScope,connection,current} from './src/quickbooks/connection';
@@ -25,6 +25,7 @@ const bundle=await build({entryPoints:['src/quickbooks/jobs.ts'],bundle:true,for
       './matchedObservations':'export const observeMatched=()=>{};',
       './settings':'export const settings=()=>({active_environment:"production"});',
       './paymentReceiptSync':'export const runPaymentReceiptSync=async()=>[];',
+      './paymentHealth':'export const queuePaymentIntegrityRechecks=async()=>{};',
     };
     b.onLoad({filter:/.*/,namespace:'provider-stubs'},args=>({contents:modules[args.path],resolveDir:process.cwd()}));
     b.onResolve({filter:/^\.\/connection$/,namespace:'provider-stubs'},args=>({path:args.path,namespace:'provider-stubs'}));
@@ -35,7 +36,8 @@ const {processEvents,pruneQuickBooksPaymentEvents,runQuickBooksJobs}=await impor
 function fixture(t){
   const db=new DatabaseSync(':memory:');t.after(()=>db.close());
   const ddl=source('src/quickbooks/runtimeSchema.ts').match(/CREATE TABLE IF NOT EXISTS quickbooks_(?:events|reconciliation)\([^"]*?\)"/g).map(sql=>sql.slice(0,-1));
-  db.exec(ddl.join(';')+`; CREATE TABLE quickbooks_connections(environment,realm_id,status,generation,version);
+  const receiptSync=source('src/quickbooks/paymentReceiptSchema.ts').match(/CREATE TABLE IF NOT EXISTS qb_payment_sync \([^`]+`/)[0].slice(0,-1);
+  db.exec([...ddl,receiptSync].join(';')+`; CREATE TABLE quickbooks_connections(environment,realm_id,status,generation,version);
     INSERT INTO quickbooks_connections VALUES('production','1','connected','reviewed',1);
     CREATE TABLE quickbooks_exports(id INTEGER PRIMARY KEY,environment,realm_id,remote_id,state,retry_at DEFAULT 0,created_at DEFAULT 1,lease_until DEFAULT 0);
     INSERT INTO quickbooks_exports(environment,realm_id,remote_id,state) VALUES('production','1','10','linked'),('production','1','20','linked');
@@ -46,7 +48,19 @@ function fixture(t){
       async all(){return {results:db.prepare(sql).all(...args)};},
       async run(){return {meta:db.prepare(sql).run(...args)};}};
   }
-  const env={DB:{prepare},realm:{production:'1'},reads:[],rateLimit:'10',retryAt:Date.now()+20*60_000};
+  async function batch(statements){
+    db.exec('BEGIN');
+    try {
+      const result=[];
+      for(const statement of statements)result.push(await statement.all());
+      db.exec('COMMIT');
+      return result;
+    } catch(error){
+      db.exec('ROLLBACK');
+      throw error;
+    }
+  }
+  const env={DB:{prepare,batch},realm:{production:'1'},reads:[],rateLimit:'10',retryAt:Date.now()+20*60_000};
   const enqueue=(key,id,created, state='queued')=>db.prepare(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at,state)
     VALUES(?,'production','1','Invoice',?,'refresh',1,?,?)`).run(key,id,created,state);
   return {db,env,enqueue};

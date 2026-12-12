@@ -69,6 +69,12 @@ export const historyPointContradiction = (entity:string,id:string,customer:strin
         EXISTS(SELECT 1 FROM qb_history_delta_mirror h WHERE h.realm=r.realm AND h.generation=r.generation AND h.entity='Customer'
           AND h.remote_id=${customer} AND h.provider_at>0 AND (h.provider_conflict=1 OR h.provider_present=0 OR h.provider_void=1))`;
 
+export const historySourceChanged = (entity:string,id:string,customer:string) => `(
+  EXISTS(SELECT 1 FROM qb_history_delta_holds b WHERE b.realm=r.realm AND b.generation=r.generation
+    AND ((b.entity=${entity} AND b.remote_id=${id}) OR (b.entity='Customer' AND b.remote_id=${customer})))
+  OR ${historyPointContradiction(entity,id,customer)}
+)`;
+
 // An eligible comparison must resolve to one business in both directions. Even an
 // ineligible/inactive QuickBooks customer can demonstrate that a name or inbox is shared.
 const smartIdentities = `smart_capture AS (
@@ -233,13 +239,7 @@ export const HISTORY_ROUTING_CTE = `WITH capture AS (SELECT * FROM qb_history_ru
     CASE
       WHEN NOT r.current_scope THEN 'scope'
       WHEN r.state='published' AND (${historyUnverifiedMerge('d.kind','d.remote_id','d.customer_ref','d.day')}) THEN 'merged-customer'
-      WHEN r.state='published' AND (
-        EXISTS(SELECT 1 FROM qb_history_delta_holds b WHERE b.realm=r.realm AND b.generation=r.generation AND b.entity=d.kind
-          AND b.remote_id=d.remote_id) OR
-        EXISTS(SELECT 1 FROM qb_history_delta_holds b WHERE b.realm=r.realm AND b.generation=r.generation AND b.entity='Customer'
-          AND b.remote_id=d.customer_ref) OR
-        (${historyPointContradiction('d.kind','d.remote_id','d.customer_ref')})
-      ) THEN 'source-changed'
+      WHEN r.state='published' AND ${historySourceChanged('d.kind','d.remote_id','d.customer_ref')} THEN 'source-changed'
       WHEN d.kind='Invoice' AND e.id IS NOT NULL AND (e.state<>'linked' OR issued.seq IS NULL) THEN 'export-review'
       WHEN d.kind='Invoice' AND e.id IS NOT NULL AND x.remote_id IS NOT NULL
         AND (x.owners<>1 OR x.local_id<>issued.customer_id) THEN 'document-owner'

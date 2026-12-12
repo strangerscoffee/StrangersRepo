@@ -336,6 +336,25 @@ The owner sets the independent `QUICKBOOKS_TOKEN_KEY` once as a Cloudflare secre
 
 Existing Live payment observations continue while Sandbox is active. Exports retain their original company/request ID and do not send emails or collect money. Customers see only their own Live-linked balances; PDFs keep the issued financial snapshot. JSON backups exclude credentials/nonces/leases/Live approval and pause unlinked exports. Raw D1 restores need the disconnect/pause SQL in the guide before traffic resumes; preserve the namespace, frozen operations and remote links for duplicate protection.
 
+### Payment register projection rollout
+
+Migration 108 adds register indexes and a read projection in D1. Migration 109 adds QuickBooks financial health checks. The projection stays passive through migration and enables its revision triggers on the first eligible register read from the new Worker. Use a full cutover for this release. For a gradual rollout alongside a Worker that predates the register projection, pause the projection before sending any requests to the new version and resume it after all traffic has switched.
+
+Run this on the application's D1 database before routing traffic back to a Worker that predates the register projection. Older versions rely on D1 change counts that include trigger writes.
+
+```sql
+UPDATE qb_payment_register_revision SET activation=0 WHERE environment='' AND realm_id='';
+```
+
+The register reads live evidence while paused. Once all traffic returns to a compatible Worker, resume the projection with:
+
+```sql
+UPDATE qb_payment_register_revision SET activation=1 WHERE environment='' AND realm_id='';
+```
+
+The next eligible read activates a new revision and rebuilds only the page and totals it needs. Existing projected results from the previous activation are ignored.
+
+
 ## Page loading
 
 The mobile wholesale header is one 64 px row with Coffee/Orders, cart and a native account popover. Existing account/sign-out actions and staff preview Admin access stay available in that menu; desktop retains inline controls. No migration or configuration is required.

@@ -1103,6 +1103,14 @@ const MIGRATIONS: Migration[] = [
     const { migratePaymentSplit } = await import("./quickbooks/paymentSplitSchema");
     await migratePaymentSplit(env);
   } },
+  { id: 108, name: "Project QuickBooks payment register reads", run: async env => {
+    const { migratePaymentRegister } = await import("./quickbooks/paymentRegisterProjection");
+    await migratePaymentRegister(env);
+  } },
+  { id: 109, name: "QuickBooks financial health checks", run: async env => {
+    const { migratePaymentHealth } = await import("./quickbooks/paymentHealth");
+    await migratePaymentHealth(env);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {

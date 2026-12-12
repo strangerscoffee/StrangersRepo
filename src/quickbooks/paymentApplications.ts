@@ -1,3 +1,4 @@
+import { reservationIntegrityIssue } from './paymentIntegrity';
 import type { User } from '../auth';
 import type { StaffWritePermission } from '../access';
 import { type Env, json, readJson } from '../http';
@@ -353,7 +354,7 @@ async function submit(req: Request, env: Env, company: Connection, receipt: Rese
     SELECT ?,r.id,r.environment,r.realm_id,r.payment_id,?,?,?,?,p.version,r.version,?,?,?,?,?,?,?,?,?,?,'sending',?,?
     FROM qb_payment_reservations r JOIN qb_payment_receipts p ON p.environment=r.environment AND p.realm_id=r.realm_id AND p.payment_id=r.payment_id
     WHERE r.id=? AND r.version=? AND r.status='reserved' AND p.version=? AND p.status='available' AND p.unapplied_pence>=?
-      AND p.connection_generation=? AND p.connection_version=? AND NOT ${newerPaymentEvidence}
+      AND p.connection_generation=? AND p.connection_version=? AND NOT ${newerPaymentEvidence} AND NOT ${reservationIntegrityIssue}
       AND NOT ${splitReceiptBusy('p')} AND NOT ${splitInvoiceBusy('p.environment','p.realm_id','?')}
       AND ${outboundOwner} AND ${ownerStillVerified} AND ${activeCompany} AND ${admin} AND ${targetFence} AND ${gate}${permission.sql}
     ON CONFLICT DO NOTHING RETURNING *`)
@@ -370,7 +371,7 @@ async function submit(req: Request, env: Env, company: Connection, receipt: Rese
       AND ${activeCompany} AND ${admin} AND ${targetFence} AND ${gate}
       AND EXISTS(SELECT 1 FROM qb_payment_reservations r JOIN qb_payment_receipts p
         ON p.environment=r.environment AND p.realm_id=r.realm_id AND p.payment_id=r.payment_id
-        WHERE r.id=a.reservation_id AND r.version=a.reservation_version AND p.version=a.receipt_version AND ${outboundOwner} AND ${ownerStillVerified} AND NOT ${newerPaymentEvidence})${permission.sql}
+        WHERE r.id=a.reservation_id AND r.version=a.reservation_version AND p.version=a.receipt_version AND ${outboundOwner} AND ${ownerStillVerified} AND NOT ${newerPaymentEvidence} AND NOT ${reservationIntegrityIssue})${permission.sql}
       RETURNING id`).bind(...ownerBindings(company, [row.customer_id]), Date.now(), id, ...companyScope(company), actor.id, ...targetScope(check, row), ...gateScope, ...permission.args).first();
     if (!saved) await permission.check(env);
     if (!saved) throw receiptChanged();

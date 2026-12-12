@@ -1043,7 +1043,7 @@ window.WholesaleInvoices = function ({ api, html, raw, svg, put, openSheet, clos
     mountReceiptCoverage: receipts.mountCoverage,
     mountBillingAccountDetails: workspace.mountAccountDetails,
     navigation: workspace.nav,
-    billingAccounts: workspace.accountsView, reconciliationReports: workspace.reconciliationReports, receiptStatus: workspace.receiptStatus,
+    billingAccounts: workspace.accountsView, accountPaymentSummary: workspace.accountPaymentSummary, reconciliationReports: workspace.reconciliationReports, receiptStatus: workspace.receiptStatus,
     workspaceChange: workspace.change, submitClose: workspace.submitClose, accountsSearch: workspace.searchAccounts,
     state: () => ({ queue, query, listPages, selectedInvoiceId, scope, routeOrder, detailOpen, detailScroll, receipts: receipts.state(), workspace: workspace.state() }),
     restore(saved) {

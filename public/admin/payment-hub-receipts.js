@@ -33,12 +33,22 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
   const reviewSubset = value => Object.hasOwn(reviewTones, value);
   const reviewLabel = receipt => reviewSubset(receipt.reviewKind) ? reviewLabels[receipt.reviewKind] : "In review";
   let filter = "all", sort = "newest", advanced = false, utility = "", selectedId = "", companyScope = {}, model = null, opening = 0, registerOpening = 0;
-  let register, loadingMore;
+  let register, loadingMore, prefetched;
+  const prefetchAge = 3_000;
+  const moreAction = '[data-act="wh-invoice-payment-more"]';
+
+  function clearPrefetch(entry = prefetched, abort = true) {
+    if (!entry) return;
+    clearTimeout(entry.timeout);
+    if (prefetched === entry) prefetched = null;
+    if (abort) entry.controller.abort();
+  }
 
   function invalidateRegister() {
-    const more = document.querySelector('.ph-payments-view [data-act="wh-invoice-payment-more"]');
+    const more = document.querySelector(".ph-payments-view " + moreAction);
     if (more) more.disabled = true;
     register = null;
+    clearPrefetch();
     loadingMore?.abort();
     loadingMore = null;
     opening++;
@@ -180,6 +190,14 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
       mast.dataset.syncTone = tone;
     }
     if (wrapper) {
+      const warmPage = event => {
+        const button = event.target.closest?.(moreAction);
+        if (button && register === renderedPage) prefetchNextPage(button);
+      };
+      host.addEventListener("focusin", warmPage, { signal });
+      host.addEventListener("pointerover", event => { if (event.pointerType === "mouse") warmPage(event); }, { signal });
+      host.addEventListener("pointerdown", event => { if (event.pointerType === "touch") warmPage(event); }, { signal });
+      window.addEventListener("hashchange", () => clearPrefetch(), { signal });
       labelMast(status.dataset.syncActivity, renderedPage?.sync);
       mast?.setAttribute("aria-expanded", String(utility === "sync"));
       if (renderedPage?.restoreFocus) {
@@ -192,6 +210,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
         let value = renderedPage?.exportFilter?.q || "";
         const updatePrivacy = () => {
           const hidden = document.documentElement.hasAttribute("data-hide-figures");
+          if (hidden) clearPrefetch();
           if (hidden && !search.disabled) value = search.value || value;
           if (hidden || search.disabled) search.value = hidden ? "" : value;
           search.disabled = hidden;
@@ -314,11 +333,13 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     coverageActions.set(card, { requestSync, summaryConfirmed: () => summaryConfirmed });
     document.addEventListener("visibilitychange", () => {
       clearTimeout(timer);
+      if (document.hidden) clearPrefetch();
       if (pollSupported && !document.hidden) void refreshStatus();
     }, { signal });
     schedule();
     return () => {
       controller.abort();
+      if (prefetched?.register === renderedPage) clearPrefetch();
       clearTimeout(timer);
       coverageActions.delete(card);
     };
@@ -378,16 +399,20 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     const [label, tone] = registerStatus(receipt);
     const classification = [internalException(receipt) ? internalLabel : "", isNameMatch(receipt) ? "Name matched" : "", receipt.needsReview && receipt.status !== "review" && !receipt.evidenceHold && !receipt.suggestedSplit ? reviewLabel(receipt) : ""].filter(Boolean).join(" · ");
     if (!businessFirst) {
-      const subtitle = [receipt.transactionDate && receiptRowDate(receipt.transactionDate), `#${receipt.paymentId}`].filter(Boolean).join(" · ");
+      const grouped = receipt.ownershipReceiptCount > 1;
+      const subtitle = grouped ? html`${ui.countLabel(receipt.ownershipReceiptCount, "receipt")} · ${maskReceiptValue(`QuickBooks #${receipt.customerId}`)}`
+        : maskReceiptValue([receipt.transactionDate && receiptRowDate(receipt.transactionDate), `#${receipt.paymentId}`].filter(Boolean).join(" · "));
       return html`<button class="item ph-row ph-receipt-row" type="button" data-act="wh-invoice-payment-select" data-id="${receipt.paymentId}" data-ph-row ${selected ? raw('data-selected="true" aria-current="true"') : ""}>
-        <span class="ph-receipt-initials" aria-hidden="true">${maskReceiptValue(ui.initials(name(receipt)))}</span><span class="tx"><b>${maskReceiptValue(name(receipt))}</b><span>${maskReceiptValue(subtitle)}</span>
-          <span class="ph-a11y-reference">${maskReceiptValue(reference(receipt))}</span></span>
-        <span class="ph-row-end"><strong class="num">${maskReceiptValue(amount(receipt.totalPence, currency(receipt, company)))}</strong>${ui.tag(label, tone)}${classification ? ui.tag(classification) : ""}</span>
+        <span class="ph-receipt-initials" aria-hidden="true">${maskReceiptValue(ui.initials(name(receipt)))}</span><span class="tx"><b>${maskReceiptValue(name(receipt))}</b><span>${subtitle}</span>
+          ${grouped ? "" : html`<span class="ph-a11y-reference">${maskReceiptValue(reference(receipt))}</span>`}</span>
+        <span class="ph-row-end">${grouped ? "" : html`<strong class="num">${maskReceiptValue(amount(receipt.totalPence, currency(receipt, company)))}</strong>`}${ui.tag(label, tone)}${classification ? ui.tag(classification) : ""}</span>
       </button>`;
     }
+    const grouped = receipt.ownershipReceiptCount > 1;
     return ui.row({ name: name(receipt),
-      detail: [reference(receipt), receipt.transactionDate && receiptRowDate(receipt.transactionDate)].filter(Boolean).join(" · "),
-      amount: amount(receipt.totalPence, currency(receipt, company)), status: label, tone, icon: "db",
+      detail: grouped ? `${ui.countLabel(receipt.ownershipReceiptCount, "receipt")} · QuickBooks #${receipt.customerId}`
+        : [reference(receipt), receipt.transactionDate && receiptRowDate(receipt.transactionDate)].filter(Boolean).join(" · "),
+      amount: grouped ? "" : amount(receipt.totalPence, currency(receipt, company)), status: label, tone, icon: "db",
       classification,
       className: "ph-receipt-row",
       action: "today-payment", id: receipt.paymentId, selected });
@@ -397,19 +422,64 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
 
   function registerReceiptDetail(data) {
     const { accountId, orderId, from, to, q } = model.exportFilter;
+    if (data.ownershipGroup?.count > 1) return ownershipDetail(data);
     return receiptDetail(data, undefined, { accountId, orderId, from, to, q, queue: filter === "all" ? "" : filter });
   }
 
+  async function readReceipt(read, id, company, grouped) {
+    const detail = read(url(resource(id), scoped(company)));
+    if (!grouped) return detail;
+    const [data, ownershipGroup] = await Promise.all([detail, read(url(resource(id, "/ownership"), scoped(company)))]);
+    if (data.receipt.customerId !== ownershipGroup.customerId) throw new Error("The receipt customer changed. Reopen the review.");
+    return { ...data, ownershipGroup };
+  }
+
+  const opensOwnershipGroup = (receipt, filters) => receipt.ownershipReceiptCount > 1 ||
+    Boolean(receipt.ownershipReceiptCount && (filters.q || filters.from || filters.to));
+
+  function ownerCandidatesList(candidates, privateText) {
+    if (!candidates.length) return "";
+    const evidence = { trading: "Trading or company name", alias: "Verified historical customer ID" };
+    return html`<section class="ph-owner-candidates"><h4>Possible accounts</h4>${ui.keyValues(candidates.map(candidate => [
+      privateText(candidate.business), html`${privateText(candidate.postcode || "Postcode unavailable")}${evidence[candidate.evidence] ? html`<br><span class="hint">${evidence[candidate.evidence]}</span>` : ""}`,
+    ]))}</section>`;
+  }
+
+  function ownershipDetail({ receipt, company, ownershipGroup: group }) {
+    const title = name(receipt);
+    const canConfirm = group.confirmationId && company.status === "connected";
+    const confirm = canConfirm ? ui.action(company.environment === "production" ? "Confirm customer ownership" : "Review Sandbox mappings",
+      "payment-ownership-confirm", group.confirmationId, true) : "";
+    const guidance = company.status !== "connected" ? "Reconnect this QuickBooks company to confirm ownership."
+      : !canConfirm ? "Wait for QuickBooks to finish checking a receipt before confirming ownership."
+      : company.environment === "sandbox" ? "Review the mapping for this Sandbox customer."
+      : "Choose the wholesale business and confirm this customer once.";
+    return paymentDetail({ title, subtitle: `QuickBooks customer #${group.customerId} · ${company.name || company.realmId}`,
+      status: ui.tag("Check owner", "warn"),
+      body: html`<section class="ph-related" aria-label="Affected receipts">
+        <h4>${ui.countLabel(group.count, "affected receipt")}</h4>
+        <p class="hint">${guidance}</p>
+        ${ownerCandidatesList(receipt.ownerCandidates || [], maskReceiptValue)}
+        <div class="ph-record-actions">${confirm || (company.status === "connected"
+          ? ui.action("See receipt sync", "payment-sync-open") : ui.action("Receipt controls", "payment-controls"))}</div>
+        <div class="group" data-ownership-list>${group.receipts.map(item => html`<button type="button" class="item" data-act="wh-invoice-payment-ownership-receipt" data-id="${item.paymentId}">
+          <span class="tx"><b>${maskReceiptValue(reference(item))}</b><span>${maskReceiptValue([item.transactionDate && date(item.transactionDate), `#${item.paymentId}`].filter(Boolean).join(" · "))}</span></span>
+          <strong class="num">${maskReceiptValue(amount(item.totalPence, currency(item, company)))}</strong>${svg("chev")}
+        </button>`)}</div>
+        ${group.nextOffset != null ? ui.action("Load more affected receipts", "payment-ownership-more", receipt.paymentId) : ""}
+      </section>` });
+  }
+
   const decisionReceipt = receipt => !receipt.evidenceHold && receipt.status !== "held" && (receipt.reviewKind === "decision" || receipt.suggestedSplit || receipt.status === "review" && receipt.reviewKind !== "refresh");
-  function receiptPane(receipt, company, { status, body, actions, accountId, panelTitle, back, todayQueue }) {
+  function receiptPane(receipt, company, { status, body, actions, accountId, panelTitle, back, todayQueue, ownershipBack }) {
     const decisions = (todayQueue || model?.receipts || []).filter(decisionReceipt);
     const index = decisions.findIndex(item => item.paymentId === receipt.paymentId);
     const next = index >= 0 && decisions[index + 1];
     const subtitle = [`Receipt #${receipt.paymentId}`, receipt.transactionDate && date(receipt.transactionDate)].filter(Boolean).join(" · ");
     return html`<section class="glass group iw-panel ph-record-detail ph-receipt-detail" aria-labelledby="phReceiptAccessibleHeading">
-      <div class="ph-backbar ph-receipt-subhead"><button type="button" class="btn soft sm ph-back" data-act="wh-invoice-detail-back" aria-label="${back}">${svg("chev")}Back</button>
+      <div class="ph-backbar ph-receipt-subhead${ownershipBack ? " ph-ownership-subhead" : ""}"><button type="button" class="btn soft sm ph-back" data-act="${ownershipBack ? "wh-invoice-payment-ownership-back" : "wh-invoice-detail-back"}" aria-label="${ownershipBack ? "Back to affected receipts" : back}">${svg("chev")}Back</button>
         <strong>${todayQueue ? "Receipt review" : index >= 0 ? `Review ${index + 1} of ${decisions.length}` : panelTitle || "Receipt details"}</strong>
-        ${next ? ui.action(html`Next ${svg("chev")}`, todayQueue ? "today-payment" : "payment-next", next.paymentId) : ""}</div>
+        ${next && !ownershipBack ? ui.action(html`Next ${svg("chev")}`, todayQueue ? "today-payment" : "payment-next", next.paymentId) : ""}</div>
       <div class="iw-panel-body ph-receipt-main">
         <div class="ph-receipt-identity"><h3 id="phDetailTitle" aria-describedby="phReceiptAccessibleHeading" tabindex="-1">${maskReceiptValue(name(receipt))}</h3>
           ${accountId ? html`<a class="btn soft sm ph-receipt-account" href="${ui.accountLink(accountId)}">Account ${svg("chev")}</a>` : ""}
@@ -439,6 +509,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     const allocations = receipt.allocations || [];
     const sandboxEvidence = data.sandboxEvidence || [];
     const ownerCandidates = receipt.ownerCandidates || [];
+    const todayGroup = todayQueue?.find(entry => entry.paymentId === receipt.paymentId && entry.ownershipReceiptCount > 1);
     const canReserve = !internalShop && !receipt.splitCandidates?.length && !receipt.splitStatus && !receipt.evidenceHold
       && receipt.accountId && receipt.availablePence > 0 && receipt.effect === "cash";
     const reservationAction = entry => !internalShop && receipt.accountId && entry.canApply && !data.sync?.stale
@@ -448,7 +519,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     let bestAction;
     if (canReserve) bestAction = ["Reserve for order", "reserve"];
     else if (receipt.status === "review" && receipt.reviewKind !== "refresh" && !reservations.some(needsCheck)) {
-      if (needsOwnerReview(receipt)) bestAction = ["Review match", "review"];
+      if (needsOwnerReview(receipt)) bestAction = register.ownershipBack ? undefined : ["Review match", "review"];
       else if (canCheckReceipt) bestAction = ["Check QuickBooks", "refresh-original"];
       else if (!internalShop) bestAction = ["Review evidence", "review"];
     }
@@ -471,7 +542,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     if (internalShop || unapplied) balances.push(["Unapplied in QuickBooks", amount(receipt.unappliedPence, ccy)]);
     else if (receipt.status !== "applied" && !receipt.splitCandidates?.length && !needsOwnerReview(receipt)) balances.push([(receipt.needsReview || receipt.status === "review") && receipt.reservedPence > 0 ? "Held for review" : "Reserved for orders", amount(receipt.reservedPence, ccy)],
       ["Available credit", receipt.status === "review" && !receipt.availablePence ? "Unconfirmed" : amount(receipt.availablePence, ccy)]);
-    const detail = businessFirst ? options => receiptPane(receipt, company, { ...options, todayQueue }) : ui.detail;
+    const detail = businessFirst ? options => receiptPane(receipt, company, { ...options, todayQueue, ownershipBack: register.ownershipBack }) : ui.detail;
     return detail({ title: reference(receipt), subtitle: name(receipt), status: tags, back,
       accountId: !nameMatch ? accountId : "", panelTitle:sandboxEvidence.length ? "Sandbox evidence" : "",
       body: html`${internalShop ? html`<div class="ph-receipt-proof">${svg("info")}<div><strong>Internal shop receipt</strong><p>Shown separately from external receipts and wholesale credit.</p></div></div>` : ""}
@@ -480,11 +551,10 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
       ${receipt.reviewKind === "refresh" && !receipt.splitStatus ? html`<div class="wi-workflow-note ph-refresh-note">
         <strong>Waiting for confirmation</strong>${receipt.reason ? html`<p>${privateText(receipt.reason)}</p>` : ""}
         <p class="hint">The Hub is waiting for updated QuickBooks information. ${back === "Back to payments" ? "See Receipt sync for progress." : html`<a href="${ui.link("payments", { ...scoped(company), tool:"receipt-sync" })}">See receipt sync in Payments</a>.`}</p>
-      </div>` : ownerCandidates.length > 1 ? html`<div class="ph-receipt-proof ph-receipt-proof-warning">${svg("warn")}<div><strong>Multiple accounts share this name</strong>
+      </div>` : ownerCandidates.length > 1 && ownerCandidates.every(candidate => !candidate.evidence) ? html`<div class="ph-receipt-proof ph-receipt-proof-warning">${svg("warn")}<div><strong>Multiple accounts share this name</strong>
         <p>Use the billing details to confirm who owns this receipt.</p></div></div>`
         : receipt.reason && !receipt.splitStatus && !receipt.splitCandidates?.length && !receipt.evidenceHold ? html`<p class="wi-workflow-note ph-warning">${privateText(receipt.reason)}</p>` : ""}
-      ${ownerCandidates.length ? html`<section class="ph-owner-candidates"><h4>Possible accounts</h4>
-        ${ui.keyValues(ownerCandidates.map(candidate => [privateText(candidate.business), privateText(candidate.postcode || "Postcode unavailable")]))}</section>` : ""}
+      ${ownerCandidatesList(ownerCandidates, privateText)}
       ${allocation?.body(data) || ""}
       ${sandboxEvidence.length ? html`<section class="ph-related ph-sandbox-evidence"><h4>Sandbox evidence</h4>
         ${sandboxEvidence.map(entry => html`<div class="ph-receipt-proof ph-receipt-proof-verified">${svg("ok")}<div><strong>Allocation recorded</strong>
@@ -513,7 +583,10 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
         ...(!internalShop && !unapplied ? [["Unapplied in QuickBooks", privateText(amount(receipt.unappliedPence, ccy))]] : []),
         ["Last checked", checked(receipt.observedAt)],
         ...(receipt.providerUpdatedAt ? [["Updated in QuickBooks", checked(receipt.providerUpdatedAt)]] : [])])}`,
-      actions: bestAction ? ui.action(bestAction[0], `payment-${bestAction[1]}`, "", true)
+      actions: todayGroup && needsOwnerReview(receipt) ? html`<a class="btn sm" href="${ui.link("payments", {
+        ...scoped(company), queue:"decision", payment:receipt.paymentId, ownership:"1",
+      })}">Review affected receipts</a>`
+        : bestAction ? ui.action(bestAction[0], `payment-${bestAction[1]}`, "", true)
         : canVerifyCredit(receipt, company) ? ui.action("Verify for credit", "payment-verify-credit")
         : receipt.reviewKind === "refresh" && canCheckReceipt ? ui.action("Check QuickBooks", "payment-refresh-original", "", true) : "" });
   }
@@ -608,7 +681,10 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
 
     if (token !== registerOpening) return html``;
     const chosen = () => String(selectedId || page.receipts?.[0]?.paymentId || "");
-    const readDetail = id => id ? read(url(resource(id), scoped(page.company))).then(detail => ({ detail }),
+    const routeParams = new URLSearchParams(location.hash.split("?")[1]);
+    const groupBookmark = routeParams.get("ownership") === "1" ? routeParams.get("payment") : null;
+    const readDetail = id => id ? readReceipt(read, id, page.company, id === groupBookmark ||
+      page.receipts?.some(receipt => String(receipt.paymentId) === id && opensOwnershipGroup(receipt, requestFilters))).then(detail => ({ detail }),
       error => ({ detailError: error.message || "The receipt is unavailable." })) : {};
     let selected = chosen(), selectionRevision = opening;
     const [response, readiness, capabilities] = await Promise.all([
@@ -661,6 +737,24 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     return html`<div class="ph-payments-view">${ui.register(registerPanel, selectedView, isDetailOpen() || Boolean(utility))}</div>`;
   }
 
+  function nextPageRequest(current, cursor) {
+    const controller = new AbortController();
+    const promise = api("GET", url("", { ...current.exportFilter, cursor }), undefined, controller.signal);
+    return { controller, promise };
+  }
+
+  function prefetchNextPage(button) {
+    const current = register, cursor = current?.nextCursor;
+    if (!cursor || !current.company?.realmId || current.exportFilter.q || current.exportFilter.sort || loadingMore ||
+        document.hidden || document.documentElement.hasAttribute("data-hide-figures") ||
+        button.disabled || !button.getClientRects().length || current.prefetchedCursor === cursor) return;
+    current.prefetchedCursor = cursor;
+    const entry = prefetched = { ...nextPageRequest(current, cursor), register:current, cursor, route:location.hash,
+      expires:performance.now() + prefetchAge };
+    entry.timeout = setTimeout(() => clearPrefetch(entry), prefetchAge);
+    entry.promise.catch(() => { if (prefetched === entry) clearPrefetch(entry); });
+  }
+
   async function appendPage(trigger) {
     const current = register, cursor = current?.nextCursor;
     const host = trigger?.closest(".ph-register-queue");
@@ -670,7 +764,12 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     const notice = host.querySelector("[data-receipt-page-status]");
     const workspace = host.closest(".iw-workspace");
     const route = location.hash, keyboard = trigger.matches(":focus-visible");
-    const controller = loadingMore = new AbortController();
+    const warm = prefetched;
+    const reusable = warm?.register === current && warm.cursor === cursor && warm.route === route &&
+      warm.expires > performance.now() && !document.hidden && !document.documentElement.hasAttribute("data-hide-figures");
+    clearPrefetch(warm, !reusable);
+    const { controller, promise } = reusable ? warm : nextPageRequest(current, cursor);
+    loadingMore = controller;
     const active = () => register === current && trigger.isConnected && location.hash === route;
     const message = text => {
       notice.hidden = !text;
@@ -680,7 +779,7 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
     list.setAttribute("aria-busy", "true");
     message("");
     try {
-      const next = await api("GET", url("", { ...current.exportFilter, cursor }), undefined, controller.signal);
+      const next = await promise;
       if (!active()) return;
       if (next.company?.environment !== current.company?.environment || next.company?.realmId !== current.company?.realmId) {
         throw new Error("The QuickBooks company changed. Reopen the receipt register.");
@@ -1010,6 +1109,52 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
       if (row) await act("payment-select", id, row, { openDetail, closeDetail, openAfterSearch });
       return true;
     }
+    if (["payment-ownership-receipt", "payment-ownership-back", "payment-ownership-more", "payment-ownership-confirm"].includes(action)) {
+      const current = model, data = current?.detail, group = data?.ownershipGroup;
+      const pane = trigger?.closest("[data-receipt-current]");
+      if (!group || !pane || trigger.disabled) return true;
+      const request = ++opening;
+      const active = () => opening === request && model === current && pane.isConnected;
+      trigger.disabled = true;
+      try {
+        if (action === "payment-ownership-back") {
+          ui.finishDetail(pane, ownershipDetail(data));
+          [...pane.querySelectorAll("[data-act='wh-invoice-payment-ownership-receipt']")]
+            .find(button => button.dataset.id === current.inspectedReceipt)?.focus({ preventScroll: true });
+        } else if (action === "payment-ownership-receipt") {
+          const detail = await api("GET", url(resource(id), scoped(data.company)));
+          if (!active()) return true;
+          if (detail.receipt.customerId !== group.customerId || detail.receipt.internalShop) throw new Error("The receipt customer changed. Reopen the review.");
+          current.inspectedReceipt = id;
+          ui.finishDetail(pane, receiptDetail(detail, undefined, { ownershipBack: true }));
+        } else if (action === "payment-ownership-more" && group.nextOffset != null) {
+          const next = await api("GET", url(resource(data.receipt.paymentId, "/ownership"), { ...scoped(data.company), offset: group.nextOffset }));
+          if (!active()) return true;
+          if (next.customerId !== group.customerId || next.count !== group.count) throw new Error("The affected receipts changed. Reopen the review.");
+          Object.assign(group, next, { receipts: [...new Map([...group.receipts, ...next.receipts].map(item => [item.paymentId, item])).values()] });
+          ui.finishDetail(pane, ownershipDetail(data));
+          [...pane.querySelectorAll("[data-act='wh-invoice-payment-ownership-receipt']")]
+            .find(button => button.dataset.id === String(next.receipts[0]?.paymentId))?.focus({ preventScroll: true });
+        } else if (action === "payment-ownership-confirm" && id === String(group.confirmationId)) {
+          if (data.company.environment === "sandbox") await openSandboxMappings(closeSheet);
+          else {
+            const evidence = id === String(data.receipt.paymentId) ? data : await api("GET", url(resource(id), scoped(data.company)));
+            if (!active()) return true;
+            if (evidence.receipt.customerId !== group.customerId || !needsOwnerReview(evidence.receipt)) throw new Error("The ownership decision changed. Reopen the review.");
+            await reviewReceiptMatch({ ...evidence, ownershipGroup: group }, closeSheet, async () => {
+              toast("Customer ownership verified.");
+              closeSheet();
+              if (!active()) return;
+              selectedId = "";
+              closeDetail?.();
+              await reload();
+            }, maskReceiptValue);
+          }
+        }
+      } catch (problem) { if (active()) toast(problem.message); }
+      finally { if (trigger.isConnected) trigger.disabled = false; }
+      return true;
+    }
     if (action === "payment-select") {
       const pane = trigger?.closest(".ph-register")?.querySelector(".ph-register-detail");
       const preview = pane?.querySelector("[data-receipt-current]");
@@ -1033,7 +1178,8 @@ window.PaymentHubReceipts = function ({ api, html, raw, svg, put, show, title, f
       const isCurrent = () => request === opening && model === current && preview.isConnected;
       let content;
       try {
-        const detail = await api("GET", url(resource(id), scoped(company)));
+        const grouped = current.receipts?.some(receipt => String(receipt.paymentId) === id && opensOwnershipGroup(receipt, current.exportFilter));
+        const detail = await readReceipt(target => api("GET", target), id, company, grouped);
         if (!isCurrent()) return true;
         content = registerReceiptDetail(detail);
         current.detail = detail;
