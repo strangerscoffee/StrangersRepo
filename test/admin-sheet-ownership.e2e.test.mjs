@@ -238,6 +238,7 @@ test("the account dialog restores focus to the visible account button after a vi
   try {
     const page = await context.newPage();
     await page.goto(admin + "/#overview");
+    await page.locator('#meBtn[aria-label^="Signed in as "]').waitFor();
     const dialog = page.getByRole("dialog");
     for (const [id, width, nextId] of [["meBtn", 1440, "whoBtn"], ["whoBtn", 390, "meBtn"]]) {
       const opener = page.locator("#" + id);

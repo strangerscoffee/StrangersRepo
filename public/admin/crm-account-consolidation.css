@@ -28,7 +28,7 @@
   min-width: min(100%, 205px);
   padding-inline: 11px 5px;
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: var(--workspace-radius-control,10px);
   background: var(--sunk);
   color: var(--muted);
 }
@@ -84,7 +84,7 @@
   min-height: 44px;
   padding: 5px 9px;
   border: 1px solid transparent;
-  border-radius: 9px;
+  border-radius: var(--workspace-radius-control,10px);
   color: var(--muted);
   background: transparent;
   font: inherit;

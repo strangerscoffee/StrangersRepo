@@ -213,8 +213,8 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const current = sections.find(([id]) => id === menuSection())?.[1];
     put(host, desktop ? html`` : html`
       <div class="w-section-picker">
-        <button id="wSection" class="glass" type="button" data-act="wh-sections" aria-haspopup="dialog" aria-controls="sheet">
-          ${svg("grid")}<span class="w-section-label">Wholesale section</span><span class="w-section-value">${current}</span>${svg("chev")}
+        <button id="wSection" class="glass" type="button" data-act="wh-sections" aria-haspopup="dialog" aria-controls="sheet" aria-label="Wholesale section: ${current}">
+          ${svg("grid")}<span class="w-section-value">${current}</span>${svg("chev")}
         </button>
         ${pending ? html`<button class="btn sm soft" type="button" data-act="wh-pending">${pending} awaiting review</button>` : ""}
       </div>`);
@@ -438,13 +438,14 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
   const receiptSyncHref = "#payment-hub/payments?tool=receipt-sync";
 
   function paymentHubMast(view) {
-    const syncLabel = html`<span class="ph-sync-dot" aria-hidden="true"></span><span class="ph-sync-label" data-sync-heading>Receipt sync</span>`;
+    const syncLabel = html`<span class="ph-sync-dot" aria-hidden="true"></span><span class="ph-sync-label" data-sync-heading>Receipt sync</span><span class="ph-sync-icon" aria-hidden="true">${svg("refresh")}</span>`;
     return html`<div class="ph-shell-head">
       <header class="ph-mast">
         <div class="ph-brand"><span class="ph-mark ph-mark-wide" aria-hidden="true">S</span>
           <button type="button" class="ph-admin-nav ph-admin-desktop" aria-label="Admin navigation" aria-expanded="false" aria-controls="sideNav"><span class="ph-mark" aria-hidden="true">S</span></button>
           <button type="button" class="ph-admin-nav ph-admin-mobile" aria-label="Admin navigation" data-go="more"><span class="ph-mark" aria-hidden="true">S</span></button>
           <h1>Payment Hub</h1></div>
+        <button id="phFindPage" type="button" class="ph-mast-search" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin">${svg("search")}</button>
         ${view === "payments" ? html`<button id="phPaymentSyncToggle" type="button" class="ph-sync-toggle" data-act="wh-invoice-payment-sync-open" aria-controls="phPaymentCoverage" aria-expanded="false">${syncLabel}</button>`
           : html`<details class="ph-mast-sync" data-preserve-open="ph-mast-sync"><summary class="ph-sync-toggle">${syncLabel}</summary>
             <div class="ph-sync-strip"><div data-ph-mast-status aria-live="polite">Checking QuickBooks receipt coverage…</div><a href="${receiptSyncHref}">View receipt sync</a></div>
@@ -791,8 +792,9 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const sensitive = section === "insights";
     document.documentElement.toggleAttribute("data-w-sensitive", sensitive);
     if (section === "royal-mail" && shippingView === "tracking") {
-      return html`<div class="w-workspace w-operations"><button id="wTrackingBack" class="btn sm soft" type="button" data-act="wh-royal-mail-view" data-id="settings">${svg("chev")} Shipping settings</button>
-        ${head("Strangers tracking", "Royal Mail parcels labelled in the last 90 days. All times are UK time.")}${content}</div>`;
+      return html`<div class="w-workspace w-operations"><div class="w-commerce-mast">
+        <button id="wTrackingBack" class="btn sm soft" type="button" data-act="wh-royal-mail-view" data-id="settings">${svg("chev")} Shipping settings</button>
+        ${head("Strangers tracking", "Royal Mail parcels labelled in the last 90 days. All times are UK time.")}</div>${content}</div>`;
     }
     const captions = {
       orders: "Review packing, postage and dispatch.",
@@ -806,10 +808,11 @@ window.WholesaleAdmin = function ({ install, isActive, getSheetVersion, featureF
     const operational = section === "orders" || section === "royal-mail";
     const heading = operational ? "Orders & dispatch" : sections.find(([id]) => id === section)[1];
     const action = sensitive ? privacyToggle() : undefined;
-    const shippingNav = section === "royal-mail" ? html`<nav class="w-rm-nav" aria-label="Royal Mail workspace" data-sc-slider="admin-royal-mail-view">${Object.entries(shippingViews).map(([id, label]) => html`<button type="button" data-act="wh-royal-mail-view" data-id="${id}" aria-current="${shippingView === id ? "page" : "false"}">${label}</button>`)}</nav>` : "";
-    return html`<div class="w-workspace w-operations">${head(heading, operational ? "Pack orders, prepare deliveries and confirm handovers." : captions[section], action)}
-      <div id="wSectionsHost" class="w-sections-host" hidden></div>
-      ${operational && preparation ? workNavigation(section) : ""}${shippingNav}<div class="w-content${sensitive ? " w-sensitive" : ""}">${content}</div></div>`;
+    const shippingNav = section === "royal-mail" ? html`<nav class="w-rm-nav" aria-label="Royal Mail workspace">${Object.entries(shippingViews).map(([id, label]) => html`<button type="button" data-act="wh-royal-mail-view" data-id="${id}" aria-current="${shippingView === id ? "page" : "false"}">${label}</button>`)}</nav>` : "";
+    return html`<div class="w-workspace w-operations"><div class="w-commerce-mast${section === "orders" ? " w-order-mast" : ""}">
+      ${head(heading, captions[section], action)}
+      <div id="wSectionsHost" class="w-sections-host" hidden></div>${shippingNav}</div>
+      ${operational && preparation ? workNavigation(section) : ""}<div class="w-content${sensitive ? " w-sensitive" : ""}">${content}</div></div>`;
   }
 
   function releaseDispatchQueue() {

@@ -1,0 +1,80 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { build } from "esbuild";
+import { ROOT } from "./harness.mjs";
+import { startEditorFixture } from "./editor-integration-fixture.mjs";
+
+const orderId = "WS-F0000000000000000000000000000001";
+const previewId = "WS-F0000000000000000000000000000002";
+const deletedId = "WS-F0000000000000000000000000000003";
+const branch = "12345678-1234-1234-1234-123456789000";
+const tracking = "ZZ345670921GB";
+const shopId = "SC-FEEDBEEF";
+
+test("commerce search matches saved names, branches and exact references within source permissions", async t => {
+  const fixture = await startEditorFixture();
+  t.after(() => fixture.stop());
+  const db = await fixture.runtime.getD1Database("DB");
+  const {outputFiles: [bundle]} = await build({
+    absWorkingDir: ROOT, entryPoints: ["src/adminSearchCommerce.ts"], bundle: true, write: false,
+    format: "esm", platform: "node", logLevel: "silent",
+  });
+  const {searchCommerce} = await import("data:text/javascript;base64," + Buffer.from(bundle.contents).toString("base64"));
+  const lookup = (q,scope = "all",hidden = false,consumerLive = false) =>
+    searchCommerce({ DB:db, CRM_CONSUMER_LIVE:consumerLive ? "1" : "0" },q,scope,hidden)
+      .catch(error => { throw new Error(`Search for ${q}: ${error.message}`); });
+  const now = Date.now();
+  const insert = db.prepare("INSERT INTO wholesale_preview(kind,id,data,version,updated_at) VALUES(?,?,?,1,?)");
+  const business = "Wren Foods Ltd trading as Wren Coffee";
+  const order = {
+    business, customerId:"wren", locationSnapshot:{id:branch,name:"Station kiosk"}, reference:"WREN-PO45",
+    delivery:"Delivery", status:"Dispatched", preview:false, createdAt:now, totalPence:12600,
+    trackingUrl:"https://www.royalmail.com/track-your-item#/tracking-results/" + tracking,
+    note:"private-search-sentinel", customerNote:"other-private-search-sentinel",
+  };
+  await db.batch([
+    ...["workspace","customers","sources.consumer","sources.wholesale","account.access","account.people"].map(id =>
+      db.prepare("INSERT INTO crm_features VALUES(?,1,?,1)").bind(id,now)),
+    insert.bind("customer","wren",JSON.stringify({business, status:"Active", locations:[{id:branch,name:"Station kiosk"}]}),now),
+    insert.bind("customer","unrelated",JSON.stringify({business:"Wren Catering", status:"Active"}),now),
+    insert.bind("order",orderId,JSON.stringify(order),now),
+    insert.bind("order",previewId,JSON.stringify({...order,preview:true}),now),
+    insert.bind("order",deletedId,JSON.stringify({...order,deletedAt:now}),now),
+    db.prepare("UPDATE quickbooks_connections SET status='connected',generation='active',realm_id='999',country='GB',currency='GBP' WHERE environment='production'"),
+    ...[["active","23",1,"Wren Coffee Payroll Depot"],["active","24",0,"Withdrawn alias"],["old","25",1,"Former realm alias"]].map(([generation,remote,enabled,name]) =>
+      db.prepare("INSERT INTO qb_history_aliases VALUES('999',?,?,'wren',?,'reviewed',?,'fixture',?,'seed')")
+        .bind(generation,remote,enabled,name,now)),
+    db.prepare(`INSERT INTO wholesale_royal_mail_shipments
+      (order_id,state,operation,order_version,provider_id,tracking_number,booking_connection,weight_grams,label_downloaded_at,updated_at)
+      VALUES(?,'dispatched','fixture',1,777,?,'fixture',1000,?,?)`).bind(orderId,tracking,now,now),
+    db.prepare(`INSERT INTO crm_profiles(source,generation,external_id,name,sort_name,email,status,order_count,orders_json)
+      VALUES('consumer',0,'shop-customer','Alder Lane','alder lane','alder@example.test','Active',1,?)`)
+      .bind(JSON.stringify([{reference:shopId, at:now, status:"ready", totalPence:3000}])),
+  ]);
+
+  const byTradingName = await lookup("Wren Coffee");
+  assert.equal(byTradingName.find(hit => hit.kind === "business").details[0].value,"Trading name");
+  assert.equal(byTradingName.find(hit => hit.kind === "order").route,"#wholesale/orders?order=" + orderId);
+  const atBranch = await lookup("Station kiosk");
+  assert.equal(atBranch.find(hit => hit.kind === "business").route,"#crm/customers/wholesale%3Awren?branch=" + branch);
+  assert.equal((await lookup("Payroll Depot","customers"))[0].details[0].value,"Confirmed QuickBooks alias");
+  assert.deepEqual(await lookup("Withdrawn alias","customers"),[]);
+  assert.deepEqual(await lookup("Former realm alias","customers"),[]);
+
+  assert.deepEqual((await lookup("wren-po45","orders")).map(hit => [hit.id,hit.score,hit.amountPence]),[[orderId,100,12600]]);
+  assert.deepEqual((await lookup(orderId.toLowerCase(),"orders")).filter(hit => hit.kind === "order").map(hit => hit.id),[orderId]);
+  assert.deepEqual(await lookup(previewId,"orders"),[]);
+  assert.deepEqual(await lookup(deletedId,"orders"),[]);
+  assert.deepEqual(await lookup("private-search-sentinel","orders"),[]);
+  assert.ok((await lookup("wren-po45","orders",true)).every(hit => !Object.hasOwn(hit,"amountPence")));
+
+  const parcels = await lookup(tracking.toLowerCase(),"orders");
+  assert.deepEqual(parcels.map(hit => [hit.kind,hit.route,hit.title]),[["parcel","#wholesale/orders?order=" + orderId,tracking]]);
+  assert.deepEqual(await lookup(tracking.slice(0,-1),"orders"),[]);
+  assert.deepEqual((await lookup(shopId.toLowerCase(),"orders")).map(hit => [hit.kind,hit.route]),[["shop","#consumer/orders?order=" + shopId]]);
+  assert.deepEqual(await lookup(shopId,"orders",false,true),[],"do not search the preview snapshot in Live mode");
+  await db.prepare("UPDATE crm_features SET enabled=0 WHERE id='customers'").run();
+  assert.deepEqual(await lookup("Wren Coffee","customers"),[]);
+  assert.deepEqual(await lookup(shopId,"orders"),[]);
+  assert.equal((await lookup(orderId,"orders")).find(hit => hit.kind === "order").id,orderId,"wholesale orders have their own admin access");
+});

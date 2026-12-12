@@ -4,7 +4,7 @@
   --ch-surface: var(--surface, Canvas);
   --ch-tint: var(--tint, rgba(127, 127, 127, .1));
   --ch-accent: var(--accent, #3184d9);
-  --ch-radius: var(--r-lg, 20px);
+  --ch-radius: 17px;
   color: var(--fg, CanvasText);
 }
 
@@ -17,9 +17,9 @@
   container-type: inline-size;
   --ch-bottom-gap: calc(12px + env(safe-area-inset-bottom, 0px));
   display: grid;
-  gap: 14px;
+  gap: var(--workspace-panel-gap,12px);
   min-width: 0;
-  padding: clamp(12px, 2.5vw, 20px);
+  padding: var(--workspace-inset,16px);
   border: 1px solid var(--ch-border);
   border-radius: var(--ch-radius);
   background: var(--ch-surface);
@@ -63,7 +63,7 @@
 
 .ch-heading h2,
 .ch-review h2 {
-  font-size: clamp(1.2rem, 3vw, 1.45rem);
+  font-size: var(--workspace-title-font, 23px);
   line-height: 1.2;
   letter-spacing: -.02em;
 }
@@ -101,7 +101,9 @@
 
 .ch-panel .btn,
 .ch-review .btn {
-  min-height: 44px;
+  min-height: var(--workspace-control-min, 44px);
+  border-radius: var(--workspace-radius-control, 10px);
+  font-size: var(--workspace-control-font, 13px);
   line-height: 1.2;
   text-align: center;
 }
@@ -210,7 +212,7 @@
   z-index: 1;
   padding: 12px;
   border: 1px solid var(--ch-border);
-  border-radius: 14px;
+  border-radius: var(--workspace-radius-control, 10px);
   background: var(--ch-surface);
 }
 
@@ -272,7 +274,7 @@
 .ch-review-heading,
 .ch-review-footer {
   flex: 0 0 auto;
-  padding: 16px 18px;
+  padding: var(--workspace-inset,16px);
 }
 
 .ch-review-heading {
@@ -293,8 +295,8 @@
 
 .ch-review-body {
   display: grid;
-  gap: 14px;
-  padding: 14px 18px;
+  gap: var(--workspace-panel-gap,12px);
+  padding: var(--workspace-inset,16px);
   overflow: auto;
   overscroll-behavior: contain;
   scroll-padding-block: 14px;
@@ -336,7 +338,9 @@
 }
 
 .ch-review-actions {
-  justify-content: flex-end;
+  display: grid;
+  grid-template-columns: repeat(auto-fit,minmax(min(100%,8rem),1fr));
+  gap: var(--workspace-gap,8px);
 }
 
 @media (max-width: 1023px) {
@@ -414,12 +418,7 @@
     margin-block-end: max(8px, env(safe-area-inset-bottom, 0px));
   }
 
-  .ch-review-actions {
-    justify-content: stretch;
-  }
-
   .ch-review-actions .btn {
-    flex: 1 1 8rem;
     padding-inline: 8px;
   }
 }

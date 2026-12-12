@@ -23,6 +23,44 @@ async function browserFixture(t, viewport = { width:1440, height:920 }) {
 const amounts = page => page.locator('.iw-stats .stat .ph-private-value');
 const names = page => page.locator('.iw-stats .stat .k');
 
+test('Payment Hub can open Admin search at narrow widths without replacing an invoice draft', { timeout:60_000 }, async t => {
+  const context = await browserFixture(t, {width:320,height:844});
+  await context.route(url => url.pathname === receiptPath, route => route.fulfill({
+    json:{ company:{...company,status:'disconnected'}, receipts:[], count:0, nextCursor:null },
+  }));
+  const page = await context.newPage();
+  await page.goto(hub + '/payments');
+  const mast = page.locator('.ph-mast');
+  await mast.waitFor();
+  const search = page.getByRole('dialog',{name:'Search Admin',exact:true});
+  const query = search.getByRole('searchbox',{name:'Search Admin',exact:true});
+  for (const width of [320,390,1180,1440]) {
+    await page.setViewportSize({width,height:844});
+    const trigger = page.getByRole('button',{name:'Search Admin',exact:true});
+    assert.equal(await trigger.count(),1);
+    const boxes = await mast.locator('h1, button:visible').evaluateAll(controls => controls.map(node => {
+      const {left,right} = node.getBoundingClientRect();
+      return [left,right,node.scrollWidth,node.clientWidth];
+    }));
+    assert.ok(boxes.length >= 3 && boxes.every(([left,right,scroll,client]) => left >= 0 && right <= width && scroll <= client + 1),
+      `Payment Hub mast at ${width}px: ${JSON.stringify(boxes)}`);
+    await trigger.click();
+    await query.waitFor();
+    await page.waitForFunction(() => document.activeElement?.id === 'adminPageQuery');
+    await page.keyboard.press('Escape');
+    assert.ok(await trigger.evaluate(node => node === document.activeElement));
+  }
+
+  await page.setViewportSize({width:390,height:844});
+  await page.goto(hub + '/invoices?tool=settings&section=supplier');
+  await page.getByRole('button',{name:'Edit supplier details',exact:true}).click();
+  const draft = page.locator('#wiLegalName');
+  await draft.fill('Unsaved supplier name');
+  await page.keyboard.press('Control+k');
+  assert.equal(await search.count(),0);
+  assert.equal(await draft.inputValue(),'Unsaved supplier name');
+});
+
 test('Sales coverage and import controls align with the report heading on a phone', { timeout:60_000 }, async t => {
   const context = await browserFixture(t, {width:390,height:844});
   const page = await context.newPage();

@@ -1,10 +1,27 @@
 # Design notes
 
-How the Kitchen Diary looks and why, for anyone changing it. The style follows Apple's Liquid Glass conventions, since most staff use iPhones and iPads.
+Design conventions for Strangers Admin, Payment Hub and Staff workspaces. Use the shared styles for new controls and panels in the Kitchen Diary, Rota, Staff Wholesale and staff sign-in.
+
+## Shared workspace controls
+
+Use the roles and tokens in [workspace-theme.css](../public/shared/workspace-theme.css). The same light and dark surfaces, muted labels, accent and selection colours apply at phone and desktop widths.
+
+| Token | Workspace use |
+| --- | --- |
+| `--workspace-control-min` | 44px minimum target for ordinary actions and standalone icon controls |
+| `--workspace-radius-control` | 10px corners for boxed buttons, action chips, menu items and fields |
+| `--workspace-gap` | 8px gap between adjacent actions |
+| `--workspace-panel-gap` | 12px between sections and panels |
+| `--workspace-inset` | 16px inside panels and windows, with additional device safe-area space where needed |
+| `--workspace-title-font`, `--workspace-section-font`, `--workspace-control-font`, `--workspace-badge-font` | 23px page titles, 15px panel headings, 13px button labels and 12px status labels |
+
+Use equal columns and stretch adjacent action buttons to the same height. Allow labels to wrap. Stack the group at a width where the labels or 44px targets cannot fit side by side. Keep a wider primary action on its own row when the task calls for a clear next step.
+
+Underlined navigation and unboxed links stay flat. Use separators for record rows, text or icons alongside status colours, and the shared search field frame. Keep the reading and keyboard order consistent when a layout stacks. A sheet keeps its title and actions accessible while long content scrolls, and closing it returns focus to the originating control.
 
 ## Layout
 
-- **Phones and iPads in portrait** (under 1024 px): a top bar with the site button and the account button (initials), a large page title, and a floating tab bar at the bottom: **Today**, **Week**, **Records**, **More**. Records and More are lists of sections; a section opened from them has a back link to its list.
+- **Phones and iPads in portrait** (under 1024 px) use a compact masthead and bottom navigation for **Today**, **Week**, **Records** and **More**. Records and More are searchable directories. Opening a section gives a back link to its directory.
 - **iPads in landscape and computers** (1024 px and up): a sidebar with the site button, every section the person can open (grouped Diary, Records, Management) and the account button at the bottom.
 - Sections a person's role can't open aren't shown; the Worker refuses them anyway.
 - `html` has scroll padding so anything scrolled into view (a focused field, an opened form) stays clear of the top bar and tab bar.
@@ -48,11 +65,11 @@ The designs it was built from are in `docs/rota-designs/`.
 
 ## The admin section
 
-The admin section (`public/admin/`, at `admin.staffstrangerscoffee.com`) uses the same theme (`theme.css`) and layout rules as the diary: a sidebar from 1024 px, otherwise a top bar with the account button, one column and a floating tab bar (**Overview**, **Wholesale**, **People**, **Activity**, **More**, with Sites, Security and Backups & exports under More). The header and desktop sidebar use the shared Strangers Coffee logo, which follows the theme colour. Its buttons are flat, without the theme's coloured glow.
-- **Overview** leads with "Needs attention": one row per problem, each with its own button. Then four tiles (2×2 on phones, 4 across from 700 px) and "Diary today" and "Rota this week" side by side, one row per site.
+Admin uses a sidebar from 1024 px and a compact masthead with bottom navigation below that width. Find a page opens from the sidebar, phone masthead, Ctrl+K or Command+K. It searches page destinations and routes through the usual navigation and draft checks.
+- **Overview** leads with Needs attention, wholesale queues and approvals. A compact summary links to dispatch, overdue invoices and pending approvals. Planning and site diary checks sit beside the queues on wide layouts and below them on phones.
 - **People** offers Clear search when there are no search matches, keeping the selected role filter and returning focus to the search field. It opens a person in place: account actions in one row (Switch off apart, in red), then three cards of equal height, Account, Rota and Kitchen Diary, side by side from 900 px and stacked below.
 - **Sites** uses aligned, full-width Setup and Rota actions within expanded cards on phones; desktop keeps the compact wrapping layout.
-- **Activity** shows event details beside the feed from 1150 px, and opens the same details in a sheet on smaller screens. Closing the sheet returns keyboard focus to the event that opened it.
+- **Activity** uses an underlined rail for event types above the search and date fields. Details appear beside the feed from 1150 px and in a sheet on smaller screens. Closing the sheet returns keyboard focus to the event that opened it.
 - Lists wrap their text rather than cut it off. Anything that can't be undone asks in a sheet first; a temporary password is shown once, in a sheet, with a copy button.
 
 ## Employee-private diary screens
@@ -75,11 +92,12 @@ No build step: each page loads plain scripts in order. The diary's logic is in `
 
 ## Styles
 
-Three stylesheets, loaded in this order (later rules win):
+The Diary loads these foundations and its feature styles:
 
 1. `public/app.css`: base styles: tokens, panels, form fields, tables and the editors for HACCP plans, EHO inspections and onboarding documents.
 2. `public/theme.css`: the Liquid Glass theme: colour tokens for light and dark, glass materials, buttons, fields, checklists, and the accessibility settings below.
 3. `public/ui.css`: the app layout: top bar, tab bar, sidebar, sheets and menus, page heading, section cards, list rows, Today, Week and the Records and More sections.
+4. `public/shared/workspace-theme.css`: shared surfaces, typography, control shapes, action gaps and panel insets for the signed-in workspaces and staff sign-in.
 
 ## Responsive controls
 

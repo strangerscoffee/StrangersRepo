@@ -114,6 +114,8 @@
   function closeSheet() {
     window.SCWholesalePacking?.dismissConfirmation();
     if (scrim.hidden) return;
+    const findingPage = !!sheet.querySelector(".admin-page-finder");
+    if (findingPage) { disposeSearch?.(); disposeSearch = undefined; }
     scrim.hidden = true;
     sheet.replaceChildren();
     sheetDone = null;
@@ -121,6 +123,10 @@
     let opener = lastFocus?.id === "wSection" ? $("#wSection") : lastFocus;
     if (["meBtn", "whoBtn"].includes(opener?.id) && !opener.getClientRects().length) {
       opener = $(opener.id === "meBtn" ? "#whoBtn" : "#meBtn");
+    }
+    if (findingPage && opener?.id && !opener.isConnected) opener = document.getElementById(opener.id);
+    if (findingPage && (!opener?.isConnected || opener === document.body || !opener.getClientRects().length)) {
+      opener = $(desktopNav.matches ? "#desktopFindPage" : "#mobileFindPage");
     }
     if (opener?.matches(".activity-open") && S.page === "activity" && !opener.getClientRects().length) {
       const id = CSS.escape(opener.dataset.id);
@@ -206,6 +212,352 @@
   let wholesaleExpanded = false;
   let customerSidebar, customersExpanded = true;
   const navMarkup = new WeakMap();
+  const settingsDirectory = [
+    ["Personal", [
+      ["account", "My account", "user", "blue", "Sign-in details, password and passkeys", "login security credentials face id touch id"],
+      ["display", "Display & privacy", "shield", "indigo", "Financial figures on this device", "hide sales money balances screen privacy keyboard"],
+    ]],
+    ["Team & locations", [
+      ["sites", "Sites & schedules", "house", "green", "Diary setup, rota settings and site Slack connections", "café locations opening hours copy checks staffing slack alerts kitchen"],
+      ["access", "Staff access", "people", "indigo", "Roles and access to wholesale orders", "permissions staff members employees manager accounts"],
+      ["notifications", "Staff notifications", "mail", "blue", "Rota emails and Monday summaries", "resend email test digest reports managers weekly recipients"],
+    ]],
+    ["Consumer storefront", [
+      ["checkout", "Storefront checkout", "bag", "green", "Order availability in the consumer preview", "shop pause resume accept retail test orders"],
+      ["appearance", "Storefront appearance", "pen", "indigo", "The theme used across the consumer storefront", "site editor design brand colours colors website draft theme"],
+      ["collection", "Café collection", "clock", "orange", "Pickup locations, hours and holiday dates", "cafe pickup schedule opening hours opening times christmas"],
+    ]],
+    ["Wholesale", [
+      ["announcement", "Wholesale announcement", "doc", "orange", "The notice on the wholesale ordering page", "banner announcements message closure christmas dates"],
+      ["order-alerts", "Wholesale notifications", "mail", "blue", "Order emails, customer confirmations and Slack", "notifications slack dispatch order emails recipients delivery health"],
+      ["roasting", "Roast planning", "coffee", "orange", "Batch size, roasted yield and sales history cut-off", "roastery roast plan insights green coffee weight QuickBooks history cutoff"],
+      ["invoices", "Invoice settings", "doc", "indigo", "Invoice details, VAT, numbering and automation", "tax issuer invoicing payment terms quickbooks numbering auto email dispatch"],
+      ["quickbooks", "QuickBooks", "db", "green", "Accounting connection, environment and mappings", "oauth app credentials sandbox live accounting credentials Intuit"],
+    ]],
+    ["Delivery", [
+      ["royal-mail", "Royal Mail", "bag", "orange", "Postage booking, credentials and parcel tracking", "click drop account api label shipping carrier collection"],
+      ["carrier-checks", "Carrier setup checks", "ok", "green", "Connection checks and delivery evidence", "royal mail test diagnostics tracking setup references"],
+      ["bike-courier", "Bike courier", "external", "green", "WhatsApp connection, courier details and templates", "local delivery meta phone sender collection hours"],
+    ]],
+    ["Customer relationships", [
+      ["crm", "Customers", "people", "indigo", "Customer sources, channels and contact permissions", "crm settings email sms rcs whatsapp mobile push campaigns toggles switches marketing"],
+    ]],
+    ["System", [
+      ["security", "Security", "lock", "orange", "Sign-ins, account lockouts and sessions", "reset pins sign everyone out protections"],
+      ["data", "Backups & exports", "db", "blue", "Backups and operating records", "csv shifts records archive export database"],
+    ]],
+  ];
+  const destinations = [
+    ...NAV_GROUPS.flatMap(([group, items]) => items.map(([id, title, icon]) => ({ id, title, icon, group }))),
+    ...[["payments", "Receipts", "dl"], ["invoices", "Invoices", "doc"], ["reconciliation", "Reconcile", "pulse"]]
+      .map(([id, title, icon]) => ({ id: "payment-hub/" + id, title, icon, group: "Payment Hub" })),
+    { id: "payment-hub/reconciliation?tool=payroll", title: "Payroll review", icon: "clock", group: "Payment Hub" },
+    ...[["orders/all", "Wholesale orders", "coffee"], ["orders/dispatch", "Dispatch queue", "bag"],
+      ["orders/postal", "Royal Mail", "bag"], ["insights", "Insights", "pulse"]]
+      .map(([id, title, icon]) => ({ id: "wholesale/" + id, title, icon, group: "Wholesale" })),
+    { id: "crm/customers", title: "Customer directory", icon: "people", group: "Customers" },
+  ];
+  const searchScopes = [["all","All"], ["orders","Orders"], ["money","Money"], ["people","People"], ["customers","Customers"], ["pages","Pages"]];
+  const searchKinds = {
+    business: ["Customers", "house", "Open customer"],
+    order: ["Orders", "coffee", "Open wholesale order"],
+    shop: ["Orders", "bag", "Open shop order"],
+    parcel: ["Orders", "bag", "Open wholesale order"],
+    invoice: ["Money", "doc", "Open invoice"],
+    payment: ["Money", "doc", "Open receipt"],
+    person: ["People", "user", "Open staff profile"],
+    operation: ["Pages", "cal", "Open page"],
+    quickbooks: ["QuickBooks only", "db", "Open mapping settings"],
+  };
+  const safeRecordRoutes = {
+    business: /^#crm\/customers\/[\w%:-]+(?:\?branch=[\w-]+)?$/,
+    order: /^#wholesale\/orders\?order=WS-[A-F0-9]{32}$/,
+    shop: /^#consumer\/orders\?order=SC-[A-F0-9]{8}$/,
+    parcel: /^#wholesale\/orders(?:\?order=WS-[A-F0-9]{32}|\/postal)$/,
+    invoice: /^#payment-hub\/invoices\?invoice=\d+$/,
+    payment: /^#payment-hub\/payments\?payment=[\w-]+(?:&realmId=\d+&env=production)?$/,
+    person: /^#people\?person=[\w-]+$/,
+    operation: /^#(?:settings\/sites(?:\?site=[\w-]+)?|overview)$/,
+    quickbooks: /^#payment-hub\/invoices\?tool=(?:settings&section=mapping|account&customer=[\w-]+&branch=all)$/,
+  };
+  const searchMobile = matchMedia("(max-width:699px)");
+  const searchBack = new Map();
+  try { if (localStorage.getItem("sc.admin.hideFigures") === "1") document.documentElement.setAttribute("data-hide-figures", ""); } catch {}
+  const searchHidden = () => document.documentElement.hasAttribute("data-hide-figures");
+  const searchWord = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+  const searchPrice = new Intl.NumberFormat("en-GB", { style:"currency", currency:"GBP" });
+  let disposeSearch;
+
+  function searchDate(text) {
+    const british = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(text);
+    const day = british ? [british[3], british[2].padStart(2,"0"), british[1].padStart(2,"0")].join("-") : /\b\d{4}-\d{2}-\d{2}\b/.exec(text)?.[0];
+    if (!day) return "";
+    const date = new Date(day + "T12:00:00Z");
+    return Number.isFinite(+date) && date.toISOString().slice(0,10) === day ? day : "";
+  }
+  function appSearchLink(base, hash, site) {
+    const url = new URL(base, location.href);
+    if (!["http:","https:"].includes(url.protocol)) return "";
+    if (hash) url.hash = hash;
+    if (site) url.searchParams.set("site", site);
+    return url.href;
+  }
+  function searchPages(query, scope, site) {
+    if (scope !== "all" && scope !== "pages") return [];
+    const day = searchDate(query);
+    const rota = appSearchLink(S.links.rota, day ? "week/" + monday(day) : "week");
+    const diary = (hash) => appSearchLink(S.links.diary, hash, site);
+    const destinationsForQuery = [...destinations,
+      ...settingsDirectory.flatMap(([, entries]) => entries.map(([id,title,icon,,description,keywords]) => ({id:"settings/" + id,title,icon,group:"Settings",description,keywords}))),
+      {id:"consumer/orders",title:"Shop orders",icon:"bag",group:"Consumer (Preview)",description:"Includes older and guest shop orders",keywords:"retail consumer online shop checkout order SC"},
+      {id:"rota",href:rota,title:"Weekly rota",icon:"clock",group:"Staff",keywords:"staff rota shifts planning schedule"},
+      {id:"diary",href:diary("day"),title:"Kitchen Diary",icon:"cal",group:"Staff",keywords:"daily daily checks food safety"},
+      ...[["week","Weekly Diary"],["deliveries","Diary deliveries"],["templog","Temperature log"],["cleaning","Cleaning checks"],
+        ["allergens","Allergens"],["maintenance","Maintenance"],["history","Diary history"],["inspect","Diary inspection"],
+        ["firelog","Fire safety log"],["records","Diary records"],["setup","Diary setup"]]
+        .map(([tab,title]) => ({id:"diary/" + tab,href:diary(tab),title,icon:"cal",group:"Kitchen Diary"})),
+    ];
+    const words = searchWord(query).split(/\s+/);
+    const pages = destinationsForQuery.filter(({ title, group, id, keywords = "", description = "" }) =>
+      (site !== "office" || !/^diary(?:\/|$)/.test(id)) &&
+      words.every(word => searchWord(`${title} ${group} ${id} ${keywords} ${description}`).includes(word)))
+      .map(page => ({ ...page, key:"page:" + page.id, subtitle:page.description || page.group, route:"#" + page.id, local:true }));
+    pages.sort((a,b) => Number(searchWord(b.title).includes(searchWord(query))) - Number(searchWord(a.title).includes(searchWord(query))));
+    if (day) pages.unshift({key:"page:rota-date",local:true,href:rota,title:"Rota for " + dmyIso(day),subtitle:"Staff · Weekly rota",icon:"clock",group:"Staff"});
+    return pages;
+  }
+  function staffSearchRoute(route) {
+    const target = URL.canParse(route,location.href) && new URL(route,location.href);
+    if (!target || !["http:","https:"].includes(target.protocol) || target.username || target.password) return "";
+    const sameWorkspace = link => {
+      const app = new URL(link,location.href);
+      return app.origin === target.origin && app.pathname === target.pathname;
+    };
+    if (sameWorkspace(S.links.rota) && /^#week\/\d{4}-\d{2}-\d{2}$/.test(target.hash) && !target.search) return target.href;
+    if (sameWorkspace(S.links.diary) &&
+      /^#(?:day|week|history|inspect|extras|cleaning|prove|allergens|templog|review|deliveries|maintenance|fire|firelog|eho|plans|suppliers|contacts|staff|onboarding|setup|records)$/.test(target.hash) &&
+      (!target.search || SITES.some(([id]) => target.search === "?site=" + id))) return target.href;
+    return "";
+  }
+  function recordSearchHit(hit) {
+    if (!hit || !Object.hasOwn(searchKinds,hit.kind) || typeof hit.route !== "string" || typeof hit.title !== "string") return null;
+    const href = hit.kind === "operation" && !hit.route.startsWith("#") ? staffSearchRoute(hit.route) : "";
+    if (!href && !safeRecordRoutes[hit.kind].test(hit.route)) return null;
+    if (searchHidden() && ["business","quickbooks"].includes(hit.kind)) return null;
+    const [group, icon, action] = searchKinds[hit.kind];
+    const linked = hit.kind === "quickbooks" && hit.route.includes("tool=account");
+    return {...hit, href, group:linked ? "Customers" : group, icon, action:linked ? "Open billing account" : action, key:hit.kind + ":" + hit.id};
+  }
+  async function openSearchHit(hit, state) {
+    if (hit.href) { location.assign(hit.href); return; }
+    const source = history.state?.adminEntry, hash = location.hash;
+    const origin = document.activeElement;
+    const route = parseRoute(hit.route);
+    saveRoute();
+    closeSheet();
+    const restored = document.activeElement;
+    const shown = await show(route.page, {focusContent:true, settingsSection:route.section, site:route.site,
+      peopleRecord:route.peopleRecord, paymentHubRoute:route.paymentHubRoute,
+      crm:route.page === "crm" ? crmRoute(route) : undefined,
+      consumerSection:route.page === "consumer" ? route.section : undefined, consumerOrder:route.consumerOrder,
+      wholesaleRoute:route.page === "wholesale" && route.section ? {section:route.section,view:route.view,order:route.order} : undefined});
+    if (shown !== false && source && history.state?.adminEntry !== source && location.hash !== hash) {
+      searchBack.set(source, { ...state, hash });
+      if (searchBack.size > 25) searchBack.delete(searchBack.keys().next().value);
+    }
+    if (shown !== false && document.activeElement === restored) $("#main").focus({preventScroll:true});
+    if (shown === false && !origin?.isConnected && scrim.hidden && S.me && location.hash === hash) findPage(restored, state);
+  }
+
+  function findPage(opener, saved = {}) {
+    if (!S.me || !scrim.hidden) return;
+    const owner = S.me;
+    let scope = saved.scope || "all", site = saved.site || "", active = saved.active || "", detailOpen = !!saved.detailOpen;
+    let pageRows = [], records = [], rows = [], unavailable = [], pending = false, waitingForSelection = !!saved.active;
+    let timer, request, revision = 0, selectedManually = !!saved.active;
+    const hidden = () => searchHidden();
+    openSheet(html`<form class="sheetform admin-page-finder admin-search" role="search">
+      <header class="admin-search-head account-sheet-header"><h2 id="sheetTitle">Search Admin</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close search">${svg("x")}</button></header>
+      <div class="admin-finder-query"><label class="search">${svg("search")}<input id="adminPageQuery" type="search" autocomplete="off" maxlength="80" placeholder="Search records and pages" aria-label="Search Admin" value="${saved.query || ""}"></label><button type="button" data-search="clear" aria-label="Clear search">${svg("x")}</button></div>
+      <div class="admin-search-filters">
+        <div class="admin-search-scopes" role="group" aria-label="Result type">${searchScopes.map(([id,label]) => html`<button type="button" data-search-scope="${id}" aria-pressed="${scope === id}">${label}</button>`)}</div>
+        <label class="admin-search-site">Site <select aria-label="Site"><option value="">All sites</option>${ROTA_SITES.map(([id,name]) => html`<option value="${id}">${name}</option>`)}</select></label>
+      </div>
+      <div class="admin-search-body">
+        <div class="admin-search-results" id="adminPageResults" role="group" aria-label="Search results"></div>
+        <aside class="admin-search-preview" aria-label="Result preview">
+          <button type="button" class="admin-search-back" data-search="back">‹ Back to results</button>
+          <div class="admin-search-detail"></div>
+        </aside>
+      </div>
+      <footer class="admin-search-footer"><span role="status"></span><span class="admin-search-unavailable"></span></footer>
+    </form>`, (action) => {
+      if (action === "submit" && input.value.trim()) activate(rows.find(row => row.key === active) || rows[0]);
+    }, opener);
+    const form = sheet.querySelector(".admin-search"), input = $("#adminPageQuery"), results = $("#adminPageResults");
+    const body = form.querySelector(".admin-search-body"), detail = form.querySelector(".admin-search-detail");
+    const siteControl = form.querySelector("select"), footer = form.querySelector(".admin-search-footer [role=status]");
+    const warning = form.querySelector(".admin-search-unavailable");
+    siteControl.value = site;
+    const state = () => ({query:input.value,scope,site,active,detailOpen});
+    const current = (version) => revision === version && form.isConnected && S.me === owner;
+    const safeText = value => hidden() ? String(value || "").replace(/(?:£|€|\$)\s*\d[\d,.]*/g, "Figures hidden") : value;
+    const statusBadge = status => status ? html`<span class="admin-search-status ${/^(paid|applied|settled|complete|delivered)$/i.test(status) ? "ok" : ""}">${status}</span>` : "";
+    const rowsUnder = (label, list) => list.length ? html`<h3 class="admin-search-group">${label}</h3>${list.map(row => html`
+      <button class="admin-search-option item" type="button" data-search-result="${row.key}" aria-current="${row.key === active}">
+        <span class="ic acc" aria-hidden="true">${svg(row.icon)}</span><span class="tx"><b>${safeText(row.title)}</b><span>${safeText(row.subtitle)}</span></span>
+        ${statusBadge(safeText(row.status)) || html`<span class="chev" aria-hidden="true">${svg("chev")}</span>`}
+      </button>`)}` : "";
+    function renderDetail() {
+      const selected = rows.find(row => row.key === active);
+      body.classList.toggle("is-detail", detailOpen && !!selected);
+      for (const button of results.querySelectorAll("[data-search-result]")) button.setAttribute("aria-current", String(button.dataset.searchResult === active));
+      if (!selected) { put(detail, html`<p class="admin-search-empty">Select a result to preview it.</p>`); return; }
+      const {title,subtitle,status,details,matchReason,amountPence,refreshedAt} = selected;
+      const facts = Array.isArray(details) ? details.filter(item => item && typeof item.label === "string" && typeof item.value === "string" &&
+        !(hidden() && /amount|balance|total|unapplied|money|price|value|paid/i.test(item.label))) : [];
+      if (!hidden() && Number.isFinite(amountPence) && !facts.some(item => /amount|total/i.test(item.label))) facts.push({label:"Amount",value:searchPrice.format(amountPence / 100)});
+      if (matchReason && !facts.some(item => item.label === "Matched by")) facts.push({label:"Matched by",value:matchReason});
+      if (Number.isFinite(refreshedAt)) facts.push({label:"QuickBooks refreshed",value:dmy(refreshedAt) + " " + hm(refreshedAt)});
+      put(detail, html`<p class="admin-search-kicker">${selected.group} / Preview</p><h3>${safeText(title)}</h3>
+        <div class="admin-search-meta"><span>${safeText(subtitle)}</span>${statusBadge(safeText(status))}</div>
+        ${facts.length ? html`<dl class="admin-search-facts">${facts.map(({label,value}) => html`<div><dt>${safeText(label)}</dt><dd>${safeText(value)}</dd></div>`)}</dl>` : ""}
+        <div class="admin-search-actions"><a class="btn" href="${selected.href || selected.route}" data-search="open">${selected.action || "Open page"}</a></div>`);
+    }
+    function render() {
+      const focused = document.activeElement;
+      const focusKey = results.contains(focused) ? focused.dataset.searchResult : "";
+      const retryFocused = warning.contains(focused);
+      const openFocused = detail.contains(focused);
+      const best = records[0];
+      const other = best ? records.slice(1) : [];
+      const groups = [...new Set(other.map(row => row.group))];
+      const exactPage = pageRows.find(page => searchWord(page.title) === searchWord(input.value.trim()));
+      const match = best && (best.score >= 100 || !exactPage);
+      const leading = match ? [best] : [];
+      const grouped = match ? other : records;
+      const groupsToShow = match ? groups : [...new Set(records.map(row => row.group))];
+      const pagesFirst = !!exactPage && !match;
+      const recordRows = [...leading, ...groupsToShow.flatMap(group => grouped.filter(row => row.group === group))];
+      rows = pagesFirst ? [...pageRows,...recordRows] : [...recordRows,...pageRows];
+      if ((!waitingForSelection || !pending) && !rows.some(row => row.key === active)) active = rows[0]?.key || "";
+      const pages = rowsUnder(input.value.trim() ? "Pages" : "Go to",pageRows);
+      put(results, html`${pagesFirst ? pages : ""}${rowsUnder("Best match",leading)}${groupsToShow.map(group => rowsUnder(group,grouped.filter(row => row.group === group)))}${pagesFirst ? "" : pages}
+        ${!rows.length ? html`<p class="admin-search-empty">${pending ? "Searching records…" : input.value.trim() ? "No matching Admin pages or records." : "Search by reference, name or page."}</p>` : ""}`);
+      footer.textContent = (pending ? "Searching records…" : rows.length ? "Showing " + plural(rows.length,"result") : input.value.trim() ? "No matching Admin pages or records." : "") +
+        (site ? " Site filter includes records with a known matching site." : "");
+      put(warning, html`${unavailable.length ? html`<span role="status">Some results are unavailable.</span>${unavailable.map(source => html`<button type="button" data-retry="${source}">Retry ${source}</button>`)}` : ""}`);
+      renderDetail();
+      if (focusKey) (findButton(focusKey) || input).focus({preventScroll:true});
+      if (retryFocused) (warning.querySelector("button") || input).focus({preventScroll:true});
+      if (openFocused) (detail.querySelector("[data-search=open]") || input).focus({preventScroll:true});
+    }
+    function findButton(key) {
+      return results.querySelector(`[data-search-result="${CSS.escape(key)}"]`);
+    }
+    function select(row, open = false) {
+      if (!row) return;
+      selectedManually = true;
+      active = row.key;
+      detailOpen = open;
+      renderDetail();
+      if (open && searchMobile.matches) form.querySelector(".admin-search-back").focus();
+    }
+    function activate(row) {
+      if (!row) return;
+      if (row.local || detailOpen && row.key === active) { void openSearchHit(row,state()); return; }
+      select(row,true);
+    }
+    function back() {
+      detailOpen = false;
+      renderDetail();
+      (findButton(active) || input).focus({preventScroll:true});
+    }
+    function update(source, immediate = false) {
+      clearTimeout(timer);
+      request?.abort();
+      const version = ++revision;
+      const query = input.value.trim();
+      if (!source) {
+        records = [];
+        unavailable = [];
+        pageRows = searchPages(query,scope,site)
+          .filter((row,index,list) => list.findIndex(candidate => candidate.key === row.key) === index);
+        if (/^SC-[A-F0-9]{8}$/i.test(query) && ["all","orders","pages"].includes(scope)) {
+          pageRows.unshift({local:true,key:"page:shop-lookup",title:"Look up in Shop orders",subtitle:"Includes older and guest shop orders",icon:"bag",group:"Consumer (Preview)",route:"#consumer/orders?order=" + query.toUpperCase()});
+        }
+      }
+      pending = query.length >= 2 && scope !== "pages";
+      render();
+      if (!pending) return;
+      const run = async () => {
+        const controller = request = new AbortController();
+        try {
+          const reply = await api("POST","/api/admin/search",{q:query,scope,site:site || undefined,source,hidden:hidden()},controller.signal);
+          if (!current(version)) return;
+          if (!Array.isArray(reply.results) || !Array.isArray(reply.unavailable)) throw new Error("Invalid search response.");
+          const hits = reply.results.map(recordSearchHit).filter(Boolean);
+          if (source && source !== "records") {
+            records = [...new Map([...records,...hits].map(hit => [hit.key,hit])).values()].sort((a,b) => (b.score || 0) - (a.score || 0));
+            unavailable = [...new Set([...unavailable.filter(item => item !== source),...reply.unavailable])];
+          } else {
+            records = hits;
+            unavailable = reply.unavailable;
+          }
+        } catch (error) {
+          if (current(version)) unavailable = [...new Set([...unavailable,source || "records"])];
+        } finally {
+          if (current(version)) {
+            const duplicateLinks = new Set(records.map(row => row.href).filter(Boolean));
+            pageRows = pageRows.filter(row => !duplicateLinks.has(row.href) &&
+              !(row.key === "page:shop-lookup" && records.some(hit => hit.kind === "shop" && hit.route === row.route)));
+            if (!selectedManually) active = "";
+            pending = waitingForSelection = false;
+            render();
+          }
+        }
+      };
+      if (immediate) void run(); else timer = setTimeout(run,115);
+    }
+    const resetSelection = () => { active = ""; detailOpen = waitingForSelection = selectedManually = false; };
+    input.addEventListener("input", () => { resetSelection(); update(); });
+    siteControl.addEventListener("change", () => { site = siteControl.value; resetSelection(); update(); });
+    form.addEventListener("click", (event) => {
+      const button = event.target.closest("button,a");
+      if (!button) return;
+      if (button.dataset.searchScope) {
+        scope = button.dataset.searchScope;
+        for (const control of form.querySelectorAll("[data-search-scope]")) control.setAttribute("aria-pressed",String(control === button));
+        resetSelection();
+        update();
+      } else if (button.dataset.searchResult) {
+        const row = rows.find(hit => hit.key === button.dataset.searchResult);
+        if (row?.local) { active = row.key; activate(row); } else select(row,true);
+      } else if (button.dataset.retry) update(button.dataset.retry === "records" ? undefined : button.dataset.retry,true);
+      else if (button.dataset.search === "clear") { input.value = ""; resetSelection(); update(); input.focus(); }
+      else if (button.dataset.search === "back") back();
+      else if (button.dataset.search === "open" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey) {
+        event.preventDefault();
+        const row = rows.find(hit => hit.key === active);
+        if (row) void openSearchHit(row,state());
+      }
+    });
+    form.addEventListener("keydown", event => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") { event.preventDefault(); input.select(); return; }
+      if (event.key === "Escape" && detailOpen && searchMobile.matches) { event.preventDefault(); back(); return; }
+      if (!["ArrowDown","ArrowUp"].includes(event.key) || !(event.target === input || results.contains(event.target)) || !rows.length) return;
+      event.preventDefault();
+      const index = event.target === input ? (event.key === "ArrowDown" ? -1 : 0) : rows.findIndex(row => row.key === active);
+      const row = rows[(index + (event.key === "ArrowDown" ? 1 : -1) + rows.length) % rows.length];
+      select(row);
+      findButton(row.key)?.focus();
+    });
+    const privacy = new MutationObserver(() => { resetSelection(); update(); });
+    privacy.observe(document.documentElement,{attributeFilter:["data-hide-figures"]});
+    disposeSearch = () => { clearTimeout(timer); request?.abort(); privacy.disconnect(); revision++; };
+    update(undefined, !!saved.query);
+    input.focus({preventScroll:true});
+  }
   function updateNav(root, content) {
     if (navMarkup.get(root) === content[RAW] && root.hasChildNodes()) return;
     const focused = document.activeElement;
@@ -270,7 +622,7 @@
     } catch (e) { /* keep the last count */ }
   }
 
-  let settingsTopic = "";
+  let settingsTopic = "", settingsSite = "";
   let seq = 0, routeEntry = 0, consumerTool = "", toolSession, leavingTool, pageRequest, crmDispose, paymentHubSyncDispose;
   function closeConsumerTool() {
     toolSession?.destroy();
@@ -316,7 +668,8 @@
     return "#payment-hub" + (hubViews.has(view) ? "/" + view : "") + (query ? "?" + query : "");
   }
   function routeHash(wholesaleRoute, crm, consumerSection = consumer?.currentSection(), orderReference = consumer?.currentOrderReference?.()) {
-    if (S.page === "settings") return "#settings" + (settingsTopic ? "/" + settingsTopic : "");
+    if (S.page === "settings") return "#settings" + (settingsTopic ? "/" + settingsTopic : "") + (settingsSite ? "?site=" + settingsSite : "");
+    if (S.page === "people" && S.peopleRouteId) return "#people?person=" + S.peopleRouteId;
     if (S.page === "payment-hub") return hubHash(paymentHubRoute);
     if (S.page === "crm") {
       const target = crm ?? crmRoute(parseRoute());
@@ -348,6 +701,13 @@
     }
     return "#wholesale/" + section + (view && view !== "queue" ? "/" + view : "");
   }
+  function updatePeopleRoute(id) {
+    if (!S.peopleRouteId) return;
+    S.peopleRouteId = id || "";
+    const hash = routeHash();
+    history.replaceState({...history.state,adminRoute:hash},"",hash);
+    saveRoute();
+  }
   function peoplePaneOffsets() {
     if (!splitPeople.matches || S.page !== "people") return;
     return new Map([...document.querySelectorAll("#main [data-people-pane]")]
@@ -366,6 +726,11 @@
   function parseRoute(hash = location.hash) {
     const [path, query] = hash.slice(1).split(/\?(.*)/s);
     const [page, section, view, record] = path.split("/");
+    if (page === "people" || page === "settings" && section === "sites") {
+      const params = new URLSearchParams(query);
+      const id = params.get(page === "people" ? "person" : "site");
+      if (/^[\w-]{1,100}$/.test(id || "")) return {page,section,...(page === "people" ? {peopleRecord:id} : {site:id})};
+    }
     if (page === "payment-hub") return {page, paymentHubRoute: hubRoute(section, query)};
     if (["invoicing", "invoices", "invoice", "payments", "billing", "payroll"].includes(page)) {
       return {page: "payment-hub", paymentHubRoute: hubRoute(section || (page === "invoicing" || page === "invoices" ? undefined : page), query, true)};
@@ -430,7 +795,7 @@
   }
   async function restoreRoute() {
     if (!S.me) return;
-    const { page, section, view, query, consumerOrder, order, paymentHubRoute: hub } = parseRoute();
+    const { page, section, view, query, consumerOrder, order, peopleRecord, site, paymentHubRoute: hub } = parseRoute();
     const snapshot = routeSnapshots.get(history.state?.adminEntry);
     const saved = snapshot?.hash === location.hash ? snapshot : undefined;
     if (saved) {
@@ -440,7 +805,9 @@
     const dispatchFocus = history.state?.adminRoute === location.hash ? history.state?.dispatchFocus : undefined;
     const wholesaleRoute = page === "wholesale" ? { section: section || "orders", view: view || "queue", order, workspace: saved?.wholesale, dispatchFocus } : undefined;
     closeSheet();
-    await show(page, { fromHistory: true, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, paymentHubRoute: hub, paymentHubState: saved?.paymentHub, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: ["crm", "settings", "payment-hub"].includes(page) });
+    const search = searchBack.get(history.state?.adminEntry);
+    const shown = await show(page, { fromHistory: true, peopleRecord, site, settingsSection:page === "settings" ? section : undefined, wholesaleRoute, paymentHubRoute: hub, paymentHubState: saved?.paymentHub, scroll: saved?.scroll, peoplePanes: saved?.peoplePanes, consumerSection: page === "consumer" ? section || saved?.consumerSection : undefined, consumerOrder, crm: page === "crm" ? crmRoute({section, view, query}) : undefined, focusContent: ["crm", "settings", "payment-hub"].includes(page) });
+    if (shown !== false && search?.hash === location.hash && scrim.hidden) findPage(document.activeElement,search);
   }
   function selectWholesaleRoute(route) {
     if (route.workspace) wholesale.restoreWorkspace(route.workspace);
@@ -478,6 +845,11 @@
     const fromSettingsIndex = S.page === "settings" && !settingsTopic;
     if (nextPage === "settings") settingsTopic = legacyTopic || options.settingsSection || (keepScroll ? settingsTopic : "");
     else { settingsTopic = ""; settingsUI?.clear(); }
+    if (!keepScroll) {
+      settingsSite = settingsTopic === "sites" ? options.site || "" : "";
+      S.peopleRouteId = options.peopleRecord || "";
+      if (nextPage === "people" && S.peopleRouteId) Object.assign(S,{open:S.peopleRouteId,filter:"all",q:"",local:false});
+    }
     crmDispose?.();
     crmDispose = undefined;
     paymentHubSyncDispose?.();
@@ -650,6 +1022,10 @@
       }
       if (nextPage === "settings") {
         settingsUI.mounted(focusContent, settingsFocus);
+        if (settingsSite && !keepScroll) {
+          const sitePanel = main.querySelector(`[data-preserve-open="site-${CSS.escape(settingsSite)}"]`);
+          if (sitePanel) { sitePanel.open = true; sitePanel.querySelector("summary")?.focus(); }
+        }
         if (settingsTopic === "carrier-checks") wholesale?.mountSettingsChecks();
       }
       if (nextTool && consumer) {
@@ -759,7 +1135,7 @@
     if (initializedSections.has(page)) return true;
     initializedSections.add(page);
     if (page === "settings") {
-      settingsUI = install(window.AdminSettings, {html, svg, getAccount:() => S.me, getLinks:() => S.links, getLocked:() => S.locked, summaryText, nativeDetail:settingsDetail});
+      settingsUI = install(window.AdminSettings, {html, svg, getAccount:() => S.me, getLinks:() => S.links, getLocked:() => S.locked, summaryText, nativeDetail:settingsDetail, groups:settingsDirectory});
       if (!settingsUI) unavailable("settings");
     } else if (page === "wholesale") {
       Object.assign(P, window.SCWholesalePreparation?.iconPaths);
@@ -1016,6 +1392,7 @@
     S.local = false;
     cache.peopleData = d;
     cache.people = d.people;
+    if (S.peopleRouteId && d.people.some(person => person.id === S.peopleRouteId && !person.active)) S.filter = "off";
     const hasInactive = d.people.some(person => !person.active);
     if (!hasInactive && S.filter === "off") S.filter = "all";
     const q = S.q.trim().toLowerCase();
@@ -1030,12 +1407,14 @@
       (!q || p.name.toLowerCase().includes(q) || p.username.toLowerCase().includes(q) || (p.email || "").toLowerCase().includes(q)));
     const filters = [["all", "Everyone"], ["staff", "Staff"], ["manager", "Managers"], ["admin", "Admins"], ["locked", "Locked"], ["new", "Never signed in"], ...(hasInactive ? [["off", "Switched off"]] : [])];
     const selected = list.find(person => person.id === S.open);
+    const missingRecord = S.peopleRouteId && !d.people.some(person => person.id === S.peopleRouteId);
     return html`
       ${head("People", "Manage staff accounts, rota details and training.", html`<button class="btn" type="button" data-act="add">${svg("plus")}Add person</button>`)}
       <div class="toolbar glass people-tools team-toolbar">
         <label class="search">${svg("search")}<input id="q" type="search" placeholder="Name, username or email" aria-label="Search people" value="${S.q}"></label>
         <div class="seg admin-filters" role="group" aria-label="Show" data-sc-slider="admin-people-filter">${filters.map(([k, t]) => html`<button type="button" aria-pressed="${S.filter === k}" data-filter="${k}">${t}</button>`)}</div>
       </div>
+      ${missingRecord ? html`<p class="callout" role="status">This staff profile is no longer available.</p>` : ""}
       <div class="people-workspace ${selected ? "has-profile" : ""}">
         <section class="group glass people-directory" data-people-pane="directory:${S.filter}:${q}" aria-label="Team directory">${workspacePanelHead("Team directory", "", plural(list.length, "person", "people"))}${list.length ? list.map(personRow) : html`<div class="empty people-empty">${svg("search")}<span>${q ? "No people match your search." : "No people match this filter."}</span>${q ? html`<button class="btn soft" type="button" data-act="people-clear-search">Clear search</button>` : ""}</div>`}</section>
         ${selected ? personDetail(selected, d.topics) : html`<aside class="glass team-panel people-start"><div class="empty">${svg("people")}<div><strong>Staff profile</strong><p>Select someone to see their account, rota and training.</p></div></div></aside>`}
@@ -1190,8 +1569,8 @@
     const items = invalidRange ? [] : (await read("/api/admin/activity?" + params)).items;
     const filters = html`
       ${head("Activity", "Review recent changes and errors across the business.")}
+      <div class="activity-type-rail" role="group" aria-label="Activity type">${[["all", "Timeline"], ["diary", "Diary"], ["rota", "Rota"], ["account", "Accounts"], ["errors", "Errors"]].map(([k, t]) => html`<button type="button" aria-pressed="${String(S.feed === k)}" data-feed="${k}">${t}</button>`)}</div>
       <div class="toolbar glass activity-tools team-toolbar">
-        <div class="seg admin-filters" role="group" aria-label="Activity type" data-sc-slider="admin-activity-type">${[["all", "Timeline"], ["diary", "Diary"], ["rota", "Rota"], ["account", "Accounts"], ["errors", "Errors"]].map(([k, t]) => html`<button type="button" aria-pressed="${S.feed === k}" data-feed="${k}">${t}</button>`)}</div>
         <label class="search">${svg("search")}<input id="fq" type="search" placeholder="${S.feed === "errors" ? "Reference, app or device" : "Search a name or site"}" aria-label="Search activity" maxlength="120" value="${S.fq}"></label>
         <div class="row activity-dates"><label class="field"><span class="fl">From</span><input id="activityFrom" type="date" aria-label="Activity from date" value="${S.activityFrom}"></label><label class="field"><span class="fl">To</span><input id="activityTo" type="date" aria-label="Activity to date" ${invalidRange ? raw('aria-invalid="true" aria-describedby="activityRangeError"') : ""} value="${S.activityTo}"></label>${S.activityFrom || S.activityTo ? html`<button class="btn sm soft" type="button" data-act="activity-clear">Clear dates</button>` : ""}</div>
         ${invalidRange ? html`<p class="activity-range-error" id="activityRangeError" role="alert">Choose an end date on or after the start date.</p>` : ""}
@@ -1601,6 +1980,7 @@
   }
 
   async function act(name, id, el) {
+    if (name === "find-page") { findPage(el); return; }
     if (name === "people-clear-search" && S.page === "people") {
       clearTimeout(searchT);
       S.q = "";
@@ -1739,6 +2119,7 @@
       case "person-back": {
         const id = S.open;
         S.open = null; S.local = true;
+        updatePeopleRoute(null);
         if (!await reload() || S.page !== "people" || S.open) return;
         const row = $(`[data-person="${CSS.escape(id || "")}"]`);
         row?.scrollIntoView({ block: "nearest" });
@@ -1844,6 +2225,11 @@
   });
   document.addEventListener("keydown", event => {
     if (!event.repeat && (event.key === "Enter" || event.key === " ")) preloadControl(event);
+    if (S.me && scrim.hidden && !event.repeat && !event.defaultPrevented && !event.target.closest?.("dialog[open]") &&
+      (event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "k") {
+      event.preventDefault();
+      findPage(document.activeElement);
+    }
   });
   document.addEventListener("submit", event => {
     if (S.page !== "payment-hub") return;
@@ -1906,6 +2292,7 @@
     if (pr) {
       const id = pr.dataset.person, selected = S.open === id ? null : id;
       S.open = selected;
+      updatePeopleRoute(selected);
       S.local = S.page === "people";
       reload().then(rendered => {
         if (!rendered || S.page !== "people" || S.open !== selected) return;
@@ -2016,7 +2403,7 @@
     try {
       const verifiedSession = SC.startSession({ clear: () => {
         checkingStartup = false;
-        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; paymentHubRoute = undefined; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); clearTimeout(routeTimer);
+        seq++; pageRequest?.abort(); crmDispose?.(); crmDispose = undefined; customerSidebar = undefined; closeConsumerTool(); settingsUI?.clear(); settingsTopic = ""; paymentHubRoute = undefined; sickness?.clear(); wholesale?.clear(); consumer?.clear(); routeSnapshots.clear(); searchBack.clear(); settingsSite = S.peopleRouteId = ""; clearTimeout(routeTimer);
         paymentHubSyncDispose?.();
         paymentHubSyncDispose = undefined;
         cache = {}; retryPage = undefined; S.me = null; S.open = null; S.q = ""; S.fq = ""; S.activityFrom = S.activityTo = ""; S.locked = 0; wholesaleExpanded = false;
@@ -2044,7 +2431,7 @@
       const route = startupRoute();
       const wholesaleRoute = route.page === "wholesale" ? { section: route.section || "orders", view: route.view || "queue", order:route.order } : undefined;
       history.scrollRestoration = "manual";
-      const shown = await show(route.page, { fromHistory: true, initial: true, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, paymentHubRoute:route.paymentHubRoute, consumerSection: route.page === "consumer" ? route.section : undefined, consumerOrder: route.consumerOrder, crm: route.page === "crm" ? crmRoute(route) : undefined });
+      const shown = await show(route.page, { fromHistory: true, initial: true, peopleRecord:route.peopleRecord, site:route.site, settingsSection: route.page === "settings" ? route.section : undefined, quickbooksReview: route.quickbooksReview, wholesaleRoute, paymentHubRoute:route.paymentHubRoute, consumerSection: route.page === "consumer" ? route.section : undefined, consumerOrder: route.consumerOrder, crm: route.page === "crm" ? crmRoute(route) : undefined });
       if (S.me && (!shown || !["overview", "security"].includes(S.page))) refreshBadge();
     } catch (e) {
       checkingStartup = false;

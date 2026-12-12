@@ -1,40 +1,5 @@
 // The directory contains navigation metadata only. Private settings are read when their page opens.
-window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, nativeDetail, summaryText}) {
-  const groups = [
-    ["Personal", [
-      ["account", "My account", "user", "blue", "Sign-in details, password and passkeys", "login security credentials face id touch id"],
-      ["display", "Display & privacy", "shield", "indigo", "Financial figures on this device", "hide sales money balances screen privacy keyboard"],
-    ]],
-    ["Team & locations", [
-      ["sites", "Sites & schedules", "house", "green", "Diary setup, rota settings and site Slack connections", "café locations opening hours copy checks staffing slack alerts kitchen"],
-      ["access", "Staff access", "people", "indigo", "Roles and access to wholesale orders", "permissions staff members employees manager accounts"],
-      ["notifications", "Staff notifications", "mail", "blue", "Rota emails and Monday summaries", "resend email test digest reports managers weekly recipients"],
-    ]],
-    ["Consumer storefront", [
-      ["checkout", "Storefront checkout", "bag", "green", "Order availability in the consumer preview", "shop pause resume accept retail test orders"],
-      ["appearance", "Storefront appearance", "pen", "indigo", "The theme used across the consumer storefront", "site editor design brand colours colors website draft theme"],
-      ["collection", "Café collection", "clock", "orange", "Pickup locations, hours and holiday dates", "cafe pickup schedule opening hours opening times christmas"],
-    ]],
-    ["Wholesale", [
-      ["announcement", "Wholesale announcement", "doc", "orange", "The notice on the wholesale ordering page", "banner announcements message closure christmas dates"],
-      ["order-alerts", "Wholesale notifications", "mail", "blue", "Order emails, customer confirmations and Slack", "notifications slack dispatch order emails recipients delivery health"],
-      ["roasting", "Roast planning", "coffee", "orange", "Batch size, roasted yield and sales history cut-off", "roastery roast plan insights green coffee weight QuickBooks history cutoff"],
-      ["invoices", "Invoice settings", "doc", "indigo", "Invoice details, VAT, numbering and automation", "tax issuer invoicing payment terms quickbooks numbering auto email dispatch"],
-      ["quickbooks", "QuickBooks", "db", "green", "Accounting connection, environment and mappings", "oauth app credentials sandbox live accounting credentials Intuit"],
-    ]],
-    ["Delivery", [
-      ["royal-mail", "Royal Mail", "bag", "orange", "Postage booking, credentials and parcel tracking", "click drop account api label shipping carrier collection"],
-      ["carrier-checks", "Carrier setup checks", "ok", "green", "Connection checks and delivery evidence", "royal mail test diagnostics tracking setup references"],
-      ["bike-courier", "Bike courier", "external", "green", "WhatsApp connection, courier details and templates", "local delivery meta phone sender collection hours"],
-    ]],
-    ["Customer relationships", [
-      ["crm", "Customers", "people", "indigo", "Customer sources, channels and contact permissions", "crm settings email sms rcs whatsapp mobile push campaigns toggles switches marketing"],
-    ]],
-    ["System", [
-      ["security", "Security", "lock", "orange", "Sign-ins, account lockouts and sessions", "reset pins sign everyone out protections"],
-      ["data", "Backups & exports", "db", "blue", "Backups and operating records", "csv shifts records archive export database"],
-    ]],
-  ];
+window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, nativeDetail, summaryText, groups}) {
   const topics = new Map(groups.flatMap(([, list]) => list.map(item => [item[0], item])));
   const normalise = text => text.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
   let query = "", lastTopic = "", railScroll = 0;
@@ -87,7 +52,8 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
         <header class="as-index-head"><h1 tabindex="-1">Settings</h1></header>
         <label class="as-search">${svg("search")}<input id="adminSettingsSearch" type="search" aria-label="Search settings" placeholder="Search settings" value="${query}" maxlength="100"></label>
         <nav aria-label="Settings categories">${groups.map(([label, list]) => html`<section class="as-group" data-settings-group><h2>${label}</h2><div class="as-rows">${list.map(([id, name, glyph, tint]) => html`<a href="#settings/${id}" class="as-setting" data-setting="${id}" aria-current="${id === topic ? "page" : "false"}"><span class="as-icon" data-tone="${tint}">${svg(glyph)}</span><span>${name}</span>${id === "security" ? html`<span class="badge" data-locked-count hidden></span>` : ""}<span class="as-chevron">${svg("chev")}</span></a>`)}</div></section>`)}</nav>
-        <div class="as-empty" hidden><p role="status">No matching settings.</p><button class="btn soft" type="button" data-clear-settings>Clear search</button></div>
+        <p class="as-search-status" role="status"></p>
+        <div class="as-empty" hidden><button class="btn soft" type="button" data-clear-settings>Clear search</button></div>
       </section>
       <section class="as-detail" aria-label="${title}"><a class="as-back" href="#settings">${svg("chev")}Settings</a>
         ${ownHeading ? "" : html`<header class="as-detail-head"><span class="as-detail-icon as-icon" data-tone="${tone}">${svg(icon)}</span><div><h2 tabindex="-1">${title}</h2><p>${description}</p></div></header>`}
@@ -124,6 +90,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
     updateSecurity();
     const input = root.querySelector("#adminSettingsSearch");
     const nav = root.querySelector(".as-index nav");
+    const status = root.querySelector(".as-search-status");
     const apply = () => {
       query = input.value;
       const words = normalise(query.trim()).split(/\s+/).filter(Boolean);
@@ -140,6 +107,7 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
         matches += count;
       }
       root.querySelector(".as-empty").hidden = matches > 0;
+      status.textContent = !words.length ? "" : matches === 0 ? "No matching settings." : `${matches} ${matches === 1 ? "setting" : "settings"} found.`;
     };
     apply();
     nav.scrollTop = railScroll;
@@ -159,6 +127,14 @@ window.AdminSettings = function ({html, svg, getAccount, getLinks, getLocked, na
         const first = root.querySelector("a[data-setting]:not([hidden])");
         if (first) { event.preventDefault(); first.focus(); }
       }
+    });
+    nav.addEventListener("keydown", event => {
+      if (!["ArrowDown", "ArrowUp"].includes(event.key) || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+      const links = [...nav.querySelectorAll("a[data-setting]:not([hidden])")];
+      const index = links.indexOf(event.target);
+      if (index === -1) return;
+      const next = event.key === "ArrowDown" ? links[index + 1] : links[index - 1] || input;
+      if (next) { event.preventDefault(); next.focus(); }
     });
     // The directory stays interactive while a detail loads. Honour a later keyboard destination.
     if (movedFocus?.isConnected) return;

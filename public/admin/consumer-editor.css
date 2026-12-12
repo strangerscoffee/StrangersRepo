@@ -1,5 +1,6 @@
 .consumer-editor { display: grid; gap: 12px; min-width: 0; }
 .consumer-editor [hidden] { display: none !important; }
+.consumer-editor :is(.ce-bar,.ce-canvas,.ce-inspector) { background:var(--surface); border-color:var(--line); border-radius:var(--workspace-radius-menu,16px); box-shadow:none; }
 .ce-bar { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 12px; padding: 14px 16px; }
 .ce-bar > .ce-field { flex: 1 1 200px; max-width: 360px; }
 .ce-field { display: grid; gap: 5px; min-width: 0; }
@@ -12,7 +13,11 @@
 .ce-field :is(input, textarea, select):focus-visible, .consumer-editor button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ce-actions, .ce-inline, .ce-page-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .ce-actions .btn, .ce-page-tools .btn { min-height: 44px; white-space: normal; }
-.ce-inline .btn, .ce-controls > .btn { min-height: 40px; }
+.ce-actions { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));grid-auto-rows:auto;align-items:stretch;gap:var(--workspace-gap,8px); }
+.ce-actions>.ce-status { grid-column:1/-1; }
+.ce-actions>.btn { padding-inline:8px; overflow-wrap:anywhere; }
+@media(max-width:360px) { .ce-actions { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+.ce-inline .btn, .ce-controls > .btn { min-height:var(--workspace-control-min,44px); }
 .ce-controls > .btn { justify-self: start; }
 .ce-status { display: inline-flex; align-items: center; gap: 7px; margin-inline-end: 5px; font-size: .85rem; color: var(--muted); }
 .ce-status::before { content: ''; width: 7px; height: 7px; flex: none; border-radius: 50%; background: var(--ok); }
@@ -22,7 +27,7 @@
 .ce-workspace { display: grid; grid-template-columns: minmax(0, 1.95fr) minmax(260px, 1fr); gap: 12px; align-items: start; min-width: 0; }
 .ce-canvas, .ce-inspector { display: grid; min-width: 0; }
 .ce-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 12px 14px; border-bottom: 1px solid var(--line); }
-.ce-heading h4, .ce-controls h4 { margin: 0; color: var(--fg); font-size: 16px; line-height: 1.3; }
+.ce-heading h4, .ce-controls h4 { margin:0; color:var(--fg); font-size:var(--workspace-section-font,15px); line-height:1.3; }
 .ce-canvas-hint { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; margin: 0; padding: 6px 14px; color: var(--muted); font-size: .84rem; line-height: 1.45; border-bottom: 1px solid var(--line); }
 .ce-canvas-hint > span { flex: 1 1 11rem; }
 .ce-layout-scope { display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: end; gap: 3px 6px; color: var(--muted); font-size: .8rem; font-weight: 600; }
@@ -41,9 +46,9 @@
 .ce-canvas-picker select { flex: 1 1 12rem; min-width: 0; max-width: 100%; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); color: var(--fg); background: var(--surface); font: inherit; font-size: 16px; text-overflow: ellipsis; }
 .ce-canvas-picker select:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .ce-heading .ce-field { flex: 1 1 120px; max-width: 230px; }
-.ce-tabs { display: flex; max-width: 100%; }
-.ce-tabs button { min-height: 40px; min-width: 0; white-space: normal; overflow-wrap: anywhere; }
-.ce-tabs button[aria-pressed=true] { color: var(--accent); background: var(--surface); box-shadow: 0 1px 3px var(--line); }
+.ce-tabs { display:flex; max-width:100%; padding:0; border-radius:0; border-bottom:1px solid var(--line); background:transparent; }
+.ce-tabs button { min-height:var(--workspace-control-min,44px); min-width:0; padding-inline:10px; border-radius:0; border-bottom:2px solid transparent; white-space:normal; overflow-wrap:anywhere; font-size:var(--workspace-control-font,13px); }
+.ce-tabs button[aria-pressed=true] { color:var(--fg); border-color:var(--accent); background:transparent; box-shadow:none; }
 /* Keep the inspector in place while a preview loads or offers a retry. */
 .ce-viewport { min-width: 0; block-size: clamp(370px, 66vh, 780px); background: var(--sunk); overflow: clip; }
 .ce-stage { block-size: 100%; transform-origin: top left; margin-inline: auto; overflow: hidden; background: var(--surface); }

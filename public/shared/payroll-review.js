@@ -78,7 +78,7 @@
         el("b", { text: s.name }), el("span", { text: `${shortM(s.day)} · ${names[s.site] || s.site} · ${s.start}–${s.end}` }))))) : null;
     const siteHours = Object.entries(r.siteTotals).filter(([, h]) => h > 0).map(([id, h]) => `${names[id]} ${hrs(h)}h`).join(" · ");
     return [
-      stats, ...notes, missing, el("section", { class: "panel tablepanel", tabindex: r.people.length ? 0 : null, "aria-label": monthly ? "Monthly hours by person" : "Weekly payroll by person" }, r.people.length ? table : el("p", { class: "empty", text: "No shifts or time off in this period." })),
+      ...notes, missing, stats, el("section", { class: "panel tablepanel", tabindex: r.people.length ? 0 : null, "aria-label": monthly ? "Monthly hours by person" : "Weekly payroll by person" }, r.people.length ? table : el("p", { class: "empty", text: "No shifts or time off in this period." })),
       el("p", { class: "note", text: `Work for payroll uses recorded hours and ${hrs(r.estimated)}h of planned hours where no record exists. Work hours exclude unpaid breaks. Paid holiday is separate. Overtime uses each completed week's dated contract where available.${siteHours ? " · " + siteHours : ""}` })
     ];
   }

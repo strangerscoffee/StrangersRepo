@@ -34,7 +34,7 @@
 <link rel="stylesheet" href="/shared/workspace-theme.css">
 <link rel="stylesheet" href="/diary/workspace-refinements.css">
 </head>
-<body class="staff-app">
+<body class="staff-app staff-diary">
 <a class="staff-skip-link" href="#main" data-staff-skip>Skip to content</a>
 <header class="appbar" id="appbar">
   <div class="staff-brand"><span class="brandmark" aria-hidden="true"></span><span>Kitchen Diary</span></div>
@@ -75,11 +75,11 @@
 <div class="sc-sr-only" id="connStatus" role="status"></div>
 
 <main class="wrap" id="main" tabindex="-1">
+  <nav class="staff-section-tabs" id="tabbar" aria-label="Kitchen Diary sections"></nav>
   <div class="staff-site-row">
     <span class="staff-site-label">Current site</span>
     <button class="sitebtn" type="button" data-sitebtn aria-haspopup="dialog"></button>
   </div>
-  <nav class="staff-section-tabs" id="tabbar" aria-label="Kitchen Diary sections" data-sc-slider></nav>
   <div class="pagehead" id="pagehead">
     <button class="back" type="button" id="backBtn" hidden></button>
     <div class="trow"><div class="ptitle"><h1 id="pageTitle" tabindex="-1">Today</h1><p id="pageSub"></p></div><div id="pageAction">
@@ -109,9 +109,14 @@
 
 
 
-  <!-- RECORDS and MORE: lists of sections (phones and tablets) -->
-  <div data-panel="records" class="stack" hidden><div class="list glass" id="recordsHub"></div></div>
-  <div data-panel="more" class="stack" hidden><div id="moreHub" class="stack"></div></div>
+  <div data-panel="records" class="stack diary-directory" hidden>
+    <label class="diary-directory-search"><span class="sc-sr-only">Search record sections</span><input type="search" placeholder="Search records" data-diary-directory-search="records" aria-controls="recordsHub" maxlength="100"></label>
+    <div class="diary-directory-groups" id="recordsHub"></div>
+  </div>
+  <div data-panel="more" class="stack diary-directory" hidden>
+    <label class="diary-directory-search"><span class="sc-sr-only">Search management sections</span><input type="search" placeholder="Search management" data-diary-directory-search="more" aria-controls="moreHub" maxlength="100"></label>
+    <div class="diary-directory-groups" id="moreHub"></div>
+  </div>
 
   <!-- TODAY: progress, anything overdue, then the day's sections in order -->
   <div data-panel="day" class="stack">
@@ -151,9 +156,9 @@
       <div class="secbody" id="probBody">
         <p class="note">Record food safety problems and what you did: a fridge reading out of range, a rejected delivery or a new supplier. Leave out employees' personal or medical details.</p>
         <textarea id="problems" aria-label="Problems and changes" placeholder="e.g. Fridge 2 read 9°C at 10:00. Moved stock to Fridge 1, rechecked at 10:30: 4°C. Door seal reported."></textarea>
-        <div class="row spread"><span class="by" id="probBy"></span><div class="row">
+        <div class="row spread diary-note-actions"><span class="by" id="probBy"></span><div class="row">
           <button class="btn ghost" type="button" id="discardProb" hidden>Discard draft</button>
-          <button class="btn ghost" type="button" id="saveProb">Save note</button>
+          <button class="btn" type="button" id="saveProb">Save note</button>
         </div></div>
       </div>
     </section>
@@ -189,9 +194,9 @@
       <button class="sec" type="button" aria-expanded="false" aria-controls="wkNoteBody"></button>
       <div class="secbody" id="wkNoteBody">
         <textarea id="wkNotes" aria-label="Notes for the week" placeholder="e.g. Found mouse droppings behind the dry store shelving. Called pest control, visit booked for Tuesday."></textarea>
-        <div class="row spread"><span class="by" id="wkNoteBy"></span><div class="row">
+        <div class="row spread diary-note-actions"><span class="by" id="wkNoteBy"></span><div class="row">
           <button class="btn ghost" type="button" id="wkDiscardNote" hidden>Discard draft</button>
-          <button class="btn ghost" type="button" id="wkSaveNote">Save note</button>
+          <button class="btn" type="button" id="wkSaveNote">Save note</button>
         </div></div>
       </div>
     </section>

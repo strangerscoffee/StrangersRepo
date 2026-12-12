@@ -36,7 +36,7 @@
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
-  gap: 3px;
+  gap: var(--workspace-gap, 8px);
   padding: 4px;
   border-radius: 17px;
   background: var(--sunk);
@@ -48,7 +48,7 @@
   gap: 7px;
   min-height: 44px;
   padding: 0 12px;
-  border-radius: 13px;
+  border-radius: var(--workspace-radius-control, 10px);
   color: var(--muted);
   font-size: 14px;
   font-weight: 650;
@@ -75,13 +75,43 @@
 }
 .staff-workspaces a:focus-visible,
 .staff-section-tabs .tab:focus-visible { outline-offset: -2px; }
-.staff-workspaces-wide { grid-auto-columns: auto; }
+.staff-workspaces-wide {
+  grid-auto-columns: minmax(0, 1fr);
+  gap: var(--workspace-gap, 8px);
+  padding: 0;
+  background: transparent;
+}
+.staff-app .staff-workspaces-wide a,
+.staff-app .staff-workspaces-wide a[aria-current="page"] {
+  position: relative;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+  font-size: var(--workspace-control-font, 13px);
+}
+.staff-app .staff-workspaces-wide a:hover { color: var(--accent); }
+.staff-workspaces-wide a[aria-current="page"]::after,
+:is(.staff-diary, .rota-workspace) .staff-section-tabs .tab[aria-current="page"]::after {
+  content: "";
+  position: absolute;
+  inset-inline: 4px;
+  inset-block-end: 0;
+  block-size: 2px;
+  background: currentColor;
+  pointer-events: none;
+}
+@media (forced-colors: active) {
+  .staff-workspaces-wide a[aria-current="page"]::after,
+  :is(.staff-diary, .rota-workspace) .staff-section-tabs .tab[aria-current="page"]::after {
+    border-block-start: 2px solid Highlight;
+  }
+}
 .staff-workspaces-dock { display: none; }
 
 /* Local section shortcuts sit above content on phones. The apps' sidebars serve the wider layouts. */
 .staff-section-tabs {
   display: flex;
-  gap: 3px;
+  gap: var(--workspace-gap, 8px);
   min-width: 0;
   padding: 4px;
   margin-block-end: 4px;
@@ -97,7 +127,7 @@
   min-width: 0;
   min-height: 44px;
   padding: 3px 4px;
-  border-radius: 12px;
+  border-radius: var(--workspace-radius-control, 10px);
   text-align: center;
   font-size: 13px;
   line-height: 1.16;
@@ -160,8 +190,8 @@
     padding: 5px;
     border: 1px solid var(--glass-edge);
     border-radius: 24px;
-    background: var(--glass-thick);
-    box-shadow: var(--glass-hi), var(--float);
+    background: var(--surface);
+    box-shadow: var(--lift);
     -webkit-backdrop-filter: var(--blur);
     backdrop-filter: var(--blur);
   }
@@ -172,7 +202,7 @@
     gap: 4px;
     min-height: 52px;
     padding: 3px 4px;
-    border-radius: 19px;
+    border-radius: var(--workspace-radius-control, 10px);
     font-size: .75rem;
     text-align: center;
     white-space: normal;

@@ -1,7 +1,7 @@
 /* Invoicing shares Admin's glass panels, grouped rows, buttons and sheets. */
 .iw-workspace,.wi-sheet{
-  --wi-gap:16px;
-  --wi-inset:16px;
+  --wi-gap:var(--workspace-panel-gap);
+  --wi-inset:var(--workspace-inset);
   --wi-radius:18px;
 }
 .wi-workspace{display:grid;grid-template-columns:minmax(0,1fr);gap:var(--wi-gap);min-width:0;container:invoice-workspace/inline-size}
@@ -163,7 +163,7 @@ html[data-hide-figures] #iwToday :is(.iw-recovery-hidden,.iw-recovery-label,.iw-
 #sheet:has(>.wi-sheet){padding:0;display:block;overflow:hidden;max-height:calc(100dvh - 40px);width:min(780px,calc(100vw - 40px))}
 #sheet:has(>.wi-wide){width:min(1040px,calc(100vw - 48px))}
 #sheet:has(>.wi-choice){width:min(508px,calc(100vw - 32px))}
-.wi-sheet{--wi-gap:18px;--wi-inset:20px;display:flex;flex-direction:column;min-width:0;max-height:calc(100dvh - 40px);margin:0;container:invoice-sheet/inline-size}
+.wi-sheet{--wi-gap:var(--workspace-panel-gap);--wi-inset:var(--workspace-inset);display:flex;flex-direction:column;min-width:0;max-height:calc(100dvh - 40px);margin:0;container:invoice-sheet/inline-size}
 .wi-head{display:flex;align-items:center;justify-content:space-between;gap:14px;padding:14px var(--wi-inset);background:var(--surface);border-bottom:1px solid var(--line);flex:none}
 .wi-head>div{display:grid;gap:3px;min-width:0}
 .wi-head h2{margin:0;font-size:clamp(20px,2.2vw,25px);overflow-wrap:anywhere;line-height:1.18}
@@ -404,8 +404,7 @@ html[data-hide-figures] .w-sensitive :is(.iw-table td,.iw-register-date,.wi-head
   .wi-register-document>.wi-head{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding-top:max(11px, env(safe-area-inset-top,0px))}
   .wi-register-document .wi-close{display:none}
   .wi-register-back{display:inline-flex;justify-self:start;min-height:44px}
-  .wi-sheet{--wi-gap:14px;--wi-inset:14px;max-height:94dvh}
-  .wi-workspace{--wi-gap:12px;--wi-inset:12px}
+  .wi-sheet{max-height:94dvh}
   .wi-head,.wi-body,.wi-foot{padding-inline:max(var(--wi-inset),env(safe-area-inset-left,0px)) max(var(--wi-inset),env(safe-area-inset-right,0px))}
   .wi-head{padding-block:11px}
   .wi-foot{padding-bottom:max(12px, env(safe-area-inset-bottom,0px))}
@@ -477,7 +476,7 @@ html[data-hide-figures] #iwQbMatches .wi-check .tx{filter:blur(7px);user-select:
 .ph-filters{padding:10px var(--wi-inset);border-bottom:1px solid var(--line);gap:6px}
 .ph-filters :is(.btn,[aria-pressed=true]){min-height:40px}
 .ph-review-filters{display:grid;gap:6px;padding:10px var(--wi-inset);border-bottom:1px solid var(--line)}
-.ph-review-filters>[role=group]{display:grid;grid-template-columns:.85fr 1fr 1.2fr;gap:6px}
+.ph-review-filters>[role=group]{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:var(--workspace-gap)}
 .ph-review-filters .btn{display:grid;align-content:space-between;gap:4px;min-height:52px;min-width:0;padding:7px;border-radius:10px;white-space:normal;overflow-wrap:anywhere;text-align:center;font-size:12px;line-height:1.25}
 .ph-review-filters .btn strong{font-size:14px;font-variant-numeric:tabular-nums}
 .ph-review-filters .btn[aria-pressed=true]{background:var(--accent);color:var(--accent-ink)}
@@ -629,10 +628,9 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
   --ph-honey:light-dark(#fff2da,#463621);
   --ph-red:light-dark(#b33547,#ffa1ac);
   --ph-rose:light-dark(#ffebef,#512e3d);
-  --ph-pad:22px;
-  --ph-edge:20px;
-  --ph-gap:18px;
-  --workspace-radius-control:11px;
+  --ph-pad:var(--workspace-inset);
+  --ph-edge:var(--workspace-inset);
+  --ph-gap:var(--workspace-panel-gap);
   --workspace-radius-menu:12px;
   --workspace-radius-panel:17px;
   --workspace-radius-pill:7px;
@@ -719,7 +717,7 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
   font-weight:700;
   letter-spacing:-.65px;
 }
-.w-invoicing .ph-mast :is(.ph-sync-toggle,.ph-mast-privacy){
+.w-invoicing .ph-mast :is(.ph-sync-toggle,.ph-mast-privacy,.ph-mast-search){
   display:inline-flex;
   align-items:center;
   justify-content:center;
@@ -742,9 +740,17 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
 .w-invoicing .ph-sync-dot{height:7px;width:7px;flex:none;background:var(--ph-sub);border-radius:50%}
 .w-invoicing [data-sync-tone=ok] .ph-sync-dot{background:var(--ph-green)}
 .w-invoicing [data-sync-tone=warn] .ph-sync-dot{background:var(--ph-amber)}
-.w-invoicing .ph-sync-toggle .i,.w-invoicing .ph-mast-privacy .i{width:17px;height:17px}
+.w-invoicing .ph-mast :is(.ph-sync-toggle,.ph-mast-privacy,.ph-mast-search) .i{width:17px;height:17px}
+.w-invoicing .ph-mast .ph-mast-search,.w-invoicing .ph-sync-icon{display:none}
 .w-invoicing .ph-mast .ph-mast-privacy{grid-area:1/3;width:35px}
-.w-invoicing .ph-mast .ph-mast-privacy:hover,.w-invoicing .ph-mast .ph-mast-privacy[aria-pressed=true]{color:var(--ph-mark);background:var(--ph-base)}
+.w-invoicing .ph-mast :is(.ph-mast-privacy,.ph-mast-search):hover,.w-invoicing .ph-mast .ph-mast-privacy[aria-pressed=true]{color:var(--ph-mark);background:var(--ph-base)}
+.w-invoicing .ph-mast-search:focus-visible{outline:2px solid var(--ph-mark,var(--focus-ink));outline-offset:2px}
+@media(max-width:1279px){
+  .w-invoicing .ph-mast{grid-template-columns:minmax(0,1fr) auto auto auto}
+  .w-invoicing .ph-mast .ph-mast-search{display:inline-flex;grid-area:1/2}
+  .w-invoicing .ph-mast .ph-sync-toggle{grid-area:1/3}
+  .w-invoicing .ph-mast .ph-mast-privacy{grid-area:1/4}
+}
 .w-invoicing .ph-mast-sync{display:contents}
 .w-invoicing .ph-mast-sync:not([open])>.ph-sync-strip{display:none}
 .w-invoicing .ph-sync-strip{
@@ -766,7 +772,7 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
   border-bottom:1px solid var(--ph-line);
   padding-inline:max(var(--ph-pad),env(safe-area-inset-left,0px)) max(var(--ph-pad),env(safe-area-inset-right,0px));
 }
-.w-invoicing .iw-navigation .iw-tabs{display:flex;align-items:stretch;gap:26px}
+.w-invoicing .iw-navigation .iw-tabs{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));inline-size:min(100%,480px);align-items:stretch;gap:var(--workspace-gap)}
 .w-invoicing .iw-tabs>a{
   min-width:0;
   min-height:46px;
@@ -774,7 +780,7 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
   align-items:center;
   justify-content:center;
   gap:7px;
-  border-bottom:3px solid transparent;
+  border-bottom:2px solid transparent;
   margin-bottom:-1px;
   padding-block-start:2px;
   color:var(--ph-sub);
@@ -831,7 +837,6 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
 .w-invoicing .ph-search input{width:100%;min-height:39px;padding:0;font-size:14px}
 .w-invoicing .ph-search input::placeholder{color:var(--ph-sub);opacity:1;font-size:13px}
 .w-invoicing .ph-search svg.i{width:17px;height:17px}
-.w-invoicing .ph-row{--workspace-radius-control:0px}
 .w-invoicing .ph-row:not(.wi-invoice-row){
   grid-template-columns:36px minmax(0,1fr) auto;
   gap:12px;
@@ -858,10 +863,9 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
   padding:0 var(--ph-pad) 14px;
 }
 .w-invoicing .ph-filters>.btn.sm{
-  --workspace-radius-control:22px;
   padding:6px 10px;
   min-height:32px;
-  border-radius:22px;
+  border-radius:var(--workspace-radius-control);
   border:0;
   background:transparent;
   color:var(--ph-sub);
@@ -1021,14 +1025,13 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
   .w-invoicing .ph-mark-wide{display:none}
 }
 @media(max-width:740px){
-  .w-invoicing,.wi-sheet{--ph-pad:17px;--ph-edge:0px;--ph-gap:17px}
+  .w-invoicing{--ph-edge:0px}
   .col:has(#main>.w-invoicing),.w-invoicing .ph-content{background:light-dark(#fff,#252330)}
   .w-invoicing .ph-mast{min-height:47px;padding-block:calc(9px + env(safe-area-inset-top,0px)) 4px;column-gap:3px}
   .w-invoicing .ph-brand{gap:5px}
   .w-invoicing .ph-mark{width:24px;height:25px;font-size:18px}
   .w-invoicing .ph-brand h1{font-size:17px}
   .w-invoicing .ph-mast .ph-sync-toggle{gap:5px}
-  .w-invoicing .iw-navigation .iw-tabs{justify-content:space-between;gap:7px}
   .w-invoicing .iw-tabs>a{font-size:13px}
   .w-invoicing .iw-tabs .i{display:none}
   .w-invoicing .ph-register .iw-panel{--workspace-radius-panel:0px;border-inline:0;border-block-start:0;border-radius:0;box-shadow:none}
@@ -1051,14 +1054,14 @@ html[data-hide-figures] :is(.iw-workspace,.wi-sheet) .ph-private-mask{display:in
   .w-invoicing .ph-record-detail>header h3{font-size:21px}
   .w-invoicing .ph-tool-pane>header h3{font-size:15px}
   .w-invoicing .ph-tool-pane .ph-tool-pane-back.btn{order:-1}
-  .w-invoicing .ph-record-detail .iw-panel-body{gap:17px}
+  .w-invoicing .ph-record-detail .iw-panel-body{gap:var(--ph-gap)}
   .w-invoicing .ph-content>:is(h2,p):first-child{padding:13px var(--ph-pad) 0}
   :is(.w-invoicing,.wi-sheet) .field :is(input,select,textarea){font-size:16px}
 }
 @media(max-width:365px){
-  .w-invoicing{--ph-pad:12px}
   .w-invoicing .iw-tabs>a{font-size:12px}
-  .w-invoicing .ph-mast-privacy{max-width:29px}
+  .w-invoicing .ph-sync-label{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap}
+  .w-invoicing .ph-sync-icon{display:inline-flex}
 }
 
 /* Register workflows keep the Admin dialog and its keyboard behavior. */
@@ -1128,6 +1131,7 @@ body:has(#main>.w-invoicing .ph-register) #scrim>#sheet>.wi-sheet:is(.wi-choice,
 .w-invoicing .ph-receipts-list-panel>header.ph-receipts-header{display:grid;grid-template-columns:minmax(0,1fr);gap:10px;padding:var(--ph-pad) var(--ph-pad) 12px;border:0}
 .ph-receipts-title,.ph-receipts-title>div,.ph-receipts-toolbar{display:flex;align-items:center;min-width:0;gap:8px}
 .ph-receipts-title{justify-content:space-between}
+.ph-receipts-title>div{flex-wrap:wrap;row-gap:2px}
 .w-invoicing .ph-receipts-title h3{font-size:23px;line-height:1.23;font-weight:700;letter-spacing:-.65px;margin:0}
 .w-invoicing .ph-receipts-title .pill{background:var(--ph-base);color:var(--ph-sub);padding:3px 8px}
 .w-invoicing .ph-receipts-title .ph-totals-link,.w-invoicing .ph-receipt-subhead .btn{background:transparent;color:var(--ph-mark);border:0;box-shadow:none;padding-inline:0}
@@ -1478,15 +1482,15 @@ html[data-hide-figures] .ph-split-meter { display: none; }
 /* Shared Payment Hub controls and panel layout. */
 .w-invoicing,
 body:has(#main>.w-invoicing){
-  --ph-control-min:44px;
-  --ph-control-radius:10px;
+  --ph-control-min:var(--workspace-control-min);
+  --ph-control-radius:var(--workspace-radius-control);
   --ph-control-pad:12px;
-  --ph-control-gap:8px;
-  --ph-control-size:13px;
-  --ph-title-size:23px;
-  --ph-section-size:15px;
+  --ph-control-gap:var(--workspace-gap);
+  --ph-control-size:var(--workspace-control-font);
+  --ph-title-size:var(--workspace-title-font);
+  --ph-section-size:var(--workspace-section-font);
   --ph-field-gap:6px;
-  --ph-form-gap:14px;
+  --ph-form-gap:var(--workspace-panel-gap);
   --ph-bar-min:54px;
 }
 :is(.w-invoicing,body:has(#main>.w-invoicing) #sheet) :is(.btn:not(.iw-tabs>.btn),.ac-button,.wi-picker){
@@ -1510,7 +1514,7 @@ body:has(#main>.w-invoicing){
   block-size:17px;
   flex:none;
 }
-.w-invoicing .ph-mast :is(.ph-admin-nav,.ph-mast-privacy,.ph-sync-toggle),
+.w-invoicing .ph-mast :is(.ph-admin-nav,.ph-mast-privacy,.ph-sync-toggle,.ph-mast-search),
 body:has(#main>.w-invoicing) #sheet :is(.wi-head>.wi-close,.ph-tab-sheet .wp-sheet-head>[aria-label=Close]){
   min-block-size:var(--ph-control-min);
   min-inline-size:var(--ph-control-min);
@@ -1715,6 +1719,7 @@ body:has(#main>.w-invoicing) #sheet .wi-check{
 :is(.w-invoicing,body:has(#main>.w-invoicing) #sheet) .ph-record-actions {
   display:grid;
   grid-template-columns:repeat(2,minmax(0,1fr));
+  grid-auto-rows:1fr;
   gap:var(--ph-control-gap);
   align-items:stretch;
 }
@@ -1751,7 +1756,7 @@ body:has(#main>.w-invoicing) #sheet :is(.wi-foot>.row,.w-tab-sheet .w-actions)>.
   justify-content:center;
   text-align:center;
 }
-body:has(#main>.w-invoicing) #sheet .wi-foot>.row>.btn:not(.soft){margin-inline-start:auto}
+body:has(#main>.w-invoicing) #sheet .wi-foot>.row>.btn:not(.soft){margin-inline-start:0}
 .w-invoicing .ac-dialog footer{gap:var(--ph-control-gap)}
 
 @media(max-width:775px){
@@ -1775,6 +1780,53 @@ body:has(#main>.w-invoicing) #sheet .wi-foot>.row>.btn:not(.soft){margin-inline-
   }
   body:has(#main>.w-invoicing) #sheet .wi-foot>.row>.btn:not(.soft){margin-inline-start:0}
 }
+
+.w-invoicing :is(.ph-coverage-controls,.ph-reservation-actions,.ph-work-footer,.ph-receipts-footer,.ph-billing-tools,.wi-workflow-actions):has(>.btn:not([hidden]) ~ .btn:not([hidden])):not(:has(>:not(.btn,[hidden]))),
+body:has(#main>.w-invoicing) #sheet :is(.wi-foot>.row,.w-tab-sheet .w-actions):has(>.btn:not([hidden]) ~ .btn:not([hidden])) {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr));
+  grid-auto-rows:1fr;
+  align-items:stretch;
+  gap:var(--ph-control-gap);
+}
+
+body:has(#main>.w-invoicing) #sheet .wi-foot>.row>.iw-batch-progress {grid-column:1/-1}
+
+.w-invoicing :is(.ph-receipts-header,.ph-billing-queue)>.w-queue-controls {
+  display:grid;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,84px),1fr));
+  grid-auto-rows:1fr;
+  align-items:stretch;
+  gap:var(--ph-control-gap);
+}
+
+.w-invoicing :is(.ph-receipts-header,.ph-billing-queue)>.w-queue-controls>.btn {min-inline-size:0;text-align:center}
+
+:is(.w-invoicing,body:has(#main>.w-invoicing) #sheet) .ph-receipts-title>.ph-totals-link {
+  flex:none;
+  min-inline-size:max-content;
+  white-space:nowrap;
+}
+
+@media(max-width:420px) {
+  .w-invoicing :is(.ph-receipts-header,.ph-billing-queue)>.w-queue-controls:has(>.btn:nth-child(4):last-child) {
+    grid-template-columns:repeat(2,minmax(0,1fr));
+  }
+}
+
+.w-invoicing .ph-billing-tools {
+  display:grid;
+  grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:var(--ph-control-gap);
+  align-items:stretch;
+}
+
+.w-invoicing .ph-billing-tools>.btn{min-inline-size:0;margin:0;text-align:center}
+.w-invoicing .ph-billing-tools>.ph-billing-more{min-inline-size:0}
+.w-invoicing .ph-billing-tools>.ph-billing-more>summary{inline-size:100%;min-inline-size:0}
+.w-invoicing .ph-billing-tools>.ph-billing-more:not([open])>summary{block-size:100%}
+.w-invoicing .ph-billing-tools:has(>.ph-billing-more[open]){grid-template-columns:repeat(2,minmax(0,1fr))}
+.w-invoicing .ph-billing-tools>.ph-billing-more[open]{grid-column:1/-1}
 
 /* Payment Hub · rows, figures and feedback */
 :is(.w-invoicing,.wi-sheet) {

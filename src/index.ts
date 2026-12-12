@@ -116,7 +116,7 @@ export default {
       }
     }
     // A write other devices should hear about: tell every open page (src/live.ts), after answering this one.
-    if (res.ok && req.method !== "GET" && req.method !== "HEAD" && LIVE_WRITES.test(url.pathname)) ctx.waitUntil(notifyLive(env));
+    if (res.ok && url.pathname !== ADMIN_SEARCH_PATH && req.method !== "GET" && req.method !== "HEAD" && LIVE_WRITES.test(url.pathname)) ctx.waitUntil(notifyLive(env));
     // An opened live connection (101) goes back as it is: its WebSocket can't be copied into a new response.
     if (res.status === 101) return res;
     const brandedBrewGuide = url.origin === BRANDED_RETAIL_ORIGIN && url.pathname === "/brewguides/";
@@ -252,6 +252,7 @@ async function flagClock(env: Env, user: { name: string }, diffMs: number, ua: s
 }
 
 /** The writes that move a change counter (diary saves, the rota, accounts and sites, stored files). */
+const ADMIN_SEARCH_PATH = "/api/admin/search";
 const LIVE_WRITES = /^\/api\/(db\/(set|update|delete)$|rota\/|admin\/(?!consumer(?:\/|$))|wholesale\/|staff-orders\/|assets)/;
 
 /** D1 can wrap the storage message in a generic D1_ERROR or a session verification error. */
@@ -331,7 +332,7 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     }
     return new Response("Not found", { status: 404 });
   }
-  if (app === "retail") return new Response("Not found", { status: 404 });
+  if (app === "retail" || (app === "preview" && url.pathname === ADMIN_SEARCH_PATH)) return new Response("Not found", { status: 404 });
 
   const canonical = wholesalePath(url.pathname);
   if (isGet && canonical !== url.pathname) {
@@ -543,6 +544,12 @@ async function route(req: Request, env: Env, ctx: ExecutionContext, url: URL): P
     return new Response(null, { status: 302, headers: { location: "/signin" + next, "cache-control": "no-store" } });
   }
   const user = caller.user;
+  if (p === ADMIN_SEARCH_PATH) {
+    if (app !== "admin" && (env.ADMIN_HOST || app !== "diary")) throw new ApiError(404, "not_found", "Open Search on the Admin address.");
+    if (user.role !== "admin") throw new ApiError(403, "permission_denied", "Only admins can search Admin.");
+    const { handleAdminSearch } = await import("./adminSearch");
+    return handleAdminSearch(req, env, links);
+  }
   if(p.startsWith("/api/staff-orders/")){
     if(app!=="diary")throw new ApiError(404,"not_found","Not available on this address.");
     if(!isGet)await limitWrites(req,env,ctx,user.id);

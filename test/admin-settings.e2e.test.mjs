@@ -65,6 +65,11 @@ test("Admin Settings opens from More, searches, edits and returns to the directo
   const search = page.getByRole("searchbox", {name:"Search settings"});
   await search.fill("VAT");
   assert.equal(await directory.getByRole("link").count(), 1);
+  await page.getByText("1 setting found.", {exact:true}).waitFor();
+  await search.press("ArrowDown");
+  assert.equal(await directory.getByRole("link").evaluate(link => link === document.activeElement), true);
+  await page.keyboard.press("ArrowUp");
+  assert.equal(await search.evaluate(input => input === document.activeElement), true);
   await search.press("ArrowDown");
   await page.keyboard.press("Enter");
   await page.waitForURL(url => url.hash === "#settings/invoices");

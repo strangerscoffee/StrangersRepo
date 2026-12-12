@@ -1,8 +1,8 @@
 /* Kitchen Diary layout layered after the shared workspace theme. */
 @media screen {
   .staff-app:has(> #siteSheet) {
-    --diary-gutter: clamp(14px, 2.3vw, 32px);
-    --diary-gap: clamp(12px, 1.6vw, 22px);
+    --diary-gutter: clamp(14px, 2vw, 24px);
+    --diary-gap: var(--workspace-panel-gap, 12px);
   }
 
   #main :is(.btn, .closex, .back, .backtoday, .addbtn, .fchip, .seg > button, .closeday > summary),
@@ -678,4 +678,145 @@
 @media screen {
   .record-history-paging { padding: 8px 14px 12px; }
   .record-history-paging button { min-block-size: 44px; }
+}
+
+/* The Diary uses the same quiet panels and compact work controls as Payment Hub. */
+@media screen {
+  .staff-diary #pagehead .ptitle h1 {
+    font-size: var(--workspace-title-font, 23px);
+    line-height: 1.15;
+  }
+  .staff-diary #pagehead .ptitle p {
+    margin-block-start: 3px;
+    font-size: var(--workspace-control-font, 13px);
+  }
+  .staff-diary #main :is(section.panel, .scard.glass, .list.glass, .cal.glass, #dayProgressCard) {
+    border-color: var(--line);
+    border-radius: 16px;
+    background: var(--surface);
+    box-shadow: none;
+    backdrop-filter: none;
+    -webkit-backdrop-filter: none;
+  }
+  .staff-diary #main :is(section.panel, .formpanel) h2 {
+    font-size: var(--workspace-section-font, 15px);
+    line-height: 1.3;
+  }
+  .staff-diary #main :is(.btn, .addbtn, .fchip, .back, .backtoday) {
+    font-size: var(--workspace-control-font, 13px);
+  }
+  .staff-diary #main :is(.row, .fields, .hand-add, .diary-note-actions .row, .steprow, .seg) { gap: var(--workspace-gap, 8px); }
+  .staff-diary #main :is(.stack, .cards2, .day-work, .diary-directory-groups) { gap: var(--workspace-panel-gap, 12px); }
+  .staff-diary #main :is(section.panel, .formpanel, #daySteps) { padding: var(--workspace-inset, 16px); }
+  .staff-diary #main #closeDay .closeday { padding-inline: var(--workspace-inset, 16px); }
+  .staff-diary #main :is(.row, .secfoot):has(> .btn:not([hidden]) ~ .btn:not([hidden])) {
+    justify-content: flex-start;
+    align-items: stretch;
+    flex-wrap: wrap;
+    gap: var(--workspace-gap, 8px);
+  }
+  .staff-diary #main :is(.row, .secfoot):has(> .btn:not([hidden]) ~ .btn:not([hidden])) > .btn {
+    flex: 1 1 7rem;
+    max-inline-size: 18rem;
+    min-inline-size: 0;
+    justify-content: center;
+    text-align: center;
+    white-space: normal;
+    padding: 8px;
+  }
+  .staff-diary #main :is(.row, .secfoot):has(> .btn:not([hidden]) ~ .btn:not([hidden])) > :is(.by, [role="status"]) {
+    flex: 1 0 100%;
+  }
+  .staff-diary #main :is(.row, .secfoot):has(> .btn:not([hidden]) ~ .btn:not([hidden])) > :is(.by, [role="status"]):empty { display: none; }
+  .staff-diary #main :is(.seg, .methods) > button { flex: 1 1 0; border-radius: var(--workspace-radius-control, 10px); }
+  .staff-diary #main .doc-table .rowact { display: grid; grid-auto-flow: column; grid-auto-columns: 1fr; }
+  .staff-diary #main :is(#recordsHub, #moreHub) .lrow:focus-visible { border-radius: var(--workspace-radius-control, 10px); }
+  .staff-diary #main .diary-note-actions { margin-block-start: 8px; }
+  .staff-diary #main .field > :is(label, span) { font-size: var(--workspace-control-font, 13px); }
+  .staff-diary #main :is(.sec, .xmain) > .t b { font-size: var(--workspace-section-font, 15px); }
+  .staff-diary #main :is(.xmain, .scard > .sec) { min-height: 52px; }
+  .staff-diary #main :is(.scard > button.sec, .xmain):hover { background: var(--workspace-selected, var(--tint)); }
+  .staff-diary #main .xrow.open > .xhead > .xmain { background: var(--workspace-selected, var(--tint)); }
+  .staff-diary #main .empty { padding: 16px 12px; line-height: 1.4; }
+
+  .staff-diary #daySteps { border-bottom: 1px solid var(--line); }
+  .staff-diary #daySteps .head b { font-size: var(--workspace-section-font, 15px); }
+  .staff-diary #daySteps .steprow { gap: 8px; }
+  .staff-diary #daySteps .step { padding: 6px; border-radius: var(--workspace-radius-control, 10px); }
+  .staff-diary #daySteps .step i { height: 3px; order: 1; }
+  .staff-diary #daySteps .step.now { background: var(--workspace-selected, var(--tint)); font-weight: 700; }
+  .staff-diary #main #dayTask > .scard { border-radius: 0; }
+  .staff-diary #main .checks label { min-height: 44px; align-items: center; }
+  .staff-diary #main .checks label > input { margin-block-start: 0; }
+  .staff-diary :is(#siteSheet, #peopleSheet, #notifSheet, #acctMenu) { background: var(--surface); }
+  .staff-diary :is(#siteSheet, #peopleSheet, #notifSheet) { padding: var(--workspace-inset, 16px); gap: var(--workspace-panel-gap, 12px); }
+  .staff-diary :is(#siteSheet, #peopleSheet, #notifSheet) .sheethead { padding-inline: 0; }
+  .staff-diary :is(#siteSheet, #peopleSheet, #notifSheet) > .note { margin-inline: 0; }
+  .staff-diary :is(#siteSheet, #peopleSheet, #notifSheet) .sheethead h2 { font-size: var(--workspace-section-font, 15px); }
+
+  .staff-diary .diary-directory-search { display: block; }
+  .staff-diary .diary-directory-search input {
+    width: min(100%, 30rem);
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--workspace-radius-control, 10px);
+    background: var(--surface);
+    font-size: 16px;
+  }
+  .staff-diary .diary-directory-groups {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+    align-items: start;
+    gap: 12px;
+  }
+  .staff-diary .diary-directory-group { min-width: 0; display: grid; gap: 8px; }
+  .staff-diary .diary-directory-group h2 { margin: 0; font-size: var(--workspace-section-font, 15px); }
+  .staff-diary #main .diary-directory-group .lrow { min-height: 56px; }
+  .staff-diary #main .diary-directory-group .lrow .t b { font-size: var(--workspace-section-font, 15px); }
+  .staff-diary #main .diary-directory-group .lrow .t .s { font-size: var(--workspace-control-font, 13px); }
+  .staff-diary #main .diary-directory-group .lrow .tile { width: 32px; height: 32px; }
+  .staff-diary #main .diary-directory-group .lrow:has(.pill) { grid-template-columns: 32px minmax(0, 1fr) auto; }
+  .staff-diary .diary-directory-groups > .empty { grid-column: 1 / -1; margin: 0; }
+
+  @media (min-width: 1024px) {
+    .staff-diary { --staff-wide-content: calc(61px + env(safe-area-inset-top, 0px)); }
+    .staff-diary .appbar {
+      inset: env(safe-area-inset-top, 0px) 0 auto;
+      border: 0;
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      background: var(--surface);
+      box-shadow: none;
+    }
+    .staff-diary .sidebar { background: var(--surface); }
+    .staff-diary .snav a { font-size: var(--workspace-control-font, 13px); }
+  }
+
+  @media (width < 1024px) {
+    .staff-diary { --staff-mobile-content: calc(60px + env(safe-area-inset-top, 0px)); }
+    .staff-diary .appbar { background: var(--surface); }
+    .staff-diary #main #tabbar {
+      gap: var(--workspace-gap, 8px);
+      overflow: auto hidden;
+      margin-inline: calc(-1 * var(--diary-gutter));
+      padding: 0 var(--diary-gutter);
+      border-bottom: 1px solid var(--line);
+      border-radius: 0;
+      background: var(--surface);
+    }
+    .staff-diary #main #tabbar .tab {
+      flex: 1 0 auto;
+      min-width: 44px;
+      min-height: 44px;
+      border-radius: 0;
+      background: transparent;
+      box-shadow: none;
+      font-size: var(--workspace-control-font, 13px);
+      white-space: nowrap;
+    }
+    .staff-diary #main #tabbar .tab.on { color: var(--accent); }
+    .staff-diary #main .staff-site-row { gap: 8px; }
+    .staff-diary #main .staff-site-row .sitebtn { min-height: 44px; }
+  }
 }

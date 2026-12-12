@@ -48,7 +48,7 @@
     };
     for (const nav of containers()) {
       const focused = nav.contains(document.activeElement) ? document.activeElement.dataset.workspace : null;
-      nav.setAttribute("data-sc-slider", "");
+      nav.toggleAttribute("data-sc-slider", nav.classList.contains("staff-workspaces-dock"));
       nav.replaceChildren(...apps.filter(([id]) => id !== "orders" || ordersAccess).map(([id, label, path]) =>
         el("a", { href: hrefs[id], "data-workspace": id, "aria-current": id === current ? "page" : null },
           svgi(path), el("span", { text: label }))));

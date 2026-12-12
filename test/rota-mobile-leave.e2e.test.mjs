@@ -11,6 +11,21 @@ async function api(method,path,body,cookie=admin){const r=await fetch(srv.base+'
 async function context(viewport,colorScheme,cookie){const c=await browser.newContext({viewport,colorScheme});const [name,value]=cookie.split('=');await c.addCookies([{name,value,url:srv.base}]);const page=await c.newPage(),errors=[];page.on('pageerror',e=>errors.push(e.message));return {c,page,errors};}
 async function fits(page){await page.locator('#sheet').evaluate(s=>Promise.all(s.getAnimations().map(a=>a.finished.catch(()=>{}))));assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);assert.deepEqual(await page.locator('#sheet .sfields input,#sheet .sfields select,#sheet .sfields textarea').evaluateAll(nodes=>nodes.filter(n=>n.getClientRects().length).flatMap(n=>{const r=n.getBoundingClientRect(),p=n.parentElement.getBoundingClientRect();return r.width>p.width+1||r.left<p.left-1||r.right>p.right+1?[n.id]:[];})),[]);}
 async function screenshot(page,name){if(process.env.SHOT_DIR){await mkdir(process.env.SHOT_DIR,{recursive:true});await page.screenshot({path:process.env.SHOT_DIR+'/'+name+'.png'});}}
+async function matchedApprovalActions(sheet) {
+ const actions = await sheet.locator('.sfoot > button:visible').evaluateAll(buttons => buttons.map(button => {
+  const { x, y, width, height } = button.getBoundingClientRect();
+  return { x, y, width, height, radius: getComputedStyle(button).borderTopLeftRadius };
+ }));
+ assert.ok(actions.length >= 2);
+ for (const [i, action] of actions.entries()) {
+  assert.equal(action.radius, '10px');
+  assert.ok(action.height >= 43.99);
+  if (i === 0) continue;
+  const previous = actions[i - 1];
+  assert.ok(Math.abs(action.width - previous.width) < 1 && Math.abs(action.height - previous.height) < 1);
+  assert.ok(Math.abs(action.y - previous.y) < 1 && Math.abs(action.x - previous.x - previous.width - 8) < 1);
+ }
+}
 async function requested(){const body={kind:'annual',from:add(day,++serial),to:add(day,serial),reason:'Private mobile note <script> — '+('LongNotes'.repeat(12))};const p=await api('POST','rota/leave/preview',body,staff);return (await api('POST','rota/leave/requests',{...body,expectedCharges:p.days,requestKey:crypto.randomUUID()},staff)).absence;}
 before(async()=>{
  srv=await startServer({writeLimit:10000});browser=await chromium.launch(process.env.CHROMIUM_PATH?{executablePath:process.env.CHROMIUM_PATH}:{});
@@ -56,7 +71,9 @@ for(const [device,viewport] of [['smallphone',{width:320,height:640}],['phone',{
   await p.getByRole('button',{name:'Review request',exact:true}).click();await p.getByRole('button',{name:'Submit request',exact:true}).waitFor();assert.match(await p.locator('#sheet').innerText(),/0.5 days/);assert.ok((await p.getByRole('button',{name:'Submit request',exact:true}).boundingBox()).width>=viewport.width*0.6||viewport.width>600);
   await p.locator('#leave_reason').fill('Edited after review');assert.equal(await p.getByRole('button',{name:'Submit request',exact:true}).isVisible(),false);await request.getByRole('button',{name:'Cancel',exact:true}).click();
   const absence=await requested(),q=b.page;await q.goto(srv.base+'/rota/#requests');const card=q.locator(`[data-leave-request="${absence.id}"]`);await card.waitFor();assert.match(await card.innerText(),/Annual leave/);assert.match(await card.innerText(),/Alexandra Montgomery-Worthington/);assert.match(await card.innerText(),/Private mobile note <script>/);assert.equal(await card.getByRole('button',{name:'Decline',exact:true}).count(),0);assert.equal(await card.locator('script').count(),0);await fits(q);
-  const review=card.getByRole('button',{name:'Review request',exact:true});assert.ok(await review.evaluate(button=>button.offsetHeight)>=44);await screenshot(q,`requests-${device}-${scheme}`);await review.click();await q.locator('#sheetTitle',{hasText:'Review absence'}).waitFor();assert.match(await q.locator('#sheet').innerText(),/Private mobile note/);await fits(q);await q.locator('#sheet').getByRole('button',{name:'Decline',exact:true}).click();await q.locator('#sheet').waitFor({state:'hidden'});await card.waitFor({state:'detached'});
+  const review=card.getByRole('button',{name:'Review request',exact:true});assert.ok(await review.evaluate(button=>button.offsetHeight)>=44);await screenshot(q,`requests-${device}-${scheme}`);await review.click();await q.locator('#sheetTitle',{hasText:'Review absence'}).waitFor();assert.match(await q.locator('#sheet').innerText(),/Private mobile note/);await fits(q);
+  await matchedApprovalActions(q.locator('#sheet'));
+  await q.locator('#sheet').getByRole('button',{name:'Decline',exact:true}).click();await q.locator('#sheet').waitFor({state:'hidden'});await card.waitFor({state:'detached'});
   assert.equal((await api('GET','rota/leave/requests/'+absence.id)).absence.status,'declined');assert.deepEqual(a.errors,[]);assert.deepEqual(b.errors,[]);
  }finally{await a.c.close();await b.c.close();}
 });

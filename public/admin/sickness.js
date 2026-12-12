@@ -27,9 +27,16 @@ window.AdminSickness = function ({ api, html, raw, svg, put, head, openSheet, cl
       (filter === "all" || (filter === "review" ? employee.band.key !== "none" || employee.toReview > 0 : employee.score > 0 || employee.recordsThisYear)));
     const records = data.records.filter(record => matches(record.name));
     const flagged = data.employees.filter((e) => e.band.key !== "none").length;
+    const followUps = new Map();
+    for (const flag of data.review) if (matches(flag.name)) {
+      if (!followUps.has(flag.userId)) followUps.set(flag.userId, []);
+      followUps.get(flag.userId).push(flag);
+    }
     return html`${head("Sickness", "Review absences, self-certified forms and Bradford Factor scores.", html`<a class="btn" href="${rotaLink()}">${svg("plus")}Record sickness</a>`)}
       <div class="sk-page">
-        ${data.review.length ? html`<section class="sk-review glass" aria-label="To check"><h2 class="sk-h">To check · ${data.review.length}</h2><p class="hint">Nothing here is changed automatically. Open the person to decide.</p><div class="group">${data.review.map((f) => html`<button class="item" type="button" data-act="sick-person" data-id="${f.userId}"><span class="tx"><b>${f.name}</b><span>${f.text}</span></span><span class="end"><span class="chev">${svg("chev")}</span></span></button>`)}</div></section>` : ""}
+        ${followUps.size ? html`<section class="sk-review group glass team-panel" aria-labelledby="skReviewHeading">
+          <header class="team-panel-head"><div><h2 id="skReviewHeading">To check</h2></div><span class="team-panel-count">${followUps.size} ${followUps.size === 1 ? "person" : "people"}</span></header>
+          ${[...followUps.values()].map(([first, ...other]) => html`<button class="item" type="button" data-act="sick-person" data-id="${first.userId}"><span class="tx"><b>${first.name}</b><span>${first.text}</span></span><span class="end">${other.length ? html`<span class="pill">${other.length + 1} to check</span>` : ""}<span class="chev">${svg("chev")}</span></span></button>`)}</section>` : ""}
         <div class="row glass sk-filter team-toolbar"><label class="search">${svg("search")}<input id="sickSearch" type="search" aria-label="Search sickness records" placeholder="Search by name" maxlength="120" value="${query}"></label><div class="seg admin-filters" role="group" aria-label="Who to show" data-sc-slider="admin-sickness-filter"><button type="button" data-act="sick-filter" data-id="sick" aria-pressed="${filter === "sick"}">With sickness</button><button type="button" data-act="sick-filter" data-id="review" aria-pressed="${filter === "review"}">Needs follow-up</button><button type="button" data-act="sick-filter" data-id="all" aria-pressed="${filter === "all"}">Everyone</button></div></div>
         <div class="team-columns sk-workspace"><section class="group glass team-panel">
           <header class="team-panel-head"><div><h2>Absence records</h2><p>Bradford Factor over the last 52 weeks</p></div><span class="team-panel-count">${shown.length} ${shown.length === 1 ? "person" : "people"}</span></header>

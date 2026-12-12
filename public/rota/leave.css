@@ -9,7 +9,7 @@
 .leave-calendar-scroll:focus-visible { outline-offset:-3px; }
 .leave-calendar { display:grid;grid-template-columns:repeat(7,minmax(44px,1fr));gap:5px;min-width:338px; }
 .leave-weekday { padding:9px 0;text-align:center;font-size:12px;color:var(--muted);font-weight:600; }
-.leave-day { min-width:44px;min-height:108px;border:1px solid var(--line);border-radius:12px;padding:8px;display:flex;flex-direction:column;align-items:stretch;gap:4px;background:var(--glass);color:var(--fg);text-align:left;overflow:hidden; }
+.leave-day { min-width:44px;min-height:108px;border:1px solid var(--line);border-radius:var(--workspace-radius-control,10px);padding:8px;display:flex;flex-direction:column;align-items:stretch;gap:4px;background:var(--glass);color:var(--fg);text-align:left;overflow:hidden; }
 .leave-day > b { align-self:flex-start;line-height:24px;font-size:13px; }
 .leave-day.today > b { border-radius:50%;background:var(--accent);color:var(--accent-ink);min-width:24px;text-align:center; }
 .leave-day.outside { opacity:.6; }
@@ -124,14 +124,14 @@ body[data-page="leave"] .stat b { font-variant-numeric:tabular-nums; }
   body[data-page="leave"] #pageSub { font-size:14px; }
 }
 /* Holidays: Days and People views (who's off, easy to read on a phone) */
-.leave-views { display:flex;margin:12px 0 10px; }
-.leave-views button { flex:1;min-height:44px; }
-.leave-chips { display:flex;flex-wrap:wrap;gap:8px;margin-bottom:6px; }
-.leave-chip { flex:none;padding:7px 12px;min-height:44px;border-radius:99px;border:1px solid var(--line);background:none;color:var(--muted);font:inherit;font-size:13.5px;font-weight:600;cursor:pointer; }
+.leave-views { display:flex;gap:var(--workspace-gap,8px);margin:12px 0 10px; }
+.leave-views button { flex:1 1 0;min-height:44px;border-radius:var(--workspace-radius-control,10px); }
+.leave-chips { display:flex;flex-wrap:wrap;gap:var(--workspace-gap,8px);margin-bottom:6px; }
+.leave-chip { flex:1 1 6.5rem;padding:7px 8px;min-height:44px;border-radius:var(--workspace-radius-control,10px);border:1px solid var(--line);background:none;color:var(--muted);font:inherit;font-size:13.5px;font-weight:600;cursor:pointer; }
 .leave-chip[aria-pressed="true"] { background:var(--tint);color:var(--fg);border-color:var(--accent); }
 .leave-earlier { display:block;min-height:44px;margin:4px 0 0;padding:6px 0;font-size:14px;text-align:left; }
 .leave-strip { display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:2px;margin:10px 0 12px; }
-.leave-strip-day { min-width:0;display:flex;flex-direction:column;align-items:center;gap:1px;padding:7px 0 8px;border-radius:12px;border:0;background:none;color:var(--muted);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer; }
+.leave-strip-day { min-width:0;display:flex;flex-direction:column;align-items:center;gap:1px;padding:7px 0 8px;border-radius:var(--workspace-radius-control,10px);border:0;background:none;color:var(--muted);font:inherit;font-size:11.5px;font-weight:600;cursor:pointer; }
 .leave-strip-day b { font-size:17px;color:var(--fg); }
 .leave-strip-day.today { background:var(--accent);color:var(--accent-ink); }.leave-strip-day.today b { color:inherit; }
 .leave-strip-day.blocked:not(.today) { background:repeating-linear-gradient(135deg,transparent,transparent 5px,var(--sunk) 5px,var(--sunk) 7px); }
@@ -223,3 +223,17 @@ body[data-page="leave"] .stat b { font-variant-numeric:tabular-nums; }
   .leave-request-body .sfoot{position:static}
   .rsheet:has(.leave-request-body){scroll-padding-block-end:16px}
 }
+
+.rota-workspace .leave-stats { gap: var(--workspace-gap, 8px); }
+.rota-workspace .leave-stats .stat {
+  gap: 4px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius-panel, 16px);
+  background: var(--surface);
+  box-shadow: none;
+}
+.rota-workspace .leave-stats .stat b { font-size: var(--workspace-title-font, 23px); }
+.rota-workspace .leave-stats .stat:first-child { border-inline-start: 3px solid var(--accent); }
+.rota-workspace .leave-calendar-head h2,
+.rota-workspace .leave-allowance h2 { font-size: var(--workspace-section-font, 15px); }

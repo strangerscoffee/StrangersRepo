@@ -1,16 +1,16 @@
 /* ---------- Report sickness (public/rota/sickness.js) ---------- */
-.sick-page{max-width:720px;margin:0 auto;display:grid;gap:14px}
-.sick-form{display:grid;gap:14px}
+.sick-page{max-width:720px;margin:0 auto;display:grid;gap:var(--workspace-panel-gap,12px)}
+.sick-form{display:grid;gap:var(--workspace-panel-gap,12px)}
 .sick-lead{margin:0;color:var(--muted);font-size:15px;line-height:1.5}
 .sick-step{display:grid;gap:12px;padding:18px;border-radius:22px}
 .sick-step h2{margin:0;font-size:18px}
-.sick-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
-.sick-choice{display:flex;align-items:center;gap:12px;min-height:72px;padding:14px;border-radius:18px;border:1.5px solid var(--line);background:var(--sunk);color:inherit;font:inherit;text-align:left;cursor:pointer}
+.sick-choices{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--workspace-gap,8px)}
+.sick-choice{display:flex;align-items:center;gap:var(--workspace-gap,8px);min-height:72px;padding:12px;border-radius:var(--workspace-radius-control,10px);border:1.5px solid var(--line);background:var(--sunk);color:inherit;font:inherit;text-align:left;cursor:pointer}
 .sick-choice b{display:block;font-size:16px}.sick-choice span span{display:block;color:var(--muted);font-size:13px;margin-top:2px}
 .sick-choice.on{border-color:var(--accent);background:var(--tint);box-shadow:inset 0 0 0 1px var(--accent)}
 .sick-choice-ic{display:grid;place-items:center;width:40px;height:40px;border-radius:12px;background:var(--surface);color:var(--accent);flex:none}.sick-choice-ic svg{width:22px;height:22px}
-.sick-chips{display:flex;flex-wrap:wrap;gap:8px}
-.sick-chip{min-height:44px;padding:0 14px;border-radius:99px;border:1px solid var(--line);background:var(--sunk);color:inherit;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
+.sick-chips{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,7rem),1fr));gap:var(--workspace-gap,8px)}
+.sick-chip{min-height:44px;padding:6px 8px;border-radius:var(--workspace-radius-control,10px);border:1px solid var(--line);background:var(--sunk);color:inherit;font:inherit;font-size:14px;font-weight:600;cursor:pointer}
 .sick-chip.on{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
 .sick-row{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
 .sick-field{display:grid;gap:6px;min-width:0}.sick-field>span{font-size:13px;font-weight:600;color:var(--muted)}
@@ -25,15 +25,15 @@
 .sick-muted{margin:0;color:var(--muted);font-size:14px}
 .sick-q{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 0;border-top:1px solid var(--line)}.sick-q:first-of-type{border-top:0}
 .sick-q-text{font-size:15px;line-height:1.35}
-.sick-yn{flex:none;display:flex;border-radius:99px;background:var(--sunk);padding:3px}
-.sick-yn button{min-width:58px;min-height:44px;border:0;border-radius:99px;background:transparent;color:inherit;font:inherit;font-weight:600;cursor:pointer}
+.sick-yn{flex:none;display:flex;gap:var(--workspace-gap,8px);border-radius:var(--workspace-radius-menu,12px);background:var(--sunk);padding:3px}
+.sick-yn button{min-width:58px;min-height:44px;border:0;border-radius:var(--workspace-radius-control,10px);background:transparent;color:inherit;font:inherit;font-weight:600;cursor:pointer}
 .sick-yn button[aria-pressed="true"]{background:var(--accent);color:var(--accent-ink)}
 .sick-warn{margin:0;padding:10px 12px;border-radius:14px;background:var(--warn-bg);color:var(--warn);font-weight:600;font-size:14px}
 .sick-note{margin:0;padding:10px 12px;border-radius:14px;background:var(--tint);color:var(--accent);font-size:14px}
 .sick-declare{display:flex;gap:12px;align-items:flex-start;font-size:15px;line-height:1.45;cursor:pointer}
 .sick-declare input{width:24px;height:24px;margin:1px 0 0;flex:none;accent-color:var(--accent)}
 .sick-send{position:sticky;bottom:calc(env(safe-area-inset-bottom) + 84px);z-index:2}
-.sick-submit{width:100%;min-height:52px;font-size:17px;border-radius:99px}
+.sick-submit{width:100%;min-height:44px;font-size:var(--workspace-control-font,13px);border-radius:var(--workspace-radius-control,10px)}
 @media (min-width:1024px){.sick-send{bottom:16px}}
 @media (max-height:460px){
   .sick-send{position:static}
@@ -42,5 +42,19 @@
 .sick-done{display:grid;justify-items:center;text-align:center;gap:10px;padding:30px 20px;border-radius:24px}
 .sick-done h2{margin:0}.sick-done p{margin:0;max-width:44ch}
 .sick-tick{display:grid;place-items:center;width:64px;height:64px;border-radius:50%;background:var(--ok-bg);color:var(--ok)}.sick-tick svg{width:32px;height:32px}
-.sick-actions{display:flex;flex-wrap:wrap;justify-content:center;gap:10px;margin-top:6px}
+.sick-actions{width:min(100%,24rem);margin-top:6px}
 @media (max-width:520px){.sick-choices{grid-template-columns:1fr}.sick-row{grid-template-columns:1fr}.sick-q{flex-direction:column;align-items:stretch}.sick-yn{align-self:flex-start}}
+
+.rota-workspace .sick-step {
+  gap: 8px;
+  padding: var(--workspace-inset, 16px);
+  background: var(--surface);
+  box-shadow: none;
+  border: 1px solid var(--line);
+  border-radius: var(--workspace-radius-panel, 16px);
+}
+.rota-workspace .sick-step h2 { font-size: var(--workspace-section-font, 15px); }
+.rota-workspace .sick-choice.on {
+  border-color: var(--accent);
+  background: var(--workspace-selected, var(--tint));
+}

@@ -48,6 +48,43 @@ for(const[screen,viewport]of[['phone',{width:393,height:852}],['iPad',{width:118
 }
 const workspaces=page=>page.getByRole('navigation',{name:'Staff workspaces',exact:true});
 const workspace=(page,name)=>workspaces(page).getByRole('link',{name,exact:true});
+test('Staff Wholesale aligns the phone header and underlined work stages',{timeout:60000},async()=>{
+ await setAccess(true);
+ const context=await contextFor(STAFF,{width:320,height:844},'dark'),page=await context.newPage();
+ try{
+  await page.goto(srv.base+'/orders');
+  await page.locator('[data-order-id]').first().waitFor();
+  for(const width of [320,390,1440]){
+   await page.setViewportSize({width,height:900});
+   const layout=await page.evaluate(()=>{
+    const bar=document.querySelector('.staff-orders-wrap > .top'), header=bar.getBoundingClientRect();
+    const stages=[...document.querySelectorAll('#workStages > button')].map(node=>node.getBoundingClientRect());
+    const underline=node=>[getComputedStyle(node).borderBottomWidth,getComputedStyle(node,'::after').borderBottomWidth];
+    return {
+     header:[header.left,header.top,header.width,header.height],
+     headerRadius:getComputedStyle(bar).borderRadius,
+     initials:getComputedStyle(document.getElementById('signedInInitials')).borderRadius,
+     selection:[underline(document.querySelector('#viewTabs [aria-pressed=true]')),underline(document.querySelector('#workStages [aria-pressed=true]'))],
+     stages:stages.map(({left,right,top,bottom,width,height})=>({left,right,top,bottom,width,height})),
+    };
+   });
+   assert.equal(layout.initials,'10px');
+   assert.deepEqual(layout.selection,[['0px','2px'],['0px','2px']]);
+   assert.ok(layout.stages.every(stage=>stage.height>=44));
+   if(width<1024){
+    assert.deepEqual(layout.header,[0,0,width,60]);
+    assert.equal(layout.headerRadius,'0px');
+    const [first,second,third,fourth,fifth]=layout.stages;
+    assert.ok(layout.stages.every(stage=>Math.abs(stage.width-first.width)<.1));
+    assert.ok([second,third].every(stage=>stage.top===first.top));
+    assert.equal(fourth.top,first.bottom+8);
+    assert.equal(fourth.top,fifth.top);
+    assert.ok(Math.abs(fifth.left-fourth.right-8)<.1);
+    assert.ok(Math.abs(fourth.left-first.left-(third.right-fifth.right))<.1);
+   }
+  }
+ }finally{await context.close()}
+});
 
 async function trustOwner(context) {
  const response=await context.request.post(srv.base+'/api/auth/login',{
