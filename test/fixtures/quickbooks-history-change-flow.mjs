@@ -25,6 +25,18 @@ export function transaction(kind, number, customer, amount, updatedAt = saleDay 
   };
 }
 
+async function readComparedCapture(server) {
+  // Wrangler can briefly hold the local database lock while the cron jobs finish.
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await server.sqlAsync('SELECT complete_run FROM qb_history_delta_state');
+    } catch (error) {
+      if (attempt === 3 || !/database is locked: SQLITE_BUSY\b/.test(error.stderr ?? '')) throw error;
+      await delay(attempt * 100);
+    }
+  }
+}
+
 async function start(t) {
   const provider = await startQuickBooksProvider();
   t.after(() => provider.stop());
@@ -74,7 +86,7 @@ async function start(t) {
   async function comparePublished(run) {
     for (let i = 0; i < 5; i++) {
       await advanceVerificationCycle();
-      const state = await server.sqlAsync('SELECT complete_run FROM qb_history_delta_state');
+      const state = await readComparedCapture(server);
       if (state.some(row => row.complete_run === run.id)) return;
     }
     assert.fail('The shadow did not finish comparing the complete capture');

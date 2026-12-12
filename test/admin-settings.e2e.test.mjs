@@ -49,6 +49,18 @@ async function capture(page, name) {
   await page.screenshot({path:process.env.SETTINGS_SHOT_DIR + "/" + name + ".png", animations:"disabled"});
 }
 
+async function waitForReveal(target) {
+  await target.page().locator('#main[aria-busy="false"]').waitFor();
+  await target.evaluate(async node => {
+    // Measuring during a fractional translate can move the reported bounds.
+    const reveals = [];
+    for (; node; node = node.parentElement) {
+      reveals.push(...node.getAnimations().filter(animation => animation.id === "sc-reveal"));
+    }
+    await Promise.allSettled(reveals.map(animation => animation.finished));
+  });
+}
+
 test("Admin Settings opens from More, searches, edits and returns to the directory on a phone", async t => {
   const context = await openLocalBrowser(fixture, browser, {width:390,height:844}, true, {hasTouch:true});
   t.after(() => context.close());
@@ -79,6 +91,7 @@ test("Admin Settings opens from More, searches, edits and returns to the directo
     await page.setViewportSize({width,height:844});
     assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), "Fits " + width + " px");
     const edit = page.getByRole("button",{name:"Edit invoice details",exact:true});
+    await waitForReveal(edit);
     const button = await edit.boundingBox(), card = await edit.locator("xpath=ancestor::section[1]").boundingBox();
     assert.ok(button.width >= 100 && button.height <= 70 && button.x + button.width <= card.x + card.width, "Edit button fits its card at " + width + " px");
   }
@@ -135,6 +148,7 @@ test("Desktop deep links open the same editors and only the selected function is
   assert.ok(await directory.isVisible());
   await directory.evaluate(nav => { nav.scrollTop = nav.scrollHeight; });
   const search = page.getByRole("searchbox",{name:"Search settings"});
+  await waitForReveal(search);
   const searchBox = await search.boundingBox();
   assert.ok(searchBox.y >= 0 && searchBox.y + searchBox.height < 220, "Search stays visible when browsing lower categories");
   await page.setViewportSize({width:1440,height:600});
@@ -149,6 +163,7 @@ test("Desktop deep links open the same editors and only the selected function is
   await directory.getByRole("link",{name:"Staff access",exact:true}).click();
   const access = page.getByRole("button",{name:"Wholesale access",exact:true}).first();
   await access.waitFor();
+  await waitForReveal(access);
   assert.ok((await access.boundingBox()).height >= 44, "Desktop Settings actions support touch");
   assert.equal(await access.evaluate(button => getComputedStyle(button).borderTopLeftRadius), "10px");
   await access.click();
