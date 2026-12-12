@@ -18,8 +18,10 @@ async function fixture(t) {
   t.mock.method(Date, "now", () => now);
   const sqlite = new DatabaseSync(":memory:");
   t.after(() => sqlite.close());
+  const statements = [];
   const DB = remoteDatabase("0".repeat(32), "00000000-0000-0000-0000-000000000000", "fixture", async (_url, request) => {
     const { batch } = JSON.parse(request.body);
+    statements.push(...batch);
     sqlite.exec("BEGIN");
     try {
       const result = batch.map(({ sql, params }) => ({ success: true, results: sqlite.prepare(sql).all(...params) }));
@@ -62,7 +64,7 @@ async function fixture(t) {
   entry.run("production","101","63812","live",1,"21","ABC/123","2026-11-01");
   entry.run("sandbox","101","63813","live",2,"21","ABC/123","2026-11-01");
   entry.run("production","103","63814","old",2,"21","ABC/123","2026-11-01");
-  return { sqlite, entry, search: (source, q, hidden = false) => financeSearchSources.find(item => item.name === source).search({ DB }, q, hidden) };
+  return { sqlite, entry, statements, applyMigrations: () => applySchema({ DB }), search: (source, q, hidden = false, options) => financeSearchSources.find(item => item.name === source).search({ DB }, q, hidden, undefined, options) };
 }
 
 test("a verified alias finds linked money and leaves same-name QuickBooks-only customers distinct", async t => {
@@ -71,15 +73,18 @@ test("a verified alias finds linked money and leaves same-name QuickBooks-only c
   assert.deepEqual(invoices.map(row => [row.title, row.score, row.amountPence]), [["Invoice INV-10483",90,12600]]);
   assert.equal((await search("Invoices", "invoice inv-10483"))[0].score, 100);
   assert.equal((await search("Invoices", "Wren Foods Ltd"))[0].score, 90);
+  assert.equal((await search("Invoices", "foods wren"))[0].score, 45);
   assert.equal((await search("Invoices", "Withdrawn Alias")).length, 0);
   const receipts = await search("Payments", "Wren Coffee");
   assert.deepEqual(receipts.map(row => [row.id,row.score]), [["63811",90]]);
+  assert.equal((await search("Payments", "coffee wren"))[0].score, 45);
   const qb = await search("QuickBooks customers", "Wren Coffee");
   assert.deepEqual(qb.map(row => [row.id,row.status]), [
     ["21","Linked customer"],["31","QuickBooks-only customer"],["41","QuickBooks-only customer"],
   ]);
   assert.notEqual(qb[0].route, qb[1].route);
   assert.equal(qb[2].title, "Wren Coffee: Branch");
+  assert.equal((await search("QuickBooks customers", "branch wren"))[0].id, "41");
 });
 
 test("exact receipt reference stays scoped and stale or hidden figures are absent", async t => {
@@ -109,4 +114,66 @@ test("exact receipt reference stays scoped and stale or hidden figures are absen
   sqlite.exec("UPDATE quickbooks_connections SET status='disconnected' WHERE environment='production'");
   assert.deepEqual(await search("Payments", "ABC/123"), []);
   assert.deepEqual(await search("QuickBooks customers", "Wren Coffee"), []);
+});
+
+test("labelled finance searches use identifiers rather than coincidentally matching a customer", async t => {
+  const { sqlite, search } = await fixture(t);
+  assert.deepEqual(await search("Invoices", "Wren Foods Ltd", false, { intent: "invoice" }), []);
+  assert.deepEqual(await search("Payments", "Wren Foods Ltd", false, { intent: "payment" }), []);
+  assert.equal((await search("Invoices", "inv-10483", false, { intent: "invoice" }))[0].id, "1");
+  assert.equal((await search("Payments", "abc/123", false, { intent: "payment" }))[0].id, "63811");
+  sqlite.exec("UPDATE wholesale_invoices SET invoice_number='Inv-10483' WHERE seq=1");
+  assert.equal((await search("Invoices", "inv-10483", false, { intent: "invoice" }))[0].score, 100);
+  assert.equal((await search("Invoices", "INV-10", false, { intent: "invoice" }))[0].score, 70);
+  sqlite.exec("UPDATE wholesale_invoices SET invoice_number='10483' WHERE seq=1");
+  assert.equal((await search("Invoices", "10483", false, { intent: "invoice" }))[0].score, 100);
+  assert.deepEqual(await search("Payments", "abc/123", true, { intent: "payment" }), []);
+  sqlite.exec("UPDATE qb_payment_receipts SET reference='Payment confirmed' WHERE payment_id='63811'");
+  assert.equal((await search("Payments", "payment confirmed", false, { intent: "payment" }))[0].id, "63811");
+});
+
+test("exact pence searches use invoice and Live receipt amount indexes and skip amounts that cannot be shown", async t => {
+  const { sqlite, entry, statements, applyMigrations, search } = await fixture(t);
+  const options = { intent: "amount", amountPence: 12600 };
+  const findAmount = (source, hidden = false) => search(source, "£126.00", hidden, options);
+  sqlite.exec(`
+    INSERT INTO wholesale_invoices(seq,invoice_number,order_id,customer_id,request_key,data,issued_at,issued_by)
+    VALUES (2,'INV-10484','other','local','other','{"totals":{"grossPence":12599}}',1,'fixture'),
+      (3,'INV-10485','string','local','string','{"totals":{"grossPence":"12600"}}',1,'fixture'),
+      (4,'INV-10486','legacy','local','legacy','{}',1,'fixture');
+    DROP INDEX wholesale_invoices_gross_amount;
+    DELETE FROM schema_migrations WHERE id=110;
+    UPDATE wholesale_invoices SET data='malformed legacy data' WHERE seq=4;
+  `);
+  await applyMigrations();
+  entry.run("production", "101", "63815", "other-generation", 2, "21", "wrong generation", "2026-12-01");
+  entry.run("production", "101", "63816", "live", 2, "21", "wrong currency", "2026-12-01");
+  entry.run("production", "101", "63817", "live", 2, "21", "wrong status", "2026-12-01");
+  entry.run("production", "101", "63818", "live", 2, "21", "wrong effect", "2026-12-01");
+  entry.run("production", "101", "63819", "live", 2, "21", "off by one", "2026-12-01");
+  sqlite.exec(`
+    UPDATE qb_payment_receipts SET currency='EUR' WHERE payment_id='63816';
+    UPDATE qb_payment_receipts SET status='void' WHERE payment_id='63817';
+    UPDATE qb_payment_receipts SET effect='no-cash' WHERE payment_id='63818';
+    UPDATE qb_payment_receipts SET total_pence=12601 WHERE payment_id='63819';
+  `);
+  statements.length = 0;
+  assert.deepEqual((await findAmount("Invoices")).map(hit => [hit.id, hit.amountPence]), [["1", 12600]]);
+  assert.deepEqual((await findAmount("Payments")).map(hit => [hit.id, hit.amountPence]), [["63811", 12600]]);
+  const plans = statements.flatMap(({ sql, params }) => sqlite.prepare("EXPLAIN QUERY PLAN " + sql).all(...params));
+  for (const index of ["wholesale_invoices_gross_amount", "qb_payment_receipts_amount"]) {
+    assert.ok(plans.some(({ detail }) => detail.includes("SEARCH") && detail.includes(index)), index);
+  }
+  assert.deepEqual(await findAmount("Invoices", true), []);
+  assert.deepEqual(await findAmount("Payments", true), []);
+  assert.deepEqual(await findAmount("QuickBooks customers"), []);
+
+  sqlite.exec(`INSERT INTO quickbooks_events(event_key,environment,realm_id,entity,entity_id,operation,event_at,created_at)
+    VALUES ('receipt-update','production','101','Payment','63811','update',${now + 3000},${now + 3000})`);
+  assert.deepEqual(await findAmount("Payments"), []);
+  sqlite.exec("DELETE FROM quickbooks_events; UPDATE qb_payment_sync SET covered_through=1");
+  assert.deepEqual(await findAmount("Payments"), []);
+  sqlite.exec(`UPDATE qb_payment_sync SET covered_through=${now}; UPDATE quickbooks_connections SET status='disconnected' WHERE environment='production'`);
+  assert.deepEqual(await findAmount("Payments"), []);
+  assert.deepEqual((await findAmount("Invoices")).map(hit => hit.id), ["1"]);
 });

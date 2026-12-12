@@ -258,6 +258,12 @@
     { id: "crm/customers", title: "Customer directory", icon: "people", group: "Customers" },
   ];
   const searchScopes = [["all","All"], ["orders","Orders"], ["money","Money"], ["people","People"], ["customers","Customers"], ["pages","Pages"]];
+  const searchShortcuts = [
+    ["invoice ", "Invoice #", "Invoice reference", "money", "Enter an invoice reference."],
+    ["payment ", "Payment #", "Payment reference", "money", "Enter a payment reference."],
+    ["order ", "Order #", "Order reference", "orders", "Enter an order reference."],
+    ["£", "£ Total", "Exact total", "money", "Enter an invoice or payment total, such as £125.50."],
+  ];
   const searchKinds = {
     business: ["Customers", "house", "Open customer"],
     order: ["Orders", "coffee", "Open wholesale order"],
@@ -289,8 +295,8 @@
   let disposeSearch;
 
   function searchDate(text) {
-    const british = /\b(\d{1,2})\/(\d{1,2})\/(\d{4})\b/.exec(text);
-    const day = british ? [british[3], british[2].padStart(2,"0"), british[1].padStart(2,"0")].join("-") : /\b\d{4}-\d{2}-\d{2}\b/.exec(text)?.[0];
+    const british = /\b(\d{1,2})([./-])(\d{1,2})\2(\d{4})\b/.exec(text);
+    const day = british ? [british[4], british[3].padStart(2,"0"), british[1].padStart(2,"0")].join("-") : /\b\d{4}-\d{2}-\d{2}\b/.exec(text)?.[0];
     if (!day) return "";
     const date = new Date(day + "T12:00:00Z");
     return Number.isFinite(+date) && date.toISOString().slice(0,10) === day ? day : "";
@@ -301,6 +307,12 @@
     if (hash) url.hash = hash;
     if (site) url.searchParams.set("site", site);
     return url.href;
+  }
+  function shopSearchReference(query) {
+    const pasted = query.toUpperCase().replace(/^ORDER(?:\s+|(?=[:#]))[:#\s]*/, "")
+      .trim().replace(/^[#"'“‘(\[]+|["'”’)\]]+$/g, "").trim();
+    const digits = /^SC[\s-]*([A-F0-9]+(?:[\s-]+[A-F0-9]+)*)$/.exec(pasted)?.[1].replace(/[\s-]/g, "");
+    return digits?.length === 8 ? "SC-" + digits : "";
   }
   function searchPages(query, scope, site) {
     if (scope !== "all" && scope !== "pages") return [];
@@ -378,10 +390,15 @@
     const hidden = () => searchHidden();
     openSheet(html`<form class="sheetform admin-page-finder admin-search" role="search">
       <header class="admin-search-head account-sheet-header"><h2 id="sheetTitle">Search Admin</h2><button class="btn soft" type="button" data-sheet="close" aria-label="Close search">${svg("x")}</button></header>
-      <div class="admin-finder-query"><label class="search">${svg("search")}<input id="adminPageQuery" type="search" autocomplete="off" maxlength="80" placeholder="Search records and pages" aria-label="Search Admin" value="${saved.query || ""}"></label><button type="button" data-search="clear" aria-label="Clear search">${svg("x")}</button></div>
+      <div class="admin-finder-query"><label class="search">${svg("search")}<input id="adminPageQuery" type="search" autocomplete="off" maxlength="80" placeholder="Search records and pages" aria-label="Search Admin" value="${hidden() && saved.query?.trimStart().startsWith("£") ? "" : saved.query || ""}"></label><button type="button" data-search="clear" aria-label="Clear search">${svg("x")}</button></div>
+      <div class="admin-search-shortcuts" role="group" aria-label="Search shortcuts">
+        ${searchShortcuts.map(([prefix,label,name]) => html`<button type="button" data-search-prefix="${prefix}" aria-label="${name}" ${prefix === "£" && hidden() ? "hidden" : ""}>${label}</button>`)}
+      </div>
       <div class="admin-search-filters">
         <div class="admin-search-scopes" role="group" aria-label="Result type">${searchScopes.map(([id,label]) => html`<button type="button" data-search-scope="${id}" aria-pressed="${scope === id}">${label}</button>`)}</div>
-        <label class="admin-search-site">Site <select aria-label="Site"><option value="">All sites</option>${ROTA_SITES.map(([id,name]) => html`<option value="${id}">${name}</option>`)}</select></label>
+        <div class="admin-search-site"><label>Site <select aria-label="Site"><option value="">All sites</option>${ROTA_SITES.map(([id,name]) => html`<option value="${id}">${name}</option>`)}</select></label>
+          <button type="button" data-search="reset" hidden>Reset filters</button>
+        </div>
       </div>
       <div class="admin-search-body">
         <div class="admin-search-results" id="adminPageResults" role="group" aria-label="Search results"></div>
@@ -398,7 +415,28 @@
     const body = form.querySelector(".admin-search-body"), detail = form.querySelector(".admin-search-detail");
     const siteControl = form.querySelector("select"), footer = form.querySelector(".admin-search-footer [role=status]");
     const warning = form.querySelector(".admin-search-unavailable");
+    const clear = form.querySelector('[data-search="clear"]');
+    const reset = form.querySelector('[data-search="reset"]');
+    const scopeControls = [...form.querySelectorAll("[data-search-scope]")];
+    const shortcuts = [...form.querySelectorAll("[data-search-prefix]")];
     siteControl.value = site;
+    const getShortcut = query => searchShortcuts.find(([prefix]) => query.toLowerCase().startsWith(prefix));
+    const amountQuery = query => query.trimStart().startsWith("£");
+    const shortcutPrompt = () => {
+      const query = input.value.trimStart();
+      const shortcut = getShortcut(query);
+      return shortcut && query.trim().toLowerCase() === shortcut[0].trim() ? shortcut[4] : "";
+    };
+    function syncControls() {
+      const shortcut = getShortcut(input.value.trimStart());
+      clear.hidden = !input.value;
+      reset.hidden = scope === "all" && !site;
+      for (const control of scopeControls) control.setAttribute("aria-pressed", String(control.dataset.searchScope === scope));
+      for (const button of shortcuts) {
+        button.hidden = button.dataset.searchPrefix === "£" && hidden();
+        button.setAttribute("aria-pressed", String(!button.hidden && button.dataset.searchPrefix === shortcut?.[0]));
+      }
+    }
     const state = () => ({query:input.value,scope,site,active,detailOpen});
     const current = (version) => revision === version && form.isConnected && S.me === owner;
     const safeText = value => hidden() ? String(value || "").replace(/(?:£|€|\$)\s*\d[\d,.]*/g, "Figures hidden") : value;
@@ -441,10 +479,13 @@
       const recordRows = [...leading, ...groupsToShow.flatMap(group => grouped.filter(row => row.group === group))];
       rows = pagesFirst ? [...pageRows,...recordRows] : [...recordRows,...pageRows];
       if ((!waitingForSelection || !pending) && !rows.some(row => row.key === active)) active = rows[0]?.key || "";
-      const pages = rowsUnder(input.value.trim() ? "Pages" : "Go to",pageRows);
+      const query = input.value.trim();
+      const prompt = !query || hidden() && amountQuery(query) ? "Search by reference, name or page." :
+        shortcutPrompt() || "No matching Admin pages or records.";
+      const pages = rowsUnder(query ? "Pages" : "Go to",pageRows);
       put(results, html`${pagesFirst ? pages : ""}${rowsUnder("Best match",leading)}${groupsToShow.map(group => rowsUnder(group,grouped.filter(row => row.group === group)))}${pagesFirst ? "" : pages}
-        ${!rows.length ? html`<p class="admin-search-empty">${pending ? "Searching records…" : input.value.trim() ? "No matching Admin pages or records." : "Search by reference, name or page."}</p>` : ""}`);
-      footer.textContent = (pending ? "Searching records…" : rows.length ? "Showing " + plural(rows.length,"result") : input.value.trim() ? "No matching Admin pages or records." : "") +
+        ${!rows.length ? html`<p class="admin-search-empty">${pending ? "Searching records…" : prompt}</p>` : ""}`);
+      footer.textContent = (pending ? "Searching records…" : rows.length ? "Showing " + plural(rows.length,"result") : query ? prompt : "") +
         (site ? " Site filter includes records with a known matching site." : "");
       put(warning, html`${unavailable.length ? html`<span role="status">Some results are unavailable.</span>${unavailable.map(source => html`<button type="button" data-retry="${source}">Retry ${source}</button>`)}` : ""}`);
       renderDetail();
@@ -478,16 +519,19 @@
       request?.abort();
       const version = ++revision;
       const query = input.value.trim();
+      const suppress = hidden() && amountQuery(query) || Boolean(shortcutPrompt());
+      syncControls();
       if (!source) {
         records = [];
         unavailable = [];
-        pageRows = searchPages(query,scope,site)
+        pageRows = (suppress ? [] : searchPages(query,scope,site))
           .filter((row,index,list) => list.findIndex(candidate => candidate.key === row.key) === index);
-        if (/^SC-[A-F0-9]{8}$/i.test(query) && ["all","orders","pages"].includes(scope)) {
-          pageRows.unshift({local:true,key:"page:shop-lookup",title:"Look up in Shop orders",subtitle:"Includes older and guest shop orders",icon:"bag",group:"Consumer (Preview)",route:"#consumer/orders?order=" + query.toUpperCase()});
+        const shopReference = shopSearchReference(query);
+        if (shopReference && ["all","orders","pages"].includes(scope)) {
+          pageRows.unshift({local:true,key:"page:shop-lookup",title:"Look up in Shop orders",subtitle:"Includes older and guest shop orders",icon:"bag",group:"Consumer (Preview)",route:"#consumer/orders?order=" + shopReference});
         }
       }
-      pending = query.length >= 2 && scope !== "pages";
+      pending = !suppress && query.length >= 2 && scope !== "pages";
       render();
       if (!pending) return;
       const run = async () => {
@@ -527,9 +571,25 @@
       if (!button) return;
       if (button.dataset.searchScope) {
         scope = button.dataset.searchScope;
-        for (const control of form.querySelectorAll("[data-search-scope]")) control.setAttribute("aria-pressed",String(control === button));
         resetSelection();
         update();
+      } else if (button.dataset.searchPrefix) {
+        const [prefix,,,nextScope] = searchShortcuts.find(([prefix]) => prefix === button.dataset.searchPrefix);
+        const query = input.value.trimStart();
+        const previous = getShortcut(query);
+        const value = previous ? query.slice(previous[0].length).trim() : query.trim();
+        input.value = (prefix + (prefix === "£" && !/^[\d,.]+$/.test(value) ? "" : value)).slice(0,input.maxLength);
+        scope = nextScope;
+        resetSelection();
+        update();
+        input.focus();
+        input.setSelectionRange(prefix.length,input.value.length);
+      } else if (button.dataset.search === "reset") {
+        scope = "all";
+        site = siteControl.value = "";
+        resetSelection();
+        update();
+        input.focus();
       } else if (button.dataset.searchResult) {
         const row = rows.find(hit => hit.key === button.dataset.searchResult);
         if (row?.local) { active = row.key; activate(row); } else select(row,true);
@@ -552,7 +612,12 @@
       select(row);
       findButton(row.key)?.focus();
     });
-    const privacy = new MutationObserver(() => { resetSelection(); update(); });
+    const privacy = new MutationObserver(() => {
+      if (hidden() && amountQuery(input.value)) input.value = "";
+      if (hidden() && document.activeElement?.dataset.searchPrefix === "£") input.focus();
+      resetSelection();
+      update();
+    });
     privacy.observe(document.documentElement,{attributeFilter:["data-hide-figures"]});
     disposeSearch = () => { clearTimeout(timer); request?.abort(); privacy.disconnect(); revision++; };
     update(undefined, !!saved.query);

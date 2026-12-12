@@ -55,14 +55,26 @@ test("commerce search matches saved names, branches and exact references within 
   const byTradingName = await lookup("Wren Coffee");
   assert.equal(byTradingName.find(hit => hit.kind === "business").details[0].value,"Trading name");
   assert.equal(byTradingName.find(hit => hit.kind === "order").route,"#wholesale/orders?order=" + orderId);
+  const byReorderedTradingName = await lookup("Coffee, Wren");
+  assert.equal(byReorderedTradingName.find(hit => hit.kind === "business").details[0].value,"Trading name");
+  assert.equal(byReorderedTradingName.find(hit => hit.kind === "order").id,orderId);
+  assert.equal((await lookup("Ltd/Foods Wren","customers"))[0].id,"wholesale:wren");
   const atBranch = await lookup("Station kiosk");
   assert.equal(atBranch.find(hit => hit.kind === "business").route,"#crm/customers/wholesale%3Awren?branch=" + branch);
+  assert.equal((await lookup("kiosk—station","customers"))[0].route,atBranch.find(hit => hit.kind === "business").route);
   assert.equal((await lookup("Payroll Depot","customers"))[0].details[0].value,"Confirmed QuickBooks alias");
+  assert.equal((await lookup("Depot, Payroll","customers"))[0].details[0].value,"Confirmed QuickBooks alias");
   assert.deepEqual(await lookup("Withdrawn alias","customers"),[]);
+  assert.deepEqual(await lookup("alias Withdrawn","customers"),[]);
   assert.deepEqual(await lookup("Former realm alias","customers"),[]);
+  assert.deepEqual(await lookup("Wren station unrelated","customers"),[]);
 
   assert.deepEqual((await lookup("wren-po45","orders")).map(hit => [hit.id,hit.score,hit.amountPence]),[[orderId,100,12600]]);
   assert.deepEqual((await lookup(orderId.toLowerCase(),"orders")).filter(hit => hit.kind === "order").map(hit => hit.id),[orderId]);
+  const compactOrderId = orderId.replace("-","");
+  assert.deepEqual((await lookup(compactOrderId.toLowerCase(),"orders")).map(hit => [hit.kind,hit.score]),[["order",100],["parcel",48]]);
+  assert.equal((await lookup("#" + orderId.slice(0,9).replace("-"," "),"orders")).find(hit => hit.kind === "order").id,orderId);
+  assert.deepEqual(await lookup(previewId.replace("-",""),"orders"),[]);
   assert.deepEqual(await lookup(previewId,"orders"),[]);
   assert.deepEqual(await lookup(deletedId,"orders"),[]);
   assert.deepEqual(await lookup("private-search-sentinel","orders"),[]);
@@ -72,6 +84,11 @@ test("commerce search matches saved names, branches and exact references within 
   assert.deepEqual(parcels.map(hit => [hit.kind,hit.route,hit.title]),[["parcel","#wholesale/orders?order=" + orderId,tracking]]);
   assert.deepEqual(await lookup(tracking.slice(0,-1),"orders"),[]);
   assert.deepEqual((await lookup(shopId.toLowerCase(),"orders")).map(hit => [hit.kind,hit.route]),[["shop","#consumer/orders?order=" + shopId]]);
+  assert.deepEqual((await lookup("“sc feed beef”","orders",true)).map(hit => [hit.id,hit.score,Object.hasOwn(hit,"amountPence")]),[[shopId,100,false]]);
+  assert.deepEqual((await lookup("scfeedbeef","orders")).map(hit => hit.id),[shopId]);
+  assert.deepEqual((await lookup("Lane, Alder","orders")).map(hit => [hit.kind,hit.id]),[["shop",shopId]]);
+  assert.equal((await lookup("Lane","customers")).find(hit => hit.kind === "business").id,"consumer:shop-customer");
+  assert.deepEqual(await lookup("Lane, Fake","orders"),[]);
   assert.deepEqual(await lookup(shopId,"orders",false,true),[],"do not search the preview snapshot in Live mode");
   await db.prepare("UPDATE crm_features SET enabled=0 WHERE id='customers'").run();
   assert.deepEqual(await lookup("Wren Coffee","customers"),[]);

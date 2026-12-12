@@ -1,4 +1,5 @@
 import type { SearchHit, SearchScope, SearchSource } from "./adminSearch";
+import { allSearchWordsSql, searchWords } from "./adminSearchQuery";
 import { crmFeatureSQL } from "./crmFeatures";
 import { crmExternalId } from "./crmRetail";
 import { crmView } from "./crmScope";
@@ -11,13 +12,29 @@ const limit = 6;
 const exactWholesale = /^WS-[A-F0-9]{32}$/;
 const exactShop = /^SC-[A-F0-9]{8}$/;
 const exactShipment = new RegExp(`^${WHOLESALE_SHIPMENT_REFERENCE}$`);
+function commerceReference(query: string): string {
+  const upper = query.toUpperCase();
+  const pasted = upper.trim().replace(/^[#"'“‘(\[]+|["'”’)\]]+$/g,"").trim();
+  const match = /^(WS|SC)[\s-]*([A-F0-9]+(?:[\s-]+[A-F0-9]+)*)$/.exec(pasted);
+  if (!match) return upper;
+  const [, prefix, digits] = match;
+  const compact = digits.replace(/[\s-]/g,"");
+  return (prefix === "WS" ? compact.length >= 4 && compact.length <= 32 : compact.length === 8)
+    ? prefix + "-" + compact : upper;
+}
+
 const trackingReference = (value: string) => /^[A-F]{21}$/.test(value) || (
   /^(?=[A-Z0-9]*[0-9])[A-Z0-9]+$/.test(value) && [9,11,13,14,16,21].includes(value.length));
 const realWholesale = "json_type(o.data,'$.preview')='false' AND json_extract(o.data,'$.deletedAt') IS NULL";
 const wholesaleRoute = (id: string) => "#wholesale/orders?order=" + encodeURIComponent(id);
 const shopRoute = (id: string) => "#consumer/orders?order=" + encodeURIComponent(id);
 const label = (s: string | null | undefined) => typeof s === "string" ? s.trim().slice(0, 240) : "";
-const scoreMatch = (field: string, query: string) => field.toLowerCase() === query ? 85 : field.toLowerCase().startsWith(query) ? 72 : 59;
+function scoreMatch(field: string, query: string): number {
+  const lower = field.toLowerCase();
+  if (lower === query) return 85;
+  if (lower.startsWith(query)) return 72;
+  return lower.includes(query) ? 59 : 55;
+}
 const amount = (pence: number | null, hidden: boolean) =>
   !hidden && pence !== null && Number.isSafeInteger(pence) && pence >= 0 ? { amountPence: pence } : {};
 
@@ -32,7 +49,7 @@ interface CustomerMatch {
   priority: number;
 }
 
-async function readCustomers(env: Env, query: string): Promise<CustomerMatch[]> {
+async function readCustomers(env: Env, query: string, includeShop = true): Promise<CustomerMatch[]> {
   const wholesale = crmFeatureSQL("customers", "sources.wholesale");
   const lower = query.toLowerCase();
   const tradingName = "replace(replace(lower(name),' trading as ',' t/a '),' t/as ',' t/a ')";
@@ -50,7 +67,7 @@ async function readCustomers(env: Env, query: string): Promise<CustomerMatch[]> 
       SELECT *,${tradingName} trading_label,instr(${tradingName},' t/a ') marker FROM businesses
     ), directory AS (
       SELECT p.source,p.external_id id,p.name,p.email,p.status
-      ${crmView(env)} WHERE p.source='consumer' AND ${crmFeatureSQL("customers")}
+      ${crmView(env)} WHERE ?4 AND p.source='consumer' AND ${crmFeatureSQL("customers")}
     ), matches AS (
       SELECT 'wholesale' source,b.id,b.name,b.status,m.value matched,
         CASE m.key WHEN 0 THEN 'Email' WHEN 1 THEN 'Customer ID' WHEN 2 THEN 'QuickBooks name' WHEN 3 THEN 'Trading name' ELSE 'Business name' END reason,
@@ -72,9 +89,11 @@ async function readCustomers(env: Env, query: string): Promise<CustomerMatch[]> 
         CASE m.key WHEN 2 THEN 6 ELSE m.key+2 END
       FROM directory d,json_each(json_array(d.email,d.id,d.name)) m
     )
-    SELECT * FROM matches WHERE instr(lower(matched),?1)>0
-    ORDER BY lower(matched)=?1 DESC, instr(lower(matched),?1)=1 DESC,priority DESC,name,id LIMIT ?2`)
-    .bind(lower,limit * 3).all<CustomerMatch>();
+    SELECT * FROM matches WHERE instr(lower(matched),?1)>0 OR (
+      reason NOT IN ('Email','Customer ID') AND ${allSearchWordsSql("matched","?3")})
+    ORDER BY lower(matched)=?1 DESC, instr(lower(matched),?1)=1 DESC, instr(lower(matched),?1)>0 DESC,
+      CASE WHEN instr(lower(matched),?1)=0 THEN length(matched) END,priority DESC,name,id LIMIT ?2`)
+    .bind(lower,limit * 3,searchWords(query),Number(includeShop)).all<CustomerMatch>();
   const hits = new Map<string, CustomerMatch>();
   for (const row of results) {
     if (!crmExternalId.test(row.id) || row.branch && !validLocationId(row.branch)) continue;
@@ -100,7 +119,7 @@ function customerHit(row: CustomerMatch, query: string): SearchHit {
 }
 
 async function searchCustomers(env: Env, query: string): Promise<SearchHit[]> {
-  const ref = query.toUpperCase();
+  const ref = commerceReference(query);
   if (exactShipment.test(ref) || exactShop.test(ref)) return [];
   return (await readCustomers(env,query)).map(row => customerHit(row,query.toLowerCase()));
 }
@@ -129,7 +148,7 @@ function wholesaleHit(row: WholesaleMatch, reason: string, score: number, hidden
 }
 
 async function searchWholesaleOrders(env: Env, query: string, hidden: boolean): Promise<SearchHit[]> {
-  const fullId = query.toUpperCase();
+  const fullId = commerceReference(query);
   const lower = query.toLowerCase();
   const projection = wholesaleProjection(hidden);
   if (exactWholesale.test(fullId)) {
@@ -152,7 +171,7 @@ async function searchWholesaleOrders(env: Env, query: string, hidden: boolean): 
   const hits = new Map(direct.results.filter(row => exactWholesale.test(row.id)).map(row =>
     [row.id,wholesaleHit(row,"Order reference", row.reference?.toLowerCase() === lower ? 100 : 65,hidden)]));
   if (hits.size === limit) return [...hits.values()];
-  const customers = (await readCustomers(env,query)).filter(row => row.source === "wholesale");
+  const customers = await readCustomers(env,query,false);
   // Fetch a small recent slice via the (kind, customerId, updated_at) index for each matched business.
   if (!customers.length) return [...hits.values()];
   const selected = await env.DB.batch<WholesaleMatch>(customers.map(row => env.DB.prepare(`SELECT ${projection}
@@ -170,19 +189,20 @@ async function searchWholesaleOrders(env: Env, query: string, hidden: boolean): 
 
 interface ShopMatch { reference: string; name: string; status: string; price: number | null; mode: "live" | "preview" }
 async function searchShopOrders(env: Env, query: string, hidden: boolean): Promise<SearchHit[]> {
-  const ref = query.toUpperCase();
+  const ref = commerceReference(query);
   if (exactShipment.test(ref)) return [];
   const exact = exactShop.test(ref);
   const lower = query.toLowerCase();
   // Read the currently published, signed CRM import. Each profile contains at
   // most ten recent orders. Guest and older orders remain in the Shop orders queue.
-  const predicate = exact ? "j.value->>'$.reference'=?1" : "instr(p.sort_name,?1)>0 OR instr(lower(p.email),?1)>0";
+  const predicate = exact ? "j.value->>'$.reference'=?1" :
+    `instr(p.sort_name,?1)>0 OR instr(lower(p.email),?1)>0 OR ${allSearchWordsSql("p.sort_name","?3")}`;
   const {results} = await env.DB.prepare(`SELECT j.value->>'$.reference' reference,p.name,j.value->>'$.status' status,s.mode,
       ${hidden ? "NULL" : "j.value->>'$.totalPence'"} price
     ${crmView(env)} JOIN json_each(p.orders_json) j WHERE p.source='consumer' AND ${crmFeatureSQL("customers")}
     AND (s.mode='preview' OR COALESCE(j.value->>'$.test',0)=0)
     AND (${predicate}) ORDER BY j.value->>'$.at' DESC,reference LIMIT ?2`)
-    .bind(exact ? ref : lower,limit).all<ShopMatch>();
+    .bind(...(exact ? [ref,limit] : [lower,limit,searchWords(query)])).all<ShopMatch>();
   return [...new Map(results.filter(row => exactShop.test(row.reference)).map(row => [row.reference,{
     kind: "shop" as const, id: row.reference, title: "Order " + row.reference,
     subtitle: [label(row.name), "Synced shop order", row.mode === "preview" ? "Preview" : ""].filter(Boolean).join(" · "), status: label(row.status),
@@ -193,7 +213,7 @@ async function searchShopOrders(env: Env, query: string, hidden: boolean): Promi
 
 interface ParcelMatch { shipment: string; order_id: string; tracking: string; name: string | null; location: string | null; status: string }
 async function searchParcels(env: Env, query: string): Promise<SearchHit[]> {
-  const id = query.toUpperCase();
+  const id = commerceReference(query);
   const shipment = exactShipment.test(id);
   if (!shipment && !trackingReference(id)) return [];
   const orderSearch = exactWholesale.test(id);
