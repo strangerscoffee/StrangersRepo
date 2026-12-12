@@ -139,6 +139,7 @@ for (const [width, height, colorScheme] of [[320, 700, "dark"], [390, 844, "dark
       const page = await context.newPage();
       page.setDefaultTimeout(8000);
       await page.goto(server.base + "/admin#activity");
+      await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
       await page.getByRole("button", { name: "Search Admin", exact: true }).click();
       const dialog = page.getByRole("dialog", { name: "Search Admin" });
       const query = dialog.getByRole("searchbox", { name: "Search Admin" });
@@ -195,6 +196,96 @@ for (const [width, height, colorScheme] of [[320, 700, "dark"], [390, 844, "dark
   });
 }
 
+for (const [width, height] of [[320, 700], [375, 470], [1440, 900]]) {
+  test(`Admin search shortcuts retain the reference and respect hidden figures at ${width}px`, async () => {
+    const context = await browser.newContext({ viewport: { width, height }, reducedMotion: "reduce" });
+    try {
+      await context.addCookies([auth]);
+      const queries = [];
+      await context.route("**/api/admin/search", route => {
+        const body = route.request().postDataJSON();
+        queries.push(body);
+        const result = ["invoice 10483", "£126.00"].includes(body.q) ? searchResults[2] : null;
+        return route.fulfill({ json: { results: result ? [result] : [], unavailable: [] } });
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      await page.goto(server.base + "/admin#activity");
+      await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
+      await page.getByRole("button", { name: "Search Admin", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Search Admin" });
+      const query = dialog.getByRole("searchbox", { name: "Search Admin" });
+      const site = dialog.getByRole("combobox", { name: "Site" });
+      const reset = dialog.getByRole("button", { name: "Reset filters" });
+      const clear = dialog.getByRole("button", { name: "Clear search" });
+      const exactTotal = dialog.getByRole("button", { name: "Exact total" });
+      assert.equal(await reset.isVisible(), false);
+      assert.equal(await clear.isVisible(), false);
+      const selectedSite = await site.locator("option").nth(1).getAttribute("value");
+      await site.selectOption(selectedSite);
+      await query.fill("10483");
+      await dialog.getByRole("button", { name: "Invoice reference" }).click();
+      await dialog.getByRole("button", { name: /Invoice 10483/ }).waitFor();
+      assert.equal(await query.inputValue(), "invoice 10483");
+      assert.equal(await query.evaluate(input => input.value.slice(input.selectionStart, input.selectionEnd)), "10483");
+      assert.equal(await site.inputValue(), selectedSite);
+      assert.equal(queries.at(-1).scope, "money");
+      assert.equal(queries.at(-1).site, selectedSite);
+      const shots = process.env.WS_ADMIN_SEARCH_SHOTS;
+      if (shots) {
+        await mkdir(shots, { recursive: true });
+        await page.screenshot({ path: `${shots}/shortcuts-${width}.jpg`, quality: 85, animations: "disabled" });
+      }
+      await reset.click();
+      await reset.waitFor({ state: "hidden" });
+      assert.equal(await query.inputValue(), "invoice 10483");
+      assert.equal(await site.inputValue(), "");
+      await clear.click();
+      assert.equal(await query.inputValue(), "");
+      await exactTotal.click();
+      assert.equal(await query.inputValue(), "£");
+      await dialog.getByText("Enter an invoice or payment total, such as £125.50.", { exact: true }).first().waitFor();
+      await query.fill("£126.00");
+      await dialog.getByRole("button", { name: /Invoice 10483/ }).waitFor();
+      assert.equal(queries.at(-1).scope, "money");
+      assert.equal(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth), true);
+      await page.evaluate(() => document.documentElement.setAttribute("data-hide-figures", ""));
+      await exactTotal.waitFor({ state: "hidden" });
+      assert.equal(await query.inputValue(), "");
+      await query.fill("£568.89");
+      await dialog.getByRole("status").filter({ hasText: "Search by reference, name or page." }).waitFor();
+      assert.equal(queries.some(({ q, hidden }) => hidden && q.startsWith("£")), false);
+      assert.equal(await dialog.getByText("£125.50", { exact: false }).count(), 0);
+
+      await clear.click();
+      await dialog.getByRole("button", { name: "Order reference" }).click();
+      const lookup = dialog.getByRole("button", { name: /Look up in Shop orders/ });
+      for (const pasted of ["order SC-1234 5678", "order:#SC12345678", "“SC-12345678”"]) {
+        await query.fill(pasted);
+        await dialog.getByRole("status").filter({ hasText: "Showing 1 result" }).waitFor();
+        await lookup.scrollIntoViewIfNeeded();
+        assert.ok(await lookup.evaluate(button => {
+          const result = button.getBoundingClientRect();
+          const pane = button.closest("#adminPageResults").getBoundingClientRect();
+          return result.top >= pane.top && result.bottom <= pane.bottom;
+        }));
+      }
+      assert.equal(await dialog.getByRole("button", { name: "Orders", exact: true }).getAttribute("aria-pressed"), "true");
+      await dialog.getByRole("button", { name: "Reset filters" }).click();
+      await dialog.getByRole("button", { name: "Pages", exact: true }).click();
+      await query.fill("15.12.2026");
+      const rota = dialog.getByRole("button", { name: /^Rota for/ });
+      await rota.waitFor();
+      assert.equal(await rota.count(), 1);
+      await page.route("**/*", route => new URL(route.request().url()).origin === server.base ? route.fallback() :
+        route.fulfill({ status: 200, body: "Synthetic rota destination" }));
+      const rotaDestination = page.waitForURL(url => url.hash === "#week/2026-12-14");
+      await rota.click();
+      await rotaDestination;
+    } finally { await context.close(); }
+  });
+}
+
 test("Admin search ignores a late query and keeps matches from available types", { timeout: 25000 }, async () => {
   const context = await browser.newContext();
   const oldRequested = Promise.withResolvers();
@@ -219,6 +310,7 @@ test("Admin search ignores a late query and keeps matches from available types",
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(server.base + "/admin#activity");
+    await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
     await page.getByRole("button", { name: "Search Admin", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Search Admin" });
     const query = dialog.getByRole("searchbox", { name: "Search Admin" });
@@ -269,6 +361,7 @@ test("Admin search sends the stored Hide figures preference before rendering a r
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
     await page.goto(server.base + "/admin#activity");
+    await page.getByRole("heading", { name: "Activity", exact: true }).waitFor();
     await page.getByRole("button", { name: "Search Admin", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Search Admin" });
     await dialog.getByRole("searchbox", { name: "Search Admin" }).fill("Wren");

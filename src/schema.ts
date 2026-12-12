@@ -1111,6 +1111,15 @@ const MIGRATIONS: Migration[] = [
     const { migratePaymentHealth } = await import("./quickbooks/paymentHealth");
     await migratePaymentHealth(env);
   } },
+  { id: 110, name: "Index invoice numbers and totals for Admin search", run: async env => {
+    await env.DB.batch([
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_invoices_gross_amount ON wholesale_invoices(
+        (CASE WHEN json_valid(data) THEN
+          CASE WHEN json_type(data,'$.totals.grossPence')='integer' THEN data->>'$.totals.grossPence' END
+        END),seq DESC)`),
+      env.DB.prepare(`CREATE INDEX IF NOT EXISTS wholesale_invoices_number_search ON wholesale_invoices(invoice_number COLLATE NOCASE)`),
+    ]);
+  } },
 ];
 
 async function migrate(env: Env): Promise<void> {
