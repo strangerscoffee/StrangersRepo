@@ -105,6 +105,50 @@ function navRow(n,onclick){
   return el("button",{class:"lrow",type:"button","data-diary-nav":n.id,onclick},el("span",{class:"tile "+(n.tile||"blue")},svgi(ICON[n.ic])),
     el("span",{class:"t"},el("b",{text:n.t}),sub?el("span",{class:"s",text:sub}):null),b?el("span",{class:"pill "+b.cls,text:b.text}):null,el("span",{class:"chev"},svgi(ICON.chevR)));
 }
+const diaryDirectoryGroups={
+  records:[
+    ["Checks and reviews",["extras","cleaning","prove","review"]],
+    ["Food safety and deliveries",["allergens","templog","deliveries"]],
+    ["Maintenance and training",["maintenance","staff"]],
+  ],
+  more:[
+    ["Reports and inspections",["history","inspect","eho"]],
+    ["Safety and site management",["fire","firelog","accidents","plans","suppliers","contacts","onboarding"]],
+    ["Admin",["setup"]],
+  ],
+};
+function renderDiaryDirectory(tab,vis,sickUrl){
+  const hub=$(tab==="records"?"#recordsHub":"#moreHub");
+  const query=$(`[data-diary-directory-search="${tab}"]`).value.trim().toLocaleLowerCase("en-GB");
+  const terms=query?query.split(/\s+/):[];
+  const matches=(...words)=>{
+    const description=words.filter(Boolean).join(" ").toLocaleLowerCase("en-GB");
+    return terms.every(term=>description.includes(term));
+  };
+  const allowed=new Map(vis.map(item=>[item.id,item]));
+  const matching=diaryDirectoryGroups[tab].flatMap(([,ids])=>ids).flatMap(id=>{
+    const item=allowed.get(id);
+    if(!item)return [];
+    return matches(item.t,item.sub,hubSub(id))?[item]:[];
+  });
+  const group=(label,rows)=>rows.length?el("section",{class:"diary-directory-group","aria-label":label},
+    el("h2",{text:label}),el("div",{class:"list glass"},...rows)):null;
+  const related=matching.filter(item=>navBadge(item.id));
+  const ready=matching.filter(item=>!related.includes(item));
+  const rows=items=>items.map(item=>navRow(item,()=>show(item.id)));
+  const children=[group("Needs attention",rows(related)),...diaryDirectoryGroups[tab].map(([label,ids])=>group(label,rows(ready.filter(item=>ids.includes(item.id)))))];
+  if(tab==="more"){
+    if(matches("Report sickness","Off sick or went home early"))children.push(group("Shortcuts",[el("a",{class:"lrow",href:sickUrl,"data-diary-focus":"report-sickness"},el("span",{class:"tile red"},svgi(ICON.sick)),
+      el("span",{class:"t"},el("b",{text:"Report sickness"}),el("span",{class:"s",text:"Off sick or went home early"})),el("span",{class:"chev"},svgi(ICON.chevR)))]));
+    children.push(group("Account",accountItems().filter(([title])=>matches(title,"Account")).map(([t,ic,tile,fn,danger])=>
+      el("button",{class:"lrow"+(danger?" danger":""),type:"button","data-diary-focus":"account-"+t,onclick:fn},el("span",{class:"tile "+tile},svgi(ICON[ic])),el("span",{class:"t"},el("b",{text:t}),danger&&S.myName?el("span",{class:"s",text:"Signed in as "+S.myName}):null)))));
+  }
+  const sections=children.filter(Boolean);
+  if(!sections.length)sections.push(el("p",{class:"empty glass",role:"status",text:query?"No sections match your search.":"There are no sections available here."}));
+  if(sections.length!==hub.children.length||sections.some((section,index)=>!section.isEqualNode(hub.children[index])))hub.replaceChildren(...sections);
+}
+for(const input of document.querySelectorAll("[data-diary-directory-search]"))input.addEventListener("input",renderNav);
+
 function renderNav(){
   const active=document.activeElement,nav=active?.closest("#snav,#tabbar,#recordsHub,#moreHub");
   const focusKey=active?.dataset.diaryNav ?? active?.dataset.diaryFocus;
@@ -119,6 +163,10 @@ function renderNav(){
     if(g==="manage")items.splice(0,items.length,...vis.filter(n=>n.grp==="manage"&&n.id!=="history"&&n.id!=="inspect"));
     if(!items.length)continue;
     if(label)sn.append(el("div",{class:"h",text:label}));
+    if(g==="records"||g==="manage"){
+      const page=g==="records"?"records":"more",name=g==="records"?"Browse records":"Management overview";
+      sn.append(el("a",{href:"#"+page,class:S.tab===page?"on":"","data-diary-nav":page,"aria-current":S.tab===page?"page":null,onclick:e=>{e.preventDefault();show(page)}},svgi(ICON[g==="records"?"records":"more"]),el("span",{text:name})));
+    }
     for(const n of items){const b=navBadge(n.id);
       sn.append(el("a",{href:"#"+n.id,class:S.tab===n.id?"on":"","data-diary-nav":n.id,"aria-current":S.tab===n.id?"page":null,onclick:e=>{e.preventDefault();show(n.id)}},svgi(ICON[n.ic]),el("span",{text:n.t}),b?el("span",{class:"n pill "+b.cls,text:b.text.split(" ")[0]}):null));}
   }
@@ -135,26 +183,10 @@ function renderNav(){
     tb.append(el("button",{type:"button",class:"tab"+(cur===t?" on":""),"data-diary-nav":t,"aria-current":cur===t?"page":null,onclick:()=>show(t)},svgi(ICON[ic]),el("span",{text:label}),t==="records"&&recCount?el("span",{class:"n",text:String(recCount)}):null));
   }
   // Records and More pages
-  const rh=$("#recordsHub");
-  if(S.tab==="records"){
-    const rows=vis.filter(n=>n.grp==="records").map(n=>navRow(n,()=>show(n.id)));
-    if(rows.length!==rh.children.length||rows.some((row,index)=>!row.isEqualNode(rh.children[index])))rh.replaceChildren(...rows);
-  }
-  else if(rh.childElementCount)rh.replaceChildren();
-  const mh=$("#moreHub");mh.replaceChildren();
-  if(S.tab==="more"){
-    const mg=vis.filter(n=>n.grp==="manage");
-    if(mg.length){const hist=mg.filter(n=>n.id==="history"||n.id==="inspect"),rest=mg.filter(n=>n.id!=="history"&&n.id!=="inspect");
-      if(hist.length)mh.append(el("div",{class:"list glass"},...hist.map(n=>navRow(n,()=>show(n.id)))));
-      if(rest.length)mh.append(el("div",{class:"label",text:"Management"}),el("div",{class:"list glass"},...rest.map(n=>navRow(n,()=>show(n.id)))));}
-    const ad=vis.filter(n=>n.grp==="admin");
-    if(ad.length)mh.append(el("div",{class:"label",text:"Admin"}),el("div",{class:"list glass"},...ad.map(n=>navRow(n,()=>show(n.id)))));
-    mh.append(el("div",{class:"label",text:"Shortcuts"}),el("div",{class:"list glass"},
-      el("a",{class:"lrow",href:sickUrl,"data-diary-focus":"report-sickness"},el("span",{class:"tile red"},svgi(ICON.sick)),
-      el("span",{class:"t"},el("b",{text:"Report sickness"}),el("span",{class:"s",text:"Off sick or went home early"})),el("span",{class:"chev"},svgi(ICON.chevR)))));
-    mh.append(el("div",{class:"label",text:"Account"}),el("div",{class:"list glass"},...accountItems().map(([t,ic,tile,fn,danger])=>
-      el("button",{class:"lrow"+(danger?" danger":""),type:"button","data-diary-focus":"account-"+t,onclick:fn},el("span",{class:"tile "+tile},svgi(ICON[ic])),el("span",{class:"t"},el("b",{text:t}),danger&&S.myName?el("span",{class:"s",text:"Signed in as "+S.myName}):null)))));
-  }
+  const rh=$("#recordsHub"),mh=$("#moreHub");
+  if(S.tab==="records"||S.tab==="more")renderDiaryDirectory(S.tab,vis,sickUrl);
+  if(S.tab!=="records"&&rh.childElementCount)rh.replaceChildren();
+  if(S.tab!=="more"&&mh.childElementCount)mh.replaceChildren();
   if(nav&&focusKey&&document.activeElement===document.body&&!active.isConnected){
     const replacement=$(`[${focusAttr}=${CSS.escape(focusKey)}]`,nav);
     if(replacement?.getClientRects().length)replacement.focus({preventScroll:true});

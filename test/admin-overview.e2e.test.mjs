@@ -270,28 +270,37 @@ test("Team filters retain a visible selection and keyboard focus across wrapped 
   try {
    for (const [route, label] of routes) {
     await page.goto(srv.base + "/admin#" + route);
-    const track = page.locator(".admin-filters");
+    const underline = route === "activity";
+    const selector = underline ? ".activity-type-rail" : ".admin-filters";
+    const track = page.locator(selector);
     const choice = track.getByRole("button", {name: label, exact: true});
     await choice.press("Space");
-    await page.waitForFunction(label => {
+    await page.waitForFunction(({ label, selector }) => {
      const button = document.activeElement;
-     return button?.matches('.admin-filters button[aria-pressed="true"]') && button.textContent === label;
-    }, label);
-    await page.locator(".admin-filters[data-sc-slider-ready]").waitFor();
-    const issues = await track.evaluate(group => {
+     return button?.matches(`${selector} button[aria-pressed="true"]`) && button.textContent === label;
+    }, { label, selector });
+    if (!underline) await page.locator(`${selector}[data-sc-slider-ready]`).waitFor();
+    const issues = await track.evaluate((group, underline) => {
      const bounds = group.getBoundingClientRect();
      const groups = new Map();
      const problems = [];
+     const trackStyle = getComputedStyle(group);
+     const inset = parseFloat(trackStyle.paddingInlineStart) + parseFloat(trackStyle.borderInlineStartWidth);
+     const first = group.firstElementChild.getBoundingClientRect();
+     if (trackStyle.gap !== "8px") problems.push("action gap");
      for (const button of group.children) {
       const rect = button.getBoundingClientRect();
       const range = document.createRange();
       range.selectNodeContents(button);
       const clipped = [...range.getClientRects()].some(text =>
        text.left < rect.left || text.right > rect.right || text.top < rect.top || text.bottom > rect.bottom);
-      if (clipped || rect.width < 43.99 || rect.height < 43.99 || rect.left < bounds.left + 3 ||
-          rect.right > bounds.right - 3 || rect.top < bounds.top + 3 || rect.bottom > bounds.bottom - 3) {
+      if (clipped || rect.width < 43.99 || rect.height < 43.99 || rect.left < bounds.left + inset - .01 ||
+          rect.right > bounds.right - inset + .01 || rect.top < bounds.top + inset - .01 || rect.bottom > bounds.bottom - inset + .01) {
        problems.push({label:button.textContent, clipped, size:[rect.width, rect.height],
         insets:[rect.left - bounds.left, rect.top - bounds.top, bounds.right - rect.right, bounds.bottom - rect.bottom]});
+      }
+      if (!underline && (Math.abs(rect.width - first.width) > 1 || Math.abs(rect.height - first.height) > 1)) {
+       problems.push(`${button.textContent} has a different control size`);
       }
       const row = groups.get(rect.y) || [];
       row.push(rect);
@@ -302,12 +311,18 @@ test("Team filters retain a visible selection and keyboard focus across wrapped 
        problems.push("incomplete filter row");
       }
      }
-     const thumb = getComputedStyle(group, "::before");
      const button = group.querySelector('[aria-pressed="true"]');
-     if (thumb.borderRadius !== getComputedStyle(button).borderRadius ||
-         thumb.backgroundColor === getComputedStyle(group).backgroundColor) problems.push("selected filter");
+     const style = getComputedStyle(button);
+     if (underline) {
+      const other = getComputedStyle(group.querySelector('[aria-pressed="false"]'));
+      if (parseFloat(style.borderBottomWidth) < 2 || style.borderBottomColor === other.borderBottomColor) problems.push("selected underline");
+     } else {
+      const thumb = getComputedStyle(group, "::before");
+      if (thumb.borderRadius !== style.borderRadius ||
+          thumb.backgroundColor === getComputedStyle(group).backgroundColor) problems.push("selected filter");
+     }
      return problems;
-    });
+    }, underline);
     assert.deepEqual(issues, [], route + " at " + width);
     if (route === "people") {
      const placeholderFits = await page.getByRole("searchbox", {name:"Search people"}).evaluate(input => {

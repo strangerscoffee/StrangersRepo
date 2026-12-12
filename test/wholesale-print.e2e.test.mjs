@@ -37,9 +37,9 @@ before(async () => {
 });
 after(async () => { await b?.close(); await srv?.stop(); });
 
-for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], ["phone", { width: 393, height: 852 }], ["compact tablet", { width: 701, height: 1024 }], ["tablet", { width: 820, height: 1180 }], ["split desktop", { width: 1340, height: 900 }], ["desktop", { width: 1440, height: 900 }], ["wide toolbar", { width: 1560, height: 1000 }], ["wide desktop", { width: 1920, height: 1080 }]]) for (const colorScheme of ["light", "dark"]) {
+for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], ["phone", { width: 390, height: 852 }], ["compact tablet", { width: 701, height: 1024 }], ["tablet", { width: 820, height: 1180 }], ["split desktop", { width: 1340, height: 900 }], ["desktop", { width: 1440, height: 900 }], ["wide toolbar", { width: 1560, height: 1000 }], ["wide desktop", { width: 1920, height: 1080 }]]) for (const colorScheme of ["light", "dark"]) {
   test(`wholesale order controls stay inside the panel on ${screen} ${colorScheme}`, async () => {
-    const ctx = await b.newContext({ viewport, colorScheme, isMobile: viewport.width < 600, hasTouch: viewport.width < 1024 });
+    const ctx = await b.newContext({ viewport, colorScheme, isMobile: viewport.width < 600, hasTouch: viewport.width < 1024, reducedMotion: "reduce" });
     const [name, value] = ADMIN.split("="); await ctx.addCookies([{ name, value, url: srv.base }]);
     const p = await ctx.newPage(), errors = []; p.on("pageerror", e => errors.push(e.message));
     try {
@@ -58,6 +58,59 @@ for (const [screen, viewport] of [["small phone", { width: 320, height: 844 }], 
       assert.deepEqual(geometry.outside, [], 'actions, prices and order rows fit inside the panel');
       const trigger = panel.getByRole("link", {name:"Wholesale settings",exact:true});
       const header = panel.locator(".w-list-header");
+      if (viewport.width <= 390) {
+        const selector = p.getByRole("button", { name: "Wholesale section: Orders & dispatch", exact: true });
+        await selector.waitFor();
+        const sectionFits = await selector.evaluate(node => {
+          const text = node.querySelector(".w-section-value"), arrow = node.querySelector("svg:last-child");
+          const range = new Range(); range.selectNodeContents(text);
+          const lines = [...range.getClientRects()];
+          return lines.length === 1 && lines[0].left >= node.getBoundingClientRect().left && lines[0].right <= arrow.getBoundingClientRect().left;
+        });
+        assert.ok(sectionFits, "the full Wholesale section name fits on one line before the arrow");
+        assert.equal(await p.getByRole("heading", { name: "Orders & dispatch", exact: true }).count(), 1);
+        const controls = await p.locator(".w-operations").evaluate(node => {
+          const [, labelButton] = node.querySelectorAll(".fulfil-tools > button");
+          const firstTool = labelButton.previousElementSibling.getBoundingClientRect();
+          const secondTool = labelButton.getBoundingClientRect();
+          const handover = node.querySelector(".fulfil-handover").getBoundingClientRect();
+          const status = node.querySelector("#wOrderStatus").getBoundingClientRect();
+          const print = node.querySelector(".w-print-bar").getBoundingClientRect();
+          const panel = node.querySelector(".w-orders-panel").getBoundingClientRect();
+          const totals = node.querySelector('.w-print-bar [data-act="wh-totals"]');
+          const range = new Range(); range.selectNodeContents(totals);
+          return {
+            toolsAlign: firstTool.left === handover.left && secondTool.right === handover.right &&
+              firstTool.width === secondTool.width && secondTool.left - firstTool.right === 8,
+            printGap: print.top - status.bottom,
+            printInset: print.left - panel.left - 1,
+            totalsLines: range.getClientRects().length,
+          };
+        });
+        assert.deepEqual(controls, {toolsAlign:true, printGap:8, printInset:16, totalsLines:1});
+        const headerFits = await header.evaluate(node => {
+          const title = node.querySelector("h2"), actions = node.querySelector(".w-header-actions");
+          const range = new Range(); range.selectNodeContents(title);
+          const lines = [...range.getClientRects()];
+          const heading = node.querySelector(".w-queue-heading").getBoundingClientRect();
+          const row = actions.getBoundingClientRect();
+          const buttons = [...actions.querySelectorAll(".btn")].filter(el => el.getClientRects().length).map(el => el.getBoundingClientRect());
+          return lines.length === 1 && heading.bottom <= row.top && buttons.length === 2
+            && Math.abs(buttons[0].width - buttons[1].width) < 1 && Math.abs(buttons[0].top - buttons[1].top) < 1;
+        });
+        assert.ok(headerFits, "the queue title and count stay above an aligned row of equal-width actions");
+        if (viewport.width === 320) {
+          const printFits = await p.locator(".w-print-menu > summary").evaluate(node => {
+            const arrow = node.querySelector("span:last-child").getBoundingClientRect();
+            const text = [...node.childNodes].find(child => child.nodeType === Node.TEXT_NODE && child.textContent.trim() === "Print");
+            const range = new Range(); range.selectNodeContents(text);
+            const label = range.getBoundingClientRect(), bounds = node.getBoundingClientRect();
+            return getComputedStyle(node.querySelector("svg")).display === "none"
+              && label.left >= bounds.left + 7 && label.right < arrow.left && arrow.width > 0 && arrow.right <= bounds.right - 7;
+          });
+          assert.ok(printFits, "the Print label and menu arrow have clear space inside the narrow button");
+        }
+      }
       await trigger.scrollIntoViewIfNeeded();
       const layout = () => panel.evaluate(node => {
         const header = node.querySelector('.w-list-header');

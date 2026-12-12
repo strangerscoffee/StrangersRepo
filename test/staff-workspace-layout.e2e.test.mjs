@@ -1,6 +1,8 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import { mkdir } from "node:fs/promises";
+import { join } from "node:path";
 import { startServer, SETUP_CODE } from "./harness.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
@@ -95,3 +97,58 @@ for (const { width, height, colorScheme } of cases) {
     }
   });
 }
+
+test("each Staff section has a straight selection line and remains visible at phone widths", async () => {
+  const screenshots = process.env.STAFF_TAB_SHOTS;
+  if (screenshots) await mkdir(screenshots, { recursive: true });
+  const journeys = [
+    { name: "diary", path: "/", labels: ["Today", "Week", "Records", "More"] },
+    { name: "rota", path: "/rota/#more", labels: ["More", "Week", "My shifts", "Holidays", "Requests"] },
+  ];
+  for (const width of [320, 390, 1440]) {
+    const context = await browser.newContext({ viewport: { width, height: 844 }, colorScheme: width < 1024 ? "dark" : "light", reducedMotion: "reduce" });
+    await context.addCookies([auth]);
+    try {
+      const page = await context.newPage();
+      for (const { name, path, labels } of journeys) {
+        await page.goto(server.base + path);
+        const desktop = width >= 1024;
+        const bar = page.locator(desktop ? ".staff-workspaces-wide" : "#tabbar");
+        const tabs = bar.locator(desktop ? "a" : "button.tab");
+        for (const label of desktop ? labels.slice(0, 1) : labels) {
+          const expected = desktop ? (name === "diary" ? "Kitchen Diary" : "Rota") : label;
+          const tab = tabs.filter({ has: page.getByText(expected, { exact: true }) });
+          if (!desktop) await tab.click();
+          await tab.and(bar.locator('[aria-current="page"]')).waitFor();
+          await page.evaluate(() => document.fonts.ready);
+          if (name === "rota") await page.locator("#page[aria-busy=false]").waitFor();
+          const geometry = await bar.evaluate((nav, desktop) => {
+            const rect = nav.getBoundingClientRect();
+            return [...nav.querySelectorAll(desktop ? "a" : "button.tab")].map(tab => {
+              const title = tab.querySelector("span:not(.n)");
+              const titleBox = title.getBoundingClientRect();
+              const { x, y, right, width, height } = tab.getBoundingClientRect();
+              const underline = getComputedStyle(tab, "::after"), button = getComputedStyle(tab);
+              return { label: title.textContent, width, height, x, y, right, baseline: titleBox.bottom,
+                hidden: x < rect.left - 1 || right > rect.right + 1 || titleBox.left < x - 1 || titleBox.right > right + 1,
+                active: tab.getAttribute("aria-current") === "page", line: underline.content !== "none",
+                lineHeight: underline.blockSize, lineRadius: underline.borderRadius, buttonBorder: button.borderBottomWidth };
+            });
+          }, desktop);
+          assert.equal(geometry.length, desktop ? 3 : labels.length);
+          const active = geometry.find(tab => tab.active);
+          assert.equal(active.label, expected);
+          for (const [index, tab] of geometry.entries()) {
+            assert.ok(!tab.hidden && tab.height >= 44 && tab.width >= 44, JSON.stringify({ name, width, label, tab }));
+            assert.equal(tab.line, tab.active);
+            assert.equal(tab.buttonBorder, "0px");
+            if (tab.active) assert.deepEqual([tab.lineHeight, tab.lineRadius], ["2px", "0px"]);
+            if (index) assert.ok(Math.abs(tab.x - geometry[index - 1].right - 8) < 1, JSON.stringify(geometry));
+            assert.ok(Math.abs(tab.baseline - geometry[0].baseline) < 1, JSON.stringify(geometry));
+          }
+          if (screenshots) await page.screenshot({ path: join(screenshots, `${width}-${name}-${label.toLowerCase().replaceAll(" ", "-")}.jpg`), animations: "disabled" });
+        }
+      }
+    } finally { await context.close(); }
+  }
+});

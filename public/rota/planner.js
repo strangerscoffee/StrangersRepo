@@ -296,7 +296,7 @@ export default function createPlanner({
       const head = el("div", { class: "scardh" },
         el("div", { class: "scard-site" }, el("b", { text: site.name }), editable ? coverBar(d, site, day) : null),
         editable ? el("div", { class: "scardr" },
-          el("button", { type: "button", class: "linkbtn", onclick: () => go(`day/${site.id}/${day}`) }, "Day view"),
+          el("button", { type: "button", class: "btn ghost sm", onclick: () => go(`day/${site.id}/${day}`) }, "Day view"),
           el("button", { type: "button", class: "btn soft sm addshift", "data-w": "", "aria-label": `Add a shift at ${site.name} on ${longD(day)}`,
             onclick: () => newShift(d, site.id, day) }, svgi(ICON.plus), "Add shift")) : null);
       if (!site.open[i]) {
@@ -318,9 +318,18 @@ export default function createPlanner({
   // one site only). Tapping someone highlights their shifts.
   function peoplePanel(d) {
     const rows = personRows(d).sort((a, b) => b.ot - a.ot || b.h - a.h);
-    const box = el("section", { class: "glass people", "aria-label": "People this week" },
-      el("h2", {}, "People this week", el("span", { text: "hours / contract" })));
     const list = el("div", { class: "plist" });
+    const status = el("p", { class: "pfoot people-search-status", role: "status", hidden: true });
+    const search = el("input", { type: "search", value: R.peopleQuery || "", placeholder: "Find a person", "aria-label": "Find a person", "data-rota-focus": "week-people-search" });
+    const heading = el("h2", { tabindex: -1 }, "People this week", el("span", { text: "Hours / contract" }));
+    const highlighted = R.focusPerson && personOf(d, R.focusPerson);
+    const clear = highlighted ? el("div", { class: "people-active" }, el("strong", { text: `${highlighted.name} highlighted` }),
+      btn("Clear highlight", () => {
+        focusPerson(highlighted.id);
+        weekBody?.querySelector(".people h2")?.focus({ preventScroll: true });
+      }, "btn ghost sm", { "data-w": null })) : null;
+    const box = el("section", { class: "glass people", "aria-label": "People this week" },
+      heading, clear, el("div", { class: "people-search" }, search), status, list);
     for (const { p, h, ot, short: sh } of rows) {
       const hol = d.days.filter((day) => d.timeOff.some((t) => t.userId === p.id && t.from <= day && t.to >= day));
       const cant = d.days.filter((day) => p.pattern?.[DAYS[dow(day)]] === "off" && !hol.includes(day));
@@ -328,11 +337,23 @@ export default function createPlanner({
         hol.length ? `Holiday ${dayList(hol)}` : "", cant.length ? `Can't work ${dayList(cant)}` : "",
         p.sites?.length === 1 ? `${d.sites.find((x) => x.id === p.sites[0])?.name || p.sites[0]} only` : ""].filter(Boolean);
       const flag = ot ? el("b", { class: "o", text: `Overtime ${hrs(ot)}h` }) : sh && contractLabel(p) ? el("b", { class: "s", text: `${hrs(sh)}h short` }) : null;
-      list.append(el("button", { type: "button", class: "pr", "aria-pressed": String(R.focusPerson === p.id), onclick: () => focusPerson(p.id) },
+      list.append(el("button", { type: "button", class: "pr", "data-rota-focus": "week-person:" + p.id, "aria-pressed": String(R.focusPerson === p.id), onclick: () => focusPerson(p.id) },
         avatar(p.name), el("span", { class: "top" }, el("span", { class: "n", text: p.name }), el("span", { class: "h" + (ot ? " o" : sh ? " s" : ""), text: `${hrs(h)}h` })),
         hoursBar(h, p), el("span", { class: "meta" }, flag, flag ? " · " : null, meta.join(" · "))));
     }
-    box.append(list, el("p", { class: "pfoot", text: R.focusPerson ? "Tap them again to show everyone." : "Tap someone to highlight their shifts. The tick on each bar is their minimum." }));
+    function filterPeople() {
+      const query = (R.peopleQuery || "").trim().toLocaleLowerCase();
+      let shown = 0;
+      [...list.children].forEach((row, i) => {
+        row.hidden = !rows[i].p.name.toLocaleLowerCase().includes(query);
+        if (!row.hidden) shown++;
+      });
+      status.hidden = !query;
+      status.textContent = shown ? plural(shown, "person", "people") + " found" : "No matching people";
+    }
+    search.addEventListener("input", () => { R.peopleQuery = search.value; filterPeople(); });
+    filterPeople();
+    box.append(el("p", { class: "pfoot", text: "Select someone to highlight their shifts. The tick on each bar is their minimum." }));
     return box;
   }
 
@@ -485,7 +506,7 @@ export default function createPlanner({
     const d = await loadWeek(R.week, true, isCurrent, loaded);
     if (!isCurrent()) return [];
     R.weekData = d;
-    if (R.focusWeek !== d.week) { R.focusPerson = null; R.probsOpen = R.notesOpen = undefined; R.focusWeek = d.week; }
+    if (R.focusWeek !== d.week) { R.focusPerson = null; R.peopleQuery = ""; R.probsOpen = R.notesOpen = undefined; R.focusWeek = d.week; }
     if (R.focusPerson && !personOf(d, R.focusPerson)) R.focusPerson = null;
     const total = r2(d.shifts.reduce((a, s) => a + s.hours, 0));
     const people = new Set(d.shifts.filter((s) => s.userId).map((s) => s.userId)).size;
@@ -517,8 +538,8 @@ export default function createPlanner({
       SC.reveal(weekBody, { offset: 0 });
     }, "View");
     const prep = preparation.mount(d, isCurrent);
-    const toolbar = el("div", { class: "rtool", role: "group", "aria-label": "Week planning" }, viewControl, fortnight.trigger(d.week),
-      el("span", { class: "grow" }), prep?.trigger, clear, pub);
+    const toolbar = el("div", { class: "rtool", role: "group", "aria-label": "Week planning" }, viewControl,
+      el("div", { class: "rota-week-actions" }, fortnight.trigger(d.week), prep?.trigger, clear, pub));
     weekBody = el("div", { class: "stack" }, ...weekBodyKids(d));
     enableShiftMoves(weekBody, d);
     if (!prep) return [toolbar, problemPanel(d), weekBody];

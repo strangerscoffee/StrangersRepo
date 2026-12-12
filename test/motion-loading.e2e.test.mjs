@@ -95,34 +95,47 @@ test('staff windows use the shared motion and respond to a live reduced-motion c
   }
 });
 
-test('the staff Wholesale selection slides between sections and snaps in reduced motion', async () => {
+test('staff Wholesale marks the selected section and reveals content only when motion is enabled', async () => {
   const {context, page, errors} = await screen({width: 320, height: 640}, 'dark');
   try {
     await page.goto(srv.base + '/orders');
-    const track = page.locator('#viewTabs[data-sc-slider-ready]');
+    const track = page.getByRole('navigation', {name: 'Wholesale sections'});
     const orders = track.getByRole('button', {name: 'Orders & dispatch', exact: true});
+    const tabs = track.getByRole('button', {name: 'Tabs', exact: true});
     const customers = track.getByRole('button', {name: 'Customers', exact: true});
-    await track.waitFor();
-    await track.evaluate(node => {
-      node.addEventListener('transitionrun', event => {
-        if (event.pseudoElement === '::before' && event.propertyName === 'translate') node.dataset.thumbAnimated = 'true';
+    const assertSelected = async button => {
+      assert.equal(await track.locator('button[aria-pressed="true"]').count(), 1);
+      assert.equal(await button.getAttribute('aria-pressed'), 'true');
+      const line = await button.evaluate(node => {
+        const style = getComputedStyle(node, '::after');
+        return [style.content, style.borderBlockEndStyle, style.borderBlockEndWidth];
       });
-    });
-    await customers.press('Enter');
-    await track.and(page.locator('[data-thumb-animated="true"]')).waitFor();
-    assert.equal(await customers.getAttribute('aria-pressed'), 'true');
-    assert.equal(await orders.getAttribute('aria-pressed'), 'false');
+      assert.deepEqual(line, ['""', 'solid', '2px']);
+    };
+    await page.locator('#orderList[aria-busy="false"]').waitFor();
+    await assertSelected(orders);
+    const readReveals = await watchReveals(page, '#ordersView, #tabsView, #customersView');
+    assert.ok(await customers.evaluate(node => getComputedStyle(node).transitionProperty.split(', ').includes('color')));
+
+    await customers.click();
+    await page.locator('#customersView').waitFor();
+    await assertSelected(customers);
+    assert.equal(await orders.evaluate(node => getComputedStyle(node, '::after').content), 'none');
+    assert.equal(await readReveals(), 1);
+
+    await tabs.press('Enter');
+    await page.locator('#tabsView').waitFor();
+    await assertSelected(tabs);
+    assert.equal(await tabs.evaluate(node => document.activeElement === node), true);
+    assert.equal(await readReveals(), 2);
+
     await page.emulateMedia({reducedMotion: 'reduce'});
-    await orders.press('Enter');
-    await page.waitForFunction(() => {
-      const tabs = document.querySelector('#viewTabs');
-      const current = tabs.querySelector('button[aria-pressed="true"]');
-      return current?.dataset.view === 'orders' &&
-        tabs.style.getPropertyValue('--sc-slider-x') === current.offsetLeft + 'px' &&
-        getComputedStyle(tabs, '::before').transitionDuration === '0s';
-    });
-    assert.equal(await orders.getAttribute('aria-pressed'), 'true');
-    assert.equal(await orders.evaluate(button => document.activeElement === button), true);
+    await page.waitForFunction(() => matchMedia('(prefers-reduced-motion: reduce)').matches);
+    await orders.click();
+    await page.locator('#ordersView').waitFor();
+    await assertSelected(orders);
+    assert.equal(await orders.evaluate(node => getComputedStyle(node).transitionDuration), '0s');
+    assert.equal(await readReveals(), 2);
     assert.deepEqual(errors, []);
   } finally {
     await context.close();

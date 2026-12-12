@@ -44,6 +44,7 @@ export default function createLeaveUI(c) {
             out.push(el('div', { class: 'leave-stats' }, ...stats.map(([t, n]) => el('div', { class: 'stat glass' }, el('span', { text: t }), el('b', { text: amount(n) }), el('small', { text: b.unit })))));
             const years = select('leave_year', data.balances.map(y => [y.from, `${y.from} – ${y.to}`]), b.from);
             years.setAttribute('aria-label', 'Leave year');
+            years.dataset.rotaFocus = 'leave-year';
             years.onchange = () => { year = years.value; yearPicked = true; render(); };
             out.push(el('section', { class: 'panel leave-allowance' }, el('div', { class: 'row between' }, el('h2', { text: 'Your allowance' }), years), note(`${amount(b.entitlement)} days entitlement${b.carry ? ` + ${amount(b.carry)} days approved carry-over` : ''}. ${amount(b.remaining)} days remain before pending requests and reserved bank holidays.`), b.bankHolidayReserved ? note(`${amount(b.bankHolidayReserved)} days are reserved for your bank holidays. A confirmed worked bank holiday releases its day to book later.`) : null, b.credits ? note(`${amount(b.credits)} bank-holiday ${b.credits === 1 ? 'day' : 'days'} released to use in lieu. Included in “Available to book”.`) : null, accrualNotes(b), b.note ? note(b.note) : null, b.openingUsed ? note(`Includes ${amount(b.openingUsed)} days previously used, reconciled through ${shortM(b.openingAsOf)}.`) : null));
         }
@@ -60,7 +61,8 @@ export default function createLeaveUI(c) {
         if (data.legacyCount)
             out.push(note(`${data.legacyCount} existing time-off record${data.legacyCount === 1 ? ' needs' : 's need'} admin reconciliation. Unclassified records are retained on the rota and are not silently deducted from your allowance.`));
         out.push(sicknessLink(), loadedCalendar(calendar, isCurrent));
-        out.push(label('Your requests and absences'), absenceList(data.absences, false));
+        out.push(el('section', { class: 'rota-leave-review', 'aria-labelledby': 'your-absence-heading' },
+            el('h2', { class: 'rota-section-heading', id: 'your-absence-heading', text: 'Your requests and absences' }), absenceList(data.absences, false)));
         return out;
     }
     // Holiday added for hours above the minimum contract, quarter by quarter, with the workings.
@@ -385,23 +387,27 @@ export default function createLeaveUI(c) {
             finish();
         }
     }
-    async function admin() {
+    async function admin(_args, isCurrent) {
         const token = generation, data = await get('/api/rota/leave/admin');
-        if (token !== generation)
+        if (token !== generation || !isCurrent())
             return [];
-        employee = employee || data.people[0]?.id || '';
+        employee = data.people.some(p => p.id === employee) ? employee : data.people[0]?.id || '';
         const person = data.people.find(p => p.id === employee);
         const [own, takeBy, yearEnd] = await Promise.all([employee ? get('/api/rota/leave/dashboard?userId=' + encodeURIComponent(employee)) : null, get('/api/rota/leave/take-by'), get('/api/rota/leave/year-end')]);
-        if (token !== generation)
+        if (token !== generation || !isCurrent())
             return [];
         setHead('leave-admin', 'Holiday management', 'Allowances, requests and absence records', { back: ['Holidays', 'leave'], actions: [ghost('Policy & limits', () => settings(data)), btn('Record absence', (event) => request(undefined, employee, event.currentTarget), 'btn', { disabled: !employee || !data.settings.enabled, 'data-rota-focus': 'record-absence' })] });
         const pick = select('leave_employee', data.people.map(p => [p.id, p.name]), employee);
         pick.setAttribute('aria-label', 'Employee');
+        pick.dataset.rotaFocus = 'leave-employee';
         pick.onchange = () => { employee = pick.value; document.querySelectorAll('#page button,#pageAction button').forEach(b => b.disabled = true); render(); };
-        const out = [el('section', { class: 'panel' }, el('div', { class: 'row between' }, el('h2', { text: 'Employee allowance' }), pick), note(`${data.setup.filter(p => !p.configured).length} employees need a current leave-year allowance.`), el('div', { class: 'row' }, btn('Set up a leave year', () => allowance(person, undefined, data.settings)), ghost('Start next year for everyone', (event) => nextYearSheet(event.currentTarget)), ghost('Add blackout dates', () => blackout())), ...(own?.balances || []).map(b => el('div', { class: 'leave-year-row' }, el('span', { class: 't' }, el('b', { text: `${b.from} – ${b.to}` }), el('span', { class: 's', text: `${amount(b.available)} days available · ${amount(b.used)} used · ${amount(b.booked)} booked · ${amount(b.pending)} pending${b.bankHolidayReserved ? ` · ${amount(b.bankHolidayReserved)} reserved for bank holidays` : ''}` })), ghost('Edit', () => allowance(person, b, data.settings)), b.bankHolidayEligible && data.settings.bankHolidayPolicy === 'credit-worked' ? ghost('Bank holiday worked', () => credit(person, b)) : null, ...(b.accruals || []).filter(a => !a.reversedAt).map(a => ghost(`${a.label} +${amount(a.amount)}`, (event) => reverseAccrual(person, b, a, event.currentTarget), { 'aria-label': `Holiday for extra hours, ${a.label}: take off` })))))];
+        const out = [el('section', { class: 'panel' }, el('div', { class: 'row between' }, el('h2', { text: 'Employee allowance' }), pick), note(`${data.setup.filter(p => !p.configured).length} employees need a current leave-year allowance.`), el('div', { class: 'row' }, btn('Set up a leave year', () => allowance(person, undefined, data.settings)), ghost('Start next year for everyone', (event) => nextYearSheet(event.currentTarget)), ghost('Add blackout dates', () => blackout())), ...(own?.balances || []).map(b => el('div', { class: 'leave-year-row' }, el('span', { class: 't' }, el('b', { text: `${b.from} – ${b.to}` }), el('span', { class: 's', text: `${amount(b.available)} days available · ${amount(b.used)} used · ${amount(b.booked)} booked · ${amount(b.pending)} pending${b.bankHolidayReserved ? ` · ${amount(b.bankHolidayReserved)} reserved for bank holidays` : ''}` })), el('div', { class: 'rota-actions' }, ghost('Edit', () => allowance(person, b, data.settings)), b.bankHolidayEligible && data.settings.bankHolidayPolicy === 'credit-worked' ? ghost('Bank holiday worked', () => credit(person, b)) : null, ...(b.accruals || []).filter(a => !a.reversedAt).map(a => ghost(`${a.label} +${amount(a.amount)}`, (event) => reverseAccrual(person, b, a, event.currentTarget), { 'aria-label': `Holiday for extra hours, ${a.label}: take off` }))))))];
         out.push(el('section', { class: 'panel' }, el('div', { class: 'row between' }, el('h2', { text: 'Holiday for extra hours' }), btn('Review a quarter', (event) => accrualSheet(event.currentTarget))), note('Each quarter, hours worked above the minimum contract (contracts under 42 hours) earn holiday at 12.07%. Nothing is added until you approve it.')));
         out.push(...takeByAdmin(takeBy), ...yearEndAdmin(yearEnd));
-        out.push(label(`Requests awaiting a decision · ${data.requests.length}`), absenceList(data.requests, true));
+        const requests = el('section', { class: 'rota-leave-review', 'aria-labelledby': 'pending-absence-heading' },
+            el('h2', { class: 'rota-section-heading', id: 'pending-absence-heading', text: `Requests awaiting a decision · ${data.requests.length}` }), absenceList(data.requests, true));
+        if (data.requests.length) out.unshift(requests);
+        else out.push(requests);
         out.push(label(person ? `${person.name} · absence history` : 'Absence history'), absenceList((own?.absences || []).filter(a => a.status !== 'requested'), true));
         out.push(label('Blackout dates'), data.blocks.length ? el('div', { class: 'list glass' }, ...data.blocks.map(b => el('div', { class: 'lrow wraprow' }, el('span', { class: 't' }, el('b', { text: b.title }), el('span', { class: 's', text: `${span(b.from, b.to)} · ${SITES[b.site || 'all']}` })), el('span', { class: 'row' }, ghost('Edit', () => blackout(b)), ghost('Remove', () => removeBlock(b)))))) : empty('No blackout dates set.'));
         return out;

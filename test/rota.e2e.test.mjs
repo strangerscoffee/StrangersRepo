@@ -40,8 +40,8 @@ before(async () => {
 });
 after(async () => { await browser?.close(); await srv?.stop(); });
 
-async function pageFor(viewport, cookies) {
-  const ctx = await browser.newContext({ viewport, hasTouch: true, isMobile: viewport.width < 1024 });
+async function pageFor(viewport, cookies, colorScheme) {
+  const ctx = await browser.newContext({ viewport, colorScheme, hasTouch: true, isMobile: viewport.width < 1024 });
   const [name, value] = (cookies ? null : ADMIN.split("=")) || [];
   await ctx.addCookies(cookies || [{ name, value, url: srv.base }]);
   const page = await ctx.newPage();
@@ -49,6 +49,32 @@ async function pageFor(viewport, cookies) {
   page.on("pageerror", (e) => errors.push(String(e)));
   page.on("console", (m) => { if (m.type() === "error" && !/Failed to load resource/.test(m.text())) errors.push(m.text()); });
   return { ctx, page, errors };
+}
+
+async function matchedActionRows(actions) {
+  const boxes = await actions.evaluateAll(nodes => nodes.filter(node => node.getClientRects().length).map(node => {
+    const { x, y, width, height } = node.getBoundingClientRect();
+    const style = getComputedStyle(node);
+    return { name: node.textContent, x, y, width, height, radii: [style.borderTopLeftRadius, style.borderTopRightRadius,
+      style.borderBottomLeftRadius, style.borderBottomRightRadius] };
+  }));
+  assert.ok(boxes.length >= 2);
+  const rows = [];
+  for (const box of boxes) {
+    assert.ok(box.height >= 43.99, JSON.stringify(box));
+    assert.deepEqual(box.radii, ["10px", "10px", "10px", "10px"], box.name);
+    const row = rows.find(row => Math.abs(row[0].y - box.y) < 1);
+    if (row) row.push(box);
+    else rows.push([box]);
+  }
+  for (const row of rows) {
+    for (let i = 1; i < row.length; i++) {
+      const [previous, current] = [row[i - 1], row[i]];
+      assert.ok(Math.abs(previous.width - current.width) < 1 && Math.abs(previous.height - current.height) < 1,
+        JSON.stringify({ previous, current }));
+      assert.ok(Math.abs(current.x - previous.x - previous.width - 8) < 1, JSON.stringify({ previous, current }));
+    }
+  }
 }
 
 test("Week and Day show simultaneous cover and staff can pick up only eligible shifts on desktop and phone", async () => {
@@ -92,6 +118,23 @@ test("Week and Day show simultaneous cover and staff can pick up only eligible s
         assert.equal(await cell(week).locator(".num").innerText(), "1/2 cover");
         await selectDay(tuesday);
         assert.equal(await cell(tuesday).locator(".num").innerText(), "0/2 cover");
+        await matchedActionRows(m.page.locator(".rota-week-actions > .btn"));
+        if (width === 390) {
+          const nav = m.page.getByRole("group", { name: "Week navigation" });
+          const period = await nav.locator("[data-calendar-switcher]").boundingBox();
+          const reset = await nav.getByRole("button", { name: "This week", exact: true }).boundingBox();
+          assert.ok(period.x + period.width < reset.x && reset.height >= 44 && Math.abs(period.y - reset.y) < 1);
+          await matchedActionRows(m.page.locator(`.sitecard[data-move-site="cafe"][data-move-day="${tuesday}"] .scardr > button`));
+        }
+        if (process.env.ROTA_WORKSPACE_SHOTS) {
+          await mkdir(process.env.ROTA_WORKSPACE_SHOTS, { recursive: true });
+          await m.page.evaluate(() => window.scrollTo({ top: 0, behavior: "instant" }));
+          await m.page.screenshot({ path: `${process.env.ROTA_WORKSPACE_SHOTS}/planner-with-shifts-${width}.jpg`, animations: "disabled" });
+          if (width === 390) {
+            await m.page.locator(`.sitecard[data-move-site="cafe"][data-move-day="${tuesday}"]`).scrollIntoViewIfNeeded();
+            await m.page.screenshot({ path: `${process.env.ROTA_WORKSPACE_SHOTS}/planner-with-shifts-390-detail.jpg`, animations: "disabled" });
+          }
+        }
         await m.page.goto(srv.base + "/rota/#day/cafe/" + tuesday);
         const gap = m.page.getByRole("img", { name: "10:15–12:45, 0 people, below minimum of 2" });
         await gap.waitFor();
@@ -119,11 +162,77 @@ test("Week and Day show simultaneous cover and staff can pick up only eligible s
       } finally { await a.ctx.close(); }
     }
     const pending = (await call("GET", "/api/rota/requests")).requests.find(r => r.shift?.id === eligible.id);
-    assert.equal((await call("PATCH", "/api/rota/requests/" + pending.id, { action: "approve" })).request.status, "approved");
+    assert.ok(pending);
+    const manager = await pageFor({ width: 390, height: 825 });
+    try {
+      const { page } = manager;
+      await page.goto(srv.base + "/rota/#requests");
+      const card = page.locator(".request-card", { hasText: "10:00–11:00" });
+      const review = card.getByRole("button", { name: "Review request" });
+      await review.press("Enter");
+      const sheet = page.getByRole("dialog", { name: "Review shift pickup" });
+      await sheet.getByText(/10:00–11:00/).waitFor();
+      await sheet.evaluate(node => Promise.allSettled(node.getAnimations().map(animation => animation.finished)));
+      await matchedActionRows(sheet.locator(".sfoot > button"));
+      await page.keyboard.press("Escape");
+      assert.ok(await review.evaluate(node => node === document.activeElement));
+      await review.press("Enter");
+      await sheet.getByRole("button", { name: "Approve", exact: true }).click();
+      await page.getByRole("heading", { name: "Requests", exact: true }).waitFor();
+      await card.waitFor({ state: "detached" });
+      assert.ok(await page.locator("#pageTitle").evaluate(node => node === document.activeElement));
+      assert.deepEqual(manager.errors, []);
+    } finally { await manager.ctx.close(); }
+    assert.equal((await call("GET", "/api/rota/requests")).requests.some(q => q.id === pending.id), false);
   } finally {
     srv.sql("DELETE FROM rota_time_off WHERE id='browser-cover-partial'");
     for (const id of ids) await call("DELETE", "/api/rota/shifts/" + id);
     await call("PUT", "/api/rota/sites/cafe", settings);
+  }
+});
+
+test("the Rota workspace keeps team search and primary actions usable across widths", async () => {
+  const routes = ["week", "mine", "leave", "requests", "leave-admin", "sick", "more", "hours", "settings"];
+  for (const [width, scheme] of [[320, "dark"], [390, "light"], [1440, "light"]]) {
+    const { ctx, page, errors } = await pageFor({ width, height: 850 }, null, scheme);
+    try {
+      await page.goto(srv.base + "/rota/#week");
+      const search = page.getByRole("searchbox", { name: "Find a person" });
+      await search.fill("Alex");
+      const people = page.getByRole("region", { name: "People this week" });
+      await people.getByRole("status").filter({ hasText: "1 person found" }).waitFor();
+      assert.equal(await people.locator(".plist").getByRole("button").count(), 1);
+      const alex = people.getByRole("button", { name: /Alex Brown/ });
+      await alex.press("Enter");
+      assert.equal(await alex.getAttribute("aria-pressed"), "true");
+      assert.ok(await alex.evaluate(node => node === document.activeElement));
+      assert.equal(await search.inputValue(), "Alex");
+      await search.fill("nobody matches");
+      await people.getByRole("status").filter({ hasText: "No matching people" }).waitFor();
+      await people.getByText("Alex Brown highlighted", { exact: true }).waitFor();
+      await people.getByRole("button", { name: "Clear highlight" }).press("Enter");
+      assert.ok(await people.getByRole("heading").evaluate(node => node === document.activeElement));
+      assert.equal(await people.locator(".plist [aria-pressed=true]").count(), 0);
+      await search.fill("");
+      if (process.env.ROTA_WORKSPACE_SHOTS) await page.locator("#toast").waitFor({ state: "hidden" });
+      for (const route of routes) {
+        await page.goto(srv.base + "/rota/#" + route);
+        await page.locator(`body[data-page="${route}"] #page[aria-busy="false"]`).waitFor();
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true, `${route} at ${width}`);
+        if (route === "leave" || route === "leave-admin") await matchedActionRows(page.locator("#pageAction > .btn"));
+        if (route === "hours") await matchedActionRows(page.locator(".hdl > .btn"));
+        if (route === "sick") await matchedActionRows(page.locator(".sick-choices > button"));
+        if (process.env.ROTA_WORKSPACE_SHOTS) {
+          await mkdir(process.env.ROTA_WORKSPACE_SHOTS, { recursive: true });
+          await page.evaluate(() => {
+            document.activeElement?.blur();
+            window.scrollTo({ top: 0, behavior: "instant" });
+          });
+          await page.screenshot({ path: `${process.env.ROTA_WORKSPACE_SHOTS}/${route}-${width}-${scheme}.png`, animations: "disabled" });
+        }
+      }
+      assert.deepEqual(errors, []);
+    } finally { await ctx.close(); }
   }
 });
 
@@ -746,7 +855,8 @@ for (const [label, viewport] of [["phone", { width: 393, height: 852 }], ["iPad"
     await a.page.locator(".ocard", { hasText: "08:00–12:00" }).locator(".btn", { hasText: "I'll take it" }).click();
     await a.page.locator("#toast", { hasText: "approves it before it's yours" }).waitFor();
     await m.page.goto(srv.base + "/rota/#requests");
-    await m.page.locator(".lrow", { hasText: "Alex Brown wants to pick up" }).locator(".btn", { hasText: "Approve" }).click();
+    await m.page.locator(".lrow", { hasText: "Alex Brown wants to pick up" }).getByRole("button", { name: "Review request", exact: true }).click();
+    await m.page.getByRole("dialog", { name: "Review shift pickup" }).getByRole("button", { name: "Approve", exact: true }).click();
     await m.page.locator("#toast", { hasText: "Approved" }).waitFor();
     w = await call("GET", "/api/rota/week?start=" + addDays(today, 1));
     assert.equal(w.shifts.find((s) => s.id === open.id).userId, ALEX_ID);

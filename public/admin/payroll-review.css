@@ -1,4 +1,4 @@
-.ph-payroll-review { display: grid; gap: 12px; min-width: 0 }
+.ph-payroll-review { display:grid; gap:var(--workspace-panel-gap,12px); min-width:0 }
 .ph-payroll-review .hstats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px }
 .ph-payroll-review .hstats .stat { display: grid; gap: 4px }
 .ph-payroll-review .hstats .stat b { font-size: clamp(1rem, 4vw, 1.5rem) }
@@ -18,6 +18,11 @@
 .ph-payroll-review .payroll-ack { display: flex; gap: 8px; align-items: flex-start }
 .ph-payroll-review .payroll-signoff { display: grid; gap: 8px }
 .ph-payroll-review .payroll-signoff :is(h2, p) { margin: 0 }
+.ph-payroll-review .payroll-signoff h2 { font-size:var(--workspace-section-font,15px) }
+.ph-payroll-review .payroll-details > summary { min-block-size:var(--workspace-control-min,44px);align-content:center;cursor:pointer;font-weight:650 }
+.ph-payroll-review .payroll-ack { min-block-size:var(--workspace-control-min,44px);align-items:center }
+.ph-payroll-review .payroll-signoff .hdl { display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,120px),1fr));grid-auto-rows:1fr;align-items:stretch;gap:var(--workspace-gap,8px) }
+.ph-payroll-review .payroll-signoff .hdl>.btn { white-space:normal }
 @media (max-width: 600px) {
   .ph-payroll-review .htable :is(th, td) { padding: 6px }
   .ph-payroll-review .htable tbody th { white-space: normal }

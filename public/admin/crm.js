@@ -303,22 +303,28 @@
       const cohort = enabled('insights') && enabled('sources.consumer') ? data.cohort : null;
       const supportEnabled = enabled('account.support') && enabled('followups');
       const approvals = (data.pending?.items || []).map(person=>({...person, type:'application',reason:'New wholesale application',dueAt:person.appliedAt,status:'ready'}));
-      const attention = enabled('followups') || enabled('account.access') ? el('section', {class:'crm-card crm-attention'}) : null;
+      const attention = enabled('followups') || enabled('account.access') ? el('section', {class:'crm-card crm-attention','aria-labelledby':'crmAttentionTitle'}) : null;
       function drawAttention(supportRows=[], problem='') {
         if (!attention) return;
+        const active = document.activeElement;
+        const previousLink = attention.contains(active) && active.closest('a[href]')?.getAttribute('href');
         const queue=[...items,...approvals,...supportRows];
         queue.sort((left,right)=>(left.dueAt||0)-(right.dueAt||0));
         const visible=queue.slice(0,8);
         const destination=enabled('followups')?'#crm/followups':'#crm/customers?source=wholesale&status=pending';
         attention.replaceChildren(...kids(
-          el('header',{},el('h2',{},'Needs attention'),el('span',{class:'crm-attention-count'},
-            visible.length===8?'8 shown':formatCount(visible.length))),
+          el('header',{},el('h2',{id:'crmAttentionTitle',tabindex:-1},'Needs attention'),el('span',{class:'crm-attention-count'},
+            queue.length>visible.length?`${formatCount(visible.length)} of ${formatCount(queue.length)}`:formatCount(queue.length))),
           visible.length?list('Customers needing attention',visible.map(item=>row(accountCaseUrl(item,'today'),avatar(item.name),
             rowBody(item.name,sub([item.reason,item.locationName].filter(Boolean).join(' · '))),
             item.dueAt?rowEnd(date(item.dueAt)):null))):empty('No follow-ups need attention.'),
           problem?el('p',{class:'crm-sub',role:'status'},'Support enquiries could not be checked. ',link('Open support inbox','#consumer/support')):null,
           link(enabled('followups')?'View all follow-ups':'Review applications',destination,{class:'crm-all-followups'})));
         attention.querySelector('.crm-list')?.classList.add('crm-attention-list');
+        if (previousLink) {
+          const replacement = [...attention.querySelectorAll('a[href]')].find(link=>link.getAttribute('href')===previousLink);
+          (replacement || attention.querySelector('#crmAttentionTitle')).focus({preventScroll:true});
+        }
       }
       drawAttention();
       if (supportEnabled) fetchData('/support/followups').then(result=>{

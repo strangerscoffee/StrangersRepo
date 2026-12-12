@@ -364,7 +364,13 @@ test('Payments shows settled and unapplied name matches in the register before a
     try {
       const receipts = [settled, credit, ambiguous, blocked];
       const writes = [];
-      await context.route(url => url.pathname === receiptPath, route => {
+      const refreshRequested = Promise.withResolvers(), releaseRefresh = Promise.withResolvers();
+      let holdRefresh = false;
+      await context.route(url => url.pathname === receiptPath, async route => {
+        if (holdRefresh) {
+          refreshRequested.resolve();
+          await releaseRefresh.promise;
+        }
         const status = new URL(route.request().url()).searchParams.get('status');
         const rows = ['review', 'decision'].includes(status) ? [ambiguous, blocked] : status === 'unapplied' ? [credit] : receipts;
         const reviewCount = status === 'unapplied' ? 0 : 2;
@@ -484,12 +490,23 @@ test('Payments shows settled and unapplied name matches in the register before a
       assert.equal(await suggested.getByText('The wholesale business was suggested by name.', { exact:false }).count(), 0);
       assert.equal(await confirmation.isChecked(), false);
       await confirmation.check();
+      holdRefresh = width < 500;
       await save.click();
       await suggested.waitFor({ state:'hidden' });
       assert.equal(writes.length, 2);
       assert.equal(writes[1]?.localId, credit.matchedAccountId);
       assert.equal(Object.hasOwn(writes[1], 'suggestedByName'), false);
-      await returnToList(credit);
+      try {
+        if (holdRefresh) await refreshRequested.promise;
+        await returnToList(credit);
+      } finally {
+        holdRefresh = false;
+        releaseRefresh.resolve();
+      }
+      if (width < 500) {
+        await page.locator('#main[aria-busy="false"]').waitFor();
+        await row(credit).and(page.locator(':focus')).waitFor({ state:'visible', timeout:2000 });
+      }
 
       const manual = await openMatch(ambiguous);
       await manual.getByRole('button', { name:'Choose a wholesale business' }).waitFor();

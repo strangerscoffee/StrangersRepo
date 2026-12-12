@@ -173,10 +173,12 @@
     const key = before?.dataset.rotaFocus;
     if (!key || !root.contains(before)) return () => {};
     const period = before.closest(".period-nav");
+    const review = before.classList.contains("request-review");
     return () => {
       if (document.activeElement !== document.body) return;
       const same = root.querySelector(`[data-rota-focus="${CSS.escape(key)}"]:not(:disabled)`);
-      const fallback = period && root.querySelector(".period-nav .iconbtn:not(:disabled)");
+      const fallback = period ? root.querySelector(".period-nav .iconbtn:not(:disabled)")
+        : review ? root.querySelector(".request-review:not(:disabled)") || $("#pageTitle") : null;
       (same || fallback)?.focus({ preventScroll: true });
     };
   }
@@ -204,6 +206,12 @@
       tb.append(el("button", { type: "button", class: "tab" + (on ? " on" : ""), "data-rota-focus": "tab:" + t, "aria-current": on ? "page" : null,
         "aria-label": count ? `Requests, ${plural(count, "request")} to review` : null, onclick: () => go(t) },
         svgi(ICON[PAGES[t].ic]), el("span", { text: label[t] }), count ? el("span", { class: "n", "aria-hidden": "true", text: count > 99 ? "99+" : String(count) }) : null));
+    }
+    const selected = tb.querySelector("[aria-current=page]");
+    if (selected && tb.clientWidth) {
+      const bounds = tb.getBoundingClientRect(), tab = selected.getBoundingClientRect();
+      if (tab.left < bounds.left) tb.scrollLeft -= bounds.left - tab.left;
+      else if (tab.right > bounds.right) tb.scrollLeft += tab.right - bounds.right;
     }
     restore();
   }
@@ -667,13 +675,14 @@
       const whenWord = nx.day === today ? "Today" : nx.day === addDays(today, 1) ? "Tomorrow" : longD(nx.day);
       const others = nx.others.filter((o) => !o.open);
       left.push(el("section", { class: "hero nextshift" },
-        el("div", { class: "kick", text: `Next shift · ${whenWord}` }), el("div", { class: "big", text: span(nx) }),
+        el("h2", { class: "kick rota-section-heading", text: `Next shift · ${whenWord}` }), el("div", { class: "big", text: span(nx) }),
         nx.adjusted ? el("div", { class: "with", text: `Amended from ${nx.start}–${nx.end}${nx.adjustNote ? ": " + nx.adjustNote : ""}` }) : null,
         nx.overtime > 0 ? el("div", { class: "with", text: `Includes ${hrs(nx.overtime)}h overtime` }) : null,
         el("div", { text: `${nx.siteName}${nx.job ? ` · you ${nx.job === "opens" ? "open" : "close"}` : ""}${nx.breakMins ? ` · ${nx.breakMins} min break` : ""}` }),
         isAdmin() ? others.length ? el("div", { class: "with", text: "With " + others.map((o) => first(o.name) + (o.start !== nx.start ? ` from ${o.start}` : "")).join(", ") }) : el("div", { class: "with", text: "On your own" }) : null,
         nx.note ? el("div", { class: "with", text: nx.note }) : null,
-        el("div", { class: "row" }, el("button", { type: "button", class: "hbtn", onclick: () => calendarFile(nx) }, svgi(ICON.cal), "Add to calendar"),
+        el("div", { class: "row" }, btn("View shift", () => shiftActions(nx, coverOf(nx)), "btn", { "data-w": null }),
+          el("button", { type: "button", class: "btn ghost", onclick: () => calendarFile(nx) }, svgi(ICON.cal), "Add to calendar"),
           // Asking for cover is switched off (an admin changes shifts); one already asked still shows.
           coverOf(nx) ? el("span", { class: "hbtn on", text: "Cover asked" }) : null)));
     } else {
@@ -745,10 +754,11 @@
         el("span", { class: "t" }, el("b", { text: `${first(q.fromName)} asked ${q.toUser ? "you" : "anyone"} to cover` }), el("span", { class: "s", text: `${shortM(q.shift.day)} · ${q.shift.start}–${q.shift.end} · ${q.shift.siteName}` })),
         btn("Cover it", async () => { if (await act(() => api("PATCH", "/api/rota/requests/" + q.id, { action: "accept" }), `Thanks. ${ap} approves it before it's yours.`)) render(); }, "btn sm")));
     const needs = el("div", { class: "list glass", hidden: !coverRows.length }, ...coverRows);
-    const seeAll = el("a", { href: "#swaps", class: "lk", text: "See all", hidden: !coverRows.length });
+    const seeAll = el("a", { href: "#swaps", class: "lk", text: "See all open shifts" });
     const status = el("p", { class: "note", role: "status", text: "Checking open shifts…" });
-    const emptyNeeds = el("section", { class: "panel" }, status);
-    right.push(el("div", { class: "label mlabel" }, el("span", { text: "Needs you" }), seeAll), needs, emptyNeeds);
+    const emptyNeeds = el("div", { class: "rota-opportunity-status" }, status);
+    left.splice(1, 0, el("section", { class: "panel rota-opportunities", "aria-labelledby": "rota-opportunities-title" },
+      el("div", { class: "row between" }, el("h2", { id: "rota-opportunities-title", text: "Shift opportunities" }), seeAll), needs, emptyNeeds));
     void openings.then(open => {
       if (!isCurrent()) return;
       const takeable = (Array.isArray(open?.shifts) ? open.shifts : []).filter((s) => !s.asked && !s.takenBySomeone).slice(0, 3);
@@ -757,9 +767,8 @@
         btn("Take it", async () => { if (await act(() => api("POST", "/api/rota/requests", { kind: "claim", shiftId: s.id }), `Asked. ${ap} approves it before it's yours.`)) render(); }, "btn sm soft"))));
       const hasNeeds = needs.childElementCount > 0;
       needs.hidden = !hasNeeds;
-      seeAll.hidden = Boolean(open) && !hasNeeds;
       if (open && hasNeeds) emptyNeeds.remove();
-      else status.textContent = open ? "Nothing needs you right now." : "Couldn't check open shifts.";
+      else status.textContent = open ? "No open shifts or cover requests for you right now." : "Couldn't check open shifts.";
     });
 
     const recent = Date.now() - 14 * 864e5;
@@ -811,7 +820,7 @@
   }
   function mineRow(s, cov) {
     const o = s.others.filter((x) => !x.open);
-    return el("button", { type: "button", class: "lrow mrow", onclick: () => shiftActions(s, cov) },
+    return el("button", { type: "button", class: "lrow mrow", "data-rota-focus": "my-shift:" + s.id, onclick: () => shiftActions(s, cov) },
       el("span", { class: "dbadge" }, el("span", { text: fmt(s.day, { weekday: "short" }).toUpperCase() }), el("b", { text: fmt(s.day, { day: "numeric" }) })),
       el("span", { class: "t" }, el("b", { text: `${span(s)}${s.job ? " · " + jobWord(s.job) : ""}` }),
         el("span", { class: "s", text: [s.adjusted ? `Amended from ${s.start}–${s.end}` : "", isAdmin() ? o.length ? "With " + o.map((x) => first(x.name)).join(", ") : "On your own" : "", cov ? "Cover asked" : ""].filter(Boolean).join(" · ") }),
@@ -1029,7 +1038,7 @@
           setTime(from || to ? { ...(from && { from }), ...(to && { to }) } : "any");
         };
         const times = el("div", { class: "avtimes", id: "av_times_" + k, hidden: true }, el("label", {}, "From ", fromI), el("label", {}, "Until ", toI),
-          ghost("Any time", () => setTime("any"), { class: "btn ghost sm" }), btn("Set", apply, "btn sm"));
+          el("div", { class: "rota-actions" }, ghost("Any time", () => setTime("any"), { class: "btn ghost sm" }), btn("Set", apply, "btn sm")));
         return el("div", { class: "avwrap" }, row, times);
       }));
       restore();
@@ -1156,15 +1165,15 @@
 
   /* ---------- requests (admins) ---------- */
 
-  async function renderRequests() {
+  async function renderRequests(_args, isCurrent) {
     const r = await get("/api/rota/requests");
+    if (!isCurrent()) return [];
     R.badge = r.timeOff.length + r.requests.filter((q) => (q.kind === "claim" && q.status === "open") || (q.kind === "cover" && q.status === "accepted")).length;
     renderNav();
     setHead("requests", "Requests", R.badge ? `${plural(R.badge, "request")} ${R.badge === 1 ? "needs" : "need"} review` : "No requests need your review");
-    const decide = (url, body, ok) => async () => { if (await act(() => api("PATCH", url, body), ok)) { if (R.weekData) R.weekData._at = 0; render(); } };
     const types = { annual: "Annual leave", unpaid: "Unpaid leave", sick: "Sick leave", unauthorised: "Unauthorised absence", legacy: "Unclassified time off" };
     const noRequests = (title, detail) => el("section", { class: "panel request-empty" }, el("span", { class: "tile green", "aria-hidden": "true" }, svgi(ICON.check)), el("div", { class: "t" }, el("b", { text: title }), el("p", { class: "note", text: detail })));
-    const out = [label("Time off" + (r.timeOff.length ? ` · ${r.timeOff.length}` : ""))];
+    const out = [el("h2", { class: "rota-section-heading", text: "Time off" + (r.timeOff.length ? ` · ${r.timeOff.length}` : "") })];
     out.push(r.timeOff.length ? el("div", { class: "list glass request-list" }, ...r.timeOff.map((t) => el("div", { class: "lrow request-card", "data-leave-request": t.id }, avatar(t.name),
       el("span", { class: "t" }, el("b", { text: t.name }), el("span", { class: "pill request-kind", text: types[t.kind] || "Time off" }),
         el("span", { class: "s", text: (t.from === t.to ? shortM(t.from) : `${shortM(t.from)} – ${shortM(t.to)}`) + (t.fromTime ? ` · ${t.fromTime}–${t.toTime}` : "") }),
@@ -1174,39 +1183,83 @@
         return leaveAction(trigger, ui => ui.review({...t, days: t.days || []}, trigger, hadFocus));
       }, "btn request-review", { "data-rota-focus": "review-absence:" + t.id })))))
       : noRequests("No leave requests waiting", "New requests will appear here for review."));
-    out.push(label("Pickups and covers"));
-    const rows = r.requests.map((q) => {
+    const isReady = q => q.kind === "claim" || q.status === "accepted";
+    const ready = r.requests.filter(isReady), waiting = r.requests.filter(q => !isReady(q));
+    const requestRow = (q) => {
       const s = q.shift;
       const line = `${shortM(s.day)} · ${s.start}–${s.end} · ${s.siteName}${s.job ? " · " + jobWord(s.job).toLowerCase() : ""}`;
-      let title, ready = false;
-      if (q.kind === "claim") { title = `${q.fromName} wants to pick up an open shift`; ready = true; }
-      else if (q.status === "accepted") { title = `${q.takerName} will cover ${q.fromName}'s shift`; ready = true; }
+      let title;
+      if (q.kind === "claim") title = `${q.fromName} wants to pick up an open shift`;
+      else if (q.status === "accepted") title = `${q.takerName} will cover ${q.fromName}'s shift`;
       else title = `${q.fromName} asked ${q.toUser ? q.toName : "anyone"} to cover · no reply yet`;
+      const review = (event) => reviewShiftRequest(q, title, line, isReady(q), event.currentTarget);
       return el("div", { class: "lrow request-card" }, avatar(q.kind === "claim" ? q.fromName : q.takerName || q.fromName),
         el("span", { class: "t" }, el("b", { text: title }), el("span", { class: "s", text: line }), q.message ? el("span", { class: "s", text: `“${q.message}”` }) : null),
-        el("span", { class: "acts" }, ghost("Decline", decide("/api/rota/requests/" + q.id, { action: "decline" }, "Declined"), { class: "btn ghost sm" }),
-          ready ? btn("Approve", decide("/api/rota/requests/" + q.id, { action: "approve" }, "Approved. The rota is updated."), "btn sm") : null));
-    });
-    out.push(rows.length ? el("div", { class: "list glass request-list" }, ...rows) : noRequests("No pickups or covers waiting", "Shift pickup and cover requests will appear here."));
+        el("span", { class: "acts" }, btn("Review request", review, "btn ghost request-review", { "data-rota-focus": "review-shift:" + q.id })));
+    };
+    out.push(el("h2", { class: "rota-section-heading", text: "Pickups and covers" + (ready.length ? ` · ${ready.length}` : "") }),
+      ready.length ? el("div", { class: "list glass request-list" }, ...ready.map(requestRow))
+        : noRequests("No shift requests ready for review", waiting.length ? "The requests below are waiting for a colleague to reply." : "New shift requests will appear here for review."));
+    if (waiting.length) {
+      const section = el("details", { class: "panel waiting-requests", open: R.waitingRequestsOpen ?? !R.badge },
+        el("summary", { text: `Waiting for a reply · ${waiting.length}` }), el("div", { class: "list request-list" }, ...waiting.map(requestRow)));
+      section.addEventListener("toggle", () => { if (section.isConnected) R.waitingRequestsOpen = section.open; });
+      out.push(section);
+    }
     return out;
+  }
+
+  function reviewShiftRequest(request, title, shift, ready, trigger) {
+    const account = R.auth;
+    const error = el("p", { class: "smsg", role: "alert" });
+    const footer = el("div", { class: "sfoot" });
+    const body = el("div", { class: "sbody" }, el("p", { class: "rota-review-title", text: title }),
+      el("p", { class: "note", text: shift }), request.message ? el("blockquote", { class: "quote", text: request.message }) : null, error, footer);
+    openSheet(request.kind === "claim" ? "Review shift pickup" : "Review shift cover", body, { left: cancelLink(), trigger });
+    const showing = sheetContext();
+    let saving = false;
+    async function decide(action) {
+      if (saving) return;
+      saving = true;
+      for (const button of footer.children) button.disabled = true;
+      error.textContent = "";
+      try {
+        await api("PATCH", "/api/rota/requests/" + request.id, { action });
+        if (R.auth !== account) return;
+        if (R.weekData) R.weekData._at = 0;
+        if (showing()) closeSheets();
+        if (R.tab === "requests") refreshAfterSheet();
+        else refreshBadge();
+        toast(action === "approve" ? "Approved. The rota is updated." : "Declined.");
+      } catch (e) {
+        if (showing()) error.textContent = e.message;
+      } finally {
+        saving = false;
+        for (const button of footer.children) button.disabled = false;
+      }
+    }
+    footer.append(btn("Decline", () => decide("decline"), "btn ghost danger"));
+    if (ready) footer.append(btn("Approve", () => decide("approve")));
   }
 
   /* ---------- more, private hours and business site settings ---------- */
 
   function renderMore() {
-    setHead("more", "More", "");
+    setHead("more", "Rota tools", "");
     const row = (t, sub, ic, tile, fn) => el("button", { class: "lrow", type: "button", onclick: fn }, el("span", { class: "tile " + tile }, svgi(ICON[ic])),
       el("span", { class: "t" }, el("b", { text: t }), sub ? el("span", { class: "s", text: sub }) : null), el("span", { class: "chev" }, svgi(ICON.chevR)));
-    return [el("div", { class: "list glass" },
+    const tools = (heading, ...rows) => el("section", { class: "rota-tool-group" }, el("h2", { class: "rota-section-heading", text: heading }), el("div", { class: "list glass" }, ...rows));
+    return el("div", { class: "rota-tools-grid" },
+      tools("Manage the rota",
+        isAdmin() ? row("Holiday management", "Review leave, balances and absence history", "plane", "indigo", () => go("leave-admin")) : null,
         isAdmin() ? row("Hours", "Weekly hours against contracts, monthly hours for payroll", "hours", "blue", () => go("hours")) : null,
         row(isAdmin() ? "Rota settings" : "Site rota settings", isAdmin() ? "Opening times, minimum cover and contract hours" : "Opening times and minimum cover", "setup", "grey", () => go("settings"))),
-      label("Your own shifts"),
-      el("div", { class: "list glass" }, row("Open shifts", "Shifts you could pick up", "swap", "teal", () => go("swaps")),
+      tools("Your work", row("Open shifts", "Shifts you could pick up", "swap", "teal", () => go("swaps")),
         row("When I can work", "Your weekly pattern and time off", "avail", "indigo", () => go("avail")),
+        row("Report sickness", "Record sickness or an early finish", "sick", "red", () => go("sick")),
         row("My profile", "Your contact details and start date", "profile", "blue", () => go("profile"))),
-      label("Account"),
-      el("div", { class: "list glass" }, ...accountItems().map(([t, ic, fn, danger]) => el("button", { class: "lrow" + (danger ? " danger" : ""), type: "button", onclick: fn },
-        el("span", { class: "tile " + (danger ? "red" : "grey") }, svgi(ICON[ic])), el("span", { class: "t" }, el("b", { text: t }), danger ? el("span", { class: "s", text: "Signed in as " + R.auth.user.name }) : null))))];
+      tools("Account", ...accountItems().map(([t, ic, fn, danger]) => el("button", { class: "lrow" + (danger ? " danger" : ""), type: "button", onclick: fn },
+        el("span", { class: "tile " + (danger ? "red" : "grey") }, svgi(ICON[ic])), el("span", { class: "t" }, el("b", { text: t }), danger ? el("span", { class: "s", text: "Signed in as " + R.auth.user.name }) : null)))));
   }
 
   // Hours: a week (against contracts) or a calendar month for payroll (src/rota/payroll.ts), with CSVs.
@@ -1455,6 +1508,7 @@
       const auth = await SC.startSession({ clear: () => {
         renderSeq++; Leave.clear(); Sick.clear(); Planner.clear();
         R.auth = null; R.weekData = null; R.leaveMonth = ""; R.approvers = []; R.everyone = false;
+        R.focusPerson = null; R.peopleQuery = ""; R.waitingRequestsOpen = undefined;
         for (const key of Object.keys(HUE.id)) delete HUE.id[key]; for (const key of Object.keys(HUE.name)) delete HUE.name[key];
         closeSheets(); for (const id of ["#page", "#sheet", "#peopleList", "#acctMenu", "#snav", "#tabbar", "#avatarBtn"]) $(id)?.replaceChildren();
         SCStaffNavigation.clear();

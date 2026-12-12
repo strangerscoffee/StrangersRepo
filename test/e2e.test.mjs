@@ -627,7 +627,15 @@ test("staff journey on the real page", async t => {
   await page.locator("#avatarBtn", { hasText: "AB" }).waitFor();
   assert.deepEqual(await accountMenu(page), ["Switch person", "Set a quick PIN", "Change password", "Passkeys", "Sign out"]);
   await page.locator("#tabbar .tab", { hasText: "Records" }).click();
-  assert.deepEqual(await page.locator("#recordsHub .lrow b").allTextContents(), ["Extra checks", "Cleaning", "Prove it", "Allergens", "Temperature log", "4-weekly review", "Deliveries", "Maintenance", "Staff training"]);
+  const records = page.locator("#recordsHub");
+  const attention = records.getByRole("region", { name: "Needs attention" });
+  await Promise.all(["Cleaning", "4-weekly review"].map(label => attention.getByText(label, { exact: true }).waitFor()));
+  assert.deepEqual(await diaryDirectory(records), [
+    ["Needs attention", ["Cleaning", "4-weekly review"]],
+    ["Checks and reviews", ["Extra checks", "Prove it"]],
+    ["Food safety and deliveries", ["Allergens", "Temperature log", "Deliveries"]],
+    ["Maintenance and training", ["Maintenance", "Staff training"]],
+  ]);
 
   // Staff check a delivery: a supplier from the Roastery's list, cream too warm, so it's rejected with a reason.
   const alexCookie = (await ctx.cookies()).map((c) => `${c.name}=${c.value}`).join("; ");
@@ -773,9 +781,15 @@ test("staff journey on the real page", async t => {
   for (const t of ["Food safety records", "Daily diary", "Corrective actions", "Your training", "Allergen matrix"])
     assert.ok(inPdf.includes(Buffer.from(t, "latin1").toString("hex")), "PDF has " + t);
   await page.locator("#tabbar .tab", { hasText: "More" }).click();
-  assert.deepEqual(await page.locator("#moreHub .lrow b").allTextContents(), ["Last 4 weeks", "EHO inspection mode", "Fire safety log", "Accident book", "Last EHO inspection report", "HACCP & risk", "Suppliers", "Contacts", "Onboarding", "Report sickness", "Switch person", "Set a quick PIN", "Change password", "Passkeys", "Sign out"]);
+  const more = page.locator("#moreHub");
+  assert.deepEqual(await diaryDirectory(more), [
+    ["Reports and inspections", ["Last 4 weeks", "EHO inspection mode", "Last EHO inspection report"]],
+    ["Safety and site management", ["Fire safety log", "Accident book", "HACCP & risk", "Suppliers", "Contacts", "Onboarding"]],
+    ["Shortcuts", ["Report sickness"]],
+    ["Account", ["Switch person", "Set a quick PIN", "Change password", "Passkeys", "Sign out"]],
+  ]);
   await page.getByRole("navigation", {name:"Staff workspaces"}).getByRole("link", {name:"Rota",exact:true}).waitFor();
-  assert.equal(await page.locator("#moreHub .label", { hasText: "Admin" }).count(), 0, "staff don't see Setup");
+  assert.equal(await more.getByRole("region", { name: "Admin", exact: true }).count(), 0, "staff don't see Setup");
   assert.match(await page.locator("#moreHub .lrow", { hasText: "Report sickness" }).getAttribute("href"), /#sick$/, "More links to the rota's sickness form");
   // Staff can open the management sections to read them, but there's nothing to change.
   await page.locator("#moreHub .lrow", { hasText: "Suppliers" }).click();
@@ -907,6 +921,12 @@ test("staff journey on the real page", async t => {
   assert.deepEqual(errors, []);
   await ctx.close();
 });
+
+async function diaryDirectory(hub) {
+  return hub.getByRole("region").evaluateAll(groups => groups.map(group => [
+    group.getAttribute("aria-label"), [...group.querySelectorAll(".lrow b")].map(label => label.textContent),
+  ]));
+}
 
 // Opens a section the way staff do on a phone: Today and Week are tabs; everything else is listed
 // under Records or More.

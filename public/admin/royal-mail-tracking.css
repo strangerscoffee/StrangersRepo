@@ -1,12 +1,12 @@
 #wTrackingBack {justify-self:start; margin-bottom:10px}
 #wTrackingBack .i {transform:rotate(180deg)}
-#wTrackedParcels {display:grid; gap:12px; min-width:0; max-width:1120px}
+#wTrackedParcels {display:grid; gap:var(--workspace-panel-gap,12px); min-width:0; max-width:1120px}
 #wTrackedParcels [hidden] {display:none!important}
 .rt-toolbar,.rt-search-actions,.rt-message {display:flex; gap:10px; align-items:center}
-.rt-toolbar {align-items:end; justify-content:space-between}
+.rt-toolbar {align-items:end; justify-content:space-between; flex-wrap:wrap; background:var(--surface); border:1px solid var(--line); border-radius:17px; padding:var(--workspace-inset,16px)}
 .rt-search {display:grid; gap:6px; flex:1; max-width:36rem; min-width:0}
 .rt-search label {font-size:.85rem; font-weight:650}
-.rt-search-actions input {min-width:0; flex:1; width:100%; min-height:44px; appearance:none; background:var(--sunk); border:1px solid var(--line); border-radius:12px; padding:8px 12px; color:var(--fg); font:inherit}
+.rt-search-actions input {min-width:0; flex:1; width:100%; min-height:44px; appearance:none; background:var(--sunk); border:1px solid var(--line); border-radius:var(--workspace-radius-control,10px); padding:8px 12px; color:var(--fg); font:inherit}
 .rt-toolbar .btn,.rt-history .btn {min-height:44px;border-radius:var(--workspace-radius-control,10px);white-space:normal}
 .rt-monitor {padding:11px 14px; border:1px solid var(--line); border-radius:12px; background:var(--sunk); font-size:.9rem; line-height:1.45}
 .rt-monitor[data-tone="warn"] {background:var(--warn-bg); border-color:color-mix(in srgb,var(--warn) 25%,transparent)}
@@ -16,9 +16,9 @@
 .rt-message {min-height:22px}
 .rt-feedback {color:var(--muted); font-size:.9rem}
 .rt-parcels,.rt-checks {display:grid; gap:10px; list-style:none; padding:0; margin:0}
-.rt-parcel {padding:17px 20px; border-radius:18px; min-width:0}
+.rt-parcel {padding:var(--workspace-inset,16px); border-radius:17px; min-width:0; background:var(--surface); border-color:var(--line); box-shadow:none}
 .rt-parcel-head {display:grid; grid-template-columns:minmax(0,1fr) fit-content(48%); gap:3px 12px; align-items:start}
-.rt-parcel-head strong {font-size:1.04rem; overflow-wrap:anywhere}
+.rt-parcel-head strong {font-size:var(--workspace-section-font,15px); overflow-wrap:anywhere}
 .rt-parcel-head .pill {justify-self:end; max-width:100%; height:auto; white-space:normal; text-align:center}
 .rt-order-ref {grid-column:1/-1; color:var(--muted); font-size:.83rem; font-variant-numeric:tabular-nums; overflow-wrap:anywhere}
 .rt-metadata {display:flex; flex-wrap:wrap; column-gap:clamp(24px,6vw,76px); row-gap:10px; margin:16px 0 12px}
@@ -39,8 +39,8 @@
 #wTrackedParcels>.btn {justify-self:start; min-height:44px}
 @media(max-width:560px){
   .rt-toolbar {gap:8px}
+  .rt-search {flex-basis:100%;max-width:none}
   .rt-search-actions {gap:8px}
-  .rt-parcel {padding:15px}
   .rt-metadata {display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px}
   .rt-order-ref {font-size:.78rem}
   .rt-checks li {grid-template-columns:minmax(0,1fr) minmax(0,1fr)}

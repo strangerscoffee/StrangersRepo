@@ -51,6 +51,15 @@ test('editor toolbar text and controls stay separate across screen sizes', {time
     await page.evaluate(() => document.fonts.ready);
     for (const width of [320, 375, 440, 768, 800, 1440]) {
       await page.setViewportSize({width,height:852});
+      await page.waitForFunction(() => {
+        const editor = document.querySelector('#main[aria-busy="false"] .consumer-editor');
+        if (!editor) return false;
+        // A fractional translate during a reveal can change the measured bounds.
+        for (let node = editor; node; node = node.parentElement) {
+          if (node.getAnimations().some(animation => animation.id === 'sc-reveal')) return false;
+        }
+        return true;
+      });
       for (const [label, control] of [
         ['.ce-bar > .ce-field > span', '.ce-status'],
         ['.ce-heading h4', '.ce-heading .ce-tabs'],

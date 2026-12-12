@@ -2,11 +2,11 @@
 :root{--sk-monitor:#7a5d00;--sk-monitor-bg:rgba(255,204,0,.24);--sk-stage1:#8a4b00;--sk-stage1-bg:rgba(255,149,0,.22);--sk-stage2:#a3330a;--sk-stage2-bg:rgba(255,95,31,.2)}
 @media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--sk-monitor:#ffd84d;--sk-monitor-bg:rgba(255,214,10,.16);--sk-stage1:#ffb45c;--sk-stage1-bg:rgba(255,159,10,.18);--sk-stage2:#ff8a57;--sk-stage2-bg:rgba(255,105,40,.2)}}
 :root[data-theme="dark"]{--sk-monitor:#ffd84d;--sk-monitor-bg:rgba(255,214,10,.16);--sk-stage1:#ffb45c;--sk-stage1-bg:rgba(255,159,10,.18);--sk-stage2:#ff8a57;--sk-stage2-bg:rgba(255,105,40,.2)}
-.sk-page{display:grid;gap:14px;min-width:0}
+.sk-page{display:grid;gap:var(--workspace-panel-gap,12px);min-width:0}
 .sk-band{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:99px;font-size:13px;font-weight:650;white-space:nowrap}
 .sk-band b{font-variant-numeric:tabular-nums}
 .sk-none{background:var(--ok-bg);color:var(--ok)}.sk-monitor{background:var(--sk-monitor-bg);color:var(--sk-monitor)}.sk-stage1{background:var(--sk-stage1-bg);color:var(--sk-stage1)}.sk-stage2{background:var(--sk-stage2-bg);color:var(--sk-stage2)}.sk-stage3{background:var(--bad-bg);color:var(--bad)}
-.sk-scale{padding:14px 16px;border-radius:20px}
+.sk-scale{padding:10px 16px;border-radius:var(--workspace-radius-menu,16px);background:var(--surface);border-color:var(--line);box-shadow:none}
 .sk-scale summary{display:flex;justify-content:space-between;gap:12px;cursor:pointer;min-height:44px;align-items:center;list-style:none;margin-inline:-6px;padding-inline:6px}
 .sk-scale summary:is(:hover,:focus-visible){background:var(--sunk)}
 .sk-scale summary::-webkit-details-marker{display:none}
@@ -34,8 +34,10 @@
 .sk-answers .kv span:last-child{text-align:right;overflow-wrap:anywhere}
 .sk-details{margin:6px 0 4px;padding:10px 12px;border-radius:var(--workspace-radius-control);background:var(--sunk);white-space:pre-wrap;line-height:1.45}
 .sk-flag{margin:8px 0 0;padding:8px 12px;border-radius:var(--workspace-radius-control);background:var(--warn-bg);color:var(--warn);font-weight:600;font-size:14px}
-.sk-confirm{flex:1 0 100%;font-weight:600}
-.sk-sheet .w-actions{flex-wrap:wrap}
+.sk-confirm{grid-column:1/-1;font-weight:600}
+.sk-sheet .w-actions{display:grid;grid-template-columns:minmax(0,1fr);align-items:stretch;gap:var(--workspace-gap,8px)}
+.sk-sheet .w-actions:has(>.btn ~ .btn){grid-template-columns:repeat(2,minmax(0,1fr))}
+.sk-sheet .w-actions>.btn{white-space:normal}
 .btn.danger-fill{background:var(--bad);color:#fff}
 @media (max-width:560px){
   .sk-band-row{grid-template-columns:minmax(0,1fr);gap:4px}
@@ -46,8 +48,9 @@
 /* Absences in the Bradford Factor: counted, part day (not counted) or left out, always in words. */
 .sk-chip{display:inline-block;align-self:flex-start;width:fit-content;margin-top:4px;font-size:12px;font-weight:650;border-radius:99px;padding:3px 9px;background:var(--sunk);color:var(--muted)}
 .sk-chip.on{background:var(--tint);color:var(--accent)}
-.sk-review{border-radius:20px;padding:14px 16px}
-.sk-review .sk-h{margin-top:0}
+.sk-review .item{min-height:56px}
+.sk-review .item:focus-visible{outline-offset:-3px}
+.sk-review .item>.end{flex-wrap:wrap;justify-content:flex-end}
 .sk-sheet .field{display:grid;gap:6px;margin:14px 0 0}
 .sk-sheet .field select,.sk-sheet .field input{min-height:44px;border-radius:var(--workspace-radius-control);border:1px solid var(--line);background:var(--sunk);color:var(--fg);padding:8px 12px;font:inherit;max-width:100%}
 .sk-sheet .check{display:flex;gap:10px;align-items:flex-start;margin:14px 0 0;font-size:14px;min-height:44px;cursor:pointer}

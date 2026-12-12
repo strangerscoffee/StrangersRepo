@@ -50,6 +50,7 @@
   <a class="skip-link" href="#main" data-act="skip-content">Skip to content</a>
   <aside class="side">
     <div class="brand"><span class="brandmark" role="img" aria-label="Strangers Coffee"></span><b>Admin</b></div>
+    <button class="nav admin-find-trigger" id="desktopFindPage" type="button" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin"><span data-icon="search"></span><span>Search Admin</span><kbd aria-hidden="true">Ctrl K</kbd></button>
     <div class="side-scroll">
       <nav class="sidenav" id="sideNav" aria-label="Admin sections"></nav>
       <nav class="side-foot" aria-labelledby="sideStaffLabel">
@@ -65,7 +66,10 @@
     <header class="topbar">
       <div class="brand"><span class="brandmark" role="img" aria-label="Strangers Coffee"></span><b>Admin</b></div>
       <span class="topbar-section" id="mobileWorkspaceSection" hidden></span>
-      <button class="me" type="button" id="meBtn" aria-haspopup="dialog" aria-label="Account"></button>
+      <div class="topbar-actions">
+        <button class="admin-find-trigger" id="mobileFindPage" type="button" data-act="find-page" aria-haspopup="dialog" aria-keyshortcuts="Control+K Meta+K" aria-label="Search Admin"><span data-icon="search"></span></button>
+        <button class="me" type="button" id="meBtn" aria-haspopup="dialog" aria-label="Account"></button>
+      </div>
     </header>
     <header class="workspace-context" id="workspaceContext" hidden>
       <p class="workspace-location"><span>Admin</span><span data-icon="chev"></span><b id="workspaceSection"></b></p>
@@ -74,7 +78,7 @@
     <main id="main" tabindex="-1"><div class="sc-skeleton sc-skeleton-list" role="status" aria-label="Loading Admin…"><span class="sc-sr-only">Loading Admin…</span><div class="sc-sk-shapes" aria-hidden="true"><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-icon"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-icon"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div><div class="sc-sk-card"><span class="sc-sk-bar sc-sk-icon"></span><div class="sc-sk-copy"><span class="sc-sk-bar sc-sk-title"></span><span class="sc-sk-bar sc-sk-line"></span><span class="sc-sk-bar sc-sk-short"></span></div></div></div></div></main>
   </div>
 </div>
-<nav class="tabbar glass" id="tabBar" aria-label="Admin sections" data-sc-slider="admin-dock"></nav>
+<nav class="tabbar glass" id="tabBar" aria-label="Admin sections"></nav>
 <div class="scrim" id="scrim" hidden><div class="sheet" id="sheet" role="dialog" aria-modal="true" aria-labelledby="sheetTitle" tabindex="-1"></div></div>
 <div class="toast" id="toast" role="status" hidden></div>
 <script type="application/x-sc-script" data-sc-module="" data-sc-required src="/shared/focus.js"></script>

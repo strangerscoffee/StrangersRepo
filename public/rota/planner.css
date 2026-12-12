@@ -76,15 +76,12 @@
 .amslide output{font-variant-numeric:tabular-nums;font-weight:700;color:var(--fg);font-size:16px;text-align:right}
 .amfoot{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .amfoot>input[type=text]{flex:1 1 200px;min-height:40px;font-size:16px;min-width:0;box-sizing:border-box}
-.amquick{display:flex;flex-wrap:wrap;gap:6px;flex-basis:100%}
-.amquick .fchip{height:32px;font-size:13px}
+.amquick{display:flex;flex-wrap:wrap;gap:var(--workspace-gap,8px);flex-basis:100%}
+.amquick .fchip{flex:1 1 6.5rem;min-height:var(--workspace-control-min,44px);height:auto;font-size:13px}
 .amfoot .row{margin-left:auto;gap:8px}
 .amendbox .list{overflow:visible}
 .scard-site{display:grid;gap:4px;min-width:0}
 .scard-site .cover{width:78px;max-width:100%}
-.scardr .addshift{padding-inline:10px;min-height:44px}
-.scardr .linkbtn{padding-inline:6px;background:transparent}
-@media(max-width:359px){.scardr{gap:3px}.scardr :is(.linkbtn,.addshift){font-size:.875rem}}
 /* The shift fields scroll independently of the title, feedback and save actions. */
 .rsheet:has(.shift-editor){display:flex;flex-direction:column;gap:10px;overflow:hidden}
 .rsheet:has(.shift-editor) > :is(.grab,.shead){flex:none}
@@ -102,7 +99,7 @@
 @media(max-width:1023px){
   .rsheet:has(.shift-editor){max-height:calc(var(--shift-viewport-height,100dvh) - env(safe-area-inset-top,0px) - env(safe-area-inset-bottom,0px) - 16px);bottom:calc(max(env(safe-area-inset-bottom,0px),var(--shift-keyboard-inset,0px)) + 8px)}
 }
-.week-checks{display:grid;gap:6px}
+.week-checks{display:grid;gap:var(--workspace-panel-gap,12px)}
 /* Before you publish: grouped problems, each with its fix */
 .rota-checks{border-radius:20px;padding:4px 6px 4px 14px;display:grid}
 .rota-checks summary{list-style:none;display:flex;flex-wrap:wrap;align-items:center;gap:6px 10px;min-height:48px;cursor:pointer;font-weight:650;padding-right:8px}
@@ -158,7 +155,7 @@
 .prep-head h2,.prep-review p,.prep-routines :is(h3,p){margin:0}
 .prep-head h2{font-size:1.15rem;font-weight:750;letter-spacing:-.02em}
 .prep-content,.prep-notice{display:grid;gap:8px}
-.prep-sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:5px;padding:4px;border-radius:14px;background:var(--sunk)}
+.prep-sources{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--workspace-gap,8px);padding:4px;border-radius:14px;background:var(--sunk)}
 .prep-sources .btn{min-height:44px;padding:4px 7px;white-space:normal;text-align:center;font-size:13px;line-height:1.2;background:transparent;color:var(--muted)}
 .prep-sources .btn[aria-pressed=true]{background:var(--surface);box-shadow:0 1px 4px #0002;color:var(--fg);opacity:1}
 .prep-source-info,.prep-replacement-body{display:grid;gap:6px;font-size:13px}

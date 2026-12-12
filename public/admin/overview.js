@@ -30,7 +30,7 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
   }
 
   function metric(id, total, label, action, detail) {
-    return link(action, "ov-metric glass", html`<strong class="num">${total}</strong><span class="ov-metric-label">${label}</span>${detail ? html`<small class="ov-metric-detail num">${detail}</small>` : ""}${arrow()}`, id);
+    return link(action, "ov-metric", html`<strong class="num">${total}</strong><span class="ov-metric-copy"><span class="ov-metric-label">${label}</span>${detail ? html`<small class="ov-metric-detail num">${detail}</small>` : ""}</span>${arrow()}`, id);
   }
 
   function view(d) {
@@ -90,24 +90,43 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
         <div><h1>Today</h1><p>${date(x.asOf, { weekday: "long", day: "numeric", month: "long" })}</p></div>
         <button class="btn" type="button" data-act="overview-wholesale" data-id="all">Open order queue</button>
       </header>
-      <div class="ov-metrics" role="group" aria-label="Today’s queues">
-        ${metric("ov-count-ready", x.orders.readyToday, "Ready to dispatch today", wholesale("due-ready"))}
-        ${metric("ov-count-invoices", overdueCount, "Overdue invoices", wholesale("invoices"), overdueCount ? gbp.format(x.invoices.overduePence / 100) : "")}
-        ${metric("ov-count-requests", pendingApprovals, "Pending approvals", { act: "overview-approvals", controls: "ov-reviews" })}
-      </div>
-
       <div class="ov-grid">
-        <section class="ov-section ov-today ov-surface glass" aria-labelledby="ov-today-title">
-          <header><h2 id="ov-today-title">Needs attention</h2><span>${count(operationalNotices.length + due.length, "item")}</span></header>
-          ${operationalNotices.length ? html`<div class="ov-alerts">${operationalNotices.map(notice => row({
-            ...notice, detail: [notice.eyebrow, notice.detail].filter(Boolean).join(" · "),
-            status: notice.tone === "bad" ? "Urgent" : notice.dismiss ? "Closed" : notice.action.act === "overview-site" ? "Overdue" : "Review",
-          }))}</div>` : ""}
-          ${due.map(row)}
-          ${!operationalNotices.length && !due.length ? html`<p class="ov-empty"><span class="ov-row-icon ok" aria-hidden="true">${svg("ok")}</span>No operational alerts right now.</p>` : ""}
-        </section>
-
-        <div class="ov-side">
+        <div class="ov-side ov-priority">
+          <section class="ov-section ov-today ov-surface glass" aria-labelledby="ov-today-title">
+            <header><h2 id="ov-today-title">Needs attention</h2>${operationalNotices.length + due.length ? html`<span>${count(operationalNotices.length + due.length, "item")}</span>` : ""}</header>
+            ${operationalNotices.length ? html`<div class="ov-alerts">${operationalNotices.map(notice => row({
+              ...notice, detail: [notice.eyebrow, notice.detail].filter(Boolean).join(" · "),
+              status: notice.tone === "bad" ? "Urgent" : notice.dismiss ? "Closed" : notice.action.act === "overview-site" ? "Overdue" : "Review",
+            }))}</div>` : ""}
+            ${due.map(row)}
+            ${!operationalNotices.length && !due.length ? html`<p class="ov-empty"><span class="ov-row-icon ok" aria-hidden="true">${svg("ok")}</span>No operational alerts right now.</p>` : ""}
+          </section>
+          <section class="ov-section ov-work ov-surface glass" aria-labelledby="ov-work-title">
+            <header><h2 id="ov-work-title">Wholesale queues</h2></header>
+            ${row({
+              title: "Orders to prepare", detail: `${kg.format(x.orders.grams / 1000)} kg · ${oldest}`,
+              action: wholesale("prepare"), total: x.orders.toPrepare,
+            })}
+            ${row({
+              title: "Ready to dispatch", detail: x.orders.ready ? "Prepared and awaiting fulfilment" : "No orders awaiting dispatch",
+              action: wholesale("ready"), total: x.orders.ready,
+            })}
+          </section>
+          <section id="ov-reviews" class="ov-section ov-reviews ov-surface glass" aria-labelledby="ov-review-title">
+            <header><h2 id="ov-review-title" tabindex="-1">Awaiting review</h2><span>${count(pendingApprovals, "request")}</span></header>
+            ${row({ title: "Holiday requests", icon: "cal", value: x.leave.annual, action: { href: l.rota + "#leave-admin" } })}
+            ${row(shiftRequests)}
+            ${x.leave.other ? row({ title: "Other absence requests", icon: "cal", value: x.leave.other, action: { href: l.rota + "#leave-admin" } }) : ""}
+            ${row({ title: "Wholesale applications", icon: "people", value: x.pendingAccounts, action: { act: "wh-pending" } })}
+            ${peopleNotices.map(notice => row({ ...notice, status: "Review" }))}
+          </section>
+        </div>
+        <div class="ov-side ov-context">
+          <div class="ov-metrics ov-surface glass" role="group" aria-label="Today’s queues">
+            ${metric("ov-count-ready", x.orders.readyToday, "Ready to dispatch today", wholesale("due-ready"))}
+            ${metric("ov-count-invoices", overdueCount, "Overdue invoices", wholesale("invoices"), overdueCount ? gbp.format(x.invoices.overduePence / 100) : "")}
+            ${metric("ov-count-requests", pendingApprovals, "Pending approvals", { act: "overview-approvals", controls: "ov-reviews" })}
+          </div>
           <section class="ov-section ov-planning ov-surface glass" aria-labelledby="ov-coming-title">
             <header><h2 id="ov-coming-title">Next up</h2></header>
             ${timedSites.map(site => row({
@@ -129,7 +148,6 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
               icon: "people", action: { href: l.rota + "#leave" },
             }) : ""}
           </section>
-
           <section class="ov-section ov-sites ov-surface glass" aria-labelledby="ov-sites-title">
             <header><h2 id="ov-sites-title">Site diary checks</h2></header>
             ${x.sites.length ? x.sites.map(s => row({
@@ -138,29 +156,6 @@ window.AdminOverview = function ({ html, svg, openSheet, getData, links }) {
             })) : html`<p class="ov-empty">No diary sites are set up. <button class="link" type="button" data-go="sites">Open Sites</button></p>`}
           </section>
         </div>
-      </div>
-
-      <div class="ov-grid ov-secondary">
-        <section class="ov-section ov-work ov-surface glass" aria-labelledby="ov-work-title">
-          <header><h2 id="ov-work-title">Wholesale queues</h2></header>
-          ${row({
-            title: "Orders to prepare", detail: `${kg.format(x.orders.grams / 1000)} kg · ${oldest}`,
-            action: wholesale("prepare"), total: x.orders.toPrepare,
-          })}
-          ${row({
-            title: "Ready to dispatch", detail: x.orders.ready ? "Prepared and awaiting fulfilment" : "No orders awaiting dispatch",
-            action: wholesale("ready"), total: x.orders.ready,
-          })}
-        </section>
-
-        <section id="ov-reviews" class="ov-section ov-reviews ov-surface glass" aria-labelledby="ov-review-title">
-          <header><h2 id="ov-review-title" tabindex="-1">Awaiting review</h2><span>${count(pendingApprovals, "request")}</span></header>
-          ${row({ title: "Holiday requests", icon: "cal", value: x.leave.annual, action: { href: l.rota + "#leave-admin" } })}
-          ${row(shiftRequests)}
-          ${x.leave.other ? row({ title: "Other absence requests", icon: "cal", value: x.leave.other, action: { href: l.rota + "#leave-admin" } }) : ""}
-          ${row({ title: "Wholesale applications", icon: "people", value: x.pendingAccounts, action: { act: "wh-pending" } })}
-          ${peopleNotices.map(notice => row({ ...notice, status: "Review" }))}
-        </section>
       </div>
 
       <details class="ov-system ov-surface glass" id="overview-system" data-preserve-open="overview-system">

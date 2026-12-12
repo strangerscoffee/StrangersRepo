@@ -12,18 +12,25 @@
   :root[data-sc-staff] {
     --display: "DM Sans", system-ui, sans-serif;
     --body: var(--display);
+    --workspace-control-min: 44px;
+    --workspace-control-font: 13px;
+    --workspace-section-font: 15px;
+    --workspace-title-font: 23px;
+    --workspace-badge-font: 12px;
+    --workspace-gap: 8px;
+    --workspace-panel-gap: 12px;
+    --workspace-inset: 16px;
     --workspace-radius-control: 10px;
-    --workspace-radius-menu: 16px;
-    --workspace-radius-panel: 20px;
-    --workspace-radius-dialog: 24px;
+    --workspace-radius-menu: 12px;
+    --workspace-radius-panel: 16px;
+    --workspace-radius-dialog: 18px;
     --workspace-radius-pill: 999px;
     --r: var(--workspace-radius-control);
     --r-lg: var(--workspace-radius-panel);
     --workspace-status-ink: #fff;
-    --workspace-highlight: #433881;
-    --workspace-highlight-image:
-      radial-gradient(ellipse at 115% -30%, #6c5aaf 0, transparent 63%),
-      linear-gradient(115deg, #332866, #514092);
+    --workspace-highlight: #514094;
+    --workspace-highlight-image: none;
+    --workspace-selected: var(--tint);
   }
 
   :root[data-sc-staff] :is(.pagehead h1, .ov-heading h1, .staff-orders-wrap h1) {
@@ -35,26 +42,27 @@
   @supports (color: light-dark(#fff, #000)) {
     :root[data-sc-staff] {
       color-scheme: light dark;
-      --bg: light-dark(#f4f3f8, #22212b);
-      --surface: light-dark(#fdfcfe, #2b2935);
-      --sunk: light-dark(#efedf5, #343142);
-      --line: light-dark(#e4e0ec, #504a62);
-      --fg: light-dark(#242331, #f8f6fc);
-      --muted: light-dark(#5e5a6f, #beb9cd);
-      --accent: light-dark(#514394, #d1c7ff);
-      --accent-ink: light-dark(#fff, #252033);
-      --tint: light-dark(#ebe6fb, #40375c);
+      --bg: light-dark(#f6f5fa, #1b1924);
+      --surface: light-dark(#fff, #252330);
+      --sunk: light-dark(#f1eff6, #302d40);
+      --line: light-dark(#e7e5ee, #403d50);
+      --fg: light-dark(#221f32, #f8f7ff);
+      --muted: light-dark(#686579, #bbb7cc);
+      --accent: light-dark(#55409d, #cebeff);
+      --accent-ink: light-dark(#fff, #271958);
+      --tint: light-dark(#efebff, #3b3259);
+      --workspace-selected: light-dark(#f4f1ff, #332d48);
       --glass: var(--surface);
       --glass-thick: var(--surface);
       --glass-edge: var(--line);
-      --glass-hi: inset 0 1px 0 rgba(255, 255, 255, .08);
-      --lift: 0 2px 6px rgba(36, 35, 49, .045);
+      --glass-hi: none;
+      --lift: 0 1px 3px rgba(36, 35, 49, .045);
       --float: 0 12px 36px rgba(24, 21, 36, .2);
       --blur: none;
       --ambient: none;
       --focus-ink: light-dark(#6855b6, #c7baff);
-      --workspace-action: light-dark(#292635, #e6defd);
-      --workspace-action-ink: light-dark(#fff, #252033);
+      --workspace-action: light-dark(#5944a1, #cab9ff);
+      --workspace-action-ink: var(--accent-ink);
       --workspace-status-ink: light-dark(#fff, #231c29);
     }
 
@@ -130,20 +138,20 @@
   }
 
   /* Shared controls and overlays */
-  /* Shared corner radii apply to controls and their visible containers. Rows,
-     switches, selection marks and circular icon targets retain their function. */
+  /* Deferred feature styles contain older button shapes. Apply the shared
+     corner to boxed actions regardless of when their stylesheet loads. */
   :root[data-sc-staff] :where(
-    button,
-    input[type="button"],
-    input[type="reset"],
-    [role="button"],
-    [role="tab"],
-    [role="menuitem"],
-    [role="menuitemcheckbox"],
-    [role="menuitemradio"],
-    details > summary
-  ) {
-    border-radius: var(--workspace-radius-control);
+    button, input:is([type="button"], [type="reset"], [type="submit"]),
+    [role="button"], [role="tab"], [role="menuitem"], [role="menuitemcheckbox"], [role="menuitemradio"],
+    a:is(.btn, .linkbtn, .ac-button, .hbtn, .rp-btn, .call, .staff-orders-initials), summary.btn,
+    .addbtn, .drop .pick, .alg label, .access-status > a
+  ):not(:where(
+    .activity-type-rail > button, .lp-rows > button.lp-row,
+    .iw-tabs > a, .settings-tabs > a, .rgrid > .offcell,
+    .item:not(.btn), .lrow:not(.btn), .ph-row:not(.btn), .ov-row, .ov-metric,
+    .order-row:not(.btn), .w-order:not(.btn), .more-link, .as-setting, .link
+  )) {
+    border-radius: var(--workspace-radius-control) !important;
   }
 
   :root[data-sc-staff] :where(
@@ -158,37 +166,28 @@
   }
 
   :root[data-sc-staff] input[type="file"]::file-selector-button {
-    border-radius: var(--workspace-radius-pill);
-  }
-
-  /* Match text actions to fields. Reserve capsules for chips and round targets for icons. */
-  :root[data-sc-staff] :is(.btn, button.primary, button.secondary, .addbtn, input[type="submit"]) {
-    border-radius: var(--workspace-radius-control);
+    border-radius: var(--workspace-radius-control) !important;
   }
 
   :root[data-sc-staff] :where(
-    button:is(.fab, .fchip, .chip-button),
-    .pill,
-    .chip,
+    .pill, .chip,
     .toast
   ) {
     border-radius: var(--workspace-radius-pill);
   }
 
   :root[data-sc-staff] :where(
-    .avatar,
-    .iconbtn,
-    .icon-btn,
-    .bellbtn,
-    .sheet-close,
-    .pp-key,
-    button.me
+    .avatar:not(button), .av:not(button)
   ) {
     border-radius: 50%;
   }
 
-  :root[data-sc-staff] :where(button[role="switch"]) {
-    border-radius: var(--workspace-radius-pill);
+  :root[data-sc-staff] :where(.pill, .badge, .chip):not(:is(button, a, [role="button"])) {
+    font-size: var(--workspace-badge-font);
+  }
+
+  :root[data-sc-staff] :where([data-sc-slider]) {
+    --sc-slider-radius: var(--workspace-radius-control) !important;
   }
 
   :root[data-sc-staff] :where(
@@ -267,18 +266,18 @@
   /* Sidebar, compact navigation, and grouped rows. */
   :root[data-sc-staff] body:has(> .app #sideNav) :is(
     .nav, .nav-wholesale-heading, .nav-wholesale-toggle, .nav-wholesale-child,
-    .nav-wholesale-review, .who, #tabBar button, .skip-link, .link,
+    .nav-wholesale-review, .who, .skip-link, .link,
     .item:is(a, button, summary), .ov-row, .ov-system > summary, .site > summary,
-    .activity-event, .activity-event .errdetail summary, .sk-scale summary,
+    .activity-event .errdetail summary, .sk-scale summary,
     .w-order-entry .w-order, .consumer-queue-order
   ) {
     border-radius: var(--workspace-radius-control);
   }
 
   :root[data-sc-staff] body:has(> .app #sideNav) :is(
-    .tabbar, .more-link,
+    .more-link,
     .group:not(.activity-day > .group, .system-protections > .group, .w-record-list, .w-packing-list),
-    .panel, .card, .stat:not(.w-stats > .stat), .site, .ov-surface, .ov-metric,
+    .panel, .card, .stat:not(.w-stats > .stat), .site, .ov-surface,
     .team-panel, .team-toolbar, .person-summary, .person-workspace,
     .sk-scale, .sk-score, .sk-review
   ) {

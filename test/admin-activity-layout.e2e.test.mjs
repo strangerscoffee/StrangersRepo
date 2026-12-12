@@ -3,6 +3,7 @@ import { mkdir } from "node:fs/promises";
 import { createRequire } from "node:module";
 import { after, before, test } from "node:test";
 import { startServer, SETUP_CODE } from "./harness.mjs";
+import { quoted } from "./admin-overview-fixture.mjs";
 
 const { chromium } = createRequire(import.meta.url)("playwright");
 let server, browser, auth;
@@ -25,6 +26,258 @@ before(async () => {
 });
 
 after(async () => { await browser?.close(); await server?.stop(); });
+
+for (const [width, colorScheme] of [[320, "dark"], [390, "light"], [1440, "light"]]) {
+  test(`Admin search preserves the current activity query and opens a canonical destination at ${width}px`, async () => {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, colorScheme, hasTouch: width < 1024, reducedMotion: "reduce" });
+    try {
+      await context.addCookies([auth]);
+      const page = await context.newPage();
+      const capture = async name => {
+        if (!process.env.WS_ADMIN_SHOTS) return;
+        await mkdir(process.env.WS_ADMIN_SHOTS, { recursive: true });
+        await page.screenshot({ path: `${process.env.WS_ADMIN_SHOTS}/${name}-${width}-${colorScheme}.jpg`, quality: 80, animations: "disabled" });
+      };
+      await page.route("**/api/admin/search", route => route.fulfill({ json: { results: [], unavailable: [] } }));
+      await page.route("**/api/admin/activity?**", route => route.fulfill({ json: { items: [{
+        kind: "account", at: Date.now(), text: "Review account updated", where: "People",
+      }] } }));
+      await page.goto(server.base + "/admin#activity");
+      const search = page.getByRole("searchbox", { name: "Search activity" });
+      const refreshed = page.waitForResponse(response => new URL(response.url()).searchParams.get("q") === "Review");
+      await search.fill("Review");
+      await refreshed;
+      await search.focus();
+      await capture("activity");
+      await page.keyboard.press("Control+k");
+      const finder = page.getByRole("dialog", { name: "Search Admin" });
+      const query = finder.getByRole("searchbox", { name: "Search Admin" });
+      await query.waitFor();
+      assert.ok(await query.evaluate(input => input === document.activeElement));
+      await query.fill("a page that does not exist");
+      await finder.getByRole("status").filter({ hasText: "No matching" }).waitFor();
+      await page.keyboard.press("Escape");
+      await finder.waitFor({ state: "hidden" });
+      assert.equal(await search.inputValue(), "Review");
+      assert.ok(await search.evaluate(input => input === document.activeElement));
+
+      const open = page.getByRole("button", { name: "Search Admin", exact: true });
+      assert.ok(await open.evaluate(button => button.offsetWidth >= 44 && button.offsetHeight >= 44));
+      await open.click();
+      for (const [text, name] of [["orders", "Wholesale orders"], ["dispatch", "Dispatch queue"], ["sites", "Sites & schedules"],
+        ["customer directory", "Customer directory"], ["payroll", "Payroll review"], ["access", "Staff access"], ["display", "Display & privacy"]]) {
+        await query.fill(text);
+        await finder.getByRole("button", { name: new RegExp(name) }).waitFor();
+      }
+      await capture("search-pages");
+      await query.press("Enter");
+      await page.waitForURL(url => url.hash === "#settings/display");
+      await page.getByRole("heading", { name: "Display & privacy" }).waitFor();
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+      await page.goto(server.base + "/admin#overview");
+      await page.getByRole("heading", { name: "Needs attention" }).waitFor();
+      await capture("today");
+    } finally { await context.close(); }
+  });
+}
+
+test("Admin search returns a real operational route from the authenticated POST endpoint", async () => {
+  const endpoint = server.base + "/api/admin/search";
+  const response = await fetch(endpoint, {
+    method: "POST",
+    headers: { cookie: `${auth.name}=${auth.value}`, "content-type": "application/json", origin: server.base },
+    body: JSON.stringify({ q: "HACCP", scope: "people", hidden: false }),
+  });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("cache-control") ?? "", /no-store/);
+  const { results, unavailable } = await response.json();
+  assert.deepEqual(unavailable, []);
+  const operation = results.find(result => result.kind === "operation");
+  assert.equal(operation?.title, "HACCP & risk");
+  assert.equal(operation?.route, "https://staffstrangerscoffee.com/#plans");
+});
+
+const businessTitle = "Wren Coffee & Bakery – Norwich Roastery and Wholesale Customer Accounts";
+const orderId = "WS-" + "A".repeat(32);
+const orderRoute = "#wholesale/orders?order=" + orderId;
+const searchResults = [
+  { kind: "business", id: "wren", title: businessTitle, subtitle: "Wren Foods Ltd", route: "#crm/customers/wren", score: 100,
+    details: [{ label: "Trading name", value: "Wren Coffee" }, { label: "QuickBooks name", value: "Wren Foods Ltd" },
+      { label: "Location", value: "Norwich" }, { label: "Billing", value: "30 days" },
+      { label: "Matched by", value: "Business name" }] },
+  { kind: "order", id: orderId, title: "Order WS-4821", subtitle: "Wren Coffee · Roastery collection", status: "Ready",
+    amountPence: 12600, score: 70, route: orderRoute,
+    details: [{ label: "Business", value: "Wren Coffee" }, { label: "Collection", value: "Roastery" }] },
+  { kind: "invoice", id: "10483", title: "Invoice 10483", subtitle: "Wren Foods Ltd", status: "Paid",
+    amountPence: 12600, score: 70, route: "#payment-hub/invoices?invoice=10483", details: [{ label: "Reference", value: "WS-4821" }] },
+  { kind: "payment", id: "63811", title: "Payment 63811", subtitle: "Wren Coffee", status: "Applied",
+    amountPence: 12600, score: 70, route: "#payment-hub/payments?payment=63811", details: [{ label: "Invoice", value: "10483" }] },
+];
+
+for (const [width, height, colorScheme] of [[320, 700, "dark"], [390, 844, "dark"], [1440, 900, "light"]]) {
+  test(`Admin record search previews and restores the keyboard selection at ${width}px`, async () => {
+    const phone = width < 700;
+    const title = width === 320 ? businessTitle : "Wren Coffee";
+    const rows = [{ ...searchResults[0], title }, ...searchResults.slice(1)];
+    if (!phone) {
+      const now = Date.now();
+      const order = { reference: "WS-4821", business: "Wren Coffee", status: "Ready", delivery: "Collect",
+        preview: false, createdAt: now, createdName: "Review Admin", grams: 1000, packs: 1, pence: 12600, totalPence: 12600, lines: [] };
+      await server.sqlAsync(`INSERT INTO wholesale_preview(kind,id,data,version,updated_at)
+        VALUES ('order',${quoted(orderId)},${quoted(JSON.stringify(order))},1,${now})`);
+    }
+    const context = await browser.newContext({
+      viewport: { width, height }, colorScheme, isMobile: phone, hasTouch: phone, reducedMotion: "reduce",
+    });
+    try {
+      await context.addCookies([auth]);
+      await context.route("**/api/admin/search", route => {
+        const { q } = route.request().postDataJSON();
+        const results = q?.toLowerCase() === "wren" ? rows : [];
+        return route.fulfill({ json: { results, unavailable: [] } });
+      });
+      const page = await context.newPage();
+      page.setDefaultTimeout(8000);
+      await page.goto(server.base + "/admin#activity");
+      await page.getByRole("button", { name: "Search Admin", exact: true }).click();
+      const dialog = page.getByRole("dialog", { name: "Search Admin" });
+      const query = dialog.getByRole("searchbox", { name: "Search Admin" });
+      await query.fill("Wren");
+      const business = dialog.getByRole("button", { name: new RegExp(`^${title}`) });
+      const order = dialog.getByRole("button", { name: /Order WS-4821/ });
+      await business.waitFor();
+      const bounds = await dialog.boundingBox();
+      assert.ok(bounds);
+      if (phone) assert.deepEqual(bounds, { x: 0, y: 0, width, height });
+      assert.ok(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth));
+      assert.ok(await order.evaluate(el => el.offsetHeight >= 44));
+      assert.ok(await business.evaluate(el => el.scrollWidth <= el.clientWidth), "the long customer name wraps inside the result");
+      const shots = process.env.WS_ADMIN_SEARCH_SHOTS;
+      if (shots && width === 390) {
+        await mkdir(shots, { recursive: true });
+        await page.screenshot({ path: `${shots}/phone-results.jpg`, quality: 85, animations: "disabled" });
+      }
+      await business.click();
+      const preview = dialog.locator(".admin-search-preview");
+      await preview.getByRole("heading", { name: title, exact: true }).waitFor();
+      await preview.getByText("QuickBooks name", { exact: true }).waitFor();
+      assert.ok(await preview.evaluate(el => el.scrollWidth <= el.clientWidth));
+      if (shots && width !== 320) {
+        await mkdir(shots, { recursive: true });
+        await page.screenshot({ path: `${shots}/${phone ? "phone" : "desktop"}-preview.jpg`, quality: 85, animations: "disabled" });
+      }
+      if (phone) {
+        assert.equal(await order.isVisible(), false);
+        await preview.getByRole("button", { name: /Back to results/ }).click();
+        await business.waitFor();
+        assert.ok(await business.evaluate(button => button === document.activeElement));
+      } else {
+        await order.waitFor();
+        const [resultsBox, previewBox] = await Promise.all([order.boundingBox(), preview.boundingBox()]);
+        assert.ok(resultsBox.x + resultsBox.width <= previewBox.x, "preview sits beside the list");
+        await business.press("ArrowDown");
+        await preview.getByRole("heading", { name: "Order WS-4821", exact: true }).waitFor();
+        await preview.getByText("£126.00", { exact: true }).waitFor();
+        await preview.getByRole("link", { name: "Open wholesale order" }).click();
+        await page.waitForURL(url => url.hash === orderRoute);
+        await page.getByRole("dialog", { name: "Order details" }).getByText(orderId, { exact: true }).waitFor();
+        await page.goBack();
+        await query.waitFor();
+        assert.equal(await query.inputValue(), "Wren");
+        await preview.getByRole("heading", { name: "Order WS-4821", exact: true }).waitFor();
+        assert.equal(await order.getAttribute("aria-current"), "true");
+      }
+      await query.press("Escape");
+      await dialog.waitFor({ state: "hidden" });
+      assert.equal(new URL(page.url()).hash, "#activity");
+      assert.ok(await page.getByRole("button", { name: "Search Admin", exact: true }).evaluate(button => button === document.activeElement));
+    } finally { await context.close(); }
+  });
+}
+
+test("Admin search ignores a late query and keeps matches from available types", { timeout: 25000 }, async () => {
+  const context = await browser.newContext();
+  const oldRequested = Promise.withResolvers();
+  const releaseOld = Promise.withResolvers();
+  const oldSent = Promise.withResolvers();
+  try {
+    await context.addCookies([auth]);
+    await context.route("**/api/admin/search", async route => {
+      const { q: query, scope, source } = route.request().postDataJSON();
+      if (query?.toLowerCase() === "wren") {
+        oldRequested.resolve();
+        await releaseOld.promise;
+        await route.fulfill({ json: { results: searchResults, unavailable: [] } }).catch(() => {});
+        oldSent.resolve();
+        return;
+      }
+      if (source === "Invoices") {
+        return route.fulfill({ json: { results: [searchResults[2]], unavailable: [] } });
+      }
+      return route.fulfill({ json: { results: [searchResults[1]], unavailable: scope === "orders" ? [] : ["Invoices"] } });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(server.base + "/admin#activity");
+    await page.getByRole("button", { name: "Search Admin", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Search Admin" });
+    const query = dialog.getByRole("searchbox", { name: "Search Admin" });
+    await query.fill("Wren");
+    await oldRequested.promise;
+    await query.fill("WS-4821");
+    await dialog.getByRole("button", { name: /Order WS-4821/ }).waitFor();
+    await dialog.getByText("Some results are unavailable.", { exact: true }).waitFor();
+    const retry = dialog.getByRole("button", { name: "Retry Invoices" });
+    await retry.waitFor();
+    releaseOld.resolve();
+    await oldSent.promise;
+    await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+    assert.equal(await query.inputValue(), "WS-4821");
+    assert.equal(await dialog.getByRole("button", { name: /Wren Coffee & Bakery/ }).count(), 0);
+    await retry.click();
+    await dialog.getByRole("button", { name: /Invoice 10483/ }).waitFor();
+    await dialog.getByRole("button", { name: /Order WS-4821/ }).waitFor();
+    await retry.waitFor({ state: "hidden" });
+    const scoped = page.waitForRequest(request => {
+      const url = new URL(request.url());
+      return url.pathname === "/api/admin/search" && request.postDataJSON()?.scope === "orders";
+    });
+    await dialog.getByRole("button", { name: "Orders", exact: true }).click();
+    const scopedRequest = await scoped;
+    assert.equal(scopedRequest.postDataJSON().q, "WS-4821");
+    assert.equal(new URL(scopedRequest.url()).search, "", "the search terms stay out of the URL");
+    await dialog.getByRole("button", { name: /Order WS-4821/ }).waitFor();
+  } finally { releaseOld.resolve(); await context.close(); }
+});
+
+test("Admin search sends the stored Hide figures preference before rendering a result", { timeout: 25000 }, async () => {
+  const context = await browser.newContext();
+  const request = Promise.withResolvers();
+  try {
+    await context.addCookies([auth]);
+    await context.addInitScript(() => localStorage.setItem("sc.admin.hideFigures", "1"));
+    await context.route("**/api/admin/search", route => {
+      const { q, hidden } = route.request().postDataJSON();
+      if (q?.toLowerCase() === "wren") request.resolve(hidden);
+      return route.fulfill({ json: {
+        results: hidden === true
+          ? searchResults.map(({ amountPence, ...record }) => record)
+          : searchResults,
+        unavailable: [],
+      } });
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    await page.goto(server.base + "/admin#activity");
+    await page.getByRole("button", { name: "Search Admin", exact: true }).click();
+    const dialog = page.getByRole("dialog", { name: "Search Admin" });
+    await dialog.getByRole("searchbox", { name: "Search Admin" }).fill("Wren");
+    assert.equal(await request.promise, true);
+    await dialog.getByRole("button", { name: /Invoice 10483/ }).click();
+    await dialog.getByRole("heading", { name: "Invoice 10483", exact: true }).waitFor();
+    assert.equal(await dialog.getByText(/£126/).count(), 0);
+  } finally { await context.close(); }
+});
 
 for (const [width, height, colorScheme] of [[320, 700, "dark"], [393, 852, "light"], [1024, 768, "light"], [1149, 820, "dark"], [1150, 820, "dark"], [1440, 900, "light"]]) {
   test(`Admin Activity details and report access at ${width}px`, async () => {

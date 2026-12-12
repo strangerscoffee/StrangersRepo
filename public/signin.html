@@ -22,67 +22,61 @@
     padding-block:calc(24px + env(safe-area-inset-top,0px)) calc(24px + env(safe-area-inset-bottom,0px));
     padding-inline:max(16px,env(safe-area-inset-left,0px)) max(16px,env(safe-area-inset-right,0px))}
   [hidden]{display:none!important}
-  main{width:100%;max-width:420px}
-  section.panel{display:grid;gap:clamp(16px,3vw,22px);min-width:0;padding:clamp(18px,5vw,30px)}
-  form{display:grid;gap:14px;min-width:0}
+  main{width:100%;max-width:440px}
+  main>section.panel{display:grid;gap:var(--workspace-panel-gap,12px);min-width:0;padding:var(--workspace-inset,16px);background:var(--surface);border:1px solid var(--line);border-radius:16px;box-shadow:none;backdrop-filter:none;-webkit-backdrop-filter:none}
+  form{display:grid;gap:var(--workspace-panel-gap,12px);min-width:0}
   h1,h2,p{margin:0}
-  h2{font-size:19px}
-  .brand{display:grid;justify-items:center;gap:12px;text-align:center;padding:4px 0 2px}
-  .brand .brandlogo{width:clamp(118px,35vw,150px)}
-  .brand h1{line-height:1.12;text-wrap:balance}
+  h2{font-size:var(--workspace-section-font,15px);line-height:1.3}
+  .brand{display:flex;align-items:center;gap:var(--workspace-gap,8px);margin-inline:calc(-1 * var(--workspace-inset,16px));padding:0 var(--workspace-inset,16px) var(--workspace-panel-gap,12px);border-bottom:1px solid var(--line)}
+  .brand .brandmark{width:33px}
+  .brand h1{font-size:var(--workspace-title-font,23px);line-height:1.12;text-wrap:balance}
   .field{display:grid;gap:6px;min-width:0}
-  .field label{font-size:14px;font-weight:600}
-  .field input{width:100%;min-width:0;min-height:48px;font:inherit;color:inherit;background:var(--surface);border:1px solid var(--line)}
+  .field label{font-size:var(--workspace-control-font,13px);font-weight:650}
+  .field input{width:100%;min-width:0;min-height:44px;font:inherit;font-size:16px;color:inherit;background:var(--surface);border:1px solid var(--line);border-radius:var(--workspace-radius-control,10px)}
   .field input:focus{border-color:var(--focus-ink)}
   .pw{position:relative}
   .pw input{padding-inline-end:72px}
   .pw .show{position:absolute;inset-inline-end:3px;inset-block-start:50%;translate:0 -50%;background:none;border:0;font:inherit;font-size:14px;
-    font-weight:650;color:var(--accent);cursor:pointer;padding:8px 10px;min-height:44px;border-radius:var(--r)}
+    font-weight:650;color:var(--accent);cursor:pointer;padding:8px 10px;min-height:44px;border-radius:var(--workspace-radius-control,10px)}
   .pw .show[aria-pressed="true"]{background:var(--tint)}
-  .btn{border:0;cursor:pointer;font:inherit;font-weight:600;color:var(--accent-ink);background:var(--accent);min-height:48px;font-size:17px;box-shadow:var(--lift)}
+  .btn{border:0;cursor:pointer;font:inherit;font-weight:700;color:var(--accent-ink);background:var(--workspace-action,var(--accent));min-height:44px;font-size:var(--workspace-control-font,13px);border-radius:var(--workspace-radius-control,10px);box-shadow:none}
   .btn.secondary{color:var(--accent);background:var(--tint);box-shadow:none}
   .btn:is(:disabled,[aria-disabled=true]){opacity:.65;cursor:default}
-  .note{color:var(--muted);font-size:14px}
-  #signinLoading{text-align:center}
+  .note{color:var(--muted);font-size:var(--workspace-control-font,13px)}
   .err{color:var(--bad);background:var(--bad-bg);border-radius:var(--r);padding:9px 12px;font-size:14px;font-weight:600}
   h2,.note,.err{overflow-wrap:anywhere}
   .err:empty{display:none}
   .field input[aria-invalid="true"]{border-color:var(--bad)}
   .field-error{color:var(--bad);font-size:14px;font-weight:600;line-height:1.4}
-  .links{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9.25rem),1fr));gap:8px}
-  .linkbtn{background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--accent);cursor:pointer;min-height:44px;text-align:left}
+  .links,.signin-actions{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:var(--workspace-gap,8px)}
+  .signin-actions:not(:has(> :nth-child(2):not([hidden]))){grid-template-columns:minmax(0,1fr)}
+  .signin-actions .btn{min-width:0;padding:8px;text-wrap:balance}
+  .linkbtn{background:none;border:0;padding:0;font:inherit;font-size:14px;color:var(--accent);cursor:pointer;min-height:44px;text-align:left;border-radius:var(--workspace-radius-control,10px)}
   .linkbtn:disabled{color:var(--muted);cursor:default}
-  .links .linkbtn{background:var(--sunk);padding:7px 10px;font-weight:600;text-align:center}
+  .links .linkbtn{background:var(--workspace-selected,var(--tint));padding:7px 10px;font-size:var(--workspace-control-font,13px);font-weight:650;text-align:center}
   @media (hover:hover){
     :is(.pw .show,.links .linkbtn):not(:disabled):hover{background:var(--tint)}
     .person:hover{background:var(--sunk)}
   }
   .quick{display:grid;gap:12px}
-  .quick h2{font-size:18px}
+  .quick h2{font-size:var(--workspace-section-font,15px)}
   .people{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(82px,100%),1fr));gap:8px;max-height:min(44dvh,360px);overflow:auto;padding:4px;overscroll-behavior:contain}
   .person{display:grid;justify-items:center;align-content:start;grid-template-columns:minmax(0,1fr);gap:6px;min-width:0;border:0;background:none;font:inherit;color:var(--fg);cursor:pointer;padding:4px 2px;border-radius:var(--r)}
   .person .av{width:56px;height:56px;border-radius:50%;display:grid;place-items:center;font-weight:700;font-size:18px;color:var(--accent);background:var(--tint)}
   .person span:last-child{font-size:13px;font-weight:600;text-align:center;line-height:1.2;overflow-wrap:anywhere;max-width:100%}
   .or{margin:0;color:var(--muted);font-size:13px;text-align:center;border-top:1px solid var(--line);padding-top:12px}
-  #passkeys,#passkeyActions{display:grid;gap:16px}
+  #passkeys,#passkeyActions{display:grid;gap:var(--workspace-panel-gap,12px)}
   #passkeyList{display:grid;gap:8px;margin:0;padding:0;list-style:none}
   #passkeyList li{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:4px 16px;padding-block:8px;border-bottom:1px solid var(--line)}
   #passkeyList li div{display:grid;gap:4px;overflow-wrap:anywhere;min-width:0}
-  #passkeyAddForm,#passkeyRemoveForm{border-top:1px solid var(--line);padding-top:16px}
+  #passkeyAddForm,#passkeyRemoveForm{border-top:1px solid var(--line);padding-top:var(--workspace-inset,16px)}
   #passkeysBack{justify-self:start;display:flex;align-items:center}
   #passkeysStatus:empty{display:none}
   @media (max-height:680px){
     body{place-items:start center;padding-block:calc(14px + env(safe-area-inset-top,0px)) calc(14px + env(safe-area-inset-bottom,0px))}
-    .brand .brandlogo{max-width:112px}
-    .brand{gap:8px}
-    section.panel{gap:14px}
-    form{gap:10px}
-    .links{grid-template-columns:repeat(auto-fit,minmax(min(100%,7.5rem),1fr))}
   }
-  @media (max-height:620px){
-    section.panel{padding-block:14px}
-    .brand .brandlogo{max-width:104px}
-    form{gap:8px}
+  @media (max-width:380px){
+    .signin-actions{grid-template-columns:minmax(0,1fr)}
   }
   @media (prefers-reduced-motion:no-preference){
     :is(form,.quick,#passkeys):not([hidden]){animation:signin-reveal var(--motion-content,200ms) var(--motion-ease)}
@@ -99,7 +93,7 @@
 <main>
   <section class="panel">
     <div class="brand">
-      <span class="brandlogo" role="img" aria-label="Strangers Coffee Company"></span>
+      <span class="brandmark" role="img" aria-label="Strangers Coffee Company"></span>
       <h1>Staff Login</h1>
     </div>
     <p class="note" role="status" id="signinLoading">Checking sign-in…</p>
@@ -123,8 +117,10 @@
           <button type="button" class="show" aria-label="Show password" aria-controls="password" aria-pressed="false">Show</button></div>
       </div>
       <p class="err" id="err" role="alert"></p>
-      <button class="btn" type="submit">Sign in</button>
-      <button class="btn secondary" id="passkeySignIn" type="button" aria-describedby="passkeySignInHint" hidden>Sign in with a passkey</button>
+      <div class="signin-actions">
+        <button class="btn" type="submit">Sign in</button>
+        <button class="btn secondary" id="passkeySignIn" type="button" aria-describedby="passkeySignInHint" hidden>Sign in with a passkey</button>
+      </div>
       <p class="note" id="passkeySignInHint" hidden>On a shared device, choose your own phone or security key.</p>
       <div class="links">
         <button type="button" class="linkbtn" data-go="change">Change password</button>
@@ -162,8 +158,10 @@
             <label for="passkeyRemovePassword">Current password</label>
             <input id="passkeyRemovePassword" type="password" autocomplete="current-password" maxlength="128" aria-describedby="passkeyRemoveName" required>
           </div>
-          <button class="btn" id="passkeyRemoveConfirm" type="submit">Remove passkey</button>
-          <button class="linkbtn" id="passkeyRemoveCancel" type="button">Cancel</button>
+          <div class="signin-actions">
+            <button class="btn" id="passkeyRemoveConfirm" type="submit">Remove passkey</button>
+            <button class="btn secondary" id="passkeyRemoveCancel" type="button">Cancel</button>
+          </div>
         </form>
       </div>
       <a class="linkbtn" id="passkeysBack" href="/">Back to workspace</a>
@@ -184,8 +182,10 @@
         <input type="password" id="np2" autocomplete="new-password" maxlength="128" required>
       </div>
       <p class="err" id="nperr" role="alert"></p>
-      <button class="btn" type="submit">Save and sign in</button>
-      <button type="button" class="linkbtn" data-go="signin">Back to sign in</button>
+      <div class="signin-actions">
+        <button class="btn" type="submit">Save and sign in</button>
+        <button type="button" class="btn secondary" data-go="signin">Back to sign in</button>
+      </div>
     </form>
 
     <!-- Change password -->
@@ -209,8 +209,10 @@
         <input type="password" id="cnew2" autocomplete="new-password" maxlength="128" required>
       </div>
       <p class="err" id="cerr" role="alert"></p>
-      <button class="btn" type="submit">Change password and sign in</button>
-      <button type="button" class="linkbtn" data-go="signin">Back to sign in</button>
+      <div class="signin-actions">
+        <button class="btn" type="submit">Change password and sign in</button>
+        <button type="button" class="btn secondary" data-go="signin">Back to sign in</button>
+      </div>
     </form>
 
     <!-- First admin -->
@@ -270,8 +272,10 @@
         <p class="note" id="rcode-hint">The SETUP_CODE secret saved in Cloudflare (the Worker → Settings → Variables and Secrets).</p>
       </div>
       <p class="err" id="rerr" role="alert"></p>
-      <button class="btn" type="submit">Reset password and sign in</button>
-      <button type="button" class="linkbtn" data-go="signin">Back to sign in</button>
+      <div class="signin-actions">
+        <button class="btn" type="submit">Reset password and sign in</button>
+        <button type="button" class="btn secondary" data-go="signin">Back to sign in</button>
+      </div>
     </form>
   </section>
 </main>
