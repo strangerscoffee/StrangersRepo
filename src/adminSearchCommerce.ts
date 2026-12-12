@@ -35,6 +35,20 @@ function scoreMatch(field: string, query: string): number {
   if (lower.startsWith(query)) return 72;
   return lower.includes(query) ? 59 : 55;
 }
+const phoneSeparators = [" ", "-", ".", "(", ")", "\u00a0", "\u202f", "\t", "\r", "\n"];
+
+function phoneVariants(query: string): string | null {
+  const compact = [...query].filter(character => !phoneSeparators.includes(character)).join("");
+  const uk = /^(?:\+44|0044)0?([1-9]\d{8,9})$/.exec(compact)?.[1] ?? /^0([1-9]\d{8,9})$/.exec(compact)?.[1];
+  if (!uk) return /^\+?\d{10,15}$/.test(compact) ? JSON.stringify([compact]) : null;
+  return JSON.stringify(["0" + uk, "+44" + uk, "0044" + uk, "+440" + uk, "00440" + uk]);
+}
+
+function phoneMatchSql(field: string, variants: string): string {
+  const compact = phoneSeparators.reduce((sql, character) => `replace(${sql},char(${character.charCodeAt(0)}),'')`,field);
+  return `(typeof(${field})='text' AND ${compact} IN (SELECT value FROM json_each(${variants})))`;
+}
+
 const amount = (pence: number | null, hidden: boolean) =>
   !hidden && pence !== null && Number.isSafeInteger(pence) && pence >= 0 ? { amountPence: pence } : {};
 
@@ -44,7 +58,7 @@ interface CustomerMatch {
   name: string;
   status: string;
   matched: string;
-  reason: "Business name" | "Customer name" | "Customer ID" | "Email" | "Location" | "Trading name" | "QuickBooks name" | "Confirmed QuickBooks alias";
+  reason: "Business name" | "Customer name" | "Customer ID" | "Email" | "Location" | "Trading name" | "QuickBooks name" | "Confirmed QuickBooks alias" | "Phone";
   branch: string | null;
   priority: number;
 }
@@ -52,6 +66,9 @@ interface CustomerMatch {
 async function readCustomers(env: Env, query: string, includeShop = true): Promise<CustomerMatch[]> {
   const wholesale = crmFeatureSQL("customers", "sources.wholesale");
   const lower = query.toLowerCase();
+  const variants = includeShop ? phoneVariants(query) : null;
+  const billing = crmFeatureSQL("account.billing");
+  const access = crmFeatureSQL("account.access");
   const tradingName = "replace(replace(lower(name),' trading as ',' t/a '),' t/as ',' t/a ')";
   // The JSON locations belong to a single canonical wholesale record. Neither
   // textual matches nor receipt-review suggestions establish customer ownership.
@@ -60,7 +77,7 @@ async function readCustomers(env: Env, query: string, includeShop = true): Promi
       SELECT c.id,c.data,COALESCE(NULLIF(trim(c.data->>'$.business'),''),'Wholesale account') name,
         COALESCE(c.data->>'$.status','') status
       FROM wholesale_preview c WHERE c.kind='customer' AND ${wholesale}
-        AND (${crmFeatureSQL("account.access")} OR EXISTS (
+        AND (${access} OR EXISTS (
           SELECT 1 FROM crm_sources s JOIN crm_profiles p ON p.source=s.id AND p.generation=s.active_generation
           WHERE s.id='wholesale' AND p.external_id=c.id))
     ), trading AS (
@@ -88,12 +105,23 @@ async function readCustomers(env: Env, query: string, includeShop = true): Promi
         CASE m.key WHEN 0 THEN 'Email' WHEN 1 THEN 'Customer ID' ELSE 'Customer name' END,NULL,
         CASE m.key WHEN 2 THEN 6 ELSE m.key+2 END
       FROM directory d,json_each(json_array(d.email,d.id,d.name)) m
+    ), matching AS (
+      SELECT * FROM matches WHERE instr(lower(matched),?1)>0 OR (
+        reason NOT IN ('Email','Customer ID') AND ${allSearchWordsSql("matched","?3")})
+      ${variants ? `UNION ALL
+      SELECT 'wholesale',b.id,b.name,b.status,'','Phone',NULL,6
+      FROM businesses b WHERE (${billing} OR (${access} AND EXISTS (
+        SELECT 1 FROM wholesale_accounts a WHERE a.customer_id=b.id AND a.approval_status='pending'
+      ))) AND ${phoneMatchSql("b.data->>'$.phone'", "?5")}
+      UNION ALL
+      SELECT 'wholesale',b.id,b.name,b.status,COALESCE(l.value->>'$.name',''),'Phone',l.value->>'$.id',5
+      FROM businesses b,json_each(b.data,'$.locations') l
+      WHERE ${billing} AND l.value->>'$.id'<>'primary' AND ${phoneMatchSql("l.value->>'$.phone'", "?5")}` : ""}
     )
-    SELECT * FROM matches WHERE instr(lower(matched),?1)>0 OR (
-      reason NOT IN ('Email','Customer ID') AND ${allSearchWordsSql("matched","?3")})
-    ORDER BY lower(matched)=?1 DESC, instr(lower(matched),?1)=1 DESC, instr(lower(matched),?1)>0 DESC,
-      CASE WHEN instr(lower(matched),?1)=0 THEN length(matched) END,priority DESC,name,id LIMIT ?2`)
-    .bind(lower,limit * 3,searchWords(query),Number(includeShop)).all<CustomerMatch>();
+    SELECT * FROM matching
+    ORDER BY (reason='Customer ID' AND lower(matched)=?1) DESC, reason='Phone' DESC, lower(matched)=?1 DESC, instr(lower(matched),?1)=1 DESC, instr(lower(matched),?1)>0 DESC,
+      CASE WHEN reason<>'Phone' AND instr(lower(matched),?1)=0 THEN length(matched) END,priority DESC,name,id LIMIT ?2`)
+    .bind(lower,limit * 3,searchWords(query),Number(includeShop),...(variants ? [variants] : [])).all<CustomerMatch>();
   const hits = new Map<string, CustomerMatch>();
   for (const row of results) {
     if (!crmExternalId.test(row.id) || row.branch && !validLocationId(row.branch)) continue;
@@ -106,15 +134,15 @@ async function readCustomers(env: Env, query: string, includeShop = true): Promi
 function customerHit(row: CustomerMatch, query: string): SearchHit {
   const id = `${row.source}:${row.id}`;
   const extra = row.reason === "Trading name" ? row.name.split(/ (?:trading as|t\/as?) /i)[1]?.trim() || row.matched
-    : row.reason === "Location" || row.reason.includes("QuickBooks") ? row.matched : "";
+    : row.reason === "Location" || row.reason.includes("QuickBooks") || row.reason === "Phone" && row.branch ? row.matched : "";
   const type = row.source === "wholesale" ? "Wholesale business" : "Shop customer";
   const isName = row.reason === "Business name" || row.reason === "Customer name";
   return {
     kind: "business", id: row.branch ? id + ":" + row.branch : id,
     title: row.name, subtitle: [type, label(extra)].filter(Boolean).join(" · "), status: label(row.status),
     route: "#crm/customers/" + encodeURIComponent(id) + (row.branch ? "?branch=" + encodeURIComponent(row.branch) : ""),
-    score: row.reason === "Customer ID" && row.matched.toLowerCase() === query ? 100 : scoreMatch(row.matched,query),
-    details: [{label: "Matched by",value: row.reason}, ...(!isName && extra ? [{label: row.reason,value: label(extra)}] : [])],
+    score: row.reason === "Customer ID" && row.matched.toLowerCase() === query ? 100 : row.reason === "Phone" ? 88 : scoreMatch(row.matched,query),
+    details: [{label: "Matched by",value: row.reason}, ...(!isName && extra ? [{label: row.reason === "Phone" ? "Location" : row.reason,value: label(extra)}] : [])],
   };
 }
 
@@ -163,13 +191,18 @@ async function searchWholesaleOrders(env: Env, query: string, hidden: boolean): 
       .bind(fullId,fullId + "G",limit).all<WholesaleMatch>();
     if (results.length) return results.filter(row => exactWholesale.test(row.id)).map(row => wholesaleHit(row,"Order ID prefix",74,hidden));
   }
-  // Reference search shares the live order index and never reads private notes.
-  const direct = await env.DB.prepare(`SELECT ${projection} FROM wholesale_preview o WHERE o.kind='order' AND ${realWholesale}
-    AND instr(lower(o.data->>'$.reference'),?1)>0
-    ORDER BY lower(o.data->>'$.reference')=?1 DESC,o.updated_at DESC,o.id LIMIT ?2`)
-    .bind(lower,limit).all<WholesaleMatch>();
-  const hits = new Map(direct.results.filter(row => exactWholesale.test(row.id)).map(row =>
-    [row.id,wholesaleHit(row,"Order reference", row.reference?.toLowerCase() === lower ? 100 : 65,hidden)]));
+  // Match the phone saved with the order, including older orders with only a customer snapshot.
+  const phone = "COALESCE(NULLIF(trim(o.data->>'$.locationSnapshot.phone'),''),o.data->>'$.customerSnapshot.phone')";
+  const variants = phoneVariants(query);
+  const direct = await env.DB.prepare(`SELECT ${projection},${variants ? phoneMatchSql(phone,"?3") : "0"} AS phone_match
+    FROM wholesale_preview o WHERE o.kind='order' AND ${realWholesale}
+    AND (instr(lower(o.data->>'$.reference'),?1)>0 ${variants ? "OR phone_match" : ""})
+    ORDER BY COALESCE(lower(o.data->>'$.reference')=?1,0) DESC,phone_match DESC,o.updated_at DESC,o.id LIMIT ?2`)
+    .bind(lower,limit,...(variants ? [variants] : [])).all<WholesaleMatch & {phone_match: number}>();
+  const hits = new Map(direct.results.filter(row => exactWholesale.test(row.id)).map(row => {
+    const exact = row.reference?.toLowerCase() === lower;
+    return [row.id,wholesaleHit(row,exact || !row.phone_match ? "Order reference" : "Phone",exact ? 100 : row.phone_match ? 85 : 65,hidden)];
+  }));
   if (hits.size === limit) return [...hits.values()];
   const customers = await readCustomers(env,query,false);
   // Fetch a small recent slice via the (kind, customerId, updated_at) index for each matched business.

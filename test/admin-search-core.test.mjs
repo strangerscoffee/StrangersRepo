@@ -125,6 +125,26 @@ test("rota routes use the containing week for ISO and UK dates without other sou
   assert.deepEqual(await search("rota 29/2/2027"), { results: [], unavailable: [] });
 });
 
+test("rota search accepts full and abbreviated UK month names for complete dates", async t => {
+  const { queries, search } = await fixture(t);
+  for (const [query, date, monday] of [
+    ["rota 14 Dec 2026", "2026-12-14", "2026-12-14"],
+    ["RoTa 14 dEcEmBeR 2026", "2026-12-14", "2026-12-14"],
+    ["rota 2 Jan 2027", "2027-01-02", "2026-12-28"],
+    ["rota 29 February 2028", "2028-02-29", "2028-02-28"],
+    ["rota 10 Sept 2026", "2026-09-10", "2026-09-07"],
+  ]) {
+    const { results, unavailable } = await search(query);
+    assert.deepEqual(unavailable, []);
+    assert.deepEqual(results.map(hit => [hit.id, hit.route]), [["rota:" + date, links.rota + "#week/" + monday]], query);
+    assert.equal(queries.length, 0);
+  }
+  for (const query of ["rota 31 April 2026", "rota 29 Feb 2027", "rota 14 Dec", "rota 14 Dec 26", "rota 14 Decem 2026", "rota Dec 14 2026"]) {
+    assert.deepEqual(await search(query), { results: [], unavailable: [] }, query);
+    assert.equal(queries.length, 0);
+  }
+});
+
 test("reversed partial words find a diary section for the selected kitchen", async t => {
   const { search } = await fixture(t);
   const { results, unavailable } = await search("diary log temp", { scope: "people", source: "Operations", site: "cafe" });
