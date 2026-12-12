@@ -247,6 +247,20 @@
   padding: 10px 12px;
 }
 
+.qb-receipt-picker :is(.qb-picker-context, .qb-picker-search, .qb-picker-candidates, .qb-picker-empty) {
+  display: grid;
+  gap: 8px;
+  overflow-wrap: anywhere;
+}
+
+.qb-receipt-picker :is(.qb-picker-context, .qb-picker-search, .qb-picker-candidates, .qb-picker-empty) > :is(h3, p) {
+  margin: 0;
+}
+
+.qb-receipt-picker .qb-picker-empty > button {
+  justify-self: start;
+}
+
 .qb-history-sheet .btn,
 .qb-history-picker .btn {
   min-block-size: 44px;

@@ -8,6 +8,11 @@ import { deliveryMethodFilter, dispatchFilter, orderSort } from "./wholesalePack
 type ListKind = "order" | "customer";
 const PAGE_SIZE = 200;
 const ORDER_STATUSES = ["New", "Preparing", "Ready", "Dispatched", "Cancelled"];
+// Search keys tolerate the common formatting differences between the two systems' names and postcodes.
+const paymentLinkFormatting = " \t\r\n\u00a0'‘’\".,-‐‑–—/()";
+const paymentLinkKey = (field: string) => [...paymentLinkFormatting].reduce(
+  (sql, char) => `replace(${sql},char(${char.charCodeAt(0)}),'')`, `replace(lower(COALESCE(${field},'')),'&','and')`,
+);
 
 function filters(kind: ListKind, query: URLSearchParams, attention?: WorkSteps) {
   const where = ["kind = ?"];
@@ -31,9 +36,29 @@ function filters(kind: ListKind, query: URLSearchParams, attention?: WorkSteps) 
   if (q.length > 120) throw invalid("Search can be up to 120 characters.");
   if (q) {
     const pattern = "%" + q.replace(/[\\%_]/g, "\\$&") + "%";
+    const paymentLink = kind === "customer" && query.get("paymentLink") === "1";
     const fields = kind === "order" ? ["business", "reference", "createdName", "locationSnapshot.name"] : ["business", "contact", "email", "phone"];
-    where.push("(id LIKE ? ESCAPE '\\' OR " + fields.map((field) => `COALESCE(json_extract(data, '$.${field}'), '') LIKE ? ESCAPE '\\'`).join(" OR ") + ")");
-    values.push(...Array(fields.length + 1).fill(pattern));
+    if (paymentLink) fields.push("quickbooksName", "accountsEmail", "postcode");
+    const field = (name: string) => `json_extract(data, '$.${name}')`;
+    const literal = (sql: string) => {
+      values.push(pattern);
+      return `${sql} LIKE ? ESCAPE '\\'`;
+    };
+    const terms = [literal("id"), ...fields.map(name => literal(field(name)))];
+    if (paymentLink) {
+      const normalize = /[\p{L}\p{N}]/u.test(q) && !/[\\%_]/.test(q);
+      const formatted = (sql: string) => {
+        values.push(q);
+        return `instr(${paymentLinkKey(sql)},${paymentLinkKey("?")})>0`;
+      };
+      if (normalize) terms.push(...["business", "quickbooksName", "postcode"].map(name => formatted(field(name))));
+      const locationFields = ["name", "postcode"].map(name => `json_extract(wholesale_preview.data, location.fullkey||'.${name}')`);
+      const locations = locationFields.map(literal);
+      if (normalize) locations.push(...locationFields.map(formatted));
+      terms.push(`EXISTS (SELECT 1 FROM json_each(wholesale_preview.data, '$.locations') location
+        WHERE location.type='object' AND (${locations.join(" OR ")}))`);
+    }
+    where.push(`(${terms.join(" OR ")})`);
   }
   const status = query.get("status") || "all";
   if (status !== "all") {

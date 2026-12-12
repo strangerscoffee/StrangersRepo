@@ -6,7 +6,7 @@ import {connection,current,id,ProviderError,qbError,readResource,resourceReader,
 import { historyIdentity } from './historyDirectory';
 import { HISTORY_FROZEN_CUSTOMER_REF, historyNameKey } from './historyRouting';
 import { internalShopReceipt } from './internalShopPayments';
-import { receiptInvoiceOwnerConflict, receiptNameCandidate, receiptNameMatches, receiptNeedsVerifiedCreditOwner } from './paymentReceiptMatches';
+import { receiptCustomerEvidenceConflict, receiptNameCandidate, receiptNameMatches, receiptNeedsVerifiedCreditOwner, receiptTradingCandidate } from './paymentReceiptMatches';
 import { verifiedOwnerQuery } from './paymentReservations';
 import { pendingPaymentEvidence } from './paymentReceipts';
 export interface MappingData {customerLinks:Record<string,string>;coffeeItemId:string;deliveryItemId:string;taxMappings:{rateId:string;basisPoints:number;taxCodeId:string}[];termLinks:Record<string,string>}
@@ -100,8 +100,10 @@ export async function saveMapping(req:Request,env:Env,mode:Environment,body:Reco
 /** Confirm read-only history ownership without modifying outbound customer references. */
 export async function confirmHistoryCustomerLink(req: Request, env: Env, body: Record<string, any>, adminId: string, followUp: D1PreparedStatement[] = []) {
   if (body.confirmed !== true || (body.suggestedByName !== undefined && typeof body.suggestedByName !== "boolean") ||
+      (body.suggestedByEmail !== undefined && typeof body.suggestedByEmail !== "boolean") ||
+      (body.suggestedByName === true && body.suggestedByEmail === true) ||
       (body.receiptOwnershipGroup !== undefined && typeof body.receiptOwnershipGroup !== "boolean") ||
-      Object.keys(body).some(key => !["localId", "quickbooksId", "ifVersion", "linkVersion", "connectionVersion", "confirmed", "realmId", "receiptId", "receiptVersion", "suggestedByName", "receiptOwnershipGroup"].includes(key))) {
+      Object.keys(body).some(key => !["localId", "quickbooksId", "ifVersion", "linkVersion", "connectionVersion", "confirmed", "realmId", "receiptId", "receiptVersion", "suggestedByName", "suggestedByEmail", "receiptOwnershipGroup"].includes(key))) {
     throw invalid("Confirm the exact wholesale business and QuickBooks customer for this history link.");
   }
   const localId = text(body.localId, "wholesale business", 120, true);
@@ -111,12 +113,14 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
   const row = await connection(env, "production");
   const receipt = body.receiptId === undefined && body.receiptVersion === undefined && body.realmId === undefined ? null
     : { id: id(body.receiptId), realm: id(body.realmId), version: version(body.receiptVersion) };
-  const suggestedByName = body.suggestedByName === true;
+  const suggestedByName = body.suggestedByName === true, suggestedByEmail = body.suggestedByEmail === true;
+  const suggested = suggestedByName || suggestedByEmail;
   const grouped = body.receiptOwnershipGroup === true;
   const manualReceipt = receipt && !suggestedByName;
-  if (suggestedByName && !receipt) throw invalid("Choose a receipt before confirming a name match.");
+  if (suggested && !receipt) throw invalid("Choose a receipt before confirming a suggested business.");
   if (grouped && (!receipt || suggestedByName)) throw invalid("Choose a wholesale business and confirm the grouped receipt evidence.");
-  const suggestionChanged = () => new ApiError(409, "quickbooks_receipt_suggestion_changed", "The name match changed. Choose the wholesale business again before saving.");
+  const suggestionChanged = () => new ApiError(409, "quickbooks_receipt_suggestion_changed", suggestedByEmail ? "The verified email match changed. Choose the wholesale business again before saving."
+      : "The name match changed. Choose the wholesale business again before saving.");
   if (row.status !== "connected" || row.country !== "GB" || row.currency !== "GBP" || row.version !== connectionVersion || !row.realm_id ||
       receipt && receipt.realm !== row.realm_id) throw changed();
   const [old, customer, linksVersion] = await Promise.all([
@@ -124,19 +128,19 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
     env.DB.prepare("SELECT version FROM qb_history_link_versions WHERE realm=? AND generation=?")
       .bind(row.realm_id, row.generation).first<number>("version"),
   ]);
-  if (!customer) throw suggestedByName ? suggestionChanged() : invalid("Choose a saved wholesale business.");
+  if (!customer) throw suggested ? suggestionChanged() : invalid("Choose a saved wholesale business.");
   if (old.version !== expected || (linksVersion ?? 0) !== expectedLink) throw changed();
   const links = old.data.customerLinks || {};
   const savedLocal = Object.hasOwn(links, localId) ? links[localId] : null;
   if ((savedLocal && savedLocal !== remoteId) || Object.entries(links).some(([key, remote]) => key !== localId && remote === remoteId)) {
-    if (suggestedByName) throw suggestionChanged();
+    if (suggested) throw suggestionChanged();
     throw new ApiError(409, "quickbooks_history_link_conflict", "This customer conflicts with an existing accounting link. Review QuickBooks Mappings first.");
   }
   const conflictingLink = `SELECT 1 FROM qb_history_links WHERE realm=? AND generation=? AND remote_id=? AND local_id<>?
     UNION ALL SELECT 1 FROM qb_history_aliases WHERE realm=? AND generation=? AND remote_id=? AND (local_id<>? OR enabled=0)`;
   const identity = [row.realm_id, row.generation, remoteId, localId] as const;
   if (await env.DB.prepare(conflictingLink).bind(...identity,...identity).first()) {
-    if (suggestedByName) throw suggestionChanged();
+    if (suggested) throw suggestionChanged();
     throw new ApiError(409, "quickbooks_history_link_conflict", "This QuickBooks customer is already confirmed for a different wholesale business.");
   }
   const frozenConflict = `SELECT 1 FROM quickbooks_exports e JOIN wholesale_invoices i ON i.seq=e.invoice_id
@@ -144,16 +148,16 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
       AND ${HISTORY_FROZEN_CUSTOMER_REF}=? AND i.customer_id<>?`;
   const reviewedRef = [row.realm_id, remoteId, localId] as const;
   if (await env.DB.prepare(frozenConflict).bind(...reviewedRef).first()) {
-    if (suggestedByName) throw suggestionChanged();
+    if (suggested) throw suggestionChanged();
     throw new ApiError(409, "quickbooks_history_link_conflict", "A linked invoice records this QuickBooks customer for another business. Review that link first.");
   }
   const { read, check } = await resourceReader(req, env, row);
   const remote = await entity(read, "customer", remoteId).catch(error => {
-    if (suggestedByName && error instanceof ApiError && error.code === 'invalid_argument') throw suggestionChanged();
+    if (suggested && error instanceof ApiError && error.code === 'invalid_argument') throw suggestionChanged();
     throw error;
   });
   // The point read can observe a customer change before the directory or feed does.
-  const providerIdentity = suggestedByName ? (() => {
+  const providerIdentity = suggested ? (() => {
     try {
       return historyIdentity(remote);
     } catch (error) {
@@ -168,10 +172,11 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
   const at = Date.now();
   // Reuse the Admin receipt predicates in the guarded write so a concurrent directory,
   // ownership or payment change cannot turn a prefill into financial ownership.
-  const matchQuery = providerIdentity ? `WITH ${verifiedOwnerQuery()}, ${receiptNameMatches('')},
+  const matchQuery = providerIdentity ? `WITH ${verifiedOwnerQuery()},
+    ${suggestedByEmail ? receiptNameMatches('', '?6', true, true) : receiptNameMatches('')},
     receipt_point_identity(display_name,company_name,qualified_name,email) AS (VALUES(?,?,?,?))` : '';
   const matchScope = providerIdentity ? [row.environment, row.realm_id, row.generation, null, row.version,
-    providerIdentity.display, providerIdentity.company, providerIdentity.qualified, providerIdentity.email] : [];
+    ...(suggestedByEmail ? [remoteId] : []), providerIdentity.display, providerIdentity.company, providerIdentity.qualified, providerIdentity.email] : [];
   // A receipt label can identify a candidate without a history directory. Require a
   // matching live name and check for independently verified email contradictions.
   const pointMatches = `CASE WHEN m.directory_id IS NOT NULL THEN EXISTS (
@@ -189,9 +194,7 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
         AND h.local_id=m.local_id AND h.remote_id<>m.remote_id)
       OR EXISTS(SELECT 1 FROM wholesale_invoiced_elsewhere x WHERE x.environment='production' AND x.realm_id=m.realm
         AND x.remote_customer_id=m.remote_id AND x.customer_id<>m.local_id)
-      OR EXISTS(SELECT 1 FROM qb_payment_receipts p WHERE p.environment='production' AND p.realm_id=m.realm
-        AND p.connection_generation=m.generation AND p.customer_id=m.remote_id AND p.status IN ('available','applied')
-        AND ${receiptInvoiceOwnerConflict})
+      OR ${receiptCustomerEvidenceConflict("'production'", 'm.realm', 'm.generation', 'm.remote_id', suggestedByEmail)}
     )`;
   const available = `EXISTS(SELECT 1 FROM quickbooks_connections WHERE environment='production' AND realm_id=? AND generation=?
     AND version=? AND status='connected' AND country='GB' AND currency='GBP')
@@ -201,13 +204,15 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
     AND NOT EXISTS(${conflictingLink})
     AND NOT EXISTS(${frozenConflict})
     ${receipt ? `AND EXISTS(SELECT 1 FROM qb_payment_receipts p
-      ${providerIdentity ? `JOIN receipt_name_matches m ON ${receiptNameCandidate}
+      ${providerIdentity ? `JOIN ${suggestedByEmail ? 'receipt_email_matches' : 'receipt_name_matches'} m
+        ON ${suggestedByEmail ? receiptTradingCandidate : receiptNameCandidate}
       CROSS JOIN receipt_point_identity point` : ''}
       WHERE p.environment='production' AND p.realm_id=? AND p.payment_id=?
       AND p.customer_id=? AND p.version=? AND p.connection_generation=? AND p.connection_version=? AND p.status NOT IN ('void','deleted')
       AND NOT ${internalShopReceipt('p')}
       ${manualReceipt ? `AND p.status IN ('available','applied') AND NOT ${pendingPaymentEvidence}` : ''}
-      ${providerIdentity ? `AND m.local_id=? AND ${receiptNeedsVerifiedCreditOwner} AND (${pointMatches})` : ''})` : ""}
+      ${suggestedByName ? `AND ${receiptNeedsVerifiedCreditOwner}` : ''}
+      ${providerIdentity ? `AND m.local_id=? AND (${pointMatches})` : ''})` : ""}
     ${manualReceipt ? `AND NOT ${groupConflict}` : ''}`;
   const scope = [row.realm_id, row.generation, row.version, localId, customer.version,
     row.realm_id, expected, adminId, ...identity, ...identity, ...reviewedRef,
@@ -226,7 +231,7 @@ export async function confirmHistoryCustomerLink(req: Request, env: Env, body: R
     // A guarded review rebase can follow this successful proof in the same transaction.
     ...followUp,
   ]);
-  if (updated.results.length !== 1 || linked.results.length !== 1) throw suggestedByName ? suggestionChanged() : grouped
+  if (updated.results.length !== 1 || linked.results.length !== 1) throw suggested ? suggestionChanged() : grouped
     ? new ApiError(409, "quickbooks_receipt_owner_changed", "The customer or receipt evidence changed or conflicts with this account. Review the affected receipts before saving.")
     : changed();
   return { localId, quickbooksId: remoteId, mappingVersion: expected, linkVersion: expectedLink + 1, connectionVersion: row.version };

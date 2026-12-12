@@ -10,12 +10,12 @@ import { applicationEnabled } from './paymentApplications';
 import { settings } from './settings';
 import { object, version } from '../wholesaleStore';
 import { receiptChanged, receiptReservationQuery, receiptReservations, revalidatePaymentReservations, savedPaymentReceipt, verifiedOwnerQuery, type ReceiptReservationRow } from './paymentReservations';
-import { receiptApplicationIssue, receiptInvoices, receiptNameCandidate, receiptNameMatches, receiptReservationIssue,
+import { receiptApplicationIssue, receiptCustomerEvidenceConflict, receiptInvoices, receiptNameCandidate, receiptNameMatches, receiptReservationIssue,
   receiptReviewedAliasCandidate, receiptTradingCandidate } from './paymentReceiptMatches';
 import { paymentSyncRow, RECEIPT_STALE_AFTER, requestPaymentReceiptSync } from './paymentReceiptSync';
 import { blockedPaymentEvidence, pendingPaymentEvidence, recheckPayment, type PaymentReceipt } from './paymentReceipts';
 import { allocationDetails, receiptSplitSuggestion, reviewSplit, setEvidenceHold } from './paymentSplit';
-import { receiptEvidenceHeld, splitReceiptBusy } from './paymentSplitSchema';
+import { pendingSplit, receiptEvidenceHeld, splitReceiptBusy } from './paymentSplitSchema';
 import { internalShopReceipt } from './internalShopPayments';
 import { paymentHealth } from './paymentHealth';
 import { allocationIntegrityReview, reservationIntegrityIssue } from './paymentIntegrity';
@@ -29,6 +29,7 @@ const statusFilters: Record<string, string> = {
   review: needsReview,
   refresh: 'review_kind=?10',
   decision: 'review_kind=?10',
+  ownership: "review_issue='ownership'",
   void: 'display_status=?10',
   deleted: 'display_status=?10',
   reserved: `${creditStatusScope} AND display_status=?10`,
@@ -121,21 +122,6 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
   // Find blocked candidates once per company, then check whether their event still applies to the saved receipt.
   const blockedCandidates = `SELECT entity_id FROM quickbooks_events WHERE environment=?1 AND realm_id=?2 AND entity='Payment'
     AND state IN ('review','paused')`;
-  // Keep decisions visible when the same receipt also has a background check pending.
-  const reviewIssue = `CASE
-    WHEN ${splitReceiptBusy('p')} THEN 'split'
-    WHEN ${receiptApplicationIssue} THEN 'application'
-    WHEN p.status='review' THEN 'receipt'
-    WHEN ${receiptReservationIssue('v.local_id IS NULL')} THEN 'reservation'
-    WHEN ${reservationIntegrityIssue} THEN 'integrity'
-    WHEN p.status IN ('void','deleted') THEN NULL
-    WHEN shop.customer_id IS NULL AND p.status='available' AND ${receiptEvidenceHeld('p')} THEN 'held'
-    WHEN shop.customer_id IS NULL AND v.local_id IS NULL AND m.local_id IS NULL THEN 'ownership'
-    WHEN p.payment_id IN (${blockedCandidates}) AND ${blockedPaymentEvidence} THEN 'blocked'
-    WHEN p.connection_generation<>?3 OR p.connection_version<>?5 OR (?6=1 AND p.observed_at<?7) THEN 'stale'
-    WHEN ${pendingPaymentEvidence} THEN 'pending'
-    WHEN ?6=0 AND ${receiptSplitSuggestion} THEN 'suggested'
-    ELSE NULL END`;
   const search = `?8='' OR instr(lower(v.business),?8)>0 OR instr(lower(m.business),?8)>0 OR instr(lower(p.customer_name),?8)>0 OR instr(p.customer_id,?8)>0
     OR instr(p.payment_id,?8)>0 OR instr(lower(p.reference),?8)>0 OR (p.effect='cash' AND p.total_pence=?16) OR EXISTS(
       SELECT 1 FROM qb_payment_reservations r LEFT JOIN wholesale_preview o ON o.kind='order' AND o.id=r.order_id
@@ -164,22 +150,63 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
     'receipt_name_matches(remote_id,local_id,business) AS (SELECT NULL,NULL,NULL WHERE 0)';
   const account = filters.accountId ? matchFilter && matches ? '(v.local_id=?13 OR m.local_id=?13)' :
     'p.customer_id IN (SELECT remote_id FROM owners WHERE local_id=?13) AND v.local_id=?13' : '?13 IS NULL';
-  // Stream aggregate rows through a co-routine so SQLite reuses the review classification across summary columns.
-  const query = (aggregate = false, registerPage = '') => `WITH ${owners}, ${candidates}, ${registerPage} receipts AS ${filters.verifiedOnly ? 'MATERIALIZED ' : ''}(
-    SELECT ${aggregate ? 'p.environment,p.realm_id,p.payment_id,p.customer_id,p.connection_generation,p.status,p.reason,p.total_pence,p.unapplied_pence,p.observed_at,p.effect,p.txn_date' :
+  const query = (aggregate = false, registerPage = '', fullReceipt = !aggregate) => {
+    // Collect sparse evidence once for broad totals. Selective reads can seek directly by receipt.
+    const rollup = aggregate && !filters.q && !filters.accountId && !filters.orderId;
+    const reservations = rollup ? `receipt_reservation_totals AS MATERIALIZED (
+      SELECT payment_id,MAX(status='review') AS needs_review,MAX(status='reserved') AS has_reservation,
+        MAX(status='reserved' AND allocation_baseline IS NULL) AS missing_baseline,
+        SUM(${heldReservationAmount('r')}) FILTER(WHERE status IN ('reserved','review')) AS reserved_pence
+      FROM qb_payment_reservations r WHERE environment=?1 AND realm_id=?2 GROUP BY payment_id
+    ),` : '';
+    const split = rollup ? `p.payment_id IN (SELECT payment_id FROM qb_payment_splits WHERE environment=?1 AND realm_id=?2 AND ${pendingSplit})`
+      : splitReceiptBusy('p');
+    const application = rollup ? `p.payment_id IN (SELECT payment_id FROM qb_payment_applications WHERE environment=?1 AND realm_id=?2 AND status IN ('sending','uncertain'))`
+      : receiptApplicationIssue;
+    const reservation = rollup ? `rr.needs_review OR (rr.has_reservation AND
+      (p.status IN ('void','deleted') OR v.local_id IS NULL OR rr.missing_baseline))` : receiptReservationIssue('v.local_id IS NULL');
+    const integrity = rollup ? `rr.payment_id IS NOT NULL AND ${reservationIntegrityIssue}` : reservationIntegrityIssue;
+    const held = rollup ? `(p.payment_id,p.customer_id) IN (SELECT payment_id,customer_id FROM qb_payment_evidence_holds
+      WHERE environment=?1 AND realm_id=?2 AND active=1)` : receiptEvidenceHeld('p');
+    const pending = rollup ? `(CASE WHEN p.payment_id IN (SELECT entity_id FROM quickbooks_events
+      WHERE environment=?1 AND realm_id=?2 AND entity='Payment' AND state<>'done')
+      THEN ${pendingPaymentEvidence} ELSE 0 END)` : pendingPaymentEvidence;
+    const reservedPence = rollup ? 'COALESCE(rr.reserved_pence,0)'
+      : `COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
+        AND r.payment_id=p.payment_id AND r.status IN ('reserved','review')),0)`;
+    const orderReservedPence = filters.orderId
+      ? `COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
+        AND r.payment_id=p.payment_id AND r.status IN ('reserved','review') AND r.order_id=?14),0)` : '0';
+    // Keep decisions visible when the same receipt also has a background check pending.
+    const reviewIssue = `CASE
+      WHEN ${split} THEN 'split'
+      WHEN ${application} THEN 'application'
+      WHEN p.status='review' THEN 'receipt'
+      WHEN ${reservation} THEN 'reservation'
+      WHEN ${integrity} THEN 'integrity'
+      WHEN p.status IN ('void','deleted') THEN NULL
+      WHEN shop.customer_id IS NULL AND p.status='available' AND ${held} THEN 'held'
+      WHEN shop.customer_id IS NULL AND v.local_id IS NULL AND m.local_id IS NULL THEN 'ownership'
+      WHEN p.payment_id IN (${blockedCandidates}) AND ${blockedPaymentEvidence} THEN 'blocked'
+      WHEN p.connection_generation<>?3 OR p.connection_version<>?5 OR (?6=1 AND p.observed_at<?7) THEN 'stale'
+      WHEN ${pending} THEN 'pending'
+      WHEN ?6=0 AND ${receiptSplitSuggestion} THEN 'suggested'
+      ELSE NULL END`;
+    // Stream aggregate rows through a co-routine so SQLite reuses the review classification across summary columns.
+    return `WITH ${owners}, ${candidates}, ${registerPage} ${reservations} receipts AS ${filters.verifiedOnly ? 'MATERIALIZED ' : ''}(
+    SELECT ${!fullReceipt ? 'p.environment,p.realm_id,p.payment_id,p.customer_id,p.connection_generation,p.status,p.reason,p.total_pence,p.unapplied_pence,p.observed_at,p.effect,p.txn_date' :
       `p.*,v.local_id AS account_id,v.business AS account_name,m.local_id AS matched_account_id,m.business AS matched_account_name`},
       (m.local_id IS NOT NULL) AS matched_owner,(v.local_id IS NOT NULL) AS verified_owner,
       (shop.customer_id IS NOT NULL) AS internal_shop,${reviewIssue} AS review_issue,
-      COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
-        AND r.payment_id=p.payment_id AND r.status IN ('reserved','review')),0) AS reserved_pence,
-      COALESCE((SELECT SUM(${heldReservationAmount('r')}) FROM qb_payment_reservations r WHERE r.environment=p.environment AND r.realm_id=p.realm_id
-        AND r.payment_id=p.payment_id AND r.status IN ('reserved','review') AND r.order_id=?14),0) AS order_reserved_pence,
+      ${reservedPence} AS reserved_pence,
+      ${orderReservedPence} AS order_reserved_pence,
       (p.effect='cash' AND p.status IN ('available','applied') AND p.connection_generation=?3 AND p.connection_version=?5 AND (?6=0 OR p.observed_at>=?7)
         AND (?13 IS NULL OR v.local_id IS NOT NULL)
-        AND NOT ${pendingPaymentEvidence}) AS counted
+        AND NOT ${pending}) AS counted
     FROM ${registerPage ? 'register_page' : 'qb_payment_receipts'} p LEFT JOIN owners v ON v.remote_id=p.customer_id
     LEFT JOIN qb_internal_shop_customers shop ON shop.environment=p.environment AND shop.realm_id=p.realm_id AND shop.customer_id=p.customer_id
     LEFT JOIN receipt_name_matches m ON ${matches ? receiptNameCandidate : '0'} AND v.local_id IS NULL AND shop.customer_id IS NULL
+    ${rollup ? 'LEFT JOIN receipt_reservation_totals rr ON rr.payment_id=p.payment_id' : ''}
     WHERE p.environment=?1 AND p.realm_id=?2 ${paymentId ? 'AND p.payment_id=?9' : ''} AND (${search})
       ${forCustomer ? 'AND p.customer_id=?17 AND p.connection_generation=?3' : ''}
       AND (?15='all' OR (?15='internal')=(shop.customer_id IS NOT NULL))
@@ -214,6 +241,7 @@ function receiptQueries(company: Connection, stale: boolean, paymentId: string |
   ), selected AS (
     SELECT * FROM reviewed p WHERE ${statusFilters[filters.status]}
   )`;
+  };
   return { params, query };
 }
 
@@ -250,7 +278,7 @@ function readCursor(raw: string | null, company: Connection, sort: ReceiptSort):
     const paymentId = id(value[3]);
     if (sort === 'newest' && value.length === 4) return [value[2], paymentId, null];
     if (value.length !== 6 || value[4] !== sort) throw new Error();
-    if (sort === 'largest' && Number.isSafeInteger(value[5])) return [value[2], paymentId, value[5]];
+    if (sort === 'largest' && (value[5] === null || Number.isSafeInteger(value[5]))) return [value[2], paymentId, value[5]];
     if (sort === 'business' && typeof value[5] === 'string') return [value[2], paymentId, decodeURIComponent(value[5])];
     throw new Error();
   } catch {
@@ -318,44 +346,63 @@ async function listReceipts(req: Request, env: Env, company: Connection) {
   const matchesStatus = reviewCategory ? 'review_kind=?10 AND ' : '';
   const summaryRows = reviewCategory ? 'reviewed WHERE review_kind IS NOT NULL' : 'selected';
   const dateAndId = '(txn_date,payment_id)<(?17,?18)';
-  const afterCursor = filter.sort === 'largest' ? `(total_pence<?20 OR (total_pence=?20 AND ${dateAndId}))`
+  const largestAfterKnown = '(total_pence,txn_date,payment_id)<(?20,?17,?18)';
+  const afterCursor = filter.sort === 'largest' ? cursor?.[2] === null ? `(total_pence IS ?20 AND ${dateAndId})`
+    : `(${largestAfterKnown} OR total_pence IS NULL)`
     : filter.sort === 'business' ? `(${businessSortKey}>?20 OR (${businessSortKey}=?20 AND ${dateAndId}))` : dateAndId;
-  const ownershipGroups = filter.status === 'decision' || filter.status === 'review';
+  const ownershipGroups = filter.status === 'decision' || filter.status === 'review' || filter.status === 'ownership';
   const groupedOwnership = `review_issue='ownership' AND connection_generation=?3 AND NOT internal_shop
     AND length(customer_id) BETWEEN 1 AND 32 AND customer_id NOT GLOB '*[^0-9]*'`;
   const groupCustomer = `CASE WHEN ${groupedOwnership} THEN customer_id END`;
-  const groupPartition = `PARTITION BY ${groupCustomer}, CASE WHEN (${groupedOwnership}) IS NOT TRUE THEN payment_id END`;
   const summaryGroupCount = ownershipGroups
     ? `COUNT(*) FILTER(WHERE ${matchesStatus}(${groupedOwnership}) IS NOT TRUE) + COUNT(DISTINCT ${groupCustomer})` : 'NULL';
+  // Older amount-sorted pages could omit the unknown-amount tail. Their summaries remain valid.
+  const pageKey = filter.sort === 'largest' ? [filter.sort, cursor, 2] : [filter.sort, cursor];
   let projection = !stale && !filter.q && !filter.accountId && !filter.orderId && company.realm_id
-    ? paymentRegisterProjection(env, company, [filter.status, filter.scope, filter.from, filter.to], [filter.sort, cursor]) : null;
+    ? paymentRegisterProjection(env, company, [filter.status, filter.scope, filter.from, filter.to], pageKey) : null;
   const pageArgs = [...params, cursor?.[0] ?? null, cursor?.[1] ?? null, PAGE + 1, ...(filter.sort === 'newest' ? [] : [cursor?.[2] ?? null])];
-  const registerPage = filter.status === 'all' && !filter.q && !filter.accountId && !filter.orderId && filter.sort !== 'business'
-    ? `register_page AS MATERIALIZED (
+  const receiptOrderBy = receiptOrder(filter.sort);
+  const indexedReceipts = (predicate: string) => `(
       SELECT p.* FROM qb_payment_receipts p INDEXED BY ${filter.sort === 'largest' ? 'qb_payment_receipts_amount' : 'qb_payment_receipts_date'}
       WHERE environment=?1 AND realm_id=?2 AND (?15='all' OR (?15='internal')=EXISTS(
         SELECT 1 FROM qb_internal_shop_customers shop
         WHERE shop.environment=p.environment AND shop.realm_id=p.realm_id AND shop.customer_id=p.customer_id))
         ${filter.from ? 'AND txn_date>=?11' : ''} ${filter.to ? "AND txn_date<>'' AND txn_date<=?12" : ''}
-        ${cursor ? `AND ${filter.sort === 'largest' ? '(total_pence,txn_date,payment_id)<(?20,?17,?18)' : dateAndId}` : ''}
-      ORDER BY ${receiptOrder(filter.sort)} LIMIT ?19
-    ),` : '';
-  const grouped = ownershipGroups ? `, grouped AS (
-    SELECT selected.*,
-      CASE WHEN ${groupedOwnership} THEN COUNT(*) OVER ownership END AS ownershipReceiptCount,
-      CASE WHEN ${groupedOwnership} THEN COALESCE(SUM(total_pence) FILTER (WHERE effect='cash') OVER ownership,0) END AS ownershipReceiptPence,
-      ROW_NUMBER() OVER (${groupPartition} ORDER BY ${receiptOrder(filter.sort)}) AS group_position
-    FROM selected
-    WINDOW ownership AS (${groupPartition})
-  )` : '';
-  const page = env.DB.prepare(`${query(false, registerPage)}${grouped}
-    SELECT payment_id, customer_id, customer_name, account_id, account_name, matched_account_id, matched_account_name,
+        ${predicate ? `AND ${predicate}` : ''}
+      ORDER BY ${receiptOrderBy} LIMIT ?19
+    )`;
+  let registerPage = '';
+  if (filter.status === 'all' && !filter.q && !filter.accountId && !filter.orderId && filter.sort !== 'business') {
+    // Seek the numeric suffix and the unknown-amount tail separately in the amount index.
+    registerPage = filter.sort === 'largest' && cursor && cursor[2] !== null
+      ? `register_known AS MATERIALIZED ${indexedReceipts(largestAfterKnown)},
+        register_unknown AS MATERIALIZED ${indexedReceipts('total_pence IS NULL')},
+        register_page AS MATERIALIZED (
+          SELECT * FROM register_known UNION ALL SELECT * FROM register_unknown ORDER BY ${receiptOrderBy} LIMIT ?19
+        ),`
+      : `register_page AS MATERIALIZED ${indexedReceipts(cursor ? afterCursor : '')},`;
+  }
+  const pageColumns = `payment_id, customer_id, customer_name, account_id, account_name, matched_account_id, matched_account_name,
       reference, txn_date, currency, total_pence, unapplied_pence, reserved_pence, available_pence, display_status, review_kind,
-      review_issue, internal_shop, effect, review_reason, reason, provider_updated_at, observed_at, version
-      ${ownershipGroups ? ',ownershipReceiptCount,ownershipReceiptPence' : ''}
-      ${filter.sort === 'business' ? `,${businessSortKey} AS sortBusiness` : ''} FROM ${ownershipGroups ? 'grouped' : 'selected'}
-    WHERE ${ownershipGroups ? 'group_position=1 AND ' : ''}(?17 IS NULL OR ${afterCursor})
-    ORDER BY ${receiptOrder(filter.sort)} LIMIT ?19`).bind(...pageArgs);
+      review_issue, internal_shop, effect, review_reason, reason, provider_updated_at, observed_at, version`;
+  // Use one ordered window over the filtered queue so the representative and totals agree before applying a cursor.
+  const grouped = ownershipGroups ? `, queue_rows AS MATERIALIZED (
+    SELECT ${pageColumns},${groupCustomer} AS group_customer FROM selected
+  ), ownership_rows AS (
+    SELECT queue_rows.*,FIRST_VALUE(payment_id) OVER ownership AS representative,
+      CASE WHEN group_customer IS NOT NULL THEN COUNT(*) OVER ownership END AS ownershipReceiptCount,
+      CASE WHEN group_customer IS NOT NULL THEN COALESCE(SUM(total_pence) FILTER (WHERE effect='cash') OVER ownership,0) END AS ownershipReceiptPence
+    FROM queue_rows
+    WINDOW ownership AS (PARTITION BY group_customer, CASE WHEN group_customer IS NULL THEN payment_id END ORDER BY ${receiptOrderBy}
+      ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING)
+  )` : '';
+  const page = env.DB.prepare(`${query(ownershipGroups, registerPage, true)}${grouped}
+    SELECT ${pageColumns}${ownershipGroups ? ',ownershipReceiptCount,ownershipReceiptPence' : ''}
+      ${filter.sort === 'business' ? `,${businessSortKey} AS sortBusiness` : ''}
+    FROM ${ownershipGroups ? 'ownership_rows' : 'selected'}
+    WHERE ${ownershipGroups ? 'payment_id=representative AND ' : ''}
+      (?17 IS NULL OR ${afterCursor})
+    ORDER BY ${receiptOrderBy} LIMIT ?19`).bind(...pageArgs);
   const summaryQuery = env.DB.prepare(`${query(true)} SELECT COUNT(*) ${reviewCategory ? 'FILTER(WHERE review_kind=?10)' : ''} AS count,
       ${summaryGroupCount} AS displayCount,
       COALESCE(SUM(total_pence) FILTER(WHERE ${matchesStatus}counted AND (NOT internal_shop OR ?15='internal')),0) AS receivedPence,
@@ -436,7 +483,7 @@ async function listReceipts(req: Request, env: Env, company: Connection) {
   if (rows.length > PAGE) {
     const key = cursorKey(filter.sort, last);
     const parts = [company.environment, company.realm_id, last.txn_date, last.payment_id];
-    nextCursor = btoa(JSON.stringify(key === null ? parts : [...parts, filter.sort, typeof key === 'string' ? encodeURIComponent(key) : key]));
+    nextCursor = btoa(JSON.stringify(filter.sort === 'newest' ? parts : [...parts, filter.sort, typeof key === 'string' ? encodeURIComponent(key) : key]));
   }
   await assertCompany(env, company);
   const accountEvidence = filter.accountId ? {verified:!!accountVerified, lastCheckedAt} : undefined;
@@ -472,7 +519,7 @@ async function receiptOwnershipGroup(req: Request, env: Env, company: Connection
 async function receiptOwnerCandidates(env: Env, company: Connection, receipt: DisplayReceipt) {
   if (company.environment !== 'production' || receipt.account_id || receipt.internal_shop ||
     !['ownership','held'].includes(receipt.review_issue ?? '')) return [];
-  type Candidate = { id: string; business: string; postcode: string | null; evidence: 'name' | 'trading' | 'alias' };
+  type Candidate = { id: string; business: string; postcode: string | null; evidence: 'name' | 'trading' | 'alias' | 'email' };
   const bindings = [company.environment, company.realm_id, company.generation, JSON.stringify([receipt.customer_id]),
     company.version, receipt.payment_id, receipt.version, receipt.customer_id] as const;
   const paymentScope = `p.environment=?1 AND p.realm_id=?2 AND p.payment_id=?6 AND p.version=?7 AND p.customer_id=?8
@@ -483,15 +530,20 @@ async function receiptOwnerCandidates(env: Env, company: Connection, receipt: Di
     JOIN wholesale_preview c ON c.kind='customer' AND c.id=m.local_id
     WHERE ${paymentScope} ${trading ? `AND NOT (${receiptNameCandidate})` : ''}
     ORDER BY m.business,m.local_id LIMIT 9`).bind(...bindings);
+  const email = env.DB.prepare(`WITH ${verifiedOwnerQuery()}, ${receiptNameMatches('', '?8', true, true)}
+    SELECT DISTINCT m.local_id AS id,m.business,c.data->>'$.postcode' AS postcode,'email' AS evidence
+    FROM qb_payment_receipts p JOIN receipt_email_matches m ON ${receiptTradingCandidate}
+    JOIN wholesale_preview c ON c.kind='customer' AND c.id=m.local_id
+    WHERE ${paymentScope} AND NOT ${receiptCustomerEvidenceConflict('?1', '?2', '?3', '?8', true)}`).bind(...bindings);
   const alias = env.DB.prepare(`WITH ${verifiedOwnerQuery()}, ${receiptNameMatches('', '?8')}
     SELECT m.local_id AS id,c.data->>'$.business' AS business,c.data->>'$.postcode' AS postcode,'alias' AS evidence
     FROM receipt_directory d JOIN qb_history_aliases m
       ON m.realm=d.realm AND m.generation=d.generation AND m.remote_id=?8 AND m.enabled=1 AND m.source='reviewed'
     JOIN qb_payment_receipts p ON ${paymentScope} AND ${receiptReviewedAliasCandidate}
     JOIN wholesale_preview c ON c.kind='customer' AND c.id=m.local_id`).bind(...bindings);
-  const [nameMatches, tradingMatches, aliases] = await env.DB.batch<Candidate>([readMatches(false), readMatches(true), alias]);
+  const [nameMatches, tradingMatches, aliases, emails] = await env.DB.batch<Candidate>([readMatches(false), readMatches(true), alias, email]);
   const names = nameMatches.results.length > 1 ? nameMatches.results : [];
-  const results = [...new Map([...tradingMatches.results, ...names, ...aliases.results]
+  const results = [...new Map([...emails.results, ...tradingMatches.results, ...names, ...aliases.results]
     .map(candidate => [candidate.id, candidate])).values()];
   if (results.length > 8) return [];
   return results.map(({ evidence, ...candidate }) => {

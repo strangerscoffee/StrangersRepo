@@ -519,15 +519,17 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
 
   function editLink(state, back, selection = {}) {
     const { local, remote, receipt, finish, suggestedLocalId, onSuggestionChanged, forCredit, ownershipGroup, privateValue = value => value } = selection;
-    const suggestedByName = Boolean(receipt && local && local.id === suggestedLocalId);
+    const suggestedByEmail = Boolean(receipt && local?.evidence === "email");
+    const suggestedByName = Boolean(receipt && local && !suggestedByEmail && local.id === suggestedLocalId);
     return show(html`<form id="qbHistoryCustomerLink" class="wi-sheet wi-choice w-sensitive">${title(forCredit ? "Verify ownership for credit" : "Confirm customer ownership", context(state))}
       <div class="wi-body wi-section"><p>${forCredit ? "Verify that the QuickBooks customer belongs to this wholesale business before using its unapplied credit."
         : ownershipGroup ? `Check that this QuickBooks customer belongs to the selected wholesale business. The link applies to all ${formatCount(ownershipGroup.count)} affected receipts.`
         : receipt ? "Check that the QuickBooks customer from this receipt belongs to the selected wholesale business." : "Check these IDs belong to the same business. A matching preview is recalculated when you save."}</p>
       ${suggestedByName ? html`<p class="hint">The wholesale business was suggested by name. Check the customer IDs before confirming.</p>` : ""}
+      ${suggestedByEmail ? html`<p class="hint">A verified email match suggests this business. Check the customer IDs before confirming.</p>` : ""}
       ${state.active ? html`<p class="hint">Saving a new link pauses the current published history until a new snapshot is reviewed and enabled.</p>` : ""}
       <div class="group qb-link-group">
-        <button class="item qb-reference-row" type="button" data-sheet="qh-choose-local"><span class="tx"><b>${local ? privateValue(local.name || "Unnamed business") : "Choose a wholesale business"}</b>${local ? html`<span>Strangers ID ${privateValue(local.id)}</span>` : ""}</span>${svg("chev")}</button>
+        <button class="item qb-reference-row" type="button" data-sheet="qh-choose-local"><span class="tx"><b>${local ? privateValue(local.name || "Unnamed business") : "Choose a wholesale business"}</b>${local ? html`<span>Strangers ID ${privateValue(local.id)}</span>${receipt ? wholesaleIdentity(local, privateValue) : ""}` : ""}</span>${svg("chev")}</button>
         ${receipt ? html`<div class="item qb-reference-row"><span class="tx"><b>${privateValue(remote.name)}</b><span>QuickBooks customer ${privateValue("#" + remote.id)}</span></span></div>`
           : html`<button class="item qb-reference-row" type="button" data-sheet="qh-choose-remote"><span class="tx"><b>${remote?.name || "Choose a Live QuickBooks customer"}</b>${remote ? html`<span>QuickBooks customer #${remote.id}</span>` : ""}</span>${svg("chev")}</button>`}
       </div>
@@ -542,11 +544,12 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
             result = await history("PUT", "/customer-link", { localId: local.id, quickbooksId: remote.id,
               ifVersion: state.mappingVersion, connectionVersion: state.connectionVersion, linkVersion: state.linkVersion,
               confirmed: true, ...(receipt || {}), ...(suggestedByName ? { suggestedByName: true } : {}),
+              ...(suggestedByEmail ? { suggestedByEmail: true } : {}),
               ...(ownershipGroup ? { receiptOwnershipGroup: true } : {}) });
           } catch (problem) {
-            if (!suggestedByName || problem.status !== 409 || problem.code !== "quickbooks_receipt_suggestion_changed") throw problem;
+            if (!(suggestedByName || suggestedByEmail) || problem.status !== 409 || problem.code !== "quickbooks_receipt_suggestion_changed") throw problem;
             onSuggestionChanged();
-            const review = editLink(state, back, { ...selection, local: undefined, suggestedLocalId: undefined });
+            const review = editLink(state, back, { ...selection, local: undefined, suggestedLocalId: undefined, ownerCandidates: [] });
             review.querySelector("#wiError").textContent = problem.message;
             return;
           }
@@ -558,32 +561,88 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
   }
 
   function pickLink(state, back, selection, side) {
-    return pickCustomer(state, side, selection[side], option => editLink(state, back, {
-      ...selection, [side]: option, ...(side === "local" ? { suggestedLocalId: undefined } : {}),
-    }), () => editLink(state, back, selection), { privateValue: selection.privateValue });
+    const receiptReview = side === "local" && selection.receipt ? {
+      remote: selection.remote, searchName: selection.searchName, ownerCandidates: selection.ownerCandidates,
+      back, backLabel: selection.ownershipGroup ? "Back to affected receipts" : "Back to receipt",
+    } : null;
+    return pickCustomer(state, side, selection[side], (option, candidate) => editLink(state, back, {
+      ...selection, [side]: option,
+      ...(side === "local" && !candidate ? { suggestedLocalId: undefined } : {}),
+    }), () => editLink(state, back, selection), { privateValue: selection.privateValue, receiptReview });
   }
 
-  async function pickCustomer(state, side, selected, choose, cancel, { query = "", cursor = "", privateValue = value => value } = {}) {
-    const origin = document.querySelector("#sheet .wi-sheet");
+  const ownerEvidence = { trading: "Trading or company name", alias: "Verified historical customer ID", email: "Verified email match" };
+  const wholesaleIdentity = (option, privateValue) => html`
+    ${option.quickbooksName ? html`<span>QuickBooks name ${privateValue(option.quickbooksName)}</span>` : ""}
+    ${option.postcode ? html`<span>Postcode ${privateValue(option.postcode)}</span>` : ""}`;
+
+  async function pickCustomer(state, side, selected, choose, cancel, {
+    query = "", cursor = "", enteredQuery = query, privateValue = value => value, receiptReview = null,
+  } = {}) {
+    const origin = document.querySelector("#sheet .wi-sheet"), route = location.href;
     const isLocal = side === "local";
     const params = new URLSearchParams(isLocal ? { q: query } : { kind: "customer", environment: "production" });
+    if (receiptReview) params.set("paymentLink", "1");
     if (cursor) params.set("cursor", cursor);
     const results = await api("GET", (isLocal ? "/api/admin/wholesale/customers" : root + "/references") + "?" + params);
-    if (origin && !origin.isConnected) return;
-    const options = isLocal ? results.customers.map(customer => ({ id: customer.id, name: customer.business })) : results.items;
+    if (route !== location.href || origin && !origin.isConnected) return;
+    const options = isLocal ? results.customers.map(({ id, business: name, quickbooksName, postcode }) => ({ id, name, quickbooksName, postcode })) : results.items;
+    const candidates = !query && !cursor && receiptReview ? receiptReview.ownerCandidates.map(candidate => {
+      const option = options.find(row => row.id === candidate.id);
+      return { ...option, id: candidate.id, name: candidate.business, postcode: candidate.postcode || option?.postcode, evidence: candidate.evidence };
+    }) : [];
+    const candidateIds = new Set(candidates.map(({ id }) => id));
+    const otherOptions = options.filter(option => !candidateIds.has(option.id));
     const heading = isLocal ? "Choose a wholesale business" : "Choose a QuickBooks customer";
-    return show(html`<form class="wi-sheet wi-choice qb-history-picker">${title(heading, context(state))}
-      <div class="wi-body">${isLocal ? html`<div class="wi-section">${field("Search by business or contact", html`<input id="qbHistoryCustomerSearch" type="search" value="${query}" maxlength="120">`)}<button class="btn soft" type="submit">Search</button></div>` : html`<p class="hint">Compare the account name and QuickBooks customer ID. Only Live customers are shown.</p>`}
-      <div class="group qb-link-group">${options.length ? options.map(option => html`<button class="item qb-reference-row" type="button" data-sheet="qh-pick" data-id="${option.id}" aria-pressed="${String(selected?.id === option.id)}">
-        <span class="tx"><b>${privateValue(option.name || "Unnamed business")}</b><span>${isLocal ? "Strangers ID " : "QuickBooks customer #"}${privateValue(option.id)}</span></span>${svg("chev")}</button>`) : html`<p class="hint">No customers on this page.</p>`}</div>
+    const nameQuery = receiptReview ? receiptReview.searchName.slice(0, 120).trim() : "";
+    const tradingQuery = /\b(?:trading\s+as|t\/a)\s+(.+)/i.exec(nameQuery)?.[1];
+    const shorterQuery = (tradingQuery || nameQuery.split(/\s+[–—-]\s+|\s*\(/, 1)[0]).trim();
+    const reloadPicker = changes => pickCustomer(state, side, selected, choose, cancel, { query, enteredQuery, privateValue, receiptReview, ...changes });
+    const searchControl = field("Search by business or contact", html`<input id="qbHistoryCustomerSearch" type="search" value="${enteredQuery}" maxlength="120" ${receiptReview ? raw('aria-describedby="qbReceiptPickerHint"') : ""}>`);
+    const optionRow = option => html`<button class="item qb-reference-row" type="button" data-sheet="qh-pick" data-id="${option.id}" aria-pressed="${String(selected?.id === option.id)}">
+      <span class="tx"><b>${privateValue(option.name || "Unnamed business")}</b><span>${isLocal ? "Strangers ID " : "QuickBooks customer #"}${privateValue(option.id)}</span>
+      ${receiptReview ? wholesaleIdentity(option, privateValue) : ""}
+      ${receiptReview && ownerEvidence[option.evidence] ? html`<span>${ownerEvidence[option.evidence]}</span>` : ""}</span>${svg("chev")}</button>`;
+    return show(html`<form class="wi-sheet wi-choice qb-history-picker${receiptReview ? " qb-receipt-picker" : ""}">${title(heading, context(state))}
+      <div class="wi-body">${receiptReview ? html`<div class="wi-section qb-picker-context">
+        <p><strong>${privateValue(receiptReview.remote.name)}</strong></p><p class="hint">QuickBooks customer ${privateValue("#" + receiptReview.remote.id)}</p>
+        ${nameQuery ? html`<div class="wi-quick-actions">${action("Search QuickBooks name", "qh-search-name")}
+          ${shorterQuery && shorterQuery !== nameQuery ? action("Search shorter name", "qh-search-shorter") : ""}</div>` : ""}
+      </div>` : ""}
+      ${receiptReview ? html`<div class="wi-section qb-picker-search">
+        ${enteredQuery ? privateValue(searchControl) : searchControl}<p class="hint" id="qbReceiptPickerHint">Try a trading name, accounts email, postcode or a branch name.</p>
+        <div class="wi-quick-actions"><button class="btn soft" type="submit">Search</button>${query ? action("Clear search", "qh-search-clear") : ""}</div>
+        ${query && !enteredQuery ? html`<p class="hint">Results for ${privateValue(query)}</p>` : ""}
+      </div>` : isLocal ? html`<div class="wi-section">${searchControl}<button class="btn soft" type="submit">Search</button></div>`
+        : html`<p class="hint">Compare the account name and QuickBooks customer ID. Only Live customers are shown.</p>`}
+      ${candidates.length ? html`<section class="qb-picker-candidates" aria-labelledby="qbPickerCandidateTitle">
+        <h3 id="qbPickerCandidateTitle">Possible accounts</h3><p class="hint">Check the details before confirming a link.</p>
+        <div class="group qb-link-group">${candidates.map(optionRow)}</div>
+      </section>` : ""}
+      ${otherOptions.length ? html`<div class="group qb-link-group">${otherOptions.map(optionRow)}</div>`
+        : !candidates.length && receiptReview ? html`<section class="wi-section qb-picker-empty">
+          <h3>No wholesale businesses found</h3>
+          <p class="hint">If this customer only exists in QuickBooks, you can leave the receipt unlinked. It stays in QuickBooks and no wholesale credit is released.</p>
+          ${action(receiptReview.backLabel, "qh-return-receipt")}
+        </section>` : !candidates.length ? html`<div class="group qb-link-group"><p class="hint">No customers on this page.</p></div>` : ""}
       <div class="wi-quick-actions">${cursor ? action("First page", "qh-first") : ""}${results.nextCursor ? action("Next page", "qh-next") : ""}</div>
       </div>${footer(null, "Back to customer link")}</form>`, async (pressed, element, form) => {
       if (pressed === "qh-pick") {
-        const option = options.find(item => item.id === element.dataset.id);
-        if (option) choose(option);
+        const id = element.dataset.id;
+        const candidate = candidates.find(item => item.id === id);
+        const option = candidate || options.find(item => item.id === id);
+        if (option) choose(option, Boolean(candidate));
       }
-      if (pressed === "submit" && isLocal) await busy(form, () => pickCustomer(state, side, selected, choose, cancel, { query: form.querySelector("#qbHistoryCustomerSearch").value.trim(), privateValue }));
-      if (pressed === "qh-first" || pressed === "qh-next") await busy(form, () => pickCustomer(state, side, selected, choose, cancel, { query, cursor: pressed === "qh-next" ? results.nextCursor : "", privateValue }));
+      if (pressed === "submit" && isLocal) {
+        const text = form.querySelector("#qbHistoryCustomerSearch").value.trim();
+        await busy(form, () => reloadPicker({ query: text, enteredQuery: text }));
+      }
+      if (pressed === "qh-search-name" || pressed === "qh-search-shorter" || pressed === "qh-search-clear") {
+        const text = { "qh-search-name": nameQuery, "qh-search-shorter": shorterQuery, "qh-search-clear": "" }[pressed];
+        await busy(form, () => reloadPicker({ query: text, enteredQuery: "" }));
+      }
+      if (pressed === "qh-first" || pressed === "qh-next") await busy(form, () => reloadPicker({ cursor: pressed === "qh-next" ? results.nextCursor : "" }));
+      if (pressed === "qh-return-receipt" && receiptReview) await busy(form, receiptReview.back);
     }, cancel);
   }
 
@@ -620,6 +679,8 @@ window.WholesaleQuickBooksHistory = function ({ api, html, raw, svg, show, title
         local: { id: receipt.matchedAccountId, name: receipt.matchedAccountName }, suggestedLocalId: receipt.matchedAccountId,
       } : {}),
       remote: { id: receipt.customerId, name: receipt.customerName || "QuickBooks customer" },
+      searchName: receipt.customerName || "",
+      ownerCandidates: ignoreSuggestion ? [] : receipt.ownerCandidates || [],
       receipt: { realmId: company.realmId, receiptId: receipt.paymentId, receiptVersion: receipt.version },
       finish, privateValue, forCredit, ownershipGroup, onSuggestionChanged,
     });

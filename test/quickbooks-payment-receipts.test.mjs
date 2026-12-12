@@ -482,6 +482,52 @@ test('confirming a name match for credit rechecks the evidence at the write', as
   });
 });
 
+test('a verified email suggests a differently named receipt owner and is rechecked on explicit confirmation', async t => {
+  const {env,live,read,sqlite,provider,payment,beforeBatch} = await norfolkFixture(t);
+  const email = 'finance@example.test', business = 'Coastal Roastery';
+  const detail = async () => (await (await read('/2532')).json()).receipt;
+  const openPayment = {...payment, Id:'2532',UnappliedAmt:24,Line:[line(84,'Invoice','2531')]};
+  await app.projectPayment(env,live,openPayment.Id,openPayment,Date.now());
+  sqlite.prepare("UPDATE wholesale_preview SET data=json_set(data,'$.business',?,'$.accountsEmail',?) WHERE id=?").run(business,email,norfolkId);
+  sqlite.prepare("UPDATE qb_history_identities SET email=? WHERE remote_id='253'").run(email);
+  assert.deepEqual((await detail()).ownerCandidates,[], 'typing an address does not verify it');
+  sqlite.prepare('INSERT INTO qb_history_admin_emails VALUES(?,?)').run(norfolkId,email);
+  const suggested = await detail();
+  assert.deepEqual(suggested.ownerCandidates,[{id:norfolkId,business,postcode:null,evidence:'email'}]);
+  assert.equal(suggested.accountId,null);
+  assert.equal(suggested.matchedAccountId,null);
+  assert.equal(suggested.availablePence,0);
+  assert.equal((await (await read('?accountId='+norfolkId)).json()).count,0);
+
+  const remote = {Id:'253',DisplayName:norfolkName,FullyQualifiedName:norfolkName,Active:true,CurrencyRef:{value:'GBP'},PrimaryEmailAddr:{Address:email}};
+  provider.state.customers.push(remote);
+  sqlite.prepare(`INSERT INTO users(id,name,name_key,role,pin_hash,pin_salt,created_at,updated_at)
+    VALUES(?,'Fixture Admin','fixture admin','admin','hash','salt',1,1)`).run(admin.id);
+  const confirm = (fields = {}) => app.handleQuickBooks(new Request(origin+root+'/history/customer-link?environment=production',{
+    method:'PUT',headers:{origin},body:JSON.stringify({localId:norfolkId,quickbooksId:'253',ifVersion:1,linkVersion:0,connectionVersion:live.version,
+      confirmed:true,realmId:realm,receiptId:suggested.paymentId,receiptVersion:suggested.version,suggestedByEmail:true,receiptOwnershipGroup:true,...fields}),
+  }),env,'quickbooks/history/customer-link',admin);
+  const changed = {status:409,code:'quickbooks_receipt_suggestion_changed'};
+  await assert.rejects(()=>confirm({suggestedByName:true}),{status:400});
+  remote.PrimaryEmailAddr.Address = 'changed@example.test';
+  await assert.rejects(confirm,changed);
+  remote.PrimaryEmailAddr.Address = email;
+
+  beforeBatch(batch => {
+    if (!batch.some(({sql}) => sql.includes('INSERT INTO qb_history_link_versions'))) return;
+    beforeBatch(undefined);
+    sqlite.prepare('DELETE FROM qb_history_admin_emails WHERE local_id=?').run(norfolkId);
+  });
+  await assert.rejects(confirm,changed);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM qb_history_links').get().count,0);
+  assert.equal(sqlite.prepare('SELECT COUNT(*) AS count FROM qb_history_link_versions').get().count,0);
+  sqlite.prepare('INSERT INTO qb_history_admin_emails VALUES(?,?)').run(norfolkId,email);
+  assert.equal((await confirm()).status,200);
+  assert.equal((await detail()).accountId,norfolkId);
+  assert.equal((await detail()).availablePence,2400);
+  assert.equal(sqlite.prepare("SELECT json_extract(data,'$.customerLinks.norfolk-events') AS id FROM quickbooks_environment_mappings").get().id,null);
+});
+
 test('the receipt name match is withheld when the directory, customer or recorded ownership conflicts', async t => {
   const {sqlite,read,live,business} = await norfolkFixture(t);
   const cases = [

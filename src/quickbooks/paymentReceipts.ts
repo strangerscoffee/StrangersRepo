@@ -249,12 +249,13 @@ type ReadNotice = { operation: string; at: number; cdcToken?: string; lease?: { 
 
 export async function projectPayment(env: Env, company: Connection, paymentId: string, payment: RemotePayment | null, startedAt: number, notice?: ReadNotice) {
   const key = [company.environment, company.realm_id, paymentId] as const;
-  const [existing, oldLinks] = await Promise.all([
-    env.DB.prepare('SELECT * FROM qb_payment_receipts WHERE environment=? AND realm_id=? AND payment_id=?').bind(...key).first<PaymentReceipt>(),
+  const [savedReceipt, oldLinks] = await env.DB.batch<PaymentReceipt | {id: string}>([
+    env.DB.prepare('SELECT * FROM qb_payment_receipts WHERE environment=? AND realm_id=? AND payment_id=?').bind(...key),
     env.DB.prepare(`SELECT DISTINCT txn_id AS id FROM qb_payment_allocations WHERE environment=? AND realm_id=? AND payment_id=?
-      AND txn_type='Invoice'`).bind(...key).all<{id: string}>(),
+      AND txn_type='Invoice'`).bind(...key),
   ]);
-  const previousInvoiceIds = oldLinks.results.map(link => link.id);
+  const existing = savedReceipt.results[0] as PaymentReceipt | undefined;
+  const previousInvoiceIds = (oldLinks.results as {id: string}[]).map(link => link.id);
   const operation = notice?.operation;
   if (payment === null && operation !== 'delete' && operation !== 'sweep') {
     // A create or update can arrive before the resource server can serve it.
@@ -289,6 +290,7 @@ export async function projectPayment(env: Env, company: Connection, paymentId: s
   const writeKey = crypto.randomUUID();
   const retainLinks = evidence.status === 'review' && !evidence.allocations.length;
   const evidenceKey = await digest(JSON.stringify(evidence));
+  const { allocations } = evidence;
   const changed = `environment=? AND realm_id=? AND payment_id=? AND EXISTS(SELECT 1 FROM qb_payment_receipts
     WHERE environment=? AND realm_id=? AND payment_id=? AND write_key=?)`;
   const statements = [
@@ -317,22 +319,33 @@ export async function projectPayment(env: Env, company: Connection, paymentId: s
         ...companyScope(company), ...(fence ? [fence.key, fence.owner] : [])),
   ];
   if (terminal) {
-    statements.push(env.DB.prepare(`UPDATE qb_payment_allocations SET reversed=1 WHERE ${changed}`).bind(...key, ...key, writeKey));
+    statements.push(env.DB.prepare(`UPDATE qb_payment_allocations SET reversed=1 WHERE ${changed} AND reversed<>1`)
+      .bind(...key, ...key, writeKey));
   } else if (!retainLinks) {
-    statements.push(env.DB.prepare(`DELETE FROM qb_payment_allocations WHERE ${changed}`).bind(...key, ...key, writeKey));
+    // Rechecks often return the same links. Reconcile their positions and values within the fenced receipt batch.
+    const removed = allocations.length === 1 ? 'AND (line_number,link_number)<>(?,?)' : allocations.length
+      ? `AND (line_number||':'||link_number) NOT IN (SELECT value FROM json_each(?))` : '';
+    const positions = allocations.length === 1 ? [allocations[0].lineNumber, allocations[0].linkNumber] : allocations.length
+      ? [JSON.stringify(allocations.map(({lineNumber, linkNumber}) => `${lineNumber}:${linkNumber}`))] : [];
+    statements.push(env.DB.prepare(`DELETE FROM qb_payment_allocations WHERE ${changed} ${removed}`)
+      .bind(...key, ...key, writeKey, ...positions));
   }
-  if (evidence.allocations.length) {
+  if (allocations.length) {
     // A void can return only some of the earlier links. Preserve older associations
     // and append any newly visible reversal links under positions beyond active lines.
     const addLinks = terminal ? `AND NOT EXISTS(SELECT 1 FROM qb_payment_allocations old WHERE old.environment=? AND old.realm_id=?
       AND old.payment_id=? AND old.txn_type=json_extract(j.value,'$.type') AND old.txn_id=json_extract(j.value,'$.id'))` : '';
+    const reconcile = terminal ? 'DO NOTHING' : `DO UPDATE SET txn_type=excluded.txn_type,txn_id=excluded.txn_id,
+      amount_pence=excluded.amount_pence,reversed=excluded.reversed
+      WHERE txn_type IS NOT excluded.txn_type OR txn_id IS NOT excluded.txn_id
+        OR amount_pence IS NOT excluded.amount_pence OR reversed IS NOT excluded.reversed`;
     statements.push(env.DB.prepare(`INSERT INTO qb_payment_allocations
       SELECT ?,?,?,json_extract(j.value,'$.lineNumber')+?,json_extract(j.value,'$.linkNumber'),json_extract(j.value,'$.type'),
         json_extract(j.value,'$.id'),json_extract(j.value,'$.amountPence'),?
       FROM json_each(?) j WHERE EXISTS(SELECT 1 FROM qb_payment_receipts
         WHERE environment=? AND realm_id=? AND payment_id=? AND write_key=?) ${addLinks}
-      ON CONFLICT(environment,realm_id,payment_id,line_number,link_number) DO NOTHING`)
-      .bind(...key, terminal ? 1000 : 0, terminal ? 1 : 0, JSON.stringify(evidence.allocations), ...key, writeKey, ...(terminal ? key : [])));
+      ON CONFLICT(environment,realm_id,payment_id,line_number,link_number) ${reconcile}`)
+      .bind(...key, terminal ? 1000 : 0, terminal ? 1 : 0, JSON.stringify(allocations), ...key, writeKey, ...(terminal ? key : [])));
   }
   const binding = bindInternalShopFromReceipt(env, company, paymentId, writeKey);
   if (binding) statements.push(binding);
